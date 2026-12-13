@@ -2,6 +2,7 @@
 //! second (reap, grant, follow the outside lock). No sockets and no clock here, so it is tested directly.
 
 use super::external_lock::{parse_lock_line, LockSource};
+use super::job_tree::{JobTrees, SystemJobTrees, TreeEnd};
 use super::protocol::{Request, Response, SlotAsk, SlotView, StatusView};
 use crate::anvil::{
     cmd_key, resolve_weight, Event, LearnedWeight, ProcessProbe, Scheduler, SlotId, SlotRequest, SlotState, Usage,
@@ -43,6 +44,8 @@ pub struct Service {
     outside: Option<(SlotId, String)>,
     /// The lease each live slot last had in hearth.db, so heartbeats write only now and then.
     saved_lease: RefCell<HashMap<SlotId, DateTime<Utc>>>,
+    /// Ends a slot's process tree before its lock line is cleared.
+    trees: Box<dyn JobTrees>,
     /// When read messages were last pruned.
     pruned_at: Option<DateTime<Utc>>,
 }
@@ -60,7 +63,23 @@ impl Service {
         let mut rebuilt = Scheduler::from_slots(sched.budget(), sched.policy(), live);
         rebuilt.reserve_ids_through(db.max_anvil_slot_id());
         sched = rebuilt;
-        Ok(Self { sched, db, probe, ram, lock_source, outside: None, saved_lease: RefCell::new(HashMap::new()), pruned_at: None })
+        Ok(Self {
+            sched,
+            db,
+            probe,
+            ram,
+            lock_source,
+            outside: None,
+            saved_lease: RefCell::new(HashMap::new()),
+            pruned_at: None,
+            trees: Box::new(SystemJobTrees),
+        })
+    }
+
+    /// Replaces how process trees are ended (tests).
+    pub fn with_job_trees(mut self, trees: Box<dyn JobTrees>) -> Self {
+        self.trees = trees;
+        self
     }
 
     pub fn scheduler(&self) -> &Scheduler {
@@ -85,6 +104,7 @@ impl Service {
             Request::Release { id, usage } => match self.sched.release(id, now) {
                 Ok(state) => {
                     self.save(id);
+                    self.clear_lock_of(id);
                     if let (SlotState::Done, Some(u)) = (state, usage) {
                         self.learn(id, u, now);
                     }
@@ -96,6 +116,7 @@ impl Service {
             Request::TimedOut { id } => match self.sched.time_out(id, now) {
                 Ok(state) => {
                     self.save(id);
+                    self.clear_lock_of(id);
                     self.tick(now);
                     Response::Released { id, state }
                 }
@@ -123,6 +144,9 @@ impl Service {
         self.follow_outside_lock(now);
         let events = self.sched.tick(now, self.probe.as_ref(), self.ram.free_ram_mb());
         for e in events {
+            if let Event::Reaped(id, _) = e {
+                self.clear_lock_of(id);
+            }
             let (Event::Granted(id) | Event::Reaped(id, _)) = e;
             self.save(id);
             if self.outside.as_ref().is_some_and(|(o, _)| *o == id) && !self.is_live(id) {
@@ -169,6 +193,19 @@ impl Service {
             None => LearnedWeight::first(&key, u, now),
         };
         let _ = self.db.save_learned_weight(&next);
+    }
+
+    /// A slot that ended may have left the lock it wrote. Its own line is cleared, and only once its whole process
+    /// tree is confirmed gone; otherwise the lock stays, so nothing starts beside a build that is still running.
+    fn clear_lock_of(&self, id: SlotId) {
+        let Some(src) = &self.lock_source else { return };
+        if !src.held_by_slot(id) {
+            return;
+        }
+        let pid = self.sched.get(id).map_or(0, |s| s.pid);
+        if self.trees.end_tree(id, pid) == TreeEnd::Gone {
+            src.remove_if_slot(id);
+        }
     }
 
     fn follow_outside_lock(&mut self, now: DateTime<Utc>) {

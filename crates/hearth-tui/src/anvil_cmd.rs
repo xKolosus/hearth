@@ -5,7 +5,9 @@ use chrono::{DateTime, Local, Utc};
 use clap::{Args, ValueEnum};
 use hearth_core::anvil::{DiskLoad, JobKind, SlotState, Usage, Weight};
 use hearth_core::os::{wait_capped, JobMeter, Waited, TIMED_OUT_EXIT};
-use hearth_core::serve::{AnvilSettings, Client, Request, Response, SlotAsk, SlotView, StatusView};
+use hearth_core::serve::{
+    lock_line, remove_if_slot, slot_job_name, try_take, AnvilSettings, Client, Request, Response, SlotAsk, SlotView, StatusView, Taken,
+};
 use hearth_core::{fmt_duration, HearthPaths, NewMessage, Provider};
 use std::io::Write;
 use std::path::PathBuf;
@@ -21,6 +23,10 @@ const HEARTBEAT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_secs(2);
 /// How often `inbox --wait` looks for mail: a message is seen within a second of being sent.
 const MAIL_POLL: Duration = Duration::from_secs(1);
+/// `hearth run --build-lock` found the lock held: one try, then out, like the shell scripts before it.
+const LOCK_HELD_EXIT: i32 = 75;
+/// How long `hearth run --build-lock` waits for leftovers of its command to end before it keeps the lock.
+const TREE_CONFIRM: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum KindArg {
@@ -90,6 +96,10 @@ pub struct RunArgs {
     /// as timed out, and `hearth run` exits 124 (like `timeout`).
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     pub max_minutes: Option<u32>,
+    /// Also hold the shared build lock (serve's external_lock) while the command runs: created only if absent,
+    /// removed only while it is still this slot's. Needs --max-minutes and the repo in anvil.json's write_lock_for.
+    #[arg(long, requires = "max_minutes")]
+    pub build_lock: bool,
     /// The command, after `--`.
     #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
     pub command: Vec<String>,
@@ -128,6 +138,20 @@ impl RunArgs {
     }
 }
 
+/// Where `--build-lock` may write, or why it may not: the lock file must be set, and the repo allowed.
+pub fn build_lock_path(settings: &AnvilSettings, repo: &str) -> Result<PathBuf, String> {
+    let path = settings.external_lock.clone().ok_or(
+        "--build-lock needs the lock file: run `hearth serve --stop`, then `hearth serve --external-lock <path>`",
+    )?;
+    if !settings.write_lock_for.iter().any(|r| r == repo) {
+        return Err(format!(
+            "--build-lock is not allowed for {repo}: ~/.hearth/anvil.json's write_lock_for lists {:?}",
+            settings.write_lock_for
+        ));
+    }
+    Ok(path)
+}
+
 fn current_folder_name() -> String {
     std::env::current_dir()
         .ok()
@@ -161,7 +185,7 @@ pub fn cmd_serve(paths: &HearthPaths, external_lock: Option<PathBuf>, stop: bool
         let mut s = AnvilSettings::load(paths);
         s.external_lock = Some(p.clone());
         s.save(paths)?;
-        writeln!(out, "Anvil follows {} as a held slot (read only).", p.display()).map_err(|e| e.to_string())?;
+        writeln!(out, "Anvil follows {} as a held slot.", p.display()).map_err(|e| e.to_string())?;
     }
     hearth_core::serve::serve(paths)
 }
@@ -170,6 +194,7 @@ pub fn cmd_serve(paths: &HearthPaths, external_lock: Option<PathBuf>, stop: bool
 /// exits with the command's exit code.
 pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Result<i32, String> {
     let ask = args.ask(std::process::id());
+    let lock_path = if args.build_lock { Some(build_lock_path(&AnvilSettings::load(paths), &ask.repo)?) } else { None };
     let mut view = expect_slot(call(paths, Request::RequestSlot { ask })?)?;
     let id = view.slot.id;
     let mut shown_position = None;
@@ -185,6 +210,26 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
         return Err(format!("slot {id} ended while waiting ({})", view.slot.state.as_str()));
     }
     writeln!(out, "{}", running_line(&view)).map_err(|e| e.to_string())?;
+    // The command runs in a job named after the slot, so serve can end the whole tree if this run stalls.
+    let meter = JobMeter::named(&slot_job_name(id)).ok();
+    if lock_path.is_some() && meter.is_none() {
+        let _ = call(paths, Request::Release { id, usage: None });
+        return Err("--build-lock needs a job object to track the build; none could be made".into());
+    }
+    if let Some(path) = &lock_path {
+        let line = lock_line(&view.slot.holder, Local::now(), &view.slot.command, args.max_minutes.unwrap_or(0), id);
+        let taken = try_take(path, &line);
+        if !matches!(taken, Ok(Taken::Created)) {
+            let _ = call(paths, Request::Release { id, usage: None });
+        }
+        match taken? {
+            Taken::Created => writeln!(out, "Holding {}: {line}", path.display()).map_err(|e| e.to_string())?,
+            Taken::HeldBy(holder) => {
+                writeln!(out, "LOCK HELD: {holder}\nReleased slot {id} without running.").map_err(|e| e.to_string())?;
+                return Ok(LOCK_HELD_EXIT);
+            }
+        }
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     let beat = {
@@ -208,7 +253,6 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
         cmd.env("CARGO_BUILD_JOBS", w.cores.to_string());
     }
     let started = Instant::now();
-    let meter = JobMeter::new().ok();
     let cap = args.max_minutes.map(|m| Duration::from_secs(u64::from(m) * 60));
     let waited = match cmd.spawn() {
         Ok(mut child) => {
@@ -235,6 +279,17 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
     } else {
         None
     };
+    if let Some(path) = lock_path.as_deref() {
+        // Anything the command left running is ended first; the lock goes only once nothing of it is left.
+        let tree_gone = meter.as_ref().is_some_and(|m| m.end_and_confirm(TREE_CONFIRM));
+        if tree_gone && remove_if_slot(path, id) {
+            writeln!(out, "Removed {} at {}", path.display(), Local::now().format("%H:%M:%S"))
+                .map_err(|e| e.to_string())?;
+        } else if !tree_gone {
+            writeln!(out, "Kept {}: the build's processes could not be confirmed gone", path.display())
+                .map_err(|e| e.to_string())?;
+        }
+    }
     let released = if timed_out {
         call(paths, Request::TimedOut { id })
     } else {
@@ -625,6 +680,7 @@ mod tests {
             provider: None,
             minutes: Some(15),
             max_minutes: None,
+            build_lock: false,
             command: vec!["cargo".into(), "test".into()],
         };
         assert_eq!(base.weight(), None);
@@ -633,5 +689,17 @@ mod tests {
         let two = RunArgs { cores: Some(2), ..base.clone() };
         assert_eq!(two.weight(), Some(Weight::new(2, 4096, DiskLoad::Heavy)));
         assert!(RunArgs { exclusive: true, ..base }.weight().unwrap().exclusive);
+    }
+
+    #[test]
+    fn the_build_lock_is_written_only_for_allowed_repos_and_a_known_file() {
+        let lock = PathBuf::from(r"D:\tools\parrots\build.lock");
+        let mut s = AnvilSettings::default();
+        assert!(build_lock_path(&s, "hearth").unwrap_err().contains("needs the lock file"));
+        s.external_lock = Some(lock.clone());
+        assert!(build_lock_path(&s, "hearth").unwrap_err().contains("not allowed for hearth"), "empty list: never");
+        s.write_lock_for = vec!["hearth".into()];
+        assert_eq!(build_lock_path(&s, "hearth"), Ok(lock));
+        assert!(build_lock_path(&s, "parrots").is_err(), "the pilot is Hearth's builds only");
     }
 }

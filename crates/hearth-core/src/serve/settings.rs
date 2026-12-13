@@ -6,10 +6,14 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnvilSettings {
-    /// Another tool's lock file (one line: "<holder> <ISO time> <what>"). While it exists, Anvil counts it as a held
-    /// exclusive slot. Anvil only reads it; it never writes or removes it.
+    /// The shared lock file (one line: "<holder> <ISO time> <what>"). While it exists, Anvil counts it as a held
+    /// exclusive slot.
     #[serde(default)]
     pub external_lock: Option<PathBuf>,
+    /// Repos whose `hearth run --build-lock` may write that file (Parrots master's pilot: only "hearth"). Empty:
+    /// Anvil never writes it.
+    #[serde(default)]
+    pub write_lock_for: Vec<String>,
 }
 
 impl AnvilSettings {

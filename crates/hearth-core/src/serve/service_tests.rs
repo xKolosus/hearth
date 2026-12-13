@@ -1,6 +1,7 @@
 //! `hearth serve`'s behaviour without sockets: a temp hearth.db, fake processes, fake RAM and a fake lock file.
 
 use super::external_lock::LockSource;
+use super::job_tree::{JobTrees, TreeEnd};
 use super::protocol::{Request, Response, SlotAsk};
 use super::service::{FreeRam, Service};
 use crate::anvil::{Budget, JobKind, Policy, ProcessProbe, Scheduler, SlotState, Usage};
@@ -35,6 +36,34 @@ impl LockSource for FakeLock {
     fn read(&self) -> Option<String> {
         self.0.lock().unwrap().clone()
     }
+    fn remove_if_slot(&self, id: u64) {
+        let mut text = self.0.lock().unwrap();
+        if text.as_deref().is_some_and(|t| t.trim().ends_with(&super::slot_marker(id))) {
+            *text = None;
+        }
+    }
+}
+
+/// Ends trees as told, and records which slots it was asked about.
+#[derive(Clone)]
+struct FakeTrees(Arc<Mutex<(TreeEnd, Vec<u64>)>>);
+impl FakeTrees {
+    fn new(answer: TreeEnd) -> Self {
+        FakeTrees(Arc::new(Mutex::new((answer, Vec::new()))))
+    }
+    fn answer(&self, a: TreeEnd) {
+        self.0.lock().unwrap().0 = a;
+    }
+    fn asked(&self) -> Vec<u64> {
+        self.0.lock().unwrap().1.clone()
+    }
+}
+impl JobTrees for FakeTrees {
+    fn end_tree(&self, id: u64, _pid: u32) -> TreeEnd {
+        let mut g = self.0.lock().unwrap();
+        g.1.push(id);
+        g.0
+    }
 }
 
 fn t(secs: i64) -> DateTime<Utc> {
@@ -42,10 +71,15 @@ fn t(secs: i64) -> DateTime<Utc> {
 }
 
 fn service(dir: &TempDir, lock: Option<FakeLock>) -> Service {
+    service_with(dir, lock, FakeTrees::new(TreeEnd::Gone))
+}
+
+fn service_with(dir: &TempDir, lock: Option<FakeLock>, trees: FakeTrees) -> Service {
     let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
     let sched = Scheduler::new(Budget::for_machine(6, 16 * 1024), Policy::default());
     Service::new(sched, db, Box::new(Alive), Box::new(Unknown), lock.map(|l| Box::new(l) as Box<dyn LockSource>))
         .unwrap()
+        .with_job_trees(Box::new(trees))
 }
 
 fn ask(holder: &str, kind: JobKind, command: &str) -> Request {
@@ -216,4 +250,74 @@ fn a_run_stopped_at_its_cap_is_stored_as_timed_out_and_the_queue_moves_on() {
     let stored = db.list_anvil_slots().unwrap();
     let state_of = |id| stored.iter().find(|sl| sl.id == id).map(|sl| sl.state);
     assert_eq!(state_of(a), Some(SlotState::TimedOut), "the record is kept in hearth.db");
+}
+
+#[test]
+fn a_lock_left_by_an_ended_slot_is_cleared_but_nobody_elses() {
+    let dir = TempDir::new().unwrap();
+    let lock = FakeLock::default();
+    let mut s = service(&dir, Some(lock.clone()));
+    let (a, st, _) = slot_of(s.handle(ask("hearth", JobKind::Test, "cargo test"), t(0)));
+    assert_eq!(st, SlotState::Running);
+    let mine = |id| format!("hearth 2026-12-13T19:00:00+01:00 cargo test, cap 15 {}", super::slot_marker(id));
+
+    // hearth run --build-lock wrote its line, then stopped at its cap without clearing it.
+    lock.set(Some(&mine(a)));
+    s.tick(t(1));
+    assert_eq!(s.scheduler().summary().in_use.running, 2, "the lock is held as well while it exists");
+    s.handle(Request::TimedOut { id: a }, t(30));
+    assert_eq!(lock.read(), None, "serve cleared the slot's own line");
+    s.tick(t(31));
+    assert_eq!(s.scheduler().summary().in_use.running, 0, "and the hold went with it");
+
+    // A slot whose lease lapses clears its line too; someone else's line is never touched.
+    let (b, _, _) = slot_of(s.handle(ask("hearth", JobKind::Test, "cargo test"), t(40)));
+    lock.set(Some(&mine(b)));
+    s.tick(t(41));
+    s.tick(t(41 + 200));
+    assert_eq!(lock.read(), None, "the lapsed slot's line is cleared");
+    let theirs = "lore-hub 2026-12-13T19:10:00+01:00 pcboard build, cap 15";
+    lock.set(Some(theirs));
+    let (c, _, _) = slot_of(s.handle(ask("hearth", JobKind::Test, "cargo test"), t(300)));
+    s.handle(Request::Release { id: c, usage: None }, t(301));
+    assert_eq!(lock.read().as_deref(), Some(theirs));
+}
+
+#[test]
+fn a_lapsed_lease_clears_its_lock_only_after_its_process_tree_is_confirmed_gone() {
+    let dir = TempDir::new().unwrap();
+    let lock = FakeLock::default();
+    let trees = FakeTrees::new(TreeEnd::NotConfirmed);
+    let mut s = service_with(&dir, Some(lock.clone()), trees.clone());
+    let line = |id| format!("hearth 2026-12-13T19:30:00+01:00 cargo build, cap 15 {}", super::slot_marker(id));
+
+    // A stalled run: alive, writing no heartbeats, its build still compiling, and its tree cannot be ended.
+    let (a, _, _) = slot_of(s.handle(ask("hearth", JobKind::Build, "cargo build"), t(0)));
+    lock.set(Some(&line(a)));
+    s.tick(t(1));
+    s.tick(t(200));
+    assert_eq!(trees.asked(), vec![a], "serve tried to end the tree first");
+    assert_eq!(lock.read(), Some(line(a)), "not confirmed gone: the lock stays, so nothing starts beside it");
+    let (b, st, _) = slot_of(s.handle(ask("next", JobKind::Build, "cargo build"), t(201)));
+    assert_eq!(st, SlotState::Queued, "the next build waits behind the kept lock");
+
+    // Master clears the kept lock by hand. The next stalled run's tree is confirmed gone: its line goes.
+    s.handle(Request::Release { id: b, usage: None }, t(202));
+    lock.set(None);
+    s.tick(t(203));
+    trees.answer(TreeEnd::Gone);
+    let (c, st, _) = slot_of(s.handle(ask("hearth", JobKind::Build, "cargo build"), t(204)));
+    assert_eq!(st, SlotState::Running);
+    lock.set(Some(&line(c)));
+    s.tick(t(205));
+    s.tick(t(205 + 200));
+    assert_eq!(trees.asked(), vec![a, c]);
+    assert_eq!(lock.read(), None, "confirmed gone: its own line is cleared");
+
+    let other = "lore-hub 2026-12-13T19:40:00+01:00 pcboard build, cap 15";
+    lock.set(Some(other));
+    s.tick(t(406));
+    s.tick(t(406 + 200));
+    assert_eq!(trees.asked(), vec![a, c], "a line serve did not write never makes it end anything");
+    assert_eq!(lock.read().as_deref(), Some(other));
 }

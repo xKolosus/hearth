@@ -1,14 +1,21 @@
-//! Reading another tool's lock file as a held slot. The file's one line is "<holder> <ISO time> <what>", where
-//! <what> may say "cap N" for a length in minutes. Read only: Anvil never writes or removes it.
+//! Reading the shared lock file as a held slot. The file's one line is "<holder> <ISO time> <what>", where <what>
+//! may say "cap N" for a length in minutes. Serve only reads it, except to clear a line its own slot wrote (see
+//! `build_lock`) when that slot ends without clearing it.
 
-use crate::anvil::{JobKind, SlotRequest, Weight};
-use chrono::{DateTime, Utc};
+use crate::anvil::{JobKind, SlotId, SlotRequest, Weight};
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use std::path::PathBuf;
 
 /// Where the lock's text comes from: a file for serve, a fake in tests.
 pub trait LockSource: Send {
     /// The lock's text, or `None` when nobody holds it.
     fn read(&self) -> Option<String>;
+    /// Whether the lock's line is slot `id`'s (written by `hearth run --build-lock`).
+    fn held_by_slot(&self, id: SlotId) -> bool {
+        self.read().is_some_and(|t| t.trim().ends_with(&super::build_lock::slot_marker(id)))
+    }
+    /// Clears the lock if its line is slot `id`'s. Serve calls it only once the slot's process tree is gone.
+    fn remove_if_slot(&self, _id: SlotId) {}
 }
 
 pub struct LockFile(pub PathBuf);
@@ -16,6 +23,9 @@ pub struct LockFile(pub PathBuf);
 impl LockSource for LockFile {
     fn read(&self) -> Option<String> {
         std::fs::read_to_string(&self.0).ok()
+    }
+    fn remove_if_slot(&self, id: SlotId) {
+        super::build_lock::remove_if_slot(&self.0, id);
     }
 }
 
@@ -25,11 +35,18 @@ pub fn parse_lock_line(line: &str) -> (SlotRequest, Option<DateTime<Utc>>) {
     let mut words = line.split_whitespace();
     let holder = words.next().unwrap_or("someone").to_string();
     let rest: Vec<&str> = words.collect();
-    let since = rest
-        .first()
-        .and_then(|w| DateTime::parse_from_rfc3339(w).ok())
-        .map(|d| d.with_timezone(&Utc));
-    let what = if since.is_some() { rest[1..].join(" ") } else { rest.join(" ") };
+    // The time is ISO ("2026-12-13T19:03:28+01:00", one word) or local "2026-12-13 19:03:28" (two words).
+    let iso = rest.first().and_then(|w| DateTime::parse_from_rfc3339(w).ok()).map(|d| d.with_timezone(&Utc));
+    let local = || {
+        let pair = format!("{} {}", rest.first()?, rest.get(1)?);
+        let naive = NaiveDateTime::parse_from_str(&pair, "%Y-%m-%d %H:%M:%S").ok()?;
+        Local.from_local_datetime(&naive).earliest().map(|d| d.with_timezone(&Utc))
+    };
+    let (since, time_words) = match iso {
+        Some(t) => (Some(t), 1),
+        None => local().map_or((None, 0), |t| (Some(t), 2)),
+    };
+    let what = rest[time_words..].join(" ");
     let cap_minutes = what
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -63,6 +80,15 @@ mod tests {
         assert_eq!(r.expected_secs, Some(900));
         assert!(r.weight.exclusive);
         assert_eq!(since, Some(Utc.with_ymd_and_hms(2026, 12, 13, 15, 46, 23).unwrap()));
+    }
+
+    #[test]
+    fn a_local_date_and_time_with_a_space_is_read_as_the_time() {
+        let (r, since) = parse_lock_line("parrots-ui 2026-12-13 19:03:28");
+        let local = Local.with_ymd_and_hms(2026, 12, 13, 19, 3, 28).unwrap().with_timezone(&Utc);
+        assert_eq!((since, r.command.as_str()), (Some(local), ""));
+        let (r, since) = parse_lock_line("props 2026-12-13 19:03:28 cargo test, cap 5");
+        assert_eq!((since.is_some(), r.command.as_str(), r.expected_secs), (true, "cargo test, cap 5", Some(300)));
     }
 
     #[test]

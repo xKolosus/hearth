@@ -1168,6 +1168,17 @@ mod tests {
             Cli::try_parse_from(["hearth", "run", "--max-minutes", "0", "--", "cargo", "build"]).is_err(),
             "a zero cap is refused"
         );
+        assert!(
+            Cli::try_parse_from(["hearth", "run", "--build-lock", "--", "cargo", "build"]).is_err(),
+            "the lock is only held with a cap"
+        );
+        match Cli::try_parse_from(["hearth", "run", "--build-lock", "--max-minutes", "15", "--", "cargo", "build"])
+            .unwrap()
+            .command
+        {
+            Some(Cmd::Run(a)) => assert!(a.build_lock && a.max_minutes == Some(15)),
+            other => panic!("unexpected {other:?}"),
+        }
         assert!(matches!(
             Cli::try_parse_from(["hearth", "wait", "12", "--done"]).unwrap().command,
             Some(Cmd::Wait { id: 12, done: true })

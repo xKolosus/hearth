@@ -75,6 +75,12 @@ mod imp {
     const JOB_OBJECT_BASIC_AND_IO_ACCOUNTING: i32 = 8;
     const JOB_OBJECT_EXTENDED_LIMIT: i32 = 9;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_QUERY: u32 = 0x0004;
+    const JOB_OBJECT_TERMINATE: u32 = 0x0008;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -89,6 +95,7 @@ mod imp {
         ) -> i32;
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+        fn OpenJobObjectW(access: u32, inherit: i32, name: *const u16) -> *mut c_void;
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
@@ -101,8 +108,28 @@ mod imp {
 
     impl JobMeter {
         pub fn new() -> Result<Self, String> {
-            // SAFETY: an unnamed job with default security; the handle is checked and owned by the meter.
-            let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+            Self::create(None)
+        }
+
+        /// A job other processes can open by `name` (see [`JobMeter::open`]), e.g. serve ending a stalled run.
+        pub fn named(name: &str) -> Result<Self, String> {
+            Self::create(Some(name))
+        }
+
+        /// Opens an existing named job to query and end it; `None` if no such job exists.
+        pub fn open(name: &str) -> Option<Self> {
+            let name = wide(name);
+            // SAFETY: `name` is NUL-terminated and outlives the call; the handle is checked and owned.
+            let handle = unsafe { OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, name.as_ptr()) };
+            (!handle.is_null()).then_some(JobMeter { handle })
+        }
+
+        fn create(name: Option<&str>) -> Result<Self, String> {
+            let name = name.map(wide);
+            let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
+            // SAFETY: default security; `name_ptr` is null or NUL-terminated and outlives the call; the handle is
+            // checked and owned by the meter.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), name_ptr) };
             if handle.is_null() {
                 return Err("CreateJobObjectW failed".into());
             }
@@ -141,6 +168,22 @@ mod imp {
                 Err("TerminateJobObject failed".into())
             } else {
                 Ok(())
+            }
+        }
+
+        /// Ends every process in the job and waits up to `within` until none is left. True only when the job is
+        /// confirmed empty.
+        pub fn end_and_confirm(&self, within: std::time::Duration) -> bool {
+            let _ = self.terminate(1);
+            let deadline = std::time::Instant::now() + within;
+            loop {
+                if self.active_processes() == Some(0) {
+                    return true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
 
@@ -211,6 +254,15 @@ mod imp {
     impl JobMeter {
         pub fn new() -> Result<Self, String> {
             Ok(JobMeter)
+        }
+        pub fn named(_name: &str) -> Result<Self, String> {
+            Ok(JobMeter)
+        }
+        pub fn open(_name: &str) -> Option<Self> {
+            None
+        }
+        pub fn end_and_confirm(&self, _within: std::time::Duration) -> bool {
+            false
         }
         pub fn assign(&self, _child: &std::process::Child) -> Result<(), String> {
             Ok(())
