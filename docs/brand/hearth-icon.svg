@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Brushed titanium-steel bevel rim catching top-left light -->
+    <linearGradient id="tile-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5B6474"/>
+      <stop offset="100%" stop-color="#262B35"/>
+    </linearGradient>
+
+    <!-- Deep obsidian interior surface -->
+    <linearGradient id="tile-obsidian" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#14171E"/>
+      <stop offset="100%" stop-color="#0A0C10"/>
+    </linearGradient>
+
+    <!-- Soft warm radial hearth glow behind the ember crossbar -->
+    <radialGradient id="ambient-ember" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#E86F24" stop-opacity="0.42"/>
+      <stop offset="48%" stop-color="#E86F24" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0A0C10" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Forged steel crossbar housing -->
+    <linearGradient id="crossbar-housing" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#383E4B"/>
+      <stop offset="50%" stop-color="#55392B"/>
+      <stop offset="100%" stop-color="#383E4B"/>
+    </linearGradient>
+
+    <!-- Beveled dark-titanium pillar facets (lit left facet / shaded right facet) -->
+    <linearGradient id="pillar-lit" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#96A0B2"/>
+      <stop offset="100%" stop-color="#677082"/>
+    </linearGradient>
+    <linearGradient id="pillar-shade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5A6374"/>
+      <stop offset="100%" stop-color="#363C48"/>
+    </linearGradient>
+
+    <!-- Warm molten bounce on inner pillar edges facing the crossbar -->
+    <radialGradient id="pillar-bounce" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#FF8630" stop-opacity="0.55"/>
+      <stop offset="55%" stop-color="#FF8630" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FF8630" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Molten ember crossbar slit (#FF7A2F -> #FFD08A -> #FFE7B8 core) -->
+    <linearGradient id="ember-slit-base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#C84E18"/>
+      <stop offset="26%" stop-color="#FF7A2F"/>
+      <stop offset="50%" stop-color="#FFD08A"/>
+      <stop offset="74%" stop-color="#FF7A2F"/>
+      <stop offset="100%" stop-color="#C84E18"/>
+    </linearGradient>
+    <radialGradient id="ember-slit-core" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#FFE7B8" stop-opacity="1"/>
+      <stop offset="48%" stop-color="#FFD08A" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#FF7A2F" stop-opacity="0"/>
+    </radialGradient>
+
+    <clipPath id="inner-tile-clip">
+      <polygon points="94.72,43.52 417.28,43.52 468.48,94.72 468.48,417.28 417.28,468.48 94.72,468.48 43.52,417.28 43.52,94.72"/>
+    </clipPath>
+    <clipPath id="left-pillar-clip">
+      <polygon points="107.52,102.4 209.92,102.4 194.56,128 194.56,384 209.92,409.6 107.52,409.6 122.88,384 122.88,128"/>
+    </clipPath>
+    <clipPath id="right-pillar-clip">
+      <polygon points="302.08,102.4 404.48,102.4 389.12,128 389.12,384 404.48,409.6 302.08,409.6 317.44,384 317.44,128"/>
+    </clipPath>
+    <clipPath id="ember-slit-clip">
+      <rect x="174.08" y="235.52" width="163.84" height="40.96"/>
+    </clipPath>
+  </defs>
+
+  <!-- Crisp chamfered dark-titanium outer tile -->
+  <polygon
+    points="81.92,20.48 430.08,20.48 491.52,81.92 491.52,430.08 430.08,491.52 81.92,491.52 20.48,430.08 20.48,81.92"
+    fill="url(#tile-rim)"/>
+
+  <!-- Recessed chamfered dark obsidian tile -->
+  <polygon
+    points="94.72,43.52 417.28,43.52 468.48,94.72 468.48,417.28 417.28,468.48 94.72,468.48 43.52,417.28 43.52,94.72"
+    fill="url(#tile-obsidian)"/>
+
+  <!-- Ambient warm ember glow behind crossbar -->
+  <g clip-path="url(#inner-tile-clip)">
+    <ellipse cx="256" cy="256" rx="133.12" ry="112.64" fill="url(#ambient-ember)"/>
+  </g>
+
+  <!-- Forged steel crossbar housing -->
+  <rect x="179.2" y="217.6" width="153.6" height="76.8" fill="url(#crossbar-housing)"/>
+
+  <!-- Left beveled dark-titanium H pillar with flared forged serifs -->
+  <g clip-path="url(#left-pillar-clip)">
+    <rect x="107.52" y="102.4" width="46.08" height="307.2" fill="url(#pillar-lit)"/>
+    <rect x="153.6" y="102.4" width="56.32" height="307.2" fill="url(#pillar-shade)"/>
+    <ellipse cx="194.56" cy="256" rx="40.96" ry="92.16" fill="url(#pillar-bounce)"/>
+  </g>
+
+  <!-- Right beveled dark-titanium H pillar with flared forged serifs -->
+  <g clip-path="url(#right-pillar-clip)">
+    <rect x="302.08" y="102.4" width="46.08" height="307.2" fill="url(#pillar-lit)"/>
+    <rect x="348.16" y="102.4" width="56.32" height="307.2" fill="url(#pillar-shade)"/>
+    <ellipse cx="317.44" cy="256" rx="40.96" ry="92.16" fill="url(#pillar-bounce)"/>
+  </g>
+
+  <!-- Glowing molten ember crossbar slit (#FF7A2F -> #FFD08A -> #FFE7B8) -->
+  <g clip-path="url(#ember-slit-clip)">
+    <rect x="174.08" y="235.52" width="163.84" height="40.96" fill="url(#ember-slit-base)"/>
+    <ellipse cx="256" cy="256" rx="81.92" ry="15.36" fill="url(#ember-slit-core)"/>
+  </g>
+</svg>

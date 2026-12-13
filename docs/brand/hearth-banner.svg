@@ -1,0 +1,216 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320">
+  <defs>
+    <!-- Calm Obsidian Monochrome canvas (#090A0D) -->
+    <linearGradient id="bg-canvas" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0B0C0F"/>
+      <stop offset="50%" stop-color="#090A0D"/>
+      <stop offset="100%" stop-color="#07080B"/>
+    </linearGradient>
+
+    <!-- Subtle architectural 1px hairline grid (32px pitch, #1F2532) -->
+    <pattern id="obsidian-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1F2532" stroke-width="1" stroke-opacity="0.34"/>
+    </pattern>
+
+    <!-- Restrained warm ember ambient halo strictly behind the Forged H-Gate -->
+    <radialGradient id="banner-ember-halo" cx="0.1375" cy="0.50" r="0.22">
+      <stop offset="0%" stop-color="#E87A30" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#E87A30" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#090A0D" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Forged H-Gate emblem gradients -->
+    <linearGradient id="tile-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5B6474"/>
+      <stop offset="100%" stop-color="#262B35"/>
+    </linearGradient>
+    <linearGradient id="tile-obsidian" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#14171E"/>
+      <stop offset="100%" stop-color="#0A0C10"/>
+    </linearGradient>
+    <radialGradient id="ambient-ember" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#E86F24" stop-opacity="0.42"/>
+      <stop offset="48%" stop-color="#E86F24" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0A0C10" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="crossbar-housing" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#383E4B"/>
+      <stop offset="50%" stop-color="#55392B"/>
+      <stop offset="100%" stop-color="#383E4B"/>
+    </linearGradient>
+    <linearGradient id="pillar-lit" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#96A0B2"/>
+      <stop offset="100%" stop-color="#677082"/>
+    </linearGradient>
+    <linearGradient id="pillar-shade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5A6374"/>
+      <stop offset="100%" stop-color="#363C48"/>
+    </linearGradient>
+    <radialGradient id="pillar-bounce" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#FF8630" stop-opacity="0.55"/>
+      <stop offset="55%" stop-color="#FF8630" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FF8630" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ember-slit-base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#C84E18"/>
+      <stop offset="26%" stop-color="#FF7A2F"/>
+      <stop offset="50%" stop-color="#FFD08A"/>
+      <stop offset="74%" stop-color="#FF7A2F"/>
+      <stop offset="100%" stop-color="#C84E18"/>
+    </linearGradient>
+    <radialGradient id="ember-slit-core" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#FFE7B8" stop-opacity="1"/>
+      <stop offset="48%" stop-color="#FFD08A" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#FF7A2F" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Official Google Antigravity 4-color spectral sweep -->
+    <linearGradient id="ag-spectral" x1="18" y1="86" x2="94" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00B95C"/>
+      <stop offset="28%" stop-color="#FBBC04"/>
+      <stop offset="56%" stop-color="#FC413D"/>
+      <stop offset="82%" stop-color="#3186FF"/>
+      <stop offset="100%" stop-color="#529BFF"/>
+    </linearGradient>
+
+    <clipPath id="b-inner-tile-clip">
+      <polygon points="94.72,43.52 417.28,43.52 468.48,94.72 468.48,417.28 417.28,468.48 94.72,468.48 43.52,417.28 43.52,94.72"/>
+    </clipPath>
+    <clipPath id="b-left-pillar-clip">
+      <polygon points="107.52,102.4 209.92,102.4 194.56,128 194.56,384 209.92,409.6 107.52,409.6 122.88,384 122.88,128"/>
+    </clipPath>
+    <clipPath id="b-right-pillar-clip">
+      <polygon points="302.08,102.4 404.48,102.4 389.12,128 389.12,384 404.48,409.6 302.08,409.6 317.44,384 317.44,128"/>
+    </clipPath>
+    <clipPath id="b-ember-slit-clip">
+      <rect x="174.08" y="235.52" width="163.84" height="40.96"/>
+    </clipPath>
+  </defs>
+
+  <!-- Base obsidian surface (#090A0D) -->
+  <rect x="0" y="0" width="1280" height="320" fill="url(#bg-canvas)"/>
+
+  <!-- Subtle architectural hairline grid -->
+  <rect x="0" y="0" width="1280" height="320" fill="url(#obsidian-grid)"/>
+
+  <!-- Restrained warm ember glow behind the Forged H-Gate -->
+  <rect x="0" y="0" width="1280" height="320" fill="url(#banner-ember-halo)"/>
+
+  <!-- Outer 1px obsidian hairline frame -->
+  <rect x="0.5" y="0.5" width="1279" height="319" fill="none" stroke="#1F2532" stroke-width="1"/>
+
+  <!-- Subtle 2px top ember index over emblem chamber -->
+  <rect x="0" y="0" width="304" height="2" fill="#E87A30"/>
+
+  <!-- Minimal corner precision ticks -->
+  <path d="M 24 40 L 24 24 L 40 24" fill="none" stroke="#363E4F" stroke-width="1"/>
+  <path d="M 1256 40 L 1256 24 L 1240 24" fill="none" stroke="#363E4F" stroke-width="1"/>
+  <path d="M 24 280 L 24 296 L 40 296" fill="none" stroke="#363E4F" stroke-width="1"/>
+  <path d="M 1256 280 L 1256 296 L 1240 296" fill="none" stroke="#363E4F" stroke-width="1"/>
+
+  <!-- 1px vertical hairline seam between emblem chamber and editorial wordmark -->
+  <line x1="304" y1="48" x2="304" y2="272" stroke="#1F2532" stroke-width="1"/>
+  <rect x="303" y="142" width="2" height="36" fill="#E87A30"/>
+
+  <!-- Forged H-Gate emblem on the left (184x184 centered at 176,160) -->
+  <g transform="translate(84, 68) scale(0.359375)">
+    <polygon
+      points="81.92,20.48 430.08,20.48 491.52,81.92 491.52,430.08 430.08,491.52 81.92,491.52 20.48,430.08 20.48,81.92"
+      fill="url(#tile-rim)"/>
+    <polygon
+      points="94.72,43.52 417.28,43.52 468.48,94.72 468.48,417.28 417.28,468.48 94.72,468.48 43.52,417.28 43.52,94.72"
+      fill="url(#tile-obsidian)"/>
+    <g clip-path="url(#b-inner-tile-clip)">
+      <ellipse cx="256" cy="256" rx="133.12" ry="112.64" fill="url(#ambient-ember)"/>
+    </g>
+    <rect x="179.2" y="217.6" width="153.6" height="76.8" fill="url(#crossbar-housing)"/>
+    <g clip-path="url(#b-left-pillar-clip)">
+      <rect x="107.52" y="102.4" width="46.08" height="307.2" fill="url(#pillar-lit)"/>
+      <rect x="153.6" y="102.4" width="56.32" height="307.2" fill="url(#pillar-shade)"/>
+      <ellipse cx="194.56" cy="256" rx="40.96" ry="92.16" fill="url(#pillar-bounce)"/>
+    </g>
+    <g clip-path="url(#b-right-pillar-clip)">
+      <rect x="302.08" y="102.4" width="46.08" height="307.2" fill="url(#pillar-lit)"/>
+      <rect x="348.16" y="102.4" width="56.32" height="307.2" fill="url(#pillar-shade)"/>
+      <ellipse cx="317.44" cy="256" rx="40.96" ry="92.16" fill="url(#pillar-bounce)"/>
+    </g>
+    <g clip-path="url(#b-ember-slit-clip)">
+      <rect x="174.08" y="235.52" width="163.84" height="40.96" fill="url(#ember-slit-base)"/>
+      <ellipse cx="256" cy="256" rx="81.92" ry="15.36" fill="url(#ember-slit-core)"/>
+    </g>
+  </g>
+
+  <!-- Editorial Wordmark & Subtitle Block -->
+  <g transform="translate(352, 0)">
+    <!-- Eyebrow steel spec tag -->
+    <rect x="0" y="72" width="22" height="2" fill="#E87A30"/>
+    <text x="32" y="77"
+      font-family="'Figtree', 'Segoe UI', 'Inter', system-ui, sans-serif"
+      font-size="11.5"
+      font-weight="600"
+      letter-spacing="3.2"
+      fill="#848FA6">NATIVE RUST COMMAND DECK · HYPERPANE + RATATUI</text>
+
+    <!-- Crisp geometric HEARTH wordmark -->
+    <text x="-3" y="164"
+      font-family="'Figtree', 'Segoe UI', 'Inter', system-ui, sans-serif"
+      font-size="82"
+      font-weight="700"
+      letter-spacing="16"
+      fill="#F3F6FC">HEARTH</text>
+
+    <!-- Calm 1px obsidian hairline rule with restrained ember lead-in -->
+    <rect x="0" y="186" width="96" height="2" fill="#E87A30"/>
+    <rect x="104" y="186.5" width="748" height="1" fill="#1F2532"/>
+
+    <!-- Subtitle -->
+    <text x="0" y="218"
+      font-family="'Figtree', 'Segoe UI', 'Inter', system-ui, sans-serif"
+      font-size="15"
+      font-weight="500"
+      letter-spacing="2.2"
+      fill="#CDD5E3">DUAL-PROVIDER WORKSPACE · GOOGLE ANTIGRAVITY + ANTHROPIC CLAUDE</text>
+
+    <!-- Zero-box hairline telemetry strip with official provider marks -->
+    <g transform="translate(0, 248)">
+      <!-- Official Google Antigravity arch -->
+      <g transform="translate(-2, -14) scale(0.185)">
+        <path d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z"
+          fill="url(#ag-spectral)"/>
+      </g>
+      <text x="26" y="1"
+        font-family="'Figtree', 'Segoe UI', system-ui, sans-serif"
+        font-size="11.5"
+        font-weight="600"
+        letter-spacing="1.6"
+        fill="#CDD5E3">GOOGLE ANTIGRAVITY</text>
+
+      <!-- 1px hairline divider -->
+      <line x1="214" y1="-12" x2="214" y2="5" stroke="#1F2532" stroke-width="1"/>
+
+      <!-- Official Anthropic Claude starburst -->
+      <g transform="translate(232, -11) scale(0.625)">
+        <path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"
+          fill="#D97757"/>
+      </g>
+      <text x="256" y="1"
+        font-family="'Figtree', 'Segoe UI', system-ui, sans-serif"
+        font-size="11.5"
+        font-weight="600"
+        letter-spacing="1.6"
+        fill="#CDD5E3">ANTHROPIC CLAUDE</text>
+
+      <!-- 1px hairline divider -->
+      <line x1="428" y1="-12" x2="428" y2="5" stroke="#1F2532" stroke-width="1"/>
+
+      <!-- Zero-token observation status -->
+      <circle cx="448" cy="-3.5" r="3.5" fill="#36D98B"/>
+      <text x="462" y="1"
+        font-family="'Figtree', 'Segoe UI', system-ui, sans-serif"
+        font-size="11.5"
+        font-weight="600"
+        letter-spacing="1.6"
+        fill="#848FA6">0-TOKEN OBSERVATION</text>
+    </g>
+  </g>
+</svg>

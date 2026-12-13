@@ -1,0 +1,13 @@
+mod app;
+mod cli;
+mod state;
+mod view;
+
+use clap::Parser;
+
+fn main() {
+    if let Err(e) = cli::execute(cli::Cli::parse()) {
+        eprintln!("hearth: {e}");
+        std::process::exit(1);
+    }
+}

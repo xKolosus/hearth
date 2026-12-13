@@ -1,0 +1,585 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Google,
+    Anthropic,
+}
+
+impl Provider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Provider::Google => "Google (Antigravity)",
+            Provider::Anthropic => "Anthropic (Claude)",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        self.label()
+    }
+
+    pub fn short(self) -> &'static str {
+        match self {
+            Provider::Google => "GOOGLE",
+            Provider::Anthropic => "ANTHROPIC",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Provider::Google => "AGY",
+            Provider::Anthropic => "CLAUDE",
+        }
+    }
+
+    pub fn cli_name(self) -> &'static str {
+        match self {
+            Provider::Google => "agy",
+            Provider::Anthropic => "claude",
+        }
+    }
+
+    pub fn cli_label(self) -> &'static str {
+        match self {
+            Provider::Google => "Google (agy)",
+            Provider::Anthropic => "Anthropic (Claude)",
+        }
+    }
+
+    pub fn other(self) -> Provider {
+        match self {
+            Provider::Google => Provider::Anthropic,
+            Provider::Anthropic => Provider::Google,
+        }
+    }
+}
+
+impl fmt::Display for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.short())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
+pub enum SessionStatus {
+    Answering,
+    ToolUse(String),
+    Waiting,
+    Idle,
+    Error(String),
+}
+
+impl SessionStatus {
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self,
+            SessionStatus::Answering | SessionStatus::ToolUse(_) | SessionStatus::Waiting
+        )
+    }
+
+    pub fn badge(&self) -> String {
+        match self {
+            SessionStatus::Answering => "ANSWERING".to_string(),
+            SessionStatus::ToolUse(t) => format!("TOOL:{t}"),
+            SessionStatus::Waiting => "WAITING".to_string(),
+            SessionStatus::Idle => "IDLE".to_string(),
+            SessionStatus::Error(_) => "ERROR".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub input: u64,
+    pub output: u64,
+    pub thinking: u64,
+    pub cache_read: u64,
+    pub cache_creation: u64,
+}
+
+impl TokenUsage {
+    pub fn total(&self) -> u64 {
+        self.input + self.output + self.thinking + self.cache_read + self.cache_creation
+    }
+
+    pub fn effective_total(&self) -> u64 {
+        self.total()
+    }
+
+    pub fn add(&mut self, other: TokenUsage) {
+        self.input = self.input.saturating_add(other.input);
+        self.output = self.output.saturating_add(other.output);
+        self.thinking = self.thinking.saturating_add(other.thinking);
+        self.cache_read = self.cache_read.saturating_add(other.cache_read);
+        self.cache_creation = self.cache_creation.saturating_add(other.cache_creation);
+    }
+}
+
+pub fn format_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+pub fn format_duration(secs: f64) -> String {
+    if secs < 0.0 {
+        return "0s".to_string();
+    }
+    let total = secs.round() as u64;
+    if total < 60 {
+        if secs < 10.0 && secs > 0.0 {
+            format!("{secs:.1}s")
+        } else {
+            format!("{total}s")
+        }
+    } else if total < 3600 {
+        format!("{}m {:02}s", total / 60, total % 60)
+    } else {
+        format!("{}h {:02}m", total / 3600, (total % 3600) / 60)
+    }
+}
+
+pub fn format_ago(ts: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    let Some(t) = ts else {
+        return "-".to_string();
+    };
+    let secs = (now - t).num_seconds().max(0) as u64;
+    if secs < 60 {
+        format!("{secs}s ago")
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86400)
+    }
+}
+
+pub fn format_until(ts: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    let Some(t) = ts else {
+        return "-".to_string();
+    };
+    let secs = (t - now).num_seconds();
+    if secs <= 0 {
+        return "now".to_string();
+    }
+    let u = secs as u64;
+    if u < 3600 {
+        format!("{}m", u / 60)
+    } else if u < 86400 {
+        format!("{}h {}m", u / 3600, (u % 3600) / 60)
+    } else {
+        format!("{}d {}h", u / 86400, (u % 86400) / 3600)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MessagePreview {
+    pub role: String,
+    pub text: String,
+    pub timestamp: Option<DateTime<Utc>>,
+    pub tool_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuestionPrompt {
+    pub question: String,
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub is_multi_select: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionLifecycle {
+    Live,
+    Fresh,
+    Warm,
+    Stale,
+    Archived,
+}
+
+impl SessionLifecycle {
+    pub fn label(self) -> &'static str {
+        match self {
+            SessionLifecycle::Live => "LIVE",
+            SessionLifecycle::Fresh => "ACTIVE",
+            SessionLifecycle::Warm => "RECENT",
+            SessionLifecycle::Stale => "STALE",
+            SessionLifecycle::Archived => "ARCHIVED",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistedQueuedMessage {
+    pub id: i64,
+    pub provider: Provider,
+    pub session_id: Option<String>,
+    pub repo: String,
+    pub cwd: Option<PathBuf>,
+    pub prompt: String,
+    pub attachments: Vec<PathBuf>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub id: String,
+    pub provider: Provider,
+    pub model: String,
+    pub title: String,
+    pub repo: String,
+    pub cwd: Option<PathBuf>,
+    pub branch: Option<String>,
+    pub status: SessionStatus,
+    pub last_role: String,
+    pub last_message: String,
+    pub recent_messages: Vec<MessagePreview>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub last_turn_secs: Option<f64>,
+    pub active_secs: f64,
+    pub turn_count: usize,
+    pub tokens: TokenUsage,
+    pub images: Vec<PathBuf>,
+    pub source_path: Option<PathBuf>,
+    #[serde(default)]
+    pub is_subagent: bool,
+    #[serde(default)]
+    pub pending_questions: Vec<QuestionPrompt>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
+}
+
+/// Prevents Windows GUI apps from flashing a console window when spawning background CLI tools.
+pub fn hide_console_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+impl SessionRecord {
+    pub fn short_id(&self) -> &str {
+        if self.id.len() >= 8 {
+            &self.id[..8]
+        } else {
+            &self.id
+        }
+    }
+
+    /// Classifies a session's lifecycle state across both providers:
+    /// - Explicitly archived (`archived == true`) -> `Archived`
+    /// - Currently active -> `Live`
+    /// - Idle < 24h -> `Fresh`, < 7d -> `Warm`, 7–30d -> `Stale`, >= 30d -> `Archived`
+    pub fn lifecycle(&self, now: DateTime<Utc>) -> SessionLifecycle {
+        if self.archived {
+            return SessionLifecycle::Archived;
+        }
+        if self.status.is_active() {
+            return SessionLifecycle::Live;
+        }
+        let Some(upd) = self.updated_at else {
+            return SessionLifecycle::Stale;
+        };
+        let age_hours = (now - upd).num_hours().max(0);
+        if age_hours < 24 {
+            SessionLifecycle::Fresh
+        } else if age_hours < 24 * 7 {
+            SessionLifecycle::Warm
+        } else if age_hours < 24 * 30 {
+            SessionLifecycle::Stale
+        } else {
+            SessionLifecycle::Archived
+        }
+    }
+
+    pub fn is_stale(&self, now: DateTime<Utc>) -> bool {
+        self.lifecycle(now) == SessionLifecycle::Stale
+    }
+
+    pub fn is_archived_or_old(&self, now: DateTime<Utc>) -> bool {
+        self.lifecycle(now) == SessionLifecycle::Archived
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuotaBucket {
+    pub provider: Provider,
+    pub group: String,
+    pub id: String,
+    pub name: String,
+    pub window: String,
+    pub remaining_fraction: f64,
+    pub reset_time: Option<DateTime<Utc>>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Claim {
+    pub id: String,
+    pub repo: String,
+    pub area: String,
+    pub provider: Provider,
+    pub session_id: Option<String>,
+    pub purpose: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimOverlap {
+    pub repo: String,
+    pub claim_a: String,
+    pub area_a: String,
+    pub provider_a: Provider,
+    pub claim_b: String,
+    pub area_b: String,
+    pub provider_b: Provider,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuildLock {
+    pub holder: String,
+    pub provider: Option<Provider>,
+    pub repo: String,
+    pub command: String,
+    pub pid: u32,
+    pub acquired_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LedgerRun {
+    pub run_id: String,
+    pub timestamp: DateTime<Utc>,
+    pub provider: Provider,
+    pub session_id: String,
+    pub repo: String,
+    pub tag: Option<String>,
+    pub model: String,
+    pub prompt: String,
+    pub response_preview: String,
+    pub status: String,
+    pub duration_secs: f64,
+    pub tokens: TokenUsage,
+    pub images: Vec<PathBuf>,
+    pub handoff_from: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GalleryImage {
+    pub path: PathBuf,
+    pub name: String,
+    pub repo: String,
+    pub provider: Provider,
+    pub session_id: String,
+    pub prompt: String,
+    pub modified_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoGroup {
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub google_sessions: Vec<SessionRecord>,
+    pub anthropic_sessions: Vec<SessionRecord>,
+    pub claims: Vec<Claim>,
+    pub google_tokens: TokenUsage,
+    pub anthropic_tokens: TokenUsage,
+    pub active_google: usize,
+    pub active_anthropic: usize,
+}
+
+impl RepoGroup {
+    pub fn total_sessions(&self) -> usize {
+        self.google_sessions.len() + self.anthropic_sessions.len()
+    }
+
+    pub fn total_tokens(&self) -> u64 {
+        self.google_tokens.total() + self.anthropic_tokens.total()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceSnapshot {
+    pub generated_at: DateTime<Utc>,
+    pub repos: Vec<RepoGroup>,
+    pub all_sessions: Vec<SessionRecord>,
+    pub quota: Vec<QuotaBucket>,
+    pub claims: Vec<Claim>,
+    pub overlaps: Vec<ClaimOverlap>,
+    pub build_lock: Option<BuildLock>,
+    pub ledger_runs: Vec<LedgerRun>,
+    pub gallery: Vec<GalleryImage>,
+}
+
+impl WorkspaceSnapshot {
+    pub fn active_count(&self, provider: Provider) -> usize {
+        self.all_sessions
+            .iter()
+            .filter(|s| s.provider == provider && s.status.is_active())
+            .count()
+    }
+
+    pub fn total_count(&self, provider: Provider) -> usize {
+        self.all_sessions
+            .iter()
+            .filter(|s| s.provider == provider)
+            .count()
+    }
+
+    pub fn total_tokens(&self, provider: Provider) -> TokenUsage {
+        let mut acc = TokenUsage::default();
+        for s in self.all_sessions.iter().filter(|s| s.provider == provider) {
+            acc.add(s.tokens);
+        }
+        acc
+    }
+
+    pub fn find_session(&self, id_or_prefix: &str) -> Option<&SessionRecord> {
+        self.all_sessions
+            .iter()
+            .find(|s| s.id == id_or_prefix || s.id.starts_with(id_or_prefix))
+    }
+}
+
+pub fn safe_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+pub fn truncate_clean(s: &str, max_chars: usize) -> String {
+    let single_line: String = s
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = String::new();
+    for (i, ch) in single_line.chars().enumerate() {
+        if i >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn normalize_model_name(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return "unknown".to_string();
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.contains("nano-banana") || lower.contains("image-generator") {
+        return "Nano Banana".to_string();
+    }
+    if lower.contains("gemini-4-neon-high") {
+        return "Gemini 4 Neon (High)".to_string();
+    }
+    if lower.contains("gemini-4-neon") {
+        return "Gemini 4 Neon".to_string();
+    }
+    if lower.contains("gemini-4-carbon") {
+        return "Gemini 4 Carbon".to_string();
+    }
+    if lower.contains("gemini-4-hydrogen") {
+        return "Gemini 4 Hydrogen".to_string();
+    }
+    if lower.contains("gemini-4-argon") {
+        return "Gemini 4 Argon".to_string();
+    }
+    if let Some(rest) = lower.strip_prefix("claude-") {
+        let parts: Vec<&str> = rest.split('-').collect();
+        if let Some(&family) = parts.first() {
+            let fam = match family {
+                "opus" => "Opus",
+                "sonnet" => "Sonnet",
+                "haiku" => "Haiku",
+                _ => family,
+            };
+            let ver: Vec<&str> = parts[1..]
+                .iter()
+                .copied()
+                .take_while(|p| p.chars().all(|c| c.is_ascii_digit()) && p.len() <= 2)
+                .collect();
+            if !ver.is_empty() {
+                return format!("Claude {fam} {}", ver.join("."));
+            }
+            return format!("Claude {fam}");
+        }
+    }
+    t.to_string()
+}
+
+/// Extract valid-looking image file paths (`.png`, `.jpg`, `.jpeg`, `.webp`) referenced in text or tool args.
+pub fn extract_png_paths(text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Look for Windows drive paths like `C:\...` or `D:/...`, explicitly skipping
+        // URI schemes such as `file:///D:/...` where `e:/` would otherwise look like `E:`.
+        let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        let not_uri_scheme = !(i + 3 < bytes.len() && bytes[i + 2] == b'/' && bytes[i + 3] == b'/');
+        let is_drive = prev_ok
+            && not_uri_scheme
+            && i + 2 < bytes.len()
+            && bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/');
+        if is_drive {
+            let start = i;
+            let mut j = i;
+            while j < bytes.len() {
+                let c = bytes[j];
+                if matches!(c, b'"' | b'\'' | b'\n' | b'\r' | b'<' | b'>' | b'|' | b')' | b']' | b'`' | b',' | b';') {
+                    break;
+                }
+                j += 1;
+            }
+            let candidate = text[start..j].trim().replace("\\\\", "\\");
+            let low = candidate.to_ascii_lowercase();
+            let hit = [".png", ".jpg", ".jpeg", ".webp"]
+                .iter()
+                .filter_map(|ext| low.find(ext).map(|pos| pos + ext.len()))
+                .min();
+            if let Some(end) = hit {
+                let pb = PathBuf::from(&candidate[..end]);
+                if !found.contains(&pb) {
+                    found.push(pb);
+                }
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    found
+}

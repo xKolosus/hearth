@@ -1,0 +1,170 @@
+pub mod agy;
+pub mod claude;
+pub mod config;
+pub mod db;
+pub mod engine;
+pub mod gallery;
+pub mod history;
+pub mod ledger;
+pub mod model;
+pub mod paths;
+pub mod repo;
+pub mod runner;
+pub mod snapshot;
+
+pub use agy::{fetch_agy_usage, parse_agy_usage_json, scan_agy_sessions};
+pub use claude::{compute_claude_usage_buckets, scan_claude_sessions};
+pub use config::{
+    launch_provider_login, probe_diagnostics, register_hearth_mcp_in_agy, DefaultView,
+    HearthConfig, ProviderConfig, ProviderHealth, SystemDiagnostics, TerminalPreference,
+};
+pub use db::{HearthDb, SessionSyncMeta, SessionUserPrefs};
+pub use engine::{
+    fmt_bytes, fmt_duration, fmt_relative, fmt_tokens, fmt_turn_secs, ActiveBuildLock, ActiveClaim,
+    Artifact, DevicePublicId, EncryptedEnvelope, EnginePaths, HandoffRequest, HandshakeInit,
+    HearthEngine, ProvisionedDevice, QuotaEntry, QuotaInfo, RemoteSecurity, RepoSummary,
+    SendOutcome, SendRequest, Session, Snapshot, SnapshotStats, SUITE_NAME,
+};
+pub use gallery::collect_gallery;
+pub use history::{read_history_after, read_history_before, HistoryMessage, HistoryPage};
+pub use ledger::{areas_overlap, detect_overlaps, Ledger};
+pub use model::*;
+pub use paths::HearthPaths;
+pub use repo::{discover_repos, resolve_repo_name, KnownRepo};
+pub use runner::{
+    build_handoff_prompt, execute_run, format_prompt_with_attachments, launch_interactive_terminal,
+    RunEvent, RunRequest,
+};
+pub use snapshot::{build_snapshot, load_fast_snapshot};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn parses_real_agy_usage_json() {
+        let sample = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.93,"reset_time":"2026-12-18T16:10:14Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.66,"reset_time":"2026-12-11T21:10:14Z"}]}]}}}"#;
+        let buckets = parse_agy_usage_json(sample).expect("parse usage");
+        assert_eq!(buckets.len(), 2);
+        assert_eq!(buckets[0].id, "gemini-weekly");
+        assert!((buckets[1].remaining_fraction - 0.66).abs() < 1e-6);
+        assert!(buckets[1].reset_time.is_some());
+    }
+
+    #[test]
+    fn scans_both_providers_groups_by_repo_and_detects_claims_and_gallery() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+
+        // Fake repo under code root
+        let parrots = root.join("code").join("parrots");
+        fs::create_dir_all(parrots.join(".git")).unwrap();
+        let img = parrots.join("p1_tree.png");
+        fs::write(&img, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        // Fake agy transcript
+        let agy_conv = root.join("agy").join("conv-1111-aaaa");
+        let agy_logs = agy_conv.join(".system_generated").join("logs");
+        fs::create_dir_all(&agy_logs).unwrap();
+        let now = Utc::now();
+        let t0 = (now - chrono::Duration::seconds(30)).to_rfc3339();
+        let t1 = (now - chrono::Duration::seconds(5)).to_rfc3339();
+        let img_escaped = img.to_string_lossy().replace('\\', "\\\\");
+        let agy_lines = format!(
+            "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{t0}\",\"content\":\"<USER_REQUEST>\\nGenerate p1_tree for parrots in Moncada\\n</USER_REQUEST>\"}}\n\
+             {{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{t1}\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":1200,\"cache_read_tokens\":400,\"output_tokens\":300,\"content\":\"Saved {img_escaped}\"}}\n"
+        );
+        fs::write(agy_logs.join("transcript.jsonl"), agy_lines).unwrap();
+
+        // Fake claude transcript
+        let claude_proj = root.join("claude").join("D--code-parrots");
+        fs::create_dir_all(&claude_proj).unwrap();
+        let cwd_escaped = parrots.to_string_lossy().replace('\\', "\\\\");
+        let claude_lines = format!(
+            "{{\"type\":\"user\",\"sessionId\":\"cl-9999\",\"cwd\":\"{cwd_escaped}\",\"gitBranch\":\"master\",\"timestamp\":\"{t0}\",\"message\":{{\"role\":\"user\",\"content\":\"Wire foliage wind shader\"}}}}\n\
+             {{\"type\":\"assistant\",\"sessionId\":\"cl-9999\",\"cwd\":\"{cwd_escaped}\",\"gitBranch\":\"master\",\"timestamp\":\"{t1}\",\"message\":{{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"stop_reason\":\"tool_use\",\"content\":[{{\"type\":\"tool_use\",\"name\":\"Edit\"}}],\"usage\":{{\"input_tokens\":5000,\"output_tokens\":800,\"cache_read_input_tokens\":12000}}}}}}\n"
+        );
+        fs::write(claude_proj.join("cl-9999.jsonl"), claude_lines).unwrap();
+
+        let paths = HearthPaths {
+            agy_brain_dir: root.join("agy"),
+            claude_projects_dir: root.join("claude"),
+            hearth_state_dir: root.join("relay"),
+            code_roots: vec![root.join("code")],
+        };
+
+        // Add overlapping claims + build lock
+        let ledger = Ledger::new(paths.clone());
+        let (_, ov1) = ledger
+            .add_claim("parrots", "crates/world", Provider::Anthropic, Some("cl-9999".into()), "foliage")
+            .unwrap();
+        assert!(ov1.is_empty());
+        let (_, ov2) = ledger
+            .add_claim("parrots", "crates/world/src/trees.rs", Provider::Google, Some("conv-1111-aaaa".into()), "trees")
+            .unwrap();
+        assert_eq!(ov2.len(), 1);
+
+        ledger
+            .acquire_build_lock("relay-test", Some(Provider::Anthropic), "parrots", "cargo test", std::process::id())
+            .unwrap();
+
+        let snap = build_snapshot(&paths);
+        assert_eq!(snap.all_sessions.len(), 2);
+        assert_eq!(snap.total_count(Provider::Google), 1);
+        assert_eq!(snap.total_count(Provider::Anthropic), 1);
+        assert_eq!(snap.active_count(Provider::Anthropic), 1); // fresh tool_use
+        assert_eq!(snap.overlaps.len(), 1);
+        assert!(snap.build_lock.is_some());
+        assert_eq!(snap.gallery.len(), 1);
+        assert_eq!(snap.gallery[0].name, "p1_tree.png");
+
+        let parrots_group = snap.repos.iter().find(|r| r.name == "parrots").unwrap();
+        assert_eq!(parrots_group.google_sessions.len(), 1);
+        assert_eq!(parrots_group.anthropic_sessions.len(), 1);
+        assert_eq!(parrots_group.google_tokens.total(), 1900);
+        assert_eq!(parrots_group.anthropic_tokens.total(), 17800);
+
+        // Verify handoff prompt builder carries full Session ID, resume hint, notes, output + PNG path
+        let mut handoff_src = parrots_group.google_sessions[0].clone();
+        handoff_src.notes = "Keep cel shading warm on pine needles".into();
+        let handoff = build_handoff_prompt(&handoff_src, "Use this lookdev ref");
+        assert!(handoff.contains("Google (Antigravity)"));
+        assert!(handoff.contains("Session ID: conv-1111-aaaa"));
+        assert!(handoff.contains("agy -r conv-1111-aaaa"));
+        assert!(handoff.contains("Keep cel shading warm on pine needles"));
+        assert!(handoff.contains("p1_tree.png"));
+        assert!(handoff.contains("Use this lookdev ref"));
+
+        // Verify SQLite fast snapshot + user prefs survive subsequent scans
+        let db = HearthDb::open(&paths).expect("open hearth.db");
+        db.set_session_pinned("conv-1111-aaaa", true).unwrap();
+        db.set_session_notes("conv-1111-aaaa", "Pinned lookdev thread")
+            .unwrap();
+        db.set_session_archived("cl-9999", true).unwrap();
+        drop(db);
+
+        let fast = load_fast_snapshot(&paths).expect("load_fast_snapshot");
+        assert_eq!(fast.all_sessions.len(), 2);
+        let fast_agy = fast.find_session("conv-1111-aaaa").unwrap();
+        assert!(fast_agy.pinned);
+        assert_eq!(fast_agy.notes, "Pinned lookdev thread");
+        assert!(fast.find_session("cl-9999").unwrap().archived);
+
+        let snap2 = build_snapshot(&paths);
+        assert_eq!(snap2.all_sessions[0].id, "conv-1111-aaaa");
+        assert!(snap2.all_sessions[0].pinned);
+        assert_eq!(snap2.all_sessions[0].notes, "Pinned lookdev thread");
+        assert!(snap2.find_session("cl-9999").unwrap().archived);
+    }
+
+    #[test]
+    fn area_overlap_handles_wildcards_and_nested_paths() {
+        assert!(areas_overlap("*", "src/main.rs"));
+        assert!(areas_overlap("crates/hp-3d", "crates/hp-3d/src/sky.rs"));
+        assert!(!areas_overlap("crates/hp-3d", "crates/hp-3d-extra"));
+        assert!(!areas_overlap("crates/hp-2d", "crates/hp-3d"));
+    }
+}

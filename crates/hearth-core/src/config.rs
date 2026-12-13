@@ -1,0 +1,441 @@
+use crate::model::{hide_console_window, Provider};
+use crate::paths::HearthPaths;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalPreference {
+    #[default]
+    Auto,
+    WezTerm,
+    PowerShell,
+}
+
+impl TerminalPreference {
+    pub fn as_index(self) -> usize {
+        match self {
+            TerminalPreference::Auto => 0,
+            TerminalPreference::WezTerm => 1,
+            TerminalPreference::PowerShell => 2,
+        }
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => TerminalPreference::WezTerm,
+            2 => TerminalPreference::PowerShell,
+            _ => TerminalPreference::Auto,
+        }
+    }
+
+    pub fn labels() -> &'static [&'static str] {
+        &["Auto (WezTerm if found)", "WezTerm", "PowerShell"]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DefaultView {
+    #[default]
+    Focus,
+    Fleet,
+}
+
+impl DefaultView {
+    pub fn as_index(self) -> usize {
+        match self {
+            DefaultView::Focus => 0,
+            DefaultView::Fleet => 1,
+        }
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => DefaultView::Fleet,
+            _ => DefaultView::Focus,
+        }
+    }
+
+    pub fn labels() -> &'static [&'static str] {
+        &["Focus (Thread + Inspector)", "Fleet (Side-by-Side Lanes)"]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    pub enabled: bool,
+    pub binary_path: String,
+    pub default_model: String,
+    pub default_effort: String,
+    pub skip_permissions_headless: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HearthConfig {
+    pub google: ProviderConfig,
+    pub anthropic: ProviderConfig,
+    pub code_roots: Vec<String>,
+    pub poll_interval_secs: u64,
+    pub max_sessions_per_provider: usize,
+    pub default_view: DefaultView,
+    pub terminal: TerminalPreference,
+    pub wezterm_path: String,
+    pub auto_refresh_quota_on_startup: bool,
+    pub show_aux_pane_by_default: bool,
+}
+
+impl Default for HearthConfig {
+    fn default() -> Self {
+        let mut default_roots = Vec::new();
+        if Path::new(r"D:\code").exists() {
+            default_roots.push(r"D:\code".to_string());
+        } else if let Ok(cwd) = std::env::current_dir() {
+            if let Some(parent) = cwd.parent() {
+                default_roots.push(parent.to_string_lossy().to_string());
+            } else {
+                default_roots.push(cwd.to_string_lossy().to_string());
+            }
+        }
+
+        Self {
+            google: ProviderConfig {
+                enabled: true,
+                binary_path: if cfg!(windows) {
+                    "agy.exe".to_string()
+                } else {
+                    "agy".to_string()
+                },
+                default_model: "gemini-4-neon-high".to_string(),
+                default_effort: "high".to_string(),
+                skip_permissions_headless: false,
+            },
+            anthropic: ProviderConfig {
+                enabled: true,
+                binary_path: if cfg!(windows) {
+                    "claude.exe".to_string()
+                } else {
+                    "claude".to_string()
+                },
+                default_model: "claude-opus-5-5".to_string(),
+                default_effort: "high".to_string(),
+                skip_permissions_headless: false,
+            },
+            code_roots: default_roots,
+            poll_interval_secs: 3,
+            max_sessions_per_provider: 80,
+            default_view: DefaultView::Focus,
+            terminal: TerminalPreference::Auto,
+            wezterm_path: r"D:\tools\wezterm\wezterm-gui.exe".to_string(),
+            auto_refresh_quota_on_startup: true,
+            show_aux_pane_by_default: true,
+        }
+    }
+}
+
+impl HearthConfig {
+    pub fn config_path(paths: &HearthPaths) -> PathBuf {
+        paths.hearth_state_dir.join("config.json")
+    }
+
+    pub fn load(paths: &HearthPaths) -> Self {
+        let path = Self::config_path(paths);
+        let Ok(raw) = fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        serde_json::from_str::<HearthConfig>(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self, paths: &HearthPaths) -> Result<PathBuf, String> {
+        fs::create_dir_all(&paths.hearth_state_dir)
+            .map_err(|e| format!("create {}: {e}", paths.hearth_state_dir.display()))?;
+        let dest = Self::config_path(paths);
+        let tmp = dest.with_extension("json.tmp");
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        fs::write(&tmp, json).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        fs::rename(&tmp, &dest).map_err(|e| format!("rename {}: {e}", dest.display()))?;
+        Ok(dest)
+    }
+
+    pub fn provider(&self, provider: Provider) -> &ProviderConfig {
+        match provider {
+            Provider::Google => &self.google,
+            Provider::Anthropic => &self.anthropic,
+        }
+    }
+
+    pub fn apply_to_paths(&self, base: &HearthPaths) -> HearthPaths {
+        let mut p = base.clone();
+        let roots: Vec<PathBuf> = self
+            .code_roots
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        if !roots.is_empty() {
+            p.code_roots = roots;
+        }
+        p
+    }
+
+    pub fn poll_ticks_at_500ms(&self) -> u32 {
+        if self.poll_interval_secs == 0 {
+            0 // manual only
+        } else {
+            ((self.poll_interval_secs * 1000) / 500).max(2) as u32
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProviderHealth {
+    pub provider_name: String,
+    pub binary_found: bool,
+    pub resolved_binary: Option<String>,
+    pub version_line: Option<String>,
+    pub data_dir_exists: bool,
+    pub data_dir: PathBuf,
+    pub mcp_registered: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SystemDiagnostics {
+    pub google: ProviderHealth,
+    pub anthropic: ProviderHealth,
+    pub wezterm_found: bool,
+    pub hearth_mcp_bin: Option<PathBuf>,
+    pub config_path: PathBuf,
+    pub config_exists: bool,
+}
+
+/// Zero-token read-only health check for both subscriptions & local tooling.
+pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagnostics {
+    let google_bin = resolve_binary(&cfg.google.binary_path);
+    let claude_bin = resolve_binary(&cfg.anthropic.binary_path);
+
+    let google_ver = google_bin.as_deref().and_then(|b| quick_version(b, &["--version"]));
+    let claude_ver = claude_bin.as_deref().and_then(|b| quick_version(b, &["--version"]));
+    let google_mcp = google_bin
+        .as_deref()
+        .map(|b| check_agy_mcp_registered(b));
+
+    let hearth_mcp_bin = resolve_binary(if cfg!(windows) {
+        "hearth-mcp.exe"
+    } else {
+        "hearth-mcp"
+    })
+    .map(PathBuf::from)
+    .or_else(|| {
+        let p = PathBuf::from(r"D:\tools\hearth\bin\hearth-mcp.exe");
+        p.is_file().then_some(p)
+    });
+
+    let config_path = HearthConfig::config_path(paths);
+    SystemDiagnostics {
+        google: ProviderHealth {
+            provider_name: "Google (Antigravity)".to_string(),
+            binary_found: google_bin.is_some(),
+            resolved_binary: google_bin,
+            version_line: google_ver,
+            data_dir_exists: paths.agy_brain_dir.is_dir(),
+            data_dir: paths.agy_brain_dir.clone(),
+            mcp_registered: google_mcp,
+        },
+        anthropic: ProviderHealth {
+            provider_name: "Anthropic (Claude Code)".to_string(),
+            binary_found: claude_bin.is_some(),
+            resolved_binary: claude_bin,
+            version_line: claude_ver,
+            data_dir_exists: paths.claude_projects_dir.is_dir(),
+            data_dir: paths.claude_projects_dir.clone(),
+            mcp_registered: None,
+        },
+        wezterm_found: Path::new(&cfg.wezterm_path).is_file(),
+        hearth_mcp_bin,
+        config_exists: config_path.is_file(),
+        config_path,
+    }
+}
+
+/// Register `hearth-mcp` into Antigravity (`agy mcp add hearth <bin>`) cleanly via the sanctioned CLI.
+pub fn register_hearth_mcp_in_agy(cfg: &HearthConfig) -> Result<String, String> {
+    let agy_bin = resolve_binary(&cfg.google.binary_path)
+        .ok_or_else(|| format!("Antigravity CLI '{}' not found on PATH", cfg.google.binary_path))?;
+    let mcp_bin = resolve_binary(if cfg!(windows) {
+        "hearth-mcp.exe"
+    } else {
+        "hearth-mcp"
+    })
+    .or_else(|| {
+        let p = PathBuf::from(r"D:\tools\hearth\bin\hearth-mcp.exe");
+        p.is_file().then(|| p.to_string_lossy().to_string())
+    })
+    .ok_or_else(|| "hearth-mcp.exe not found in PATH or D:\\tools\\hearth\\bin".to_string())?;
+
+    let mut cmd = Command::new(&agy_bin);
+    cmd.args(["mcp", "add", "hearth", &mcp_bin]);
+    hide_console_window(&mut cmd);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("failed to run agy mcp add: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("agy mcp add failed: {}", err.trim()));
+    }
+    Ok(format!("Registered hearth-mcp ({mcp_bin}) in Antigravity"))
+}
+
+/// Launch a terminal window to run `agy login` or `claude login` interactively.
+pub fn launch_provider_login(provider: Provider, cfg: &HearthConfig) -> Result<(), String> {
+    let bin = match provider {
+        Provider::Google => cfg.google.binary_path.as_str(),
+        Provider::Anthropic => cfg.anthropic.binary_path.as_str(),
+    };
+    #[cfg(windows)]
+    {
+        let use_wez = matches!(
+            cfg.terminal,
+            TerminalPreference::Auto | TerminalPreference::WezTerm
+        ) && Path::new(&cfg.wezterm_path).is_file();
+        let mut cmd = if use_wez {
+            let mut c = Command::new(&cfg.wezterm_path);
+            c.args(["start", "--", bin, "login"]);
+            c
+        } else {
+            let mut c = Command::new("powershell.exe");
+            c.args(["-NoExit", "-Command", &format!("& '{bin}' login")]);
+            c
+        };
+        cmd.spawn()
+            .map_err(|e| format!("failed to open login terminal: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = bin;
+        Err("interactive login launcher is Windows-only today".into())
+    }
+}
+
+pub fn resolve_binary(spec: &str) -> Option<String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let direct = Path::new(trimmed);
+    if direct.is_file() {
+        return Some(direct.to_string_lossy().to_string());
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(trimmed);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().to_string());
+            }
+            #[cfg(windows)]
+            if !trimmed.to_ascii_lowercase().ends_with(".exe") {
+                let with_exe = dir.join(format!("{trimmed}.exe"));
+                if with_exe.is_file() {
+                    return Some(with_exe.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    // Check common user-local install paths (e.g. `~/.local/bin/claude.exe` when launched
+    // from Windows Explorer without shell profile PATH additions).
+    if let Some(home) = user_home_dir() {
+        let local_bin = home.join(".local").join("bin");
+        let candidate = local_bin.join(trimmed);
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().to_string());
+        }
+        #[cfg(windows)]
+        if !trimmed.to_ascii_lowercase().ends_with(".exe") {
+            let with_exe = local_bin.join(format!("{trimmed}.exe"));
+            if with_exe.is_file() {
+                return Some(with_exe.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn quick_version(bin: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    hide_console_window(&mut cmd);
+    let out = cmd.output().ok()?;
+    let txt = String::from_utf8_lossy(&out.stdout);
+    let first = txt.lines().next().unwrap_or("").trim();
+    if !first.is_empty() {
+        Some(first.to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let efirst = err.lines().next().unwrap_or("").trim();
+        (!efirst.is_empty()).then(|| efirst.to_string())
+    }
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+fn check_agy_mcp_registered(_agy_bin: &str) -> bool {
+    // Pure file-based check of Antigravity's `mcp_config.json` (read-only, zero subprocesses!).
+    // Never invokes `agy mcp list` which can start stdio MCP servers and flash console windows.
+    let Some(home) = user_home_dir() else {
+        return false;
+    };
+    let candidates = [
+        home.join(".gemini").join("antigravity-cli").join("mcp_config.json"),
+        home.join(".gemini").join("antigravity").join("mcp_config.json"),
+    ];
+    for p in candidates {
+        if let Ok(raw) = fs::read_to_string(&p) {
+            if raw.contains("\"hearth\"") && raw.contains("hearth-mcp") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn config_roundtrip_and_path_override() {
+        let tmp = TempDir::new().unwrap();
+        let paths = HearthPaths {
+            agy_brain_dir: tmp.path().join("agy"),
+            claude_projects_dir: tmp.path().join("claude"),
+            hearth_state_dir: tmp.path().join("hearth"),
+            code_roots: vec![tmp.path().join("code")],
+        };
+
+        let mut cfg = HearthConfig::default();
+        cfg.poll_interval_secs = 5;
+        cfg.default_view = DefaultView::Fleet;
+        cfg.google.default_model = "gemini-4-carbon".into();
+        cfg.anthropic.skip_permissions_headless = true;
+        cfg.code_roots = vec![tmp.path().join("custom").to_string_lossy().to_string()];
+
+        cfg.save(&paths).expect("save config");
+        let loaded = HearthConfig::load(&paths);
+        assert_eq!(loaded.poll_interval_secs, 5);
+        assert_eq!(loaded.default_view, DefaultView::Fleet);
+        assert_eq!(loaded.google.default_model, "gemini-4-carbon");
+        assert!(loaded.anthropic.skip_permissions_headless);
+
+        let applied = loaded.apply_to_paths(&paths);
+        assert_eq!(applied.code_roots, vec![tmp.path().join("custom")]);
+    }
+}

@@ -1,0 +1,328 @@
+//! Rich message formatting: extracts clickable `file:///` links, inline image previews,
+//! fenced code blocks, headings, and clean readable prose from agent responses.
+
+use hearth_core::extract_png_paths;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedLink {
+    pub label: String,
+    pub path: PathBuf,
+    pub line: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentBlock {
+    Heading(String),
+    Paragraph(String),
+    Code { lang: String, code: String },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParsedMessage {
+    pub blocks: Vec<ContentBlock>,
+    pub links: Vec<ExtractedLink>,
+    pub images: Vec<PathBuf>,
+}
+
+pub fn parse_rich_message(raw: &str) -> ParsedMessage {
+    let mut out = ParsedMessage::default();
+
+    // 1. Collect image paths referenced anywhere in the message (only existing files on disk
+    // or valid image extensions — UI checks cache/existence safely).
+    for p in extract_png_paths(raw) {
+        if !out.images.contains(&p) {
+            out.images.push(p);
+        }
+    }
+
+    // 2. Walk lines to split fenced code blocks, headings, and paragraphs while cleaning
+    // markdown `[label](file:///...)` links into crisp prose + clickable chips.
+    let mut in_code = false;
+    let mut code_lang = String::new();
+    let mut code_buf = String::new();
+    let mut para_buf = String::new();
+
+    let flush_para = |buf: &mut String, blocks: &mut Vec<ContentBlock>| {
+        let trimmed = buf.trim();
+        if !trimmed.is_empty() {
+            blocks.push(ContentBlock::Paragraph(trimmed.to_string()));
+        }
+        buf.clear();
+    };
+
+    for raw_line in raw.lines() {
+        let trimmed_start = raw_line.trim_start();
+        if let Some(rest) = trimmed_start.strip_prefix("```") {
+            if in_code {
+                in_code = false;
+                let code = code_buf.trim_end().to_string();
+                if !code.is_empty() {
+                    out.blocks.push(ContentBlock::Code {
+                        lang: std::mem::take(&mut code_lang),
+                        code,
+                    });
+                }
+                code_buf.clear();
+            } else {
+                flush_para(&mut para_buf, &mut out.blocks);
+                in_code = true;
+                code_lang = rest.trim().to_string();
+                code_buf.clear();
+            }
+            continue;
+        }
+
+        if in_code {
+            if !code_buf.is_empty() {
+                code_buf.push('\n');
+            }
+            code_buf.push_str(raw_line);
+            continue;
+        }
+
+        if trimmed_start.is_empty() {
+            flush_para(&mut para_buf, &mut out.blocks);
+            continue;
+        }
+
+        // Markdown headings (`# `, `## `, `### `)
+        if let Some(h) = strip_heading_prefix(trimmed_start) {
+            flush_para(&mut para_buf, &mut out.blocks);
+            let cleaned = extract_links_and_clean(h, &mut out.links, &mut out.images);
+            if !cleaned.is_empty() {
+                out.blocks.push(ContentBlock::Heading(cleaned));
+            }
+            continue;
+        }
+
+        let cleaned_line = extract_links_and_clean(raw_line.trim_end(), &mut out.links, &mut out.images);
+        if !para_buf.is_empty() {
+            para_buf.push('\n');
+        }
+        para_buf.push_str(&cleaned_line);
+    }
+
+    if in_code && !code_buf.trim().is_empty() {
+        out.blocks.push(ContentBlock::Code {
+            lang: code_lang,
+            code: code_buf.trim_end().to_string(),
+        });
+    } else {
+        flush_para(&mut para_buf, &mut out.blocks);
+    }
+
+    if out.blocks.is_empty() && !raw.trim().is_empty() {
+        out.blocks.push(ContentBlock::Paragraph(raw.trim().to_string()));
+    }
+
+    out
+}
+
+fn strip_heading_prefix(s: &str) -> Option<&str> {
+    let hashes = s.bytes().take_while(|&b| b == b'#').count();
+    if (1..=4).contains(&hashes) {
+        let rest = &s[hashes..];
+        if let Some(after) = rest.strip_prefix(' ') {
+            return Some(after.trim());
+        }
+    }
+    None
+}
+
+/// Replaces markdown `[label](file:///...)` links and bare `file:///...` URIs with clean readable
+/// labels, recording structured `ExtractedLink` entries (and adding image links to `images`).
+fn extract_links_and_clean(
+    line: &str,
+    links: &mut Vec<ExtractedLink>,
+    images: &mut Vec<PathBuf>,
+) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+
+    // 1. Parse `[label](url)` markdown links
+    while let Some(open_br) = rest.find('[') {
+        let before = &rest[..open_br];
+        let after_br = &rest[open_br + 1..];
+        if let Some(close_br) = after_br.find("](") {
+            let label = &after_br[..close_br];
+            let after_paren = &after_br[close_br + 2..];
+            if let Some(close_paren) = after_paren.find(')') {
+                let target = &after_paren[..close_paren];
+                if let Some((path, line_no)) = parse_file_uri(target) {
+                    out.push_str(before);
+                    let display_label = if label.trim().is_empty() {
+                        path.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file")
+                            .to_string()
+                    } else {
+                        label.trim().to_string()
+                    };
+                    out.push_str(&display_label);
+                    record_link_or_image(display_label, path, line_no, links, images);
+                    rest = &after_paren[close_paren + 1..];
+                    continue;
+                }
+            }
+        }
+        // Not a file:// markdown link: advance past `[`
+        out.push_str(&rest[..open_br + 1]);
+        rest = &rest[open_br + 1..];
+    }
+    out.push_str(rest);
+
+    // 2. Clean any remaining bare `file:///...` tokens
+    let mut final_out = String::with_capacity(out.len());
+    let mut rem = out.as_str();
+    while let Some(pos) = rem.find("file://") {
+        final_out.push_str(&rem[..pos]);
+        let after = &rem[pos..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | ',' | ';'))
+            .unwrap_or(after.len());
+        let token = &after[..end];
+        if let Some((path, line_no)) = parse_file_uri(token) {
+            let label = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+            final_out.push_str(&label);
+            record_link_or_image(label, path, line_no, links, images);
+        } else {
+            final_out.push_str(token);
+        }
+        rem = &after[end..];
+    }
+    final_out.push_str(rem);
+
+    // 3. Light inline markdown cleanup: strip `**` bold markers so prose reads cleanly
+    final_out.replace("**", "")
+}
+
+fn record_link_or_image(
+    label: String,
+    path: PathBuf,
+    line: Option<u32>,
+    links: &mut Vec<ExtractedLink>,
+    images: &mut Vec<PathBuf>,
+) {
+    if is_image_path(&path) && !images.contains(&path) {
+        images.push(path.clone());
+    }
+    if !links.iter().any(|l| l.path == path && l.line == line) {
+        links.push(ExtractedLink { label, path, line });
+    }
+}
+
+fn is_image_path(path: &PathBuf) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("png")
+                || ext.eq_ignore_ascii_case("jpg")
+                || ext.eq_ignore_ascii_case("jpeg")
+                || ext.eq_ignore_ascii_case("webp")
+        })
+}
+
+pub fn parse_file_uri(uri: &str) -> Option<(PathBuf, Option<u32>)> {
+    let trimmed = uri.trim();
+    let rest = trimmed.strip_prefix("file://")?;
+    let (raw_path, fragment) = match rest.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (rest, None),
+    };
+    let line = fragment.and_then(|f| {
+        let digits: String = f
+            .trim_start_matches(['L', 'l'])
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        digits.parse::<u32>().ok()
+    });
+    let decoded = percent_decode(raw_path);
+    // Normalize `///D:/code/file` or `/D:/code/file` -> `D:\code\file` on Windows
+    let stripped = decoded.trim_start_matches('/');
+    let normalized = if stripped.len() >= 2
+        && stripped.as_bytes()[0].is_ascii_alphabetic()
+        && stripped.as_bytes()[1] == b':'
+    {
+        if cfg!(windows) {
+            stripped.replace('/', "\\")
+        } else {
+            stripped.to_string()
+        }
+    } else if decoded.starts_with('/') {
+        decoded
+    } else {
+        stripped.to_string()
+    };
+    if normalized.is_empty() {
+        return None;
+    }
+    Some((PathBuf::from(normalized), line))
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_file_uris_headings_code_blocks_and_images_cleanly() {
+        let raw = concat!(
+            "### Summary\n\n",
+            "Updated [ui.rs](file:///D:/code/hearth/crates/hearth-desktop/src/ui.rs#L42-L88) ",
+            "and rendered [hearth-focus.png](file:///D:/code/hearth/out-v6/hearth-focus.png).\n\n",
+            "```rust\n",
+            "let x = 42;\n",
+            "```\n\n",
+            "Also see file:///D:/code/hearth/Cargo.toml directly."
+        );
+        let parsed = parse_rich_message(raw);
+        assert_eq!(parsed.blocks.len(), 4);
+        assert_eq!(parsed.blocks[0], ContentBlock::Heading("Summary".into()));
+        match &parsed.blocks[1] {
+            ContentBlock::Paragraph(p) => {
+                assert!(p.contains("Updated ui.rs and rendered hearth-focus.png."));
+                assert!(!p.contains("file://"));
+            }
+            other => panic!("expected paragraph, got {other:?}"),
+        }
+        assert_eq!(
+            parsed.blocks[2],
+            ContentBlock::Code {
+                lang: "rust".into(),
+                code: "let x = 42;".into()
+            }
+        );
+        assert_eq!(parsed.links.len(), 3);
+        assert_eq!(parsed.links[0].label, "ui.rs");
+        assert_eq!(parsed.links[0].line, Some(42));
+        assert!(parsed
+            .images
+            .iter()
+            .any(|p| p.to_string_lossy().ends_with("hearth-focus.png")));
+    }
+}

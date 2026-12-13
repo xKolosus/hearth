@@ -1,0 +1,23 @@
+[package]
+name = "hearth-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "hearth"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
+hearth-core = { path = "../hearth-core" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[build-dependencies]
+hearth-icon = { path = "../hearth-icon" }

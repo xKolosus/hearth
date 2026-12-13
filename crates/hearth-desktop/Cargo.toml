@@ -1,0 +1,16 @@
+[package]
+name = "hearth-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+hyperpane = { path = "../../../hyperpane" }
+hearth-core = { path = "../hearth-core" }
+png = "0.18"
+serde_json.workspace = true
+zune-jpeg = "0.4"
+
+[build-dependencies]
+hearth-icon = { path = "../hearth-icon" }

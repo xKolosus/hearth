@@ -1,0 +1,434 @@
+use crate::ledger::Ledger;
+use crate::model::{
+    extract_png_paths, hide_console_window, normalize_model_name, truncate_clean, LedgerRun,
+    Provider, SessionRecord, SessionStatus, TokenUsage,
+};
+use chrono::Utc;
+use serde_json::Value;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+#[derive(Debug, Clone)]
+pub struct RunRequest {
+    pub provider: Provider,
+    pub session_id: Option<String>,
+    pub repo: String,
+    pub cwd: Option<PathBuf>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub tag: Option<String>,
+    pub prompt: String,
+    pub skip_permissions: bool,
+    pub handoff_from: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum RunEvent {
+    Started {
+        provider: Provider,
+        repo: String,
+    },
+    Status(SessionStatus),
+    Delta(String),
+    Tool(String),
+    Finished(LedgerRun),
+    Failed(String),
+}
+
+/// Format a user prompt with optional attached files (images, code, logs, PDFs, etc.)
+/// so both Antigravity (`agy`) and Claude (`claude`) can inspect every attached path.
+pub fn format_prompt_with_attachments(prompt: &str, attachments: &[PathBuf]) -> String {
+    let trimmed = prompt.trim();
+    if attachments.is_empty() {
+        return trimmed.to_string();
+    }
+    let mut out = String::new();
+    out.push_str("[Attached files — inspect these paths directly with your file/image reading tools]\n");
+    for path in attachments {
+        out.push_str(&format!("- {}\n", path.display()));
+    }
+    if !trimmed.is_empty() {
+        out.push('\n');
+        out.push_str(trimmed);
+    }
+    out
+}
+
+/// Build a compact, structured cross-provider handoff prompt carrying the full
+/// session ID, resume command, lifecycle state, user session notes, latest output,
+/// and any generated image paths from one provider to the other.
+pub fn build_handoff_prompt(source: &SessionRecord, user_instruction: &str) -> String {
+    let mut out = String::new();
+    let lifecycle = source.lifecycle(Utc::now()).label();
+    let resume_hint = match source.provider {
+        Provider::Google => format!("agy -r {}", source.id),
+        Provider::Anthropic => format!("claude --resume {}", source.id),
+    };
+    out.push_str(&format!(
+        "[Hearth Handoff from {} ({}) | repo: {} | session: {} | state: {}]\n",
+        source.provider.label(),
+        source.model,
+        source.repo,
+        source.short_id(),
+        lifecycle,
+    ));
+    out.push_str(&format!("Session ID: {} (resume: `{}`)\n", source.id, resume_hint));
+    if let Some(br) = &source.branch {
+        out.push_str(&format!("Branch: {br}\n"));
+    }
+    if !source.notes.trim().is_empty() {
+        out.push_str("\nSession notes:\n");
+        out.push_str(source.notes.trim());
+        out.push('\n');
+    }
+    if !source.last_message.is_empty() {
+        out.push_str("\nLatest output from source session:\n");
+        out.push_str(&source.last_message);
+        out.push('\n');
+    }
+    if !source.images.is_empty() {
+        out.push_str("\nReferenced / generated image files:\n");
+        for img in source.images.iter().take(6) {
+            out.push_str(&format!("- {}\n", img.display()));
+        }
+    }
+    out.push_str("\nTask for you:\n");
+    out.push_str(user_instruction.trim());
+    out
+}
+
+/// Execute a prompt against `agy` (Google) or `claude` (Anthropic) using their
+/// official non-interactive `stream-json` interfaces, emitting live `RunEvent`s
+/// and recording exact timing + token usage into `Ledger`.
+pub fn execute_run(
+    req: RunRequest,
+    ledger: &Ledger,
+    events: Option<Sender<RunEvent>>,
+) -> Result<LedgerRun, String> {
+    let started = Instant::now();
+    send(&events, RunEvent::Started {
+        provider: req.provider,
+        repo: req.repo.clone(),
+    });
+    send(&events, RunEvent::Status(SessionStatus::Answering));
+
+    let mut cmd = match req.provider {
+        Provider::Google => {
+            let bin = crate::config::resolve_binary("agy")
+                .unwrap_or_else(|| if cfg!(windows) { "agy.exe".into() } else { "agy".into() });
+            let mut c = Command::new(bin);
+            c.args(["-p", &req.prompt, "--output-format", "stream-json"]);
+            if let Some(sid) = &req.session_id {
+                if !sid.is_empty() {
+                    c.args(["-r", sid]);
+                }
+            }
+            if let Some(m) = &req.model {
+                if !m.is_empty() {
+                    c.args(["--model", m]);
+                }
+            }
+            if let Some(e) = &req.effort {
+                if !e.is_empty() {
+                    c.args(["--effort", e]);
+                }
+            }
+            if req.skip_permissions {
+                c.arg("--dangerously-skip-permissions");
+            }
+            c
+        }
+        Provider::Anthropic => {
+            let bin = crate::config::resolve_binary("claude")
+                .unwrap_or_else(|| if cfg!(windows) { "claude.exe".into() } else { "claude".into() });
+            let mut c = Command::new(bin);
+            c.args([
+                "-p",
+                &req.prompt,
+                "--output-format",
+                "stream-json",
+                "--verbose",
+            ]);
+            if let Some(sid) = &req.session_id {
+                if !sid.is_empty() {
+                    c.args(["--resume", sid]);
+                }
+            }
+            if let Some(m) = &req.model {
+                if !m.is_empty() {
+                    c.args(["--model", m]);
+                }
+            }
+            if let Some(e) = &req.effort {
+                if !e.is_empty() {
+                    c.args(["--effort", e]);
+                }
+            }
+            if req.skip_permissions {
+                c.arg("--dangerously-skip-permissions");
+            }
+            c
+        }
+    };
+
+    if let Some(dir) = &req.cwd {
+        if dir.is_dir() {
+            cmd.current_dir(dir);
+        }
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console_window(&mut cmd);
+
+    let mut child = cmd.spawn().map_err(|e| {
+        let msg = format!("failed to launch {}: {e}", req.provider.cli_name());
+        send(&events, RunEvent::Failed(msg.clone()));
+        msg
+    })?;
+
+    let stdout = child.stdout.take().ok_or_else(|| "missing stdout pipe".to_string())?;
+    let reader = BufReader::new(stdout);
+
+    let mut session_id = req.session_id.clone().unwrap_or_default();
+    let mut model = req.model.clone().unwrap_or_default();
+    let mut final_response = String::new();
+    let mut streamed_text = String::new();
+    let mut tokens = TokenUsage::default();
+    let mut status_label = String::from("SUCCESS");
+    let mut images: Vec<PathBuf> = Vec::new();
+
+    for line in reader.lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            // Capture session/conversation id
+            if let Some(cid) = v
+                .get("conversation_id")
+                .or_else(|| v.get("session_id"))
+                .and_then(|x| x.as_str())
+            {
+                if !cid.is_empty() {
+                    session_id = cid.to_string();
+                }
+            }
+            if let Some(m) = v
+                .get("model")
+                .or_else(|| v.pointer("/message/model"))
+                .and_then(|x| x.as_str())
+            {
+                if !m.is_empty() {
+                    model = normalize_model_name(m);
+                }
+            }
+
+            // Streamed text chunks (works for both agy and claude stream-json envelopes)
+            if let Some(delta) = v
+                .get("delta")
+                .or_else(|| v.get("text"))
+                .or_else(|| v.pointer("/content/text"))
+                .and_then(|x| x.as_str())
+            {
+                if !delta.is_empty() {
+                    streamed_text.push_str(delta);
+                    send(&events, RunEvent::Delta(delta.to_string()));
+                }
+            }
+
+            // Claude assistant message blocks inside stream-json
+            if let Some(arr) = v.pointer("/message/content").and_then(|x| x.as_array()) {
+                for item in arr {
+                    let kind = item.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                    if kind == "text" {
+                        if let Some(t) = item.get("text").and_then(|x| x.as_str()) {
+                            streamed_text.push_str(t);
+                            send(&events, RunEvent::Delta(t.to_string()));
+                        }
+                    } else if kind == "tool_use" {
+                        if let Some(name) = item.get("name").and_then(|x| x.as_str()) {
+                            send(&events, RunEvent::Tool(name.to_string()));
+                            send(&events, RunEvent::Status(SessionStatus::ToolUse(name.to_string())));
+                        }
+                    }
+                }
+            }
+
+            // Tool events in agy stream-json
+            if let Some(tool) = v
+                .get("tool_name")
+                .or_else(|| v.pointer("/tool_call/name"))
+                .and_then(|x| x.as_str())
+            {
+                send(&events, RunEvent::Tool(tool.to_string()));
+                send(&events, RunEvent::Status(SessionStatus::ToolUse(tool.to_string())));
+            }
+
+            // Final envelope response text
+            if let Some(resp) = v
+                .get("response")
+                .or_else(|| v.get("result"))
+                .and_then(|x| x.as_str())
+            {
+                if !resp.is_empty() {
+                    final_response = resp.to_string();
+                }
+            }
+            if let Some(st) = v.get("status").and_then(|x| x.as_str()) {
+                status_label = st.to_string();
+            }
+
+            // Token usage object (both agy & claude conventions)
+            if let Some(u) = v.get("usage").or_else(|| v.pointer("/message/usage")) {
+                let inp = u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                let out = u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                let thk = u.get("thinking_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                let cr = u
+                    .get("cache_read_tokens")
+                    .or_else(|| u.get("cache_read_input_tokens"))
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0);
+                let cc = u
+                    .get("cache_creation_input_tokens")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0);
+                let parsed = TokenUsage {
+                    input: inp,
+                    output: out,
+                    thinking: thk,
+                    cache_read: cr,
+                    cache_creation: cc,
+                };
+                if parsed.total() > 0 {
+                    // Use the latest authoritative total if larger (final result envelope)
+                    if parsed.total() >= tokens.total() {
+                        tokens = parsed;
+                    }
+                }
+            }
+
+            for p in extract_png_paths(trimmed) {
+                if !images.contains(&p) {
+                    images.push(p);
+                }
+            }
+        } else {
+            streamed_text.push_str(trimmed);
+            streamed_text.push('\n');
+            send(&events, RunEvent::Delta(format!("{trimmed}\n")));
+        }
+    }
+
+    let exit = child
+        .wait_with_output()
+        .map_err(|e| format!("wait failed: {e}"))?;
+    let duration_secs = started.elapsed().as_secs_f64();
+
+    if !exit.status.success() {
+        status_label = format!("EXIT({})", exit.status.code().unwrap_or(-1));
+        let stderr = String::from_utf8_lossy(&exit.stderr);
+        if final_response.is_empty() && streamed_text.is_empty() && !stderr.trim().is_empty() {
+            final_response = stderr.trim().to_string();
+        }
+    }
+
+    let full_text = if !final_response.is_empty() {
+        final_response
+    } else {
+        streamed_text
+    };
+    for p in extract_png_paths(&full_text) {
+        if !images.contains(&p) {
+            images.push(p);
+        }
+    }
+
+    if model.is_empty() {
+        model = req.provider.cli_name().to_string();
+    }
+
+    let run = LedgerRun {
+        run_id: format!("run-{}", Utc::now().timestamp_millis()),
+        timestamp: Utc::now(),
+        provider: req.provider,
+        session_id,
+        repo: req.repo,
+        tag: req.tag,
+        model,
+        prompt: req.prompt,
+        response_preview: truncate_clean(&full_text, 400),
+        status: status_label,
+        duration_secs,
+        tokens,
+        images,
+        handoff_from: req.handoff_from,
+    };
+
+    let _ = ledger.append_run(&run);
+    send(&events, RunEvent::Finished(run.clone()));
+    Ok(run)
+}
+
+/// Open an interactive terminal session for a given provider & session ID (Windows PowerShell / WezTerm).
+pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String> {
+    let mut args: Vec<String> = Vec::new();
+    match session.provider {
+        Provider::Google => {
+            args.push("agy.exe".into());
+            args.push("-r".into());
+            args.push(session.id.clone());
+        }
+        Provider::Anthropic => {
+            args.push("claude.exe".into());
+            args.push("--resume".into());
+            args.push(session.id.clone());
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        // Prefer WezTerm if present in D:\tools\wezterm, otherwise fall back to PowerShell window.
+        let wez = PathBuf::from(r"D:\tools\wezterm\wezterm-gui.exe");
+        let mut cmd = if wez.exists() {
+            let mut c = Command::new(wez);
+            c.arg("start");
+            if let Some(dir) = &session.cwd {
+                if dir.is_dir() {
+                    c.args(["--cwd", &dir.to_string_lossy()]);
+                }
+            }
+            c.arg("--");
+            for a in &args {
+                c.arg(a);
+            }
+            c
+        } else {
+            let mut c = Command::new("powershell.exe");
+            c.args(["-NoExit", "-Command", &args.join(" ")]);
+            if let Some(dir) = &session.cwd {
+                if dir.is_dir() {
+                    c.current_dir(dir);
+                }
+            }
+            c
+        };
+        cmd.spawn()
+            .map_err(|e| format!("failed to launch terminal: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = args;
+        Err("interactive terminal launch is only wired for Windows today".into())
+    }
+}
+
+fn send(tx: &Option<Sender<RunEvent>>, ev: RunEvent) {
+    if let Some(s) = tx {
+        let _ = s.send(ev);
+    }
+}
