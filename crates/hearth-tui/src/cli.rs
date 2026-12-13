@@ -1,5 +1,6 @@
 use crate::anvil_cmd;
 use crate::app;
+use crate::machine_lock::machine_lock;
 use crate::state::{active_claim_overlaps, needs_attention, session_urgency};
 use chrono::{DateTime, Utc};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -339,24 +340,33 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
             }
         }
         Cmd::Lock { action } => match action {
-            LockCmd::Status => match engine.current_lock() {
-                Some(l) => writeln!(
-                    out,
-                    "HELD by {} on {} (pid {}): {} [since {}]",
-                    l.provider,
-                    l.repo,
-                    l.pid,
-                    l.command,
-                    fmt_relative(l.acquired_at, Utc::now())
-                )
-                .map_err(|e| e.to_string()),
-                None => writeln!(out, "FREE").map_err(|e| e.to_string()),
-            },
+            LockCmd::Status => {
+                if let Some(m) = machine_lock(&engine.paths.raw).summary() {
+                    writeln!(out, "Machine lock: {m}").map_err(|e| e.to_string())?;
+                    write!(out, "Hearth's own lock: ").map_err(|e| e.to_string())?;
+                }
+                match engine.current_lock() {
+                    Some(l) => writeln!(
+                        out,
+                        "HELD by {} on {} (pid {}): {} [since {}]",
+                        l.provider,
+                        l.repo,
+                        l.pid,
+                        l.command,
+                        fmt_relative(l.acquired_at, Utc::now())
+                    )
+                    .map_err(|e| e.to_string()),
+                    None => writeln!(out, "FREE").map_err(|e| e.to_string()),
+                }
+            }
             LockCmd::Acquire {
                 repo,
                 provider,
                 command,
             } => {
+                if let Some(why) = machine_lock(&engine.paths.raw).refusal() {
+                    return Err(why);
+                }
                 let l = engine
                     .acquire_lock(&repo, provider.into(), &command)
                     .map_err(|e| e.to_string())?;
@@ -500,6 +510,9 @@ fn cmd_status(
         None => writeln!(out, "Anvil Lock : FREE"),
     }
     .map_err(|e| e.to_string())?;
+    if let Some(m) = machine_lock(&engine.paths.raw).summary() {
+        writeln!(out, "Machine    : {m}").map_err(|e| e.to_string())?;
+    }
     if !snap.google_quota.buckets.is_empty() {
         write!(out, "Google Mana:").map_err(|e| e.to_string())?;
         for b in &snap.google_quota.buckets {
@@ -750,6 +763,11 @@ fn cmd_doctor(engine: &HearthEngine, json_mode: bool, out: &mut impl Write) -> R
         None => writeln!(out, "  [OK]   build lock     : FREE"),
     }
     .map_err(|e| e.to_string())?;
+    let machine = machine_lock(&engine.paths.raw);
+    if let Some(m) = machine.summary() {
+        let tag = if machine.is_held() { "[WARN]" } else { "[OK]  " };
+        writeln!(out, "  {tag} machine lock   : {m}").map_err(|e| e.to_string())?;
+    }
     writeln!(
         out,
         "  [{}] active claims  : {} claim(s), {} overlap warning(s)",
@@ -861,7 +879,7 @@ fn cmd_triage(
         "HEARTH TRIAGE · {} attention session(s) · {} claim overlap(s) · lock {}",
         urgent.len(),
         overlaps.len(),
-        if snap.build_lock.is_some() {
+        if snap.build_lock.is_some() || machine_lock(&engine.paths.raw).is_held() {
             "HELD"
         } else {
             "FREE"
@@ -1510,6 +1528,30 @@ mod tests {
 
         let rel2 = run_cli(&engine, &["hearth", "lock", "release"]).unwrap();
         assert!(rel2.contains("Anvil lock was already free."));
+    }
+
+    #[test]
+    fn lock_status_shows_the_machines_lock_and_acquire_refuses_while_it_is_held() {
+        let tmp = TempDir::new().unwrap();
+        let engine = test_engine(&tmp);
+        let file = tmp.path().join("build.lock");
+        hearth_core::serve::AnvilSettings { external_lock: Some(file.clone()), ..Default::default() }
+            .save(&engine.paths.raw)
+            .unwrap();
+        fs::write(&file, "parrots-characters slot_head: gaits, cap 55 min 19:32:26\n").unwrap();
+
+        let st = run_cli(&engine, &["hearth", "lock", "status"]).unwrap();
+        assert!(st.starts_with("Machine lock: HELD ("), "{st}");
+        assert!(st.contains("parrots-characters slot_head"), "{st}");
+        assert!(st.contains("Hearth's own lock: FREE"), "{st}");
+
+        let refused = run_cli(&engine, &["hearth", "lock", "acquire", "hearth", "-p", "claude", "cargo test"]).unwrap_err();
+        assert!(refused.contains("queue heavy work with `hearth run`"), "{refused}");
+        assert!(engine.current_lock().is_none(), "nothing was written to Hearth's own lock");
+
+        fs::remove_file(&file).unwrap();
+        let st = run_cli(&engine, &["hearth", "lock", "status"]).unwrap();
+        assert!(st.starts_with("Machine lock: FREE ("), "{st}");
     }
 
     #[test]

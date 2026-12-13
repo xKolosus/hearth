@@ -344,36 +344,55 @@ pub fn run_tui(engine: HearthEngine, demo: bool) -> Result<(), String> {
     let backend = ratatui::backend::CrosstermBackend::new(stdout());
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
 
-    let mut last_poll = Instant::now();
+    let mut rescan = Rescan::new(Instant::now());
+    if !demo {
+        rescan.started(Instant::now());
+    }
+    let mut dirty = true;
     let mut exit_err: Option<String> = None;
 
     loop {
         while let Ok(msg) = rx.try_recv() {
+            if let BgMsg::Snap(s) = &msg {
+                rescan.arrived(fingerprint(s));
+            }
+            dirty = true;
             if apply_bg_msg(&mut st, msg) && !demo {
+                rescan.started(Instant::now());
                 spawn_refresh(&engine, &tx, false);
             }
         }
 
-        if !demo && last_poll.elapsed() >= Duration::from_secs(4) {
-            last_poll = Instant::now();
+        if !demo && rescan.due(Instant::now()) {
+            rescan.started(Instant::now());
             spawn_refresh(&engine, &tx, false);
         }
 
-        if let Err(e) = terminal.draw(|f| view::draw(f, &st)) {
-            exit_err = Some(e.to_string());
-            break;
+        // Idle means no drawing: the screen is redrawn only after a key, a resize or a background result.
+        if dirty {
+            if let Err(e) = terminal.draw(|f| view::draw(f, &st)) {
+                exit_err = Some(e.to_string());
+                break;
+            }
+            dirty = false;
         }
 
         if event::poll(Duration::from_millis(120)).unwrap_or(false) {
-            if let Ok(Event::Key(k)) = event::read() {
+            let Ok(ev) = event::read() else { continue };
+            dirty = true;
+            if let Event::Key(k) = ev {
                 if k.kind != KeyEventKind::Press {
                     continue;
                 }
+                rescan.hurry();
                 match handle_key(&mut st, k.code, k.modifiers, demo) {
                     Action::Quit => break,
                     Action::Send => dispatch_send(&engine, &mut st, &tx, demo),
                     Action::Handoff => dispatch_handoff(&engine, &mut st, &tx),
-                    Action::Refresh => spawn_refresh(&engine, &tx, true),
+                    Action::Refresh => {
+                        rescan.started(Instant::now());
+                        spawn_refresh(&engine, &tx, true)
+                    }
                     Action::None => {}
                 }
             }
@@ -387,6 +406,57 @@ pub fn run_tui(engine: HearthEngine, demo: bool) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+/// Rescans while something is happening, every 4 s; each unchanged one doubles the wait, up to 30 s, so an idle TUI
+/// scans the session folders a handful of times a minute instead of fifteen. A key press or any change speeds it up.
+const RESCAN_FASTEST: Duration = Duration::from_secs(4);
+const RESCAN_SLOWEST: Duration = Duration::from_secs(30);
+
+struct Rescan {
+    every: Duration,
+    last: Instant,
+    in_flight: bool,
+    seen: Option<u64>,
+}
+
+impl Rescan {
+    fn new(now: Instant) -> Self {
+        Rescan { every: RESCAN_FASTEST, last: now, in_flight: false, seen: None }
+    }
+
+    /// One scan at a time: a slow cold scan never overlaps the next.
+    fn due(&self, now: Instant) -> bool {
+        !self.in_flight && now.duration_since(self.last) >= self.every
+    }
+
+    fn started(&mut self, now: Instant) {
+        self.in_flight = true;
+        self.last = now;
+    }
+
+    fn arrived(&mut self, fingerprint: u64) {
+        self.in_flight = false;
+        if self.seen == Some(fingerprint) {
+            self.every = (self.every * 2).min(RESCAN_SLOWEST);
+        } else {
+            self.every = RESCAN_FASTEST;
+            self.seen = Some(fingerprint);
+        }
+    }
+
+    fn hurry(&mut self) {
+        self.every = RESCAN_FASTEST;
+    }
+}
+
+/// What a scan found, without its own timing: two scans of an unchanged machine give the same number.
+fn fingerprint(s: &Snapshot) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let found = (&s.sessions, &s.repos, &s.gallery, &s.claims, &s.build_lock, &s.google_quota);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&found).unwrap_or_default().hash(&mut h);
+    h.finish()
 }
 
 fn spawn_refresh(engine: &HearthEngine, tx: &Sender<BgMsg>, quota: bool) {
@@ -1211,5 +1281,35 @@ mod tests {
             }
             other => panic!("unexpected slash cmd: {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_idle_tui_rescans_less_and_less_but_never_two_at_once() {
+        let t0 = Instant::now();
+        let mut r = Rescan::new(t0);
+        assert!(r.due(t0 + RESCAN_FASTEST));
+        r.started(t0);
+        assert!(!r.due(t0 + RESCAN_SLOWEST * 2), "a scan in flight blocks the next");
+        r.arrived(7);
+        assert_eq!(r.every, RESCAN_FASTEST, "the first result is news");
+        for _ in 0..10 {
+            r.arrived(7);
+        }
+        assert_eq!(r.every, RESCAN_SLOWEST, "unchanged scans back off to the slowest");
+        r.hurry();
+        assert_eq!(r.every, RESCAN_FASTEST, "a key press brings it back");
+        r.arrived(7);
+        r.arrived(8);
+        assert_eq!(r.every, RESCAN_FASTEST, "a change keeps it quick");
+    }
+
+    #[test]
+    fn a_scans_own_timing_does_not_count_as_a_change() {
+        let a = HearthEngine::demo_snapshot(Vec::new());
+        let mut b = a.clone();
+        b.stats.scan_ms += 41.5;
+        assert_eq!(fingerprint(&a), fingerprint(&b));
+        b.sessions[0].last_message.push_str(" and one more turn");
+        assert_ne!(fingerprint(&a), fingerprint(&b));
     }
 }

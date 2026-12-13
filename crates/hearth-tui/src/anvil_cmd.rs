@@ -138,6 +138,16 @@ impl RunArgs {
     }
 }
 
+/// Whether a just-requested slot may go on. With `--build-lock` it must run at once: a run that waited in Anvil's
+/// queue would take the lock the moment it frees, possibly ahead of a session booked before it by hand.
+pub fn may_start(build_lock: bool, view: &SlotView) -> Result<(), String> {
+    if build_lock && view.slot.state == SlotState::Queued {
+        let pos = view.position.map_or(String::new(), |p| format!(" #{p}"));
+        return Err(format!("MACHINE BUSY: slot {} would wait{pos}; --build-lock never waits in the queue", view.slot.id));
+    }
+    Ok(())
+}
+
 /// Where `--build-lock` may write, or why it may not: the lock file must be set, and the repo allowed.
 pub fn build_lock_path(settings: &AnvilSettings, repo: &str) -> Result<PathBuf, String> {
     let path = settings.external_lock.clone().ok_or(
@@ -197,6 +207,11 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
     let lock_path = if args.build_lock { Some(build_lock_path(&AnvilSettings::load(paths), &ask.repo)?) } else { None };
     let mut view = expect_slot(call(paths, Request::RequestSlot { ask })?)?;
     let id = view.slot.id;
+    if let Err(why) = may_start(lock_path.is_some(), &view) {
+        let _ = call(paths, Request::Release { id, usage: None });
+        writeln!(out, "{why}\nCancelled slot {id} without running.").map_err(|e| e.to_string())?;
+        return Ok(LOCK_HELD_EXIT);
+    }
     let mut shown_position = None;
     while view.slot.state == SlotState::Queued {
         if shown_position != view.position {
@@ -701,5 +716,16 @@ mod tests {
         s.write_lock_for = vec!["hearth".into()];
         assert_eq!(build_lock_path(&s, "hearth"), Ok(lock));
         assert!(build_lock_path(&s, "parrots").is_err(), "the pilot is Hearth's builds only");
+    }
+
+    #[test]
+    fn a_build_lock_run_never_waits_in_the_queue_but_a_plain_run_does() {
+        let w = Weight::new(4, 4096, DiskLoad::Heavy);
+        let queued = SlotView { slot: slot(14, SlotState::Queued, "hearth", w), position: Some(1) };
+        let running = SlotView { slot: slot(15, SlotState::Running, "hearth", w), position: None };
+        let why = may_start(true, &queued).unwrap_err();
+        assert!(why.starts_with("MACHINE BUSY: slot 14 would wait #1"), "{why}");
+        assert_eq!(may_start(true, &running), Ok(()));
+        assert_eq!(may_start(false, &queued), Ok(()), "without the lock, waiting is the point");
     }
 }

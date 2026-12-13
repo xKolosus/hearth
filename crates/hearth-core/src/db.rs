@@ -55,6 +55,45 @@ pub struct HearthDb {
     pub(crate) conn: Connection,
 }
 
+/// The `sessions` upsert: each column the scanner refreshes, with the value it takes. The same list makes the SET
+/// and the WHERE, so a row is rewritten only when one of them really changed: an idle front end then writes nothing.
+const SESSION_REFRESH: &[(&str, &str)] = &[
+    ("provider", "excluded.provider"),
+    ("model", "excluded.model"),
+    ("title", "excluded.title"),
+    ("repo_name", "excluded.repo_name"),
+    ("cwd", "COALESCE(excluded.cwd, sessions.cwd)"),
+    ("branch", "COALESCE(excluded.branch, sessions.branch)"),
+    ("status_json", "excluded.status_json"),
+    ("last_role", "excluded.last_role"),
+    ("last_message", "excluded.last_message"),
+    ("recent_messages_json", "excluded.recent_messages_json"),
+    ("started_at", "COALESCE(excluded.started_at, sessions.started_at)"),
+    ("updated_at", "excluded.updated_at"),
+    ("last_turn_secs", "excluded.last_turn_secs"),
+    ("active_secs", "excluded.active_secs"),
+    ("turn_count", "excluded.turn_count"),
+    ("tokens_json", "excluded.tokens_json"),
+    ("images_json", "excluded.images_json"),
+    ("source_path", "COALESCE(excluded.source_path, sessions.source_path)"),
+    ("source_len", "CASE WHEN excluded.source_len > 0 THEN excluded.source_len ELSE sessions.source_len END"),
+    ("source_mtime_ns", "CASE WHEN excluded.source_mtime_ns != 0 THEN excluded.source_mtime_ns ELSE sessions.source_mtime_ns END"),
+    ("is_subagent", "excluded.is_subagent"),
+    ("parent_session_id", "COALESCE(excluded.parent_session_id, sessions.parent_session_id)"),
+    ("last_meta_json", "CASE WHEN excluded.last_meta_json != '{}' THEN excluded.last_meta_json ELSE sessions.last_meta_json END"),
+    ("pending_questions_json", "excluded.pending_questions_json"),
+];
+
+fn session_upsert_sql() -> String {
+    let set: Vec<String> = SESSION_REFRESH.iter().map(|(c, e)| format!("{c} = {e}")).collect();
+    let changed: Vec<String> = SESSION_REFRESH.iter().map(|(c, e)| format!("sessions.{c} IS NOT ({e})")).collect();
+    format!(
+        "INSERT INTO sessions ( id, provider, model, title, repo_name, cwd, branch, status_json, last_role, last_message, recent_messages_json, started_at, updated_at, last_turn_secs, active_secs, turn_count, tokens_json, images_json, source_path, source_len, source_mtime_ns, is_subagent, parent_session_id, last_meta_json, archived, pinned, notes, pending_questions_json ) VALUES ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28 ) ON CONFLICT(id) DO UPDATE SET {} WHERE {}",
+        set.join(", "),
+        changed.join(" OR ")
+    )
+}
+
 impl HearthDb {
     /// Opens (and initializes/migrates) `~/.hearth/hearth.db` with WAL concurrency and private ACLs.
     pub fn open(paths: &HearthPaths) -> Result<Self, String> {
@@ -330,7 +369,8 @@ impl HearthDb {
                      VALUES (?1, ?2, NULL, ?3)
                      ON CONFLICT(name) DO UPDATE SET
                        path = COALESCE(excluded.path, repos.path),
-                       updated_at = excluded.updated_at",
+                       updated_at = excluded.updated_at
+                     WHERE repos.path IS NOT COALESCE(excluded.path, repos.path)",
                 )
                 .map_err(|e| format!("prepare repos: {e}"))?;
             for r in &snap.repos {
@@ -344,44 +384,7 @@ impl HearthDb {
         {
             let mut sess_stmt = tx
                 .prepare(
-                    "INSERT INTO sessions (
-                        id, provider, model, title, repo_name, cwd, branch, status_json,
-                        last_role, last_message, recent_messages_json, started_at, updated_at,
-                        last_turn_secs, active_secs, turn_count, tokens_json, images_json,
-                        source_path, source_len, source_mtime_ns, is_subagent, parent_session_id,
-                        last_meta_json, archived, pinned, notes, pending_questions_json
-                     ) VALUES (
-                        ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-                        ?9, ?10, ?11, ?12, ?13,
-                        ?14, ?15, ?16, ?17, ?18,
-                        ?19, ?20, ?21, ?22, ?23,
-                        ?24, ?25, ?26, ?27, ?28
-                     )
-                     ON CONFLICT(id) DO UPDATE SET
-                        provider = excluded.provider,
-                        model = excluded.model,
-                        title = excluded.title,
-                        repo_name = excluded.repo_name,
-                        cwd = COALESCE(excluded.cwd, sessions.cwd),
-                        branch = COALESCE(excluded.branch, sessions.branch),
-                        status_json = excluded.status_json,
-                        last_role = excluded.last_role,
-                        last_message = excluded.last_message,
-                        recent_messages_json = excluded.recent_messages_json,
-                        started_at = COALESCE(excluded.started_at, sessions.started_at),
-                        updated_at = excluded.updated_at,
-                        last_turn_secs = excluded.last_turn_secs,
-                        active_secs = excluded.active_secs,
-                        turn_count = excluded.turn_count,
-                        tokens_json = excluded.tokens_json,
-                        images_json = excluded.images_json,
-                        source_path = COALESCE(excluded.source_path, sessions.source_path),
-                        source_len = CASE WHEN excluded.source_len > 0 THEN excluded.source_len ELSE sessions.source_len END,
-                        source_mtime_ns = CASE WHEN excluded.source_mtime_ns != 0 THEN excluded.source_mtime_ns ELSE sessions.source_mtime_ns END,
-                        is_subagent = excluded.is_subagent,
-                        parent_session_id = COALESCE(excluded.parent_session_id, sessions.parent_session_id),
-                        last_meta_json = CASE WHEN excluded.last_meta_json != '{}' THEN excluded.last_meta_json ELSE sessions.last_meta_json END,
-                        pending_questions_json = excluded.pending_questions_json",
+                    &session_upsert_sql()
                 )
                 .map_err(|e| format!("prepare sessions: {e}"))?;
 
@@ -1048,6 +1051,19 @@ mod tests {
         assert!(prefs["sess-fresh-001"].pinned);
         assert_eq!(prefs["sess-fresh-001"].notes, "Check WAL checkpoint speed");
         assert!(prefs["sess-stale-002"].archived);
+
+        // An idle front end rescans every few seconds: an unchanged scan must write no row at all, and a changed
+        // session exactly its own.
+        let total = |db: &HearthDb| -> i64 { db.conn.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap() };
+        let before = total(&db);
+        db.sync_snapshot(&snap, &meta).expect("unchanged rescan");
+        assert_eq!(total(&db) - before, 0, "an unchanged scan rewrites nothing");
+        let mut moved = snap.clone();
+        moved.all_sessions[1].last_message = "a new turn".into();
+        let before = total(&db);
+        db.sync_snapshot(&moved, &meta).expect("one session moved");
+        assert_eq!(total(&db) - before, 1, "only the session that changed is written");
+        db.sync_snapshot(&snap, &meta).expect("back to the first scan");
 
         // Fast snapshot loads straight from SQLite with user prefs intact
         let loaded = db.load_fast_snapshot(&paths).unwrap().expect("fast snap");

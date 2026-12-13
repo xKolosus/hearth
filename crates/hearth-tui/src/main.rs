@@ -1,6 +1,7 @@
 mod anvil_cmd;
 mod app;
 mod cli;
+mod machine_lock;
 mod state;
 mod view;
 
