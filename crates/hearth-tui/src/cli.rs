@@ -1,3 +1,4 @@
+use crate::anvil_cmd;
 use crate::app;
 use crate::state::{active_claim_overlaps, needs_attention, session_urgency};
 use chrono::{DateTime, Utc};
@@ -115,6 +116,73 @@ pub enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Run the Anvil queue and agent mailbox service (the one writer). Started automatically by `run` when needed.
+    Serve {
+        /// Another tool's lock file to count as a held slot (read only; remembered in ~/.hearth/anvil.json).
+        #[arg(long)]
+        external_lock: Option<PathBuf>,
+        /// Stop the running service.
+        #[arg(long)]
+        stop: bool,
+    },
+    /// Run a command in an Anvil slot: wait for room, run with the slot's cores, measure it, release it.
+    Run(crate::anvil_cmd::RunArgs),
+    /// Wait until an Anvil slot runs (or with --done, ends), keeping its lease.
+    Wait {
+        id: u64,
+        #[arg(long)]
+        done: bool,
+    },
+    /// Show the Anvil queue: what runs, what waits, and the machine's budget.
+    Anvil {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read a session's agent mailbox (marks messages read unless --peek).
+    Inbox {
+        /// The receiving session's full id.
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        peek: bool,
+        /// Wait for a new message (checked every second, no tokens spent), then read it.
+        #[arg(long)]
+        wait: bool,
+        /// With --wait: give up after this many seconds.
+        #[arg(long)]
+        timeout: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What a session sent, newest first, and when each message was read.
+    Outbox {
+        /// The sending session's full id.
+        #[arg(long)]
+        session: String,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Leave a message in another live session's mailbox (never resumes its transcript).
+    Msg {
+        /// The receiving session's full id.
+        #[arg(long)]
+        to: String,
+        /// Your own session id, so the receiver can answer.
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(short, long, value_enum)]
+        provider: Option<CliProvider>,
+        #[arg(long, value_enum)]
+        to_provider: Option<CliProvider>,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(required = true, trailing_var_arg = true)]
+        body: Vec<String>,
+    },
     /// Post-Quantum Remote Control identity & hybrid ML-KEM-768 + X25519 handshake diagnostics.
     Remote {
         #[command(subcommand)]
@@ -153,6 +221,34 @@ pub fn execute(cli: Cli) -> Result<(), String> {
 fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> Result<(), String> {
     match cli.command.unwrap_or(Cmd::Tui) {
         Cmd::Tui => app::run_tui(engine, cli.demo),
+        Cmd::Serve { external_lock, stop } => anvil_cmd::cmd_serve(&engine.paths.raw, external_lock, stop, out),
+        Cmd::Run(args) => {
+            let code = anvil_cmd::cmd_run(&engine.paths.raw, &args, out)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Cmd::Wait { id, done } => anvil_cmd::cmd_wait(&engine.paths.raw, id, done, out),
+        Cmd::Anvil { json } => anvil_cmd::cmd_anvil(&engine.paths.raw, json, out),
+        Cmd::Inbox { session, all, peek, wait, timeout, json } => anvil_cmd::cmd_inbox(
+            &engine.paths.raw,
+            anvil_cmd::InboxArgs { session: &session, all, peek, wait, timeout_secs: timeout, json },
+            out,
+        ),
+        Cmd::Outbox { session, limit, json } => anvil_cmd::cmd_outbox(&engine.paths.raw, &session, limit, json, out),
+        Cmd::Msg { to, from, provider, to_provider, repo, body } => anvil_cmd::cmd_msg(
+            &engine.paths.raw,
+            anvil_cmd::MsgArgs {
+                to: &to,
+                from: from.as_deref(),
+                provider,
+                to_provider,
+                repo: repo.as_deref(),
+                body: &body.join(" "),
+            },
+            out,
+        ),
         Cmd::Status { quota, json, repo } => {
             cmd_status(&engine, cli.demo, quota, json, repo.as_deref(), out)
         }
@@ -1045,6 +1141,64 @@ mod tests {
 
         let open = Cli::try_parse_from(["hearth", "open", "conv-1111"]).unwrap();
         assert!(matches!(open.command, Some(Cmd::Open { id }) if id == "conv-1111"));
+    }
+
+    #[test]
+    fn cli_parses_anvil_and_mailbox_commands() {
+        let run = Cli::try_parse_from([
+            "hearth", "run", "-k", "test", "--repo", "hearth", "--minutes", "15", "--", "cargo", "test", "-p",
+            "hearth-core",
+        ])
+        .unwrap();
+        match run.command.unwrap() {
+            Cmd::Run(a) => {
+                assert_eq!(a.kind, crate::anvil_cmd::KindArg::Test);
+                assert_eq!(a.command, vec!["cargo", "test", "-p", "hearth-core"]);
+                assert_eq!(a.minutes, Some(15));
+                assert_eq!(a.max_minutes, None);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(Cli::try_parse_from(["hearth", "run"]).is_err(), "a command is required");
+        match Cli::try_parse_from(["hearth", "run", "--max-minutes", "15", "--", "cargo", "build"]).unwrap().command {
+            Some(Cmd::Run(a)) => assert_eq!(a.max_minutes, Some(15)),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            Cli::try_parse_from(["hearth", "run", "--max-minutes", "0", "--", "cargo", "build"]).is_err(),
+            "a zero cap is refused"
+        );
+        assert!(matches!(
+            Cli::try_parse_from(["hearth", "wait", "12", "--done"]).unwrap().command,
+            Some(Cmd::Wait { id: 12, done: true })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["hearth", "serve", "--stop"]).unwrap().command,
+            Some(Cmd::Serve { stop: true, external_lock: None })
+        ));
+        match Cli::try_parse_from(["hearth", "msg", "--to", "neon-1", "--from", "c-1", "Anvil", "landed"])
+            .unwrap()
+            .command
+            .unwrap()
+        {
+            Cmd::Msg { to, from, body, .. } => {
+                assert_eq!((to.as_str(), from.as_deref()), ("neon-1", Some("c-1")));
+                assert_eq!(body.join(" "), "Anvil landed");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(
+            Cli::try_parse_from(["hearth", "inbox", "--session", "neon-1", "--peek"]).unwrap().command,
+            Some(Cmd::Inbox { peek: true, all: false, wait: false, .. })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["hearth", "inbox", "--session", "neon-1", "--wait", "--timeout", "600"]).unwrap().command,
+            Some(Cmd::Inbox { wait: true, timeout: Some(600), .. })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["hearth", "outbox", "--session", "claude-1"]).unwrap().command,
+            Some(Cmd::Outbox { limit: 20, .. })
+        ));
     }
 
     #[test]

@@ -9,9 +9,11 @@ pub mod history;
 pub mod ledger;
 pub mod mailbox;
 pub mod model;
+pub mod os;
 pub mod paths;
 pub mod repo;
 pub mod runner;
+pub mod serve;
 pub mod snapshot;
 
 pub use agy::{fetch_agy_usage, parse_agy_usage_json, scan_agy_sessions};

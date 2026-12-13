@@ -1,3 +1,4 @@
+mod anvil_cmd;
 mod app;
 mod cli;
 mod state;

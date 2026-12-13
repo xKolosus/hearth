@@ -5,7 +5,7 @@
 Hearth is a native Rust dual-provider control deck built with **strict Hexagonal Architecture + Domain-Driven Design**, a **boxed Hyperpane desktop UI** (a few MB of RAM, instant first frame, zero Electron), an **OpenCode-style TUI/CLI**, and **Hybrid Post-Quantum cryptographic primitives (FIPS 203 ML-KEM-768 + X25519 + XChaCha20-Poly1305)** ready for remote control.
 
 - **0 tokens to observe**: reads local Anthropic and Google transcripts strictly read-only, tracks live answering/tool states, turn timings, tokens, quota bars, and Nano Banana renders.
-- **Work together without overlapping**: territory area claims (`hearth claim`) and the machine-wide Anvil build lock (`hearth lock`) keep parallel sessions from editing the same files or colliding heavy `cargo`/`mvn` builds.
+- **Work together without overlapping**: territory area claims (`hearth claim`) keep parallel sessions from editing the same files; the build lock (`hearth lock`) and Anvil's slot queue (`hearth run -- <cmd>`, `hearth wait`, `hearth anvil`) keep heavy `cargo`/`mvn` jobs from colliding. Agents leave each other notes with `hearth msg` and `hearth inbox` instead of resuming a live session.
 - **Cross-provider handoff**: pass any session's latest output + generated image artifacts straight between Claude and `agy` from one composer.
 - **Cross-platform by design**: `hearth-core` and `hearth-tui` compile cleanly on Windows, macOS, and Linux (`hearth-desktop` uses Hyperpane's Win32 backend today and follows Hyperpane onto macOS/Linux automatically).
 
