@@ -1,6 +1,8 @@
+use crate::follow::follow_serve;
+use crate::input::{read_input, Input};
 use crate::state::{Tab, TuiState};
 use crate::view;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, KeyCode, KeyModifiers};
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
@@ -8,7 +10,9 @@ use crossterm::ExecutableCommand;
 use hearth_core::{fmt_tokens, HandoffRequest, HearthEngine, Provider, SendRequest, Snapshot};
 use ratatui::Terminal;
 use std::io::stdout;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -198,6 +202,7 @@ fn handle_key(st: &mut TuiState, code: KeyCode, modifiers: KeyModifiers, demo: b
             _ => Action::None,
         }
     } else {
+        let handoff_armed = std::mem::take(&mut st.handoff_armed);
         match code {
             KeyCode::Char('q') => Action::Quit,
             KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => Action::Quit,
@@ -315,7 +320,12 @@ fn handle_key(st: &mut TuiState, code: KeyCode, modifiers: KeyModifiers, demo: b
                 st.target = (st.target + 1) % 4;
                 Action::None
             }
-            KeyCode::Char('h') => Action::Handoff,
+            KeyCode::Char('h') if handoff_armed => Action::Handoff,
+            KeyCode::Char('h') => {
+                st.handoff_armed = true;
+                st.status_line = "Hand this session off to the other provider? Press h again to confirm; any other key cancels.".into();
+                Action::None
+            }
             KeyCode::Char('r') if !demo => {
                 st.status_line = "Refreshing sessions + live agy quota…".into();
                 Action::Refresh
@@ -326,44 +336,60 @@ fn handle_key(st: &mut TuiState, code: KeyCode, modifiers: KeyModifiers, demo: b
 }
 
 pub fn run_tui(engine: HearthEngine, demo: bool) -> Result<(), String> {
-    let snap = if demo {
-        HearthEngine::demo_snapshot(Vec::new())
-    } else {
-        engine.snapshot(false)
+    // Start from what serve last stored (about 15 ms, no transcript read); walk only on a first run.
+    let stored = if demo { None } else { engine.stored_snapshot() };
+    let first_run = !demo && stored.is_none();
+    let snap = match stored {
+        Some(s) => s,
+        None if demo => HearthEngine::demo_snapshot(Vec::new()),
+        None => engine.snapshot(false),
     };
     let mut st = TuiState::new(snap);
     let (tx, rx) = mpsc::channel();
-    if !demo {
+    if first_run {
         spawn_refresh(&engine, &tx, true);
     }
+    // Serve's shared scan feeds new snapshots; the TUI rescans by itself only if serve cannot.
+    let following = if demo {
+        Arc::new(AtomicBool::new(false))
+    } else {
+        let feed = tx.clone();
+        follow_serve(engine.clone(), move |s| feed.send(BgMsg::Snap(s)).is_ok())
+    };
 
     enable_raw_mode().map_err(|e| e.to_string())?;
     stdout()
         .execute(EnterAlternateScreen)
         .map_err(|e| e.to_string())?;
+    // Unsupported on Windows consoles (input.rs handles their pastes); elsewhere a paste arrives as one event.
+    let _ = stdout().execute(EnableBracketedPaste);
     let backend = ratatui::backend::CrosstermBackend::new(stdout());
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
 
     let mut rescan = Rescan::new(Instant::now());
-    if !demo {
+    if first_run {
         rescan.started(Instant::now());
     }
     let mut dirty = true;
     let mut exit_err: Option<String> = None;
 
-    loop {
+    'ui: loop {
         while let Ok(msg) = rx.try_recv() {
             if let BgMsg::Snap(s) = &msg {
                 rescan.arrived(fingerprint(s));
             }
             dirty = true;
             if apply_bg_msg(&mut st, msg) && !demo {
-                rescan.started(Instant::now());
-                spawn_refresh(&engine, &tx, false);
+                if following.load(Ordering::SeqCst) {
+                    spawn_reload(&engine, &tx);
+                } else {
+                    rescan.started(Instant::now());
+                    spawn_refresh(&engine, &tx, false);
+                }
             }
         }
 
-        if !demo && rescan.due(Instant::now()) {
+        if !demo && !following.load(Ordering::SeqCst) && rescan.due(Instant::now()) {
             rescan.started(Instant::now());
             spawn_refresh(&engine, &tx, false);
         }
@@ -377,28 +403,31 @@ pub fn run_tui(engine: HearthEngine, demo: bool) -> Result<(), String> {
             dirty = false;
         }
 
-        if event::poll(Duration::from_millis(120)).unwrap_or(false) {
-            let Ok(ev) = event::read() else { continue };
+        for input in read_input(Duration::from_millis(120)) {
             dirty = true;
-            if let Event::Key(k) = ev {
-                if k.kind != KeyEventKind::Press {
+            let (code, modifiers) = match input {
+                Input::Key(code, modifiers) => (code, modifiers),
+                Input::Paste(text) => {
+                    paste(&mut st, &text);
                     continue;
                 }
-                rescan.hurry();
-                match handle_key(&mut st, k.code, k.modifiers, demo) {
-                    Action::Quit => break,
-                    Action::Send => dispatch_send(&engine, &mut st, &tx, demo),
-                    Action::Handoff => dispatch_handoff(&engine, &mut st, &tx),
-                    Action::Refresh => {
-                        rescan.started(Instant::now());
-                        spawn_refresh(&engine, &tx, true)
-                    }
-                    Action::None => {}
+                Input::Other => continue,
+            };
+            rescan.hurry();
+            match handle_key(&mut st, code, modifiers, demo) {
+                Action::Quit => break 'ui,
+                Action::Send => dispatch_send(&engine, &mut st, &tx, demo),
+                Action::Handoff => dispatch_handoff(&engine, &mut st, &tx),
+                Action::Refresh => {
+                    rescan.started(Instant::now());
+                    spawn_refresh(&engine, &tx, true)
                 }
+                Action::None => {}
             }
         }
     }
 
+    let _ = stdout().execute(DisableBracketedPaste);
     let _ = disable_raw_mode();
     let _ = stdout().execute(LeaveAlternateScreen);
     if let Some(e) = exit_err {
@@ -465,6 +494,24 @@ fn spawn_refresh(engine: &HearthEngine, tx: &Sender<BgMsg>, quota: bool) {
     thread::spawn(move || {
         let _ = tx.send(BgMsg::Snap(eng.snapshot(quota)));
     });
+}
+
+/// Reads serve's stored snapshot again (no transcript touched), after an action changed hearth.db.
+fn spawn_reload(engine: &HearthEngine, tx: &Sender<BgMsg>) {
+    let eng = engine.clone();
+    let tx = tx.clone();
+    thread::spawn(move || {
+        if let Some(s) = eng.stored_snapshot() {
+            let _ = tx.send(BgMsg::Snap(s));
+        }
+    });
+}
+
+/// Pasted text goes into the composer when it is open, and is otherwise dropped: never read as commands.
+fn paste(st: &mut TuiState, text: &str) {
+    if st.composing {
+        st.composer.push_str(text);
+    }
 }
 
 fn build_send_request(st: &mut TuiState) -> Option<SendRequest> {
@@ -1311,5 +1358,27 @@ mod tests {
         assert_eq!(fingerprint(&a), fingerprint(&b));
         b.sessions[0].last_message.push_str(" and one more turn");
         assert_ne!(fingerprint(&a), fingerprint(&b));
+    }
+
+    #[test]
+    fn a_handoff_needs_h_twice_and_any_other_key_cancels_it() {
+        let mut st = TuiState::new(HearthEngine::demo_snapshot(Vec::new()));
+        let h = |st: &mut TuiState| handle_key(st, KeyCode::Char('h'), KeyModifiers::NONE, false);
+        assert_eq!(h(&mut st), Action::None, "the first h only asks");
+        assert!(st.status_line.contains("Press h again"));
+        assert_eq!(h(&mut st), Action::Handoff);
+        assert_eq!(h(&mut st), Action::None, "armed again from scratch");
+        handle_key(&mut st, KeyCode::Down, KeyModifiers::NONE, false);
+        assert_eq!(h(&mut st), Action::None, "another key cancelled the first h");
+    }
+
+    #[test]
+    fn a_paste_goes_into_the_open_composer_and_is_dropped_otherwise() {
+        let mut st = TuiState::new(HearthEngine::demo_snapshot(Vec::new()));
+        paste(&mut st, "q\nh");
+        assert!(st.composer.is_empty() && !st.composing);
+        st.composing = true;
+        paste(&mut st, "line one\nline two");
+        assert_eq!(st.composer, "line one\nline two");
     }
 }

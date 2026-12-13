@@ -1,5 +1,6 @@
 use crate::anvil_cmd;
 use crate::app;
+use crate::follow::current_snapshot;
 use crate::machine_lock::machine_lock;
 use crate::state::{active_claim_overlaps, needs_attention, session_urgency};
 use chrono::{DateTime, Utc};
@@ -134,6 +135,9 @@ pub enum Cmd {
         #[arg(long)]
         done: bool,
     },
+    /// A checkout and branch per session (`hearth/<slug>`), outside the repository.
+    #[command(subcommand)]
+    Worktree(crate::worktree_cmd::WorktreeCmd),
     /// Show the Anvil queue: what runs, what waits, and the machine's budget.
     Anvil {
         #[arg(long)]
@@ -232,6 +236,7 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         }
         Cmd::Wait { id, done } => anvil_cmd::cmd_wait(&engine.paths.raw, id, done, out),
         Cmd::Anvil { json } => anvil_cmd::cmd_anvil(&engine.paths.raw, json, out),
+        Cmd::Worktree(cmd) => crate::worktree_cmd::cmd_worktree(&engine.paths.raw, cmd, out),
         Cmd::Inbox { session, all, peek, wait, timeout, json } => anvil_cmd::cmd_inbox(
             &engine.paths.raw,
             anvil_cmd::InboxArgs { session: &session, all, peek, wait, timeout_secs: timeout, json },
@@ -288,7 +293,7 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
             model,
             instruction,
         } => {
-            let snap = engine.snapshot(false);
+            let snap = current_snapshot(&engine);
             let source = snap
                 .sessions
                 .into_iter()
@@ -392,7 +397,7 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
             }
         },
         Cmd::Gallery { repo } => {
-            let snap = engine.snapshot(false);
+            let snap = current_snapshot(&engine);
             let mut count = 0;
             for a in snap
                 .gallery
@@ -477,8 +482,10 @@ fn cmd_status(
 ) -> Result<(), String> {
     let snap = if demo {
         HearthEngine::demo_snapshot(Vec::new())
+    } else if quota {
+        engine.snapshot(true)
     } else {
-        engine.snapshot(quota)
+        current_snapshot(engine)
     };
     if json {
         writeln!(
@@ -829,7 +836,7 @@ fn cmd_triage(
     let snap = if demo {
         HearthEngine::demo_snapshot(Vec::new())
     } else {
-        engine.snapshot(false)
+        current_snapshot(engine)
     };
     let mut urgent: Vec<_> = snap
         .sessions
@@ -951,7 +958,7 @@ fn cmd_triage(
 }
 
 fn cmd_open(engine: &HearthEngine, prefix: &str) -> Result<(), String> {
-    let snap = engine.snapshot(false);
+    let snap = current_snapshot(engine);
     let s = snap
         .sessions
         .iter()

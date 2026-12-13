@@ -4,6 +4,7 @@
 use crate::anvil::{BudgetSummary, JobKind, Slot, SlotId, SlotState, Usage, Weight};
 use crate::mailbox::{AgentMessage, NewMessage};
 use crate::model::Provider;
+use super::scan::Published;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,6 +42,9 @@ pub enum Request {
     Inbox { session: String, all: bool, mark_read: bool },
     /// What `session` sent, newest first, with read times.
     Outbox { session: String, limit: u32 },
+    /// Answers once serve's shared scan is past generation `after`, or after `wait_secs` (at most 25): front ends
+    /// then read the stored snapshot from hearth.db instead of walking the transcript folders themselves.
+    Snapshot { after: u64, wait_secs: u32 },
     Shutdown,
 }
 
@@ -67,6 +71,7 @@ pub enum Response {
     Status { status: StatusView },
     Sent { id: i64 },
     Inbox { messages: Vec<AgentMessage> },
+    Snapshot { published: Published },
     Ok,
     Error { message: String },
 }

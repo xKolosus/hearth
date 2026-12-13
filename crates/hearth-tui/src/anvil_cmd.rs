@@ -269,12 +269,19 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
     }
     let started = Instant::now();
     let cap = args.max_minutes.map(|m| Duration::from_secs(u64::from(m) * 60));
+    // Under the machine's lock, a build outside the job could outlive its lock: if Windows refuses the
+    // assignment, the build is stopped at once and the lock is kept (nothing can confirm its processes gone).
+    let mut assigned = false;
     let waited = match cmd.spawn() {
         Ok(mut child) => {
-            if let Some(m) = &meter {
-                let _ = m.assign(&child);
+            assigned = meter.as_ref().is_some_and(|m| m.assign(&child).is_ok());
+            if !assigned && lock_path.is_some() {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err("the build could not be put in its job, so it was stopped: under the machine's lock every process must be tracked".to_string())
+            } else {
+                wait_capped(&mut child, meter.as_ref(), cap).map_err(|e| e.to_string())
             }
-            wait_capped(&mut child, meter.as_ref(), cap).map_err(|e| e.to_string())
         }
         Err(e) => Err(format!("start {}: {e}", args.command[0])),
     };
@@ -296,7 +303,7 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
     };
     if let Some(path) = lock_path.as_deref() {
         // Anything the command left running is ended first; the lock goes only once nothing of it is left.
-        let tree_gone = meter.as_ref().is_some_and(|m| m.end_and_confirm(TREE_CONFIRM));
+        let tree_gone = assigned && meter.as_ref().is_some_and(|m| m.end_and_confirm(TREE_CONFIRM));
         if tree_gone && remove_if_slot(path, id) {
             writeln!(out, "Removed {} at {}", path.display(), Local::now().format("%H:%M:%S"))
                 .map_err(|e| e.to_string())?;

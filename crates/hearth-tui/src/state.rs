@@ -70,6 +70,8 @@ pub struct TuiState {
     pub active_only: bool,
     /// When true, renders the centered Help / Keybind Palette modal overlay.
     pub show_help: bool,
+    /// `h` was pressed once: the next `h` hands the session off, any other key cancels.
+    pub handoff_armed: bool,
 }
 
 impl TuiState {
@@ -88,6 +90,7 @@ impl TuiState {
             show_dossier: true,
             search_active: false,
             search_query: String::new(),
+            handoff_armed: false,
             active_only: false,
             show_help: false,
         }

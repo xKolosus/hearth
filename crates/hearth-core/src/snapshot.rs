@@ -3,12 +3,12 @@ use crate::claude::{
     compute_claude_usage_buckets, export_claude_sync_meta, scan_claude_sessions, seed_claude_cache,
 };
 use crate::db::HearthDb;
-use crate::gallery::collect_gallery;
+use crate::gallery::GallerySource;
 use crate::ledger::{detect_overlaps, Ledger};
 use crate::model::{Provider, RepoGroup, SessionRecord, TokenUsage, WorkspaceSnapshot};
 use crate::paths::HearthPaths;
-use crate::repo::discover_repos;
-use chrono::Utc;
+use crate::repo::{discover_repos, KnownRepo};
+use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -32,8 +32,36 @@ pub fn load_fast_snapshot(paths: &HearthPaths) -> Option<WorkspaceSnapshot> {
 /// On cold start, seeds the `(file_len, mtime_ns)` parser cache from SQLite so unchanged
 /// JSONL files are skipped with zero disk reads, then atomically syncs the delta back.
 pub fn build_snapshot(paths: &HearthPaths) -> WorkspaceSnapshot {
-    let now = Utc::now();
-    let mut db_opt = HearthDb::open(paths).ok();
+    let mut db = open_seeded(paths);
+    walk_all(paths, db.as_mut(), Utc::now()).0
+}
+
+/// The full walk: every repo under the code roots, every transcript folder (unchanged files cost one check each
+/// through the parsers' cache), then [`assemble`]. Returns the repos found too, for later per-file refreshes.
+pub(crate) fn walk_all(
+    paths: &HearthPaths,
+    db: Option<&mut HearthDb>,
+    now: DateTime<Utc>,
+) -> (WorkspaceSnapshot, Vec<KnownRepo>) {
+    let known_repos = discover_repos(&paths.code_roots);
+    let mut all_sessions: Vec<SessionRecord> = scan_agy_sessions(&paths.agy_brain_dir, &known_repos, now);
+    all_sessions.extend(scan_claude_sessions(&paths.claude_projects_dir, &known_repos, now));
+    let snap = assemble(paths, db, &known_repos, all_sessions, GallerySource::Collect, now);
+    (snap, known_repos)
+}
+
+/// The repos a stored snapshot already knows, so a start under a held lock needs no walk of the code folders.
+pub(crate) fn repos_known_to(snap: &WorkspaceSnapshot) -> Vec<KnownRepo> {
+    snap.repos
+        .iter()
+        .filter_map(|r| r.path.clone().map(|path| KnownRepo { name: r.name.clone(), path, remote: None }))
+        .collect()
+}
+
+/// Opens hearth.db and, once per process, seeds the parsers' `(file_len, mtime_ns)` cache from it, so unchanged
+/// transcripts are never read again.
+pub(crate) fn open_seeded(paths: &HearthPaths) -> Option<HearthDb> {
+    let db_opt = HearthDb::open(paths).ok();
     if let Some(ref db) = db_opt {
         let db_path = paths.db_path();
         let should_seed = seeded_dbs()
@@ -48,20 +76,23 @@ pub fn build_snapshot(paths: &HearthPaths) -> WorkspaceSnapshot {
             }
         }
     }
+    db_opt
+}
 
-    let known_repos = discover_repos(&paths.code_roots);
+/// Everything after the transcripts are read: user prefs, ordering, claims, quota, gallery, repo groups, and the
+/// write to hearth.db (only rows that changed). Shared by the full walk and serve's per-file refresh.
+pub(crate) fn assemble(
+    paths: &HearthPaths,
+    mut db: Option<&mut HearthDb>,
+    known_repos: &[KnownRepo],
+    mut all_sessions: Vec<SessionRecord>,
+    gallery: GallerySource,
+    now: DateTime<Utc>,
+) -> WorkspaceSnapshot {
     let ledger = Ledger::new(paths.clone());
 
-    let mut all_sessions: Vec<SessionRecord> = Vec::new();
-    all_sessions.extend(scan_agy_sessions(&paths.agy_brain_dir, &known_repos, now));
-    all_sessions.extend(scan_claude_sessions(
-        &paths.claude_projects_dir,
-        &known_repos,
-        now,
-    ));
-
     // Overlay user-owned relational metadata (pinned, archived, notes) from SQLite.
-    if let Some(ref db) = db_opt {
+    if let Some(db) = db.as_deref() {
         let prefs = db.load_user_session_prefs();
         for s in &mut all_sessions {
             if let Some(p) = prefs.get(&s.id) {
@@ -93,10 +124,10 @@ pub fn build_snapshot(paths: &HearthPaths) -> WorkspaceSnapshot {
             &paths.hearth_state_dir,
         ));
     }
-    let gallery = collect_gallery(&all_sessions, &ledger_runs);
+    let gallery = gallery.resolve(&all_sessions, &ledger_runs);
 
     let mut by_repo: BTreeMap<String, RepoGroup> = BTreeMap::new();
-    for r in &known_repos {
+    for r in known_repos {
         by_repo.insert(
             r.name.clone(),
             RepoGroup {
@@ -170,7 +201,7 @@ pub fn build_snapshot(paths: &HearthPaths) -> WorkspaceSnapshot {
         gallery,
     };
 
-    if let Some(ref mut db) = db_opt {
+    if let Some(db) = db.as_deref_mut() {
         let mut meta_by_path = export_agy_sync_meta();
         meta_by_path.extend(export_claude_sync_meta());
         let _ = db.sync_snapshot(&snap, &meta_by_path);

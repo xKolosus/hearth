@@ -283,3 +283,19 @@ fn a_job_stopped_at_its_cap_ends_timed_out_and_frees_its_room() {
     let waiting = s.request(build("waiting", 3), at(32));
     assert_eq!(s.time_out(waiting, at(33)), Ok(SlotState::Cancelled), "a queued job is only cancelled");
 }
+
+#[test]
+fn a_pause_of_the_whole_pc_does_not_lapse_anyones_lease() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let procs = Procs::default();
+    let b1 = s.request(build("one", 0), t0());
+    let b2 = s.request(build("two", 0), t0());
+    assert_eq!(granted(&s.tick(at(1), &procs, None)), vec![b1]);
+    // The PC sleeps for an hour: nobody could heartbeat.
+    assert_eq!(s.forgive_pause(Duration::seconds(3600)), vec![b1, b2]);
+    assert_eq!(s.tick(at(3601), &procs, None), Vec::new(), "nothing lapses for the pause");
+    assert_eq!(state(&s, b1), SlotState::Running);
+    // A holder that stays silent after waking still lapses as usual.
+    let ev = s.tick(at(3601 + 120), &procs, None);
+    assert!(ev.contains(&Event::Reaped(b1, ReapReason::LeaseExpired)), "{ev:?}");
+}

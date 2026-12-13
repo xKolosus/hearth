@@ -234,6 +234,17 @@ impl Scheduler {
         events
     }
 
+    /// After the PC slept or serve stalled, no holder could heartbeat: every live lease moves forward by the time
+    /// lost, so no slot lapses for a pause that was not its holder's. Returns the slots moved.
+    pub fn forgive_pause(&mut self, lost: Duration) -> Vec<SlotId> {
+        let mut moved = Vec::new();
+        for slot in self.slots.iter_mut().filter(|s| s.state.is_live()) {
+            slot.lease_expires_at += lost;
+            moved.push(slot.id);
+        }
+        moved
+    }
+
     /// Forgets finished slots that ended before `before` (they stay in hearth.db's history).
     pub fn forget_finished(&mut self, before: DateTime<Utc>) {
         self.slots.retain(|s| s.state.is_live() || s.ended_at.is_none_or(|e| e >= before));

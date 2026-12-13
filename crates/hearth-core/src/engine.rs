@@ -1,7 +1,7 @@
 use crate::agy::fetch_agy_usage;
 use crate::ledger::{areas_overlap, Ledger};
 use crate::model::{
-    format_duration, format_tokens, Provider, SessionRecord, SessionStatus, TokenUsage,
+    format_duration, format_tokens, Provider, SessionRecord, SessionStatus, TokenUsage, WorkspaceSnapshot,
 };
 use crate::paths::HearthPaths;
 use crate::runner::{build_handoff_prompt, execute_run, RunRequest};
@@ -343,7 +343,18 @@ impl HearthEngine {
         }
         let ws = build_snapshot(&self.paths.raw);
         let scan_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        self.present(&ws, scan_ms, quota_err)
+    }
 
+    /// The last snapshot serve stored in hearth.db, read without touching any transcript (about 15 ms). `None`
+    /// when nothing is stored yet.
+    pub fn stored_snapshot(&self) -> Option<Snapshot> {
+        let t0 = Instant::now();
+        let ws = crate::snapshot::load_fast_snapshot(&self.paths.raw)?;
+        Some(self.present(&ws, t0.elapsed().as_secs_f64() * 1000.0, None))
+    }
+
+    fn present(&self, ws: &WorkspaceSnapshot, scan_ms: f64, quota_err: Option<String>) -> Snapshot {
         let sessions: Vec<Session> = ws
             .all_sessions
             .iter()

@@ -228,7 +228,8 @@ impl HearthDb {
         self.conn
             .execute(
                 "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                 WHERE schema_meta.value IS NOT excluded.value",
                 params![SCHEMA_VERSION.to_string()],
             )
             .map_err(|e| format!("sqlite schema_meta: {e}"))?;
@@ -465,7 +466,13 @@ impl HearthDb {
                        provider = excluded.provider,
                        session_id = excluded.session_id,
                        prompt = excluded.prompt,
-                       modified_at = excluded.modified_at",
+                       modified_at = excluded.modified_at
+                     WHERE artifacts.name IS NOT excluded.name
+                        OR artifacts.repo_name IS NOT excluded.repo_name
+                        OR artifacts.provider IS NOT excluded.provider
+                        OR artifacts.session_id IS NOT excluded.session_id
+                        OR artifacts.prompt IS NOT excluded.prompt
+                        OR artifacts.modified_at IS NOT excluded.modified_at",
                 )
                 .map_err(|e| format!("prepare artifacts: {e}"))?;
             for g in snap.gallery.iter().take(120) {
@@ -502,7 +509,15 @@ impl HearthDb {
                         remaining_fraction = excluded.remaining_fraction,
                         reset_time = excluded.reset_time,
                         description = excluded.description,
-                        captured_at = excluded.captured_at",
+                        captured_at = excluded.captured_at
+                     -- Only a real change is written. The capture time, and the Anthropic estimate's reset time
+                     -- (always now + 7 days), move on every scan and are not one.
+                     WHERE quota_snapshots.group_name IS NOT excluded.group_name
+                        OR quota_snapshots.name IS NOT excluded.name
+                        OR quota_snapshots.window IS NOT excluded.window
+                        OR quota_snapshots.remaining_fraction IS NOT excluded.remaining_fraction
+                        OR quota_snapshots.description IS NOT excluded.description
+                        OR (quota_snapshots.provider <> 'anthropic' AND quota_snapshots.reset_time IS NOT excluded.reset_time)",
                 )
                 .map_err(|e| format!("prepare quota: {e}"))?;
             for b in &snap.quota {
@@ -1055,9 +1070,37 @@ mod tests {
         // An idle front end rescans every few seconds: an unchanged scan must write no row at all, and a changed
         // session exactly its own.
         let total = |db: &HearthDb| -> i64 { db.conn.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap() };
+        let bucket = |provider, id: &str, reset_in_days| QuotaBucket {
+            provider,
+            group: "g".into(),
+            id: id.into(),
+            name: id.into(),
+            window: "7d".into(),
+            remaining_fraction: 0.5,
+            reset_time: Some(Utc::now() + chrono::Duration::days(reset_in_days)),
+            description: None,
+        };
+        let mut snap = snap;
+        snap.gallery.push(GalleryImage {
+            path: PathBuf::from("C:/shots/a.png"),
+            name: "a.png".into(),
+            repo: "hearth".into(),
+            provider: Provider::Google,
+            session_id: "sess-fresh-001".into(),
+            prompt: "a fox".into(),
+            modified_at: None,
+        });
+        snap.quota = vec![bucket(Provider::Google, "pro", 1), bucket(Provider::Anthropic, "weekly", 7)];
+        db.sync_snapshot(&snap, &meta).expect("gallery and quota");
         let before = total(&db);
+        // The next scan's Anthropic estimate resets "7 days from now" again: that is no change.
+        snap.quota[1].reset_time = Some(Utc::now() + chrono::Duration::days(7) + chrono::Duration::seconds(3));
         db.sync_snapshot(&snap, &meta).expect("unchanged rescan");
-        assert_eq!(total(&db) - before, 0, "an unchanged scan rewrites nothing");
+        assert_eq!(total(&db) - before, 0, "an unchanged scan rewrites nothing, gallery and quota included");
+        snap.quota[0].remaining_fraction = 0.4;
+        let before = total(&db);
+        db.sync_snapshot(&snap, &meta).expect("quota moved");
+        assert_eq!(total(&db) - before, 1, "a real quota change is written");
         let mut moved = snap.clone();
         moved.all_sessions[1].last_message = "a new turn".into();
         let before = total(&db);

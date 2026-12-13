@@ -41,6 +41,32 @@ pub fn collect_gallery(sessions: &[SessionRecord], runs: &[LedgerRun]) -> Vec<Ga
     out
 }
 
+/// Where a snapshot's gallery comes from: a full collection (it checks every image path), or the last gallery with
+/// only the changed sessions' images collected again (serve's per-file refresh).
+pub enum GallerySource {
+    Collect,
+    Reuse { previous: Vec<GalleryImage>, changed: Vec<String> },
+}
+
+impl GallerySource {
+    pub fn resolve(self, sessions: &[SessionRecord], runs: &[LedgerRun]) -> Vec<GalleryImage> {
+        match self {
+            GallerySource::Collect => collect_gallery(sessions, runs),
+            GallerySource::Reuse { previous, changed } => {
+                let mut kept: Vec<GalleryImage> =
+                    previous.into_iter().filter(|g| !changed.contains(&g.session_id)).collect();
+                let moved: Vec<SessionRecord> = sessions.iter().filter(|s| changed.contains(&s.id)).cloned().collect();
+                for g in collect_gallery(&moved, &[]) {
+                    if !kept.iter().any(|k| k.path == g.path) {
+                        kept.push(g);
+                    }
+                }
+                kept
+            }
+        }
+    }
+}
+
 fn push_if_exists(
     path: &PathBuf,
     repo: &str,

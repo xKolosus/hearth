@@ -136,6 +136,8 @@ impl Service {
                 Err(e) => Response::error(e),
             },
             Request::Ping | Request::Shutdown => Response::Ok,
+            // Answered by the scan board in the connection loop, so a long poll never holds the service.
+            Request::Snapshot { .. } => Response::error("snapshot requests go to serve's scan board"),
         }
     }
 
@@ -157,6 +159,14 @@ impl Service {
         if self.pruned_at.is_none_or(|t| now - t >= Duration::seconds(PRUNE_EVERY_SECS)) {
             self.pruned_at = Some(now);
             let _ = self.db.prune_read_messages(now - Duration::days(KEEP_READ_MESSAGES_DAYS));
+        }
+    }
+
+    /// After the PC slept or serve stalled for `lost`, moves every live lease past the pause before anything is
+    /// reaped (and saves them, so a restart right after keeps them). Called by serve's ticker, which knows a pause.
+    pub fn forgive_pause(&mut self, lost: Duration) {
+        for id in self.sched.forgive_pause(lost) {
+            self.save(id);
         }
     }
 
