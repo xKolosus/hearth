@@ -1,4 +1,5 @@
 pub mod agy;
+pub mod anvil;
 pub mod claude;
 pub mod config;
 pub mod db;

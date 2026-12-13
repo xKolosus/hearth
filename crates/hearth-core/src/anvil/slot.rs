@@ -1,0 +1,117 @@
+//! One job's place on the machine: asked for, waiting, running, or over.
+
+use super::weight::{JobKind, Weight};
+use crate::model::Provider;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+pub type SlotId = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotState {
+    /// Waiting for room on the machine.
+    Queued,
+    /// Granted: holds its weight of the budget.
+    Running,
+    /// Released by its holder.
+    Done,
+    /// Reaped: its process died or its lease ran out without a heartbeat.
+    Expired,
+    /// Withdrawn before it ran.
+    Cancelled,
+    /// Stopped by its holder at its time cap (`hearth run --max-minutes`).
+    TimedOut,
+}
+
+impl SlotState {
+    pub const ALL: [SlotState; 6] = [
+        SlotState::Queued,
+        SlotState::Running,
+        SlotState::Done,
+        SlotState::Expired,
+        SlotState::Cancelled,
+        SlotState::TimedOut,
+    ];
+
+    /// The one text form, used by hearth.db and the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SlotState::Queued => "queued",
+            SlotState::Running => "running",
+            SlotState::Done => "done",
+            SlotState::Expired => "expired",
+            SlotState::Cancelled => "cancelled",
+            SlotState::TimedOut => "timed_out",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<SlotState> {
+        Self::ALL.into_iter().find(|st| st.as_str() == s)
+    }
+
+    /// Queued or running: the slot still matters to the scheduler.
+    pub fn is_live(self) -> bool {
+        matches!(self, SlotState::Queued | SlotState::Running)
+    }
+}
+
+/// What a caller asks for. `pid` is the process whose death ends the slot (0: the lease alone ends it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotRequest {
+    pub holder: String,
+    pub provider: Option<Provider>,
+    pub repo: String,
+    pub command: String,
+    pub kind: JobKind,
+    pub weight: Weight,
+    pub pid: u32,
+    /// How long the job is expected to run, from learned weights or the caller; shown as "until".
+    pub expected_secs: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slot {
+    pub id: SlotId,
+    pub holder: String,
+    pub provider: Option<Provider>,
+    pub repo: String,
+    pub command: String,
+    pub kind: JobKind,
+    pub weight: Weight,
+    pub pid: u32,
+    pub expected_secs: Option<u32>,
+    pub state: SlotState,
+    pub lease_expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+impl Slot {
+    /// When a running job is expected to finish, if its length is known.
+    pub fn expected_end(&self) -> Option<DateTime<Utc>> {
+        let secs = self.expected_secs?;
+        Some(self.started_at? + chrono::Duration::seconds(i64::from(secs)))
+    }
+
+    /// Seconds spent so far waiting (queued) or running.
+    pub fn age_secs(&self, now: DateTime<Utc>) -> i64 {
+        let since = self.started_at.unwrap_or(self.created_at);
+        (now - since).num_seconds().max(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn states_round_trip_and_only_queued_and_running_are_live() {
+        for st in SlotState::ALL {
+            assert_eq!(SlotState::parse(st.as_str()), Some(st));
+            assert_eq!(st.is_live(), matches!(st, SlotState::Queued | SlotState::Running));
+        }
+        assert_eq!(SlotState::parse("RUNNING"), None);
+    }
+}

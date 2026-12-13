@@ -1,0 +1,18 @@
+//! Anvil: the machine's job queue. Jobs ask for a weight of the budget (cores, RAM, disk, or the whole machine for a
+//! timed bench); lighter ones run side by side, heavy ones wait their turn, and a slot ends when its holder releases
+//! it, its process dies or its lease lapses. Pure: the OS and storage meet it through `hearth serve`.
+
+mod budget;
+mod learned;
+mod scheduler;
+mod slot;
+mod weight;
+
+#[cfg(test)]
+mod scheduler_tests;
+
+pub use budget::{Budget, Load, RESERVE_CORES, RESERVE_RAM_MB};
+pub use learned::{cmd_key, resolve_weight, LearnedWeight, Usage, EMA_ALPHA, HEAVY_DISK_MB, MIN_SAMPLES};
+pub use scheduler::{BudgetSummary, Event, Policy, ProcessProbe, ReapReason, SchedError, Scheduler};
+pub use slot::{Slot, SlotId, SlotRequest, SlotState};
+pub use weight::{DiskLoad, JobKind, Weight};

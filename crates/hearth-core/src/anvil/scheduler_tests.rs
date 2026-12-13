@@ -1,0 +1,285 @@
+//! The scheduler's behaviour on a simulated 6-core, 16 GB PC: no clock, no processes, no builds.
+
+use super::*;
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+const PC: Budget = Budget { cores: 4, ram_mb: 13 * 1024 };
+
+#[derive(Default)]
+struct Procs {
+    dead: RefCell<HashSet<u32>>,
+}
+
+impl Procs {
+    fn kill(&self, pid: u32) {
+        self.dead.borrow_mut().insert(pid);
+    }
+}
+
+impl ProcessProbe for Procs {
+    fn is_alive(&self, pid: u32) -> bool {
+        !self.dead.borrow().contains(&pid)
+    }
+}
+
+fn t0() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 13, 18, 0, 0).unwrap()
+}
+
+fn at(secs: i64) -> DateTime<Utc> {
+    t0() + Duration::seconds(secs)
+}
+
+fn req(holder: &str, kind: JobKind, weight: Weight, pid: u32) -> SlotRequest {
+    SlotRequest {
+        holder: holder.into(),
+        provider: None,
+        repo: "parrots".into(),
+        command: format!("{} job", kind.as_str()),
+        kind,
+        weight,
+        pid,
+        expected_secs: None,
+    }
+}
+
+fn light(holder: &str, pid: u32) -> SlotRequest {
+    req(holder, JobKind::Other, Weight::new(1, 1024, DiskLoad::Light), pid)
+}
+
+fn build(holder: &str, pid: u32) -> SlotRequest {
+    req(holder, JobKind::Build, JobKind::Build.default_weight(), pid)
+}
+
+fn state(s: &Scheduler, id: SlotId) -> SlotState {
+    s.get(id).unwrap().state
+}
+
+fn granted(events: &[Event]) -> Vec<SlotId> {
+    events.iter().filter_map(|e| if let Event::Granted(id) = e { Some(*id) } else { None }).collect()
+}
+
+/// Ticks with every process alive and RAM unknown, keeping all leases fresh.
+fn tick(s: &mut Scheduler, now: DateTime<Utc>) -> Vec<SlotId> {
+    let ids: Vec<SlotId> = s.live().map(|sl| sl.id).collect();
+    for id in ids {
+        s.heartbeat(id, now).unwrap();
+    }
+    granted(&s.tick(now, &Procs::default(), None))
+}
+
+#[test]
+fn light_jobs_run_side_by_side_and_the_next_starts_when_one_is_released() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let ids: Vec<SlotId> = (0..5).map(|i| s.request(light(&format!("j{i}"), 100 + i), t0())).collect();
+    assert_eq!(tick(&mut s, at(1)), ids[..4].to_vec());
+    assert_eq!(state(&s, ids[4]), SlotState::Queued);
+    assert_eq!(s.position(ids[4]), Some(1));
+    assert_eq!(s.release(ids[1], at(5)), Ok(SlotState::Done));
+    assert_eq!(tick(&mut s, at(6)), vec![ids[4]]);
+    let run = s.get(ids[4]).unwrap();
+    assert_eq!((run.started_at, s.get(ids[1]).unwrap().ended_at), (Some(at(6)), Some(at(5))));
+}
+
+#[test]
+fn a_scan_waits_for_the_build_but_a_light_job_behind_it_goes_ahead() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let small_build = s.request(req("props", JobKind::Build, Weight::new(2, 4096, DiskLoad::Heavy), 1), t0());
+    let scan = s.request(req("hub", JobKind::Scan, JobKind::Scan.default_weight(), 2), t0());
+    let edit = s.request(light("ui", 3), t0());
+    assert_eq!(tick(&mut s, at(1)), vec![small_build, edit]);
+    assert_eq!(state(&s, scan), SlotState::Queued);
+    s.release(small_build, at(60)).unwrap();
+    assert_eq!(tick(&mut s, at(61)), vec![scan]);
+}
+
+#[test]
+fn a_bench_waits_for_an_empty_machine_runs_alone_and_nothing_jumps_it() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let a = s.request(light("a", 1), t0());
+    let bench = s.request(req("hp", JobKind::Bench, JobKind::Bench.default_weight(), 2), t0());
+    let late = s.request(light("late", 3), t0());
+    assert_eq!(tick(&mut s, at(1)), vec![a]);
+    assert_eq!(state(&s, late), SlotState::Queued, "no backfill past an exclusive job");
+    s.release(a, at(30)).unwrap();
+    assert_eq!(tick(&mut s, at(31)), vec![bench]);
+    assert_eq!(tick(&mut s, at(32)), Vec::<SlotId>::new());
+    assert_eq!((s.summary().free_cores, s.summary().free_ram_mb), (0, 0), "a bench holds the whole machine");
+    s.release(bench, at(90)).unwrap();
+    assert_eq!(tick(&mut s, at(91)), vec![late]);
+}
+
+#[test]
+fn a_heavy_job_lets_lighter_ones_pass_only_until_its_bypass_time_runs_out() {
+    let policy = Policy { lease: Duration::seconds(90), max_bypass: Duration::minutes(10) };
+    let mut s = Scheduler::new(PC, policy);
+    let first = s.request(light("first", 1), t0());
+    assert_eq!(tick(&mut s, at(1)), vec![first]);
+    let heavy = s.request(build("hp", 2), at(2));
+    let early = s.request(light("early", 3), at(3));
+    assert_eq!(tick(&mut s, at(4)), vec![early], "within bypass time a light job passes the build");
+    s.release(first, at(500)).unwrap();
+    let late = s.request(light("late", 4), at(603));
+    assert_eq!(tick(&mut s, at(603)), Vec::<SlotId>::new(), "past bypass time the build holds the line");
+    assert_eq!(state(&s, late), SlotState::Queued);
+    s.release(early, at(610)).unwrap();
+    assert_eq!(tick(&mut s, at(611)), vec![heavy]);
+    assert_eq!(state(&s, late), SlotState::Queued, "the build takes every job core");
+}
+
+#[test]
+fn a_dead_holder_or_a_lapsed_lease_frees_the_slot_and_the_next_job_starts_at_once() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let procs = Procs::default();
+    let b1 = s.request(build("one", 11), t0());
+    let b2 = s.request(build("two", 12), t0());
+    let b3 = s.request(build("three", 0), t0());
+    assert_eq!(granted(&s.tick(at(1), &procs, None)), vec![b1]);
+
+    procs.kill(11);
+    s.heartbeat(b2, at(30)).unwrap();
+    s.heartbeat(b3, at(30)).unwrap();
+    let ev = s.tick(at(31), &procs, None);
+    assert_eq!(ev, vec![Event::Reaped(b1, ReapReason::ProcessGone), Event::Granted(b2)]);
+
+    // b2's holder stops heart-beating; b3 (no pid) keeps its lease alive.
+    s.heartbeat(b3, at(100)).unwrap();
+    let ev = s.tick(at(130), &procs, None);
+    assert_eq!(ev, vec![Event::Reaped(b2, ReapReason::LeaseExpired), Event::Granted(b3)]);
+    assert_eq!(s.get(b2).unwrap().ended_at, Some(at(130)));
+}
+
+#[test]
+fn a_waiter_that_died_in_the_queue_is_reaped_too() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let procs = Procs::default();
+    let holder = s.request(build("holder", 1), t0());
+    let waiter = s.request(build("waiter", 2), t0());
+    s.tick(at(1), &procs, None);
+    procs.kill(2);
+    assert_eq!(s.tick(at(2), &procs, None), vec![Event::Reaped(waiter, ReapReason::ProcessGone)]);
+    assert_eq!(state(&s, holder), SlotState::Running);
+    assert_eq!(s.position(waiter), None);
+}
+
+#[test]
+fn releasing_twice_or_an_unknown_slot_is_an_error_and_a_queued_release_cancels() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let a = s.request(build("a", 1), t0());
+    let b = s.request(build("b", 2), t0());
+    tick(&mut s, at(1));
+    assert_eq!(s.release(b, at(2)), Ok(SlotState::Cancelled));
+    assert_eq!(s.release(a, at(3)), Ok(SlotState::Done));
+    assert_eq!(s.release(a, at(4)), Err(SchedError::NotLive(a, SlotState::Done)));
+    assert_eq!(s.heartbeat(b, at(4)), Err(SchedError::NotLive(b, SlotState::Cancelled)));
+    assert_eq!(s.release(99, at(4)), Err(SchedError::UnknownSlot(99)));
+    assert_eq!(SchedError::NotLive(a, SlotState::Done).to_string(), "slot 1 is already done");
+}
+
+#[test]
+fn an_oversized_request_is_cut_to_the_budget_and_runs_alone() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let big = s.request(req("big", JobKind::Build, Weight::new(16, 64 * 1024, DiskLoad::Heavy), 1), t0());
+    let small = s.request(light("small", 2), t0());
+    assert_eq!(s.get(big).unwrap().weight, Weight::new(4, 13 * 1024, DiskLoad::Heavy));
+    assert_eq!(tick(&mut s, at(1)), vec![big]);
+    assert_eq!(state(&s, small), SlotState::Queued);
+}
+
+#[test]
+fn low_free_ram_stops_jobs_doubling_up_but_never_a_lone_job() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let procs = Procs::default();
+    let a = s.request(light("a", 1), t0());
+    let b = s.request(light("b", 2), t0());
+    // 3.5 GB free: 0.5 GB above the reserve, so only one 1 GB job may start.
+    assert_eq!(granted(&s.tick(at(1), &procs, Some(3584))), vec![a]);
+    assert_eq!(state(&s, b), SlotState::Queued);
+    s.release(a, at(2)).unwrap();
+    assert_eq!(granted(&s.tick(at(3), &procs, Some(1024))), vec![b], "alone, it starts even when RAM is short");
+    let c = s.request(light("c", 3), at(4));
+    let d = s.request(light("d", 4), at(4));
+    // 4.5 GB free: 1.5 GB above the reserve, room for one more 1 GB job beside b.
+    assert_eq!(granted(&s.tick(at(5), &procs, Some(4608))), vec![c]);
+    s.heartbeat(d, at(5)).unwrap();
+    assert_eq!(granted(&s.tick(at(6), &procs, Some(6 * 1024))), vec![d]);
+}
+
+#[test]
+fn the_summary_counts_what_runs_and_waits() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    s.request(req("b", JobKind::Build, Weight::new(2, 4096, DiskLoad::Heavy), 1), t0());
+    s.request(light("l", 2), t0());
+    s.request(req("scan", JobKind::Scan, JobKind::Scan.default_weight(), 3), t0());
+    tick(&mut s, at(1));
+    let sum = s.summary();
+    assert_eq!(sum.in_use.running, 2);
+    assert_eq!((sum.in_use.cores, sum.in_use.ram_mb, sum.in_use.disk_heavy), (3, 5120, 1));
+    assert_eq!((sum.free_cores, sum.free_ram_mb, sum.queued), (1, 13 * 1024 - 5120, 1));
+}
+
+#[test]
+fn a_rebuilt_scheduler_keeps_ids_unique_and_forgets_only_old_finished_slots() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let a = s.request(light("a", 1), t0());
+    let b = s.request(light("b", 2), t0());
+    tick(&mut s, at(1));
+    s.release(a, at(10)).unwrap();
+    let mut back = Scheduler::from_slots(PC, Policy::default(), s.slots().to_vec());
+    let c = back.request(light("c", 3), at(20));
+    assert!(c > b);
+    back.forget_finished(at(5));
+    assert!(back.get(a).is_some(), "ended at 10, after the cut");
+    back.forget_finished(at(11));
+    assert!(back.get(a).is_none());
+    assert_eq!(back.live().count(), 2);
+    back.reserve_ids_through(40);
+    assert_eq!(back.request(light("d", 5), at(30)), 41);
+    back.reserve_ids_through(7);
+    assert_eq!(back.request(light("e", 6), at(30)), 42, "never goes back");
+}
+
+#[test]
+fn an_outside_hold_runs_at_once_beside_whatever_runs_and_blocks_what_waits() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let a = s.request(light("a", 1), t0());
+    tick(&mut s, at(1));
+    let mut lock = req("parrots (build.lock)", JobKind::Other, Weight::exclusive(), 0);
+    lock.expected_secs = Some(900);
+    let held = s.hold_external(lock, Some(at(-60)), at(2));
+    assert_eq!(state(&s, held), SlotState::Running);
+    assert_eq!(s.get(held).unwrap().expected_end(), Some(at(840)));
+    assert_eq!(state(&s, a), SlotState::Running, "what already ran keeps running");
+    let b = s.request(light("b", 2), at(3));
+    assert_eq!(tick(&mut s, at(4)), Vec::<SlotId>::new());
+    s.release(held, at(10)).unwrap();
+    assert_eq!(tick(&mut s, at(11)), vec![b]);
+}
+
+#[test]
+fn a_running_slot_with_a_known_length_says_until_when() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let mut r = build("hp", 1);
+    r.expected_secs = Some(600);
+    let id = s.request(r, t0());
+    assert_eq!(s.get(id).unwrap().expected_end(), None, "not started yet");
+    tick(&mut s, at(30));
+    let slot = s.get(id).unwrap();
+    assert_eq!(slot.expected_end(), Some(at(630)));
+    assert_eq!(slot.age_secs(at(90)), 60);
+}
+
+#[test]
+fn a_job_stopped_at_its_cap_ends_timed_out_and_frees_its_room() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let bench = s.request(req("hp", JobKind::Bench, JobKind::Bench.default_weight(), 1), t0());
+    let next = s.request(light("next", 2), t0());
+    assert_eq!(tick(&mut s, at(1)), vec![bench]);
+    assert_eq!(s.time_out(bench, at(30)), Ok(SlotState::TimedOut));
+    assert_eq!(s.time_out(bench, at(31)), Err(SchedError::NotLive(bench, SlotState::TimedOut)));
+    assert_eq!(tick(&mut s, at(31)), vec![next], "the next job starts at once");
+    let waiting = s.request(build("waiting", 3), at(32));
+    assert_eq!(s.time_out(waiting, at(33)), Ok(SlotState::Cancelled), "a queued job is only cancelled");
+}
