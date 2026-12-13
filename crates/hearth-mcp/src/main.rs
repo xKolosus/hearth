@@ -1,3 +1,4 @@
+mod anvil_tools;
 mod server;
 
 use hearth_core::HearthPaths;

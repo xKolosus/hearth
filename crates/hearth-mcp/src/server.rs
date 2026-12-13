@@ -110,7 +110,7 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
-fn tool_result(text: impl Into<String>, is_error: bool) -> Value {
+pub(crate) fn tool_result(text: impl Into<String>, is_error: bool) -> Value {
     json!({
         "content": [{ "type": "text", "text": text.into() }],
         "isError": is_error,
@@ -142,7 +142,7 @@ fn handle_initialize(params: &Value) -> Value {
 }
 
 fn handle_tools_list() -> Value {
-    json!({
+    let mut list = json!({
         "tools": [
             {
                 "name": "hearth_status",
@@ -245,7 +245,11 @@ fn handle_tools_list() -> Value {
                 }
             }
         ]
-    })
+    });
+    if let Some(tools) = list["tools"].as_array_mut() {
+        tools.extend(crate::anvil_tools::tool_defs());
+    }
+    list
 }
 
 fn handle_tools_call(paths: &HearthPaths, id: Value, params: &Value) -> Value {
@@ -287,13 +291,16 @@ fn handle_tools_call(paths: &HearthPaths, id: Value, params: &Value) -> Value {
         "hearth_lock_release" => tool_lock_release(paths),
         "hearth_handoff_context" => tool_handoff_context(paths, args),
         "hearth_gallery" => tool_gallery(paths, args),
-        other => tool_result(format!("Unknown tool: {other}"), true),
+        other => match crate::anvil_tools::call(paths, other, args) {
+            Some(result) => result,
+            None => tool_result(format!("Unknown tool: {other}"), true),
+        },
     };
 
     ok_response(id, result)
 }
 
-fn req_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, String> {
+pub(crate) fn req_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, String> {
     let val = args
         .get(key)
         .and_then(Value::as_str)
@@ -302,7 +309,7 @@ fn req_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, Strin
     val.ok_or_else(|| format!("Missing or empty required string argument '{key}'."))
 }
 
-fn opt_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, String> {
+pub(crate) fn opt_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => {
@@ -327,7 +334,7 @@ fn parse_provider(raw: &str) -> Result<Provider, String> {
     }
 }
 
-fn opt_provider(args: &Map<String, Value>, key: &str) -> Result<Option<Provider>, String> {
+pub(crate) fn opt_provider(args: &Map<String, Value>, key: &str) -> Result<Option<Provider>, String> {
     match opt_str(args, key)? {
         None => Ok(None),
         Some(s) => parse_provider(s).map(Some),
@@ -981,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_exposes_all_nine_hearth_tools() {
+    fn tools_list_exposes_the_nine_hearth_tools_and_the_four_anvil_tools() {
         let fix = setup_fixture();
         let resp = handle_request(
             &fix.paths,
@@ -1004,10 +1011,14 @@ mod tests {
             "hearth_lock_release",
             "hearth_handoff_context",
             "hearth_gallery",
+            "hearth_request_slot",
+            "hearth_release_slot",
+            "hearth_send_message",
+            "hearth_read_inbox",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 13);
     }
 
     #[test]
@@ -2043,7 +2054,7 @@ mod tests {
 
         // 2. tools/list (notifications/initialized produced no line)
         assert_eq!(resps[1]["id"], 2);
-        assert_eq!(resps[1]["result"]["tools"].as_array().unwrap().len(), 9);
+        assert_eq!(resps[1]["result"]["tools"].as_array().unwrap().len(), 13, "9 hearth tools and 4 Anvil tools");
 
         // 3. tools/call -> hearth_lock_status
         assert_eq!(resps[2]["id"], 3);
