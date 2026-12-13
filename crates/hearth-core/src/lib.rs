@@ -7,6 +7,7 @@ pub mod engine;
 pub mod gallery;
 pub mod history;
 pub mod ledger;
+pub mod mailbox;
 pub mod model;
 pub mod paths;
 pub mod repo;
@@ -29,6 +30,7 @@ pub use engine::{
 pub use gallery::collect_gallery;
 pub use history::{read_history_after, read_history_before, HistoryMessage, HistoryPage};
 pub use ledger::{areas_overlap, detect_overlaps, Ledger};
+pub use mailbox::{AgentMessage, MailError, NewMessage};
 pub use model::*;
 pub use paths::HearthPaths;
 pub use repo::{discover_repos, resolve_repo_name, KnownRepo};

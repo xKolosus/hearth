@@ -50,6 +50,19 @@ impl Provider {
         }
     }
 
+    /// The provider's text in hearth.db (lowercase, as the v1 tables already store it).
+    pub fn db_text(self) -> &'static str {
+        match self {
+            Provider::Google => "google",
+            Provider::Anthropic => "anthropic",
+        }
+    }
+
+    /// The inverse of [`Provider::db_text`]; `None` for anything else.
+    pub fn from_db_text(s: &str) -> Option<Provider> {
+        [Provider::Google, Provider::Anthropic].into_iter().find(|p| p.db_text() == s)
+    }
+
     pub fn other(self) -> Provider {
         match self {
             Provider::Google => Provider::Anthropic,

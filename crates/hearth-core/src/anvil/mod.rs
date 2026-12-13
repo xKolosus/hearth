@@ -3,6 +3,7 @@
 //! it, its process dies or its lease lapses. Pure: the OS and storage meet it through `hearth serve`.
 
 mod budget;
+pub(crate) mod store;
 mod learned;
 mod scheduler;
 mod slot;
@@ -12,6 +13,7 @@ mod weight;
 mod scheduler_tests;
 
 pub use budget::{Budget, Load, RESERVE_CORES, RESERVE_RAM_MB};
+pub use store::RECENT_FINISHED;
 pub use learned::{cmd_key, resolve_weight, LearnedWeight, Usage, EMA_ALPHA, HEAVY_DISK_MB, MIN_SAMPLES};
 pub use scheduler::{BudgetSummary, Event, Policy, ProcessProbe, ReapReason, SchedError, Scheduler};
 pub use slot::{Slot, SlotId, SlotRequest, SlotState};

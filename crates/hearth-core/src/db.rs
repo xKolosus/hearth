@@ -25,7 +25,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 1;
+/// v2 (13 Dec 2026) adds Anvil's slots and learned weights and the agent mailbox; v1 tables are unchanged.
+const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionUserPrefs {
@@ -51,7 +52,7 @@ pub struct SessionSyncMeta {
 }
 
 pub struct HearthDb {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl HearthDb {
@@ -181,6 +182,9 @@ impl HearthDb {
                  );",
             )
             .map_err(|e| format!("sqlite migrate: {e}"))?;
+        // v2: additive only, every statement idempotent.
+        crate::anvil::store::migrate_v2(&self.conn)?;
+        crate::mailbox::migrate_v2(&self.conn)?;
 
         self.conn
             .execute(

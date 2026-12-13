@@ -1,0 +1,318 @@
+//! Anvil's tables in hearth.db (schema v2): slots and learned weights. Every state, kind and disk load is written
+//! through its enum's one text form. `hearth serve` is the only writer; the desktop and the tray read.
+
+use super::budget::Budget;
+use super::learned::LearnedWeight;
+use super::scheduler::{BudgetSummary, Policy, Scheduler};
+use super::slot::{Slot, SlotId, SlotState};
+use super::weight::{DiskLoad, JobKind, Weight};
+use crate::db::HearthDb;
+use crate::model::Provider;
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+pub(crate) fn migrate_v2(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS anvil_slots (
+             id INTEGER PRIMARY KEY,
+             holder TEXT NOT NULL,
+             provider TEXT,
+             repo TEXT NOT NULL,
+             command TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             cores INTEGER NOT NULL,
+             ram_mb INTEGER NOT NULL,
+             disk TEXT NOT NULL,
+             exclusive INTEGER NOT NULL,
+             pid INTEGER NOT NULL,
+             expected_secs INTEGER,
+             state TEXT NOT NULL,
+             lease_expires_at TEXT NOT NULL,
+             created_at TEXT NOT NULL,
+             started_at TEXT,
+             ended_at TEXT
+         );
+         CREATE INDEX IF NOT EXISTS idx_anvil_slots_state ON anvil_slots(state);
+
+         CREATE TABLE IF NOT EXISTS anvil_learned_weights (
+             cmd_key TEXT PRIMARY KEY,
+             avg_cores REAL NOT NULL,
+             avg_ram_mb REAL NOT NULL,
+             avg_disk_mb REAL NOT NULL,
+             avg_secs REAL NOT NULL,
+             samples INTEGER NOT NULL,
+             updated_at TEXT NOT NULL
+         );",
+    )
+    .map_err(|e| format!("sqlite migrate anvil: {e}"))
+}
+
+const SLOT_COLUMNS: &str = "id, holder, provider, repo, command, kind, cores, ram_mb, disk, exclusive, pid, \
+     expected_secs, state, lease_expires_at, created_at, started_at, ended_at";
+
+/// How many finished slots `list_anvil_slots` shows after the live ones.
+pub const RECENT_FINISHED: u32 = 20;
+
+impl HearthDb {
+    /// Writes a slot as it stands (insert or update by id).
+    pub fn save_anvil_slot(&self, s: &Slot) -> Result<(), String> {
+        self.conn
+            .execute(
+                &format!(
+                    "INSERT INTO anvil_slots ({SLOT_COLUMNS}) VALUES
+                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                     ON CONFLICT(id) DO UPDATE SET
+                       holder = excluded.holder, provider = excluded.provider, repo = excluded.repo,
+                       command = excluded.command, kind = excluded.kind, cores = excluded.cores,
+                       ram_mb = excluded.ram_mb, disk = excluded.disk, exclusive = excluded.exclusive,
+                       pid = excluded.pid, expected_secs = excluded.expected_secs, state = excluded.state,
+                       lease_expires_at = excluded.lease_expires_at, created_at = excluded.created_at,
+                       started_at = excluded.started_at, ended_at = excluded.ended_at"
+                ),
+                params![
+                    s.id as i64,
+                    s.holder,
+                    s.provider.map(Provider::db_text),
+                    s.repo,
+                    s.command,
+                    s.kind.as_str(),
+                    s.weight.cores,
+                    s.weight.ram_mb,
+                    s.weight.disk.as_str(),
+                    s.weight.exclusive,
+                    s.pid,
+                    s.expected_secs,
+                    s.state.as_str(),
+                    s.lease_expires_at.to_rfc3339(),
+                    s.created_at.to_rfc3339(),
+                    s.started_at.map(|t| t.to_rfc3339()),
+                    s.ended_at.map(|t| t.to_rfc3339()),
+                ],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("save anvil slot {}: {e}", s.id))
+    }
+
+    /// Queued and running slots, oldest first: what `hearth serve` rebuilds its scheduler from.
+    pub fn load_live_anvil_slots(&self) -> Result<Vec<Slot>, String> {
+        let sql = format!(
+            "SELECT {SLOT_COLUMNS} FROM anvil_slots WHERE state IN ('{}', '{}') ORDER BY id",
+            SlotState::Queued.as_str(),
+            SlotState::Running.as_str()
+        );
+        self.query_slots(&sql, params![])
+    }
+
+    /// The highest slot id ever written, so a restarted serve never reuses one.
+    pub fn max_anvil_slot_id(&self) -> SlotId {
+        self.conn
+            .query_row("SELECT MAX(id) FROM anvil_slots", [], |r| r.get::<_, Option<i64>>(0))
+            .ok()
+            .flatten()
+            .map_or(0, |v| v.max(0) as SlotId)
+    }
+
+    /// Live slots, then the last [`RECENT_FINISHED`] finished ones, newest first: for the desktop, tray and CLI.
+    pub fn list_anvil_slots(&self) -> Result<Vec<Slot>, String> {
+        let mut out = self.load_live_anvil_slots()?;
+        let sql = format!(
+            "SELECT {SLOT_COLUMNS} FROM anvil_slots WHERE state NOT IN ('{}', '{}') ORDER BY id DESC LIMIT ?1",
+            SlotState::Queued.as_str(),
+            SlotState::Running.as_str()
+        );
+        out.extend(self.query_slots(&sql, params![RECENT_FINISHED])?);
+        Ok(out)
+    }
+
+    /// The machine at a glance from the stored slots, for readers that do not talk to `hearth serve`.
+    pub fn anvil_budget_summary(&self, budget: Budget) -> Result<BudgetSummary, String> {
+        let live = self.load_live_anvil_slots()?;
+        Ok(Scheduler::from_slots(budget, Policy::default(), live).summary())
+    }
+
+    pub fn load_learned_weight(&self, cmd_key: &str) -> Result<Option<LearnedWeight>, String> {
+        self.conn
+            .query_row(
+                "SELECT cmd_key, avg_cores, avg_ram_mb, avg_disk_mb, avg_secs, samples, updated_at
+                 FROM anvil_learned_weights WHERE cmd_key = ?1",
+                params![cmd_key],
+                |r| {
+                    Ok(LearnedWeight {
+                        cmd_key: r.get(0)?,
+                        avg_cores: r.get(1)?,
+                        avg_ram_mb: r.get(2)?,
+                        avg_disk_mb: r.get(3)?,
+                        avg_secs: r.get(4)?,
+                        samples: r.get::<_, i64>(5)?.clamp(0, i64::from(u32::MAX)) as u32,
+                        updated_at: parse_time(&r.get::<_, String>(6)?).unwrap_or_default(),
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("load learned weight {cmd_key}: {e}"))
+    }
+
+    pub fn save_learned_weight(&self, l: &LearnedWeight) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO anvil_learned_weights
+                   (cmd_key, avg_cores, avg_ram_mb, avg_disk_mb, avg_secs, samples, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(cmd_key) DO UPDATE SET
+                   avg_cores = excluded.avg_cores, avg_ram_mb = excluded.avg_ram_mb,
+                   avg_disk_mb = excluded.avg_disk_mb, avg_secs = excluded.avg_secs,
+                   samples = excluded.samples, updated_at = excluded.updated_at",
+                params![
+                    l.cmd_key,
+                    l.avg_cores,
+                    l.avg_ram_mb,
+                    l.avg_disk_mb,
+                    l.avg_secs,
+                    l.samples,
+                    l.updated_at.to_rfc3339()
+                ],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("save learned weight {}: {e}", l.cmd_key))
+    }
+
+    fn query_slots(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Slot>, String> {
+        let mut stmt = self.conn.prepare(sql).map_err(|e| format!("anvil query: {e}"))?;
+        let rows = stmt.query_map(args, row_to_slot).map_err(|e| format!("anvil query: {e}"))?;
+        // A row whose state, kind or disk text is unknown (written by a newer Hearth) is skipped, not guessed.
+        Ok(rows.filter_map(|r| r.ok().flatten()).collect())
+    }
+}
+
+fn row_to_slot(r: &Row<'_>) -> rusqlite::Result<Option<Slot>> {
+    let (Some(kind), Some(disk), Some(state)) = (
+        JobKind::parse(&r.get::<_, String>(5)?),
+        DiskLoad::parse(&r.get::<_, String>(8)?),
+        SlotState::parse(&r.get::<_, String>(12)?),
+    ) else {
+        return Ok(None);
+    };
+    let Some(lease_expires_at) = parse_time(&r.get::<_, String>(13)?) else {
+        return Ok(None);
+    };
+    let Some(created_at) = parse_time(&r.get::<_, String>(14)?) else {
+        return Ok(None);
+    };
+    Ok(Some(Slot {
+        id: r.get::<_, i64>(0)?.max(0) as SlotId,
+        holder: r.get(1)?,
+        provider: r.get::<_, Option<String>>(2)?.as_deref().and_then(Provider::from_db_text),
+        repo: r.get(3)?,
+        command: r.get(4)?,
+        kind,
+        weight: Weight { cores: r.get(6)?, ram_mb: r.get(7)?, disk, exclusive: r.get(9)? },
+        pid: r.get(10)?,
+        expected_secs: r.get(11)?,
+        state,
+        lease_expires_at,
+        created_at,
+        started_at: r.get::<_, Option<String>>(15)?.as_deref().and_then(parse_time),
+        ended_at: r.get::<_, Option<String>>(16)?.as_deref().and_then(parse_time),
+    }))
+}
+
+fn parse_time(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::slot::SlotRequest;
+    use super::*;
+    use chrono::TimeZone;
+    use tempfile::TempDir;
+
+    fn t(secs: i64) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 13, 18, 0, 0).unwrap() + chrono::Duration::seconds(secs)
+    }
+
+    struct AllAlive;
+    impl super::super::scheduler::ProcessProbe for AllAlive {
+        fn is_alive(&self, _: u32) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn slots_round_trip_and_the_store_rebuilds_the_scheduler() {
+        let dir = TempDir::new().unwrap();
+        let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+        let budget = Budget::for_machine(6, 16 * 1024);
+        let mut s = Scheduler::new(budget, Policy::default());
+        let mut req = SlotRequest {
+            holder: "hearth-claude".into(),
+            provider: Some(Provider::Anthropic),
+            repo: "hearth".into(),
+            command: "cargo test -p hearth-core".into(),
+            kind: JobKind::Test,
+            weight: JobKind::Test.default_weight(),
+            pid: 4242,
+            expected_secs: Some(600),
+        };
+        let a = s.request(req.clone(), t(0));
+        req.holder = "props".into();
+        req.provider = None;
+        let b = s.request(req, t(1));
+        s.tick(t(2), &AllAlive, None);
+        s.release(a, t(30)).unwrap();
+        for slot in s.slots() {
+            db.save_anvil_slot(slot).unwrap();
+        }
+        s.tick(t(31), &AllAlive, None);
+        db.save_anvil_slot(s.get(b).unwrap()).unwrap();
+
+        let listed = db.list_anvil_slots().unwrap();
+        assert_eq!(listed.iter().map(|x| x.id).collect::<Vec<_>>(), vec![b, a], "live first, then finished");
+        assert_eq!(&listed[1], s.get(a).unwrap());
+        assert_eq!(&listed[0], s.get(b).unwrap());
+        assert_eq!(db.max_anvil_slot_id(), b);
+
+        let back = Scheduler::from_slots(budget, Policy::default(), db.load_live_anvil_slots().unwrap());
+        assert_eq!(back.running().map(|x| x.id).collect::<Vec<_>>(), vec![b]);
+        let sum = db.anvil_budget_summary(budget).unwrap();
+        assert_eq!((sum.in_use.running, sum.in_use.cores, sum.queued), (1, 4, 0));
+    }
+
+    #[test]
+    fn learned_weights_persist_and_unknown_rows_are_skipped() {
+        let dir = TempDir::new().unwrap();
+        let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+        assert_eq!(db.load_learned_weight("hearth:cargo test").unwrap(), None);
+        let usage = crate::anvil::Usage { peak_cores: 3.5, peak_ram_mb: 2100.0, disk_mb: 900.0, secs: 312.0 };
+        let mut l = LearnedWeight::first("hearth:cargo test", usage, t(0));
+        db.save_learned_weight(&l).unwrap();
+        l.observe(usage, t(60));
+        db.save_learned_weight(&l).unwrap();
+        assert_eq!(db.load_learned_weight("hearth:cargo test").unwrap(), Some(l));
+
+        db.conn
+            .execute(
+                "INSERT INTO anvil_slots (id, holder, repo, command, kind, cores, ram_mb, disk, exclusive, pid,
+                   state, lease_expires_at, created_at)
+                 VALUES (7, 'future', 'x', 'y', 'render', 1, 1, 'light', 0, 0, 'queued', ?1, ?1)",
+                params![t(0).to_rfc3339()],
+            )
+            .unwrap();
+        assert!(db.load_live_anvil_slots().unwrap().is_empty(), "an unknown kind is not guessed");
+    }
+
+    #[test]
+    fn reopening_a_v2_database_keeps_its_rows() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("hearth.db");
+        let l = LearnedWeight::first(
+            "k",
+            crate::anvil::Usage { peak_cores: 1.0, peak_ram_mb: 1.0, disk_mb: 0.0, secs: 1.0 },
+            t(0),
+        );
+        HearthDb::open_path(&path).unwrap().save_learned_weight(&l).unwrap();
+        let db = HearthDb::open_path(&path).unwrap();
+        assert_eq!(db.schema_version(), 2);
+        assert_eq!(db.load_learned_weight("k").unwrap(), Some(l));
+    }
+}
