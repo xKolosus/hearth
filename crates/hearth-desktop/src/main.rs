@@ -3,20 +3,24 @@
 mod format;
 mod logos;
 mod picker;
+mod runs;
+mod stop_key;
 mod theme;
 mod ui;
 
+use crate::runs::{ActiveRun, Admission, Ended, Ending, RunKind, StopRequest};
+use crate::stop_key::ACTION_STOP_RUN;
 use crate::ui::{
-    build_with_config, empty_snapshot, format_prompt_with_attachments, ActiveRun, Ids,
-    ProviderFilter, QueuedMessage, RelayUiState, ViewMode, ACTION_FOCUS_SEARCH, ACTION_HANDOFF,
-    ACTION_REFRESH, ACTION_TOGGLE_AUX, ACTION_VIEW_CHARTS, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET,
+    build_with_config, empty_snapshot, format_prompt_with_attachments, Ids, ProviderFilter,
+    QueuedMessage, RelayUiState, ViewMode, ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_REFRESH,
+    ACTION_TOGGLE_AUX, ACTION_VIEW_CHARTS, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET,
     ACTION_VIEW_FOCUS, ACTION_VIEW_GALLERY, ACTION_VIEW_SETTINGS,
 };
 use hearth_core::{
-    build_handoff_prompt, build_snapshot, execute_run, fetch_agy_usage,
+    build_handoff_prompt, build_snapshot, execute_run_with_control, fetch_agy_usage,
     launch_interactive_terminal, launch_provider_login, load_fast_snapshot, probe_diagnostics,
     register_hearth_mcp_in_agy, HearthConfig, HearthDb, HearthPaths, Ledger, Provider,
-    ProviderHealth, QuotaBucket, RunEvent, RunRequest, SessionStatus, SystemDiagnostics,
+    ProviderHealth, QuotaBucket, RunControl, RunOutcome, RunRequest, SystemDiagnostics,
     WorkspaceSnapshot,
 };
 use hyperpane::platform::{self, App, Ctx, FrameStats, Options, TitleBar};
@@ -25,7 +29,6 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Instant;
 
 const TIMER_TICK: usize = 100;
 const TICK_MS: u32 = 500;
@@ -64,8 +67,6 @@ struct HearthApp {
     mcp_in_flight: bool,
 
     picker_rx: Option<Receiver<Vec<std::path::PathBuf>>>,
-
-    run_rx: Option<Receiver<RunEvent>>,
 }
 
 impl HearthApp {
@@ -115,7 +116,6 @@ impl HearthApp {
             mcp_rx,
             mcp_in_flight: false,
             picker_rx: None,
-            run_rx: None,
         }
     }
 
@@ -360,8 +360,8 @@ impl HearthApp {
     }
 
     fn start_background_run(&mut self, ui: &mut Ui, req: RunRequest) {
-        if self.state.active_run.is_some() {
-            // Never reject or drop follow-ups: enqueue seamlessly for auto-dispatch!
+        if self.state.runs.admit(req.session_id.as_deref()) == Admission::Queue {
+            // Never reject or drop follow-ups: the session is running, so this waits behind it.
             let repo_label = req.repo.clone();
             self.persist_enqueue(
                 ui,
@@ -373,7 +373,7 @@ impl HearthApp {
                 Vec::new(),
             );
             self.state.toast = Some(format!(
-                "Agent busy — queued message for {} ({}).",
+                "Session busy — queued message for {} ({}).",
                 req.provider.short(),
                 repo_label
             ));
@@ -381,28 +381,87 @@ impl HearthApp {
             return;
         }
         self.state.toast = None;
-        self.state.active_run = Some(ActiveRun {
-            provider: req.provider,
-            repo: req.repo.clone(),
-            session_id: req.session_id.clone(),
-            status: SessionStatus::Answering,
-            started_at: Instant::now(),
-            stream_text: String::new(),
-            last_tool: None,
-        });
+        let control = RunControl::new();
+        let (tx, rx) = mpsc::channel();
+        let run = ActiveRun::new(req.provider, req.repo.clone(), req.session_id.clone(), control.clone());
+        self.state.runs.start(run, rx);
         if self.state.view != ViewMode::Focus {
             self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
         } else {
-            self.state.refresh_banner(ui, &self.ids);
-            self.state.refresh_live_strip(ui, &self.ids);
+            self.refresh_run_views(ui);
         }
 
-        let (tx, rx) = mpsc::channel();
-        self.run_rx = Some(rx);
         let ledger = self.ledger.clone();
         thread::spawn(move || {
-            let _ = execute_run(req, &ledger, Some(tx));
+            let _ = execute_run_with_control(req, &ledger, Some(tx), &control);
         });
+    }
+
+    /// Redraws everything that shows which sessions are running: the status bar, the live strip and the
+    /// sidebar's run badges.
+    fn refresh_run_views(&mut self, ui: &mut Ui) {
+        self.state.refresh_banner(ui, &self.ids);
+        if self.state.view == ViewMode::Focus {
+            self.state.refresh_live_strip(ui, &self.ids);
+            self.state.refresh_sidebar_threads(ui, &mut self.ids);
+        }
+    }
+
+    /// Stops the run shown for the selected session (the Stop button and the keymap's stop key).
+    fn handle_stop_run(&mut self, ui: &mut Ui) {
+        let message = match self.state.shown_run() {
+            None => "Nothing is running in this session.".to_string(),
+            Some(run) => {
+                let who = format!("{} ({})", run.provider.short(), run.repo);
+                match run.request_stop() {
+                    StopRequest::Sent => format!("Stopping {who} and everything it started…"),
+                    StopRequest::AlreadyStopping => format!("{who} is already stopping."),
+                }
+            }
+        };
+        self.state.toast = Some(message);
+        self.refresh_run_views(ui);
+    }
+
+    /// What the app does when a run ends: say how, show a new session once it exists, and start the next
+    /// queued send that may now run.
+    fn on_run_ended(&mut self, ui: &mut Ui, ended: Ended) {
+        let session = ended.session_id().map(str::to_string);
+        self.state.toast = Some(match &ended.ending {
+            Ending::Finished { ledger, outcome } => {
+                let detail = match outcome {
+                    RunOutcome::Failed { exit_code } => {
+                        format!(" (exit {})", exit_code.map_or("?".to_string(), |c| c.to_string()))
+                    }
+                    RunOutcome::Completed | RunOutcome::StoppedByUser => String::new(),
+                };
+                format!(
+                    "{} {} ({}){detail} in {} · {} tok",
+                    outcome.label(),
+                    ledger.provider.cli_name(),
+                    ledger.repo,
+                    hearth_core::format_duration(ledger.duration_secs),
+                    hearth_core::format_tokens(ledger.tokens.total())
+                )
+            }
+            Ending::Failed(err) => format!("Run failed: {err}"),
+        });
+        // A reply leaves the selection alone (several sessions may be running); a new session is shown once
+        // it exists, since nothing else would lead to it.
+        if ended.run.kind == RunKind::NewSession {
+            if let Some(sid) = &session {
+                self.state.selected_session_id = Some(sid.clone());
+            }
+        }
+        let next = {
+            let queue = self.state.message_queue.iter().map(|q| (q.id, q.session_id.as_deref()));
+            self.state.runs.next_queued(queue, session.as_deref())
+        };
+        let Some(qid) = next else { return };
+        if let Some(item) = self.state.take_queued_by_id(ui, &mut self.ids, qid) {
+            self.delete_persisted_queue_id(item.id);
+            self.dispatch_queued_item(ui, item);
+        }
     }
 
     fn dispatch_queued_item(&mut self, ui: &mut Ui, item: QueuedMessage) {
@@ -441,7 +500,8 @@ impl HearthApp {
         ui.set_field_text(self.ids.composer, "");
         self.state.clear_attachments(ui, &mut self.ids);
 
-        if self.state.active_run.is_some() {
+        // Only this session's own run makes a send wait; other sessions' runs never do.
+        if self.state.runs.admit(Some(&sel.id)) == Admission::Queue {
             let repo_label = sel.repo.clone();
             self.persist_enqueue(
                 ui,
@@ -511,8 +571,14 @@ impl HearthApp {
     }
 
     fn handle_queue_send_now(&mut self, ui: &mut Ui, qid: i64) {
-        if self.state.active_run.is_some() {
-            // Move selected queued item to the front so it runs immediately next
+        let session_busy = self
+            .state
+            .message_queue
+            .iter()
+            .find(|q| q.id == qid)
+            .is_some_and(|q| self.state.runs.admit(q.session_id.as_deref()) == Admission::Queue);
+        if session_busy {
+            // Its session is running: move it to the front so it runs as soon as that session is free.
             if let Some(pos) = self.state.message_queue.iter().position(|q| q.id == qid) {
                 if let Some(item) = self.state.message_queue.remove(pos) {
                     self.state.message_queue.push_front(item);
@@ -929,74 +995,19 @@ impl HearthApp {
             self.spawn_diagnostics_probe(ui, cfg, false);
         }
 
-        let mut run_changed = false;
-        let mut run_finished = false;
-        if let Some(rx) = &self.run_rx {
-            while let Ok(ev) = rx.try_recv() {
-                run_changed = true;
-                match ev {
-                    RunEvent::Started { provider, repo } => {
-                        if let Some(r) = &mut self.state.active_run {
-                            r.provider = provider;
-                            r.repo = repo;
-                        }
-                    }
-                    RunEvent::Status(st) => {
-                        if let Some(r) = &mut self.state.active_run {
-                            r.status = st;
-                        }
-                    }
-                    RunEvent::Tool(name) => {
-                        if let Some(r) = &mut self.state.active_run {
-                            r.last_tool = Some(name);
-                        }
-                    }
-                    RunEvent::Delta(chunk) => {
-                        if let Some(r) = &mut self.state.active_run {
-                            r.stream_text.push_str(&chunk);
-                            if r.stream_text.len() > 16_000 {
-                                let keep_from = r.stream_text.len() - 8_000;
-                                if let Some((idx, _)) =
-                                    r.stream_text.char_indices().find(|(i, _)| *i >= keep_from)
-                                {
-                                    r.stream_text.drain(..idx);
-                                }
-                            }
-                        }
-                    }
-                    RunEvent::Finished(run) => {
-                        let sid = run.session_id.clone();
-                        self.state.toast = Some(format!(
-                            "Finished {} ({}) in {} · {} tok",
-                            run.provider.cli_name(),
-                            run.repo,
-                            hearth_core::format_duration(run.duration_secs),
-                            hearth_core::format_tokens(run.tokens.total())
-                        ));
-                        if !sid.is_empty() {
-                            self.state.selected_session_id = Some(sid);
-                        }
-                        self.state.active_run = None;
-                        run_finished = true;
-                    }
-                    RunEvent::Failed(err) => {
-                        self.state.toast = Some(format!("Run failed: {err}"));
-                        self.state.active_run = None;
-                        run_finished = true;
-                    }
-                }
-            }
+        let drained = self.state.runs.drain();
+        let any_ended = !drained.ended.is_empty();
+        let run_changed = drained.progressed || drained.rekeyed || any_ended;
+        for ended in drained.ended {
+            self.on_run_ended(ui, ended);
         }
-        if run_finished {
-            self.run_rx = None;
-            self.state.refresh_live_strip(ui, &self.ids);
+        if any_ended {
             self.spawn_snapshot_refresh();
-            if let Some(next_item) = self.state.pop_next_queued(ui, &mut self.ids) {
-                self.delete_persisted_queue_id(next_item.id);
-                self.dispatch_queued_item(ui, next_item);
-            }
         }
-        if run_changed || self.state.active_run.is_some() {
+        if any_ended || drained.rekeyed {
+            self.refresh_run_views(ui);
+        }
+        if run_changed || !self.state.runs.is_empty() {
             self.state.refresh_banner(ui, &self.ids);
             if self.state.view == ViewMode::Focus {
                 // Update ONLY the persistent ember strip in-place — NEVER rebuild messages list!
@@ -1249,6 +1260,9 @@ impl App for HearthApp {
             UiEvent::Action(ACTION_HANDOFF) => {
                 self.handle_handoff(ui);
             }
+            UiEvent::Action(ACTION_STOP_RUN) => {
+                self.handle_stop_run(ui);
+            }
             UiEvent::Changed(id) if id == self.ids.search_input => {
                 let query = ui.field_text(self.ids.search_input).to_string();
                 self.state.set_search_query(ui, &mut self.ids, query);
@@ -1368,6 +1382,8 @@ impl App for HearthApp {
                         .set_provider_filter(ui, &mut self.ids, ProviderFilter::Anthropic);
                 } else if id == self.ids.btn_send {
                     self.handle_send_selected(ui);
+                } else if id == self.ids.btn_stop_run {
+                    self.handle_stop_run(ui);
                 } else if id == self.ids.btn_queue {
                     self.handle_queue_explicit(ui);
                 } else if id == self.ids.btn_attach {

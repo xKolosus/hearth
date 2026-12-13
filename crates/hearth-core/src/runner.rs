@@ -3,6 +3,8 @@ use crate::model::{
     extract_png_paths, hide_console_window, normalize_model_name, truncate_clean, LedgerRun,
     Provider, SessionRecord, SessionStatus, TokenUsage,
 };
+use crate::run_control::{RunControl, RunOutcome};
+use crate::stderr_tail::{drain_tail, STDERR_TAIL_BYTES};
 use chrono::Utc;
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
@@ -32,10 +34,24 @@ pub enum RunEvent {
         repo: String,
     },
     Status(SessionStatus),
+    /// The CLI named the session this run belongs to (sent once, when a new session's id first appears).
+    SessionKnown(String),
     Delta(String),
     Tool(String),
-    Finished(LedgerRun),
+    /// The run ended: completed, failed with an exit code, or stopped by the user.
+    Finished {
+        run: LedgerRun,
+        outcome: RunOutcome,
+    },
+    /// The run could not be launched or followed, so there is no ledger entry.
     Failed(String),
+}
+
+/// A finished run and how it ended.
+#[derive(Debug, Clone)]
+pub struct RunResult {
+    pub run: LedgerRun,
+    pub outcome: RunOutcome,
 }
 
 /// Format a user prompt with optional attached files (images, code, logs, PDFs, etc.)
@@ -108,6 +124,31 @@ pub fn execute_run(
     ledger: &Ledger,
     events: Option<Sender<RunEvent>>,
 ) -> Result<LedgerRun, String> {
+    execute_run_with_control(req, ledger, events, &RunControl::new()).map(|result| result.run)
+}
+
+/// [`execute_run`] that `control` can stop from another thread; a stopped run ends with
+/// [`RunOutcome::StoppedByUser`].
+pub fn execute_run_with_control(
+    req: RunRequest,
+    ledger: &Ledger,
+    events: Option<Sender<RunEvent>>,
+    control: &RunControl,
+) -> Result<RunResult, String> {
+    let result = run_to_end(req, ledger, events.clone(), control);
+    // Every way a run can end sends one last event, so a front end never shows it running for ever.
+    if let Err(msg) = &result {
+        send(&events, RunEvent::Failed(msg.clone()));
+    }
+    result
+}
+
+fn run_to_end(
+    req: RunRequest,
+    ledger: &Ledger,
+    events: Option<Sender<RunEvent>>,
+    control: &RunControl,
+) -> Result<RunResult, String> {
     let started = Instant::now();
     send(&events, RunEvent::Started {
         provider: req.provider,
@@ -184,13 +225,17 @@ pub fn execute_run(
         .stderr(Stdio::piped());
     hide_console_window(&mut cmd);
 
-    let mut child = cmd.spawn().map_err(|e| {
-        let msg = format!("failed to launch {}: {e}", req.provider.cli_name());
-        send(&events, RunEvent::Failed(msg.clone()));
-        msg
-    })?;
-
-    let stdout = child.stdout.take().ok_or_else(|| "missing stdout pipe".to_string())?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to launch {}: {e}", req.provider.cli_name()))?;
+    let stdout = child.stdout.take();
+    // stderr is read on its own thread: left unread, a chatty run fills the pipe and hangs for ever.
+    let stderr_tail = child.stderr.take().map(|pipe| drain_tail(pipe, STDERR_TAIL_BYTES));
+    control.adopt(child);
+    let Some(stdout) = stdout else {
+        control.stop();
+        return Err("missing stdout pipe".to_string());
+    };
     let reader = BufReader::new(stdout);
 
     let mut session_id = req.session_id.clone().unwrap_or_default();
@@ -213,8 +258,9 @@ pub fn execute_run(
                 .or_else(|| v.get("session_id"))
                 .and_then(|x| x.as_str())
             {
-                if !cid.is_empty() {
+                if !cid.is_empty() && cid != session_id {
                     session_id = cid.to_string();
+                    send(&events, RunEvent::SessionKnown(session_id.clone()));
                 }
             }
             if let Some(m) = v
@@ -323,17 +369,21 @@ pub fn execute_run(
         }
     }
 
-    let exit = child
-        .wait_with_output()
-        .map_err(|e| format!("wait failed: {e}"))?;
+    let exit = control.wait().map_err(|e| format!("wait failed: {e}"))?;
     let duration_secs = started.elapsed().as_secs_f64();
+    let stderr = stderr_tail
+        .and_then(|handle| handle.join().ok())
+        .map(|tail| tail.text())
+        .unwrap_or_default();
 
-    if !exit.status.success() {
-        status_label = format!("EXIT({})", exit.status.code().unwrap_or(-1));
-        let stderr = String::from_utf8_lossy(&exit.stderr);
-        if final_response.is_empty() && streamed_text.is_empty() && !stderr.trim().is_empty() {
-            final_response = stderr.trim().to_string();
-        }
+    let outcome = RunOutcome::from_exit(control.is_stop_requested(), exit.success(), exit.code());
+    status_label = outcome.ledger_status(&status_label);
+    if matches!(outcome, RunOutcome::Failed { .. })
+        && final_response.is_empty()
+        && streamed_text.is_empty()
+        && !stderr.trim().is_empty()
+    {
+        final_response = stderr.trim().to_string();
     }
 
     let full_text = if !final_response.is_empty() {
@@ -369,8 +419,11 @@ pub fn execute_run(
     };
 
     let _ = ledger.append_run(&run);
-    send(&events, RunEvent::Finished(run.clone()));
-    Ok(run)
+    send(&events, RunEvent::Finished {
+        run: run.clone(),
+        outcome,
+    });
+    Ok(RunResult { run, outcome })
 }
 
 /// Open an interactive terminal session for a given provider & session ID (Windows PowerShell / WezTerm).

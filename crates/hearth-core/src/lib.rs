@@ -15,9 +15,11 @@ pub mod os;
 pub mod paths;
 pub mod refresh;
 pub mod repo;
+pub mod run_control;
 pub mod runner;
 pub mod serve;
 pub mod snapshot;
+pub mod stderr_tail;
 
 pub use agy::{fetch_agy_usage, parse_agy_usage_json, scan_agy_sessions};
 pub use claude::{compute_claude_usage_buckets, scan_claude_sessions};
@@ -39,9 +41,10 @@ pub use mailbox::{AgentMessage, MailError, NewMessage};
 pub use model::*;
 pub use paths::HearthPaths;
 pub use repo::{discover_repos, resolve_repo_name, KnownRepo};
+pub use run_control::{RunControl, RunOutcome};
 pub use runner::{
-    build_handoff_prompt, execute_run, format_prompt_with_attachments, launch_interactive_terminal,
-    RunEvent, RunRequest,
+    build_handoff_prompt, execute_run, execute_run_with_control, format_prompt_with_attachments,
+    launch_interactive_terminal, RunEvent, RunRequest, RunResult,
 };
 pub use snapshot::{build_snapshot, load_fast_snapshot};
 

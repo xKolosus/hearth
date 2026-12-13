@@ -73,7 +73,7 @@ pub const KEYMAP: &[Binding] = &[
     b(C::TargetReply, "1", "Send to: reply in this session", Everywhere),
     b(C::TargetClaude, "2", "Send to: Claude", Everywhere),
     b(C::TargetAgy, "3", "Send to: Antigravity", Everywhere),
-    b(C::StopRun, "ctrl+.", "Stop the running turn", Desktop),
+    b(C::StopRun, "ctrl+shift+x", "Stop the running turn", Desktop),
     b(C::NewWorktree, "ctrl+shift+n", "New session in its own worktree", Desktop),
     b(C::ShowDiff, "d", "Show the session's changes", Everywhere),
 ];

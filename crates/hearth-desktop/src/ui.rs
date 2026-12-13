@@ -31,7 +31,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+#[cfg(test)]
 use std::time::Instant;
+use crate::runs::{ActiveRun, Runs};
 
 pub const ACTION_REFRESH: u32 = 1;
 pub const ACTION_VIEW_FOCUS: u32 = 2;
@@ -72,18 +74,6 @@ pub enum ProviderFilter {
     Both,
     Google,
     Anthropic,
-}
-
-#[derive(Debug, Clone)]
-pub struct ActiveRun {
-    pub provider: Provider,
-    pub repo: String,
-    #[allow(dead_code)]
-    pub session_id: Option<String>,
-    pub status: SessionStatus,
-    pub started_at: Instant,
-    pub stream_text: String,
-    pub last_tool: Option<String>,
 }
 
 #[derive(Default)]
@@ -273,6 +263,7 @@ pub struct Ids {
     pub live_run_dots: Id,
     pub live_run_label: Id,
     pub live_run_preview: Id,
+    pub btn_stop_run: Id,
     pub permission_bar: Id,
     pub permission_label: Id,
     pub btn_perm_approve: Id,
@@ -421,7 +412,8 @@ pub struct RelayUiState {
     pub show_subagents: bool,
     pub show_archived: bool,
     pub show_other_repos: bool,
-    pub active_run: Option<ActiveRun>,
+    /// Agent runs in flight, at most one per session.
+    pub runs: Runs,
     pub toast: Option<String>,
     pub chart_data: Rc<RefCell<ChartData>>,
     pub insp_provider_state: Rc<Cell<Option<Provider>>>,
@@ -1261,6 +1253,16 @@ fn build_with_config_inner(
         Label::new("Forging reply…", f.sans_med, 11.5, p.ink).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
+    let btn_stop_run = ui.button(
+        live_run_top,
+        btn(&crate::stop_key::stop_button_label(), f.sans_semi, 11.0, p.red, p.surface_hover),
+        Style::new()
+            .h(Len::Px(22.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(2.0)
+            .border(1.0, p.red.alpha(140)),
+    );
+    ui.set_name(btn_stop_run, "Stop this session's run");
     let live_run_preview = ui.text(
         live_run_strip,
         Label::new("", f.tab, 11.0, p.muted).ellipsis(Ellipsis::End),
@@ -2951,6 +2953,7 @@ fn build_with_config_inner(
     ui.add_shortcut("Ctrl+B", ShortcutTarget::Action(ACTION_TOGGLE_AUX));
     ui.add_shortcut("Ctrl+F", ShortcutTarget::Action(ACTION_FOCUS_SEARCH));
     ui.add_shortcut("Ctrl+H", ShortcutTarget::Action(ACTION_HANDOFF));
+    crate::stop_key::bind(&mut ui);
 
     let mut ids = Ids {
         bar: TitleBar { height: 42.0, min, max, close },
@@ -3040,6 +3043,7 @@ fn build_with_config_inner(
         live_run_dots,
         live_run_label,
         live_run_preview,
+        btn_stop_run,
         permission_bar,
         permission_label,
         btn_perm_approve,
@@ -3187,7 +3191,7 @@ fn build_with_config_inner(
         show_subagents: false,
         show_archived: false,
         show_other_repos: false,
-        active_run: None,
+        runs: Runs::default(),
         toast: None,
         chart_data,
         insp_provider_state,
@@ -3230,6 +3234,11 @@ impl RelayUiState {
     pub fn selected_session(&self) -> Option<&SessionRecord> {
         let id = self.selected_session_id.as_deref()?;
         self.snapshot.find_session(id)
+    }
+
+    /// The run the Focus view shows, and Stop ends, for the selected session.
+    pub fn shown_run(&self) -> Option<&ActiveRun> {
+        self.runs.shown_for(self.selected_session_id.as_deref())
     }
 
     pub fn active_repo_for_new_session(&self) -> (String, Option<PathBuf>) {
@@ -3999,23 +4008,8 @@ impl RelayUiState {
 
     pub fn refresh_banner(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
-        if let Some(run) = &self.active_run {
-            let secs = run.started_at.elapsed().as_secs_f64();
-            let tool_part = run
-                .last_tool
-                .as_deref()
-                .map(|t| format!(" · tool:{t}"))
-                .unwrap_or_default();
-            ui.set_text(
-                ids.status_banner,
-                &format!(
-                    "Running {} ({}) · {}{}",
-                    run.provider.cli_name(),
-                    run.repo,
-                    format_duration(secs),
-                    tool_part
-                ),
-            );
+        if let Some(line) = self.runs.banner_text(self.selected_session_id.as_deref()) {
+            ui.set_text(ids.status_banner, &line);
             ui.set_color(ids.status_banner, p.green);
         } else if let Some(msg) = &self.toast {
             ui.set_text(ids.status_banner, msg);
@@ -4478,6 +4472,7 @@ impl RelayUiState {
             s.pinned.hash(&mut h);
             s.archived.hash(&mut h);
             (!s.notes.is_empty()).hash(&mut h);
+            self.runs.for_session(&s.id).map(|run| run.badge()).hash(&mut h);
         }
         let sig = h.finish();
         if sig == self.threads_sig && !ids.thread_rows.is_empty() {
@@ -4583,6 +4578,16 @@ impl RelayUiState {
                 ),
                 Style::new().w(Len::Fill(1.0)),
             );
+            if let Some(run) = self.runs.for_session(&s.id) {
+                ui.text(
+                    top,
+                    Label::new(run.badge(), f.tab_bold, 8.5, p.green),
+                    Style::new()
+                        .pad(4.0, 1.0, 4.0, 1.0)
+                        .radius(2.0)
+                        .fill(p.green_bg),
+                );
+            }
             if s.pinned {
                 ui.text(
                     top,
@@ -5407,7 +5412,7 @@ impl RelayUiState {
                 self.request_thumbnail(&path);
             }
 
-            if rendered_count == 0 && self.active_run.is_none() {
+            if rendered_count == 0 && self.shown_run().is_none() {
                 ui.text(
                     ids.insp_messages_list,
                     Label::new("Transcript has no captured messages yet.", f.sans, 12.5, p.muted),
@@ -5502,7 +5507,7 @@ impl RelayUiState {
             ui.set_text(ids.btn_handoff, "Handoff → Other · Ctrl+H");
             ui.set_border(ids.btn_handoff, Some((1.0, p.line)));
             ui.set_color(ids.btn_handoff, p.muted);
-            if self.active_run.is_none() {
+            if self.shown_run().is_none() {
                 ui.text(
                     ids.insp_messages_list,
                     Label::new("No messages to display.", f.sans, 12.5, p.muted),
@@ -6426,7 +6431,7 @@ impl RelayUiState {
         self.has_pending_thumbnails()
             || self.has_pending_history()
             || self.lightbox.borrow().loading
-            || self.active_run.is_some()
+            || !self.runs.is_empty()
     }
 
     fn ensure_history_worker(&mut self) {
@@ -6803,19 +6808,14 @@ impl RelayUiState {
     // Modern Hearth Live Ember Pulse (updates in-place — ZERO message list rebuild!)
     // -------------------------------------------------------------------------
     pub fn refresh_live_strip(&self, ui: &mut Ui, ids: &Ids) {
-        if let Some(run) = &self.active_run {
+        if let Some(run) = self.shown_run() {
             ui.set_visible(ids.live_run_strip, true);
-            let elapsed = format_duration(run.started_at.elapsed().as_secs_f64());
-            let action = match &run.last_tool {
-                Some(t) if !t.is_empty() => format!("running {t}"),
-                _ => "forging a reply".to_string(),
-            };
-            let label = format!(
-                "{} ({}) is {action} · {elapsed}",
-                run.provider.short(),
-                run.repo
-            );
-            ui.set_text(ids.live_run_label, &label);
+            ui.set_text(ids.live_run_label, &run.strip_text());
+            if run.is_stopping() {
+                ui.set_text(ids.btn_stop_run, "Stopping…");
+            } else {
+                ui.set_text(ids.btn_stop_run, &crate::stop_key::stop_button_label());
+            }
 
             let trimmed = run.stream_text.trim();
             if trimmed.is_empty() {
@@ -6837,7 +6837,7 @@ impl RelayUiState {
     }
 
     pub fn tick_live_animation(&self, ui: &mut Ui, ids: &Ids) {
-        if self.active_run.is_some() && self.view == ViewMode::Focus && !self.lightbox_open {
+        if self.shown_run().is_some() && self.view == ViewMode::Focus && !self.lightbox_open {
             let next = (self.live_anim_phase.get() + 0.34) % (std::f32::consts::TAU * 4.0);
             self.live_anim_phase.set(next);
             ui.mark_dirty(ids.live_run_dots);
@@ -7209,15 +7209,6 @@ impl RelayUiState {
             });
         }
         self.refresh_queue_tray(ui, ids);
-    }
-
-    pub fn pop_next_queued(&mut self, ui: &mut Ui, ids: &mut Ids) -> Option<QueuedMessage> {
-        let item = self.message_queue.pop_front();
-        if item.is_some() {
-            self.refresh_queue_tray(ui, ids);
-            ui.damage_all();
-        }
-        item
     }
 
     pub fn remove_queued(&mut self, ui: &mut Ui, ids: &mut Ids, qid: i64) {
@@ -8707,15 +8698,15 @@ mod tests {
         // Re-open aux pane + verify live streaming card at bottom of Focus feed
         state.toggle_aux_pane(&mut ui, &ids);
         assert!(state.show_aux_pane);
-        state.active_run = Some(ActiveRun {
-            provider: Provider::Google,
-            repo: "parrots".into(),
-            session_id: Some("agy-1111-2222-3333".into()),
-            status: SessionStatus::Answering,
-            started_at: Instant::now(),
-            stream_text: "Streaming response chunk…".into(),
-            last_tool: None,
-        });
+        let mut run = ActiveRun::new(
+            Provider::Google,
+            "parrots".into(),
+            Some("agy-1111-2222-3333".into()),
+            hearth_core::RunControl::new(),
+        );
+        run.push_text("Streaming response chunk…");
+        let (_run_tx, run_rx) = mpsc::channel();
+        state.runs.start(run, run_rx);
         state.refresh_banner(&mut ui, &ids);
         state.refresh_inspector(&mut ui, &mut ids);
         let (_ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);

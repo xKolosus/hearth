@@ -1,0 +1,489 @@
+//! The agent runs in flight, at most one per session: a send in one session never waits on another session's
+//! run, and a second send in a session that is already running is queued behind it.
+
+use hearth_core::{
+    format_duration, LedgerRun, Provider, RunControl, RunEvent, RunOutcome, SessionStatus,
+};
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Instant;
+
+/// How much streamed text a run keeps for its live preview, and what it trims back to past that.
+const STREAM_KEEP_MAX: usize = 16_000;
+const STREAM_KEEP_AFTER_TRIM: usize = 8_000;
+
+/// Which run: a session's, or a new session's whose id the CLI has not told us yet.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RunKey {
+    Session(String),
+    Fresh(u64),
+}
+
+/// What a run was started for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunKind {
+    /// A turn in a session that already exists.
+    Reply,
+    /// The first turn of a new session (a new chat or a handoff).
+    NewSession,
+}
+
+/// What to do with a new send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    Start,
+    /// The session is running; the send waits in the queue behind it.
+    Queue,
+}
+
+/// What a stop request did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopRequest {
+    Sent,
+    AlreadyStopping,
+}
+
+/// One run as the UI shows it.
+#[derive(Debug, Clone)]
+pub struct ActiveRun {
+    pub provider: Provider,
+    pub repo: String,
+    pub session_id: Option<String>,
+    pub kind: RunKind,
+    pub status: SessionStatus,
+    pub started_at: Instant,
+    pub stream_text: String,
+    pub last_tool: Option<String>,
+    pub control: RunControl,
+}
+
+impl ActiveRun {
+    pub fn new(provider: Provider, repo: String, session_id: Option<String>, control: RunControl) -> Self {
+        let session_id = session_id.filter(|sid| !sid.is_empty());
+        let kind = if session_id.is_some() { RunKind::Reply } else { RunKind::NewSession };
+        ActiveRun {
+            provider,
+            repo,
+            session_id,
+            kind,
+            status: SessionStatus::Answering,
+            started_at: Instant::now(),
+            stream_text: String::new(),
+            last_tool: None,
+            control,
+        }
+    }
+
+    /// Takes in a progress event. The ending events (`Finished`, `Failed`) are the registry's to handle.
+    pub fn apply(&mut self, event: &RunEvent) {
+        match event {
+            RunEvent::Started { provider, repo } => {
+                self.provider = *provider;
+                self.repo = repo.clone();
+            }
+            RunEvent::Status(status) => self.status = status.clone(),
+            RunEvent::SessionKnown(sid) => self.session_id = Some(sid.clone()),
+            RunEvent::Tool(name) => self.last_tool = Some(name.clone()),
+            RunEvent::Delta(chunk) => self.push_text(chunk),
+            RunEvent::Finished { .. } | RunEvent::Failed(_) => {}
+        }
+    }
+
+    /// Appends streamed text, keeping only a recent window so a long run's preview stays cheap.
+    pub fn push_text(&mut self, chunk: &str) {
+        self.stream_text.push_str(chunk);
+        if self.stream_text.len() > STREAM_KEEP_MAX {
+            let keep_from = self.stream_text.len() - STREAM_KEEP_AFTER_TRIM;
+            if let Some((idx, _)) = self.stream_text.char_indices().find(|(i, _)| *i >= keep_from) {
+                self.stream_text.drain(..idx);
+            }
+        }
+    }
+
+    pub fn request_stop(&self) -> StopRequest {
+        if self.is_stopping() {
+            return StopRequest::AlreadyStopping;
+        }
+        self.control.stop();
+        StopRequest::Sent
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.control.is_stop_requested()
+    }
+
+    /// The status bar's line for this run.
+    pub fn banner_text(&self) -> String {
+        if self.is_stopping() {
+            return format!("Stopping {} ({})…", self.provider.cli_name(), self.repo);
+        }
+        let tool_part = self.last_tool.as_deref().map(|t| format!(" · tool:{t}")).unwrap_or_default();
+        format!(
+            "Running {} ({}) · {}{tool_part}",
+            self.provider.cli_name(),
+            self.repo,
+            format_duration(self.started_at.elapsed().as_secs_f64())
+        )
+    }
+
+    /// The Focus view's live strip line for this run.
+    pub fn strip_text(&self) -> String {
+        let who = format!("{} ({})", self.provider.short(), self.repo);
+        if self.is_stopping() {
+            return format!("{who} is stopping…");
+        }
+        let action = match (&self.status, &self.last_tool) {
+            (SessionStatus::ToolUse(t), _) | (_, Some(t)) if !t.is_empty() => format!("running {t}"),
+            _ => "forging a reply".to_string(),
+        };
+        format!("{who} is {action} · {}", format_duration(self.started_at.elapsed().as_secs_f64()))
+    }
+
+    /// The sidebar's badge for a session with this run.
+    pub fn badge(&self) -> &'static str {
+        if self.is_stopping() {
+            "STOPPING"
+        } else {
+            "RUN"
+        }
+    }
+}
+
+/// How a run ended.
+#[derive(Debug, Clone)]
+pub enum Ending {
+    Finished { ledger: LedgerRun, outcome: RunOutcome },
+    /// It could not be launched or followed (no ledger entry), or its thread ended without saying.
+    Failed(String),
+}
+
+/// A run that ended, taken out of the registry.
+#[derive(Debug, Clone)]
+pub struct Ended {
+    pub run: ActiveRun,
+    pub ending: Ending,
+}
+
+impl Ended {
+    /// The session the run belonged to, as far as anyone knows.
+    pub fn session_id(&self) -> Option<&str> {
+        match &self.ending {
+            Ending::Finished { ledger, .. } if !ledger.session_id.is_empty() => Some(ledger.session_id.as_str()),
+            _ => self.run.session_id.as_deref(),
+        }
+    }
+}
+
+/// What one look at the runs' events found.
+#[derive(Debug, Default)]
+pub struct Drained {
+    /// Some run reported progress.
+    pub progressed: bool,
+    /// A new session's run learned its session, so it now shows under that session.
+    pub rekeyed: bool,
+    pub ended: Vec<Ended>,
+}
+
+struct LiveRun {
+    run: ActiveRun,
+    events: Receiver<RunEvent>,
+}
+
+/// Every run in flight, keyed by session.
+#[derive(Default)]
+pub struct Runs {
+    live: HashMap<RunKey, LiveRun>,
+    next_fresh: u64,
+}
+
+impl Runs {
+    /// Whether a send to `session_id` may start now or must wait behind that session's run. A new session
+    /// (`None`) never waits.
+    pub fn admit(&self, session_id: Option<&str>) -> Admission {
+        match session_id.filter(|sid| !sid.is_empty()) {
+            Some(sid) if self.is_running(sid) => Admission::Queue,
+            _ => Admission::Start,
+        }
+    }
+
+    /// Registers a run that has just started, with the channel its thread reports on.
+    pub fn start(&mut self, run: ActiveRun, events: Receiver<RunEvent>) -> RunKey {
+        let key = match run.session_id.as_deref() {
+            Some(sid) => RunKey::Session(sid.to_string()),
+            None => {
+                self.next_fresh += 1;
+                RunKey::Fresh(self.next_fresh)
+            }
+        };
+        self.live.insert(key.clone(), LiveRun { run, events });
+        key
+    }
+
+    pub fn is_running(&self, session_id: &str) -> bool {
+        self.live.contains_key(&RunKey::Session(session_id.to_string()))
+    }
+
+    pub fn for_session(&self, session_id: &str) -> Option<&ActiveRun> {
+        self.live.get(&RunKey::Session(session_id.to_string())).map(|live| &live.run)
+    }
+
+    /// The run the Focus view shows (and Stop ends) beside the selected session: that session's own, else the
+    /// newest new-session run, which has no session to show under yet.
+    pub fn shown_for(&self, selected: Option<&str>) -> Option<&ActiveRun> {
+        if let Some(run) = selected.and_then(|sid| self.for_session(sid)) {
+            return Some(run);
+        }
+        self.live
+            .iter()
+            .filter_map(|(key, live)| match key {
+                RunKey::Fresh(n) => Some((*n, &live.run)),
+                RunKey::Session(_) => None,
+            })
+            .max_by_key(|(n, _)| *n)
+            .map(|(_, run)| run)
+    }
+
+    /// The run the status bar names: the shown one, else the newest of any.
+    pub fn banner_run(&self, selected: Option<&str>) -> Option<&ActiveRun> {
+        self.shown_for(selected)
+            .or_else(|| self.live.values().map(|live| &live.run).max_by_key(|run| run.started_at))
+    }
+
+    /// The status bar's line: the named run, and how many others are going.
+    pub fn banner_text(&self, selected: Option<&str>) -> Option<String> {
+        let run = self.banner_run(selected)?;
+        let others = self.live.len() - 1;
+        Some(match others {
+            0 => run.banner_text(),
+            n => format!("{} · {n} more running", run.banner_text()),
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live.is_empty()
+    }
+
+    /// Takes in every event the runs sent since the last call. Ended runs leave the registry and are returned;
+    /// a run whose thread went away without its last word ends as failed, so it never shows as running for ever.
+    pub fn drain(&mut self) -> Drained {
+        let mut drained = Drained::default();
+        let keys: Vec<RunKey> = self.live.keys().cloned().collect();
+        for key in keys {
+            let Some(live) = self.live.get_mut(&key) else { continue };
+            let mut ending = None;
+            let mut learned_session = None;
+            loop {
+                match live.events.try_recv() {
+                    Ok(RunEvent::Finished { run, outcome }) => {
+                        ending = Some(Ending::Finished { ledger: run, outcome });
+                        break;
+                    }
+                    Ok(RunEvent::Failed(err)) => {
+                        ending = Some(Ending::Failed(err));
+                        break;
+                    }
+                    Ok(event) => {
+                        if let RunEvent::SessionKnown(sid) = &event {
+                            learned_session = Some(sid.clone());
+                        }
+                        live.run.apply(&event);
+                        drained.progressed = true;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        ending = Some(Ending::Failed("the run ended without reporting how".into()));
+                        break;
+                    }
+                }
+            }
+            if let Some(ending) = ending {
+                if let Some(live) = self.live.remove(&key) {
+                    drained.ended.push(Ended { run: live.run, ending });
+                }
+            } else if let (RunKey::Fresh(_), Some(sid)) = (&key, learned_session) {
+                drained.rekeyed |= self.rekey(&key, sid);
+            }
+        }
+        drained
+    }
+
+    /// Files a new session's run under the session it turned out to be. False if that session already has a
+    /// run (it cannot, for a session that did not exist), in which case it stays where it was.
+    fn rekey(&mut self, from: &RunKey, session_id: String) -> bool {
+        let to = RunKey::Session(session_id);
+        if self.live.contains_key(&to) {
+            return false;
+        }
+        match self.live.remove(from) {
+            Some(live) => {
+                self.live.insert(to, live);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Which queued send to start next, given the queue in order as (id, session): the first one for
+    /// `prefer` (the session whose run just ended), else the first that may start now.
+    pub fn next_queued<'a>(
+        &self,
+        queue: impl IntoIterator<Item = (i64, Option<&'a str>)>,
+        prefer: Option<&str>,
+    ) -> Option<i64> {
+        let queue: Vec<(i64, Option<&str>)> = queue.into_iter().collect();
+        let startable = |sid: Option<&str>| self.admit(sid) == Admission::Start;
+        let preferred = prefer.and_then(|want| {
+            queue.iter().find(|(_, sid)| *sid == Some(want) && startable(*sid)).map(|(id, _)| *id)
+        });
+        preferred.or_else(|| queue.iter().find(|(_, sid)| startable(*sid)).map(|(id, _)| *id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use hearth_core::TokenUsage;
+    use std::sync::mpsc::{self, Sender};
+
+    fn run_in(session: Option<&str>) -> ActiveRun {
+        ActiveRun::new(Provider::Anthropic, "hearth".into(), session.map(str::to_string), RunControl::new())
+    }
+
+    fn start(runs: &mut Runs, session: Option<&str>) -> (RunKey, Sender<RunEvent>) {
+        let (tx, rx) = mpsc::channel();
+        (runs.start(run_in(session), rx), tx)
+    }
+
+    fn ledger_run(session_id: &str) -> LedgerRun {
+        LedgerRun {
+            run_id: "run-1".into(),
+            timestamp: Utc::now(),
+            provider: Provider::Anthropic,
+            session_id: session_id.into(),
+            repo: "hearth".into(),
+            tag: None,
+            model: "claude".into(),
+            prompt: "hi".into(),
+            response_preview: String::new(),
+            status: "SUCCESS".into(),
+            duration_secs: 1.0,
+            tokens: TokenUsage::default(),
+            images: Vec::new(),
+            handoff_from: None,
+        }
+    }
+
+    #[test]
+    fn a_send_in_another_session_starts_while_one_runs() {
+        let mut runs = Runs::default();
+        let _a = start(&mut runs, Some("A"));
+        assert_eq!(runs.admit(Some("B")), Admission::Start);
+        let _b = start(&mut runs, Some("B"));
+        assert!(runs.is_running("A") && runs.is_running("B"));
+        assert_eq!(runs.admit(Some("A")), Admission::Queue, "A is still busy");
+    }
+
+    #[test]
+    fn a_second_send_in_a_running_session_queues() {
+        let mut runs = Runs::default();
+        let _a = start(&mut runs, Some("A"));
+        assert_eq!(runs.admit(Some("A")), Admission::Queue);
+    }
+
+    #[test]
+    fn new_sessions_never_wait_and_get_their_own_keys() {
+        let mut runs = Runs::default();
+        let (k1, _t1) = start(&mut runs, None);
+        assert_eq!(runs.admit(None), Admission::Start);
+        let (k2, _t2) = start(&mut runs, Some(""));
+        assert_ne!(k1, k2);
+        assert!(matches!(k1, RunKey::Fresh(_)) && matches!(k2, RunKey::Fresh(_)));
+        assert_eq!(run_in(Some("")).kind, RunKind::NewSession);
+        assert_eq!(run_in(Some("A")).kind, RunKind::Reply);
+    }
+
+    #[test]
+    fn a_finished_run_leaves_and_frees_its_session() {
+        let mut runs = Runs::default();
+        let (_k, tx) = start(&mut runs, Some("A"));
+        tx.send(RunEvent::Delta("hello".into())).unwrap();
+        tx.send(RunEvent::Finished { run: ledger_run("A"), outcome: RunOutcome::Completed }).unwrap();
+        let drained = runs.drain();
+        assert!(drained.progressed);
+        assert_eq!(drained.ended.len(), 1);
+        assert_eq!(drained.ended[0].run.stream_text, "hello");
+        assert_eq!(drained.ended[0].session_id(), Some("A"));
+        assert_eq!(runs.admit(Some("A")), Admission::Start);
+    }
+
+    #[test]
+    fn a_stopped_run_ends_with_the_stop_outcome() {
+        let mut runs = Runs::default();
+        let (_k, tx) = start(&mut runs, Some("A"));
+        assert_eq!(runs.for_session("A").unwrap().request_stop(), StopRequest::Sent);
+        assert_eq!(runs.for_session("A").unwrap().request_stop(), StopRequest::AlreadyStopping);
+        assert_eq!(runs.for_session("A").unwrap().badge(), "STOPPING");
+        tx.send(RunEvent::Finished { run: ledger_run("A"), outcome: RunOutcome::StoppedByUser }).unwrap();
+        let drained = runs.drain();
+        assert!(matches!(
+            drained.ended[0].ending,
+            Ending::Finished { outcome: RunOutcome::StoppedByUser, .. }
+        ));
+        assert!(runs.is_empty());
+    }
+
+    #[test]
+    fn a_run_whose_thread_vanished_ends_as_failed() {
+        let mut runs = Runs::default();
+        let (_k, tx) = start(&mut runs, Some("A"));
+        drop(tx);
+        let drained = runs.drain();
+        assert!(matches!(drained.ended[0].ending, Ending::Failed(_)));
+        assert!(!runs.is_running("A"));
+    }
+
+    #[test]
+    fn a_new_session_run_moves_under_its_session_once_known() {
+        let mut runs = Runs::default();
+        let (_k, tx) = start(&mut runs, None);
+        assert!(runs.shown_for(Some("other")).is_some(), "a new session's run shows until it has a session");
+        tx.send(RunEvent::SessionKnown("N".into())).unwrap();
+        let drained = runs.drain();
+        assert!(drained.rekeyed);
+        assert!(runs.is_running("N"));
+        assert_eq!(runs.admit(Some("N")), Admission::Queue);
+        assert!(runs.shown_for(Some("other")).is_none());
+        assert_eq!(runs.shown_for(Some("N")).unwrap().session_id.as_deref(), Some("N"));
+    }
+
+    #[test]
+    fn the_shown_run_is_the_selected_sessions_own() {
+        let mut runs = Runs::default();
+        let _a = start(&mut runs, Some("A"));
+        let _b = start(&mut runs, Some("B"));
+        assert_eq!(runs.shown_for(Some("B")).unwrap().session_id.as_deref(), Some("B"));
+        assert!(runs.shown_for(Some("C")).is_none());
+        assert!(runs.banner_text(Some("A")).unwrap().ends_with("1 more running"));
+    }
+
+    #[test]
+    fn the_queue_prefers_the_session_that_just_ended_and_skips_busy_ones() {
+        let mut runs = Runs::default();
+        let _b = start(&mut runs, Some("B"));
+        let queue = [(1, Some("B")), (2, Some("A")), (3, Some("C"))];
+        assert_eq!(runs.next_queued(queue, Some("A")), Some(2));
+        assert_eq!(runs.next_queued(queue, Some("Z")), Some(2), "B is busy, so A goes first");
+        assert_eq!(runs.next_queued([(1, Some("B"))], None), None);
+        assert_eq!(runs.next_queued([(4, None)], None), Some(4));
+    }
+
+    #[test]
+    fn the_live_preview_keeps_a_recent_window() {
+        let mut run = run_in(Some("A"));
+        run.push_text(&"x".repeat(STREAM_KEEP_MAX));
+        run.push_text("tail");
+        assert!(run.stream_text.len() <= STREAM_KEEP_AFTER_TRIM);
+        assert!(run.stream_text.ends_with("tail"));
+    }
+}
