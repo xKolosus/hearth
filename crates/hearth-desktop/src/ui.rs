@@ -33,6 +33,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 #[cfg(test)]
 use std::time::Instant;
+use crate::pr_badge::{PrBadges, PrHeader};
 use crate::runs::{ActiveRun, Runs};
 
 pub const ACTION_REFRESH: u32 = 1;
@@ -247,6 +248,8 @@ pub struct Ids {
     pub insp_model: Id,
     pub insp_repo_badge: Id,
     pub insp_status_badge: Id,
+    /// The selected session's pull request ("#123 open"), hidden when it has none.
+    pub pr_header: PrHeader,
     pub insp_meta: Id,
     /// Opens the diff panel for the selected session.
     pub btn_show_diff: Id,
@@ -417,6 +420,8 @@ pub struct RelayUiState {
     pub show_other_repos: bool,
     /// Agent runs in flight, at most one per session.
     pub runs: Runs,
+    /// Pull requests of the sessions on `hearth/` branches, by checkout (main.rs's PrWatch fills them in).
+    pub pr_badges: PrBadges,
     pub toast: Option<String>,
     pub chart_data: Rc<RefCell<ChartData>>,
     pub insp_provider_state: Rc<Cell<Option<Provider>>>,
@@ -1160,6 +1165,7 @@ fn build_with_config_inner(
             .radius(2.0)
             .fill(p.idle_bg),
     );
+    let pr_header = crate::pr_badge::build_header(&mut ui, hdr_row, &p);
     ui.column(hdr_row, Style::new().w(Len::Fill(1.0)));
     let btn_show_diff = ui.button(
         hdr_row,
@@ -2971,6 +2977,7 @@ fn build_with_config_inner(
     ui.add_shortcut("Ctrl+H", ShortcutTarget::Action(ACTION_HANDOFF));
     crate::stop_key::bind(&mut ui);
     crate::diff_key::bind(&mut ui);
+    crate::palette_key::bind(&mut ui);
 
     let mut ids = Ids {
         bar: TitleBar { height: 42.0, min, max, close },
@@ -3044,6 +3051,7 @@ fn build_with_config_inner(
         insp_model,
         insp_repo_badge,
         insp_status_badge,
+        pr_header,
         insp_meta,
         btn_show_diff,
         btn_open_terminal,
@@ -3211,6 +3219,7 @@ fn build_with_config_inner(
         show_archived: false,
         show_other_repos: false,
         runs: Runs::default(),
+        pr_badges: PrBadges::default(),
         toast: None,
         chart_data,
         insp_provider_state,
@@ -4492,6 +4501,7 @@ impl RelayUiState {
             s.archived.hash(&mut h);
             (!s.notes.is_empty()).hash(&mut h);
             self.runs.for_session(&s.id).map(|run| run.badge()).hash(&mut h);
+            self.pr_badges.for_session(s).map(|pr| pr.signature()).hash(&mut h);
         }
         let sig = h.finish();
         if sig == self.threads_sig && !ids.thread_rows.is_empty() {
@@ -4606,6 +4616,9 @@ impl RelayUiState {
                         .radius(2.0)
                         .fill(p.green_bg),
                 );
+            }
+            if let Some(pr) = self.pr_badges.for_session(s) {
+                crate::pr_badge::add_chip(ui, top, pr, p);
             }
             if s.pinned {
                 ui.text(
@@ -5242,6 +5255,7 @@ impl RelayUiState {
             ui.set_text(ids.insp_status_badge, &sel.status.badge());
             ui.set_color(ids.insp_status_badge, st_ink);
             ui.set_fill(ids.insp_status_badge, Some(st_bg));
+            crate::pr_badge::show_header(ui, &ids.pr_header, self.pr_badges.for_session(&sel), &p);
 
             let turn_str = sel
                 .last_turn_secs
@@ -5519,6 +5533,7 @@ impl RelayUiState {
             ui.set_text(ids.insp_status_badge, "IDLE");
             ui.set_color(ids.insp_status_badge, p.muted);
             ui.set_fill(ids.insp_status_badge, Some(p.idle_bg));
+            crate::pr_badge::show_header(ui, &ids.pr_header, None, &p);
             ui.set_text(
                 ids.insp_meta,
                 "Pick a thread on the left, open Fleet (Ctrl+2), or start a new session below.",

@@ -1,14 +1,22 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod agy_models;
+mod command_dispatch;
 mod diff_jobs;
 mod diff_key;
 mod diff_panel;
 mod diff_view;
 mod format;
 mod logos;
+mod palette;
+mod palette_key;
+mod palette_view;
 mod patch_lines;
 mod picker;
+mod pr_badge;
+mod pr_jobs;
+mod pr_schedule;
+mod pr_watch;
 mod run_choices;
 mod run_menus;
 mod run_picker;
@@ -18,9 +26,14 @@ mod theme;
 mod ui;
 
 use crate::agy_models::AgyModelList;
+use crate::command_dispatch::{confirm_prompt, Typed, TypedKeys};
 use crate::diff_key::ACTION_SHOW_DIFF;
 use crate::diff_panel::DiffPanel;
 use crate::diff_view::DiffTarget;
+use crate::palette::{CommandPalette, Outcome};
+use crate::palette_key::ACTION_PALETTE;
+use crate::pr_schedule::checkouts_to_watch;
+use crate::pr_watch::PrWatch;
 use crate::run_choices::{PickerTarget, RunChoices};
 use crate::run_picker::RunPicker;
 use crate::runs::{ActiveRun, Admission, Ended, Ending, RunKind, StopRequest};
@@ -38,12 +51,14 @@ use hearth_core::{
     ProviderHealth, QuotaBucket, RunChoice, RunControl, RunOutcome, RunRequest, SystemDiagnostics,
     WorkspaceSnapshot,
 };
+use hearth_core::keymap;
 use hyperpane::platform::{self, App, Ctx, FrameStats, Options, TitleBar};
 use hyperpane::widgets::{Key, Mods, Ui, UiEvent};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::Instant;
 
 const TIMER_TICK: usize = 100;
 const TICK_MS: u32 = 500;
@@ -89,6 +104,12 @@ struct HearthApp {
     agy_models: AgyModelList,
     /// What the selected session changed, over the window while open.
     diff_panel: DiffPanel,
+    /// Ctrl+K: every keymap command the desktop can run, searchable.
+    palette: CommandPalette,
+    /// The keymap's plain keys, typed while no field has the keyboard.
+    typed_keys: TypedKeys,
+    /// The pull requests of the sessions on screen, read through `gh` in the background.
+    pr_watch: PrWatch,
 }
 
 impl HearthApp {
@@ -114,6 +135,7 @@ impl HearthApp {
         let poll_ticks = config.poll_ticks_at_500ms();
         let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
         let diff_panel = DiffPanel::new(state.palette);
+        let palette = CommandPalette::new(state.palette);
         Self {
             base_paths,
             paths,
@@ -144,7 +166,91 @@ impl HearthApp {
             run_choices: RunChoices::default(),
             agy_models: AgyModelList::default(),
             diff_panel,
+            palette,
+            typed_keys: TypedKeys::default(),
+            pr_watch: PrWatch::default(),
         }
+    }
+
+    /// Runs a keymap command with the handler the desktop already has for it. The palette, the typed keys and the
+    /// shortcuts all come through here, so a key and its palette row always do the same thing. Commands that
+    /// `command_dispatch::available` leaves out are never listed or typed, so they do nothing here.
+    fn run_command(&mut self, ui: &mut Ui, command: keymap::Command) {
+        use hearth_core::keymap::Command as C;
+        match command {
+            C::Palette => self.palette.open(ui),
+            C::Compose => {
+                if self.state.view != ViewMode::Focus {
+                    self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
+                }
+                // Not "from the keyboard": that would select a draft, and the next letter would replace it.
+                ui.focus(Some(self.ids.composer), false);
+            }
+            C::Search => ui.focus(Some(self.ids.search_input), true),
+            C::Triage => {
+                self.state.jump_to_most_urgent(ui, &mut self.ids);
+            }
+            C::ActiveOnly => {
+                let next = !self.state.active_only;
+                self.state.set_active_only(ui, &mut self.ids, next);
+            }
+            C::Focus => self.state.switch_view(ui, &mut self.ids, ViewMode::Focus),
+            C::ToggleDossier => {
+                if self.state.view != ViewMode::Focus {
+                    self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
+                }
+                self.state.toggle_aux_pane(ui, &self.ids);
+            }
+            C::Refresh => {
+                self.state.toast = None;
+                self.spawn_snapshot_refresh();
+                self.spawn_quota_refresh(ui);
+                self.state.refresh_banner(ui, &self.ids);
+            }
+            C::Handoff => self.handle_handoff(ui),
+            C::NextSession => {
+                self.state.select_next_session(ui, &mut self.ids);
+            }
+            C::PrevSession => {
+                self.state.select_prev_session(ui, &mut self.ids);
+            }
+            C::TargetReply => self.handle_send_selected(ui),
+            C::TargetClaude => self.handle_new_session(ui, Provider::Anthropic),
+            C::TargetAgy => self.handle_new_session(ui, Provider::Google),
+            C::StopRun => self.handle_stop_run(ui),
+            C::ShowDiff => self.open_diff_panel(ui),
+            C::Help | C::Quit | C::NextRepo | C::PrevRepo | C::NewWorktree => {}
+        }
+    }
+
+    /// Keeps the PR badges of the sessions on screen current. Takes in what `gh` answered, then asks about what
+    /// is due; the git and `gh` work runs on PrWatch's thread, never here.
+    fn watch_prs(&mut self, ui: &mut Ui) {
+        let now = Instant::now();
+        if self.pr_watch.poll(now) {
+            self.state.pr_badges = self.pr_watch.badges();
+            let selected = self.state.selected_session().and_then(|s| self.state.pr_badges.for_session(s));
+            crate::pr_badge::show_header(ui, &self.ids.pr_header, selected, &self.state.palette);
+            if self.state.view == ViewMode::Focus {
+                // The sidebar's change check includes the badges, so it rebuilds only when one changed.
+                self.state.refresh_sidebar_threads(ui, &mut self.ids);
+            }
+        }
+        let wanted = self.pr_checkouts(ui);
+        self.pr_watch.tick(&wanted, now);
+    }
+
+    /// The checkouts whose pull requests are worth asking about: the selected session's, and those of the
+    /// sidebar rows that show on screen (the sidebar is there in Focus only).
+    fn pr_checkouts(&self, ui: &Ui) -> Vec<PathBuf> {
+        let in_focus = self.state.view == ViewMode::Focus;
+        let on_screen = self
+            .ids
+            .thread_rows
+            .iter()
+            .filter(|(card, _, _)| in_focus && !ui.nodes[*card].vis.is_empty())
+            .filter_map(|(_, _, sid)| self.state.snapshot.find_session(sid));
+        checkouts_to_watch(self.state.selected_session().into_iter().chain(on_screen))
     }
 
     fn sync_thumb_timer(&mut self, ctx: &Ctx) {
@@ -1229,6 +1335,19 @@ fn quick_initial_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemD
 
 impl App for HearthApp {
     fn key(&mut self, ui: &mut Ui, key: Key, mods: Mods, ctx: &Ctx) -> bool {
+        // Typed text never comes here, so any key here cancels a half-done press-twice key.
+        self.typed_keys.cancel();
+        match self.palette.key(ui, key, mods) {
+            Outcome::Run(command) => {
+                self.run_command(ui, command);
+                self.sync_thumb_timer(ctx);
+                return true;
+            }
+            Outcome::Handled => return true,
+            // Esc and the field's own keys are Hyperpane's while the palette is open.
+            Outcome::Ignored if self.palette.is_open(ui) => return false,
+            Outcome::Ignored => {}
+        }
         if self.state.lightbox_open {
             match key {
                 Key::Escape => {
@@ -1262,12 +1381,12 @@ impl App for HearthApp {
         if mods.alt && !mods.ctrl && !mods.shift {
             match key {
                 Key::Up => {
-                    self.state.select_prev_session(ui, &mut self.ids);
+                    self.run_command(ui, keymap::Command::PrevSession);
                     self.sync_thumb_timer(ctx);
                     return true;
                 }
                 Key::Down => {
-                    self.state.select_next_session(ui, &mut self.ids);
+                    self.run_command(ui, keymap::Command::NextSession);
                     self.sync_thumb_timer(ctx);
                     return true;
                 }
@@ -1278,12 +1397,24 @@ impl App for HearthApp {
     }
 
     fn text(&mut self, ui: &mut Ui, text: &str, ctx: &Ctx) {
-        // Hyperpane sends typed text here only when no field has the keyboard, so the keymap's plain diff key ("d")
-        // opens the panel without ever eating a letter typed in the composer. Not over a dialog or the lightbox.
-        if crate::diff_key::is_typed_key(text) && ui.top_overlay().is_none() && !self.state.lightbox_open {
-            self.open_diff_panel(ui);
-            self.sync_thumb_timer(ctx);
+        // Text the palette's search missed (its list had the keyboard) still goes to the search.
+        if self.palette.typed(ui, text) != Outcome::Ignored {
+            return;
         }
+        // Hyperpane sends typed text here only when no field has the keyboard, so the keymap's plain keys ("d",
+        // "j", "/") never eat a letter typed in the composer. Not over a dialog or the lightbox.
+        if ui.top_overlay().is_some() || self.state.lightbox_open {
+            return;
+        }
+        match self.typed_keys.press(text) {
+            Typed::Run(command) => self.run_command(ui, command),
+            Typed::Confirm(command) => {
+                self.state.toast = Some(confirm_prompt(command));
+                self.state.refresh_banner(ui, &self.ids);
+            }
+            Typed::Nothing => return,
+        }
+        self.sync_thumb_timer(ctx);
     }
 
     fn presented(&mut self, ui: &mut Ui, _frame: &FrameStats, ctx: &Ctx) {
@@ -1317,6 +1448,7 @@ impl App for HearthApp {
         }
         self.drain_background(ui);
         self.diff_panel.poll(ui);
+        self.watch_prs(ui);
         if self.agy_models.poll() && self.run_picker.target().is_some_and(|t| t.provider() == Provider::Google) {
             // agy's own model list arrived: offer it in place of the built-in one.
             self.run_picker.forget();
@@ -1330,6 +1462,15 @@ impl App for HearthApp {
     }
 
     fn event(&mut self, ui: &mut Ui, ev: UiEvent, ctx: &Ctx) {
+        match self.palette.handle(ui, ev) {
+            Outcome::Run(command) => {
+                self.run_command(ui, command);
+                self.sync_thumb_timer(ctx);
+                return;
+            }
+            Outcome::Handled => return,
+            Outcome::Ignored => {}
+        }
         if self.diff_panel.handle(ui, ev) {
             self.sync_thumb_timer(ctx);
             return;
@@ -1367,24 +1508,13 @@ impl App for HearthApp {
                     self.spawn_diagnostics_probe(ui, cfg, false);
                 }
             }
-            UiEvent::Action(ACTION_TOGGLE_AUX) => {
-                if self.state.view != ViewMode::Focus {
-                    self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
-                }
-                self.state.toggle_aux_pane(ui, &self.ids);
-            }
-            UiEvent::Action(ACTION_FOCUS_SEARCH) => {
-                ui.focus(Some(self.ids.search_input), true);
-            }
-            UiEvent::Action(ACTION_HANDOFF) => {
-                self.handle_handoff(ui);
-            }
-            UiEvent::Action(ACTION_STOP_RUN) => {
-                self.handle_stop_run(ui);
-            }
-            UiEvent::Action(ACTION_SHOW_DIFF) => {
-                self.open_diff_panel(ui);
-            }
+            // The shortcuts that are keymap commands run as the palette and the typed keys run them.
+            UiEvent::Action(ACTION_TOGGLE_AUX) => self.run_command(ui, keymap::Command::ToggleDossier),
+            UiEvent::Action(ACTION_FOCUS_SEARCH) => self.run_command(ui, keymap::Command::Search),
+            UiEvent::Action(ACTION_HANDOFF) => self.run_command(ui, keymap::Command::Handoff),
+            UiEvent::Action(ACTION_STOP_RUN) => self.run_command(ui, keymap::Command::StopRun),
+            UiEvent::Action(ACTION_SHOW_DIFF) => self.run_command(ui, keymap::Command::ShowDiff),
+            UiEvent::Action(ACTION_PALETTE) => self.run_command(ui, keymap::Command::Palette),
             UiEvent::Changed(id) if id == self.ids.search_input => {
                 let query = ui.field_text(self.ids.search_input).to_string();
                 self.state.set_search_query(ui, &mut self.ids, query);
