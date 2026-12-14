@@ -1,8 +1,13 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod agy_models;
+mod diff_jobs;
+mod diff_key;
+mod diff_panel;
+mod diff_view;
 mod format;
 mod logos;
+mod patch_lines;
 mod picker;
 mod run_choices;
 mod run_menus;
@@ -13,6 +18,9 @@ mod theme;
 mod ui;
 
 use crate::agy_models::AgyModelList;
+use crate::diff_key::ACTION_SHOW_DIFF;
+use crate::diff_panel::DiffPanel;
+use crate::diff_view::DiffTarget;
 use crate::run_choices::{PickerTarget, RunChoices};
 use crate::run_picker::RunPicker;
 use crate::runs::{ActiveRun, Admission, Ended, Ending, RunKind, StopRequest};
@@ -79,6 +87,8 @@ struct HearthApp {
     run_picker: RunPicker,
     run_choices: RunChoices,
     agy_models: AgyModelList,
+    /// What the selected session changed, over the window while open.
+    diff_panel: DiffPanel,
 }
 
 impl HearthApp {
@@ -103,6 +113,7 @@ impl HearthApp {
         let ledger = Ledger::new(paths.clone());
         let poll_ticks = config.poll_ticks_at_500ms();
         let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
+        let diff_panel = DiffPanel::new(state.palette);
         Self {
             base_paths,
             paths,
@@ -132,11 +143,13 @@ impl HearthApp {
             run_picker,
             run_choices: RunChoices::default(),
             agy_models: AgyModelList::default(),
+            diff_panel,
         }
     }
 
     fn sync_thumb_timer(&mut self, ctx: &Ctx) {
-        let need = self.state.has_pending_async() || self.picker_rx.is_some();
+        // The diff panel's git answer is polled on this quick timer only while one is awaited.
+        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.diff_panel.is_waiting();
         if need && !self.thumb_timer_active {
             ctx.set_timer(TIMER_THUMBS, THUMBS_TICK_MS);
             self.thumb_timer_active = true;
@@ -471,6 +484,23 @@ impl HearthApp {
         self.refresh_run_views(ui);
     }
 
+    /// Opens the diff panel on the selected session's checkout (the header's Changes button and the keymap's diff
+    /// key). The checkout is the session's folder, else its repository's.
+    fn open_diff_panel(&mut self, ui: &mut Ui) {
+        let Some(sel) = self.state.selected_session().cloned() else {
+            self.state.toast = Some("Select a session to see what it changed.".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        };
+        let repo_path = || self.state.snapshot.repos.iter().find(|r| r.name == sel.repo).and_then(|r| r.path.clone());
+        let Some(checkout) = sel.cwd.clone().or_else(repo_path) else {
+            self.state.toast = Some(format!("Session {} has no folder to read its changes from.", sel.short_id()));
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        };
+        self.diff_panel.open(ui, DiffTarget { session_id: sel.id.clone(), checkout });
+    }
+
     /// What the app does when a run ends: say how, show a new session once it exists, and start the next
     /// queued send that may now run.
     fn on_run_ended(&mut self, ui: &mut Ui, ended: Ended) {
@@ -502,6 +532,8 @@ impl HearthApp {
                 self.state.selected_session_id = Some(sid.clone());
             }
         }
+        // The turn may have changed files: an open diff panel on this session reads them again, once.
+        self.diff_panel.run_ended(ui, session.as_deref());
         let next = {
             let queue = self.state.message_queue.iter().map(|q| (q.id, q.session_id.as_deref()));
             self.state.runs.next_queued(queue, session.as_deref())
@@ -1245,6 +1277,15 @@ impl App for HearthApp {
         false
     }
 
+    fn text(&mut self, ui: &mut Ui, text: &str, ctx: &Ctx) {
+        // Hyperpane sends typed text here only when no field has the keyboard, so the keymap's plain diff key ("d")
+        // opens the panel without ever eating a letter typed in the composer. Not over a dialog or the lightbox.
+        if crate::diff_key::is_typed_key(text) && ui.top_overlay().is_none() && !self.state.lightbox_open {
+            self.open_diff_panel(ui);
+            self.sync_thumb_timer(ctx);
+        }
+    }
+
     fn presented(&mut self, ui: &mut Ui, _frame: &FrameStats, ctx: &Ctx) {
         if !self.timers_started {
             self.timers_started = true;
@@ -1264,6 +1305,7 @@ impl App for HearthApp {
             self.state.drain_thumbnails(ui, &self.ids);
             self.state.drain_history(ui, &mut self.ids);
             self.state.drain_lightbox(ui, &self.ids);
+            self.diff_panel.poll(ui);
             if self.fast_tick_counter.is_multiple_of(2) {
                 self.state.tick_live_animation(ui, &self.ids);
             }
@@ -1274,6 +1316,7 @@ impl App for HearthApp {
             return;
         }
         self.drain_background(ui);
+        self.diff_panel.poll(ui);
         if self.agy_models.poll() && self.run_picker.target().is_some_and(|t| t.provider() == Provider::Google) {
             // agy's own model list arrived: offer it in place of the built-in one.
             self.run_picker.forget();
@@ -1287,6 +1330,10 @@ impl App for HearthApp {
     }
 
     fn event(&mut self, ui: &mut Ui, ev: UiEvent, ctx: &Ctx) {
+        if self.diff_panel.handle(ui, ev) {
+            self.sync_thumb_timer(ctx);
+            return;
+        }
         if let Some(choice) = self.run_picker.handle(ui, ev) {
             self.on_run_choice_edited(ui, choice);
             self.sync_thumb_timer(ctx);
@@ -1334,6 +1381,9 @@ impl App for HearthApp {
             }
             UiEvent::Action(ACTION_STOP_RUN) => {
                 self.handle_stop_run(ui);
+            }
+            UiEvent::Action(ACTION_SHOW_DIFF) => {
+                self.open_diff_panel(ui);
             }
             UiEvent::Changed(id) if id == self.ids.search_input => {
                 let query = ui.field_text(self.ids.search_input).to_string();
@@ -1489,6 +1539,8 @@ impl App for HearthApp {
                     || id == self.ids.btn_header_new_anthropic
                 {
                     self.handle_new_session(ui, Provider::Anthropic);
+                } else if id == self.ids.btn_show_diff {
+                    self.open_diff_panel(ui);
                 } else if id == self.ids.btn_open_terminal {
                     self.handle_open_terminal(ui);
                 } else if self.ids.btn_hist_older == Some(id) {

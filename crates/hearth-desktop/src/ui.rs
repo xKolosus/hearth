@@ -248,6 +248,8 @@ pub struct Ids {
     pub insp_repo_badge: Id,
     pub insp_status_badge: Id,
     pub insp_meta: Id,
+    /// Opens the diff panel for the selected session.
+    pub btn_show_diff: Id,
     pub btn_open_terminal: Id,
     pub btn_header_new_google: Id,
     pub btn_header_new_anthropic: Id,
@@ -1159,6 +1161,17 @@ fn build_with_config_inner(
             .fill(p.idle_bg),
     );
     ui.column(hdr_row, Style::new().w(Len::Fill(1.0)));
+    let btn_show_diff = ui.button(
+        hdr_row,
+        btn(&crate::diff_key::button_label(), f.sans_med, 11.5, p.body, p.surface_hover),
+        Style::new()
+            .h(Len::Px(26.0))
+            .pad(9.0, 0.0, 9.0, 0.0)
+            .radius(2.0)
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
+    );
+    ui.set_name(btn_show_diff, "Show this session's changes");
     let btn_open_terminal = ui.button(
         hdr_row,
         btn("Open in Term", f.sans_med, 11.5, p.body, p.surface_hover),
@@ -2957,6 +2970,7 @@ fn build_with_config_inner(
     ui.add_shortcut("Ctrl+F", ShortcutTarget::Action(ACTION_FOCUS_SEARCH));
     ui.add_shortcut("Ctrl+H", ShortcutTarget::Action(ACTION_HANDOFF));
     crate::stop_key::bind(&mut ui);
+    crate::diff_key::bind(&mut ui);
 
     let mut ids = Ids {
         bar: TitleBar { height: 42.0, min, max, close },
@@ -3031,6 +3045,7 @@ fn build_with_config_inner(
         insp_repo_badge,
         insp_status_badge,
         insp_meta,
+        btn_show_diff,
         btn_open_terminal,
         btn_header_new_google,
         btn_header_new_anthropic,

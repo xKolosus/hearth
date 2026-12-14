@@ -46,6 +46,23 @@ pub fn session_patch(worktree: &Path, fork_point: &str, file: Option<&Path>) -> 
     git(worktree, &args)
 }
 
+/// The files one commit (one of the session's turns) changed against its parent, for a per-turn filter.
+pub fn commit_files(worktree: &Path, sha: &str) -> Result<Vec<FileChange>, String> {
+    let parent = format!("{sha}^");
+    Ok(parse_numstat(&git(worktree, &["diff", "--numstat", "-z", &parent, sha])?))
+}
+
+/// One commit's patch of `file` (or all of it when `file` is `None`).
+pub fn commit_patch(worktree: &Path, sha: &str, file: Option<&Path>) -> Result<String, String> {
+    let parent = format!("{sha}^");
+    let shown = file.map(|f| f.to_string_lossy().into_owned());
+    let mut args = vec!["diff", parent.as_str(), sha];
+    if let Some(f) = shown.as_deref() {
+        args.extend(["--", f]);
+    }
+    git(worktree, &args)
+}
+
 /// `git diff --numstat -z`: `added\tremoved\tpath\0` per file ("-" for binary). Renames give
 /// `added\tremoved\t\0old\0new\0`; the new path is kept.
 fn parse_numstat(text: &str) -> Vec<FileChange> {
@@ -109,5 +126,33 @@ mod tests {
         assert_eq!(changes.commits[0].subject, "turn 1");
         assert_eq!(changes.files, vec![FileChange { path: "a.txt".into(), added: Some(2), removed: Some(0) }]);
         assert!(session_patch(repo, &changes.fork_point, Some(Path::new("a.txt"))).unwrap().contains("+three"));
+    }
+
+    #[test]
+    fn each_commit_is_seen_on_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let g = |args: &[&str]| git(repo, args).unwrap();
+        let commit = |msg: &str| g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", msg]);
+        g(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "x\n").unwrap();
+        g(&["add", "a.txt", "b.txt"]);
+        commit("first");
+        g(&["switch", "-q", "-c", "hearth/y"]);
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        commit("turn 1");
+        std::fs::write(repo.join("b.txt"), "y\n").unwrap();
+        commit("turn 2");
+
+        let changes = session_changes(repo, "main").unwrap();
+        let (turn2, turn1) = (&changes.commits[0], &changes.commits[1]);
+        assert_eq!(turn1.subject, "turn 1");
+        let files = commit_files(repo, &turn1.sha).unwrap();
+        assert_eq!(files, vec![FileChange { path: "a.txt".into(), added: Some(1), removed: Some(0) }]);
+        assert_eq!(commit_files(repo, &turn2.sha).unwrap()[0].path, PathBuf::from("b.txt"));
+        let patch = commit_patch(repo, &turn2.sha, Some(Path::new("b.txt"))).unwrap();
+        assert!(patch.contains("-x") && patch.contains("+y"));
+        assert!(commit_patch(repo, &turn2.sha, Some(Path::new("a.txt"))).unwrap().is_empty(), "turn 2 left a.txt alone");
     }
 }

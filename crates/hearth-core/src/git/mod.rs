@@ -2,12 +2,14 @@
 //! built on it. Worktrees give each session its own checkout and branch, like T3 Code and Orca do; `github`
 //! reads each branch's pull request and checks through the user's `gh`.
 
+mod base;
 mod diff;
 mod github;
 mod run;
 mod worktree;
 
-pub use diff::{session_changes, session_patch, Commit, FileChange, SessionChanges};
+pub use base::{choose_base, default_branch};
+pub use diff::{commit_files, commit_patch, session_changes, session_patch, Commit, FileChange, SessionChanges};
 pub use github::{branch_pr, BranchPr, ChecksState, PrState};
 pub use run::git;
 pub use worktree::{
