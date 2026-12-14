@@ -1,4 +1,7 @@
 mod anvil_tools;
+mod held_slots;
+mod identity;
+mod own_lock;
 mod server;
 
 use hearth_core::HearthPaths;

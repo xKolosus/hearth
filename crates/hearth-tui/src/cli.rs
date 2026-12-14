@@ -145,9 +145,16 @@ pub enum Cmd {
     },
     /// Read a session's agent mailbox (marks messages read unless --peek).
     Inbox {
-        /// The receiving session's full id.
-        #[arg(long)]
-        session: String,
+        /// The receiving session's full id (not needed with --id or --hook).
+        #[arg(long, required_unless_present_any = ["id", "hook"])]
+        session: Option<String>,
+        /// One message by id, with its whole body.
+        #[arg(long, conflicts_with_all = ["hook", "wait", "all"])]
+        id: Option<i64>,
+        /// Run as a Claude Code hook (`--hook=stop` for Stop, `--hook=context` for UserPromptSubmit): reads the
+        /// hook's JSON on stdin and prints a digest of new mail, or nothing for an empty inbox.
+        #[arg(long, value_enum, conflicts_with_all = ["wait", "all", "peek", "json"])]
+        hook: Option<crate::inbox_hook::HookArg>,
         #[arg(long)]
         all: bool,
         #[arg(long)]
@@ -173,10 +180,10 @@ pub enum Cmd {
     },
     /// Leave a message in another live session's mailbox (never resumes its transcript).
     Msg {
-        /// The receiving session's full id.
+        /// The receiving session's full id, or its short name from `hearth agents`.
         #[arg(long)]
         to: String,
-        /// Your own session id, so the receiver can answer.
+        /// Your own session id (or short name), so the receiver can answer.
         #[arg(long)]
         from: Option<String>,
         #[arg(short, long, value_enum)]
@@ -185,8 +192,21 @@ pub enum Cmd {
         to_provider: Option<CliProvider>,
         #[arg(long)]
         repo: Option<String>,
+        /// The message asks for work: a turn woken for it may write or build in the session's own permission mode.
+        #[arg(long, value_enum)]
+        needs: Option<crate::anvil_cmd::NeedsArg>,
         #[arg(required = true, trailing_var_arg = true)]
         body: Vec<String>,
+    },
+    /// Mail that reaches agents by itself: `auto on|off|status` (serve wakes idle sessions) and `log`.
+    Mail {
+        #[command(subcommand)]
+        action: crate::mail_cmd::MailCmd,
+    },
+    /// Live sessions with the short names `hearth msg --to` accepts.
+    Agents {
+        #[arg(long)]
+        json: bool,
     },
     /// Post-Quantum Remote Control identity & hybrid ML-KEM-768 + X25519 handshake diagnostics.
     Remote {
@@ -237,13 +257,22 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         Cmd::Wait { id, done } => anvil_cmd::cmd_wait(&engine.paths.raw, id, done, out),
         Cmd::Anvil { json } => anvil_cmd::cmd_anvil(&engine.paths.raw, json, out),
         Cmd::Worktree(cmd) => crate::worktree_cmd::cmd_worktree(&engine.paths.raw, cmd, out),
-        Cmd::Inbox { session, all, peek, wait, timeout, json } => anvil_cmd::cmd_inbox(
-            &engine.paths.raw,
-            anvil_cmd::InboxArgs { session: &session, all, peek, wait, timeout_secs: timeout, json },
-            out,
-        ),
+        Cmd::Inbox { session, all, peek, wait, timeout, json, id, hook } => {
+            if let Some(kind) = hook {
+                return crate::inbox_hook::cmd_inbox_hook(&engine.paths.raw, kind, &mut std::io::stdin().lock(), out);
+            }
+            if let Some(id) = id {
+                return anvil_cmd::cmd_message(&engine.paths.raw, id, peek, json, out);
+            }
+            let session = session.ok_or("hearth inbox needs --session <id> (or --id N, or --hook)")?;
+            anvil_cmd::cmd_inbox(
+                &engine.paths.raw,
+                anvil_cmd::InboxArgs { session: &session, all, peek, wait, timeout_secs: timeout, json },
+                out,
+            )
+        }
         Cmd::Outbox { session, limit, json } => anvil_cmd::cmd_outbox(&engine.paths.raw, &session, limit, json, out),
-        Cmd::Msg { to, from, provider, to_provider, repo, body } => anvil_cmd::cmd_msg(
+        Cmd::Msg { to, from, provider, to_provider, repo, needs, body } => anvil_cmd::cmd_msg(
             &engine.paths.raw,
             anvil_cmd::MsgArgs {
                 to: &to,
@@ -252,9 +281,12 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
                 to_provider,
                 repo: repo.as_deref(),
                 body: &body.join(" "),
+                needs,
             },
             out,
         ),
+        Cmd::Mail { action } => crate::mail_cmd::cmd_mail(&engine.paths.raw, action, out),
+        Cmd::Agents { json } => crate::mail_cmd::cmd_agents(&engine.paths.raw, json, out),
         Cmd::Status { quota, json, repo } => {
             cmd_status(&engine, cli.demo, quota, json, repo.as_deref(), out)
         }
@@ -1235,6 +1267,51 @@ mod tests {
             Cli::try_parse_from(["hearth", "outbox", "--session", "claude-1"]).unwrap().command,
             Some(Cmd::Outbox { limit: 20, .. })
         ));
+    }
+
+    #[test]
+    fn cli_parses_the_mail_hooks_flags_names_and_switch() {
+        use crate::inbox_hook::HookArg;
+        use crate::mail_cmd::{AutoArg, MailCmd};
+        assert!(matches!(
+            Cli::try_parse_from(["hearth", "inbox", "--hook=stop"]).unwrap().command,
+            Some(Cmd::Inbox { hook: Some(HookArg::Stop), session: None, .. })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["hearth", "inbox", "--hook", "context"]).unwrap().command,
+            Some(Cmd::Inbox { hook: Some(HookArg::Context), .. })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["hearth", "inbox", "--id", "12"]).unwrap().command,
+            Some(Cmd::Inbox { id: Some(12), session: None, .. })
+        ));
+        assert!(Cli::try_parse_from(["hearth", "inbox"]).is_err(), "a session, an id or a hook");
+        assert!(Cli::try_parse_from(["hearth", "inbox", "--hook=stop", "--wait"]).is_err());
+        match Cli::try_parse_from(["hearth", "msg", "--to", "hearth-neon", "--needs", "write", "please", "fix"])
+            .unwrap()
+            .command
+            .unwrap()
+        {
+            Cmd::Msg { to, needs, body, .. } => {
+                assert_eq!((to.as_str(), needs), ("hearth-neon", Some(crate::anvil_cmd::NeedsArg::Write)));
+                assert_eq!(body.join(" "), "please fix");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(Cli::try_parse_from(["hearth", "msg", "--to", "x", "--needs", "deploy", "hi"]).is_err());
+        assert!(matches!(
+            Cli::try_parse_from(["hearth", "mail", "auto", "on"]).unwrap().command,
+            Some(Cmd::Mail { action: MailCmd::Auto { switch: AutoArg::On } })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["hearth", "mail", "auto"]).unwrap().command,
+            Some(Cmd::Mail { action: MailCmd::Auto { switch: AutoArg::Status } })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["hearth", "mail", "log"]).unwrap().command,
+            Some(Cmd::Mail { action: MailCmd::Log { limit: 20 } })
+        ));
+        assert!(matches!(Cli::try_parse_from(["hearth", "agents", "--json"]).unwrap().command, Some(Cmd::Agents { json: true })));
     }
 
     #[test]

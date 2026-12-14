@@ -171,7 +171,7 @@ fn handle_tools_list() -> Value {
             },
             {
                 "name": "hearth_unclaim",
-                "description": "Release an active area claim by ID or prefix.",
+                "description": "Release an active area claim by its exact ID (a prefix matches nothing).",
                 "inputSchema": {
                     "type": "object",
                     "required": ["claim_id"],
@@ -215,7 +215,7 @@ fn handle_tools_list() -> Value {
             },
             {
                 "name": "hearth_lock_release",
-                "description": "Release the global build lock.",
+                "description": "Release the global build lock this session acquired with hearth_lock_acquire. Someone else's lock is left alone.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {}
@@ -725,6 +725,7 @@ fn tool_lock_acquire(paths: &HearthPaths, args: &Map<String, Value>) -> Value {
     let ledger = Ledger::new(paths.clone());
     match ledger.acquire_build_lock(&holder, provider, repo, command, pid) {
         Ok(lock) => {
+            crate::own_lock::remember(paths.build_lock_path(), lock.clone());
             let prov = lock.provider.map(|p| p.short()).unwrap_or("NONE");
             tool_result(
                 format!(
@@ -753,10 +754,18 @@ fn tool_lock_acquire(paths: &HearthPaths, args: &Map<String, Value>) -> Value {
 }
 
 fn tool_lock_release(paths: &HearthPaths) -> Value {
+    use crate::own_lock::OwnRelease;
     let ledger = Ledger::new(paths.clone());
-    match ledger.release_build_lock() {
-        Ok(true) => tool_result("Build lock RELEASED.", false),
-        Ok(false) => tool_result("Build lock was already free.", false),
+    match crate::own_lock::release(&ledger, paths.build_lock_path()) {
+        Ok(OwnRelease::Released) => tool_result("Build lock RELEASED.", false),
+        Ok(OwnRelease::AlreadyFree) => tool_result("Build lock was already free.", false),
+        Ok(OwnRelease::NotOurs(lock)) => tool_result(
+            format!(
+                "Build lock is held by {} on {}, not by this session: only its holder releases it.",
+                lock.holder, lock.repo
+            ),
+            true,
+        ),
         Err(e) => tool_result(format!("Failed to release build lock: {e}"), true),
     }
 }
@@ -988,7 +997,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_exposes_the_nine_hearth_tools_and_the_four_anvil_tools() {
+    fn tools_list_exposes_the_nine_hearth_tools_and_the_five_anvil_tools() {
         let fix = setup_fixture();
         let resp = handle_request(
             &fix.paths,
@@ -1013,12 +1022,13 @@ mod tests {
             "hearth_gallery",
             "hearth_request_slot",
             "hearth_release_slot",
+            "hearth_renew_slot",
             "hearth_send_message",
             "hearth_read_inbox",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 14);
     }
 
     #[test]
@@ -1147,6 +1157,20 @@ mod tests {
 
         let (s2, _) = call_tool(&fix.paths, "hearth_lock_status", json!({}));
         assert!(s2.contains("FREE"));
+    }
+
+    #[test]
+    fn hearth_lock_release_leaves_a_lock_this_server_did_not_take() {
+        let fix = setup_fixture();
+        // Taken from Cosmin's shell (or another agent's server), not through this one.
+        Ledger::new(fix.paths.clone())
+            .acquire_build_lock("cosmin", None, "hearth", "cargo build", 0)
+            .unwrap();
+        let (rel, rel_err) = call_tool(&fix.paths, "hearth_lock_release", json!({}));
+        assert!(rel_err, "{rel}");
+        assert!(rel.contains("held by cosmin") && rel.contains("not by this session"), "{rel}");
+        let (status, _) = call_tool(&fix.paths, "hearth_lock_status", json!({}));
+        assert!(status.contains("HELD by cosmin"), "{status}");
     }
 
     #[test]
@@ -1559,7 +1583,7 @@ mod tests {
     }
 
     #[test]
-    fn hearth_unclaim_handles_nonexistent_empty_and_prefix_ids() {
+    fn hearth_unclaim_handles_nonexistent_empty_and_refuses_prefix_ids() {
         let fix = setup_fixture();
 
         // Nonexistent claim ID returns clean error result without crashing
@@ -1576,7 +1600,7 @@ mod tests {
         assert!(empty_err);
         assert!(empty.contains("'claim_id'"));
 
-        // Register a claim and release it by prefix
+        // Register a claim: a prefix of its id releases nothing, only the exact id does
         let (reg, reg_err) = call_tool(
             &fix.paths,
             "hearth_claim",
@@ -1595,7 +1619,13 @@ mod tests {
             .expect("claim id");
         let prefix = &full_id[..full_id.len().min(6)];
 
-        let (rel, rel_err) = call_tool(&fix.paths, "hearth_unclaim", json!({ "claim_id": prefix }));
+        let (by_prefix, prefix_err) = call_tool(&fix.paths, "hearth_unclaim", json!({ "claim_id": prefix }));
+        assert!(prefix_err, "{by_prefix}");
+        assert!(by_prefix.contains("No active claim matching"));
+        let (by_clm, clm_err) = call_tool(&fix.paths, "hearth_unclaim", json!({ "claim_id": "clm-" }));
+        assert!(clm_err, "`clm-` must not remove every claim: {by_clm}");
+
+        let (rel, rel_err) = call_tool(&fix.paths, "hearth_unclaim", json!({ "claim_id": full_id }));
         assert!(!rel_err, "{rel}");
         assert!(rel.contains("Released claim"));
 
@@ -2054,7 +2084,7 @@ mod tests {
 
         // 2. tools/list (notifications/initialized produced no line)
         assert_eq!(resps[1]["id"], 2);
-        assert_eq!(resps[1]["result"]["tools"].as_array().unwrap().len(), 13, "9 hearth tools and 4 Anvil tools");
+        assert_eq!(resps[1]["result"]["tools"].as_array().unwrap().len(), 14, "9 hearth tools and 5 Anvil tools");
 
         // 3. tools/call -> hearth_lock_status
         assert_eq!(resps[2]["id"], 3);

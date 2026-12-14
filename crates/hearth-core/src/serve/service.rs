@@ -1,16 +1,23 @@
-//! The service behind `hearth serve`: one scheduler, one writer to hearth.db. It answers requests and ticks once a
-//! second (reap, grant, follow the outside lock). No sockets and no clock here, so it is tested directly.
+//! The service behind `hearth serve`: one scheduler, one writer to hearth.db. It answers requests and ticks while
+//! a slot is live (reap, grant, follow the outside lock). No sockets and no clock here, so it is tested directly.
+//! Mailbox requests are answered by `mail_desk`; process trees are ended off its lock by `tree_ender`.
 
 use super::external_lock::{parse_lock_line, LockSource};
 use super::job_tree::{JobTrees, SystemJobTrees, TreeEnd};
-use super::protocol::{Request, Response, SlotAsk, SlotView, StatusView};
+use super::mail_desk;
+use super::protocol::{HoldAge, Request, Response, SlotAsk, SlotView, StatusView};
+use super::tree_ender::{EndOn, TreeEnder};
 use crate::anvil::{
-    cmd_key, resolve_weight, Event, LearnedWeight, ProcessProbe, Scheduler, SlotId, SlotRequest, SlotState, Usage,
+    check_release, cmd_key, resolve_weight, Event, LearnedWeight, ProcessProbe, ReleaseCheck, Scheduler, SlotId,
+    SlotRequest, SlotState, Usage,
 };
 use crate::db::HearthDb;
+use crate::mailbox::SenderRegistry;
+use crate::os::random_token;
 use chrono::{DateTime, Duration, Utc};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// How long finished slots stay in memory (they stay in hearth.db).
 const KEEP_FINISHED: i64 = 10 * 60;
@@ -44,8 +51,10 @@ pub struct Service {
     outside: Option<(SlotId, String)>,
     /// The lease each live slot last had in hearth.db, so heartbeats write only now and then.
     saved_lease: RefCell<HashMap<SlotId, DateTime<Utc>>>,
-    /// Ends a slot's process tree before its lock line is cleared.
-    trees: Box<dyn JobTrees>,
+    /// Ends a slot's process tree, off the service's lock, before its lock line is cleared.
+    ender: TreeEnder,
+    /// Which agent process speaks for which session (mailbox senders).
+    senders: SenderRegistry,
     /// When read messages were last pruned.
     pruned_at: Option<DateTime<Utc>>,
 }
@@ -72,13 +81,19 @@ impl Service {
             outside: None,
             saved_lease: RefCell::new(HashMap::new()),
             pruned_at: None,
-            trees: Box::new(SystemJobTrees),
+            ender: TreeEnder::new(Arc::new(SystemJobTrees), EndOn::HelperThread),
+            senders: SenderRegistry::default(),
         })
     }
 
-    /// Replaces how process trees are ended (tests).
-    pub fn with_job_trees(mut self, trees: Box<dyn JobTrees>) -> Self {
-        self.trees = trees;
+    /// Replaces how process trees are ended, on the caller's thread so tests see a fixed order.
+    pub fn with_job_trees(self, trees: Box<dyn JobTrees>) -> Self {
+        self.with_tree_ender(Arc::from(trees), EndOn::CallerThread)
+    }
+
+    /// Replaces how and where process trees are ended (tests).
+    pub fn with_tree_ender(mut self, trees: Arc<dyn JobTrees>, on: EndOn) -> Self {
+        self.ender = TreeEnder::new(trees, on);
         self
     }
 
@@ -89,9 +104,22 @@ impl Service {
     pub fn handle(&mut self, req: Request, now: DateTime<Utc>) -> Response {
         match req {
             Request::RequestSlot { ask } => {
+                // Made first: a slot is never granted that its holder could not end.
+                let secret = match random_token() {
+                    Ok(s) => s,
+                    Err(e) => return Response::error(e),
+                };
                 let id = self.request(ask, now);
+                if let Err(e) = self.db.save_release_secret(id, &secret) {
+                    let _ = self.sched.release(id, now);
+                    self.save(id);
+                    return Response::error(e);
+                }
                 self.tick(now);
-                self.view(id)
+                match self.view(id) {
+                    Response::Slot { view, .. } => Response::Slot { view, secret: Some(secret) },
+                    other => other,
+                }
             }
             Request::Heartbeat { id } => match self.sched.heartbeat(id, now) {
                 Ok(_) => {
@@ -101,40 +129,49 @@ impl Service {
                 }
                 Err(e) => Response::error(e.to_string()),
             },
-            Request::Release { id, usage } => match self.sched.release(id, now) {
-                Ok(state) => {
-                    self.save(id);
-                    self.clear_lock_of(id);
-                    if let (SlotState::Done, Some(u)) = (state, usage) {
-                        self.learn(id, u, now);
+            Request::Release { id, usage, secret } => {
+                if let Err(refused) = self.check_holder(id, secret.as_deref()) {
+                    return refused;
+                }
+                match self.sched.release(id, now) {
+                    Ok(state) => {
+                        self.save(id);
+                        self.clear_lock_of(id);
+                        if let (SlotState::Done, Some(u)) = (state, usage) {
+                            self.learn(id, u, now);
+                        }
+                        self.tick(now);
+                        Response::Released { id, state }
                     }
-                    self.tick(now);
-                    Response::Released { id, state }
+                    Err(e) => Response::error(e.to_string()),
                 }
-                Err(e) => Response::error(e.to_string()),
-            },
-            Request::TimedOut { id } => match self.sched.time_out(id, now) {
-                Ok(state) => {
-                    self.save(id);
-                    self.clear_lock_of(id);
-                    self.tick(now);
-                    Response::Released { id, state }
+            }
+            Request::TimedOut { id, secret } => {
+                if let Err(refused) = self.check_holder(id, secret.as_deref()) {
+                    return refused;
                 }
-                Err(e) => Response::error(e.to_string()),
-            },
-            Request::Status => self.status(),
-            Request::Send { message } => match self.db.send_agent_message(message, now) {
-                Ok(id) => Response::Sent { id },
-                Err(e) => Response::error(e.to_string()),
-            },
-            Request::Inbox { session, all, mark_read } => match self.db.read_inbox(&session, all, mark_read, now) {
-                Ok(messages) => Response::Inbox { messages },
-                Err(e) => Response::error(e),
-            },
-            Request::Outbox { session, limit } => match self.db.sent_messages(&session, limit) {
-                Ok(messages) => Response::Inbox { messages },
-                Err(e) => Response::error(e),
-            },
+                match self.sched.time_out(id, now) {
+                    Ok(state) => {
+                        self.save(id);
+                        self.clear_lock_of(id);
+                        self.tick(now);
+                        Response::Released { id, state }
+                    }
+                    Err(e) => Response::error(e.to_string()),
+                }
+            }
+            Request::Status => {
+                // An idle serve does not tick, so the outside lock is looked at when someone asks.
+                self.follow_outside_lock(now);
+                self.status(now)
+            }
+            req @ (Request::Register { .. }
+            | Request::Send { .. }
+            | Request::Inbox { .. }
+            | Request::Message { .. }
+            | Request::MarkRead { .. }
+            | Request::Outbox { .. }) => mail_desk::handle(&self.db, &mut self.senders, self.probe.as_ref(), req, now),
+            // Token-only by design: only Cosmin's own CLI holds the token (`hearth serve --stop`).
             Request::Ping | Request::Shutdown => Response::Ok,
             // Answered by the scan board in the connection loop, so a long poll never holds the service.
             Request::Snapshot { .. } => Response::error("snapshot requests go to serve's scan board"),
@@ -143,6 +180,7 @@ impl Service {
 
     /// Follows the outside lock, reaps, grants, and writes every slot that changed.
     pub fn tick(&mut self, now: DateTime<Utc>) {
+        self.clear_ended_trees();
         self.follow_outside_lock(now);
         let events = self.sched.tick(now, self.probe.as_ref(), self.ram.free_ram_mb());
         for e in events {
@@ -155,10 +193,29 @@ impl Service {
                 self.outside = None;
             }
         }
+        self.clear_ended_trees();
         self.sched.forget_finished(now - Duration::seconds(KEEP_FINISHED));
         if self.pruned_at.is_none_or(|t| now - t >= Duration::seconds(PRUNE_EVERY_SECS)) {
             self.pruned_at = Some(now);
             let _ = self.db.prune_read_messages(now - Duration::days(KEEP_READ_MESSAGES_DAYS));
+            let _ = self.db.prune_release_secrets();
+        }
+    }
+
+    /// Whether anything can change with time alone: a live slot (its lease, its process, the queue) or a tree
+    /// still being ended. Without either, serve's ticker sleeps until a request or the lock file wakes it.
+    pub fn wants_ticks(&self) -> bool {
+        self.sched.live().next().is_some() || self.ender.is_busy()
+    }
+
+    /// Only the holder ends a slot: the secret `RequestSlot` handed it must match.
+    fn check_holder(&self, id: SlotId, presented: Option<&str>) -> Result<(), Response> {
+        let stored = self.db.release_secret(id).map_err(Response::error)?;
+        match check_release(stored.as_deref(), presented) {
+            ReleaseCheck::Allowed => Ok(()),
+            ReleaseCheck::WrongSecret => {
+                Err(Response::error(format!("slot {id} is not yours: only the holder's release secret ends it")))
+            }
         }
     }
 
@@ -205,16 +262,26 @@ impl Service {
         let _ = self.db.save_learned_weight(&next);
     }
 
-    /// A slot that ended may have left the lock it wrote. Its own line is cleared, and only once its whole process
-    /// tree is confirmed gone; otherwise the lock stays, so nothing starts beside a build that is still running.
-    fn clear_lock_of(&self, id: SlotId) {
+    /// A slot that ended may have left the lock it wrote. Its tree is ended on a helper thread; its own line is
+    /// cleared once that tree is confirmed gone (see [`Service::clear_ended_trees`]). Until then, and if it is never
+    /// confirmed, the lock stays, so nothing starts beside a build that is still running.
+    fn clear_lock_of(&mut self, id: SlotId) {
         let Some(src) = &self.lock_source else { return };
         if !src.held_by_slot(id) {
             return;
         }
         let pid = self.sched.get(id).map_or(0, |s| s.pid);
-        if self.trees.end_tree(id, pid) == TreeEnd::Gone {
-            src.remove_if_slot(id);
+        self.ender.begin(id, pid);
+        self.clear_ended_trees();
+    }
+
+    /// Clears the lock line of every slot whose tree was confirmed gone since last time.
+    fn clear_ended_trees(&mut self) {
+        let Some(src) = &self.lock_source else { return };
+        for ended in self.ender.finished() {
+            if ended.end == TreeEnd::Gone {
+                src.remove_if_slot(ended.id);
+            }
         }
     }
 
@@ -241,28 +308,42 @@ impl Service {
             let (req, since) = parse_lock_line(&t);
             let id = self.sched.hold_external(req, since, now);
             self.save(id);
+            // A secret nobody is given: the lock file's hold ends only when the file does.
+            if let Ok(secret) = random_token() {
+                let _ = self.db.save_release_secret(id, &secret);
+            }
             self.outside = Some((id, t));
         }
     }
 
-    fn status(&self) -> Response {
+    fn status(&self, now: DateTime<Utc>) -> Response {
         let slots = match self.db.list_anvil_slots() {
             Ok(s) => s,
             Err(e) => return Response::error(e),
         };
-        let slots = slots.into_iter().map(|slot| SlotView { position: self.sched.position(slot.id), slot }).collect();
+        let holds = slots.iter().map(|slot| HoldAge::of(slot, now)).collect();
+        let slots = slots
+            .into_iter()
+            .map(|slot| {
+                let position = self.sched.position(slot.id);
+                SlotView { slot, position }
+            })
+            .collect();
         Response::Status {
             status: StatusView {
                 summary: self.sched.summary(),
                 slots,
                 unread: self.db.unread_message_counts().unwrap_or_default(),
+                holds,
             },
         }
     }
 
     fn view(&self, id: SlotId) -> Response {
         match self.sched.get(id) {
-            Some(slot) => Response::Slot { view: SlotView { slot: slot.clone(), position: self.sched.position(id) } },
+            Some(slot) => {
+                Response::Slot { view: SlotView { slot: slot.clone(), position: self.sched.position(id) }, secret: None }
+            }
             None => Response::error(format!("no slot {id}")),
         }
     }
@@ -297,5 +378,11 @@ impl Service {
     #[cfg(test)]
     pub(crate) fn stored_lease(&self, id: SlotId) -> Option<DateTime<Utc>> {
         self.saved_lease.borrow().get(&id).copied()
+    }
+
+    /// The release secret `RequestSlot` handed slot `id`'s holder (tests).
+    #[cfg(test)]
+    pub(crate) fn secret_of(&self, id: SlotId) -> Option<String> {
+        self.db.release_secret(id).ok().flatten()
     }
 }

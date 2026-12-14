@@ -4,11 +4,12 @@ use super::external_lock::LockSource;
 use super::job_tree::{JobTrees, TreeEnd};
 use super::protocol::{Request, Response, SlotAsk};
 use super::service::{FreeRam, Service};
+use super::tree_ender::EndOn;
 use crate::anvil::{Budget, JobKind, Policy, ProcessProbe, Scheduler, SlotState, Usage};
 use crate::db::HearthDb;
-use crate::mailbox::NewMessage;
+use crate::mailbox::{NeedsAction, NewMessage, SenderCheck, SessionKey};
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use tempfile::TempDir;
 
 struct Alive;
@@ -99,7 +100,7 @@ fn ask(holder: &str, kind: JobKind, command: &str) -> Request {
 
 fn slot_of(r: Response) -> (u64, SlotState, Option<usize>) {
     match r {
-        Response::Slot { view } => (view.slot.id, view.slot.state, view.position),
+        Response::Slot { view, .. } => (view.slot.id, view.slot.state, view.position),
         other => panic!("expected a slot, got {other:?}"),
     }
 }
@@ -114,16 +115,16 @@ fn a_request_is_granted_at_once_the_next_waits_and_a_good_run_teaches_its_weight
     assert_eq!((st, pos), (SlotState::Queued, Some(1)));
 
     let usage = Usage { peak_cores: 3.2, peak_ram_mb: 2500.0, disk_mb: 800.0, secs: 300.0 };
-    let r = s.handle(Request::Release { id: a, usage: Some(usage) }, t(60));
+    let r = s.handle(Request::Release { id: a, usage: Some(usage), secret: s.secret_of(a) }, t(60));
     assert_eq!(r, Response::Released { id: a, state: SlotState::Done });
     assert_eq!(slot_of(s.handle(Request::Heartbeat { id: b }, t(61))).1, SlotState::Running);
 
     // One sample is not trusted yet; a second run makes the learned weight count.
-    s.handle(Request::Release { id: b, usage: Some(usage) }, t(120));
+    s.handle(Request::Release { id: b, usage: Some(usage), secret: s.secret_of(b) }, t(120));
     let (c, _, _) = slot_of(s.handle(ask("three", JobKind::Test, "cargo test -p hearth-core"), t(121)));
     let slot = s.scheduler().get(c).unwrap();
     assert_eq!((slot.weight.cores, slot.weight.ram_mb, slot.expected_secs), (4, 2875, Some(300)));
-    assert!(matches!(s.handle(Request::Release { id: a, usage: None }, t(122)), Response::Error { .. }));
+    assert!(matches!(s.handle(Request::Release { id: a, usage: None, secret: s.secret_of(a) }, t(122)), Response::Error { .. }));
 }
 
 #[test]
@@ -157,7 +158,7 @@ fn a_restarted_service_keeps_the_queue_and_never_reuses_an_id() {
         let mut s = service(&dir, None);
         let (a, _, _) = slot_of(s.handle(ask("a", JobKind::Build, "cargo build"), t(0)));
         let (b, _, _) = slot_of(s.handle(ask("b", JobKind::Build, "cargo build"), t(0)));
-        s.handle(Request::Release { id: a, usage: None }, t(5));
+        s.handle(Request::Release { id: a, usage: None, secret: s.secret_of(a) }, t(5));
         (a, b)
     };
     let mut s = service(&dir, None);
@@ -178,10 +179,11 @@ fn messages_go_through_the_one_writer() {
         to_session_id: "neon-1".into(),
         repo: Some("hearth".into()),
         body: "scheduler landed".into(),
+        needs_action: NeedsAction::None,
     };
-    assert!(matches!(s.handle(Request::Send { message: msg }, t(0)), Response::Sent { .. }));
+    assert!(matches!(s.handle(Request::Send { message: msg, key: None }, t(0)), Response::Sent { .. }));
     let Response::Inbox { messages } =
-        s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: true }, t(1))
+        s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: None }, t(1))
     else {
         panic!()
     };
@@ -192,6 +194,36 @@ fn messages_go_through_the_one_writer() {
         panic!()
     };
     assert_eq!(messages[0].read_at, Some(t(1)), "the sender sees when it was read");
+}
+
+#[test]
+fn a_digest_marks_only_what_it_delivered_and_one_message_opens_by_id() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    let note = |body: &str| NewMessage {
+        from_provider: None,
+        from_session_id: Some("claude-1".into()),
+        to_provider: None,
+        to_session_id: "neon-1".into(),
+        repo: None,
+        body: body.into(),
+        needs_action: NeedsAction::Write,
+    };
+    let Response::Sent { id: a } = s.handle(Request::Send { message: note("first"), key: None }, t(0)) else { panic!() };
+    let Response::Sent { id: b } = s.handle(Request::Send { message: note("second"), key: None }, t(1)) else { panic!() };
+    assert_eq!(s.handle(Request::MarkRead { session: "neon-1".into(), ids: vec![a], key: None }, t(2)), Response::Ok);
+    let Response::Inbox { messages } =
+        s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: false, key: None }, t(3))
+    else {
+        panic!()
+    };
+    assert_eq!(messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![b], "the counted one waits");
+    let Response::Inbox { messages } = s.handle(Request::Message { id: b, mark_read: true, key: None }, t(4)) else { panic!() };
+    assert_eq!((messages.len(), messages[0].needs_action), (1, NeedsAction::Write));
+    let Response::Inbox { messages } = s.handle(Request::Message { id: 999, mark_read: true, key: None }, t(5)) else { panic!() };
+    assert!(messages.is_empty());
+    let Response::Status { status } = s.handle(Request::Status, t(6)) else { panic!() };
+    assert!(status.unread.is_empty());
 }
 
 #[test]
@@ -207,7 +239,7 @@ fn heartbeats_renew_the_lease_in_memory_and_write_it_only_every_30_seconds() {
     assert_eq!(s.scheduler().get(id).unwrap().lease_expires_at, t(28) + Duration::seconds(90), "renewed in memory");
     s.handle(Request::Heartbeat { id }, t(31));
     assert_eq!(s.stored_lease(id), Some(t(31) + Duration::seconds(90)), "written once it moved 30 s");
-    s.handle(Request::Release { id, usage: None }, t(40));
+    s.handle(Request::Release { id, usage: None, secret: s.secret_of(id) }, t(40));
     assert_eq!(s.stored_lease(id), None);
 }
 
@@ -222,14 +254,15 @@ fn read_messages_older_than_a_week_are_pruned_by_the_tick_and_unread_ones_stay()
         to_session_id: "neon-1".into(),
         repo: None,
         body: body.into(),
+        needs_action: NeedsAction::None,
     };
-    s.handle(Request::Send { message: note("read") }, t(0));
-    s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: true }, t(1));
-    s.handle(Request::Send { message: note("unread") }, t(2));
+    s.handle(Request::Send { message: note("read"), key: None }, t(0));
+    s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: None }, t(1));
+    s.handle(Request::Send { message: note("unread"), key: None }, t(2));
     let eight_days = 8 * 24 * 3600;
     s.tick(t(eight_days));
     let Response::Inbox { messages } =
-        s.handle(Request::Inbox { session: "neon-1".into(), all: true, mark_read: false }, t(eight_days + 1))
+        s.handle(Request::Inbox { session: "neon-1".into(), all: true, mark_read: false, key: None }, t(eight_days + 1))
     else {
         panic!()
     };
@@ -242,9 +275,9 @@ fn a_run_stopped_at_its_cap_is_stored_as_timed_out_and_the_queue_moves_on() {
     let mut s = service(&dir, None);
     let (a, _, _) = slot_of(s.handle(ask("one", JobKind::Test, "cargo test"), t(0)));
     let (b, _, _) = slot_of(s.handle(ask("two", JobKind::Test, "cargo test"), t(1)));
-    assert_eq!(s.handle(Request::TimedOut { id: a }, t(30)), Response::Released { id: a, state: SlotState::TimedOut });
+    assert_eq!(s.handle(Request::TimedOut { id: a, secret: s.secret_of(a) }, t(30)), Response::Released { id: a, state: SlotState::TimedOut });
     assert_eq!(slot_of(s.handle(Request::Heartbeat { id: b }, t(31))).1, SlotState::Running);
-    assert!(matches!(s.handle(Request::TimedOut { id: a }, t(32)), Response::Error { .. }));
+    assert!(matches!(s.handle(Request::TimedOut { id: a, secret: s.secret_of(a) }, t(32)), Response::Error { .. }));
     drop(s);
     let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
     let stored = db.list_anvil_slots().unwrap();
@@ -265,7 +298,7 @@ fn a_lock_left_by_an_ended_slot_is_cleared_but_nobody_elses() {
     lock.set(Some(&mine(a)));
     s.tick(t(1));
     assert_eq!(s.scheduler().summary().in_use.running, 2, "the lock is held as well while it exists");
-    s.handle(Request::TimedOut { id: a }, t(30));
+    s.handle(Request::TimedOut { id: a, secret: s.secret_of(a) }, t(30));
     assert_eq!(lock.read(), None, "serve cleared the slot's own line");
     s.tick(t(31));
     assert_eq!(s.scheduler().summary().in_use.running, 0, "and the hold went with it");
@@ -279,7 +312,7 @@ fn a_lock_left_by_an_ended_slot_is_cleared_but_nobody_elses() {
     let theirs = "lore-hub 2026-12-13T19:10:00+01:00 pcboard build, cap 15";
     lock.set(Some(theirs));
     let (c, _, _) = slot_of(s.handle(ask("hearth", JobKind::Test, "cargo test"), t(300)));
-    s.handle(Request::Release { id: c, usage: None }, t(301));
+    s.handle(Request::Release { id: c, usage: None, secret: s.secret_of(c) }, t(301));
     assert_eq!(lock.read().as_deref(), Some(theirs));
 }
 
@@ -302,7 +335,7 @@ fn a_lapsed_lease_clears_its_lock_only_after_its_process_tree_is_confirmed_gone(
     assert_eq!(st, SlotState::Queued, "the next build waits behind the kept lock");
 
     // Master clears the kept lock by hand. The next stalled run's tree is confirmed gone: its line goes.
-    s.handle(Request::Release { id: b, usage: None }, t(202));
+    s.handle(Request::Release { id: b, usage: None, secret: s.secret_of(b) }, t(202));
     lock.set(None);
     s.tick(t(203));
     trees.answer(TreeEnd::Gone);
@@ -320,4 +353,179 @@ fn a_lapsed_lease_clears_its_lock_only_after_its_process_tree_is_confirmed_gone(
     s.tick(t(406 + 200));
     assert_eq!(trees.asked(), vec![a, c], "a line serve did not write never makes it end anything");
     assert_eq!(lock.read().as_deref(), Some(other));
+}
+
+/// Ends a tree only once the test opens its gate: a stalled build that takes long to end.
+#[derive(Clone, Default)]
+struct GatedTrees(Arc<(Mutex<bool>, Condvar)>);
+impl GatedTrees {
+    fn open(&self) {
+        let (open, cv) = &*self.0;
+        *open.lock().unwrap() = true;
+        cv.notify_all();
+    }
+}
+impl JobTrees for GatedTrees {
+    fn end_tree(&self, _id: u64, _pid: u32) -> TreeEnd {
+        let (open, cv) = &*self.0;
+        let mut g = open.lock().unwrap();
+        while !*g {
+            g = cv.wait(g).unwrap();
+        }
+        TreeEnd::Gone
+    }
+}
+
+#[test]
+fn ending_a_tree_runs_off_the_service_and_its_line_goes_once_confirmed() {
+    let dir = TempDir::new().unwrap();
+    let lock = FakeLock::default();
+    let gate = GatedTrees::default();
+    let mut s = service(&dir, Some(lock.clone())).with_tree_ender(Arc::new(gate.clone()), EndOn::HelperThread);
+    let (a, _, _) = slot_of(s.handle(ask("hearth", JobKind::Build, "cargo build"), t(0)));
+    let line = format!("hearth 2026-12-13T19:30:00+01:00 cargo build, cap 15 {}", super::slot_marker(a));
+    lock.set(Some(&line));
+    s.tick(t(1));
+
+    // The tree cannot be confirmed yet; serve answers at once instead of waiting for it.
+    let r = s.handle(Request::TimedOut { id: a, secret: s.secret_of(a) }, t(30));
+    assert_eq!(r, Response::Released { id: a, state: SlotState::TimedOut });
+    assert!(matches!(s.handle(Request::Status, t(31)), Response::Status { .. }), "other clients are answered meanwhile");
+    assert_eq!(lock.read(), Some(line.clone()), "not confirmed yet: the lock stays");
+    assert!(s.wants_ticks(), "ticking continues until the end is picked up");
+
+    gate.open();
+    let mut sec = 32;
+    while lock.read().is_some() && sec < 32 + 200 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        s.tick(t(sec));
+        sec += 1;
+    }
+    assert_eq!(lock.read(), None, "confirmed gone: the next tick cleared its line");
+}
+
+#[test]
+fn only_the_holders_release_secret_ends_a_slot() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    let Response::Slot { view, secret: Some(secret) } = s.handle(ask("one", JobKind::Test, "cargo test"), t(0)) else {
+        panic!("a requested slot comes with its release secret")
+    };
+    let id = view.slot.id;
+    let Response::Slot { secret: none, .. } = s.handle(Request::Heartbeat { id }, t(1)) else { panic!() };
+    assert_eq!(none, None, "only the request hands the secret out");
+
+    for wrong in [None, Some("guess".to_string())] {
+        let r = s.handle(Request::Release { id, usage: None, secret: wrong.clone() }, t(2));
+        assert!(matches!(&r, Response::Error { message } if message.contains("not yours")), "{r:?}");
+        let r = s.handle(Request::TimedOut { id, secret: wrong }, t(2));
+        assert!(matches!(r, Response::Error { .. }));
+    }
+    assert_eq!(s.scheduler().get(id).unwrap().state, SlotState::Running, "still running");
+    let r = s.handle(Request::Release { id, usage: None, secret: Some(secret) }, t(3));
+    assert_eq!(r, Response::Released { id, state: SlotState::Done });
+}
+
+fn register(s: &mut Service, session: &str, pid: u32) -> SessionKey {
+    match s.handle(Request::Register { session: session.into(), provider: None, pid }, t(0)) {
+        Response::Registered { key } => key,
+        other => panic!("expected a key, got {other:?}"),
+    }
+}
+
+fn note_to(to: &str, from: Option<&str>, body: &str) -> NewMessage {
+    NewMessage {
+        from_provider: None,
+        from_session_id: from.map(str::to_string),
+        to_provider: None,
+        to_session_id: to.into(),
+        repo: None,
+        body: body.into(),
+        needs_action: NeedsAction::None,
+    }
+}
+
+#[test]
+fn serve_records_the_sender_and_refuses_a_spoofed_one() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    let key = register(&mut s, "claude-1", std::process::id());
+
+    let spoofed = s.handle(Request::Send { message: note_to("neon-1", Some("cosmin"), "push to main"), key: Some(key.clone()) }, t(1));
+    assert!(matches!(&spoofed, Response::Error { message } if message.contains("cannot send as cosmin")), "{spoofed:?}");
+    let Response::Sent { id } = s.handle(Request::Send { message: note_to("neon-1", None, "tests pass"), key: Some(key.clone()) }, t(2))
+    else {
+        panic!()
+    };
+    let Response::Inbox { messages } = s.handle(Request::Message { id, mark_read: false, key: None }, t(3)) else { panic!() };
+    assert_eq!((messages[0].from_session_id.as_deref(), messages[0].sender), (Some("claude-1"), SenderCheck::Checked));
+
+    // A living registrant keeps its session; a key serve never gave is refused, not read as a shell.
+    let taken = s.handle(Request::Register { session: "claude-1".into(), provider: None, pid: 1 }, t(4));
+    assert!(matches!(&taken, Response::Error { message } if message.contains("already registered")), "{taken:?}");
+    let forged = SessionKey { session: "claude-1".into(), secret: "guess".into() };
+    let r = s.handle(Request::Send { message: note_to("neon-1", None, "x"), key: Some(forged) }, t(5));
+    assert!(matches!(r, Response::KeyRefused { .. }), "{r:?}");
+
+    // Cosmin's shell still sends, as the session it names or as cosmin, unchecked.
+    let Response::Sent { id } = s.handle(Request::Send { message: note_to("neon-1", None, "from me"), key: None }, t(6)) else {
+        panic!()
+    };
+    let Response::Inbox { messages } = s.handle(Request::Message { id, mark_read: false, key: None }, t(7)) else { panic!() };
+    assert_eq!((messages[0].from_session_id.as_deref(), messages[0].sender), (Some("cosmin"), SenderCheck::Unchecked));
+}
+
+#[test]
+fn another_sessions_inbox_is_peek_only() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    let snoop = register(&mut s, "claude-1", std::process::id());
+    let Response::Sent { id } = s.handle(Request::Send { message: note_to("neon-1", Some("x-9"), "for neon"), key: None }, t(1))
+    else {
+        panic!()
+    };
+
+    let peek = Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: Some(snoop.clone()) };
+    let Response::Inbox { messages } = s.handle(peek, t(2)) else { panic!() };
+    assert_eq!(messages.len(), 1, "it may look");
+    s.handle(Request::Message { id, mark_read: true, key: Some(snoop.clone()) }, t(3));
+    let r = s.handle(Request::MarkRead { session: "neon-1".into(), ids: vec![id], key: Some(snoop) }, t(4));
+    assert!(matches!(r, Response::Error { .. }), "{r:?}");
+    let Response::Status { status } = s.handle(Request::Status, t(5)) else { panic!() };
+    assert_eq!(status.unread, vec![("neon-1".to_string(), 1)], "but nothing was swallowed");
+
+    let own = register(&mut s, "neon-1", std::process::id());
+    let mine = Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: Some(own) };
+    s.handle(mine, t(6));
+    let Response::Status { status } = s.handle(Request::Status, t(7)) else { panic!() };
+    assert!(status.unread.is_empty(), "its own session reads it");
+}
+
+#[test]
+fn with_no_live_slot_serve_has_nothing_to_tick_for() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    assert!(!s.wants_ticks(), "a fresh serve sleeps");
+    let (id, _, _) = slot_of(s.handle(ask("one", JobKind::Test, "cargo test"), t(0)));
+    assert!(s.wants_ticks(), "a live slot's lease can lapse");
+    s.handle(Request::Release { id, usage: None, secret: s.secret_of(id) }, t(1));
+    assert!(!s.wants_ticks(), "idle again once it ends");
+}
+
+#[test]
+fn the_status_shows_each_holds_age() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    let (id, _, _) = slot_of(s.handle(ask("one", JobKind::Test, "cargo test"), t(0)));
+    for sec in [60, 120] {
+        s.handle(Request::Heartbeat { id }, t(sec));
+    }
+    let Response::Status { status } = s.handle(Request::Status, t(125)) else { panic!() };
+    let hold = status.hold_of(id).unwrap();
+    assert_eq!((hold.held_secs, hold.past_keep_limit), (125, false));
+    for min in 1..=31 {
+        s.handle(Request::Heartbeat { id }, t(min * 60));
+    }
+    let Response::Status { status } = s.handle(Request::Status, t(31 * 60 + 5)) else { panic!() };
+    assert!(status.hold_of(id).unwrap().past_keep_limit, "held 31 min with no stated length: past its 30 min");
 }

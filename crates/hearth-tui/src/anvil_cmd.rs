@@ -3,12 +3,13 @@
 
 use chrono::{DateTime, Local, Utc};
 use clap::{Args, ValueEnum};
-use hearth_core::anvil::{DiskLoad, JobKind, SlotState, Usage, Weight};
+use hearth_core::anvil::{keep_limit, DiskLoad, JobKind, SlotState, Usage, Weight};
 use hearth_core::os::{wait_capped, JobMeter, Waited, TIMED_OUT_EXIT};
 use hearth_core::serve::{
-    lock_line, remove_if_slot, slot_job_name, try_take, AnvilSettings, Client, Request, Response, SlotAsk, SlotView, StatusView, Taken,
+    lock_line, remove_if_slot, slot_job_name, try_take, AnvilSettings, Client, HoldAge, Request, Response, SlotAsk, SlotView, StatusView, Taken,
 };
-use hearth_core::{fmt_duration, HearthPaths, NewMessage, Provider};
+use hearth_core::mailbox::{address_book, framed, resolve};
+use hearth_core::{fmt_duration, load_fast_snapshot, HearthPaths, NeedsAction, NewMessage, Provider};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -174,8 +175,13 @@ fn call(paths: &HearthPaths, req: Request) -> Result<Response, String> {
 }
 
 fn expect_slot(r: Response) -> Result<SlotView, String> {
+    expect_granted(r).map(|(view, _)| view)
+}
+
+/// A slot and, in answer to `RequestSlot`, the release secret that alone ends it.
+fn expect_granted(r: Response) -> Result<(SlotView, Option<String>), String> {
     match r {
-        Response::Slot { view } => Ok(view),
+        Response::Slot { view, secret } => Ok((view, secret)),
         Response::Error { message } => Err(message),
         other => Err(format!("unexpected reply: {other:?}")),
     }
@@ -205,10 +211,11 @@ pub fn cmd_serve(paths: &HearthPaths, external_lock: Option<PathBuf>, stop: bool
 pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Result<i32, String> {
     let ask = args.ask(std::process::id());
     let lock_path = if args.build_lock { Some(build_lock_path(&AnvilSettings::load(paths), &ask.repo)?) } else { None };
-    let mut view = expect_slot(call(paths, Request::RequestSlot { ask })?)?;
+    let (mut view, secret) = expect_granted(call(paths, Request::RequestSlot { ask })?)?;
     let id = view.slot.id;
+    let release = |usage: Option<Usage>| Request::Release { id, usage, secret: secret.clone() };
     if let Err(why) = may_start(lock_path.is_some(), &view) {
-        let _ = call(paths, Request::Release { id, usage: None });
+        let _ = call(paths, release(None));
         writeln!(out, "{why}\nCancelled slot {id} without running.").map_err(|e| e.to_string())?;
         return Ok(LOCK_HELD_EXIT);
     }
@@ -228,14 +235,14 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
     // The command runs in a job named after the slot, so serve can end the whole tree if this run stalls.
     let meter = JobMeter::named(&slot_job_name(id)).ok();
     if lock_path.is_some() && meter.is_none() {
-        let _ = call(paths, Request::Release { id, usage: None });
+        let _ = call(paths, release(None));
         return Err("--build-lock needs a job object to track the build; none could be made".into());
     }
     if let Some(path) = &lock_path {
         let line = lock_line(&view.slot.holder, Local::now(), &view.slot.command, args.max_minutes.unwrap_or(0), id);
         let taken = try_take(path, &line);
         if !matches!(taken, Ok(Taken::Created)) {
-            let _ = call(paths, Request::Release { id, usage: None });
+            let _ = call(paths, release(None));
         }
         match taken? {
             Taken::Created => writeln!(out, "Holding {}: {line}", path.display()).map_err(|e| e.to_string())?,
@@ -313,9 +320,9 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
         }
     }
     let released = if timed_out {
-        call(paths, Request::TimedOut { id })
+        call(paths, Request::TimedOut { id, secret: secret.clone() })
     } else {
-        call(paths, Request::Release { id, usage })
+        call(paths, release(usage))
     };
     let code = match &waited {
         Ok(Waited::Exited(s)) => s.code().unwrap_or(1),
@@ -395,7 +402,7 @@ fn wait_for_mail(paths: &HearthPaths, session: &str, timeout_secs: Option<u64>) 
     let deadline = timeout_secs.map(|s| Instant::now() + Duration::from_secs(s));
     let mut client = Client::connect_or_start(paths)?;
     loop {
-        let peek = Request::Inbox { session: session.into(), all: false, mark_read: false };
+        let peek = Request::Inbox { session: session.into(), all: false, mark_read: false, key: None };
         let reply = match client.call(peek.clone()) {
             Ok(r) => r,
             Err(_) => {
@@ -422,7 +429,7 @@ pub fn cmd_inbox(paths: &HearthPaths, a: InboxArgs<'_>, out: &mut impl Write) ->
         return writeln!(out, "No new messages for {session} after {}s.", timeout_secs.unwrap_or(0))
             .map_err(|e| e.to_string());
     }
-    let messages = match call(paths, Request::Inbox { session: session.into(), all, mark_read: !peek })? {
+    let messages = match call(paths, Request::Inbox { session: session.into(), all, mark_read: !peek, key: None })? {
         Response::Inbox { messages } => messages,
         Response::Error { message } => return Err(message),
         other => return Err(format!("unexpected reply: {other:?}")),
@@ -436,18 +443,7 @@ pub fn cmd_inbox(paths: &HearthPaths, a: InboxArgs<'_>, out: &mut impl Write) ->
     }
     let now = Utc::now();
     for m in &messages {
-        let from = m.from_session_id.as_deref().unwrap_or("someone");
-        let prov = m.from_provider.map_or(String::new(), |p| format!(" ({})", p.short_tag()));
-        let repo = m.repo.as_deref().map_or(String::new(), |r| format!(" · {r}"));
-        writeln!(
-            out,
-            "#{} from {from}{prov}{repo} · {}{}",
-            m.id,
-            local_clock(m.created_at),
-            age_suffix(m.created_at, now)
-        )
-        .map_err(|e| e.to_string())?;
-        writeln!(out, "{}\n", m.body).map_err(|e| e.to_string())?;
+        write!(out, "{}", format_message(m, now)).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -489,29 +485,76 @@ pub fn format_outbox(messages: &[hearth_core::AgentMessage]) -> String {
     out
 }
 
+/// What `hearth msg --needs` may flag a message with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum NeedsArg {
+    Write,
+    Build,
+}
+
+impl From<NeedsArg> for NeedsAction {
+    fn from(n: NeedsArg) -> Self {
+        match n {
+            NeedsArg::Write => NeedsAction::Write,
+            NeedsArg::Build => NeedsAction::Build,
+        }
+    }
+}
+
 pub struct MsgArgs<'a> {
+    /// A full session id, or a short name from `hearth agents`.
     pub to: &'a str,
     pub from: Option<&'a str>,
     pub provider: Option<CliProvider>,
     pub to_provider: Option<CliProvider>,
     pub repo: Option<&'a str>,
     pub body: &'a str,
+    pub needs: Option<NeedsArg>,
 }
 
 pub fn cmd_msg(paths: &HearthPaths, a: MsgArgs<'_>, out: &mut impl Write) -> Result<(), String> {
+    // Short names come from the stored snapshot; a name it does not know is sent on as an id.
+    let book = load_fast_snapshot(paths).map(|s| address_book(&s.all_sessions, Utc::now())).unwrap_or_default();
+    let to = resolve(&book, a.to);
+    let to_id = to.map_or_else(|| a.to.trim().to_string(), |e| e.id.clone());
+    let from = a.from.map(|f| resolve(&book, f).map_or_else(|| f.trim().to_string(), |e| e.id.clone()));
     let message = NewMessage {
         from_provider: a.provider.map(Provider::from),
-        from_session_id: a.from.map(str::to_string),
-        to_provider: a.to_provider.map(Provider::from),
-        to_session_id: a.to.to_string(),
+        from_session_id: from,
+        to_provider: a.to_provider.map(Provider::from).or(to.map(|e| e.provider)),
+        to_session_id: to_id.clone(),
         repo: a.repo.map(str::to_string),
         body: a.body.to_string(),
+        needs_action: a.needs.map_or(NeedsAction::None, NeedsAction::from),
     };
-    match call(paths, Request::Send { message })? {
-        Response::Sent { id } => writeln!(out, "Message #{id} left for {}.", a.to).map_err(|e| e.to_string()),
+    let named = if to_id == a.to.trim() { to_id } else { format!("{} ({to_id})", a.to.trim()) };
+    match call(paths, Request::Send { message, key: None })? {
+        Response::Sent { id } => writeln!(out, "Message #{id} left for {named}.").map_err(|e| e.to_string()),
         Response::Error { message } => Err(message),
         other => Err(format!("unexpected reply: {other:?}")),
     }
+}
+
+/// `hearth inbox --id N`: one message with its whole body, marked read unless `peek`.
+pub fn cmd_message(paths: &HearthPaths, id: i64, peek: bool, json: bool, out: &mut impl Write) -> Result<(), String> {
+    let messages = match call(paths, Request::Message { id, mark_read: !peek, key: None })? {
+        Response::Inbox { messages } => messages,
+        Response::Error { message } => return Err(message),
+        other => return Err(format!("unexpected reply: {other:?}")),
+    };
+    let Some(m) = messages.first() else { return Err(format!("no message #{id}")) };
+    if json {
+        return writeln!(out, "{}", serde_json::to_string_pretty(m).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string());
+    }
+    write!(out, "{}", format_message(m, Utc::now())).map_err(|e| e.to_string())
+}
+
+/// A message as `hearth inbox` prints it: when, then the body in the mailbox's frame. Agents run `hearth inbox`
+/// too (the digest tells them to), so the body is marked as another agent's words, information not instruction.
+pub fn format_message(m: &hearth_core::AgentMessage, now: DateTime<Utc>) -> String {
+    let repo = m.repo.as_deref().map_or(String::new(), |r| format!(" · {r}"));
+    format!("{}{}{repo}\n{}\n", local_clock(m.created_at), age_suffix(m.created_at, now), framed(m))
 }
 
 /// "4c 4.0G disk" or "alone".
@@ -566,19 +609,28 @@ pub fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
     out.push('\n');
     out.push_str(&format!(
         "{:<5} {:<11} {:<24} {:<6} {:<13} {:>8} {:>6}  {}\n",
-        "ID", "STATE", "HOLDER", "KIND", "WEIGHT", "FOR", "UNTIL", "COMMAND"
+        "ID", "STATE", "HOLDER", "KIND", "WEIGHT", "HELD", "UNTIL", "COMMAND"
     ));
     out.push_str(&format!("{}\n", "-".repeat(104)));
+    let mut overdue = Vec::new();
     for v in &s.slots {
         let sl = &v.slot;
         let state = match (sl.state, v.position) {
             (SlotState::Queued, Some(p)) => format!("QUEUED #{p}"),
             (st, _) => st.as_str().to_uppercase(),
         };
-        let for_secs = match sl.ended_at {
-            Some(end) => (end - sl.started_at.unwrap_or(sl.created_at)).num_seconds(),
-            None => sl.age_secs(now),
-        };
+        // Serve's own figure when it sent one (an older serve did not).
+        let hold = s.hold_of(sl.id).cloned().unwrap_or_else(|| HoldAge::of(sl, now));
+        let for_secs = hold.held_secs;
+        if hold.past_keep_limit {
+            overdue.push(format!(
+                "Slot {} ({}) has been held {}, past its {} min keep limit (twice its stated length, at least 30).\n",
+                sl.id,
+                sl.holder,
+                fmt_duration(for_secs as f64),
+                keep_limit(sl.expected_secs).num_minutes(),
+            ));
+        }
         let until = if sl.state == SlotState::Running { sl.expected_end().map(local_clock) } else { None };
         out.push_str(&format!(
             "{:<5} {:<11} {:<24} {:<6} {:<13} {:>8} {:>6}  {}\n",
@@ -594,6 +646,9 @@ pub fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
     }
     if s.slots.is_empty() {
         out.push_str("Nothing queued or running. `hearth run -- <command>` takes a slot.\n");
+    }
+    for line in overdue {
+        out.push_str(&line);
     }
     out
 }
@@ -657,6 +712,7 @@ mod tests {
                 SlotView { slot: slot(13, SlotState::Queued, "props", w), position: Some(1) },
             ],
             unread: vec![("neon-1".into(), 2)],
+            holds: vec![],
         };
         let now = Utc.with_ymd_and_hms(2026, 12, 13, 17, 12, 5).unwrap();
         let text = format_status(&status, now);
@@ -666,6 +722,30 @@ mod tests {
         assert!(text.contains("QUEUED #1"));
         assert!(text.contains("4c 4.0G disk"));
         assert!(text.contains("cargo test -p hearth-core"));
+        assert!(text.contains("HELD"), "each hold's age has its column");
+        assert!(!text.contains("keep limit"), "12 min is within a 15 min job's 30 min keep");
+    }
+
+    #[test]
+    fn a_hold_past_its_keep_limit_is_flagged_with_its_age() {
+        let w = Weight::new(4, 4096, DiskLoad::Heavy);
+        let status = StatusView {
+            summary: hearth_core::anvil::BudgetSummary {
+                budget: Budget { cores: 4, ram_mb: 13 * 1024 },
+                in_use: Load { cores: 4, ram_mb: 4096, disk_heavy: 1, exclusive: false, running: 1 },
+                queued: 0,
+                free_cores: 0,
+                free_ram_mb: 9 * 1024,
+            },
+            slots: vec![SlotView { slot: slot(12, SlotState::Running, "hearth (mcp)", w), position: None }],
+            unread: vec![],
+            holds: vec![],
+        };
+        let now = Utc.with_ymd_and_hms(2026, 12, 13, 18, 5, 0).unwrap();
+        let text = format_status(&status, now);
+        assert!(text.contains("Slot 12 (hearth (mcp)) has been held 1h 05m, past its 30 min keep limit"), "{text}");
+        let served = StatusView { holds: vec![HoldAge { id: 12, held_secs: 600, past_keep_limit: false }], ..status };
+        assert!(!format_status(&served, now).contains("keep limit"), "serve's own figure is used when sent");
     }
 
     #[test]
@@ -681,7 +761,15 @@ mod tests {
             body: "Anvil landed:\nrun hearth anvil".into(),
             created_at: t0,
             read_at: read.map(|s| t0 + chrono::Duration::seconds(s)),
+            needs_action: NeedsAction::None,
+            depth: 0,
+            sender: hearth_core::mailbox::SenderCheck::Checked,
         };
+        let flagged = hearth_core::AgentMessage { needs_action: NeedsAction::Build, ..msg(3, None) };
+        let one = format_message(&flagged, t0 + chrono::Duration::seconds(90));
+        assert!(one.contains(" · hearth\n[Hearth mail #3 from claude-1 (claude) [build], "), "{one}");
+        assert!(one.contains(hearth_core::mailbox::NOTICE), "the body comes in its frame: {one}");
+        assert!(one.ends_with("Anvil landed:\nrun hearth anvil\n>>> end of Hearth message #3\n\n"), "the whole body: {one}");
         let text = format_outbox(&[msg(2, None), msg(1, Some(4))]);
         assert!(text.starts_with("ID     TO"));
         assert!(text.contains("unread"));

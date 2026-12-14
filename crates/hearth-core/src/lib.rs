@@ -40,7 +40,7 @@ pub use engine::{
 pub use gallery::collect_gallery;
 pub use history::{read_history_after, read_history_before, HistoryMessage, HistoryPage};
 pub use ledger::{areas_overlap, detect_overlaps, Ledger};
-pub use mailbox::{AgentMessage, MailError, NewMessage};
+pub use mailbox::{AgentMessage, MailError, NeedsAction, NewMessage};
 pub use model::*;
 pub use model_catalog::{builtin_models, fetch_agy_models, parse_agy_models, Effort, ModelOption};
 pub use paths::HearthPaths;

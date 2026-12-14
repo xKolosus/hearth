@@ -1,10 +1,16 @@
 //! What clients (the CLI, hearth-mcp, the tray) and `hearth serve` say to each other: one JSON object per line over
-//! loopback, each request carrying the per-user token.
+//! loopback, each request carrying the per-user token. Fields added later are `#[serde(default)]`, so a line from an
+//! older client still reads.
+//!
+//! Beyond the token: a slot is ended only with the release secret `RequestSlot` handed its holder, and an agent's
+//! MCP server shows its registered session's key on mailbox requests. `Shutdown` stays token-only: only Cosmin's
+//! own CLI holds the token by design (`hearth serve --stop`).
 
-use crate::anvil::{BudgetSummary, JobKind, Slot, SlotId, SlotState, Usage, Weight};
-use crate::mailbox::{AgentMessage, NewMessage};
+use crate::anvil::{past_keep_limit, BudgetSummary, JobKind, Slot, SlotId, SlotState, Usage, Weight};
+use crate::mailbox::{AgentMessage, NewMessage, SessionKey};
 use crate::model::Provider;
 use super::scan::Published;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,15 +37,60 @@ pub struct SlotAsk {
 pub enum Request {
     /// Answers `ok`: lets a client check that the endpoint is really serve and the token is right.
     Ping,
+    /// Answered with the slot and its release secret.
     RequestSlot { ask: SlotAsk },
     Heartbeat { id: SlotId },
-    /// `usage` only for a run that succeeded: it is what Anvil learns the command's weight from.
-    Release { id: SlotId, usage: Option<Usage> },
-    /// The holder stopped the job at its time cap; nothing is learned from it.
-    TimedOut { id: SlotId },
+    /// `usage` only for a run that succeeded: it is what Anvil learns the command's weight from. `secret` is the
+    /// one `RequestSlot` returned: without it the slot is not ended.
+    Release {
+        id: SlotId,
+        usage: Option<Usage>,
+        #[serde(default)]
+        secret: Option<String>,
+    },
+    /// The holder stopped the job at its time cap; nothing is learned from it. Needs the release secret too.
+    TimedOut {
+        id: SlotId,
+        #[serde(default)]
+        secret: Option<String>,
+    },
     Status,
-    Send { message: NewMessage },
-    Inbox { session: String, all: bool, mark_read: bool },
+    /// An agent's MCP server names the session it works in, once; answered with the key it shows from then on.
+    Register {
+        session: String,
+        #[serde(default)]
+        provider: Option<Provider>,
+        pid: u32,
+    },
+    /// With `key`, serve records the key's session as the sender; without one (a shell), the stated sender or
+    /// "cosmin".
+    Send {
+        message: NewMessage,
+        #[serde(default)]
+        key: Option<SessionKey>,
+    },
+    /// With `key`, mail is marked read only in the key's own inbox: another session's is peek-only.
+    Inbox {
+        session: String,
+        all: bool,
+        mark_read: bool,
+        #[serde(default)]
+        key: Option<SessionKey>,
+    },
+    /// One message by id (`hearth inbox --id N`); answered as an inbox of one, or none.
+    Message {
+        id: i64,
+        mark_read: bool,
+        #[serde(default)]
+        key: Option<SessionKey>,
+    },
+    /// Marks these of `session`'s messages read: the ones a digest delivered, not the ones it only counted.
+    MarkRead {
+        session: String,
+        ids: Vec<i64>,
+        #[serde(default)]
+        key: Option<SessionKey>,
+    },
     /// What `session` sent, newest first, with read times.
     Outbox { session: String, limit: u32 },
     /// Answers once serve's shared scan is past generation `after`, or after `wait_secs` (at most 25): front ends
@@ -55,21 +106,61 @@ pub struct SlotView {
     pub position: Option<usize>,
 }
 
+/// How long a slot has been held when serve answered, and whether a running one is past its keep limit (an
+/// agent that forgot to release it). Kept beside `SlotView`, not in it, so front ends that build views keep building.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldAge {
+    pub id: SlotId,
+    /// Seconds queued, running, or (once ended) held in all.
+    pub held_secs: i64,
+    pub past_keep_limit: bool,
+}
+
+impl HoldAge {
+    pub fn of(slot: &Slot, now: DateTime<Utc>) -> Self {
+        let held_secs = match slot.ended_at {
+            Some(end) => (end - slot.started_at.unwrap_or(slot.created_at)).num_seconds().max(0),
+            None => slot.age_secs(now),
+        };
+        let overdue = slot.state == SlotState::Running
+            && past_keep_limit(chrono::Duration::seconds(held_secs), slot.expected_secs);
+        HoldAge { id: slot.id, held_secs, past_keep_limit: overdue }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusView {
     pub summary: BudgetSummary,
     /// Live slots oldest first, then recent finished ones newest first.
     pub slots: Vec<SlotView>,
     pub unread: Vec<(String, u32)>,
+    /// Each slot's hold age, in the order of `slots` (empty from an older serve).
+    #[serde(default)]
+    pub holds: Vec<HoldAge>,
+}
+
+impl StatusView {
+    /// The age serve reported for slot `id`, if it sent one.
+    pub fn hold_of(&self, id: SlotId) -> Option<&HoldAge> {
+        self.holds.iter().find(|h| h.id == id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
-    Slot { view: SlotView },
+    /// `secret` only in answer to `RequestSlot`: what `Release` and `TimedOut` must show.
+    Slot {
+        view: SlotView,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<String>,
+    },
     Released { id: SlotId, state: SlotState },
     Status { status: StatusView },
     Sent { id: i64 },
+    Registered { key: SessionKey },
+    /// The session key shown is not (or no longer) serve's, e.g. after serve restarted: register again.
+    KeyRefused { message: String },
     Inbox { messages: Vec<AgentMessage> },
     Snapshot { published: Published },
     Ok,
@@ -110,5 +201,19 @@ mod tests {
         assert_eq!(serde_json::from_str::<Envelope>(&line).unwrap(), env);
         let r = serde_json::to_string(&Response::Released { id: 3, state: SlotState::Done }).unwrap();
         assert_eq!(r, r#"{"kind":"released","id":3,"state":"done"}"#);
+    }
+
+    #[test]
+    fn lines_from_an_older_client_still_read_without_the_new_fields() {
+        let release: Request = serde_json::from_str(r#"{"op":"release","id":4,"usage":null}"#).unwrap();
+        assert_eq!(release, Request::Release { id: 4, usage: None, secret: None });
+        let send: Request = serde_json::from_str(
+            r#"{"op":"send","message":{"from_provider":null,"from_session_id":"c-1","to_provider":null,
+                "to_session_id":"n-1","repo":null,"body":"hi"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(send, Request::Send { key: None, .. }));
+        let inbox: Request = serde_json::from_str(r#"{"op":"inbox","session":"n-1","all":false,"mark_read":true}"#).unwrap();
+        assert!(matches!(inbox, Request::Inbox { key: None, .. }));
     }
 }

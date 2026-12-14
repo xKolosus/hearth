@@ -1,10 +1,16 @@
-//! Random bytes from the operating system, for `hearth serve`'s per-user token.
+//! Random bytes from the operating system, for `hearth serve`'s per-user token, slot release secrets and session
+//! keys; and comparing such secrets without leaking where they differ.
 
 /// 32 random bytes as 64 hex characters.
 pub fn random_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     fill_random(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Compares two secrets without stopping at the first difference.
+pub fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 #[cfg(windows)]
@@ -44,5 +50,13 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn secrets_must_match_exactly() {
+        assert!(same_secret("abc", "abc"));
+        assert!(!same_secret("abc", "abd"));
+        assert!(!same_secret("abc", "abcd"));
+        assert!(!same_secret("", "a"));
     }
 }

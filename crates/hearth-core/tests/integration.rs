@@ -842,9 +842,9 @@ fn build_lock_acquire_contention_release_and_stale_pid_auto_expiry() {
     .unwrap();
     assert!(paths.build_lock_path().exists());
 
-    // Reading detects dead PID, deletes lock file, and returns None
+    // Reading detects the dead PID and returns None; a read never deletes the file
     assert!(ledger.read_build_lock().is_none());
-    assert!(!paths.build_lock_path().exists());
+    assert!(paths.build_lock_path().exists());
 
     // Re-acquiring succeeds cleanly after stale lock auto-expiry
     let fresh = ledger

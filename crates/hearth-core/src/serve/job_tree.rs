@@ -22,8 +22,8 @@ pub enum TreeEnd {
     NotConfirmed,
 }
 
-/// Ends a slot's process tree: the OS in serve, a fake in tests.
-pub trait JobTrees: Send {
+/// Ends a slot's process tree: the OS in serve, a fake in tests. Shared with the helper thread that ends it.
+pub trait JobTrees: Send + Sync {
     fn end_tree(&self, id: SlotId, holder_pid: u32) -> TreeEnd;
 }
 

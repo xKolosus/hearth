@@ -1,17 +1,20 @@
-//! `hearth serve`: listens on loopback, checks each request's token, hands it to the one [`Service`], and ticks it
-//! once a second. One instance per user: a second start finds the first and leaves.
+//! `hearth serve`: listens on loopback, checks each request's token, hands it to the one [`Service`], and runs its
+//! ticker (see `ticker`: every second while a slot is live, asleep otherwise). One instance per user: a second
+//! start finds the first and leaves.
 
 use super::client::Client;
 use super::endpoint::Endpoint;
 use super::external_lock::{LockFile, LockSource};
 use super::protocol::{Envelope, Request, Response};
 use super::instance::claim_instance;
+use super::mail_waker;
 use super::scan::{self, ScanBoard};
 use super::service::{Service, SystemRam};
 use super::settings::AnvilSettings;
+use super::ticker::{self, Bell};
 use crate::anvil::{Budget, Policy, Scheduler};
 use crate::db::HearthDb;
-use crate::os::{machine_totals, random_token, SystemProbe};
+use crate::os::{machine_totals, random_token, same_secret, SystemProbe};
 use crate::paths::HearthPaths;
 use chrono::Utc;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -23,9 +26,6 @@ use std::time::Duration;
 const MAX_LINE: usize = 64 * 1024;
 
 /// Runs until a client sends `shutdown`. Returns at once if another serve already answers.
-/// Ticks run every second; a gap longer than this means the PC slept or serve stalled.
-const PAUSE_SECS: i64 = 5;
-
 pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     if Client::connect(paths).is_ok() {
         return Err("hearth serve is already running (`hearth serve --stop` first to apply new settings)".into());
@@ -37,6 +37,13 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     let sched = Scheduler::new(Budget::for_machine(totals.cores, totals.ram_mb), Policy::default());
     let settings = AnvilSettings::load(paths);
     let board = scan::start(paths.clone(), settings.external_lock.clone());
+    // The waker reads anvil.json each pass: off (the default), it does nothing.
+    let waker_lock = settings.external_lock.clone().map(|p| Box::new(LockFile(p)) as Box<dyn LockSource>);
+    mail_waker::start(paths.clone(), Arc::clone(&board), waker_lock);
+    let bell = Arc::new(Bell::default());
+    if let Some(p) = &settings.external_lock {
+        ticker::ring_on_lock_changes(p, Arc::clone(&bell));
+    }
     let lock: Option<Box<dyn LockSource>> =
         settings.external_lock.map(|p| Box::new(LockFile(p)) as Box<dyn LockSource>);
     let service = Arc::new(Mutex::new(Service::new(sched, db, Box::new(SystemProbe), Box::new(SystemRam), lock)?));
@@ -46,24 +53,7 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     let endpoint = Endpoint { port, token: random_token()?, pid: std::process::id() };
     endpoint.write(paths)?;
 
-    let ticker = Arc::clone(&service);
-    std::thread::spawn(move || {
-        let mut last = Utc::now();
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
-            let now = Utc::now();
-            if let Ok(mut s) = ticker.lock() {
-                // A tick runs every second: a longer gap means the PC slept or serve stalled, and no holder could
-                // heartbeat meanwhile.
-                let lost = now - last;
-                if lost > chrono::Duration::seconds(PAUSE_SECS) {
-                    s.forgive_pause(lost);
-                }
-                s.tick(now);
-            }
-            last = now;
-        }
-    });
+    ticker::start(Arc::clone(&service), Arc::clone(&bell));
 
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
@@ -72,8 +62,9 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
         let paths = paths.clone();
         let ep = endpoint.clone();
         let board = Arc::clone(&board);
+        let bell = Arc::clone(&bell);
         std::thread::spawn(move || {
-            if serve_connection(stream, &token, &service, &board) {
+            if serve_connection(stream, &token, &service, &board, &bell) {
                 ep.remove_if_mine(&paths);
                 std::process::exit(0);
             }
@@ -82,8 +73,9 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     Ok(())
 }
 
-/// Answers one connection's requests; true when it asked serve to stop.
-fn serve_connection(stream: TcpStream, token: &str, service: &Mutex<Service>, board: &ScanBoard) -> bool {
+/// Answers one connection's requests; true when it asked serve to stop. Each answered request rings the ticker's
+/// bell, so a slot just asked for starts the ticking.
+fn serve_connection(stream: TcpStream, token: &str, service: &Mutex<Service>, board: &ScanBoard, bell: &Bell) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
     let Ok(mut writer) = stream.try_clone() else { return false };
     let mut reader = BufReader::new(stream);
@@ -96,7 +88,7 @@ fn serve_connection(stream: TcpStream, token: &str, service: &Mutex<Service>, bo
         }
         let (resp, stop) = match serde_json::from_str::<Envelope>(line.trim()) {
             Err(e) => (Response::error(format!("bad request: {e}")), false),
-            Ok(env) if !same_token(&env.token, token) => (Response::error("bad token"), false),
+            Ok(env) if !same_secret(&env.token, token) => (Response::error("bad token"), false),
             Ok(Envelope { request: Request::Snapshot { after, wait_secs }, .. }) => {
                 let published = board.wait_past(after, Duration::from_secs(u64::from(wait_secs)));
                 (Response::Snapshot { published }, false)
@@ -107,6 +99,7 @@ fn serve_connection(stream: TcpStream, token: &str, service: &Mutex<Service>, bo
                     Ok(mut s) => s.handle(env.request, Utc::now()),
                     Err(_) => Response::error("serve is in a bad state; restart it"),
                 };
+                bell.ring();
                 (resp, stop)
             }
         };
@@ -117,22 +110,5 @@ fn serve_connection(stream: TcpStream, token: &str, service: &Mutex<Service>, bo
         if stop {
             return true;
         }
-    }
-}
-
-/// Compares tokens without stopping at the first difference.
-fn same_token(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tokens_must_match_exactly() {
-        assert!(same_token("abc", "abc"));
-        assert!(!same_token("abc", "abd"));
-        assert!(!same_token("abc", "abcd"));
     }
 }

@@ -44,7 +44,8 @@ pub(crate) fn migrate_v2(conn: &Connection) -> Result<(), String> {
              updated_at TEXT NOT NULL
          );",
     )
-    .map_err(|e| format!("sqlite migrate anvil: {e}"))
+    .map_err(|e| format!("sqlite migrate anvil: {e}"))?;
+    super::release_secrets::migrate(conn)
 }
 
 const SLOT_COLUMNS: &str = "id, holder, provider, repo, command, kind, cores, ram_mb, disk, exclusive, pid, \
@@ -312,7 +313,7 @@ mod tests {
         );
         HearthDb::open_path(&path).unwrap().save_learned_weight(&l).unwrap();
         let db = HearthDb::open_path(&path).unwrap();
-        assert_eq!(db.schema_version(), 2);
+        assert_eq!(db.schema_version(), 3);
         assert_eq!(db.load_learned_weight("k").unwrap(), Some(l));
     }
 }

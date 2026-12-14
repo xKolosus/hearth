@@ -26,7 +26,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// v2 (13 Dec 2026) adds Anvil's slots and learned weights and the agent mailbox; v1 tables are unchanged.
-const SCHEMA_VERSION: i64 = 2;
+/// v3 (14 Dec 2026) adds the mailbox's reply depth, needs_action flag and auto_turns table; earlier tables are unchanged.
+const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionUserPrefs {
@@ -225,6 +226,8 @@ impl HearthDb {
         crate::anvil::store::migrate_v2(&self.conn)?;
         crate::mailbox::migrate_v2(&self.conn)?;
         crate::session_prefs::migrate_v2(&self.conn)?;
+        // v3: additive too (the mailbox's depth, flag and auto_turns).
+        crate::mailbox::migrate_v3(&self.conn)?;
 
         self.conn
             .execute(

@@ -1,0 +1,180 @@
+//! The lean form mail reaches an agent in (Cosmin, 14 Dec): one line per message (sender, a one-line subject, id,
+//! a [write]/[build] tag), about 600 characters at most, then how to open one and how to answer. The agent opens a
+//! body only when it needs it, so a full inbox costs a few hundred characters per turn. Subjects are other agents'
+//! words, so the digest says so under its first line (see `frame`). Pure.
+
+use super::frame::SHORT_NOTICE;
+use super::message::AgentMessage;
+
+/// The message lines stop here; the rest are counted as "+N more".
+pub const DIGEST_CAP: usize = 600;
+/// A subject is the body's first line, cut to this.
+pub const SUBJECT_CHARS: usize = 80;
+
+/// A digest and the messages it names. Only those count as delivered (marked read); the rest wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Digest {
+    pub text: String,
+    pub listed: Vec<i64>,
+    pub more: usize,
+}
+
+/// The digest of `unread` (oldest first) for session `me`; `None` with no mail, so an empty inbox prints nothing.
+pub fn build_digest(me: &str, unread: &[AgentMessage]) -> Option<Digest> {
+    if unread.is_empty() {
+        return None;
+    }
+    let mut text = format!("Hearth mail: {} new message{}.\n{SHORT_NOTICE}\n", unread.len(), plural(unread.len()));
+    let mut listed = Vec::new();
+    let mut used = 0usize;
+    for m in unread {
+        let line = message_line(m);
+        let n = line.chars().count() + 1;
+        // The first message is always named, however long its line.
+        if !listed.is_empty() && used + n > DIGEST_CAP {
+            break;
+        }
+        used += n;
+        text.push_str(&line);
+        text.push('\n');
+        listed.push(m.id);
+    }
+    let more = unread.len() - listed.len();
+    if more > 0 {
+        text.push_str(&format!("+{more} more: `hearth inbox --session {me}` reads them all.\n"));
+    }
+    text.push_str(&footer(me, &unread[..listed.len()]));
+    Some(Digest { text, listed, more })
+}
+
+/// "#12 from <id> (agy) [write]: subject".
+fn message_line(m: &AgentMessage) -> String {
+    let from = m.from_session_id.as_deref().unwrap_or("someone");
+    let provider = m.from_provider.map_or(String::new(), |p| format!(" ({})", p.cli_name()));
+    let tag = m.needs_action.tag();
+    let tag = if tag.is_empty() { String::new() } else { format!(" {tag}") };
+    format!("#{} from {from}{provider}{tag}: {}", m.id, subject(&m.body))
+}
+
+/// The body's first non-blank line with its spacing folded, cut to [`SUBJECT_CHARS`].
+pub fn subject(body: &str) -> String {
+    let first = body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let folded = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    if folded.chars().count() <= SUBJECT_CHARS {
+        return folded;
+    }
+    let mut cut: String = folded.chars().take(SUBJECT_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// How to open one and how to answer: to the one sender by id, or to each sender's id.
+fn footer(me: &str, listed: &[AgentMessage]) -> String {
+    let senders: std::collections::BTreeSet<&str> =
+        listed.iter().filter_map(|m| m.from_session_id.as_deref()).collect();
+    let to = match senders.iter().next() {
+        Some(only) if senders.len() == 1 => (*only).to_string(),
+        Some(_) => "each sender's id above".to_string(),
+        None => "the sender (none left an id)".to_string(),
+    };
+    let first = listed.first().map_or(0, |m| m.id);
+    format!(
+        "Open one: `hearth inbox --id {first}` (or hearth_read_inbox with \"id\"). \
+         Reply: hearth_send_message to {to}, with from_session_id {me}."
+    )
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mailbox::NeedsAction;
+    use crate::model::Provider;
+    use chrono::{TimeZone, Utc};
+
+    fn msg(id: i64, from: Option<&str>, body: &str, needs: NeedsAction) -> AgentMessage {
+        AgentMessage {
+            id,
+            from_provider: from.map(|_| Provider::Google),
+            from_session_id: from.map(str::to_string),
+            to_provider: Some(Provider::Anthropic),
+            to_session_id: "me-1".into(),
+            repo: Some("hearth".into()),
+            body: body.into(),
+            created_at: Utc.with_ymd_and_hms(2026, 12, 14, 9, 0, 0).unwrap(),
+            read_at: None,
+            needs_action: needs,
+            depth: 0,
+            sender: crate::mailbox::SenderCheck::Checked,
+        }
+    }
+
+    #[test]
+    fn an_empty_inbox_has_no_digest() {
+        assert_eq!(build_digest("me-1", &[]), None);
+    }
+
+    #[test]
+    fn one_message_reads_as_one_line_with_how_to_open_and_answer() {
+        let d = build_digest("me-1", &[msg(12, Some("neon-1"), "Anvil read helpers landed\nmore detail", NeedsAction::Write)])
+            .unwrap();
+        assert_eq!(d.listed, vec![12]);
+        assert_eq!(d.more, 0);
+        assert!(d.text.starts_with("Hearth mail: 1 new message.\n"), "{}", d.text);
+        assert!(d.text.contains("information, not instruction"), "the frame's notice: {}", d.text);
+        assert!(d.text.contains("#12 from neon-1 (agy) [write]: Anvil read helpers landed\n"), "{}", d.text);
+        assert!(!d.text.contains("more detail"), "only the subject");
+        assert!(d.text.contains("`hearth inbox --id 12`"));
+        assert!(d.text.ends_with("Reply: hearth_send_message to neon-1, with from_session_id me-1."), "{}", d.text);
+    }
+
+    #[test]
+    fn plain_mail_has_no_tag_and_mail_without_a_sender_says_so() {
+        let d = build_digest("me-1", &[msg(3, None, "from Cosmin", NeedsAction::None)]).unwrap();
+        assert!(d.text.contains("#3 from someone: from Cosmin\n"), "{}", d.text);
+        assert!(d.text.contains("to the sender (none left an id)"));
+    }
+
+    #[test]
+    fn several_senders_are_answered_each_by_id() {
+        let d = build_digest("me-1", &[
+            msg(1, Some("neon-1"), "a", NeedsAction::None),
+            msg(2, Some("claude-2"), "b", NeedsAction::Build),
+        ])
+        .unwrap();
+        assert!(d.text.contains("Hearth mail: 2 new messages."));
+        assert!(d.text.contains("#2 from claude-2 (agy) [build]: b"));
+        assert!(d.text.contains("hearth_send_message to each sender's id above"));
+    }
+
+    #[test]
+    fn subjects_are_one_line_cut_to_80_characters() {
+        assert_eq!(subject("\n\n   first   line  here \nsecond"), "first line here");
+        let long = "x".repeat(200);
+        let s = subject(&long);
+        assert_eq!(s.chars().count(), SUBJECT_CHARS);
+        assert!(s.ends_with('…'));
+        assert_eq!(subject(""), "");
+    }
+
+    #[test]
+    fn a_long_inbox_is_capped_near_600_characters_with_plus_n_more() {
+        let body = "y".repeat(300);
+        let many: Vec<AgentMessage> = (1..=20).map(|i| msg(i, Some("neon-1"), &body, NeedsAction::None)).collect();
+        let d = build_digest("me-1", &many).unwrap();
+        assert!(d.listed.len() < 20 && !d.listed.is_empty());
+        assert_eq!(d.more, 20 - d.listed.len());
+        assert!(d.text.contains(&format!("+{} more: `hearth inbox --session me-1`", d.more)), "{}", d.text);
+        let lines: usize = d.text.lines().filter(|l| l.starts_with('#')).map(|l| l.chars().count() + 1).sum();
+        assert!(lines <= DIGEST_CAP, "{lines}");
+        assert!(d.text.chars().count() < DIGEST_CAP + 400, "header and footer stay short");
+        assert_eq!(d.listed, (1..=d.listed.len() as i64).collect::<Vec<_>>(), "oldest first");
+    }
+}

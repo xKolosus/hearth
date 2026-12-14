@@ -3,6 +3,7 @@
 //! "unknown" until their backend lands.
 
 mod capped;
+mod file_lock;
 mod job;
 mod machine;
 mod process;
@@ -10,8 +11,9 @@ mod secret;
 mod watch;
 
 pub use capped::{wait_capped, Waited, TIMED_OUT_EXIT};
+pub use file_lock::{lock_path_for, FileLock};
 pub use job::{JobMeter, JobUsage};
 pub use machine::{machine_totals, free_ram_mb, MachineTotals};
 pub use process::{is_pid_alive, SystemProbe};
-pub use secret::random_token;
+pub use secret::{random_token, same_secret};
 pub use watch::{watch_folder, FolderChange, FolderWatch};

@@ -1,4 +1,5 @@
 use crate::model::{BuildLock, Claim, ClaimOverlap, LedgerRun, Provider, QuotaBucket};
+use crate::os::{lock_path_for, random_token, FileLock};
 use crate::paths::HearthPaths;
 use chrono::Utc;
 use std::fs::{self, OpenOptions};
@@ -10,6 +11,10 @@ use std::path::Path;
 /// - `claims.json`: active area claims across repos/providers
 /// - `build-lock.json`: machine-wide build lock protecting 6 cores / 16 GB RAM
 /// - `quota-cache.json`: cached quota buckets from `agy usage --json`
+///
+/// Every read-modify-write of `claims.json` and `build-lock.json` holds a sidecar lock (`<file>.lock`), so two
+/// writers at once never lose a change or both win the build lock. The files' formats are unchanged: other tools
+/// read them.
 #[derive(Debug, Clone)]
 pub struct Ledger {
     paths: HearthPaths,
@@ -73,10 +78,10 @@ impl Ledger {
         purpose: &str,
     ) -> Result<(Claim, Vec<ClaimOverlap>), String> {
         self.ensure_dir()?;
+        let _held = self.claims_lock()?;
         let mut claims = self.list_claims();
-        let id = format!("clm-{}", Utc::now().timestamp_millis() % 1_000_000);
         let claim = Claim {
-            id,
+            id: new_claim_id(&claims),
             repo: repo.trim().to_string(),
             area: normalize_area(area),
             provider,
@@ -90,11 +95,13 @@ impl Ledger {
         Ok((claim, overlaps))
     }
 
-    pub fn remove_claim(&self, id_or_prefix: &str) -> Result<bool, String> {
+    /// Removes the claim with exactly this id. Never a prefix: `clm-` would otherwise remove every claim.
+    pub fn remove_claim(&self, id: &str) -> Result<bool, String> {
         self.ensure_dir()?;
+        let _held = self.claims_lock()?;
         let mut claims = self.list_claims();
         let before = claims.len();
-        claims.retain(|c| c.id != id_or_prefix && !c.id.starts_with(id_or_prefix));
+        claims.retain(|c| c.id != id.trim());
         let removed = claims.len() < before;
         if removed {
             write_json_atomic(&self.paths.claims_path(), &claims)?;
@@ -104,6 +111,7 @@ impl Ledger {
 
     pub fn clear_repo_claims(&self, repo: &str) -> Result<usize, String> {
         self.ensure_dir()?;
+        let _held = self.claims_lock()?;
         let mut claims = self.list_claims();
         let before = claims.len();
         claims.retain(|c| !c.repo.eq_ignore_ascii_case(repo));
@@ -114,16 +122,10 @@ impl Ledger {
         Ok(removed)
     }
 
+    /// The build lock, if its holder still lives (a pid-0 lock is manual and always counts). A stale lock reads as
+    /// free but is left on disk: a read never changes the file; the next acquire replaces it.
     pub fn read_build_lock(&self) -> Option<BuildLock> {
-        let path = self.paths.build_lock_path();
-        let text = fs::read_to_string(&path).ok()?;
-        let lock: BuildLock = serde_json::from_str(&text).ok()?;
-        // Auto-expire locks whose holder PID is no longer alive (except manual pid 0 locks)
-        if lock.pid > 0 && !is_pid_alive(lock.pid) {
-            let _ = fs::remove_file(&path);
-            return None;
-        }
-        Some(lock)
+        read_lock_file(&self.paths.build_lock_path()).filter(is_held)
     }
 
     pub fn acquire_build_lock(
@@ -134,9 +136,6 @@ impl Ledger {
         command: &str,
         pid: u32,
     ) -> Result<BuildLock, BuildLock> {
-        if let Some(existing) = self.read_build_lock() {
-            return Err(existing);
-        }
         let lock = BuildLock {
             holder: holder.to_string(),
             provider,
@@ -146,11 +145,19 @@ impl Ledger {
             acquired_at: Utc::now(),
         };
         let _ = self.ensure_dir();
+        // Check and write under one lock, so two callers never both win.
+        let _held = self.build_lock_lock().ok();
+        if let Some(existing) = self.read_build_lock() {
+            return Err(existing);
+        }
         let _ = write_json_atomic(&self.paths.build_lock_path(), &lock);
         Ok(lock)
     }
 
+    /// Removes the build lock whoever holds it: Cosmin's own CLI and the desktop.
     pub fn release_build_lock(&self) -> Result<bool, String> {
+        let _ = self.ensure_dir();
+        let _held = self.build_lock_lock()?;
         let path = self.paths.build_lock_path();
         if path.exists() {
             fs::remove_file(&path).map_err(|e| format!("remove {}: {e}", path.display()))?;
@@ -158,6 +165,29 @@ impl Ledger {
         } else {
             Ok(false)
         }
+    }
+
+    /// Removes the build lock only while it is still `mine` (an agent's MCP server releases only what it took).
+    pub fn release_build_lock_if(&self, mine: &BuildLock) -> Result<LockRelease, String> {
+        let _ = self.ensure_dir();
+        let _held = self.build_lock_lock()?;
+        let path = self.paths.build_lock_path();
+        match read_lock_file(&path) {
+            None => Ok(LockRelease::AlreadyFree),
+            Some(current) if same_lock(&current, mine) => {
+                fs::remove_file(&path).map_err(|e| format!("remove {}: {e}", path.display()))?;
+                Ok(LockRelease::Released)
+            }
+            Some(current) => Ok(LockRelease::HeldByOther(current)),
+        }
+    }
+
+    fn claims_lock(&self) -> Result<FileLock, String> {
+        FileLock::exclusive(&lock_path_for(&self.paths.claims_path()))
+    }
+
+    fn build_lock_lock(&self) -> Result<FileLock, String> {
+        FileLock::exclusive(&lock_path_for(&self.paths.build_lock_path()))
     }
 
     pub fn read_cached_quota(&self) -> Vec<QuotaBucket> {
@@ -222,6 +252,43 @@ pub fn detect_overlaps(claims: &[Claim]) -> Vec<ClaimOverlap> {
     overlaps
 }
 
+/// What [`Ledger::release_build_lock_if`] found.
+#[derive(Debug, Clone)]
+pub enum LockRelease {
+    Released,
+    AlreadyFree,
+    /// Someone else's lock now (the caller's lapsed or was cleared and retaken): left alone.
+    HeldByOther(BuildLock),
+}
+
+/// "clm-" and 8 random hex characters, made unique among the claims present.
+fn new_claim_id(claims: &[Claim]) -> String {
+    let random = random_token()
+        .map(|t| t[..8].to_string())
+        .unwrap_or_else(|_| format!("{:08x}", Utc::now().timestamp_subsec_nanos()));
+    let base = format!("clm-{random}");
+    let mut id = base.clone();
+    let mut n = 1;
+    while claims.iter().any(|c| c.id == id) {
+        n += 1;
+        id = format!("{base}-{n}");
+    }
+    id
+}
+
+fn read_lock_file(path: &Path) -> Option<BuildLock> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+/// A pid-0 lock is manual; any other lives as long as its holder.
+fn is_held(lock: &BuildLock) -> bool {
+    lock.pid == 0 || is_pid_alive(lock.pid)
+}
+
+fn same_lock(a: &BuildLock, b: &BuildLock) -> bool {
+    a.holder == b.holder && a.pid == b.pid && a.repo == b.repo && a.command == b.command && a.acquired_at == b.acquired_at
+}
+
 fn write_json_atomic<T: serde::Serialize + ?Sized>(path: &Path, val: &T) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let data = serde_json::to_string_pretty(val).map_err(|e| e.to_string())?;
@@ -263,4 +330,104 @@ fn is_pid_alive(pid: u32) -> bool {
 #[cfg(not(windows))]
 fn is_pid_alive(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn ledger(dir: &TempDir) -> Ledger {
+        Ledger::new(HearthPaths {
+            agy_brain_dir: dir.path().join("agy"),
+            claude_projects_dir: dir.path().join("claude"),
+            hearth_state_dir: dir.path().join("state"),
+            code_roots: vec![],
+        })
+    }
+
+    #[test]
+    fn claims_made_at_once_are_all_kept_with_distinct_ids() {
+        let dir = TempDir::new().unwrap();
+        let threads: Vec<_> = (0..12)
+            .map(|i| {
+                let l = ledger(&dir);
+                std::thread::spawn(move || {
+                    l.add_claim("parrots", &format!("src/{i}"), Provider::Anthropic, None, "x").unwrap().0.id
+                })
+            })
+            .collect();
+        let mut ids: Vec<String> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        let kept = ledger(&dir).list_claims();
+        assert_eq!(kept.len(), 12, "no claim lost to a concurrent write");
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 12, "every id unique");
+    }
+
+    #[test]
+    fn unclaim_matches_the_exact_id_never_a_prefix() {
+        let dir = TempDir::new().unwrap();
+        let l = ledger(&dir);
+        let (a, _) = l.add_claim("parrots", "src/a", Provider::Google, None, "a").unwrap();
+        l.add_claim("parrots", "src/b", Provider::Google, None, "b").unwrap();
+        assert!(!l.remove_claim("clm-").unwrap(), "a prefix removes nothing");
+        assert!(!l.remove_claim(&a.id[..a.id.len() - 1]).unwrap());
+        assert_eq!(l.list_claims().len(), 2);
+        assert!(l.remove_claim(&a.id).unwrap());
+        assert_eq!(l.list_claims().len(), 1);
+    }
+
+    #[test]
+    fn a_unique_id_is_made_even_when_the_random_one_is_taken() {
+        let taken = |id: &str| Claim {
+            id: id.into(),
+            repo: "r".into(),
+            area: "*".into(),
+            provider: Provider::Google,
+            session_id: None,
+            purpose: String::new(),
+            created_at: Utc::now(),
+        };
+        let id = new_claim_id(&[]);
+        assert!(id.starts_with("clm-") && id.len() == 12, "{id}");
+        assert_ne!(new_claim_id(&[taken(&id)]), id);
+    }
+
+    #[test]
+    fn reading_a_stale_lock_reports_it_free_and_leaves_the_file() {
+        let dir = TempDir::new().unwrap();
+        let l = ledger(&dir);
+        l.acquire_build_lock("crashed", None, "parrots", "cargo check", 4_000_001).unwrap();
+        assert!(l.read_build_lock().is_none(), "its holder is gone");
+        assert!(l.paths.build_lock_path().exists(), "a read never deletes");
+        let fresh = l.acquire_build_lock("next", None, "relay", "cargo test", std::process::id()).unwrap();
+        assert_eq!(l.read_build_lock().unwrap().holder, fresh.holder, "the next acquire replaces it");
+    }
+
+    #[test]
+    fn a_conditional_release_removes_only_the_callers_own_lock() {
+        let dir = TempDir::new().unwrap();
+        let l = ledger(&dir);
+        let mine = l.acquire_build_lock("me", None, "hearth", "cargo test", 0).unwrap();
+        l.release_build_lock().unwrap();
+        let theirs = l.acquire_build_lock("them", None, "parrots", "cargo build", 0).unwrap();
+        assert!(matches!(l.release_build_lock_if(&mine).unwrap(), LockRelease::HeldByOther(h) if h.holder == "them"));
+        assert_eq!(l.read_build_lock().unwrap().holder, "them", "left alone");
+        assert!(matches!(l.release_build_lock_if(&theirs).unwrap(), LockRelease::Released));
+        assert!(matches!(l.release_build_lock_if(&theirs).unwrap(), LockRelease::AlreadyFree));
+    }
+
+    #[test]
+    fn two_acquires_at_once_never_both_win() {
+        let dir = TempDir::new().unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let l = ledger(&dir);
+                std::thread::spawn(move || l.acquire_build_lock(&format!("w{i}"), None, "r", "c", 0).is_ok())
+            })
+            .collect();
+        let wins = threads.into_iter().filter_map(|t| t.join().ok()).filter(|won| *won).count();
+        assert_eq!(wins, 1);
+    }
 }

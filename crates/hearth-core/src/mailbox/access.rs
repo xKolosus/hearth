@@ -1,0 +1,117 @@
+//! Who is asking the mailbox, and what that lets them do. Serve, not the sender, decides who a message is from:
+//! an agent's MCP server registers its session once and shows that session's key afterwards; a request with no key
+//! comes from a token holder's shell (Cosmin's `hearth msg`, `hearth inbox`, the inbox hook). Pure.
+
+use super::message::MailError;
+use serde::{Deserialize, Serialize};
+
+/// Who a message says it is from when nobody says: Cosmin's own shell.
+pub const SHELL_SENDER: &str = "cosmin";
+
+/// The caller behind a mailbox request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    /// A token holder without a session key: Cosmin's CLI or a hook it runs.
+    Shell,
+    /// An agent's MCP server that showed the key of the session it registered.
+    Session(String),
+}
+
+/// Whether serve checked a message's sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SenderCheck {
+    /// Sent from a shell (or stored before senders were checked): the sender is as stated.
+    #[default]
+    Unchecked,
+    /// Sent with a registered session's key: serve wrote the sender itself.
+    Checked,
+}
+
+impl SenderCheck {
+    pub fn db_value(self) -> i64 {
+        match self {
+            SenderCheck::Unchecked => 0,
+            SenderCheck::Checked => 1,
+        }
+    }
+
+    pub fn from_db_value(v: i64) -> SenderCheck {
+        if v == 1 {
+            SenderCheck::Checked
+        } else {
+            SenderCheck::Unchecked
+        }
+    }
+
+    /// How a reader is told.
+    pub fn label(self) -> &'static str {
+        match self {
+            SenderCheck::Checked => "sender checked by Hearth",
+            SenderCheck::Unchecked => "sender as stated from a shell, not checked",
+        }
+    }
+}
+
+/// The sender serve stores for a message whose writer stated `stated_from`. A session may only send as itself;
+/// a shell sends as the session it names, or as Cosmin.
+pub fn sender_for(caller: &Caller, stated_from: Option<&str>) -> Result<(String, SenderCheck), MailError> {
+    let stated = stated_from.map(str::trim).filter(|s| !s.is_empty());
+    match caller {
+        Caller::Shell => Ok((stated.unwrap_or(SHELL_SENDER).to_string(), SenderCheck::Unchecked)),
+        Caller::Session(me) => match stated {
+            Some(other) if other != me => {
+                Err(MailError::SenderMismatch { registered: me.clone(), stated: other.to_string() })
+            }
+            _ => Ok((me.clone(), SenderCheck::Checked)),
+        },
+    }
+}
+
+/// Whether `caller` may mark `owner`'s mail read. Another session's inbox is peek-only, so no agent can swallow
+/// mail meant for someone else.
+pub fn may_mark_read(caller: &Caller, owner: &str) -> bool {
+    match caller {
+        Caller::Shell => true,
+        Caller::Session(me) => me == owner.trim(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_sends_only_as_itself_and_a_spoofed_sender_is_refused() {
+        let me = Caller::Session("claude-1".into());
+        assert_eq!(sender_for(&me, None), Ok(("claude-1".to_string(), SenderCheck::Checked)));
+        assert_eq!(sender_for(&me, Some("claude-1")), Ok(("claude-1".to_string(), SenderCheck::Checked)));
+        assert_eq!(
+            sender_for(&me, Some("neon-1")),
+            Err(MailError::SenderMismatch { registered: "claude-1".into(), stated: "neon-1".into() })
+        );
+    }
+
+    #[test]
+    fn a_shell_sends_as_the_session_it_names_or_as_cosmin_unchecked() {
+        assert_eq!(sender_for(&Caller::Shell, Some(" neon-1 ")), Ok(("neon-1".to_string(), SenderCheck::Unchecked)));
+        assert_eq!(sender_for(&Caller::Shell, None), Ok(("cosmin".to_string(), SenderCheck::Unchecked)));
+        assert_eq!(sender_for(&Caller::Shell, Some("  ")), Ok(("cosmin".to_string(), SenderCheck::Unchecked)));
+    }
+
+    #[test]
+    fn another_sessions_inbox_is_peek_only() {
+        let me = Caller::Session("claude-1".into());
+        assert!(may_mark_read(&me, "claude-1"));
+        assert!(!may_mark_read(&me, "neon-1"));
+        assert!(may_mark_read(&Caller::Shell, "neon-1"), "Cosmin's own shell reads any inbox");
+    }
+
+    #[test]
+    fn the_check_round_trips_through_its_db_value() {
+        for c in [SenderCheck::Checked, SenderCheck::Unchecked] {
+            assert_eq!(SenderCheck::from_db_value(c.db_value()), c);
+        }
+        assert_eq!(SenderCheck::from_db_value(7), SenderCheck::Unchecked, "unknown reads as unchecked");
+    }
+}

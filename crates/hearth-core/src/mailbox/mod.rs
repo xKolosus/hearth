@@ -1,0 +1,56 @@
+//! The agent mailbox (hearth.db v2, v3): live sessions leave each other messages here instead of resuming each
+//! other's transcripts (`--resume` into a live session forks it). `hearth serve` writes; readers mark what they have
+//! read. Since v3, mail also reaches agents by itself: a digest at the end of a live turn (the hook) or a woken turn
+//! for an idle session (serve's waker), inside the delivery policy's guards.
+//!
+//! - `message`, `needs_action`: what a message is.
+//! - `access`, `sender_registry`: who is asking, and the sender serve records (pure).
+//! - `caps`: how much unread mail is held before more is refused (pure).
+//! - `store`, `auto_turns`: hearth.db.
+//! - `delivery_policy`, `quota_view`, `session_owner`: when mail may wake a session (pure).
+//! - `session_probe`: the processes and transcripts the owner rule reads.
+//! - `frame`, `digest`, `wake_prompt`: what an agent is handed, always marked as information, not instruction (pure).
+//! - `address_book`: short names for live sessions (pure).
+
+mod access;
+mod address_book;
+mod auto_turns;
+mod caps;
+mod delivery_policy;
+mod digest;
+mod frame;
+mod message;
+mod needs_action;
+mod quota_view;
+mod sender_registry;
+mod session_owner;
+mod session_probe;
+mod store;
+mod wake_prompt;
+
+pub use access::{may_mark_read, sender_for, Caller, SenderCheck, SHELL_SENDER};
+pub use address_book::{address_book, resolve, AgentEntry};
+pub use auto_turns::{AutoTurn, NewAutoTurn, TurnOutcome, OPEN_TURN_SECS};
+pub use delivery_policy::{
+    decide, AutoSwitch, Decision, DeliveryInputs, DeliveryLimits, HoldReason, QuotaView, TurnMode,
+};
+pub use caps::{UnreadLoad, MAX_UNREAD_CHARS, MAX_UNREAD_PER_RECIPIENT};
+pub use digest::{build_digest, subject, Digest, DIGEST_CAP, SUBJECT_CHARS};
+pub use frame::{framed, NOTICE, SHORT_NOTICE};
+pub use message::{AgentMessage, MailError, NewMessage, MAX_BODY_CHARS};
+pub use needs_action::NeedsAction;
+pub use quota_view::quota_view;
+pub use sender_registry::{RegisterError, SenderRegistry, SessionKey};
+pub use session_owner::{ownership, OpenBecause, Ownership, SessionProbe, FRESH_TRANSCRIPT_SECS};
+pub use session_probe::SystemSessionProbe;
+pub use wake_prompt::wake_prompt;
+
+use rusqlite::Connection;
+
+pub(crate) use store::migrate_v2;
+
+/// v3, additive: the messages' depth and flag, and the auto_turns table. Every statement can run again.
+pub(crate) fn migrate_v3(conn: &Connection) -> Result<(), String> {
+    store::migrate_v3_columns(conn)?;
+    auto_turns::migrate_v3(conn)
+}
