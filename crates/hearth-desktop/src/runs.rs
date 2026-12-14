@@ -160,6 +160,8 @@ pub enum Ending {
 /// A run that ended, taken out of the registry.
 #[derive(Debug, Clone)]
 pub struct Ended {
+    /// The key it ran under when it ended (a new session's run that never learned its id keeps its fresh key).
+    pub key: RunKey,
     pub run: ActiveRun,
     pub ending: Ending,
 }
@@ -181,6 +183,9 @@ pub struct Drained {
     pub progressed: bool,
     /// A new session's run learned its session, so it now shows under that session.
     pub rekeyed: bool,
+    /// New sessions' runs that learned their session id: the fresh key each started under, and the id. Listed even
+    /// when the run also ended in the same look.
+    pub learned: Vec<(RunKey, String)>,
     pub ended: Vec<Ended>,
 }
 
@@ -296,11 +301,15 @@ impl Runs {
                     }
                 }
             }
+            let learned_session = learned_session.filter(|_| matches!(key, RunKey::Fresh(_)));
+            if let Some(sid) = &learned_session {
+                drained.learned.push((key.clone(), sid.clone()));
+            }
             if let Some(ending) = ending {
                 if let Some(live) = self.live.remove(&key) {
-                    drained.ended.push(Ended { run: live.run, ending });
+                    drained.ended.push(Ended { key, run: live.run, ending });
                 }
-            } else if let (RunKey::Fresh(_), Some(sid)) = (&key, learned_session) {
+            } else if let Some(sid) = learned_session {
                 drained.rekeyed |= self.rekey(&key, sid);
             }
         }
@@ -455,6 +464,31 @@ mod tests {
         assert_eq!(runs.admit(Some("N")), Admission::Queue);
         assert!(runs.shown_for(Some("other")).is_none());
         assert_eq!(runs.shown_for(Some("N")).unwrap().session_id.as_deref(), Some("N"));
+    }
+
+    #[test]
+    fn a_new_session_reports_the_id_it_learned_under_its_fresh_key() {
+        let mut runs = Runs::default();
+        let (fresh, tx) = start(&mut runs, None);
+        tx.send(RunEvent::SessionKnown("N".into())).unwrap();
+        let drained = runs.drain();
+        assert_eq!(drained.learned, vec![(fresh.clone(), "N".to_string())]);
+        assert!(runs.drain().learned.is_empty(), "reported once");
+
+        let (fresh2, tx2) = start(&mut runs, None);
+        tx2.send(RunEvent::SessionKnown("M".into())).unwrap();
+        tx2.send(RunEvent::Finished { run: ledger_run("M"), outcome: RunOutcome::Completed }).unwrap();
+        let drained = runs.drain();
+        assert_eq!(drained.learned, vec![(fresh2.clone(), "M".to_string())], "learned even as it ended");
+        assert_eq!(drained.ended[0].key, fresh2);
+    }
+
+    #[test]
+    fn a_known_sessions_run_learns_nothing_new() {
+        let mut runs = Runs::default();
+        let (_k, tx) = start(&mut runs, Some("A"));
+        tx.send(RunEvent::SessionKnown("A".into())).unwrap();
+        assert!(runs.drain().learned.is_empty());
     }
 
     #[test]

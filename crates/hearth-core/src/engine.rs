@@ -498,6 +498,7 @@ impl HearthEngine {
             cwd: req.cwd.clone(),
             model: req.model.clone(),
             effort: None,
+            mode: crate::run_mode::RunMode::Default,
             tag: None,
             prompt: req.prompt.clone(),
             skip_permissions: false,

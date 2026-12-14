@@ -1,13 +1,20 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod agy_models;
 mod format;
 mod logos;
 mod picker;
+mod run_choices;
+mod run_menus;
+mod run_picker;
 mod runs;
 mod stop_key;
 mod theme;
 mod ui;
 
+use crate::agy_models::AgyModelList;
+use crate::run_choices::{PickerTarget, RunChoices};
+use crate::run_picker::RunPicker;
 use crate::runs::{ActiveRun, Admission, Ended, Ending, RunKind, StopRequest};
 use crate::stop_key::ACTION_STOP_RUN;
 use crate::ui::{
@@ -20,7 +27,7 @@ use hearth_core::{
     build_handoff_prompt, build_snapshot, execute_run_with_control, fetch_agy_usage,
     launch_interactive_terminal, launch_provider_login, load_fast_snapshot, probe_diagnostics,
     register_hearth_mcp_in_agy, HearthConfig, HearthDb, HearthPaths, Ledger, Provider,
-    ProviderHealth, QuotaBucket, RunControl, RunOutcome, RunRequest, SystemDiagnostics,
+    ProviderHealth, QuotaBucket, RunChoice, RunControl, RunOutcome, RunRequest, SystemDiagnostics,
     WorkspaceSnapshot,
 };
 use hyperpane::platform::{self, App, Ctx, FrameStats, Options, TitleBar};
@@ -67,6 +74,11 @@ struct HearthApp {
     mcp_in_flight: bool,
 
     picker_rx: Option<Receiver<Vec<std::path::PathBuf>>>,
+
+    /// Model, effort and plan mode beside the composer, and where each send's choice comes from.
+    run_picker: RunPicker,
+    run_choices: RunChoices,
+    agy_models: AgyModelList,
 }
 
 impl HearthApp {
@@ -90,6 +102,7 @@ impl HearthApp {
     ) -> Self {
         let ledger = Ledger::new(paths.clone());
         let poll_ticks = config.poll_ticks_at_500ms();
+        let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
         Self {
             base_paths,
             paths,
@@ -116,6 +129,9 @@ impl HearthApp {
             mcp_rx,
             mcp_in_flight: false,
             picker_rx: None,
+            run_picker,
+            run_choices: RunChoices::default(),
+            agy_models: AgyModelList::default(),
         }
     }
 
@@ -163,13 +179,41 @@ impl HearthApp {
         });
     }
 
-    fn provider_run_defaults(&self, provider: Provider) -> (Option<String>, Option<String>, bool) {
-        let pcfg = self.config.provider(provider);
-        let model = (!pcfg.default_model.trim().is_empty())
-            .then(|| pcfg.default_model.trim().to_string());
-        let effort = (!pcfg.default_effort.trim().is_empty())
-            .then(|| pcfg.default_effort.trim().to_string());
-        (model, effort, pcfg.skip_permissions_headless)
+    /// The model, effort and mode a send to `session_id` (`None`: a new session) runs with, and whether it may
+    /// skip permission prompts.
+    fn run_settings(&self, provider: Provider, session_id: Option<&str>) -> (RunChoice, bool) {
+        let choice = self.run_choices.choice_for(
+            self.db.as_ref(),
+            &self.config,
+            provider,
+            session_id,
+            self.run_picker.current(),
+        );
+        (choice, self.config.provider(provider).skip_permissions_headless)
+    }
+
+    /// Shows the selected session's choice in the run picker (or the next new session's), when that changed.
+    fn sync_run_picker(&mut self, ui: &mut Ui) {
+        let target = PickerTarget::for_composer(
+            self.state.selected_session(),
+            self.state.active_composer_provider(),
+        );
+        if target.provider() == Provider::Google {
+            self.agy_models.request();
+        }
+        if self.run_picker.shows(&target) {
+            return;
+        }
+        let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target);
+        self.run_picker.show(ui, target, choice, &self.agy_models.models());
+    }
+
+    fn on_run_choice_edited(&mut self, ui: &mut Ui, choice: RunChoice) {
+        let Some(target) = self.run_picker.target().cloned() else { return };
+        if let Err(e) = self.run_choices.edited(self.db.as_ref(), &target, choice) {
+            self.state.toast = Some(format!("Could not keep this session's model choice: {e}"));
+            self.state.refresh_banner(ui, &self.ids);
+        }
     }
 
     fn handle_save_settings(&mut self, ui: &mut Ui) {
@@ -182,6 +226,8 @@ impl HearthApp {
                 self.poll_ticks = new_cfg.poll_ticks_at_500ms();
                 self.config = new_cfg.clone();
                 self.state.config = new_cfg.clone();
+                // Sessions without a saved choice follow the defaults, which may have changed.
+                self.run_picker.forget();
                 self.state.diagnostics.config_path = saved_path.clone();
                 self.state.diagnostics.config_exists = true;
                 self.state.toast = Some(format!("Saved settings to {}", saved_path.display()));
@@ -384,7 +430,9 @@ impl HearthApp {
         let control = RunControl::new();
         let (tx, rx) = mpsc::channel();
         let run = ActiveRun::new(req.provider, req.repo.clone(), req.session_id.clone(), control.clone());
-        self.state.runs.start(run, rx);
+        let key = self.state.runs.start(run, rx);
+        // A new session's choice is saved once the CLI names the session (see drain_background).
+        self.run_choices.hold_for_new_session(key, RunChoice::of_request(&req));
         if self.state.view != ViewMode::Focus {
             self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
         } else {
@@ -426,6 +474,7 @@ impl HearthApp {
     /// What the app does when a run ends: say how, show a new session once it exists, and start the next
     /// queued send that may now run.
     fn on_run_ended(&mut self, ui: &mut Ui, ended: Ended) {
+        self.run_choices.release(&ended.key);
         let session = ended.session_id().map(str::to_string);
         self.state.toast = Some(match &ended.ending {
             Ending::Finished { ledger, outcome } => {
@@ -466,7 +515,7 @@ impl HearthApp {
 
     fn dispatch_queued_item(&mut self, ui: &mut Ui, item: QueuedMessage) {
         let full_prompt = format_prompt_with_attachments(&item.prompt, &item.attachments);
-        let (model, effort, skip_permissions) = self.provider_run_defaults(item.provider);
+        let (choice, skip_permissions) = self.run_settings(item.provider, item.session_id.as_deref());
         self.start_background_run(
             ui,
             RunRequest {
@@ -474,8 +523,9 @@ impl HearthApp {
                 session_id: item.session_id,
                 repo: item.repo,
                 cwd: item.cwd,
-                model,
-                effort,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
                 tag: Some("hearth-queue".into()),
                 prompt: full_prompt,
                 skip_permissions,
@@ -522,7 +572,7 @@ impl HearthApp {
         }
 
         let prompt = format_prompt_with_attachments(&raw_prompt, &attachments);
-        let (model, effort, skip_permissions) = self.provider_run_defaults(sel.provider);
+        let (choice, skip_permissions) = self.run_settings(sel.provider, Some(&sel.id));
         self.start_background_run(
             ui,
             RunRequest {
@@ -530,8 +580,9 @@ impl HearthApp {
                 session_id: Some(sel.id),
                 repo: sel.repo,
                 cwd: sel.cwd,
-                model,
-                effort,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
                 tag: Some("hearth-desktop".into()),
                 prompt,
                 skip_permissions,
@@ -630,7 +681,7 @@ impl HearthApp {
         } else {
             "Denied — do not perform that action; suggest a safer alternative.".to_string()
         };
-        let (model, effort, mut skip_permissions) = self.provider_run_defaults(sel.provider);
+        let (choice, mut skip_permissions) = self.run_settings(sel.provider, Some(&sel.id));
         if approved {
             skip_permissions = true;
         }
@@ -641,8 +692,9 @@ impl HearthApp {
                 session_id: Some(sel.id),
                 repo: sel.repo,
                 cwd: sel.cwd,
-                model,
-                effort,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
                 tag: Some("hearth-permission".into()),
                 prompt,
                 skip_permissions,
@@ -663,7 +715,7 @@ impl HearthApp {
         };
         ui.set_field_text(self.ids.composer, "");
         self.state.question_selections.clear();
-        let (model, effort, skip_permissions) = self.provider_run_defaults(sel.provider);
+        let (choice, skip_permissions) = self.run_settings(sel.provider, Some(&sel.id));
         self.start_background_run(
             ui,
             RunRequest {
@@ -671,8 +723,9 @@ impl HearthApp {
                 session_id: Some(sel.id),
                 repo: sel.repo,
                 cwd: sel.cwd,
-                model,
-                effort,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
                 tag: Some("hearth-answer".into()),
                 prompt: answer,
                 skip_permissions,
@@ -733,7 +786,7 @@ impl HearthApp {
         let prompt = build_handoff_prompt(&sel, note);
         let target_provider = sel.provider.other();
         let handoff_from = format!("{}:{}", sel.provider.cli_name(), sel.short_id());
-        let (model, effort, skip_permissions) = self.provider_run_defaults(target_provider);
+        let (choice, skip_permissions) = self.run_settings(target_provider, None);
         ui.set_field_text(self.ids.composer, "");
         self.start_background_run(
             ui,
@@ -742,8 +795,9 @@ impl HearthApp {
                 session_id: None,
                 repo: sel.repo,
                 cwd: sel.cwd,
-                model,
-                effort,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
                 tag: Some("handoff".into()),
                 prompt,
                 skip_permissions,
@@ -766,7 +820,7 @@ impl HearthApp {
         }
         let prompt = format_prompt_with_attachments(&raw_prompt, &attachments);
         let (repo, cwd) = self.state.active_repo_for_new_session();
-        let (model, effort, skip_permissions) = self.provider_run_defaults(provider);
+        let (choice, skip_permissions) = self.run_settings(provider, None);
         ui.set_field_text(self.ids.composer, "");
         self.state.clear_attachments(ui, &mut self.ids);
         self.start_background_run(
@@ -776,8 +830,9 @@ impl HearthApp {
                 session_id: None,
                 repo,
                 cwd,
-                model,
-                effort,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
                 tag: Some("hearth-new".into()),
                 prompt,
                 skip_permissions,
@@ -996,6 +1051,11 @@ impl HearthApp {
         }
 
         let drained = self.state.runs.drain();
+        for (key, session_id) in &drained.learned {
+            if let Err(e) = self.run_choices.session_learned(self.db.as_ref(), key, session_id) {
+                self.state.toast = Some(format!("Could not keep the new session's model choice: {e}"));
+            }
+        }
         let any_ended = !drained.ended.is_empty();
         let run_changed = drained.progressed || drained.rekeyed || any_ended;
         for ended in drained.ended {
@@ -1192,6 +1252,8 @@ impl App for HearthApp {
         }
         // Re-wrap pre-sized message paragraphs ONLY if the feed width changed (e.g. window resize).
         self.state.sync_feed_width_if_resized(ui, &mut self.ids);
+        // After every frame, so the picker follows the selection whichever way it changed.
+        self.sync_run_picker(ui);
         self.sync_thumb_timer(ctx);
     }
 
@@ -1212,6 +1274,11 @@ impl App for HearthApp {
             return;
         }
         self.drain_background(ui);
+        if self.agy_models.poll() && self.run_picker.target().is_some_and(|t| t.provider() == Provider::Google) {
+            // agy's own model list arrived: offer it in place of the built-in one.
+            self.run_picker.forget();
+            self.sync_run_picker(ui);
+        }
         self.sync_thumb_timer(ctx);
         self.tick_counter = self.tick_counter.wrapping_add(1);
         if self.poll_ticks > 0 && self.tick_counter.is_multiple_of(self.poll_ticks) {
@@ -1220,6 +1287,11 @@ impl App for HearthApp {
     }
 
     fn event(&mut self, ui: &mut Ui, ev: UiEvent, ctx: &Ctx) {
+        if let Some(choice) = self.run_picker.handle(ui, ev) {
+            self.on_run_choice_edited(ui, choice);
+            self.sync_thumb_timer(ctx);
+            return;
+        }
         match ev {
             UiEvent::Action(ACTION_REFRESH) => {
                 self.state.toast = None;

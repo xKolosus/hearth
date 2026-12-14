@@ -4,6 +4,7 @@ use crate::model::{
     Provider, SessionRecord, SessionStatus, TokenUsage,
 };
 use crate::run_control::{RunControl, RunOutcome};
+use crate::run_mode::RunMode;
 use crate::stderr_tail::{drain_tail, STDERR_TAIL_BYTES};
 use chrono::Utc;
 use serde_json::Value;
@@ -21,10 +22,40 @@ pub struct RunRequest {
     pub cwd: Option<PathBuf>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Default or plan mode. Plan mode drops `skip_permissions`, so it never turns into an unprompted run.
+    pub mode: RunMode,
     pub tag: Option<String>,
     pub prompt: String,
     pub skip_permissions: bool,
     pub handoff_from: Option<String>,
+}
+
+/// The arguments a run passes to its provider's CLI, after the binary: the prompt in `stream-json` print mode, the
+/// session to resume, model, effort, mode, and whether to skip permission prompts.
+pub(crate) fn cli_args(req: &RunRequest) -> Vec<String> {
+    let mut args: Vec<String> = vec!["-p".into(), req.prompt.clone(), "--output-format".into(), "stream-json".into()];
+    let resume_flag = match req.provider {
+        Provider::Google => "-r",
+        Provider::Anthropic => {
+            // Claude Code prints stream-json in print mode only with --verbose.
+            args.push("--verbose".into());
+            "--resume"
+        }
+    };
+    let mut flag = |name: &str, value: &Option<String>| {
+        if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
+            args.push(name.into());
+            args.push(v.into());
+        }
+    };
+    flag(resume_flag, &req.session_id);
+    flag("--model", &req.model);
+    flag("--effort", &req.effort);
+    args.extend(req.mode.cli_args(req.provider).iter().map(|a| a.to_string()));
+    if req.skip_permissions && req.mode.allows_skip_permissions() {
+        args.push("--dangerously-skip-permissions".into());
+    }
+    args
 }
 
 #[derive(Debug, Clone)]
@@ -156,64 +187,11 @@ fn run_to_end(
     });
     send(&events, RunEvent::Status(SessionStatus::Answering));
 
-    let mut cmd = match req.provider {
-        Provider::Google => {
-            let bin = crate::config::resolve_binary("agy")
-                .unwrap_or_else(|| if cfg!(windows) { "agy.exe".into() } else { "agy".into() });
-            let mut c = Command::new(bin);
-            c.args(["-p", &req.prompt, "--output-format", "stream-json"]);
-            if let Some(sid) = &req.session_id {
-                if !sid.is_empty() {
-                    c.args(["-r", sid]);
-                }
-            }
-            if let Some(m) = &req.model {
-                if !m.is_empty() {
-                    c.args(["--model", m]);
-                }
-            }
-            if let Some(e) = &req.effort {
-                if !e.is_empty() {
-                    c.args(["--effort", e]);
-                }
-            }
-            if req.skip_permissions {
-                c.arg("--dangerously-skip-permissions");
-            }
-            c
-        }
-        Provider::Anthropic => {
-            let bin = crate::config::resolve_binary("claude")
-                .unwrap_or_else(|| if cfg!(windows) { "claude.exe".into() } else { "claude".into() });
-            let mut c = Command::new(bin);
-            c.args([
-                "-p",
-                &req.prompt,
-                "--output-format",
-                "stream-json",
-                "--verbose",
-            ]);
-            if let Some(sid) = &req.session_id {
-                if !sid.is_empty() {
-                    c.args(["--resume", sid]);
-                }
-            }
-            if let Some(m) = &req.model {
-                if !m.is_empty() {
-                    c.args(["--model", m]);
-                }
-            }
-            if let Some(e) = &req.effort {
-                if !e.is_empty() {
-                    c.args(["--effort", e]);
-                }
-            }
-            if req.skip_permissions {
-                c.arg("--dangerously-skip-permissions");
-            }
-            c
-        }
-    };
+    let name = req.provider.cli_name();
+    let bin = crate::config::resolve_binary(name)
+        .unwrap_or_else(|| if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
+    let mut cmd = Command::new(bin);
+    cmd.args(cli_args(&req));
 
     if let Some(dir) = &req.cwd {
         if dir.is_dir() {
@@ -483,5 +461,93 @@ pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String
 fn send(tx: &Option<Sender<RunEvent>>, ev: RunEvent) {
     if let Some(s) = tx {
         let _ = s.send(ev);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(provider: Provider, mode: RunMode, skip_permissions: bool) -> RunRequest {
+        RunRequest {
+            provider,
+            session_id: Some("sid-1".into()),
+            repo: "hearth".into(),
+            cwd: None,
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            mode,
+            tag: None,
+            prompt: "hello".into(),
+            skip_permissions,
+            handoff_from: None,
+        }
+    }
+
+    fn args(req: &RunRequest) -> Vec<String> {
+        cli_args(req)
+    }
+
+    fn has_pair(args: &[String], a: &str, b: &str) -> bool {
+        args.windows(2).any(|w| w[0] == a && w[1] == b)
+    }
+
+    #[test]
+    fn claude_plan_mode_adds_permission_mode_plan() {
+        let a = args(&request(Provider::Anthropic, RunMode::Plan, false));
+        assert!(has_pair(&a, "--permission-mode", "plan"), "{a:?}");
+        assert!(!a.iter().any(|x| x == "--mode"));
+    }
+
+    #[test]
+    fn agy_plan_mode_adds_mode_plan() {
+        let a = args(&request(Provider::Google, RunMode::Plan, false));
+        assert!(has_pair(&a, "--mode", "plan"), "{a:?}");
+        assert!(!a.iter().any(|x| x == "--permission-mode"));
+    }
+
+    #[test]
+    fn the_default_mode_adds_no_mode_flag() {
+        for provider in [Provider::Anthropic, Provider::Google] {
+            let a = args(&request(provider, RunMode::Default, false));
+            assert!(!a.iter().any(|x| x == "--mode" || x == "--permission-mode"), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn plan_mode_never_skips_permissions_even_when_auto_approve_is_on() {
+        for provider in [Provider::Anthropic, Provider::Google] {
+            let plan = args(&request(provider, RunMode::Plan, true));
+            assert!(!plan.iter().any(|x| x == "--dangerously-skip-permissions"), "{plan:?}");
+            let default = args(&request(provider, RunMode::Default, true));
+            assert!(default.iter().any(|x| x == "--dangerously-skip-permissions"));
+            let ask = args(&request(provider, RunMode::Default, false));
+            assert!(!ask.iter().any(|x| x == "--dangerously-skip-permissions"));
+        }
+    }
+
+    #[test]
+    fn model_effort_and_resume_reach_each_cli() {
+        let claude = args(&request(Provider::Anthropic, RunMode::Default, false));
+        assert_eq!(&claude[..5], &["-p", "hello", "--output-format", "stream-json", "--verbose"]);
+        assert!(has_pair(&claude, "--resume", "sid-1"));
+        assert!(has_pair(&claude, "--model", "opus"));
+        assert!(has_pair(&claude, "--effort", "high"));
+
+        let agy = args(&request(Provider::Google, RunMode::Default, false));
+        assert_eq!(&agy[..4], &["-p", "hello", "--output-format", "stream-json"]);
+        assert!(has_pair(&agy, "-r", "sid-1"));
+        assert!(has_pair(&agy, "--model", "opus"));
+        assert!(has_pair(&agy, "--effort", "high"));
+    }
+
+    #[test]
+    fn blank_model_effort_and_session_add_no_flags() {
+        let mut req = request(Provider::Anthropic, RunMode::Default, false);
+        req.session_id = Some(String::new());
+        req.model = None;
+        req.effort = Some(String::new());
+        let a = args(&req);
+        assert!(!a.iter().any(|x| x == "--resume" || x == "--model" || x == "--effort"), "{a:?}");
     }
 }

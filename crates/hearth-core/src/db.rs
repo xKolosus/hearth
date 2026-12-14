@@ -224,6 +224,7 @@ impl HearthDb {
         // v2: additive only, every statement idempotent.
         crate::anvil::store::migrate_v2(&self.conn)?;
         crate::mailbox::migrate_v2(&self.conn)?;
+        crate::session_prefs::migrate_v2(&self.conn)?;
 
         self.conn
             .execute(

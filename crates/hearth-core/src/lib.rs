@@ -11,13 +11,16 @@ pub mod keymap;
 pub mod ledger;
 pub mod mailbox;
 pub mod model;
+pub mod model_catalog;
 pub mod os;
 pub mod paths;
 pub mod refresh;
 pub mod repo;
 pub mod run_control;
+pub mod run_mode;
 pub mod runner;
 pub mod serve;
+pub mod session_prefs;
 pub mod snapshot;
 pub mod stderr_tail;
 
@@ -39,13 +42,16 @@ pub use history::{read_history_after, read_history_before, HistoryMessage, Histo
 pub use ledger::{areas_overlap, detect_overlaps, Ledger};
 pub use mailbox::{AgentMessage, MailError, NewMessage};
 pub use model::*;
+pub use model_catalog::{builtin_models, fetch_agy_models, parse_agy_models, Effort, ModelOption};
 pub use paths::HearthPaths;
 pub use repo::{discover_repos, resolve_repo_name, KnownRepo};
 pub use run_control::{RunControl, RunOutcome};
+pub use run_mode::RunMode;
 pub use runner::{
     build_handoff_prompt, execute_run, execute_run_with_control, format_prompt_with_attachments,
     launch_interactive_terminal, RunEvent, RunRequest, RunResult,
 };
+pub use session_prefs::RunChoice;
 pub use snapshot::{build_snapshot, load_fast_snapshot};
 
 #[cfg(test)]

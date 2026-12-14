@@ -279,6 +279,7 @@ pub struct Ids {
     pub attachment_remove_buttons: Vec<(Id, usize)>,
     pub insp_target_icon: Id,
     pub insp_target_label: Id,
+    pub run_picker_slot: Id,
     pub composer: Id,
     pub btn_attach: Id,
     pub btn_perm_mode: Id,
@@ -1372,6 +1373,8 @@ fn build_with_config_inner(
         Label::new("Starting new session", f.sans_med, 11.5, p.muted),
         Style::new().w(Len::Fill(1.0)),
     );
+    // Model, effort and plan mode for the target session: run_picker.rs fills this row.
+    let run_picker_slot = ui.row(insp_target_pill, Style::new().gap(6.0).cross(Align::Center));
 
     // Attached images / files chip strip (shown when attachments are present)
     let composer_attachments_row = ui.row(
@@ -3059,6 +3062,7 @@ fn build_with_config_inner(
         attachment_remove_buttons: Vec::new(),
         insp_target_icon,
         insp_target_label,
+        run_picker_slot,
         composer,
         btn_attach,
         btn_perm_mode,
