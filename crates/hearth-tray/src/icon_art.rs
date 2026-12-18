@@ -1,0 +1,145 @@
+//! The tray's artwork: Hearth's emblem, rendered at build time by hearth-icon (see build.rs), with a small badge
+//! dot for "working" or "needs you". Pure: straight-alpha RGBA in, RGBA out.
+
+use crate::tray_state::IconState;
+
+/// The pre-rendered emblems, smallest first. Keep in step with build.rs's `TRAY_SIZES`.
+const EMBLEMS: [(u32, &[u8]); 6] = [
+    (16, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-16.rgba")) as &[u8]),
+    (20, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-20.rgba")) as &[u8]),
+    (24, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-24.rgba")) as &[u8]),
+    (32, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-32.rgba")) as &[u8]),
+    (40, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-40.rgba")) as &[u8]),
+    (48, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-48.rgba")) as &[u8]),
+];
+
+/// Hot ember for "needs you": it must stand out from the emblem's own orange bar.
+const NEEDS_YOU: [u8; 3] = [0xFF, 0x4D, 0x2E];
+/// The desktop app's green for an answering session (hearth-desktop theme.rs, `green`).
+const WORKING: [u8; 3] = [0x36, 0xD9, 0x8B];
+/// A dark ring around the dot, so it reads on the emblem's steel rim and on light or dark taskbars alike.
+const RING: [u8; 3] = [0x0A, 0x0C, 0x10];
+
+/// The emblem at the smallest pre-rendered size at least `wanted` pixels wide (the largest if none is), so
+/// Windows only ever scales it down.
+pub fn emblem(wanted: u32) -> (u32, &'static [u8]) {
+    EMBLEMS.iter().find(|(size, _)| *size >= wanted).copied().unwrap_or(EMBLEMS[EMBLEMS.len() - 1])
+}
+
+fn badge_color(state: IconState) -> Option<[u8; 3]> {
+    match state {
+        IconState::Normal => None,
+        IconState::Working => Some(WORKING),
+        IconState::NeedsYou => Some(NEEDS_YOU),
+    }
+}
+
+/// `base` (`size` x `size` RGBA) with the state's badge in its bottom-right corner, anti-aliased (4x4 samples).
+pub fn badged(base: &[u8], size: u32, state: IconState) -> Vec<u8> {
+    let mut px = base.to_vec();
+    let Some(color) = badge_color(state) else { return px };
+    let s = size as f32;
+    let dot = s * 0.22;
+    let ring = (s * 0.07).max(1.0);
+    let outer = dot + ring;
+    let centre = s - outer - s * 0.02;
+    let n = size as usize;
+    // Only the badge's bounding square can change.
+    let first = (centre - outer).floor().max(0.0) as usize;
+    for y in first..n {
+        for x in first..n {
+            let (mut in_dot, mut in_ring) = (0u32, 0u32);
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let dx = x as f32 + (sx as f32 + 0.5) / 4.0 - centre;
+                    let dy = y as f32 + (sy as f32 + 0.5) / 4.0 - centre;
+                    let d = (dx * dx + dy * dy).sqrt();
+                    if d <= dot {
+                        in_dot += 1;
+                    } else if d <= outer {
+                        in_ring += 1;
+                    }
+                }
+            }
+            let hits = in_dot + in_ring;
+            if hits == 0 {
+                continue;
+            }
+            let mut src = [0u8; 3];
+            for (k, out) in src.iter_mut().enumerate() {
+                let sum = u32::from(color[k]) * in_dot + u32::from(RING[k]) * in_ring;
+                *out = (sum / hits) as u8;
+            }
+            let i = (y * n + x) * 4;
+            over(&mut px[i..i + 4], src, hits as f32 / 16.0);
+        }
+    }
+    px
+}
+
+/// Paints `src` at coverage `alpha` over a straight-alpha pixel.
+fn over(dst: &mut [u8], src: [u8; 3], alpha: f32) {
+    let below = f32::from(dst[3]) / 255.0;
+    let out_alpha = alpha + below * (1.0 - alpha);
+    if out_alpha <= 0.0 {
+        return;
+    }
+    for k in 0..3 {
+        let c = (f32::from(src[k]) * alpha + f32::from(dst[k]) * below * (1.0 - alpha)) / out_alpha;
+        dst[k] = c.round().clamp(0.0, 255.0) as u8;
+    }
+    dst[3] = (out_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixel(px: &[u8], size: u32, x: usize, y: usize) -> [u8; 4] {
+        let i = (y * size as usize + x) * 4;
+        [px[i], px[i + 1], px[i + 2], px[i + 3]]
+    }
+
+    #[test]
+    fn every_emblem_has_its_size_and_the_nearest_larger_one_is_picked() {
+        for (size, rgba) in EMBLEMS {
+            assert_eq!(rgba.len(), (size * size * 4) as usize, "emblem {size}");
+        }
+        assert_eq!(emblem(16).0, 16);
+        assert_eq!(emblem(17).0, 20);
+        assert_eq!(emblem(24).0, 24);
+        assert_eq!(emblem(256).0, 48);
+        assert_eq!(emblem(0).0, 16);
+    }
+
+    #[test]
+    fn the_normal_icon_is_the_emblem_untouched() {
+        let (size, base) = emblem(32);
+        assert_eq!(badged(base, size, IconState::Normal), base);
+    }
+
+    #[test]
+    fn the_badge_sits_bottom_right_in_its_colour_with_a_dark_ring() {
+        let size = 32;
+        let clear = vec![0u8; (size * size * 4) as usize];
+        let needs = badged(&clear, size, IconState::NeedsYou);
+        let working = badged(&clear, size, IconState::Working);
+        // The dot's centre, worked out as in `badged`: 32 - (7.04 + 2.24) - 0.64 = 22.08.
+        assert_eq!(pixel(&needs, size, 22, 22), [NEEDS_YOU[0], NEEDS_YOU[1], NEEDS_YOU[2], 255]);
+        assert_eq!(pixel(&working, size, 22, 22), [WORKING[0], WORKING[1], WORKING[2], 255]);
+        // On the ring, straight below the centre: between 22.08 + 7.04 and 22.08 + 9.28.
+        assert_eq!(pixel(&needs, size, 22, 30), [RING[0], RING[1], RING[2], 255]);
+        // The rest of the icon is untouched.
+        assert_eq!(pixel(&needs, size, 0, 0), [0, 0, 0, 0]);
+        assert_eq!(pixel(&needs, size, 10, 10), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_badge_is_painted_over_the_emblem_not_beside_it() {
+        let (size, base) = emblem(16);
+        let needs = badged(base, size, IconState::NeedsYou);
+        assert_eq!(needs.len(), base.len());
+        assert_ne!(needs, base);
+        assert_eq!(pixel(&needs, size, 2, 2), pixel(base, size, 2, 2));
+    }
+}
