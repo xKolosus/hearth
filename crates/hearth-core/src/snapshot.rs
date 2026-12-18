@@ -114,7 +114,7 @@ pub(crate) fn assemble(
 
     let claims = ledger.list_claims();
     let overlaps = detect_overlaps(&claims);
-    let build_lock = ledger.read_build_lock();
+    let build_lock = crate::serve::effective_build_lock(paths, ledger.read_build_lock());
     let ledger_runs = ledger.list_runs();
     let mut quota = ledger.read_cached_quota();
     if !quota.iter().any(|b| b.provider == Provider::Anthropic) {

@@ -169,12 +169,12 @@ pub fn scan_agy_sessions(
     let Ok(entries) = std::fs::read_dir(brain_dir) else {
         return Vec::new();
     };
-    let mut candidates: Vec<(std::time::SystemTime, String, PathBuf, PathBuf)> = Vec::new();
+    let mut candidates: Vec<(std::time::SystemTime, u64, String, PathBuf, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() {
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
             continue;
         }
+        let dir = entry.path();
         let Some(id) = dir.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
             continue;
         };
@@ -188,19 +188,26 @@ pub fn scan_agy_sessions(
         let Ok(meta) = std::fs::metadata(&transcript) else {
             continue;
         };
+        let file_len = meta.len();
         let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-        candidates.push((mtime, id, dir, transcript));
+        candidates.push((mtime, file_len, id, dir, transcript));
     }
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
-    candidates.truncate(80);
+    candidates.truncate(120);
 
     let workspaces = load_agy_history_workspaces(brain_dir);
     let mut sessions = Vec::new();
-    for (_, id, dir, transcript) in candidates {
+    for (mtime, file_len, id, dir, transcript) in candidates {
         let ws = workspaces.get(&id).map(|p| p.as_path());
-        if let Some(rec) =
-            parse_agy_transcript_with_workspace(&id, &dir, &transcript, ws, known_repos, now)
-        {
+        if let Some(rec) = parse_agy_transcript_with_meta(
+            &id,
+            &dir,
+            &transcript,
+            Some((file_len, mtime)),
+            ws,
+            known_repos,
+            now,
+        ) {
             sessions.push(rec);
         }
     }
@@ -215,7 +222,7 @@ pub fn parse_agy_transcript(
     known_repos: &[KnownRepo],
     now: DateTime<Utc>,
 ) -> Option<SessionRecord> {
-    parse_agy_transcript_with_workspace(id, conv_dir, transcript_path, None, known_repos, now)
+    parse_agy_transcript_with_meta(id, conv_dir, transcript_path, None, None, known_repos, now)
 }
 
 pub fn parse_agy_transcript_with_workspace(
@@ -226,6 +233,57 @@ pub fn parse_agy_transcript_with_workspace(
     known_repos: &[KnownRepo],
     now: DateTime<Utc>,
 ) -> Option<SessionRecord> {
+    parse_agy_transcript_with_meta(
+        id,
+        conv_dir,
+        transcript_path,
+        None,
+        workspace_hint,
+        known_repos,
+        now,
+    )
+}
+
+fn parse_agy_transcript_with_meta(
+    id: &str,
+    conv_dir: &Path,
+    transcript_path: &Path,
+    known_meta: Option<(u64, SystemTime)>,
+    workspace_hint: Option<&Path>,
+    known_repos: &[KnownRepo],
+    now: DateTime<Utc>,
+) -> Option<SessionRecord> {
+    // Fast path before File::open (P4): if stat metadata already matches cache, zero open/read!
+    if let Some((file_len, raw_mtime)) = known_meta {
+        if let Ok(guard) = agy_cache().lock() {
+            if let Some(hit) = guard.get(transcript_path) {
+                if hit.len == file_len && system_time_to_ns(hit.mtime) == system_time_to_ns(raw_mtime) {
+                    let mut rec = hit.record.clone();
+                    let age_secs = rec
+                        .updated_at
+                        .map(|t| (now - t).num_seconds().max(0))
+                        .unwrap_or(9999);
+                    rec.status = infer_agy_status(
+                        &hit.last_step_type,
+                        &hit.last_step_status,
+                        hit.last_planner_had_tools,
+                        hit.last_tool_name.as_deref(),
+                        age_secs,
+                    );
+                    if !rec.pending_questions.is_empty() {
+                        rec.status = SessionStatus::Waiting;
+                    }
+                    if rec.status.is_active() {
+                        if let Some(start) = hit.open_turn_start {
+                            rec.last_turn_secs = Some((now - start).num_milliseconds().max(0) as f64 / 1000.0);
+                        }
+                    }
+                    return Some(rec);
+                }
+            }
+        }
+    }
+
     let mut file = File::open(transcript_path).ok()?;
     let meta = file.metadata().ok();
     let file_len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
@@ -237,8 +295,9 @@ pub fn parse_agy_transcript_with_workspace(
         .and_then(|m| m.modified().ok())
         .map(DateTime::<Utc>::from);
 
-    // Fast path: if (file_len, mtime) are unchanged, reuse the parsed record and only
-    // refresh age-dependent live status + live elapsed timer (0 bytes read!).
+    // Fast path: if (file_len, mtime) are unchanged, reuse the parsed record (0 bytes read!).
+    // If the file grew, grab cached state to parse ONLY appended bytes (P5 + C2).
+    let mut incremental_base: Option<CachedAgy> = None;
     if let Ok(guard) = agy_cache().lock() {
         if let Some(hit) = guard.get(transcript_path) {
             if hit.len == file_len && system_time_to_ns(hit.mtime) == system_time_to_ns(raw_mtime) {
@@ -265,10 +324,32 @@ pub fn parse_agy_transcript_with_workspace(
                 }
                 return Some(rec);
             }
+            if hit.len > 0 && file_len > hit.len && !hit.record.id.is_empty() {
+                incremental_base = Some(hit.clone());
+            }
         }
     }
 
-    let lines_to_parse: Vec<String> = if file_len > 2 * 1024 * 1024 {
+    let mut parsed_len = file_len;
+    let lines_to_parse: Vec<String> = if let Some(ref base) = incremental_base {
+        if file.seek(SeekFrom::Start(base.len)).is_ok() {
+            let mut delta = Vec::new();
+            let _ = file.read_to_end(&mut delta);
+            let complete_end = delta
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            parsed_len = base.len + complete_end as u64;
+            String::from_utf8_lossy(&delta[..complete_end])
+                .lines()
+                .map(str::to_string)
+                .collect()
+        } else {
+            incremental_base = None;
+            Vec::new()
+        }
+    } else if file_len > 2 * 1024 * 1024 {
         let mut head = vec![0u8; 32 * 1024];
         let n_head = file.read(&mut head).unwrap_or(0);
         head.truncate(n_head);
@@ -292,36 +373,97 @@ pub fn parse_agy_transcript_with_workspace(
             .collect()
     };
 
-    let mut started_at: Option<DateTime<Utc>> = None;
-    let mut updated_at: Option<DateTime<Utc>> = None;
-    let mut model = String::new();
-    let mut first_user_text: Option<String> = None;
-    let mut first_system_title: Option<String> = None;
-    let mut first_assistant_title: Option<String> = None;
-    let mut saw_user_input = false;
-    let mut saw_system_message = false;
-    let mut last_role = String::from("assistant");
-    let mut last_message = String::new();
-    let mut recent: Vec<MessagePreview> = Vec::new();
-    let mut tokens = TokenUsage::default();
-    let mut images: Vec<PathBuf> = Vec::new();
+    let (
+        mut started_at,
+        mut updated_at,
+        mut model,
+        mut first_user_text,
+        mut first_system_title,
+        mut first_assistant_title,
+        mut saw_user_input,
+        mut saw_system_message,
+        mut last_role,
+        mut last_message,
+        mut recent,
+        mut tokens,
+        mut images,
+        mut pending_questions,
+        mut parent_session_id,
+        mut turn_start,
+        mut active_secs,
+        mut last_turn_secs,
+        mut turn_count,
+        mut last_step_type,
+        mut last_step_status,
+        mut last_tool_name,
+        mut last_planner_had_tools,
+        mut saw_image_gen,
+        prev_repo,
+        prev_cwd,
+    ) = if let Some(base) = incremental_base {
+        let r = base.record;
+        let existing_title = (!r.title.is_empty() && r.title != "(untitled)").then_some(r.title);
+        let had_nb = r.model.contains("Nano Banana");
+        (
+            r.started_at,
+            r.updated_at,
+            r.model,
+            if !r.is_subagent { existing_title.clone() } else { None },
+            if r.is_subagent { existing_title } else { None },
+            None,
+            !r.is_subagent,
+            r.is_subagent,
+            r.last_role,
+            r.last_message,
+            r.recent_messages,
+            r.tokens,
+            r.images,
+            r.pending_questions,
+            r.parent_session_id,
+            base.open_turn_start,
+            r.active_secs,
+            r.last_turn_secs,
+            r.turn_count,
+            base.last_step_type,
+            base.last_step_status,
+            base.last_tool_name,
+            base.last_planner_had_tools,
+            had_nb,
+            Some(r.repo),
+            r.cwd,
+        )
+    } else {
+        (
+            None,
+            None,
+            String::new(),
+            None,
+            None,
+            None,
+            false,
+            false,
+            String::from("assistant"),
+            String::new(),
+            Vec::new(),
+            TokenUsage::default(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            0.0_f64,
+            None,
+            0usize,
+            String::new(),
+            String::new(),
+            None,
+            false,
+            false,
+            None,
+            None,
+        )
+    };
     let mut hint_buf = String::new();
     let mut path_hints = String::new();
-    let mut pending_questions: Vec<QuestionPrompt> = Vec::new();
-    let mut parent_session_id: Option<String> = None;
-
-    // Turn timing tracking
-    let mut turn_start: Option<DateTime<Utc>> = None;
-    let mut active_secs = 0.0_f64;
-    let mut last_turn_secs: Option<f64> = None;
-    let mut turn_count = 0usize;
-
-    // Live state tracking from the last seen step
-    let mut last_step_type = String::new();
-    let mut last_step_status = String::new();
-    let mut last_tool_name: Option<String> = None;
-    let mut last_planner_had_tools = false;
-    let mut saw_image_gen = false;
 
     for line in lines_to_parse {
         if line == "__HEARTH_GAP__" {
@@ -615,9 +757,12 @@ pub fn parse_agy_transcript_with_workspace(
     } else {
         format!("{path_hints} {hint_buf}")
     };
-    let repo = resolve_repo_name(workspace_hint, Some(&combined_hints), known_repos);
+    let repo = prev_repo
+        .filter(|r| !r.is_empty() && r != "unassigned")
+        .unwrap_or_else(|| resolve_repo_name(workspace_hint, Some(&combined_hints), known_repos));
     let cwd = workspace_hint
         .map(Path::to_path_buf)
+        .or(prev_cwd)
         .or_else(|| {
             known_repos
                 .iter()
@@ -654,13 +799,19 @@ pub fn parse_agy_transcript_with_workspace(
     };
 
     if let Ok(mut guard) = agy_cache().lock() {
-        if guard.len() > 256 {
-            guard.clear();
+        // Bounded eviction (P3): drop oldest 25% by mtime instead of wiping the entire cache.
+        if guard.len() >= 512 && !guard.contains_key(transcript_path) {
+            let mut by_age: Vec<(PathBuf, SystemTime)> =
+                guard.iter().map(|(k, v)| (k.clone(), v.mtime)).collect();
+            by_age.sort_by_key(|(_, m)| *m);
+            for (old_k, _) in by_age.into_iter().take(128) {
+                guard.remove(&old_k);
+            }
         }
         guard.insert(
             transcript_path.to_path_buf(),
             CachedAgy {
-                len: file_len,
+                len: parsed_len,
                 mtime: raw_mtime,
                 record: record.clone(),
                 last_step_type,
@@ -846,20 +997,67 @@ pub fn parse_agy_usage_json(raw: &str) -> Result<Vec<QuotaBucket>, String> {
     Ok(out)
 }
 
-/// Invoke `agy.exe usage --json` and return parsed quota buckets.
+/// Invoke `agy.exe usage --json` with a 15s timeout (C11) and return parsed quota buckets.
 pub fn fetch_agy_usage() -> Result<Vec<QuotaBucket>, String> {
-    let bin = if cfg!(windows) { "agy.exe" } else { "agy" };
-    let mut cmd = Command::new(bin);
-    cmd.args(["usage", "--json"]);
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let bin = crate::config::resolve_binary("agy")
+        .unwrap_or_else(|| if cfg!(windows) { "agy.exe".into() } else { "agy".into() });
+    let mut cmd = Command::new(&bin);
+    cmd.args(["usage", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     hide_console_window(&mut cmd);
-    let output = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("failed to run {bin} usage --json: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("{bin} usage exited {}: {}", output.status, stderr.trim()));
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stdout_pipe.take() {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr_pipe.take() {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{bin} usage --json timed out after 15s"));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("failed waiting on {bin} usage: {e}"));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        return Err(format!("{bin} usage exited {}: {}", status, stderr.trim()));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     parse_agy_usage_json(&stdout)
 }
 

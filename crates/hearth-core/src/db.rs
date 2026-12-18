@@ -661,7 +661,7 @@ impl HearthDb {
         let ledger = Ledger::new(paths.clone());
         let claims = ledger.list_claims();
         let overlaps = detect_overlaps(&claims);
-        let build_lock = ledger.read_build_lock();
+        let build_lock = crate::serve::effective_build_lock(paths, ledger.read_build_lock());
         let ledger_runs = ledger.list_runs();
 
         for c in &claims {

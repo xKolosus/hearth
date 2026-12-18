@@ -87,6 +87,10 @@ impl AgyModelList {
             _ => None,
         }
     }
+
+    pub fn is_loading(&self) -> bool {
+        matches!(self.state, State::Loading(_))
+    }
 }
 
 #[cfg(test)]

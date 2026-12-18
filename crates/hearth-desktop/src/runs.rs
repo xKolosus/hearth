@@ -47,6 +47,7 @@ pub enum StopRequest {
 #[derive(Debug, Clone)]
 pub struct ActiveRun {
     pub provider: Provider,
+    pub model: Option<String>,
     pub repo: String,
     pub session_id: Option<String>,
     pub kind: RunKind,
@@ -58,11 +59,29 @@ pub struct ActiveRun {
 }
 
 impl ActiveRun {
-    pub fn new(provider: Provider, repo: String, session_id: Option<String>, control: RunControl) -> Self {
+    #[cfg(test)]
+    pub fn new(
+        provider: Provider,
+        repo: String,
+        session_id: Option<String>,
+        control: RunControl,
+    ) -> Self {
+        Self::with_model(provider, None, repo, session_id, control)
+    }
+
+    pub fn with_model(
+        provider: Provider,
+        model: Option<String>,
+        repo: String,
+        session_id: Option<String>,
+        control: RunControl,
+    ) -> Self {
         let session_id = session_id.filter(|sid| !sid.is_empty());
+        let model = model.filter(|m| !m.trim().is_empty());
         let kind = if session_id.is_some() { RunKind::Reply } else { RunKind::NewSession };
         ActiveRun {
             provider,
+            model,
             repo,
             session_id,
             kind,
@@ -83,9 +102,21 @@ impl ActiveRun {
             }
             RunEvent::Status(status) => self.status = status.clone(),
             RunEvent::SessionKnown(sid) => self.session_id = Some(sid.clone()),
+            RunEvent::Model(m) => {
+                if !m.trim().is_empty() {
+                    self.model = Some(m.clone());
+                }
+            }
             RunEvent::Tool(name) => self.last_tool = Some(name.clone()),
             RunEvent::Delta(chunk) => self.push_text(chunk),
             RunEvent::Finished { .. } | RunEvent::Failed(_) => {}
+        }
+    }
+
+    fn display_actor(&self) -> String {
+        match self.model.as_deref().filter(|m| !m.trim().is_empty()) {
+            Some(m) => hearth_core::normalize_model_name(m),
+            None => self.provider.short().to_string(),
         }
     }
 
@@ -114,13 +145,13 @@ impl ActiveRun {
 
     /// The status bar's line for this run.
     pub fn banner_text(&self) -> String {
+        let actor = self.display_actor();
         if self.is_stopping() {
-            return format!("Stopping {} ({})…", self.provider.cli_name(), self.repo);
+            return format!("Stopping {actor} ({})…", self.repo);
         }
         let tool_part = self.last_tool.as_deref().map(|t| format!(" · tool:{t}")).unwrap_or_default();
         format!(
-            "Running {} ({}) · {}{tool_part}",
-            self.provider.cli_name(),
+            "Running {actor} ({}) · {}{tool_part}",
             self.repo,
             format_duration(self.started_at.elapsed().as_secs_f64())
         )
@@ -128,15 +159,15 @@ impl ActiveRun {
 
     /// The Focus view's live strip line for this run.
     pub fn strip_text(&self) -> String {
-        let who = format!("{} ({})", self.provider.short(), self.repo);
+        let who = format!("{} ({})", self.display_actor(), self.repo);
         if self.is_stopping() {
             return format!("{who} is stopping…");
         }
         let action = match (&self.status, &self.last_tool) {
             (SessionStatus::ToolUse(t), _) | (_, Some(t)) if !t.is_empty() => format!("running {t}"),
-            _ => "forging a reply".to_string(),
+            _ => "working".to_string(),
         };
-        format!("{who} is {action} · {}", format_duration(self.started_at.elapsed().as_secs_f64()))
+        format!("{who} · {action} · {}", format_duration(self.started_at.elapsed().as_secs_f64()))
     }
 
     /// The sidebar's badge for a session with this run.

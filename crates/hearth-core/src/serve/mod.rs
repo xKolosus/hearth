@@ -26,7 +26,7 @@ mod service_tests;
 pub use build_lock::{lock_line, remove_if_slot, slot_marker, try_take, Taken};
 pub use client::{hearth_exe, Client};
 pub use endpoint::{endpoint_path, Endpoint};
-pub use external_lock::{parse_lock_line, LockFile, LockSource};
+pub use external_lock::{effective_build_lock, parse_lock_line, LockFile, LockSource};
 pub use job_tree::{slot_job_name, JobTrees, SystemJobTrees, TreeEnd};
 pub use protocol::{Envelope, HoldAge, Request, Response, SlotAsk, SlotView, StatusView};
 pub use scan::{lock_state, LockState, Published, ScanBoard, MAX_WAIT};

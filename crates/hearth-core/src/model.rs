@@ -584,9 +584,13 @@ pub fn extract_png_paths(text: &str) -> Vec<PathBuf> {
                 .filter_map(|ext| low.find(ext).map(|pos| pos + ext.len()))
                 .min();
             if let Some(end) = hit {
-                let pb = PathBuf::from(&candidate[..end]);
-                if !found.contains(&pb) {
-                    found.push(pb);
+                let slice = &candidate[..end];
+                // Skip code format-string templates or globs like `shot_{i:02}.png` or `*.png`.
+                if !slice.contains(['{', '}', '*', '?']) {
+                    let pb = PathBuf::from(slice);
+                    if !found.contains(&pb) {
+                        found.push(pb);
+                    }
                 }
             }
             i = j;

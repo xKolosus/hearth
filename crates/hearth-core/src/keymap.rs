@@ -75,7 +75,7 @@ pub const KEYMAP: &[Binding] = &[
     b(C::TargetAgy, "3", "Send to: Antigravity", Everywhere),
     b(C::StopRun, "ctrl+shift+x", "Stop the running turn", Desktop),
     b(C::NewWorktree, "ctrl+shift+n", "New session in its own worktree", Desktop),
-    b(C::ShowDiff, "d", "Show the session's changes", Everywhere),
+    b(C::ShowDiff, "d", "Show diff / session changes", Everywhere),
 ];
 
 /// The command bound to `key` for a front end, if any.

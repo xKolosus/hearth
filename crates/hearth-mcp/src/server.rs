@@ -673,10 +673,10 @@ fn tool_claims(paths: &HearthPaths, args: &Map<String, Value>) -> Value {
 
 fn tool_lock_status(paths: &HearthPaths) -> Value {
     let ledger = Ledger::new(paths.clone());
-    match ledger.read_build_lock() {
+    match hearth_core::serve::effective_build_lock(paths, ledger.read_build_lock()) {
         None => tool_result("Build lock is FREE.", false),
         Some(lock) => {
-            let prov = lock.provider.map(|p| p.short()).unwrap_or("NONE");
+            let prov = lock.provider.map(|p| p.short()).unwrap_or("MACHINE");
             tool_result(
                 format!(
                     "Build lock is HELD by {} ({}) | repo: {} | command: '{}' | pid: {} | acquired: {}",
@@ -721,6 +721,17 @@ fn tool_lock_acquire(paths: &HearthPaths, args: &Map<String, Value>) -> Value {
         },
         Some(_) => return tool_result("Argument 'pid' must be an integer.", true),
     };
+
+    // Refuse acquiring Hearth's legacy lock if the real machine build.lock is held.
+    if let Some(ext) = hearth_core::serve::effective_build_lock(paths, None) {
+        return tool_result(
+            format!(
+                "Build lock CONFLICT: machine build.lock is held by {} on {} ('{}'). Queue heavy work via hearth_request_slot instead.",
+                ext.holder, ext.repo, ext.command
+            ),
+            true,
+        );
+    }
 
     let ledger = Ledger::new(paths.clone());
     match ledger.acquire_build_lock(&holder, provider, repo, command, pid) {

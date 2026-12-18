@@ -3,7 +3,7 @@ use crate::os::{lock_path_for, random_token, FileLock};
 use crate::paths::HearthPaths;
 use chrono::Utc;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::Path;
 
 /// Persistent Hearth state stored under `~/.hearth/`:
@@ -43,12 +43,32 @@ impl Ledger {
     }
 
     pub fn list_runs(&self) -> Vec<LedgerRun> {
+        use std::io::{Read, Seek, SeekFrom};
+
         let path = self.paths.runs_ledger_path();
-        let Ok(file) = fs::File::open(path) else {
+        let Ok(mut file) = fs::File::open(path) else {
             return Vec::new();
         };
+        // Tail-read at most 512 KB (P6) so a long-lived runs.jsonl never slows down startup or scans.
+        const MAX_TAIL_BYTES: u64 = 512 * 1024;
+        const MAX_RUNS: usize = 200;
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let skip_first_partial = if len > MAX_TAIL_BYTES {
+            let _ = file.seek(SeekFrom::Start(len - MAX_TAIL_BYTES));
+            true
+        } else {
+            false
+        };
+        let mut raw = String::new();
+        if file.read_to_string(&mut raw).is_err() {
+            return Vec::new();
+        }
+        let mut lines = raw.lines();
+        if skip_first_partial {
+            let _ = lines.next();
+        }
         let mut out = Vec::new();
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
+        for line in lines {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -58,6 +78,7 @@ impl Ledger {
             }
         }
         out.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        out.truncate(MAX_RUNS);
         out
     }
 

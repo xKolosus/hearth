@@ -49,6 +49,10 @@ impl PrWatch {
     pub fn badges(&self) -> PrBadges {
         PrBadges::from_prs(self.schedule.prs())
     }
+
+    pub fn is_busy(&self) -> bool {
+        self.worker.is_busy()
+    }
 }
 
 #[cfg(test)]

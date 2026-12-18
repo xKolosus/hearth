@@ -28,10 +28,9 @@ pub struct ParsedMessage {
 pub fn parse_rich_message(raw: &str) -> ParsedMessage {
     let mut out = ParsedMessage::default();
 
-    // 1. Collect image paths referenced anywhere in the message (only existing files on disk
-    // or valid image extensions — UI checks cache/existence safely).
+    // 1. Collect image paths referenced anywhere in the message (local safe paths only — S1).
     for p in extract_png_paths(raw) {
-        if !out.images.contains(&p) {
+        if is_safe_local_path(&p) && !out.images.contains(&p) {
             out.images.push(p);
         }
     }
@@ -227,6 +226,28 @@ fn is_image_path(path: &PathBuf) -> bool {
         })
 }
 
+/// Rejects UNC / network paths (`\\host\share`, `//host/share`, `\\?\...`) so transcript text
+/// can never trigger automatic SMB authentication or NTLM credential leaks (S1).
+pub fn is_safe_local_path(path: &std::path::Path) -> bool {
+    let raw = path.to_string_lossy();
+    if raw.is_empty() {
+        return false;
+    }
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let b = raw.as_bytes();
+        // On Windows require an explicit drive-letter path (`C:\...` or `C:/...`).
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+    }
+    #[cfg(not(windows))]
+    {
+        raw.starts_with('/')
+    }
+}
+
 pub fn parse_file_uri(uri: &str) -> Option<(PathBuf, Option<u32>)> {
     let trimmed = uri.trim();
     let rest = trimmed.strip_prefix("file://")?;
@@ -243,8 +264,26 @@ pub fn parse_file_uri(uri: &str) -> Option<(PathBuf, Option<u32>)> {
         digits.parse::<u32>().ok()
     });
     let decoded = percent_decode(raw_path);
-    // Normalize `///D:/code/file` or `/D:/code/file` -> `D:\code\file` on Windows
-    let stripped = decoded.trim_start_matches('/');
+    // Reject UNC / remote host forms (`file:////host/share`, `file://host/share`, `file:///\\host\share`) (S1).
+    if decoded.starts_with("//") || decoded.starts_with("\\\\") || decoded.contains("\\\\") {
+        return None;
+    }
+    // `file://host/share` (non-empty authority that isn't `localhost` and doesn't start with `/`)
+    let local_part = if let Some(after_slash) = decoded.strip_prefix('/') {
+        after_slash
+    } else if let Some(after_lh) = decoded
+        .strip_prefix("localhost/")
+        .or_else(|| decoded.strip_prefix("LOCALHOST/"))
+    {
+        after_lh
+    } else {
+        // Non-empty remote host in `file://<host>/...` — reject!
+        return None;
+    };
+    let stripped = local_part.trim_start_matches('/');
+    if stripped.starts_with("\\\\") || stripped.starts_with("//") || stripped.starts_with('?') {
+        return None;
+    }
     let normalized = if stripped.len() >= 2
         && stripped.as_bytes()[0].is_ascii_alphabetic()
         && stripped.as_bytes()[1] == b':'
@@ -254,15 +293,20 @@ pub fn parse_file_uri(uri: &str) -> Option<(PathBuf, Option<u32>)> {
         } else {
             stripped.to_string()
         }
-    } else if decoded.starts_with('/') {
-        decoded
+    } else if cfg!(windows) {
+        // On Windows, reject non-drive paths from file:// URIs to avoid relative/UNC ambiguity.
+        return None;
     } else {
-        stripped.to_string()
+        format!("/{stripped}")
     };
     if normalized.is_empty() {
         return None;
     }
-    Some((PathBuf::from(normalized), line))
+    let pb = PathBuf::from(normalized);
+    if !is_safe_local_path(&pb) {
+        return None;
+    }
+    Some((pb, line))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -324,5 +368,16 @@ mod tests {
             .images
             .iter()
             .any(|p| p.to_string_lossy().ends_with("hearth-focus.png")));
+    }
+
+    #[test]
+    fn rejects_unc_and_remote_host_file_uris() {
+        assert_eq!(parse_file_uri("file:////attacker.example/share/leak.png"), None);
+        assert_eq!(parse_file_uri("file://attacker.example/share/leak.png"), None);
+        assert_eq!(parse_file_uri("file:///\\\\attacker\\share\\leak.png"), None);
+        assert!(!is_safe_local_path(std::path::Path::new(r"\\attacker\share\leak.png")));
+        assert!(!is_safe_local_path(std::path::Path::new("//attacker/share/leak.png")));
+        assert!(!is_safe_local_path(std::path::Path::new(r"\\?\C:\Users\x.png")));
+        assert!(parse_file_uri("file:///D:/code/hearth/README.md#L10").is_some());
     }
 }

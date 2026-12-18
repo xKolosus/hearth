@@ -49,6 +49,10 @@ pub(crate) fn seed_claude_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
         if entry.record.provider != Provider::Anthropic {
             continue;
         }
+        // Self-heal stale `<synthetic>` model rows from older builds by forcing one re-parse.
+        if entry.record.model.trim().starts_with('<') {
+            continue;
+        }
         if guard.contains_key(path) {
             continue;
         }
@@ -106,12 +110,13 @@ pub fn scan_claude_sessions(
     let Ok(project_dirs) = std::fs::read_dir(projects_dir) else {
         return Vec::new();
     };
-    let mut candidates: Vec<(std::time::SystemTime, String, PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut primary: Vec<(std::time::SystemTime, u64, String, PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut subagents: Vec<(std::time::SystemTime, u64, String, PathBuf, Option<PathBuf>)> = Vec::new();
     for entry in project_dirs.flatten() {
-        let pdir = entry.path();
-        if !pdir.is_dir() {
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
             continue;
         }
+        let pdir = entry.path();
         let encoded_name = pdir
             .file_name()
             .and_then(|n| n.to_str())
@@ -123,32 +128,40 @@ pub fn scan_claude_sessions(
             continue;
         };
         for f in files.flatten() {
-            let path = f.path();
-            if !path.is_file() {
+            if !f.file_type().is_ok_and(|ft| ft.is_file()) {
                 continue;
             }
+            let path = f.path();
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
                 continue;
             };
-            let mtime = f
-                .metadata()
-                .ok()
+            let meta = f.metadata().ok();
+            let file_len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let mtime = meta
+                .as_ref()
                 .and_then(|m| m.modified().ok())
                 .unwrap_or(std::time::UNIX_EPOCH);
-            candidates.push((mtime, stem, path, fallback_cwd.clone()));
+            if stem.starts_with("agent-") {
+                subagents.push((mtime, file_len, stem, path, fallback_cwd.clone()));
+            } else {
+                primary.push((mtime, file_len, stem, path, fallback_cwd.clone()));
+            }
         }
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
-    candidates.truncate(80);
+    primary.sort_by(|a, b| b.0.cmp(&a.0));
+    primary.truncate(120);
+    subagents.sort_by(|a, b| b.0.cmp(&a.0));
+    subagents.truncate(40);
 
     let mut sessions = Vec::new();
-    for (_, stem, path, fallback_cwd) in candidates {
-        if let Some(rec) = parse_claude_jsonl(
+    for (mtime, file_len, stem, path, fallback_cwd) in primary.into_iter().chain(subagents) {
+        if let Some(rec) = parse_claude_jsonl_with_meta(
             &stem,
             &path,
+            Some((file_len, mtime)),
             fallback_cwd.as_deref(),
             known_repos,
             now,
@@ -167,6 +180,47 @@ pub fn parse_claude_jsonl(
     known_repos: &[KnownRepo],
     now: DateTime<Utc>,
 ) -> Option<SessionRecord> {
+    parse_claude_jsonl_with_meta(fallback_id, path, None, fallback_cwd, known_repos, now)
+}
+
+fn parse_claude_jsonl_with_meta(
+    fallback_id: &str,
+    path: &Path,
+    known_meta: Option<(u64, SystemTime)>,
+    fallback_cwd: Option<&Path>,
+    known_repos: &[KnownRepo],
+    now: DateTime<Utc>,
+) -> Option<SessionRecord> {
+    // Fast path before opening the file (P4): if directory metadata already matches the cache, 0 syscalls!
+    if let Some((file_len, raw_mtime)) = known_meta {
+        if let Ok(guard) = claude_cache().lock() {
+            if let Some(hit) = guard.get(path) {
+                if hit.len == file_len && system_time_to_ns(hit.mtime) == system_time_to_ns(raw_mtime) {
+                    let mut rec = hit.record.clone();
+                    let age_secs = rec
+                        .updated_at
+                        .map(|t| (now - t).num_seconds().max(0))
+                        .unwrap_or(9999);
+                    rec.status = infer_claude_status(
+                        &hit.last_entry_type,
+                        hit.last_stop_reason.as_deref(),
+                        hit.last_tool_name.as_deref(),
+                        age_secs,
+                    );
+                    if !rec.pending_questions.is_empty() {
+                        rec.status = SessionStatus::Waiting;
+                    }
+                    if rec.status.is_active() {
+                        if let Some(start) = hit.open_turn_start {
+                            rec.last_turn_secs = Some((now - start).num_milliseconds().max(0) as f64 / 1000.0);
+                        }
+                    }
+                    return Some(rec);
+                }
+            }
+        }
+    }
+
     let mut file = File::open(path).ok()?;
     let meta = file.metadata().ok();
     let file_len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
@@ -178,7 +232,9 @@ pub fn parse_claude_jsonl(
         .and_then(|m| m.modified().ok())
         .map(DateTime::<Utc>::from);
 
-    // Fast path: reuse parsed record when (len, mtime) are unchanged (0 bytes read!).
+    // Fast path: reuse parsed record when (len, mtime) are unchanged (0 bytes read!), or
+    // grab a cached snapshot to parse ONLY appended bytes when the file grew (P5 + C2).
+    let mut incremental_base: Option<CachedClaude> = None;
     if let Ok(guard) = claude_cache().lock() {
         if let Some(hit) = guard.get(path) {
             if hit.len == file_len && system_time_to_ns(hit.mtime) == system_time_to_ns(raw_mtime) {
@@ -204,12 +260,34 @@ pub fn parse_claude_jsonl(
                 }
                 return Some(rec);
             }
+            if hit.len > 0 && file_len > hit.len && !hit.record.id.is_empty() {
+                incremental_base = Some(hit.clone());
+            }
         }
     }
 
-    // For large (>2 MB) historical transcripts, read head (32 KB) + tail (512 KB)
-    // with an explicit gap marker so we never measure a single turn across the gap.
-    let lines_to_parse: Vec<String> = if file_len > 2 * 1024 * 1024 {
+    // Read only appended bytes on growth (O(delta) live tracking + exact running totals past 2 MB).
+    let mut parsed_len = file_len;
+    let lines_to_parse: Vec<String> = if let Some(ref base) = incremental_base {
+        if file.seek(SeekFrom::Start(base.len)).is_ok() {
+            let mut delta = Vec::new();
+            let _ = file.read_to_end(&mut delta);
+            // Only consume up to the last newline so a half-flushed JSONL line waits for the next pass.
+            let complete_end = delta
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            parsed_len = base.len + complete_end as u64;
+            String::from_utf8_lossy(&delta[..complete_end])
+                .lines()
+                .map(str::to_string)
+                .collect()
+        } else {
+            incremental_base = None;
+            Vec::new()
+        }
+    } else if file_len > 2 * 1024 * 1024 {
         let mut head = vec![0u8; 32 * 1024];
         let n_head = file.read(&mut head).unwrap_or(0);
         head.truncate(n_head);
@@ -234,31 +312,86 @@ pub fn parse_claude_jsonl(
             .collect()
     };
 
-    let mut session_id = fallback_id.to_string();
-    let mut cwd: Option<PathBuf> = fallback_cwd.map(|p| p.to_path_buf());
-    let mut branch: Option<String> = None;
-    let mut model = String::new();
-    let mut summary_title: Option<String> = None;
-    let mut first_user_text: Option<String> = None;
-    let mut last_role = String::from("assistant");
-    let mut last_message = String::new();
-    let mut recent: Vec<MessagePreview> = Vec::new();
-    let mut tokens = TokenUsage::default();
-    let mut images: Vec<PathBuf> = Vec::new();
+    let (
+        mut session_id,
+        mut cwd,
+        mut branch,
+        mut model,
+        mut summary_title,
+        mut first_user_text,
+        mut last_role,
+        mut last_message,
+        mut recent,
+        mut tokens,
+        mut images,
+        mut started_at,
+        mut updated_at,
+        mut turn_start,
+        mut active_secs,
+        mut last_turn_secs,
+        mut turn_count,
+        mut last_entry_type,
+        mut last_stop_reason,
+        mut last_tool_name,
+        mut saw_any_message,
+        mut pending_questions,
+        prev_repo,
+    ) = if let Some(base) = incremental_base {
+        let r = base.record;
+        let existing_title = (!r.title.is_empty() && r.title != "(untitled)").then_some(r.title);
+        (
+            r.id,
+            r.cwd,
+            r.branch,
+            r.model,
+            existing_title,
+            None,
+            r.last_role,
+            r.last_message,
+            r.recent_messages,
+            r.tokens,
+            r.images,
+            r.started_at,
+            r.updated_at,
+            base.open_turn_start,
+            r.active_secs,
+            r.last_turn_secs,
+            r.turn_count,
+            base.last_entry_type,
+            base.last_stop_reason,
+            base.last_tool_name,
+            true,
+            r.pending_questions,
+            Some(r.repo),
+        )
+    } else {
+        (
+            fallback_id.to_string(),
+            fallback_cwd.map(|p| p.to_path_buf()),
+            None,
+            String::new(),
+            None,
+            None,
+            String::from("assistant"),
+            String::new(),
+            Vec::new(),
+            TokenUsage::default(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            0.0_f64,
+            None,
+            0usize,
+            String::new(),
+            None,
+            None,
+            false,
+            Vec::new(),
+            None,
+        )
+    };
     let mut hint_buf = String::new();
-
-    let mut started_at: Option<DateTime<Utc>> = None;
-    let mut updated_at: Option<DateTime<Utc>> = None;
-    let mut turn_start: Option<DateTime<Utc>> = None;
-    let mut active_secs = 0.0_f64;
-    let mut last_turn_secs: Option<f64> = None;
-    let mut turn_count = 0usize;
-
-    let mut last_entry_type = String::new();
-    let mut last_stop_reason: Option<String> = None;
-    let mut last_tool_name: Option<String> = None;
-    let mut saw_any_message = false;
-    let mut pending_questions: Vec<QuestionPrompt> = Vec::new();
 
     for line in lines_to_parse {
         if line == "__HEARTH_GAP__" {
@@ -367,8 +500,10 @@ pub fn parse_claude_jsonl(
             }
         } else if etype == "assistant" {
             if let Some(m) = msg.and_then(|m| m.get("model")).and_then(|x| x.as_str()) {
-                if !m.is_empty() {
-                    model = normalize_model_name(m);
+                let trimmed = m.trim();
+                // Ignore synthetic system entries like `<synthetic>` so real model names stay intact.
+                if !trimmed.is_empty() && !trimmed.starts_with('<') {
+                    model = normalize_model_name(trimmed);
                 }
             }
             if let Some(u) = msg.and_then(|m| m.get("usage")) {
@@ -495,7 +630,9 @@ pub fn parse_claude_jsonl(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "(untitled)".to_string());
 
-    let repo = resolve_repo_name(cwd.as_deref(), Some(&hint_buf), known_repos);
+    let repo = prev_repo
+        .filter(|r| !r.is_empty() && r != "unassigned")
+        .unwrap_or_else(|| resolve_repo_name(cwd.as_deref(), Some(&hint_buf), known_repos));
 
     let is_subagent = fallback_id.starts_with("agent-");
     let record = SessionRecord {
@@ -527,13 +664,19 @@ pub fn parse_claude_jsonl(
     };
 
     if let Ok(mut guard) = claude_cache().lock() {
-        if guard.len() > 256 {
-            guard.clear();
+        // Bounded eviction (P3): drop oldest 25% by mtime instead of wiping the entire cache.
+        if guard.len() >= 512 && !guard.contains_key(path) {
+            let mut by_age: Vec<(PathBuf, SystemTime)> =
+                guard.iter().map(|(k, v)| (k.clone(), v.mtime)).collect();
+            by_age.sort_by_key(|(_, m)| *m);
+            for (old_k, _) in by_age.into_iter().take(128) {
+                guard.remove(&old_k);
+            }
         }
         guard.insert(
             path.to_path_buf(),
             CachedClaude {
-                len: file_len,
+                len: parsed_len,
                 mtime: raw_mtime,
                 record: record.clone(),
                 last_entry_type,
@@ -811,12 +954,12 @@ pub fn compute_claude_usage_buckets(
             provider: Provider::Anthropic,
             group: "Claude Models".to_string(),
             id: "claude-5h".to_string(),
-            name: "Claude 5h Rolling Window".to_string(),
+            name: "Claude 5h Est.".to_string(),
             window: "5h".to_string(),
             remaining_fraction: rem_5h,
             reset_time: earliest_5h.map(|t| t + Duration::hours(5)),
             description: Some(format!(
-                "{} tok · {} sess · {}% cache",
+                "{} tok · {} sess · {}% cache (est.)",
                 format_tokens(tok_5h.total()),
                 sess_5h,
                 cache_pct
@@ -826,12 +969,12 @@ pub fn compute_claude_usage_buckets(
             provider: Provider::Anthropic,
             group: "Claude Models".to_string(),
             id: "claude-weekly".to_string(),
-            name: "Claude 7d Rolling Window".to_string(),
+            name: "Claude 7d Est.".to_string(),
             window: "weekly".to_string(),
             remaining_fraction: rem_7d,
-            reset_time: Some(now + Duration::days(7)),
+            reset_time: None,
             description: Some(format!(
-                "{} tok · {} sess",
+                "{} tok · {} sess (est.)",
                 format_tokens(tok_7d.total()),
                 sess_7d
             )),

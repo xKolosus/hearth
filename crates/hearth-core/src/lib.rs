@@ -1,3 +1,4 @@
+pub mod acp;
 pub mod agy;
 pub mod anvil;
 pub mod claude;

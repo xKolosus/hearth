@@ -393,12 +393,23 @@ fn check_agy_mcp_registered(_agy_bin: &str) -> bool {
         return false;
     };
     let candidates = [
+        home.join(".gemini").join("config").join("mcp_config.json"),
         home.join(".gemini").join("antigravity-cli").join("mcp_config.json"),
         home.join(".gemini").join("antigravity").join("mcp_config.json"),
     ];
     for p in candidates {
         if let Ok(raw) = fs::read_to_string(&p) {
-            if raw.contains("\"hearth\"") && raw.contains("hearth-mcp") {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(entry) = val.pointer("/mcpServers/hearth") {
+                    let disabled = entry
+                        .get("disabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if !disabled {
+                        return true;
+                    }
+                }
+            } else if raw.contains("\"hearth\"") && raw.contains("hearth-mcp") {
                 return true;
             }
         }

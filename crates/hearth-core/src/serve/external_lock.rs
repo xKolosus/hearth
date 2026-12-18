@@ -3,6 +3,7 @@
 //! `build_lock`) when that slot ends without clearing it.
 
 use crate::anvil::{JobKind, SlotId, SlotRequest, Weight};
+use crate::model::BuildLock;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use std::path::PathBuf;
 
@@ -64,6 +65,34 @@ pub fn parse_lock_line(line: &str) -> (SlotRequest, Option<DateTime<Utc>>) {
         expected_secs: cap_minutes.map(|m| m * 60),
     };
     (req, since)
+}
+
+/// Reads the real machine build lock (`AnvilSettings::external_lock`, e.g. `D:\tools\parrots\build.lock`)
+/// when configured and held, otherwise falls back to Hearth's legacy `build-lock.json` lock.
+pub fn effective_build_lock(
+    paths: &crate::paths::HearthPaths,
+    fallback: Option<BuildLock>,
+) -> Option<BuildLock> {
+    if let Some(lock_path) = super::settings::AnvilSettings::load(paths).external_lock {
+        if let Some(raw) = LockFile(lock_path).read() {
+            if let Some(first) = raw.lines().next().map(str::trim).filter(|l| !l.is_empty()) {
+                let (req, since) = parse_lock_line(first);
+                return Some(BuildLock {
+                    holder: req.holder,
+                    provider: None,
+                    repo: req.repo,
+                    command: if req.command.is_empty() {
+                        first.to_string()
+                    } else {
+                        req.command
+                    },
+                    acquired_at: since.unwrap_or_else(Utc::now),
+                    pid: 0,
+                });
+            }
+        }
+    }
+    fallback
 }
 
 #[cfg(test)]

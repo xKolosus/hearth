@@ -21,6 +21,7 @@ mod run_choices;
 mod run_menus;
 mod run_picker;
 mod runs;
+mod serve_follow;
 mod stop_key;
 mod theme;
 mod ui;
@@ -30,6 +31,7 @@ use crate::command_dispatch::{confirm_prompt, Typed, TypedKeys};
 use crate::diff_key::ACTION_SHOW_DIFF;
 use crate::diff_panel::DiffPanel;
 use crate::diff_view::DiffTarget;
+use crate::format::is_safe_local_path;
 use crate::palette::{CommandPalette, Outcome};
 use crate::palette_key::ACTION_PALETTE;
 use crate::pr_schedule::checkouts_to_watch;
@@ -37,6 +39,7 @@ use crate::pr_watch::PrWatch;
 use crate::run_choices::{PickerTarget, RunChoices};
 use crate::run_picker::RunPicker;
 use crate::runs::{ActiveRun, Admission, Ended, Ending, RunKind, StopRequest};
+use crate::serve_follow::ServeEvent;
 use crate::stop_key::ACTION_STOP_RUN;
 use crate::ui::{
     build_with_config, empty_snapshot, format_prompt_with_attachments, Ids, ProviderFilter,
@@ -46,7 +49,7 @@ use crate::ui::{
 };
 use hearth_core::{
     build_handoff_prompt, build_snapshot, execute_run_with_control, fetch_agy_usage,
-    launch_interactive_terminal, launch_provider_login, load_fast_snapshot, probe_diagnostics,
+    launch_interactive_terminal, launch_provider_login, probe_diagnostics,
     register_hearth_mcp_in_agy, HearthConfig, HearthDb, HearthPaths, Ledger, Provider,
     ProviderHealth, QuotaBucket, RunChoice, RunControl, RunOutcome, RunRequest, SystemDiagnostics,
     WorkspaceSnapshot,
@@ -61,7 +64,7 @@ use std::thread;
 use std::time::Instant;
 
 const TIMER_TICK: usize = 100;
-const TICK_MS: u32 = 500;
+const TICK_MS: u32 = 1000;
 const TIMER_THUMBS: usize = 101;
 const THUMBS_TICK_MS: u32 = 50;
 
@@ -78,7 +81,11 @@ struct HearthApp {
     thumb_timer_active: bool,
     fast_tick_counter: u32,
     tick_counter: u32,
-    poll_ticks: u32,
+    fallback_poll_ticks: u32,
+    serve_connected: bool,
+    serve_rx: Receiver<ServeEvent>,
+    handoff_armed_at: Option<Instant>,
+    startup_quota_pending: bool,
 
     snapshot_tx: Sender<WorkspaceSnapshot>,
     snapshot_rx: Receiver<WorkspaceSnapshot>,
@@ -121,18 +128,19 @@ impl HearthApp {
         db: Option<HearthDb>,
         ids: Ids,
         state: RelayUiState,
+        serve_rx: Receiver<ServeEvent>,
         snapshot_tx: Sender<WorkspaceSnapshot>,
         snapshot_rx: Receiver<WorkspaceSnapshot>,
         quota_tx: Sender<Result<Vec<QuotaBucket>, String>>,
         quota_rx: Receiver<Result<Vec<QuotaBucket>, String>>,
-        quota_in_flight: bool,
+        startup_quota_pending: bool,
         diag_tx: Sender<SystemDiagnostics>,
         diag_rx: Receiver<SystemDiagnostics>,
         mcp_tx: Sender<Result<String, String>>,
         mcp_rx: Receiver<Result<String, String>>,
     ) -> Self {
         let ledger = Ledger::new(paths.clone());
-        let poll_ticks = config.poll_ticks_at_500ms();
+        let fallback_poll_ticks = config.poll_interval_secs.clamp(5, 60) as u32;
         let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
         let diff_panel = DiffPanel::new(state.palette);
         let palette = CommandPalette::new(state.palette);
@@ -148,13 +156,17 @@ impl HearthApp {
             thumb_timer_active: false,
             fast_tick_counter: 0,
             tick_counter: 0,
-            poll_ticks,
+            fallback_poll_ticks,
+            serve_connected: true,
+            serve_rx,
+            handoff_armed_at: None,
+            startup_quota_pending,
             snapshot_tx,
             snapshot_rx,
-            snapshot_in_flight: true,
+            snapshot_in_flight: false,
             quota_tx,
             quota_rx,
-            quota_in_flight,
+            quota_in_flight: false,
             diag_tx,
             diag_rx,
             diag_in_flight: false,
@@ -342,7 +354,7 @@ impl HearthApp {
                 self.paths = new_cfg.apply_to_paths(&self.base_paths);
                 self.ledger = Ledger::new(self.paths.clone());
                 self.db = HearthDb::open(&self.paths).ok();
-                self.poll_ticks = new_cfg.poll_ticks_at_500ms();
+                self.fallback_poll_ticks = new_cfg.poll_interval_secs.clamp(5, 60) as u32;
                 self.config = new_cfg.clone();
                 self.state.config = new_cfg.clone();
                 // Sessions without a saved choice follow the defaults, which may have changed.
@@ -548,7 +560,13 @@ impl HearthApp {
         self.state.toast = None;
         let control = RunControl::new();
         let (tx, rx) = mpsc::channel();
-        let run = ActiveRun::new(req.provider, req.repo.clone(), req.session_id.clone(), control.clone());
+        let run = ActiveRun::with_model(
+            req.provider,
+            req.model.clone(),
+            req.repo.clone(),
+            req.session_id.clone(),
+            control.clone(),
+        );
         let key = self.state.runs.start(run, rx);
         // A new session's choice is saved once the CLI names the session (see drain_background).
         self.run_choices.hold_for_new_session(key, RunChoice::of_request(&req));
@@ -819,10 +837,9 @@ impl HearthApp {
         } else {
             "Denied — do not perform that action; suggest a safer alternative.".to_string()
         };
-        let (choice, mut skip_permissions) = self.run_settings(sel.provider, Some(&sel.id));
-        if approved {
-            skip_permissions = true;
-        }
+        // S2: Approve never silently turns on --dangerously-skip-permissions for the whole turn;
+        // it honours the session's own RunMode (Plan never skips) and explicit Perm setting.
+        let (choice, skip_permissions) = self.run_settings(sel.provider, Some(&sel.id));
         self.start_background_run(
             ui,
             RunRequest {
@@ -916,6 +933,26 @@ impl HearthApp {
             return;
         };
         let instruction = ui.field_text(self.ids.composer).trim().to_string();
+        // U7: require confirmation (second press/click within 6s) when composer is empty so a
+        // stray Ctrl+H or button click never launches an unprompted paid turn on the other provider.
+        if instruction.is_empty() {
+            let confirmed = self
+                .handoff_armed_at
+                .take()
+                .is_some_and(|t| t.elapsed() <= std::time::Duration::from_secs(6));
+            if !confirmed {
+                self.handoff_armed_at = Some(Instant::now());
+                self.state.toast = Some(format!(
+                    "Hand off {} to {}? Click Handoff / press Ctrl+H again within 6s to confirm, or type an instruction.",
+                    sel.short_id(),
+                    sel.provider.other().short()
+                ));
+                self.state.refresh_banner(ui, &self.ids);
+                return;
+            }
+        } else {
+            self.handoff_armed_at = None;
+        }
         let note = if instruction.is_empty() {
             "Continue from the source session's latest output in this repository."
         } else {
@@ -1110,10 +1147,14 @@ impl HearthApp {
     fn refresh_ledger_only(&mut self, ui: &mut Ui) {
         let claims = self.ledger.list_claims();
         let overlaps = hearth_core::detect_overlaps(&claims);
-        let build_lock = self.ledger.read_build_lock();
+        let build_lock =
+            hearth_core::serve::effective_build_lock(&self.paths, self.ledger.read_build_lock());
         self.state.snapshot.claims = claims;
         self.state.snapshot.overlaps = overlaps;
         self.state.snapshot.build_lock = build_lock;
+        if let Some(ref anvil) = self.state.anvil_status {
+            crate::serve_follow::overlay_anvil_status(&mut self.state.snapshot, anvil);
+        }
         self.state.refresh_banner(ui, &self.ids);
         self.state.refresh_kpis(ui, &self.ids);
         self.state.refresh_triage_strip(ui, &self.ids);
@@ -1126,11 +1167,45 @@ impl HearthApp {
 
     fn drain_background(&mut self, ui: &mut Ui) {
         let mut latest_snap = None;
+        let mut latest_anvil = None;
+        while let Ok(ev) = self.serve_rx.try_recv() {
+            match ev {
+                ServeEvent::Update { snapshot, anvil } => {
+                    self.serve_connected = true;
+                    if let Some(st) = anvil {
+                        latest_anvil = Some(st);
+                    }
+                    if let Some(s) = snapshot {
+                        latest_snap = Some(s);
+                    }
+                }
+                ServeEvent::Disconnected => {
+                    self.serve_connected = false;
+                }
+            }
+        }
         while let Ok(s) = self.snapshot_rx.try_recv() {
             latest_snap = Some(s);
             self.snapshot_in_flight = false;
         }
-        if let Some(snap) = latest_snap {
+        if let Some(anvil) = latest_anvil {
+            self.state.anvil_status = Some(anvil);
+            if latest_snap.is_none() {
+                if let Some(ref st) = self.state.anvil_status {
+                    crate::serve_follow::overlay_anvil_status(&mut self.state.snapshot, st);
+                }
+                self.state.refresh_kpis(ui, &self.ids);
+                if self.state.view == ViewMode::Claims {
+                    self.state.refresh_claims_view(ui, &mut self.ids);
+                } else if self.state.view == ViewMode::Focus {
+                    self.state.refresh_aux_pane(ui, &mut self.ids);
+                }
+            }
+        }
+        if let Some(mut snap) = latest_snap {
+            if let Some(ref st) = self.state.anvil_status {
+                crate::serve_follow::overlay_anvil_status(&mut snap, st);
+            }
             self.state.apply_snapshot(ui, &mut self.ids, snap);
         }
 
@@ -1278,6 +1353,10 @@ fn copy_to_clipboard(text: &str) -> Result<(), String> {
 }
 
 fn open_file_in_explorer(path: &Path) -> Result<(), String> {
+    // S1: never hand UNC / remote network paths from transcripts to explorer.exe.
+    if !is_safe_local_path(path) {
+        return Err("Refused to open non-local or UNC path.".into());
+    }
     #[cfg(windows)]
     {
         let arg = format!("/select,{}", path.display());
@@ -1368,6 +1447,14 @@ impl App for HearthApp {
                 _ => {}
             }
         }
+        if ui.focused == Some(self.ids.search_input) && key == Key::Escape {
+            if !ui.field_text(self.ids.search_input).is_empty() {
+                ui.set_field_text(self.ids.search_input, "");
+                self.state.set_search_query(ui, &mut self.ids, String::new());
+            }
+            ui.focus(None, false);
+            return true;
+        }
         // Enter sends immediately from the composer; Shift+Enter inserts a newline.
         if ui.focused == Some(self.ids.composer)
             && key == Key::Enter
@@ -1421,6 +1508,11 @@ impl App for HearthApp {
         if !self.timers_started {
             self.timers_started = true;
             ctx.set_timer(TIMER_TICK, TICK_MS);
+            // P1: defer startup quota CLI probe until the first frame is already painted on screen.
+            if self.startup_quota_pending {
+                self.startup_quota_pending = false;
+                self.spawn_quota_refresh(ui);
+            }
         }
         // Re-wrap pre-sized message paragraphs ONLY if the feed width changed (e.g. window resize).
         self.state.sync_feed_width_if_resized(ui, &mut self.ids);
@@ -1437,7 +1529,7 @@ impl App for HearthApp {
             self.state.drain_history(ui, &mut self.ids);
             self.state.drain_lightbox(ui, &self.ids);
             self.diff_panel.poll(ui);
-            if self.fast_tick_counter.is_multiple_of(2) {
+            if self.fast_tick_counter.is_multiple_of(4) {
                 self.state.tick_live_animation(ui, &self.ids);
             }
             self.sync_thumb_timer(ctx);
@@ -1448,15 +1540,26 @@ impl App for HearthApp {
         }
         self.drain_background(ui);
         self.diff_panel.poll(ui);
-        self.watch_prs(ui);
-        if self.agy_models.poll() && self.run_picker.target().is_some_and(|t| t.provider() == Provider::Google) {
+        // Idle-friendly PR checks: poll whenever a batch is busy, otherwise tick once every 15 s.
+        if self.pr_watch.is_busy() || self.tick_counter.is_multiple_of(15) {
+            self.watch_prs(ui);
+        }
+        if self.agy_models.is_loading()
+            && self.agy_models.poll()
+            && self.run_picker.target().is_some_and(|t| t.provider() == Provider::Google)
+        {
             // agy's own model list arrived: offer it in place of the built-in one.
             self.run_picker.forget();
             self.sync_run_picker(ui);
         }
         self.sync_thumb_timer(ctx);
         self.tick_counter = self.tick_counter.wrapping_add(1);
-        if self.poll_ticks > 0 && self.tick_counter.is_multiple_of(self.poll_ticks) {
+        // Phase B (0% idle CPU): when hearth serve is connected, serve pushes snapshot updates
+        // on file changes. Only fall back to local polling if serve is unreachable.
+        if !self.serve_connected
+            && self.fallback_poll_ticks > 0
+            && self.tick_counter.is_multiple_of(self.fallback_poll_ticks)
+        {
             self.spawn_snapshot_refresh();
         }
     }
@@ -1720,6 +1823,22 @@ impl App for HearthApp {
                         self.state.toast = Some(e);
                         self.state.refresh_banner(ui, &self.ids);
                     }
+                } else if let Some((_, text)) = self
+                    .ids
+                    .message_copy_buttons
+                    .iter()
+                    .find(|(bid, _)| *bid == id)
+                    .cloned()
+                {
+                    match copy_to_clipboard(&text) {
+                        Ok(()) => {
+                            self.state.toast = Some("Copied message to clipboard.".into());
+                        }
+                        Err(e) => {
+                            self.state.toast = Some(format!("Copy failed: {e}"));
+                        }
+                    }
+                    self.state.refresh_banner(ui, &self.ids);
                 } else if let Some((_, path)) = self
                     .ids
                     .message_link_buttons
@@ -1858,26 +1977,35 @@ fn main() {
         return;
     }
 
-    // Instant cold startup (< 20 ms): serve last indexed snapshot + persisted queue from SQLite
-    // WAL before the background thread runs an incremental delta scan of transcript files.
+    // Instant cold startup (< 20 ms, P1): open hearth.db ONCE and read the last indexed snapshot
+    // + persisted queue straight out of SQLite WAL without spawning a redundant full disk scan.
     let db = HearthDb::open(&paths).ok();
     let persisted_queue = db
         .as_ref()
         .map(HearthDb::list_queued_messages)
         .unwrap_or_default();
-    let initial = load_fast_snapshot(&paths).unwrap_or_else(|| {
-        let ledger = Ledger::new(paths.clone());
-        let mut empty = empty_snapshot();
-        empty.quota = ledger.read_cached_quota();
-        empty.claims = ledger.list_claims();
-        empty.overlaps = hearth_core::detect_overlaps(&empty.claims);
-        empty.build_lock = ledger.read_build_lock();
-        empty
-    });
+    let initial = db
+        .as_ref()
+        .and_then(|conn| conn.load_fast_snapshot(&paths).ok().flatten())
+        .unwrap_or_else(|| {
+            let ledger = Ledger::new(paths.clone());
+            let mut empty = empty_snapshot();
+            empty.quota = ledger.read_cached_quota();
+            empty.claims = ledger.list_claims();
+            empty.overlaps = hearth_core::detect_overlaps(&empty.claims);
+            empty.build_lock =
+                hearth_core::serve::effective_build_lock(&paths, ledger.read_build_lock());
+            empty
+        });
 
     let initial_diag = quick_initial_diagnostics(&config, &paths);
     let (mut ui, mut ids, mut state) =
         build_with_config(initial, config.clone(), initial_diag, false);
+    if let Some(pos) = args.iter().position(|a| a == "--session") {
+        if let Some(sid) = args.get(pos + 1).filter(|s| !s.is_empty()) {
+            state.open_session_in_focus(&mut ui, &mut ids, sid.clone());
+        }
+    }
     if !persisted_queue.is_empty() {
         state.load_persisted_queue(&mut ui, &mut ids, persisted_queue);
     }
@@ -1888,28 +2016,13 @@ fn main() {
         close: ids.bar.close,
     };
 
+    // Phase B: subscribe to `hearth serve`'s shared scan & Anvil status (0% idle CPU).
+    let (serve_tx, serve_rx) = mpsc::channel();
+    serve_follow::spawn(paths.clone(), serve_tx);
+
     let (snapshot_tx, snapshot_rx) = mpsc::channel();
-    {
-        let p = paths.clone();
-        let tx = snapshot_tx.clone();
-        thread::spawn(move || {
-            let _ = tx.send(build_snapshot(&p));
-        });
-    }
     let (quota_tx, quota_rx) = mpsc::channel();
-    let quota_in_flight = config.auto_refresh_quota_on_startup;
-    if quota_in_flight {
-        let p = paths.clone();
-        let tx = quota_tx.clone();
-        thread::spawn(move || {
-            let res = fetch_agy_usage();
-            if let Ok(buckets) = &res {
-                let l = Ledger::new(p);
-                let _ = l.write_cached_quota(buckets);
-            }
-            let _ = tx.send(res);
-        });
-    }
+    let startup_quota_pending = config.auto_refresh_quota_on_startup;
     // Defer diagnostics CLI probes until Settings is actually opened — zero extra CLI spawns at launch.
     let (diag_tx, diag_rx) = mpsc::channel();
     let (mcp_tx, mcp_rx) = mpsc::channel();
@@ -1921,11 +2034,12 @@ fn main() {
         db,
         ids,
         state,
+        serve_rx,
         snapshot_tx,
         snapshot_rx,
         quota_tx,
         quota_rx,
-        quota_in_flight,
+        startup_quota_pending,
         diag_tx,
         diag_rx,
         mcp_tx,

@@ -50,7 +50,9 @@ pub const ACTION_VIEW_SETTINGS: u32 = 10;
 const MAX_SESSION_CARDS_PER_COL: usize = 60;
 const MAX_SIDEBAR_THREADS: usize = 50;
 const MAX_GALLERY_ITEMS: usize = 36;
-const MAX_THUMB_CACHE: usize = 64;
+const MAX_THUMB_CACHE: usize = 128;
+const MAX_IMAGE_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 const HISTORY_PAGE_SIZE: usize = 30;
 const HISTORY_WINDOW_MAX: usize = 60;
 
@@ -263,6 +265,7 @@ pub struct Ids {
     pub btn_hist_latest: Option<Id>,
     pub btn_hist_toggle_tools: Option<Id>,
     pub message_link_buttons: Vec<(Id, PathBuf)>,
+    pub message_copy_buttons: Vec<(Id, String)>,
     pub image_preview_buttons: Vec<(Id, Vec<PathBuf>, usize)>,
     pub live_run_strip: Id,
     pub live_run_dots: Id,
@@ -354,7 +357,10 @@ pub struct Ids {
     pub gallery_count: Id,
     pub gallery_list: Id,
     pub gallery_open_buttons: Vec<(Id, PathBuf)>,
-    pub thumb_canvases: Vec<(Id, PathBuf)>,
+    // C3: separate canvas lists per owner so refresh_aux_pane never clears feed previews.
+    pub feed_thumb_canvases: Vec<(Id, PathBuf)>,
+    pub aux_thumb_canvases: Vec<(Id, PathBuf)>,
+    pub gallery_thumb_canvases: Vec<(Id, PathBuf)>,
 
     // Charts view
     pub chart_tokens_by_repo: Id,
@@ -422,6 +428,8 @@ pub struct RelayUiState {
     pub runs: Runs,
     /// Pull requests of the sessions on `hearth/` branches, by checkout (main.rs's PrWatch fills them in).
     pub pr_badges: PrBadges,
+    /// Latest live Anvil status + unread mail counts from `hearth serve`.
+    pub anvil_status: Option<hearth_core::serve::StatusView>,
     pub toast: Option<String>,
     pub chart_data: Rc<RefCell<ChartData>>,
     pub insp_provider_state: Rc<Cell<Option<Provider>>>,
@@ -2850,7 +2858,7 @@ fn build_with_config_inner(
     ui.text(
         status_footer,
         Label::new(
-            "Ctrl+1–6 Views · Ctrl+B Inspector · Ctrl+F Search · Ctrl+H Handoff",
+            "Ctrl+K Palette · Ctrl+1–6 Views · Ctrl+B Inspector · Ctrl+F Search · d Diff",
             f.tab,
             10.0,
             p.muted.alpha(145),
@@ -3064,6 +3072,7 @@ fn build_with_config_inner(
         btn_hist_latest: None,
         btn_hist_toggle_tools: None,
         message_link_buttons: Vec::new(),
+        message_copy_buttons: Vec::new(),
         image_preview_buttons: Vec::new(),
         live_run_strip,
         live_run_dots,
@@ -3147,7 +3156,9 @@ fn build_with_config_inner(
         gallery_count,
         gallery_list,
         gallery_open_buttons: Vec::new(),
-        thumb_canvases: Vec::new(),
+        feed_thumb_canvases: Vec::new(),
+        aux_thumb_canvases: Vec::new(),
+        gallery_thumb_canvases: Vec::new(),
         chart_tokens_by_repo,
         chart_sessions_by_provider,
         quota_gauges_canvas,
@@ -3220,6 +3231,7 @@ fn build_with_config_inner(
         show_other_repos: false,
         runs: Runs::default(),
         pr_badges: PrBadges::default(),
+        anvil_status: None,
         toast: None,
         chart_data,
         insp_provider_state,
@@ -4200,17 +4212,37 @@ impl RelayUiState {
             if a_active > 0 { p.green } else { p.body },
         );
 
-        // 3. Quiet Lock & Claims inline status (flat, no heavy borders)
+        // 3. Quiet Lock, Anvil & Claims inline status (flat, no heavy borders)
         let claims_n = self.snapshot.claims.len();
         let overlaps_n = self.snapshot.overlaps.len();
+        let anvil_running = self
+            .anvil_status
+            .as_ref()
+            .map(|s| s.summary.in_use.running)
+            .unwrap_or(0);
+        let anvil_queued = self
+            .anvil_status
+            .as_ref()
+            .map(|s| s.summary.queued)
+            .unwrap_or(0);
+        let unread_mail: u32 = self
+            .anvil_status
+            .as_ref()
+            .map(|s| s.unread.iter().map(|(_, n)| *n).sum())
+            .unwrap_or(0);
         ui.set_border(ids.pill_coord, None);
 
         if let Some(lock) = &self.snapshot.build_lock {
-            let txt = if overlaps_n > 0 {
+            let mut txt = if overlaps_n > 0 {
                 format!("LOCKED · {overlaps_n} OVERLAP")
+            } else if anvil_queued > 0 {
+                format!("LOCKED: {} (+{anvil_queued}q)", truncate_clean(&lock.repo, 10))
             } else {
                 format!("LOCKED: {}", truncate_clean(&lock.repo, 12))
             };
+            if unread_mail > 0 {
+                txt.push_str(&format!(" · {unread_mail} mail"));
+            }
             ui.set_text(ids.kpi_coord_text, &txt);
             ui.set_color(ids.kpi_coord_text, p.red);
             ui.set_fill(ids.pill_coord_dot, Some(p.red));
@@ -4220,10 +4252,23 @@ impl RelayUiState {
             ui.set_color(ids.kpi_coord_text, p.red);
             ui.set_fill(ids.pill_coord_dot, Some(p.red));
             ui.set_fill(ids.pill_coord, Some(p.red_bg));
-        } else if claims_n > 0 {
+        } else if anvil_running > 0 || anvil_queued > 0 {
             ui.set_text(
                 ids.kpi_coord_text,
-                &format!("LOCK: FREE · {claims_n}"),
+                &format!("ANVIL: {anvil_running} run · {anvil_queued} q"),
+            );
+            ui.set_color(ids.kpi_coord_text, p.amber);
+            ui.set_fill(ids.pill_coord_dot, Some(p.amber));
+            ui.set_fill(ids.pill_coord, Some(p.amber_bg));
+        } else if claims_n > 0 || unread_mail > 0 {
+            let mail_part = if unread_mail > 0 {
+                format!(" · {unread_mail} mail")
+            } else {
+                String::new()
+            };
+            ui.set_text(
+                ids.kpi_coord_text,
+                &format!("LOCK: FREE · {claims_n}{mail_part}"),
             );
             ui.set_color(ids.kpi_coord_text, p.amber);
             ui.set_fill(ids.pill_coord_dot, Some(p.amber));
@@ -5235,6 +5280,8 @@ impl RelayUiState {
         ids.btn_hist_latest = None;
         ids.btn_hist_toggle_tools = None;
         ids.message_link_buttons.clear();
+        ids.message_copy_buttons.clear();
+        ids.feed_thumb_canvases.clear();
         ids.image_preview_buttons.clear();
 
         let sel_opt = self.selected_session().cloned();
@@ -5550,8 +5597,9 @@ impl RelayUiState {
             }
         }
 
-        // Keep persistent live ember strip, permission bar, interactive questions & perm chip synced
+        // Keep persistent live ember strip, queue tray (scoped to selected session!), permission bar & perm chip synced
         self.refresh_live_strip(ui, ids);
+        self.refresh_queue_tray(ui, ids);
         self.refresh_permission_bar(ui, ids);
         self.refresh_question_panel(ui, ids);
         self.sync_perm_mode_button(ui, ids);
@@ -5564,7 +5612,7 @@ impl RelayUiState {
 
         ui.clear(ids.aux_artifacts_grid);
         ui.clear(ids.aux_coord_body);
-        ids.thumb_canvases.clear();
+        ids.aux_thumb_canvases.clear();
 
         let sel_cloned = self.selected_session().cloned();
         let focus_repo = sel_cloned
@@ -5686,12 +5734,15 @@ impl RelayUiState {
             ui.set_text(ids.aux_tok_cache, "Cache 0");
         }
 
-        // 3. Session & Repo Artifacts (Nano Banana — up to 4 inline thumbnails)
+        // 3. Session & Repo Artifacts (Nano Banana — up to 4 real existing inline thumbnails)
         let mut artifact_paths: Vec<(PathBuf, String)> = Vec::new();
         if let Some(sel) = &sel_cloned {
             for img_path in &sel.images {
                 if artifact_paths.len() >= 4 {
                     break;
+                }
+                if !crate::format::is_safe_local_path(img_path) || !img_path.is_file() {
+                    continue;
                 }
                 let name = img_path
                     .file_name()
@@ -5801,7 +5852,7 @@ impl RelayUiState {
                         Style::new().w(Len::Fill(1.0)).h(Len::Px(74.0)),
                     );
                     ui.set_name(canvas, &format!("Aux artifact {name}"));
-                    ids.thumb_canvases.push((canvas, path.clone()));
+                    ids.aux_thumb_canvases.push((canvas, path.clone()));
                     ui.text(
                         tile,
                         Label::new(&truncate_clean(name, 18), f.tab, 10.0, p.muted),
@@ -6045,17 +6096,32 @@ impl RelayUiState {
             }
         }
 
+        let anvil_line = self.anvil_status.as_ref().map(|st| {
+            format!(
+                "Anvil: {}/{} cores · {:.1}/{:.1} GB · {} running · {} queued",
+                st.summary.in_use.cores,
+                st.summary.budget.cores,
+                st.summary.in_use.ram_mb as f64 / 1024.0,
+                st.summary.budget.ram_mb as f64 / 1024.0,
+                st.summary.in_use.running,
+                st.summary.queued,
+            )
+        });
         if let Some(lock) = &self.snapshot.build_lock {
             ui.set_text(ids.lock_status_badge, "LOCKED");
             ui.set_color(ids.lock_status_badge, p.red);
             ui.set_fill(ids.lock_status_badge, Some(p.red_bg));
-            let prov = lock.provider.map(|pr| pr.short()).unwrap_or("MANUAL");
+            let prov = lock.provider.map(|pr| pr.short()).unwrap_or("MACHINE");
             let age = format_ago(Some(lock.acquired_at), now);
+            let extra = anvil_line
+                .as_deref()
+                .map(|a| format!("  ·  {a}"))
+                .unwrap_or_default();
             ui.set_text(
                 ids.lock_detail_text,
                 &format!(
-                    "Holder: {} ({})  ·  Repo: {}  ·  Command: {}  ·  PID: {}  ·  Acquired {}",
-                    lock.holder, prov, lock.repo, lock.command, lock.pid, age
+                    "Holder: {} ({})  ·  Repo: {}  ·  Command: {}  ·  Acquired {}{extra}",
+                    lock.holder, prov, lock.repo, lock.command, age
                 ),
             );
             ui.set_color(ids.lock_detail_text, p.ink);
@@ -6063,10 +6129,11 @@ impl RelayUiState {
             ui.set_text(ids.lock_status_badge, "FREE");
             ui.set_color(ids.lock_status_badge, p.green);
             ui.set_fill(ids.lock_status_badge, Some(p.green_bg));
-            ui.set_text(
-                ids.lock_detail_text,
-                "No build lock held — safe to run cargo / maven / builds.",
-            );
+            let detail = match anvil_line {
+                Some(a) => format!("Machine build lock FREE  ·  {a}"),
+                None => "No build lock held — safe to run cargo / maven / builds (prefer `hearth run`).".to_string(),
+            };
+            ui.set_text(ids.lock_detail_text, &detail);
             ui.set_color(ids.lock_detail_text, p.body);
         }
     }
@@ -6078,7 +6145,7 @@ impl RelayUiState {
 
         ui.clear(ids.gallery_list);
         ids.gallery_open_buttons.clear();
-        ids.thumb_canvases.clear();
+        ids.gallery_thumb_canvases.clear();
         ids.image_preview_buttons.clear();
 
         let filtered: Vec<GalleryImage> = self
@@ -6201,7 +6268,7 @@ impl RelayUiState {
                     Style::new().w(Len::Fill(1.0)).h(Len::Px(150.0)),
                 );
                 ui.set_name(preview, &format!("Image preview {fname}"));
-                ids.thumb_canvases.push((preview, g.path.clone()));
+                ids.gallery_thumb_canvases.push((preview, g.path.clone()));
 
                 let meta = ui.row(card, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(6.0));
                 ui.text(
@@ -6427,7 +6494,12 @@ impl RelayUiState {
             self.insert_thumb(path.clone(), img);
             dirty_paths.insert(path);
         }
-        for (canvas_id, path) in &ids.thumb_canvases {
+        for (canvas_id, path) in ids
+            .feed_thumb_canvases
+            .iter()
+            .chain(ids.aux_thumb_canvases.iter())
+            .chain(ids.gallery_thumb_canvases.iter())
+        {
             if dirty_paths.contains(path) {
                 ui.mark_dirty(*canvas_id);
             }
@@ -6443,7 +6515,12 @@ impl RelayUiState {
                 .map(|t| Rc::new(Image::premultiplied(t.width, t.height, t.rgba)));
             self.insert_thumb(path, img);
         }
-        for (canvas_id, _) in &ids.thumb_canvases {
+        for (canvas_id, _) in ids
+            .feed_thumb_canvases
+            .iter()
+            .chain(ids.aux_thumb_canvases.iter())
+            .chain(ids.gallery_thumb_canvases.iter())
+        {
             ui.mark_dirty(*canvas_id);
         }
     }
@@ -6682,11 +6759,25 @@ impl RelayUiState {
             return false;
         };
         let mode = resp.mode;
+        // U3: preserve user scroll position if they scrolled up to read earlier messages!
+        let prev_was_empty = self
+            .active_history
+            .as_ref()
+            .is_none_or(|h| h.messages.is_empty());
+        let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
+        let was_near_bottom = is_list_near_bottom(ui, ids.insp_messages_list);
         self.apply_history_result(resp.session_id, mode, resp.result);
         if self.view == ViewMode::Focus {
             self.refresh_inspector(ui, ids);
             match mode {
-                HistoryLoadMode::Latest | HistoryLoadMode::Newer(_) => {
+                HistoryLoadMode::Latest => {
+                    if prev_was_empty || was_near_bottom {
+                        set_list_scroll(ui, ids.insp_messages_list, 1e9_f32);
+                    } else {
+                        set_list_scroll(ui, ids.insp_messages_list, prev_scroll);
+                    }
+                }
+                HistoryLoadMode::Newer(_) => {
                     set_list_scroll(ui, ids.insp_messages_list, 1e9_f32);
                 }
                 HistoryLoadMode::Older(_) | HistoryLoadMode::Oldest => {
@@ -7279,18 +7370,37 @@ impl RelayUiState {
         ids.queue_send_now_buttons.clear();
         ids.queue_remove_buttons.clear();
 
-        if self.message_queue.is_empty() {
+        // Queue scoping: only show queued messages that belong to the selected session so
+        // follow-ups for session A never leak inside session B's composer.
+        let selected_sid = self.selected_session_id.as_deref();
+        let scoped: Vec<&QueuedMessage> = self
+            .message_queue
+            .iter()
+            .filter(|q| match (q.session_id.as_deref(), selected_sid) {
+                (Some(qid), Some(sid)) => qid == sid,
+                (None, None) => true,
+                _ => false,
+            })
+            .collect();
+        let other_count = self.message_queue.len().saturating_sub(scoped.len());
+
+        if scoped.is_empty() {
             ui.set_visible(ids.queue_tray, false);
             return;
         }
         ui.set_visible(ids.queue_tray, true);
 
+        let other_note = if other_count > 0 {
+            format!(" · +{other_count} in other sessions")
+        } else {
+            String::new()
+        };
         ui.text(
             ids.queue_tray,
             Label::new(
                 &format!(
-                    "QUEUED MESSAGES ({}) · auto-sends when current turn finishes",
-                    self.message_queue.len()
+                    "QUEUED FOR THIS SESSION ({}) · sends when this turn finishes{other_note}",
+                    scoped.len()
                 ),
                 f.sans_semi,
                 10.0,
@@ -7299,7 +7409,7 @@ impl RelayUiState {
             Style::new().w(Len::Fill(1.0)),
         );
 
-        for item in &self.message_queue {
+        for item in scoped {
             let row = ui.row(
                 ids.queue_tray,
                 Style::new()
@@ -7535,7 +7645,7 @@ pub fn format_prompt_with_attachments(prompt: &str, attachments: &[PathBuf]) -> 
 }
 
 fn decode_lightbox_bytes(path: &Path) -> Option<DecodedThumb> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = read_safe_image_bytes(path)?;
     let img = decode_image_any(path, &bytes)?;
     let t = if img.width > 1920 || img.height > 1080 {
         hyperpane::image::thumbnail(&img, 1920, 1080)
@@ -7631,6 +7741,21 @@ fn get_list_scroll(ui: &Ui, list_id: Id) -> f32 {
     }
 }
 
+fn is_list_near_bottom(ui: &Ui, list_id: Id) -> bool {
+    let view_h = ui.nodes[list_id].rect.h;
+    match ui.nodes[list_id].kind {
+        Kind::List { scroll, content, .. } => {
+            if content <= view_h + 1.0 {
+                true
+            } else {
+                let max_scroll = (content - view_h).max(0.0);
+                scroll + 48.0 >= max_scroll
+            }
+        }
+        _ => true,
+    }
+}
+
 fn set_list_scroll(ui: &mut Ui, list_id: Id, to: f32) {
     if let Kind::List { scroll, .. } = &mut ui.nodes[list_id].kind {
         *scroll = to.max(0.0);
@@ -7696,6 +7821,15 @@ fn render_inspector_message(
                 Label::new("You", f.sans_semi, 11.5, p.ink),
                 Style::new().w(Len::Fill(1.0)),
             );
+            let b_copy = ui.button(
+                mhead,
+                btn("Copy", f.sans_med, 9.5, p.muted, p.surface_hover),
+                Style::new()
+                    .h(Len::Px(16.0))
+                    .pad(5.0, 0.0, 5.0, 0.0)
+                    .radius(2.0),
+            );
+            ids.message_copy_buttons.push((b_copy, text.to_string()));
             ui.text(
                 mhead,
                 Label::new(&format_ago(timestamp, now), f.tab, 10.5, p.muted).align(Align::End),
@@ -7753,9 +7887,22 @@ fn render_inspector_message(
                     Style::new(),
                 );
             }
+            let clean_detail = {
+                let raw_t = text.trim();
+                let stripped = raw_t
+                    .strip_prefix("Tool:")
+                    .or_else(|| raw_t.strip_prefix("tool:"))
+                    .map(str::trim)
+                    .unwrap_or(raw_t);
+                if tool_name.is_some_and(|tn| stripped.eq_ignore_ascii_case(tn)) {
+                    ""
+                } else {
+                    stripped
+                }
+            };
             ui.text(
                 row,
-                Label::new(&truncate_clean(text, 108), f.tab, 11.0, p.muted)
+                Label::new(&truncate_clean(clean_detail, 108), f.tab, 11.0, p.muted)
                     .ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
@@ -7810,6 +7957,15 @@ fn render_inspector_message(
                 Label::new(model_short, f.sans_semi, 12.0, p.ink),
                 Style::new().w(Len::Fill(1.0)),
             );
+            let b_copy = ui.button(
+                mhead,
+                btn("Copy", f.sans_med, 9.5, p.muted, p.surface_hover),
+                Style::new()
+                    .h(Len::Px(16.0))
+                    .pad(5.0, 0.0, 5.0, 0.0)
+                    .radius(2.0),
+            );
+            ids.message_copy_buttons.push((b_copy, text.to_string()));
             ui.text(
                 mhead,
                 Label::new(&format_ago(timestamp, now), f.tab, 10.5, p.muted).align(Align::End),
@@ -8044,7 +8200,7 @@ fn render_message_links_and_images(
                     }),
                     Style::new().w(Len::Fill(1.0)).h(Len::Px(84.0)),
                 );
-                ids.thumb_canvases.push((canvas, path.clone()));
+                ids.feed_thumb_canvases.push((canvas, path.clone()));
                 ids.image_preview_buttons
                     .push((tile, related.clone(), idx));
                 ui.text(
@@ -8060,8 +8216,31 @@ fn render_message_links_and_images(
     (total_h, count)
 }
 
+fn read_safe_image_bytes(path: &Path) -> Option<Vec<u8>> {
+    // S1: never read UNC / remote paths automatically from transcripts.
+    if !crate::format::is_safe_local_path(path) {
+        return None;
+    }
+    // S7: stat before reading and enforce 32 MB cap so panic=abort can never OOM.
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_IMAGE_FILE_BYTES {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+fn png_dimensions_within_cap(bytes: &[u8]) -> bool {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 24 || &bytes[0..8] != PNG_SIG || &bytes[12..16] != b"IHDR" {
+        return false;
+    }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) as u64;
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]) as u64;
+    w > 0 && h > 0 && w.saturating_mul(h) <= MAX_IMAGE_PIXELS
+}
+
 fn decode_thumbnail_bytes(path: &Path) -> Option<DecodedThumb> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = read_safe_image_bytes(path)?;
     let img = decode_image_any(path, &bytes)?;
     let t = hyperpane::image::thumbnail(&img, 280, 160);
     Some(DecodedThumb {
@@ -8079,23 +8258,30 @@ fn decode_image_any(path: &Path, bytes: &[u8]) -> Option<Image> {
         .to_ascii_lowercase();
     if ext == "jpg" || ext == "jpeg" {
         let mut decoder = zune_jpeg::JpegDecoder::new(bytes);
-        let pixels = decoder.decode().ok()?;
+        decoder.decode_headers().ok()?;
         let info = decoder.info()?;
-        let (w, h) = (info.width as u32, info.height as u32);
-        let px = (w * h) as usize;
-        let rgba: Vec<u8> = if pixels.len() == px * 3 {
+        let (w, h) = (info.width as u64, info.height as u64);
+        if w == 0 || h == 0 || w.saturating_mul(h) > MAX_IMAGE_PIXELS {
+            return None;
+        }
+        let pixels = decoder.decode().ok()?;
+        let px = usize::try_from(w.saturating_mul(h)).ok()?;
+        let rgba: Vec<u8> = if pixels.len() == px.saturating_mul(3) {
             pixels
                 .chunks_exact(3)
                 .flat_map(|c| [c[0], c[1], c[2], 255])
                 .collect()
-        } else if pixels.len() == px * 4 {
+        } else if pixels.len() == px.saturating_mul(4) {
             pixels
         } else if pixels.len() == px {
             pixels.iter().flat_map(|&g| [g, g, g, 255]).collect()
         } else {
             return None;
         };
-        return Some(Image::new(w, h, rgba));
+        return Some(Image::new(w as u32, h as u32, rgba));
+    }
+    if !png_dimensions_within_cap(bytes) {
+        return None;
     }
     hyperpane::image::decode_png(bytes).ok()
 }
@@ -8175,6 +8361,9 @@ pub fn is_other_repo(name: &str) -> bool {
         || lower.starts_with("scratch-")
         || lower.starts_with("scratch_")
         || lower.starts_with("local_")
+        || lower.starts_with("arm-c-")
+        || lower.starts_with("tmp-")
+        || lower.starts_with("temp-")
         || lower.starts_with("tmp-")
         || lower.starts_with("tmp_")
         || lower == "tmp"
