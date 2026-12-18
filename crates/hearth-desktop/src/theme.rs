@@ -1,9 +1,39 @@
+//! Hearth Desktop Design System — Calm Charcoal tokens (`Palette`, `Radii`, `Fonts`)
+//! and semantic control builders (`btn`, `ghost_btn`, `caption_btn`).
+//!
+//! Tuned for long-session visual comfort (inspired by Claude Desktop, T3 Code, and Codex):
+//! - Warm-neutral charcoal surfaces (`#141518` canvas, `#101114` rail, `#1B1C21` elevated)
+//!   with soft off-white ink (`#E6E7EC`, ~12:1 contrast) to eliminate harsh OLED halation.
+//! - Translucent white hairlines (`WHITE.alpha(16)` / `WHITE.alpha(28)`) instead of heavy
+//!   opaque rectangular box outlines.
+//! - Clear corner-radius hierarchy (`RADII`) from `14px` floating composer down to `6px` chips.
+
 use hearth_core::{Provider, SessionStatus};
 use hyperpane::canvas::Color;
 use hyperpane::text::{register_font, Font};
 use hyperpane::widgets::{Align, Button, Icon, Label};
 use hyperpane::Theme;
 use std::sync::OnceLock;
+
+/// Corner-radius scale shared across every surface and control.
+#[derive(Clone, Copy, Debug)]
+pub struct Radii {
+    /// Floating composer dock and modal surfaces.
+    pub composer: f32,
+    /// User message bubbles, cards, and code blocks.
+    pub card: f32,
+    /// Primary buttons, search inputs, segmented tracks, and sidebar rows.
+    pub control: f32,
+    /// Compact inline badges, file chips, and status tags.
+    pub badge: f32,
+}
+
+pub const RADII: Radii = Radii {
+    composer: 14.0,
+    card: 10.0,
+    control: 7.0,
+    badge: 6.0,
+};
 
 #[derive(Clone, Copy)]
 pub struct Fonts {
@@ -58,9 +88,9 @@ pub fn fonts() -> Fonts {
     })
 }
 
-/// Hearth calm obsidian monochrome palette: deep warm-obsidian surfaces, quiet 1px
-/// hairlines, forged ember accent reserved for identity + focus + primary Send/Save,
-/// official Claude terracotta (`#D97757`), and official Antigravity blue (`#4DA3FF`).
+/// Hearth Calm Charcoal palette: low-glare warm dark surfaces, subtle alpha hairlines,
+/// muted ember accent reserved for identity + primary actions, softened Antigravity blue,
+/// and warm Claude terracotta.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub bg: Color,
@@ -70,7 +100,10 @@ pub struct Palette {
     pub surface_alt: Color,
     pub surface_hover: Color,
     pub selection: Color,
+    pub bubble_user: Color,
+    pub code_bg: Color,
     pub line: Color,
+    pub hairline_strong: Color,
     pub ink: Color,
     pub body: Color,
     pub muted: Color,
@@ -87,7 +120,7 @@ pub struct Palette {
     pub anthropic: Color,
     pub anthropic_soft: Color,
     pub anthropic_hover: Color,
-    // Status accents
+    // Status accents (desaturated for calm legibility)
     pub green: Color,
     pub green_bg: Color,
     pub amber: Color,
@@ -100,37 +133,40 @@ pub struct Palette {
 }
 
 pub const DARK: Palette = Palette {
-    bg: Color::hex(0x0B0C0F),
-    bar: Color::hex(0x090A0D),
-    rail: Color::hex(0x0E1015),
-    surface: Color::hex(0x12151C),
-    surface_alt: Color::hex(0x171B24),
-    surface_hover: Color::hex(0x1F2532),
-    selection: Color::hex(0x1A202C),
-    line: Color::hex(0x1F2532),
-    ink: Color::hex(0xF0F3F8),
-    body: Color::hex(0xC6CEDD),
-    muted: Color::hex(0x7D879B),
-    on_accent: Color::hex(0x0A0C10),
-    accent: Color::hex(0xE87A30),
-    accent_hover: Color::hex(0xF59247),
-    ember_soft: Color::hex(0x261A12),
-    ember_bright: Color::hex(0xF6B05B),
-    google: Color::hex(0x4DA3FF),
-    google_soft: Color::hex(0x111E31),
-    google_hover: Color::hex(0x182B47),
-    anthropic: Color::hex(0xD97757),
-    anthropic_soft: Color::hex(0x261A15),
-    anthropic_hover: Color::hex(0x36241D),
-    green: Color::hex(0x36D98B),
-    green_bg: Color::hex(0x0E241B),
-    amber: Color::hex(0xF0B44C),
-    amber_bg: Color::hex(0x261E11),
-    red: Color::hex(0xF26868),
-    red_bg: Color::hex(0x2B1518),
+    bg: Color::hex(0x141518),
+    bar: Color::hex(0x101114),
+    rail: Color::hex(0x101114),
+    surface: Color::hex(0x1B1C21),
+    surface_alt: Color::hex(0x22242B),
+    surface_hover: Color::hex(0x292C34),
+    selection: Color::hex(0x23262F),
+    bubble_user: Color::hex(0x1E2027),
+    code_bg: Color::hex(0x0F1014),
+    line: Color::WHITE.alpha(16),
+    hairline_strong: Color::WHITE.alpha(28),
+    ink: Color::hex(0xE6E7EC),
+    body: Color::hex(0xB4B8C5),
+    muted: Color::hex(0x787E8F),
+    on_accent: Color::hex(0x111215),
+    accent: Color::hex(0xE27D3E),
+    accent_hover: Color::hex(0xEE8E52),
+    ember_soft: Color::hex(0x281D17),
+    ember_bright: Color::hex(0xF0AE62),
+    google: Color::hex(0x6BA8F2),
+    google_soft: Color::hex(0x182334),
+    google_hover: Color::hex(0x1F2E44),
+    anthropic: Color::hex(0xD98262),
+    anthropic_soft: Color::hex(0x281D18),
+    anthropic_hover: Color::hex(0x35261F),
+    green: Color::hex(0x4CC88E),
+    green_bg: Color::hex(0x152720),
+    amber: Color::hex(0xE5B45B),
+    amber_bg: Color::hex(0x272015),
+    red: Color::hex(0xE56F72),
+    red_bg: Color::hex(0x2B191B),
     danger: Color::hex(0xC42B1C),
     danger_hover: Color::hex(0xD93B2B),
-    idle_bg: Color::hex(0x171B24),
+    idle_bg: Color::hex(0x1F2128),
 };
 
 pub fn theme_for(p: &Palette) -> Theme {
@@ -157,12 +193,24 @@ pub fn btn(text: &str, font: Font, size: f32, ink: Color, hover_fill: Color) -> 
     }
 }
 
+/// Quiet borderless ghost action button (transparent idle, gentle surface hover, crisp ink on hover).
+pub fn ghost_btn(text: &str, font: Font, size: f32, ink: Color, p: &Palette) -> Button {
+    Button {
+        label: Label::new(text, font, size, ink).align(Align::Center),
+        icon: None,
+        hover_fill: p.surface_hover,
+        press_fill: p.selection,
+        hover_ink: Some(p.ink),
+        focusable: true,
+    }
+}
+
 pub fn caption_btn(icon: Icon, font: Font, p: &Palette) -> Button {
     Button {
         label: Label::new("", font, 12.0, p.body),
         icon: Some(icon),
         hover_fill: p.surface_hover,
-        press_fill: p.line,
+        press_fill: p.selection,
         hover_ink: Some(p.ink),
         focusable: false,
     }

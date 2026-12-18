@@ -207,7 +207,7 @@ impl RelayUiState {
                     let canvas = ui.custom(
                         tile,
                         Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-                            c.fill_round_rect(r, 2.0, p.bg);
+                            c.fill_round_rect(r, RADII.card, p.bg);
                             let entry = thumbs_ref.borrow().get(&path_key).cloned();
                             match entry {
                                 Some(Some(img)) => {
@@ -244,7 +244,7 @@ impl RelayUiState {
                                     );
                                 }
                             }
-                            c.stroke_round_rect(r, 2.0, p.line, 1.0);
+                            c.stroke_round_rect(r, RADII.card, p.line, 1.0);
                         }),
                         Style::new().w(Len::Fill(1.0)).h(Len::Px(74.0)),
                     );
@@ -282,7 +282,7 @@ impl RelayUiState {
                 Style::new()
                     .w(Len::Fill(1.0))
                     .pad(7.0, 4.0, 7.0, 4.0)
-                    .radius(2.0)
+                    .radius(RADII.badge)
                     .fill(p.red_bg),
             );
         } else {
@@ -322,7 +322,7 @@ impl RelayUiState {
                 Style::new()
                     .w(Len::Fill(1.0))
                     .pad(7.0, 4.0, 7.0, 4.0)
-                    .radius(2.0)
+                    .radius(RADII.badge)
                     .fill(p.red_bg)
                     .border(1.0, p.red.alpha(140)),
             );
@@ -358,7 +358,7 @@ impl RelayUiState {
                         .pad(6.0, 4.0, 6.0, 4.0)
                         .gap(6.0)
                         .cross(Align::Center)
-                        .radius(2.0)
+                        .radius(RADII.badge)
                         .fill(p.surface),
                 );
                 ui.text(
@@ -366,7 +366,7 @@ impl RelayUiState {
                     Label::new(c.provider.short(), f.sans_semi, 9.5, prov_ink),
                     Style::new()
                         .pad(4.0, 1.5, 4.0, 1.5)
-                        .radius(2.0)
+                        .radius(RADII.badge)
                         .fill(prov_bg),
                 );
                 ui.text(

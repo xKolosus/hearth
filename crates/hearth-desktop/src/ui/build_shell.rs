@@ -99,33 +99,29 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(16.0)).fill(p.line));
     ui.column(bar, Style::new().w(Len::Px(6.0)));
 
-    // Flat borderless inline view tabs with crisp 2px bottom ember active indicator
+    // Soft rounded pill navigation tabs (Linear / Codex / T3 Code style)
     let make_inline_tab = |ui: &mut Ui, label: &str| -> (Id, Id) {
         let wrap = ui.column(
             bar,
             Style::new()
                 .h(Len::Px(42.0))
+                .pad(2.0, 0.0, 2.0, 0.0)
+                .main(Align::Center)
                 .gap(0.0),
         );
         let tab_btn = ui.button(
             wrap,
-            Button {
-                label: Label::new(label, f.sans_med, 12.0, p.muted).align(Align::Center),
-                icon: None,
-                hover_fill: p.surface_hover,
-                press_fill: p.selection,
-                hover_ink: Some(p.ink),
-                focusable: true,
-            },
+            ghost_btn(label, f.sans_med, 12.0, p.muted, &p),
             Style::new()
-                .h(Len::Fill(1.0))
-                .pad(10.0, 0.0, 10.0, 0.0),
+                .h(Len::Px(28.0))
+                .pad(11.0, 0.0, 11.0, 0.0)
+                .radius(RADII.control),
         );
         let ind = ui.column(
             wrap,
             Style::new()
                 .w(Len::Fill(1.0))
-                .h(Len::Px(2.0))
+                .h(Len::Px(0.0))
                 .fill(Color::TRANSPARENT),
         );
         (tab_btn, ind)
@@ -145,11 +141,11 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let pill_google = ui.row(
         bar,
         Style::new()
-            .h(Len::Px(30.0))
-            .pad(8.0, 3.0, 8.0, 3.0)
+            .h(Len::Px(28.0))
+            .pad(9.0, 3.0, 9.0, 3.0)
             .gap(6.0)
             .cross(Align::Center)
-            .radius(2.0)
+            .radius(RADII.control)
             .clickable(),
     );
     let pill_g_logo = ui.custom(
@@ -183,11 +179,11 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let pill_anthropic = ui.row(
         bar,
         Style::new()
-            .h(Len::Px(30.0))
-            .pad(8.0, 3.0, 8.0, 3.0)
+            .h(Len::Px(28.0))
+            .pad(9.0, 3.0, 9.0, 3.0)
             .gap(6.0)
             .cross(Align::Center)
-            .radius(2.0)
+            .radius(RADII.control)
             .clickable(),
     );
     let pill_a_logo = ui.custom(
@@ -221,16 +217,16 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let pill_coord = ui.row(
         bar,
         Style::new()
-            .h(Len::Px(30.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
+            .h(Len::Px(28.0))
+            .pad(9.0, 0.0, 9.0, 0.0)
             .gap(6.0)
             .cross(Align::Center)
-            .radius(2.0)
+            .radius(RADII.control)
             .clickable(),
     );
     let pill_coord_dot = ui.column(
         pill_coord,
-        Style::new().size(6.0, 6.0).radius(1.0).fill(p.green),
+        Style::new().size(6.0, 6.0).radius(3.0).fill(p.green),
     );
     let kpi_coord_text = ui.text(
         pill_coord,
@@ -250,49 +246,28 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let btn_toggle_aux = ui.button(
         util_row,
-        Button {
-            label: Label::new("Inspector", f.sans_med, 11.5, p.ink).align(Align::Center),
-            icon: None,
-            hover_fill: p.surface_hover,
-            press_fill: p.selection,
-            hover_ink: Some(p.ink),
-            focusable: true,
-        },
+        ghost_btn("Inspector", f.sans_med, 11.5, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0)
-            .fill(p.surface_alt),
+            .pad(9.0, 0.0, 9.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface),
     );
     let btn_refresh = ui.button(
         util_row,
-        Button {
-            label: Label::new("↻", f.sans_semi, 13.5, p.muted).align(Align::Center),
-            icon: None,
-            hover_fill: p.surface_hover,
-            press_fill: p.selection,
-            hover_ink: Some(p.ink),
-            focusable: true,
-        },
+        ghost_btn("↻", f.sans_semi, 13.5, p.muted, &p),
         Style::new()
             .size(26.0, 26.0)
-            .radius(2.0),
+            .radius(RADII.control),
     );
     ui.set_name(btn_refresh, "Refresh");
     let btn_quota_refresh = ui.button(
         util_row,
-        Button {
-            label: Label::new("Quota", f.sans_med, 11.5, p.muted).align(Align::Center),
-            icon: None,
-            hover_fill: p.surface_hover,
-            press_fill: p.selection,
-            hover_ink: Some(p.ink),
-            focusable: true,
-        },
+        ghost_btn("Quota", f.sans_med, 11.5, p.muted, &p),
         Style::new()
             .h(Len::Px(26.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0),
+            .pad(9.0, 0.0, 9.0, 0.0)
+            .radius(RADII.control),
     );
 
     // Win32 caption buttons (44x42)
@@ -340,42 +315,42 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         Field::new("", f.sans, 12.0, p.ink).placeholder("Search… (Ctrl+F)", p.muted),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(28.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0)
-            .fill(p.bg)
+            .h(Len::Px(30.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface)
             .border(1.0, p.line),
     );
     ui.set_name(search_input, "Filter sessions");
     let btn_search_clear = ui.button(
         search_row,
-        btn("×", f.sans_semi, 13.0, p.body, p.surface_hover),
+        ghost_btn("×", f.sans_semi, 13.0, p.body, &p),
         Style::new()
-            .size(26.0, 28.0)
-            .radius(2.0)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
+            .size(28.0, 30.0)
+            .radius(RADII.control)
+            .fill(p.surface),
     );
     ui.set_visible(btn_search_clear, false);
 
-    // 3B. Calm Provider Filter Strip + Live / Subagents Toggle Row
+    // 3B. Single recessed segmented track for provider filter + borderless ghost filter chips
     let filter_row = ui.row(
         side_top,
         Style::new()
             .w(Len::Fill(1.0))
-            .gap(4.0)
-            .cross(Align::Center),
+            .pad_all(2.0)
+            .gap(2.0)
+            .cross(Align::Center)
+            .radius(RADII.control)
+            .fill(p.surface),
     );
     let make_filter = |ui: &mut Ui, label: &str, weight: f32| {
         ui.button(
             filter_row,
-            btn(label, f.sans_med, 11.0, p.muted, p.surface_hover),
+            ghost_btn(label, f.sans_med, 11.0, p.muted, &p),
             Style::new()
                 .w(Len::Fill(weight))
                 .h(Len::Px(24.0))
-                .radius(2.0)
-                .fill(p.bg)
-                .border(1.0, p.line),
+                .radius(5.0),
         )
     };
     let filter_both = make_filter(ui, "All", 0.85);
@@ -391,36 +366,30 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let btn_active_only = ui.button(
         toggle_row,
-        btn("Live", f.tab_med, 10.5, p.muted, p.surface_hover),
+        ghost_btn("Live", f.tab_med, 10.5, p.muted, &p),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(23.0))
+            .h(Len::Px(24.0))
             .pad(6.0, 0.0, 6.0, 0.0)
-            .radius(2.0)
-            .fill(p.bg)
-            .border(1.0, p.line),
+            .radius(RADII.badge),
     );
     let btn_show_subagents = ui.button(
         toggle_row,
-        btn("Sub", f.tab_med, 10.0, p.muted, p.surface_hover),
+        ghost_btn("Sub", f.tab_med, 10.0, p.muted, &p),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(23.0))
+            .h(Len::Px(24.0))
             .pad(4.0, 0.0, 4.0, 0.0)
-            .radius(2.0)
-            .fill(p.bg)
-            .border(1.0, p.line),
+            .radius(RADII.badge),
     );
     let btn_show_archived = ui.button(
         toggle_row,
-        btn("Arch", f.tab_med, 10.0, p.muted, p.surface_hover),
+        ghost_btn("Arch", f.tab_med, 10.0, p.muted, &p),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(23.0))
+            .h(Len::Px(24.0))
             .pad(4.0, 0.0, 4.0, 0.0)
-            .radius(2.0)
-            .fill(p.bg)
-            .border(1.0, p.line),
+            .radius(RADII.badge),
     );
 
     ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
@@ -482,7 +451,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
             .w(Len::Fill(1.0))
             .h(Len::Px(24.0))
             .pad(8.0, 0.0, 12.0, 0.0)
-            .radius(2.0),
+            .radius(RADII.control),
     );
     ui.set_visible(btn_toggle_other_repos, false);
 
@@ -543,7 +512,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
             .pad(4.0, 0.0, 6.0, 0.0)
             .gap(6.0)
             .cross(Align::Center)
-            .radius(2.0)
+            .radius(RADII.control)
             .clickable(),
     );
     ui.set_name(aside_sub_strip, "Subscriptions status strip");
@@ -597,7 +566,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         Style::new()
             .h(Len::Px(26.0))
             .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0),
+            .radius(RADII.control),
     );
 
     ui.column(body, Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line));
@@ -636,7 +605,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         Style::new()
             .h(Len::Px(22.0))
             .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.accent),
     );
     let triage_divider = ui.column(

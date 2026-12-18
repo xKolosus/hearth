@@ -19,12 +19,12 @@ impl RelayUiState {
             ui.set_text(ids.btn_perm_mode, "Perm: Auto");
             ui.set_color(ids.btn_perm_mode, p.amber);
             ui.set_fill(ids.btn_perm_mode, Some(p.amber_bg));
-            ui.set_border(ids.btn_perm_mode, Some((1.0, p.amber.alpha(140))));
+            ui.set_border(ids.btn_perm_mode, None);
         } else {
             ui.set_text(ids.btn_perm_mode, "Perm: Ask");
             ui.set_color(ids.btn_perm_mode, p.muted);
-            ui.set_fill(ids.btn_perm_mode, Some(p.bg));
-            ui.set_border(ids.btn_perm_mode, Some((1.0, p.line)));
+            ui.set_fill(ids.btn_perm_mode, None);
+            ui.set_border(ids.btn_perm_mode, None);
         }
     }
 
@@ -96,7 +96,7 @@ impl RelayUiState {
             Style::new()
                 .h(Len::Px(24.0))
                 .pad(10.0, 0.0, 10.0, 0.0)
-                .radius(2.0)
+                .radius(RADII.control)
                 .fill(p.accent),
         );
         ids.btn_question_submit = Some(submit_btn);
@@ -147,7 +147,7 @@ impl RelayUiState {
                         .w(Len::Fill(1.0))
                         .h(Len::Px(26.0))
                         .pad(10.0, 0.0, 10.0, 0.0)
-                        .radius(2.0)
+                        .radius(RADII.control)
                         .fill(if selected { p.ember_soft } else { p.bg })
                         .border(
                             1.0,
@@ -272,7 +272,7 @@ impl RelayUiState {
                 Style::new()
                     .h(Len::Px(22.0))
                     .pad(7.0, 0.0, 7.0, 0.0)
-                    .radius(2.0)
+                    .radius(RADII.control)
                     .fill(p.bg)
                     .border(1.0, p.accent.alpha(120)),
             );
@@ -449,7 +449,7 @@ impl RelayUiState {
                     .pad(8.0, 5.0, 8.0, 5.0)
                     .gap(6.0)
                     .cross(Align::Center)
-                    .radius(2.0)
+                    .radius(RADII.control)
                     .fill(p.bg)
                     .border(1.0, p.line),
             );
@@ -483,7 +483,7 @@ impl RelayUiState {
                 Style::new()
                     .h(Len::Px(22.0))
                     .pad(7.0, 0.0, 7.0, 0.0)
-                    .radius(2.0)
+                    .radius(RADII.control)
                     .fill(p.surface)
                     .border(1.0, p.line),
             );
@@ -493,7 +493,7 @@ impl RelayUiState {
                 Style::new()
                     .h(Len::Px(22.0))
                     .pad(7.0, 0.0, 7.0, 0.0)
-                    .radius(2.0)
+                    .radius(RADII.control)
                     .fill(p.ember_soft)
                     .border(1.0, p.accent.alpha(120)),
             );
@@ -502,7 +502,7 @@ impl RelayUiState {
                 btn("×", f.sans_semi, 12.0, p.muted, p.red_bg),
                 Style::new()
                     .size(22.0, 22.0)
-                    .radius(2.0)
+                    .radius(RADII.control)
                     .fill(p.surface),
             );
             ids.queue_edit_buttons.push((b_edit, item.id));

@@ -76,8 +76,8 @@ pub(super) fn build_aux_pane(
         aux_tel_hdr,
         Label::new("STALE", f.sans_semi, 9.5, p.amber),
         Style::new()
-            .pad(5.0, 2.0, 5.0, 2.0)
-            .radius(2.0)
+            .pad(6.0, 2.0, 6.0, 2.0)
+            .radius(RADII.badge)
             .fill(p.amber_bg),
     );
     ui.set_visible(aux_lifecycle_badge, false);
@@ -85,8 +85,8 @@ pub(super) fn build_aux_pane(
         aux_tel_hdr,
         Label::new("IDLE", f.sans_semi, 10.0, p.muted),
         Style::new()
-            .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(2.0)
+            .pad(7.0, 2.0, 7.0, 2.0)
+            .radius(RADII.badge)
             .fill(p.idle_bg),
     );
     let make_kv = |ui: &mut Ui, parent: Id, k: &str, v: &str| {
@@ -115,13 +115,12 @@ pub(super) fn build_aux_pane(
     );
     let btn_copy_session_id = ui.button(
         aux_id_row,
-        btn("Copy ID", f.tab_med, 10.0, p.body, p.surface_hover),
+        ghost_btn("Copy ID", f.tab_med, 10.0, p.body, &p),
         Style::new()
-            .h(Len::Px(21.0))
-            .pad(7.0, 0.0, 7.0, 0.0)
-            .radius(2.0)
-            .fill(p.bg)
-            .border(1.0, p.line),
+            .h(Len::Px(22.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(RADII.badge)
+            .fill(p.surface),
     );
     let aux_life_row = ui.row(
         aux_card_tel,
@@ -132,23 +131,21 @@ pub(super) fn build_aux_pane(
     );
     let btn_pin_session = ui.button(
         aux_life_row,
-        btn("Pin", f.tab_med, 10.5, p.body, p.surface_hover),
+        ghost_btn("Pin", f.tab_med, 10.5, p.body, &p),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(23.0))
-            .radius(2.0)
-            .fill(p.bg)
-            .border(1.0, p.line),
+            .h(Len::Px(26.0))
+            .radius(RADII.control)
+            .fill(p.surface),
     );
     let btn_archive_session = ui.button(
         aux_life_row,
-        btn("Archive", f.tab_med, 10.5, p.muted, p.surface_hover),
+        ghost_btn("Archive", f.tab_med, 10.5, p.muted, &p),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(23.0))
-            .radius(2.0)
-            .fill(p.bg)
-            .border(1.0, p.line),
+            .h(Len::Px(26.0))
+            .radius(RADII.control)
+            .fill(p.surface),
     );
 
     ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
@@ -172,13 +169,12 @@ pub(super) fn build_aux_pane(
     );
     let btn_save_notes = ui.button(
         aux_notes_hdr,
-        btn("Save Note", f.tab_med, 10.0, p.accent, p.surface_hover),
+        ghost_btn("Save Note", f.tab_med, 10.0, p.accent, &p),
         Style::new()
-            .h(Len::Px(21.0))
-            .pad(7.0, 0.0, 7.0, 0.0)
-            .radius(2.0)
-            .fill(p.ember_soft)
-            .border(1.0, p.accent.alpha(120)),
+            .h(Len::Px(22.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(RADII.badge)
+            .fill(p.ember_soft),
     );
     let aux_notes_field = ui.field(
         aux_card_notes,
@@ -187,10 +183,10 @@ pub(super) fn build_aux_pane(
             .placeholder("Notes for this session (included in Handoffs)…", p.muted),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(54.0))
-            .pad(7.0, 5.0, 7.0, 5.0)
-            .radius(2.0)
-            .fill(p.bg)
+            .h(Len::Px(56.0))
+            .pad(9.0, 7.0, 9.0, 7.0)
+            .radius(RADII.control)
+            .fill(p.surface)
             .border(1.0, p.line),
     );
 
@@ -236,7 +232,7 @@ pub(super) fn build_aux_pane(
                 .gap(5.0)
                 .cross(Align::Center),
         );
-        ui.column(r, Style::new().size(6.0, 6.0).radius(1.0).fill(dot_color));
+        ui.column(r, Style::new().size(6.0, 6.0).radius(3.0).fill(dot_color));
         ui.text(r, Label::new(label, f.tab, 11.0, p.body), Style::new())
     };
     let tok_r1 = ui.row(aux_card_tok, Style::new().w(Len::Fill(1.0)).gap(8.0));
@@ -276,13 +272,12 @@ pub(super) fn build_aux_pane(
     );
     let btn_aux_view_gallery = ui.button(
         aux_card_art,
-        btn("View all in Gallery", f.sans_med, 11.5, p.body, p.surface_hover),
+        ghost_btn("View all in Gallery", f.sans_med, 11.5, p.body, &p),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(26.0))
-            .radius(2.0)
-            .fill(p.surface)
-            .border(1.0, p.line),
+            .h(Len::Px(28.0))
+            .radius(RADII.control)
+            .fill(p.surface),
     );
 
     ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
@@ -308,8 +303,8 @@ pub(super) fn build_aux_pane(
         aux_coord_hdr,
         Label::new("FREE", f.sans_semi, 10.0, p.green),
         Style::new()
-            .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(2.0)
+            .pad(7.0, 2.0, 7.0, 2.0)
+            .radius(RADII.badge)
             .fill(p.green_bg),
     );
     let aux_coord_body = ui.column(
@@ -318,13 +313,12 @@ pub(super) fn build_aux_pane(
     );
     let btn_aux_open_claims = ui.button(
         aux_card_coord,
-        btn("Open Claims & Lock", f.sans_med, 11.5, p.body, p.surface_hover),
+        ghost_btn("Open Claims & Lock", f.sans_med, 11.5, p.body, &p),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(26.0))
-            .radius(2.0)
-            .fill(p.surface)
-            .border(1.0, p.line),
+            .h(Len::Px(28.0))
+            .radius(RADII.control)
+            .fill(p.surface),
     );
 
     AuxPanePart {

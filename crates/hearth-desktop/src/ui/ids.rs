@@ -199,6 +199,7 @@ pub struct Ids {
     pub btn_header_new_google: Id,
     pub btn_header_new_anthropic: Id,
     pub insp_messages_list: Id,
+    pub composer_wrap: Id,
     pub btn_hist_older: Option<Id>,
     pub btn_hist_oldest: Option<Id>,
     pub btn_hist_newer: Option<Id>,

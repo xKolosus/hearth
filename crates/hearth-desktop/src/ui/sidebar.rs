@@ -49,34 +49,27 @@ impl RelayUiState {
             );
         };
 
-        // "All Repos" row
+        // "All Repos" row (soft rounded selection pill)
         let all_selected = self.selected_repo.is_none();
         let all_row = ui.row(
             ids.repo_list,
             Style::new()
                 .w(Len::Fill(1.0))
-                .h(Len::Px(28.0))
-                .radius(2.0)
+                .h(Len::Px(30.0))
+                .radius(RADII.control)
                 .cross(Align::Center)
                 .clickable(),
         );
         if all_selected {
             ui.set_fill(all_row, Some(p.selection));
         }
-        ui.column(
-            all_row,
-            Style::new()
-                .w(Len::Px(2.0))
-                .h(Len::Fill(1.0))
-                .fill(if all_selected { p.accent } else { Color::TRANSPARENT }),
-        );
         let all_inner = ui.row(
             all_row,
             Style::new()
                 .w(Len::Fill(1.0))
                 .h(Len::Fill(1.0))
-                .pad(10.0, 0.0, 14.0, 0.0)
-                .gap(6.0)
+                .pad(10.0, 0.0, 12.0, 0.0)
+                .gap(7.0)
                 .cross(Align::Center),
         );
         let visible_g_total = self
@@ -100,7 +93,7 @@ impl RelayUiState {
             all_inner,
             Style::new()
                 .size(6.0, 6.0)
-                .radius(1.0)
+                .radius(3.0)
                 .fill(if any_active { p.green } else { p.muted.alpha(85) }),
         );
         ui.text(
@@ -127,28 +120,21 @@ impl RelayUiState {
                 repo_list,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(28.0))
-                    .radius(2.0)
+                    .h(Len::Px(30.0))
+                    .radius(RADII.control)
                     .cross(Align::Center)
                     .clickable(),
             );
             if selected {
                 ui.set_fill(row, Some(p.selection));
             }
-            ui.column(
-                row,
-                Style::new()
-                    .w(Len::Px(2.0))
-                    .h(Len::Fill(1.0))
-                    .fill(if selected { p.accent } else { Color::TRANSPARENT }),
-            );
             let inner = ui.row(
                 row,
                 Style::new()
                     .w(Len::Fill(1.0))
                     .h(Len::Fill(1.0))
-                    .pad(10.0, 0.0, 14.0, 0.0)
-                    .gap(6.0)
+                    .pad(10.0, 0.0, 12.0, 0.0)
+                    .gap(7.0)
                     .cross(Align::Center),
             );
             let g_cnt = repo
@@ -173,7 +159,7 @@ impl RelayUiState {
             } else {
                 p.muted.alpha(75)
             };
-            ui.column(inner, Style::new().size(6.0, 6.0).radius(1.0).fill(dot_color));
+            ui.column(inner, Style::new().size(6.0, 6.0).radius(3.0).fill(dot_color));
             ui.text(
                 inner,
                 Label::new(
@@ -302,7 +288,8 @@ impl RelayUiState {
                 ids.sidebar_threads_list,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(49.0))
+                    .h(Len::Px(50.0))
+                    .radius(RADII.control)
                     .fill(if selected {
                         p.selection
                     } else {
@@ -312,13 +299,18 @@ impl RelayUiState {
             );
             let inner_row = ui.row(
                 card,
-                Style::new().w(Len::Fill(1.0)).h(Len::Px(48.0)),
+                Style::new()
+                    .w(Len::Fill(1.0))
+                    .h(Len::Px(50.0))
+                    .pad(6.0, 0.0, 0.0, 0.0)
+                    .cross(Align::Center),
             );
             let stripe = ui.column(
                 inner_row,
                 Style::new()
-                    .w(Len::Px(2.0))
-                    .h(Len::Fill(1.0))
+                    .w(Len::Px(3.0))
+                    .h(Len::Px(18.0))
+                    .radius(2.0)
                     .fill(if selected {
                         prov_accent
                     } else if s.status.is_active() {
@@ -331,8 +323,8 @@ impl RelayUiState {
                 inner_row,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(48.0))
-                    .pad(10.0, 7.0, 14.0, 7.0)
+                    .h(Len::Px(50.0))
+                    .pad(8.0, 8.0, 12.0, 8.0)
                     .gap(3.0),
             );
 
@@ -361,7 +353,7 @@ impl RelayUiState {
                 SessionStatus::Idle => None,
             };
             if let Some(dc) = dot_color {
-                ui.column(top, Style::new().size(5.0, 5.0).radius(1.0).fill(dc));
+                ui.column(top, Style::new().size(5.0, 5.0).radius(2.5).fill(dc));
             }
             ui.text(
                 top,

@@ -591,15 +591,15 @@ impl RelayUiState {
         if self.active_only {
             ui.set_fill(ids.btn_active_only, Some(p.green_bg));
             ui.set_color(ids.btn_active_only, p.green);
-            ui.set_border(ids.btn_active_only, Some((1.0, p.green.alpha(165))));
+            ui.set_border(ids.btn_active_only, None);
         } else if active_total > 0 {
             ui.set_fill(ids.btn_active_only, Some(p.surface));
             ui.set_color(ids.btn_active_only, p.green);
-            ui.set_border(ids.btn_active_only, Some((1.0, p.green.alpha(80))));
+            ui.set_border(ids.btn_active_only, None);
         } else {
-            ui.set_fill(ids.btn_active_only, Some(p.bg));
+            ui.set_fill(ids.btn_active_only, Some(p.surface.alpha(140)));
             ui.set_color(ids.btn_active_only, p.muted);
-            ui.set_border(ids.btn_active_only, Some((1.0, p.line)));
+            ui.set_border(ids.btn_active_only, None);
         }
     }
 
@@ -618,13 +618,13 @@ impl RelayUiState {
         };
         ui.set_text(ids.btn_show_subagents, &label);
         if self.show_subagents {
-            ui.set_fill(ids.btn_show_subagents, Some(p.selection));
+            ui.set_fill(ids.btn_show_subagents, Some(p.surface_alt));
             ui.set_color(ids.btn_show_subagents, p.ink);
-            ui.set_border(ids.btn_show_subagents, Some((1.0, p.accent.alpha(145))));
+            ui.set_border(ids.btn_show_subagents, None);
         } else {
-            ui.set_fill(ids.btn_show_subagents, Some(p.bg));
+            ui.set_fill(ids.btn_show_subagents, Some(p.surface.alpha(140)));
             ui.set_color(ids.btn_show_subagents, p.muted);
-            ui.set_border(ids.btn_show_subagents, Some((1.0, p.line)));
+            ui.set_border(ids.btn_show_subagents, None);
         }
     }
 
@@ -647,13 +647,13 @@ impl RelayUiState {
         };
         ui.set_text(ids.btn_show_archived, &label);
         if self.show_archived {
-            ui.set_fill(ids.btn_show_archived, Some(p.selection));
+            ui.set_fill(ids.btn_show_archived, Some(p.surface_alt));
             ui.set_color(ids.btn_show_archived, p.ink);
-            ui.set_border(ids.btn_show_archived, Some((1.0, p.amber.alpha(145))));
+            ui.set_border(ids.btn_show_archived, None);
         } else {
-            ui.set_fill(ids.btn_show_archived, Some(p.bg));
+            ui.set_fill(ids.btn_show_archived, Some(p.surface.alpha(140)));
             ui.set_color(ids.btn_show_archived, p.muted);
-            ui.set_border(ids.btn_show_archived, Some((1.0, p.line)));
+            ui.set_border(ids.btn_show_archived, None);
         }
     }
 

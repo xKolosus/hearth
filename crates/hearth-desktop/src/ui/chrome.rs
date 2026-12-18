@@ -157,13 +157,10 @@ impl RelayUiState {
         ];
         for (btn_id, ind_id, mode) in items {
             let active = self.view == mode;
-            ui.set_fill(btn_id, active.then_some(p.surface));
+            ui.set_fill(btn_id, active.then_some(p.surface_alt));
             ui.set_border(btn_id, None);
             ui.set_color(btn_id, if active { p.ink } else { p.muted });
-            ui.set_fill(
-                ind_id,
-                Some(if active { p.accent } else { Color::TRANSPARENT }),
-            );
+            ui.set_fill(ind_id, Some(Color::TRANSPARENT));
         }
 
         let in_settings = self.view == ViewMode::Settings;
@@ -180,19 +177,16 @@ impl RelayUiState {
     pub(super) fn sync_provider_filter(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
         let apply = |ui: &mut Ui, id: Id, on: bool, accent: Color, soft: Color| {
-            ui.set_fill(id, Some(if on { soft } else { p.bg }));
+            ui.set_fill(id, on.then_some(soft));
             ui.set_color(id, if on { accent } else { p.muted });
-            ui.set_border(
-                id,
-                Some((1.0, if on { accent.alpha(145) } else { p.line })),
-            );
+            ui.set_border(id, None);
         };
         apply(
             ui,
             ids.filter_both,
             self.provider_filter == ProviderFilter::Both,
             p.ink,
-            p.selection,
+            p.surface_alt,
         );
         apply(
             ui,
@@ -229,63 +223,47 @@ impl RelayUiState {
         ui.mark_dirty(ids.kpi_google_quota_bar);
         ui.mark_dirty(ids.kpi_anthropic_quota_bar);
 
-        // 1. Antigravity inline telemetry (compact: "0/80 · 5h 86%")
+        // 1. Antigravity inline telemetry (via pure domain quota_policy)
         let g_active = self.snapshot.active_count(Provider::Google);
         let g_total = self.snapshot.total_count(Provider::Google);
-        let g_buckets: Vec<QuotaBucket> = self
-            .snapshot
-            .quota
-            .iter()
-            .filter(|b| b.provider == Provider::Google)
-            .cloned()
-            .collect();
-        let q_short = g_buckets
-            .iter()
-            .find(|b| {
-                b.window.eq_ignore_ascii_case("5h")
-                    || b.id.to_ascii_lowercase().contains("5h")
-                    || b.name.to_ascii_lowercase().contains("5h")
-            })
-            .map(|b| {
-                let pct = (b.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-                format!("5h {pct}%")
-            })
-            .unwrap_or_else(|| format_quota_compact(&g_buckets));
+        let g_quota = summarize_provider_quota(&self.snapshot.quota, Provider::Google);
         ui.set_text(
             ids.kpi_google_text,
-            &format!("{g_active}/{g_total} · {q_short}"),
+            &format!("{g_active}/{g_total} · {}", g_quota.label),
         );
         ui.set_color(
             ids.kpi_google_text,
-            if g_active > 0 { p.green } else { p.body },
+            if g_quota.is_blocked {
+                p.red
+            } else if g_active > 0 {
+                p.green
+            } else {
+                p.body
+            },
         );
 
-        // 2. Claude inline telemetry (matching Antigravity: "2/80 · 5h 92%" or "2/80 live · 5h 92%")
+        // 2. Claude inline telemetry (via pure domain quota_policy — never claims live 100% on local estimates)
         let a_active = self.snapshot.active_count(Provider::Anthropic);
         let a_total = self.snapshot.total_count(Provider::Anthropic);
-        let a_short = self
-            .snapshot
-            .quota
-            .iter()
-            .find(|b| {
-                b.provider == Provider::Anthropic
-                    && (b.window.eq_ignore_ascii_case("5h")
-                        || b.id.to_ascii_lowercase().contains("5h"))
-            })
-            .map(|b| {
-                let pct = (b.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-                format!("5h {pct}%")
-            });
-        let a_label = match (a_active > 0, a_short) {
-            (true, Some(q)) => format!("{a_active}/{a_total} live · {q}"),
-            (false, Some(q)) => format!("{a_active}/{a_total} · {q}"),
-            (true, None) => format!("{a_active}/{a_total} live"),
-            (false, None) => format!("{a_active}/{a_total}"),
+        let a_quota = summarize_provider_quota(&self.snapshot.quota, Provider::Anthropic);
+        let a_label = match (a_active > 0, a_quota.label.as_str()) {
+            (true, "--") => format!("{a_active}/{a_total} live"),
+            (false, "--") => format!("{a_active}/{a_total}"),
+            (true, q) => format!("{a_active}/{a_total} live · {q}"),
+            (false, q) => format!("{a_active}/{a_total} · {q}"),
         };
         ui.set_text(ids.kpi_anthropic_text, &a_label);
         ui.set_color(
             ids.kpi_anthropic_text,
-            if a_active > 0 { p.green } else { p.body },
+            if a_quota.is_blocked {
+                p.red
+            } else if a_active > 0 {
+                p.green
+            } else if a_quota.is_estimate {
+                p.muted
+            } else {
+                p.body
+            },
         );
 
         // 3. Quiet Lock, Anvil & Claims inline status (flat, no heavy borders)

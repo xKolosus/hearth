@@ -14,6 +14,7 @@ pub(super) struct FocusPart {
     pub btn_header_new_google: Id,
     pub btn_header_new_anthropic: Id,
     pub insp_messages_list: Id,
+    pub composer_wrap: Id,
     pub live_run_strip: Id,
     pub live_run_dots: Id,
     pub live_run_label: Id,
@@ -99,49 +100,44 @@ pub(super) fn build_focus(
         hdr_row,
         Label::new("no repo", f.sans_med, 11.5, p.body),
         Style::new()
-            .pad(7.0, 2.0, 7.0, 2.0)
-            .radius(2.0)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
+            .pad(8.0, 3.0, 8.0, 3.0)
+            .radius(RADII.badge)
+            .fill(p.surface),
     );
     let insp_status_badge = ui.text(
         hdr_row,
         Label::new("IDLE", f.sans_semi, 10.5, p.muted),
         Style::new()
-            .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(2.0)
+            .pad(7.0, 3.0, 7.0, 3.0)
+            .radius(RADII.badge)
             .fill(p.idle_bg),
     );
     let pr_header = crate::pr_badge::build_header(ui, hdr_row, &p);
     ui.column(hdr_row, Style::new().w(Len::Fill(1.0)));
     let btn_show_diff = ui.button(
         hdr_row,
-        btn(&crate::diff_key::button_label(), f.sans_med, 11.5, p.body, p.surface_hover),
+        ghost_btn(&crate::diff_key::button_label(), f.sans_med, 11.5, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
             .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(2.0)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
+            .radius(RADII.control),
     );
     ui.set_name(btn_show_diff, "Show this session's changes");
     let btn_open_terminal = ui.button(
         hdr_row,
-        btn("Open in Term", f.sans_med, 11.5, p.body, p.surface_hover),
+        ghost_btn("Open in Term", f.sans_med, 11.5, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
             .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(2.0)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
+            .radius(RADII.control),
     );
     let btn_header_new_google = ui.button(
         hdr_row,
         btn("New Google", f.sans_med, 11.5, p.google, p.google_hover),
         Style::new()
             .h(Len::Px(26.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(2.0)
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control)
             .fill(p.google_soft),
     );
     let btn_header_new_anthropic = ui.button(
@@ -149,8 +145,8 @@ pub(super) fn build_focus(
         btn("New Claude", f.sans_med, 11.5, p.anthropic, p.anthropic_hover),
         Style::new()
             .h(Len::Px(26.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(2.0)
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control)
             .fill(p.anthropic_soft),
     );
 
@@ -166,36 +162,36 @@ pub(super) fn build_focus(
     );
     ui.column(focus_center, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
-    // Full-Height Scrollable Message Feed (borderless calm obsidian stream)
+    // Full-Height Scrollable Message Feed (centered calm reading column)
     let insp_messages_list = ui.list(
         focus_center,
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Fill(1.0))
-            .pad(20.0, 14.0, 20.0, 14.0)
-            .gap(8.0)
+            .pad(28.0, 18.0, 28.0, 18.0)
+            .gap(12.0)
             .fill(p.bg),
     );
     ui.set_name(insp_messages_list, "Conversation feed");
 
-    // Quiet Elevated Composer + Persistent Live Ember Pulse + Questions + Permissions + Queue
+    // Floating Rounded Composer Dock + Persistent Live Ember Pulse + Questions + Permissions + Queue
     let composer_wrap = ui.column(
         focus_center,
         Style::new()
             .w(Len::Fill(1.0))
-            .pad(20.0, 6.0, 20.0, 12.0)
-            .gap(6.0)
+            .pad(28.0, 6.0, 28.0, 16.0)
+            .gap(8.0)
             .fill(p.bg),
     );
 
-    // 1. Sleek Hearth Ember Pulse indicator (replaces old loud orange box; updates in-place with zero list rebuild!)
+    // 1. Sleek Hearth Ember Pulse indicator (updates in-place with zero list rebuild)
     let live_run_strip = ui.column(
         composer_wrap,
         Style::new()
             .w(Len::Fill(1.0))
-            .pad(12.0, 7.0, 12.0, 7.0)
+            .pad(14.0, 8.0, 14.0, 8.0)
             .gap(4.0)
-            .radius(2.0)
+            .radius(RADII.card)
             .fill(p.surface)
             .border(1.0, p.line),
     );
@@ -224,10 +220,10 @@ pub(super) fn build_focus(
         live_run_top,
         btn(&crate::stop_key::stop_button_label(), f.sans_semi, 11.0, p.red, p.surface_hover),
         Style::new()
-            .h(Len::Px(22.0))
+            .h(Len::Px(24.0))
             .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
-            .border(1.0, p.red.alpha(140)),
+            .radius(RADII.control)
+            .fill(p.red_bg),
     );
     ui.set_name(btn_stop_run, "Stop this session's run");
     let live_run_preview = ui.text(
@@ -243,12 +239,12 @@ pub(super) fn build_focus(
         composer_wrap,
         Style::new()
             .w(Len::Fill(1.0))
-            .pad(12.0, 7.0, 12.0, 7.0)
+            .pad(14.0, 8.0, 14.0, 8.0)
             .gap(8.0)
             .cross(Align::Center)
-            .radius(2.0)
+            .radius(RADII.card)
             .fill(p.amber_bg)
-            .border(1.0, p.amber.alpha(140)),
+            .border(1.0, p.amber.alpha(90)),
     );
     let permission_label = ui.text(
         permission_bar,
@@ -260,21 +256,19 @@ pub(super) fn build_focus(
         permission_bar,
         btn("Approve & Continue", f.sans_semi, 11.0, p.green, p.surface_hover),
         Style::new()
-            .h(Len::Px(24.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
-            .fill(p.green_bg)
-            .border(1.0, p.green.alpha(140)),
+            .h(Len::Px(26.0))
+            .pad(11.0, 0.0, 11.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.green_bg),
     );
     let btn_perm_deny = ui.button(
         permission_bar,
         btn("Deny", f.sans_med, 11.0, p.red, p.surface_hover),
         Style::new()
-            .h(Len::Px(24.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
-            .fill(p.red_bg)
-            .border(1.0, p.red.alpha(140)),
+            .h(Len::Px(26.0))
+            .pad(11.0, 0.0, 11.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.red_bg),
     );
     ui.set_visible(permission_bar, false);
 
@@ -283,11 +277,11 @@ pub(super) fn build_focus(
         composer_wrap,
         Style::new()
             .w(Len::Fill(1.0))
-            .pad(12.0, 9.0, 12.0, 9.0)
+            .pad(14.0, 10.0, 14.0, 10.0)
             .gap(8.0)
-            .radius(2.0)
+            .radius(RADII.card)
             .fill(p.surface)
-            .border(1.0, p.accent.alpha(150)),
+            .border(1.0, p.accent.alpha(110)),
     );
     ui.set_visible(question_panel, false);
 
@@ -296,23 +290,24 @@ pub(super) fn build_focus(
         composer_wrap,
         Style::new()
             .w(Len::Fill(1.0))
-            .pad(10.0, 7.0, 10.0, 7.0)
-            .gap(5.0)
-            .radius(2.0)
+            .pad(12.0, 8.0, 12.0, 8.0)
+            .gap(6.0)
+            .radius(RADII.card)
             .fill(p.surface)
             .border(1.0, p.line),
     );
     ui.set_visible(queue_tray, false);
 
+    // 5. Floating Rounded Composer Card (Claude Desktop / T3 Code / Codex dock)
     let composer_card = ui.column(
         composer_wrap,
         Style::new()
             .w(Len::Fill(1.0))
-            .pad(12.0, 9.0, 12.0, 9.0)
-            .gap(6.0)
-            .radius(2.0)
+            .pad(15.0, 11.0, 15.0, 11.0)
+            .gap(8.0)
+            .radius(RADII.composer)
             .fill(p.surface)
-            .border(1.0, p.line),
+            .border(1.0, p.hairline_strong),
     );
 
     let insp_target_pill = ui.row(
@@ -371,74 +366,64 @@ pub(super) fn build_focus(
 
     let composer_actions = ui.row(
         composer_card,
-        Style::new().w(Len::Fill(1.0)).gap(6.0).cross(Align::Center),
+        Style::new().w(Len::Fill(1.0)).gap(4.0).cross(Align::Center),
     );
     let btn_attach = ui.button(
         composer_actions,
-        btn("+ Attach", f.sans_med, 11.0, p.body, p.surface_hover),
+        ghost_btn("+ Attach", f.sans_med, 11.0, p.body, &p),
         Style::new()
-            .h(Len::Px(26.0))
+            .h(Len::Px(28.0))
             .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(2.0)
-            .fill(p.bg)
-            .border(1.0, p.line),
+            .radius(RADII.control),
     );
     let btn_perm_mode = ui.button(
         composer_actions,
-        btn("Perm: Ask", f.tab_med, 10.5, p.muted, p.surface_hover),
+        ghost_btn("Perm: Ask", f.tab_med, 10.5, p.muted, &p),
         Style::new()
-            .h(Len::Px(26.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0)
-            .fill(p.bg)
-            .border(1.0, p.line),
+            .h(Len::Px(28.0))
+            .pad(9.0, 0.0, 9.0, 0.0)
+            .radius(RADII.control),
     );
     let btn_new_google = ui.button(
         composer_actions,
-        btn("+ Gemini", f.sans_med, 11.0, p.google, p.google_hover),
+        ghost_btn("+ Gemini", f.sans_med, 11.0, p.google, &p),
         Style::new()
-            .h(Len::Px(26.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(2.0)
-            .fill(p.google_soft),
+            .h(Len::Px(28.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(RADII.control),
     );
     let btn_new_anthropic = ui.button(
         composer_actions,
-        btn("+ Claude", f.sans_med, 11.0, p.anthropic, p.anthropic_hover),
+        ghost_btn("+ Claude", f.sans_med, 11.0, p.anthropic, &p),
         Style::new()
-            .h(Len::Px(26.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(2.0)
-            .fill(p.anthropic_soft),
+            .h(Len::Px(28.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(RADII.control),
     );
     ui.column(composer_actions, Style::new().w(Len::Fill(1.0)));
     let btn_handoff = ui.button(
         composer_actions,
-        btn("Handoff · Ctrl+H", f.sans_semi, 11.0, p.ink, p.surface_hover),
+        ghost_btn("Handoff · Ctrl+H", f.sans_med, 11.0, p.body, &p),
         Style::new()
-            .h(Len::Px(26.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(2.0)
-            .fill(p.bg)
-            .border(1.0, p.line),
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control),
     );
     let btn_queue = ui.button(
         composer_actions,
-        btn("Queue", f.sans_med, 11.0, p.body, p.surface_hover),
+        ghost_btn("Queue", f.sans_med, 11.0, p.body, &p),
         Style::new()
-            .h(Len::Px(26.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(2.0)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control),
     );
     let btn_send = ui.button(
         composer_actions,
         btn("Send ↵", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
         Style::new()
-            .h(Len::Px(26.0))
-            .pad(13.0, 0.0, 13.0, 0.0)
-            .radius(2.0)
+            .h(Len::Px(28.0))
+            .pad(14.0, 0.0, 14.0, 0.0)
+            .radius(RADII.control)
             .fill(p.accent),
     );
 
@@ -455,6 +440,7 @@ pub(super) fn build_focus(
         btn_header_new_google,
         btn_header_new_anthropic,
         insp_messages_list,
+        composer_wrap,
         live_run_strip,
         live_run_dots,
         live_run_label,

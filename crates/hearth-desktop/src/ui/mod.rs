@@ -53,7 +53,7 @@ use charts::{
 use focus_feed::{get_list_scroll, is_list_near_bottom, set_list_scroll};
 #[allow(unused_imports)]
 use media::{decode_image_any, decode_lightbox_bytes, decode_thumbnail_bytes};
-use message_render::{is_image_ext, render_inspector_message};
+use message_render::{is_image_ext, render_feed_items, FeedItem};
 
 use crate::format::{parse_rich_message, ContentBlock, ExtractedLink};
 use crate::logos::{
@@ -61,14 +61,16 @@ use crate::logos::{
     draw_hearth_emblem, draw_hearth_pulse_dots,
 };
 use crate::theme::{
-    btn, caption_btn, fonts, provider_colors, status_colors, theme_for, Palette, DARK,
+    btn, caption_btn, fonts, ghost_btn, provider_colors, status_colors, theme_for, Palette, DARK,
+    RADII,
 };
 use chrono::{DateTime, Utc};
 use hearth_core::{
     fmt_bytes, format_ago, format_duration, format_tokens, format_until, read_history_after,
-    read_history_before, truncate_clean, DefaultView, GalleryImage, HearthConfig, HistoryMessage,
-    HistoryPage, PersistedQueuedMessage, Provider, QuotaBucket, SessionLifecycle, SessionRecord,
-    SessionStatus, SystemDiagnostics, TerminalPreference, TokenUsage, WorkspaceSnapshot,
+    read_history_before, summarize_provider_quota, truncate_clean, DefaultView, GalleryImage,
+    HearthConfig, HistoryMessage, HistoryPage, PersistedQueuedMessage, Provider, QuotaBucket,
+    SessionLifecycle, SessionRecord, SessionStatus, SystemDiagnostics, TerminalPreference,
+    TokenUsage, WorkspaceSnapshot,
 };
 use hyperpane::canvas::{Canvas, Color, Image, Rect};
 use hyperpane::chart;
@@ -275,6 +277,7 @@ fn build_with_config_inner(
         btn_header_new_google: focus.btn_header_new_google,
         btn_header_new_anthropic: focus.btn_header_new_anthropic,
         insp_messages_list: focus.insp_messages_list,
+        composer_wrap: focus.composer_wrap,
         btn_hist_older: None,
         btn_hist_oldest: None,
         btn_hist_newer: None,

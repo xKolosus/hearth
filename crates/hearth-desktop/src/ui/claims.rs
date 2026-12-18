@@ -71,7 +71,7 @@ impl RelayUiState {
                         .h(Len::Px(36.0))
                         .pad(6.0, 0.0, 6.0, 0.0)
                         .gap(10.0)
-                        .radius(2.0)
+                        .radius(RADII.control)
                         .cross(Align::Center)
                         .fill(if is_overlapping { p.red_bg } else { p.bg })
                         .border(1.0, if is_overlapping { p.red } else { p.line }),
@@ -89,7 +89,7 @@ impl RelayUiState {
                     Label::new(c.provider.short(), f.sans_semi, 10.5, prov_ink),
                     Style::new()
                         .pad(6.0, 2.0, 6.0, 2.0)
-                        .radius(2.0)
+                        .radius(RADII.control)
                         .fill(prov_bg),
                 );
                 ui.text(
@@ -109,7 +109,7 @@ impl RelayUiState {
                     Style::new()
                         .w(Len::Px(76.0))
                         .h(Len::Px(26.0))
-                        .radius(2.0)
+                        .radius(RADII.control)
                         .fill(p.surface_alt)
                         .border(1.0, p.red.alpha(110)),
                 );

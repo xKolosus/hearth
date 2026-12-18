@@ -1,3 +1,18 @@
+//! # Hearth Core — Hexagonal / DDD Workspace Architecture
+//!
+//! Organized into four explicit layers so humans and agents can locate any rule or
+//! integration boundary immediately (top-level modules remain re-exported for
+//! backwards compatibility):
+//!
+//! - [`domain`] — Pure domain entities, value objects, and policies (`model`, `quota_policy`,
+//!   `run_mode`, `run_control`, `model_catalog`, `keymap`, `anvil`, `mailbox`, `ledger`).
+//! - [`ports`] — Hexagonal abstractions & contracts (`providers` — `ProviderAdapter`,
+//!   `ProviderRegistry`, `Capabilities`, `ProviderId`).
+//! - [`application`] — Orchestrated use cases & projections (`engine`, `snapshot`, `refresh`,
+//!   `gallery`, `history`, `session_prefs`).
+//! - [`adapters`] — Concrete infrastructure & provider integrations (`agy`, `claude`, `acp`,
+//!   `runner`, `db`, `serve`, `git`, `os`, `config`, `paths`, `repo`).
+
 pub mod acp;
 pub mod agy;
 pub mod anvil;
@@ -16,6 +31,7 @@ pub mod model_catalog;
 pub mod os;
 pub mod paths;
 pub mod providers;
+pub mod quota_policy;
 pub mod refresh;
 pub mod repo;
 pub mod run_control;
@@ -25,6 +41,26 @@ pub mod serve;
 pub mod session_prefs;
 pub mod snapshot;
 pub mod stderr_tail;
+
+/// Pure domain entities, value objects, and scheduling/coordination policies.
+pub mod domain {
+    pub use crate::{anvil, keymap, ledger, mailbox, model, model_catalog, quota_policy, run_control, run_mode};
+}
+
+/// Hexagonal port traits & capability registries separating core rules from provider CLIs.
+pub mod ports {
+    pub use crate::providers;
+}
+
+/// Application use cases, workspace snapshot aggregation, and transcript paging.
+pub mod application {
+    pub use crate::{engine, gallery, history, refresh, session_prefs, snapshot};
+}
+
+/// Infrastructure & provider adapters (CLI parsers, ACP JSON-RPC, SQLite, daemon IPC, Git, OS).
+pub mod adapters {
+    pub use crate::{acp, agy, claude, config, db, git, os, paths, repo, runner, serve, stderr_tail};
+}
 
 pub use agy::{fetch_agy_usage, parse_agy_usage_json, scan_agy_sessions};
 pub use claude::{compute_claude_usage_buckets, scan_claude_sessions};
@@ -46,6 +82,7 @@ pub use mailbox::{AgentMessage, MailError, NeedsAction, NewMessage};
 pub use model::*;
 pub use model_catalog::{builtin_models, fetch_agy_models, parse_agy_models, Effort, ModelOption};
 pub use paths::HearthPaths;
+pub use quota_policy::{is_estimated_bucket, summarize_provider_quota, ProviderQuotaSummary};
 pub use repo::{discover_repos, resolve_repo_name, KnownRepo};
 pub use run_control::{RunControl, RunOutcome};
 pub use run_mode::RunMode;

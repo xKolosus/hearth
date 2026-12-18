@@ -77,7 +77,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
         Style::new()
             .h(Len::Px(26.0))
             .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface_alt)
             .border(1.0, p.line),
     );
@@ -87,7 +87,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
         Style::new()
             .h(Len::Px(26.0))
             .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface_alt)
             .border(1.0, p.line),
     );
@@ -97,7 +97,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
         Style::new()
             .h(Len::Px(26.0))
             .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
@@ -107,7 +107,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
         Style::new()
             .h(Len::Px(26.0))
             .pad(12.0, 0.0, 12.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.accent),
     );
     ui.column(lightbox_view, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));

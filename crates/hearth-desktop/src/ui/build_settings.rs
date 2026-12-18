@@ -83,7 +83,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Style::new()
             .h(Len::Px(28.0))
             .pad(11.0, 0.0, 11.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface_alt)
             .border(1.0, p.line),
     );
@@ -93,7 +93,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Style::new()
             .h(Len::Px(28.0))
             .pad(11.0, 0.0, 11.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface_alt)
             .border(1.0, p.line),
     );
@@ -103,7 +103,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Style::new()
             .h(Len::Px(28.0))
             .pad(14.0, 0.0, 14.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.accent),
     );
     ui.column(
@@ -133,7 +133,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
                 .w(Len::Fill(1.0))
                 .h(Len::Px(30.0))
                 .pad(8.0, 0.0, 8.0, 0.0)
-                .radius(2.0)
+                .radius(RADII.control)
                 .fill(p.bg)
                 .border(1.0, p.line),
         )
@@ -178,7 +178,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         subs_row,
         Style::new()
             .w(Len::Fill(1.0))
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
@@ -211,7 +211,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Label::new("MCP: --", f.tab_med, 10.0, p.muted),
         Style::new()
             .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.idle_bg),
     );
     let set_g_status_badge = ui.text(
@@ -219,7 +219,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Label::new("PROBING…", f.sans_semi, 10.0, p.amber),
         Style::new()
             .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.amber_bg),
     );
     let card_g_diag = ui.column(
@@ -228,7 +228,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
             .w(Len::Fill(1.0))
             .pad(10.0, 7.0, 10.0, 7.0)
             .gap(3.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.bg)
             .border(1.0, p.line),
     );
@@ -264,7 +264,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
             .w(Len::Fill(1.0))
             .h(Len::Px(30.0))
             .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.bg)
             .border(1.0, p.line),
     );
@@ -284,7 +284,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.google_soft)
             .border(1.0, p.google.alpha(105)),
     );
@@ -294,7 +294,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.ember_soft)
             .border(1.0, p.accent.alpha(120)),
     );
@@ -304,7 +304,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface_alt)
             .border(1.0, p.line),
     );
@@ -314,7 +314,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         subs_row,
         Style::new()
             .w(Len::Fill(1.0))
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
@@ -347,7 +347,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Label::new("PROBING…", f.sans_semi, 10.0, p.amber),
         Style::new()
             .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.amber_bg),
     );
     let card_a_diag = ui.column(
@@ -356,7 +356,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
             .w(Len::Fill(1.0))
             .pad(10.0, 7.0, 10.0, 7.0)
             .gap(3.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.bg)
             .border(1.0, p.line),
     );
@@ -392,7 +392,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
             .w(Len::Fill(1.0))
             .h(Len::Px(30.0))
             .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.bg)
             .border(1.0, p.line),
     );
@@ -412,7 +412,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Style::new()
             .h(Len::Px(28.0))
             .pad(11.0, 0.0, 11.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.anthropic_soft)
             .border(1.0, p.anthropic.alpha(105)),
     );
@@ -422,7 +422,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface_alt)
             .border(1.0, p.line),
     );
@@ -432,7 +432,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         settings_scroll,
         Style::new()
             .w(Len::Fill(1.0))
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
@@ -470,7 +470,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
                 .w(Len::Fill(1.0))
                 .h(Len::Px(30.0))
                 .pad(8.0, 0.0, 8.0, 0.0)
-                .radius(2.0)
+                .radius(RADII.control)
                 .fill(p.bg)
                 .border(1.0, p.line),
         )
@@ -520,7 +520,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         settings_scroll,
         Style::new()
             .w(Len::Fill(1.0))
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
@@ -550,7 +550,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
             .w(Len::Fill(1.0))
             .h(Len::Px(30.0))
             .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.bg)
             .border(1.0, p.line),
     );
@@ -567,7 +567,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Style::new()
             .h(Len::Px(30.0))
             .pad(10.0, 7.0, 10.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.amber_bg),
     );
     let state_dir_row = ui.row(
@@ -577,7 +577,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
             .pad(10.0, 8.0, 10.0, 8.0)
             .gap(10.0)
             .cross(Align::Center)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.bg)
             .border(1.0, p.line),
     );
@@ -592,7 +592,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Style::new()
             .h(Len::Px(26.0))
             .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface_alt)
             .border(1.0, p.line),
     );

@@ -164,7 +164,7 @@ impl RelayUiState {
                         Label::new("PIN", f.tab_bold, 9.5, p.accent),
                         Style::new()
                             .pad(5.0, 2.0, 5.0, 2.0)
-                            .radius(2.0)
+                            .radius(RADII.control)
                             .fill(p.ember_soft),
                     );
                 }
@@ -175,7 +175,7 @@ impl RelayUiState {
                             Label::new("ARCHIVED", f.tab_med, 9.5, p.muted),
                             Style::new()
                                 .pad(5.0, 2.0, 5.0, 2.0)
-                                .radius(2.0)
+                                .radius(RADII.control)
                                 .fill(p.idle_bg),
                         );
                     }
@@ -185,7 +185,7 @@ impl RelayUiState {
                             Label::new("STALE", f.tab_med, 9.5, p.amber),
                             Style::new()
                                 .pad(5.0, 2.0, 5.0, 2.0)
-                                .radius(2.0)
+                                .radius(RADII.control)
                                 .fill(p.amber_bg),
                         );
                     }
@@ -196,7 +196,7 @@ impl RelayUiState {
                 } else {
                     Style::new()
                         .pad(6.0, 2.0, 6.0, 2.0)
-                        .radius(2.0)
+                        .radius(RADII.control)
                         .fill(st_bg)
                 };
                 ui.text(

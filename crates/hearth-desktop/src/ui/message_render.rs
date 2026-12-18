@@ -1,55 +1,194 @@
+//! Conversation message & tool-activity renderer — Claude Desktop / T3 Code / Codex
+//! reading rhythm:
+//! - User prompts sit in soft elevated rounded bubbles (`p.bubble_user`, `RADII.card`).
+//! - Assistant replies sit directly on the calm charcoal canvas (`13.5px`, `1.50×` leading)
+//!   with no harsh vertical accent bars.
+//! - Consecutive tool calls collapse into a single quiet rounded summary pill.
+
 #[allow(unused_imports)]
 use super::*;
 
-pub(super) fn render_inspector_message(
+pub(super) struct FeedItem<'a> {
+    pub role: &'a str,
+    pub text: &'a str,
+    pub timestamp: Option<DateTime<Utc>>,
+    pub tool_name: Option<&'a str>,
+}
+
+/// Formats a compact human summary for a contiguous run of tool-call messages
+/// (e.g. `"3 tools · read_file, run_command (×2)"`).
+pub(super) fn summarize_tool_group(items: &[FeedItem<'_>]) -> String {
+    if items.len() == 1 {
+        let item = &items[0];
+        let name = item.tool_name.filter(|t| !t.is_empty()).unwrap_or("tool");
+        let detail = clean_tool_detail(item.text, item.tool_name);
+        return if detail.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name} · {}", truncate_clean(detail, 92))
+        };
+    }
+    let mut order: Vec<String> = Vec::new();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for item in items {
+        let name = item
+            .tool_name
+            .filter(|t| !t.is_empty())
+            .unwrap_or("tool")
+            .to_string();
+        if !counts.contains_key(&name) {
+            order.push(name.clone());
+        }
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    let parts: Vec<String> = order
+        .into_iter()
+        .take(4)
+        .map(|name| {
+            let n = counts[&name];
+            if n > 1 {
+                format!("{name} ×{n}")
+            } else {
+                name
+            }
+        })
+        .collect();
+    format!("{} tools · {}", items.len(), parts.join(", "))
+}
+
+fn clean_tool_detail<'a>(text: &'a str, tool_name: Option<&str>) -> &'a str {
+    let raw_t = text.trim();
+    let stripped = raw_t
+        .strip_prefix("Tool:")
+        .or_else(|| raw_t.strip_prefix("tool:"))
+        .map(str::trim)
+        .unwrap_or(raw_t);
+    if tool_name.is_some_and(|tn| stripped.eq_ignore_ascii_case(tn)) {
+        ""
+    } else {
+        stripped
+    }
+}
+
+/// Renders an ordered list of feed items, collapsing consecutive `role == "tool"` runs
+/// into single quiet rounded activity pills.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_feed_items(
     ui: &mut Ui,
     ids: &mut Ids,
     p: &Palette,
     f: &crate::theme::Fonts,
     now: DateTime<Utc>,
     prov: Provider,
-    prov_accent: Color,
     model_short: &str,
-    role: &str,
-    text: &str,
-    timestamp: Option<DateTime<Utc>>,
-    tool_name: Option<&str>,
+    items: &[FeedItem<'_>],
+    feed_inner_w: f32,
+    thumbs_ref: &Rc<RefCell<HashMap<PathBuf, Option<Rc<Image>>>>>,
+    needed_thumbs: &mut Vec<PathBuf>,
+) {
+    let mut i = 0;
+    while i < items.len() {
+        if items[i].role == "tool" {
+            let start = i;
+            while i < items.len() && items[i].role == "tool" {
+                i += 1;
+            }
+            render_tool_group_pill(ui, ids.insp_messages_list, p, f, now, &items[start..i]);
+        } else {
+            render_single_message(
+                ui,
+                ids,
+                p,
+                f,
+                now,
+                prov,
+                model_short,
+                &items[i],
+                feed_inner_w,
+                thumbs_ref,
+                needed_thumbs,
+            );
+            i += 1;
+        }
+    }
+}
+
+fn render_tool_group_pill(
+    ui: &mut Ui,
+    parent: Id,
+    p: &Palette,
+    f: &crate::theme::Fonts,
+    now: DateTime<Utc>,
+    group: &[FeedItem<'_>],
+) {
+    let summary = summarize_tool_group(group);
+    let latest_ts = group.iter().rev().find_map(|m| m.timestamp);
+    let row = ui.row(
+        parent,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(28.0))
+            .pad(11.0, 0.0, 11.0, 0.0)
+            .gap(8.0)
+            .cross(Align::Center)
+            .radius(RADII.control)
+            .fill(p.surface.alpha(165)),
+    );
+    ui.column(
+        row,
+        Style::new()
+            .size(5.0, 5.0)
+            .radius(2.5)
+            .fill(p.amber.alpha(180)),
+    );
+    ui.text(
+        row,
+        Label::new(&summary, f.tab, 11.0, p.muted).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    ui.text(
+        row,
+        Label::new(&format_ago(latest_ts, now), f.tab, 10.0, p.muted.alpha(185)).align(Align::End),
+        Style::new(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_single_message(
+    ui: &mut Ui,
+    ids: &mut Ids,
+    p: &Palette,
+    f: &crate::theme::Fonts,
+    now: DateTime<Utc>,
+    prov: Provider,
+    model_short: &str,
+    item: &FeedItem<'_>,
     feed_inner_w: f32,
     thumbs_ref: &Rc<RefCell<HashMap<PathBuf, Option<Rc<Image>>>>>,
     needed_thumbs: &mut Vec<PathBuf>,
 ) {
     let parent = ids.insp_messages_list;
-    let parsed = parse_rich_message(text);
+    let parsed = parse_rich_message(item.text);
 
-    match role {
+    match item.role {
         "user" => {
-            let para_w = (feed_inner_w - 2.0 - 28.0).max(160.0);
-            let block = ui.row(
+            // Soft elevated rounded user bubble (Claude Desktop / T3 Code style)
+            let para_w = (feed_inner_w - 32.0).max(160.0);
+            let bubble = ui.column(
                 parent,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .radius(2.0)
-                    .fill(Color::hex(0x13161E)),
-            );
-            ui.column(
-                block,
-                Style::new()
-                    .w(Len::Px(2.0))
-                    .h(Len::Fill(1.0))
-                    .fill(Color::hex(0x3F4858)),
-            );
-            let inner = ui.column(
-                block,
-                Style::new()
-                    .w(Len::Fill(1.0))
-                    .pad(14.0, 10.0, 14.0, 10.0)
-                    .gap(5.0),
+                    .pad(16.0, 12.0, 16.0, 12.0)
+                    .gap(6.0)
+                    .radius(12.0)
+                    .fill(p.bubble_user)
+                    .border(1.0, p.line),
             );
             let mhead = ui.row(
-                inner,
+                bubble,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(16.0))
+                    .h(Len::Px(18.0))
                     .cross(Align::Center)
                     .gap(6.0),
             );
@@ -60,23 +199,23 @@ pub(super) fn render_inspector_message(
             );
             let b_copy = ui.button(
                 mhead,
-                btn("Copy", f.sans_med, 9.5, p.muted, p.surface_hover),
+                ghost_btn("Copy", f.sans_med, 10.0, p.muted, p),
                 Style::new()
-                    .h(Len::Px(16.0))
-                    .pad(5.0, 0.0, 5.0, 0.0)
-                    .radius(2.0),
+                    .h(Len::Px(18.0))
+                    .pad(6.0, 0.0, 6.0, 0.0)
+                    .radius(RADII.badge),
             );
-            ids.message_copy_buttons.push((b_copy, text.to_string()));
+            ids.message_copy_buttons.push((b_copy, item.text.to_string()));
             ui.text(
                 mhead,
-                Label::new(&format_ago(timestamp, now), f.tab, 10.5, p.muted).align(Align::End),
+                Label::new(&format_ago(item.timestamp, now), f.tab, 10.5, p.muted).align(Align::End),
                 Style::new(),
             );
             let (blocks_h, blocks_n) =
-                render_rich_blocks(ui, inner, p, f, &parsed.blocks, p.ink, para_w);
+                render_rich_blocks(ui, bubble, p, f, &parsed.blocks, p.ink, para_w);
             let (extras_h, extras_n) = render_message_links_and_images(
                 ui,
-                inner,
+                bubble,
                 ids,
                 p,
                 f,
@@ -86,100 +225,27 @@ pub(super) fn render_inspector_message(
                 needed_thumbs,
             );
             let child_n = 1 + blocks_n + extras_n;
-            let inner_h =
-                20.0 + 16.0 + blocks_h + extras_h + 5.0 * child_n.saturating_sub(1) as f32;
-            ui.nodes[inner].style.h = Len::Px(inner_h);
-            ui.nodes[block].style.h = Len::Px(inner_h);
-        }
-        "tool" => {
-            let tool_wrap = ui.column(
-                parent,
-                Style::new().w(Len::Fill(1.0)).h(Len::Px(25.0)),
-            );
-            let row = ui.row(
-                tool_wrap,
-                Style::new()
-                    .w(Len::Fill(1.0))
-                    .h(Len::Px(24.0))
-                    .pad(8.0, 4.0, 8.0, 4.0)
-                    .gap(7.0)
-                    .cross(Align::Center),
-            );
-            ui.column(
-                row,
-                Style::new()
-                    .size(4.0, 4.0)
-                    .radius(1.0)
-                    .fill(p.amber.alpha(175)),
-            );
-            ui.text(
-                row,
-                Label::new("TOOL", f.tab_med, 10.0, p.muted),
-                Style::new(),
-            );
-            if let Some(tname) = tool_name.filter(|t| !t.is_empty()) {
-                ui.text(
-                    row,
-                    Label::new(tname, f.tab_med, 11.0, p.body),
-                    Style::new(),
-                );
-            }
-            let clean_detail = {
-                let raw_t = text.trim();
-                let stripped = raw_t
-                    .strip_prefix("Tool:")
-                    .or_else(|| raw_t.strip_prefix("tool:"))
-                    .map(str::trim)
-                    .unwrap_or(raw_t);
-                if tool_name.is_some_and(|tn| stripped.eq_ignore_ascii_case(tn)) {
-                    ""
-                } else {
-                    stripped
-                }
-            };
-            ui.text(
-                row,
-                Label::new(&truncate_clean(clean_detail, 108), f.tab, 11.0, p.muted)
-                    .ellipsis(Ellipsis::End),
-                Style::new().w(Len::Fill(1.0)),
-            );
-            ui.text(
-                row,
-                Label::new(&format_ago(timestamp, now), f.tab, 10.0, p.muted).align(Align::End),
-                Style::new(),
-            );
-            ui.column(
-                tool_wrap,
-                Style::new()
-                    .w(Len::Fill(1.0))
-                    .h(Len::Px(1.0))
-                    .fill(p.line.alpha(90)),
-            );
+            let bubble_h =
+                24.0 + 18.0 + blocks_h + extras_h + 6.0 * child_n.saturating_sub(1) as f32;
+            ui.nodes[bubble].style.h = Len::Px(bubble_h);
         }
         _ => {
-            let para_w = (feed_inner_w - 2.0 - 12.0).max(160.0);
-            let outer = ui.row(
+            // Clean borderless assistant reply directly on the calm charcoal canvas
+            let para_w = (feed_inner_w - 8.0).max(160.0);
+            let block = ui.column(
                 parent,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .pad(0.0, 6.0, 0.0, 8.0)
-                    .gap(12.0),
+                    .pad(4.0, 6.0, 4.0, 10.0)
+                    .gap(8.0),
             );
-            ui.column(
-                outer,
-                Style::new()
-                    .w(Len::Px(2.0))
-                    .h(Len::Fill(1.0))
-                    .fill(prov_accent.alpha(145)),
-            );
-            let block = ui.column(outer, Style::new().w(Len::Fill(1.0)).gap(6.0));
             let mhead = ui.row(
                 block,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(18.0))
+                    .h(Len::Px(20.0))
                     .cross(Align::Center)
-                    .gap(7.0),
+                    .gap(8.0),
             );
             ui.custom(
                 mhead,
@@ -187,25 +253,25 @@ pub(super) fn render_inspector_message(
                     Provider::Google => draw_gemini_spark(c, r),
                     Provider::Anthropic => draw_claude_burst(c, r),
                 }),
-                Style::new().size(15.0, 15.0),
+                Style::new().size(16.0, 16.0),
             );
             ui.text(
                 mhead,
-                Label::new(model_short, f.sans_semi, 12.0, p.ink),
+                Label::new(model_short, f.sans_semi, 12.5, p.ink),
                 Style::new().w(Len::Fill(1.0)),
             );
             let b_copy = ui.button(
                 mhead,
-                btn("Copy", f.sans_med, 9.5, p.muted, p.surface_hover),
+                ghost_btn("Copy", f.sans_med, 10.0, p.muted, p),
                 Style::new()
-                    .h(Len::Px(16.0))
-                    .pad(5.0, 0.0, 5.0, 0.0)
-                    .radius(2.0),
+                    .h(Len::Px(18.0))
+                    .pad(6.0, 0.0, 6.0, 0.0)
+                    .radius(RADII.badge),
             );
-            ids.message_copy_buttons.push((b_copy, text.to_string()));
+            ids.message_copy_buttons.push((b_copy, item.text.to_string()));
             ui.text(
                 mhead,
-                Label::new(&format_ago(timestamp, now), f.tab, 10.5, p.muted).align(Align::End),
+                Label::new(&format_ago(item.timestamp, now), f.tab, 10.5, p.muted).align(Align::End),
                 Style::new(),
             );
             let (blocks_h, blocks_n) =
@@ -222,9 +288,9 @@ pub(super) fn render_inspector_message(
                 needed_thumbs,
             );
             let child_n = 1 + blocks_n + extras_n;
-            let block_h = 18.0 + blocks_h + extras_h + 6.0 * child_n.saturating_sub(1) as f32;
+            let block_h =
+                16.0 + 20.0 + blocks_h + extras_h + 8.0 * child_n.saturating_sub(1) as f32;
             ui.nodes[block].style.h = Len::Px(block_h);
-            ui.nodes[outer].style.h = Len::Px(block_h + 14.0);
         }
     }
 }
@@ -257,10 +323,10 @@ fn render_rich_blocks(
     for blk in blocks {
         match blk {
             ContentBlock::Heading(h) => {
-                let hh = 22.0f32;
+                let hh = 24.0f32;
                 ui.text(
                     parent,
-                    Label::new(h, f.sans_semi, 13.5, p.ink),
+                    Label::new(h, f.sans_semi, 14.0, p.ink),
                     Style::new()
                         .w(Len::Fill(1.0))
                         .h(Len::Px(hh))
@@ -270,8 +336,8 @@ fn render_rich_blocks(
                 count += 1;
             }
             ContentBlock::Paragraph(t) => {
-                let para = Paragraph::new(t, f.sans, 13.0, body_ink).leading(1.48);
-                let ph = para.height_at(para_w).ceil().max(18.0);
+                let para = Paragraph::new(t, f.sans, 13.5, body_ink).leading(1.52);
+                let ph = para.height_at(para_w).ceil().max(20.0);
                 ui.paragraph(
                     parent,
                     para,
@@ -281,27 +347,27 @@ fn render_rich_blocks(
                 count += 1;
             }
             ContentBlock::Code { lang, code } => {
-                let code_w = (para_w - 20.0).max(120.0);
-                let code_para = Paragraph::new(code, f.tab, 11.5, p.ink).leading(1.42);
-                let code_h = code_para.height_at(code_w).ceil().max(16.0);
-                let lang_h = if lang.is_empty() { 0.0 } else { 14.0 + 4.0 };
-                let card_h = 16.0 + lang_h + code_h;
+                let code_w = (para_w - 24.0).max(120.0);
+                let code_para = Paragraph::new(code, f.tab, 12.0, p.ink).leading(1.45);
+                let code_h = code_para.height_at(code_w).ceil().max(18.0);
+                let lang_h = if lang.is_empty() { 0.0 } else { 15.0 + 4.0 };
+                let card_h = 20.0 + lang_h + code_h;
                 let card = ui.column(
                     parent,
                     Style::new()
                         .w(Len::Fill(1.0))
                         .h(Len::Px(card_h))
-                        .pad(10.0, 8.0, 10.0, 8.0)
+                        .pad(12.0, 10.0, 12.0, 10.0)
                         .gap(4.0)
-                        .radius(2.0)
-                        .fill(Color::hex(0x080A0E))
+                        .radius(RADII.card)
+                        .fill(p.code_bg)
                         .border(1.0, p.line),
                 );
                 if !lang.is_empty() {
                     ui.text(
                         card,
                         Label::new(&lang.to_ascii_uppercase(), f.tab_med, 9.5, p.muted),
-                        Style::new().w(Len::Fill(1.0)).h(Len::Px(14.0)),
+                        Style::new().w(Len::Fill(1.0)).h(Len::Px(15.0)),
                     );
                 }
                 ui.paragraph(
@@ -337,30 +403,29 @@ fn render_message_links_and_images(
                 parent,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(22.0))
-                    .gap(5.0)
+                    .h(Len::Px(24.0))
+                    .gap(6.0)
                     .cross(Align::Center),
             );
             for link in chunk {
                 let chip = ui.button(
                     row,
-                    btn(
+                    ghost_btn(
                         &format!("↗ {}", truncate_clean(&link.label, 28)),
                         f.tab_med,
                         10.5,
                         p.google,
-                        p.surface_hover,
+                        p,
                     ),
                     Style::new()
-                        .h(Len::Px(22.0))
-                        .pad(8.0, 0.0, 8.0, 0.0)
-                        .radius(2.0)
-                        .fill(p.surface)
-                        .border(1.0, p.line),
+                        .h(Len::Px(24.0))
+                        .pad(9.0, 0.0, 9.0, 0.0)
+                        .radius(RADII.badge)
+                        .fill(p.surface),
                 );
                 ids.message_link_buttons.push((chip, link.path.clone()));
             }
-            total_h += 22.0;
+            total_h += 24.0;
             count += 1;
         }
     }
@@ -375,7 +440,7 @@ fn render_message_links_and_images(
         for (chunk_idx, chunk) in images.chunks(3).enumerate() {
             let row = ui.row(
                 parent,
-                Style::new().w(Len::Fill(1.0)).h(Len::Px(103.0)).gap(8.0),
+                Style::new().w(Len::Fill(1.0)).h(Len::Px(106.0)).gap(10.0),
             );
             for (sub_idx, path) in chunk.iter().enumerate() {
                 let idx = chunk_idx * 3 + sub_idx;
@@ -391,15 +456,15 @@ fn render_message_links_and_images(
                 let tile = ui.column(
                     row,
                     Style::new()
-                        .w(Len::Px(136.0))
-                        .h(Len::Px(103.0))
-                        .gap(3.0)
+                        .w(Len::Px(140.0))
+                        .h(Len::Px(106.0))
+                        .gap(4.0)
                         .clickable(),
                 );
                 let canvas = ui.custom(
                     tile,
                     Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-                        c.fill_round_rect(r, 2.0, pal.bg);
+                        c.fill_round_rect(r, RADII.card, pal.code_bg);
                         let entry = t_ref.borrow().get(&p_key).cloned();
                         match entry {
                             Some(Some(img)) => {
@@ -433,9 +498,9 @@ fn render_message_links_and_images(
                                 );
                             }
                         }
-                        c.stroke_round_rect(r, 2.0, pal.line, 1.0);
+                        c.stroke_round_rect(r, RADII.card, pal.line, 1.0);
                     }),
-                    Style::new().w(Len::Fill(1.0)).h(Len::Px(84.0)),
+                    Style::new().w(Len::Fill(1.0)).h(Len::Px(86.0)),
                 );
                 ids.feed_thumb_canvases.push((canvas, path.clone()));
                 ids.image_preview_buttons
@@ -446,9 +511,38 @@ fn render_message_links_and_images(
                     Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)),
                 );
             }
-            total_h += 103.0;
+            total_h += 106.0;
             count += 1;
         }
     }
     (total_h, count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_group_summary_collapses_duplicate_and_distinct_tools() {
+        let items = vec![
+            FeedItem { role: "tool", text: "Tool: read_file", timestamp: None, tool_name: Some("read_file") },
+            FeedItem { role: "tool", text: "cargo test", timestamp: None, tool_name: Some("run_command") },
+            FeedItem { role: "tool", text: "cargo build", timestamp: None, tool_name: Some("run_command") },
+        ];
+        assert_eq!(
+            summarize_tool_group(&items),
+            "3 tools · read_file, run_command ×2"
+        );
+    }
+
+    #[test]
+    fn single_tool_summary_strips_redundant_tool_prefix() {
+        let items = vec![FeedItem {
+            role: "tool",
+            text: "Tool: run_command",
+            timestamp: None,
+            tool_name: Some("run_command"),
+        }];
+        assert_eq!(summarize_tool_group(&items), "run_command");
+    }
 }

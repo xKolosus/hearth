@@ -76,7 +76,7 @@ impl RelayUiState {
                         .h(Len::Px(272.0))
                         .pad(10.0, 10.0, 10.0, 10.0)
                         .gap(6.0)
-                        .radius(2.0)
+                        .radius(RADII.card)
                         .fill(p.surface)
                         .border(1.0, p.line),
                 );
@@ -90,7 +90,7 @@ impl RelayUiState {
                 let preview = ui.custom(
                     preview_wrap,
                     Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-                        c.fill_round_rect(r, 2.0, p.bg);
+                        c.fill_round_rect(r, RADII.card, p.bg);
                         let entry = thumbs_ref.borrow().get(&path_key).cloned();
                         match entry {
                             Some(Some(img)) => {
@@ -127,7 +127,7 @@ impl RelayUiState {
                                 );
                             }
                         }
-                        c.stroke_round_rect(r, 2.0, p.line.alpha(140), 1.0);
+                        c.stroke_round_rect(r, RADII.card, p.line, 1.0);
                     }),
                     Style::new().w(Len::Fill(1.0)).h(Len::Px(150.0)),
                 );
@@ -146,7 +146,7 @@ impl RelayUiState {
                         .pad(5.0, 2.0, 5.0, 2.0)
                         .gap(4.0)
                         .cross(Align::Center)
-                        .radius(2.0)
+                        .radius(RADII.card)
                         .fill(prov_bg),
                 );
                 let prov = g.provider;
@@ -189,7 +189,7 @@ impl RelayUiState {
                     Style::new()
                         .w(Len::Fill(1.0))
                         .h(Len::Px(26.0))
-                        .radius(2.0)
+                        .radius(RADII.card)
                         .fill(p.surface_alt)
                         .border(1.0, p.line),
                 );

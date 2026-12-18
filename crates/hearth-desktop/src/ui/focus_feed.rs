@@ -18,7 +18,12 @@ impl RelayUiState {
             (win_w - 265.0 - aux_w).max(320.0)
         };
         self.last_feed_w = feed_list_w;
-        let feed_inner_w = (feed_list_w - 40.0).max(200.0);
+        // Centered Claude/T3/Codex reading measure (~780px max on wide screens, 24px min on narrow)
+        let measure_pad_x = ((feed_list_w - 780.0) * 0.5).clamp(24.0, 220.0);
+        ui.nodes[ids.insp_messages_list].style.pad = [measure_pad_x, 18.0, measure_pad_x, 18.0];
+        ui.nodes[ids.composer_wrap].style.pad = [measure_pad_x, 6.0, measure_pad_x, 16.0];
+        ui.mark_dirty(ids.composer_wrap);
+        let feed_inner_w = (feed_list_w - measure_pad_x * 2.0).max(200.0);
 
         ui.clear(ids.insp_messages_list);
         ids.btn_hist_older = None;
@@ -33,7 +38,6 @@ impl RelayUiState {
 
         let sel_opt = self.selected_session().cloned();
         if let Some(sel) = sel_opt {
-            let (prov_accent, _, _) = provider_colors(sel.provider, &p);
             let (st_ink, st_bg) = status_colors(&sel.status, &p);
 
             self.insp_provider_state.set(Some(sel.provider));
@@ -76,13 +80,14 @@ impl RelayUiState {
             );
             ui.set_color(ids.insp_target_label, p.ink);
 
-            let (handoff_label, handoff_accent) = match sel.provider.other() {
-                Provider::Google => ("Handoff → Gemini · Ctrl+H", p.google),
-                Provider::Anthropic => ("Handoff → Claude · Ctrl+H", p.anthropic),
+            let (handoff_label, handoff_accent, handoff_soft) = match sel.provider.other() {
+                Provider::Google => ("Handoff → Gemini · Ctrl+H", p.google, p.google_soft),
+                Provider::Anthropic => ("Handoff → Claude · Ctrl+H", p.anthropic, p.anthropic_soft),
             };
             ui.set_text(ids.btn_handoff, handoff_label);
             ui.set_color(ids.btn_handoff, handoff_accent);
-            ui.set_border(ids.btn_handoff, Some((1.0, handoff_accent.alpha(135))));
+            ui.set_fill(ids.btn_handoff, Some(handoff_soft));
+            ui.set_border(ids.btn_handoff, None);
 
             // Determine whether we have an active paged history window for this session
             let hist_for_sel = self
@@ -97,39 +102,36 @@ impl RelayUiState {
                     Style::new()
                         .w(Len::Fill(1.0))
                         .h(Len::Px(36.0))
-                        .pad(10.0, 6.0, 10.0, 6.0)
+                        .pad(12.0, 6.0, 12.0, 6.0)
                         .gap(6.0)
                         .cross(Align::Center)
-                        .radius(2.0)
+                        .radius(RADII.card)
                         .fill(p.surface)
                         .border(1.0, p.line),
                 );
                 if hist.has_older && !hist.loading {
                     let b_older = ui.button(
                         top_bar,
-                        btn(
+                        ghost_btn(
                             &format!("↑ Load older ({HISTORY_PAGE_SIZE})"),
                             f.sans_med,
                             11.0,
                             p.ink,
-                            p.surface_hover,
+                            &p,
                         ),
                         Style::new()
                             .h(Len::Px(24.0))
                             .pad(9.0, 0.0, 9.0, 0.0)
-                            .radius(2.0)
-                            .fill(p.surface_alt)
-                            .border(1.0, p.line),
+                            .radius(RADII.control)
+                            .fill(p.surface_alt),
                     );
                     let b_oldest = ui.button(
                         top_bar,
-                        btn("⤒ Start", f.sans_med, 11.0, p.body, p.surface_hover),
+                        ghost_btn("⤒ Start", f.sans_med, 11.0, p.body, &p),
                         Style::new()
                             .h(Len::Px(24.0))
                             .pad(8.0, 0.0, 8.0, 0.0)
-                            .radius(2.0)
-                            .fill(p.bg)
-                            .border(1.0, p.line),
+                            .radius(RADII.control),
                     );
                     ids.btn_hist_older = Some(b_older);
                     ids.btn_hist_oldest = Some(b_oldest);
@@ -161,19 +163,18 @@ impl RelayUiState {
                 };
                 let b_tools = ui.button(
                     top_bar,
-                    btn(
+                    ghost_btn(
                         tools_label,
                         f.tab_med,
                         10.5,
                         if self.show_history_tools { p.body } else { p.amber },
-                        p.surface_hover,
+                        &p,
                     ),
                     Style::new()
                         .h(Len::Px(24.0))
-                        .pad(8.0, 0.0, 8.0, 0.0)
-                        .radius(2.0)
-                        .fill(if self.show_history_tools { p.bg } else { p.amber_bg })
-                        .border(1.0, p.line),
+                        .pad(9.0, 0.0, 9.0, 0.0)
+                        .radius(RADII.control)
+                        .fill(if self.show_history_tools { p.surface_alt } else { p.amber_bg }),
                 );
                 ids.btn_hist_toggle_tools = Some(b_tools);
             }
@@ -185,56 +186,46 @@ impl RelayUiState {
             let mut needed_thumbs: Vec<PathBuf> = Vec::new();
             let thumbs_ref = Rc::clone(&self.thumbs_shared);
 
-            let rendered_count = if use_paged {
-                let msgs = &self.active_history.as_ref().unwrap().messages;
-                for msg in msgs {
-                    render_inspector_message(
-                        ui,
-                        ids,
-                        &p,
-                        &f,
-                        now,
-                        prov,
-                        prov_accent,
-                        &model_short,
-                        &msg.role,
-                        &msg.text,
-                        msg.timestamp,
-                        msg.tool_name.as_deref(),
-                        feed_inner_w,
-                        &thumbs_ref,
-                        &mut needed_thumbs,
-                    );
-                }
-                msgs.len()
+            let items: Vec<FeedItem<'_>> = if use_paged {
+                self.active_history
+                    .as_ref()
+                    .unwrap()
+                    .messages
+                    .iter()
+                    .map(|msg| FeedItem {
+                        role: &msg.role,
+                        text: &msg.text,
+                        timestamp: msg.timestamp,
+                        tool_name: msg.tool_name.as_deref(),
+                    })
+                    .collect()
             } else {
                 let start = sel.recent_messages.len().saturating_sub(18);
-                let mut count = 0usize;
-                for msg in &sel.recent_messages[start..] {
-                    if !self.show_history_tools && msg.role == "tool" {
-                        continue;
-                    }
-                    render_inspector_message(
-                        ui,
-                        ids,
-                        &p,
-                        &f,
-                        now,
-                        prov,
-                        prov_accent,
-                        &model_short,
-                        &msg.role,
-                        &msg.text,
-                        msg.timestamp,
-                        msg.tool_name.as_deref(),
-                        feed_inner_w,
-                        &thumbs_ref,
-                        &mut needed_thumbs,
-                    );
-                    count += 1;
-                }
-                count
+                sel.recent_messages[start..]
+                    .iter()
+                    .filter(|msg| self.show_history_tools || msg.role != "tool")
+                    .map(|msg| FeedItem {
+                        role: &msg.role,
+                        text: &msg.text,
+                        timestamp: msg.timestamp,
+                        tool_name: msg.tool_name.as_deref(),
+                    })
+                    .collect()
             };
+            let rendered_count = items.len();
+            render_feed_items(
+                ui,
+                ids,
+                &p,
+                &f,
+                now,
+                prov,
+                &model_short,
+                &items,
+                feed_inner_w,
+                &thumbs_ref,
+                &mut needed_thumbs,
+            );
             for path in needed_thumbs {
                 self.request_thumbnail(&path);
             }
@@ -258,38 +249,36 @@ impl RelayUiState {
                         Style::new()
                             .w(Len::Fill(1.0))
                             .h(Len::Px(36.0))
-                            .pad(10.0, 6.0, 10.0, 6.0)
+                            .pad(12.0, 6.0, 12.0, 6.0)
                             .gap(6.0)
                             .cross(Align::Center)
-                            .radius(2.0)
+                            .radius(RADII.card)
                             .fill(p.surface)
                             .border(1.0, p.line),
                     );
                     let b_newer = ui.button(
                         bot_bar,
-                        btn(
+                        ghost_btn(
                             &format!("↓ Load newer ({HISTORY_PAGE_SIZE})"),
                             f.sans_med,
                             11.0,
                             p.ink,
-                            p.surface_hover,
+                            &p,
                         ),
                         Style::new()
                             .h(Len::Px(24.0))
                             .pad(9.0, 0.0, 9.0, 0.0)
-                            .radius(2.0)
-                            .fill(p.surface_alt)
-                            .border(1.0, p.line),
+                            .radius(RADII.control)
+                            .fill(p.surface_alt),
                     );
                     let b_latest = ui.button(
                         bot_bar,
-                        btn("⤓ Latest", f.sans_med, 11.0, p.accent, p.surface_hover),
+                        ghost_btn("⤓ Latest", f.sans_med, 11.0, p.accent, &p),
                         Style::new()
                             .h(Len::Px(24.0))
-                            .pad(8.0, 0.0, 8.0, 0.0)
-                            .radius(2.0)
-                            .fill(p.ember_soft)
-                            .border(1.0, p.accent.alpha(135)),
+                            .pad(9.0, 0.0, 9.0, 0.0)
+                            .radius(RADII.control)
+                            .fill(p.ember_soft),
                     );
                     let remaining_newer = hist.file_len.saturating_sub(hist.end_offset);
                     ui.text(

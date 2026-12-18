@@ -156,7 +156,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .w(Len::Fill(1.0))
             .pad(12.0, 10.0, 12.0, 10.0)
             .gap(4.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.red_bg)
             .border(1.0, p.red),
     );
@@ -179,7 +179,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .w(Len::Fill(1.0))
             .pad(14.0, 10.0, 14.0, 12.0)
             .gap(8.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
@@ -202,7 +202,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
                 .w(Len::Fill(1.0))
                 .h(Len::Px(32.0))
                 .pad(8.0, 0.0, 8.0, 0.0)
-                .radius(2.0)
+                .radius(RADII.control)
                 .fill(p.bg)
                 .border(1.0, p.line),
         )
@@ -218,7 +218,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .w(Len::Fill(1.0))
             .h(Len::Px(32.0))
             .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.bg)
             .border(1.0, p.line),
     );
@@ -229,7 +229,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
         Style::new()
             .h(Len::Px(32.0))
             .pad(14.0, 0.0, 14.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.accent),
     );
 
@@ -241,7 +241,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .h(Len::Fill(1.0))
             .pad(14.0, 10.0, 14.0, 10.0)
             .gap(6.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
@@ -287,7 +287,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .w(Len::Fill(1.0))
             .pad(14.0, 12.0, 14.0, 12.0)
             .gap(8.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
@@ -302,7 +302,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
         Label::new("FREE", f.sans_semi, 11.5, p.green),
         Style::new()
             .pad(8.0, 3.0, 8.0, 3.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.green_bg),
     );
     let lock_detail_text = ui.text(
@@ -321,7 +321,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .w(Len::Px(160.0))
             .h(Len::Px(32.0))
             .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.bg)
             .border(1.0, p.line),
     );
@@ -332,7 +332,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .w(Len::Fill(1.0))
             .h(Len::Px(32.0))
             .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.bg)
             .border(1.0, p.line),
     );
@@ -342,7 +342,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
         Style::new()
             .h(Len::Px(32.0))
             .pad(12.0, 0.0, 12.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.amber_bg)
             .border(1.0, p.amber.alpha(120)),
     );
@@ -352,7 +352,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
         Style::new()
             .h(Len::Px(32.0))
             .pad(12.0, 0.0, 12.0, 0.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.danger),
     );
 
@@ -412,7 +412,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .h(Len::Fill(1.0))
             .pad(16.0, 12.0, 16.0, 12.0)
             .gap(8.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
@@ -422,9 +422,9 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
         Label::new("Tokens by Repository", f.sans_semi, 13.5, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
-    ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(2.0).fill(p.google));
+    ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.google));
     ui.text(ch1_hdr, Label::new("Google", f.sans, 11.0, p.muted), Style::new());
-    ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(2.0).fill(p.anthropic));
+    ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.anthropic));
     ui.text(ch1_hdr, Label::new("Claude", f.sans, 11.0, p.muted), Style::new());
     let cd1 = chart_data.clone();
     let th1 = theme_for(&p);
@@ -460,7 +460,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .h(Len::Fill(1.0))
             .pad(16.0, 12.0, 16.0, 12.0)
             .gap(8.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
@@ -470,7 +470,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
         Label::new("Sessions by Provider", f.sans_semi, 13.5, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
-    ui.column(ch2_hdr, Style::new().size(8.0, 8.0).radius(2.0).fill(p.green));
+    ui.column(ch2_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.green));
     ui.text(ch2_hdr, Label::new("Active", f.sans, 11.0, p.muted), Style::new());
     let cd2 = chart_data.clone();
     let th2 = theme_for(&p);
@@ -504,7 +504,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .h(Len::Px(220.0))
             .pad(16.0, 12.0, 16.0, 12.0)
             .gap(8.0)
-            .radius(2.0)
+            .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );

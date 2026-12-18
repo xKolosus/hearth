@@ -134,6 +134,7 @@ pub(super) fn selected_session_signature(snap: &WorkspaceSnapshot, selected_id: 
 }
 
 
+#[allow(dead_code)]
 pub fn format_quota_compact(buckets: &[QuotaBucket]) -> String {
     if buckets.is_empty() {
         return "Quota --".to_string();
