@@ -1,0 +1,535 @@
+use super::{
+    parse_provider, provider_to_str, row_to_session_record, DbCachedSession, HearthDb,
+    SessionSyncMeta, SessionUserPrefs,
+};
+use crate::ledger::{detect_overlaps, Ledger};
+use crate::model::{
+    GalleryImage, Provider, QuotaBucket, RepoGroup, SessionRecord, SessionStatus, TokenUsage,
+    WorkspaceSnapshot,
+};
+use crate::paths::HearthPaths;
+use chrono::{DateTime, Utc};
+use rusqlite::params;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+/// The `sessions` upsert: each column the scanner refreshes, with the value it takes. The same list makes the SET
+/// and the WHERE, so a row is rewritten only when one of them really changed: an idle front end then writes nothing.
+const SESSION_REFRESH: &[(&str, &str)] = &[
+    ("provider", "excluded.provider"),
+    ("model", "excluded.model"),
+    ("title", "excluded.title"),
+    ("repo_name", "excluded.repo_name"),
+    ("cwd", "COALESCE(excluded.cwd, sessions.cwd)"),
+    ("branch", "COALESCE(excluded.branch, sessions.branch)"),
+    ("status_json", "excluded.status_json"),
+    ("last_role", "excluded.last_role"),
+    ("last_message", "excluded.last_message"),
+    ("recent_messages_json", "excluded.recent_messages_json"),
+    ("started_at", "COALESCE(excluded.started_at, sessions.started_at)"),
+    ("updated_at", "excluded.updated_at"),
+    ("last_turn_secs", "excluded.last_turn_secs"),
+    ("active_secs", "excluded.active_secs"),
+    ("turn_count", "excluded.turn_count"),
+    ("tokens_json", "excluded.tokens_json"),
+    ("images_json", "excluded.images_json"),
+    ("source_path", "COALESCE(excluded.source_path, sessions.source_path)"),
+    ("source_len", "CASE WHEN excluded.source_len > 0 THEN excluded.source_len ELSE sessions.source_len END"),
+    ("source_mtime_ns", "CASE WHEN excluded.source_mtime_ns != 0 THEN excluded.source_mtime_ns ELSE sessions.source_mtime_ns END"),
+    ("is_subagent", "excluded.is_subagent"),
+    ("parent_session_id", "COALESCE(excluded.parent_session_id, sessions.parent_session_id)"),
+    ("last_meta_json", "CASE WHEN excluded.last_meta_json != '{}' THEN excluded.last_meta_json ELSE sessions.last_meta_json END"),
+    ("pending_questions_json", "excluded.pending_questions_json"),
+];
+
+fn session_upsert_sql() -> String {
+    let set: Vec<String> = SESSION_REFRESH.iter().map(|(c, e)| format!("{c} = {e}")).collect();
+    let changed: Vec<String> = SESSION_REFRESH.iter().map(|(c, e)| format!("sessions.{c} IS NOT ({e})")).collect();
+    format!(
+        "INSERT INTO sessions ( id, provider, model, title, repo_name, cwd, branch, status_json, last_role, last_message, recent_messages_json, started_at, updated_at, last_turn_secs, active_secs, turn_count, tokens_json, images_json, source_path, source_len, source_mtime_ns, is_subagent, parent_session_id, last_meta_json, archived, pinned, notes, pending_questions_json ) VALUES ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28 ) ON CONFLICT(id) DO UPDATE SET {} WHERE {}",
+        set.join(", "),
+        changed.join(" OR ")
+    )
+}
+
+impl HearthDb {
+    /// Loads cached `(source_path -> DbCachedSession)` entries for persistent incremental parsing.
+    pub fn load_session_file_cache(&self) -> HashMap<PathBuf, DbCachedSession> {
+        let mut out = HashMap::new();
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id, provider, model, title, repo_name, cwd, branch, status_json,
+                    last_role, last_message, recent_messages_json, started_at, updated_at,
+                    last_turn_secs, active_secs, turn_count, tokens_json, images_json,
+                    source_path, source_len, source_mtime_ns, is_subagent, parent_session_id,
+                    last_meta_json, archived, pinned, notes, pending_questions_json
+             FROM sessions
+             WHERE source_path IS NOT NULL AND source_len > 0",
+        ) else {
+            return out;
+        };
+
+        let Ok(rows) = stmt.query_map([], |row| {
+            let rec = row_to_session_record(row)?;
+            let src_len: i64 = row.get(19)?;
+            let src_mtime_ns: i64 = row.get(20)?;
+            let last_meta_json: String = row.get(23)?;
+            Ok((rec, src_len.max(0) as u64, src_mtime_ns, last_meta_json))
+        }) else {
+            return out;
+        };
+
+        for (rec, file_len, mtime_ns, last_meta_json) in rows.flatten() {
+            if let Some(sp) = rec.source_path.clone() {
+                out.insert(
+                    sp.clone(),
+                    DbCachedSession {
+                        source_path: sp,
+                        file_len,
+                        mtime_ns,
+                        record: rec,
+                        last_meta_json,
+                    },
+                );
+            }
+        }
+        out
+    }
+
+    /// Loads user-owned flags (`archived`, `pinned`, `notes`) keyed by `session_id`.
+    pub fn load_user_session_prefs(&self) -> HashMap<String, SessionUserPrefs> {
+        let mut out = HashMap::new();
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id, archived, pinned, notes FROM sessions
+             WHERE archived != 0 OR pinned != 0 OR notes != ''",
+        ) else {
+            return out;
+        };
+        let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                SessionUserPrefs {
+                    archived: row.get::<_, i64>(1)? != 0,
+                    pinned: row.get::<_, i64>(2)? != 0,
+                    notes: row.get::<_, String>(3)?,
+                },
+            ))
+        }) else {
+            return out;
+        };
+        for (id, prefs) in rows.flatten() {
+            out.insert(id, prefs);
+        }
+        out
+    }
+
+    pub fn set_session_archived(&self, session_id: &str, archived: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE sessions SET archived = ?1 WHERE id = ?2",
+                params![if archived { 1i64 } else { 0i64 }, session_id],
+            )
+            .map_err(|e| format!("set_session_archived: {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_session_pinned(&self, session_id: &str, pinned: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE sessions SET pinned = ?1 WHERE id = ?2",
+                params![if pinned { 1i64 } else { 0i64 }, session_id],
+            )
+            .map_err(|e| format!("set_session_pinned: {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_session_notes(&self, session_id: &str, notes: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE sessions SET notes = ?1 WHERE id = ?2",
+                params![notes, session_id],
+            )
+            .map_err(|e| format!("set_session_notes: {e}"))?;
+        Ok(())
+    }
+
+    /// Persists the freshly scanned workspace state into SQLite inside one fast atomic transaction,
+    /// preserving all user-owned `archived`, `pinned`, and `notes` values.
+    pub fn sync_snapshot(
+        &mut self,
+        snap: &WorkspaceSnapshot,
+        meta_by_path: &HashMap<PathBuf, SessionSyncMeta>,
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("sqlite tx begin: {e}"))?;
+        let now_str = snap.generated_at.to_rfc3339();
+
+        {
+            let mut repo_stmt = tx
+                .prepare(
+                    "INSERT INTO repos (name, path, remote, updated_at)
+                     VALUES (?1, ?2, NULL, ?3)
+                     ON CONFLICT(name) DO UPDATE SET
+                       path = COALESCE(excluded.path, repos.path),
+                       updated_at = excluded.updated_at
+                     WHERE repos.path IS NOT COALESCE(excluded.path, repos.path)",
+                )
+                .map_err(|e| format!("prepare repos: {e}"))?;
+            for r in &snap.repos {
+                let path_str = r.path.as_ref().map(|p| p.to_string_lossy().to_string());
+                repo_stmt
+                    .execute(params![r.name, path_str, now_str])
+                    .map_err(|e| format!("upsert repo {}: {e}", r.name))?;
+            }
+        }
+
+        {
+            let mut sess_stmt = tx
+                .prepare(&session_upsert_sql())
+                .map_err(|e| format!("prepare sessions: {e}"))?;
+
+            for s in &snap.all_sessions {
+                let meta = s.source_path.as_ref().and_then(|sp| meta_by_path.get(sp));
+                let (src_len, src_mtime_ns, last_meta) = match meta {
+                    Some(m) => (m.file_len as i64, m.mtime_ns, m.last_meta_json.as_str()),
+                    None => (0i64, 0i64, "{}"),
+                };
+                let cwd_str = s.cwd.as_ref().map(|p| p.to_string_lossy().to_string());
+                let status_json =
+                    serde_json::to_string(&s.status).unwrap_or_else(|_| "\"Idle\"".into());
+                let recent_json =
+                    serde_json::to_string(&s.recent_messages).unwrap_or_else(|_| "[]".into());
+                let started_str = s.started_at.map(|t| t.to_rfc3339());
+                let updated_str = s.updated_at.map(|t| t.to_rfc3339());
+                let tokens_json =
+                    serde_json::to_string(&s.tokens).unwrap_or_else(|_| "{}".into());
+                let images_json =
+                    serde_json::to_string(&s.images).unwrap_or_else(|_| "[]".into());
+                let src_path_str = s.source_path.as_ref().map(|p| p.to_string_lossy().to_string());
+                let pq_json =
+                    serde_json::to_string(&s.pending_questions).unwrap_or_else(|_| "[]".into());
+
+                sess_stmt
+                    .execute(params![
+                        s.id,
+                        provider_to_str(s.provider),
+                        s.model,
+                        s.title,
+                        s.repo,
+                        cwd_str,
+                        s.branch,
+                        status_json,
+                        s.last_role,
+                        s.last_message,
+                        recent_json,
+                        started_str,
+                        updated_str,
+                        s.last_turn_secs,
+                        s.active_secs,
+                        s.turn_count as i64,
+                        tokens_json,
+                        images_json,
+                        src_path_str,
+                        src_len,
+                        src_mtime_ns,
+                        if s.is_subagent { 1i64 } else { 0i64 },
+                        s.parent_session_id,
+                        last_meta,
+                        if s.archived { 1i64 } else { 0i64 },
+                        if s.pinned { 1i64 } else { 0i64 },
+                        s.notes,
+                        pq_json,
+                    ])
+                    .map_err(|e| format!("upsert session {}: {e}", s.id))?;
+            }
+        }
+
+        {
+            let mut art_stmt = tx
+                .prepare(
+                    "INSERT INTO artifacts (path, name, repo_name, provider, session_id, prompt, modified_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(path) DO UPDATE SET
+                       name = excluded.name,
+                       repo_name = excluded.repo_name,
+                       provider = excluded.provider,
+                       session_id = excluded.session_id,
+                       prompt = excluded.prompt,
+                       modified_at = excluded.modified_at
+                     WHERE artifacts.name IS NOT excluded.name
+                        OR artifacts.repo_name IS NOT excluded.repo_name
+                        OR artifacts.provider IS NOT excluded.provider
+                        OR artifacts.session_id IS NOT excluded.session_id
+                        OR artifacts.prompt IS NOT excluded.prompt
+                        OR artifacts.modified_at IS NOT excluded.modified_at",
+                )
+                .map_err(|e| format!("prepare artifacts: {e}"))?;
+            for g in snap.gallery.iter().take(120) {
+                let mod_str = g.modified_at.map(|t| t.to_rfc3339());
+                art_stmt
+                    .execute(params![
+                        g.path.to_string_lossy().to_string(),
+                        g.name,
+                        g.repo,
+                        provider_to_str(g.provider),
+                        g.session_id,
+                        g.prompt,
+                        mod_str,
+                    ])
+                    .map_err(|e| format!("upsert artifact: {e}"))?;
+            }
+        }
+
+        if !snap.quota.is_empty() {
+            let mut q_stmt = tx
+                .prepare(
+                    "INSERT INTO quota_snapshots (
+                        provider, bucket_id, group_name, name, window,
+                        remaining_fraction, reset_time, description, captured_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     ON CONFLICT(provider, bucket_id) DO UPDATE SET
+                        group_name = excluded.group_name,
+                        name = excluded.name,
+                        window = excluded.window,
+                        remaining_fraction = excluded.remaining_fraction,
+                        reset_time = excluded.reset_time,
+                        description = excluded.description,
+                        captured_at = excluded.captured_at
+                     WHERE quota_snapshots.group_name IS NOT excluded.group_name
+                        OR quota_snapshots.name IS NOT excluded.name
+                        OR quota_snapshots.window IS NOT excluded.window
+                        OR quota_snapshots.remaining_fraction IS NOT excluded.remaining_fraction
+                        OR quota_snapshots.description IS NOT excluded.description
+                        OR (quota_snapshots.provider <> 'anthropic' AND quota_snapshots.reset_time IS NOT excluded.reset_time)",
+                )
+                .map_err(|e| format!("prepare quota: {e}"))?;
+            for b in &snap.quota {
+                let reset_str = b.reset_time.map(|t| t.to_rfc3339());
+                q_stmt
+                    .execute(params![
+                        provider_to_str(b.provider),
+                        b.id,
+                        b.group,
+                        b.name,
+                        b.window,
+                        b.remaining_fraction,
+                        reset_str,
+                        b.description,
+                        now_str,
+                    ])
+                    .map_err(|e| format!("upsert quota: {e}"))?;
+            }
+        }
+
+        tx.commit().map_err(|e| format!("sqlite tx commit: {e}"))?;
+        Ok(())
+    }
+
+    /// Reads the last indexed `WorkspaceSnapshot` straight out of SQLite in < 15 ms for instant
+    /// cold startup (zero transcript parsing on startup!).
+    pub fn load_fast_snapshot(&self, paths: &HearthPaths) -> Result<Option<WorkspaceSnapshot>, String> {
+        let now = Utc::now();
+        let mut all_sessions: Vec<SessionRecord> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT id, provider, model, title, repo_name, cwd, branch, status_json,
+                            last_role, last_message, recent_messages_json, started_at, updated_at,
+                            last_turn_secs, active_secs, turn_count, tokens_json, images_json,
+                            source_path, source_len, source_mtime_ns, is_subagent, parent_session_id,
+                            last_meta_json, archived, pinned, notes, pending_questions_json
+                     FROM sessions
+                     ORDER BY pinned DESC, updated_at DESC
+                     LIMIT 200",
+                )
+                .map_err(|e| format!("query sessions: {e}"))?;
+            let rows = stmt
+                .query_map([], row_to_session_record)
+                .map_err(|e| format!("map sessions: {e}"))?;
+            for mut s in rows.flatten() {
+                if s.status.is_active() {
+                    let age_secs = s
+                        .updated_at
+                        .map(|t| (now - t).num_seconds().max(0))
+                        .unwrap_or(9999);
+                    if age_secs > 45 && !matches!(s.status, SessionStatus::Waiting) {
+                        s.status = SessionStatus::Idle;
+                    }
+                }
+                all_sessions.push(s);
+            }
+        }
+
+        if all_sessions.is_empty() {
+            return Ok(None);
+        }
+
+        all_sessions.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.status.is_active().cmp(&a.status.is_active()))
+                .then_with(|| a.archived.cmp(&b.archived))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+
+        let mut by_repo: BTreeMap<String, RepoGroup> = BTreeMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT name, path FROM repos")
+                .map_err(|e| format!("query repos: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .map_err(|e| format!("map repos: {e}"))?;
+            for (name, path_opt) in rows.flatten() {
+                by_repo.insert(
+                    name.clone(),
+                    RepoGroup {
+                        name,
+                        path: path_opt.map(PathBuf::from),
+                        google_sessions: Vec::new(),
+                        anthropic_sessions: Vec::new(),
+                        claims: Vec::new(),
+                        google_tokens: TokenUsage::default(),
+                        anthropic_tokens: TokenUsage::default(),
+                        active_google: 0,
+                        active_anthropic: 0,
+                    },
+                );
+            }
+        }
+
+        for s in &all_sessions {
+            let entry = by_repo.entry(s.repo.clone()).or_insert_with(|| RepoGroup {
+                name: s.repo.clone(),
+                path: s.cwd.clone(),
+                google_sessions: Vec::new(),
+                anthropic_sessions: Vec::new(),
+                claims: Vec::new(),
+                google_tokens: TokenUsage::default(),
+                anthropic_tokens: TokenUsage::default(),
+                active_google: 0,
+                active_anthropic: 0,
+            });
+            match s.provider {
+                Provider::Google => {
+                    if s.status.is_active() {
+                        entry.active_google += 1;
+                    }
+                    entry.google_tokens.add(s.tokens);
+                    entry.google_sessions.push(s.clone());
+                }
+                Provider::Anthropic => {
+                    if s.status.is_active() {
+                        entry.active_anthropic += 1;
+                    }
+                    entry.anthropic_tokens.add(s.tokens);
+                    entry.anthropic_sessions.push(s.clone());
+                }
+            }
+        }
+
+        let ledger = Ledger::new(paths.clone());
+        let claims = ledger.list_claims();
+        let overlaps = detect_overlaps(&claims);
+        let build_lock = crate::serve::effective_build_lock(paths, ledger.read_build_lock());
+        let ledger_runs = ledger.list_runs();
+
+        for c in &claims {
+            if let Some(group) = by_repo.get_mut(&c.repo) {
+                group.claims.push(c.clone());
+            }
+        }
+
+        let mut repos: Vec<RepoGroup> = by_repo.into_values().collect();
+        repos.sort_by(|a, b| {
+            (b.active_google + b.active_anthropic)
+                .cmp(&(a.active_google + a.active_anthropic))
+                .then_with(|| b.total_sessions().cmp(&a.total_sessions()))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+
+        let mut gallery: Vec<GalleryImage> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT path, name, repo_name, provider, session_id, prompt, modified_at
+                     FROM artifacts
+                     ORDER BY modified_at DESC
+                     LIMIT 80",
+                )
+                .map_err(|e| format!("query artifacts: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let prov = parse_provider(&row.get::<_, String>(3)?);
+                    let mod_at = row
+                        .get::<_, Option<String>>(6)?
+                        .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                        .map(|d| d.with_timezone(&Utc));
+                    Ok(GalleryImage {
+                        path: PathBuf::from(row.get::<_, String>(0)?),
+                        name: row.get(1)?,
+                        repo: row.get(2)?,
+                        provider: prov,
+                        session_id: row.get(4)?,
+                        prompt: row.get(5)?,
+                        modified_at: mod_at,
+                    })
+                })
+                .map_err(|e| format!("map artifacts: {e}"))?;
+            gallery.extend(rows.flatten());
+        }
+
+        let mut quota: Vec<QuotaBucket> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT provider, bucket_id, group_name, name, window,
+                            remaining_fraction, reset_time, description
+                     FROM quota_snapshots",
+                )
+                .map_err(|e| format!("query quota: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let prov = parse_provider(&row.get::<_, String>(0)?);
+                    let reset = row
+                        .get::<_, Option<String>>(6)?
+                        .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                        .map(|d| d.with_timezone(&Utc));
+                    Ok(QuotaBucket {
+                        provider: prov,
+                        id: row.get(1)?,
+                        group: row.get(2)?,
+                        name: row.get(3)?,
+                        window: row.get(4)?,
+                        remaining_fraction: row.get(5)?,
+                        reset_time: reset,
+                        description: row.get(7)?,
+                    })
+                })
+                .map_err(|e| format!("map quota: {e}"))?;
+            quota.extend(rows.flatten());
+        }
+        if quota.is_empty() {
+            quota = ledger.read_cached_quota();
+        }
+
+        Ok(Some(WorkspaceSnapshot {
+            generated_at: now,
+            repos,
+            all_sessions,
+            quota,
+            claims,
+            overlaps,
+            build_lock,
+            ledger_runs,
+            gallery,
+        }))
+    }
+}

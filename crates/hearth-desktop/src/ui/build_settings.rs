@@ -1,0 +1,640 @@
+#[allow(unused_imports)]
+use super::*;
+
+pub(super) struct SettingsPart {
+    pub view_settings: Id,
+    pub set_config_path_label: Id,
+    pub btn_set_probe: Id,
+    pub btn_set_reset: Id,
+    pub btn_set_save: Id,
+    pub set_g_status_badge: Id,
+    pub set_g_mcp_badge: Id,
+    pub set_g_bin_info: Id,
+    pub set_g_dir_info: Id,
+    pub set_g_enabled: Id,
+    pub set_g_binary: Id,
+    pub set_g_model: Id,
+    pub set_g_effort: Id,
+    pub set_g_skip_perms: Id,
+    pub btn_set_g_test: Id,
+    pub btn_set_g_mcp: Id,
+    pub btn_set_g_login: Id,
+    pub set_a_status_badge: Id,
+    pub set_a_bin_info: Id,
+    pub set_a_dir_info: Id,
+    pub set_a_enabled: Id,
+    pub set_a_binary: Id,
+    pub set_a_model: Id,
+    pub set_a_effort: Id,
+    pub set_a_skip_perms: Id,
+    pub btn_set_a_verify: Id,
+    pub btn_set_a_login: Id,
+    pub set_code_roots: Id,
+    pub set_poll_choice: Id,
+    pub set_default_view_choice: Id,
+    pub set_max_sessions_choice: Id,
+    pub set_auto_quota: Id,
+    pub set_show_aux_default: Id,
+    pub set_terminal_choice: Id,
+    pub set_wezterm_path: Id,
+    pub set_wezterm_badge: Id,
+    pub set_state_dir_label: Id,
+    pub btn_set_open_state_dir: Id,
+}
+
+pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: crate::theme::Fonts) -> SettingsPart {
+    // -------------------------------------------------------------------------
+    // 4F. Settings & Subscriptions View (Ctrl+6 / Ctrl+,)
+    // -------------------------------------------------------------------------
+    let view_settings = ui.column(
+        main_stage,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .fill(p.bg),
+    );
+    ui.set_visible(view_settings, false);
+
+    // Header bar
+    let set_hdr = ui.row(
+        view_settings,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(56.0))
+            .pad(20.0, 0.0, 20.0, 0.0)
+            .gap(10.0)
+            .cross(Align::Center)
+            .fill(p.surface),
+    );
+    let set_hdr_titles = ui.column(set_hdr, Style::new().w(Len::Fill(1.0)).gap(2.0));
+    ui.text(
+        set_hdr_titles,
+        Label::new("Hearth Settings & Subscriptions", f.sans_semi, 15.0, p.ink),
+        Style::new(),
+    );
+    let set_config_path_label = ui.text(
+        set_hdr_titles,
+        Label::new("Config: ~/.hearth/config.json", f.tab, 11.0, p.muted),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let btn_set_probe = ui.button(
+        set_hdr,
+        btn("Probe Subscriptions", f.sans_med, 12.0, p.body, p.surface_hover),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(11.0, 0.0, 11.0, 0.0)
+            .radius(2.0)
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
+    );
+    let btn_set_reset = ui.button(
+        set_hdr,
+        btn("Reset Defaults", f.sans_med, 12.0, p.muted, p.surface_hover),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(11.0, 0.0, 11.0, 0.0)
+            .radius(2.0)
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
+    );
+    let btn_set_save = ui.button(
+        set_hdr,
+        btn("Save Settings", f.sans_semi, 12.0, p.on_accent, p.accent_hover),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(14.0, 0.0, 14.0, 0.0)
+            .radius(2.0)
+            .fill(p.accent),
+    );
+    ui.column(
+        view_settings,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line),
+    );
+
+    // Scrollable settings body
+    let settings_scroll = ui.list(
+        view_settings,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .pad(20.0, 16.0, 22.0, 24.0)
+            .gap(14.0)
+            .fill(p.bg),
+    );
+    ui.set_name(settings_scroll, "Settings sections");
+
+    let make_set_field = |ui: &mut Ui, parent: Id, title: &str, ph: &str, w: Len| {
+        let col = ui.column(parent, Style::new().w(w).gap(4.0));
+        ui.text(col, Label::new(title, f.sans_med, 11.0, p.muted), Style::new());
+        ui.field(
+            col,
+            Field::new("", f.tab, 12.0, p.ink).placeholder(ph, p.muted),
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(30.0))
+                .pad(8.0, 0.0, 8.0, 0.0)
+                .radius(2.0)
+                .fill(p.bg)
+                .border(1.0, p.line),
+        )
+    };
+    let make_set_toggle = |ui: &mut Ui, parent: Id, title: &str, on_color: Color| {
+        let row = ui.row(
+            parent,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .gap(10.0)
+                .cross(Align::Center),
+        );
+        ui.text(
+            row,
+            Label::new(title, f.sans_med, 12.0, p.body),
+            Style::new().w(Len::Fill(1.0)),
+        );
+        ui.toggle(
+            row,
+            Toggle {
+                on: false,
+                on_color: Some(on_color),
+                off_color: Some(p.line),
+            },
+            Style::new(),
+        )
+    };
+
+    // Section 1 — SUBSCRIPTIONS (Two side-by-side provider cards)
+    ui.text(
+        settings_scroll,
+        Label::new("SUBSCRIPTIONS & PROVIDER CLIS", f.sans_semi, 10.5, p.muted),
+        Style::new(),
+    );
+    let subs_row = ui.row(
+        settings_scroll,
+        Style::new().w(Len::Fill(1.0)).gap(14.0),
+    );
+
+    // Left Card — GOOGLE · ANTIGRAVITY
+    let card_g = ui.column(
+        subs_row,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .radius(2.0)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    ui.column(card_g, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.google));
+    let card_g_body = ui.column(
+        card_g,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(16.0, 12.0, 16.0, 14.0)
+            .gap(10.0),
+    );
+    let card_g_hdr = ui.row(
+        card_g_body,
+        Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center),
+    );
+    ui.custom(
+        card_g_hdr,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            draw_antigravity_logo(c, r);
+        }),
+        Style::new().size(18.0, 18.0),
+    );
+    ui.text(
+        card_g_hdr,
+        Label::new("GOOGLE · ANTIGRAVITY", f.sans_semi, 12.5, p.google),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let set_g_mcp_badge = ui.text(
+        card_g_hdr,
+        Label::new("MCP: --", f.tab_med, 10.0, p.muted),
+        Style::new()
+            .pad(6.0, 2.0, 6.0, 2.0)
+            .radius(2.0)
+            .fill(p.idle_bg),
+    );
+    let set_g_status_badge = ui.text(
+        card_g_hdr,
+        Label::new("PROBING…", f.sans_semi, 10.0, p.amber),
+        Style::new()
+            .pad(6.0, 2.0, 6.0, 2.0)
+            .radius(2.0)
+            .fill(p.amber_bg),
+    );
+    let card_g_diag = ui.column(
+        card_g_body,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(10.0, 7.0, 10.0, 7.0)
+            .gap(3.0)
+            .radius(2.0)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+    let set_g_bin_info = ui.text(
+        card_g_diag,
+        Label::new("Binary: probing…", f.tab, 11.0, p.body).ellipsis(Ellipsis::Middle),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let set_g_dir_info = ui.text(
+        card_g_diag,
+        Label::new("Brain dir: -", f.tab, 10.5, p.muted).ellipsis(Ellipsis::Middle),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let set_g_enabled = make_set_toggle(ui, card_g_body, "Enable Google (Antigravity)", p.google);
+    let set_g_binary = make_set_field(ui, card_g_body, "CLI Binary", "agy.exe", Len::Fill(1.0));
+    let g_model_row = ui.row(
+        card_g_body,
+        Style::new().w(Len::Fill(1.0)).gap(10.0).cross(Align::End),
+    );
+    let set_g_model = make_set_field(
+        ui,
+        g_model_row,
+        "Default Model",
+        "gemini-4-neon-high",
+        Len::Fill(1.0),
+    );
+    let g_eff_col = ui.column(g_model_row, Style::new().w(Len::Px(112.0)).gap(4.0));
+    ui.text(g_eff_col, Label::new("Default Effort", f.sans_med, 11.0, p.muted), Style::new());
+    let set_g_effort = ui.choice(
+        g_eff_col,
+        Choice::new(EFFORT_LEVELS, 2, f.tab, 12.0, p.ink),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(30.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(2.0)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+    let set_g_skip_perms = make_set_toggle(
+        ui,
+        card_g_body,
+        "Auto-approve headless runs (--dangerously-skip-permissions)",
+        p.amber,
+    );
+    let g_actions = ui.row(
+        card_g_body,
+        Style::new().w(Len::Fill(1.0)).gap(6.0).cross(Align::Center),
+    );
+    let btn_set_g_test = ui.button(
+        g_actions,
+        btn("Test & Refresh Quota", f.sans_med, 11.5, p.google, p.google_hover),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(2.0)
+            .fill(p.google_soft)
+            .border(1.0, p.google.alpha(105)),
+    );
+    let btn_set_g_mcp = ui.button(
+        g_actions,
+        btn("Connect hearth-mcp", f.sans_med, 11.5, p.ember_bright, p.surface_hover),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(2.0)
+            .fill(p.ember_soft)
+            .border(1.0, p.accent.alpha(120)),
+    );
+    let btn_set_g_login = ui.button(
+        g_actions,
+        btn("Login in Terminal", f.sans_med, 11.5, p.body, p.surface_hover),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(2.0)
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
+    );
+
+    // Right Card — ANTHROPIC · CLAUDE
+    let card_a = ui.column(
+        subs_row,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .radius(2.0)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    ui.column(card_a, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.anthropic));
+    let card_a_body = ui.column(
+        card_a,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(16.0, 12.0, 16.0, 14.0)
+            .gap(10.0),
+    );
+    let card_a_hdr = ui.row(
+        card_a_body,
+        Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center),
+    );
+    ui.custom(
+        card_a_hdr,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            draw_claude_logo(c, r);
+        }),
+        Style::new().size(18.0, 18.0),
+    );
+    ui.text(
+        card_a_hdr,
+        Label::new("ANTHROPIC · CLAUDE", f.sans_semi, 12.5, p.anthropic),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let set_a_status_badge = ui.text(
+        card_a_hdr,
+        Label::new("PROBING…", f.sans_semi, 10.0, p.amber),
+        Style::new()
+            .pad(6.0, 2.0, 6.0, 2.0)
+            .radius(2.0)
+            .fill(p.amber_bg),
+    );
+    let card_a_diag = ui.column(
+        card_a_body,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(10.0, 7.0, 10.0, 7.0)
+            .gap(3.0)
+            .radius(2.0)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+    let set_a_bin_info = ui.text(
+        card_a_diag,
+        Label::new("Binary: probing…", f.tab, 11.0, p.body).ellipsis(Ellipsis::Middle),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let set_a_dir_info = ui.text(
+        card_a_diag,
+        Label::new("Projects dir: -", f.tab, 10.5, p.muted).ellipsis(Ellipsis::Middle),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let set_a_enabled = make_set_toggle(ui, card_a_body, "Enable Anthropic (Claude)", p.anthropic);
+    let set_a_binary = make_set_field(ui, card_a_body, "CLI Binary", "claude.exe", Len::Fill(1.0));
+    let a_model_row = ui.row(
+        card_a_body,
+        Style::new().w(Len::Fill(1.0)).gap(10.0).cross(Align::End),
+    );
+    let set_a_model = make_set_field(
+        ui,
+        a_model_row,
+        "Default Model",
+        "claude-opus-5-5",
+        Len::Fill(1.0),
+    );
+    let a_eff_col = ui.column(a_model_row, Style::new().w(Len::Px(112.0)).gap(4.0));
+    ui.text(a_eff_col, Label::new("Default Effort", f.sans_med, 11.0, p.muted), Style::new());
+    let set_a_effort = ui.choice(
+        a_eff_col,
+        Choice::new(EFFORT_LEVELS, 2, f.tab, 12.0, p.ink),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(30.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(2.0)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+    let set_a_skip_perms = make_set_toggle(
+        ui,
+        card_a_body,
+        "Auto-approve headless runs (--dangerously-skip-permissions)",
+        p.amber,
+    );
+    let a_actions = ui.row(
+        card_a_body,
+        Style::new().w(Len::Fill(1.0)).gap(6.0).cross(Align::Center),
+    );
+    let btn_set_a_verify = ui.button(
+        a_actions,
+        btn("Verify CLI", f.sans_med, 11.5, p.anthropic, p.anthropic_hover),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(11.0, 0.0, 11.0, 0.0)
+            .radius(2.0)
+            .fill(p.anthropic_soft)
+            .border(1.0, p.anthropic.alpha(105)),
+    );
+    let btn_set_a_login = ui.button(
+        a_actions,
+        btn("Login in Terminal", f.sans_med, 11.5, p.body, p.surface_hover),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(2.0)
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
+    );
+
+    // Section 2 — WORKSPACE & LIVE POLLING
+    let card_ws = ui.column(
+        settings_scroll,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .radius(2.0)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    ui.column(card_ws, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.accent));
+    let card_ws_body = ui.column(
+        card_ws,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(16.0, 12.0, 16.0, 14.0)
+            .gap(10.0),
+    );
+    ui.text(
+        card_ws_body,
+        Label::new("WORKSPACE & LIVE POLLING", f.sans_semi, 12.0, p.ember_bright),
+        Style::new(),
+    );
+    let set_code_roots = make_set_field(
+        ui,
+        card_ws_body,
+        "Code Roots (; separated)",
+        r"D:\code; D:\projects",
+        Len::Fill(1.0),
+    );
+    let ws_choices = ui.row(
+        card_ws_body,
+        Style::new().w(Len::Fill(1.0)).gap(12.0).cross(Align::End),
+    );
+    let make_set_choice = |ui: &mut Ui, parent: Id, title: &str, opts: &[&str], sel: usize| {
+        let col = ui.column(parent, Style::new().w(Len::Fill(1.0)).gap(4.0));
+        ui.text(col, Label::new(title, f.sans_med, 11.0, p.muted), Style::new());
+        ui.choice(
+            col,
+            Choice::new(opts, sel, f.sans, 12.0, p.ink),
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(30.0))
+                .pad(8.0, 0.0, 8.0, 0.0)
+                .radius(2.0)
+                .fill(p.bg)
+                .border(1.0, p.line),
+        )
+    };
+    let set_poll_choice = make_set_choice(
+        ui,
+        ws_choices,
+        "Auto-Refresh Interval",
+        POLL_INTERVAL_LABELS,
+        1,
+    );
+    let set_default_view_choice = make_set_choice(
+        ui,
+        ws_choices,
+        "Default Startup View",
+        &["Focus", "Fleet"],
+        0,
+    );
+    let set_max_sessions_choice = make_set_choice(
+        ui,
+        ws_choices,
+        "Max Sessions / Provider",
+        MAX_SESSIONS_LABELS,
+        1,
+    );
+    let ws_toggles = ui.row(
+        card_ws_body,
+        Style::new().w(Len::Fill(1.0)).gap(24.0).cross(Align::Center),
+    );
+    let ws_t1_col = ui.column(ws_toggles, Style::new().w(Len::Fill(1.0)));
+    let set_auto_quota = make_set_toggle(
+        ui,
+        ws_t1_col,
+        "Refresh Google Quota on Startup",
+        p.accent,
+    );
+    let ws_t2_col = ui.column(ws_toggles, Style::new().w(Len::Fill(1.0)));
+    let set_show_aux_default = make_set_toggle(
+        ui,
+        ws_t2_col,
+        "Show Right Inspector by Default",
+        p.accent,
+    );
+
+    // Section 3 — TERMINAL & SYSTEM GUARDRAILS
+    let card_sys = ui.column(
+        settings_scroll,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .radius(2.0)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    ui.column(card_sys, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.muted));
+    let card_sys_body = ui.column(
+        card_sys,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(16.0, 12.0, 16.0, 14.0)
+            .gap(10.0),
+    );
+    ui.text(
+        card_sys_body,
+        Label::new("TERMINAL & SYSTEM GUARDRAILS", f.sans_semi, 12.0, p.body),
+        Style::new(),
+    );
+    let sys_term_row = ui.row(
+        card_sys_body,
+        Style::new().w(Len::Fill(1.0)).gap(12.0).cross(Align::End),
+    );
+    let term_col = ui.column(sys_term_row, Style::new().w(Len::Px(220.0)).gap(4.0));
+    ui.text(term_col, Label::new("Terminal Launcher", f.sans_med, 11.0, p.muted), Style::new());
+    let set_terminal_choice = ui.choice(
+        term_col,
+        Choice::new(TerminalPreference::labels(), 0, f.sans, 12.0, p.ink),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(30.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(2.0)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+    let set_wezterm_path = make_set_field(
+        ui,
+        sys_term_row,
+        "WezTerm Executable",
+        r"D:\tools\wezterm\wezterm-gui.exe",
+        Len::Fill(1.0),
+    );
+    let set_wezterm_badge = ui.text(
+        sys_term_row,
+        Label::new("NOT FOUND", f.sans_semi, 10.5, p.amber),
+        Style::new()
+            .h(Len::Px(30.0))
+            .pad(10.0, 7.0, 10.0, 0.0)
+            .radius(2.0)
+            .fill(p.amber_bg),
+    );
+    let state_dir_row = ui.row(
+        card_sys_body,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(10.0, 8.0, 10.0, 8.0)
+            .gap(10.0)
+            .cross(Align::Center)
+            .radius(2.0)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+    let set_state_dir_label = ui.text(
+        state_dir_row,
+        Label::new("State Directory: ~/.hearth", f.tab, 11.0, p.body).ellipsis(Ellipsis::Middle),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let btn_set_open_state_dir = ui.button(
+        state_dir_row,
+        btn("Open ~/.hearth Folder", f.sans_med, 11.5, p.ink, p.surface_hover),
+        Style::new()
+            .h(Len::Px(26.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(2.0)
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
+    );
+
+    SettingsPart {
+        view_settings,
+        set_config_path_label,
+        btn_set_probe,
+        btn_set_reset,
+        btn_set_save,
+        set_g_status_badge,
+        set_g_mcp_badge,
+        set_g_bin_info,
+        set_g_dir_info,
+        set_g_enabled,
+        set_g_binary,
+        set_g_model,
+        set_g_effort,
+        set_g_skip_perms,
+        btn_set_g_test,
+        btn_set_g_mcp,
+        btn_set_g_login,
+        set_a_status_badge,
+        set_a_bin_info,
+        set_a_dir_info,
+        set_a_enabled,
+        set_a_binary,
+        set_a_model,
+        set_a_effort,
+        set_a_skip_perms,
+        btn_set_a_verify,
+        btn_set_a_login,
+        set_code_roots,
+        set_poll_choice,
+        set_default_view_choice,
+        set_max_sessions_choice,
+        set_auto_quota,
+        set_show_aux_default,
+        set_terminal_choice,
+        set_wezterm_path,
+        set_wezterm_badge,
+        set_state_dir_label,
+        btn_set_open_state_dir,
+    }
+}

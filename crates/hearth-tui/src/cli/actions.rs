@@ -1,0 +1,263 @@
+use super::{CliProvider, LockCmd, RemoteCmd};
+use crate::follow::current_snapshot;
+use crate::machine_lock::machine_lock;
+use crate::worktree_cmd::{cmd_worktree as run_worktree, WorktreeCmd};
+use chrono::Utc;
+use hearth_core::{
+    fmt_relative, fmt_tokens, HandoffRequest, HearthEngine, Provider, SendRequest, SUITE_NAME,
+};
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::Command;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn cmd_send(
+    engine: &HearthEngine,
+    provider: CliProvider,
+    repo: String,
+    cwd: Option<PathBuf>,
+    session: Option<String>,
+    model: Option<String>,
+    prompt: String,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let req = SendRequest {
+        provider: provider.into(),
+        repo_name: repo,
+        cwd,
+        resume_session_id: session,
+        model,
+        prompt,
+        handoff_from: None,
+    };
+    let o = engine.send(&req).map_err(|e| e.to_string())?;
+    writeln!(
+        out,
+        "[hearth] {} {} · {:.1}s · {} tokens",
+        o.provider.short_tag(),
+        o.session_id,
+        o.duration_ms as f64 / 1000.0,
+        fmt_tokens(o.tokens.effective_total())
+    )
+    .map_err(|e| e.to_string())?;
+    writeln!(out, "{}", o.response).map_err(|e| e.to_string())
+}
+
+pub(super) fn cmd_handoff(
+    engine: &HearthEngine,
+    from: &str,
+    to: CliProvider,
+    model: Option<String>,
+    instruction: String,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let snap = current_snapshot(engine);
+    let source = snap
+        .sessions
+        .into_iter()
+        .find(|s| s.id.starts_with(from))
+        .ok_or_else(|| format!("No session matching prefix '{from}'"))?;
+    let req = HandoffRequest {
+        source,
+        target_provider: to.into(),
+        target_session_id: None,
+        target_model: model,
+        instruction,
+        attach_artifacts: true,
+    };
+    let o = engine.handoff(&req).map_err(|e| e.to_string())?;
+    writeln!(
+        out,
+        "[hearth handoff] -> {} {} · {:.1}s · {} tokens",
+        o.provider.short_tag(),
+        o.session_id,
+        o.duration_ms as f64 / 1000.0,
+        fmt_tokens(o.tokens.effective_total())
+    )
+    .map_err(|e| e.to_string())?;
+    writeln!(out, "{}", o.response).map_err(|e| e.to_string())
+}
+
+pub(super) fn cmd_open(engine: &HearthEngine, prefix: &str) -> Result<(), String> {
+    let snap = current_snapshot(engine);
+    let s = snap
+        .sessions
+        .iter()
+        .find(|s| s.id.starts_with(prefix))
+        .ok_or_else(|| format!("No session matching prefix '{prefix}'"))?;
+    let mut cmd = match s.provider {
+        Provider::Google => {
+            let bin = engine.paths.agy_bin.as_deref().ok_or("agy binary not found")?;
+            let mut c = Command::new(bin);
+            c.arg("-r").arg(&s.id);
+            c
+        }
+        Provider::Anthropic => {
+            let bin = engine
+                .paths
+                .claude_bin
+                .as_deref()
+                .ok_or("claude binary not found")?;
+            let mut c = Command::new(bin);
+            c.arg("--resume").arg(&s.id);
+            c
+        }
+    };
+    if let Some(dir) = s.repo_root.as_deref().or(s.cwd.as_deref()) {
+        cmd.current_dir(dir);
+    }
+    let status = cmd
+        .status()
+        .map_err(|e| format!("failed to open session: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("session exited with {status}"))
+    }
+}
+
+pub(super) fn cmd_claim(
+    engine: &HearthEngine,
+    repo: &str,
+    area: &str,
+    provider: CliProvider,
+    purpose: &str,
+    release: bool,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    if release {
+        let n = engine
+            .release_claim(repo, area)
+            .map_err(|e| e.to_string())?;
+        writeln!(out, "Released {n} claim(s) on {repo}:{area}").map_err(|e| e.to_string())
+    } else {
+        let c = engine
+            .claim_area(repo, area, provider.into(), None, None, purpose)
+            .map_err(|e| e.to_string())?;
+        writeln!(
+            out,
+            "Claimed {}:{} for {} ({})",
+            c.repo, c.area, c.provider, c.purpose
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+pub(super) fn cmd_lock(
+    engine: &HearthEngine,
+    action: LockCmd,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    match action {
+        LockCmd::Status => {
+            if let Some(m) = machine_lock(&engine.paths.raw).summary() {
+                writeln!(out, "Machine lock: {m}").map_err(|e| e.to_string())?;
+                write!(out, "Hearth's own lock: ").map_err(|e| e.to_string())?;
+            }
+            match engine.current_lock() {
+                Some(l) => writeln!(
+                    out,
+                    "HELD by {} on {} (pid {}): {} [since {}]",
+                    l.provider,
+                    l.repo,
+                    l.pid,
+                    l.command,
+                    fmt_relative(l.acquired_at, Utc::now())
+                )
+                .map_err(|e| e.to_string()),
+                None => writeln!(out, "FREE").map_err(|e| e.to_string()),
+            }
+        }
+        LockCmd::Acquire {
+            repo,
+            provider,
+            command,
+        } => {
+            if let Some(why) = machine_lock(&engine.paths.raw).refusal() {
+                return Err(why);
+            }
+            let l = engine
+                .acquire_lock(&repo, provider.into(), &command)
+                .map_err(|e| e.to_string())?;
+            writeln!(
+                out,
+                "Acquired Anvil lock for {} ({}): {}",
+                l.repo, l.provider, l.command
+            )
+            .map_err(|e| e.to_string())
+        }
+        LockCmd::Release => {
+            let had = engine.release_lock().map_err(|e| e.to_string())?;
+            writeln!(
+                out,
+                "{}",
+                if had {
+                    "Released Anvil lock."
+                } else {
+                    "Anvil lock was already free."
+                }
+            )
+            .map_err(|e| e.to_string())
+        }
+    }
+}
+
+pub(super) fn cmd_remote(
+    engine: &HearthEngine,
+    action: RemoteCmd,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    match action {
+        RemoteCmd::Keygen { name } => {
+            let id = engine
+                .remote_security()
+                .provision_device(&name)
+                .map_err(|e| e.to_string())?;
+            writeln!(out, "Device ID : {}", id.public.device_id).map_err(|e| e.to_string())?;
+            writeln!(out, "Suite     : {}", id.public.suite).map_err(|e| e.to_string())?;
+            writeln!(
+                out,
+                "ML-KEM EK : {} chars (base64)",
+                id.public.mlkem768_ek_b64.len()
+            )
+            .map_err(|e| e.to_string())?;
+            writeln!(
+                out,
+                "X25519 PK : {} chars (base64)",
+                id.public.x25519_pk_b64.len()
+            )
+            .map_err(|e| e.to_string())
+        }
+        RemoteCmd::SelfTest => {
+            let t0 = std::time::Instant::now();
+            let (pub_id, init, env) = engine.pqc_self_test().map_err(|e| e.to_string())?;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            writeln!(out, "PQC Remote Self-Test: PASS ({ms:.2} ms)")
+                .map_err(|e| e.to_string())?;
+            writeln!(out, "  Suite      : {SUITE_NAME}").map_err(|e| e.to_string())?;
+            writeln!(out, "  Host ID    : {}", pub_id.device_id).map_err(|e| e.to_string())?;
+            writeln!(out, "  Session ID : {}", init.session_id).map_err(|e| e.to_string())?;
+            writeln!(
+                out,
+                "  ML-KEM CT  : {} chars (base64)",
+                init.mlkem768_ct_b64.len()
+            )
+            .map_err(|e| e.to_string())?;
+            writeln!(
+                out,
+                "  Envelope   : seq={} nonce_b64={}B",
+                env.seq,
+                env.nonce_b64.len()
+            )
+            .map_err(|e| e.to_string())
+        }
+    }
+}
+
+pub(super) fn cmd_worktree(
+    engine: &HearthEngine,
+    cmd: WorktreeCmd,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    run_worktree(&engine.paths.raw, cmd, out)
+}

@@ -1,0 +1,413 @@
+mod stream;
+
+#[cfg(test)]
+mod tests;
+
+use crate::ledger::Ledger;
+use crate::model::{
+    extract_png_paths, hide_console_window, truncate_clean, LedgerRun, Provider, SessionRecord,
+    SessionStatus,
+};
+use crate::run_control::{RunControl, RunOutcome};
+use crate::run_mode::RunMode;
+use crate::stderr_tail::{drain_tail, STDERR_TAIL_BYTES};
+use chrono::Utc;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+use stream::StreamAccumulator;
+
+#[derive(Debug, Clone)]
+pub struct RunRequest {
+    pub provider: Provider,
+    pub session_id: Option<String>,
+    pub repo: String,
+    pub cwd: Option<PathBuf>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Default or plan mode. Plan mode drops `skip_permissions`, so it never turns into an unprompted run.
+    pub mode: RunMode,
+    pub tag: Option<String>,
+    pub prompt: String,
+    pub skip_permissions: bool,
+    pub handoff_from: Option<String>,
+}
+
+/// Rejects malformed or flag-like session IDs before they reach CLI arguments or terminal launchers (S8).
+pub fn validate_session_id(id: &str) -> Result<(), String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("invalid session id length".into());
+    }
+    if trimmed.starts_with('-') {
+        return Err("session id must not start with '-'".into());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err("session id contains disallowed characters".into());
+    }
+    Ok(())
+}
+
+/// Prompts larger than this are piped over stdin instead of `-p <prompt>` to stay well clear
+/// of Windows's 32,767-character CreateProcess command-line limit (S8).
+const STDIN_PROMPT_THRESHOLD: usize = 12_000;
+
+/// The arguments a run passes to its provider's CLI, after the binary: the prompt in `stream-json` print mode, the
+/// session to resume, model, effort, mode, and whether to skip permission prompts.
+pub(crate) fn cli_args(req: &RunRequest) -> Vec<String> {
+    let via_stdin = req.prompt.len() > STDIN_PROMPT_THRESHOLD;
+    let mut args: Vec<String> = if via_stdin {
+        vec!["-p".into(), "--output-format".into(), "stream-json".into()]
+    } else {
+        vec!["-p".into(), req.prompt.clone(), "--output-format".into(), "stream-json".into()]
+    };
+    let resume_flag = match req.provider {
+        Provider::Google => "-r",
+        Provider::Anthropic => {
+            // Claude Code prints stream-json in print mode only with --verbose, and
+            // --include-partial-messages enables real-time token-by-token streaming deltas.
+            args.push("--verbose".into());
+            args.push("--include-partial-messages".into());
+            "--resume"
+        }
+    };
+    let mut flag = |name: &str, value: &Option<String>| {
+        if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
+            args.push(name.into());
+            args.push(v.into());
+        }
+    };
+    flag(resume_flag, &req.session_id);
+    flag("--model", &req.model);
+    flag("--effort", &req.effort);
+    args.extend(req.mode.cli_args(req.provider).iter().map(|a| a.to_string()));
+    if req.skip_permissions && req.mode.allows_skip_permissions() {
+        args.push("--dangerously-skip-permissions".into());
+    }
+    args
+}
+
+#[derive(Debug, Clone)]
+pub enum RunEvent {
+    Started {
+        provider: Provider,
+        repo: String,
+    },
+    Status(SessionStatus),
+    /// The CLI named the session this run belongs to (sent once, when a new session's id first appears).
+    SessionKnown(String),
+    /// The CLI reported the active model name for this turn.
+    Model(String),
+    Delta(String),
+    Tool(String),
+    /// The run ended: completed, failed with an exit code, or stopped by the user.
+    Finished {
+        run: LedgerRun,
+        outcome: RunOutcome,
+    },
+    /// The run could not be launched or followed, so there is no ledger entry.
+    Failed(String),
+}
+
+/// A finished run and how it ended.
+#[derive(Debug, Clone)]
+pub struct RunResult {
+    pub run: LedgerRun,
+    pub outcome: RunOutcome,
+}
+
+/// Format a user prompt with optional attached files (images, code, logs, PDFs, etc.)
+/// so both Antigravity (`agy`) and Claude (`claude`) can inspect every attached path.
+pub fn format_prompt_with_attachments(prompt: &str, attachments: &[PathBuf]) -> String {
+    let trimmed = prompt.trim();
+    if attachments.is_empty() {
+        return trimmed.to_string();
+    }
+    let mut out = String::new();
+    out.push_str(
+        "[Attached files — inspect these paths directly with your file/image reading tools]\n",
+    );
+    for path in attachments {
+        out.push_str(&format!("- {}\n", path.display()));
+    }
+    if !trimmed.is_empty() {
+        out.push('\n');
+        out.push_str(trimmed);
+    }
+    out
+}
+
+/// Build a compact, structured cross-provider handoff prompt carrying the full
+/// session ID, resume command, lifecycle state, user session notes, latest output,
+/// and any generated image paths from one provider to the other.
+pub fn build_handoff_prompt(source: &SessionRecord, user_instruction: &str) -> String {
+    let mut out = String::new();
+    let lifecycle = source.lifecycle(Utc::now()).label();
+    let resume_hint = match source.provider {
+        Provider::Google => format!("agy -r {}", source.id),
+        Provider::Anthropic => format!("claude --resume {}", source.id),
+    };
+    out.push_str(&format!(
+        "[Hearth Handoff from {} ({}) | repo: {} | session: {} | state: {}]\n",
+        source.provider.label(),
+        source.model,
+        source.repo,
+        source.short_id(),
+        lifecycle,
+    ));
+    out.push_str(&format!("Session ID: {} (resume: `{}`)\n", source.id, resume_hint));
+    if let Some(br) = &source.branch {
+        out.push_str(&format!("Branch: {br}\n"));
+    }
+    if !source.notes.trim().is_empty() {
+        out.push_str("\nSession notes:\n");
+        out.push_str(source.notes.trim());
+        out.push('\n');
+    }
+    if !source.last_message.is_empty() {
+        out.push_str("\nLatest output from source session:\n");
+        out.push_str(&source.last_message);
+        out.push('\n');
+    }
+    if !source.images.is_empty() {
+        out.push_str("\nReferenced / generated image files:\n");
+        for img in source.images.iter().take(6) {
+            out.push_str(&format!("- {}\n", img.display()));
+        }
+    }
+    out.push_str("\nTask for you:\n");
+    out.push_str(user_instruction.trim());
+    out
+}
+
+/// Execute a prompt against `agy` (Google) or `claude` (Anthropic) using their
+/// official non-interactive `stream-json` interfaces, emitting live `RunEvent`s
+/// and recording exact timing + token usage into `Ledger`.
+pub fn execute_run(
+    req: RunRequest,
+    ledger: &Ledger,
+    events: Option<Sender<RunEvent>>,
+) -> Result<LedgerRun, String> {
+    execute_run_with_control(req, ledger, events, &RunControl::new()).map(|result| result.run)
+}
+
+/// [`execute_run`] that `control` can stop from another thread; a stopped run ends with
+/// [`RunOutcome::StoppedByUser`].
+pub fn execute_run_with_control(
+    req: RunRequest,
+    ledger: &Ledger,
+    events: Option<Sender<RunEvent>>,
+    control: &RunControl,
+) -> Result<RunResult, String> {
+    let result = run_to_end(req, ledger, events.clone(), control);
+    // Every way a run can end sends one last event, so a front end never shows it running for ever.
+    if let Err(msg) = &result {
+        send(&events, RunEvent::Failed(msg.clone()));
+    }
+    result
+}
+
+fn run_to_end(
+    req: RunRequest,
+    ledger: &Ledger,
+    events: Option<Sender<RunEvent>>,
+    control: &RunControl,
+) -> Result<RunResult, String> {
+    let started = Instant::now();
+    if let Some(sid) = req.session_id.as_deref().filter(|s| !s.is_empty()) {
+        validate_session_id(sid)?;
+    }
+    send(
+        &events,
+        RunEvent::Started {
+            provider: req.provider,
+            repo: req.repo.clone(),
+        },
+    );
+    send(&events, RunEvent::Status(SessionStatus::Answering));
+
+    let name = req.provider.cli_name();
+    let bin = crate::config::resolve_binary(name)
+        .unwrap_or_else(|| if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
+    let mut cmd = Command::new(bin);
+    cmd.args(cli_args(&req));
+
+    if let Some(dir) = &req.cwd {
+        if dir.is_dir() {
+            cmd.current_dir(dir);
+        }
+    }
+    let via_stdin = req.prompt.len() > STDIN_PROMPT_THRESHOLD;
+    cmd.stdin(if via_stdin { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console_window(&mut cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to launch {}: {e}", req.provider.cli_name()))?;
+    if via_stdin {
+        if let Some(mut stdin_pipe) = child.stdin.take() {
+            let prompt_bytes = req.prompt.as_bytes().to_vec();
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = stdin_pipe.write_all(&prompt_bytes);
+                let _ = stdin_pipe.flush();
+            });
+        }
+    }
+    let stdout = child.stdout.take();
+    // stderr is read on its own thread: left unread, a chatty run fills the pipe and hangs for ever.
+    let stderr_tail = child
+        .stderr
+        .take()
+        .map(|pipe| drain_tail(pipe, STDERR_TAIL_BYTES));
+    control.adopt(child);
+    let Some(stdout) = stdout else {
+        control.stop();
+        return Err("missing stdout pipe".to_string());
+    };
+    let reader = BufReader::new(stdout);
+
+    let mut acc = StreamAccumulator::new(
+        req.session_id.clone().unwrap_or_default(),
+        req.model.clone().unwrap_or_default(),
+    );
+    for line in reader.lines().map_while(Result::ok) {
+        acc.ingest_line(&line, &events);
+    }
+
+    let exit = control.wait().map_err(|e| format!("wait failed: {e}"))?;
+    let duration_secs = started.elapsed().as_secs_f64();
+    let stderr = stderr_tail
+        .and_then(|handle| handle.join().ok())
+        .map(|tail| tail.text())
+        .unwrap_or_default();
+
+    let outcome = RunOutcome::from_exit(control.is_stop_requested(), exit.success(), exit.code());
+    let status_label = outcome.ledger_status(&acc.status_label);
+    if matches!(outcome, RunOutcome::Failed { .. })
+        && acc.final_response.is_empty()
+        && acc.streamed_text.is_empty()
+        && !stderr.trim().is_empty()
+    {
+        acc.final_response = stderr.trim().to_string();
+    }
+
+    let full_text = if !acc.final_response.is_empty() {
+        acc.final_response
+    } else {
+        acc.streamed_text
+    };
+    for p in extract_png_paths(&full_text) {
+        if !acc.images.contains(&p) {
+            acc.images.push(p);
+        }
+    }
+
+    let model = if acc.model.is_empty() {
+        req.provider.cli_name().to_string()
+    } else {
+        acc.model
+    };
+
+    let run = LedgerRun {
+        run_id: format!("run-{}", Utc::now().timestamp_millis()),
+        timestamp: Utc::now(),
+        provider: req.provider,
+        session_id: acc.session_id,
+        repo: req.repo,
+        tag: req.tag,
+        model,
+        prompt: req.prompt,
+        response_preview: truncate_clean(&full_text, 400),
+        status: status_label,
+        duration_secs,
+        tokens: acc.tokens,
+        images: acc.images,
+        handoff_from: req.handoff_from,
+    };
+
+    let _ = ledger.append_run(&run);
+    send(
+        &events,
+        RunEvent::Finished {
+            run: run.clone(),
+            outcome,
+        },
+    );
+    Ok(RunResult { run, outcome })
+}
+
+/// Open an interactive terminal session for a given provider & session ID (Windows PowerShell / WezTerm).
+pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String> {
+    validate_session_id(&session.id)?;
+    let bin_name = session.provider.cli_name();
+    let bin = crate::config::resolve_binary(bin_name).unwrap_or_else(|| {
+        if cfg!(windows) {
+            format!("{bin_name}.exe")
+        } else {
+            bin_name.to_string()
+        }
+    });
+    let resume_flag = match session.provider {
+        Provider::Google => "-r",
+        Provider::Anthropic => "--resume",
+    };
+    let args: Vec<String> = vec![bin, resume_flag.into(), session.id.clone()];
+
+    #[cfg(windows)]
+    {
+        let cfg = crate::config::HearthConfig::load(&crate::paths::HearthPaths::discover());
+        let wez = PathBuf::from(&cfg.wezterm_path);
+        let wez = if wez.is_file() {
+            wez
+        } else {
+            PathBuf::from(r"D:\tools\wezterm\wezterm-gui.exe")
+        };
+        let mut cmd = if wez.is_file() {
+            let mut c = Command::new(wez);
+            c.arg("start");
+            if let Some(dir) = &session.cwd {
+                if dir.is_dir() {
+                    c.args(["--cwd", &dir.to_string_lossy()]);
+                }
+            }
+            c.arg("--");
+            for a in &args {
+                c.arg(a);
+            }
+            c
+        } else {
+            let esc = |s: &str| format!("'{}'", s.replace('\'', "''"));
+            let script = format!("& {} {} {}", esc(&args[0]), esc(&args[1]), esc(&args[2]));
+            let mut c = Command::new("powershell.exe");
+            c.args(["-NoExit", "-Command", &script]);
+            if let Some(dir) = &session.cwd {
+                if dir.is_dir() {
+                    c.current_dir(dir);
+                }
+            }
+            c
+        };
+        cmd.spawn()
+            .map_err(|e| format!("failed to launch terminal: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = args;
+        Err("interactive terminal launch is only wired for Windows today".into())
+    }
+}
+
+pub(super) fn send(tx: &Option<Sender<RunEvent>>, ev: RunEvent) {
+    if let Some(s) = tx {
+        let _ = s.send(ev);
+    }
+}

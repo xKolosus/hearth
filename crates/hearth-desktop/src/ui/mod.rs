@@ -1,0 +1,481 @@
+//! Hearth Desktop UI — modular Calm Obsidian workspace organized by domain:
+//! - Registry & State: `ids`
+//! - Builders: `build_shell`, `build_focus`, `build_aux`, `build_views`, `build_settings`, `build_lightbox`
+//! - State & Views: `navigation`, `chrome`, `sidebar`, `focus_feed`, `message_render`,
+//!   `inspector`, `composer`, `fleet`, `claims`, `gallery`, `charts`, `settings`
+//! - Async Workers: `history`, `media`
+
+mod build_aux;
+mod build_focus;
+mod build_lightbox;
+mod build_settings;
+mod build_shell;
+mod build_views;
+mod charts;
+mod chrome;
+mod claims;
+mod composer;
+mod fleet;
+mod focus_feed;
+mod gallery;
+mod history;
+mod ids;
+mod inspector;
+mod media;
+mod message_render;
+mod navigation;
+mod settings;
+mod sidebar;
+#[cfg(test)]
+mod tests_fixtures;
+#[cfg(test)]
+mod tests_interactions;
+#[cfg(test)]
+mod tests_render;
+
+#[allow(unused_imports)]
+pub use charts::{format_quota_compact, format_quota_summary};
+pub use composer::format_prompt_with_attachments;
+#[allow(unused_imports)]
+pub use gallery::{canonical_gallery_stem, deduplicate_gallery};
+pub use ids::{
+    ChartData, Ids, LightboxData, ProviderFilter, QueuedMessage, RelayUiState,
+    SessionHistoryState, ViewMode,
+};
+#[allow(unused_imports)]
+pub use sidebar::is_other_repo;
+
+use ids::{DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
+use charts::{
+    draw_colored_bar_chart, draw_mini_quota_bar, draw_quota_gauges, draw_token_stacked_bar,
+    selected_session_signature, snapshot_signature,
+};
+use focus_feed::{get_list_scroll, is_list_near_bottom, set_list_scroll};
+#[allow(unused_imports)]
+use media::{decode_image_any, decode_lightbox_bytes, decode_thumbnail_bytes};
+use message_render::{is_image_ext, render_inspector_message};
+
+use crate::format::{parse_rich_message, ContentBlock, ExtractedLink};
+use crate::logos::{
+    draw_antigravity_logo, draw_claude_burst, draw_claude_logo, draw_gemini_spark,
+    draw_hearth_emblem, draw_hearth_pulse_dots,
+};
+use crate::theme::{
+    btn, caption_btn, fonts, provider_colors, status_colors, theme_for, Palette, DARK,
+};
+use chrono::{DateTime, Utc};
+use hearth_core::{
+    fmt_bytes, format_ago, format_duration, format_tokens, format_until, read_history_after,
+    read_history_before, truncate_clean, DefaultView, GalleryImage, HearthConfig, HistoryMessage,
+    HistoryPage, PersistedQueuedMessage, Provider, QuotaBucket, SessionLifecycle, SessionRecord,
+    SessionStatus, SystemDiagnostics, TerminalPreference, TokenUsage, WorkspaceSnapshot,
+};
+use hyperpane::canvas::{Canvas, Color, Image, Rect};
+use hyperpane::chart;
+use hyperpane::platform::TitleBar;
+use hyperpane::text;
+use hyperpane::widgets::{
+    Align, Button, Choice, Ellipsis, Field, Icon, Id, Kind, Label, Len, Paragraph, ShortcutTarget,
+    Style, Toggle, Ui,
+};
+use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+#[cfg(test)]
+use std::time::Instant;
+use crate::pr_badge::{PrBadges, PrHeader};
+use crate::runs::{ActiveRun, Runs};
+
+pub const ACTION_REFRESH: u32 = 1;
+pub const ACTION_VIEW_FOCUS: u32 = 2;
+pub const ACTION_VIEW_FLEET: u32 = 3;
+pub const ACTION_VIEW_GALLERY: u32 = 4;
+pub const ACTION_VIEW_CLAIMS: u32 = 5;
+pub const ACTION_VIEW_CHARTS: u32 = 6;
+pub const ACTION_FOCUS_SEARCH: u32 = 7;
+pub const ACTION_TOGGLE_AUX: u32 = 8;
+pub const ACTION_HANDOFF: u32 = 9;
+pub const ACTION_VIEW_SETTINGS: u32 = 10;
+
+const MAX_SESSION_CARDS_PER_COL: usize = 60;
+const MAX_SIDEBAR_THREADS: usize = 50;
+const MAX_GALLERY_ITEMS: usize = 36;
+const MAX_THUMB_CACHE: usize = 128;
+const MAX_IMAGE_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+const HISTORY_PAGE_SIZE: usize = 30;
+const HISTORY_WINDOW_MAX: usize = 60;
+
+const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const POLL_INTERVAL_LABELS: &[&str] = &["2s", "3s", "5s", "10s", "Manual"];
+const POLL_INTERVAL_SECS: &[u64] = &[2, 3, 5, 10, 0];
+const MAX_SESSIONS_LABELS: &[&str] = &["40", "80", "150"];
+const MAX_SESSIONS_VALS: &[usize] = &[40, 80, 150];
+
+pub fn empty_snapshot() -> WorkspaceSnapshot {
+    WorkspaceSnapshot {
+        generated_at: Utc::now(),
+        repos: Vec::new(),
+        all_sessions: Vec::new(),
+        quota: Vec::new(),
+        claims: Vec::new(),
+        overlaps: Vec::new(),
+        build_lock: None,
+        ledger_runs: Vec::new(),
+        gallery: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+pub fn build(snapshot: WorkspaceSnapshot) -> (Ui, Ids, RelayUiState) {
+    build_with_config_inner(
+        snapshot,
+        HearthConfig::default(),
+        SystemDiagnostics::default(),
+        false,
+        true,
+    )
+}
+
+pub fn build_with_config(
+    snapshot: WorkspaceSnapshot,
+    config: HearthConfig,
+    diagnostics: SystemDiagnostics,
+    diagnostics_loaded: bool,
+) -> (Ui, Ids, RelayUiState) {
+    build_with_config_inner(snapshot, config, diagnostics, diagnostics_loaded, false)
+}
+
+fn build_with_config_inner(
+    snapshot: WorkspaceSnapshot,
+    config: HearthConfig,
+    diagnostics: SystemDiagnostics,
+    diagnostics_loaded: bool,
+    thumb_sync_mode: bool,
+) -> (Ui, Ids, RelayUiState) {
+    let p = DARK;
+    let f = fonts();
+    let th = theme_for(&p);
+    let mut ui = Ui::new(th);
+    let root = ui.root;
+
+    let chart_data = Rc::new(RefCell::new(ChartData {
+        now: snapshot.generated_at,
+        quota: snapshot.quota.clone(),
+        ..ChartData::default()
+    }));
+    let insp_provider_state: Rc<Cell<Option<Provider>>> = Rc::new(Cell::new(None));
+    let aux_token_state: Rc<RefCell<TokenUsage>> = Rc::new(RefCell::new(TokenUsage::default()));
+    let live_anim_phase: Rc<Cell<f32>> = Rc::new(Cell::new(0.0));
+    let lightbox: Rc<RefCell<LightboxData>> = Rc::new(RefCell::new(LightboxData::default()));
+
+
+    let shell = build_shell::build_shell(&mut ui, root, p, f, &chart_data);
+    let focus = build_focus::build_focus(
+        &mut ui,
+        shell.main_stage,
+        p,
+        f,
+        &insp_provider_state,
+        &live_anim_phase,
+    );
+    let aux = build_aux::build_aux_pane(&mut ui, focus.view_focus, p, f, &aux_token_state);
+    let views = build_views::build_secondary_views(&mut ui, shell.main_stage, p, f, &chart_data);
+    let settings = build_settings::build_settings_view(&mut ui, shell.main_stage, p, f);
+    let lb = build_lightbox::build_footer_and_lightbox(
+        &mut ui,
+        root,
+        shell.main_stage,
+        p,
+        f,
+        &lightbox,
+    );
+
+    let mut ids = Ids {
+        bar: TitleBar { height: 42.0, min: shell.min, max: shell.max, close: shell.close },
+        status_banner: lb.status_banner,
+        btn_refresh: shell.btn_refresh,
+        btn_quota_refresh: shell.btn_quota_refresh,
+        nav_focus: shell.nav_focus,
+        nav_fleet: shell.nav_fleet,
+        nav_gallery: shell.nav_gallery,
+        nav_claims: shell.nav_claims,
+        nav_charts: shell.nav_charts,
+        nav_settings: shell.nav_settings,
+        nav_ind_focus: shell.nav_ind_focus,
+        nav_ind_fleet: shell.nav_ind_fleet,
+        nav_ind_gallery: shell.nav_ind_gallery,
+        nav_ind_claims: shell.nav_ind_claims,
+        nav_ind_charts: shell.nav_ind_charts,
+        nav_ind_settings: shell.nav_ind_settings,
+        pill_google: shell.pill_google,
+        kpi_google_text: shell.kpi_google_text,
+        kpi_google_quota_bar: shell.kpi_google_quota_bar,
+        pill_anthropic: shell.pill_anthropic,
+        kpi_anthropic_text: shell.kpi_anthropic_text,
+        kpi_anthropic_quota_bar: shell.kpi_anthropic_quota_bar,
+        pill_coord: shell.pill_coord,
+        pill_coord_dot: shell.pill_coord_dot,
+        kpi_coord_text: shell.kpi_coord_text,
+        btn_toggle_aux: shell.btn_toggle_aux,
+        search_input: shell.search_input,
+        btn_search_clear: shell.btn_search_clear,
+        btn_active_only: shell.btn_active_only,
+        btn_show_subagents: shell.btn_show_subagents,
+        btn_show_archived: shell.btn_show_archived,
+        filter_both: shell.filter_both,
+        filter_google: shell.filter_google,
+        filter_anthropic: shell.filter_anthropic,
+        sidebar_repos_count: shell.sidebar_repos_count,
+        repo_list: shell.repo_list,
+        repo_buttons: Vec::new(),
+        btn_toggle_other_repos: shell.btn_toggle_other_repos,
+        sidebar_threads_divider: shell.sidebar_threads_divider,
+        sidebar_threads_section: shell.sidebar_threads_section,
+        sidebar_threads_count: shell.sidebar_threads_count,
+        sidebar_threads_list: shell.sidebar_threads_list,
+        thread_rows: Vec::new(),
+        aside_sub_strip: shell.aside_sub_strip,
+        aside_agy_pip: shell.aside_agy_pip,
+        aside_claude_pip: shell.aside_claude_pip,
+        btn_aside_settings: shell.btn_aside_settings,
+        triage_strip: shell.triage_strip,
+        triage_divider: shell.triage_divider,
+        triage_dot: shell.triage_dot,
+        triage_text: shell.triage_text,
+        btn_jump_active: shell.btn_jump_active,
+        workspace_body: shell.workspace_body,
+        lightbox_view: lb.lightbox_view,
+        lightbox_title: lb.lightbox_title,
+        lightbox_counter: lb.lightbox_counter,
+        lightbox_canvas: lb.lightbox_canvas,
+        btn_lightbox_prev: lb.btn_lightbox_prev,
+        btn_lightbox_next: lb.btn_lightbox_next,
+        btn_lightbox_open: lb.btn_lightbox_open,
+        btn_lightbox_close: lb.btn_lightbox_close,
+        view_focus: focus.view_focus,
+        view_fleet: views.view_fleet,
+        view_claims: views.view_claims,
+        view_gallery: views.view_gallery,
+        view_charts: views.view_charts,
+        view_settings: settings.view_settings,
+        insp_brand_icon: focus.insp_brand_icon,
+        insp_model: focus.insp_model,
+        insp_repo_badge: focus.insp_repo_badge,
+        insp_status_badge: focus.insp_status_badge,
+        pr_header: focus.pr_header,
+        insp_meta: focus.insp_meta,
+        btn_show_diff: focus.btn_show_diff,
+        btn_open_terminal: focus.btn_open_terminal,
+        btn_header_new_google: focus.btn_header_new_google,
+        btn_header_new_anthropic: focus.btn_header_new_anthropic,
+        insp_messages_list: focus.insp_messages_list,
+        btn_hist_older: None,
+        btn_hist_oldest: None,
+        btn_hist_newer: None,
+        btn_hist_latest: None,
+        btn_hist_toggle_tools: None,
+        message_link_buttons: Vec::new(),
+        message_copy_buttons: Vec::new(),
+        image_preview_buttons: Vec::new(),
+        live_run_strip: focus.live_run_strip,
+        live_run_dots: focus.live_run_dots,
+        live_run_label: focus.live_run_label,
+        live_run_preview: focus.live_run_preview,
+        btn_stop_run: focus.btn_stop_run,
+        permission_bar: focus.permission_bar,
+        permission_label: focus.permission_label,
+        btn_perm_approve: focus.btn_perm_approve,
+        btn_perm_deny: focus.btn_perm_deny,
+        question_panel: focus.question_panel,
+        question_option_buttons: Vec::new(),
+        btn_question_submit: None,
+        queue_tray: focus.queue_tray,
+        queue_edit_buttons: Vec::new(),
+        queue_send_now_buttons: Vec::new(),
+        queue_remove_buttons: Vec::new(),
+        composer_attachments_row: focus.composer_attachments_row,
+        attachment_remove_buttons: Vec::new(),
+        insp_target_icon: focus.insp_target_icon,
+        insp_target_label: focus.insp_target_label,
+        run_picker_slot: focus.run_picker_slot,
+        composer: focus.composer,
+        btn_attach: focus.btn_attach,
+        btn_perm_mode: focus.btn_perm_mode,
+        btn_queue: focus.btn_queue,
+        btn_send: focus.btn_send,
+        btn_handoff: focus.btn_handoff,
+        btn_new_google: focus.btn_new_google,
+        btn_new_anthropic: focus.btn_new_anthropic,
+        aux_divider: aux.aux_divider,
+        aux_pane: aux.aux_pane,
+        aux_status_badge: aux.aux_status_badge,
+        aux_lifecycle_badge: aux.aux_lifecycle_badge,
+        aux_turn_val: aux.aux_turn_val,
+        aux_active_val: aux.aux_active_val,
+        aux_turns_val: aux.aux_turns_val,
+        aux_updated_val: aux.aux_updated_val,
+        aux_id_val: aux.aux_id_val,
+        btn_copy_session_id: aux.btn_copy_session_id,
+        btn_pin_session: aux.btn_pin_session,
+        btn_archive_session: aux.btn_archive_session,
+        aux_notes_field: aux.aux_notes_field,
+        btn_save_notes: aux.btn_save_notes,
+        aux_tokens_total: aux.aux_tokens_total,
+        aux_token_bar: aux.aux_token_bar,
+        aux_tok_in: aux.aux_tok_in,
+        aux_tok_out: aux.aux_tok_out,
+        aux_tok_think: aux.aux_tok_think,
+        aux_tok_cache: aux.aux_tok_cache,
+        aux_artifacts_count: aux.aux_artifacts_count,
+        aux_artifacts_grid: aux.aux_artifacts_grid,
+        btn_aux_view_gallery: aux.btn_aux_view_gallery,
+        aux_lock_badge: aux.aux_lock_badge,
+        aux_coord_body: aux.aux_coord_body,
+        btn_aux_open_claims: aux.btn_aux_open_claims,
+        col_google: views.col_google,
+        col_google_count: views.col_google_count,
+        list_google: views.list_google,
+        col_divider: views.col_divider,
+        col_anthropic: views.col_anthropic,
+        col_anthropic_count: views.col_anthropic_count,
+        list_anthropic: views.list_anthropic,
+        session_cards: Vec::new(),
+        claims_overlap_banner: views.claims_overlap_banner,
+        claims_overlap_text: views.claims_overlap_text,
+        claim_repo_field: views.claim_repo_field,
+        claim_area_field: views.claim_area_field,
+        claim_provider_choice: views.claim_provider_choice,
+        claim_purpose_field: views.claim_purpose_field,
+        btn_add_claim: views.btn_add_claim,
+        claims_count: views.claims_count,
+        claims_list: views.claims_list,
+        claim_release_buttons: Vec::new(),
+        lock_status_badge: views.lock_status_badge,
+        lock_detail_text: views.lock_detail_text,
+        lock_repo_field: views.lock_repo_field,
+        lock_cmd_field: views.lock_cmd_field,
+        btn_acquire_lock: views.btn_acquire_lock,
+        btn_release_lock: views.btn_release_lock,
+        gallery_count: views.gallery_count,
+        gallery_list: views.gallery_list,
+        gallery_open_buttons: Vec::new(),
+        feed_thumb_canvases: Vec::new(),
+        aux_thumb_canvases: Vec::new(),
+        gallery_thumb_canvases: Vec::new(),
+        chart_tokens_by_repo: views.chart_tokens_by_repo,
+        chart_sessions_by_provider: views.chart_sessions_by_provider,
+        quota_gauges_canvas: views.quota_gauges_canvas,
+        charts_token_summary: views.charts_token_summary,
+        set_config_path_label: settings.set_config_path_label,
+        btn_set_probe: settings.btn_set_probe,
+        btn_set_reset: settings.btn_set_reset,
+        btn_set_save: settings.btn_set_save,
+        set_g_status_badge: settings.set_g_status_badge,
+        set_g_mcp_badge: settings.set_g_mcp_badge,
+        set_g_bin_info: settings.set_g_bin_info,
+        set_g_dir_info: settings.set_g_dir_info,
+        set_g_enabled: settings.set_g_enabled,
+        set_g_binary: settings.set_g_binary,
+        set_g_model: settings.set_g_model,
+        set_g_effort: settings.set_g_effort,
+        set_g_skip_perms: settings.set_g_skip_perms,
+        btn_set_g_test: settings.btn_set_g_test,
+        btn_set_g_mcp: settings.btn_set_g_mcp,
+        btn_set_g_login: settings.btn_set_g_login,
+        set_a_status_badge: settings.set_a_status_badge,
+        set_a_bin_info: settings.set_a_bin_info,
+        set_a_dir_info: settings.set_a_dir_info,
+        set_a_enabled: settings.set_a_enabled,
+        set_a_binary: settings.set_a_binary,
+        set_a_model: settings.set_a_model,
+        set_a_effort: settings.set_a_effort,
+        set_a_skip_perms: settings.set_a_skip_perms,
+        btn_set_a_verify: settings.btn_set_a_verify,
+        btn_set_a_login: settings.btn_set_a_login,
+        set_code_roots: settings.set_code_roots,
+        set_poll_choice: settings.set_poll_choice,
+        set_default_view_choice: settings.set_default_view_choice,
+        set_max_sessions_choice: settings.set_max_sessions_choice,
+        set_auto_quota: settings.set_auto_quota,
+        set_show_aux_default: settings.set_show_aux_default,
+        set_terminal_choice: settings.set_terminal_choice,
+        set_wezterm_path: settings.set_wezterm_path,
+        set_wezterm_badge: settings.set_wezterm_badge,
+        set_state_dir_label: settings.set_state_dir_label,
+        btn_set_open_state_dir: settings.btn_set_open_state_dir,
+    };
+
+    let initial_view = match config.default_view {
+        DefaultView::Focus => ViewMode::Focus,
+        DefaultView::Fleet => ViewMode::Fleet,
+    };
+    let initial_show_aux = config.show_aux_pane_by_default;
+    let initial_selected = snapshot
+        .all_sessions
+        .iter()
+        .find(|s| !s.is_subagent)
+        .or_else(|| snapshot.all_sessions.first())
+
+        .map(|s| s.id.clone());
+    let mut state = RelayUiState {
+        palette: p,
+        snapshot,
+        config,
+        diagnostics,
+        diagnostics_loaded,
+        view: initial_view,
+        show_aux_pane: initial_show_aux,
+        provider_filter: ProviderFilter::Both,
+        selected_repo: None,
+        selected_session_id: initial_selected,
+        search_query: String::new(),
+        active_only: false,
+        show_subagents: false,
+        show_archived: false,
+        show_other_repos: false,
+        runs: Runs::default(),
+        pr_badges: PrBadges::default(),
+        anvil_status: None,
+        toast: None,
+        chart_data,
+        insp_provider_state,
+        aux_token_state,
+        thumbs: HashMap::new(),
+        thumbs_shared: Rc::new(RefCell::new(HashMap::new())),
+        thumbs_pending: HashSet::new(),
+        thumb_req_tx: None,
+        thumb_res_rx: None,
+        thumb_sync_mode,
+        show_history_tools: true,
+        active_history: None,
+        history_req_seq: 0,
+        history_pending_req: None,
+        history_req_tx: None,
+        history_res_rx: None,
+        live_anim_phase,
+        pending_attachments: Vec::new(),
+        message_queue: VecDeque::new(),
+        queue_seq: 0,
+        notes_loaded_session_id: None,
+        question_selections: HashMap::new(),
+        question_session_id: None,
+        lightbox_open: false,
+        lightbox,
+        lightbox_req_tx: None,
+        lightbox_res_rx: None,
+        snapshot_sig: 0,
+        selected_sig: 0,
+        threads_sig: 0,
+        last_feed_w: 0.0,
+    };
+
+    state.populate_settings_form(&mut ui, &ids);
+    state.sync_all(&mut ui, &mut ids);
+    (ui, ids, state)
+}

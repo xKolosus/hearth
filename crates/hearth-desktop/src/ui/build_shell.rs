@@ -1,0 +1,704 @@
+#[allow(unused_imports)]
+use super::*;
+
+pub(super) struct ShellPart {
+    pub min: Id,
+    pub max: Id,
+    pub close: Id,
+    pub workspace_body: Id,
+    pub main_stage: Id,
+    pub btn_refresh: Id,
+    pub btn_quota_refresh: Id,
+    pub nav_focus: Id,
+    pub nav_fleet: Id,
+    pub nav_gallery: Id,
+    pub nav_claims: Id,
+    pub nav_charts: Id,
+    pub nav_settings: Id,
+    pub nav_ind_focus: Id,
+    pub nav_ind_fleet: Id,
+    pub nav_ind_gallery: Id,
+    pub nav_ind_claims: Id,
+    pub nav_ind_charts: Id,
+    pub nav_ind_settings: Id,
+    pub pill_google: Id,
+    pub kpi_google_text: Id,
+    pub kpi_google_quota_bar: Id,
+    pub pill_anthropic: Id,
+    pub kpi_anthropic_text: Id,
+    pub kpi_anthropic_quota_bar: Id,
+    pub pill_coord: Id,
+    pub pill_coord_dot: Id,
+    pub kpi_coord_text: Id,
+    pub btn_toggle_aux: Id,
+    pub search_input: Id,
+    pub btn_search_clear: Id,
+    pub btn_active_only: Id,
+    pub btn_show_subagents: Id,
+    pub btn_show_archived: Id,
+    pub filter_both: Id,
+    pub filter_google: Id,
+    pub filter_anthropic: Id,
+    pub sidebar_repos_count: Id,
+    pub repo_list: Id,
+    pub btn_toggle_other_repos: Id,
+    pub sidebar_threads_divider: Id,
+    pub sidebar_threads_section: Id,
+    pub sidebar_threads_count: Id,
+    pub sidebar_threads_list: Id,
+    pub aside_sub_strip: Id,
+    pub aside_agy_pip: Id,
+    pub aside_claude_pip: Id,
+    pub btn_aside_settings: Id,
+    pub triage_strip: Id,
+    pub triage_divider: Id,
+    pub triage_dot: Id,
+    pub triage_text: Id,
+    pub btn_jump_active: Id,
+}
+
+pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fonts, chart_data: &Rc<RefCell<ChartData>>) -> ShellPart {
+    // -------------------------------------------------------------------------
+    // 1. Unified Single 42px Top Header Bar (Brand + Inline Tabs + Quiet Telemetry)
+    // -------------------------------------------------------------------------
+    let bar = ui.row(
+        root,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(42.0))
+            .pad(12.0, 0.0, 0.0, 0.0)
+            .cross(Align::Center)
+            .gap(0.0)
+            .fill(p.bar),
+    );
+
+    // Brand mark: 24x24 Forged H-Gate + Hearth wordmark
+    let brand_group = ui.row(
+        bar,
+        Style::new()
+            .h(Len::Fill(1.0))
+            .pad(0.0, 0.0, 10.0, 0.0)
+            .gap(8.0)
+            .cross(Align::Center),
+    );
+    let ember_icon = ui.custom(
+        brand_group,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            draw_hearth_emblem(c, r, &p);
+        }),
+        Style::new().size(24.0, 24.0),
+    );
+    ui.set_name(ember_icon, "Hearth emblem");
+    ui.text(
+        brand_group,
+        Label::new("Hearth", f.sans_semi, 13.5, p.ink),
+        Style::new(),
+    );
+
+    // Subtle 1px x 16px vertical hairline divider
+    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(16.0)).fill(p.line));
+    ui.column(bar, Style::new().w(Len::Px(6.0)));
+
+    // Flat borderless inline view tabs with crisp 2px bottom ember active indicator
+    let make_inline_tab = |ui: &mut Ui, label: &str| -> (Id, Id) {
+        let wrap = ui.column(
+            bar,
+            Style::new()
+                .h(Len::Px(42.0))
+                .gap(0.0),
+        );
+        let tab_btn = ui.button(
+            wrap,
+            Button {
+                label: Label::new(label, f.sans_med, 12.0, p.muted).align(Align::Center),
+                icon: None,
+                hover_fill: p.surface_hover,
+                press_fill: p.selection,
+                hover_ink: Some(p.ink),
+                focusable: true,
+            },
+            Style::new()
+                .h(Len::Fill(1.0))
+                .pad(10.0, 0.0, 10.0, 0.0),
+        );
+        let ind = ui.column(
+            wrap,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(2.0))
+                .fill(Color::TRANSPARENT),
+        );
+        (tab_btn, ind)
+    };
+    let (nav_focus, nav_ind_focus) = make_inline_tab(ui, "Focus");
+    let (nav_fleet, nav_ind_fleet) = make_inline_tab(ui, "Fleet");
+    let (nav_gallery, nav_ind_gallery) = make_inline_tab(ui, "Gallery");
+    let (nav_claims, nav_ind_claims) = make_inline_tab(ui, "Claims");
+    let (nav_charts, nav_ind_charts) = make_inline_tab(ui, "Usage");
+    let (nav_settings, nav_ind_settings) = make_inline_tab(ui, "Settings");
+
+    // Center drag spacer (smoothly drags the window as part of TitleBar)
+    ui.column(bar, Style::new().w(Len::Fill(1.0)));
+
+    // Right: Quiet flat inline telemetry separated by faint 1px hairlines
+    // 1A. Antigravity inline telemetry (clickable -> Usage)
+    let pill_google = ui.row(
+        bar,
+        Style::new()
+            .h(Len::Px(30.0))
+            .pad(8.0, 3.0, 8.0, 3.0)
+            .gap(6.0)
+            .cross(Align::Center)
+            .radius(2.0)
+            .clickable(),
+    );
+    let pill_g_logo = ui.custom(
+        pill_google,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            draw_antigravity_logo(c, r);
+        }),
+        Style::new().size(15.0, 15.0),
+    );
+    ui.set_name(pill_g_logo, "Antigravity logo");
+    let pill_g_col = ui.column(pill_google, Style::new().gap(2.0));
+    let kpi_google_text = ui.text(
+        pill_g_col,
+        Label::new("0/0 · Quota --", f.tab_med, 11.0, p.body),
+        Style::new(),
+    );
+    let cd_kpi_q = chart_data.clone();
+    let kpi_google_quota_bar = ui.custom(
+        pill_g_col,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            let d = cd_kpi_q.borrow();
+            draw_mini_quota_bar(c, r, &d.quota, Provider::Google, &p);
+        }),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)),
+    );
+    ui.set_name(kpi_google_quota_bar, "Google quota mini bar");
+
+    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(16.0)).fill(p.line));
+
+    // 1B. Claude inline telemetry (mirroring Antigravity with 5h/7d bar, clickable -> Usage)
+    let pill_anthropic = ui.row(
+        bar,
+        Style::new()
+            .h(Len::Px(30.0))
+            .pad(8.0, 3.0, 8.0, 3.0)
+            .gap(6.0)
+            .cross(Align::Center)
+            .radius(2.0)
+            .clickable(),
+    );
+    let pill_a_logo = ui.custom(
+        pill_anthropic,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            draw_claude_logo(c, r);
+        }),
+        Style::new().size(15.0, 15.0),
+    );
+    ui.set_name(pill_a_logo, "Claude logo");
+    let pill_a_col = ui.column(pill_anthropic, Style::new().gap(2.0));
+    let kpi_anthropic_text = ui.text(
+        pill_a_col,
+        Label::new("0/0 · 5h --", f.tab_med, 11.0, p.body),
+        Style::new(),
+    );
+    let cd_kpi_a = chart_data.clone();
+    let kpi_anthropic_quota_bar = ui.custom(
+        pill_a_col,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            let d = cd_kpi_a.borrow();
+            draw_mini_quota_bar(c, r, &d.quota, Provider::Anthropic, &p);
+        }),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)),
+    );
+    ui.set_name(kpi_anthropic_quota_bar, "Claude quota mini bar");
+
+    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(16.0)).fill(p.line));
+
+    // 1C. Lock & Claims inline status (clickable -> Claims)
+    let pill_coord = ui.row(
+        bar,
+        Style::new()
+            .h(Len::Px(30.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .gap(6.0)
+            .cross(Align::Center)
+            .radius(2.0)
+            .clickable(),
+    );
+    let pill_coord_dot = ui.column(
+        pill_coord,
+        Style::new().size(6.0, 6.0).radius(1.0).fill(p.green),
+    );
+    let kpi_coord_text = ui.text(
+        pill_coord,
+        Label::new("LOCK: FREE", f.tab_med, 11.0, p.muted),
+        Style::new(),
+    );
+
+    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(16.0)).fill(p.line));
+
+    // 1D. Compact flat utility micro-buttons (Inspector, Refresh, Quota)
+    let util_row = ui.row(
+        bar,
+        Style::new()
+            .pad(5.0, 0.0, 6.0, 0.0)
+            .gap(2.0)
+            .cross(Align::Center),
+    );
+    let btn_toggle_aux = ui.button(
+        util_row,
+        Button {
+            label: Label::new("Inspector", f.sans_med, 11.5, p.ink).align(Align::Center),
+            icon: None,
+            hover_fill: p.surface_hover,
+            press_fill: p.selection,
+            hover_ink: Some(p.ink),
+            focusable: true,
+        },
+        Style::new()
+            .h(Len::Px(26.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(2.0)
+            .fill(p.surface_alt),
+    );
+    let btn_refresh = ui.button(
+        util_row,
+        Button {
+            label: Label::new("↻", f.sans_semi, 13.5, p.muted).align(Align::Center),
+            icon: None,
+            hover_fill: p.surface_hover,
+            press_fill: p.selection,
+            hover_ink: Some(p.ink),
+            focusable: true,
+        },
+        Style::new()
+            .size(26.0, 26.0)
+            .radius(2.0),
+    );
+    ui.set_name(btn_refresh, "Refresh");
+    let btn_quota_refresh = ui.button(
+        util_row,
+        Button {
+            label: Label::new("Quota", f.sans_med, 11.5, p.muted).align(Align::Center),
+            icon: None,
+            hover_fill: p.surface_hover,
+            press_fill: p.selection,
+            hover_ink: Some(p.ink),
+            focusable: true,
+        },
+        Style::new()
+            .h(Len::Px(26.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(2.0),
+    );
+
+    // Win32 caption buttons (44x42)
+    let min = ui.button(bar, caption_btn(Icon::Minimize, f.sans, &p), Style::new().size(44.0, 42.0));
+    let max = ui.button(bar, caption_btn(Icon::Maximize, f.sans, &p), Style::new().size(44.0, 42.0));
+    let close = ui.button(
+        bar,
+        Button {
+            hover_fill: p.danger,
+            press_fill: p.danger_hover,
+            hover_ink: Some(Color::WHITE),
+            ..caption_btn(Icon::Close, f.sans, &p)
+        },
+        Style::new().size(44.0, 42.0),
+    );
+    ui.column(root, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+
+    // -------------------------------------------------------------------------
+    // 2. Body: Calm Obsidian Aside Rail (264px) + Main Workspace
+    // -------------------------------------------------------------------------
+    let body = ui.row(root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+
+    let side = ui.column(
+        body,
+        Style::new()
+            .w(Len::Px(264.0))
+            .h(Len::Fill(1.0))
+            .fill(p.rail),
+    );
+
+    // 3A. Compact Search + Provider & Live Filter Header
+    let side_top = ui.column(
+        side,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(11.0, 10.0, 11.0, 9.0)
+            .gap(7.0),
+    );
+    let search_row = ui.row(
+        side_top,
+        Style::new().w(Len::Fill(1.0)).gap(5.0).cross(Align::Center),
+    );
+    let search_input = ui.field(
+        search_row,
+        Field::new("", f.sans, 12.0, p.ink).placeholder("Search… (Ctrl+F)", p.muted),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(28.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(2.0)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+    ui.set_name(search_input, "Filter sessions");
+    let btn_search_clear = ui.button(
+        search_row,
+        btn("×", f.sans_semi, 13.0, p.body, p.surface_hover),
+        Style::new()
+            .size(26.0, 28.0)
+            .radius(2.0)
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
+    );
+    ui.set_visible(btn_search_clear, false);
+
+    // 3B. Calm Provider Filter Strip + Live / Subagents Toggle Row
+    let filter_row = ui.row(
+        side_top,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .gap(4.0)
+            .cross(Align::Center),
+    );
+    let make_filter = |ui: &mut Ui, label: &str, weight: f32| {
+        ui.button(
+            filter_row,
+            btn(label, f.sans_med, 11.0, p.muted, p.surface_hover),
+            Style::new()
+                .w(Len::Fill(weight))
+                .h(Len::Px(24.0))
+                .radius(2.0)
+                .fill(p.bg)
+                .border(1.0, p.line),
+        )
+    };
+    let filter_both = make_filter(ui, "All", 0.85);
+    let filter_google = make_filter(ui, "AGY", 1.0);
+    let filter_anthropic = make_filter(ui, "Claude", 1.15);
+
+    let toggle_row = ui.row(
+        side_top,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .gap(4.0)
+            .cross(Align::Center),
+    );
+    let btn_active_only = ui.button(
+        toggle_row,
+        btn("Live", f.tab_med, 10.5, p.muted, p.surface_hover),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(23.0))
+            .pad(6.0, 0.0, 6.0, 0.0)
+            .radius(2.0)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+    let btn_show_subagents = ui.button(
+        toggle_row,
+        btn("Sub", f.tab_med, 10.0, p.muted, p.surface_hover),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(23.0))
+            .pad(4.0, 0.0, 4.0, 0.0)
+            .radius(2.0)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+    let btn_show_archived = ui.button(
+        toggle_row,
+        btn("Arch", f.tab_med, 10.0, p.muted, p.surface_hover),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(23.0))
+            .pad(4.0, 0.0, 4.0, 0.0)
+            .radius(2.0)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+
+    ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+
+    // 3C. Scrollable Middle Sections (REPOSITORIES + THREADS)
+    let side_mid = ui.column(
+        side,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .pad(8.0, 8.0, 6.0, 6.0)
+            .gap(7.0),
+    );
+
+    // 3D. REPOSITORIES section (expands to 100% height when Threads section is hidden)
+    let repos_section = ui.column(
+        side_mid,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(0.42))
+            .gap(4.0),
+    );
+    let repos_hdr = ui.row(
+        repos_section,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(4.0, 0.0, 12.0, 2.0)
+            .cross(Align::Center),
+    );
+    ui.text(
+        repos_hdr,
+        Label::new("REPOSITORIES", f.sans_semi, 10.0, p.muted),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let sidebar_repos_count = ui.text(
+        repos_hdr,
+        Label::new("0", f.tab, 10.0, p.muted).align(Align::End),
+        Style::new(),
+    );
+    let repo_list = ui.list(
+        repos_section,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .gap(2.0),
+    );
+    ui.set_name(repo_list, "Repositories");
+    let btn_toggle_other_repos = ui.button(
+        repos_section,
+        Button {
+            label: Label::new("Show Scratch / Other", f.sans_med, 10.5, p.muted).align(Align::Start),
+            icon: None,
+            hover_fill: p.surface_alt,
+            press_fill: p.selection,
+            hover_ink: Some(p.body),
+            focusable: true,
+        },
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(24.0))
+            .pad(8.0, 0.0, 12.0, 0.0)
+            .radius(2.0),
+    );
+    ui.set_visible(btn_toggle_other_repos, false);
+
+    // 3E. THREADS section (Focus view only)
+    let sidebar_threads_divider = ui.column(
+        side_mid,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line),
+    );
+    let sidebar_threads_section = ui.column(
+        side_mid,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(0.58))
+            .gap(4.0),
+    );
+    let threads_hdr = ui.row(
+        sidebar_threads_section,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(4.0, 0.0, 12.0, 2.0)
+            .cross(Align::Center),
+    );
+    ui.text(
+        threads_hdr,
+        Label::new("THREADS", f.sans_semi, 10.0, p.muted),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let sidebar_threads_count = ui.text(
+        threads_hdr,
+        Label::new("0", f.tab, 10.0, p.muted).align(Align::End),
+        Style::new(),
+    );
+    let sidebar_threads_list = ui.list(
+        sidebar_threads_section,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .gap(0.0),
+    );
+    ui.set_name(sidebar_threads_list, "Filtered threads");
+
+    // 3F. Pinned Aside Footer Bar (fixed at bottom of aside rail)
+    ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+    let aside_footer = ui.row(
+        side,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(38.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .gap(6.0)
+            .cross(Align::Center)
+            .fill(p.bar),
+    );
+    let aside_sub_strip = ui.row(
+        aside_footer,
+        Style::new()
+            .h(Len::Px(26.0))
+            .pad(4.0, 0.0, 6.0, 0.0)
+            .gap(6.0)
+            .cross(Align::Center)
+            .radius(2.0)
+            .clickable(),
+    );
+    ui.set_name(aside_sub_strip, "Subscriptions status strip");
+    ui.custom(
+        aside_sub_strip,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            draw_antigravity_logo(c, r);
+        }),
+        Style::new().size(13.0, 13.0),
+    );
+    let aside_agy_pip = ui.column(
+        aside_sub_strip,
+        Style::new().size(6.0, 6.0).radius(1.0).fill(p.amber),
+    );
+    ui.text(
+        aside_sub_strip,
+        Label::new("AGY", f.tab_med, 10.0, p.body),
+        Style::new(),
+    );
+    ui.column(
+        aside_sub_strip,
+        Style::new().w(Len::Px(1.0)).h(Len::Px(12.0)).fill(p.line),
+    );
+    ui.custom(
+        aside_sub_strip,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            draw_claude_logo(c, r);
+        }),
+        Style::new().size(13.0, 13.0),
+    );
+    let aside_claude_pip = ui.column(
+        aside_sub_strip,
+        Style::new().size(6.0, 6.0).radius(1.0).fill(p.amber),
+    );
+    ui.text(
+        aside_sub_strip,
+        Label::new("CLAUDE", f.tab_med, 10.0, p.body),
+        Style::new(),
+    );
+    ui.column(aside_footer, Style::new().w(Len::Fill(1.0)));
+    let btn_aside_settings = ui.button(
+        aside_footer,
+        Button {
+            label: Label::new("Settings", f.sans_med, 11.0, p.muted).align(Align::Center),
+            icon: None,
+            hover_fill: p.surface_hover,
+            press_fill: p.selection,
+            hover_ink: Some(p.ink),
+            focusable: true,
+        },
+        Style::new()
+            .h(Len::Px(26.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(2.0),
+    );
+
+    ui.column(body, Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line));
+
+    let main_stage = ui.column(
+        body,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .fill(p.bg),
+    );
+
+    // Shared Needs-Attention Triage Strip (32px, visible in Focus & Fleet only when urgent/overlap)
+    let triage_strip = ui.row(
+        main_stage,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(32.0))
+            .pad(14.0, 0.0, 14.0, 0.0)
+            .gap(8.0)
+            .cross(Align::Center)
+            .fill(p.ember_soft),
+    );
+    let triage_dot = ui.column(
+        triage_strip,
+        Style::new().size(7.0, 7.0).radius(1.0).fill(p.ember_bright),
+    );
+    let triage_text = ui.text(
+        triage_strip,
+        Label::new("Live now: 0 active", f.sans_med, 12.0, p.ink),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let btn_jump_active = ui.button(
+        triage_strip,
+        btn("Jump to Active", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
+        Style::new()
+            .h(Len::Px(22.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(2.0)
+            .fill(p.accent),
+    );
+    let triage_divider = ui.column(
+        main_stage,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line),
+    );
+    ui.set_visible(triage_strip, false);
+    ui.set_visible(triage_divider, false);
+
+    ShellPart {
+        min,
+        max,
+        close,
+        workspace_body: body,
+        main_stage,
+        btn_refresh,
+        btn_quota_refresh,
+        nav_focus,
+        nav_fleet,
+        nav_gallery,
+        nav_claims,
+        nav_charts,
+        nav_settings,
+        nav_ind_focus,
+        nav_ind_fleet,
+        nav_ind_gallery,
+        nav_ind_claims,
+        nav_ind_charts,
+        nav_ind_settings,
+        pill_google,
+        kpi_google_text,
+        kpi_google_quota_bar,
+        pill_anthropic,
+        kpi_anthropic_text,
+        kpi_anthropic_quota_bar,
+        pill_coord,
+        pill_coord_dot,
+        kpi_coord_text,
+        btn_toggle_aux,
+        search_input,
+        btn_search_clear,
+        btn_active_only,
+        btn_show_subagents,
+        btn_show_archived,
+        filter_both,
+        filter_google,
+        filter_anthropic,
+        sidebar_repos_count,
+        repo_list,
+        btn_toggle_other_repos,
+        sidebar_threads_divider,
+        sidebar_threads_section,
+        sidebar_threads_count,
+        sidebar_threads_list,
+        aside_sub_strip,
+        aside_agy_pip,
+        aside_claude_pip,
+        btn_aside_settings,
+        triage_strip,
+        triage_divider,
+        triage_dot,
+        triage_text,
+        btn_jump_active,
+    }
+}

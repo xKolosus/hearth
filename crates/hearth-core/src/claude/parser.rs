@@ -1,0 +1,520 @@
+use super::content::{
+    extract_claude_ask_questions, extract_claude_assistant_blocks, extract_claude_content_text,
+    infer_claude_status, push_recent, strip_system_tags,
+};
+use super::{claude_cache, CachedClaude};
+use crate::db::system_time_to_ns;
+use crate::model::{
+    extract_png_paths, normalize_model_name, safe_prefix, truncate_clean, MessagePreview, Provider,
+    QuestionPrompt, SessionRecord, SessionStatus, TokenUsage,
+};
+use crate::repo::{resolve_repo_name, KnownRepo};
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub fn parse_claude_jsonl(
+    fallback_id: &str,
+    path: &Path,
+    fallback_cwd: Option<&Path>,
+    known_repos: &[KnownRepo],
+    now: DateTime<Utc>,
+) -> Option<SessionRecord> {
+    parse_claude_jsonl_with_meta(fallback_id, path, None, fallback_cwd, known_repos, now)
+}
+
+fn refresh_cached_claude(hit: &CachedClaude, now: DateTime<Utc>) -> SessionRecord {
+    let mut rec = hit.record.clone();
+    let age_secs = rec
+        .updated_at
+        .map(|t| (now - t).num_seconds().max(0))
+        .unwrap_or(9999);
+    rec.status = infer_claude_status(
+        &hit.last_entry_type,
+        hit.last_stop_reason.as_deref(),
+        hit.last_tool_name.as_deref(),
+        age_secs,
+    );
+    if !rec.pending_questions.is_empty() {
+        rec.status = SessionStatus::Waiting;
+    }
+    if rec.status.is_active() {
+        if let Some(start) = hit.open_turn_start {
+            rec.last_turn_secs = Some((now - start).num_milliseconds().max(0) as f64 / 1000.0);
+        }
+    }
+    rec
+}
+
+fn read_jsonl_lines(
+    file: &mut File,
+    file_len: u64,
+    incremental_base: &mut Option<CachedClaude>,
+) -> (u64, Vec<String>) {
+    if let Some(ref base) = incremental_base {
+        if file.seek(SeekFrom::Start(base.len)).is_ok() {
+            let mut delta = Vec::new();
+            let _ = file.read_to_end(&mut delta);
+            let complete_end = delta
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let parsed_len = base.len + complete_end as u64;
+            let lines = String::from_utf8_lossy(&delta[..complete_end])
+                .lines()
+                .map(str::to_string)
+                .collect();
+            return (parsed_len, lines);
+        }
+        *incremental_base = None;
+        return (file_len, Vec::new());
+    }
+
+    if file_len > 2 * 1024 * 1024 {
+        let mut head = vec![0u8; 32 * 1024];
+        let n_head = file.read(&mut head).unwrap_or(0);
+        head.truncate(n_head);
+        let tail_len = 512 * 1024u64;
+        let _ = file.seek(SeekFrom::End(-(tail_len as i64)));
+        let mut tail = Vec::with_capacity(tail_len as usize);
+        let _ = file.read_to_end(&mut tail);
+        let mut combined = Vec::new();
+        for l in String::from_utf8_lossy(&head).lines() {
+            combined.push(l.to_string());
+        }
+        combined.push("__HEARTH_GAP__".to_string());
+        for l in String::from_utf8_lossy(&tail).lines().skip(1) {
+            combined.push(l.to_string());
+        }
+        return (file_len, combined);
+    }
+
+    let lines = BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .collect();
+    (file_len, lines)
+}
+
+struct ClaudeParseState {
+    session_id: String,
+    cwd: Option<PathBuf>,
+    branch: Option<String>,
+    model: String,
+    summary_title: Option<String>,
+    first_user_text: Option<String>,
+    last_role: String,
+    last_message: String,
+    recent: Vec<MessagePreview>,
+    tokens: TokenUsage,
+    images: Vec<PathBuf>,
+    started_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
+    turn_start: Option<DateTime<Utc>>,
+    active_secs: f64,
+    last_turn_secs: Option<f64>,
+    turn_count: usize,
+    last_entry_type: String,
+    last_stop_reason: Option<String>,
+    last_tool_name: Option<String>,
+    saw_any_message: bool,
+    pending_questions: Vec<QuestionPrompt>,
+    prev_repo: Option<String>,
+}
+
+impl ClaudeParseState {
+    fn from_base(
+        base: Option<CachedClaude>,
+        fallback_id: &str,
+        fallback_cwd: Option<&Path>,
+    ) -> Self {
+        if let Some(base) = base {
+            let r = base.record;
+            let existing_title = (!r.title.is_empty() && r.title != "(untitled)").then_some(r.title);
+            Self {
+                session_id: r.id,
+                cwd: r.cwd,
+                branch: r.branch,
+                model: r.model,
+                summary_title: existing_title,
+                first_user_text: None,
+                last_role: r.last_role,
+                last_message: r.last_message,
+                recent: r.recent_messages,
+                tokens: r.tokens,
+                images: r.images,
+                started_at: r.started_at,
+                updated_at: r.updated_at,
+                turn_start: base.open_turn_start,
+                active_secs: r.active_secs,
+                last_turn_secs: r.last_turn_secs,
+                turn_count: r.turn_count,
+                last_entry_type: base.last_entry_type,
+                last_stop_reason: base.last_stop_reason,
+                last_tool_name: base.last_tool_name,
+                saw_any_message: true,
+                pending_questions: r.pending_questions,
+                prev_repo: Some(r.repo),
+            }
+        } else {
+            Self {
+                session_id: fallback_id.to_string(),
+                cwd: fallback_cwd.map(|p| p.to_path_buf()),
+                branch: None,
+                model: String::new(),
+                summary_title: None,
+                first_user_text: None,
+                last_role: String::from("assistant"),
+                last_message: String::new(),
+                recent: Vec::new(),
+                tokens: TokenUsage::default(),
+                images: Vec::new(),
+                started_at: None,
+                updated_at: None,
+                turn_start: None,
+                active_secs: 0.0,
+                last_turn_secs: None,
+                turn_count: 0,
+                last_entry_type: String::new(),
+                last_stop_reason: None,
+                last_tool_name: None,
+                saw_any_message: false,
+                pending_questions: Vec::new(),
+                prev_repo: None,
+            }
+        }
+    }
+}
+
+pub(super) fn parse_claude_jsonl_with_meta(
+    fallback_id: &str,
+    path: &Path,
+    known_meta: Option<(u64, SystemTime)>,
+    fallback_cwd: Option<&Path>,
+    known_repos: &[KnownRepo],
+    now: DateTime<Utc>,
+) -> Option<SessionRecord> {
+    // Fast path before opening the file (P4): if directory metadata already matches the cache, 0 syscalls!
+    if let Some((file_len, raw_mtime)) = known_meta {
+        if let Ok(guard) = claude_cache().lock() {
+            if let Some(hit) = guard.get(path) {
+                if hit.len == file_len && system_time_to_ns(hit.mtime) == system_time_to_ns(raw_mtime) {
+                    return Some(refresh_cached_claude(hit, now));
+                }
+            }
+        }
+    }
+
+    let mut file = File::open(path).ok()?;
+    let meta = file.metadata().ok();
+    let file_len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let raw_mtime = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let file_mtime: Option<DateTime<Utc>> = meta
+        .and_then(|m| m.modified().ok())
+        .map(DateTime::<Utc>::from);
+
+    let mut incremental_base: Option<CachedClaude> = None;
+    if let Ok(guard) = claude_cache().lock() {
+        if let Some(hit) = guard.get(path) {
+            if hit.len == file_len && system_time_to_ns(hit.mtime) == system_time_to_ns(raw_mtime) {
+                return Some(refresh_cached_claude(hit, now));
+            }
+            if hit.len > 0 && file_len > hit.len && !hit.record.id.is_empty() {
+                incremental_base = Some(hit.clone());
+            }
+        }
+    }
+
+    let (parsed_len, lines_to_parse) = read_jsonl_lines(&mut file, file_len, &mut incremental_base);
+    let mut st = ClaudeParseState::from_base(incremental_base, fallback_id, fallback_cwd);
+    let mut hint_buf = String::new();
+
+    for line in lines_to_parse {
+        if line == "__HEARTH_GAP__" {
+            st.turn_start = None;
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+
+        if let Some(sid) = v.get("sessionId").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+            st.session_id = sid.to_string();
+        }
+        if let Some(c) = v.get("cwd").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+            st.cwd = Some(PathBuf::from(c));
+        }
+        if let Some(b) = v.get("gitBranch").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+            st.branch = Some(b.to_string());
+        }
+
+        let ts = v
+            .get("timestamp")
+            .and_then(|x| x.as_str())
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&Utc));
+        if let Some(t) = ts {
+            if st.started_at.is_none() {
+                st.started_at = Some(t);
+            }
+            st.updated_at = Some(t);
+        }
+
+        let etype = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        if etype == "summary" {
+            if let Some(sum) = v.get("summary").and_then(|x| x.as_str()) {
+                if !sum.trim().is_empty() {
+                    st.summary_title = Some(sum.trim().to_string());
+                }
+            }
+            continue;
+        }
+        if etype != "user" && etype != "assistant" {
+            continue;
+        }
+        st.saw_any_message = true;
+        st.last_entry_type = etype.to_string();
+
+        let msg = v.get("message");
+        if etype == "user" {
+            st.pending_questions.clear();
+            let is_tool_result = msg
+                .and_then(|m| m.get("content"))
+                .and_then(|c| c.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .any(|b| b.get("type").and_then(|x| x.as_str()) == Some("tool_result"))
+                })
+                .unwrap_or(false);
+
+            let text = extract_claude_content_text(msg.and_then(|m| m.get("content")));
+            if !text.is_empty() {
+                for p in extract_png_paths(&text) {
+                    if !st.images.contains(&p) {
+                        st.images.push(p);
+                    }
+                }
+                if hint_buf.len() < 4096 {
+                    hint_buf.push(' ');
+                    hint_buf.push_str(safe_prefix(&text, 400));
+                }
+            }
+
+            if !is_tool_result {
+                let clean_user = strip_system_tags(&text);
+                if !clean_user.is_empty() {
+                    if st.first_user_text.is_none() {
+                        st.first_user_text = Some(clean_user.clone());
+                    }
+                    st.last_role = "user".to_string();
+                    st.last_message = truncate_clean(&clean_user, 180);
+                    push_recent(
+                        &mut st.recent,
+                        MessagePreview {
+                            role: "user".to_string(),
+                            text: truncate_clean(&clean_user, 400),
+                            timestamp: ts,
+                            tool_name: None,
+                        },
+                    );
+                }
+                st.turn_start = ts;
+                st.turn_count += 1;
+                st.last_stop_reason = None;
+                st.last_tool_name = None;
+            }
+        } else {
+            if let Some(m) = msg.and_then(|m| m.get("model")).and_then(|x| x.as_str()) {
+                let trimmed = m.trim();
+                if !trimmed.is_empty() && !trimmed.starts_with('<') {
+                    st.model = normalize_model_name(trimmed);
+                }
+            }
+            if let Some(u) = msg.and_then(|m| m.get("usage")) {
+                st.tokens.add(TokenUsage {
+                    input: u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+                    output: u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+                    thinking: 0,
+                    cache_read: u
+                        .get("cache_read_input_tokens")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0),
+                    cache_creation: u
+                        .get("cache_creation_input_tokens")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0),
+                });
+            }
+
+            let stop_reason = msg
+                .and_then(|m| m.get("stop_reason"))
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string());
+            st.last_stop_reason = stop_reason.clone();
+
+            let (text, tool_names) =
+                extract_claude_assistant_blocks(msg.and_then(|m| m.get("content")));
+            st.pending_questions =
+                extract_claude_ask_questions(msg.and_then(|m| m.get("content")));
+            if !text.is_empty() {
+                for p in extract_png_paths(&text) {
+                    if !st.images.contains(&p) {
+                        st.images.push(p);
+                    }
+                }
+                if hint_buf.len() < 4096 {
+                    hint_buf.push(' ');
+                    hint_buf.push_str(safe_prefix(&text, 400));
+                }
+            }
+
+            if !tool_names.is_empty() {
+                st.last_tool_name = tool_names.last().cloned();
+                if text.is_empty() {
+                    st.last_role = "tool".to_string();
+                    st.last_message = format!("Tool: {}", tool_names.join(", "));
+                }
+                push_recent(
+                    &mut st.recent,
+                    MessagePreview {
+                        role: "tool".to_string(),
+                        text: format!("Tool: {}", tool_names.join(", ")),
+                        timestamp: ts,
+                        tool_name: st.last_tool_name.clone(),
+                    },
+                );
+            } else {
+                st.last_tool_name = None;
+            }
+
+            if !text.is_empty() {
+                st.last_role = "assistant".to_string();
+                st.last_message = truncate_clean(&text, 180);
+                push_recent(
+                    &mut st.recent,
+                    MessagePreview {
+                        role: "assistant".to_string(),
+                        text: truncate_clean(&text, 480),
+                        timestamp: ts,
+                        tool_name: None,
+                    },
+                );
+            }
+
+            if stop_reason.as_deref() == Some("end_turn") {
+                if let (Some(start), Some(end)) = (st.turn_start.take(), ts) {
+                    let secs = (end - start).num_milliseconds().max(0) as f64 / 1000.0;
+                    if secs <= 3600.0 {
+                        st.active_secs += secs;
+                        st.last_turn_secs = Some(secs);
+                    }
+                }
+            }
+        }
+    }
+
+    if !st.saw_any_message {
+        return None;
+    }
+
+    let updated = st.updated_at.or(file_mtime);
+    let age_secs = updated.map(|t| (now - t).num_seconds().max(0)).unwrap_or(9999);
+
+    let mut status = infer_claude_status(
+        &st.last_entry_type,
+        st.last_stop_reason.as_deref(),
+        st.last_tool_name.as_deref(),
+        age_secs,
+    );
+    if !st.pending_questions.is_empty() {
+        status = SessionStatus::Waiting;
+    }
+
+    if status.is_active() {
+        if let Some(start) = st.turn_start {
+            st.last_turn_secs = Some((now - start).num_milliseconds().max(0) as f64 / 1000.0);
+        }
+    }
+
+    if st.model.is_empty() {
+        st.model = "Claude".to_string();
+    }
+
+    let title = st
+        .summary_title
+        .or(st.first_user_text)
+        .as_deref()
+        .map(|s| truncate_clean(s, 72))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "(untitled)".to_string());
+
+    let repo = st
+        .prev_repo
+        .filter(|r| !r.is_empty() && r != "unassigned")
+        .unwrap_or_else(|| resolve_repo_name(st.cwd.as_deref(), Some(&hint_buf), known_repos));
+
+    let is_subagent = fallback_id.starts_with("agent-");
+    let record = SessionRecord {
+        id: st.session_id,
+        provider: Provider::Anthropic,
+        model: st.model,
+        title,
+        repo,
+        cwd: st.cwd,
+        branch: st.branch,
+        status,
+        last_role: st.last_role,
+        last_message: st.last_message,
+        recent_messages: st.recent,
+        started_at: st.started_at,
+        updated_at: updated,
+        last_turn_secs: st.last_turn_secs,
+        active_secs: st.active_secs,
+        turn_count: st.turn_count,
+        tokens: st.tokens,
+        images: st.images,
+        source_path: Some(path.to_path_buf()),
+        is_subagent,
+        pending_questions: st.pending_questions,
+        archived: false,
+        pinned: false,
+        notes: String::new(),
+        parent_session_id: None,
+    };
+
+    if let Ok(mut guard) = claude_cache().lock() {
+        if guard.len() >= 512 && !guard.contains_key(path) {
+            let mut by_age: Vec<(PathBuf, SystemTime)> =
+                guard.iter().map(|(k, v)| (k.clone(), v.mtime)).collect();
+            by_age.sort_by_key(|(_, m)| *m);
+            for (old_k, _) in by_age.into_iter().take(128) {
+                guard.remove(&old_k);
+            }
+        }
+        guard.insert(
+            path.to_path_buf(),
+            CachedClaude {
+                len: parsed_len,
+                mtime: raw_mtime,
+                record: record.clone(),
+                last_entry_type: st.last_entry_type,
+                last_stop_reason: st.last_stop_reason,
+                last_tool_name: st.last_tool_name,
+                open_turn_start: st.turn_start,
+            },
+        );
+    }
+
+    Some(record)
+}

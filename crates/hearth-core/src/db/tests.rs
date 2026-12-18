@@ -1,0 +1,198 @@
+use super::*;
+use crate::model::{
+    GalleryImage, QuotaBucket, RepoGroup, SessionLifecycle, SessionStatus, TokenUsage,
+    WorkspaceSnapshot,
+};
+use chrono::Utc;
+use std::collections::HashMap;
+use tempfile::TempDir;
+
+fn sample_rec(id: &str, age_days: i64) -> SessionRecord {
+    let now = Utc::now();
+    SessionRecord {
+        id: id.to_string(),
+        provider: Provider::Google,
+        model: "Gemini 4 Neon".into(),
+        title: "Build SQLite store".into(),
+        repo: "hearth".into(),
+        cwd: Some(PathBuf::from(r"D:\code\hearth")),
+        branch: Some("main".into()),
+        status: SessionStatus::Idle,
+        last_role: "assistant".into(),
+        last_message: "Done".into(),
+        recent_messages: Vec::new(),
+        started_at: Some(now - chrono::Duration::days(age_days)),
+        updated_at: Some(now - chrono::Duration::days(age_days)),
+        last_turn_secs: Some(4.5),
+        active_secs: 20.0,
+        turn_count: 2,
+        tokens: TokenUsage {
+            input: 1000,
+            output: 400,
+            thinking: 0,
+            cache_read: 2000,
+            cache_creation: 0,
+        },
+        images: Vec::new(),
+        source_path: Some(PathBuf::from(format!(r"D:\tmp\{id}.jsonl"))),
+        is_subagent: false,
+        pending_questions: Vec::new(),
+        archived: false,
+        pinned: false,
+        notes: String::new(),
+        parent_session_id: None,
+    }
+}
+
+#[test]
+fn sqlite_sync_preserves_user_prefs_persists_queue_and_loads_fast_snapshot() {
+    let tmp = TempDir::new().unwrap();
+    let paths = HearthPaths {
+        agy_brain_dir: tmp.path().join("agy"),
+        claude_projects_dir: tmp.path().join("claude"),
+        hearth_state_dir: tmp.path().join("hearth"),
+        code_roots: Vec::new(),
+    };
+
+    let mut db = HearthDb::open(&paths).expect("open sqlite");
+    assert_eq!(db.schema_version(), SCHEMA_VERSION);
+
+    let fresh = sample_rec("sess-fresh-001", 0);
+    let stale = sample_rec("sess-stale-002", 12);
+    let old = sample_rec("sess-old-003", 45);
+    let now = Utc::now();
+    assert_eq!(fresh.lifecycle(now), SessionLifecycle::Fresh);
+    assert_eq!(stale.lifecycle(now), SessionLifecycle::Stale);
+    assert_eq!(old.lifecycle(now), SessionLifecycle::Archived);
+
+    let snap = WorkspaceSnapshot {
+        generated_at: now,
+        repos: vec![RepoGroup {
+            name: "hearth".into(),
+            path: Some(PathBuf::from(r"D:\code\hearth")),
+            google_sessions: vec![fresh.clone(), stale.clone(), old.clone()],
+            anthropic_sessions: Vec::new(),
+            claims: Vec::new(),
+            google_tokens: fresh.tokens,
+            anthropic_tokens: TokenUsage::default(),
+            active_google: 0,
+            active_anthropic: 0,
+        }],
+        all_sessions: vec![fresh.clone(), stale.clone(), old.clone()],
+        quota: Vec::new(),
+        claims: Vec::new(),
+        overlaps: Vec::new(),
+        build_lock: None,
+        ledger_runs: Vec::new(),
+        gallery: Vec::new(),
+    };
+
+    let mut meta = HashMap::new();
+    meta.insert(
+        fresh.source_path.clone().unwrap(),
+        SessionSyncMeta {
+            file_len: 4096,
+            mtime_ns: 1_700_000_000_000_000_000,
+            last_meta_json: r#"{"last_step_type":"PLANNER_RESPONSE"}"#.into(),
+        },
+    );
+    db.sync_snapshot(&snap, &meta).expect("sync 1");
+
+    // User pins, archives, and attaches notes
+    db.set_session_pinned("sess-fresh-001", true).unwrap();
+    db.set_session_notes("sess-fresh-001", "Check WAL checkpoint speed").unwrap();
+    db.set_session_archived("sess-stale-002", true).unwrap();
+
+    // Re-syncing raw scanner data MUST preserve user prefs!
+    db.sync_snapshot(&snap, &meta).expect("sync 2");
+    let prefs = db.load_user_session_prefs();
+    assert!(prefs["sess-fresh-001"].pinned);
+    assert_eq!(prefs["sess-fresh-001"].notes, "Check WAL checkpoint speed");
+    assert!(prefs["sess-stale-002"].archived);
+
+    // An idle front end rescans every few seconds: an unchanged scan must write no row at all, and a changed
+    // session exactly its own.
+    let total = |db: &HearthDb| -> i64 {
+        db.conn.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap()
+    };
+    let bucket = |provider, id: &str, reset_in_days| QuotaBucket {
+        provider,
+        group: "g".into(),
+        id: id.into(),
+        name: id.into(),
+        window: "7d".into(),
+        remaining_fraction: 0.5,
+        reset_time: Some(Utc::now() + chrono::Duration::days(reset_in_days)),
+        description: None,
+    };
+    let mut snap = snap;
+    snap.gallery.push(GalleryImage {
+        path: PathBuf::from("C:/shots/a.png"),
+        name: "a.png".into(),
+        repo: "hearth".into(),
+        provider: Provider::Google,
+        session_id: "sess-fresh-001".into(),
+        prompt: "a fox".into(),
+        modified_at: None,
+    });
+    snap.quota = vec![
+        bucket(Provider::Google, "pro", 1),
+        bucket(Provider::Anthropic, "weekly", 7),
+    ];
+    db.sync_snapshot(&snap, &meta).expect("gallery and quota");
+    let before = total(&db);
+    // The next scan's Anthropic estimate resets "7 days from now" again: that is no change.
+    snap.quota[1].reset_time =
+        Some(Utc::now() + chrono::Duration::days(7) + chrono::Duration::seconds(3));
+    db.sync_snapshot(&snap, &meta).expect("unchanged rescan");
+    assert_eq!(
+        total(&db) - before,
+        0,
+        "an unchanged scan rewrites nothing, gallery and quota included"
+    );
+    snap.quota[0].remaining_fraction = 0.4;
+    let before = total(&db);
+    db.sync_snapshot(&snap, &meta).expect("quota moved");
+    assert_eq!(total(&db) - before, 1, "a real quota change is written");
+    let mut moved = snap.clone();
+    moved.all_sessions[1].last_message = "a new turn".into();
+    let before = total(&db);
+    db.sync_snapshot(&moved, &meta).expect("one session moved");
+    assert_eq!(total(&db) - before, 1, "only the session that changed is written");
+    db.sync_snapshot(&snap, &meta).expect("back to the first scan");
+
+    // Fast snapshot loads straight from SQLite with user prefs intact
+    let loaded = db.load_fast_snapshot(&paths).unwrap().expect("fast snap");
+    assert_eq!(loaded.all_sessions.len(), 3);
+    let s1 = loaded.find_session("sess-fresh-001").unwrap();
+    assert!(s1.pinned);
+    assert_eq!(s1.notes, "Check WAL checkpoint speed");
+    assert_eq!(loaded.all_sessions[0].id, "sess-fresh-001"); // pinned first
+
+    // File cache roundtrip
+    let fcache = db.load_session_file_cache();
+    let hit = fcache.get(fresh.source_path.as_ref().unwrap()).unwrap();
+    assert_eq!(hit.file_len, 4096);
+
+    // Persisted message queue roundtrip across reopen
+    let q = db
+        .enqueue_message(
+            Provider::Anthropic,
+            Some("sess-fresh-001"),
+            "hearth",
+            Some(Path::new(r"D:\code\hearth")),
+            "Run clippy after build",
+            &[PathBuf::from(r"D:\code\hearth\README.md")],
+        )
+        .unwrap();
+    drop(db);
+
+    let db2 = HearthDb::open(&paths).expect("reopen sqlite");
+    let listed = db2.list_queued_messages();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, q.id);
+    assert_eq!(listed[0].prompt, "Run clippy after build");
+    assert_eq!(listed[0].attachments.len(), 1);
+    db2.delete_queued_message(q.id).unwrap();
+    assert!(db2.list_queued_messages().is_empty());
+}

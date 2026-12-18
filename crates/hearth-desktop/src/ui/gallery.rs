@@ -1,0 +1,255 @@
+#[allow(unused_imports)]
+use super::*;
+
+impl RelayUiState {
+    pub fn refresh_gallery_view(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        let p = self.palette;
+        let f = fonts();
+        let now = Utc::now();
+
+        ui.clear(ids.gallery_list);
+        ids.gallery_open_buttons.clear();
+        ids.gallery_thumb_canvases.clear();
+        ids.image_preview_buttons.clear();
+
+        let filtered: Vec<GalleryImage> = self
+            .snapshot
+            .gallery
+            .iter()
+            .filter(|g| {
+                let repo_ok = self
+                    .selected_repo
+                    .as_deref()
+                    .is_none_or(|r| g.repo.eq_ignore_ascii_case(r));
+                let prov_ok = match self.provider_filter {
+                    ProviderFilter::Both => true,
+                    ProviderFilter::Google => g.provider == Provider::Google,
+                    ProviderFilter::Anthropic => g.provider == Provider::Anthropic,
+                };
+                repo_ok && prov_ok
+            })
+            .cloned()
+            .collect();
+        let items: Vec<GalleryImage> = deduplicate_gallery(filtered)
+            .into_iter()
+            .take(MAX_GALLERY_ITEMS)
+            .collect();
+
+        ui.set_text(
+            ids.gallery_count,
+            &format!("{} image{}", items.len(), if items.len() == 1 { "" } else { "s" }),
+        );
+
+        if items.is_empty() {
+            ui.text(
+                ids.gallery_list,
+                Label::new(
+                    "No generated PNGs found for this filter. Nano Banana outputs appear here automatically.",
+                    f.sans,
+                    13.0,
+                    p.muted,
+                ),
+                Style::new().pad(6.0, 12.0, 6.0, 12.0),
+            );
+            return;
+        }
+
+        let all_gallery_paths: Vec<PathBuf> = items.iter().map(|g| g.path.clone()).collect();
+        for g in &items {
+            self.request_thumbnail(&g.path);
+        }
+
+        for (chunk_idx, chunk) in items.chunks(3).enumerate() {
+            let row = ui.row(
+                ids.gallery_list,
+                Style::new().w(Len::Fill(1.0)).h(Len::Px(272.0)).gap(12.0),
+            );
+            for (sub_idx, g) in chunk.iter().enumerate() {
+                let img_idx = chunk_idx * 3 + sub_idx;
+                let (prov_ink, prov_bg, _) = provider_colors(g.provider, &p);
+                let thumbs_ref = Rc::clone(&self.thumbs_shared);
+                let path_key = g.path.clone();
+                let card = ui.column(
+                    row,
+                    Style::new()
+                        .w(Len::Fill(1.0))
+                        .h(Len::Px(272.0))
+                        .pad(10.0, 10.0, 10.0, 10.0)
+                        .gap(6.0)
+                        .radius(2.0)
+                        .fill(p.surface)
+                        .border(1.0, p.line),
+                );
+                let fname = g.name.clone();
+                let preview_wrap = ui.column(
+                    card,
+                    Style::new().w(Len::Fill(1.0)).clickable(),
+                );
+                ids.image_preview_buttons
+                    .push((preview_wrap, all_gallery_paths.clone(), img_idx));
+                let preview = ui.custom(
+                    preview_wrap,
+                    Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                        c.fill_round_rect(r, 2.0, p.bg);
+                        let entry = thumbs_ref.borrow().get(&path_key).cloned();
+                        match entry {
+                            Some(Some(img)) => {
+                                let pad = 6.0;
+                                let avail_w = (r.w - pad * 2.0).max(1.0);
+                                let avail_h = (r.h - pad * 2.0).max(1.0);
+                                let s = (avail_w / img.width.max(1) as f32)
+                                    .min(avail_h / img.height.max(1) as f32);
+                                let (w, h) = (img.width as f32 * s, img.height as f32 * s);
+                                let dest = Rect::new(
+                                    r.x + (r.w - w) / 2.0,
+                                    r.y + (r.h - h) / 2.0,
+                                    w,
+                                    h,
+                                );
+                                c.draw_image(&img, dest);
+                            }
+                            Some(None) => {
+                                let run = text::shape(f.sans, 11.5, "Preview unavailable");
+                                c.draw_text(
+                                    &run,
+                                    r.x + (r.w - run.width) / 2.0,
+                                    r.y + r.h / 2.0 + 4.0,
+                                    p.muted,
+                                );
+                            }
+                            None => {
+                                let run = text::shape(f.sans, 11.5, "Loading…");
+                                c.draw_text(
+                                    &run,
+                                    r.x + (r.w - run.width) / 2.0,
+                                    r.y + r.h / 2.0 + 4.0,
+                                    p.muted.alpha(165),
+                                );
+                            }
+                        }
+                        c.stroke_round_rect(r, 2.0, p.line.alpha(140), 1.0);
+                    }),
+                    Style::new().w(Len::Fill(1.0)).h(Len::Px(150.0)),
+                );
+                ui.set_name(preview, &format!("Image preview {fname}"));
+                ids.gallery_thumb_canvases.push((preview, g.path.clone()));
+
+                let meta = ui.row(card, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(6.0));
+                ui.text(
+                    meta,
+                    Label::new(&g.name, f.sans_semi, 12.5, p.ink),
+                    Style::new().w(Len::Fill(1.0)),
+                );
+                let prov_pill = ui.row(
+                    meta,
+                    Style::new()
+                        .pad(5.0, 2.0, 5.0, 2.0)
+                        .gap(4.0)
+                        .cross(Align::Center)
+                        .radius(2.0)
+                        .fill(prov_bg),
+                );
+                let prov = g.provider;
+                ui.custom(
+                    prov_pill,
+                    Rc::new(move |c: &mut dyn Canvas, r: Rect| match prov {
+                        Provider::Google => draw_gemini_spark(c, r),
+                        Provider::Anthropic => draw_claude_burst(c, r),
+                    }),
+                    Style::new().size(12.0, 12.0),
+                );
+                ui.text(
+                    prov_pill,
+                    Label::new(g.provider.short(), f.sans_semi, 10.0, prov_ink),
+                    Style::new(),
+                );
+                ui.text(
+                    card,
+                    Label::new(
+                        &format!("{}  ·  {}", g.repo, format_ago(g.modified_at, now)),
+                        f.tab,
+                        11.0,
+                        p.muted,
+                    ),
+                    Style::new().w(Len::Fill(1.0)),
+                );
+                let caption = if g.prompt.trim().is_empty() {
+                    g.path.to_string_lossy().to_string()
+                } else {
+                    truncate_clean(&g.prompt, 92)
+                };
+                ui.text(
+                    card,
+                    Label::new(&caption, f.sans, 11.5, p.body),
+                    Style::new().w(Len::Fill(1.0)),
+                );
+                let open_btn = ui.button(
+                    card,
+                    btn("Open File", f.sans_med, 11.5, p.ink, p.surface_hover),
+                    Style::new()
+                        .w(Len::Fill(1.0))
+                        .h(Len::Px(26.0))
+                        .radius(2.0)
+                        .fill(p.surface_alt)
+                        .border(1.0, p.line),
+                );
+                ids.gallery_open_buttons.push((open_btn, g.path.clone()));
+            }
+            for _ in chunk.len()..3 {
+                ui.column(row, Style::new().w(Len::Fill(1.0)));
+            }
+        }
+    }
+
+}
+
+pub fn canonical_gallery_stem(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if let Some((prefix, tail)) = stem.rsplit_once('_') {
+        if !prefix.is_empty() && tail.len() == 13 && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return prefix.to_string();
+        }
+    }
+    stem
+}
+
+fn is_brain_path(path: &Path) -> bool {
+    path.components().any(|comp| {
+        comp.as_os_str()
+            .to_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("brain"))
+    })
+}
+
+/// Deduplicates gallery images that share the same canonical stem (ignoring trailing
+/// `_<13-digit-timestamp>`) and byte size, preferring non-`brain` canonical paths.
+pub fn deduplicate_gallery(items: Vec<GalleryImage>) -> Vec<GalleryImage> {
+    let mut out: Vec<GalleryImage> = Vec::with_capacity(items.len());
+    let mut seen: HashMap<String, usize> = HashMap::new();
+
+    for item in items {
+        let size = std::fs::metadata(&item.path).ok().map(|m| m.len());
+        let key = match size {
+            Some(bytes) => format!("stem:{}|bytes:{bytes}", canonical_gallery_stem(&item.path)),
+            None => format!("path:{}", item.path.to_string_lossy().to_ascii_lowercase()),
+        };
+
+        if let Some(&idx) = seen.get(&key) {
+            let existing_brain = is_brain_path(&out[idx].path);
+            let candidate_brain = is_brain_path(&item.path);
+            let prefer_candidate = (existing_brain && !candidate_brain)
+                || (existing_brain == candidate_brain && item.modified_at > out[idx].modified_at);
+            if prefer_candidate {
+                out[idx] = item;
+            }
+        } else {
+            seen.insert(key, out.len());
+            out.push(item);
+        }
+    }
+    out
+}

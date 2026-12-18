@@ -1,0 +1,112 @@
+use serde_json::{json, Value};
+
+pub(super) fn tool_definitions() -> Value {
+    let mut list = json!({
+        "tools": [
+            {
+                "name": "hearth_status",
+                "description": "Live summary of Google (agy) and Anthropic (claude) sessions, timings, quota, claims/overlaps, and build lock.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "repo": { "type": "string", "description": "Filter by repo name." }
+                    }
+                }
+            },
+            {
+                "name": "hearth_claim",
+                "description": "Claim an area in a repo to coordinate edits across providers; returns overlap warnings.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["repo", "area", "provider", "purpose"],
+                    "properties": {
+                        "repo": { "type": "string" },
+                        "area": { "type": "string", "description": "Path prefix or '*'." },
+                        "provider": { "type": "string", "enum": ["google", "anthropic"] },
+                        "purpose": { "type": "string" },
+                        "session_id": { "type": "string" }
+                    }
+                }
+            },
+            {
+                "name": "hearth_unclaim",
+                "description": "Release an active area claim by its exact ID (a prefix matches nothing).",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["claim_id"],
+                    "properties": {
+                        "claim_id": { "type": "string" }
+                    }
+                }
+            },
+            {
+                "name": "hearth_claims",
+                "description": "List active area claims and any overlapping claim warnings.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "repo": { "type": "string", "description": "Filter by repo name." }
+                    }
+                }
+            },
+            {
+                "name": "hearth_lock_status",
+                "description": "Check if the global build lock is free or currently held.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {}
+                }
+            },
+            {
+                "name": "hearth_lock_acquire",
+                "description": "Acquire the global build lock before running heavy builds or tests.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["repo", "command"],
+                    "properties": {
+                        "repo": { "type": "string" },
+                        "command": { "type": "string" },
+                        "holder": { "type": "string" },
+                        "provider": { "type": "string", "enum": ["google", "anthropic"] },
+                        "pid": { "type": "integer", "description": "Caller PID, or 0 for advisory lock (default 0)." }
+                    }
+                }
+            },
+            {
+                "name": "hearth_lock_release",
+                "description": "Release the global build lock this session acquired with hearth_lock_acquire. Someone else's lock is left alone.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {}
+                }
+            },
+            {
+                "name": "hearth_handoff_context",
+                "description": "Build a structured handoff prompt from a Google or Anthropic session including last output and PNG paths.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["session_id", "instruction"],
+                    "properties": {
+                        "session_id": { "type": "string", "description": "Full ID or prefix." },
+                        "instruction": { "type": "string", "description": "Task for the receiving provider." }
+                    }
+                }
+            },
+            {
+                "name": "hearth_gallery",
+                "description": "List recently generated or referenced PNG images across sessions.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "repo": { "type": "string", "description": "Filter by repo name." },
+                        "limit": { "type": "integer", "description": "Max images to return (default 20)." }
+                    }
+                }
+            }
+        ]
+    });
+    if let Some(tools) = list["tools"].as_array_mut() {
+        tools.extend(crate::anvil_tools::tool_defs());
+    }
+    list
+}

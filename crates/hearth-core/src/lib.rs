@@ -15,6 +15,7 @@ pub mod model;
 pub mod model_catalog;
 pub mod os;
 pub mod paths;
+pub mod providers;
 pub mod refresh;
 pub mod repo;
 pub mod run_control;

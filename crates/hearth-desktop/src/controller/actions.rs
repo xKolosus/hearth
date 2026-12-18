@@ -1,0 +1,648 @@
+//! Desktop use-case action handlers: concurrent runs, stop, diff panel,
+//! per-session queue dispatch, handoffs, permissions, questions, file picker,
+//! interactive terminal launch, and area claims / build lock coordination.
+
+use super::HearthApp;
+use crate::diff_view::DiffTarget;
+use crate::picker;
+use crate::runs::{ActiveRun, Admission, Ended, Ending, RunKind, StopRequest};
+use crate::ui::{format_prompt_with_attachments, QueuedMessage, ViewMode};
+use hearth_core::{
+    build_handoff_prompt, execute_run_with_control, launch_interactive_terminal, Provider,
+    RunChoice, RunControl, RunOutcome, RunRequest,
+};
+use hyperpane::widgets::Ui;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Instant;
+
+impl HearthApp {
+    pub(crate) fn start_background_run(&mut self, ui: &mut Ui, req: RunRequest) {
+        if self.state.runs.admit(req.session_id.as_deref()) == Admission::Queue {
+            // Never reject or drop follow-ups: the session is running, so this waits behind it.
+            let repo_label = req.repo.clone();
+            self.persist_enqueue(
+                ui,
+                req.provider,
+                req.session_id,
+                req.repo,
+                req.cwd,
+                req.prompt,
+                Vec::new(),
+            );
+            self.state.toast = Some(format!(
+                "Session busy — queued message for {} ({}).",
+                req.provider.short(),
+                repo_label
+            ));
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        }
+        self.state.toast = None;
+        let control = RunControl::new();
+        let (tx, rx) = mpsc::channel();
+        let run = ActiveRun::with_model(
+            req.provider,
+            req.model.clone(),
+            req.repo.clone(),
+            req.session_id.clone(),
+            control.clone(),
+        );
+        let key = self.state.runs.start(run, rx);
+        // A new session's choice is saved once the CLI names the session (see drain_background).
+        self.run_choices.hold_for_new_session(key, RunChoice::of_request(&req));
+        if self.state.view != ViewMode::Focus {
+            self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
+        } else {
+            self.refresh_run_views(ui);
+        }
+
+        let ledger = self.ledger.clone();
+        thread::spawn(move || {
+            let _ = execute_run_with_control(req, &ledger, Some(tx), &control);
+        });
+    }
+
+    /// Redraws everything that shows which sessions are running: the status bar, the live strip and the
+    /// sidebar's run badges.
+    pub(crate) fn refresh_run_views(&mut self, ui: &mut Ui) {
+        self.state.refresh_banner(ui, &self.ids);
+        if self.state.view == ViewMode::Focus {
+            self.state.refresh_live_strip(ui, &self.ids);
+            self.state.refresh_sidebar_threads(ui, &mut self.ids);
+        }
+    }
+
+    /// Stops the run shown for the selected session (the Stop button and the keymap's stop key).
+    pub(crate) fn handle_stop_run(&mut self, ui: &mut Ui) {
+        let message = match self.state.shown_run() {
+            None => "Nothing is running in this session.".to_string(),
+            Some(run) => {
+                let who = format!("{} ({})", run.provider.short(), run.repo);
+                match run.request_stop() {
+                    StopRequest::Sent => format!("Stopping {who} and everything it started…"),
+                    StopRequest::AlreadyStopping => format!("{who} is already stopping."),
+                }
+            }
+        };
+        self.state.toast = Some(message);
+        self.refresh_run_views(ui);
+    }
+
+    /// Opens the diff panel on the selected session's checkout (the header's Changes button and the keymap's diff
+    /// key). The checkout is the session's folder, else its repository's.
+    pub(crate) fn open_diff_panel(&mut self, ui: &mut Ui) {
+        let Some(sel) = self.state.selected_session().cloned() else {
+            self.state.toast = Some("Select a session to see what it changed.".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        };
+        let repo_path = || self.state.snapshot.repos.iter().find(|r| r.name == sel.repo).and_then(|r| r.path.clone());
+        let Some(checkout) = sel.cwd.clone().or_else(repo_path) else {
+            self.state.toast = Some(format!("Session {} has no folder to read its changes from.", sel.short_id()));
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        };
+        self.diff_panel.open(ui, DiffTarget { session_id: sel.id.clone(), checkout });
+    }
+
+    /// What the app does when a run ends: say how, show a new session once it exists, and start the next
+    /// queued send that may now run.
+    pub(crate) fn on_run_ended(&mut self, ui: &mut Ui, ended: Ended) {
+        self.run_choices.release(&ended.key);
+        let session = ended.session_id().map(str::to_string);
+        self.state.toast = Some(match &ended.ending {
+            Ending::Finished { ledger, outcome } => {
+                let detail = match outcome {
+                    RunOutcome::Failed { exit_code } => {
+                        format!(" (exit {})", exit_code.map_or("?".to_string(), |c| c.to_string()))
+                    }
+                    RunOutcome::Completed | RunOutcome::StoppedByUser => String::new(),
+                };
+                format!(
+                    "{} {} ({}){detail} in {} · {} tok",
+                    outcome.label(),
+                    ledger.provider.cli_name(),
+                    ledger.repo,
+                    hearth_core::format_duration(ledger.duration_secs),
+                    hearth_core::format_tokens(ledger.tokens.total())
+                )
+            }
+            Ending::Failed(err) => format!("Run failed: {err}"),
+        });
+        // A reply leaves the selection alone (several sessions may be running); a new session is shown once
+        // it exists, since nothing else would lead to it.
+        if ended.run.kind == RunKind::NewSession {
+            if let Some(sid) = &session {
+                self.state.selected_session_id = Some(sid.clone());
+            }
+        }
+        // The turn may have changed files: an open diff panel on this session reads them again, once.
+        self.diff_panel.run_ended(ui, session.as_deref());
+        let next = {
+            let queue = self.state.message_queue.iter().map(|q| (q.id, q.session_id.as_deref()));
+            self.state.runs.next_queued(queue, session.as_deref())
+        };
+        let Some(qid) = next else { return };
+        if let Some(item) = self.state.take_queued_by_id(ui, &mut self.ids, qid) {
+            self.delete_persisted_queue_id(item.id);
+            self.dispatch_queued_item(ui, item);
+        }
+    }
+
+    pub(crate) fn dispatch_queued_item(&mut self, ui: &mut Ui, item: QueuedMessage) {
+        let full_prompt = format_prompt_with_attachments(&item.prompt, &item.attachments);
+        let (choice, skip_permissions) = self.run_settings(item.provider, item.session_id.as_deref());
+        self.start_background_run(
+            ui,
+            RunRequest {
+                provider: item.provider,
+                session_id: item.session_id,
+                repo: item.repo,
+                cwd: item.cwd,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
+                tag: Some("hearth-queue".into()),
+                prompt: full_prompt,
+                skip_permissions,
+                handoff_from: None,
+            },
+        );
+    }
+
+    pub(crate) fn handle_send_selected(&mut self, ui: &mut Ui) {
+        let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
+        let attachments = self.state.pending_attachments.clone();
+        if raw_prompt.is_empty() && attachments.is_empty() {
+            self.state.toast = Some("Type a prompt or attach a file first.".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        }
+        let Some(sel) = self.state.selected_session().cloned() else {
+            self.state.toast = Some("Select a session first, or use + Gemini / + Claude.".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        };
+        ui.set_field_text(self.ids.composer, "");
+        self.state.clear_attachments(ui, &mut self.ids);
+
+        // Only this session's own run makes a send wait; other sessions' runs never do.
+        if self.state.runs.admit(Some(&sel.id)) == Admission::Queue {
+            let repo_label = sel.repo.clone();
+            self.persist_enqueue(
+                ui,
+                sel.provider,
+                Some(sel.id),
+                sel.repo,
+                sel.cwd,
+                raw_prompt,
+                attachments,
+            );
+            self.state.toast = Some(format!(
+                "Queued follow-up for {} ({}) — edit or Send Now anytime.",
+                sel.provider.short(),
+                repo_label
+            ));
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        }
+
+        let prompt = format_prompt_with_attachments(&raw_prompt, &attachments);
+        let (choice, skip_permissions) = self.run_settings(sel.provider, Some(&sel.id));
+        self.start_background_run(
+            ui,
+            RunRequest {
+                provider: sel.provider,
+                session_id: Some(sel.id),
+                repo: sel.repo,
+                cwd: sel.cwd,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
+                tag: Some("hearth-desktop".into()),
+                prompt,
+                skip_permissions,
+                handoff_from: None,
+            },
+        );
+    }
+
+    pub(crate) fn handle_queue_explicit(&mut self, ui: &mut Ui) {
+        let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
+        let attachments = self.state.pending_attachments.clone();
+        if raw_prompt.is_empty() && attachments.is_empty() {
+            self.state.toast = Some("Type a prompt or attach a file to queue.".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        }
+        let (provider, session_id, repo, cwd) = if let Some(sel) = self.state.selected_session() {
+            (sel.provider, Some(sel.id.clone()), sel.repo.clone(), sel.cwd.clone())
+        } else {
+            let (r, c) = self.state.active_repo_for_new_session();
+            (Provider::Google, None, r, c)
+        };
+        ui.set_field_text(self.ids.composer, "");
+        self.state.clear_attachments(ui, &mut self.ids);
+        let repo_label = repo.clone();
+        self.persist_enqueue(
+            ui,
+            provider,
+            session_id,
+            repo,
+            cwd,
+            raw_prompt,
+            attachments,
+        );
+        self.state.toast = Some(format!("Added to queue for {} ({repo_label}).", provider.short()));
+        self.state.refresh_banner(ui, &self.ids);
+    }
+
+    pub(crate) fn handle_queue_send_now(&mut self, ui: &mut Ui, qid: i64) {
+        let session_busy = self
+            .state
+            .message_queue
+            .iter()
+            .find(|q| q.id == qid)
+            .is_some_and(|q| self.state.runs.admit(q.session_id.as_deref()) == Admission::Queue);
+        if session_busy {
+            // Its session is running: move it to the front so it runs as soon as that session is free.
+            if let Some(pos) = self.state.message_queue.iter().position(|q| q.id == qid) {
+                if let Some(item) = self.state.message_queue.remove(pos) {
+                    self.state.message_queue.push_front(item);
+                    self.state.refresh_queue_tray(ui, &mut self.ids);
+                    self.state.toast = Some("Moved to front of queue — will dispatch next.".into());
+                    self.state.refresh_banner(ui, &self.ids);
+                    ui.damage_all();
+                }
+            }
+            return;
+        }
+        if let Some(item) = self.state.take_queued_by_id(ui, &mut self.ids, qid) {
+            self.delete_persisted_queue_id(item.id);
+            self.dispatch_queued_item(ui, item);
+        }
+    }
+
+    pub(crate) fn handle_toggle_perm_mode(&mut self, ui: &mut Ui) {
+        let prov = self.state.active_composer_provider();
+        let next = !self.config.provider(prov).skip_permissions_headless;
+        match prov {
+            Provider::Google => {
+                self.config.google.skip_permissions_headless = next;
+                self.state.config.google.skip_permissions_headless = next;
+            }
+            Provider::Anthropic => {
+                self.config.anthropic.skip_permissions_headless = next;
+                self.state.config.anthropic.skip_permissions_headless = next;
+            }
+        }
+        let _ = self.config.save(&self.base_paths);
+        self.state.populate_settings_form(ui, &self.ids);
+        self.state.sync_perm_mode_button(ui, &self.ids);
+        self.state.toast = Some(format!(
+            "{} permissions: {}",
+            prov.short(),
+            if next { "Auto-approve enabled" } else { "Ask before risky actions" }
+        ));
+        self.state.refresh_banner(ui, &self.ids);
+        ui.damage_all();
+    }
+
+    pub(crate) fn handle_permission_reply(&mut self, ui: &mut Ui, approved: bool) {
+        let Some(sel) = self.state.selected_session().cloned() else {
+            return;
+        };
+        let prompt = if approved {
+            "Approved — proceed with the requested action.".to_string()
+        } else {
+            "Denied — do not perform that action; suggest a safer alternative.".to_string()
+        };
+        // S2: Approve never silently turns on --dangerously-skip-permissions for the whole turn;
+        // it honours the session's own RunMode (Plan never skips) and explicit Perm setting.
+        let (choice, skip_permissions) = self.run_settings(sel.provider, Some(&sel.id));
+        self.start_background_run(
+            ui,
+            RunRequest {
+                provider: sel.provider,
+                session_id: Some(sel.id),
+                repo: sel.repo,
+                cwd: sel.cwd,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
+                tag: Some("hearth-permission".into()),
+                prompt,
+                skip_permissions,
+                handoff_from: None,
+            },
+        );
+    }
+
+    pub(crate) fn handle_submit_questions(&mut self, ui: &mut Ui) {
+        let extra = ui.field_text(self.ids.composer).trim().to_string();
+        let Some(answer) = self.state.build_question_answer_prompt(&extra) else {
+            self.state.toast = Some("Select at least one option (or type a note) first.".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        };
+        let Some(sel) = self.state.selected_session().cloned() else {
+            return;
+        };
+        ui.set_field_text(self.ids.composer, "");
+        self.state.question_selections.clear();
+        let (choice, skip_permissions) = self.run_settings(sel.provider, Some(&sel.id));
+        self.start_background_run(
+            ui,
+            RunRequest {
+                provider: sel.provider,
+                session_id: Some(sel.id),
+                repo: sel.repo,
+                cwd: sel.cwd,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
+                tag: Some("hearth-answer".into()),
+                prompt: answer,
+                skip_permissions,
+                handoff_from: None,
+            },
+        );
+    }
+
+    pub(crate) fn spawn_file_picker(&mut self, ui: &mut Ui) {
+        if self.picker_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.picker_rx = Some(rx);
+        self.state.toast = Some("Opening file picker…".into());
+        self.state.refresh_banner(ui, &self.ids);
+        thread::spawn(move || {
+            let paths = picker::pick_files_multi();
+            let _ = tx.send(paths);
+        });
+    }
+
+    pub(crate) fn drain_picker(&mut self, ui: &mut Ui) {
+        let mut received = None;
+        if let Some(rx) = &self.picker_rx {
+            if let Ok(paths) = rx.try_recv() {
+                received = Some(paths);
+            }
+        }
+        if let Some(paths) = received {
+            self.picker_rx = None;
+            if !paths.is_empty() {
+                let n = paths.len();
+                self.state.add_attachments(ui, &mut self.ids, paths);
+                self.state.toast = Some(format!(
+                    "Attached {n} file{} to prompt.",
+                    if n == 1 { "" } else { "s" }
+                ));
+            } else {
+                self.state.toast = None;
+            }
+            self.state.refresh_banner(ui, &self.ids);
+        }
+    }
+
+    pub(crate) fn handle_handoff(&mut self, ui: &mut Ui) {
+        let Some(sel) = self.state.selected_session().cloned() else {
+            self.state.toast = Some("Select a session to hand off to the other provider.".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        };
+        let instruction = ui.field_text(self.ids.composer).trim().to_string();
+        // U7: require confirmation (second press/click within 6s) when composer is empty so a
+        // stray Ctrl+H or button click never launches an unprompted paid turn on the other provider.
+        if instruction.is_empty() {
+            let confirmed = self
+                .handoff_armed_at
+                .take()
+                .is_some_and(|t| t.elapsed() <= std::time::Duration::from_secs(6));
+            if !confirmed {
+                self.handoff_armed_at = Some(Instant::now());
+                self.state.toast = Some(format!(
+                    "Hand off {} to {}? Click Handoff / press Ctrl+H again within 6s to confirm, or type an instruction.",
+                    sel.short_id(),
+                    sel.provider.other().short()
+                ));
+                self.state.refresh_banner(ui, &self.ids);
+                return;
+            }
+        } else {
+            self.handoff_armed_at = None;
+        }
+        let note = if instruction.is_empty() {
+            "Continue from the source session's latest output in this repository."
+        } else {
+            &instruction
+        };
+        let prompt = build_handoff_prompt(&sel, note);
+        let target_provider = sel.provider.other();
+        let handoff_from = format!("{}:{}", sel.provider.cli_name(), sel.short_id());
+        let (choice, skip_permissions) = self.run_settings(target_provider, None);
+        ui.set_field_text(self.ids.composer, "");
+        self.start_background_run(
+            ui,
+            RunRequest {
+                provider: target_provider,
+                session_id: None,
+                repo: sel.repo,
+                cwd: sel.cwd,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
+                tag: Some("handoff".into()),
+                prompt,
+                skip_permissions,
+                handoff_from: Some(handoff_from),
+            },
+        );
+    }
+
+    pub(crate) fn handle_new_session(&mut self, ui: &mut Ui, provider: Provider) {
+        let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
+        let attachments = self.state.pending_attachments.clone();
+        if raw_prompt.is_empty() && attachments.is_empty() {
+            self.state.toast = Some(format!(
+                "Type an opening prompt to start a new {} session.",
+                provider.label()
+            ));
+            self.state.refresh_banner(ui, &self.ids);
+            ui.focus(Some(self.ids.composer), true);
+            return;
+        }
+        let prompt = format_prompt_with_attachments(&raw_prompt, &attachments);
+        let (repo, cwd) = self.state.active_repo_for_new_session();
+        let (choice, skip_permissions) = self.run_settings(provider, None);
+        ui.set_field_text(self.ids.composer, "");
+        self.state.clear_attachments(ui, &mut self.ids);
+        self.start_background_run(
+            ui,
+            RunRequest {
+                provider,
+                session_id: None,
+                repo,
+                cwd,
+                model: choice.model,
+                effort: choice.effort,
+                mode: choice.mode,
+                tag: Some("hearth-new".into()),
+                prompt,
+                skip_permissions,
+                handoff_from: None,
+            },
+        );
+    }
+
+    pub(crate) fn handle_open_terminal(&mut self, ui: &mut Ui) {
+        let Some(sel) = self.state.selected_session().cloned() else {
+            self.state.toast = Some("Select a session to open in a terminal.".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        };
+        match launch_interactive_terminal(&sel) {
+            Ok(()) => {
+                self.state.toast = Some(format!(
+                    "Opened {} session {} in terminal.",
+                    sel.provider.cli_name(),
+                    sel.short_id()
+                ));
+            }
+            Err(e) => {
+                self.state.toast = Some(format!("Terminal error: {e}"));
+            }
+        }
+        self.state.refresh_banner(ui, &self.ids);
+    }
+
+    pub(crate) fn handle_add_claim(&mut self, ui: &mut Ui) {
+        let repo = ui.field_text(self.ids.claim_repo_field).trim().to_string();
+        let area = ui.field_text(self.ids.claim_area_field).trim().to_string();
+        let purpose = ui.field_text(self.ids.claim_purpose_field).trim().to_string();
+        if repo.is_empty() || area.is_empty() {
+            ui.set_invalid(self.ids.claim_repo_field, repo.is_empty());
+            ui.set_invalid(self.ids.claim_area_field, area.is_empty());
+            self.state.toast = Some("Enter both Repo and Area to add a claim.".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        }
+        ui.set_invalid(self.ids.claim_repo_field, false);
+        ui.set_invalid(self.ids.claim_area_field, false);
+        let provider = if ui.choice_selected(self.ids.claim_provider_choice) == 0 {
+            Provider::Google
+        } else {
+            Provider::Anthropic
+        };
+        let sid = self.state.selected_session_id.clone();
+        match self.ledger.add_claim(&repo, &area, provider, sid, &purpose) {
+            Ok((claim, overlaps)) => {
+                ui.set_field_text(self.ids.claim_area_field, "");
+                ui.set_field_text(self.ids.claim_purpose_field, "");
+                self.state.toast = if overlaps.is_empty() {
+                    Some(format!("Added claim {} on {}/{}.", claim.id, claim.repo, claim.area))
+                } else {
+                    Some(format!(
+                        "Added claim {} — WARNING: {} overlap(s) detected!",
+                        claim.id,
+                        overlaps.len()
+                    ))
+                };
+                self.refresh_ledger_only(ui);
+            }
+            Err(e) => {
+                self.state.toast = Some(format!("Failed to add claim: {e}"));
+                self.state.refresh_banner(ui, &self.ids);
+            }
+        }
+    }
+
+    pub(crate) fn handle_release_claim(&mut self, ui: &mut Ui, claim_id: &str) {
+        match self.ledger.remove_claim(claim_id) {
+            Ok(true) => {
+                self.state.toast = Some(format!("Released claim {claim_id}."));
+                self.refresh_ledger_only(ui);
+            }
+            Ok(false) => {
+                self.state.toast = Some(format!("Claim {claim_id} already released."));
+                self.refresh_ledger_only(ui);
+            }
+            Err(e) => {
+                self.state.toast = Some(format!("Release failed: {e}"));
+                self.state.refresh_banner(ui, &self.ids);
+            }
+        }
+    }
+
+    pub(crate) fn handle_acquire_lock(&mut self, ui: &mut Ui) {
+        let repo_raw = ui.field_text(self.ids.lock_repo_field).trim().to_string();
+        let repo = if repo_raw.is_empty() {
+            self.state.active_repo_for_new_session().0
+        } else {
+            repo_raw
+        };
+        let cmd_raw = ui.field_text(self.ids.lock_cmd_field).trim().to_string();
+        let cmd = if cmd_raw.is_empty() {
+            "manual build".to_string()
+        } else {
+            cmd_raw
+        };
+        match self
+            .ledger
+            .acquire_build_lock("hearth-desktop", None, &repo, &cmd, 0)
+        {
+            Ok(_) => {
+                self.state.toast = Some(format!("Acquired manual build lock for {repo} ({cmd})."));
+                self.refresh_ledger_only(ui);
+            }
+            Err(existing) => {
+                self.state.toast = Some(format!(
+                    "Lock already held by {} on {} ({}).",
+                    existing.holder, existing.repo, existing.command
+                ));
+                self.refresh_ledger_only(ui);
+            }
+        }
+    }
+
+    pub(crate) fn handle_release_lock(&mut self, ui: &mut Ui) {
+        match self.ledger.release_build_lock() {
+            Ok(true) => {
+                self.state.toast = Some("Released global build lock.".into());
+                self.refresh_ledger_only(ui);
+            }
+            Ok(false) => {
+                self.state.toast = Some("Global build lock is already free.".into());
+                self.refresh_ledger_only(ui);
+            }
+            Err(e) => {
+                self.state.toast = Some(format!("Failed to release lock: {e}"));
+                self.state.refresh_banner(ui, &self.ids);
+            }
+        }
+    }
+
+    /// Fast local-only refresh of claims, overlaps, and build lock right after a mutation.
+    pub(crate) fn refresh_ledger_only(&mut self, ui: &mut Ui) {
+        let claims = self.ledger.list_claims();
+        let overlaps = hearth_core::detect_overlaps(&claims);
+        let build_lock =
+            hearth_core::serve::effective_build_lock(&self.paths, self.ledger.read_build_lock());
+        self.state.snapshot.claims = claims;
+        self.state.snapshot.overlaps = overlaps;
+        self.state.snapshot.build_lock = build_lock;
+        if let Some(ref anvil) = self.state.anvil_status {
+            crate::serve_follow::overlay_anvil_status(&mut self.state.snapshot, anvil);
+        }
+        self.state.refresh_banner(ui, &self.ids);
+        self.state.refresh_kpis(ui, &self.ids);
+        self.state.refresh_triage_strip(ui, &self.ids);
+        match self.state.view {
+            ViewMode::Claims => self.state.refresh_claims_view(ui, &mut self.ids),
+            ViewMode::Focus => self.state.refresh_aux_pane(ui, &mut self.ids),
+            _ => {}
+        }
+    }
+}

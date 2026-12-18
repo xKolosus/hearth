@@ -1,0 +1,414 @@
+use super::{execute_with_engine, Cli, CliProvider, Cmd, LockCmd, RemoteCmd};
+use chrono::{Duration, Utc};
+use clap::Parser;
+use hearth_core::{EnginePaths, HearthEngine, HearthPaths, Provider};
+use std::fs;
+use std::path::PathBuf;
+use tempfile::TempDir;
+
+pub(super) fn test_engine(tmp: &TempDir) -> HearthEngine {
+    let root = tmp.path();
+    HearthEngine {
+        paths: EnginePaths {
+            raw: HearthPaths {
+                agy_brain_dir: root.join("agy"),
+                claude_projects_dir: root.join("claude"),
+                hearth_state_dir: root.join("state"),
+                code_roots: vec![root.join("code")],
+            },
+            agy_bin: None,
+            claude_bin: None,
+        },
+    }
+}
+
+pub(super) fn seed_dual_provider_fixture(tmp: &TempDir) -> HearthEngine {
+    let root = tmp.path();
+    let parrots = root.join("code").join("parrots");
+    fs::create_dir_all(parrots.join(".git")).unwrap();
+    let img = parrots.join("p1_tree.png");
+    fs::write(&img, vec![0x89u8; 4096]).unwrap();
+
+    // Fake agy session referencing the PNG artifact
+    let agy_logs = root
+        .join("agy")
+        .join("conv-1111-aaaa")
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&agy_logs).unwrap();
+    let now = Utc::now();
+    let t0 = (now - Duration::seconds(30)).to_rfc3339();
+    let t1 = (now - Duration::seconds(5)).to_rfc3339();
+    let img_escaped = img.to_string_lossy().replace('\\', "\\\\");
+    let agy_lines = format!(
+        "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{t0}\",\"content\":\"<USER_REQUEST>\\nGenerate p1_tree for parrots\\n</USER_REQUEST>\"}}\n\
+         {{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{t1}\",\"model\":\"gemini-4-neon-high\",\"input_tokens\":1200,\"cache_read_tokens\":400,\"output_tokens\":300,\"content\":\"Saved {img_escaped}\"}}\n"
+    );
+    fs::write(agy_logs.join("transcript.jsonl"), agy_lines).unwrap();
+
+    // Fake claude session in active tool_use state
+    let claude_proj = root.join("claude").join("D--code-parrots");
+    fs::create_dir_all(&claude_proj).unwrap();
+    let cwd_escaped = parrots.to_string_lossy().replace('\\', "\\\\");
+    let claude_lines = format!(
+        "{{\"type\":\"user\",\"sessionId\":\"cl-9999-bbbb\",\"cwd\":\"{cwd_escaped}\",\"gitBranch\":\"master\",\"timestamp\":\"{t0}\",\"message\":{{\"role\":\"user\",\"content\":\"Wire foliage wind shader\"}}}}\n\
+         {{\"type\":\"assistant\",\"sessionId\":\"cl-9999-bbbb\",\"cwd\":\"{cwd_escaped}\",\"gitBranch\":\"master\",\"timestamp\":\"{t1}\",\"message\":{{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"stop_reason\":\"tool_use\",\"content\":[{{\"type\":\"tool_use\",\"name\":\"Edit\"}}],\"usage\":{{\"input_tokens\":5000,\"output_tokens\":800,\"cache_read_input_tokens\":12000}}}}}}\n"
+    );
+    fs::write(claude_proj.join("cl-9999-bbbb.jsonl"), claude_lines).unwrap();
+
+    test_engine(tmp)
+}
+
+pub(super) fn run_cli(engine: &HearthEngine, args: &[&str]) -> Result<String, String> {
+    let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    execute_with_engine(cli, engine.clone(), &mut buf)?;
+    Ok(String::from_utf8(buf).expect("utf8 output"))
+}
+
+#[test]
+fn cli_parses_bare_and_tui_and_demo_flag() {
+    use clap::CommandFactory;
+    Cli::command().debug_assert();
+
+    let bare = Cli::try_parse_from(["hearth"]).unwrap();
+    assert!(!bare.demo);
+    assert!(bare.command.is_none());
+
+    let bare_demo = Cli::try_parse_from(["hearth", "--demo"]).unwrap();
+    assert!(bare_demo.demo);
+    assert!(bare_demo.command.is_none());
+
+    let explicit_tui = Cli::try_parse_from(["hearth", "tui", "--demo"]).unwrap();
+    assert!(explicit_tui.demo);
+    assert!(matches!(explicit_tui.command, Some(Cmd::Tui)));
+}
+
+#[test]
+fn cli_parses_status_send_handoff_and_open() {
+    // Provider enum aliases
+    assert_eq!(Provider::from(CliProvider::Anthropic), Provider::Anthropic);
+    assert_eq!(Provider::from(CliProvider::Claude), Provider::Anthropic);
+    assert_eq!(Provider::from(CliProvider::Google), Provider::Google);
+    assert_eq!(Provider::from(CliProvider::Agy), Provider::Google);
+
+    let status = Cli::try_parse_from([
+        "hearth", "status", "--quota", "--json", "--repo", "parrots",
+    ])
+    .unwrap();
+    match status.command.unwrap() {
+        Cmd::Status { quota, json, repo } => {
+            assert!(quota);
+            assert!(json);
+            assert_eq!(repo.as_deref(), Some("parrots"));
+        }
+        other => panic!("unexpected cmd: {other:?}"),
+    }
+
+    let send = Cli::try_parse_from([
+        "hearth",
+        "send",
+        "-p",
+        "claude",
+        "--repo",
+        "lore",
+        "--cwd",
+        "/tmp/lore",
+        "-r",
+        "sess-1",
+        "-m",
+        "claude-opus",
+        "Audit reranker",
+    ])
+    .unwrap();
+    match send.command.unwrap() {
+        Cmd::Send {
+            provider,
+            repo,
+            cwd,
+            session,
+            model,
+            prompt,
+        } => {
+            assert_eq!(provider, CliProvider::Claude);
+            assert_eq!(repo, "lore");
+            assert_eq!(cwd, Some(PathBuf::from("/tmp/lore")));
+            assert_eq!(session.as_deref(), Some("sess-1"));
+            assert_eq!(model.as_deref(), Some("claude-opus"));
+            assert_eq!(prompt, "Audit reranker");
+        }
+        other => panic!("unexpected cmd: {other:?}"),
+    }
+
+    let handoff = Cli::try_parse_from([
+        "hearth",
+        "handoff",
+        "--from",
+        "conv-1111",
+        "--to",
+        "agy",
+        "--model",
+        "neon",
+        "Verify edge cases",
+    ])
+    .unwrap();
+    match handoff.command.unwrap() {
+        Cmd::Handoff {
+            from,
+            to,
+            model,
+            instruction,
+        } => {
+            assert_eq!(from, "conv-1111");
+            assert_eq!(to, CliProvider::Agy);
+            assert_eq!(model.as_deref(), Some("neon"));
+            assert_eq!(instruction, "Verify edge cases");
+        }
+        other => panic!("unexpected cmd: {other:?}"),
+    }
+
+    let open = Cli::try_parse_from(["hearth", "open", "conv-1111"]).unwrap();
+    assert!(matches!(open.command, Some(Cmd::Open { id }) if id == "conv-1111"));
+}
+
+#[test]
+fn cli_parses_anvil_and_mailbox_commands() {
+    let run = Cli::try_parse_from([
+        "hearth", "run", "-k", "test", "--repo", "hearth", "--minutes", "15", "--", "cargo", "test",
+        "-p", "hearth-core",
+    ])
+    .unwrap();
+    match run.command.unwrap() {
+        Cmd::Run(a) => {
+            assert_eq!(a.kind, crate::anvil_cmd::KindArg::Test);
+            assert_eq!(a.command, vec!["cargo", "test", "-p", "hearth-core"]);
+            assert_eq!(a.minutes, Some(15));
+            assert_eq!(a.max_minutes, None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(Cli::try_parse_from(["hearth", "run"]).is_err(), "a command is required");
+    match Cli::try_parse_from(["hearth", "run", "--max-minutes", "15", "--", "cargo", "build"])
+        .unwrap()
+        .command
+    {
+        Some(Cmd::Run(a)) => assert_eq!(a.max_minutes, Some(15)),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(
+        Cli::try_parse_from(["hearth", "run", "--max-minutes", "0", "--", "cargo", "build"])
+            .is_err(),
+        "a zero cap is refused"
+    );
+    assert!(
+        Cli::try_parse_from(["hearth", "run", "--build-lock", "--", "cargo", "build"]).is_err(),
+        "the lock is only held with a cap"
+    );
+    match Cli::try_parse_from([
+        "hearth", "run", "--build-lock", "--max-minutes", "15", "--", "cargo", "build",
+    ])
+    .unwrap()
+    .command
+    {
+        Some(Cmd::Run(a)) => assert!(a.build_lock && a.max_minutes == Some(15)),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "wait", "12", "--done"]).unwrap().command,
+        Some(Cmd::Wait { id: 12, done: true })
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "serve", "--stop"]).unwrap().command,
+        Some(Cmd::Serve { stop: true, external_lock: None })
+    ));
+    match Cli::try_parse_from([
+        "hearth", "msg", "--to", "neon-1", "--from", "c-1", "Anvil", "landed",
+    ])
+    .unwrap()
+    .command
+    .unwrap()
+    {
+        Cmd::Msg { to, from, body, .. } => {
+            assert_eq!((to.as_str(), from.as_deref()), ("neon-1", Some("c-1")));
+            assert_eq!(body.join(" "), "Anvil landed");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "inbox", "--session", "neon-1", "--peek"]).unwrap().command,
+        Some(Cmd::Inbox { peek: true, all: false, wait: false, .. })
+    ));
+    assert!(matches!(
+        Cli::try_parse_from([
+            "hearth", "inbox", "--session", "neon-1", "--wait", "--timeout", "600"
+        ])
+        .unwrap()
+        .command,
+        Some(Cmd::Inbox { wait: true, timeout: Some(600), .. })
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "outbox", "--session", "claude-1"]).unwrap().command,
+        Some(Cmd::Outbox { limit: 20, .. })
+    ));
+}
+
+#[test]
+fn cli_parses_the_mail_hooks_flags_names_and_switch() {
+    use crate::inbox_hook::HookArg;
+    use crate::mail_cmd::{AutoArg, MailCmd};
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "inbox", "--hook=stop"]).unwrap().command,
+        Some(Cmd::Inbox { hook: Some(HookArg::Stop), session: None, .. })
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "inbox", "--hook", "context"]).unwrap().command,
+        Some(Cmd::Inbox { hook: Some(HookArg::Context), .. })
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "inbox", "--id", "12"]).unwrap().command,
+        Some(Cmd::Inbox { id: Some(12), session: None, .. })
+    ));
+    assert!(Cli::try_parse_from(["hearth", "inbox"]).is_err(), "a session, an id or a hook");
+    assert!(Cli::try_parse_from(["hearth", "inbox", "--hook=stop", "--wait"]).is_err());
+    match Cli::try_parse_from([
+        "hearth", "msg", "--to", "hearth-neon", "--needs", "write", "please", "fix",
+    ])
+    .unwrap()
+    .command
+    .unwrap()
+    {
+        Cmd::Msg { to, needs, body, .. } => {
+            assert_eq!(
+                (to.as_str(), needs),
+                ("hearth-neon", Some(crate::anvil_cmd::NeedsArg::Write))
+            );
+            assert_eq!(body.join(" "), "please fix");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(
+        Cli::try_parse_from(["hearth", "msg", "--to", "x", "--needs", "deploy", "hi"]).is_err()
+    );
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "mail", "auto", "on"]).unwrap().command,
+        Some(Cmd::Mail { action: MailCmd::Auto { switch: AutoArg::On } })
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "mail", "auto"]).unwrap().command,
+        Some(Cmd::Mail { action: MailCmd::Auto { switch: AutoArg::Status } })
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "mail", "log"]).unwrap().command,
+        Some(Cmd::Mail { action: MailCmd::Log { limit: 20 } })
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "agents", "--json"]).unwrap().command,
+        Some(Cmd::Agents { json: true })
+    ));
+}
+
+#[test]
+fn cli_parses_claim_lock_gallery_usage_and_remote() {
+    let claim = Cli::try_parse_from([
+        "hearth",
+        "claim",
+        "parrots",
+        "crates/world",
+        "-p",
+        "anthropic",
+        "-m",
+        "foliage pass",
+    ])
+    .unwrap();
+    match claim.command.unwrap() {
+        Cmd::Claim {
+            repo,
+            area,
+            provider,
+            purpose,
+            release,
+        } => {
+            assert_eq!(repo, "parrots");
+            assert_eq!(area, "crates/world");
+            assert_eq!(provider, CliProvider::Anthropic);
+            assert_eq!(purpose, "foliage pass");
+            assert!(!release);
+        }
+        other => panic!("unexpected cmd: {other:?}"),
+    }
+
+    let unclaim =
+        Cli::try_parse_from(["hearth", "claim", "parrots", "crates/world", "--release"]).unwrap();
+    assert!(matches!(
+        unclaim.command,
+        Some(Cmd::Claim { release: true, .. })
+    ));
+
+    let lock_st = Cli::try_parse_from(["hearth", "lock", "status"]).unwrap();
+    assert!(matches!(
+        lock_st.command,
+        Some(Cmd::Lock {
+            action: LockCmd::Status
+        })
+    ));
+
+    let lock_acq = Cli::try_parse_from([
+        "hearth",
+        "lock",
+        "acquire",
+        "parrots",
+        "-p",
+        "claude",
+        "cargo test",
+    ])
+    .unwrap();
+    match lock_acq.command.unwrap() {
+        Cmd::Lock {
+            action:
+                LockCmd::Acquire {
+                    repo,
+                    provider,
+                    command,
+                },
+        } => {
+            assert_eq!(repo, "parrots");
+            assert_eq!(provider, CliProvider::Claude);
+            assert_eq!(command, "cargo test");
+        }
+        other => panic!("unexpected cmd: {other:?}"),
+    }
+
+    let lock_rel = Cli::try_parse_from(["hearth", "lock", "release"]).unwrap();
+    assert!(matches!(
+        lock_rel.command,
+        Some(Cmd::Lock {
+            action: LockCmd::Release
+        })
+    ));
+
+    let gallery = Cli::try_parse_from(["hearth", "gallery", "--repo", "parrots"]).unwrap();
+    assert!(matches!(
+        gallery.command,
+        Some(Cmd::Gallery { repo: Some(r) }) if r == "parrots"
+    ));
+
+    let usage = Cli::try_parse_from(["hearth", "usage"]).unwrap();
+    assert!(matches!(usage.command, Some(Cmd::Usage)));
+
+    let keygen =
+        Cli::try_parse_from(["hearth", "remote", "keygen", "--name", "DeskBox"]).unwrap();
+    assert!(matches!(
+        keygen.command,
+        Some(Cmd::Remote {
+            action: RemoteCmd::Keygen { name }
+        }) if name == "DeskBox"
+    ));
+
+    let stest = Cli::try_parse_from(["hearth", "remote", "self-test"]).unwrap();
+    assert!(matches!(
+        stest.command,
+        Some(Cmd::Remote {
+            action: RemoteCmd::SelfTest
+        })
+    ));
+}

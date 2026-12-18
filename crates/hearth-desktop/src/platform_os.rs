@@ -1,0 +1,184 @@
+//! OS integration & offscreen storyboard capture adapters for Hearth Desktop
+//! (Win32 clipboard, safe local Explorer reveal, offscreen PNG screenshot rendering,
+//! and zero-subprocess initial diagnostics).
+
+use crate::format::is_safe_local_path;
+use crate::ui::{build_with_config, ViewMode};
+use hearth_core::{
+    build_snapshot, fetch_agy_usage, probe_diagnostics, HearthConfig, HearthPaths, Ledger,
+    ProviderHealth, SystemDiagnostics,
+};
+use std::path::Path;
+use std::process::Command;
+
+pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        // Pure Win32 clipboard API (zero subprocesses, zero console window flash).
+        const CF_UNICODETEXT: u32 = 13;
+        const GMEM_MOVEABLE: u32 = 0x0002;
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd_new_owner: *mut core::ffi::c_void) -> i32;
+            fn EmptyClipboard() -> i32;
+            fn SetClipboardData(format: u32, hmem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+            fn CloseClipboard() -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalAlloc(flags: u32, bytes: usize) -> *mut core::ffi::c_void;
+            fn GlobalLock(hmem: *mut core::ffi::c_void) -> *mut u16;
+            fn GlobalUnlock(hmem: *mut core::ffi::c_void) -> i32;
+            fn GlobalFree(hmem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+        }
+
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = wide.len() * std::mem::size_of::<u16>();
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Err("OpenClipboard failed".into());
+            }
+            EmptyClipboard();
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if hmem.is_null() {
+                CloseClipboard();
+                return Err("GlobalAlloc failed".into());
+            }
+            let dst = GlobalLock(hmem);
+            if dst.is_null() {
+                GlobalFree(hmem);
+                CloseClipboard();
+                return Err("GlobalLock failed".into());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            GlobalUnlock(hmem);
+            if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                GlobalFree(hmem);
+                CloseClipboard();
+                return Err("SetClipboardData failed".into());
+            }
+            CloseClipboard();
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        Err("Clipboard copy is only wired for Windows".into())
+    }
+}
+
+
+pub(crate) fn open_file_in_explorer(path: &Path) -> Result<(), String> {
+    // S1: never hand UNC / remote network paths from transcripts to explorer.exe.
+    if !is_safe_local_path(path) {
+        return Err("Refused to open non-local or UNC path.".into());
+    }
+    #[cfg(windows)]
+    {
+        let arg = format!("/select,{}", path.display());
+        Command::new("explorer.exe")
+            .arg(arg)
+            .spawn()
+            .map_err(|e| format!("explorer.exe failed: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("Open File is only wired for Windows".into())
+    }
+}
+
+
+pub(crate) fn open_folder_in_explorer(dir: &Path) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(dir);
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("explorer.exe failed: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err("Open Folder is only wired for Windows".into())
+    }
+}
+
+
+pub(crate) fn quick_initial_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagnostics {
+    let config_path = HearthConfig::config_path(paths);
+    SystemDiagnostics {
+        google: ProviderHealth {
+            provider_name: "Google (Antigravity)".to_string(),
+            data_dir_exists: paths.agy_brain_dir.is_dir(),
+            data_dir: paths.agy_brain_dir.clone(),
+            ..ProviderHealth::default()
+        },
+        anthropic: ProviderHealth {
+            provider_name: "Anthropic (Claude Code)".to_string(),
+            data_dir_exists: paths.claude_projects_dir.is_dir(),
+            data_dir: paths.claude_projects_dir.clone(),
+            ..ProviderHealth::default()
+        },
+        wezterm_found: Path::new(&cfg.wezterm_path).is_file(),
+        hearth_mcp_bin: None,
+        config_exists: config_path.is_file(),
+        config_path,
+    }
+}
+
+fn write_png(dest: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
+    let file = std::fs::File::create(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc
+        .write_header()
+        .map_err(|e| format!("png header {}: {e}", dest.display()))?;
+    writer
+        .write_image_data(rgba)
+        .map_err(|e| format!("png write {}: {e}", dest.display()))
+}
+
+
+pub(crate) fn render_screenshots(
+    out_dir: &Path,
+    paths: &HearthPaths,
+    config: &HearthConfig,
+) -> Result<(), String> {
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let mut snap = build_snapshot(paths);
+    if snap.quota.is_empty() {
+        if let Ok(q) = fetch_agy_usage() {
+            let _ = Ledger::new(paths.clone()).write_cached_quota(&q);
+            snap.quota = q;
+        }
+    }
+    let diag = probe_diagnostics(config, paths);
+    let (mut ui, mut ids, mut state) = build_with_config(snap, config.clone(), diag, true);
+    state.show_aux_pane = true;
+    let views = [
+        (ViewMode::Focus, "hearth-focus.png"),
+        (ViewMode::Fleet, "hearth-fleet.png"),
+        (ViewMode::Gallery, "hearth-gallery.png"),
+        (ViewMode::Claims, "hearth-claims.png"),
+        (ViewMode::Charts, "hearth-charts.png"),
+        (ViewMode::Settings, "hearth-settings.png"),
+    ];
+    for (mode, file_name) in views {
+        state.switch_view(&mut ui, &mut ids, mode);
+        if mode == ViewMode::Focus {
+            state.preload_history_sync(&mut ui, &mut ids);
+        }
+        state.preload_thumbnails_sync(&mut ui, &ids);
+        let (_ms, pixmap) = hyperpane::skia::render_offscreen(&mut ui, 1420, 860, 1.0);
+        let dest = out_dir.join(file_name);
+        write_png(&dest, pixmap.width(), pixmap.height(), pixmap.data())?;
+    }
+    Ok(())
+}

@@ -1,0 +1,325 @@
+mod actions;
+mod status;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_exec;
+
+use crate::anvil_cmd;
+use crate::app;
+use clap::{Parser, Subcommand, ValueEnum};
+use hearth_core::{HearthEngine, Provider};
+use std::io::Write;
+use std::path::PathBuf;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "hearth",
+    version,
+    about = "Hearth — lightweight dual-provider TUI & CLI for Anthropic (Claude) + Google (Antigravity)."
+)]
+pub struct Cli {
+    /// Use rich demo data instead of scanning local sessions.
+    #[arg(long, global = true)]
+    pub demo: bool,
+
+    #[command(subcommand)]
+    pub command: Option<Cmd>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliProvider {
+    Anthropic,
+    Claude,
+    Google,
+    Agy,
+}
+
+impl From<CliProvider> for Provider {
+    fn from(v: CliProvider) -> Self {
+        match v {
+            CliProvider::Anthropic | CliProvider::Claude => Provider::Anthropic,
+            CliProvider::Google | CliProvider::Agy => Provider::Google,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Cmd {
+    /// Launch the interactive OpenCode-style dual-provider TUI (default).
+    Tui,
+    /// Fast zero-token overview of repos, Anthropic & Google sessions, quota, claims, and build lock.
+    Status {
+        #[arg(long)]
+        quota: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// Send a prompt through Claude or agy and record timing, tokens, and outputs into ~/.hearth/ledger.jsonl.
+    Send {
+        #[arg(short, long, value_enum)]
+        provider: CliProvider,
+        #[arg(long, default_value = "general")]
+        repo: String,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        #[arg(short = 'r', long)]
+        session: Option<String>,
+        #[arg(short, long)]
+        model: Option<String>,
+        prompt: String,
+    },
+    /// Relay the latest output and artifacts from one provider's session to the other provider.
+    Handoff {
+        #[arg(long)]
+        from: String,
+        #[arg(long, value_enum)]
+        to: CliProvider,
+        #[arg(long)]
+        model: Option<String>,
+        instruction: String,
+    },
+    /// Reopen any saved Anthropic or Google session interactively in its native CLI.
+    Open { id: String },
+    /// Claim or release a repository area so Claude and agy never overlap on the same files.
+    Claim {
+        repo: String,
+        area: String,
+        #[arg(short, long, value_enum, default_value = "google")]
+        provider: CliProvider,
+        #[arg(short = 'm', long, default_value = "active work")]
+        purpose: String,
+        #[arg(long)]
+        release: bool,
+    },
+    /// Manage the machine-wide Anvil build lock (serializes heavy cargo/mvn runs).
+    Lock {
+        #[command(subcommand)]
+        action: LockCmd,
+    },
+    /// List Nano Banana / generated image artifacts discovered across sessions.
+    Gallery {
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// Show combined Google quota + local token & timing breakdown by repo and provider.
+    Usage,
+    /// Zero-token health check verifying agy/claude binaries, repos, ~/.hearth state, build lock, claims, and quota freshness.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Concise zero-token triage of sessions needing attention, claim overlaps, and held build lock.
+    Triage {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the Anvil queue and agent mailbox service (the one writer). Started automatically by `run` when needed.
+    Serve {
+        /// Another tool's lock file to count as a held slot (read only; remembered in ~/.hearth/anvil.json).
+        #[arg(long)]
+        external_lock: Option<PathBuf>,
+        /// Stop the running service.
+        #[arg(long)]
+        stop: bool,
+    },
+    /// Run a command in an Anvil slot: wait for room, run with the slot's cores, measure it, release it.
+    Run(crate::anvil_cmd::RunArgs),
+    /// Wait until an Anvil slot runs (or with --done, ends), keeping its lease.
+    Wait {
+        id: u64,
+        #[arg(long)]
+        done: bool,
+    },
+    /// A checkout and branch per session (`hearth/<slug>`), outside the repository.
+    #[command(subcommand)]
+    Worktree(crate::worktree_cmd::WorktreeCmd),
+    /// Show the Anvil queue: what runs, what waits, and the machine's budget.
+    Anvil {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read a session's agent mailbox (marks messages read unless --peek).
+    Inbox {
+        /// The receiving session's full id (not needed with --id or --hook).
+        #[arg(long, required_unless_present_any = ["id", "hook"])]
+        session: Option<String>,
+        /// One message by id, with its whole body.
+        #[arg(long, conflicts_with_all = ["hook", "wait", "all"])]
+        id: Option<i64>,
+        /// Run as a Claude Code hook (`--hook=stop` for Stop, `--hook=context` for UserPromptSubmit): reads the
+        /// hook's JSON on stdin and prints a digest of new mail, or nothing for an empty inbox.
+        #[arg(long, value_enum, conflicts_with_all = ["wait", "all", "peek", "json"])]
+        hook: Option<crate::inbox_hook::HookArg>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        peek: bool,
+        /// Wait for a new message (checked every second, no tokens spent), then read it.
+        #[arg(long)]
+        wait: bool,
+        /// With --wait: give up after this many seconds.
+        #[arg(long)]
+        timeout: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What a session sent, newest first, and when each message was read.
+    Outbox {
+        /// The sending session's full id.
+        #[arg(long)]
+        session: String,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Leave a message in another live session's mailbox (never resumes its transcript).
+    Msg {
+        /// The receiving session's full id, or its short name from `hearth agents`.
+        #[arg(long)]
+        to: String,
+        /// Your own session id (or short name), so the receiver can answer.
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(short, long, value_enum)]
+        provider: Option<CliProvider>,
+        #[arg(long, value_enum)]
+        to_provider: Option<CliProvider>,
+        #[arg(long)]
+        repo: Option<String>,
+        /// The message asks for work: a turn woken for it may write or build in the session's own permission mode.
+        #[arg(long, value_enum)]
+        needs: Option<crate::anvil_cmd::NeedsArg>,
+        #[arg(required = true, trailing_var_arg = true)]
+        body: Vec<String>,
+    },
+    /// Mail that reaches agents by itself: `auto on|off|status` (serve wakes idle sessions) and `log`.
+    Mail {
+        #[command(subcommand)]
+        action: crate::mail_cmd::MailCmd,
+    },
+    /// Live sessions with the short names `hearth msg --to` accepts.
+    Agents {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Post-Quantum Remote Control identity & hybrid ML-KEM-768 + X25519 handshake diagnostics.
+    Remote {
+        #[command(subcommand)]
+        action: RemoteCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LockCmd {
+    Status,
+    Acquire {
+        repo: String,
+        #[arg(short, long, value_enum, default_value = "google")]
+        provider: CliProvider,
+        command: String,
+    },
+    Release,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RemoteCmd {
+    /// Generate a new Hybrid Post-Quantum device public identity (ML-KEM-768 + X25519).
+    Keygen {
+        #[arg(long, default_value = "Hearth-Workstation")]
+        name: String,
+    },
+    /// Run a full end-to-end Hybrid ML-KEM-768 + X25519 -> HKDF-SHA256 -> XChaCha20-Poly1305 self-test.
+    SelfTest,
+}
+
+pub fn execute(cli: Cli) -> Result<(), String> {
+    let engine = HearthEngine::discover();
+    execute_with_engine(cli, engine, &mut std::io::stdout())
+}
+
+fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> Result<(), String> {
+    match cli.command.unwrap_or(Cmd::Tui) {
+        Cmd::Tui => app::run_tui(engine, cli.demo),
+        Cmd::Serve { external_lock, stop } => {
+            anvil_cmd::cmd_serve(&engine.paths.raw, external_lock, stop, out)
+        }
+        Cmd::Run(args) => {
+            let code = anvil_cmd::cmd_run(&engine.paths.raw, &args, out)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Cmd::Wait { id, done } => anvil_cmd::cmd_wait(&engine.paths.raw, id, done, out),
+        Cmd::Anvil { json } => anvil_cmd::cmd_anvil(&engine.paths.raw, json, out),
+        Cmd::Worktree(cmd) => actions::cmd_worktree(&engine, cmd, out),
+        Cmd::Inbox { session, all, peek, wait, timeout, json, id, hook } => {
+            if let Some(kind) = hook {
+                return crate::inbox_hook::cmd_inbox_hook(
+                    &engine.paths.raw,
+                    kind,
+                    &mut std::io::stdin().lock(),
+                    out,
+                );
+            }
+            if let Some(id) = id {
+                return anvil_cmd::cmd_message(&engine.paths.raw, id, peek, json, out);
+            }
+            let session =
+                session.ok_or("hearth inbox needs --session <id> (or --id N, or --hook)")?;
+            anvil_cmd::cmd_inbox(
+                &engine.paths.raw,
+                anvil_cmd::InboxArgs {
+                    session: &session,
+                    all,
+                    peek,
+                    wait,
+                    timeout_secs: timeout,
+                    json,
+                },
+                out,
+            )
+        }
+        Cmd::Outbox { session, limit, json } => {
+            anvil_cmd::cmd_outbox(&engine.paths.raw, &session, limit, json, out)
+        }
+        Cmd::Msg { to, from, provider, to_provider, repo, needs, body } => anvil_cmd::cmd_msg(
+            &engine.paths.raw,
+            anvil_cmd::MsgArgs {
+                to: &to,
+                from: from.as_deref(),
+                provider,
+                to_provider,
+                repo: repo.as_deref(),
+                body: &body.join(" "),
+                needs,
+            },
+            out,
+        ),
+        Cmd::Mail { action } => crate::mail_cmd::cmd_mail(&engine.paths.raw, action, out),
+        Cmd::Agents { json } => crate::mail_cmd::cmd_agents(&engine.paths.raw, json, out),
+        Cmd::Status { quota, json, repo } => {
+            status::cmd_status(&engine, cli.demo, quota, json, repo.as_deref(), out)
+        }
+        Cmd::Send { provider, repo, cwd, session, model, prompt } => {
+            actions::cmd_send(&engine, provider, repo, cwd, session, model, prompt, out)
+        }
+        Cmd::Handoff { from, to, model, instruction } => {
+            actions::cmd_handoff(&engine, &from, to, model, instruction, out)
+        }
+        Cmd::Open { id } => actions::cmd_open(&engine, &id),
+        Cmd::Claim { repo, area, provider, purpose, release } => {
+            actions::cmd_claim(&engine, &repo, &area, provider, &purpose, release, out)
+        }
+        Cmd::Lock { action } => actions::cmd_lock(&engine, action, out),
+        Cmd::Gallery { repo } => status::cmd_gallery(&engine, repo.as_deref(), out),
+        Cmd::Usage => status::cmd_usage_inner(&engine, true, out),
+        Cmd::Doctor { json } => status::cmd_doctor(&engine, json, out),
+        Cmd::Triage { json } => status::cmd_triage(&engine, cli.demo, json, out),
+        Cmd::Remote { action } => actions::cmd_remote(&engine, action, out),
+    }
+}

@@ -4,6 +4,9 @@ mod identity;
 mod own_lock;
 mod server;
 
+#[cfg(test)]
+mod anvil_tools_tests;
+
 use hearth_core::HearthPaths;
 use std::io;
 

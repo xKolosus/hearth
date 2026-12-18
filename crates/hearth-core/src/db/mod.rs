@@ -1,0 +1,324 @@
+//! Embedded SQLite relational store (`~/.hearth/hearth.db`, WAL mode) for Hearth.
+//!
+//! Responsibilities:
+//! - Instant cold startup (< 20 ms) by serving the last indexed `WorkspaceSnapshot` before
+//!   background delta sync touches any JSONL transcript on disk.
+//! - Persistent incremental `(source_path, file_len, mtime_ns)` cache across restarts so only
+//!   transcripts that actually changed on disk are re-parsed.
+//! - Relational persistence for user-owned metadata: `archived`, `pinned`, per-session `notes`,
+//!   `queued_messages` (surviving restarts for both Antigravity & Claude), `quota_snapshots`,
+//!   `artifacts`, and `remote_devices` (for upcoming mobile remote control).
+//! - Security: 100% parameterized SQL, WAL + `busy_timeout` for safe multi-process sharing
+//!   (`hearth-desktop`, `hearth`, `hearth-mcp`), user-only directory ACLs, zero plaintext secrets,
+//!   and full transcript bodies kept out of SQLite (streamed on-demand by `history.rs`).
+
+mod queue;
+mod sessions;
+
+#[cfg(test)]
+mod tests;
+
+use crate::model::{
+    hide_console_window, MessagePreview, Provider, QuestionPrompt, SessionRecord, SessionStatus,
+    TokenUsage,
+};
+use crate::paths::HearthPaths;
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// v2 (13 Dec 2026) adds Anvil's slots and learned weights and the agent mailbox; v1 tables are unchanged.
+/// v3 (14 Dec 2026) adds the mailbox's reply depth, needs_action flag and auto_turns table; earlier tables are unchanged.
+pub(super) const SCHEMA_VERSION: i64 = 3;
+
+#[derive(Debug, Clone, Default)]
+pub struct SessionUserPrefs {
+    pub archived: bool,
+    pub pinned: bool,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DbCachedSession {
+    pub source_path: PathBuf,
+    pub file_len: u64,
+    pub mtime_ns: i64,
+    pub record: SessionRecord,
+    pub last_meta_json: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionSyncMeta {
+    pub file_len: u64,
+    pub mtime_ns: i64,
+    pub last_meta_json: String,
+}
+
+pub struct HearthDb {
+    pub(crate) conn: Connection,
+}
+
+impl HearthDb {
+    /// Opens (and initializes/migrates) `~/.hearth/hearth.db` with WAL concurrency and private ACLs.
+    pub fn open(paths: &HearthPaths) -> Result<Self, String> {
+        let dir = &paths.hearth_state_dir;
+        let newly_created = !dir.exists();
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("create state dir {}: {e}", dir.display()))?;
+        if newly_created {
+            restrict_private_dir(dir);
+        }
+        Self::open_path(&paths.db_path())
+    }
+
+    pub fn open_path(db_path: &Path) -> Result<Self, String> {
+        if let Some(parent) = db_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = Connection::open(db_path)
+            .map_err(|e| format!("open sqlite {}: {e}", db_path.display()))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA temp_store = MEMORY;",
+        )
+        .map_err(|e| format!("sqlite pragmas: {e}"))?;
+
+        let mut db = Self { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn migrate(&mut self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_meta (
+                     key TEXT PRIMARY KEY,
+                     value TEXT NOT NULL
+                 );
+
+                 CREATE TABLE IF NOT EXISTS repos (
+                     name TEXT PRIMARY KEY,
+                     path TEXT,
+                     remote TEXT,
+                     updated_at TEXT NOT NULL
+                 );
+
+                 CREATE TABLE IF NOT EXISTS sessions (
+                     id TEXT PRIMARY KEY,
+                     provider TEXT NOT NULL,
+                     model TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     repo_name TEXT NOT NULL,
+                     cwd TEXT,
+                     branch TEXT,
+                     status_json TEXT NOT NULL,
+                     last_role TEXT NOT NULL,
+                     last_message TEXT NOT NULL,
+                     recent_messages_json TEXT NOT NULL,
+                     started_at TEXT,
+                     updated_at TEXT,
+                     last_turn_secs REAL,
+                     active_secs REAL NOT NULL DEFAULT 0.0,
+                     turn_count INTEGER NOT NULL DEFAULT 0,
+                     tokens_json TEXT NOT NULL,
+                     images_json TEXT NOT NULL,
+                     source_path TEXT,
+                     source_len INTEGER NOT NULL DEFAULT 0,
+                     source_mtime_ns INTEGER NOT NULL DEFAULT 0,
+                     is_subagent INTEGER NOT NULL DEFAULT 0,
+                     parent_session_id TEXT,
+                     last_meta_json TEXT NOT NULL DEFAULT '{}',
+                     archived INTEGER NOT NULL DEFAULT 0,
+                     pinned INTEGER NOT NULL DEFAULT 0,
+                     notes TEXT NOT NULL DEFAULT '',
+                     pending_questions_json TEXT NOT NULL DEFAULT '[]'
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_sessions_source_path ON sessions(source_path);
+                 CREATE INDEX IF NOT EXISTS idx_sessions_repo ON sessions(repo_name);
+                 CREATE INDEX IF NOT EXISTS idx_sessions_provider_updated ON sessions(provider, updated_at DESC);
+
+                 CREATE TABLE IF NOT EXISTS artifacts (
+                     path TEXT PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     repo_name TEXT NOT NULL,
+                     provider TEXT NOT NULL,
+                     session_id TEXT NOT NULL,
+                     prompt TEXT NOT NULL,
+                     modified_at TEXT
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_artifacts_repo ON artifacts(repo_name);
+
+                 CREATE TABLE IF NOT EXISTS queued_messages (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     provider TEXT NOT NULL,
+                     session_id TEXT,
+                     repo_name TEXT NOT NULL,
+                     cwd TEXT,
+                     prompt TEXT NOT NULL,
+                     attachments_json TEXT NOT NULL,
+                     created_at TEXT NOT NULL
+                 );
+
+                 CREATE TABLE IF NOT EXISTS quota_snapshots (
+                     provider TEXT NOT NULL,
+                     bucket_id TEXT NOT NULL,
+                     group_name TEXT NOT NULL,
+                     name TEXT NOT NULL,
+                     window TEXT NOT NULL,
+                     remaining_fraction REAL NOT NULL,
+                     reset_time TEXT,
+                     description TEXT,
+                     captured_at TEXT NOT NULL,
+                     PRIMARY KEY (provider, bucket_id)
+                 );
+
+                 CREATE TABLE IF NOT EXISTS remote_devices (
+                     device_id TEXT PRIMARY KEY,
+                     label TEXT NOT NULL,
+                     public_key_b64 TEXT NOT NULL,
+                     created_at TEXT NOT NULL,
+                     last_seen_at TEXT,
+                     revoked INTEGER NOT NULL DEFAULT 0
+                 );",
+            )
+            .map_err(|e| format!("sqlite migrate: {e}"))?;
+        // v2: additive only, every statement idempotent.
+        crate::anvil::store::migrate_v2(&self.conn)?;
+        crate::mailbox::migrate_v2(&self.conn)?;
+        crate::session_prefs::migrate_v2(&self.conn)?;
+        // v3: additive too (the mailbox's depth, flag and auto_turns).
+        crate::mailbox::migrate_v3(&self.conn)?;
+
+        self.conn
+            .execute(
+                "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                 WHERE schema_meta.value IS NOT excluded.value",
+                params![SCHEMA_VERSION.to_string()],
+            )
+            .map_err(|e| format!("sqlite schema_meta: {e}"))?;
+        Ok(())
+    }
+
+    pub fn schema_version(&self) -> i64 {
+        self.conn
+            .query_row(
+                "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0)
+    }
+}
+
+pub fn system_time_to_ns(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
+pub fn ns_to_system_time(ns: i64) -> SystemTime {
+    if ns <= 0 {
+        UNIX_EPOCH
+    } else {
+        UNIX_EPOCH + std::time::Duration::from_nanos(ns as u64)
+    }
+}
+
+pub(super) fn parse_provider(s: &str) -> Provider {
+    if s.eq_ignore_ascii_case("anthropic") {
+        Provider::Anthropic
+    } else {
+        Provider::Google
+    }
+}
+
+pub(super) fn provider_to_str(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Google => "google",
+        Provider::Anthropic => "anthropic",
+    }
+}
+
+pub(super) fn row_to_session_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
+    let provider = parse_provider(&row.get::<_, String>(1)?);
+    let cwd = row.get::<_, Option<String>>(5)?.map(PathBuf::from);
+    let status: SessionStatus =
+        serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or(SessionStatus::Idle);
+    let recent_messages: Vec<MessagePreview> =
+        serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default();
+    let started_at = row
+        .get::<_, Option<String>>(11)?
+        .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+        .map(|d| d.with_timezone(&Utc));
+    let updated_at = row
+        .get::<_, Option<String>>(12)?
+        .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+        .map(|d| d.with_timezone(&Utc));
+    let tokens: TokenUsage = serde_json::from_str(&row.get::<_, String>(16)?).unwrap_or_default();
+    let images: Vec<PathBuf> = serde_json::from_str(&row.get::<_, String>(17)?).unwrap_or_default();
+    let source_path = row.get::<_, Option<String>>(18)?.map(PathBuf::from);
+    let pending_questions: Vec<QuestionPrompt> =
+        serde_json::from_str(&row.get::<_, String>(27)?).unwrap_or_default();
+
+    Ok(SessionRecord {
+        id: row.get(0)?,
+        provider,
+        model: row.get(2)?,
+        title: row.get(3)?,
+        repo: row.get(4)?,
+        cwd,
+        branch: row.get(6)?,
+        status,
+        last_role: row.get(8)?,
+        last_message: row.get(9)?,
+        recent_messages,
+        started_at,
+        updated_at,
+        last_turn_secs: row.get(13)?,
+        active_secs: row.get(14)?,
+        turn_count: row.get::<_, i64>(15)?.max(0) as usize,
+        tokens,
+        images,
+        source_path,
+        is_subagent: row.get::<_, i64>(21)? != 0,
+        parent_session_id: row.get(22)?,
+        archived: row.get::<_, i64>(24)? != 0,
+        pinned: row.get::<_, i64>(25)? != 0,
+        notes: row.get(26)?,
+        pending_questions,
+    })
+}
+
+/// Best-effort user-only permissions on `~/.hearth` so local session indexes and queued
+/// messages aren't world-readable on shared machines.
+fn restrict_private_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(user) = std::env::var("USERNAME") {
+            let trimmed = user.trim();
+            if !trimmed.is_empty() && !trimmed.contains(['"', '&', '|', ';']) {
+                let mut cmd = std::process::Command::new("icacls.exe");
+                cmd.arg(dir)
+                    .arg("/inheritance:r")
+                    .arg("/grant:r")
+                    .arg(format!("{trimmed}:(OI)(CI)F"));
+                hide_console_window(&mut cmd);
+                let _ = cmd.output();
+            }
+        }
+    }
+}

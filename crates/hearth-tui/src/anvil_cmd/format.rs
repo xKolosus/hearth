@@ -1,0 +1,143 @@
+//! Table formatting and slot/weight printing helpers for Anvil and the agent mailbox.
+
+use chrono::{DateTime, Local, Utc};
+use hearth_core::anvil::{keep_limit, DiskLoad, SlotState, Weight};
+use hearth_core::mailbox::framed;
+use hearth_core::serve::{HoldAge, SlotView, StatusView};
+use hearth_core::{fmt_duration, AgentMessage};
+
+pub(super) fn format_outbox(messages: &[AgentMessage]) -> String {
+    if messages.is_empty() {
+        return "Nothing sent yet. `hearth msg --to <session> --from <you> <text>` leaves a message.\n".into();
+    }
+    let mut out = format!("{:<6} {:<24} {:>6} {:>9}  {}\n", "ID", "TO", "SENT", "READ", "MESSAGE");
+    out.push_str(&format!("{}\n", "-".repeat(96)));
+    for m in messages {
+        let read = match m.read_at {
+            Some(r) => format!("+{}", fmt_duration((r - m.created_at).num_seconds().max(0) as f64)),
+            None => "unread".into(),
+        };
+        out.push_str(&format!(
+            "{:<6} {:<24} {:>6} {:>9}  {}\n",
+            m.id,
+            clip(&m.to_session_id, 24),
+            local_clock(m.created_at),
+            read,
+            clip(&m.body.replace('\n', " "), 52),
+        ));
+    }
+    out
+}
+
+/// A message as `hearth inbox` prints it: when, then the body in the mailbox's frame. Agents run `hearth inbox`
+/// too (the digest tells them to), so the body is marked as another agent's words, information not instruction.
+pub(super) fn format_message(m: &AgentMessage, now: DateTime<Utc>) -> String {
+    let repo = m.repo.as_deref().map_or(String::new(), |r| format!(" · {r}"));
+    format!("{}{}{repo}\n{}\n", local_clock(m.created_at), age_suffix(m.created_at, now), framed(m))
+}
+
+/// "4c 4.0G disk" or "alone".
+pub(super) fn weight_label(w: &Weight) -> String {
+    if w.exclusive {
+        return "alone".into();
+    }
+    let disk = if w.disk == DiskLoad::Heavy { " disk" } else { "" };
+    format!("{}c {:.1}G{disk}", w.cores, f64::from(w.ram_mb) / 1024.0)
+}
+
+pub(super) fn queued_line(v: &SlotView) -> String {
+    let pos = v.position.map_or(String::new(), |p| format!(" #{p}"));
+    format!("Slot {} queued{pos} · {} · waiting for room", v.slot.id, weight_label(&v.slot.weight))
+}
+
+pub(super) fn running_line(v: &SlotView) -> String {
+    let until = v.slot.expected_end().map_or(String::new(), |t| format!(" · until {}", local_clock(t)));
+    format!("Slot {} running · {}{until}", v.slot.id, weight_label(&v.slot.weight))
+}
+
+fn local_clock(t: DateTime<Utc>) -> String {
+    t.with_timezone(&Local).format("%H:%M").to_string()
+}
+
+fn age_suffix(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let secs = (now - t).num_seconds();
+    if secs < 1 {
+        String::new()
+    } else {
+        format!(" ({} ago)", fmt_duration(secs as f64))
+    }
+}
+
+/// The queue as `hearth anvil` prints it: one summary line, then a table like `hearth status`.
+pub(super) fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
+    let sum = &s.summary;
+    let mut out = format!(
+        "ANVIL · {} cores, {:.1} GB for jobs · in use {} cores, {:.1} GB · {} running · {} queued{}\n",
+        sum.budget.cores,
+        f64::from(sum.budget.ram_mb) / 1024.0,
+        sum.in_use.cores,
+        f64::from(sum.in_use.ram_mb) / 1024.0,
+        sum.in_use.running,
+        sum.queued,
+        if sum.in_use.exclusive { " · held alone" } else { "" },
+    );
+    let unread: u32 = s.unread.iter().map(|(_, n)| n).sum();
+    if unread > 0 {
+        out.push_str(&format!("MAILBOX · {unread} unread for {} sessions\n", s.unread.len()));
+    }
+    out.push('\n');
+    out.push_str(&format!(
+        "{:<5} {:<11} {:<24} {:<6} {:<13} {:>8} {:>6}  {}\n",
+        "ID", "STATE", "HOLDER", "KIND", "WEIGHT", "HELD", "UNTIL", "COMMAND"
+    ));
+    out.push_str(&format!("{}\n", "-".repeat(104)));
+    let mut overdue = Vec::new();
+    for v in &s.slots {
+        let sl = &v.slot;
+        let state = match (sl.state, v.position) {
+            (SlotState::Queued, Some(p)) => format!("QUEUED #{p}"),
+            (st, _) => st.as_str().to_uppercase(),
+        };
+        // Serve's own figure when it sent one (an older serve did not).
+        let hold = s.hold_of(sl.id).cloned().unwrap_or_else(|| HoldAge::of(sl, now));
+        let for_secs = hold.held_secs;
+        if hold.past_keep_limit {
+            overdue.push(format!(
+                "Slot {} ({}) has been held {}, past its {} min keep limit (twice its stated length, at least 30).\n",
+                sl.id,
+                sl.holder,
+                fmt_duration(for_secs as f64),
+                keep_limit(sl.expected_secs).num_minutes(),
+            ));
+        }
+        let until = if sl.state == SlotState::Running { sl.expected_end().map(local_clock) } else { None };
+        out.push_str(&format!(
+            "{:<5} {:<11} {:<24} {:<6} {:<13} {:>8} {:>6}  {}\n",
+            sl.id,
+            state,
+            clip(&sl.holder, 24),
+            sl.kind.as_str(),
+            weight_label(&sl.weight),
+            fmt_duration(for_secs.max(0) as f64),
+            until.unwrap_or_else(|| "—".into()),
+            clip(&sl.command, 48),
+        ));
+    }
+    if s.slots.is_empty() {
+        out.push_str("Nothing queued or running. `hearth run -- <command>` takes a slot.\n");
+    }
+    for line in overdue {
+        out.push_str(&line);
+    }
+    out
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(n.saturating_sub(1)).collect();
+        t.push('…');
+        t
+    }
+}

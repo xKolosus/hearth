@@ -1,0 +1,631 @@
+//! Desktop application controller — coordinates UI state with `hearth-core`
+//! background workers (`serve_follow`, `Runs`, `PrWatch`, `DiffPanel`, `CommandPalette`,
+//! `RunPicker`, diagnostics, and SQLite persistence).
+
+mod actions;
+
+use crate::agy_models::AgyModelList;
+use crate::command_dispatch::TypedKeys;
+use crate::diff_panel::DiffPanel;
+use crate::palette::CommandPalette;
+use crate::platform_os::copy_to_clipboard;
+use crate::pr_schedule::checkouts_to_watch;
+use crate::pr_watch::PrWatch;
+use crate::run_choices::{PickerTarget, RunChoices};
+use crate::run_picker::RunPicker;
+use crate::serve_follow::ServeEvent;
+use crate::ui::{Ids, RelayUiState, ViewMode};
+use hearth_core::keymap;
+use hearth_core::{
+    build_snapshot, fetch_agy_usage, probe_diagnostics, register_hearth_mcp_in_agy, HearthConfig,
+    HearthDb, HearthPaths, Ledger, Provider, QuotaBucket, RunChoice, SystemDiagnostics,
+    WorkspaceSnapshot,
+};
+use hyperpane::platform::Ctx;
+use hyperpane::widgets::Ui;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+use std::thread;
+use std::time::Instant;
+
+pub(crate) const TIMER_TICK: usize = 100;
+pub(crate) const TICK_MS: u32 = 1000;
+pub(crate) const TIMER_THUMBS: usize = 101;
+pub(crate) const THUMBS_TICK_MS: u32 = 50;
+
+pub(crate) struct HearthApp {
+    pub(crate) base_paths: HearthPaths,
+    pub(crate) paths: HearthPaths,
+    pub(crate) config: HearthConfig,
+    pub(crate) ledger: Ledger,
+    pub(crate) db: Option<HearthDb>,
+    pub(crate) ids: Ids,
+    pub(crate) state: RelayUiState,
+
+    pub(crate) timers_started: bool,
+    pub(crate) thumb_timer_active: bool,
+    pub(crate) fast_tick_counter: u32,
+    pub(crate) tick_counter: u32,
+    pub(crate) fallback_poll_ticks: u32,
+    pub(crate) serve_connected: bool,
+    pub(crate) serve_rx: Receiver<ServeEvent>,
+    pub(crate) handoff_armed_at: Option<Instant>,
+    pub(crate) startup_quota_pending: bool,
+
+    pub(crate) snapshot_tx: Sender<WorkspaceSnapshot>,
+    pub(crate) snapshot_rx: Receiver<WorkspaceSnapshot>,
+    pub(crate) snapshot_in_flight: bool,
+
+    pub(crate) quota_tx: Sender<Result<Vec<QuotaBucket>, String>>,
+    pub(crate) quota_rx: Receiver<Result<Vec<QuotaBucket>, String>>,
+    pub(crate) quota_in_flight: bool,
+
+    pub(crate) diag_tx: Sender<SystemDiagnostics>,
+    pub(crate) diag_rx: Receiver<SystemDiagnostics>,
+    pub(crate) diag_in_flight: bool,
+
+    pub(crate) mcp_tx: Sender<Result<String, String>>,
+    pub(crate) mcp_rx: Receiver<Result<String, String>>,
+    pub(crate) mcp_in_flight: bool,
+
+    pub(crate) picker_rx: Option<Receiver<Vec<std::path::PathBuf>>>,
+
+    /// Model, effort and plan mode beside the composer, and where each send's choice comes from.
+    pub(crate) run_picker: RunPicker,
+    pub(crate) run_choices: RunChoices,
+    pub(crate) agy_models: AgyModelList,
+    /// What the selected session changed, over the window while open.
+    pub(crate) diff_panel: DiffPanel,
+    /// Ctrl+K: every keymap command the desktop can run, searchable.
+    pub(crate) palette: CommandPalette,
+    /// The keymap's plain keys, typed while no field has the keyboard.
+    pub(crate) typed_keys: TypedKeys,
+    /// The pull requests of the sessions on screen, read through `gh` in the background.
+    pub(crate) pr_watch: PrWatch,
+}
+
+impl HearthApp {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        base_paths: HearthPaths,
+        paths: HearthPaths,
+        config: HearthConfig,
+        db: Option<HearthDb>,
+        ids: Ids,
+        state: RelayUiState,
+        serve_rx: Receiver<ServeEvent>,
+        snapshot_tx: Sender<WorkspaceSnapshot>,
+        snapshot_rx: Receiver<WorkspaceSnapshot>,
+        quota_tx: Sender<Result<Vec<QuotaBucket>, String>>,
+        quota_rx: Receiver<Result<Vec<QuotaBucket>, String>>,
+        startup_quota_pending: bool,
+        diag_tx: Sender<SystemDiagnostics>,
+        diag_rx: Receiver<SystemDiagnostics>,
+        mcp_tx: Sender<Result<String, String>>,
+        mcp_rx: Receiver<Result<String, String>>,
+    ) -> Self {
+        let ledger = Ledger::new(paths.clone());
+        let fallback_poll_ticks = config.poll_interval_secs.clamp(5, 60) as u32;
+        let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
+        let diff_panel = DiffPanel::new(state.palette);
+        let palette = CommandPalette::new(state.palette);
+        Self {
+            base_paths,
+            paths,
+            config,
+            ledger,
+            db,
+            ids,
+            state,
+            timers_started: false,
+            thumb_timer_active: false,
+            fast_tick_counter: 0,
+            tick_counter: 0,
+            fallback_poll_ticks,
+            serve_connected: true,
+            serve_rx,
+            handoff_armed_at: None,
+            startup_quota_pending,
+            snapshot_tx,
+            snapshot_rx,
+            snapshot_in_flight: false,
+            quota_tx,
+            quota_rx,
+            quota_in_flight: false,
+            diag_tx,
+            diag_rx,
+            diag_in_flight: false,
+            mcp_tx,
+            mcp_rx,
+            mcp_in_flight: false,
+            picker_rx: None,
+            run_picker,
+            run_choices: RunChoices::default(),
+            agy_models: AgyModelList::default(),
+            diff_panel,
+            palette,
+            typed_keys: TypedKeys::default(),
+            pr_watch: PrWatch::default(),
+        }
+    }
+
+    /// Runs a keymap command with the handler the desktop already has for it. The palette, the typed keys and the
+    /// shortcuts all come through here, so a key and its palette row always do the same thing. Commands that
+    /// `command_dispatch::available` leaves out are never listed or typed, so they do nothing here.
+    pub(crate) fn run_command(&mut self, ui: &mut Ui, command: keymap::Command) {
+        use hearth_core::keymap::Command as C;
+        match command {
+            C::Palette => self.palette.open(ui),
+            C::Compose => {
+                if self.state.view != ViewMode::Focus {
+                    self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
+                }
+                // Not "from the keyboard": that would select a draft, and the next letter would replace it.
+                ui.focus(Some(self.ids.composer), false);
+            }
+            C::Search => ui.focus(Some(self.ids.search_input), true),
+            C::Triage => {
+                self.state.jump_to_most_urgent(ui, &mut self.ids);
+            }
+            C::ActiveOnly => {
+                let next = !self.state.active_only;
+                self.state.set_active_only(ui, &mut self.ids, next);
+            }
+            C::Focus => self.state.switch_view(ui, &mut self.ids, ViewMode::Focus),
+            C::ToggleDossier => {
+                if self.state.view != ViewMode::Focus {
+                    self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
+                }
+                self.state.toggle_aux_pane(ui, &self.ids);
+            }
+            C::Refresh => {
+                self.state.toast = None;
+                self.spawn_snapshot_refresh();
+                self.spawn_quota_refresh(ui);
+                self.state.refresh_banner(ui, &self.ids);
+            }
+            C::Handoff => self.handle_handoff(ui),
+            C::NextSession => {
+                self.state.select_next_session(ui, &mut self.ids);
+            }
+            C::PrevSession => {
+                self.state.select_prev_session(ui, &mut self.ids);
+            }
+            C::TargetReply => self.handle_send_selected(ui),
+            C::TargetClaude => self.handle_new_session(ui, Provider::Anthropic),
+            C::TargetAgy => self.handle_new_session(ui, Provider::Google),
+            C::StopRun => self.handle_stop_run(ui),
+            C::ShowDiff => self.open_diff_panel(ui),
+            C::Help | C::Quit | C::NextRepo | C::PrevRepo | C::NewWorktree => {}
+        }
+    }
+
+    /// Keeps the PR badges of the sessions on screen current. Takes in what `gh` answered, then asks about what
+    /// is due; the git and `gh` work runs on PrWatch's thread, never here.
+    pub(crate) fn watch_prs(&mut self, ui: &mut Ui) {
+        let now = Instant::now();
+        if self.pr_watch.poll(now) {
+            self.state.pr_badges = self.pr_watch.badges();
+            let selected = self.state.selected_session().and_then(|s| self.state.pr_badges.for_session(s));
+            crate::pr_badge::show_header(ui, &self.ids.pr_header, selected, &self.state.palette);
+            if self.state.view == ViewMode::Focus {
+                // The sidebar's change check includes the badges, so it rebuilds only when one changed.
+                self.state.refresh_sidebar_threads(ui, &mut self.ids);
+            }
+        }
+        let wanted = self.pr_checkouts(ui);
+        self.pr_watch.tick(&wanted, now);
+    }
+
+    /// The checkouts whose pull requests are worth asking about: the selected session's, and those of the
+    /// sidebar rows that show on screen (the sidebar is there in Focus only).
+    pub(crate) fn pr_checkouts(&self, ui: &Ui) -> Vec<PathBuf> {
+        let in_focus = self.state.view == ViewMode::Focus;
+        let on_screen = self
+            .ids
+            .thread_rows
+            .iter()
+            .filter(|(card, _, _)| in_focus && !ui.nodes[*card].vis.is_empty())
+            .filter_map(|(_, _, sid)| self.state.snapshot.find_session(sid));
+        checkouts_to_watch(self.state.selected_session().into_iter().chain(on_screen))
+    }
+
+    pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
+        // The diff panel's git answer is polled on this quick timer only while one is awaited.
+        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.diff_panel.is_waiting();
+        if need && !self.thumb_timer_active {
+            ctx.set_timer(TIMER_THUMBS, THUMBS_TICK_MS);
+            self.thumb_timer_active = true;
+        } else if !need && self.thumb_timer_active {
+            ctx.kill_timer(TIMER_THUMBS);
+            self.thumb_timer_active = false;
+        }
+    }
+
+    pub(crate) fn spawn_diagnostics_probe(&mut self, ui: &mut Ui, cfg: HearthConfig, announce: bool) {
+        if self.diag_in_flight {
+            return;
+        }
+        self.diag_in_flight = true;
+        if announce {
+            self.state.toast = Some("Probing Google & Anthropic subscriptions…".into());
+            self.state.refresh_banner(ui, &self.ids);
+        }
+        let paths = cfg.apply_to_paths(&self.base_paths);
+        let tx = self.diag_tx.clone();
+        thread::spawn(move || {
+            let diag = probe_diagnostics(&cfg, &paths);
+            let _ = tx.send(diag);
+        });
+    }
+
+    pub(crate) fn spawn_mcp_registration(&mut self, ui: &mut Ui, cfg: HearthConfig) {
+        if self.mcp_in_flight {
+            self.state.toast = Some("MCP registration already in progress…".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        }
+        self.mcp_in_flight = true;
+        self.state.toast = Some("Registering hearth-mcp in Antigravity…".into());
+        self.state.refresh_banner(ui, &self.ids);
+        let tx = self.mcp_tx.clone();
+        thread::spawn(move || {
+            let res = register_hearth_mcp_in_agy(&cfg);
+            let _ = tx.send(res);
+        });
+    }
+
+    /// The model, effort and mode a send to `session_id` (`None`: a new session) runs with, and whether it may
+    /// skip permission prompts.
+    pub(crate) fn run_settings(&self, provider: Provider, session_id: Option<&str>) -> (RunChoice, bool) {
+        let choice = self.run_choices.choice_for(
+            self.db.as_ref(),
+            &self.config,
+            provider,
+            session_id,
+            self.run_picker.current(),
+        );
+        (choice, self.config.provider(provider).skip_permissions_headless)
+    }
+
+    /// Shows the selected session's choice in the run picker (or the next new session's), when that changed.
+    pub(crate) fn sync_run_picker(&mut self, ui: &mut Ui) {
+        let target = PickerTarget::for_composer(
+            self.state.selected_session(),
+            self.state.active_composer_provider(),
+        );
+        if target.provider() == Provider::Google {
+            self.agy_models.request();
+        }
+        if self.run_picker.shows(&target) {
+            return;
+        }
+        let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target);
+        self.run_picker.show(ui, target, choice, &self.agy_models.models());
+    }
+
+    pub(crate) fn on_run_choice_edited(&mut self, ui: &mut Ui, choice: RunChoice) {
+        let Some(target) = self.run_picker.target().cloned() else { return };
+        if let Err(e) = self.run_choices.edited(self.db.as_ref(), &target, choice) {
+            self.state.toast = Some(format!("Could not keep this session's model choice: {e}"));
+            self.state.refresh_banner(ui, &self.ids);
+        }
+    }
+
+    pub(crate) fn handle_save_settings(&mut self, ui: &mut Ui) {
+        let new_cfg = self.state.read_settings_form(ui, &self.ids);
+        match new_cfg.save(&self.base_paths) {
+            Ok(saved_path) => {
+                self.paths = new_cfg.apply_to_paths(&self.base_paths);
+                self.ledger = Ledger::new(self.paths.clone());
+                self.db = HearthDb::open(&self.paths).ok();
+                self.fallback_poll_ticks = new_cfg.poll_interval_secs.clamp(5, 60) as u32;
+                self.config = new_cfg.clone();
+                self.state.config = new_cfg.clone();
+                // Sessions without a saved choice follow the defaults, which may have changed.
+                self.run_picker.forget();
+                self.state.diagnostics.config_path = saved_path.clone();
+                self.state.diagnostics.config_exists = true;
+                self.state.toast = Some(format!("Saved settings to {}", saved_path.display()));
+                self.state.refresh_settings_diagnostics(ui, &self.ids);
+                self.state.refresh_banner(ui, &self.ids);
+                self.spawn_snapshot_refresh();
+                self.spawn_diagnostics_probe(ui, new_cfg, false);
+            }
+            Err(e) => {
+                self.state.toast = Some(format!("Failed to save settings: {e}"));
+                self.state.refresh_banner(ui, &self.ids);
+            }
+        }
+    }
+
+    pub(crate) fn handle_reset_settings(&mut self, ui: &mut Ui) {
+        self.state.config = HearthConfig::default();
+        self.state.populate_settings_form(ui, &self.ids);
+        self.state.toast = Some("Reset form to defaults — click Save Settings to persist.".into());
+        self.state.refresh_banner(ui, &self.ids);
+        ui.damage_all();
+    }
+
+    pub(crate) fn spawn_snapshot_refresh(&mut self) {
+        if self.snapshot_in_flight {
+            return;
+        }
+        self.snapshot_in_flight = true;
+        let paths = self.paths.clone();
+        let tx = self.snapshot_tx.clone();
+        thread::spawn(move || {
+            let snap = build_snapshot(&paths);
+            let _ = tx.send(snap);
+        });
+    }
+
+    pub(crate) fn spawn_quota_refresh(&mut self, ui: &mut Ui) {
+        if self.quota_in_flight {
+            return;
+        }
+        self.quota_in_flight = true;
+        self.state.toast = Some("Fetching live Google (agy) quota…".into());
+        self.state.refresh_banner(ui, &self.ids);
+        let paths = self.paths.clone();
+        let tx = self.quota_tx.clone();
+        thread::spawn(move || {
+            let res = fetch_agy_usage();
+            if let Ok(buckets) = &res {
+                let ledger = Ledger::new(paths);
+                let _ = ledger.write_cached_quota(buckets);
+            }
+            let _ = tx.send(res);
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn persist_enqueue(
+        &mut self,
+        ui: &mut Ui,
+        provider: Provider,
+        session_id: Option<String>,
+        repo: String,
+        cwd: Option<std::path::PathBuf>,
+        prompt: String,
+        attachments: Vec<std::path::PathBuf>,
+    ) {
+        if let Some(db) = &self.db {
+            if let Ok(saved) = db.enqueue_message(
+                provider,
+                session_id.as_deref(),
+                &repo,
+                cwd.as_deref(),
+                &prompt,
+                &attachments,
+            ) {
+                self.state.enqueue_with_id(
+                    ui,
+                    &mut self.ids,
+                    saved.id,
+                    saved.provider,
+                    saved.session_id,
+                    saved.repo,
+                    saved.cwd,
+                    saved.prompt,
+                    saved.attachments,
+                    saved.created_at,
+                );
+                return;
+            }
+        }
+        self.state.enqueue_message(
+            ui,
+            &mut self.ids,
+            provider,
+            session_id,
+            repo,
+            cwd,
+            prompt,
+            attachments,
+        );
+    }
+
+    pub(crate) fn delete_persisted_queue_id(&self, qid: i64) {
+        if let Some(db) = &self.db {
+            let _ = db.delete_queued_message(qid);
+        }
+    }
+
+    pub(crate) fn handle_copy_session_id(&mut self, ui: &mut Ui) {
+        let Some(sel) = self.state.selected_session().cloned() else {
+            return;
+        };
+        match copy_to_clipboard(&sel.id) {
+            Ok(()) => {
+                self.state.toast = Some(format!("Copied session ID: {}", sel.id));
+            }
+            Err(e) => {
+                self.state.toast = Some(format!("Copy failed: {e}"));
+            }
+        }
+        self.state.refresh_banner(ui, &self.ids);
+    }
+
+    pub(crate) fn handle_toggle_pin_session(&mut self, ui: &mut Ui) {
+        let Some(sel) = self.state.selected_session().cloned() else {
+            return;
+        };
+        let next = !sel.pinned;
+        if let Some(db) = &self.db {
+            let _ = db.set_session_pinned(&sel.id, next);
+        }
+        self.state.toast = Some(if next {
+            format!("Pinned session {}.", sel.short_id())
+        } else {
+            format!("Unpinned session {}.", sel.short_id())
+        });
+        self.state
+            .update_session_prefs_local(ui, &mut self.ids, &sel.id, Some(next), None, None);
+    }
+
+    pub(crate) fn handle_toggle_archive_session(&mut self, ui: &mut Ui) {
+        let Some(sel) = self.state.selected_session().cloned() else {
+            return;
+        };
+        let next = !sel.archived;
+        if let Some(db) = &self.db {
+            let _ = db.set_session_archived(&sel.id, next);
+        }
+        self.state.toast = Some(if next {
+            format!("Archived session {} — toggle Arch to view.", sel.short_id())
+        } else {
+            format!("Restored session {} from archive.", sel.short_id())
+        });
+        self.state
+            .update_session_prefs_local(ui, &mut self.ids, &sel.id, None, Some(next), None);
+    }
+
+    pub(crate) fn handle_save_session_notes(&mut self, ui: &mut Ui) {
+        let Some(sel) = self.state.selected_session().cloned() else {
+            return;
+        };
+        let notes = ui.field_text(self.ids.aux_notes_field).trim().to_string();
+        if let Some(db) = &self.db {
+            let _ = db.set_session_notes(&sel.id, &notes);
+        }
+        self.state.toast = Some(if notes.is_empty() {
+            format!("Cleared notes for {}.", sel.short_id())
+        } else {
+            format!(
+                "Saved notes for {} (included in Handoffs).",
+                sel.short_id()
+            )
+        });
+        self.state
+            .update_session_prefs_local(ui, &mut self.ids, &sel.id, None, None, Some(notes));
+    }
+
+    pub(crate) fn drain_background(&mut self, ui: &mut Ui) {
+        let mut latest_snap = None;
+        let mut latest_anvil = None;
+        while let Ok(ev) = self.serve_rx.try_recv() {
+            match ev {
+                ServeEvent::Update { snapshot, anvil } => {
+                    self.serve_connected = true;
+                    if let Some(st) = anvil {
+                        latest_anvil = Some(st);
+                    }
+                    if let Some(s) = snapshot {
+                        latest_snap = Some(s);
+                    }
+                }
+                ServeEvent::Disconnected => {
+                    self.serve_connected = false;
+                }
+            }
+        }
+        while let Ok(s) = self.snapshot_rx.try_recv() {
+            latest_snap = Some(s);
+            self.snapshot_in_flight = false;
+        }
+        if let Some(anvil) = latest_anvil {
+            self.state.anvil_status = Some(anvil);
+            if latest_snap.is_none() {
+                if let Some(ref st) = self.state.anvil_status {
+                    crate::serve_follow::overlay_anvil_status(&mut self.state.snapshot, st);
+                }
+                self.state.refresh_kpis(ui, &self.ids);
+                if self.state.view == ViewMode::Claims {
+                    self.state.refresh_claims_view(ui, &mut self.ids);
+                } else if self.state.view == ViewMode::Focus {
+                    self.state.refresh_aux_pane(ui, &mut self.ids);
+                }
+            }
+        }
+        if let Some(mut snap) = latest_snap {
+            if let Some(ref st) = self.state.anvil_status {
+                crate::serve_follow::overlay_anvil_status(&mut snap, st);
+            }
+            self.state.apply_snapshot(ui, &mut self.ids, snap);
+        }
+
+        while let Ok(res) = self.quota_rx.try_recv() {
+            self.quota_in_flight = false;
+            match res {
+                Ok(buckets) => {
+                    self.state.snapshot.quota = buckets;
+                    self.state.toast = None;
+                    self.state.refresh_kpis(ui, &self.ids);
+                    self.state.refresh_charts_view(ui, &self.ids);
+                    self.state.refresh_banner(ui, &self.ids);
+                }
+                Err(e) => {
+                    self.state.toast = Some(format!("Quota fetch failed: {e}"));
+                    self.state.refresh_banner(ui, &self.ids);
+                }
+            }
+        }
+
+        let mut latest_diag = None;
+        while let Ok(d) = self.diag_rx.try_recv() {
+            latest_diag = Some(d);
+            self.diag_in_flight = false;
+        }
+        if let Some(diag) = latest_diag {
+            self.state.apply_diagnostics(ui, &self.ids, diag);
+            if self
+                .state
+                .toast
+                .as_deref()
+                .is_some_and(|t| t.starts_with("Probing "))
+            {
+                self.state.toast = Some("Subscription diagnostics updated.".into());
+                self.state.refresh_banner(ui, &self.ids);
+            }
+        }
+
+        let mut re_probe_after_mcp = false;
+        while let Ok(res) = self.mcp_rx.try_recv() {
+            self.mcp_in_flight = false;
+            match res {
+                Ok(msg) => {
+                    self.state.toast = Some(msg);
+                    re_probe_after_mcp = true;
+                }
+                Err(e) => {
+                    self.state.toast = Some(format!("MCP link error: {e}"));
+                }
+            }
+            self.state.refresh_banner(ui, &self.ids);
+        }
+        if re_probe_after_mcp {
+            let cfg = self.state.read_settings_form(ui, &self.ids);
+            self.spawn_diagnostics_probe(ui, cfg, false);
+        }
+
+        let drained = self.state.runs.drain();
+        for (key, session_id) in &drained.learned {
+            if let Err(e) = self.run_choices.session_learned(self.db.as_ref(), key, session_id) {
+                self.state.toast = Some(format!("Could not keep the new session's model choice: {e}"));
+            }
+        }
+        let any_ended = !drained.ended.is_empty();
+        let run_changed = drained.progressed || drained.rekeyed || any_ended;
+        for ended in drained.ended {
+            self.on_run_ended(ui, ended);
+        }
+        if any_ended {
+            self.spawn_snapshot_refresh();
+        }
+        if any_ended || drained.rekeyed {
+            self.refresh_run_views(ui);
+        }
+        if run_changed || !self.state.runs.is_empty() {
+            self.state.refresh_banner(ui, &self.ids);
+            if self.state.view == ViewMode::Focus {
+                // Update ONLY the persistent ember strip in-place — NEVER rebuild messages list!
+                self.state.refresh_live_strip(ui, &self.ids);
+            }
+        }
+        self.drain_picker(ui);
+        self.state.drain_thumbnails(ui, &self.ids);
+        self.state.drain_history(ui, &mut self.ids);
+        self.state.drain_lightbox(ui, &self.ids);
+    }
+}

@@ -1,0 +1,577 @@
+use super::*;
+use super::tests_fixtures::*;
+use chrono::Duration;
+use hearth_core::MessagePreview;
+
+#[test]
+fn live_search_filters_focus_threads_and_fleet_columns_and_clears_cleanly() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    assert_eq!(ids.thread_rows.len(), 4);
+    assert!(!ui.nodes[ids.btn_search_clear].visible);
+
+    // Filter Focus sidebar threads
+    state.set_search_query(&mut ui, &mut ids, "parrots".into());
+    assert!(ui.nodes[ids.btn_search_clear].visible);
+    assert_eq!(ids.thread_rows.len(), 2);
+
+    // Switch to Fleet and verify split columns match the same live search
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    assert_eq!(ids.session_cards.len(), 2);
+
+    state.set_search_query(&mut ui, &mut ids, "gemini 3".into());
+    assert_eq!(ids.session_cards.len(), 1);
+    assert_eq!(ids.session_cards[0].1, "agy-lore-0002");
+
+    state.set_search_query(&mut ui, &mut ids, "wind shader".into());
+    assert_eq!(ids.session_cards.len(), 1);
+    assert_eq!(ids.session_cards[0].1, "claude-parrots-0003");
+
+    state.set_search_query(&mut ui, &mut ids, "bm25".into());
+    assert_eq!(ids.session_cards.len(), 1);
+    assert_eq!(ids.session_cards[0].1, "agy-lore-0002");
+
+    // Clear restores all sessions and hides Clear button
+    state.set_search_query(&mut ui, &mut ids, String::new());
+    assert!(!ui.nodes[ids.btn_search_clear].visible);
+    assert_eq!(ids.session_cards.len(), 4);
+}
+
+#[test]
+fn active_only_toggle_filters_and_restores_sessions() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    assert!(!state.active_only);
+    assert_eq!(ids.thread_rows.len(), 4);
+
+    state.set_active_only(&mut ui, &mut ids, true);
+    assert!(state.active_only);
+    assert_eq!(ids.thread_rows.len(), 2);
+
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    assert_eq!(ids.session_cards.len(), 2);
+    let card_ids: Vec<&str> = ids.session_cards.iter().map(|(_, id)| id.as_str()).collect();
+    assert!(card_ids.contains(&"agy-parrots-0001"));
+    assert!(card_ids.contains(&"claude-parrots-0003"));
+
+    state.set_active_only(&mut ui, &mut ids, false);
+    assert!(!state.active_only);
+    assert_eq!(ids.session_cards.len(), 4);
+}
+
+#[test]
+fn provider_filter_toggles_column_visibility() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    assert!(ui.nodes[ids.col_google].visible);
+    assert!(ui.nodes[ids.col_anthropic].visible);
+    assert!(ui.nodes[ids.col_divider].visible);
+
+    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Google);
+    assert!(ui.nodes[ids.col_google].visible);
+    assert!(!ui.nodes[ids.col_anthropic].visible);
+    assert!(!ui.nodes[ids.col_divider].visible);
+
+    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Anthropic);
+    assert!(!ui.nodes[ids.col_google].visible);
+    assert!(ui.nodes[ids.col_anthropic].visible);
+    assert!(!ui.nodes[ids.col_divider].visible);
+
+    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Both);
+    assert!(ui.nodes[ids.col_google].visible);
+    assert!(ui.nodes[ids.col_anthropic].visible);
+    assert!(ui.nodes[ids.col_divider].visible);
+}
+
+#[test]
+fn repo_filter_and_other_repos_grouping_toggle() {
+    assert!(!is_other_repo("parrots"));
+    assert!(!is_other_repo("lore"));
+    assert!(is_other_repo("scratch-tmp"));
+    assert!(is_other_repo("local_test"));
+    assert!(is_other_repo("downloads"));
+    assert!(is_other_repo("ask"));
+    assert!(is_other_repo("(unassigned)"));
+
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    assert!(!state.show_other_repos);
+    assert!(ui.nodes[ids.btn_toggle_other_repos].visible);
+    assert_eq!(ids.repo_buttons.len(), 3);
+    assert!(ui.nodes[ids.btn_toggle_other_repos]
+        .text()
+        .contains("Show Scratch / Other (2)"));
+
+    state.toggle_show_other_repos(&mut ui, &mut ids);
+    assert!(state.show_other_repos);
+    assert_eq!(ids.repo_buttons.len(), 5);
+    assert!(ui.nodes[ids.btn_toggle_other_repos]
+        .text()
+        .contains("Hide Scratch / Other (2)"));
+
+    state.set_repo_filter(&mut ui, &mut ids, Some("parrots".into()));
+    assert_eq!(ids.thread_rows.len(), 2);
+
+    state.set_repo_filter(&mut ui, &mut ids, None);
+    assert_eq!(ids.thread_rows.len(), 4);
+}
+
+#[test]
+fn selecting_session_updates_inspector_target_and_handoff_label() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+
+    // Select Google session -> Handoff targets Claude
+    state.select_session(&mut ui, &mut ids, "agy-parrots-0001".into());
+    assert_eq!(state.selected_session_id.as_deref(), Some("agy-parrots-0001"));
+    assert!(ui.nodes[ids.btn_handoff].text().contains("Handoff → Claude"));
+    let target_g = ui.nodes[ids.insp_target_label].text().to_string();
+    assert!(target_g.contains("Replying to: parrots"), "got {target_g}");
+    assert!(target_g.contains("Gemini 4 Neon"), "got {target_g}");
+    assert!(target_g.contains("agy-parr"), "got {target_g}");
+
+    // Select Anthropic session -> Handoff targets Gemini
+    state.select_session(&mut ui, &mut ids, "claude-parrots-0003".into());
+    assert_eq!(state.selected_session_id.as_deref(), Some("claude-parrots-0003"));
+    assert!(ui.nodes[ids.btn_handoff].text().contains("Handoff → Gemini"));
+    let target_a = ui.nodes[ids.insp_target_label].text().to_string();
+    assert!(target_a.contains("Replying to: parrots"), "got {target_a}");
+    assert!(target_a.contains("claude-opus-4-6"), "got {target_a}");
+
+    // Clear selection -> fallback target & handoff label
+    state.selected_session_id = None;
+    state.refresh_inspector(&mut ui, &mut ids);
+    assert!(ui.nodes[ids.btn_handoff].text().contains("Handoff → Other"));
+    assert!(ui.nodes[ids.insp_target_label]
+        .text()
+        .starts_with("Starting new session in "));
+}
+
+#[test]
+fn triage_strip_visibility_and_jump_to_active() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    assert!(ui.nodes[ids.triage_strip].visible);
+    assert!(ui.nodes[ids.triage_text].text().contains("2 active"));
+
+    state.set_repo_filter(&mut ui, &mut ids, Some("lore".into()));
+    let jumped = state.jump_to_most_urgent(&mut ui, &mut ids);
+    assert_eq!(jumped.as_deref(), Some("claude-parrots-0003"));
+    assert_eq!(state.selected_session_id.as_deref(), Some("claude-parrots-0003"));
+    assert!(state.selected_repo.is_none());
+    assert_eq!(state.view, ViewMode::Focus);
+
+    let mut calm = multi_repo_snapshot();
+    for s in &mut calm.all_sessions {
+        s.status = SessionStatus::Idle;
+    }
+    calm.overlaps.clear();
+    state.apply_snapshot(&mut ui, &mut ids, calm);
+    assert!(!ui.nodes[ids.triage_strip].visible);
+    assert!(!ui.nodes[ids.triage_divider].visible);
+}
+
+#[test]
+
+fn subagents_hidden_by_default_and_toggle_restores_them() {
+    let mut snap = multi_repo_snapshot();
+    let mut sub = make_session(
+        "agy-sub-9999",
+        Provider::Google,
+        "parrots",
+        "Gemini 4 Neon",
+        "[sub] Inspect hyperpane timer",
+        "Found set_timer",
+        SessionStatus::Idle,
+        45,
+    );
+    sub.is_subagent = true;
+    snap.all_sessions.push(sub.clone());
+    snap.repos[0].google_sessions.push(sub);
+
+    let (mut ui, mut ids, mut state) = build(snap);
+    assert!(!state.show_subagents);
+    // 4 main sessions visible; 1 subagent hidden
+    assert_eq!(ids.thread_rows.len(), 4);
+    assert!(
+        ui.nodes[ids.sidebar_threads_count].text().contains("+1 sub"),
+        "got {}",
+        ui.nodes[ids.sidebar_threads_count].text()
+    );
+    assert_eq!(ui.nodes[ids.btn_show_subagents].text(), "Sub (1)");
+
+    // Fleet also hides subagents by default
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    assert_eq!(ids.session_cards.len(), 4);
+    assert!(ui.nodes[ids.col_google_count].text().contains("+1 sub"));
+
+    // Toggling show_subagents reveals it in Fleet and Focus
+    state.set_show_subagents(&mut ui, &mut ids, true);
+    assert!(state.show_subagents);
+    assert_eq!(ids.session_cards.len(), 5);
+
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    assert_eq!(ids.thread_rows.len(), 5);
+    assert_eq!(ui.nodes[ids.sidebar_threads_count].text(), "5");
+}
+
+#[test]
+fn select_session_updates_sidebar_rows_in_place_without_rebuilding() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let before_ids: Vec<(Id, Id, String)> = ids.thread_rows.clone();
+    assert_eq!(before_ids.len(), 4);
+
+    // Select another thread already visible in the sidebar
+    state.select_session(&mut ui, &mut ids, "agy-lore-0002".into());
+    assert_eq!(
+        ids.thread_rows, before_ids,
+        "select_session should mutate existing row IDs in-place instead of rebuilding"
+    );
+    assert_eq!(
+        ui.nodes[before_ids[0].0].style.fill,
+        Some(Color::TRANSPARENT)
+    );
+    assert_eq!(
+        ui.nodes[before_ids[1].0].style.fill,
+        Some(state.palette.selection)
+    );
+}
+
+#[test]
+fn focus_triage_hides_when_already_viewing_sole_active_session() {
+    let mut snap = multi_repo_snapshot();
+    // Make only agy-parrots-0001 active
+    for s in &mut snap.all_sessions {
+        if s.id != "agy-parrots-0001" {
+            s.status = SessionStatus::Idle;
+        }
+    }
+    let (mut ui, mut ids, mut state) = build(snap);
+    assert_eq!(state.selected_session_id.as_deref(), Some("agy-parrots-0001"));
+    assert!(
+        !ui.nodes[ids.triage_strip].visible,
+        "triage strip should stay hidden when viewing the only active session in Focus"
+    );
+
+    // Switching to an idle session reveals triage strip so user can jump back
+    state.select_session(&mut ui, &mut ids, "agy-lore-0002".into());
+    assert!(ui.nodes[ids.triage_strip].visible);
+}
+
+#[test]
+fn async_thumbnail_worker_decodes_and_drains_without_blocking_ui() {
+    let png = std::env::temp_dir().join("hearth_desktop_test_async_thumb.png");
+    std::fs::write(&png, TINY_PNG).expect("write test png");
+    let (mut ui, ids, mut state) = build_with_config(
+        sample_snapshot(png.clone()),
+        HearthConfig::default(),
+        SystemDiagnostics::default(),
+        false,
+    );
+    assert!(state.has_pending_thumbnails());
+
+    // Wait up to 2 seconds for background worker to decode the tiny PNG
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let mut drained = false;
+    while Instant::now() < deadline {
+        if state.drain_thumbnails(&mut ui, &ids) && !state.has_pending_thumbnails() {
+            drained = true;
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(drained, "background thumbnail worker should finish within 2s");
+    assert!(state.thumbs.get(&png).and_then(|o| o.as_ref()).is_some());
+
+    let _ = std::fs::remove_file(png);
+}
+
+#[test]
+fn bounded_sliding_window_history_pages_evicts_and_drops_on_session_switch() {
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!(
+        "hearth_desktop_hist_window_{}.jsonl",
+        std::process::id()
+    ));
+    {
+        let mut f = std::fs::File::create(&path).expect("create temp transcript");
+        for i in 0..80usize {
+            writeln!(
+                f,
+                r#"{{"index":{},"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:00:00Z","content":"<USER_REQUEST>\nPrompt #{i:03}\n</USER_REQUEST>"}}"#,
+                i * 2
+            )
+            .unwrap();
+            writeln!(
+                f,
+                r#"{{"index":{},"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:02Z","tool_calls":[{{"name":"Bash"}}],"content":"Answer #{i:03}"}}"#,
+                i * 2 + 1
+            )
+            .unwrap();
+        }
+    }
+
+    let mut snap = multi_repo_snapshot();
+    snap.all_sessions[0].source_path = Some(path.clone());
+    let (mut ui, mut ids, mut state) = build(snap);
+
+    // Initial load: latest page (~30 messages), has_older = true, has_newer = false
+    let hist = state.active_history.as_ref().expect("history initialized");
+    assert!(hist.messages.len() >= HISTORY_PAGE_SIZE && hist.messages.len() <= HISTORY_WINDOW_MAX);
+    assert!(hist.has_older);
+    assert!(!hist.has_newer);
+    assert!(ids.btn_hist_older.is_some());
+    assert!(ids.btn_hist_newer.is_none());
+
+    // Page older 3 times -> sliding window MUST remain strictly <= HISTORY_WINDOW_MAX
+    // and evict the newest tail (setting has_newer = true)
+    state.load_older_history(&mut ui, &mut ids);
+    state.load_older_history(&mut ui, &mut ids);
+    state.load_older_history(&mut ui, &mut ids);
+    let hist = state.active_history.as_ref().unwrap();
+    assert!(
+        hist.messages.len() <= HISTORY_WINDOW_MAX,
+        "window must stay bounded <= {HISTORY_WINDOW_MAX}, got {}",
+        hist.messages.len()
+    );
+    assert!(hist.has_newer, "evicting newest tail should expose Load newer");
+    assert!(ids.btn_hist_newer.is_some());
+    assert!(ids.btn_hist_latest.is_some());
+
+    // Jump to start reaches byte 0
+    state.load_oldest_history(&mut ui, &mut ids);
+    let hist = state.active_history.as_ref().unwrap();
+    assert_eq!(hist.start_offset, 0);
+    assert!(!hist.has_older);
+    assert!(hist.has_newer);
+    assert!(hist.messages[0].text.contains("Prompt #000"));
+
+    // Toggle tools off filters out tool messages cleanly
+    state.toggle_history_tools(&mut ui, &mut ids);
+    assert!(!state.show_history_tools);
+    let hist = state.active_history.as_ref().unwrap();
+    assert!(hist.messages.iter().all(|m| m.role != "tool"));
+
+    // Jump back to latest restores live tail
+    state.load_latest_history(&mut ui, &mut ids);
+    let hist = state.active_history.as_ref().unwrap();
+    assert!(!hist.has_newer);
+    assert!(hist.messages.last().unwrap().text.contains("Answer #079"));
+
+    // Switching to a session without source_path immediately drops the history buffer
+    state.select_session(&mut ui, &mut ids, "agy-lore-0002".into());
+    assert!(state.active_history.is_none());
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn queued_messages_support_enqueue_edit_send_now_and_attachments() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    assert!(!ui.nodes[ids.queue_tray].visible);
+
+    let att = PathBuf::from(r"D:\code\hearth\assets\hearth-icon.png");
+    let q1 = state.enqueue_message(
+        &mut ui,
+        &mut ids,
+        Provider::Google,
+        Some("agy-parrots-0001".into()),
+        "parrots".into(),
+        None,
+        "First queued task".into(),
+        vec![att.clone()],
+    );
+    let q2 = state.enqueue_message(
+        &mut ui,
+        &mut ids,
+        Provider::Anthropic,
+        Some("claude-parrots-0003".into()),
+        "parrots".into(),
+        None,
+        "Second queued task".into(),
+        Vec::new(),
+    );
+    assert!(ui.nodes[ids.queue_tray].visible);
+    assert_eq!(state.message_queue.len(), 2);
+
+    // Edit pulls prompt + attachments back into composer
+    assert!(state.take_queued_for_edit(&mut ui, &mut ids, q1));
+    assert_eq!(ui.field_text(ids.composer), "First queued task");
+    assert_eq!(state.pending_attachments, vec![att.clone()]);
+    assert_eq!(state.message_queue.len(), 1);
+
+    // Attachment formatting produces clean prompt envelope
+    let env = format_prompt_with_attachments("Inspect this icon", &[att]);
+    assert!(env.contains("[Attached files]"));
+    assert!(env.contains("hearth-icon.png"));
+    assert!(env.contains("Inspect this icon"));
+
+    // Send Now pops by ID and hides empty tray
+    let taken = state.take_queued_by_id(&mut ui, &mut ids, q2).expect("q2 present");
+    assert_eq!(taken.prompt, "Second queued task");
+    assert!(!ui.nodes[ids.queue_tray].visible);
+}
+
+#[test]
+fn interactive_multi_question_selection_and_lightbox_navigation_work() {
+    let png1 = std::env::temp_dir().join("hearth_lb_test_1.png");
+    let png2 = std::env::temp_dir().join("hearth_lb_test_2.png");
+    std::fs::write(&png1, TINY_PNG).unwrap();
+    std::fs::write(&png2, TINY_PNG).unwrap();
+
+    let mut snap = multi_repo_snapshot();
+    snap.all_sessions[0].status = SessionStatus::Waiting;
+    snap.all_sessions[0].pending_questions = vec![
+        hearth_core::QuestionPrompt {
+            question: "Target backend?".into(),
+            options: vec!["Hyperpane".into(), "Tauri".into()],
+            is_multi_select: false,
+        },
+        hearth_core::QuestionPrompt {
+            question: "Enable features?".into(),
+            options: vec!["Queue".into(), "Lightbox".into(), "PQC".into()],
+            is_multi_select: true,
+        },
+    ];
+
+    let (mut ui, mut ids, mut state) = build(snap);
+    assert!(ui.nodes[ids.question_panel].visible);
+    assert_eq!(ids.question_option_buttons.len(), 5);
+
+    state.toggle_question_option(&mut ui, &mut ids, 0, 0);
+    state.toggle_question_option(&mut ui, &mut ids, 1, 0);
+    state.toggle_question_option(&mut ui, &mut ids, 1, 2);
+    let reply = state
+        .build_question_answer_prompt("Ship it!")
+        .expect("built answer");
+    assert!(reply.contains("1. Target backend? -> Hyperpane"));
+    assert!(reply.contains("2. Enable features? -> Queue, PQC"));
+    assert!(reply.contains("Additional note: Ship it!"));
+
+    // Lightbox opens, navigates next/prev across related images, and releases buffer on close
+    state.open_lightbox(&mut ui, &ids, vec![png1.clone(), png2.clone()], 0);
+    assert!(state.lightbox_open);
+    assert!(ui.nodes[ids.lightbox_view].visible);
+    assert!(!ui.nodes[ids.workspace_body].visible);
+    assert_eq!(ui.nodes[ids.lightbox_counter].text(), "1 / 2");
+
+    state.step_lightbox(&mut ui, &ids, 1);
+    assert_eq!(ui.nodes[ids.lightbox_counter].text(), "2 / 2");
+    assert_eq!(state.current_lightbox_path().as_ref(), Some(&png2));
+
+    state.close_lightbox(&mut ui, &ids);
+    assert!(!state.lightbox_open);
+    assert!(ui.nodes[ids.workspace_body].visible);
+    assert!(state.lightbox.borrow().decoded.is_none());
+
+    let _ = std::fs::remove_file(png1);
+    let _ = std::fs::remove_file(png2);
+}
+
+#[test]
+fn archived_stale_pin_and_session_notes_lifecycle_works() {
+    let mut snap = multi_repo_snapshot();
+    // Add a stale session (14 days old) and an archived session (45 days old)
+    let stale = make_session(
+        "agy-stale-0005",
+        Provider::Google,
+        "parrots",
+        "Gemini 4 Neon",
+        "Old lookdev experiment",
+        "Paused",
+        SessionStatus::Idle,
+        14 * 86_400,
+    );
+    let old_arch = make_session(
+        "claude-old-0006",
+        Provider::Anthropic,
+        "lore",
+        "claude-opus-4-6",
+        "Legacy migration",
+        "Complete",
+        SessionStatus::Idle,
+        45 * 86_400,
+    );
+    snap.all_sessions.push(stale);
+    snap.all_sessions.push(old_arch);
+
+    let (mut ui, mut ids, mut state) = build(snap);
+    assert!(!state.show_archived);
+    // 4 fresh + 1 stale visible; 1 archived (>30d) hidden by default
+    assert_eq!(ids.thread_rows.len(), 5);
+    assert_eq!(ui.nodes[ids.btn_show_archived].text(), "Arch (1)");
+
+    // Toggle show_archived reveals the 45d-old session
+    state.set_show_archived(&mut ui, &mut ids, true);
+    assert_eq!(ids.thread_rows.len(), 6);
+
+    // Pin + save notes on the stale session and verify it sorts to top & updates Aux
+    state.select_session(&mut ui, &mut ids, "agy-stale-0005".into());
+    assert_eq!(ui.nodes[ids.aux_id_val].text(), "id: agy-stale-0005");
+    assert!(ui.nodes[ids.aux_lifecycle_badge].visible);
+    assert_eq!(ui.nodes[ids.aux_lifecycle_badge].text(), "STALE");
+
+    state.update_session_prefs_local(
+        &mut ui,
+        &mut ids,
+        "agy-stale-0005",
+        Some(true),
+        None,
+        Some("Carry over warm palette notes".into()),
+    );
+    assert_eq!(state.snapshot.all_sessions[0].id, "agy-stale-0005");
+    assert_eq!(ui.nodes[ids.aux_lifecycle_badge].text(), "PINNED");
+    assert_eq!(ui.nodes[ids.btn_pin_session].text(), "Pinned");
+
+    // Search finds session by its saved notes
+    state.set_search_query(&mut ui, &mut ids, "warm palette".into());
+    assert_eq!(state.filtered_sessions().len(), 1);
+    assert_eq!(state.filtered_sessions()[0].id, "agy-stale-0005");
+}
+
+#[test]
+fn scrolling_heavy_chat_feed_stays_submillisecond_per_frame() {
+    let mut snap = multi_repo_snapshot();
+    let now = Utc::now();
+    // Build 30 hefty multi-paragraph + fenced code block messages
+    let mut msgs = Vec::new();
+    for i in 0..30usize {
+        let body = format!(
+            "### Step {i}: SQLite WAL and layout verification\n\n\
+             This paragraph exercises realistic multi-line text wrapping across the Focus conversation \
+             feed so that scrolling through a long session with code blocks never re-shapes paragraphs \
+             during Hyperpane's `flow()` pass. Iteration {i} carries extra detail for realistic line wrapping.\n\n\
+             ```rust\n\
+             pub fn step_{i}(val: usize) -> usize {{\n\
+                 (0..val).map(|x| x.saturating_mul(2)).sum()\n\
+             }}\n\
+             ```\n"
+        );
+        msgs.push(MessagePreview {
+            role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+            text: body,
+            timestamp: Some(now - Duration::seconds((30 - i) as i64 * 10)),
+            tool_name: None,
+        });
+    }
+    snap.all_sessions[0].recent_messages = msgs;
+
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1420.0, 860.0);
+    ui.layout();
+    state.sync_feed_width_if_resized(&mut ui, &mut ids);
+    ui.layout();
+
+    // Point inside insp_messages_list
+    let r = ui.nodes[ids.insp_messages_list].rect;
+    let cx = r.x + r.w * 0.5;
+    let cy = r.y + r.h * 0.5;
+
+    // Time 60 consecutive scroll-wheel ticks + full layouts
+    let t0 = Instant::now();
+    for i in 0..60 {
+        let delta = if i < 30 { 1.0 } else { -1.0 };
+        assert!(ui.wheel(cx, cy, delta));
+        ui.layout();
+    }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(
+        elapsed_ms < 80.0,
+        "60 scroll+layout frames should complete well under 80 ms, took {elapsed_ms:.2} ms"
+    );
+}

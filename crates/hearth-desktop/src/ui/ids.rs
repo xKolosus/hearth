@@ -1,0 +1,404 @@
+//! UI state structs, view enums, and widget ID registry (`Ids`).
+
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Focus,
+    Fleet,
+    Gallery,
+    Claims,
+    Charts,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFilter {
+    Both,
+    Google,
+    Anthropic,
+}
+
+#[derive(Default)]
+pub struct ChartData {
+    pub repo_labels: Vec<String>,
+    pub repo_tokens: Vec<f64>,
+    pub repo_value_labels: Vec<String>,
+    pub repo_colors: Vec<Color>,
+    pub provider_labels: Vec<String>,
+    pub provider_counts: Vec<f64>,
+    pub provider_value_labels: Vec<String>,
+    pub provider_colors: Vec<Color>,
+    pub quota: Vec<QuotaBucket>,
+    pub now: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct QueuedMessage {
+    pub id: i64,
+    pub provider: Provider,
+    pub session_id: Option<String>,
+    pub repo: String,
+    pub cwd: Option<PathBuf>,
+    pub prompt: String,
+    pub attachments: Vec<PathBuf>,
+    #[allow(dead_code)]
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Default)]
+pub struct LightboxData {
+    pub images: Vec<PathBuf>,
+    pub index: usize,
+    pub decoded: Option<Rc<Image>>,
+    pub loading: bool,
+    pub req_id: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct LightboxResponse {
+    pub req_id: u64,
+    pub decoded: Option<DecodedThumb>,
+}
+
+#[derive(Debug)]
+pub(super) struct DecodedThumb {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HistoryLoadMode {
+    Latest,
+    Older(u64),
+    Newer(u64),
+    Oldest,
+}
+
+pub(super) struct HistoryRequest {
+    pub req_id: u64,
+    pub session_id: String,
+    pub path: PathBuf,
+    pub provider: Provider,
+    pub mode: HistoryLoadMode,
+    pub include_tools: bool,
+}
+
+pub(super) struct HistoryResponse {
+    pub req_id: u64,
+    pub session_id: String,
+    pub mode: HistoryLoadMode,
+    pub result: Result<HistoryPage, String>,
+}
+
+/// Strictly bounded sliding window of conversation history for ONLY the active session.
+/// Dropped immediately on session switch so memory never accumulates across visited sessions.
+pub struct SessionHistoryState {
+    pub session_id: String,
+    pub source_path: PathBuf,
+    pub provider: Provider,
+    pub file_len: u64,
+    pub messages: Vec<HistoryMessage>,
+    pub start_offset: u64,
+    pub end_offset: u64,
+    pub has_older: bool,
+    pub has_newer: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+pub struct Ids {
+    pub bar: TitleBar,
+    pub status_banner: Id,
+    pub btn_refresh: Id,
+    pub btn_quota_refresh: Id,
+
+    // Unified 42px Top Bar (Brand + Inline Tabs + Quiet Telemetry + Caption Controls)
+    pub nav_focus: Id,
+    pub nav_fleet: Id,
+    pub nav_gallery: Id,
+    pub nav_claims: Id,
+    pub nav_charts: Id,
+    pub nav_settings: Id,
+    pub nav_ind_focus: Id,
+    pub nav_ind_fleet: Id,
+    pub nav_ind_gallery: Id,
+    pub nav_ind_claims: Id,
+    pub nav_ind_charts: Id,
+    pub nav_ind_settings: Id,
+    pub pill_google: Id,
+    pub kpi_google_text: Id,
+    pub kpi_google_quota_bar: Id,
+    pub pill_anthropic: Id,
+    pub kpi_anthropic_text: Id,
+    pub kpi_anthropic_quota_bar: Id,
+    pub pill_coord: Id,
+    pub pill_coord_dot: Id,
+    pub kpi_coord_text: Id,
+    pub btn_toggle_aux: Id,
+
+    // Left Forged Aside Rail (264px)
+    pub search_input: Id,
+    pub btn_search_clear: Id,
+    pub btn_active_only: Id,
+    pub btn_show_subagents: Id,
+    pub btn_show_archived: Id,
+    pub filter_both: Id,
+    pub filter_google: Id,
+    pub filter_anthropic: Id,
+    pub sidebar_repos_count: Id,
+    pub repo_list: Id,
+    pub repo_buttons: Vec<(Id, Option<String>)>,
+    pub btn_toggle_other_repos: Id,
+    pub sidebar_threads_divider: Id,
+    pub sidebar_threads_section: Id,
+    pub sidebar_threads_count: Id,
+    pub sidebar_threads_list: Id,
+    pub thread_rows: Vec<(Id, Id, String)>,
+    pub aside_sub_strip: Id,
+    pub aside_agy_pip: Id,
+    pub aside_claude_pip: Id,
+    pub btn_aside_settings: Id,
+
+    // Shared Needs-Attention Triage Strip (Focus + Fleet)
+    pub triage_strip: Id,
+    pub triage_divider: Id,
+    pub triage_dot: Id,
+    pub triage_text: Id,
+    pub btn_jump_active: Id,
+
+    // Main view roots & full-detail image lightbox
+    pub workspace_body: Id,
+    pub lightbox_view: Id,
+    pub lightbox_title: Id,
+    pub lightbox_counter: Id,
+    pub lightbox_canvas: Id,
+    pub btn_lightbox_prev: Id,
+    pub btn_lightbox_next: Id,
+    pub btn_lightbox_open: Id,
+    pub btn_lightbox_close: Id,
+    pub view_focus: Id,
+    pub view_fleet: Id,
+    pub view_claims: Id,
+    pub view_gallery: Id,
+    pub view_charts: Id,
+    pub view_settings: Id,
+
+    // Focus View: Center Conversation Canvas & Composer
+    pub insp_brand_icon: Id,
+    pub insp_model: Id,
+    pub insp_repo_badge: Id,
+    pub insp_status_badge: Id,
+    /// The selected session's pull request ("#123 open"), hidden when it has none.
+    pub pr_header: PrHeader,
+    pub insp_meta: Id,
+    /// Opens the diff panel for the selected session.
+    pub btn_show_diff: Id,
+    pub btn_open_terminal: Id,
+    pub btn_header_new_google: Id,
+    pub btn_header_new_anthropic: Id,
+    pub insp_messages_list: Id,
+    pub btn_hist_older: Option<Id>,
+    pub btn_hist_oldest: Option<Id>,
+    pub btn_hist_newer: Option<Id>,
+    pub btn_hist_latest: Option<Id>,
+    pub btn_hist_toggle_tools: Option<Id>,
+    pub message_link_buttons: Vec<(Id, PathBuf)>,
+    pub message_copy_buttons: Vec<(Id, String)>,
+    pub image_preview_buttons: Vec<(Id, Vec<PathBuf>, usize)>,
+    pub live_run_strip: Id,
+    pub live_run_dots: Id,
+    pub live_run_label: Id,
+    pub live_run_preview: Id,
+    pub btn_stop_run: Id,
+    pub permission_bar: Id,
+    pub permission_label: Id,
+    pub btn_perm_approve: Id,
+    pub btn_perm_deny: Id,
+    pub question_panel: Id,
+    pub question_option_buttons: Vec<(Id, usize, usize)>,
+    pub btn_question_submit: Option<Id>,
+    pub queue_tray: Id,
+    pub queue_edit_buttons: Vec<(Id, i64)>,
+    pub queue_send_now_buttons: Vec<(Id, i64)>,
+    pub queue_remove_buttons: Vec<(Id, i64)>,
+    pub composer_attachments_row: Id,
+    pub attachment_remove_buttons: Vec<(Id, usize)>,
+    pub insp_target_icon: Id,
+    pub insp_target_label: Id,
+    pub run_picker_slot: Id,
+    pub composer: Id,
+    pub btn_attach: Id,
+    pub btn_perm_mode: Id,
+    pub btn_queue: Id,
+    pub btn_send: Id,
+    pub btn_handoff: Id,
+    pub btn_new_google: Id,
+    pub btn_new_anthropic: Id,
+
+    // Focus View: Collapsible Right Auxiliary Pane (276px)
+    pub aux_divider: Id,
+    pub aux_pane: Id,
+    pub aux_status_badge: Id,
+    pub aux_lifecycle_badge: Id,
+    pub aux_turn_val: Id,
+    pub aux_active_val: Id,
+    pub aux_turns_val: Id,
+    pub aux_updated_val: Id,
+    pub aux_id_val: Id,
+    pub btn_copy_session_id: Id,
+    pub btn_pin_session: Id,
+    pub btn_archive_session: Id,
+    pub aux_notes_field: Id,
+    pub btn_save_notes: Id,
+    pub aux_tokens_total: Id,
+    pub aux_token_bar: Id,
+    pub aux_tok_in: Id,
+    pub aux_tok_out: Id,
+    pub aux_tok_think: Id,
+    pub aux_tok_cache: Id,
+    pub aux_artifacts_count: Id,
+    pub aux_artifacts_grid: Id,
+    pub btn_aux_view_gallery: Id,
+    pub aux_lock_badge: Id,
+    pub aux_coord_body: Id,
+    pub btn_aux_open_claims: Id,
+
+    // Fleet View: Full-Height Dual-Provider Split Board
+    pub col_google: Id,
+    pub col_google_count: Id,
+    pub list_google: Id,
+    pub col_divider: Id,
+    pub col_anthropic: Id,
+    pub col_anthropic_count: Id,
+    pub list_anthropic: Id,
+    pub session_cards: Vec<(Id, String)>,
+
+    // Claims & Lock view
+    pub claims_overlap_banner: Id,
+    pub claims_overlap_text: Id,
+    pub claim_repo_field: Id,
+    pub claim_area_field: Id,
+    pub claim_provider_choice: Id,
+    pub claim_purpose_field: Id,
+    pub btn_add_claim: Id,
+    pub claims_count: Id,
+    pub claims_list: Id,
+    pub claim_release_buttons: Vec<(Id, String)>,
+    pub lock_status_badge: Id,
+    pub lock_detail_text: Id,
+    pub lock_repo_field: Id,
+    pub lock_cmd_field: Id,
+    pub btn_acquire_lock: Id,
+    pub btn_release_lock: Id,
+
+    // Gallery view
+    pub gallery_count: Id,
+    pub gallery_list: Id,
+    pub gallery_open_buttons: Vec<(Id, PathBuf)>,
+    // C3: separate canvas lists per owner so refresh_aux_pane never clears feed previews.
+    pub feed_thumb_canvases: Vec<(Id, PathBuf)>,
+    pub aux_thumb_canvases: Vec<(Id, PathBuf)>,
+    pub gallery_thumb_canvases: Vec<(Id, PathBuf)>,
+
+    // Charts view
+    pub chart_tokens_by_repo: Id,
+    pub chart_sessions_by_provider: Id,
+    pub quota_gauges_canvas: Id,
+    pub charts_token_summary: Id,
+
+    // Settings & Subscriptions view
+    pub set_config_path_label: Id,
+    pub btn_set_probe: Id,
+    pub btn_set_reset: Id,
+    pub btn_set_save: Id,
+    pub set_g_status_badge: Id,
+    pub set_g_mcp_badge: Id,
+    pub set_g_bin_info: Id,
+    pub set_g_dir_info: Id,
+    pub set_g_enabled: Id,
+    pub set_g_binary: Id,
+    pub set_g_model: Id,
+    pub set_g_effort: Id,
+    pub set_g_skip_perms: Id,
+    pub btn_set_g_test: Id,
+    pub btn_set_g_mcp: Id,
+    pub btn_set_g_login: Id,
+    pub set_a_status_badge: Id,
+    pub set_a_bin_info: Id,
+    pub set_a_dir_info: Id,
+    pub set_a_enabled: Id,
+    pub set_a_binary: Id,
+    pub set_a_model: Id,
+    pub set_a_effort: Id,
+    pub set_a_skip_perms: Id,
+    pub btn_set_a_verify: Id,
+    pub btn_set_a_login: Id,
+    pub set_code_roots: Id,
+    pub set_poll_choice: Id,
+    pub set_default_view_choice: Id,
+    pub set_max_sessions_choice: Id,
+    pub set_auto_quota: Id,
+    pub set_show_aux_default: Id,
+    pub set_terminal_choice: Id,
+    pub set_wezterm_path: Id,
+    pub set_wezterm_badge: Id,
+    pub set_state_dir_label: Id,
+    pub btn_set_open_state_dir: Id,
+}
+
+pub struct RelayUiState {
+    pub palette: Palette,
+    pub snapshot: WorkspaceSnapshot,
+    pub config: HearthConfig,
+    pub diagnostics: SystemDiagnostics,
+    pub diagnostics_loaded: bool,
+    pub view: ViewMode,
+    pub show_aux_pane: bool,
+    pub provider_filter: ProviderFilter,
+    pub selected_repo: Option<String>,
+    pub selected_session_id: Option<String>,
+    pub search_query: String,
+    pub active_only: bool,
+    pub show_subagents: bool,
+    pub show_archived: bool,
+    pub show_other_repos: bool,
+    /// Agent runs in flight, at most one per session.
+    pub runs: Runs,
+    /// Pull requests of the sessions on `hearth/` branches, by checkout.
+    pub pr_badges: PrBadges,
+    /// Latest live Anvil status + unread mail counts from `hearth serve`.
+    pub anvil_status: Option<hearth_core::serve::StatusView>,
+    pub toast: Option<String>,
+    pub chart_data: Rc<RefCell<ChartData>>,
+    pub insp_provider_state: Rc<Cell<Option<Provider>>>,
+    pub aux_token_state: Rc<RefCell<TokenUsage>>,
+    pub thumbs: HashMap<PathBuf, Option<Rc<Image>>>,
+    pub(super) thumbs_shared: Rc<RefCell<HashMap<PathBuf, Option<Rc<Image>>>>>,
+    pub(super) thumbs_pending: HashSet<PathBuf>,
+    pub(super) thumb_req_tx: Option<Sender<PathBuf>>,
+    pub(super) thumb_res_rx: Option<Receiver<(PathBuf, Option<DecodedThumb>)>>,
+    pub(super) thumb_sync_mode: bool,
+    pub show_history_tools: bool,
+    pub active_history: Option<SessionHistoryState>,
+    pub(super) history_req_seq: u64,
+    pub(super) history_pending_req: Option<u64>,
+    pub(super) history_req_tx: Option<Sender<HistoryRequest>>,
+    pub(super) history_res_rx: Option<Receiver<HistoryResponse>>,
+    pub live_anim_phase: Rc<Cell<f32>>,
+    pub pending_attachments: Vec<PathBuf>,
+    pub message_queue: VecDeque<QueuedMessage>,
+    pub(super) queue_seq: i64,
+    pub(super) notes_loaded_session_id: Option<String>,
+    pub question_selections: HashMap<usize, Vec<usize>>,
+    pub(super) question_session_id: Option<String>,
+    pub lightbox_open: bool,
+    pub lightbox: Rc<RefCell<LightboxData>>,
+    pub(super) lightbox_req_tx: Option<Sender<(u64, PathBuf)>>,
+    pub(super) lightbox_res_rx: Option<Receiver<LightboxResponse>>,
+    pub(super) snapshot_sig: u64,
+    pub(super) selected_sig: u64,
+    pub(super) threads_sig: u64,
+    pub(super) last_feed_w: f32,
+}
