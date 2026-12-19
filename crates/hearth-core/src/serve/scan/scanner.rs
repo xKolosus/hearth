@@ -4,7 +4,8 @@
 
 use super::board::ScanBoard;
 use super::lock_policy::{lock_state, LockState};
-use super::planner::{Planner, Step};
+use super::planner::{LiveRecheck, Planner, Step};
+use crate::claude::live::scan_live;
 use crate::db::HearthDb;
 use crate::model::WorkspaceSnapshot;
 use crate::os::{watch_folder, FolderChange, FolderWatch};
@@ -36,16 +37,28 @@ fn run(paths: HearthPaths, lock: Option<LockFile>, board: &ScanBoard) {
     let (tx, rx) = channel();
     let watches = watch_roots(&paths, &tx);
     let mut planner = Planner::new(Instant::now(), watches.len() == 2);
+    // Claude's live registry: which sessions have a running process, and whether it is in a turn.
+    let (live_tx, live_rx) = channel();
+    let _live_watch = watch_folder(&paths.claude_sessions_dir(), live_tx).ok();
+    let mut live = LiveRecheck::new();
     let mut scanner = Scanner::open(paths);
     loop {
         listen(&rx, &mut planner);
+        let changed = live_rx.try_iter().count() > 0;
+        if live.due(changed, Instant::now()) && scanner.sync_live() {
+            board.publish(Utc::now(), None);
+        }
         let step = planner.next(current_lock(lock.as_ref()), Instant::now(), || scanner.active());
         if step == Step::Wait {
             continue;
         }
         let now = Utc::now();
         match catch_unwind(AssertUnwindSafe(|| scanner.apply(&step, now))) {
-            Ok(true) => board.publish(now, None),
+            Ok(true) => {
+                // A session the scan just added may already have a live process.
+                scanner.sync_live();
+                board.publish(now, None);
+            }
             Ok(false) => {}
             Err(_) => board.publish(now, Some(format!("the scan for {step:?} failed; the last result stays"))),
         }
@@ -92,6 +105,14 @@ impl Scanner {
         let last = load_fast_snapshot(&paths);
         let repos = last.as_ref().map(repos_known_to).unwrap_or_default();
         Scanner { paths, db, last, repos }
+    }
+
+    /// Stores which sessions have a live Claude process; true when any session's live state changed.
+    fn sync_live(&mut self) -> bool {
+        let Some(db) = self.db.as_mut() else { return false };
+        let live: Vec<_> =
+            scan_live(&self.paths.claude_sessions_dir()).iter().map(|s| (s.session_id.clone(), s.state())).collect();
+        db.set_live_sessions(&live).is_ok_and(|n| n > 0)
     }
 
     fn active(&self) -> Vec<PathBuf> {

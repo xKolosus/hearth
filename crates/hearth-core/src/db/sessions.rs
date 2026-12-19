@@ -4,7 +4,7 @@ use super::{
 };
 use crate::ledger::{detect_overlaps, Ledger};
 use crate::model::{
-    GalleryImage, Provider, QuotaBucket, RepoGroup, SessionRecord, SessionStatus, TokenUsage,
+    GalleryImage, LiveState, LiveStatus, Provider, QuotaBucket, RepoGroup, SessionRecord, SessionStatus, TokenUsage,
     WorkspaceSnapshot,
 };
 use crate::paths::HearthPaths;
@@ -15,6 +15,11 @@ use std::path::PathBuf;
 
 /// The `sessions` upsert: each column the scanner refreshes, with the value it takes. The same list makes the SET
 /// and the WHERE, so a row is rewritten only when one of them really changed: an idle front end then writes nothing.
+/// When serve last read the live registry (`schema_meta`); live states older than [`LIVE_FRESH_SECS`] are ignored,
+/// so a serve that died leaves no session shown busy for good.
+const LIVE_CHECKED_KEY: &str = "live_checked_at";
+pub const LIVE_FRESH_SECS: i64 = 30;
+
 const SESSION_REFRESH: &[(&str, &str)] = &[
     ("provider", "excluded.provider"),
     ("model", "excluded.model"),
@@ -165,6 +170,53 @@ impl HearthDb {
             )
             .map_err(|e| format!("set_session_title: {e}"))?;
         Ok(())
+    }
+
+    /// Records which sessions have a live process and what it does (`live`: session id and state) and clears the
+    /// state of every other session. Only rows whose state really changed are written; returns how many were.
+    pub fn set_live_sessions(&mut self, live: &[(String, LiveState)]) -> Result<usize, String> {
+        let tx = self.conn.transaction().map_err(|e| format!("sqlite tx begin: {e}"))?;
+        let mut changed = 0;
+        {
+            let mut set = tx
+                .prepare("UPDATE sessions SET live_json = ?2 WHERE id = ?1 AND live_json IS NOT ?2")
+                .map_err(|e| format!("prepare live: {e}"))?;
+            for (id, state) in live {
+                let json = serde_json::to_string(state).map_err(|e| format!("live state: {e}"))?;
+                changed += set.execute(params![id, json]).map_err(|e| format!("set live {id}: {e}"))?;
+            }
+            let mut held = tx
+                .prepare("SELECT id FROM sessions WHERE live_json IS NOT NULL")
+                .map_err(|e| format!("query live: {e}"))?;
+            let gone: Vec<String> = held
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| format!("map live: {e}"))?
+                .flatten()
+                .filter(|id| !live.iter().any(|(l, _)| l == id))
+                .collect();
+            for id in gone {
+                changed += tx
+                    .execute("UPDATE sessions SET live_json = NULL WHERE id = ?1", params![id])
+                    .map_err(|e| format!("clear live {id}: {e}"))?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO schema_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![LIVE_CHECKED_KEY, Utc::now().to_rfc3339()],
+        )
+        .map_err(|e| format!("live checked: {e}"))?;
+        tx.commit().map_err(|e| format!("sqlite tx commit: {e}"))?;
+        Ok(changed)
+    }
+
+    /// When serve last read the live registry, if it ever did.
+    fn live_checked_at(&self) -> Option<DateTime<Utc>> {
+        let text: String = self
+            .conn
+            .query_row("SELECT value FROM schema_meta WHERE key = ?1", params![LIVE_CHECKED_KEY], |r| r.get(0))
+            .ok()?;
+        DateTime::parse_from_rfc3339(&text).ok().map(|t| t.with_timezone(&Utc))
     }
 
     /// Persists the freshly scanned workspace state into SQLite inside one fast atomic transaction,
@@ -346,6 +398,7 @@ impl HearthDb {
     /// cold startup (zero transcript parsing on startup!).
     pub fn load_fast_snapshot(&self, paths: &HearthPaths) -> Result<Option<WorkspaceSnapshot>, String> {
         let now = Utc::now();
+        let live_fresh = self.live_checked_at().is_some_and(|t| (now - t).num_seconds() < LIVE_FRESH_SECS);
         let mut all_sessions: Vec<SessionRecord> = Vec::new();
         {
             let mut stmt = self
@@ -355,9 +408,10 @@ impl HearthDb {
                             last_role, last_message, recent_messages_json, started_at, updated_at,
                             last_turn_secs, active_secs, turn_count, tokens_json, images_json,
                             source_path, source_len, source_mtime_ns, is_subagent, parent_session_id,
-                            last_meta_json, archived, pinned, notes, pending_questions_json, custom_title
+                            last_meta_json, archived, pinned, notes, pending_questions_json, custom_title,
+                            live_json
                      FROM sessions
-                     ORDER BY pinned DESC, updated_at DESC
+                     ORDER BY pinned DESC, (live_json IS NOT NULL) DESC, updated_at DESC
                      LIMIT 200",
                 )
                 .map_err(|e| format!("query sessions: {e}"))?;
@@ -365,7 +419,12 @@ impl HearthDb {
                 .query_map([], row_to_session_record)
                 .map_err(|e| format!("map sessions: {e}"))?;
             for mut s in rows.flatten() {
-                if s.status.is_active() {
+                if !live_fresh {
+                    s.live = None;
+                }
+                // A quiet transcript whose process says it is busy is in a long tool call, not idle.
+                let busy = s.live.as_ref().is_some_and(|l| l.status == LiveStatus::Busy);
+                if s.status.is_active() && !busy {
                     let age_secs = s
                         .updated_at
                         .map(|t| (now - t).num_seconds().max(0))

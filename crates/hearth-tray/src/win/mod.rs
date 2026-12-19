@@ -13,6 +13,7 @@ use crate::feed::Feed;
 use crate::follow;
 use crate::menu_model::MenuAction;
 use crate::notices::{self, Balloon, NoticeTracker};
+use crate::trace;
 use crate::tray_state::IconState;
 use crate::view::TrayView;
 use hearth_core::serve::Client;
@@ -30,7 +31,7 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
     let icons = TrayIcons::new(ffi::small_icon_size())?;
     let startup_enabled = startup::is_enabled();
     let start = TrayView::starting(startup_enabled);
-    let mut menu = MenuView::new();
+    let mut menu = MenuView::new(ffi::small_icon_size());
     menu.apply(&start.menu)?;
     // The menu opens on a right click; a left click opens Hearth itself, as Windows tray icons usually do.
     let tray = TrayIconBuilder::new()
@@ -60,7 +61,7 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
         icon: start.icon,
         tooltip: start.tooltip,
         tracker: NoticeTracker::default(),
-        launcher: Launcher::default(),
+        launcher: Launcher::new(paths.hearth_state_dir.clone()),
         startup_enabled,
         feed: None,
         paths,
@@ -138,7 +139,9 @@ impl App {
     }
 
     fn on_menu(&mut self, id: &MenuId) -> Flow {
-        match self.menu.action_for(id).cloned() {
+        let action = self.menu.action_for(id).cloned();
+        trace::log(|| format!("click: menu {action:?}"));
+        match action {
             Some(MenuAction::Quit) => Flow::Quit,
             Some(MenuAction::OpenHearth) => {
                 self.open(None);
@@ -149,9 +152,9 @@ impl App {
                 Flow::Continue
             }
             Some(MenuAction::NewSession) => {
-                if let Err(why) = self.launcher.open_compose() {
-                    self.notify(&Balloon { title: "Hearth could not open".into(), body: why });
-                }
+                trace::log(|| "click: new session".into());
+                let opened = self.launcher.open_compose();
+                self.opened(opened);
                 Flow::Continue
             }
             Some(MenuAction::ToggleStartup) => {
@@ -212,9 +215,15 @@ impl App {
     }
 
     fn open(&mut self, session: Option<&str>) {
-        match self.launcher.open_hearth(session) {
-            Ok(Opened::Focused | Opened::Started | Opened::Starting) => {}
-            Err(why) => self.notify(&Balloon { title: "Hearth could not open".into(), body: why }),
+        trace::log(|| format!("click: open {}", session.unwrap_or("Hearth")));
+        let opened = self.launcher.open_hearth(session);
+        self.opened(opened);
+    }
+
+    fn opened(&self, opened: Result<Opened, String>) {
+        trace::log(|| format!("result: {opened:?}"));
+        if let Err(why) = opened {
+            self.notify(&Balloon { title: "Hearth could not open".into(), body: why });
         }
     }
 

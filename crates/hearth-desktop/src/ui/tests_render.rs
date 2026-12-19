@@ -2,6 +2,7 @@ use super::*;
 use super::tests_fixtures::*;
 use crate::logos::draw_google_g;
 use chrono::Duration;
+use hearth_core::format_quota_summary;
 use hyperpane::skia::render_offscreen;
 
 #[test]

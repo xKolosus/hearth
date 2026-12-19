@@ -8,14 +8,17 @@ use crate::model::{
     extract_png_paths, hide_console_window, truncate_clean, LedgerRun, Provider, SessionRecord,
     SessionStatus,
 };
+use crate::os::process_started_filetime;
+use crate::paths::HearthPaths;
 use crate::run_control::{RunControl, RunOutcome};
 use crate::run_mode::RunMode;
+use crate::session_guard::{self, SessionLock};
 use crate::stderr_tail::{drain_tail, STDERR_TAIL_BYTES};
 use chrono::Utc;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 use stream::StreamAccumulator;
 
@@ -217,21 +220,107 @@ pub fn execute_run(
     execute_run_with_control(req, ledger, events, &RunControl::new()).map(|result| result.run)
 }
 
+/// What a run does when its session is open in another process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenOpen {
+    /// Queue the prompt in the session's inbox (Claude, agy), else refuse: a person's send.
+    Queue,
+    /// Refuse only: a woken turn, whose mail is still in the inbox.
+    Refuse,
+}
+
 /// [`execute_run`] that `control` can stop from another thread; a stopped run ends with
-/// [`RunOutcome::StoppedByUser`].
+/// [`RunOutcome::StoppedByUser`]. A session open in another process is not resumed (see [`WhenOpen::Queue`]).
 pub fn execute_run_with_control(
     req: RunRequest,
     ledger: &Ledger,
     events: Option<Sender<RunEvent>>,
     control: &RunControl,
 ) -> Result<RunResult, String> {
-    let result = run_to_end(req, ledger, events.clone(), control);
+    execute_run_guarded(req, ledger, events, control, WhenOpen::Queue)
+}
+
+/// [`execute_run_with_control`], saying what to do when the session is open in another process: resuming it
+/// would start a second copy writing the same transcript and worktree (`session_guard`).
+pub fn execute_run_guarded(
+    req: RunRequest,
+    ledger: &Ledger,
+    events: Option<Sender<RunEvent>>,
+    control: &RunControl,
+    when_open: WhenOpen,
+) -> Result<RunResult, String> {
+    guarded(req, ledger.paths(), events, when_open, |req, events| run_to_end(req, ledger, events, control))
+}
+
+/// The guard around a run, whatever runs it: the session is claimed first (or the run refused), and the claim
+/// travels with the run's events (see [`relay`]).
+fn guarded(
+    req: RunRequest,
+    paths: &HearthPaths,
+    events: Option<Sender<RunEvent>>,
+    when_open: WhenOpen,
+    run: impl FnOnce(RunRequest, Option<Sender<RunEvent>>) -> Result<RunResult, String>,
+) -> Result<RunResult, String> {
+    let claim = match claim_session(&req, paths, when_open) {
+        Ok(claim) => claim,
+        Err(msg) => {
+            send(&events, RunEvent::Failed(msg.clone()));
+            return Err(msg);
+        }
+    };
+    let (tx, rx) = channel();
+    let state_dir = paths.hearth_state_dir.clone();
+    let relaying = std::thread::spawn(move || relay(rx, events, claim, &state_dir));
+    let result = run(req, Some(tx.clone()));
     // Every way a run can end sends one last event, so a front end never shows it running for ever.
     if let Err(msg) = &result {
         let friendly = classify_run_error(msg, None).unwrap_or_else(|| msg.clone());
-        send(&events, RunEvent::Failed(friendly));
+        let _ = tx.send(RunEvent::Failed(friendly));
     }
+    drop(tx);
+    // The claim is gone once the relay ends, before this returns.
+    let _ = relaying.join();
     result
+}
+
+/// Passes a run's events on, holding its session's claim: taken when a new session's id first appears, and let go
+/// just before the run's last event is passed on, so a follow-up sent on that event finds the session free.
+fn relay(
+    rx: Receiver<RunEvent>,
+    out: Option<Sender<RunEvent>>,
+    mut claim: Option<SessionLock>,
+    state_dir: &Path,
+) {
+    let pid = std::process::id();
+    let me = (pid, process_started_filetime(pid));
+    for event in rx {
+        match &event {
+            RunEvent::SessionKnown(sid) if claim.is_none() && validate_session_id(sid).is_ok() => {
+                // Only our own child knows a brand-new session, so Hearth's lock is all there is to take (the
+                // registry or agy's log would name that child).
+                claim = session_guard::try_lock(state_dir, sid, me).ok();
+            }
+            RunEvent::Finished { .. } | RunEvent::Failed(_) => claim = None,
+            _ => {}
+        }
+        send(&out, event);
+    }
+}
+
+/// Claims a resumed session for this run; a new session is claimed by [`relay`] once its id is known. A session
+/// open elsewhere gets the prompt in its inbox when `when_open` allows and its agent reads mail, and the run is
+/// refused either way.
+fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: WhenOpen) -> Result<Option<SessionLock>, String> {
+    let Some(sid) = req.session_id.as_deref().filter(|s| !s.trim().is_empty()) else { return Ok(None) };
+    validate_session_id(sid)?;
+    match session_guard::claim(paths, req.provider, sid) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(busy) => {
+            let queued = when_open == WhenOpen::Queue
+                && session_guard::deliver_to_inbox(paths, req.provider, sid, &req.repo, &req.prompt);
+            Err(busy.message(queued))
+        }
+    }
 }
 
 /// Classifies raw provider CLI errors (stderr / stdout error text) into a crisp,
@@ -436,6 +525,9 @@ fn run_to_end(
 /// Open an interactive terminal session for a given provider & session ID (Windows PowerShell / WezTerm).
 pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String> {
     validate_session_id(&session.id)?;
+    // A second interactive copy of an open session forks it as surely as a headless resume.
+    session_guard::check_open(&HearthPaths::discover(), session.provider, &session.id)
+        .map_err(|busy| busy.not_opened())?;
     let (bin, resume_flag) = match session.provider {
         Provider::Google => {
             let b = crate::config::resolve_binary("agy")

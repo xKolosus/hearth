@@ -5,8 +5,10 @@ use crate::feed::Observation;
 use crate::tray_state::{Activity, SessionView};
 use hearth_core::truncate_clean;
 
-/// Session rows per section; the rest are counted in a "+N more" line.
-pub const MAX_ROWS: usize = 8;
+/// Session rows per section (needs you, running, waiting); the rest are one "+N more in Hearth" row.
+pub const MAX_NEEDS_YOU: usize = 8;
+pub const MAX_RUNNING: usize = 6;
+pub const MAX_WAITING: usize = 5;
 /// Longest menu text, so the menu stays narrow.
 const LABEL_CHARS: usize = 72;
 /// Menu row ids are "<prefix><row>": rows are reused across menu changes (see `win::menu_view`), so an id names a
@@ -27,11 +29,22 @@ pub enum MenuAction {
     Quit,
 }
 
+/// The status dot drawn beside a session row (`icon_art::dot`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Dot {
+    /// Needs you.
+    Ember,
+    /// Running.
+    Green,
+    /// Open and waiting for a prompt.
+    Steel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuEntry {
     /// A section title, greyed.
     Heading(String),
-    Item { label: String, action: MenuAction },
+    Item { label: String, action: MenuAction, dot: Option<Dot> },
     /// A line of information, greyed.
     Note(String),
     Separator,
@@ -47,7 +60,7 @@ impl MenuEntry {
     }
 
     fn item(text: &str, action: MenuAction) -> MenuEntry {
-        MenuEntry::Item { label: menu_text(text), action }
+        MenuEntry::Item { label: menu_text(text), action, dot: None }
     }
 
     /// The row's text; `None` for a separator.
@@ -64,28 +77,46 @@ impl MenuEntry {
             _ => None,
         }
     }
+
+    pub fn dot(&self) -> Option<Dot> {
+        match self {
+            MenuEntry::Item { dot, .. } => *dot,
+            _ => None,
+        }
+    }
 }
 
-/// The menu while serve answers: who needs Cosmin, what is live, Anvil, mail, then the fixed actions.
+/// One section of session rows.
+struct Section<'a> {
+    title: &'static str,
+    cap: usize,
+    dot: Dot,
+    sessions: Vec<&'a SessionView>,
+}
+
+/// The menu while serve answers: who needs Cosmin, what runs, what waits open, then quota, Anvil and mail, then the
+/// fixed actions.
 pub fn live_menu(obs: &Observation, startup_enabled: bool) -> Vec<MenuEntry> {
-    let needs = newest_first(obs.sessions.iter().filter(|s| s.needs_you()));
-    let working = newest_first(obs.sessions.iter().filter(|s| s.is_working()));
+    let sections = [
+        Section { title: "Needs you", cap: MAX_NEEDS_YOU, dot: Dot::Ember, sessions: newest_first(obs, SessionView::needs_you) },
+        Section { title: "Running", cap: MAX_RUNNING, dot: Dot::Green, sessions: newest_first(obs, SessionView::is_working) },
+        Section { title: "Waiting", cap: MAX_WAITING, dot: Dot::Steel, sessions: newest_first(obs, SessionView::is_open) },
+    ];
+    // Provider tags only when the rows come from more than one provider.
+    let mut providers = sections.iter().flat_map(|s| s.sessions.iter().map(|v| v.provider));
+    let first = providers.next();
+    let tagged = providers.any(|p| Some(p) != first);
     let mut out = Vec::new();
-    if !needs.is_empty() {
-        out.push(MenuEntry::heading(&format!("Needs you ({})", needs.len())));
-        session_rows(&mut out, &needs, |s| match s.activity {
-            Activity::NeedsYou(ask) => format!("{} ({})", s.label(), ask.word()),
-            _ => s.label(),
-        });
+    for section in &sections {
+        session_rows(&mut out, section, tagged);
     }
-    if !working.is_empty() {
-        out.push(MenuEntry::heading(&format!("Live ({})", working.len())));
-        session_rows(&mut out, &working, SessionView::label);
-    }
-    if needs.is_empty() && working.is_empty() {
-        out.push(MenuEntry::note("No session is live"));
+    if out.is_empty() {
+        out.push(MenuEntry::note("No session is open"));
     }
     out.push(MenuEntry::Separator);
+    for line in &obs.quota {
+        out.push(MenuEntry::note(line));
+    }
     out.push(MenuEntry::note(&obs.anvil.label()));
     if obs.unread_mail > 0 {
         out.push(MenuEntry::note(&format!("{} unread mail", obs.unread_mail)));
@@ -114,18 +145,31 @@ fn push_actions(out: &mut Vec<MenuEntry>, startup_enabled: bool) {
     out.push(MenuEntry::item("Quit tray", MenuAction::Quit));
 }
 
-fn newest_first<'a>(sessions: impl Iterator<Item = &'a SessionView>) -> Vec<&'a SessionView> {
-    let mut v: Vec<&SessionView> = sessions.collect();
+fn newest_first(obs: &Observation, keep: impl Fn(&SessionView) -> bool) -> Vec<&SessionView> {
+    let mut v: Vec<&SessionView> = obs.sessions.iter().filter(|s| keep(s)).collect();
     v.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     v
 }
 
-fn session_rows(out: &mut Vec<MenuEntry>, sessions: &[&SessionView], label: impl Fn(&SessionView) -> String) {
-    for s in sessions.iter().take(MAX_ROWS) {
-        out.push(MenuEntry::item(&label(s), MenuAction::OpenSession(s.id.clone())));
+fn session_rows(out: &mut Vec<MenuEntry>, section: &Section<'_>, tagged: bool) {
+    if section.sessions.is_empty() {
+        return;
     }
-    if sessions.len() > MAX_ROWS {
-        out.push(MenuEntry::note(&format!("+{} more in Hearth", sessions.len() - MAX_ROWS)));
+    out.push(MenuEntry::heading(&format!("{} ({})", section.title, section.sessions.len())));
+    for s in section.sessions.iter().take(section.cap) {
+        let label = match s.activity {
+            Activity::NeedsYou(ask) => format!("{} ({})", s.label(tagged), ask.word()),
+            _ => s.label(tagged),
+        };
+        out.push(MenuEntry::Item {
+            label: menu_text(&label),
+            action: MenuAction::OpenSession(s.id.clone()),
+            dot: Some(section.dot),
+        });
+    }
+    if section.sessions.len() > section.cap {
+        let more = format!("+{} more in Hearth", section.sessions.len() - section.cap);
+        out.push(MenuEntry::item(&more, MenuAction::OpenHearth));
     }
 }
 
@@ -149,9 +193,10 @@ mod tests {
     use crate::tray_state::tests::view;
     use crate::tray_state::Ask;
     use chrono::{Duration, Utc};
+    use hearth_core::Provider;
 
     fn obs(sessions: Vec<SessionView>) -> Observation {
-        Observation { sessions, anvil: AnvilLine::default(), unread_mail: 0 }
+        Observation { sessions, anvil: AnvilLine::default(), unread_mail: 0, quota: Vec::new() }
     }
 
     fn labels(menu: &[MenuEntry]) -> Vec<String> {
@@ -159,22 +204,28 @@ mod tests {
     }
 
     #[test]
-    fn sessions_needing_you_come_first_then_live_ones_then_anvil_and_the_actions() {
-        let mut mail = obs(vec![
+    fn the_menu_runs_needs_you_running_waiting_then_quota_anvil_mail_and_the_actions() {
+        let mut o = obs(vec![
             view("i", Activity::Idle),
             view("w", Activity::Working),
+            view("o", Activity::Open),
+            view("f", Activity::Failed),
             view("n", Activity::NeedsYou(Ask::Permission)),
         ]);
-        mail.unread_mail = 2;
-        let menu = live_menu(&mail, false);
+        o.unread_mail = 2;
+        o.quota = vec!["CLAUDE quota: 5h 40% (2h) · Wk 70%".into()];
+        let menu = live_menu(&o, false);
         assert_eq!(
             labels(&menu),
             vec![
                 "Needs you (1)",
-                "[AGY] hearth · title of n (permission)",
-                "Live (1)",
-                "[AGY] hearth · title of w",
+                "hearth · title of n (permission)",
+                "Running (1)",
+                "hearth · title of w",
+                "Waiting (1)",
+                "hearth · title of o",
                 "---",
+                "CLAUDE quota: 5h 40% (2h) · Wk 70%",
                 "Anvil: idle",
                 "2 unread mail",
                 "---",
@@ -186,14 +237,18 @@ mod tests {
         );
         assert_eq!(menu[1].action(), Some(&MenuAction::OpenSession("n".into())));
         assert_eq!(menu[3].action(), Some(&MenuAction::OpenSession("w".into())));
+        assert_eq!(menu[5].action(), Some(&MenuAction::OpenSession("o".into())));
+        let dots: Vec<Option<Dot>> = menu.iter().take(6).map(MenuEntry::dot).collect();
+        assert_eq!(dots, vec![None, Some(Dot::Ember), None, Some(Dot::Green), None, Some(Dot::Steel)]);
         assert_eq!(menu[0].action(), None);
         assert_eq!(menu.last().and_then(MenuEntry::action), Some(&MenuAction::Quit));
+        assert!(menu.iter().skip(6).all(|e| e.dot().is_none()), "only session rows carry a dot");
     }
 
     #[test]
     fn a_quiet_machine_says_so() {
         let menu = live_menu(&obs(vec![view("i", Activity::Idle)]), false);
-        assert_eq!(labels(&menu)[0], "No session is live");
+        assert_eq!(labels(&menu)[0], "No session is open");
         assert_eq!(labels(&offline_menu("hearth serve is not running", false)), vec![
             "hearth serve is not running",
             "Start Hearth daemon",
@@ -239,31 +294,48 @@ mod tests {
     }
 
     #[test]
-    fn session_rows_carry_their_provider_tag() {
+    fn provider_tags_show_only_when_the_rows_mix_providers() {
         let mut c = view("c", Activity::Working);
-        c.provider = hearth_core::Provider::Anthropic;
-        let mut g = view("g", Activity::Working);
-        g.provider = hearth_core::Provider::Groq;
-        g.updated_at = c.updated_at.map(|t| t - Duration::seconds(1));
-        let menu = live_menu(&obs(vec![c, g]), false);
+        c.provider = Provider::Anthropic;
+        let mut g = view("g", Activity::Open);
+        g.provider = Provider::Groq;
+        let menu = live_menu(&obs(vec![c.clone(), g]), false);
         assert_eq!(menu[1].label(), Some("[CLAUDE] hearth · title of c"));
-        assert_eq!(menu[2].label(), Some("[GROQ] hearth · title of g"));
+        assert_eq!(menu[3].label(), Some("[GROQ] hearth · title of g"));
+        let mut c2 = view("c2", Activity::Open);
+        c2.provider = Provider::Anthropic;
+        let menu = live_menu(&obs(vec![c, c2]), false);
+        assert_eq!(menu[1].label(), Some("hearth · title of c"));
     }
 
     #[test]
-    fn long_sections_are_capped_newest_first() {
+    fn sections_are_capped_newest_first_and_the_rest_opens_hearth() {
         let now = Utc::now();
-        let sessions: Vec<SessionView> = (0..MAX_ROWS + 2)
-            .map(|i| {
-                let mut v = view(&format!("w{i}"), Activity::Working);
-                v.updated_at = Some(now - Duration::seconds(i as i64));
-                v
-            })
-            .collect();
+        let many = |activity, n: usize| -> Vec<SessionView> {
+            (0..n)
+                .map(|i| {
+                    let mut v = view(&format!("{activity:?}{i}"), activity);
+                    v.updated_at = Some(now - Duration::seconds(i as i64));
+                    v
+                })
+                .collect()
+        };
+        let mut sessions = many(Activity::NeedsYou(Ask::Question), MAX_NEEDS_YOU + 1);
+        sessions.extend(many(Activity::Working, MAX_RUNNING + 2));
+        sessions.extend(many(Activity::Open, MAX_WAITING + 3));
         let menu = live_menu(&obs(sessions), false);
-        assert_eq!(menu[0], MenuEntry::Heading(format!("Live ({})", MAX_ROWS + 2)));
-        assert_eq!(menu[1].action(), Some(&MenuAction::OpenSession("w0".into())));
-        assert_eq!(menu[MAX_ROWS + 1], MenuEntry::Note("+2 more in Hearth".into()));
+        let rows = |dot| menu.iter().filter(|e| e.dot() == Some(dot)).count();
+        assert_eq!((rows(Dot::Ember), rows(Dot::Green), rows(Dot::Steel)), (MAX_NEEDS_YOU, MAX_RUNNING, MAX_WAITING));
+        let mores: Vec<MenuEntry> =
+            menu.iter().filter(|e| e.label().is_some_and(|l| l.contains("more in"))).cloned().collect();
+        assert_eq!(labels(&mores), vec![
+            "+1 more in Hearth",
+            "+2 more in Hearth",
+            "+3 more in Hearth",
+        ]);
+        assert!(mores.iter().all(|e| e.action() == Some(&MenuAction::OpenHearth)));
+        assert_eq!(menu[0], MenuEntry::Heading(format!("Needs you ({})", MAX_NEEDS_YOU + 1)));
+        assert_eq!(menu[1].action(), Some(&MenuAction::OpenSession(format!("{:?}0", Activity::NeedsYou(Ask::Question)))));
     }
 
     #[test]

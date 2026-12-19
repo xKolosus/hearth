@@ -208,36 +208,6 @@ pub fn format_quota_compact(buckets: &[QuotaBucket]) -> String {
     parts.join(" · ")
 }
 
-#[allow(dead_code)]
-pub fn format_quota_summary(buckets: &[QuotaBucket], now: DateTime<Utc>) -> String {
-    if buckets.is_empty() {
-        return "Quota: click Quota to refresh".to_string();
-    }
-    let find = |needle: &str| {
-        buckets.iter().find(|b| {
-            b.window.eq_ignore_ascii_case(needle)
-                || b.id.to_ascii_lowercase().contains(needle)
-                || b.name.to_ascii_lowercase().contains(needle)
-        })
-    };
-    let mut parts = Vec::new();
-    if let Some(b5) = find("5h") {
-        let pct = (b5.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-        let reset = format_until(b5.reset_time, now);
-        parts.push(format!("5h {pct}% ({reset})"));
-    }
-    if let Some(bw) = find("weekly") {
-        let pct = (bw.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-        parts.push(format!("Wk {pct}%"));
-    }
-    if parts.is_empty() {
-        if let Some(first) = buckets.first() {
-            let pct = (first.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-            return format!("{} {pct}%", first.window);
-        }
-    }
-    parts.join(" · ")
-}
 
 /// Identifies noisy ephemeral / scratch folders that belong under the collapsible
 /// "Show Scratch / Other" toggle in the repo sidebar.

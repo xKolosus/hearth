@@ -352,6 +352,7 @@ pub fn parse_hearth_native_jsonl(
         notes: String::new(),
         parent_session_id: None,
         custom_title: None,
+        live: None,
     })
 }
 

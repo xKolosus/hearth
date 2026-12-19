@@ -16,6 +16,30 @@ const ACTIVE_RECHECK: Duration = Duration::from_secs(10);
 /// Without folder notifications (a watch failed), a full walk this often while the lock is free.
 const FALLBACK_WALK: Duration = Duration::from_secs(60);
 
+/// Claude's live registry is read again this often even without a notification: a crashed process changes no file.
+const LIVE_RECHECK: Duration = Duration::from_secs(10);
+
+/// When to read Claude's live registry (`~/.claude/sessions`): when its folder changed, and every [`LIVE_RECHECK`].
+#[derive(Debug, Default)]
+pub struct LiveRecheck {
+    last: Option<Instant>,
+}
+
+impl LiveRecheck {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// True when the registry should be read now; `changed`: its folder sent a notification.
+    pub fn due(&mut self, changed: bool, now: Instant) -> bool {
+        let due = changed || self.last.is_none_or(|t| now.duration_since(t) >= LIVE_RECHECK);
+        if due {
+            self.last = Some(now);
+        }
+        due
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     Wait,
@@ -112,6 +136,17 @@ mod tests {
 
     fn files(paths: &[&str]) -> FolderChange {
         FolderChange::Paths(paths.iter().map(|n| p(n)).collect())
+    }
+
+    #[test]
+    fn the_live_registry_is_read_at_once_on_a_change_and_every_ten_seconds_otherwise() {
+        let t0 = Instant::now();
+        let mut live = LiveRecheck::new();
+        assert!(live.due(false, t0), "the first look");
+        assert!(!live.due(false, t0 + Duration::from_secs(9)));
+        assert!(live.due(true, t0 + Duration::from_secs(9)), "a change is read at once");
+        assert!(!live.due(false, t0 + Duration::from_secs(18)));
+        assert!(live.due(false, t0 + Duration::from_secs(19)));
     }
 
     #[test]

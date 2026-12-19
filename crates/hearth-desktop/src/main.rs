@@ -30,7 +30,7 @@ mod theme;
 mod ui;
 
 use crate::command_dispatch::{confirm_prompt, Typed};
-use crate::controller::{HearthApp, TICK_MS, TIMER_THUMBS, TIMER_TICK};
+use crate::controller::{HearthApp, TICK_MS, TIMER_REMOTE, TIMER_THUMBS, TIMER_TICK};
 use crate::diff_key::ACTION_SHOW_DIFF;
 use crate::palette::Outcome;
 use crate::palette_key::ACTION_PALETTE;
@@ -45,6 +45,7 @@ use crate::ui::{
     ACTION_VIEW_CHARTS, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS,
     ACTION_VIEW_GALLERY, ACTION_VIEW_SETTINGS,
 };
+use hearth_core::desktop_request::{self, DesktopRequest};
 use hearth_core::keymap;
 use hearth_core::{
     launch_provider_login, HearthConfig, HearthDb, HearthPaths, Ledger, Provider,
@@ -52,6 +53,21 @@ use hearth_core::{
 use hyperpane::platform::{self, App, Ctx, FrameStats, Options, TitleBar};
 use hyperpane::widgets::{Key, Mods, Ui, UiEvent};
 use std::sync::mpsc;
+
+impl HearthApp {
+    /// Carries out what the tray asked for (`hearth_core::desktop_request`): a session to show, or the composer.
+    fn take_desktop_request(&mut self, ui: &mut Ui) {
+        let state_dir = &self.base_paths.hearth_state_dir;
+        match desktop_request::take(state_dir, chrono::Utc::now()) {
+            Some(DesktopRequest::OpenSession(sid)) => self.state.open_session_in_focus(ui, &mut self.ids, sid),
+            Some(DesktopRequest::Compose) => {
+                self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
+                ui.focus(Some(self.ids.composer), false);
+            }
+            None => {}
+        }
+    }
+}
 
 impl App for HearthApp {
     fn key(&mut self, ui: &mut Ui, key: Key, mods: Mods, ctx: &Ctx) -> bool {
@@ -149,6 +165,8 @@ impl App for HearthApp {
         if !self.timers_started {
             self.timers_started = true;
             ctx.set_timer(TIMER_TICK, TICK_MS);
+            // A tray click that came while this window was still starting.
+            self.take_desktop_request(ui);
             // Handoffs read the cached Lore status, so probe it once off the UI thread.
             self.spawn_lore_probe();
             // P1: defer startup quota CLI probe until the first frame is already painted on screen.
@@ -177,6 +195,10 @@ impl App for HearthApp {
                 self.state.tick_live_animation(ui, &self.ids);
             }
             self.sync_thumb_timer(ctx);
+            return;
+        }
+        if id == TIMER_REMOTE {
+            self.take_desktop_request(ui);
             return;
         }
         if id != TIMER_TICK {

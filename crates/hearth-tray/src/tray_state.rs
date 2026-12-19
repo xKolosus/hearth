@@ -2,13 +2,16 @@
 //! builds the views from serve's stored snapshot; `view`, `menu_model` and `notices` read them.
 
 use chrono::{DateTime, Duration, Utc};
-use hearth_core::{truncate_clean, Provider, SessionRecord, SessionStatus, WorkspaceSnapshot};
+use hearth_core::{truncate_clean, LiveStatus, Provider, SessionRecord, SessionStatus, WorkspaceSnapshot};
 
 /// A question left this long ago no longer counts as waiting on Cosmin. The desktop still lists it; the tray stops
 /// counting it, so one abandoned ask cannot keep the badge lit for good.
 pub const STALE_ASK_HOURS: i64 = 24;
 /// Session titles are clipped to this many characters in menu rows and notices.
 const TITLE_CHARS: usize = 48;
+/// An idle session with no live process, quiet this long, is not tracked at all: no row shows it and no notice
+/// can come from it, so the tray builds no view for it.
+const FORGET_IDLE_MINUTES: i64 = 30;
 
 /// What a waiting session asks for: an answer to its question, or leave to go on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,10 +40,13 @@ impl Ask {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activity {
     NeedsYou(Ask),
-    /// Answering or running a tool.
+    /// In a turn: its live process says busy, or (with no live registry) its transcript is answering or in a tool.
     Working,
+    /// Open in a live process and waiting for its next prompt.
+    Open,
     /// Its last step failed.
     Failed,
+    /// No live process and not working.
     Idle,
 }
 
@@ -77,19 +83,29 @@ pub struct SessionView {
 }
 
 impl SessionView {
-    /// `None` for sessions the tray leaves out: archived ones, and subagents (their parent session stands for them).
+    /// `None` for sessions the tray leaves out: archived ones, subagents (their parent session stands for them), and
+    /// idle ones long quiet.
     pub fn from_record(r: &SessionRecord, now: DateTime<Utc>) -> Option<SessionView> {
         if r.archived || r.is_subagent {
             return None;
         }
-        let activity = match &r.status {
-            SessionStatus::Waiting if is_recent(r.updated_at, now) => {
+        let live = r.live.as_ref().map(|l| l.status);
+        let activity = match (&r.status, live) {
+            (SessionStatus::Waiting, _) if is_recent(r.updated_at, now) => {
                 Activity::NeedsYou(if r.pending_questions.is_empty() { Ask::Permission } else { Ask::Question })
             }
-            SessionStatus::Waiting | SessionStatus::Idle => Activity::Idle,
-            SessionStatus::Answering | SessionStatus::ToolUse(_) => Activity::Working,
-            SessionStatus::Error(_) => Activity::Failed,
+            // A failed step is told whatever the process does next.
+            (SessionStatus::Error(_), _) => Activity::Failed,
+            // The live registry knows better than a transcript's age.
+            (_, Some(LiveStatus::Busy)) => Activity::Working,
+            (_, Some(LiveStatus::Idle)) => Activity::Open,
+            (SessionStatus::Waiting | SessionStatus::Idle, None) => Activity::Idle,
+            (SessionStatus::Answering | SessionStatus::ToolUse(_), None) => Activity::Working,
         };
+        let quiet_long = !r.updated_at.is_some_and(|t| now - t < Duration::minutes(FORGET_IDLE_MINUTES));
+        if activity == Activity::Idle && quiet_long {
+            return None;
+        }
         let title = if r.title.trim().is_empty() { r.short_id().to_string() } else { r.title.clone() };
         Some(SessionView {
             id: r.id.clone(),
@@ -102,9 +118,14 @@ impl SessionView {
         })
     }
 
-    /// "[TAG] repo · title" on one line, the title clipped; the tag tells the providers apart.
-    pub fn label(&self) -> String {
-        format!("[{}] {} · {}", self.provider.short_tag(), self.repo, truncate_clean(&self.title, TITLE_CHARS))
+    /// "repo · title" on one line, the title clipped; with `tagged`, "[TAG] " first to tell providers apart.
+    pub fn label(&self, tagged: bool) -> String {
+        let text = format!("{} · {}", self.repo, truncate_clean(&self.title, TITLE_CHARS));
+        if tagged {
+            format!("[{}] {text}", self.provider.short_tag())
+        } else {
+            text
+        }
     }
 
     pub fn needs_you(&self) -> bool {
@@ -113,6 +134,11 @@ impl SessionView {
 
     pub fn is_working(&self) -> bool {
         self.activity == Activity::Working
+    }
+
+    /// Open in a live process and waiting for a prompt.
+    pub fn is_open(&self) -> bool {
+        self.activity == Activity::Open
     }
 }
 
@@ -185,6 +211,7 @@ pub(crate) mod tests {
             model: "claude".into(),
             title: format!("title of {id}"),
             custom_title: None,
+            live: None,
             repo: "hearth".into(),
             cwd: None,
             branch: None,
@@ -233,13 +260,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_live_process_says_busy_or_open_and_a_dead_one_falls_back_to_the_transcript() {
+        use hearth_core::LiveState;
+        let now = Utc::now();
+        let act = |status, live: Option<LiveStatus>| {
+            let mut r = record("a", status, now);
+            r.live = live.map(|status| LiveState { status, since: Some(now), name: None });
+            SessionView::from_record(&r, now).unwrap().activity
+        };
+        // Busy in a long tool call though the transcript went quiet; open and idle though it just wrote.
+        assert_eq!(act(SessionStatus::Idle, Some(LiveStatus::Busy)), Activity::Working);
+        assert_eq!(act(SessionStatus::Answering, Some(LiveStatus::Idle)), Activity::Open);
+        assert_eq!(act(SessionStatus::Error("x".into()), Some(LiveStatus::Idle)), Activity::Failed, "a failure wins");
+        assert_eq!(act(SessionStatus::Error("x".into()), None), Activity::Failed);
+        // A question outranks what the process says.
+        assert_eq!(act(SessionStatus::Waiting, Some(LiveStatus::Busy)), Activity::NeedsYou(Ask::Permission));
+        // No live process: the transcript's status, as before.
+        assert_eq!(act(SessionStatus::Answering, None), Activity::Working);
+        assert_eq!(act(SessionStatus::Idle, None), Activity::Idle);
+    }
+
+    #[test]
+    fn long_quiet_idle_sessions_are_not_tracked_but_open_ones_are() {
+        use hearth_core::LiveState;
+        let now = Utc::now();
+        let old = now - Duration::minutes(FORGET_IDLE_MINUTES + 1);
+        assert!(SessionView::from_record(&record("i", SessionStatus::Idle, old), now).is_none());
+        assert!(SessionView::from_record(&record("i", SessionStatus::Idle, now), now).is_some());
+        let mut open = record("o", SessionStatus::Idle, old);
+        open.live = Some(LiveState { status: LiveStatus::Idle, since: None, name: None });
+        assert_eq!(SessionView::from_record(&open, now).unwrap().activity, Activity::Open);
+    }
+
+    #[test]
     fn a_waiting_session_with_a_question_asks_one_and_an_old_one_no_longer_counts() {
         let now = Utc::now();
         let mut r = record("q", SessionStatus::Waiting, now);
         r.pending_questions = vec![QuestionPrompt { question: "Which?".into(), options: vec![], is_multi_select: false }];
         assert_eq!(SessionView::from_record(&r, now).unwrap().activity, Activity::NeedsYou(Ask::Question));
         let old = record("o", SessionStatus::Waiting, now - Duration::hours(STALE_ASK_HOURS + 1));
-        assert_eq!(SessionView::from_record(&old, now).unwrap().activity, Activity::Idle);
+        assert_eq!(SessionView::from_record(&old, now), None, "an abandoned ask is not tracked at all");
     }
 
     #[test]
@@ -263,7 +323,8 @@ pub(crate) mod tests {
         assert_eq!(v.title, "01234567");
         assert_eq!(v.last_speaker, LastSpeaker::Tool);
         assert_eq!(v.provider, Provider::Anthropic, "the record's provider is carried over");
-        assert_eq!(v.label(), "[CLAUDE] hearth · 01234567");
+        assert_eq!(v.label(true), "[CLAUDE] hearth · 01234567");
+        assert_eq!(v.label(false), "hearth · 01234567");
         r.last_role = "user".into();
         assert_eq!(SessionView::from_record(&r, now).unwrap().last_speaker, LastSpeaker::User);
     }
@@ -275,7 +336,7 @@ pub(crate) mod tests {
             .map(|&p| {
                 let mut v = view("x", Activity::Working);
                 v.provider = p;
-                let label = v.label();
+                let label = v.label(true);
                 assert!(label.ends_with("] hearth · title of x"), "{label}");
                 label[..label.find(']').unwrap() + 1].to_string()
             })
@@ -297,6 +358,7 @@ pub(crate) mod tests {
             view("w2", Activity::Working),
             view("n", Activity::NeedsYou(Ask::Question)),
             view("i", Activity::Idle),
+            view("o", Activity::Open),
         ];
         let c = Counts::of(&sessions, 2);
         assert_eq!(c, Counts { live: 2, needs_you: 1, unread_mail: 2 });

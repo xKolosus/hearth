@@ -57,6 +57,11 @@ impl HearthPaths {
         }
     }
 
+    /// Claude Code's live registry (`~/.claude/sessions`), beside its projects folder.
+    pub fn claude_sessions_dir(&self) -> PathBuf {
+        self.claude_projects_dir.with_file_name("sessions")
+    }
+
     pub fn runs_ledger_path(&self) -> PathBuf {
         self.hearth_state_dir.join("runs.jsonl")
     }

@@ -146,6 +146,7 @@ pub(crate) fn test_session(id: &str, cwd: Option<&str>, branch: Option<&str>) ->
         model: "claude".into(),
         title: format!("Session {id}"),
         custom_title: None,
+        live: None,
         repo: "hearth".into(),
         cwd: cwd.map(PathBuf::from),
         branch: branch.map(str::to_string),

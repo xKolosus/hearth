@@ -1,6 +1,7 @@
 //! The tray's artwork: Hearth's emblem, rendered at build time by hearth-icon (see build.rs), with a small badge
-//! dot for "working" or "needs you". Pure: straight-alpha RGBA in, RGBA out.
+//! dot for "working" or "needs you", and the status dots of menu rows. Pure: straight-alpha RGBA in, RGBA out.
 
+use crate::menu_model::Dot;
 use crate::tray_state::IconState;
 
 /// The pre-rendered emblems, smallest first. Keep in step with build.rs's `TRAY_SIZES`.
@@ -17,6 +18,8 @@ const EMBLEMS: [(u32, &[u8]); 6] = [
 const NEEDS_YOU: [u8; 3] = [0xFF, 0x4D, 0x2E];
 /// The desktop app's green for an answering session (hearth-desktop theme.rs, `green`).
 const WORKING: [u8; 3] = [0x36, 0xD9, 0x8B];
+/// The cool grey of a session open and waiting (hearth-desktop's steel text).
+const STEEL: [u8; 3] = [0x8A, 0x96, 0xA8];
 /// A dark ring around the dot, so it reads on the emblem's steel rim and on light or dark taskbars alike.
 const RING: [u8; 3] = [0x0A, 0x0C, 0x10];
 
@@ -77,6 +80,44 @@ pub fn badged(base: &[u8], size: u32, state: IconState) -> Vec<u8> {
     px
 }
 
+fn dot_color(dot: Dot) -> [u8; 3] {
+    match dot {
+        Dot::Ember => NEEDS_YOU,
+        Dot::Green => WORKING,
+        Dot::Steel => STEEL,
+    }
+}
+
+/// A menu row's status dot: `size` x `size` RGBA, a filled circle centred on a clear square, anti-aliased (4x4
+/// samples), a little smaller than the square so rows do not look crowded.
+pub fn dot(size: u32, dot: Dot) -> Vec<u8> {
+    let color = dot_color(dot);
+    let n = size as usize;
+    let mut px = vec![0u8; n * n * 4];
+    let centre = size as f32 / 2.0;
+    let radius = size as f32 * 0.3;
+    for y in 0..n {
+        for x in 0..n {
+            let mut hits = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let dx = x as f32 + (sx as f32 + 0.5) / 4.0 - centre;
+                    let dy = y as f32 + (sy as f32 + 0.5) / 4.0 - centre;
+                    if dx * dx + dy * dy <= radius * radius {
+                        hits += 1;
+                    }
+                }
+            }
+            if hits > 0 {
+                let i = (y * n + x) * 4;
+                px[i..i + 3].copy_from_slice(&color);
+                px[i + 3] = ((hits * 255) / 16) as u8;
+            }
+        }
+    }
+    px
+}
+
 /// Paints `src` at coverage `alpha` over a straight-alpha pixel.
 fn over(dst: &mut [u8], src: [u8; 3], alpha: f32) {
     let below = f32::from(dst[3]) / 255.0;
@@ -132,6 +173,19 @@ mod tests {
         // The rest of the icon is untouched.
         assert_eq!(pixel(&needs, size, 0, 0), [0, 0, 0, 0]);
         assert_eq!(pixel(&needs, size, 10, 10), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_dot_is_a_centred_circle_in_its_colour_on_clear() {
+        let size = 16;
+        for (d, color) in [(Dot::Ember, NEEDS_YOU), (Dot::Green, WORKING), (Dot::Steel, STEEL)] {
+            let px = dot(size, d);
+            assert_eq!(px.len(), (size * size * 4) as usize);
+            assert_eq!(pixel(&px, size, 8, 8), [color[0], color[1], color[2], 255], "{d:?}");
+            assert_eq!(pixel(&px, size, 0, 0), [0, 0, 0, 0]);
+            assert_eq!(pixel(&px, size, 15, 8)[3], 0, "the edge stays clear");
+        }
+        assert_ne!(dot(size, Dot::Ember), dot(size, Dot::Steel));
     }
 
     #[test]

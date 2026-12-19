@@ -2,8 +2,8 @@
 //! poll, no timers of its own), badges the icon when a session needs Cosmin or a run is live, lists those sessions
 //! and Anvil's state in its menu, and raises a notice when a session starts needing him or a run finishes.
 //!
-//! Pure modules (`tray_state`, `anvil_line`, `feed`, `view`, `menu_model`, `notices`, `icon_art`, `instance`)
-//! hold every decision and are unit-tested; `follow` talks to serve; `win` is the Windows shell around them.
+//! Pure modules (`tray_state`, `anvil_line`, `feed`, `view`, `menu_model`, `notices`, `icon_art`, `instance`,
+//! `trace`) hold every decision and are unit-tested; `follow` talks to serve; `win` is the Windows shell around them.
 
 // No console window flashes up for a tray; the unit tests' harness keeps its console so `cargo test` reports.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
@@ -17,6 +17,7 @@ mod instance;
 mod menu_model;
 mod notices;
 mod supervise;
+mod trace;
 mod tray_state;
 mod view;
 #[cfg(windows)]
@@ -37,6 +38,7 @@ fn main() {
         Ok(Claim::HeldByAnother) => return,
         Err(e) => fail(&e),
     };
+    trace::init(&paths.hearth_state_dir);
     if let Err(e) = run(paths) {
         fail(&e);
     }

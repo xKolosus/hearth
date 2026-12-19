@@ -129,6 +129,7 @@ fn session(id: &str, provider: Provider, idle_minutes: i64) -> SessionRecord {
         notes: String::new(),
         parent_session_id: None,
         custom_title: None,
+        live: None,
     }
 }
 
@@ -227,6 +228,31 @@ fn an_open_session_keeps_its_mail_and_the_hold_is_logged_once() {
     assert_eq!(log.len(), 1, "a change is logged, not every pass");
     assert_eq!((log[0].outcome, log[0].decision), (Some(TurnOutcome::Held), Some(Decision::Hold(HoldReason::SessionOpen))));
     assert_eq!(r.db().unread_message_counts().unwrap().len(), 1, "held mail stays unread");
+}
+
+#[test]
+fn a_session_live_in_claude_or_held_by_a_hearth_run_is_not_woken() {
+    use crate::model::{LiveState, LiveStatus};
+    // No command line names it: only Claude's registry (as serve stored it) says the session is open.
+    let mut r = rig(AutoSwitch::On, None, vec![]);
+    r.mail(CLAUDE, NeedsAction::None);
+    let mut open = session(CLAUDE, Provider::Anthropic, 10);
+    open.live = Some(LiveState { status: LiveStatus::Idle, since: None, name: None });
+    for _ in 0..3 {
+        assert_eq!(r.waker.pass_with(std::slice::from_ref(&open), &[], now()), None);
+    }
+    assert!(r.started.started().is_empty());
+    let decisions: Vec<Decision> = r.db().recent_auto_turns(10).unwrap().iter().filter_map(|t| t.decision).collect();
+    assert_eq!(decisions, vec![Decision::Hold(HoldReason::SessionOpen)]);
+    assert_eq!(r.db().unread_message_counts().unwrap().len(), 1, "its mail waits for the turn-end hook");
+
+    // A Hearth run holds the session's lock.
+    let mut r = rig(AutoSwitch::On, None, vec![]);
+    r.mail(NEON, NeedsAction::None);
+    let held = crate::session_guard::try_lock(&r.paths.hearth_state_dir, NEON, (777, None)).unwrap();
+    assert_eq!(r.waker.pass_with(&[session(NEON, Provider::Google, 10)], &[], now()), None);
+    assert!(r.started.started().is_empty());
+    drop(held);
 }
 
 #[test]

@@ -22,7 +22,7 @@ pub use worktrees::{TrackedWorktree, WorktreeStatus};
 mod tests;
 
 use crate::model::{
-    hide_console_window, MessagePreview, Provider, QuestionPrompt, SessionRecord, SessionStatus,
+    hide_console_window, LiveState, MessagePreview, Provider, QuestionPrompt, SessionRecord, SessionStatus,
     TokenUsage,
 };
 use crate::paths::HearthPaths;
@@ -209,6 +209,8 @@ impl HearthDb {
         let _ = self
             .conn
             .execute("ALTER TABLE sessions ADD COLUMN custom_title TEXT NOT NULL DEFAULT ''", []);
+        // The live registry's view of each session (JSON of `LiveState`), written by serve; NULL when none runs.
+        let _ = self.conn.execute("ALTER TABLE sessions ADD COLUMN live_json TEXT", []);
         // v2: additive only, every statement idempotent.
         crate::anvil::store::migrate_v2(&self.conn)?;
         crate::mailbox::migrate_v2(&self.conn)?;
@@ -292,6 +294,12 @@ pub(super) fn row_to_session_record(row: &rusqlite::Row<'_>) -> rusqlite::Result
             let t = s.trim();
             if t.is_empty() { None } else { Some(t.to_string()) }
         });
+    // Column 29 is selected only where the live state matters (`load_fast_snapshot`); elsewhere it is absent.
+    let live = row
+        .get::<_, Option<String>>(29)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<LiveState>(&s).ok());
 
     Ok(SessionRecord {
         id: row.get(0)?,
@@ -320,6 +328,7 @@ pub(super) fn row_to_session_record(row: &rusqlite::Row<'_>) -> rusqlite::Result
         notes: row.get(26)?,
         pending_questions,
         custom_title,
+        live,
     })
 }
 

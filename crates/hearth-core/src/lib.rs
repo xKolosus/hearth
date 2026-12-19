@@ -19,6 +19,7 @@ pub mod anvil;
 pub mod claude;
 pub mod config;
 pub mod db;
+pub mod desktop_request;
 pub mod engine;
 pub mod gallery;
 pub mod git;
@@ -42,6 +43,7 @@ pub mod run_control;
 pub mod run_mode;
 pub mod runner;
 pub mod serve;
+pub mod session_guard;
 pub mod session_prefs;
 pub mod snapshot;
 pub mod stderr_tail;
@@ -65,8 +67,8 @@ pub mod application {
 /// Infrastructure & provider adapters (CLI parsers, ACP JSON-RPC, SQLite, daemon IPC, Git, OS).
 pub mod adapters {
     pub use crate::{
-        acp, agy, claude, config, db, git, key_store, lore, openai_compat, opencode, os, paths,
-        repo, runner, serve, stderr_tail, tasks,
+        acp, agy, claude, config, db, desktop_request, git, key_store, lore, openai_compat, opencode, os, paths,
+        repo, runner, serve, session_guard, stderr_tail, tasks,
     };
 }
 
@@ -93,7 +95,9 @@ pub use model::*;
 pub use model_catalog::{builtin_models, fetch_agy_models, parse_agy_models, Effort, ModelOption};
 pub use openai_compat::preset_for;
 pub use paths::HearthPaths;
-pub use quota_policy::{is_estimated_bucket, summarize_provider_quota, ProviderQuotaSummary};
+pub use quota_policy::{
+    format_quota_summary, is_estimated_bucket, summarize_provider_quota, ProviderQuotaSummary,
+};
 pub use repo::{discover_repos, resolve_repo_name, KnownRepo};
 pub use run_control::{RunControl, RunOutcome};
 pub use run_mode::RunMode;

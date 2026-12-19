@@ -33,6 +33,8 @@ pub(crate) const TIMER_TICK: usize = 100;
 pub(crate) const TICK_MS: u32 = 1000;
 pub(crate) const TIMER_THUMBS: usize = 101;
 pub(crate) const THUMBS_TICK_MS: u32 = 50;
+/// Posted by the tray after it wrote a desktop request (hearth-core `desktop_request`).
+pub(crate) const TIMER_REMOTE: usize = hearth_core::desktop_request::TIMER_ID;
 
 pub(crate) struct HearthApp {
     pub(crate) base_paths: HearthPaths,

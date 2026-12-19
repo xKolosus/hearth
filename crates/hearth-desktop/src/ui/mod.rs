@@ -36,7 +36,7 @@ mod tests_interactions;
 mod tests_render;
 
 #[allow(unused_imports)]
-pub use charts::{format_quota_compact, format_quota_summary};
+pub use charts::format_quota_compact;
 pub use composer::format_prompt_with_attachments;
 #[allow(unused_imports)]
 pub use gallery::{canonical_gallery_stem, deduplicate_gallery};

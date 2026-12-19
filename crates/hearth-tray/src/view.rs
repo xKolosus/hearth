@@ -103,6 +103,7 @@ mod tests {
             sessions: vec![view("n", Activity::NeedsYou(Ask::Question)), view("w", Activity::Working)],
             anvil: AnvilLine::default(),
             unread_mail: 0,
+            quota: Vec::new(),
         });
         let v = TrayView::of(&live);
         assert_eq!(v.icon, IconState::NeedsYou);

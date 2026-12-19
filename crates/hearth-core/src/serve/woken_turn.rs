@@ -6,7 +6,7 @@ use crate::ledger::Ledger;
 use crate::mailbox::TurnOutcome;
 use crate::paths::HearthPaths;
 use crate::run_control::RunControl;
-use crate::runner::{execute_run_with_control, RunRequest};
+use crate::runner::{execute_run_guarded, RunRequest, WhenOpen};
 use chrono::Utc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -36,7 +36,8 @@ impl TurnStarter for RunnerStarter {
             // Freed however the thread ends, a panic included: a stuck flag would stop every later wake.
             let _free = FreeOnDrop(busy);
             let ledger = Ledger::new(paths.clone());
-            let result = execute_run_with_control(turn.request, &ledger, None, &RunControl::new());
+            // The session's own mail woke it: if it turned out open after all, that mail waits in its inbox.
+            let result = execute_run_guarded(turn.request, &ledger, None, &RunControl::new(), WhenOpen::Refuse);
             let (outcome, tokens) = match &result {
                 Ok(r) => (TurnOutcome::of_run(r.outcome), r.run.tokens.total()),
                 Err(_) => (TurnOutcome::Failed, 0),

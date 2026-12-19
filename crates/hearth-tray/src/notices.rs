@@ -42,7 +42,7 @@ impl Notice {
             Activity::NeedsYou(ask) => Some(ask),
             _ => None,
         };
-        Notice { kind, repo: s.repo.clone(), label: s.label(), title: s.title.clone(), ask }
+        Notice { kind, repo: s.repo.clone(), label: s.label(true), title: s.title.clone(), ask }
     }
 
     fn balloon(&self) -> Balloon {
@@ -108,6 +108,8 @@ fn change(before: Option<Activity>, now: &SessionView) -> Option<NoticeKind> {
         (Some(Activity::Working), Activity::Idle) if now.last_speaker == LastSpeaker::Assistant => {
             Some(NoticeKind::RunFinished)
         }
+        // A live process gone from busy to idle has finished its turn, whoever spoke last.
+        (Some(Activity::Working), Activity::Open) => Some(NoticeKind::RunFinished),
         (Some(Activity::Working), Activity::Failed) => Some(NoticeKind::RunFailed),
         _ => None,
     }
@@ -205,6 +207,15 @@ mod tests {
         let mut quiet = at(view("b", Activity::Idle), 1);
         quiet.last_speaker = LastSpeaker::Tool;
         assert!(t.observe(&[quiet]).is_empty());
+    }
+
+    #[test]
+    fn a_live_process_going_idle_is_a_finished_run_even_after_a_tool() {
+        let mut t = NoticeTracker::default();
+        t.observe(&[at(view("b", Activity::Working), 0)]);
+        let mut open = at(view("b", Activity::Open), 1);
+        open.last_speaker = LastSpeaker::Tool;
+        assert_eq!(kinds(&t.observe(&[open])), vec![(NoticeKind::RunFinished, "b")]);
     }
 
     #[test]

@@ -42,6 +42,7 @@ fn sample_rec(id: &str, age_days: i64) -> SessionRecord {
         notes: String::new(),
         parent_session_id: None,
         custom_title: None,
+        live: None,
     }
 }
 
@@ -253,4 +254,61 @@ fn migrate_upgrades_legacy_sessions_table_without_custom_title_column() {
     db.set_session_title("legacy-1", "Renamed legacy").unwrap();
     let prefs = db.load_user_session_prefs();
     assert_eq!(prefs["legacy-1"].custom_title.as_deref(), Some("Renamed legacy"));
+}
+
+#[test]
+fn live_states_are_kept_apart_from_scans_written_only_on_change_and_cleared() {
+    use crate::model::{LiveState, LiveStatus};
+    let tmp = TempDir::new().unwrap();
+    let paths = HearthPaths {
+        agy_brain_dir: tmp.path().join("agy"),
+        claude_projects_dir: tmp.path().join("claude"),
+        hearth_state_dir: tmp.path().join("hearth"),
+        code_roots: Vec::new(),
+    };
+    let mut db = HearthDb::open(&paths).expect("open sqlite");
+    // An answering session whose transcript went quiet a minute ago, and an idle one.
+    let mut quiet = sample_rec("busy-1", 0);
+    quiet.status = SessionStatus::ToolUse("Bash".into());
+    quiet.updated_at = Some(Utc::now() - chrono::Duration::seconds(60));
+    let idle = sample_rec("idle-2", 0);
+    let snap = WorkspaceSnapshot {
+        generated_at: Utc::now(),
+        repos: Vec::new(),
+        all_sessions: vec![quiet.clone(), idle.clone()],
+        quota: Vec::new(),
+        claims: Vec::new(),
+        overlaps: Vec::new(),
+        build_lock: None,
+        ledger_runs: Vec::new(),
+        gallery: Vec::new(),
+    };
+    db.sync_snapshot(&snap, &HashMap::new()).unwrap();
+    let state = |status| LiveState { status, since: Some(Utc::now()), name: Some("Named".into()) };
+    let live = vec![("busy-1".to_string(), state(LiveStatus::Busy)), ("idle-2".to_string(), state(LiveStatus::Idle))];
+    assert_eq!(db.set_live_sessions(&live).unwrap(), 2);
+    assert_eq!(db.set_live_sessions(&live).unwrap(), 0, "unchanged states write nothing");
+    // A scan that knows nothing of live processes leaves them alone.
+    db.sync_snapshot(&snap, &HashMap::new()).unwrap();
+    let loaded = db.load_fast_snapshot(&paths).unwrap().unwrap();
+    let busy = loaded.find_session("busy-1").unwrap();
+    assert_eq!(busy.live.as_ref().map(|l| l.status), Some(LiveStatus::Busy));
+    assert_eq!(busy.status, SessionStatus::ToolUse("Bash".into()), "a busy process keeps its quiet session active");
+    assert_eq!(loaded.find_session("idle-2").unwrap().live.as_ref().and_then(|l| l.name.as_deref()), Some("Named"));
+    // The busy one's process ended: only the idle one stays live.
+    assert_eq!(db.set_live_sessions(&live[1..]).unwrap(), 1);
+    let loaded = db.load_fast_snapshot(&paths).unwrap().unwrap();
+    let ended = loaded.find_session("busy-1").unwrap();
+    assert_eq!(ended.live, None);
+    assert_eq!(ended.status, SessionStatus::Idle, "without a live process the quiet session turns idle");
+    assert!(loaded.find_session("idle-2").unwrap().live.is_some());
+    // A serve that stopped reading the registry 31 s ago: its live states no longer count.
+    let old = (Utc::now() - chrono::Duration::seconds(super::sessions::LIVE_FRESH_SECS + 1)).to_rfc3339();
+    db.conn.execute("UPDATE schema_meta SET value = ?1 WHERE key = 'live_checked_at'", [old]).unwrap();
+    let loaded = db.load_fast_snapshot(&paths).unwrap().unwrap();
+    assert_eq!(loaded.find_session("idle-2").unwrap().live, None, "a stale live state is ignored");
+    db.set_live_sessions(&live[1..]).unwrap();
+    assert!(db.load_fast_snapshot(&paths).unwrap().unwrap().find_session("idle-2").unwrap().live.is_some());
+    // A live session hearth.db has no row for yet changes nothing.
+    assert_eq!(db.set_live_sessions(&[("unknown".to_string(), state(LiveStatus::Busy))]).unwrap(), 1, "idle-2 cleared");
 }

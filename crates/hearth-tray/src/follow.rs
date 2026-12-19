@@ -1,16 +1,18 @@
 //! Following `hearth serve` at near-zero cost, as hearth-tui's follow.rs does: one long poll on the shared scan's
-//! generation (serve answers when a scan finished, or after 25 s), the stored snapshot read from hearth.db only
-//! when the generation rose, and Anvil's status (slots, unread mail) asked on each answer. When none answers it
+//! generation (serve answers when a scan finished, or after 25 s), the stored snapshot read from hearth.db (one
+//! connection kept open) only when the generation rose, and Anvil's status (slots, unread mail) asked when it rose
+//! or 25 s went by. When none answers it
 //! starts `hearth serve` hidden (no console window), within `supervise`'s limit; past that limit it says serve is
 //! down and looks again every 30 s. No other timer.
 
 use crate::anvil_line::{unread_total, AnvilLine};
 use crate::feed::{Feed, Observation};
 use crate::supervise::Supervisor;
+use crate::trace;
 use crate::tray_state::{sessions_of, SessionView};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hearth_core::serve::{Client, Request, Response, StatusView};
-use hearth_core::{load_fast_snapshot, HearthPaths};
+use hearth_core::{format_quota_summary, HearthDb, HearthPaths, Provider, QuotaBucket};
 use std::time::{Duration, Instant};
 
 /// Seconds one long poll waits on serve (serve caps it at 25; the client reads for 30).
@@ -70,35 +72,97 @@ fn follow<F: FnMut(Feed) -> bool>(paths: &HearthPaths, mut deliver: F) {
 
 fn follow_connection(paths: &HearthPaths, mut client: Client, send: &mut impl FnMut(Feed) -> bool) -> Ended {
     let mut after = 0u64;
-    let mut sessions: Option<Vec<SessionView>> = None;
+    let mut stored: Option<Stored> = None;
+    let mut status: Option<(StatusView, Instant)> = None;
     let mut answered = false;
+    // One hearth.db connection for the whole connection to serve, opened when first needed.
+    let mut db: Option<HearthDb> = None;
     loop {
         let generation = match client.call(Request::Snapshot { after, wait_secs: POLL_SECS }) {
             Ok(Response::Snapshot { published }) => published.generation,
             _ => return Ended::Broke { answered },
         };
-        if generation > after {
+        let rose = generation > after;
+        if rose {
             after = generation;
-            let stored = load_fast_snapshot(paths);
-            sessions = Some(stored.map(|ws| sessions_of(&ws, Utc::now())).unwrap_or_default());
+            if db.is_none() {
+                db = HearthDb::open(paths).ok();
+            }
+            let ws = db.as_ref().and_then(|d| d.load_fast_snapshot(paths).ok().flatten());
+            let now = Utc::now();
+            stored = Some(match ws {
+                Some(ws) => Stored { sessions: sessions_of(&ws, now), quota: quota_lines(&ws.quota, now) },
+                None => Stored::default(),
+            });
         }
         // Generation 0: serve has not finished its first scan, and hearth.db may still hold an old run's states.
-        let Some(current) = &sessions else { continue };
-        let status = match client.call(Request::Status) {
-            Ok(Response::Status { status }) => status,
-            _ => return Ended::Broke { answered },
-        };
+        let Some(current) = &stored else { continue };
+        // Anvil and mail are asked again when the scan moved on, or at the long poll's pace otherwise.
+        if rose || status.as_ref().is_none_or(|(_, at)| at.elapsed() >= Duration::from_secs(u64::from(POLL_SECS))) {
+            match client.call(Request::Status) {
+                Ok(Response::Status { status: s }) => status = Some((s, Instant::now())),
+                _ => return Ended::Broke { answered },
+            }
+        }
+        let Some((status, _)) = &status else { continue };
         answered = true;
-        if !send(Feed::Live(observation(current, &status))) {
+        let obs = observation(current, status);
+        trace::log(|| format!("feed: generation {generation}, {} sessions, {} unread", obs.sessions.len(), obs.unread_mail));
+        if !send(Feed::Live(obs)) {
             return Ended::Unheard;
         }
     }
 }
 
-fn observation(sessions: &[SessionView], status: &StatusView) -> Observation {
+/// What the tray keeps of the stored snapshot between scans.
+#[derive(Default)]
+struct Stored {
+    sessions: Vec<SessionView>,
+    quota: Vec<String>,
+}
+
+fn observation(stored: &Stored, status: &StatusView) -> Observation {
     Observation {
-        sessions: sessions.to_vec(),
+        sessions: stored.sessions.clone(),
         anvil: AnvilLine::from_slots(&status.slots),
         unread_mail: unread_total(&status.unread),
+        quota: stored.quota.clone(),
+    }
+}
+
+/// One line per provider that has quota buckets, in the providers' usual order.
+pub fn quota_lines(buckets: &[QuotaBucket], now: DateTime<Utc>) -> Vec<String> {
+    Provider::ALL
+        .iter()
+        .filter_map(|&p| {
+            let mine: Vec<QuotaBucket> = buckets.iter().filter(|b| b.provider == p).cloned().collect();
+            (!mine.is_empty()).then(|| format!("{} quota: {}", p.short_tag(), format_quota_summary(&mine, now)))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bucket(provider: Provider, window: &str, left: f64) -> QuotaBucket {
+        QuotaBucket {
+            provider,
+            id: window.into(),
+            name: window.into(),
+            window: window.into(),
+            remaining_fraction: left,
+            reset_time: None,
+            description: None,
+            group: String::new(),
+        }
+    }
+
+    #[test]
+    fn quota_is_one_line_per_provider_that_has_any() {
+        let now = Utc::now();
+        let buckets = vec![bucket(Provider::Anthropic, "weekly", 0.7), bucket(Provider::Google, "weekly", 0.25)];
+        assert_eq!(quota_lines(&buckets, now), vec!["AGY quota: Wk 25%", "CLAUDE quota: Wk 70%"]);
+        assert!(quota_lines(&[], now).is_empty());
     }
 }

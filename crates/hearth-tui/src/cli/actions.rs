@@ -91,6 +91,9 @@ pub(super) fn cmd_open(engine: &HearthEngine, prefix: &str) -> Result<(), String
         .iter()
         .find(|s| s.id.starts_with(prefix))
         .ok_or_else(|| format!("No session matching prefix '{prefix}'"))?;
+    // Opening a session another process has open would start a second copy of it.
+    hearth_core::session_guard::check_open(&engine.paths.raw, s.provider, &s.id)
+        .map_err(|busy| busy.not_opened())?;
     let mut cmd = match s.provider {
         Provider::Google => {
             let bin = engine.paths.agy_bin.as_deref().ok_or("agy binary not found")?;

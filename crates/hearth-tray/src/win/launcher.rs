@@ -1,7 +1,10 @@
-//! Opening Hearth's desktop app from the tray: a running one is brought forward, otherwise `hearth-desktop.exe`
-//! beside the tray is started.
+//! Opening Hearth's desktop app from the tray: a running one is told what to show (a desktop request file and a
+//! posted `WM_TIMER`, see `hearth_core::desktop_request`) and brought forward; otherwise `hearth-desktop.exe` beside
+//! the tray is started with arguments saying it.
 
 use super::ffi;
+use chrono::Utc;
+use hearth_core::desktop_request::{self, DesktopRequest, TIMER_ID};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -22,33 +25,52 @@ pub enum Opened {
     Starting,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Launcher {
+    /// `~/.hearth`, where the desktop request is written.
+    state_dir: PathBuf,
     started_at: Option<Instant>,
 }
 
 impl Launcher {
-    /// Opens Hearth, optionally jumping straight to `session` when starting a fresh desktop window.
+    pub fn new(state_dir: PathBuf) -> Launcher {
+        Launcher { state_dir, started_at: None }
+    }
+
+    /// Opens Hearth, on `session` when one is given.
     pub fn open_hearth(&mut self, session: Option<&str>) -> Result<Opened, String> {
         match session.filter(|s| !s.is_empty()) {
-            Some(sid) => self.open_with(&["--session", sid]),
-            None => self.open_with(&[]),
+            Some(sid) => self.open_with(Some(DesktopRequest::OpenSession(sid.to_string())), &["--session", sid]),
+            None => self.open_with(None, &[]),
         }
     }
 
-    /// Opens Hearth on its composer for a new session. A running window is only brought forward: the desktop has no
-    /// channel for being told to compose, so the new session is started from there.
+    /// Opens Hearth on its composer for a new session.
     pub fn open_compose(&mut self) -> Result<Opened, String> {
-        self.open_with(&["--compose"])
+        self.open_with(Some(DesktopRequest::Compose), &["--compose"])
     }
 
-    fn open_with(&mut self, args: &[&str]) -> Result<Opened, String> {
-        if ffi::focus_window_titled(DESKTOP_TITLE) {
+    /// A running window gets `request` and comes forward; one starting takes `request` on its first frame; else a
+    /// new one starts with `args`.
+    fn open_with(&mut self, request: Option<DesktopRequest>, args: &[&str]) -> Result<Opened, String> {
+        if let Some(hwnd) = ffi::find_window_titled(DESKTOP_TITLE) {
+            if let Some(req) = &request {
+                desktop_request::write(&self.state_dir, req, Utc::now())?;
+                if !ffi::post_timer(hwnd, TIMER_ID) {
+                    return Err("could not reach Hearth's window".into());
+                }
+            }
+            ffi::focus_window(hwnd);
             return Ok(Opened::Focused);
         }
         if self.started_at.is_some_and(|t| t.elapsed() < START_GUARD) {
+            if let Some(req) = &request {
+                desktop_request::write(&self.state_dir, req, Utc::now())?;
+            }
             return Ok(Opened::Starting);
         }
+        // The arguments say what to show; an old request must not override them.
+        desktop_request::discard(&self.state_dir);
         let exe = desktop_exe()?;
         let mut cmd = Command::new(&exe);
         cmd.args(args);

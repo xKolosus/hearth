@@ -78,6 +78,7 @@ fn status_human_label_and_clean_title_work() {
         notes: String::new(),
         parent_session_id: None,
         custom_title: None,
+        live: None,
     };
     assert_eq!(rec.display_title(), "Clean me");
     let mut renamed = rec.clone();

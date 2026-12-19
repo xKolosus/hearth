@@ -22,6 +22,7 @@ struct Msg {
 /// The message `wake` posts: it carries nothing, it only makes the loop look at its channels.
 const WM_APP: u32 = 0x8000;
 const WM_QUIT: u32 = 0x0012;
+const WM_TIMER: u32 = 0x0113;
 const PM_REMOVE: u32 = 0x0001;
 const SM_CXSMICON: i32 = 49;
 const SW_RESTORE: i32 = 9;
@@ -34,6 +35,7 @@ extern "system" {
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
     fn PostThreadMessageW(thread: u32, msg: u32, wparam: usize, lparam: isize) -> i32;
+    fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
     fn SetProcessDPIAware() -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
     fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
@@ -108,22 +110,31 @@ pub fn small_icon_size() -> u32 {
     }
 }
 
-/// Brings the top-level window titled `title` forward, restoring it if minimized. False if there is none.
-pub fn focus_window_titled(title: &str) -> bool {
+/// The top-level window titled `title`, if there is one.
+pub fn find_window_titled(title: &str) -> Option<Hwnd> {
     let title = wide(title);
-    // SAFETY: a NUL-terminated title; the handle is only used while the window exists (a stale one fails quietly).
+    // SAFETY: a NUL-terminated title.
+    let hwnd = unsafe { FindWindowW(null(), title.as_ptr()) };
+    (!hwnd.is_null()).then_some(hwnd)
+}
+
+/// Brings `hwnd` forward, restoring it if minimized.
+pub fn focus_window(hwnd: Hwnd) {
+    // SAFETY: a stale handle makes these calls fail quietly.
     unsafe {
-        let hwnd = FindWindowW(null(), title.as_ptr());
-        if hwnd.is_null() {
-            return false;
-        }
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
         // The tray's menu click gives this process the right to hand the foreground on.
         SetForegroundWindow(hwnd);
     }
-    true
+}
+
+/// Posts `hwnd` a `WM_TIMER` with timer id `id` and no callback, so its window procedure handles it as one of its
+/// own timers. False if it could not be posted.
+pub fn post_timer(hwnd: Hwnd, id: usize) -> bool {
+    // SAFETY: posting a plain message; a stale handle only fails.
+    unsafe { PostMessageW(hwnd, WM_TIMER, id, 0) != 0 }
 }
 
 pub fn error_box(caption: &str, text: &str) {

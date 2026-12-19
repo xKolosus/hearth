@@ -446,6 +446,7 @@ pub(super) fn parse_agy_transcript_with_meta(
         notes: String::new(),
         parent_session_id: st.parent_session_id.filter(|pid| pid != id && is_subagent),
         custom_title: None,
+        live: None,
     };
 
     if let Ok(mut guard) = agy_cache().lock() {

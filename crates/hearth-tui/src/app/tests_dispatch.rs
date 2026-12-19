@@ -115,6 +115,7 @@ fn build_handoff_request_targets_other_provider_and_instructions() {
         model: h2.source.model.clone(),
         title: h2.source.title.clone(),
         custom_title: None,
+        live: None,
         repo: h2.source.repo_name.clone(),
         cwd: h2.source.cwd.clone(),
         branch: h2.source.branch.clone(),

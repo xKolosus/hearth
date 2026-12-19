@@ -377,6 +377,29 @@ pub struct SessionRecord {
     pub parent_session_id: Option<String>,
     #[serde(default)]
     pub custom_title: Option<String>,
+    /// What the agent's own live registry says of the process running this session (Claude Code's
+    /// `~/.claude/sessions`); `None` when no live process is known. Kept fresh by `hearth serve`.
+    #[serde(default)]
+    pub live: Option<LiveState>,
+}
+
+/// Whether a session's live process is in a turn or waiting for its next prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiveStatus {
+    Busy,
+    Idle,
+}
+
+/// A session's running process, as its agent's live registry reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveState {
+    pub status: LiveStatus,
+    /// When the status last changed.
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+    /// The name the agent's own app shows for the session, if it has one.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// Prevents Windows GUI apps from flashing a console window when spawning background CLI tools.

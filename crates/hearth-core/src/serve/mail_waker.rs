@@ -17,6 +17,7 @@ use crate::model::{QuotaBucket, SessionRecord};
 use crate::paths::HearthPaths;
 use crate::run_mode::RunMode;
 use crate::runner::RunRequest;
+use crate::session_guard::held_by_hearth;
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -153,7 +154,7 @@ impl MailWaker {
             if matches!(decision, Decision::Deliver { .. }) {
                 let lines = command_lines.get_or_insert_with(|| self.probe.command_lines());
                 let written = session.source_path.as_deref().and_then(|p| self.probe.written_at(p));
-                inputs.session_open = ownership(session_id, lines.as_slice(), written, now).is_open();
+                inputs.session_open |= ownership(session_id, lines.as_slice(), written, now).is_open();
                 decision = decide(&inputs, &settings.mail_limits);
             }
             match decision {
@@ -187,7 +188,9 @@ impl MailWaker {
             auto,
             lock,
             provider: session.provider,
-            session_open: false,
+            // Open in a live process (Claude's registry, as serve stored it) or in a Hearth run: a woken turn would
+            // only be refused, and its mail put back.
+            session_open: session.live.is_some() || held_by_hearth(&self.paths.hearth_state_dir, &session.id),
             idle_secs,
             // Unknown counts as the limit reached: a store error must not open the gate.
             turns_last_hour: self.db.auto_turns_since(&session.id, now - Duration::hours(1)).unwrap_or(u32::MAX),

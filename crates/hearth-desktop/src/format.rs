@@ -437,6 +437,7 @@ mod tests {
             model: "claude-opus-4-6".into(),
             title: "Raw title".into(),
             custom_title: Some("Refactor provider picker".into()),
+            live: None,
             repo: "hearth".into(),
             cwd: None,
             branch: Some("hearth/picker".into()),
