@@ -19,6 +19,12 @@ pub enum ProviderFilter {
     Anthropic,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarGrouping {
+    ByRepo,
+    Inbox,
+}
+
 #[derive(Default)]
 pub struct ChartData {
     pub repo_labels: Vec<String>,
@@ -147,9 +153,13 @@ pub struct Ids {
     pub filter_both: Id,
     pub filter_google: Id,
     pub filter_anthropic: Id,
+    pub btn_group_repo: Id,
+    pub btn_group_inbox: Id,
     pub sidebar_repos_count: Id,
+    #[allow(dead_code)]
     pub repo_list: Id,
     pub repo_buttons: Vec<(Id, Option<String>)>,
+    pub repo_new_buttons: Vec<(Id, String)>,
     pub btn_toggle_other_repos: Id,
     pub sidebar_threads_divider: Id,
     pub sidebar_threads_section: Id,
@@ -195,6 +205,7 @@ pub struct Ids {
     pub insp_meta: Id,
     /// Opens the diff panel for the selected session.
     pub btn_show_diff: Id,
+    pub btn_new_worktree: Id,
     pub btn_open_terminal: Id,
     pub btn_header_new_google: Id,
     pub btn_header_new_anthropic: Id,
@@ -235,6 +246,7 @@ pub struct Ids {
     pub btn_queue: Id,
     pub btn_send: Id,
     pub btn_handoff: Id,
+    pub btn_race_both: Id,
     pub btn_new_google: Id,
     pub btn_new_anthropic: Id,
 
@@ -251,6 +263,8 @@ pub struct Ids {
     pub btn_copy_session_id: Id,
     pub btn_pin_session: Id,
     pub btn_archive_session: Id,
+    pub aux_title_field: Id,
+    pub btn_save_title: Id,
     pub aux_notes_field: Id,
     pub btn_save_notes: Id,
     pub aux_tokens_total: Id,
@@ -358,6 +372,8 @@ pub struct RelayUiState {
     pub view: ViewMode,
     pub show_aux_pane: bool,
     pub provider_filter: ProviderFilter,
+    pub sidebar_grouping: SidebarGrouping,
+    pub expanded_repos: HashSet<String>,
     pub selected_repo: Option<String>,
     pub selected_session_id: Option<String>,
     pub search_query: String,
@@ -391,6 +407,7 @@ pub struct RelayUiState {
     pub pending_attachments: Vec<PathBuf>,
     pub message_queue: VecDeque<QueuedMessage>,
     pub(super) queue_seq: i64,
+    pub(super) title_loaded_session_id: Option<String>,
     pub(super) notes_loaded_session_id: Option<String>,
     pub question_selections: HashMap<usize, Vec<usize>>,
     pub(super) question_session_id: Option<String>,

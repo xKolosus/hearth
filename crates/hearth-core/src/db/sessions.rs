@@ -46,7 +46,7 @@ fn session_upsert_sql() -> String {
     let set: Vec<String> = SESSION_REFRESH.iter().map(|(c, e)| format!("{c} = {e}")).collect();
     let changed: Vec<String> = SESSION_REFRESH.iter().map(|(c, e)| format!("sessions.{c} IS NOT ({e})")).collect();
     format!(
-        "INSERT INTO sessions ( id, provider, model, title, repo_name, cwd, branch, status_json, last_role, last_message, recent_messages_json, started_at, updated_at, last_turn_secs, active_secs, turn_count, tokens_json, images_json, source_path, source_len, source_mtime_ns, is_subagent, parent_session_id, last_meta_json, archived, pinned, notes, pending_questions_json ) VALUES ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28 ) ON CONFLICT(id) DO UPDATE SET {} WHERE {}",
+        "INSERT INTO sessions ( id, provider, model, title, repo_name, cwd, branch, status_json, last_role, last_message, recent_messages_json, started_at, updated_at, last_turn_secs, active_secs, turn_count, tokens_json, images_json, source_path, source_len, source_mtime_ns, is_subagent, parent_session_id, last_meta_json, archived, pinned, notes, pending_questions_json, custom_title ) VALUES ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29 ) ON CONFLICT(id) DO UPDATE SET {} WHERE {}",
         set.join(", "),
         changed.join(" OR ")
     )
@@ -61,7 +61,7 @@ impl HearthDb {
                     last_role, last_message, recent_messages_json, started_at, updated_at,
                     last_turn_secs, active_secs, turn_count, tokens_json, images_json,
                     source_path, source_len, source_mtime_ns, is_subagent, parent_session_id,
-                    last_meta_json, archived, pinned, notes, pending_questions_json
+                    last_meta_json, archived, pinned, notes, pending_questions_json, custom_title
              FROM sessions
              WHERE source_path IS NOT NULL AND source_len > 0",
         ) else {
@@ -95,22 +95,27 @@ impl HearthDb {
         out
     }
 
-    /// Loads user-owned flags (`archived`, `pinned`, `notes`) keyed by `session_id`.
+    /// Loads user-owned flags (`archived`, `pinned`, `notes`, `custom_title`) keyed by `session_id`.
     pub fn load_user_session_prefs(&self) -> HashMap<String, SessionUserPrefs> {
         let mut out = HashMap::new();
         let Ok(mut stmt) = self.conn.prepare(
-            "SELECT id, archived, pinned, notes FROM sessions
-             WHERE archived != 0 OR pinned != 0 OR notes != ''",
+            "SELECT id, archived, pinned, notes, custom_title FROM sessions
+             WHERE archived != 0 OR pinned != 0 OR notes != '' OR custom_title != ''",
         ) else {
             return out;
         };
         let Ok(rows) = stmt.query_map([], |row| {
+            let custom_title = row.get::<_, Option<String>>(4)?.and_then(|s| {
+                let t = s.trim();
+                if t.is_empty() { None } else { Some(t.to_string()) }
+            });
             Ok((
                 row.get::<_, String>(0)?,
                 SessionUserPrefs {
                     archived: row.get::<_, i64>(1)? != 0,
                     pinned: row.get::<_, i64>(2)? != 0,
                     notes: row.get::<_, String>(3)?,
+                    custom_title,
                 },
             ))
         }) else {
@@ -152,8 +157,18 @@ impl HearthDb {
         Ok(())
     }
 
+    pub fn set_session_title(&self, session_id: &str, title: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE sessions SET custom_title = ?1 WHERE id = ?2",
+                params![title.trim(), session_id],
+            )
+            .map_err(|e| format!("set_session_title: {e}"))?;
+        Ok(())
+    }
+
     /// Persists the freshly scanned workspace state into SQLite inside one fast atomic transaction,
-    /// preserving all user-owned `archived`, `pinned`, and `notes` values.
+    /// preserving all user-owned `archived`, `pinned`, `notes`, and `custom_title` values.
     pub fn sync_snapshot(
         &mut self,
         snap: &WorkspaceSnapshot,
@@ -240,6 +255,7 @@ impl HearthDb {
                         if s.pinned { 1i64 } else { 0i64 },
                         s.notes,
                         pq_json,
+                        s.custom_title.as_deref().unwrap_or(""),
                     ])
                     .map_err(|e| format!("upsert session {}: {e}", s.id))?;
             }
@@ -339,7 +355,7 @@ impl HearthDb {
                             last_role, last_message, recent_messages_json, started_at, updated_at,
                             last_turn_secs, active_secs, turn_count, tokens_json, images_json,
                             source_path, source_len, source_mtime_ns, is_subagent, parent_session_id,
-                            last_meta_json, archived, pinned, notes, pending_questions_json
+                            last_meta_json, archived, pinned, notes, pending_questions_json, custom_title
                      FROM sessions
                      ORDER BY pinned DESC, updated_at DESC
                      LIMIT 200",

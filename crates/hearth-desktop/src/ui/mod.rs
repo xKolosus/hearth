@@ -40,7 +40,7 @@ pub use composer::format_prompt_with_attachments;
 pub use gallery::{canonical_gallery_stem, deduplicate_gallery};
 pub use ids::{
     ChartData, Ids, LightboxData, ProviderFilter, QueuedMessage, RelayUiState,
-    SessionHistoryState, ViewMode,
+    SessionHistoryState, SidebarGrouping, ViewMode,
 };
 #[allow(unused_imports)]
 pub use sidebar::is_other_repo;
@@ -50,7 +50,7 @@ use charts::{
     draw_colored_bar_chart, draw_mini_quota_bar, draw_quota_gauges, draw_token_stacked_bar,
     selected_session_signature, snapshot_signature,
 };
-use focus_feed::{get_list_scroll, is_list_near_bottom, set_list_scroll};
+use focus_feed::{calm_status_colors, get_list_scroll, is_list_near_bottom, set_list_scroll};
 #[allow(unused_imports)]
 use media::{decode_image_any, decode_lightbox_bytes, decode_thumbnail_bytes};
 use message_render::{is_image_ext, render_feed_items, FeedItem};
@@ -233,9 +233,12 @@ fn build_with_config_inner(
         filter_both: shell.filter_both,
         filter_google: shell.filter_google,
         filter_anthropic: shell.filter_anthropic,
+        btn_group_repo: shell.btn_group_repo,
+        btn_group_inbox: shell.btn_group_inbox,
         sidebar_repos_count: shell.sidebar_repos_count,
         repo_list: shell.repo_list,
         repo_buttons: Vec::new(),
+        repo_new_buttons: Vec::new(),
         btn_toggle_other_repos: shell.btn_toggle_other_repos,
         sidebar_threads_divider: shell.sidebar_threads_divider,
         sidebar_threads_section: shell.sidebar_threads_section,
@@ -273,6 +276,7 @@ fn build_with_config_inner(
         pr_header: focus.pr_header,
         insp_meta: focus.insp_meta,
         btn_show_diff: focus.btn_show_diff,
+        btn_new_worktree: focus.btn_new_worktree,
         btn_open_terminal: focus.btn_open_terminal,
         btn_header_new_google: focus.btn_header_new_google,
         btn_header_new_anthropic: focus.btn_header_new_anthropic,
@@ -313,6 +317,7 @@ fn build_with_config_inner(
         btn_queue: focus.btn_queue,
         btn_send: focus.btn_send,
         btn_handoff: focus.btn_handoff,
+        btn_race_both: focus.btn_race_both,
         btn_new_google: focus.btn_new_google,
         btn_new_anthropic: focus.btn_new_anthropic,
         aux_divider: aux.aux_divider,
@@ -327,6 +332,8 @@ fn build_with_config_inner(
         btn_copy_session_id: aux.btn_copy_session_id,
         btn_pin_session: aux.btn_pin_session,
         btn_archive_session: aux.btn_archive_session,
+        aux_title_field: aux.aux_title_field,
+        btn_save_title: aux.btn_save_title,
         aux_notes_field: aux.aux_notes_field,
         btn_save_notes: aux.btn_save_notes,
         aux_tokens_total: aux.aux_tokens_total,
@@ -435,6 +442,8 @@ fn build_with_config_inner(
         view: initial_view,
         show_aux_pane: initial_show_aux,
         provider_filter: ProviderFilter::Both,
+        sidebar_grouping: SidebarGrouping::ByRepo,
+        expanded_repos: HashSet::new(),
         selected_repo: None,
         selected_session_id: initial_selected,
         search_query: String::new(),
@@ -465,6 +474,7 @@ fn build_with_config_inner(
         pending_attachments: Vec::new(),
         message_queue: VecDeque::new(),
         queue_seq: 0,
+        title_loaded_session_id: None,
         notes_loaded_session_id: None,
         question_selections: HashMap::new(),
         question_session_id: None,

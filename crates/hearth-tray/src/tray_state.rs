@@ -181,6 +181,7 @@ pub(crate) mod tests {
             provider: Provider::Anthropic,
             model: "claude".into(),
             title: format!("title of {id}"),
+            custom_title: None,
             repo: "hearth".into(),
             cwd: None,
             branch: None,

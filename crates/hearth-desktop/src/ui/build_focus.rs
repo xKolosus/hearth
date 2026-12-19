@@ -10,6 +10,7 @@ pub(super) struct FocusPart {
     pub pr_header: PrHeader,
     pub insp_meta: Id,
     pub btn_show_diff: Id,
+    pub btn_new_worktree: Id,
     pub btn_open_terminal: Id,
     pub btn_header_new_google: Id,
     pub btn_header_new_anthropic: Id,
@@ -36,6 +37,7 @@ pub(super) struct FocusPart {
     pub btn_queue: Id,
     pub btn_send: Id,
     pub btn_handoff: Id,
+    pub btn_race_both: Id,
     pub btn_new_google: Id,
     pub btn_new_anthropic: Id,
 }
@@ -65,13 +67,13 @@ pub(super) fn build_focus(
             .fill(p.bg),
     );
 
-    // Crisp Conversation Header (52px, calm obsidian)
+    // Crisp Conversation Header (58px, calm two-row hierarchy)
     let focus_header = ui.column(
         focus_center,
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(52.0))
-            .pad(20.0, 6.0, 18.0, 6.0)
+            .h(Len::Px(58.0))
+            .pad(20.0, 7.0, 18.0, 7.0)
             .gap(3.0)
             .main(Align::Center)
             .fill(p.bg),
@@ -93,27 +95,9 @@ pub(super) fn build_focus(
     ui.set_name(insp_brand_icon, "Focus header brand icon");
     let insp_model = ui.text(
         hdr_row,
-        Label::new("Select a session", f.sans_semi, 13.5, p.ink),
-        Style::new(),
+        Label::new("Select a session", f.sans_semi, 14.5, p.ink).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
     );
-    let insp_repo_badge = ui.text(
-        hdr_row,
-        Label::new("no repo", f.sans_med, 11.5, p.body),
-        Style::new()
-            .pad(8.0, 3.0, 8.0, 3.0)
-            .radius(RADII.badge)
-            .fill(p.surface),
-    );
-    let insp_status_badge = ui.text(
-        hdr_row,
-        Label::new("IDLE", f.sans_semi, 10.5, p.muted),
-        Style::new()
-            .pad(7.0, 3.0, 7.0, 3.0)
-            .radius(RADII.badge)
-            .fill(p.idle_bg),
-    );
-    let pr_header = crate::pr_badge::build_header(ui, hdr_row, &p);
-    ui.column(hdr_row, Style::new().w(Len::Fill(1.0)));
     let btn_show_diff = ui.button(
         hdr_row,
         ghost_btn(&crate::diff_key::button_label(), f.sans_med, 11.5, p.body, &p),
@@ -123,9 +107,18 @@ pub(super) fn build_focus(
             .radius(RADII.control),
     );
     ui.set_name(btn_show_diff, "Show this session's changes");
+    let btn_new_worktree = ui.button(
+        hdr_row,
+        ghost_btn("Worktree", f.sans_med, 11.5, p.body, &p),
+        Style::new()
+            .h(Len::Px(26.0))
+            .pad(9.0, 0.0, 9.0, 0.0)
+            .radius(RADII.control),
+    );
+    ui.set_name(btn_new_worktree, "Start a new git worktree session");
     let btn_open_terminal = ui.button(
         hdr_row,
-        ghost_btn("Open in Term", f.sans_med, 11.5, p.body, &p),
+        ghost_btn("Terminal", f.sans_med, 11.5, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
             .pad(9.0, 0.0, 9.0, 0.0)
@@ -133,7 +126,7 @@ pub(super) fn build_focus(
     );
     let btn_header_new_google = ui.button(
         hdr_row,
-        btn("New Google", f.sans_med, 11.5, p.google, p.google_hover),
+        btn("+ Gemini", f.sans_med, 11.5, p.google, p.google_hover),
         Style::new()
             .h(Len::Px(26.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -142,7 +135,7 @@ pub(super) fn build_focus(
     );
     let btn_header_new_anthropic = ui.button(
         hdr_row,
-        btn("New Claude", f.sans_med, 11.5, p.anthropic, p.anthropic_hover),
+        btn("+ Claude", f.sans_med, 11.5, p.anthropic, p.anthropic_hover),
         Style::new()
             .h(Len::Px(26.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -150,14 +143,37 @@ pub(super) fn build_focus(
             .fill(p.anthropic_soft),
     );
 
-    let insp_meta = ui.text(
+    let hdr_meta_row = ui.row(
         focus_header,
+        Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(7.0),
+    );
+    let insp_repo_badge = ui.text(
+        hdr_meta_row,
+        Label::new("no repo", f.sans_med, 11.0, p.body),
+        Style::new()
+            .pad(7.0, 2.0, 7.0, 2.0)
+            .radius(RADII.badge)
+            .fill(p.surface),
+    );
+    let insp_status_badge = ui.text(
+        hdr_meta_row,
+        Label::new("", f.sans_med, 10.5, p.body),
+        Style::new()
+            .pad(7.0, 2.0, 7.0, 2.0)
+            .radius(RADII.badge)
+            .fill(p.surface_alt),
+    );
+    ui.set_visible(insp_status_badge, false);
+    let pr_header = crate::pr_badge::build_header(ui, hdr_meta_row, &p);
+    let insp_meta = ui.text(
+        hdr_meta_row,
         Label::new(
-            "Select a thread from the sidebar or switch to Fleet (Ctrl+2) to browse all sessions.",
+            "Start a new session or pick one from the sidebar",
             f.tab,
-            11.5,
+            11.0,
             p.muted,
-        ),
+        )
+        .ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
     ui.column(focus_center, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
@@ -350,7 +366,7 @@ pub(super) fn build_focus(
     let mut composer_field = Field::new("", f.sans, 13.0, p.ink)
         .multiline()
         .placeholder(
-            "Message this session, attach files, or queue follow-ups… (Enter to send · Shift+Enter newline)",
+            "Message this session, attach files, or queue a follow-up… (Enter to send)",
             p.muted,
         );
     composer_field.focus_ring = false;
@@ -378,7 +394,7 @@ pub(super) fn build_focus(
     );
     let btn_perm_mode = ui.button(
         composer_actions,
-        ghost_btn("Perm: Ask", f.tab_med, 10.5, p.muted, &p),
+        ghost_btn("Ask", f.tab_med, 10.5, p.muted, &p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(9.0, 0.0, 9.0, 0.0)
@@ -401,9 +417,18 @@ pub(super) fn build_focus(
             .radius(RADII.control),
     );
     ui.column(composer_actions, Style::new().w(Len::Fill(1.0)));
+    let btn_race_both = ui.button(
+        composer_actions,
+        ghost_btn("Race Both", f.sans_med, 11.0, p.body, &p),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control),
+    );
+    ui.set_name(btn_race_both, "Send this prompt to both Gemini and Claude in parallel");
     let btn_handoff = ui.button(
         composer_actions,
-        ghost_btn("Handoff · Ctrl+H", f.sans_med, 11.0, p.body, &p),
+        ghost_btn("Hand off →", f.sans_med, 11.0, p.body, &p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -436,6 +461,7 @@ pub(super) fn build_focus(
         pr_header,
         insp_meta,
         btn_show_diff,
+        btn_new_worktree,
         btn_open_terminal,
         btn_header_new_google,
         btn_header_new_anthropic,
@@ -462,6 +488,7 @@ pub(super) fn build_focus(
         btn_queue,
         btn_send,
         btn_handoff,
+        btn_race_both,
         btn_new_google,
         btn_new_anthropic,
     }

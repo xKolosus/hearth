@@ -1,3 +1,4 @@
+use super::ids::SidebarGrouping;
 #[allow(unused_imports)]
 use super::*;
 
@@ -147,10 +148,10 @@ impl RelayUiState {
         self.sync_archived_button(ui, ids);
         self.refresh_triage_strip(ui, ids);
         self.refresh_repo_sidebar(ui, ids);
+        self.refresh_sidebar_threads(ui, ids);
 
         match self.view {
             ViewMode::Focus => {
-                self.refresh_sidebar_threads(ui, ids);
                 if sel_changed {
                     self.refresh_inspector(ui, ids);
                     self.refresh_aux_pane(ui, ids);
@@ -174,8 +175,8 @@ impl RelayUiState {
         self.refresh_triage_strip(ui, ids);
 
         let is_focus = view == ViewMode::Focus;
-        ui.set_visible(ids.sidebar_threads_divider, is_focus);
-        ui.set_visible(ids.sidebar_threads_section, is_focus);
+        ui.set_visible(ids.sidebar_threads_divider, false);
+        ui.set_visible(ids.sidebar_threads_section, true);
         ui.set_visible(ids.view_focus, is_focus);
         ui.set_visible(ids.view_fleet, view == ViewMode::Fleet);
         ui.set_visible(ids.view_claims, view == ViewMode::Claims);
@@ -183,10 +184,9 @@ impl RelayUiState {
         ui.set_visible(ids.view_charts, view == ViewMode::Charts);
         ui.set_visible(ids.view_settings, view == ViewMode::Settings);
 
+        self.refresh_sidebar_threads(ui, ids);
         match view {
             ViewMode::Focus => {
-                self.threads_sig = 0;
-                self.refresh_sidebar_threads(ui, ids);
                 self.refresh_inspector(ui, ids);
                 self.refresh_aux_pane(ui, ids);
             }
@@ -239,8 +239,9 @@ impl RelayUiState {
     pub fn set_provider_filter(&mut self, ui: &mut Ui, ids: &mut Ids, filter: ProviderFilter) {
         self.provider_filter = filter;
         self.sync_provider_filter(ui, ids);
+        self.refresh_sidebar_threads(ui, ids);
         match self.view {
-            ViewMode::Focus => self.refresh_sidebar_threads(ui, ids),
+            ViewMode::Focus => {}
             ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
             ViewMode::Claims | ViewMode::Charts | ViewMode::Settings => {}
@@ -248,9 +249,42 @@ impl RelayUiState {
         ui.damage_all();
     }
 
+    pub fn set_sidebar_grouping(&mut self, ui: &mut Ui, ids: &mut Ids, grouping: SidebarGrouping) {
+        self.sidebar_grouping = grouping;
+        self.sync_grouping_buttons(ui, ids);
+        self.threads_sig = 0;
+        self.refresh_sidebar_threads(ui, ids);
+        ui.damage_all();
+    }
+
+    #[allow(dead_code)]
+    pub fn toggle_repo_expanded(&mut self, ui: &mut Ui, ids: &mut Ids, repo: &str) {
+        if !self.expanded_repos.remove(repo) {
+            self.expanded_repos.insert(repo.to_string());
+        }
+        self.threads_sig = 0;
+        self.refresh_sidebar_threads(ui, ids);
+        ui.damage_all();
+    }
+
     pub fn set_repo_filter(&mut self, ui: &mut Ui, ids: &mut Ids, repo: Option<String>) {
-        self.selected_repo = repo.clone();
+        if self.sidebar_grouping == SidebarGrouping::ByRepo && self.selected_repo == repo {
+            if let Some(r) = &repo {
+                if !self.expanded_repos.remove(r) {
+                    self.expanded_repos.insert(r.clone());
+                }
+            }
+        } else {
+            self.selected_repo = repo.clone();
+            if self.sidebar_grouping == SidebarGrouping::ByRepo {
+                if let Some(r) = &repo {
+                    self.expanded_repos.insert(r.clone());
+                }
+            }
+        }
+        self.threads_sig = 0;
         self.refresh_repo_sidebar(ui, ids);
+        self.refresh_sidebar_threads(ui, ids);
         if let Some(r) = &repo {
             if ui.field_text(ids.claim_repo_field).trim().is_empty() {
                 ui.set_field_text(ids.claim_repo_field, r);
@@ -261,7 +295,6 @@ impl RelayUiState {
         }
         match self.view {
             ViewMode::Focus => {
-                self.refresh_sidebar_threads(ui, ids);
                 self.refresh_inspector(ui, ids);
                 self.refresh_aux_pane(ui, ids);
             }
@@ -391,10 +424,9 @@ impl RelayUiState {
             ui.set_field_text(ids.search_input, &self.search_query);
         }
         ui.set_visible(ids.btn_search_clear, !self.search_query.trim().is_empty());
-        match self.view {
-            ViewMode::Focus => self.refresh_sidebar_threads(ui, ids),
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
-            _ => {}
+        self.refresh_sidebar_threads(ui, ids);
+        if self.view == ViewMode::Fleet {
+            self.refresh_fleet_view(ui, ids);
         }
         ui.damage_all();
     }
@@ -402,10 +434,9 @@ impl RelayUiState {
     pub fn set_active_only(&mut self, ui: &mut Ui, ids: &mut Ids, active_only: bool) {
         self.active_only = active_only;
         self.sync_active_only_button(ui, ids);
-        match self.view {
-            ViewMode::Focus => self.refresh_sidebar_threads(ui, ids),
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
-            _ => {}
+        self.refresh_sidebar_threads(ui, ids);
+        if self.view == ViewMode::Fleet {
+            self.refresh_fleet_view(ui, ids);
         }
         ui.damage_all();
     }
@@ -415,11 +446,10 @@ impl RelayUiState {
         self.sync_subagents_button(ui, ids);
         self.sync_archived_button(ui, ids);
         self.refresh_repo_sidebar(ui, ids);
+        self.refresh_sidebar_threads(ui, ids);
         self.refresh_triage_strip(ui, ids);
-        match self.view {
-            ViewMode::Focus => self.refresh_sidebar_threads(ui, ids),
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
-            _ => {}
+        if self.view == ViewMode::Fleet {
+            self.refresh_fleet_view(ui, ids);
         }
         ui.damage_all();
     }
@@ -428,10 +458,9 @@ impl RelayUiState {
         self.show_archived = show_archived;
         self.sync_archived_button(ui, ids);
         self.threads_sig = 0;
-        match self.view {
-            ViewMode::Focus => self.refresh_sidebar_threads(ui, ids),
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
-            _ => {}
+        self.refresh_sidebar_threads(ui, ids);
+        if self.view == ViewMode::Fleet {
+            self.refresh_fleet_view(ui, ids);
         }
         ui.damage_all();
     }
@@ -491,9 +520,9 @@ impl RelayUiState {
             selected_session_signature(&self.snapshot, self.selected_session_id.as_deref());
         self.threads_sig = 0;
         self.sync_archived_button(ui, ids);
+        self.refresh_sidebar_threads(ui, ids);
         match self.view {
             ViewMode::Focus => {
-                self.refresh_sidebar_threads(ui, ids);
                 self.refresh_aux_pane(ui, ids);
             }
             ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
@@ -505,7 +534,9 @@ impl RelayUiState {
 
     pub fn toggle_show_other_repos(&mut self, ui: &mut Ui, ids: &mut Ids) {
         self.show_other_repos = !self.show_other_repos;
+        self.threads_sig = 0;
         self.refresh_repo_sidebar(ui, ids);
+        self.refresh_sidebar_threads(ui, ids);
         ui.damage_all();
     }
 
@@ -583,9 +614,9 @@ impl RelayUiState {
             .filter(|s| (self.show_subagents || !s.is_subagent) && s.status.is_active())
             .count();
         let label = if active_total > 0 {
-            format!("Live ({active_total})")
+            format!("Active ({active_total})")
         } else {
-            "Live".to_string()
+            "Active".to_string()
         };
         ui.set_text(ids.btn_active_only, &label);
         if self.active_only {
@@ -641,9 +672,9 @@ impl RelayUiState {
             })
             .count();
         let label = if arch_total > 0 {
-            format!("Arch ({arch_total})")
+            format!("Archived ({arch_total})")
         } else {
-            "Arch".to_string()
+            "Archived".to_string()
         };
         ui.set_text(ids.btn_show_archived, &label);
         if self.show_archived {

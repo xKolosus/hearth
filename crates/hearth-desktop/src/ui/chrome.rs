@@ -63,10 +63,9 @@ impl RelayUiState {
                 if overlap_n == 1 { "" } else { "s" }
             ));
         }
-        let prefix = if active_n > 0 { "Live now" } else { "Needs attention" };
         ui.set_text(
             ids.triage_text,
-            &format!("{prefix}: {} · Jump to inspect", parts.join(" · ")),
+            &format!("{} · Jump to session", parts.join(" · ")),
         );
         ui.set_text(
             ids.btn_jump_active,
@@ -84,6 +83,7 @@ impl RelayUiState {
         self.sync_nav(ui, ids);
         self.sync_aux_pane_visibility(ui, ids);
         self.sync_provider_filter(ui, ids);
+        self.sync_grouping_buttons(ui, ids);
         self.sync_active_only_button(ui, ids);
         self.sync_subagents_button(ui, ids);
         self.sync_archived_button(ui, ids);
@@ -100,8 +100,8 @@ impl RelayUiState {
             selected_session_signature(&self.snapshot, self.selected_session_id.as_deref());
 
         let is_focus = self.view == ViewMode::Focus;
-        ui.set_visible(ids.sidebar_threads_divider, is_focus);
-        ui.set_visible(ids.sidebar_threads_section, is_focus);
+        ui.set_visible(ids.sidebar_threads_divider, false);
+        ui.set_visible(ids.sidebar_threads_section, true);
         ui.set_visible(ids.view_focus, is_focus);
         ui.set_visible(ids.view_fleet, self.view == ViewMode::Fleet);
         ui.set_visible(ids.view_claims, self.view == ViewMode::Claims);
@@ -109,9 +109,9 @@ impl RelayUiState {
         ui.set_visible(ids.view_charts, self.view == ViewMode::Charts);
         ui.set_visible(ids.view_settings, self.view == ViewMode::Settings);
 
+        self.refresh_sidebar_threads(ui, ids);
         match self.view {
             ViewMode::Focus => {
-                self.refresh_sidebar_threads(ui, ids);
                 self.refresh_inspector(ui, ids);
                 self.refresh_aux_pane(ui, ids);
             }
@@ -135,7 +135,7 @@ impl RelayUiState {
             ui.set_text(
                 ids.status_banner,
                 &format!(
-                    "Live · {} sessions across {} repos · synced {}",
+                    "{} sessions · {} repos · synced {}",
                     self.snapshot.all_sessions.len(),
                     self.snapshot.repos.len(),
                     ago
@@ -172,6 +172,18 @@ impl RelayUiState {
             ui.set_fill(ids.btn_aside_settings, None);
             ui.set_color(ids.btn_aside_settings, p.muted);
         }
+    }
+
+    pub(super) fn sync_grouping_buttons(&self, ui: &mut Ui, ids: &Ids) {
+        let p = &self.palette;
+        let by_repo = self.sidebar_grouping == super::ids::SidebarGrouping::ByRepo;
+        let apply = |ui: &mut Ui, id: Id, on: bool| {
+            ui.set_fill(id, on.then_some(p.surface_alt));
+            ui.set_color(id, if on { p.ink } else { p.muted });
+            ui.set_border(id, None);
+        };
+        apply(ui, ids.btn_group_repo, by_repo);
+        apply(ui, ids.btn_group_inbox, !by_repo);
     }
 
     pub(super) fn sync_provider_filter(&self, ui: &mut Ui, ids: &Ids) {

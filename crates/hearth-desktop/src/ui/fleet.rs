@@ -1,3 +1,4 @@
+use super::sidebar::format_branch_label;
 #[allow(unused_imports)]
 use super::*;
 
@@ -153,9 +154,10 @@ impl RelayUiState {
                     }),
                     Style::new().size(14.0, 14.0),
                 );
+                let title = s.display_title();
                 ui.text(
                     r1,
-                    Label::new(&s.title, f.sans_semi, 13.0, p.ink),
+                    Label::new(&title, f.sans_semi, 13.0, p.ink).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
                 if s.pinned {
@@ -191,21 +193,22 @@ impl RelayUiState {
                     }
                     _ => {}
                 }
-                let st_style = if matches!(s.status, SessionStatus::Idle) {
-                    Style::new().pad(4.0, 1.0, 0.0, 1.0)
-                } else {
-                    Style::new()
-                        .pad(6.0, 2.0, 6.0, 2.0)
-                        .radius(RADII.control)
-                        .fill(st_bg)
-                };
-                ui.text(
-                    r1,
-                    Label::new(&s.status.badge(), f.sans_semi, 10.0, st_ink),
-                    st_style,
-                );
+                // Hide status badge completely when Idle; show calm human verb when active/error.
+                if !matches!(s.status, SessionStatus::Idle) {
+                    let st_label = s.status.human_label();
+                    if !st_label.is_empty() {
+                        ui.text(
+                            r1,
+                            Label::new(&st_label, f.sans_med, 10.0, st_ink),
+                            Style::new()
+                                .pad(7.0, 2.0, 7.0, 2.0)
+                                .radius(RADII.badge)
+                                .fill(st_bg),
+                        );
+                    }
+                }
 
-                // Line 2: repo (branch) · Model  <--->  turn · tokens · ago
+                // Line 2: repo · branch · Model  <--->  turn · tokens · ago
                 let r2 = ui.row(
                     content,
                     Style::new()
@@ -215,9 +218,9 @@ impl RelayUiState {
                         .cross(Align::Center)
                         .gap(10.0),
                 );
-                let repo_branch = match &s.branch {
-                    Some(br) if !br.is_empty() => format!("{} ({br})", s.repo),
-                    _ => s.repo.clone(),
+                let repo_branch = match format_branch_label(s.branch.as_deref()) {
+                    Some(br) => format!("{} · {br}", s.repo),
+                    None => s.repo.clone(),
                 };
                 let left_meta = format!("{repo_branch} · {}", truncate_clean(&s.model, 28));
                 ui.text(

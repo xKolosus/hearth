@@ -117,9 +117,7 @@ impl AcpClient {
             "method": method,
             "params": params,
         });
-        let line = serde_json::to_string(&req).map_err(|e| format!("serialize ACP request: {e}"))?;
-        writeln!(self.stdin, "{line}")
-            .and_then(|_| self.stdin.flush())
+        self.write_json(&req)
             .map_err(|e| format!("write ACP request '{method}': {e}"))?;
 
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -156,6 +154,100 @@ impl AcpClient {
         }
     }
 
+    fn write_json(&mut self, value: &Value) -> std::io::Result<()> {
+        let line = serde_json::to_string(value)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        writeln!(self.stdin, "{line}").and_then(|_| self.stdin.flush())
+    }
+
+    /// Creates or resumes an ACP session and streams one `session/prompt` turn into `tx`.
+    /// Returns `(session_id, accumulated_text)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prompt_turn(
+        &mut self,
+        session_id: Option<&str>,
+        cwd: &Path,
+        prompt: &str,
+        mode: RunMode,
+        skip_permissions: bool,
+        control: &crate::run_control::RunControl,
+        tx: &std::sync::mpsc::Sender<RunEvent>,
+    ) -> Result<(String, String), String> {
+        let cwd_str = cwd.to_string_lossy().to_string();
+        let sid = if let Some(existing) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let params = json!({ "sessionId": existing, "cwd": cwd_str });
+            let res = if self.server_info.supports_resume {
+                match self.call("session/resume", params.clone()) {
+                    Ok(v) => v,
+                    Err(e) if self.server_info.supports_load_session => {
+                        self.call("session/load", params).map_err(|_| e)?
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                self.call("session/load", params)?
+            };
+            res.get("sessionId")
+                .or_else(|| res.get("session_id"))
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(existing)
+                .to_string()
+        } else {
+            let res = self.call("session/new", json!({ "cwd": cwd_str }))?;
+            res.get("sessionId")
+                .or_else(|| res.get("session_id"))
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| "ACP 'session/new' did not return a sessionId".to_string())?
+        };
+        let _ = tx.send(RunEvent::SessionKnown(sid.clone()));
+
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": sid,
+                "prompt": [{ "type": "text", "text": prompt }]
+            }
+        });
+        self.write_json(&req)
+            .map_err(|e| format!("write ACP request 'session/prompt': {e}"))?;
+
+        let mut accumulated = String::new();
+        let mut buf = String::new();
+        loop {
+            if control.is_stop_requested() {
+                let _ = self.cancel_session(&sid);
+                return Ok((sid, accumulated));
+            }
+            buf.clear();
+            let n = self
+                .reader
+                .read_line(&mut buf)
+                .map_err(|e| format!("read ACP stream 'session/prompt': {e}"))?;
+            if n == 0 {
+                return Err("ACP server closed stream during 'session/prompt'".into());
+            }
+            let Ok(v) = serde_json::from_str::<Value>(buf.trim()) else {
+                continue;
+            };
+            match dispatch_prompt_message(&v, id, mode, skip_permissions, &mut accumulated, tx) {
+                PromptStep::Continue => {}
+                PromptStep::Respond(resp) => {
+                    self.write_json(&resp)
+                        .map_err(|e| format!("write ACP permission response: {e}"))?;
+                }
+                PromptStep::Done => return Ok((sid, accumulated)),
+                PromptStep::Failed(err) => return Err(err),
+            }
+        }
+    }
+
     /// Queries authoritative session titles & workspaces via ACP `session/list` (0 tokens).
     pub fn list_sessions(&mut self, cwd: Option<&Path>) -> Result<Vec<AcpSessionSummary>, String> {
         let params = match cwd {
@@ -173,9 +265,7 @@ impl AcpClient {
             "method": "session/cancel",
             "params": { "sessionId": session_id }
         });
-        let line = serde_json::to_string(&notif).map_err(|e| e.to_string())?;
-        writeln!(self.stdin, "{line}")
-            .and_then(|_| self.stdin.flush())
+        self.write_json(&notif)
             .map_err(|e| format!("ACP cancel failed: {e}"))
     }
 }
@@ -430,6 +520,53 @@ pub fn permission_response(
     }
 }
 
+enum PromptStep {
+    Continue,
+    Respond(Value),
+    Done,
+    Failed(String),
+}
+
+fn dispatch_prompt_message(
+    v: &Value,
+    prompt_id: u64,
+    mode: RunMode,
+    skip_permissions: bool,
+    accumulated: &mut String,
+    tx: &std::sync::mpsc::Sender<RunEvent>,
+) -> PromptStep {
+    if v.get("id").and_then(|x| x.as_u64()) == Some(prompt_id) && v.get("method").is_none() {
+        if let Some(err) = v.get("error") {
+            let msg = err.get("message").and_then(|x| x.as_str()).unwrap_or("unknown ACP error");
+            let friendly = crate::runner::classify_run_error(msg, None)
+                .unwrap_or_else(|| format!("ACP 'session/prompt' error: {msg}"));
+            return PromptStep::Failed(friendly);
+        }
+        return PromptStep::Done;
+    }
+    match v.get("method").and_then(|x| x.as_str()) {
+        Some("session/update") => {
+            for upd in parse_session_update(v) {
+                if let AcpUpdate::TextDelta(ref t) = upd {
+                    accumulated.push_str(t);
+                }
+                for ev in update_to_run_events(&upd) {
+                    let _ = tx.send(ev);
+                }
+            }
+            PromptStep::Continue
+        }
+        Some("session/request_permission") => {
+            let Some(req_id) = v.get("id").cloned() else {
+                return PromptStep::Continue;
+            };
+            let opts = v.pointer("/params/options").and_then(|x| x.as_array()).map(Vec::as_slice).unwrap_or(&[]);
+            PromptStep::Respond(permission_response(req_id, opts, mode, skip_permissions))
+        }
+        _ => PromptStep::Continue,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,5 +641,30 @@ mod tests {
         // Default mode with explicit skip_permissions=true selects allow_once.
         let auto_resp = permission_response(json!(11), &opts, RunMode::Default, true);
         assert_eq!(auto_resp.pointer("/result/outcome/optionId").and_then(|v| v.as_str()), Some("allow-1"));
+    }
+
+    #[test]
+    fn prompt_dispatch_streams_deltas_handles_permissions_and_classifies_errors() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut acc = String::new();
+        let delta = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"part 1"}}}});
+        assert!(matches!(dispatch_prompt_message(&delta, 7, RunMode::Plan, true, &mut acc, &tx), PromptStep::Continue));
+        assert_eq!(acc, "part 1");
+
+        let perm = json!({"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"options":[{"optionId":"a","kind":"allow_once"},{"optionId":"d","kind":"reject_once"}]}});
+        match dispatch_prompt_message(&perm, 7, RunMode::Plan, true, &mut acc, &tx) {
+            PromptStep::Respond(resp) => assert_eq!(resp.pointer("/result/outcome/optionId").and_then(|v| v.as_str()), Some("d")),
+            _ => panic!("expected Respond"),
+        }
+
+        let done = json!({"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}});
+        assert!(matches!(dispatch_prompt_message(&done, 7, RunMode::Default, false, &mut acc, &tx), PromptStep::Done));
+
+        let err = json!({"jsonrpc":"2.0","id":7,"error":{"message":"429 rate limit exceeded"}});
+        match dispatch_prompt_message(&err, 7, RunMode::Default, false, &mut acc, &tx) {
+            PromptStep::Failed(msg) => assert!(msg.contains("Rate / quota limit")),
+            _ => panic!("expected Failed"),
+        }
+        assert!(rx.try_iter().any(|e| matches!(e, RunEvent::Delta(t) if t == "part 1")));
     }
 }

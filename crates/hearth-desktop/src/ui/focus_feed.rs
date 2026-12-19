@@ -38,51 +38,56 @@ impl RelayUiState {
 
         let sel_opt = self.selected_session().cloned();
         if let Some(sel) = sel_opt {
-            let (st_ink, st_bg) = status_colors(&sel.status, &p);
-
             self.insp_provider_state.set(Some(sel.provider));
             ui.mark_dirty(ids.insp_brand_icon);
             ui.mark_dirty(ids.insp_target_icon);
 
-            ui.set_text(ids.insp_model, &sel.model);
-            let repo_branch = match &sel.branch {
-                Some(br) if !br.is_empty() => format!("{} ({br})", sel.repo),
-                _ => sel.repo.clone(),
+            ui.set_text(ids.insp_model, &sel.display_title());
+            let (repo_label, repo_ink, repo_bg) = match sel.branch.as_deref() {
+                Some(br) if br.starts_with("hearth/") => {
+                    (format!("⎇ {br}"), p.ember_bright, p.ember_soft)
+                }
+                Some(br) if !br.is_empty() => {
+                    (format!("{} · {br}", sel.repo), p.body, p.surface)
+                }
+                _ => (sel.repo.clone(), p.body, p.surface),
             };
-            ui.set_text(ids.insp_repo_badge, &repo_branch);
-            ui.set_text(ids.insp_status_badge, &sel.status.badge());
-            ui.set_color(ids.insp_status_badge, st_ink);
-            ui.set_fill(ids.insp_status_badge, Some(st_bg));
+            ui.set_text(ids.insp_repo_badge, &repo_label);
+            ui.set_color(ids.insp_repo_badge, repo_ink);
+            ui.set_fill(ids.insp_repo_badge, Some(repo_bg));
+
+            let status_label = sel.status.human_label();
+            if status_label.is_empty() {
+                ui.set_visible(ids.insp_status_badge, false);
+            } else {
+                let (st_ink, st_bg) = calm_status_colors(&sel.status, &p);
+                ui.set_visible(ids.insp_status_badge, true);
+                ui.set_text(ids.insp_status_badge, &status_label);
+                ui.set_color(ids.insp_status_badge, st_ink);
+                ui.set_fill(ids.insp_status_badge, Some(st_bg));
+            }
             crate::pr_badge::show_header(ui, &ids.pr_header, self.pr_badges.for_session(&sel), &p);
 
-            let turn_str = sel
-                .last_turn_secs
-                .map(format_duration)
-                .unwrap_or_else(|| "-".to_string());
             let meta_line = format!(
-                "{}  ·  id:{}  ·  turns:{}  ·  last:{}  ·  active:{}",
-                truncate_clean(&sel.title, 64),
-                sel.short_id(),
+                "{} · {} turns · {} active",
+                truncate_clean(&sel.model, 32),
                 sel.turn_count,
-                turn_str,
                 format_duration(sel.active_secs),
             );
             ui.set_text(ids.insp_meta, &meta_line);
 
-            ui.set_text(
-                ids.insp_target_label,
-                &format!(
-                    "Replying to: {} · {} ({})",
-                    sel.repo,
-                    truncate_clean(&sel.model, 32),
-                    sel.short_id()
-                ),
-            );
+            let target_line = match sel.branch.as_deref() {
+                Some(br) if !br.is_empty() => {
+                    format!("{} · {br} · {}", sel.repo, truncate_clean(&sel.model, 32))
+                }
+                _ => format!("{} · {}", sel.repo, truncate_clean(&sel.model, 32)),
+            };
+            ui.set_text(ids.insp_target_label, &target_line);
             ui.set_color(ids.insp_target_label, p.ink);
 
             let (handoff_label, handoff_accent, handoff_soft) = match sel.provider.other() {
-                Provider::Google => ("Handoff → Gemini · Ctrl+H", p.google, p.google_soft),
-                Provider::Anthropic => ("Handoff → Claude · Ctrl+H", p.anthropic, p.anthropic_soft),
+                Provider::Google => ("Hand off → Gemini", p.google, p.google_soft),
+                Provider::Anthropic => ("Hand off → Claude", p.anthropic, p.anthropic_soft),
             };
             ui.set_text(ids.btn_handoff, handoff_label);
             ui.set_color(ids.btn_handoff, handoff_accent);
@@ -313,15 +318,16 @@ impl RelayUiState {
             ui.set_color(ids.insp_target_label, p.muted);
             ui.set_text(ids.insp_model, "No session selected");
             ui.set_text(ids.insp_repo_badge, &target_repo);
-            ui.set_text(ids.insp_status_badge, "IDLE");
-            ui.set_color(ids.insp_status_badge, p.muted);
-            ui.set_fill(ids.insp_status_badge, Some(p.idle_bg));
+            ui.set_color(ids.insp_repo_badge, p.body);
+            ui.set_fill(ids.insp_repo_badge, Some(p.surface));
+            ui.set_visible(ids.insp_status_badge, false);
             crate::pr_badge::show_header(ui, &ids.pr_header, None, &p);
             ui.set_text(
                 ids.insp_meta,
-                "Pick a thread on the left, open Fleet (Ctrl+2), or start a new session below.",
+                "Start a new session or pick one from the sidebar",
             );
-            ui.set_text(ids.btn_handoff, "Handoff → Other · Ctrl+H");
+            ui.set_text(ids.btn_handoff, "Hand off →");
+            ui.set_fill(ids.btn_handoff, None);
             ui.set_border(ids.btn_handoff, Some((1.0, p.line)));
             ui.set_color(ids.btn_handoff, p.muted);
             if self.shown_run().is_none() {
@@ -383,6 +389,16 @@ impl RelayUiState {
         }
     }
 
+}
+
+pub(super) fn calm_status_colors(status: &SessionStatus, p: &Palette) -> (Color, Color) {
+    match status {
+        SessionStatus::Answering => (p.green, p.green_bg),
+        SessionStatus::ToolUse(_) => (p.body, p.surface_alt),
+        SessionStatus::Waiting => (p.ember_bright, p.ember_soft),
+        SessionStatus::Error(_) => (p.red, p.red_bg),
+        SessionStatus::Idle => (p.muted, p.idle_bg),
+    }
 }
 
 pub(super) fn get_list_scroll(ui: &Ui, list_id: Id) -> f32 {

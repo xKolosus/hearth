@@ -39,9 +39,10 @@ use crate::platform_os::{
 };
 use crate::stop_key::ACTION_STOP_RUN;
 use crate::ui::{
-    build_with_config, empty_snapshot, ProviderFilter, ViewMode, ACTION_FOCUS_SEARCH,
-    ACTION_HANDOFF, ACTION_REFRESH, ACTION_TOGGLE_AUX, ACTION_VIEW_CHARTS, ACTION_VIEW_CLAIMS,
-    ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS, ACTION_VIEW_GALLERY, ACTION_VIEW_SETTINGS,
+    build_with_config, empty_snapshot, ProviderFilter, SidebarGrouping, ViewMode,
+    ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_REFRESH, ACTION_TOGGLE_AUX, ACTION_VIEW_CHARTS,
+    ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS, ACTION_VIEW_GALLERY,
+    ACTION_VIEW_SETTINGS,
 };
 use hearth_core::keymap;
 use hearth_core::{
@@ -359,8 +360,16 @@ impl App for HearthApp {
                     self.handle_toggle_pin_session(ui);
                 } else if id == self.ids.btn_archive_session {
                     self.handle_toggle_archive_session(ui);
+                } else if id == self.ids.btn_save_title {
+                    self.handle_save_session_title(ui);
                 } else if id == self.ids.btn_save_notes {
                     self.handle_save_session_notes(ui);
+                } else if id == self.ids.btn_group_repo {
+                    self.state
+                        .set_sidebar_grouping(ui, &mut self.ids, SidebarGrouping::ByRepo);
+                } else if id == self.ids.btn_group_inbox {
+                    self.state
+                        .set_sidebar_grouping(ui, &mut self.ids, SidebarGrouping::Inbox);
                 } else if id == self.ids.btn_jump_active {
                     self.state.jump_to_most_urgent(ui, &mut self.ids);
                 } else if id == self.ids.btn_toggle_other_repos {
@@ -405,6 +414,8 @@ impl App for HearthApp {
                     self.handle_submit_questions(ui);
                 } else if id == self.ids.btn_handoff {
                     self.handle_handoff(ui);
+                } else if id == self.ids.btn_race_both {
+                    self.handle_race_both(ui);
                 } else if id == self.ids.btn_new_google || id == self.ids.btn_header_new_google {
                     self.handle_new_session(ui, Provider::Google);
                 } else if id == self.ids.btn_new_anthropic
@@ -413,6 +424,8 @@ impl App for HearthApp {
                     self.handle_new_session(ui, Provider::Anthropic);
                 } else if id == self.ids.btn_show_diff {
                     self.open_diff_panel(ui);
+                } else if id == self.ids.btn_new_worktree {
+                    self.handle_new_worktree(ui);
                 } else if id == self.ids.btn_open_terminal {
                     self.handle_open_terminal(ui);
                 } else if self.ids.btn_hist_older == Some(id) {
@@ -431,6 +444,10 @@ impl App for HearthApp {
                     self.handle_acquire_lock(ui);
                 } else if id == self.ids.btn_release_lock {
                     self.handle_release_lock(ui);
+                } else if let Some((_, repo_name)) =
+                    self.ids.repo_new_buttons.iter().find(|(bid, _)| *bid == id).cloned()
+                {
+                    self.handle_quick_new_in_repo(ui, repo_name);
                 } else if let Some((_, repo_opt)) =
                     self.ids.repo_buttons.iter().find(|(bid, _)| *bid == id).cloned()
                 {
@@ -471,6 +488,7 @@ impl App for HearthApp {
                 {
                     match copy_to_clipboard(&text) {
                         Ok(()) => {
+                            ui.set_text(id, "Copied ✓");
                             self.state.toast = Some("Copied message to clipboard.".into());
                         }
                         Err(e) => {

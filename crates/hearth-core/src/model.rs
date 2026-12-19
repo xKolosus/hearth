@@ -104,6 +104,34 @@ impl SessionStatus {
             SessionStatus::Error(_) => "ERROR".to_string(),
         }
     }
+
+    pub fn human_label(&self) -> String {
+        match self {
+            SessionStatus::Answering => "Responding".to_string(),
+            SessionStatus::ToolUse(t) => {
+                let trimmed = t.trim();
+                if trimmed.is_empty() {
+                    return "Working".to_string();
+                }
+                match trimmed.to_ascii_lowercase().as_str() {
+                    "run_command" | "bash" | "shell" | "terminal" => "Running command".to_string(),
+                    "read_file" | "read" | "view_file" | "cat" => "Reading files".to_string(),
+                    "edit_file" | "edit" | "write_file" | "write" | "replace_file_content"
+                    | "multi_replace_file_content" => "Editing code".to_string(),
+                    "grep_search" | "grep" | "glob" | "find_by_name" | "list_dir" => {
+                        "Searching codebase".to_string()
+                    }
+                    "image-generator" | "generate_image" => "Generating image".to_string(),
+                    "search_web" | "websearch" | "webfetch" => "Searching web".to_string(),
+                    "invoke_subagent" | "agent" | "task" => "Running subagent".to_string(),
+                    _ => format!("Running {}", trimmed.replace('_', " ")),
+                }
+            }
+            SessionStatus::Waiting => "Needs input".to_string(),
+            SessionStatus::Error(_) => "Error".to_string(),
+            SessionStatus::Idle => String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,6 +306,8 @@ pub struct SessionRecord {
     pub notes: String,
     #[serde(default)]
     pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub custom_title: Option<String>,
 }
 
 /// Prevents Windows GUI apps from flashing a console window when spawning background CLI tools.
@@ -301,6 +331,16 @@ impl SessionRecord {
         } else {
             &self.id
         }
+    }
+
+    pub fn display_title(&self) -> String {
+        if let Some(t) = self.custom_title.as_deref() {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        clean_session_title(&self.title)
     }
 
     /// Classifies a session's lifecycle state across both providers:
@@ -504,6 +544,50 @@ pub fn truncate_clean(s: &str, max_chars: usize) -> String {
     out
 }
 
+pub fn clean_session_title(raw: &str) -> String {
+    let is_xml_tag = |inner: &str| {
+        !inner.is_empty()
+            && inner
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '/'))
+    };
+    let mut s = raw.trim();
+    while let Some(rest) = s.strip_prefix('<') {
+        if let Some(end) = rest.find('>') {
+            if is_xml_tag(&rest[..end]) {
+                s = rest[end + 1..].trim();
+                continue;
+            }
+        }
+        break;
+    }
+    while let Some(head) = s.strip_suffix('>') {
+        if let Some(start) = head.rfind('<') {
+            if head[start + 1..].starts_with('/') && is_xml_tag(&head[start + 1..]) {
+                s = head[..start].trim();
+                continue;
+            }
+        }
+        break;
+    }
+    let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut body = collapsed.as_str();
+    const PREFIXES: &[&str] = &["/plan ", "/goal ", "/boost ", "/grill-me ", "/teamwork "];
+    loop {
+        let lower = body.to_ascii_lowercase();
+        if let Some(p) = PREFIXES.iter().find(|p| lower.starts_with(*p)) {
+            body = body[p.len()..].trim_start();
+        } else {
+            break;
+        }
+    }
+    if body.is_empty() {
+        "Untitled session".to_string()
+    } else {
+        truncate_clean(body, 96)
+    }
+}
+
 pub fn normalize_model_name(raw: &str) -> String {
     let t = raw.trim();
     if t.is_empty() {
@@ -600,3 +684,7 @@ pub fn extract_png_paths(text: &str) -> Vec<PathBuf> {
     }
     found
 }
+
+#[cfg(test)]
+#[path = "model_tests.rs"]
+mod tests;

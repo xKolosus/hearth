@@ -145,6 +145,7 @@ pub(crate) fn test_session(id: &str, cwd: Option<&str>, branch: Option<&str>) ->
         provider: Provider::Anthropic,
         model: "claude".into(),
         title: format!("Session {id}"),
+        custom_title: None,
         repo: "hearth".into(),
         cwd: cwd.map(PathBuf::from),
         branch: branch.map(str::to_string),

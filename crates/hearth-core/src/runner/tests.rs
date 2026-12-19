@@ -150,3 +150,23 @@ fn stream_accumulator_parses_deltas_tools_and_usage() {
         .iter()
         .any(|e| matches!(e, RunEvent::Tool(name) if name == "Read")));
 }
+
+#[test]
+fn classify_run_error_detects_quota_and_rate_limit_signatures() {
+    for sig in [
+        "Error: rate limit exceeded",
+        "rate_limit_error from API",
+        "You hit your weekly limit",
+        "Usage limit reached; resets at 18:00",
+        "You have hit your limit for today",
+        "HTTP 429 Too Many Requests",
+        "API overloaded, please retry",
+        "Your credit balance is too low",
+        "insufficient_quota: upgrade plan",
+    ] {
+        assert!(classify_run_error(sig, None).is_some(), "missed: {sig}");
+    }
+    assert!(classify_run_error("ok stderr", Some("429 Too Many Requests")).is_some());
+    assert!(classify_run_error("syntax error on line 3", None).is_none());
+    assert!(classify_run_error("", None).is_none());
+}

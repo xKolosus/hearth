@@ -37,6 +37,7 @@ pub struct SessionUserPrefs {
     pub archived: bool,
     pub pinned: bool,
     pub notes: String,
+    pub custom_title: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -135,7 +136,8 @@ impl HearthDb {
                      archived INTEGER NOT NULL DEFAULT 0,
                      pinned INTEGER NOT NULL DEFAULT 0,
                      notes TEXT NOT NULL DEFAULT '',
-                     pending_questions_json TEXT NOT NULL DEFAULT '[]'
+                     pending_questions_json TEXT NOT NULL DEFAULT '[]',
+                     custom_title TEXT NOT NULL DEFAULT ''
                  );
                  CREATE INDEX IF NOT EXISTS idx_sessions_source_path ON sessions(source_path);
                  CREATE INDEX IF NOT EXISTS idx_sessions_repo ON sessions(repo_name);
@@ -186,6 +188,10 @@ impl HearthDb {
                  );",
             )
             .map_err(|e| format!("sqlite migrate: {e}"))?;
+        // Backwards-compatible upgrade for existing v1/v2/v3 databases (no rows lost).
+        let _ = self
+            .conn
+            .execute("ALTER TABLE sessions ADD COLUMN custom_title TEXT NOT NULL DEFAULT ''", []);
         // v2: additive only, every statement idempotent.
         crate::anvil::store::migrate_v2(&self.conn)?;
         crate::mailbox::migrate_v2(&self.conn)?;
@@ -268,6 +274,12 @@ pub(super) fn row_to_session_record(row: &rusqlite::Row<'_>) -> rusqlite::Result
     let source_path = row.get::<_, Option<String>>(18)?.map(PathBuf::from);
     let pending_questions: Vec<QuestionPrompt> =
         serde_json::from_str(&row.get::<_, String>(27)?).unwrap_or_default();
+    let custom_title = row
+        .get::<_, Option<String>>(28)?
+        .and_then(|s| {
+            let t = s.trim();
+            if t.is_empty() { None } else { Some(t.to_string()) }
+        });
 
     Ok(SessionRecord {
         id: row.get(0)?,
@@ -295,6 +307,7 @@ pub(super) fn row_to_session_record(row: &rusqlite::Row<'_>) -> rusqlite::Result
         pinned: row.get::<_, i64>(25)? != 0,
         notes: row.get(26)?,
         pending_questions,
+        custom_title,
     })
 }
 

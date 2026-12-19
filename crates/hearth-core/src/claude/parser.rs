@@ -491,6 +491,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
         pinned: false,
         notes: String::new(),
         parent_session_id: None,
+        custom_title: None,
     };
 
     if let Ok(mut guard) = claude_cache().lock() {

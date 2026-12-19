@@ -441,6 +441,7 @@ pub(super) fn parse_agy_transcript_with_meta(
         pinned: false,
         notes: String::new(),
         parent_session_id: st.parent_session_id,
+        custom_title: None,
     };
 
     if let Ok(mut guard) = agy_cache().lock() {

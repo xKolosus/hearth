@@ -41,6 +41,7 @@ fn sample_rec(id: &str, age_days: i64) -> SessionRecord {
         pinned: false,
         notes: String::new(),
         parent_session_id: None,
+        custom_title: None,
     }
 }
 
@@ -98,9 +99,10 @@ fn sqlite_sync_preserves_user_prefs_persists_queue_and_loads_fast_snapshot() {
     );
     db.sync_snapshot(&snap, &meta).expect("sync 1");
 
-    // User pins, archives, and attaches notes
+    // User pins, archives, attaches notes, and sets a custom title
     db.set_session_pinned("sess-fresh-001", true).unwrap();
     db.set_session_notes("sess-fresh-001", "Check WAL checkpoint speed").unwrap();
+    db.set_session_title("sess-fresh-001", "  WAL Index Polish  ").unwrap();
     db.set_session_archived("sess-stale-002", true).unwrap();
 
     // Re-syncing raw scanner data MUST preserve user prefs!
@@ -108,6 +110,10 @@ fn sqlite_sync_preserves_user_prefs_persists_queue_and_loads_fast_snapshot() {
     let prefs = db.load_user_session_prefs();
     assert!(prefs["sess-fresh-001"].pinned);
     assert_eq!(prefs["sess-fresh-001"].notes, "Check WAL checkpoint speed");
+    assert_eq!(
+        prefs["sess-fresh-001"].custom_title.as_deref(),
+        Some("WAL Index Polish")
+    );
     assert!(prefs["sess-stale-002"].archived);
 
     // An idle front end rescans every few seconds: an unchanged scan must write no row at all, and a changed
@@ -167,6 +173,8 @@ fn sqlite_sync_preserves_user_prefs_persists_queue_and_loads_fast_snapshot() {
     let s1 = loaded.find_session("sess-fresh-001").unwrap();
     assert!(s1.pinned);
     assert_eq!(s1.notes, "Check WAL checkpoint speed");
+    assert_eq!(s1.custom_title.as_deref(), Some("WAL Index Polish"));
+    assert_eq!(s1.display_title(), "WAL Index Polish");
     assert_eq!(loaded.all_sessions[0].id, "sess-fresh-001"); // pinned first
 
     // File cache roundtrip
@@ -195,4 +203,51 @@ fn sqlite_sync_preserves_user_prefs_persists_queue_and_loads_fast_snapshot() {
     assert_eq!(listed[0].attachments.len(), 1);
     db2.delete_queued_message(q.id).unwrap();
     assert!(db2.list_queued_messages().is_empty());
+}
+
+#[test]
+fn migrate_upgrades_legacy_sessions_table_without_custom_title_column() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("legacy.db");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL,
+                title TEXT NOT NULL, repo_name TEXT NOT NULL, cwd TEXT, branch TEXT,
+                status_json TEXT NOT NULL, last_role TEXT NOT NULL, last_message TEXT NOT NULL,
+                recent_messages_json TEXT NOT NULL, started_at TEXT, updated_at TEXT,
+                last_turn_secs REAL, active_secs REAL NOT NULL DEFAULT 0.0,
+                turn_count INTEGER NOT NULL DEFAULT 0, tokens_json TEXT NOT NULL,
+                images_json TEXT NOT NULL, source_path TEXT,
+                source_len INTEGER NOT NULL DEFAULT 0, source_mtime_ns INTEGER NOT NULL DEFAULT 0,
+                is_subagent INTEGER NOT NULL DEFAULT 0, parent_session_id TEXT,
+                last_meta_json TEXT NOT NULL DEFAULT '{}', archived INTEGER NOT NULL DEFAULT 0,
+                pinned INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '',
+                pending_questions_json TEXT NOT NULL DEFAULT '[]'
+            );
+            INSERT INTO sessions (
+                id, provider, model, title, repo_name, status_json, last_role, last_message,
+                recent_messages_json, tokens_json, images_json
+            ) VALUES (
+                'legacy-1', 'google', 'Gemini', 'Old title', 'hearth',
+                '{\"kind\":\"idle\"}', 'assistant', 'ok', '[]', '{}', '[]'
+            );",
+        )
+        .unwrap();
+    }
+    let paths = HearthPaths {
+        agy_brain_dir: tmp.path().join("agy"),
+        claude_projects_dir: tmp.path().join("claude"),
+        hearth_state_dir: tmp.path().join("hearth"),
+        code_roots: Vec::new(),
+    };
+    let db = HearthDb::open_path(&db_path).expect("upgrade legacy db");
+    let snap = db.load_fast_snapshot(&paths).unwrap().expect("legacy row preserved");
+    let rec = snap.find_session("legacy-1").unwrap();
+    assert_eq!(rec.title, "Old title");
+    assert_eq!(rec.custom_title, None);
+    db.set_session_title("legacy-1", "Renamed legacy").unwrap();
+    let prefs = db.load_user_session_prefs();
+    assert_eq!(prefs["legacy-1"].custom_title.as_deref(), Some("Renamed legacy"));
 }

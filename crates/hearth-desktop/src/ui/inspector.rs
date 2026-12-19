@@ -19,10 +19,16 @@ impl RelayUiState {
 
         // 1. Session Telemetry + 2. Token Breakdown
         if let Some(sel) = &sel_cloned {
-            let (st_ink, st_bg) = status_colors(&sel.status, &p);
-            ui.set_text(ids.aux_status_badge, &sel.status.badge());
-            ui.set_color(ids.aux_status_badge, st_ink);
-            ui.set_fill(ids.aux_status_badge, Some(st_bg));
+            let status_label = sel.status.human_label();
+            if status_label.is_empty() {
+                ui.set_visible(ids.aux_status_badge, false);
+            } else {
+                let (st_ink, st_bg) = calm_status_colors(&sel.status, &p);
+                ui.set_visible(ids.aux_status_badge, true);
+                ui.set_text(ids.aux_status_badge, &status_label);
+                ui.set_color(ids.aux_status_badge, st_ink);
+                ui.set_fill(ids.aux_status_badge, Some(st_bg));
+            }
 
             match (sel.pinned, sel.lifecycle(now)) {
                 (true, _) => {
@@ -80,6 +86,10 @@ impl RelayUiState {
                 ui.set_fill(ids.btn_archive_session, Some(p.bg));
                 ui.set_border(ids.btn_archive_session, Some((1.0, p.line)));
             }
+            if self.title_loaded_session_id.as_deref() != Some(sel.id.as_str()) {
+                ui.set_field_text(ids.aux_title_field, sel.custom_title.as_deref().unwrap_or(""));
+                self.title_loaded_session_id = Some(sel.id.clone());
+            }
             if self.notes_loaded_session_id.as_deref() != Some(sel.id.as_str()) {
                 ui.set_field_text(ids.aux_notes_field, &sel.notes);
                 self.notes_loaded_session_id = Some(sel.id.clone());
@@ -107,9 +117,7 @@ impl RelayUiState {
             );
         } else {
             ui.set_visible(ids.aux_lifecycle_badge, false);
-            ui.set_text(ids.aux_status_badge, "IDLE");
-            ui.set_color(ids.aux_status_badge, p.muted);
-            ui.set_fill(ids.aux_status_badge, Some(p.idle_bg));
+            ui.set_visible(ids.aux_status_badge, false);
             ui.set_text(ids.aux_turn_val, "-");
             ui.set_text(ids.aux_active_val, "-");
             ui.set_text(ids.aux_turns_val, "0");
@@ -117,6 +125,10 @@ impl RelayUiState {
             ui.set_text(ids.aux_id_val, "id: -");
             ui.set_text(ids.btn_pin_session, "Pin");
             ui.set_text(ids.btn_archive_session, "Archive");
+            if self.title_loaded_session_id.is_some() {
+                ui.set_field_text(ids.aux_title_field, "");
+                self.title_loaded_session_id = None;
+            }
             if self.notes_loaded_session_id.is_some() {
                 ui.set_field_text(ids.aux_notes_field, "");
                 self.notes_loaded_session_id = None;

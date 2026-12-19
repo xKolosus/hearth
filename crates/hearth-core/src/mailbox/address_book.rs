@@ -122,6 +122,7 @@ mod tests {
             pinned: false,
             notes: String::new(),
             parent_session_id: None,
+            custom_title: None,
         }
     }
 

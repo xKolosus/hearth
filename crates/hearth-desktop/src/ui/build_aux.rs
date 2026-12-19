@@ -16,6 +16,8 @@ pub(super) struct AuxPanePart {
     pub btn_copy_session_id: Id,
     pub btn_pin_session: Id,
     pub btn_archive_session: Id,
+    pub aux_title_field: Id,
+    pub btn_save_title: Id,
     pub aux_notes_field: Id,
     pub btn_save_notes: Id,
     pub aux_tokens_total: Id,
@@ -83,12 +85,13 @@ pub(super) fn build_aux_pane(
     ui.set_visible(aux_lifecycle_badge, false);
     let aux_status_badge = ui.text(
         aux_tel_hdr,
-        Label::new("IDLE", f.sans_semi, 10.0, p.muted),
+        Label::new("", f.sans_med, 10.0, p.body),
         Style::new()
             .pad(7.0, 2.0, 7.0, 2.0)
             .radius(RADII.badge)
-            .fill(p.idle_bg),
+            .fill(p.surface_alt),
     );
+    ui.set_visible(aux_status_badge, false);
     let make_kv = |ui: &mut Ui, parent: Id, k: &str, v: &str| {
         let col = ui.column(parent, Style::new().w(Len::Fill(1.0)).gap(2.0));
         ui.text(col, Label::new(k, f.sans, 10.5, p.muted), Style::new());
@@ -147,6 +150,36 @@ pub(super) fn build_aux_pane(
             .radius(RADII.control)
             .fill(p.surface),
     );
+
+    let aux_title_row = ui.row(
+        aux_card_tel,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .gap(6.0)
+            .cross(Align::Center),
+    );
+    let aux_title_field = ui.field(
+        aux_title_row,
+        Field::new("", f.sans, 11.0, p.ink).placeholder("Custom session title…", p.muted),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(28.0))
+            .pad(8.0, 5.0, 8.0, 5.0)
+            .radius(RADII.control)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    ui.set_name(aux_title_field, "Custom session title");
+    let btn_save_title = ui.button(
+        aux_title_row,
+        ghost_btn("Rename", f.tab_med, 10.0, p.ink, &p),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(9.0, 0.0, 9.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface_alt),
+    );
+    ui.set_name(btn_save_title, "Save custom session title");
 
     ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
@@ -334,6 +367,8 @@ pub(super) fn build_aux_pane(
         btn_copy_session_id,
         btn_pin_session,
         btn_archive_session,
+        aux_title_field,
+        btn_save_title,
         aux_notes_field,
         btn_save_notes,
         aux_tokens_total,

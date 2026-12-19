@@ -69,6 +69,7 @@ fn computes_claude_quota_from_file_or_local_sessions() {
         pinned: false,
         notes: String::new(),
         parent_session_id: None,
+        custom_title: None,
     };
     let est = compute_claude_usage_buckets(&[rec], now, tmp.path());
     assert_eq!(est.len(), 2);

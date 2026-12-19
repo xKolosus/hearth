@@ -39,6 +39,8 @@ pub(super) struct ShellPart {
     pub filter_both: Id,
     pub filter_google: Id,
     pub filter_anthropic: Id,
+    pub btn_group_repo: Id,
+    pub btn_group_inbox: Id,
     pub sidebar_repos_count: Id,
     pub repo_list: Id,
     pub btn_toggle_other_repos: Id,
@@ -126,8 +128,8 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         );
         (tab_btn, ind)
     };
-    let (nav_focus, nav_ind_focus) = make_inline_tab(ui, "Focus");
-    let (nav_fleet, nav_ind_fleet) = make_inline_tab(ui, "Fleet");
+    let (nav_focus, nav_ind_focus) = make_inline_tab(ui, "Workspace");
+    let (nav_fleet, nav_ind_fleet) = make_inline_tab(ui, "Board");
     let (nav_gallery, nav_ind_gallery) = make_inline_tab(ui, "Gallery");
     let (nav_claims, nav_ind_claims) = make_inline_tab(ui, "Claims");
     let (nav_charts, nav_ind_charts) = make_inline_tab(ui, "Usage");
@@ -354,7 +356,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         )
     };
     let filter_both = make_filter(ui, "All", 0.85);
-    let filter_google = make_filter(ui, "AGY", 1.0);
+    let filter_google = make_filter(ui, "Gemini", 1.0);
     let filter_anthropic = make_filter(ui, "Claude", 1.15);
 
     let toggle_row = ui.row(
@@ -366,7 +368,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let btn_active_only = ui.button(
         toggle_row,
-        ghost_btn("Live", f.tab_med, 10.5, p.muted, &p),
+        ghost_btn("Active", f.tab_med, 10.5, p.muted, &p),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(24.0))
@@ -384,7 +386,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let btn_show_archived = ui.button(
         toggle_row,
-        ghost_btn("Arch", f.tab_med, 10.0, p.muted, &p),
+        ghost_btn("Archived", f.tab_med, 10.0, p.muted, &p),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(24.0))
@@ -394,23 +396,23 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
 
     ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
-    // 3C. Scrollable Middle Sections (REPOSITORIES + THREADS)
+    // 3C. Unified scrollable workspace tree / inbox section
     let side_mid = ui.column(
         side,
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Fill(1.0))
             .pad(8.0, 8.0, 6.0, 6.0)
-            .gap(7.0),
+            .gap(0.0),
     );
 
-    // 3D. REPOSITORIES section (expands to 100% height when Threads section is hidden)
+    // Keep legacy repo containers alive (hidden) so all existing Ids fields remain valid
     let repos_section = ui.column(
         side_mid,
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Fill(0.42))
-            .gap(4.0),
+            .h(Len::Px(0.0))
+            .gap(0.0),
     );
     let repos_hdr = ui.row(
         repos_section,
@@ -433,12 +435,80 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         repos_section,
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Fill(1.0))
+            .h(Len::Px(0.0))
             .gap(2.0),
     );
     ui.set_name(repo_list, "Repositories");
+    ui.set_visible(repos_section, false);
+
+    // Unified sidebar divider (kept hidden so sidebar_threads_section fills 100% of side_mid)
+    let sidebar_threads_divider = ui.column(
+        side_mid,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(0.0)).fill(p.line),
+    );
+    ui.set_visible(sidebar_threads_divider, false);
+
+    // 3D. Unified Workspace / Inbox Tree (100% of side_mid height, visible across all views)
+    let sidebar_threads_section = ui.column(
+        side_mid,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .gap(6.0),
+    );
+    let threads_hdr = ui.row(
+        sidebar_threads_section,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(2.0, 0.0, 4.0, 2.0)
+            .gap(6.0)
+            .cross(Align::Center),
+    );
+    // Compact segmented grouping toggle: Repos | Inbox
+    let group_track = ui.row(
+        threads_hdr,
+        Style::new()
+            .pad_all(2.0)
+            .gap(2.0)
+            .cross(Align::Center)
+            .radius(RADII.control)
+            .fill(p.surface),
+    );
+    let btn_group_repo = ui.button(
+        group_track,
+        ghost_btn("Repos", f.sans_med, 10.5, p.ink, &p),
+        Style::new()
+            .h(Len::Px(22.0))
+            .pad(9.0, 0.0, 9.0, 0.0)
+            .radius(5.0)
+            .fill(p.surface_alt),
+    );
+    ui.set_name(btn_group_repo, "Group by repo");
+    let btn_group_inbox = ui.button(
+        group_track,
+        ghost_btn("Inbox", f.sans_med, 10.5, p.muted, &p),
+        Style::new()
+            .h(Len::Px(22.0))
+            .pad(9.0, 0.0, 9.0, 0.0)
+            .radius(5.0),
+    );
+    ui.set_name(btn_group_inbox, "Group as inbox");
+    ui.column(threads_hdr, Style::new().w(Len::Fill(1.0)));
+    let sidebar_threads_count = ui.text(
+        threads_hdr,
+        Label::new("0", f.tab, 10.5, p.muted).align(Align::End),
+        Style::new(),
+    );
+    let sidebar_threads_list = ui.list(
+        sidebar_threads_section,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .gap(1.0),
+    );
+    ui.set_name(sidebar_threads_list, "Workspaces and sessions");
     let btn_toggle_other_repos = ui.button(
-        repos_section,
+        sidebar_threads_section,
         Button {
             label: Label::new("Show Scratch / Other", f.sans_med, 10.5, p.muted).align(Align::Start),
             icon: None,
@@ -450,48 +520,10 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(24.0))
-            .pad(8.0, 0.0, 12.0, 0.0)
+            .pad(8.0, 0.0, 10.0, 0.0)
             .radius(RADII.control),
     );
     ui.set_visible(btn_toggle_other_repos, false);
-
-    // 3E. THREADS section (Focus view only)
-    let sidebar_threads_divider = ui.column(
-        side_mid,
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line),
-    );
-    let sidebar_threads_section = ui.column(
-        side_mid,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Fill(0.58))
-            .gap(4.0),
-    );
-    let threads_hdr = ui.row(
-        sidebar_threads_section,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(4.0, 0.0, 12.0, 2.0)
-            .cross(Align::Center),
-    );
-    ui.text(
-        threads_hdr,
-        Label::new("THREADS", f.sans_semi, 10.0, p.muted),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let sidebar_threads_count = ui.text(
-        threads_hdr,
-        Label::new("0", f.tab, 10.0, p.muted).align(Align::End),
-        Style::new(),
-    );
-    let sidebar_threads_list = ui.list(
-        sidebar_threads_section,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Fill(1.0))
-            .gap(0.0),
-    );
-    ui.set_name(sidebar_threads_list, "Filtered threads");
 
     // 3F. Pinned Aside Footer Bar (fixed at bottom of aside rail)
     ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
@@ -596,7 +628,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let triage_text = ui.text(
         triage_strip,
-        Label::new("Live now: 0 active", f.sans_med, 12.0, p.ink),
+        Label::new("0 active · Jump to session", f.sans_med, 12.0, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let btn_jump_active = ui.button(
@@ -653,6 +685,8 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         filter_both,
         filter_google,
         filter_anthropic,
+        btn_group_repo,
+        btn_group_inbox,
         sidebar_repos_count,
         repo_list,
         btn_toggle_other_repos,

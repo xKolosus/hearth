@@ -6,7 +6,8 @@ use hearth_core::MessagePreview;
 #[test]
 fn live_search_filters_focus_threads_and_fleet_columns_and_clears_cleanly() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
-    assert_eq!(ids.thread_rows.len(), 4);
+    // Default ByRepo folds scratch-tmp until "Show Scratch / Other" is toggled (3 primary sessions shown)
+    assert_eq!(ids.thread_rows.len(), 3);
     assert!(!ui.nodes[ids.btn_search_clear].visible);
 
     // Filter Focus sidebar threads
@@ -40,7 +41,7 @@ fn live_search_filters_focus_threads_and_fleet_columns_and_clears_cleanly() {
 fn active_only_toggle_filters_and_restores_sessions() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
     assert!(!state.active_only);
-    assert_eq!(ids.thread_rows.len(), 4);
+    assert_eq!(ids.thread_rows.len(), 3);
 
     state.set_active_only(&mut ui, &mut ids, true);
     assert!(state.active_only);
@@ -120,24 +121,23 @@ fn selecting_session_updates_inspector_target_and_handoff_label() {
     // Select Google session -> Handoff targets Claude
     state.select_session(&mut ui, &mut ids, "agy-parrots-0001".into());
     assert_eq!(state.selected_session_id.as_deref(), Some("agy-parrots-0001"));
-    assert!(ui.nodes[ids.btn_handoff].text().contains("Handoff → Claude"));
+    assert!(ui.nodes[ids.btn_handoff].text().contains("Hand off → Claude"));
     let target_g = ui.nodes[ids.insp_target_label].text().to_string();
-    assert!(target_g.contains("Replying to: parrots"), "got {target_g}");
+    assert!(target_g.contains("parrots"), "got {target_g}");
     assert!(target_g.contains("Gemini 4 Neon"), "got {target_g}");
-    assert!(target_g.contains("agy-parr"), "got {target_g}");
 
     // Select Anthropic session -> Handoff targets Gemini
     state.select_session(&mut ui, &mut ids, "claude-parrots-0003".into());
     assert_eq!(state.selected_session_id.as_deref(), Some("claude-parrots-0003"));
-    assert!(ui.nodes[ids.btn_handoff].text().contains("Handoff → Gemini"));
+    assert!(ui.nodes[ids.btn_handoff].text().contains("Hand off → Gemini"));
     let target_a = ui.nodes[ids.insp_target_label].text().to_string();
-    assert!(target_a.contains("Replying to: parrots"), "got {target_a}");
+    assert!(target_a.contains("parrots"), "got {target_a}");
     assert!(target_a.contains("claude-opus-4-6"), "got {target_a}");
 
     // Clear selection -> fallback target & handoff label
     state.selected_session_id = None;
     state.refresh_inspector(&mut ui, &mut ids);
-    assert!(ui.nodes[ids.btn_handoff].text().contains("Handoff → Other"));
+    assert!(ui.nodes[ids.btn_handoff].text().contains("Hand off →"));
     assert!(ui.nodes[ids.insp_target_label]
         .text()
         .starts_with("Starting new session in "));
@@ -186,8 +186,8 @@ fn subagents_hidden_by_default_and_toggle_restores_them() {
 
     let (mut ui, mut ids, mut state) = build(snap);
     assert!(!state.show_subagents);
-    // 4 main sessions visible; 1 subagent hidden
-    assert_eq!(ids.thread_rows.len(), 4);
+    // 3 primary main sessions visible (scratch-tmp folded); 1 subagent hidden
+    assert_eq!(ids.thread_rows.len(), 3);
     assert!(
         ui.nodes[ids.sidebar_threads_count].text().contains("+1 sub"),
         "got {}",
@@ -206,7 +206,7 @@ fn subagents_hidden_by_default_and_toggle_restores_them() {
     assert_eq!(ids.session_cards.len(), 5);
 
     state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
-    assert_eq!(ids.thread_rows.len(), 5);
+    assert_eq!(ids.thread_rows.len(), 4);
     assert_eq!(ui.nodes[ids.sidebar_threads_count].text(), "5");
 }
 
@@ -214,7 +214,7 @@ fn subagents_hidden_by_default_and_toggle_restores_them() {
 fn select_session_updates_sidebar_rows_in_place_without_rebuilding() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
     let before_ids: Vec<(Id, Id, String)> = ids.thread_rows.clone();
-    assert_eq!(before_ids.len(), 4);
+    assert_eq!(before_ids.len(), 3);
 
     // Select another thread already visible in the sidebar
     state.select_session(&mut ui, &mut ids, "agy-lore-0002".into());
@@ -222,14 +222,30 @@ fn select_session_updates_sidebar_rows_in_place_without_rebuilding() {
         ids.thread_rows, before_ids,
         "select_session should mutate existing row IDs in-place instead of rebuilding"
     );
+    let prev_row = before_ids.iter().find(|(_, _, id)| id == "agy-parrots-0001").unwrap();
+    let next_row = before_ids.iter().find(|(_, _, id)| id == "agy-lore-0002").unwrap();
+    assert_eq!(ui.nodes[prev_row.0].style.fill, Some(Color::TRANSPARENT));
     assert_eq!(
-        ui.nodes[before_ids[0].0].style.fill,
-        Some(Color::TRANSPARENT)
-    );
-    assert_eq!(
-        ui.nodes[before_ids[1].0].style.fill,
+        ui.nodes[next_row.0].style.fill,
         Some(state.palette.selection)
     );
+}
+
+#[test]
+fn unified_sidebar_switches_between_by_repo_and_inbox_without_duplicates() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    assert_eq!(state.sidebar_grouping, SidebarGrouping::ByRepo);
+    // Zero duplicate session IDs in ByRepo mode + per-repo `+` quick buttons present
+    let unique_repo: HashSet<&str> = ids.thread_rows.iter().map(|(_, _, id)| id.as_str()).collect();
+    assert_eq!(unique_repo.len(), ids.thread_rows.len());
+    assert!(!ids.repo_new_buttons.is_empty());
+
+    // Switch to T3 Code Inbox mode -> all 4 filtered sessions shown flat, zero duplicates
+    state.set_sidebar_grouping(&mut ui, &mut ids, SidebarGrouping::Inbox);
+    assert_eq!(state.sidebar_grouping, SidebarGrouping::Inbox);
+    assert_eq!(ids.thread_rows.len(), 4);
+    let unique_inbox: HashSet<&str> = ids.thread_rows.iter().map(|(_, _, id)| id.as_str()).collect();
+    assert_eq!(unique_inbox.len(), 4);
 }
 
 #[test]
@@ -492,13 +508,13 @@ fn archived_stale_pin_and_session_notes_lifecycle_works() {
 
     let (mut ui, mut ids, mut state) = build(snap);
     assert!(!state.show_archived);
-    // 4 fresh + 1 stale visible; 1 archived (>30d) hidden by default
-    assert_eq!(ids.thread_rows.len(), 5);
-    assert_eq!(ui.nodes[ids.btn_show_archived].text(), "Arch (1)");
+    // 3 primary fresh + 1 stale visible (scratch-tmp folded by default); 1 archived (>30d) hidden
+    assert_eq!(ids.thread_rows.len(), 4);
+    assert_eq!(ui.nodes[ids.btn_show_archived].text(), "Archived (1)");
 
     // Toggle show_archived reveals the 45d-old session
     state.set_show_archived(&mut ui, &mut ids, true);
-    assert_eq!(ids.thread_rows.len(), 6);
+    assert_eq!(ids.thread_rows.len(), 5);
 
     // Pin + save notes on the stale session and verify it sorts to top & updates Aux
     state.select_session(&mut ui, &mut ids, "agy-stale-0005".into());

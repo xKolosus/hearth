@@ -16,12 +16,12 @@ impl RelayUiState {
         let prov = self.active_composer_provider();
         let auto = self.config.provider(prov).skip_permissions_headless;
         if auto {
-            ui.set_text(ids.btn_perm_mode, "Perm: Auto");
+            ui.set_text(ids.btn_perm_mode, "Auto");
             ui.set_color(ids.btn_perm_mode, p.amber);
             ui.set_fill(ids.btn_perm_mode, Some(p.amber_bg));
             ui.set_border(ids.btn_perm_mode, None);
         } else {
-            ui.set_text(ids.btn_perm_mode, "Perm: Ask");
+            ui.set_text(ids.btn_perm_mode, "Ask");
             ui.set_color(ids.btn_perm_mode, p.muted);
             ui.set_fill(ids.btn_perm_mode, None);
             ui.set_border(ids.btn_perm_mode, None);

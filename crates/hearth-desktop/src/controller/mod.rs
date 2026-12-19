@@ -3,6 +3,7 @@
 //! `RunPicker`, diagnostics, and SQLite persistence).
 
 mod actions;
+mod workspace_ops;
 
 use crate::agy_models::AgyModelList;
 use crate::command_dispatch::TypedKeys;

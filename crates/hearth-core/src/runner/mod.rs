@@ -207,9 +207,45 @@ pub fn execute_run_with_control(
     let result = run_to_end(req, ledger, events.clone(), control);
     // Every way a run can end sends one last event, so a front end never shows it running for ever.
     if let Err(msg) = &result {
-        send(&events, RunEvent::Failed(msg.clone()));
+        let friendly = classify_run_error(msg, None).unwrap_or_else(|| msg.clone());
+        send(&events, RunEvent::Failed(friendly));
     }
     result
+}
+
+/// Classifies raw provider CLI errors (stderr / stdout error text) into a crisp,
+/// user-friendly message when the failure matches a known quota or rate-limit signature.
+pub fn classify_run_error(stderr: &str, stdout_err: Option<&str>) -> Option<String> {
+    let combined = match stdout_err {
+        Some(out) if !out.trim().is_empty() => format!("{stderr}\n{out}"),
+        _ => stderr.to_string(),
+    };
+    let lower = combined.to_ascii_lowercase();
+    const LIMIT_SIGNATURES: &[&str] = &[
+        "rate limit",
+        "rate_limit",
+        "weekly limit",
+        "7-day limit",
+        "5-hour limit",
+        "usage limit",
+        "hit your limit",
+        "resets at",
+        "429",
+        "overloaded",
+        "credit balance",
+        "insufficient_quota",
+    ];
+    if LIMIT_SIGNATURES.iter().any(|sig| lower.contains(sig)) {
+        if lower.contains("credit balance") || lower.contains("insufficient_quota") {
+            Some("Quota exhausted / insufficient credit balance — switch provider or top up billing".to_string())
+        } else if lower.contains("overloaded") {
+            Some("Provider is temporarily overloaded — retry shortly or switch provider".to_string())
+        } else {
+            Some("Rate / quota limit reached — switch provider or wait for reset".to_string())
+        }
+    } else {
+        None
+    }
 }
 
 fn run_to_end(
@@ -291,12 +327,24 @@ fn run_to_end(
 
     let outcome = RunOutcome::from_exit(control.is_stop_requested(), exit.success(), exit.code());
     let status_label = outcome.ledger_status(&acc.status_label);
-    if matches!(outcome, RunOutcome::Failed { .. })
-        && acc.final_response.is_empty()
-        && acc.streamed_text.is_empty()
-        && !stderr.trim().is_empty()
-    {
-        acc.final_response = stderr.trim().to_string();
+    if matches!(outcome, RunOutcome::Failed { .. }) {
+        let stdout_err = if acc.final_response.is_empty() {
+            if acc.streamed_text.is_empty() {
+                None
+            } else {
+                Some(acc.streamed_text.as_str())
+            }
+        } else {
+            Some(acc.final_response.as_str())
+        };
+        if let Some(friendly) = classify_run_error(&stderr, stdout_err) {
+            acc.final_response = friendly;
+        } else if acc.final_response.is_empty()
+            && acc.streamed_text.is_empty()
+            && !stderr.trim().is_empty()
+        {
+            acc.final_response = stderr.trim().to_string();
+        }
     }
 
     let full_text = if !acc.final_response.is_empty() {

@@ -91,7 +91,7 @@ pub(crate) fn assemble(
 ) -> WorkspaceSnapshot {
     let ledger = Ledger::new(paths.clone());
 
-    // Overlay user-owned relational metadata (pinned, archived, notes) from SQLite.
+    // Overlay user-owned relational metadata (pinned, archived, notes, custom_title) from SQLite.
     if let Some(db) = db.as_deref() {
         let prefs = db.load_user_session_prefs();
         for s in &mut all_sessions {
@@ -99,6 +99,7 @@ pub(crate) fn assemble(
                 s.archived = p.archived;
                 s.pinned = p.pinned;
                 s.notes = p.notes.clone();
+                s.custom_title = p.custom_title.clone();
             }
         }
     }

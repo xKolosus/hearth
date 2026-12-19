@@ -75,6 +75,7 @@ fn dummy_session(provider: Provider, id: &str, repo: &str) -> SessionRecord {
         pinned: false,
         notes: String::new(),
         parent_session_id: None,
+        custom_title: None,
     }
 }
 

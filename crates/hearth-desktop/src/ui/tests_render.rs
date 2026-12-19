@@ -59,7 +59,8 @@ fn fleet_view_builds_and_renders_offscreen() {
     assert_eq!(state.view, ViewMode::Fleet);
     assert!(ui.nodes[ids.view_fleet].visible);
     assert!(!ui.nodes[ids.view_focus].visible);
-    assert!(!ui.nodes[ids.sidebar_threads_section].visible);
+    // Unified sidebar stays visible across Workspace, Board, and Settings
+    assert!(ui.nodes[ids.sidebar_threads_section].visible);
     assert!(!ui.nodes[ids.btn_toggle_aux].visible);
     assert_eq!(ids.session_cards.len(), 2);
 
@@ -91,8 +92,8 @@ fn open_session_in_focus_jumps_from_fleet_to_focus() {
         state.selected_session_id.as_deref(),
         Some("claude-parrots-0003")
     );
-    assert_eq!(ui.nodes[ids.insp_model].text(), "claude-opus-4-6");
-    assert!(ui.nodes[ids.btn_handoff].text().contains("Handoff → Gemini"));
+    assert_eq!(ui.nodes[ids.insp_model].text(), "Fix wind shader");
+    assert!(ui.nodes[ids.btn_handoff].text().contains("Hand off → Gemini"));
 }
 
 #[test]
@@ -471,7 +472,7 @@ fn settings_view_builds_and_renders_offscreen() {
     assert_eq!(state.view, ViewMode::Settings);
     assert!(ui.nodes[ids.view_settings].visible);
     assert!(!ui.nodes[ids.view_focus].visible);
-    assert!(!ui.nodes[ids.sidebar_threads_section].visible);
+    assert!(ui.nodes[ids.sidebar_threads_section].visible);
 
     // Verify diagnostics badges and form roundtrip
     assert_eq!(ui.nodes[ids.set_g_status_badge].text(), "CONNECTED");
