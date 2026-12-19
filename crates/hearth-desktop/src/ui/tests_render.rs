@@ -569,6 +569,15 @@ fn settings_view_builds_and_renders_offscreen() {
     assert_eq!(ui.nodes[ids.set_wezterm_badge].text(), "FOUND");
     assert_eq!(ui.nodes[ids.set_opencode_status_badge].text(), "FOUND");
     assert_eq!(ui.nodes[ids.set_lore_status_badge].text(), "LORE: LINKED");
+    assert!(ui.nodes[ids.set_lore_detail_info].text().contains("Claude MCP"));
+    assert!(ui.nodes[ids.set_lore_detail_info].text().contains("3 skill(s)"));
+    let hooks_badge = ui.nodes[ids.set_hooks_status_badge].text();
+    assert!(
+        matches!(hooks_badge, "HOOKS: ACTIVE" | "AGY ONLY" | "CLAUDE ONLY" | "NOT SET"),
+        "unexpected hooks badge: {hooks_badge}"
+    );
+    let hooks_detail = ui.nodes[ids.set_hooks_detail_info].text();
+    assert!(hooks_detail.contains("hooks.json") && hooks_detail.contains("settings.json"));
     let or_row = ids
         .set_api_provider_rows
         .iter()

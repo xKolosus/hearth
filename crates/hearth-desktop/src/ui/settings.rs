@@ -335,6 +335,8 @@ impl RelayUiState {
         };
         ui.set_text(ids.set_lore_detail_info, &lore_detail);
 
+        self.refresh_hooks_diagnostics(ui, ids);
+
         // Compact provider rows: ONLY default model, .env filename, and KEY FOUND / MISSING pill!
         for &(prov, model_id, env_file_id, pill_id) in &ids.set_api_provider_rows {
             let model_str = self.config.provider(prov).default_model.as_str();
@@ -362,4 +364,78 @@ impl RelayUiState {
         }
     }
 
+    /// Updates the Agent Inbox Hooks health card using a fast read-only check of
+    /// `~/.gemini/config/hooks.json` and `~/.claude/settings.json` for `"hearth"` entries.
+    /// Never panics and never reads any secret keys.
+    pub fn refresh_hooks_diagnostics(&self, ui: &mut Ui, ids: &Ids) {
+        let p = &self.palette;
+        let (badge, detail, tone) = detect_agent_hooks();
+        ui.set_text(ids.set_hooks_status_badge, badge);
+        match tone {
+            HookTone::Active => {
+                ui.set_color(ids.set_hooks_status_badge, p.green);
+                ui.set_fill(ids.set_hooks_status_badge, Some(p.green_bg));
+            }
+            HookTone::Partial => {
+                ui.set_color(ids.set_hooks_status_badge, p.amber);
+                ui.set_fill(ids.set_hooks_status_badge, Some(p.amber_bg));
+            }
+            HookTone::Missing => {
+                ui.set_color(ids.set_hooks_status_badge, p.muted);
+                ui.set_fill(ids.set_hooks_status_badge, Some(p.idle_bg));
+            }
+        }
+        ui.set_text(ids.set_hooks_detail_info, &detail);
+    }
+}
+
+enum HookTone {
+    Active,
+    Partial,
+    Missing,
+}
+
+fn probe_hook_file(path: &Path) -> (bool, &'static str) {
+    const MAX_HOOK_CONFIG_BYTES: u64 = 1_048_576;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (false, "not found");
+    };
+    if !meta.is_file() || meta.len() > MAX_HOOK_CONFIG_BYTES {
+        return (false, "not readable");
+    }
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return (false, "not readable");
+    };
+    if content.to_ascii_lowercase().contains("hearth") {
+        (true, "linked")
+    } else {
+        (false, "no hearth entry")
+    }
+}
+
+fn detect_agent_hooks() -> (&'static str, String, HookTone) {
+    let Some(home) = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+    else {
+        return (
+            "NOT SET",
+            "AGY hooks.json: home dir unset · Claude settings.json: home dir unset".to_string(),
+            HookTone::Missing,
+        );
+    };
+
+    let agy_path = home.join(".gemini").join("config").join("hooks.json");
+    let claude_path = home.join(".claude").join("settings.json");
+    let (agy_linked, agy_label) = probe_hook_file(&agy_path);
+    let (claude_linked, claude_label) = probe_hook_file(&claude_path);
+
+    let (badge, tone) = match (agy_linked, claude_linked) {
+        (true, true) => ("HOOKS: ACTIVE", HookTone::Active),
+        (true, false) => ("AGY ONLY", HookTone::Partial),
+        (false, true) => ("CLAUDE ONLY", HookTone::Partial),
+        (false, false) => ("NOT SET", HookTone::Missing),
+    };
+    let detail = format!("AGY hooks.json: {agy_label} · Claude settings.json: {claude_label}");
+    (badge, detail, tone)
 }

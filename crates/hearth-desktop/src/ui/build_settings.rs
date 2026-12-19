@@ -46,6 +46,8 @@ pub(super) struct SettingsPart {
     pub set_opencode_bin_info: Id,
     pub set_lore_status_badge: Id,
     pub set_lore_detail_info: Id,
+    pub set_hooks_status_badge: Id,
+    pub set_hooks_detail_info: Id,
     pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
 }
 
@@ -434,8 +436,12 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
             .border(1.0, p.line),
     );
 
-    // Section 1B — API & OPENCODE PROVIDERS + LORE MEMORY
-    let api_part = build_settings_api::build_api_and_lore_section(ui, settings_scroll, p, f);
+    // Section 1B — API & OPENCODE PROVIDERS
+    let api_part = build_settings_api::build_api_section(ui, settings_scroll, p, f);
+
+    // Section 1C — KNOWLEDGE & INTEGRATIONS
+    let integ_part =
+        build_settings_api::build_knowledge_and_integrations_section(ui, settings_scroll, p, f);
 
     // Section 2 — WORKSPACE & LIVE POLLING
     let card_ws = ui.column(
@@ -650,8 +656,10 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         set_keys_dir_info: api_part.set_keys_dir_info,
         set_opencode_status_badge: api_part.set_opencode_status_badge,
         set_opencode_bin_info: api_part.set_opencode_bin_info,
-        set_lore_status_badge: api_part.set_lore_status_badge,
-        set_lore_detail_info: api_part.set_lore_detail_info,
+        set_lore_status_badge: integ_part.set_lore_status_badge,
+        set_lore_detail_info: integ_part.set_lore_detail_info,
+        set_hooks_status_badge: integ_part.set_hooks_status_badge,
+        set_hooks_detail_info: integ_part.set_hooks_detail_info,
         set_api_provider_rows: api_part.set_api_provider_rows,
     }
 }

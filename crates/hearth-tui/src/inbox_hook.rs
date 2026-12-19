@@ -1,11 +1,15 @@
-//! `hearth inbox --hook=stop|context`: mail reaches a live Claude Code session (or agy, whose hooks take the same
-//! format) without a new turn. The hook's JSON comes on stdin (`session_id`, `stop_hook_active`):
-//! - `stop` (a Stop hook) prints `{"decision":"block","reason":<digest>}`, so the agent reads its mail before it
-//!   stops; with `stop_hook_active` only mail newer than the last delivery blocks, so it cannot loop.
-//! - `context` (a UserPromptSubmit hook) adds the digest to the prompt Cosmin just typed.
+//! `hearth inbox --hook=stop|context|agy-pre|agy-stop`: mail reaches a live Claude Code or Antigravity (`agy`)
+//! session without a new turn. Stdin accepts both Claude Code (`session_id`, `stop_hook_active`) and `agy`
+//! (`conversationId`, `continuationActive`):
+//! - `stop` (Claude Code Stop) prints `{"decision":"block","reason":<digest>}`.
+//! - `context` (Claude Code UserPromptSubmit) adds the digest to the prompt Cosmin just typed.
+//! - `agy-pre` (`agy` PreInvocation) prints `{"injectSteps":[{"systemMessage":{"systemMessage":<digest>}}]}`.
+//! - `agy-stop` (`agy` Stop) prints `{"decision":"continue","reason":<digest>}`.
 //!
-//! An empty inbox prints nothing and costs no serve call. A hook never fails the session: errors go to stderr and
-//! the exit code stays 0.
+//! For both Stop hooks, when `stop_hook_active` / `continuationActive` is true only mail newer than the last
+//! delivery blocks, so the agent cannot loop. An empty inbox costs no serve call: Claude Code prints nothing,
+//! while `agy` prints `{}` for its strict protojson parser. A hook never fails the session: errors go to stderr
+//! and the exit code stays 0.
 
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
@@ -21,6 +25,22 @@ pub enum HookArg {
     Stop,
     /// Claude Code's UserPromptSubmit hook: add the digest to the prompt.
     Context,
+    /// Antigravity (`agy`) PreInvocation hook: inject the digest as a system message step.
+    #[value(name = "agy-pre")]
+    AgyPre,
+    /// Antigravity (`agy`) Stop hook: continue the turn with the digest.
+    #[value(name = "agy-stop")]
+    AgyStop,
+}
+
+impl HookArg {
+    fn is_stop(self) -> bool {
+        matches!(self, Self::Stop | Self::AgyStop)
+    }
+
+    fn is_agy(self) -> bool {
+        matches!(self, Self::AgyPre | Self::AgyStop)
+    }
 }
 
 /// What the hook reads from its stdin.
@@ -30,12 +50,22 @@ pub struct HookInput {
     pub stop_hook_active: bool,
 }
 
-/// The hook's stdin; anything unreadable reads as no session, so nothing is printed.
+/// The hook's stdin; accepts Claude Code snake_case and Antigravity camelCase. Anything unreadable reads as no session.
 pub fn parse_input(text: &str) -> HookInput {
     let v: Value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
     HookInput {
-        session_id: v.get("session_id").and_then(Value::as_str).unwrap_or("").trim().to_string(),
-        stop_hook_active: v.get("stop_hook_active").and_then(Value::as_bool).unwrap_or(false),
+        session_id: v
+            .get("session_id")
+            .or_else(|| v.get("conversationId"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        stop_hook_active: v
+            .get("stop_hook_active")
+            .or_else(|| v.get("continuationActive"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     }
 }
 
@@ -51,7 +81,7 @@ pub fn stop_may_block(stop_hook_active: bool, unread: &[AgentMessage], last_deli
     }
 }
 
-/// The one JSON line the hook prints (Claude Code's documented hook output).
+/// The one JSON line the hook prints (Claude Code's hook output or `agy`'s strict protojson contract).
 pub fn hook_output(kind: HookArg, digest: &Digest) -> String {
     let text = digest.text.trim_end();
     let line = match kind {
@@ -59,8 +89,19 @@ pub fn hook_output(kind: HookArg, digest: &Digest) -> String {
         HookArg::Context => json!({
             "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": text }
         }),
+        HookArg::AgyPre => json!({
+            "injectSteps": [{ "systemMessage": { "systemMessage": text } }]
+        }),
+        HookArg::AgyStop => json!({ "decision": "continue", "reason": text }),
     };
     line.to_string()
+}
+
+fn write_empty(kind: HookArg, out: &mut impl Write) -> Result<(), String> {
+    if kind.is_agy() {
+        writeln!(out, "{{}}").map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub fn cmd_inbox_hook(paths: &HearthPaths, kind: HookArg, stdin: &mut impl Read, out: &mut impl Write) -> Result<(), String> {
@@ -75,17 +116,17 @@ pub fn cmd_inbox_hook(paths: &HearthPaths, kind: HookArg, stdin: &mut impl Read,
 fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl Write) -> Result<(), String> {
     let session = input.session_id.as_str();
     if session.is_empty() {
-        return Ok(());
+        return write_empty(kind, out);
     }
     // A peek straight from hearth.db: an empty inbox costs no serve start and no tokens.
     let db = HearthDb::open(paths)?;
     let unread = db.read_inbox(session, false, false, Utc::now())?;
-    if kind == HookArg::Stop && !stop_may_block(input.stop_hook_active, &unread, db.last_delivery_at(session)?) {
-        return Ok(());
+    if kind.is_stop() && !stop_may_block(input.stop_hook_active, &unread, db.last_delivery_at(session)?) {
+        return write_empty(kind, out);
     }
-    let Some(digest) = build_digest(session, &unread) else { return Ok(()) };
+    let Some(digest) = build_digest(session, &unread) else { return write_empty(kind, out) };
     // Marked read through serve, the one writer, before it is printed: what the agent is shown counts as delivered.
-    // No session key: the hook runs from the agent's own Claude Code, which names its session on stdin.
+    // No session key: the hook runs from the agent's own harness, which names its session on stdin.
     let mark = Request::MarkRead { session: session.to_string(), ids: digest.listed.clone(), key: None };
     match Client::connect_or_start(paths)?.call(mark)? {
         Response::Ok => {}
@@ -198,5 +239,74 @@ mod tests {
         let stdin = r#"{"session_id":"me-1","stop_hook_active":true}"#;
         cmd_inbox_hook(&paths, HookArg::Stop, &mut stdin.as_bytes(), &mut out).unwrap();
         assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
+    }
+
+    #[test]
+    fn parse_input_accepts_agy_camel_case_fields() {
+        let i = parse_input(r#"{"conversationId":"conv-42","continuationActive":true}"#);
+        assert_eq!(i, HookInput { session_id: "conv-42".into(), stop_hook_active: true });
+        let i = parse_input(r#"{"conversationId":"  conv-99  "}"#);
+        assert_eq!(i, HookInput { session_id: "conv-99".into(), stop_hook_active: false });
+    }
+
+    #[test]
+    fn agy_hook_outputs_match_strict_protojson_contract() {
+        let d = Digest { text: "Hearth mail: 1 new message.\n#1 from neon-1: hi\n".into(), listed: vec![1], more: 0 };
+        let pre_raw = hook_output(HookArg::AgyPre, &d);
+        assert!(!pre_raw.contains('\n'), "one line");
+        let pre: Value = serde_json::from_str(&pre_raw).unwrap();
+        assert_eq!(pre.as_object().unwrap().len(), 1, "no unrecognized top-level keys");
+        assert_eq!(
+            pre,
+            json!({
+                "injectSteps": [{ "systemMessage": { "systemMessage": "Hearth mail: 1 new message.\n#1 from neon-1: hi" } }]
+            })
+        );
+
+        let stop_raw = hook_output(HookArg::AgyStop, &d);
+        assert!(!stop_raw.contains('\n'), "one line");
+        let stop: Value = serde_json::from_str(&stop_raw).unwrap();
+        assert_eq!(stop.as_object().unwrap().len(), 2, "only decision and reason");
+        assert_eq!(
+            stop,
+            json!({
+                "decision": "continue",
+                "reason": "Hearth mail: 1 new message.\n#1 from neon-1: hi"
+            })
+        );
+    }
+
+    #[test]
+    fn agy_empty_inbox_no_session_and_continued_stop_print_empty_json_without_serve() {
+        let dir = TempDir::new().unwrap();
+        let paths = temp_paths(&dir);
+        for (kind, stdin) in [
+            (HookArg::AgyPre, r#"{"conversationId":"me-1"}"#),
+            (HookArg::AgyStop, r#"{"conversationId":"me-1","continuationActive":false}"#),
+            (HookArg::AgyPre, "garbage"),
+            (HookArg::AgyStop, "{}"),
+        ] {
+            let mut out = Vec::new();
+            cmd_inbox_hook(&paths, kind, &mut stdin.as_bytes(), &mut out).unwrap();
+            assert_eq!(String::from_utf8_lossy(&out), "{}\n", "{kind:?}");
+        }
+
+        let db = HearthDb::open(&paths).unwrap();
+        let note = |body: &str| NewMessage {
+            from_provider: None,
+            from_session_id: Some("neon-1".into()),
+            to_provider: None,
+            to_session_id: "me-1".into(),
+            repo: None,
+            body: body.into(),
+            needs_action: NeedsAction::None,
+        };
+        let first = db.send_agent_message(note("announced"), t(0)).unwrap();
+        db.send_agent_message(note("counted as +1 more"), t(1)).unwrap();
+        db.mark_messages_read("me-1", &[first], t(2)).unwrap();
+        let mut out = Vec::new();
+        let stdin = r#"{"conversationId":"me-1","continuationActive":true}"#;
+        cmd_inbox_hook(&paths, HookArg::AgyStop, &mut stdin.as_bytes(), &mut out).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out), "{}\n");
     }
 }

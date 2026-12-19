@@ -374,14 +374,17 @@ pub struct Ids {
     pub set_wezterm_badge: Id,
     pub set_state_dir_label: Id,
     pub btn_set_open_state_dir: Id,
-    // Settings: API & OpenCode Providers + Lore Memory
+    // Settings: API & OpenCode Providers
     pub set_keys_dir: Id,
     pub set_keys_dir_info: Id,
     pub set_opencode_status_badge: Id,
     pub set_opencode_bin_info: Id,
+    pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
+    // Settings: Knowledge & Integrations
     pub set_lore_status_badge: Id,
     pub set_lore_detail_info: Id,
-    pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
+    pub set_hooks_status_badge: Id,
+    pub set_hooks_detail_info: Id,
 }
 
 pub struct RelayUiState {

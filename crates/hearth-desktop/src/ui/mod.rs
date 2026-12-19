@@ -446,6 +446,8 @@ fn build_with_config_inner(
         set_opencode_bin_info: settings.set_opencode_bin_info,
         set_lore_status_badge: settings.set_lore_status_badge,
         set_lore_detail_info: settings.set_lore_detail_info,
+        set_hooks_status_badge: settings.set_hooks_status_badge,
+        set_hooks_detail_info: settings.set_hooks_detail_info,
         set_api_provider_rows: settings.set_api_provider_rows,
     };
 

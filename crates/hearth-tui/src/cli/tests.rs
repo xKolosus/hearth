@@ -265,6 +265,14 @@ fn cli_parses_the_mail_hooks_flags_names_and_switch() {
         Some(Cmd::Inbox { hook: Some(HookArg::Context), .. })
     ));
     assert!(matches!(
+        Cli::try_parse_from(["hearth", "inbox", "--hook=agy-pre"]).unwrap().command,
+        Some(Cmd::Inbox { hook: Some(HookArg::AgyPre), session: None, .. })
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "inbox", "--hook", "agy-stop"]).unwrap().command,
+        Some(Cmd::Inbox { hook: Some(HookArg::AgyStop), session: None, .. })
+    ));
+    assert!(matches!(
         Cli::try_parse_from(["hearth", "inbox", "--id", "12"]).unwrap().command,
         Some(Cmd::Inbox { id: Some(12), session: None, .. })
     ));
