@@ -470,6 +470,41 @@ fn format_quota_summary_and_compact_variants() {
 }
 
 #[test]
+fn quota_freshness_formats_live_stale_and_uncached_states() {
+    let now = Utc::now();
+
+    let (txt, stale) = charts::format_quota_freshness(
+        Some(now - Duration::minutes(2)),
+        Some(now - Duration::minutes(1)),
+        false,
+        now,
+    );
+    assert!(!stale);
+    assert!(txt.contains("AGY live 2m ago"), "got {txt}");
+    assert!(txt.contains("Claude live 1m ago"), "got {txt}");
+
+    let (txt, stale) = charts::format_quota_freshness(
+        Some(now - Duration::hours(3) - Duration::minutes(40)),
+        None,
+        true,
+        now,
+    );
+    assert!(stale);
+    assert!(txt.contains("AGY stale (3h 40m ago)"), "got {txt}");
+    assert!(txt.contains("Claude est."), "got {txt}");
+
+    let (txt, stale) = charts::format_quota_freshness(
+        None,
+        Some(now - Duration::minutes(45)),
+        false,
+        now,
+    );
+    assert!(stale);
+    assert!(txt.contains("AGY uncached"), "got {txt}");
+    assert!(txt.contains("Claude cached (45m ago)"), "got {txt}");
+}
+
+#[test]
 fn theme_provider_and_status_colors_all_variants() {
     let p = DARK;
     let (g_ink, g_bg, g_hov) = provider_colors(Provider::Google, &p);

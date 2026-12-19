@@ -360,6 +360,7 @@ pub struct Ids {
     pub chart_tokens_by_repo: Id,
     pub chart_sessions_by_provider: Id,
     pub quota_gauges_canvas: Id,
+    pub quota_freshness_label: Id,
     pub charts_token_summary: Id,
 
     // Settings & Subscriptions view

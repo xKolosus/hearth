@@ -410,6 +410,7 @@ fn build_with_config_inner(
         chart_tokens_by_repo: views.chart_tokens_by_repo,
         chart_sessions_by_provider: views.chart_sessions_by_provider,
         quota_gauges_canvas: views.quota_gauges_canvas,
+        quota_freshness_label: views.quota_freshness_label,
         charts_token_summary: views.charts_token_summary,
         set_config_path_label: settings.set_config_path_label,
         btn_set_probe: settings.btn_set_probe,

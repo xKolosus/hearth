@@ -37,6 +37,7 @@ pub(super) struct ViewsPart {
     pub chart_tokens_by_repo: Id,
     pub chart_sessions_by_provider: Id,
     pub quota_gauges_canvas: Id,
+    pub quota_freshness_label: Id,
     pub charts_token_summary: Id,
 }
 
@@ -562,9 +563,21 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .fill(p.surface)
             .border(1.0, p.line),
     );
-    ui.text(
+    let gauges_hdr = ui.row(
         card_gauges,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .cross(Align::Center)
+            .gap(8.0),
+    );
+    ui.text(
+        gauges_hdr,
         Label::new("Subscription Quotas  ·  Google Antigravity & Anthropic Claude", f.sans_semi, 13.5, p.ink),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let quota_freshness_label = ui.text(
+        gauges_hdr,
+        Label::new("Checking freshness…", f.tab, 11.0, p.muted).align(Align::End),
         Style::new(),
     );
     let cd3 = chart_data.clone();
@@ -620,6 +633,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
         chart_tokens_by_repo,
         chart_sessions_by_provider,
         quota_gauges_canvas,
+        quota_freshness_label,
         charts_token_summary,
     }
 }

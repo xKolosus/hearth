@@ -74,6 +74,54 @@ fn format_bucket_label(b: &QuotaBucket) -> String {
     }
 }
 
+const QUOTA_STALE_SECS: i64 = 15 * 60;
+
+fn fmt_freshness_age(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let secs = (now - ts).num_seconds().max(0);
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        if m == 0 {
+            format!("{h}h ago")
+        } else {
+            format!("{h}h {m}m ago")
+        }
+    } else {
+        format!("{}d ago", secs / 86_400)
+    }
+}
+
+pub(super) fn format_quota_freshness(
+    agy_mtime: Option<DateTime<Utc>>,
+    claude_mtime: Option<DateTime<Utc>>,
+    claude_is_estimated: bool,
+    now: DateTime<Utc>,
+) -> (String, bool) {
+    let (agy_part, agy_stale) = match agy_mtime {
+        Some(t) if (now - t).num_seconds() <= QUOTA_STALE_SECS => {
+            (format!("AGY live {}", fmt_freshness_age(t, now)), false)
+        }
+        Some(t) => (format!("AGY stale ({})", fmt_freshness_age(t, now)), true),
+        None => ("AGY uncached".to_string(), true),
+    };
+    let (claude_part, claude_stale) = if claude_is_estimated {
+        ("Claude est.".to_string(), true)
+    } else {
+        match claude_mtime {
+            Some(t) if (now - t).num_seconds() <= QUOTA_STALE_SECS => {
+                (format!("Claude live {}", fmt_freshness_age(t, now)), false)
+            }
+            Some(t) => (format!("Claude cached ({})", fmt_freshness_age(t, now)), true),
+            None => ("Claude live".to_string(), false),
+        }
+    };
+    (format!("{agy_part}  ·  {claude_part}"), agy_stale || claude_stale)
+}
+
 pub(super) fn build_provider_rows(snapshot: &WorkspaceSnapshot) -> Vec<ProviderUsageRow> {
     Provider::ALL
         .iter()
@@ -186,6 +234,32 @@ impl RelayUiState {
                 }
             })
             .collect();
+        let paths = self
+            .tasks_paths
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(hearth_core::HearthPaths::discover);
+        let file_mtime = |path: &Path| {
+            std::fs::metadata(path)
+                .and_then(|m| m.modified())
+                .ok()
+                .map(DateTime::<Utc>::from)
+        };
+        let agy_mtime = file_mtime(&paths.quota_cache_path());
+        let claude_mtime = file_mtime(&paths.hearth_state_dir.join("claude-quota.json"));
+        let claude_is_estimated = claude_mtime.is_none()
+            || self.snapshot.quota.iter().any(|b| {
+                b.provider == Provider::Anthropic
+                    && (b.name.contains("Est.")
+                        || b.description.as_deref().is_some_and(|d| d.contains("(est.)")))
+            });
+        let (freshness_text, freshness_stale) =
+            format_quota_freshness(agy_mtime, claude_mtime, claude_is_estimated, now);
+        ui.set_text(ids.quota_freshness_label, &freshness_text);
+        ui.set_color(
+            ids.quota_freshness_label,
+            if freshness_stale { self.palette.amber } else { self.palette.muted },
+        );
         ui.set_text(ids.charts_token_summary, &summary.join("   |   "));
         ui.mark_dirty(ids.chart_tokens_by_repo);
         ui.mark_dirty(ids.chart_sessions_by_provider);
@@ -233,6 +307,29 @@ pub(super) fn selected_session_signature(snap: &WorkspaceSnapshot, selected_id: 
         }
     }
     h.finish()
+}
+
+#[allow(dead_code)]
+pub fn format_quota_compact(buckets: &[QuotaBucket]) -> String {
+    if buckets.is_empty() {
+        return "Quota --".to_string();
+    }
+    let mut parts = Vec::new();
+    if let Some(b5) = find_bucket(buckets, "5h") {
+        let pct = (b5.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
+        parts.push(format!("5h {pct}%"));
+    }
+    if let Some(bw) = find_bucket(buckets, "weekly") {
+        let pct = (bw.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
+        parts.push(format!("Wk {pct}%"));
+    }
+    if parts.is_empty() {
+        if let Some(first) = buckets.first() {
+            let pct = (first.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
+            return format!("{} {pct}%", first.window);
+        }
+    }
+    parts.join(" · ")
 }
 
 pub(super) fn draw_mini_quota_bar(
