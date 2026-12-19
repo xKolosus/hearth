@@ -10,8 +10,7 @@ impl RelayUiState {
             .all_sessions
             .iter()
             .filter(|s| {
-                let is_sub = s.is_subagent || s.parent_session_id.is_some();
-                if is_sub && !s.status.is_active() {
+                if s.is_subagent && !s.status.is_active() {
                     return false;
                 }
                 (self.show_subagents || !s.is_subagent)

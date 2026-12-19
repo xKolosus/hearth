@@ -393,7 +393,7 @@ impl RelayUiState {
                 self.selected_repo = None;
                 repo_sidebar_dirty = true;
             }
-            if (target.is_subagent || target.parent_session_id.is_some()) && !self.show_subagents {
+            if target.is_subagent && !self.show_subagents {
                 self.show_subagents = true;
                 self.sync_subagents_button(ui, ids);
                 repo_sidebar_dirty = true;

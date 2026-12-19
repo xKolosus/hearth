@@ -23,7 +23,7 @@ fn is_session_live(s: &SessionRecord, runs: &Runs) -> bool {
 }
 
 fn is_subagent_session(s: &SessionRecord) -> bool {
-    s.is_subagent || s.parent_session_id.is_some()
+    s.is_subagent
 }
 
 fn strip_sub_prefix(title: &str) -> &str {
