@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
-use workspace::load_agy_history_workspaces;
+use workspace::{load_agy_history_workspaces, load_agy_summaries, AgySummaryMeta};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct AgyStatusMeta {
@@ -144,10 +144,11 @@ pub fn scan_agy_sessions(
     candidates.truncate(120);
 
     let workspaces = load_agy_history_workspaces(brain_dir);
+    let summaries = load_agy_summaries(brain_dir);
     let mut sessions = Vec::new();
     for (mtime, file_len, id, dir, transcript) in candidates {
         let ws = workspaces.get(&id).map(|p| p.as_path());
-        if let Some(rec) = parse_agy_transcript_with_meta(
+        if let Some(mut rec) = parse_agy_transcript_with_meta(
             &id,
             &dir,
             &transcript,
@@ -156,9 +157,37 @@ pub fn scan_agy_sessions(
             known_repos,
             now,
         ) {
+            if let Some(meta) = summaries.get(&rec.id) {
+                apply_summary_meta(&mut rec, meta);
+            }
             sessions.push(rec);
         }
     }
     sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     sessions
+}
+
+fn apply_summary_meta(record: &mut SessionRecord, meta: &AgySummaryMeta) {
+    let meta_title = meta.title.trim();
+    let meta_agent = meta.agent_name.trim();
+    let meta_parent = meta.parent_conversation_id.trim();
+
+    if record.parent_session_id.is_none() && !meta_parent.is_empty() && meta_parent != record.id {
+        record.parent_session_id = Some(meta_parent.to_string());
+        record.is_subagent = true;
+    }
+
+    if !meta_title.is_empty() {
+        record.title = meta_title.to_string();
+    } else if !meta_agent.is_empty() {
+        let raw_or_long = record.title.is_empty()
+            || record.title == "(untitled)"
+            || record.title.starts_with("You are ")
+            || record.title.starts_with("[sub]")
+            || record.title.starts_with("Generate ")
+            || record.title.chars().count() > 60;
+        if record.is_subagent || raw_or_long {
+            record.title = meta_agent.to_string();
+        }
+    }
 }

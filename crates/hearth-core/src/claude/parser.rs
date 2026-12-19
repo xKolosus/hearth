@@ -105,7 +105,10 @@ struct ClaudeParseState {
     cwd: Option<PathBuf>,
     branch: Option<String>,
     model: String,
-    summary_title: Option<String>,
+    custom_title_event: Option<String>,
+    agent_name_event: Option<String>,
+    summary_event: Option<String>,
+    prev_title: Option<String>,
     first_user_text: Option<String>,
     last_role: String,
     last_message: String,
@@ -140,7 +143,10 @@ impl ClaudeParseState {
                 cwd: r.cwd,
                 branch: r.branch,
                 model: r.model,
-                summary_title: existing_title,
+                custom_title_event: base.custom_title_event,
+                agent_name_event: base.agent_name_event,
+                summary_event: base.summary_event,
+                prev_title: existing_title,
                 first_user_text: None,
                 last_role: r.last_role,
                 last_message: r.last_message,
@@ -166,7 +172,10 @@ impl ClaudeParseState {
                 cwd: fallback_cwd.map(|p| p.to_path_buf()),
                 branch: None,
                 model: String::new(),
-                summary_title: None,
+                custom_title_event: None,
+                agent_name_event: None,
+                summary_event: None,
+                prev_title: None,
                 first_user_text: None,
                 last_role: String::from("assistant"),
                 last_message: String::new(),
@@ -272,16 +281,36 @@ pub(super) fn parse_claude_jsonl_with_meta(
         }
 
         let etype = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-        if etype == "summary" {
-            if let Some(sum) = v.get("summary").and_then(|x| x.as_str()) {
-                if !sum.trim().is_empty() {
-                    st.summary_title = Some(sum.trim().to_string());
+        match etype {
+            "custom-title" => {
+                if let Some(t) = v.get("customTitle").and_then(|x| x.as_str()) {
+                    let t = t.trim();
+                    if !t.is_empty() {
+                        st.custom_title_event = Some(t.to_string());
+                    }
                 }
+                continue;
             }
-            continue;
-        }
-        if etype != "user" && etype != "assistant" {
-            continue;
+            "agent-name" => {
+                if let Some(t) = v.get("agentName").and_then(|x| x.as_str()) {
+                    let t = t.trim();
+                    if !t.is_empty() {
+                        st.agent_name_event = Some(t.to_string());
+                    }
+                }
+                continue;
+            }
+            "summary" => {
+                if let Some(sum) = v.get("summary").and_then(|x| x.as_str()) {
+                    let sum = sum.trim();
+                    if !sum.is_empty() {
+                        st.summary_event = Some(sum.to_string());
+                    }
+                }
+                continue;
+            }
+            "user" | "assistant" => {}
+            _ => continue,
         }
         st.saw_any_message = true;
         st.last_entry_type = etype.to_string();
@@ -452,9 +481,12 @@ pub(super) fn parse_claude_jsonl_with_meta(
     }
 
     let title = st
-        .summary_title
-        .or(st.first_user_text)
+        .custom_title_event
         .as_deref()
+        .or(st.agent_name_event.as_deref())
+        .or(st.summary_event.as_deref())
+        .or(st.prev_title.as_deref())
+        .or(st.first_user_text.as_deref())
         .map(|s| truncate_clean(s, 72))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "(untitled)".to_string());
@@ -513,6 +545,9 @@ pub(super) fn parse_claude_jsonl_with_meta(
                 last_stop_reason: st.last_stop_reason,
                 last_tool_name: st.last_tool_name,
                 open_turn_start: st.turn_start,
+                custom_title_event: st.custom_title_event,
+                agent_name_event: st.agent_name_event,
+                summary_event: st.summary_event,
             },
         );
     }

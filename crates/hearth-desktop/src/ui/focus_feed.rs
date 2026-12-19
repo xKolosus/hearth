@@ -8,6 +8,10 @@ impl RelayUiState {
         let now = Utc::now();
 
         let session_switched = self.ensure_history_loaded_or_queued();
+        if session_switched {
+            self.subagents_expanded = None;
+            self.bg_tasks_expanded = None;
+        }
 
         let actual_feed_w = ui.nodes[ids.insp_messages_list].rect.w;
         let feed_list_w = if actual_feed_w > 60.0 {
@@ -34,6 +38,7 @@ impl RelayUiState {
         ids.message_link_buttons.clear();
         ids.message_copy_buttons.clear();
         ids.subagent_open_buttons.clear();
+        ids.btn_toggle_subagents = None;
         ids.feed_thumb_canvases.clear();
         ids.image_preview_buttons.clear();
 
@@ -259,7 +264,15 @@ impl RelayUiState {
             }
 
             let children = subagents::child_subagents(&self.snapshot.all_sessions, &sel.id);
-            render_subagent_cards(ui, ids, &p, &f, now, &children);
+            ids.btn_toggle_subagents = render_subagent_cards(
+                ui,
+                ids,
+                &p,
+                &f,
+                now,
+                &children,
+                self.subagents_expanded,
+            );
 
             // Bottom history bar (ONLY when paged back in history and newer messages live on disk)
             if let Some(hist) = self.active_history.as_ref().filter(|h| h.session_id == sel.id) {
@@ -365,6 +378,170 @@ impl RelayUiState {
         self.refresh_question_panel(ui, ids);
         self.sync_perm_mode_button(ui, ids);
         self.sync_draft_provider_ui(ui, ids);
+        self.refresh_bg_tasks(ui, ids);
+    }
+
+    pub fn toggle_subagents_expanded(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        let active = self
+            .selected_session()
+            .map(|sel| {
+                subagents::child_subagents(&self.snapshot.all_sessions, &sel.id)
+                    .iter()
+                    .filter(|c| c.status.is_active())
+                    .count()
+            })
+            .unwrap_or(0);
+        let current = subagents::effective_subagents_expanded(active, self.subagents_expanded);
+        self.subagents_expanded = Some(!current);
+        self.selected_sig = 0;
+        self.refresh_inspector(ui, ids);
+        ui.damage_all();
+    }
+
+    pub fn refresh_bg_tasks(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        let now = Utc::now();
+        let tasks = self
+            .selected_session()
+            .map(|sel| {
+                let paths = hearth_core::HearthPaths::discover();
+                hearth_core::scan_session_background_tasks(&paths, sel, now)
+            })
+            .unwrap_or_default();
+        self.render_bg_tasks_list(ui, ids, &tasks, now);
+    }
+
+    pub fn toggle_bg_tasks_expanded(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        let now = Utc::now();
+        let tasks = self
+            .selected_session()
+            .map(|sel| {
+                let paths = hearth_core::HearthPaths::discover();
+                hearth_core::scan_session_background_tasks(&paths, sel, now)
+            })
+            .unwrap_or_default();
+        let running = tasks.iter().filter(|t| t.is_running).count();
+        let current = self.bg_tasks_expanded.unwrap_or(running > 0);
+        self.bg_tasks_expanded = Some(!current);
+        self.render_bg_tasks_list(ui, ids, &tasks, now);
+        self.refresh_aux_pane(ui, ids);
+        ui.damage_all();
+    }
+
+    fn render_bg_tasks_list(
+        &self,
+        ui: &mut Ui,
+        ids: &mut Ids,
+        tasks: &[hearth_core::BackgroundTaskInfo],
+        now: DateTime<Utc>,
+    ) {
+        let p = self.palette;
+        let f = fonts();
+        ui.clear(ids.bg_tasks_list);
+        ids.bg_task_open_buttons.clear();
+
+        if tasks.is_empty() {
+            ui.set_visible(ids.bg_tasks_divider, false);
+            ui.set_visible(ids.bg_tasks_section, false);
+            ui.set_visible(ids.bg_tasks_list, false);
+            ui.set_text(ids.bg_tasks_header_label, "▸ BACKGROUND TASKS (0)");
+            ui.set_color(ids.bg_tasks_header_label, p.muted);
+            return;
+        }
+
+        ui.set_visible(ids.bg_tasks_divider, true);
+        ui.set_visible(ids.bg_tasks_section, true);
+
+        let total = tasks.len();
+        let running = tasks.iter().filter(|t| t.is_running).count();
+        let expanded = self.bg_tasks_expanded.unwrap_or(running > 0);
+        let arrow = if expanded { "▾" } else { "▸" };
+        let header_text = if running > 0 {
+            format!("{arrow} BACKGROUND TASKS · {running} running · {total} total")
+        } else {
+            format!("{arrow} BACKGROUND TASKS · {total} done")
+        };
+        ui.set_text(ids.bg_tasks_header_label, &header_text);
+        ui.set_color(
+            ids.bg_tasks_header_label,
+            if running > 0 { p.green } else { p.muted },
+        );
+        ui.set_visible(ids.bg_tasks_list, expanded);
+
+        if !expanded {
+            return;
+        }
+
+        for task in tasks.iter().take(6) {
+            let row_border = if task.is_running {
+                p.green.alpha(55)
+            } else {
+                p.line
+            };
+            let card = ui.column(
+                ids.bg_tasks_list,
+                Style::new()
+                    .w(Len::Fill(1.0))
+                    .radius(RADII.control)
+                    .fill(p.surface)
+                    .border(1.0, row_border)
+                    .pad(8.0, 6.0, 8.0, 6.0)
+                    .gap(3.0),
+            );
+            let top = ui.row(
+                card,
+                Style::new()
+                    .w(Len::Fill(1.0))
+                    .cross(Align::Center)
+                    .gap(6.0),
+            );
+            let dot_color = if task.is_running { p.green } else { p.muted.alpha(120) };
+            ui.column(
+                top,
+                Style::new().size(5.0, 5.0).radius(2.5).fill(dot_color),
+            );
+            ui.text(
+                top,
+                Label::new(&truncate_clean(&task.label, 28), f.sans_med, 11.0, p.ink)
+                    .ellipsis(Ellipsis::End),
+                Style::new().w(Len::Fill(1.0)),
+            );
+            if let Some(ref log_path) = task.log_path {
+                let btn = ui.button(
+                    top,
+                    ghost_btn("Log", f.tab_med, 9.5, p.body, &p),
+                    Style::new()
+                        .h(Len::Px(20.0))
+                        .pad(6.0, 0.0, 6.0, 0.0)
+                        .radius(RADII.badge)
+                        .fill(p.surface_alt),
+                );
+                ui.set_name(btn, &format!("Open log for {}", task.label));
+                ids.bg_task_open_buttons.push((btn, log_path.clone()));
+            }
+
+            let mut meta_parts = vec![fmt_bytes(task.size_bytes)];
+            if let Some(ts) = task.updated_at {
+                meta_parts.push(format_ago(ts, now));
+            } else if !task.status.is_empty() {
+                meta_parts.push(task.status.clone());
+            }
+            ui.text(
+                card,
+                Label::new(&meta_parts.join(" · "), f.tab, 9.5, p.muted)
+                    .ellipsis(Ellipsis::End),
+                Style::new().w(Len::Fill(1.0)),
+            );
+
+            let tail = task.last_line.trim();
+            if !tail.is_empty() {
+                ui.text(
+                    card,
+                    Label::new(&truncate_clean(tail, 56), f.tab, 9.5, p.muted)
+                        .ellipsis(Ellipsis::End),
+                    Style::new().w(Len::Fill(1.0)),
+                );
+            }
+        }
     }
 
 

@@ -88,3 +88,82 @@ fn resolves_workspace_from_history_jsonl_and_parses_ask_question() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn overlays_conversation_summaries_titles_agent_name_and_parent_id() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path();
+    let brain = root.join("brain");
+
+    // 1. Primary session with real generated title in conversation_summaries.db
+    let main_logs = brain.join("conv-main-001").join(".system_generated").join("logs");
+    std::fs::create_dir_all(&main_logs).unwrap();
+    std::fs::write(
+        main_logs.join("transcript.jsonl"),
+        concat!(
+            r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:00:00Z","content":"<USER_REQUEST>\nPlease refactor the entire world generator pipeline carefully\n</USER_REQUEST>"}"#,
+            "\n",
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:05Z","model":"gemini-4-neon","content":"Done."}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    // 2. Subagent session with empty title, agent_name, and parent_conversation_id
+    let sub_logs = brain.join("conv-sub-002").join(".system_generated").join("logs");
+    std::fs::create_dir_all(&sub_logs).unwrap();
+    std::fs::write(
+        sub_logs.join("transcript.jsonl"),
+        concat!(
+            r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:01:00Z","content":"<USER_REQUEST>\nYou are working on D:\\code\\hearth strictly inside crates/hearth-core\n</USER_REQUEST>"}"#,
+            "\n",
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:01:04Z","model":"gemini-4-neon","content":"Completed."}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    // 3. Create synthetic conversation_summaries.db beside brain_dir
+    let db_path = root.join("conversation_summaries.db");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY,
+            title TEXT,
+            agent_name TEXT,
+            parent_conversation_id TEXT
+        );",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO conversation_summaries (conversation_id, title, agent_name, parent_conversation_id)
+         VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params!["conv-main-001", "Refactor World Generator", "", ""],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO conversation_summaries (conversation_id, title, agent_name, parent_conversation_id)
+         VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params!["conv-sub-002", "", "Core Multi-Provider Engineer", "conv-main-001"],
+    )
+    .unwrap();
+    drop(conn);
+
+    let sessions = scan_agy_sessions(&brain, &[], Utc::now());
+    assert_eq!(sessions.len(), 2);
+
+    let main = sessions.iter().find(|s| s.id == "conv-main-001").unwrap();
+    assert_eq!(main.title, "Refactor World Generator");
+    assert!(!main.is_subagent);
+    assert_eq!(main.parent_session_id, None);
+
+    let sub = sessions.iter().find(|s| s.id == "conv-sub-002").unwrap();
+    assert_eq!(sub.title, "Core Multi-Provider Engineer");
+    assert!(sub.is_subagent);
+    assert_eq!(sub.parent_session_id.as_deref(), Some("conv-main-001"));
+
+    // Cache-hit scan should still reflect overlay cleanly
+    let cached = scan_agy_sessions(&brain, &[], Utc::now());
+    assert_eq!(cached.iter().find(|s| s.id == "conv-main-001").unwrap().title, "Refactor World Generator");
+    assert_eq!(cached.iter().find(|s| s.id == "conv-sub-002").unwrap().title, "Core Multi-Provider Engineer");
+}

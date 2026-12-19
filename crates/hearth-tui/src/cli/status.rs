@@ -289,6 +289,8 @@ pub(super) fn cmd_doctor(
             },
             "lore": {
                 "connected": diag.lore_status.is_connected(),
+                "server_online": diag.lore_status.server_online,
+                "server_addr": diag.lore_status.server_addr,
                 "badge": diag.lore_status.summary_badge(),
                 "binary_path": diag.lore_status.binary_path.as_ref().map(|p| p.display().to_string()),
                 "config_dir": diag.lore_status.config_dir.as_ref().map(|p| p.display().to_string()),
@@ -372,10 +374,19 @@ pub(super) fn cmd_doctor(
     if lore.skills_installed > 0 {
         lore_parts.push(format!("{} skill(s)", lore.skills_installed));
     }
+    if !lore.server_addr.is_empty() {
+        lore_parts.push(lore.server_addr.clone());
+    }
     writeln!(
         out,
         "  [{}] lore bridge    : {}",
-        if lore.is_connected() { "OK  " } else { "INFO" },
+        if lore.server_online {
+            "OK  "
+        } else if lore.is_connected() {
+            "WARN"
+        } else {
+            "INFO"
+        },
         lore_parts.join(" · ")
     )
     .map_err(|e| e.to_string())?;

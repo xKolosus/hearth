@@ -61,12 +61,128 @@ impl RelayUiState {
         }
     }
 
+    fn matches_sidebar_no_repo(&self, s: &SessionRecord, now: DateTime<Utc>, query: &str) -> bool {
+        if !self.show_subagents && s.is_subagent {
+            return false;
+        }
+        if !self.show_archived && (s.archived || (!s.pinned && s.is_archived_or_old(now))) {
+            return false;
+        }
+        let prov_ok = match self.provider_filter {
+            ProviderFilter::Both => true,
+            ProviderFilter::Google => s.provider == Provider::Google,
+            ProviderFilter::Anthropic => s.provider == Provider::Anthropic,
+            ProviderFilter::Other => !s.provider.is_subscription(),
+        };
+        if !prov_ok || (self.active_only && !s.status.is_active()) {
+            return false;
+        }
+        if !query.is_empty() {
+            let hay_match = s.repo.to_ascii_lowercase().contains(query)
+                || s.title.to_ascii_lowercase().contains(query)
+                || s.model.to_ascii_lowercase().contains(query)
+                || s.last_message.to_ascii_lowercase().contains(query)
+                || s.id.to_ascii_lowercase().contains(query)
+                || s.notes.to_ascii_lowercase().contains(query)
+                || s.branch
+                    .as_deref()
+                    .is_some_and(|b| b.to_ascii_lowercase().contains(query));
+            if !hay_match {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn collect_repo_groups<'a>(
+        &'a self,
+        sessions: &[&'a SessionRecord],
+        include_empty_repos: bool,
+    ) -> (Vec<String>, Vec<String>, HashMap<String, Vec<&'a SessionRecord>>) {
+        let mut primary_order: Vec<String> = Vec::new();
+        let mut other_order: Vec<String> = Vec::new();
+        let mut groups: HashMap<String, Vec<&'a SessionRecord>> = HashMap::new();
+        for s in sessions {
+            if !groups.contains_key(&s.repo) {
+                if is_other_repo(&s.repo) {
+                    other_order.push(s.repo.clone());
+                } else {
+                    primary_order.push(s.repo.clone());
+                }
+            }
+            groups.entry(s.repo.clone()).or_default().push(*s);
+        }
+        if include_empty_repos {
+            for r in &self.snapshot.repos {
+                if !groups.contains_key(&r.name) {
+                    if is_other_repo(&r.name) {
+                        other_order.push(r.name.clone());
+                    } else {
+                        primary_order.push(r.name.clone());
+                    }
+                    groups.entry(r.name.clone()).or_default();
+                }
+            }
+        }
+        // Float repos with live/active sessions cleanly to the top without duplicating any row.
+        primary_order.sort_by_key(|name| {
+            !groups
+                .get(name)
+                .is_some_and(|ss| ss.iter().any(|s| is_session_live(s, &self.runs)))
+        });
+        (primary_order, other_order, groups)
+    }
+
+    pub(super) fn repo_is_expanded_now(&self, repo_name: &str) -> bool {
+        let query = self.search_query.trim().to_ascii_lowercase();
+        if !query.is_empty() {
+            return true;
+        }
+        if self.collapsed_repos.contains(repo_name) {
+            return false;
+        }
+        if self.expanded_repos.contains(repo_name)
+            || self.selected_repo.as_deref() == Some(repo_name)
+            || self
+                .selected_session_id
+                .as_deref()
+                .and_then(|id| self.snapshot.find_session(id))
+                .is_some_and(|s| s.repo == repo_name)
+            || is_other_repo(repo_name)
+        {
+            return true;
+        }
+        let now = Utc::now();
+        let sidebar_sessions: Vec<&SessionRecord> = self
+            .snapshot
+            .all_sessions
+            .iter()
+            .filter(|s| self.matches_sidebar_no_repo(s, now, &query))
+            .collect();
+        let (primary_order, _, groups) =
+            self.collect_repo_groups(&sidebar_sessions, !self.active_only);
+        groups
+            .get(repo_name)
+            .is_some_and(|ss| ss.iter().any(|s| is_session_live(s, &self.runs)))
+            || primary_order.iter().take(4).any(|n| n == repo_name)
+    }
+
     pub fn refresh_sidebar_threads(&mut self, ui: &mut Ui, ids: &mut Ids) {
         let p = &self.palette;
         let f = fonts();
         let now = Utc::now();
+        let query = self.search_query.trim().to_ascii_lowercase();
 
         let filtered = self.filtered_sessions();
+        let sidebar_sessions: Vec<&SessionRecord> = match self.sidebar_grouping {
+            SidebarGrouping::ByRepo => self
+                .snapshot
+                .all_sessions
+                .iter()
+                .filter(|s| self.matches_sidebar_no_repo(s, now, &query))
+                .collect(),
+            SidebarGrouping::Inbox => filtered.clone(),
+        };
         let hidden_subs = if self.show_subagents {
             0
         } else {
@@ -77,8 +193,8 @@ impl RelayUiState {
                 .count()
         };
 
-        // Include grouping, filter, repo selection, scratch toggle, and sorted expanded repos
-        // so toggling groups or expanding/collapsing always repaints cleanly.
+        // Include grouping, filter, repo selection, scratch toggle, and sorted expanded/collapsed
+        // repos so toggling groups or expanding/collapsing always repaints cleanly.
         let mut h = DefaultHasher::new();
         (match self.sidebar_grouping {
             SidebarGrouping::ByRepo => 0u8,
@@ -105,10 +221,15 @@ impl RelayUiState {
             self.expanded_repos.iter().map(|s| s.as_str()).collect();
         expanded_sorted.sort_unstable();
         expanded_sorted.hash(&mut h);
+        let mut collapsed_sorted: Vec<&str> =
+            self.collapsed_repos.iter().map(|s| s.as_str()).collect();
+        collapsed_sorted.sort_unstable();
+        collapsed_sorted.hash(&mut h);
         hidden_subs.hash(&mut h);
         self.show_archived.hash(&mut h);
         filtered.len().hash(&mut h);
-        for s in filtered.iter().take(MAX_SIDEBAR_THREADS) {
+        sidebar_sessions.len().hash(&mut h);
+        for s in sidebar_sessions.iter().take(MAX_SIDEBAR_THREADS) {
             s.id.hash(&mut h);
             s.title.hash(&mut h);
             s.repo.hash(&mut h);
@@ -129,6 +250,7 @@ impl RelayUiState {
         let prev_scroll = get_list_scroll(ui, ids.sidebar_threads_list);
         ui.clear(ids.sidebar_threads_list);
         ids.thread_rows.clear();
+        ids.repo_chevron_buttons.clear();
         ids.repo_buttons.clear();
         ids.repo_new_buttons.clear();
 
@@ -340,13 +462,13 @@ impl RelayUiState {
                 );
                 ui.text(
                     all_row,
-                    Label::new(&filtered.len().to_string(), f.tab, 10.5, p.muted)
+                    Label::new(&sidebar_sessions.len().to_string(), f.tab, 10.5, p.muted)
                         .align(Align::End),
                     Style::new(),
                 );
                 ids.repo_buttons.push((all_row, None));
 
-                if filtered.is_empty() && !self.show_other_repos {
+                if sidebar_sessions.is_empty() && !self.show_other_repos {
                     ui.text(
                         ids.sidebar_threads_list,
                         Label::new("No matching sessions.", f.sans, 11.5, p.muted),
@@ -357,41 +479,12 @@ impl RelayUiState {
                     return;
                 }
 
-                // 2. Group visible filtered sessions by repo (primary vs scratch/other),
-                //    also preserving discovered repos with 0 sessions so users can click `+` to start one.
-                let mut primary_order: Vec<String> = Vec::new();
-                let mut other_order: Vec<String> = Vec::new();
-                let mut groups: HashMap<String, Vec<&SessionRecord>> = HashMap::new();
-                for s in &filtered {
-                    if !groups.contains_key(&s.repo) {
-                        if is_other_repo(&s.repo) {
-                            other_order.push(s.repo.clone());
-                        } else {
-                            primary_order.push(s.repo.clone());
-                        }
-                    }
-                    groups.entry(s.repo.clone()).or_default().push(*s);
-                }
-                let searching = !self.search_query.trim().is_empty();
-                if self.selected_repo.is_none() && !searching && !self.active_only {
-                    for r in &self.snapshot.repos {
-                        if !groups.contains_key(&r.name) {
-                            if is_other_repo(&r.name) {
-                                other_order.push(r.name.clone());
-                            } else {
-                                primary_order.push(r.name.clone());
-                            }
-                            groups.entry(r.name.clone()).or_default();
-                        }
-                    }
-                }
-                // Float repos with live/active sessions cleanly to the top without duplicating any row.
-                primary_order.sort_by_key(|name| {
-                    let any_live = groups
-                        .get(name)
-                        .is_some_and(|ss| ss.iter().any(|s| is_session_live(s, &self.runs)));
-                    !any_live
-                });
+                // 2. Group visible sessions by repo (primary vs scratch/other) WITHOUT hiding
+                //    other repos when one repo is selected, so users can jump between workspaces
+                //    in one click from Board, Gallery, Claims, Usage, and Workspace.
+                let searching = !query.is_empty();
+                let (primary_order, other_order, groups) =
+                    self.collect_repo_groups(&sidebar_sessions, !searching && !self.active_only);
 
                 let selected_session_repo = self
                     .selected_session_id
@@ -406,53 +499,67 @@ impl RelayUiState {
                     let selected = self.selected_repo.as_deref() == Some(repo_name);
                     let any_active = sessions.iter().any(|s| is_session_live(s, &self.runs));
                     let contains_selected = selected_session_repo == Some(repo_name);
-                    let expanded = default_open
-                        || self.expanded_repos.contains(repo_name)
-                        || selected
-                        || any_active
-                        || searching
-                        || contains_selected;
+                    let expanded = if searching {
+                        true
+                    } else if self.collapsed_repos.contains(repo_name) {
+                        false
+                    } else {
+                        default_open
+                            || self.expanded_repos.contains(repo_name)
+                            || selected
+                            || any_active
+                            || contains_selected
+                    };
 
                     let hdr_row = ui.row(
                         ids.sidebar_threads_list,
                         Style::new()
                             .w(Len::Fill(1.0))
                             .h(Len::Px(30.0))
-                            .pad(6.0, 0.0, 4.0, 0.0)
-                            .gap(6.0)
+                            .pad(2.0, 0.0, 4.0, 0.0)
+                            .gap(2.0)
                             .cross(Align::Center)
                             .radius(RADII.control)
                             .fill(if selected {
-                                p.surface_alt
+                                p.selection
                             } else {
                                 Color::TRANSPARENT
-                            })
-                            .clickable(),
+                            }),
                     );
-                    ui.text(
+                    let chevron_btn = ui.button(
                         hdr_row,
-                        Label::new(
-                            if expanded { "▾" } else { "▸" },
-                            f.sans,
-                            11.0,
-                            p.muted,
+                        ghost_btn(if expanded { "▾" } else { "▸" }, f.sans, 11.0, p.muted, p),
+                        Style::new().size(18.0, 22.0).radius(4.0),
+                    );
+                    ui.set_name(
+                        chevron_btn,
+                        &format!(
+                            "{} {repo_name}",
+                            if expanded { "Collapse" } else { "Expand" }
                         ),
-                        Style::new().w(Len::Px(11.0)),
+                    );
+                    let repo_select_btn = ui.row(
+                        hdr_row,
+                        Style::new()
+                            .w(Len::Fill(1.0))
+                            .h(Len::Px(26.0))
+                            .pad(2.0, 0.0, 4.0, 0.0)
+                            .gap(6.0)
+                            .cross(Align::Center)
+                            .radius(4.0)
+                            .clickable(),
                     );
                     if any_active {
                         ui.column(
-                            hdr_row,
-                            Style::new()
-                                .size(5.0, 5.0)
-                                .radius(2.5)
-                                .fill(p.green),
+                            repo_select_btn,
+                            Style::new().size(5.0, 5.0).radius(2.5).fill(p.green),
                         );
                     }
                     ui.text(
-                        hdr_row,
+                        repo_select_btn,
                         Label::new(
                             repo_name,
-                            f.sans_semi,
+                            if selected { f.sans_semi } else { f.sans_med },
                             12.0,
                             if selected { p.ink } else { p.body },
                         )
@@ -460,18 +567,21 @@ impl RelayUiState {
                         Style::new().w(Len::Fill(1.0)),
                     );
                     ui.text(
-                        hdr_row,
+                        repo_select_btn,
                         Label::new(&sessions.len().to_string(), f.tab, 10.5, p.muted)
                             .align(Align::End),
                         Style::new(),
                     );
                     let plus_btn = ui.button(
                         hdr_row,
-                        ghost_btn("+", f.sans_med, 13.0, p.muted, &p),
+                        ghost_btn("+", f.sans_med, 13.0, p.muted, p),
                         Style::new().size(22.0, 22.0).radius(5.0),
                     );
                     ui.set_name(plus_btn, &format!("New session in {repo_name}"));
-                    ids.repo_buttons.push((hdr_row, Some(repo_name.to_string())));
+                    ids.repo_chevron_buttons
+                        .push((chevron_btn, repo_name.to_string()));
+                    ids.repo_buttons
+                        .push((repo_select_btn, Some(repo_name.to_string())));
                     ids.repo_new_buttons.push((plus_btn, repo_name.to_string()));
 
                     if expanded {
@@ -590,7 +700,6 @@ pub fn is_other_repo(name: &str) -> bool {
         || lower.starts_with("arm-c-")
         || lower.starts_with("tmp-")
         || lower.starts_with("temp-")
-        || lower.starts_with("tmp-")
         || lower.starts_with("tmp_")
         || lower == "tmp"
 }

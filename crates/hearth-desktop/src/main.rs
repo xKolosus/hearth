@@ -347,6 +347,10 @@ impl App for HearthApp {
                     }
                 } else if id == self.ids.btn_toggle_aux {
                     self.state.toggle_aux_pane(ui, &self.ids);
+                } else if self.ids.btn_toggle_subagents == Some(id) {
+                    self.state.toggle_subagents_expanded(ui, &mut self.ids);
+                } else if id == self.ids.btn_toggle_bg_tasks {
+                    self.state.toggle_bg_tasks_expanded(ui, &mut self.ids);
                 } else if id == self.ids.btn_search_clear {
                     ui.set_field_text(self.ids.search_input, "");
                     self.state.set_search_query(ui, &mut self.ids, String::new());
@@ -463,6 +467,10 @@ impl App for HearthApp {
                 } else if id == self.ids.btn_release_lock {
                     self.handle_release_lock(ui);
                 } else if let Some((_, repo_name)) =
+                    self.ids.repo_chevron_buttons.iter().find(|(bid, _)| *bid == id).cloned()
+                {
+                    self.state.toggle_repo_collapsed(ui, &mut self.ids, &repo_name);
+                } else if let Some((_, repo_name)) =
                     self.ids.repo_new_buttons.iter().find(|(bid, _)| *bid == id).cloned()
                 {
                     self.handle_quick_new_in_repo(ui, repo_name);
@@ -496,8 +504,9 @@ impl App for HearthApp {
                     self.handle_release_claim(ui, &cid);
                 } else if let Some((_, path)) = self
                     .ids
-                    .gallery_open_buttons
+                    .bg_task_open_buttons
                     .iter()
+                    .chain(self.ids.gallery_open_buttons.iter())
                     .find(|(bid, _)| *bid == id)
                     .cloned()
                 {

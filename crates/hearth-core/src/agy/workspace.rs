@@ -1,11 +1,60 @@
 use crate::model::{truncate_clean, MessagePreview};
+use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct AgySummaryMeta {
+    pub(super) title: String,
+    pub(super) agent_name: String,
+    pub(super) parent_conversation_id: String,
+}
+
+/// Strictly read-only loader for Antigravity's `conversation_summaries.db` located
+/// beside `brain_dir`. Silently returns an empty map if missing, locked, or schema differs.
+pub(super) fn load_agy_summaries(brain_dir: &Path) -> HashMap<String, AgySummaryMeta> {
+    let Some(parent) = brain_dir.parent() else {
+        return HashMap::new();
+    };
+    let db_path = parent.join("conversation_summaries.db");
+    if !db_path.is_file() {
+        return HashMap::new();
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
+        return HashMap::new();
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(200));
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT conversation_id, title, agent_name, parent_conversation_id FROM conversation_summaries",
+    ) else {
+        return HashMap::new();
+    };
+    let mut map = HashMap::new();
+    if let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+            AgySummaryMeta {
+                title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                agent_name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                parent_conversation_id: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            },
+        ))
+    }) {
+        for (id, meta) in rows.flatten() {
+            let id = id.trim();
+            if !id.is_empty() {
+                map.insert(id.to_string(), meta);
+            }
+        }
+    }
+    map
+}
 
 #[derive(Default)]
 struct CachedHistoryMap {

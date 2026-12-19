@@ -300,14 +300,15 @@ impl RelayUiState {
         };
         ui.set_text(ids.set_opencode_bin_info, &oc_bin_txt);
 
-        // Lore memory status badge
+        // Lore memory status badge (truthful live reachability + MCP config)
         let lore = &d.lore_status;
         let lore_badge = lore.summary_badge();
         ui.set_text(ids.set_lore_status_badge, &lore_badge);
-        if lore.claude_mcp_linked || lore.agy_mcp_linked {
+        let lore_linked = lore.claude_mcp_linked || lore.agy_mcp_linked;
+        if lore.server_online && lore_linked {
             ui.set_color(ids.set_lore_status_badge, p.green);
             ui.set_fill(ids.set_lore_status_badge, Some(p.green_bg));
-        } else if lore.binary_path.is_some() {
+        } else if lore.server_online || lore_linked || lore.binary_path.is_some() {
             ui.set_color(ids.set_lore_status_badge, p.amber);
             ui.set_fill(ids.set_lore_status_badge, Some(p.amber_bg));
         } else {
@@ -324,14 +325,24 @@ impl RelayUiState {
         if lore.skills_installed > 0 {
             lore_parts.push(format!("{} skill(s)", lore.skills_installed));
         }
+        let addr = if lore.server_addr.is_empty() {
+            "127.0.0.1:7433"
+        } else {
+            lore.server_addr.as_str()
+        };
+        let srv_note = if lore.server_online {
+            format!("online ({addr})")
+        } else {
+            format!("server offline ({addr})")
+        };
         let lore_detail = if lore_parts.is_empty() {
             if let Some(bin) = &lore.binary_path {
-                format!("CLI: {} (MCP not linked)", bin.display())
+                format!("CLI: {} · {srv_note}", bin.display())
             } else {
                 "Lore CLI & MCP not detected".to_string()
             }
         } else {
-            format!("Linked: {}", lore_parts.join(" · "))
+            format!("Linked: {} · {srv_note}", lore_parts.join(" · "))
         };
         ui.set_text(ids.set_lore_detail_info, &lore_detail);
 

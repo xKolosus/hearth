@@ -86,3 +86,85 @@ fn computes_claude_quota_from_file_or_local_sessions() {
     assert_eq!(exact.len(), 1);
     assert!((exact[0].remaining_fraction - 0.75).abs() < 1e-6);
 }
+
+#[test]
+fn title_event_priority_custom_over_agent_over_summary_over_prompt() {
+    let tmp = TempDir::new().unwrap();
+    let now = Utc::now();
+
+    // 1. Only user prompt
+    let p1 = tmp.path().join("title-1.jsonl");
+    std::fs::write(
+        &p1,
+        r#"{"type":"user","sessionId":"t-1","timestamp":"2026-12-12T10:00:00Z","message":{"role":"user","content":"First user prompt"}}"#,
+    )
+    .unwrap();
+    let r1 = parse_claude_jsonl("t-1", &p1, None, &[], now).unwrap();
+    assert_eq!(r1.title, "First user prompt");
+
+    // 2. Summary overrides user prompt
+    let p2 = tmp.path().join("title-2.jsonl");
+    std::fs::write(
+        &p2,
+        concat!(
+            r#"{"type":"user","sessionId":"t-2","timestamp":"2026-12-12T10:00:00Z","message":{"role":"user","content":"First user prompt"}}"#,
+            "\n",
+            r#"{"type":"summary","summary":"Summary Title"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let r2 = parse_claude_jsonl("t-2", &p2, None, &[], now).unwrap();
+    assert_eq!(r2.title, "Summary Title");
+
+    // 3. agent-name overrides summary even if summary appears later
+    let p3 = tmp.path().join("title-3.jsonl");
+    std::fs::write(
+        &p3,
+        concat!(
+            r#"{"type":"user","sessionId":"t-3","timestamp":"2026-12-12T10:00:00Z","message":{"role":"user","content":"First user prompt"}}"#,
+            "\n",
+            r#"{"type":"agent-name","agentName":"Agent Role Title"}"#,
+            "\n",
+            r#"{"type":"summary","summary":"Summary Title"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let r3 = parse_claude_jsonl("t-3", &p3, None, &[], now).unwrap();
+    assert_eq!(r3.title, "Agent Role Title");
+
+    // 4. custom-title overrides agent-name and summary even when followed by lower-priority events
+    let p4 = tmp.path().join("title-4.jsonl");
+    std::fs::write(
+        &p4,
+        concat!(
+            r#"{"type":"user","sessionId":"t-4","timestamp":"2026-12-12T10:00:00Z","message":{"role":"user","content":"First user prompt"}}"#,
+            "\n",
+            r#"{"type":"custom-title","customTitle":"Hearth: Anvil queue, serve, mailbox, tray"}"#,
+            "\n",
+            r#"{"type":"agent-name","agentName":"Agent Role Title"}"#,
+            "\n",
+            r#"{"type":"summary","summary":"Summary Title"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let r4 = parse_claude_jsonl("t-4", &p4, None, &[], now).unwrap();
+    assert_eq!(r4.title, "Hearth: Anvil queue, serve, mailbox, tray");
+
+    // 5. Incremental append of a lower-priority summary keeps custom-title intact
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().append(true).open(&p4).unwrap();
+    writeln!(f, r#"{{"type":"summary","summary":"Later Auto Summary"}}"#).unwrap();
+    drop(f);
+    let r4_inc = parse_claude_jsonl("t-4", &p4, None, &[], now).unwrap();
+    assert_eq!(r4_inc.title, "Hearth: Anvil queue, serve, mailbox, tray");
+
+    // 6. Later custom-title replaces earlier custom-title
+    let mut f = std::fs::OpenOptions::new().append(true).open(&p4).unwrap();
+    writeln!(f, r#"{{"type":"custom-title","customTitle":"Updated Custom Title"}}"#).unwrap();
+    drop(f);
+    let r4_upd = parse_claude_jsonl("t-4", &p4, None, &[], now).unwrap();
+    assert_eq!(r4_upd.title, "Updated Custom Title");
+}

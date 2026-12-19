@@ -258,9 +258,12 @@ impl RelayUiState {
         ui.damage_all();
     }
 
-    #[allow(dead_code)]
-    pub fn toggle_repo_expanded(&mut self, ui: &mut Ui, ids: &mut Ids, repo: &str) {
-        if !self.expanded_repos.remove(repo) {
+    pub fn toggle_repo_collapsed(&mut self, ui: &mut Ui, ids: &mut Ids, repo: &str) {
+        if self.repo_is_expanded_now(repo) {
+            self.expanded_repos.remove(repo);
+            self.collapsed_repos.insert(repo.to_string());
+        } else {
+            self.collapsed_repos.remove(repo);
             self.expanded_repos.insert(repo.to_string());
         }
         self.threads_sig = 0;
@@ -268,20 +271,16 @@ impl RelayUiState {
         ui.damage_all();
     }
 
+    #[allow(dead_code)]
+    pub fn toggle_repo_expanded(&mut self, ui: &mut Ui, ids: &mut Ids, repo: &str) {
+        self.toggle_repo_collapsed(ui, ids, repo);
+    }
+
     pub fn set_repo_filter(&mut self, ui: &mut Ui, ids: &mut Ids, repo: Option<String>) {
-        if self.sidebar_grouping == SidebarGrouping::ByRepo && self.selected_repo == repo {
-            if let Some(r) = &repo {
-                if !self.expanded_repos.remove(r) {
-                    self.expanded_repos.insert(r.clone());
-                }
-            }
-        } else {
-            self.selected_repo = repo.clone();
-            if self.sidebar_grouping == SidebarGrouping::ByRepo {
-                if let Some(r) = &repo {
-                    self.expanded_repos.insert(r.clone());
-                }
-            }
+        self.selected_repo = repo.clone();
+        if let Some(r) = &repo {
+            self.collapsed_repos.remove(r);
+            self.expanded_repos.insert(r.clone());
         }
         self.threads_sig = 0;
         self.refresh_repo_sidebar(ui, ids);
@@ -309,61 +308,54 @@ impl RelayUiState {
     }
 
     pub fn select_session(&mut self, ui: &mut Ui, ids: &mut Ids, session_id: String) {
+        if self.view != ViewMode::Focus {
+            self.open_session_in_focus(ui, ids, session_id);
+            return;
+        }
         let prev_id = self.selected_session_id.clone();
         self.selected_session_id = Some(session_id.clone());
-        match self.view {
-            ViewMode::Focus => {
-                // Fast path: if the target row is already rendered in the sidebar, mutate ONLY
-                // the previous and newly selected rows in-place without rebuilding the list.
-                let in_current_rows = ids.thread_rows.iter().any(|(_, _, sid)| sid == &session_id);
-                if in_current_rows {
-                    let p = &self.palette;
-                    for (card_id, stripe_id, sid) in &ids.thread_rows {
-                        let is_new = sid == &session_id;
-                        let is_prev = prev_id.as_deref() == Some(sid.as_str());
-                        if !is_new && !is_prev {
-                            continue;
-                        }
-                        if is_new {
-                            let prov_accent = self
-                                .snapshot
-                                .find_session(sid)
-                                .map(|s| provider_colors(s.provider, p).0)
-                                .unwrap_or(p.accent);
-                            ui.set_fill(*card_id, Some(p.selection));
-                            ui.set_fill(*stripe_id, Some(prov_accent));
-                        } else {
-                            let is_active = self
-                                .snapshot
-                                .find_session(sid)
-                                .is_some_and(|s| s.status.is_active());
-                            ui.set_fill(*card_id, Some(Color::TRANSPARENT));
-                            ui.set_fill(
-                                *stripe_id,
-                                Some(if is_active {
-                                    p.green
-                                } else {
-                                    Color::TRANSPARENT
-                                }),
-                            );
-                        }
-                    }
-                } else {
-                    self.threads_sig = 0;
-                    self.refresh_sidebar_threads(ui, ids);
+        // Fast path: if the target row is already rendered in the sidebar, mutate ONLY
+        // the previous and newly selected rows in-place without rebuilding the list.
+        let in_current_rows = ids.thread_rows.iter().any(|(_, _, sid)| sid == &session_id);
+        if in_current_rows {
+            let p = &self.palette;
+            for (card_id, stripe_id, sid) in &ids.thread_rows {
+                let is_new = sid == &session_id;
+                let is_prev = prev_id.as_deref() == Some(sid.as_str());
+                if !is_new && !is_prev {
+                    continue;
                 }
-                self.refresh_triage_strip(ui, ids);
-                self.refresh_inspector(ui, ids);
-                self.refresh_aux_pane(ui, ids);
+                if is_new {
+                    let prov_accent = self
+                        .snapshot
+                        .find_session(sid)
+                        .map(|s| provider_colors(s.provider, p).0)
+                        .unwrap_or(p.accent);
+                    ui.set_fill(*card_id, Some(p.selection));
+                    ui.set_fill(*stripe_id, Some(prov_accent));
+                } else {
+                    let is_active = self
+                        .snapshot
+                        .find_session(sid)
+                        .is_some_and(|s| s.status.is_active());
+                    ui.set_fill(*card_id, Some(Color::TRANSPARENT));
+                    ui.set_fill(
+                        *stripe_id,
+                        Some(if is_active {
+                            p.green
+                        } else {
+                            Color::TRANSPARENT
+                        }),
+                    );
+                }
             }
-            ViewMode::Fleet => {
-                self.refresh_fleet_view(ui, ids);
-            }
-            _ => {
-                self.refresh_inspector(ui, ids);
-                self.refresh_aux_pane(ui, ids);
-            }
+        } else {
+            self.threads_sig = 0;
+            self.refresh_sidebar_threads(ui, ids);
         }
+        self.refresh_triage_strip(ui, ids);
+        self.refresh_inspector(ui, ids);
+        self.refresh_aux_pane(ui, ids);
         ui.damage_all();
     }
 

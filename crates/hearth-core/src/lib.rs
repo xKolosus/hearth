@@ -45,6 +45,7 @@ pub mod serve;
 pub mod session_prefs;
 pub mod snapshot;
 pub mod stderr_tail;
+pub mod tasks;
 
 /// Pure domain entities, value objects, and scheduling/coordination policies.
 pub mod domain {
@@ -65,7 +66,7 @@ pub mod application {
 pub mod adapters {
     pub use crate::{
         acp, agy, claude, config, db, git, key_store, lore, openai_compat, opencode, os, paths,
-        repo, runner, serve, stderr_tail,
+        repo, runner, serve, stderr_tail, tasks,
     };
 }
 
@@ -102,6 +103,7 @@ pub use runner::{
 };
 pub use session_prefs::RunChoice;
 pub use snapshot::{build_snapshot, load_fast_snapshot};
+pub use tasks::{scan_session_background_tasks, BackgroundTaskInfo};
 
 #[cfg(test)]
 mod tests {

@@ -13,8 +13,15 @@ use super::Provider;
 const MAX_INLINE_SUBAGENTS: usize = 8;
 const CONTAINER_PAD_Y: f32 = 10.0;
 const CONTAINER_GAP: f32 = 6.0;
-const HEADER_HEIGHT: f32 = 16.0;
+const CONTAINER_COLLAPSED_H: f32 = 32.0;
+const HEADER_HEIGHT: f32 = 20.0;
 const ROW_HEIGHT: f32 = 46.0;
+
+/// Returns whether the inline subagents panel should render expanded.
+/// Auto-collapses when `active == 0` and no explicit override has been set.
+pub(super) fn effective_subagents_expanded(active: usize, expanded_override: Option<bool>) -> bool {
+    expanded_override.unwrap_or(active > 0)
+}
 
 /// Returns all child subagent sessions belonging to `parent_id`, regardless of provider.
 /// Active sessions appear first, ordered newest `updated_at` first.
@@ -56,7 +63,8 @@ fn row_tint(status: &SessionStatus, p: &Palette) -> (Color, Color) {
 }
 
 /// Renders a sleek rounded orchestration container listing up to 8 child subagents
-/// inside `ids.insp_messages_list`. Returns immediately when `children` is empty.
+/// inside `ids.insp_messages_list`. Auto-collapses to a compact 32px clickable header
+/// when no subagents are active (unless overridden). Returns the clickable toggle header ID.
 pub(super) fn render_subagent_cards(
     ui: &mut Ui,
     ids: &mut Ids,
@@ -64,14 +72,65 @@ pub(super) fn render_subagent_cards(
     f: &crate::theme::Fonts,
     now: DateTime<Utc>,
     children: &[&SessionRecord],
-) {
+    expanded_override: Option<bool>,
+) -> Option<Id> {
     if children.is_empty() {
-        return;
+        return None;
     }
 
     let total = children.len();
     let active = children.iter().filter(|c| c.status.is_active()).count();
+    let expanded = effective_subagents_expanded(active, expanded_override);
     let shown = total.min(MAX_INLINE_SUBAGENTS);
+    let (badge_text, badge_ink, badge_bg) = if active > 0 {
+        (
+            format!("{active} running · {total} total"),
+            p.green,
+            p.green_bg,
+        )
+    } else {
+        (format!("{total} completed"), p.muted, p.idle_bg)
+    };
+
+    if !expanded {
+        let container = ui.column(
+            ids.insp_messages_list,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(CONTAINER_COLLAPSED_H))
+                .radius(RADII.card)
+                .fill(p.surface)
+                .border(1.0, p.line),
+        );
+        ui.set_name(container, "Subagents orchestration panel");
+
+        let hdr_row = ui.row(
+            container,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(CONTAINER_COLLAPSED_H))
+                .pad(12.0, 0.0, 12.0, 0.0)
+                .cross(Align::Center)
+                .gap(6.0)
+                .clickable(),
+        );
+        ui.set_name(hdr_row, "Expand subagents panel");
+        ui.text(
+            hdr_row,
+            Label::new("▸ SUBAGENTS", f.sans_semi, 10.0, p.muted),
+            Style::new().w(Len::Fill(1.0)),
+        );
+        ui.text(
+            hdr_row,
+            Label::new(&badge_text, f.tab_med, 9.5, badge_ink),
+            Style::new()
+                .pad(6.0, 1.5, 6.0, 1.5)
+                .radius(RADII.badge)
+                .fill(badge_bg),
+        );
+        return Some(hdr_row);
+    }
+
     let container_h = CONTAINER_PAD_Y * 2.0
         + HEADER_HEIGHT
         + (shown as f32) * (ROW_HEIGHT + CONTAINER_GAP);
@@ -95,22 +154,15 @@ pub(super) fn render_subagent_cards(
             .w(Len::Fill(1.0))
             .h(Len::Px(HEADER_HEIGHT))
             .cross(Align::Center)
-            .gap(6.0),
+            .gap(6.0)
+            .clickable(),
     );
+    ui.set_name(hdr_row, "Collapse subagents panel");
     ui.text(
         hdr_row,
-        Label::new("SUBAGENTS", f.sans_semi, 10.0, p.muted),
+        Label::new("▾ SUBAGENTS", f.sans_semi, 10.0, p.muted),
         Style::new().w(Len::Fill(1.0)),
     );
-    let (badge_text, badge_ink, badge_bg) = if active > 0 {
-        (
-            format!("{active} running · {total} total"),
-            p.green,
-            p.green_bg,
-        )
-    } else {
-        (format!("{total} completed"), p.muted, p.idle_bg)
-    };
     ui.text(
         hdr_row,
         Label::new(&badge_text, f.tab_med, 9.5, badge_ink),
@@ -224,12 +276,25 @@ pub(super) fn render_subagent_cards(
         ui.set_name(btn, &format!("Inspect subagent {display_title}"));
         ids.subagent_open_buttons.push((btn, child.id.clone()));
     }
+
+    Some(hdr_row)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::tests_fixtures::make_session;
+
+    #[test]
+    fn effective_subagents_expanded_auto_collapses_when_idle() {
+        assert!(!effective_subagents_expanded(0, None));
+        assert!(effective_subagents_expanded(1, None));
+        assert!(effective_subagents_expanded(3, None));
+        assert!(effective_subagents_expanded(0, Some(true)));
+        assert!(!effective_subagents_expanded(0, Some(false)));
+        assert!(effective_subagents_expanded(2, Some(true)));
+        assert!(!effective_subagents_expanded(2, Some(false)));
+    }
 
     #[test]
     fn child_subagents_includes_cross_provider_and_sorts_active_then_newest() {

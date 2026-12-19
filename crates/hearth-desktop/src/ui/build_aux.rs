@@ -30,6 +30,11 @@ pub(super) struct AuxPanePart {
     pub aux_artifacts_count: Id,
     pub aux_artifacts_grid: Id,
     pub btn_aux_view_gallery: Id,
+    pub bg_tasks_divider: Id,
+    pub bg_tasks_section: Id,
+    pub btn_toggle_bg_tasks: Id,
+    pub bg_tasks_header_label: Id,
+    pub bg_tasks_list: Id,
     pub aux_lock_badge: Id,
     pub aux_coord_body: Id,
     pub btn_clean_worktree: Id,
@@ -325,6 +330,40 @@ pub(super) fn build_aux_pane(
             .fill(p.surface),
     );
 
+    let bg_tasks_divider = ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+    ui.set_visible(bg_tasks_divider, false);
+
+    // Section 3B: Background Tasks (collapsible, auto-collapsed when idle, hidden when empty)
+    let bg_tasks_section = ui.column(
+        aux_pane,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(14.0, 10.0, 14.0, 10.0)
+            .gap(7.0),
+    );
+    ui.set_name(bg_tasks_section, "Background tasks section");
+    ui.set_visible(bg_tasks_section, false);
+    let btn_toggle_bg_tasks = ui.row(
+        bg_tasks_section,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(22.0))
+            .cross(Align::Center)
+            .gap(6.0)
+            .clickable(),
+    );
+    ui.set_name(btn_toggle_bg_tasks, "Toggle background tasks");
+    let bg_tasks_header_label = ui.text(
+        btn_toggle_bg_tasks,
+        Label::new("▸ BACKGROUND TASKS (0)", f.sans_semi, 10.0, p.muted).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let bg_tasks_list = ui.column(
+        bg_tasks_section,
+        Style::new().w(Len::Fill(1.0)).gap(5.0),
+    );
+    ui.set_visible(bg_tasks_list, false);
+
     ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
     // Section 4: Repo Coordination (borderless)
@@ -404,6 +443,11 @@ pub(super) fn build_aux_pane(
         aux_artifacts_count,
         aux_artifacts_grid,
         btn_aux_view_gallery,
+        bg_tasks_divider,
+        bg_tasks_section,
+        btn_toggle_bg_tasks,
+        bg_tasks_header_label,
+        bg_tasks_list,
         aux_lock_badge,
         aux_coord_body,
         btn_clean_worktree,

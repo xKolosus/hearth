@@ -28,6 +28,12 @@ struct ClaudeStatusMeta {
     last_stop_reason: Option<String>,
     last_tool_name: Option<String>,
     open_turn_start: Option<DateTime<Utc>>,
+    #[serde(default)]
+    custom_title_event: Option<String>,
+    #[serde(default)]
+    agent_name_event: Option<String>,
+    #[serde(default)]
+    summary_event: Option<String>,
 }
 
 #[derive(Clone)]
@@ -39,6 +45,9 @@ pub(super) struct CachedClaude {
     pub(super) last_stop_reason: Option<String>,
     pub(super) last_tool_name: Option<String>,
     pub(super) open_turn_start: Option<DateTime<Utc>>,
+    pub(super) custom_title_event: Option<String>,
+    pub(super) agent_name_event: Option<String>,
+    pub(super) summary_event: Option<String>,
 }
 
 pub(super) fn claude_cache() -> &'static Mutex<HashMap<PathBuf, CachedClaude>> {
@@ -75,6 +84,9 @@ pub(crate) fn seed_claude_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
                 last_stop_reason: meta.last_stop_reason,
                 last_tool_name: meta.last_tool_name,
                 open_turn_start: meta.open_turn_start,
+                custom_title_event: meta.custom_title_event,
+                agent_name_event: meta.agent_name_event,
+                summary_event: meta.summary_event,
             },
         );
     }
@@ -93,6 +105,9 @@ pub(crate) fn export_claude_sync_meta() -> HashMap<PathBuf, SessionSyncMeta> {
                 last_stop_reason: hit.last_stop_reason.clone(),
                 last_tool_name: hit.last_tool_name.clone(),
                 open_turn_start: hit.open_turn_start,
+                custom_title_event: hit.custom_title_event.clone(),
+                agent_name_event: hit.agent_name_event.clone(),
+                summary_event: hit.summary_event.clone(),
             };
             (
                 path.clone(),

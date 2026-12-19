@@ -108,10 +108,46 @@ fn repo_filter_and_other_repos_grouping_toggle() {
         .contains("Hide Scratch / Other (2)"));
 
     state.set_repo_filter(&mut ui, &mut ids, Some("parrots".into()));
-    assert_eq!(ids.thread_rows.len(), 2);
+    assert_eq!(state.filtered_sessions().len(), 2);
+    // ByRepo keeps all repos visible so you can switch workspaces in one click.
+    assert_eq!(ids.repo_buttons.len(), 5);
+    assert_eq!(ids.thread_rows.len(), 4);
 
     state.set_repo_filter(&mut ui, &mut ids, None);
+    assert_eq!(state.filtered_sessions().len(), 4);
     assert_eq!(ids.thread_rows.len(), 4);
+}
+
+#[test]
+fn by_repo_keeps_other_repos_visible_collapse_works_and_clicking_session_focuses() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+
+    // Filtering by "parrots" filters Fleet/Gallery views while keeping "lore" in the sidebar tree.
+    state.set_repo_filter(&mut ui, &mut ids, Some("parrots".into()));
+    assert_eq!(state.filtered_sessions().len(), 2);
+    assert!(ids
+        .repo_buttons
+        .iter()
+        .any(|(_, r)| r.as_deref() == Some("lore")));
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    assert_eq!(ids.session_cards.len(), 2);
+
+    // Clicking a session from the sidebar while in Fleet switches cleanly to Focus.
+    state.select_session(&mut ui, &mut ids, "agy-lore-0002".into());
+    assert_eq!(state.view, ViewMode::Focus);
+    assert_eq!(state.selected_session_id.as_deref(), Some("agy-lore-0002"));
+
+    // Collapsing an active repo ("parrots") hides its threads even while selected/active.
+    assert!(ids.thread_rows.iter().any(|(_, _, id)| id == "agy-parrots-0001"));
+    state.toggle_repo_collapsed(&mut ui, &mut ids, "parrots");
+    assert!(state.collapsed_repos.contains("parrots"));
+    assert!(!ids.thread_rows.iter().any(|(_, _, id)| id == "agy-parrots-0001"));
+    assert!(!ids.thread_rows.iter().any(|(_, _, id)| id == "claude-parrots-0003"));
+
+    // Toggling again re-expands "parrots".
+    state.toggle_repo_collapsed(&mut ui, &mut ids, "parrots");
+    assert!(!state.collapsed_repos.contains("parrots"));
+    assert!(ids.thread_rows.iter().any(|(_, _, id)| id == "agy-parrots-0001"));
 }
 
 #[test]
