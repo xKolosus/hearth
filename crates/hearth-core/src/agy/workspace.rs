@@ -31,8 +31,12 @@ fn file_stamp(path: &Path) -> (u64, Option<SystemTime>) {
     std::fs::metadata(path).map_or((0, None), |m| (m.len(), m.modified().ok()))
 }
 
+/// How long a summaries read waits for agy to finish a write before giving up (and keeping the last good read).
+const SUMMARY_BUSY_MS: u64 = 1000;
+
 /// Strictly read-only loader for Antigravity's `conversation_summaries.db` located beside `brain_dir`, cached until
-/// the database or its WAL changes. Returns an empty map if it is missing, locked, or its schema differs.
+/// the database or its WAL changes. Empty if it is missing or its schema differs; a read that fails while agy
+/// writes keeps the last good summaries.
 pub(super) fn load_agy_summaries(brain_dir: &Path) -> HashMap<String, AgySummaryMeta> {
     static SUMMARY_CACHE: OnceLock<Mutex<CachedSummaries>> = OnceLock::new();
     let Some(parent) = brain_dir.parent() else {
@@ -51,7 +55,12 @@ pub(super) fn load_agy_summaries(brain_dir: &Path) -> HashMap<String, AgySummary
         }
     }
 
-    let summaries = read_agy_summaries(&db_path);
+    // A read that fails (agy holds the database mid-write) keeps the last good summaries and leaves the stamp
+    // alone, so the next scan reads again. Caching an empty map here made every agy title fall back to its
+    // first prompt until the database next changed.
+    let Some(summaries) = read_agy_summaries(&db_path) else {
+        return lock.lock().map(|g| if g.db_path == db_path { g.summaries.clone() } else { HashMap::new() }).unwrap_or_default();
+    };
     if let Ok(mut guard) = lock.lock() {
         guard.db_path = db_path;
         guard.stamp = stamp;
@@ -61,22 +70,22 @@ pub(super) fn load_agy_summaries(brain_dir: &Path) -> HashMap<String, AgySummary
 }
 
 /// Reads the rows that carry a title, an agent name or a parent. The columns used are `NOT NULL DEFAULT ""` in
-/// agy's schema; NULLs are still tolerated.
-fn read_agy_summaries(db_path: &Path) -> HashMap<String, AgySummaryMeta> {
+/// agy's schema; NULLs are still tolerated. `None` when the database could not be read whole (busy, locked,
+/// missing table): the caller keeps what it had rather than taking an empty or partial map for the truth.
+fn read_agy_summaries(db_path: &Path) -> Option<HashMap<String, AgySummaryMeta>> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(db_path, flags) else {
-        return HashMap::new();
-    };
-    let _ = conn.busy_timeout(Duration::from_millis(200));
-    let Ok(mut stmt) = conn.prepare(
+    let conn = Connection::open_with_flags(db_path, flags).ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(SUMMARY_BUSY_MS));
+    let mut stmt = conn
+        .prepare(
         "SELECT conversation_id, title, agent_name, parent_conversation_id FROM conversation_summaries
          WHERE title <> '' OR agent_name <> '' OR parent_conversation_id <> ''
          ORDER BY last_modified_time DESC LIMIT ?1",
-    ) else {
-        return HashMap::new();
-    };
+        )
+        .ok()?;
     let mut map = HashMap::new();
-    if let Ok(rows) = stmt.query_map([MAX_SUMMARY_ROWS], |row| {
+    let rows = stmt
+        .query_map([MAX_SUMMARY_ROWS], |row| {
         Ok((
             row.get::<_, Option<String>>(0)?.unwrap_or_default(),
             AgySummaryMeta {
@@ -85,15 +94,16 @@ fn read_agy_summaries(db_path: &Path) -> HashMap<String, AgySummaryMeta> {
                 parent_conversation_id: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
             },
         ))
-    }) {
-        for (id, meta) in rows.flatten() {
-            let id = id.trim();
-            if !id.is_empty() {
-                map.insert(id.to_string(), meta);
-            }
+        })
+        .ok()?;
+    for row in rows {
+        let (id, meta) = row.ok()?;
+        let id = id.trim();
+        if !id.is_empty() {
+            map.insert(id.to_string(), meta);
         }
     }
-    map
+    Some(map)
 }
 
 #[derive(Default)]
@@ -238,4 +248,31 @@ pub(super) fn push_recent(list: &mut Vec<MessagePreview>, item: MessagePreview) 
         list.remove(0);
     }
     list.push(item);
+}
+
+#[cfg(test)]
+mod summary_read_tests {
+    use super::*;
+
+    #[test]
+    fn a_locked_summaries_database_reads_as_unknown_not_as_empty() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("conversation_summaries.db");
+        let writer = Connection::open(&db).unwrap();
+        writer
+            .execute_batch(
+                "CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT '',
+                   agent_name text NOT NULL DEFAULT '', parent_conversation_id text NOT NULL DEFAULT '',
+                   last_modified_time datetime NOT NULL);
+                 INSERT INTO conversation_summaries VALUES ('a3ea2d32', 'Hearth and Neon QA', '', '', '2026-12-19');",
+            )
+            .unwrap();
+        assert_eq!(read_agy_summaries(&db).unwrap()["a3ea2d32"].title, "Hearth and Neon QA");
+
+        // agy mid-write: an exclusive transaction keeps readers out past the busy wait.
+        writer.execute_batch("BEGIN EXCLUSIVE; UPDATE conversation_summaries SET title = 'x';").unwrap();
+        assert!(read_agy_summaries(&db).is_none(), "a busy database must not read as 'no titles'");
+        writer.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(read_agy_summaries(&db).unwrap().len(), 1);
+    }
 }

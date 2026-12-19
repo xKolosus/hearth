@@ -5,7 +5,7 @@ use super::format::{format_message, format_outbox};
 use crate::cli::CliProvider;
 use chrono::Utc;
 use clap::ValueEnum;
-use hearth_core::mailbox::{address_book, resolve};
+use hearth_core::mailbox::{address_book, is_session_id, resolve, unknown_name};
 use hearth_core::serve::{Client, Request, Response};
 use hearth_core::{load_fast_snapshot, HearthPaths, NeedsAction, NewMessage, Provider};
 use std::io::Write;
@@ -144,12 +144,22 @@ pub struct MsgArgs<'a> {
 }
 
 pub fn cmd_msg(paths: &HearthPaths, a: MsgArgs<'_>, out: &mut impl Write) -> Result<(), String> {
-    // Short names come from the stored snapshot; a name it does not know is sent on as an id.
-    let book = load_fast_snapshot(paths)
-        .map(|s| address_book(&s.all_sessions, Utc::now()))
-        .unwrap_or_default();
+    // Short names come from the stored snapshot. Anything else must be an id: a known session's, or one shaped
+    // like a session id. A stale name stored as the recipient would never reach anyone, so it is refused.
+    let snapshot = load_fast_snapshot(paths);
+    let book = snapshot.as_ref().map(|s| address_book(&s.all_sessions, Utc::now())).unwrap_or_default();
     let to = resolve(&book, a.to);
-    let to_id = to.map_or_else(|| a.to.trim().to_string(), |e| e.id.clone());
+    let to_id = match to {
+        Some(e) => e.id.clone(),
+        None => {
+            let t = a.to.trim();
+            let known = snapshot.as_ref().is_some_and(|s| s.all_sessions.iter().any(|r| r.id == t));
+            if !(known || is_session_id(t)) {
+                return Err(unknown_name(&book, t));
+            }
+            t.to_string()
+        }
+    };
     let from = a
         .from
         .map(|f| resolve(&book, f).map_or_else(|| f.trim().to_string(), |e| e.id.clone()));

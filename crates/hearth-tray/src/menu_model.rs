@@ -100,7 +100,7 @@ pub fn live_menu(obs: &Observation, startup_enabled: bool) -> Vec<MenuEntry> {
     let sections = [
         Section { title: "Needs you", cap: MAX_NEEDS_YOU, dot: Dot::Ember, sessions: newest_first(obs, SessionView::needs_you) },
         Section { title: "Running", cap: MAX_RUNNING, dot: Dot::Green, sessions: newest_first(obs, SessionView::is_working) },
-        Section { title: "Waiting", cap: MAX_WAITING, dot: Dot::Steel, sessions: newest_first(obs, SessionView::is_open) },
+        Section { title: "Idle", cap: MAX_WAITING, dot: Dot::Steel, sessions: newest_first(obs, SessionView::is_open) },
     ];
     // Provider tags only when the rows come from more than one provider.
     let mut providers = sections.iter().flat_map(|s| s.sessions.iter().map(|v| v.provider));
@@ -222,7 +222,7 @@ mod tests {
                 "hearth · title of n (permission)",
                 "Running (1)",
                 "hearth · title of w",
-                "Waiting (1)",
+                "Idle (1)",
                 "hearth · title of o",
                 "---",
                 "CLAUDE quota: 5h 40% (2h) · Wk 70%",

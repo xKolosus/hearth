@@ -57,7 +57,11 @@ pub fn parse_agy_usage_json(raw: &str) -> Result<Vec<QuotaBucket>, String> {
     Ok(out)
 }
 
-/// Invoke `agy.exe usage --json` with a 15s timeout (C11) and return parsed quota buckets.
+/// `agy usage` cold-starts a language server; on a busy day that took 12-51 s, and 15 s killed it mid-start every time.
+/// Callers run it off the UI thread (desktop, serve's refresher) or on request (`hearth status --quota`).
+const USAGE_TIMEOUT_SECS: u64 = 45;
+
+/// Invoke `agy.exe usage --json` with a `USAGE_TIMEOUT_SECS` timeout (C11) and return parsed quota buckets.
 pub fn fetch_agy_usage() -> Result<Vec<QuotaBucket>, String> {
     let bin = crate::config::resolve_binary("agy")
         .unwrap_or_else(|| if cfg!(windows) { "agy.exe".into() } else { "agy".into() });
@@ -88,7 +92,7 @@ pub fn fetch_agy_usage() -> Result<Vec<QuotaBucket>, String> {
         buf
     });
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(USAGE_TIMEOUT_SECS);
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
@@ -96,7 +100,7 @@ pub fn fetch_agy_usage() -> Result<Vec<QuotaBucket>, String> {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("{bin} usage --json timed out after 15s"));
+                    return Err(format!("{bin} usage --json timed out after {USAGE_TIMEOUT_SECS}s"));
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }

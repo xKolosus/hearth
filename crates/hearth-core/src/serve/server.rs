@@ -56,6 +56,7 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     endpoint.write(paths)?;
 
     ticker::start(Arc::clone(&service), Arc::clone(&bell));
+    super::quota_refresh::start(paths.clone(), Arc::clone(&service));
 
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };

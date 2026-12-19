@@ -1,7 +1,7 @@
 //! The address book: each live session gets a short name from its repo and title ("hearth-auto-inbox"), so agents
 //! and Cosmin can write to a name instead of a UUID. Pure: built from the snapshot's sessions.
 
-use crate::model::{Provider, SessionLifecycle, SessionRecord};
+use crate::model::{LiveStatus, Provider, SessionLifecycle, SessionRecord};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -19,17 +19,20 @@ pub struct AgentEntry {
     pub repo: String,
     pub title: String,
     pub updated_at: Option<DateTime<Utc>>,
+    /// The process's state from the agent's live registry; `None` when no live process is known (closed, or
+    /// archived in the agent's own app). Mail to a closed session waits until it runs again.
+    pub live: Option<LiveStatus>,
 }
 
-/// Live sessions (active now or within a day), newest first, each with a unique short name. Subagents and
-/// archived sessions have no mailbox worth writing to.
+/// Sessions worth writing to (active now or within a day), those with a live process first, then newest first,
+/// each with a unique short name. Subagents and archived sessions have no mailbox worth writing to.
 pub fn address_book(sessions: &[SessionRecord], now: DateTime<Utc>) -> Vec<AgentEntry> {
     let mut live: Vec<&SessionRecord> = sessions
         .iter()
         .filter(|s| !s.is_subagent)
         .filter(|s| matches!(s.lifecycle(now), SessionLifecycle::Live | SessionLifecycle::Fresh))
         .collect();
-    live.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    live.sort_by(|a, b| b.live.is_some().cmp(&a.live.is_some()).then_with(|| b.updated_at.cmp(&a.updated_at)));
     let names: Vec<String> = live.iter().map(|s| base_name(&s.repo, &s.title, &s.id)).collect();
     let mut uses: HashMap<&str, usize> = HashMap::new();
     for n in &names {
@@ -44,6 +47,7 @@ pub fn address_book(sessions: &[SessionRecord], now: DateTime<Utc>) -> Vec<Agent
             repo: s.repo.clone(),
             title: s.title.clone(),
             updated_at: s.updated_at,
+            live: s.live.as_ref().map(|l| l.status),
         })
         .collect()
 }
@@ -54,6 +58,26 @@ pub fn resolve<'a>(book: &'a [AgentEntry], to: &str) -> Option<&'a AgentEntry> {
     book.iter()
         .find(|e| e.id == to)
         .or_else(|| book.iter().find(|e| e.name.eq_ignore_ascii_case(to)))
+}
+
+/// Whether `s` has a session id's shape (a UUID: 8-4-4-4-12 hex digits), so it may be sent to as it is.
+pub fn is_session_id(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.len() == 5
+        && parts.iter().zip([8, 4, 4, 4, 12]).all(|(p, n)| p.len() == n && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// The refusal for a `to` that is neither a known name nor an id: names follow titles, so an old one can stop
+/// resolving, and a message stored under it would never reach anyone. Suggests names sharing its repo prefix
+/// (or all of them), live ones first as the book orders them.
+pub fn unknown_name(book: &[AgentEntry], to: &str) -> String {
+    let to = to.trim();
+    let repo = to.split('-').next().unwrap_or_default().to_ascii_lowercase();
+    let same: Vec<&str> = book.iter().filter(|e| e.name.starts_with(&format!("{repo}-"))).map(|e| e.name.as_str()).collect();
+    let pool: Vec<&str> = if same.is_empty() { book.iter().map(|e| e.name.as_str()).collect() } else { same };
+    let list = pool.iter().take(8).copied().collect::<Vec<_>>().join(", ");
+    let hint = if list.is_empty() { "no session has been active in the last day".to_string() } else { format!("try {list}") };
+    format!("No session is named '{to}' (names follow titles and can change): {hint}. A full session id always works; `hearth agents` lists the names.")
 }
 
 /// "repo-first-words"; a session without a title is named by its id.
@@ -163,5 +187,28 @@ mod tests {
         assert_eq!(slug("  Hearth / Desktop -- v2 "), "hearth-desktop-v2");
         assert_eq!(slug("¿Qué?"), "qu");
         assert_eq!(base_name("", "", "ABCD-1234-ef"), "abcd12");
+    }
+
+    #[test]
+    fn sessions_with_a_live_process_come_first_and_say_so() {
+        // A session closed an hour ago (archived in the desktop app: no live process) is still addressable,
+        // but must not read as live, and a live one five hours quiet must not sink below it.
+        let closed = rec("c-1", "gatafy", "lead", 1);
+        let mut running = rec("r-1", "hearth", "lead", 5);
+        running.live = Some(crate::model::LiveState { status: LiveStatus::Idle, since: None, name: None });
+        let book = address_book(&[closed, running], now());
+        let order: Vec<(&str, Option<LiveStatus>)> = book.iter().map(|e| (e.id.as_str(), e.live)).collect();
+        assert_eq!(order, vec![("r-1", Some(LiveStatus::Idle)), ("c-1", None)]);
+    }
+
+    #[test]
+    fn only_uuids_pass_as_ids_and_an_unknown_name_is_refused_with_neighbours() {
+        assert!(is_session_id("a3ea2d32-4f48-41c9-84d4-047ef816f03d"));
+        assert!(!is_session_id("hearth-hearth-and"));
+        assert!(!is_session_id("a3ea2d32-4f48-41c9-84d4"));
+        let book = address_book(&[rec("a-1", "hearth", "from the other", 1), rec("b-2", "parrots", "props", 2)], now());
+        let msg = unknown_name(&book, "hearth-hearth-and");
+        assert!(msg.contains("'hearth-hearth-and'") && msg.contains("hearth-from-the") && !msg.contains("parrots"), "{msg}");
+        assert!(unknown_name(&book, "zzz-x").contains("parrots-props"));
     }
 }

@@ -5,7 +5,7 @@ use chrono::{DateTime, Local, Utc};
 use clap::{Subcommand, ValueEnum};
 use hearth_core::mailbox::{address_book, AgentEntry, AutoSwitch, AutoTurn, DeliveryLimits, TurnOutcome};
 use hearth_core::serve::AnvilSettings;
-use hearth_core::{fmt_duration, fmt_tokens, load_fast_snapshot, HearthDb, HearthPaths};
+use hearth_core::{fmt_duration, fmt_tokens, load_fast_snapshot, HearthDb, HearthPaths, LiveStatus};
 use std::io::Write;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -117,18 +117,27 @@ pub fn format_agents(book: &[AgentEntry], now: DateTime<Utc>) -> String {
     if book.is_empty() {
         return "No live sessions (active in the last day). `hearth serve` keeps the list fresh.\n".into();
     }
-    let mut out = format!("{:<28} {:<7} {:<38} {:>6}  {}\n", "NAME", "PROV", "ID", "LAST", "TITLE");
+    let mut out = format!("{:<28} {:<7} {:<6} {:<38} {:>6}  {}\n", "NAME", "PROV", "STATE", "ID", "LAST", "TITLE");
     out.push_str(&format!("{}\n", "-".repeat(100)));
     for e in book {
         let last = e.updated_at.map_or("—".to_string(), |t| fmt_duration((now - t).num_seconds().max(0) as f64));
+        let state = match e.live {
+            Some(LiveStatus::Busy) => "busy",
+            Some(LiveStatus::Idle) => "idle",
+            None => "closed",
+        };
         out.push_str(&format!(
-            "{:<28} {:<7} {:<38} {:>6}  {}\n",
+            "{:<28} {:<7} {:<6} {:<38} {:>6}  {}\n",
             e.name,
             e.provider.cli_name(),
+            state,
             e.id,
             last,
             e.title.chars().take(40).collect::<String>(),
         ));
+    }
+    if book.iter().any(|e| e.live.is_none()) {
+        out.push_str("closed: no running process (stopped, or archived in its app); mail waits until it runs again\n");
     }
     out
 }
@@ -227,9 +236,14 @@ mod tests {
             repo: "hearth".into(),
             title: "Neon".into(),
             updated_at: Some(t0() - Duration::minutes(3)),
+            live: Some(LiveStatus::Busy),
         }];
         let text = format_agents(&book, t0());
         assert!(text.contains("hearth-neon") && text.contains("agy") && text.contains("aaaa1111-x"), "{text}");
+        assert!(text.contains("busy") && !text.contains("closed"), "{text}");
+        let closed = [AgentEntry { live: None, ..book[0].clone() }];
+        let text = format_agents(&closed, t0());
+        assert!(text.contains(" closed ") && text.contains("mail waits until it runs again"), "{text}");
         assert!(format_agents(&[], t0()).starts_with("No live sessions"));
     }
 }

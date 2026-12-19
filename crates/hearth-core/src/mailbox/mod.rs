@@ -29,7 +29,7 @@ mod store;
 mod wake_prompt;
 
 pub use access::{may_mark_read, sender_for, Caller, SenderCheck, SHELL_SENDER};
-pub use address_book::{address_book, resolve, AgentEntry};
+pub use address_book::{address_book, is_session_id, resolve, unknown_name, AgentEntry};
 pub use auto_turns::{AutoTurn, NewAutoTurn, TurnOutcome, OPEN_TURN_SECS};
 pub use delivery_policy::{
     decide, AutoSwitch, Decision, DeliveryInputs, DeliveryLimits, HoldReason, QuotaView, TurnMode,

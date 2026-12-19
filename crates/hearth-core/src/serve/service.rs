@@ -242,6 +242,11 @@ impl Service {
         self.sched.live().next().is_some() || self.ender.is_busy()
     }
 
+    /// Whether a running slot asked for the whole machine (a benchmark): background chores wait for it.
+    pub fn exclusive_running(&self) -> bool {
+        self.sched.running().any(|s| s.weight.exclusive)
+    }
+
     /// Only the holder ends a slot: the secret `RequestSlot` handed it must match.
     fn check_holder(&self, id: SlotId, presented: Option<&str>) -> Result<(), Response> {
         let stored = self.db.release_secret(id).map_err(Response::error)?;
