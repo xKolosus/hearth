@@ -1,31 +1,56 @@
 //! The diff panel, like T3 Code's: a large dialog over the window with the per-turn filter on top, the session's
-//! changed files on the left and the chosen file's patch on the right. It draws a [`DiffView`] and runs its git jobs
-//! on a [`DiffWorker`]; the window only opens it, passes it events and polls it. Its widgets are made the first time
-//! it opens, so a window that never shows a diff pays nothing for it.
+//! changed files on the left, the chosen file's syntax-colored patch on the right, and an interactive review bar
+//! at the bottom to send line-pinned feedback back to the ongoing session, copy the path, or revert the file.
+//! It draws a [`DiffView`] and runs its git jobs on a [`DiffWorker`]; the window only opens it, passes it events,
+//! polls it, and drains [`DiffPanel::take_action`]. Its widgets are made the first time it opens, so a window that
+//! never shows a diff pays nothing for it.
 
 use crate::diff_jobs::{run, Answer, DiffWorker, Job, Request};
 use crate::diff_view::{CommitFilter, Counts, DiffTarget, DiffView, Files, Patch};
 use crate::patch_lines::{LineKind, PatchLine};
-use crate::theme::{btn, fonts, Palette};
+use crate::syntax::{detect_language, highlight_line, token_color, SyntaxLang};
+use crate::theme::{btn, fonts, ghost_btn, Palette, RADII};
 use hearth_core::git::FileChange;
-use hyperpane::canvas::Color;
-use hyperpane::text::{register_font, Font};
+use hyperpane::canvas::{Canvas, Color, Rect};
+use hyperpane::text::{register_font, shape, Font, TextRun};
 use hyperpane::widgets::{
-    Align, Choice, Ellipsis, Id, Label, Len, Overlay, Paragraph, RowBind, RowMake, Style, Ui, UiEvent,
+    Align, Choice, Ellipsis, Field, Id, Label, Len, Overlay, Paragraph, RowBind, RowMake, Style, Ui, UiEvent,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 /// Room left around the dialog, so it reads as over the window and not as a new view.
 const MARGIN: f32 = 48.0;
-const MIN_W: f32 = 720.0;
-const MIN_H: f32 = 420.0;
+const MIN_W: f32 = 760.0;
+const MIN_H: f32 = 460.0;
 const FILES_W: f32 = 300.0;
 const FILTER_W: f32 = 380.0;
 const FILE_ROW_H: f32 = 26.0;
 const LINE_ROW_H: f32 = 18.0;
 const PATCH_SIZE: f32 = 11.5;
+const REVIEW_CONTEXT_LINES: usize = 30;
+const REVIEW_BEFORE_SELECTED: usize = 10;
+
+/// Actions raised by the diff panel's review bar for the host window to execute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffAction {
+    SendReview { prompt: String },
+    CopyPath(PathBuf),
+    RevertFile { checkout: PathBuf, file: PathBuf },
+}
+
+/// Pre-shaped syntax-colored payload for one pooled patch row canvas.
+struct LineRowData {
+    kind: LineKind,
+    selected: bool,
+    prefix: Option<(TextRun, Color)>,
+    spans: Vec<(TextRun, Color)>,
+}
+
+type RowStore = Rc<RefCell<HashMap<Id, Rc<RefCell<LineRowData>>>>>;
 
 struct Widgets {
     root: Id,
@@ -43,6 +68,11 @@ struct Widgets {
     cut_bar: Id,
     cut_text: Id,
     show_all: Id,
+    review_hint: Id,
+    review_field: Id,
+    send_review: Id,
+    copy_path: Id,
+    revert_file: Id,
 }
 
 pub struct DiffPanel {
@@ -55,6 +85,9 @@ pub struct DiffPanel {
     /// The rows the two lists draw, shared with their row binders.
     files: Rc<RefCell<Vec<FileChange>>>,
     lines: Rc<RefCell<Vec<PatchLine>>>,
+    active_lang: Rc<RefCell<SyntaxLang>>,
+    selected_line: Rc<RefCell<Option<usize>>>,
+    pending_action: Option<DiffAction>,
 }
 
 impl DiffPanel {
@@ -71,6 +104,9 @@ impl DiffPanel {
             widgets: None,
             files: Rc::new(RefCell::new(Vec::new())),
             lines: Rc::new(RefCell::new(Vec::new())),
+            active_lang: Rc::new(RefCell::new(SyntaxLang::Fallback)),
+            selected_line: Rc::new(RefCell::new(None)),
+            pending_action: None,
         }
     }
 
@@ -84,10 +120,16 @@ impl DiffPanel {
         self.worker.is_waiting()
     }
 
+    /// Returns the next pending review/file action, if any.
+    pub fn take_action(&mut self) -> Option<DiffAction> {
+        self.pending_action.take()
+    }
+
     /// Opens the panel on `target`, sized to the window, and reads its changes.
     pub fn open(&mut self, ui: &mut Ui, target: DiffTarget) {
         let root = self.ensure_widgets(ui);
         size_to_window(ui, root);
+        *self.selected_line.borrow_mut() = None;
         let request = self.view.open(target);
         self.start(ui, Some(request));
         ui.open(root);
@@ -126,6 +168,8 @@ impl DiffPanel {
         let Some(w) = &self.widgets else { return false };
         let (root, close, show_all, file_list, patch_list, filter) =
             (w.root, w.close, w.show_all, w.file_list, w.patch_list, w.filter);
+        let (review_field, send_review, copy_path, revert_file) =
+            (w.review_field, w.send_review, w.copy_path, w.revert_file);
         match ev {
             UiEvent::Closed(id) if id == root => self.closed(ui),
             UiEvent::Clicked(id) if id == close => self.close(ui),
@@ -134,21 +178,60 @@ impl DiffPanel {
                     self.render(ui);
                 }
             }
+            UiEvent::Clicked(id) if id == send_review => self.submit_review(ui),
+            UiEvent::Submit(id) if id == review_field => self.submit_review(ui),
+            UiEvent::Clicked(id) if id == copy_path => {
+                if let (Some(checkout), Some(file)) = (self.view.checkout(), self.view.chosen_path()) {
+                    self.pending_action = Some(DiffAction::CopyPath(checkout.join(file)));
+                }
+            }
+            UiEvent::Clicked(id) if id == revert_file => {
+                if let (Some(checkout), Some(file)) = (self.view.checkout(), self.view.chosen_path()) {
+                    self.pending_action = Some(DiffAction::RevertFile { checkout, file });
+                }
+            }
             UiEvent::Changed(id) if id == file_list => {
                 if let Some(index) = ui.virtual_selected(file_list) {
                     let request = self.view.choose_file(index);
+                    if request.is_some() {
+                        *self.selected_line.borrow_mut() = None;
+                    }
                     self.start(ui, request);
                 }
             }
+            UiEvent::Changed(id) if id == patch_list => {
+                self.set_selected_line(ui, ui.virtual_selected(patch_list));
+            }
             UiEvent::Changed(id) if Some(id) == filter => {
                 let request = self.view.choose_filter(ui.choice_selected(id));
+                if request.is_some() {
+                    *self.selected_line.borrow_mut() = None;
+                }
                 self.start(ui, request);
             }
-            // Moving through the lists' rows with the keyboard, or a double click: nothing more to do.
-            UiEvent::Changed(id) | UiEvent::Submit(id) if id == patch_list || id == file_list => {}
+            UiEvent::Changed(id) if id == review_field => {}
+            UiEvent::Submit(id) if id == patch_list || id == file_list => {}
             _ => return false,
         }
         true
+    }
+
+    fn set_selected_line(&mut self, ui: &mut Ui, line: Option<usize>) {
+        *self.selected_line.borrow_mut() = line;
+        if let Some(w) = &self.widgets {
+            ui.set_text(w.review_hint, &review_hint_text(line, self.view.chosen_path().as_deref()));
+            ui.refresh_virtual(w.patch_list);
+        }
+    }
+
+    fn submit_review(&mut self, ui: &mut Ui) {
+        let Some(file) = self.view.chosen_path() else { return };
+        let Some(review_field) = self.widgets.as_ref().map(|w| w.review_field) else { return };
+        let comment = ui.field_text(review_field).to_string();
+        let prompt = build_review_prompt(&file, &self.lines.borrow(), *self.selected_line.borrow(), &comment);
+        ui.set_field_text(review_field, "");
+        self.pending_action = Some(DiffAction::SendReview { prompt });
+        self.close(ui);
     }
 
     /// Starts the job an action needs, if any, and redraws.
@@ -165,9 +248,12 @@ impl DiffPanel {
         self.worker.cancel();
         self.files.borrow_mut().clear();
         self.lines.borrow_mut().clear();
+        *self.active_lang.borrow_mut() = SyntaxLang::Fallback;
+        *self.selected_line.borrow_mut() = None;
         if let Some(w) = &self.widgets {
             ui.set_virtual_count(w.file_list, 0);
             ui.set_virtual_count(w.patch_list, 0);
+            ui.set_text(w.review_hint, &review_hint_text(None, None));
         }
     }
 
@@ -175,7 +261,14 @@ impl DiffPanel {
         if let Some(w) = &self.widgets {
             return w.root;
         }
-        let w = build(ui, &self.palette, self.files.clone(), self.lines.clone());
+        let w = build(
+            ui,
+            &self.palette,
+            self.files.clone(),
+            self.lines.clone(),
+            self.active_lang.clone(),
+            self.selected_line.clone(),
+        );
         let root = w.root;
         self.widgets = Some(w);
         root
@@ -210,6 +303,9 @@ impl DiffPanel {
         ui.refresh_virtual(w.file_list);
         ui.select_row(w.file_list, self.view.file());
 
+        let chosen_path = self.view.chosen_path();
+        *self.active_lang.borrow_mut() = chosen_path.as_deref().map(detect_language).unwrap_or(SyntaxLang::Fallback);
+
         let (lines, cut_note) = match self.view.patch() {
             Patch::Ready(view) => (view.shown().to_vec(), view.cut_note()),
             Patch::None | Patch::Loading | Patch::Failed(_) => (Vec::new(), None),
@@ -219,15 +315,62 @@ impl DiffPanel {
         ui.set_visible(w.patch_notice, patch_notice.is_some());
         let line_count = lines.len();
         *self.lines.borrow_mut() = lines;
+        if self.selected_line.borrow().is_some_and(|i| i >= line_count) {
+            *self.selected_line.borrow_mut() = None;
+        }
         ui.set_virtual_count(w.patch_list, line_count);
         ui.refresh_virtual(w.patch_list);
         if !matches!(self.view.patch(), Patch::Ready(_)) {
-            // A new patch starts at its top; "Show all" keeps the place.
+            // A new patch starts at its top with no pinned line; "Show all" keeps the place.
+            *self.selected_line.borrow_mut() = None;
+            ui.select_row(w.patch_list, None);
             ui.scroll_to_row(w.patch_list, 0);
         }
         ui.set_text(w.cut_text, cut_note.as_deref().unwrap_or(""));
         ui.set_visible(w.cut_bar, cut_note.is_some());
+        ui.set_text(w.review_hint, &review_hint_text(*self.selected_line.borrow(), chosen_path.as_deref()));
     }
+}
+
+fn review_hint_text(selected: Option<usize>, file: Option<&Path>) -> String {
+    match (selected, file) {
+        (Some(idx), Some(path)) => format!("Line {} selected \u{b7} {}", idx + 1, path.display()),
+        (Some(idx), None) => format!("Line {} selected", idx + 1),
+        (None, Some(path)) => format!("Click any line to pin context \u{b7} {}", path.display()),
+        (None, None) => "Click any line to pin review context".into(),
+    }
+}
+
+fn build_review_prompt(file: &Path, lines: &[PatchLine], selected: Option<usize>, comment: &str) -> String {
+    let trimmed = comment.trim();
+    let mut out = if trimmed.is_empty() {
+        format!("Please review and refine the changes in `{}`.", file.display())
+    } else {
+        format!("Diff review comment for `{}`:\n{trimmed}", file.display())
+    };
+    if lines.is_empty() {
+        return out;
+    }
+    let (start, end) = match selected {
+        Some(idx) if idx < lines.len() => {
+            out.push_str(&format!("\n\nSelected line ({}): `{}`", idx + 1, lines[idx].text));
+            let start = idx.saturating_sub(REVIEW_BEFORE_SELECTED);
+            let end = (start + REVIEW_CONTEXT_LINES).min(lines.len());
+            (start, end)
+        }
+        _ => {
+            let start = lines.iter().position(|l| l.kind == LineKind::Hunk).unwrap_or(0);
+            let end = (start + REVIEW_CONTEXT_LINES).min(lines.len());
+            (start, end)
+        }
+    };
+    let snippet: Vec<&str> = lines[start..end].iter().map(|l| l.text.as_str()).collect();
+    if !snippet.is_empty() {
+        out.push_str("\n\n```diff\n");
+        out.push_str(&snippet.join("\n"));
+        out.push_str("\n```");
+    }
+    out
 }
 
 /// Makes the dialog as large as the window allows (the window may have been resized since it last opened).
@@ -251,9 +394,9 @@ fn rebuild_filter(ui: &mut Ui, w: &mut Widgets, labels: Vec<String>, p: &Palette
         choice,
         Style::new()
             .w(Len::Px(FILTER_W))
-            .h(Len::Px(24.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(2.0)
+            .h(Len::Px(26.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control)
             .fill(p.bg)
             .border(1.0, p.line),
     );
@@ -262,16 +405,26 @@ fn rebuild_filter(ui: &mut Ui, w: &mut Widgets, labels: Vec<String>, p: &Palette
     w.filter_labels = labels;
 }
 
-fn build(ui: &mut Ui, p: &Palette, files: Rc<RefCell<Vec<FileChange>>>, lines: Rc<RefCell<Vec<PatchLine>>>) -> Widgets {
+fn build(
+    ui: &mut Ui,
+    p: &Palette,
+    files: Rc<RefCell<Vec<FileChange>>>,
+    lines: Rc<RefCell<Vec<PatchLine>>>,
+    active_lang: Rc<RefCell<SyntaxLang>>,
+    selected_line: Rc<RefCell<Option<usize>>>,
+) -> Widgets {
     let f = fonts();
     let mut overlay = Overlay::dialog();
     overlay.close_on_outside = true;
-    let root = ui.overlay(overlay, Style::new().size(MIN_W, MIN_H).fill(p.surface).border(1.0, p.line).radius(4.0));
+    let root = ui.overlay(
+        overlay,
+        Style::new().size(MIN_W, MIN_H).fill(p.surface).border(1.0, p.line).radius(RADII.composer),
+    );
     ui.set_name(root, "Session changes");
 
     let header = ui.row(
         root,
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(44.0)).pad(16.0, 0.0, 10.0, 0.0).gap(10.0).cross(Align::Center),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(46.0)).pad(16.0, 0.0, 12.0, 0.0).gap(10.0).cross(Align::Center),
     );
     ui.text(header, Label::new("Changes", f.sans_semi, 14.0, p.ink), Style::new());
     let subtitle = ui.text(
@@ -282,14 +435,14 @@ fn build(ui: &mut Ui, p: &Palette, files: Rc<RefCell<Vec<FileChange>>>, lines: R
     let close = ui.button(
         header,
         btn("Close \u{b7} Esc", f.sans_med, 11.5, p.body, p.surface_hover),
-        Style::new().h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0).radius(2.0).border(1.0, p.line),
+        Style::new().h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).border(1.0, p.line),
     );
     ui.set_name(close, "Close the changes");
     divider(ui, root, p);
 
     let filter_row = ui.row(
         root,
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(40.0)).pad(16.0, 0.0, 16.0, 0.0).gap(8.0).cross(Align::Center),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(42.0)).pad(16.0, 0.0, 16.0, 0.0).gap(8.0).cross(Align::Center),
     );
     ui.text(filter_row, Label::new("Turn", f.sans_med, 11.5, p.muted), Style::new());
     let filter_slot = ui.row(filter_row, Style::new().cross(Align::Center));
@@ -312,18 +465,19 @@ fn build(ui: &mut Ui, p: &Palette, files: Rc<RefCell<Vec<FileChange>>>, lines: R
     );
     ui.set_name(file_list, "Changed files");
     ui.column(body, Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line));
-    let patch_col = ui.column(body, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    let patch_col = ui.column(body, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg));
     let patch_notice = ui.text(
         patch_col,
         Label::new("", f.sans, 12.0, p.muted),
         Style::new().w(Len::Fill(1.0)).pad(14.0, 10.0, 14.0, 10.0),
     );
+    let row_store: RowStore = Rc::new(RefCell::new(HashMap::new()));
     let patch_list = ui.virtual_list(
         patch_col,
         0,
         LINE_ROW_H,
-        make_line_row(*p),
-        bind_line_row(lines, *p),
+        make_line_row(*p, row_store.clone()),
+        bind_line_row(lines, active_lang, selected_line, row_store, *p),
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(patch_list, "Patch");
@@ -341,28 +495,50 @@ fn build(ui: &mut Ui, p: &Palette, files: Rc<RefCell<Vec<FileChange>>>, lines: R
     let show_all = ui.button(
         cut_bar,
         btn("Show all", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
-        Style::new().h(Len::Px(24.0)).pad(10.0, 0.0, 10.0, 0.0).radius(2.0).fill(p.accent),
+        Style::new().h(Len::Px(24.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.accent),
     );
     ui.set_name(show_all, "Show every line of the patch");
+
+    let review_wrap = ui.column(patch_col, Style::new().w(Len::Fill(1.0)).pad(12.0, 8.0, 12.0, 12.0));
+    let review_bar = ui.column(
+        review_wrap,
+        Style::new().w(Len::Fill(1.0)).pad(12.0, 8.0, 12.0, 8.0).gap(8.0).radius(RADII.control).fill(p.surface).border(1.0, p.line),
+    );
+    let review_top = ui.row(review_bar, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
+    let review_hint = ui.text(
+        review_top,
+        Label::new("Click any line to pin review context", f.sans, 11.0, p.muted).ellipsis(Ellipsis::Middle),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let ghost_style = Style::new().h(Len::Px(24.0)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.control);
+    let copy_path = ui.button(review_top, ghost_btn("Copy Path", f.sans_med, 11.0, p.body, p), ghost_style.clone());
+    ui.set_name(copy_path, "Copy the full path of this file");
+    let revert_file = ui.button(review_top, ghost_btn("Revert File", f.sans_med, 11.0, p.red, p), ghost_style);
+    ui.set_name(revert_file, "Revert changes to this file");
+
+    let review_row = ui.row(review_bar, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
+    let mut field = Field::new("", f.sans, 12.0, p.ink)
+        .placeholder("Review this diff or selected line to send back to the session\u{2026}", p.muted);
+    field.focus_ring = false;
+    let review_field = ui.field(
+        review_row,
+        field,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(32.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.bg).border(1.0, p.line),
+    );
+    ui.set_name(review_field, "Diff review comment");
+    let send_review = ui.button(
+        review_row,
+        btn("Send to Session", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
+        Style::new().h(Len::Px(32.0)).pad(12.0, 0.0, 12.0, 0.0).radius(RADII.control).fill(p.accent),
+    );
+    ui.set_name(send_review, "Send diff review back to the session");
 
     ui.set_visible(notice, false);
     ui.set_visible(patch_notice, false);
     ui.set_visible(cut_bar, false);
     Widgets {
-        root,
-        subtitle,
-        close,
-        filter_slot,
-        filter: None,
-        filter_labels: Vec::new(),
-        notice,
-        body,
-        file_list,
-        patch_notice,
-        patch_list,
-        cut_bar,
-        cut_text,
-        show_all,
+        root, subtitle, close, filter_slot, filter: None, filter_labels: Vec::new(), notice, body, file_list,
+        patch_notice, patch_list, cut_bar, cut_text, show_all, review_hint, review_field, send_review, copy_path, revert_file,
     }
 }
 
@@ -406,31 +582,92 @@ fn bind_file_row(files: Rc<RefCell<Vec<FileChange>>>, p: Palette) -> RowBind {
     })
 }
 
-/// A patch line: one text, in a monospaced font when Windows has one, on its kind's colour.
-fn make_line_row(p: Palette) -> RowMake {
+/// A patch line rendered on a Hyperpane canvas with translucent diff tint and syntax-colored spans.
+fn make_line_row(p: Palette, store: RowStore) -> RowMake {
     Rc::new(move |ui: &mut Ui, row: Id| {
-        let inner = ui.row(
-            row,
-            Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(12.0, 0.0, 12.0, 0.0).cross(Align::Center),
-        );
-        ui.text(
-            inner,
-            Label::new(" ", patch_font(), PATCH_SIZE, p.body).ellipsis(Ellipsis::None),
-            Style::new().w(Len::Fill(1.0)),
-        );
+        let data = Rc::new(RefCell::new(LineRowData {
+            kind: LineKind::Context,
+            selected: false,
+            prefix: None,
+            spans: Vec::new(),
+        }));
+        store.borrow_mut().insert(row, data.clone());
+        let paint = Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            let state = data.borrow();
+            let fill = match state.kind {
+                LineKind::Added => Some(p.green_bg.alpha(165)),
+                LineKind::Removed => Some(p.red_bg.alpha(165)),
+                LineKind::Hunk => Some(p.google_soft),
+                LineKind::FileHeader => Some(p.surface_alt),
+                LineKind::Context | LineKind::Note => None,
+            };
+            if let Some(bg) = fill {
+                c.fill_rect(r, bg);
+            }
+            if state.selected {
+                c.fill_rect(r, p.selection.alpha(150));
+                c.fill_rect(Rect::new(r.x, r.y, 3.0, r.h), p.accent);
+            }
+            let font = patch_font();
+            let baseline = r.y + (r.h - font.line_height(PATCH_SIZE)) * 0.5 + font.ascent(PATCH_SIZE);
+            let mut x = r.x + 12.0;
+            if let Some((ref run, color)) = state.prefix {
+                c.draw_text(run, x, baseline, color);
+                x += run.width;
+            }
+            for (run, color) in &state.spans {
+                c.draw_text(run, x, baseline, *color);
+                x += run.width;
+            }
+        });
+        ui.custom(row, paint, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
     })
 }
 
-fn bind_line_row(lines: Rc<RefCell<Vec<PatchLine>>>, p: Palette) -> RowBind {
+fn bind_line_row(
+    lines: Rc<RefCell<Vec<PatchLine>>>,
+    active_lang: Rc<RefCell<SyntaxLang>>,
+    selected_line: Rc<RefCell<Option<usize>>>,
+    store: RowStore,
+    p: Palette,
+) -> RowBind {
     Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
         let rows = lines.borrow();
         let Some(line) = rows.get(index) else { return };
-        let Some(&inner) = ui.nodes[row].children.first() else { return };
-        let Some(&text) = ui.nodes[inner].children.first() else { return };
-        let (ink, fill) = line_colors(line.kind, &p);
-        ui.set_text(text, &line.display());
-        ui.set_color(text, ink);
-        ui.set_fill(inner, fill);
+        let Some(data) = store.borrow().get(&row).cloned() else { return };
+        let display = line.display();
+        let font = patch_font();
+        let (prefix, spans) = match line.kind {
+            LineKind::Added | LineKind::Removed | LineKind::Context => {
+                let (prefix_str, rest, prefix_color) = match line.kind {
+                    LineKind::Added if display.starts_with('+') => (Some("+"), &display[1..], p.green),
+                    LineKind::Removed if display.starts_with('-') => (Some("-"), &display[1..], p.red),
+                    LineKind::Context if display.starts_with(' ') => (Some(" "), &display[1..], p.muted),
+                    _ => (None, display.as_str(), p.muted),
+                };
+                let prefix = prefix_str.map(|s| (shape(font, PATCH_SIZE, s), prefix_color));
+                let lang = *active_lang.borrow();
+                let spans = highlight_line(lang, rest)
+                    .into_iter()
+                    .filter(|s| !s.text.is_empty())
+                    .map(|s| (shape(font, PATCH_SIZE, &s.text), token_color(s.kind, &p)))
+                    .collect();
+                (prefix, spans)
+            }
+            LineKind::Hunk | LineKind::FileHeader | LineKind::Note => {
+                let (ink, _) = line_colors(line.kind, &p);
+                (None, vec![(shape(font, PATCH_SIZE, &display), ink)])
+            }
+        };
+        let mut state = data.borrow_mut();
+        state.kind = line.kind;
+        state.selected = *selected_line.borrow() == Some(index);
+        state.prefix = prefix;
+        state.spans = spans;
+        drop(state);
+        if let Some(&paint_id) = ui.nodes[row].children.first() {
+            ui.mark_dirty(paint_id);
+        }
     })
 }
 
@@ -458,164 +695,5 @@ fn patch_font() -> Font {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::diff_jobs::{Loaded, Problem};
-    use crate::theme::{theme_for, DARK};
-    use hearth_core::git::{Commit, SessionChanges};
-    use std::path::PathBuf;
-    use std::time::{Duration, Instant};
-
-    /// git as the tests see it: one session with two files and two turns.
-    fn fake_git(job: Job) -> Answer {
-        match job {
-            Job::Changes { checkout } if checkout.ends_with("plain-folder") => Answer::Changes(Err(Problem::NotARepo)),
-            Job::Changes { .. } => Answer::Changes(Ok(Loaded {
-                base: "main".into(),
-                changes: SessionChanges {
-                    fork_point: "f0".into(),
-                    files: vec![
-                        FileChange { path: "src/a.rs".into(), added: Some(1), removed: Some(1) },
-                        FileChange { path: "logo.png".into(), added: None, removed: None },
-                    ],
-                    commits: vec![
-                        Commit { sha: "c2".into(), subject: "turn 2".into() },
-                        Commit { sha: "c1".into(), subject: "turn 1".into() },
-                    ],
-                },
-            })),
-            Job::CommitFiles { .. } => Answer::CommitFiles(Ok(vec![FileChange {
-                path: "src/a.rs".into(),
-                added: Some(1),
-                removed: Some(0),
-            }])),
-            Job::Patch { file, .. } => {
-                Answer::Patch(Ok(format!("diff --git a/{0} b/{0}\n@@ -1 +1 @@\n-old\n+new", file.display())))
-            }
-        }
-    }
-
-    fn panel() -> (Ui, DiffPanel) {
-        let ui = Ui::new(theme_for(&DARK));
-        (ui, DiffPanel::with_runner(DARK, fake_git))
-    }
-
-    fn target(folder: &str) -> DiffTarget {
-        DiffTarget { session_id: "s-1".into(), checkout: PathBuf::from(folder) }
-    }
-
-    /// Polls until git has answered everything asked.
-    fn settle(ui: &mut Ui, panel: &mut DiffPanel) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while panel.is_waiting() && Instant::now() < deadline {
-            if !panel.poll(ui) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
-        assert!(!panel.is_waiting(), "git answered");
-    }
-
-    fn widgets(panel: &DiffPanel) -> &Widgets {
-        panel.widgets.as_ref().expect("built on first open")
-    }
-
-    #[test]
-    fn opening_shows_the_files_and_the_first_patch() {
-        let (mut ui, mut panel) = panel();
-        assert!(panel.widgets.is_none(), "nothing is built before it opens");
-        panel.open(&mut ui, target("D:/code/demo"));
-        let root = widgets(&panel).root;
-        assert!(panel.is_open() && ui.is_open(root));
-        assert!(ui.nodes[widgets(&panel).notice].visible, "says it is reading");
-
-        settle(&mut ui, &mut panel);
-        let w = widgets(&panel);
-        assert!(!ui.nodes[w.notice].visible && ui.nodes[w.body].visible);
-        assert_eq!(panel.files.borrow().len(), 2);
-        let kinds: Vec<LineKind> = panel.lines.borrow().iter().map(|l| l.kind).collect();
-        assert_eq!(kinds, [LineKind::FileHeader, LineKind::Hunk, LineKind::Removed, LineKind::Added]);
-        assert_eq!(ui.nodes[w.filter.unwrap()].text(), "All changes");
-        assert_eq!(w.filter_labels, ["All changes", "turn 2", "turn 1"]);
-        assert_eq!(ui.nodes[w.subtitle].text(), "D:/code/demo \u{b7} against main");
-        assert!(!ui.nodes[w.cut_bar].visible);
-    }
-
-    #[test]
-    fn choosing_a_file_and_a_commit_follows_the_view() {
-        let (mut ui, mut panel) = panel();
-        panel.open(&mut ui, target("D:/code/demo"));
-        settle(&mut ui, &mut panel);
-        let (file_list, filter) = (widgets(&panel).file_list, widgets(&panel).filter.unwrap());
-
-        ui.select_row(file_list, Some(1));
-        assert!(panel.handle(&mut ui, UiEvent::Changed(file_list)));
-        assert_eq!(panel.view.file(), Some(1));
-        assert!(panel.is_waiting(), "asks for logo.png's patch");
-        settle(&mut ui, &mut panel);
-        assert!(panel.lines.borrow()[0].text.contains("logo.png"));
-
-        ui.set_choice_selected(filter, 2);
-        assert!(panel.handle(&mut ui, UiEvent::Changed(filter)));
-        assert_eq!(panel.view.filter(), 2);
-        settle(&mut ui, &mut panel);
-        assert_eq!(panel.files.borrow().len(), 1, "turn 1 changed one file");
-        assert_eq!(panel.view.file(), Some(0));
-    }
-
-    #[test]
-    fn esc_or_close_closes_it() {
-        let (mut ui, mut panel) = panel();
-        panel.open(&mut ui, target("D:/code/demo"));
-        let root = widgets(&panel).root;
-        // Esc: Hyperpane closes the overlay and says so.
-        ui.close(root);
-        assert!(panel.handle(&mut ui, UiEvent::Closed(root)));
-        assert!(!panel.is_open() && !panel.is_waiting());
-        assert!(!panel.poll(&mut ui), "an answer on its way goes nowhere");
-
-        panel.open(&mut ui, target("D:/code/demo"));
-        let close = widgets(&panel).close;
-        assert!(panel.handle(&mut ui, UiEvent::Clicked(close)));
-        assert!(!panel.is_open() && !ui.is_open(root));
-        assert!(panel.files.borrow().is_empty() && panel.lines.borrow().is_empty());
-    }
-
-    #[test]
-    fn a_folder_outside_git_is_said_plainly() {
-        let (mut ui, mut panel) = panel();
-        panel.open(&mut ui, target("D:/notes/plain-folder"));
-        settle(&mut ui, &mut panel);
-        let w = widgets(&panel);
-        assert!(ui.nodes[w.notice].visible && !ui.nodes[w.body].visible);
-        assert!(ui.nodes[w.notice].text().contains("is not a git repository"));
-    }
-
-    #[test]
-    fn a_run_ending_reads_the_shown_session_again() {
-        let (mut ui, mut panel) = panel();
-        panel.open(&mut ui, target("D:/code/demo"));
-        settle(&mut ui, &mut panel);
-        panel.run_ended(&mut ui, Some("s-other"));
-        assert!(!panel.is_waiting());
-        panel.run_ended(&mut ui, Some("s-1"));
-        assert!(panel.is_waiting());
-        settle(&mut ui, &mut panel);
-        assert_eq!(panel.files.borrow().len(), 2);
-    }
-
-    #[test]
-    fn other_events_are_not_the_panels() {
-        let (mut ui, mut panel) = panel();
-        let root = ui.root;
-        assert!(!panel.handle(&mut ui, UiEvent::Clicked(root)), "nothing built yet");
-        panel.open(&mut ui, target("D:/code/demo"));
-        assert!(!panel.handle(&mut ui, UiEvent::Clicked(root)));
-    }
-
-    #[test]
-    fn lines_take_the_themes_colours() {
-        assert_eq!(line_colors(LineKind::Added, &DARK), (DARK.green, Some(DARK.green_bg)));
-        assert_eq!(line_colors(LineKind::Removed, &DARK), (DARK.red, Some(DARK.red_bg)));
-        assert_eq!(line_colors(LineKind::Context, &DARK).1, None);
-    }
-}
+#[path = "diff_panel_tests.rs"]
+mod tests;

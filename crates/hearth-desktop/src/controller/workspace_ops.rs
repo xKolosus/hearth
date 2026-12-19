@@ -5,10 +5,14 @@
 //! - Per-repo quick session creation from the collapsible tree (`handle_quick_new_in_repo`)
 
 use super::HearthApp;
+use crate::diff_panel::DiffAction;
+use crate::diff_view::DiffTarget;
+use crate::platform_os::copy_to_clipboard;
 use crate::ui::{format_prompt_with_attachments, ViewMode};
-use hearth_core::git::{create_worktree, WorktreeSlug};
-use hearth_core::{Provider, RunRequest};
+use hearth_core::git::{cleanup_worktree, create_worktree, WorktreeSlug, BRANCH_PREFIX};
+use hearth_core::{hide_console_window, Provider, RunRequest, TrackedWorktree, WorktreeStatus};
 use hyperpane::widgets::Ui;
+use std::process::Command;
 
 impl HearthApp {
     /// Persists a custom human title for the active session and refreshes header & sidebar immediately.
@@ -78,8 +82,22 @@ impl HearthApp {
 
         match create_worktree(&self.paths, &repo_root, &slug, None) {
             Ok(wt) => {
+                let provider = self.state.active_composer_provider();
+                if let Some(db) = self.db.as_ref() {
+                    let _ = db.register_worktree(&TrackedWorktree {
+                        path: wt.path.clone(),
+                        repo_name: repo.clone(),
+                        repo_root: repo_root.clone(),
+                        branch: wt.branch.clone(),
+                        slug: slug.as_str().to_string(),
+                        session_id: None,
+                        provider: Some(provider),
+                        status: WorktreeStatus::Active,
+                        created_at: chrono::Utc::now(),
+                        cleaned_at: None,
+                    });
+                }
                 if !prompt_raw.is_empty() {
-                    let provider = self.state.active_composer_provider();
                     let prompt =
                         format_prompt_with_attachments(&prompt_raw, &self.state.pending_attachments);
                     let (choice, skip_permissions) = self.run_settings(provider, None);
@@ -176,5 +194,122 @@ impl HearthApp {
         ));
         self.state.refresh_banner(ui, &self.ids);
         ui.focus(Some(self.ids.composer), false);
+    }
+
+    /// Safely cleans up the active session's `hearth/<slug>` git worktree (dirty-guarded)
+    /// and marks it `Cleaned` in SQLite.
+    pub(crate) fn handle_clean_worktree(&mut self, ui: &mut Ui) {
+        let Some(sel) = self.state.selected_session().cloned() else {
+            return;
+        };
+        let Some(branch) = sel.branch.as_deref().filter(|b| b.starts_with(BRANCH_PREFIX)) else {
+            self.state.toast = Some("This session is not running in a Hearth worktree.".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        };
+        let Some(slug_raw) = branch.strip_prefix(BRANCH_PREFIX) else {
+            return;
+        };
+        let Some(slug) = WorktreeSlug::from_title(slug_raw) else {
+            return;
+        };
+        let Some(repo_root) = self
+            .state
+            .snapshot
+            .repos
+            .iter()
+            .find(|r| r.name == sel.repo)
+            .and_then(|r| r.path.clone())
+        else {
+            self.state.toast = Some(format!(
+                "Cannot locate main repository folder for '{}' to clean worktree.",
+                sel.repo
+            ));
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        };
+
+        match cleanup_worktree(&repo_root, &slug, false, false) {
+            Ok(gone) => {
+                if let Some(db) = self.db.as_ref() {
+                    let _ = db.mark_worktree_status(&gone.path, WorktreeStatus::Cleaned);
+                }
+                self.state.toast = Some(format!(
+                    "Cleaned worktree {} (branch {} preserved).",
+                    gone.path.display(),
+                    gone.branch
+                ));
+                self.spawn_snapshot_refresh();
+            }
+            Err(e) => {
+                self.state.toast = Some(format!("Worktree cleanup blocked: {e}"));
+            }
+        }
+        self.state.refresh_banner(ui, &self.ids);
+    }
+
+    /// Navigates from a child subagent session back to its parent session.
+    pub(crate) fn handle_back_to_parent(&mut self, ui: &mut Ui) {
+        let parent_id = self
+            .state
+            .selected_session()
+            .and_then(|s| s.parent_session_id.clone());
+        if let Some(pid) = parent_id {
+            self.state.select_session(ui, &mut self.ids, pid);
+        }
+    }
+
+    /// Executes retroactive actions returned by the syntax-colored Diff Panel.
+    pub(crate) fn handle_diff_action(&mut self, ui: &mut Ui, action: DiffAction) {
+        match action {
+            DiffAction::SendReview { prompt } => {
+                ui.set_field_text(self.ids.composer, &prompt);
+                if self.state.selected_session_id.is_some() {
+                    self.handle_send_selected(ui);
+                } else {
+                    self.state.toast = Some("Review attached to composer.".into());
+                    self.state.refresh_banner(ui, &self.ids);
+                    ui.focus(Some(self.ids.composer), false);
+                }
+            }
+            DiffAction::CopyPath(path) => {
+                let s = path.display().to_string();
+                match copy_to_clipboard(&s) {
+                    Ok(()) => self.state.toast = Some(format!("Copied path: {s}")),
+                    Err(e) => self.state.toast = Some(format!("Copy failed: {e}")),
+                }
+                self.state.refresh_banner(ui, &self.ids);
+            }
+            DiffAction::RevertFile { checkout, file } => {
+                let mut cmd = Command::new("git");
+                cmd.arg("-C")
+                    .arg(&checkout)
+                    .args(["checkout", "--"])
+                    .arg(&file);
+                hide_console_window(&mut cmd);
+                match cmd.output() {
+                    Ok(out) if out.status.success() => {
+                        self.state.toast = Some(format!("Reverted {}.", file.display()));
+                        if let Some(sid) = self.state.selected_session_id.clone() {
+                            self.diff_panel.open(
+                                ui,
+                                DiffTarget {
+                                    session_id: sid,
+                                    checkout,
+                                },
+                            );
+                        }
+                    }
+                    Ok(out) => {
+                        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        self.state.toast = Some(format!("Revert failed: {err}"));
+                    }
+                    Err(e) => {
+                        self.state.toast = Some(format!("Revert failed: {e}"));
+                    }
+                }
+                self.state.refresh_banner(ui, &self.ids);
+            }
+        }
     }
 }

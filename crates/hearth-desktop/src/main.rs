@@ -25,6 +25,7 @@ mod run_picker;
 mod runs;
 mod serve_follow;
 mod stop_key;
+mod syntax;
 mod theme;
 mod ui;
 
@@ -215,6 +216,9 @@ impl App for HearthApp {
             Outcome::Ignored => {}
         }
         if self.diff_panel.handle(ui, ev) {
+            if let Some(action) = self.diff_panel.take_action() {
+                self.handle_diff_action(ui, action);
+            }
             self.sync_thumb_timer(ctx);
             return;
         }
@@ -426,6 +430,10 @@ impl App for HearthApp {
                     self.open_diff_panel(ui);
                 } else if id == self.ids.btn_new_worktree {
                     self.handle_new_worktree(ui);
+                } else if id == self.ids.btn_clean_worktree {
+                    self.handle_clean_worktree(ui);
+                } else if id == self.ids.btn_back_to_parent {
+                    self.handle_back_to_parent(ui);
                 } else if id == self.ids.btn_open_terminal {
                     self.handle_open_terminal(ui);
                 } else if self.ids.btn_hist_older == Some(id) {
@@ -456,6 +464,14 @@ impl App for HearthApp {
                     self.ids.thread_rows.iter().find(|(tid, _, _)| *tid == id).cloned()
                 {
                     self.state.select_session(ui, &mut self.ids, sid);
+                } else if let Some((_, child_id)) = self
+                    .ids
+                    .subagent_open_buttons
+                    .iter()
+                    .find(|(bid, _)| *bid == id)
+                    .cloned()
+                {
+                    self.state.select_session(ui, &mut self.ids, child_id);
                 } else if let Some((_, sid)) =
                     self.ids.session_cards.iter().find(|(cid, _)| *cid == id).cloned()
                 {

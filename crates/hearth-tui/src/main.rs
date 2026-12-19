@@ -8,7 +8,6 @@ mod machine_lock;
 mod mail_cmd;
 mod state;
 mod view;
-mod worktree_cmd;
 
 use clap::Parser;
 

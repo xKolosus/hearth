@@ -306,11 +306,11 @@ impl DiffView {
         Request { seq: self.seq, job }
     }
 
-    fn checkout(&self) -> Option<PathBuf> {
+    pub fn checkout(&self) -> Option<PathBuf> {
         self.target.as_ref().map(|t| t.checkout.clone())
     }
 
-    fn chosen_path(&self) -> Option<PathBuf> {
+    pub fn chosen_path(&self) -> Option<PathBuf> {
         match &self.files {
             Files::Ready(files) => self.file.and_then(|i| files.get(i)).map(|f| f.path.clone()),
             _ => None,

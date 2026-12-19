@@ -13,5 +13,6 @@ pub use diff::{commit_files, commit_patch, session_changes, session_patch, Commi
 pub use github::{branch_pr, BranchPr, ChecksState, PrState};
 pub use run::git;
 pub use worktree::{
-    create_worktree, list_worktrees, remove_worktree, worktrees_root, SessionWorktree, WorktreeSlug, BRANCH_PREFIX,
+    cleanup_worktree, create_worktree, is_worktree_dirty, list_worktrees, prune_repo_worktrees,
+    remove_worktree, worktrees_root, SessionWorktree, WorktreeSlug, BRANCH_PREFIX,
 };

@@ -340,8 +340,12 @@ pub(super) fn parse_agy_transcript_with_meta(
             }
             "SYSTEM_MESSAGE" => {
                 st.saw_system_message = true;
-                if st.parent_session_id.is_none() && !content.is_empty() {
-                    st.parent_session_id = extract_system_sender_id(content);
+                if !st.saw_user_input && st.parent_session_id.is_none() && !content.is_empty() {
+                    if let Some(pid) = extract_system_sender_id(content) {
+                        if pid != id {
+                            st.parent_session_id = Some(pid);
+                        }
+                    }
                 }
                 if st.first_system_title.is_none() && !content.is_empty() {
                     let extracted = extract_system_task_title(content);
@@ -440,7 +444,7 @@ pub(super) fn parse_agy_transcript_with_meta(
         archived: false,
         pinned: false,
         notes: String::new(),
-        parent_session_id: st.parent_session_id,
+        parent_session_id: st.parent_session_id.filter(|pid| pid != id && is_subagent),
         custom_title: None,
     };
 

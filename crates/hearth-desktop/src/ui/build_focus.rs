@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) struct FocusPart {
     pub view_focus: Id,
+    pub btn_back_to_parent: Id,
     pub insp_brand_icon: Id,
     pub insp_model: Id,
     pub insp_repo_badge: Id,
@@ -82,6 +83,17 @@ pub(super) fn build_focus(
         focus_header,
         Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(8.0),
     );
+    let btn_back_to_parent = ui.button(
+        hdr_row,
+        ghost_btn("← Parent", f.sans_med, 11.0, p.accent, &p),
+        Style::new()
+            .h(Len::Px(24.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.ember_soft),
+    );
+    ui.set_name(btn_back_to_parent, "Back to parent session");
+    ui.set_visible(btn_back_to_parent, false);
     let ips_head = insp_provider_state.clone();
     let insp_brand_icon = ui.custom(
         hdr_row,
@@ -454,6 +466,7 @@ pub(super) fn build_focus(
 
     FocusPart {
         view_focus,
+        btn_back_to_parent,
         insp_brand_icon,
         insp_model,
         insp_repo_badge,

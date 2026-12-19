@@ -1,13 +1,18 @@
-use super::{CliProvider, LockCmd, RemoteCmd};
+use super::{CliProvider, LockCmd, RemoteCmd, WorktreeCmd};
 use crate::follow::current_snapshot;
 use crate::machine_lock::machine_lock;
-use crate::worktree_cmd::{cmd_worktree as run_worktree, WorktreeCmd};
 use chrono::Utc;
-use hearth_core::{
-    fmt_relative, fmt_tokens, HandoffRequest, HearthEngine, Provider, SendRequest, SUITE_NAME,
+use hearth_core::git::{
+    branch_pr, cleanup_worktree, create_worktree, is_worktree_dirty, list_worktrees,
+    prune_repo_worktrees, WorktreeSlug,
 };
+use hearth_core::{
+    discover_repos, fmt_relative, fmt_tokens, HandoffRequest, HearthDb, HearthEngine, Provider,
+    SendRequest, TrackedWorktree, WorktreeStatus, SUITE_NAME,
+};
+use std::collections::BTreeSet;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[allow(clippy::too_many_arguments)]
@@ -259,5 +264,163 @@ pub(super) fn cmd_worktree(
     cmd: WorktreeCmd,
     out: &mut impl Write,
 ) -> Result<(), String> {
-    run_worktree(&engine.paths.raw, cmd, out)
+    let paths = &engine.paths.raw;
+    match cmd {
+        WorktreeCmd::New { title, repo, base } => {
+            let repo = repo_or_cwd(repo.as_deref())?;
+            let slug_val = worktree_slug(&title)?;
+            let made = create_worktree(paths, &repo, &slug_val, base.as_deref())?;
+            let repo_name = repo
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "repo".into());
+            let tracked = TrackedWorktree {
+                path: made.path.clone(),
+                repo_name,
+                repo_root: repo,
+                branch: made.branch.clone(),
+                slug: slug_val.as_str().to_string(),
+                session_id: None,
+                provider: None,
+                status: WorktreeStatus::Active,
+                created_at: Utc::now(),
+                cleaned_at: None,
+            };
+            HearthDb::open(paths)?.register_worktree(&tracked)?;
+            writeln!(
+                out,
+                "{}  ({} at {})",
+                made.path.display(),
+                made.branch,
+                short_sha(&made.head)
+            )
+            .map_err(|e| e.to_string())
+        }
+        WorktreeCmd::List { repo, prs } => {
+            let repo = repo_or_cwd(repo.as_deref())?;
+            let all = list_worktrees(&repo)?;
+            if all.is_empty() {
+                return writeln!(out, "No Hearth worktrees in this repository.")
+                    .map_err(|e| e.to_string());
+            }
+            for t in all {
+                let pr = if prs {
+                    pr_cell(&repo, &t.branch)
+                } else {
+                    String::new()
+                };
+                writeln!(
+                    out,
+                    "{:<32} {}  {}{pr}",
+                    t.branch,
+                    short_sha(&t.head),
+                    t.path.display()
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        WorktreeCmd::Rm {
+            slug: name,
+            repo,
+            force,
+            delete_branch,
+        } => {
+            let repo = repo_or_cwd(repo.as_deref())?;
+            let slug_val = worktree_slug(&name)?;
+            let gone = cleanup_worktree(&repo, &slug_val, delete_branch, force)?;
+            HearthDb::open(paths)?.mark_worktree_status(&gone.path, WorktreeStatus::Cleaned)?;
+            let branch_note = if delete_branch { "deleted" } else { "kept" };
+            writeln!(
+                out,
+                "Removed {}; branch {} {branch_note}.",
+                gone.path.display(),
+                gone.branch
+            )
+            .map_err(|e| e.to_string())
+        }
+        WorktreeCmd::Status { active_only } => {
+            let db = HearthDb::open(paths)?;
+            let rows = db.list_tracked_worktrees(active_only)?;
+            if rows.is_empty() {
+                return writeln!(out, "No tracked Hearth worktrees.").map_err(|e| e.to_string());
+            }
+            for wt in rows {
+                let dirty = match wt.status {
+                    WorktreeStatus::Active if wt.path.exists() => match is_worktree_dirty(&wt.path) {
+                        Ok(true) => "dirty",
+                        Ok(false) => "clean",
+                        Err(_) => "?",
+                    },
+                    WorktreeStatus::Active | WorktreeStatus::Orphaned => "missing",
+                    WorktreeStatus::Cleaned => "cleaned",
+                };
+                writeln!(
+                    out,
+                    "{:<18} {:<32} {:<9} {:<8} {}",
+                    wt.repo_name,
+                    wt.branch,
+                    wt.status.as_str(),
+                    dirty,
+                    wt.path.display()
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        WorktreeCmd::Prune => {
+            let db = HearthDb::open(paths)?;
+            let orphaned = db.reconcile_worktrees()?;
+            let mut repos: BTreeSet<PathBuf> = BTreeSet::new();
+            for wt in db.list_tracked_worktrees(false)? {
+                if wt.repo_root.is_dir() {
+                    repos.insert(wt.repo_root);
+                }
+            }
+            for known in discover_repos(&paths.code_roots) {
+                if known.path.is_dir() {
+                    repos.insert(known.path);
+                }
+            }
+            let mut pruned_repos = 0usize;
+            for repo_root in repos {
+                match prune_repo_worktrees(&repo_root) {
+                    Ok(()) => pruned_repos += 1,
+                    Err(e) => {
+                        writeln!(out, "warn: prune {} failed: {e}", repo_root.display())
+                            .map_err(|err| err.to_string())?;
+                    }
+                }
+            }
+            writeln!(
+                out,
+                "Reconciled {orphaned} orphaned worktree(s); pruned git metadata in {pruned_repos} repo(s)."
+            )
+            .map_err(|e| e.to_string())
+        }
+    }
+}
+
+fn repo_or_cwd(repo: Option<&Path>) -> Result<PathBuf, String> {
+    match repo {
+        Some(r) => Ok(r.to_path_buf()),
+        None => std::env::current_dir().map_err(|e| e.to_string()),
+    }
+}
+
+fn worktree_slug(text: &str) -> Result<WorktreeSlug, String> {
+    WorktreeSlug::from_title(text)
+        .ok_or_else(|| format!("'{text}' has no letters or digits to name a worktree"))
+}
+
+fn pr_cell(repo: &Path, branch: &str) -> String {
+    match branch_pr(repo, branch) {
+        Ok(Some(pr)) => format!("  PR #{} {:?}, checks {:?}", pr.number, pr.state, pr.checks),
+        Ok(None) => "  no PR".into(),
+        Err(e) => format!("  ({e})"),
+    }
+}
+
+fn short_sha(sha: &str) -> &str {
+    &sha[..sha.len().min(9)]
 }

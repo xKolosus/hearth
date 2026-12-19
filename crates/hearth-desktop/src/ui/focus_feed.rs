@@ -33,12 +33,17 @@ impl RelayUiState {
         ids.btn_hist_toggle_tools = None;
         ids.message_link_buttons.clear();
         ids.message_copy_buttons.clear();
+        ids.subagent_open_buttons.clear();
         ids.feed_thumb_canvases.clear();
         ids.image_preview_buttons.clear();
 
         let sel_opt = self.selected_session().cloned();
         if let Some(sel) = sel_opt {
             self.insp_provider_state.set(Some(sel.provider));
+            ui.set_visible(
+                ids.btn_back_to_parent,
+                sel.parent_session_id.as_deref().is_some_and(|p| p != sel.id),
+            );
             ui.mark_dirty(ids.insp_brand_icon);
             ui.mark_dirty(ids.insp_target_icon);
 
@@ -246,6 +251,9 @@ impl RelayUiState {
                 );
             }
 
+            let children = subagents::child_subagents(&self.snapshot.all_sessions, &sel.id);
+            render_subagent_cards(ui, ids, &p, &f, now, &children);
+
             // Bottom history bar (ONLY when paged back in history and newer messages live on disk)
             if let Some(hist) = self.active_history.as_ref().filter(|h| h.session_id == sel.id) {
                 if hist.has_newer && !hist.loading {
@@ -307,6 +315,7 @@ impl RelayUiState {
             }
         } else {
             self.insp_provider_state.set(None);
+            ui.set_visible(ids.btn_back_to_parent, false);
             ui.mark_dirty(ids.insp_brand_icon);
             ui.mark_dirty(ids.insp_target_icon);
 

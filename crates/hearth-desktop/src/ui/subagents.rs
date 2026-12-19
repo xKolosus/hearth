@@ -1,0 +1,338 @@
+//! Inline cross-provider subagent orchestration cards for parent conversations.
+//! Shows same-provider (Google→Google, Anthropic→Anthropic) and cross-provider
+//! (Google↔Anthropic) child sessions directly inside the parent feed.
+
+use super::{
+    draw_claude_burst, draw_gemini_spark, format_ago, format_tokens, ghost_btn, truncate_clean,
+    Align, Canvas, Color, DateTime, Ellipsis, Ids, Label, Len, Palette, Provider, Rc, Rect,
+    SessionRecord, SessionStatus, Style, Ui, Utc, RADII,
+};
+
+const MAX_INLINE_SUBAGENTS: usize = 8;
+const CONTAINER_PAD_Y: f32 = 10.0;
+const CONTAINER_GAP: f32 = 6.0;
+const HEADER_HEIGHT: f32 = 16.0;
+const ROW_HEIGHT: f32 = 46.0;
+
+/// Returns all child subagent sessions belonging to `parent_id`, regardless of provider.
+/// Active sessions appear first, ordered newest `updated_at` first.
+pub(super) fn child_subagents<'a>(
+    all_sessions: &'a [SessionRecord],
+    parent_id: &str,
+) -> Vec<&'a SessionRecord> {
+    let mut children: Vec<&'a SessionRecord> = all_sessions
+        .iter()
+        .filter(|s| s.id != parent_id && s.parent_session_id.as_deref() == Some(parent_id))
+        .collect();
+    children.sort_by(|a, b| {
+        b.status
+            .is_active()
+            .cmp(&a.status.is_active())
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    children
+}
+
+fn status_dot_color(status: &SessionStatus, p: &Palette) -> Color {
+    match status {
+        SessionStatus::Answering => p.green,
+        SessionStatus::ToolUse(_) => p.amber,
+        SessionStatus::Waiting => p.ember_bright,
+        SessionStatus::Error(_) => p.red,
+        SessionStatus::Idle => p.muted.alpha(110),
+    }
+}
+
+fn row_tint(status: &SessionStatus, p: &Palette) -> (Color, Color) {
+    match status {
+        SessionStatus::Answering => (p.green_bg, p.green.alpha(55)),
+        SessionStatus::ToolUse(_) => (p.amber_bg, p.amber.alpha(55)),
+        SessionStatus::Waiting => (p.ember_soft, p.ember_bright.alpha(75)),
+        SessionStatus::Error(_) => (p.red_bg, p.red.alpha(65)),
+        SessionStatus::Idle => (p.bg, p.line),
+    }
+}
+
+/// Renders a sleek rounded orchestration container listing up to 8 child subagents
+/// inside `ids.insp_messages_list`. Returns immediately when `children` is empty.
+pub(super) fn render_subagent_cards(
+    ui: &mut Ui,
+    ids: &mut Ids,
+    p: &Palette,
+    f: &crate::theme::Fonts,
+    now: DateTime<Utc>,
+    children: &[&SessionRecord],
+) {
+    if children.is_empty() {
+        return;
+    }
+
+    let total = children.len();
+    let active = children.iter().filter(|c| c.status.is_active()).count();
+    let shown = total.min(MAX_INLINE_SUBAGENTS);
+    let container_h = CONTAINER_PAD_Y * 2.0
+        + HEADER_HEIGHT
+        + (shown as f32) * (ROW_HEIGHT + CONTAINER_GAP);
+
+    let container = ui.column(
+        ids.insp_messages_list,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(container_h))
+            .radius(RADII.card)
+            .fill(p.surface)
+            .border(1.0, p.line)
+            .pad(12.0, CONTAINER_PAD_Y, 12.0, CONTAINER_PAD_Y)
+            .gap(CONTAINER_GAP),
+    );
+    ui.set_name(container, "Subagents orchestration panel");
+
+    let hdr_row = ui.row(
+        container,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(HEADER_HEIGHT))
+            .cross(Align::Center)
+            .gap(6.0),
+    );
+    ui.text(
+        hdr_row,
+        Label::new("SUBAGENTS", f.sans_semi, 10.0, p.muted),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let (badge_text, badge_ink, badge_bg) = if active > 0 {
+        (
+            format!("{active} running · {total} total"),
+            p.green,
+            p.green_bg,
+        )
+    } else {
+        (format!("{total} completed"), p.muted, p.idle_bg)
+    };
+    ui.text(
+        hdr_row,
+        Label::new(&badge_text, f.tab_med, 9.5, badge_ink),
+        Style::new()
+            .pad(6.0, 1.5, 6.0, 1.5)
+            .radius(RADII.badge)
+            .fill(badge_bg),
+    );
+
+    for child in children.iter().take(MAX_INLINE_SUBAGENTS) {
+        let (row_fill, row_border) = row_tint(&child.status, p);
+        let row = ui.row(
+            container,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(ROW_HEIGHT))
+                .radius(RADII.control)
+                .fill(row_fill)
+                .border(1.0, row_border)
+                .pad(10.0, 6.0, 8.0, 6.0)
+                .gap(8.0)
+                .cross(Align::Center),
+        );
+
+        let prov = child.provider;
+        let icon = ui.custom(
+            row,
+            Rc::new(move |c: &mut dyn Canvas, r: Rect| match prov {
+                Provider::Google => draw_gemini_spark(c, r),
+                Provider::Anthropic => draw_claude_burst(c, r),
+            }),
+            Style::new().size(15.0, 15.0),
+        );
+        ui.set_name(icon, &format!("{} subagent icon", prov.short()));
+
+        ui.column(
+            row,
+            Style::new()
+                .size(5.0, 5.0)
+                .radius(2.5)
+                .fill(status_dot_color(&child.status, p)),
+        );
+
+        let mid = ui.column(row, Style::new().w(Len::Fill(1.0)).gap(2.0));
+        let title_row = ui.row(
+            mid,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(16.0))
+                .cross(Align::Center)
+                .gap(6.0),
+        );
+        let raw_title = child.display_title();
+        let display_title = raw_title
+            .strip_prefix("[sub] ")
+            .or_else(|| raw_title.strip_prefix("[sub]"))
+            .unwrap_or(&raw_title)
+            .trim()
+            .to_string();
+        ui.text(
+            title_row,
+            Label::new(&display_title, f.sans_semi, 12.0, p.ink).ellipsis(Ellipsis::End),
+            Style::new().w(Len::Fill(1.0)),
+        );
+        ui.text(
+            title_row,
+            Label::new(&truncate_clean(&child.model, 22), f.sans, 10.5, p.muted),
+            Style::new(),
+        );
+
+        let status_verb = {
+            let lbl = child.status.human_label();
+            if lbl.is_empty() {
+                "Completed".to_string()
+            } else {
+                lbl
+            }
+        };
+        let mut meta_parts = vec![status_verb];
+        let preview = truncate_clean(&child.last_message, 68);
+        if !preview.is_empty() {
+            meta_parts.push(preview);
+        }
+        meta_parts.push(format!("{} tok", format_tokens(child.tokens.total())));
+        meta_parts.push(format_ago(child.updated_at, now));
+        let meta_line = meta_parts.join(" · ");
+
+        ui.text(
+            mid,
+            Label::new(&meta_line, f.tab, 10.5, p.muted).ellipsis(Ellipsis::End),
+            Style::new().w(Len::Fill(1.0)).h(Len::Px(14.0)),
+        );
+
+        let btn = ui.button(
+            row,
+            ghost_btn("Inspect →", f.sans_med, 10.5, p.body, p),
+            Style::new()
+                .h(Len::Px(24.0))
+                .pad(8.0, 0.0, 8.0, 0.0)
+                .radius(RADII.badge)
+                .fill(p.surface_alt),
+        );
+        ui.set_name(btn, &format!("Inspect subagent {display_title}"));
+        ids.subagent_open_buttons.push((btn, child.id.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests_fixtures::make_session;
+
+    #[test]
+    fn child_subagents_includes_cross_provider_and_sorts_active_then_newest() {
+        let mut parent = make_session(
+            "parent-1",
+            Provider::Google,
+            "hearth",
+            "Gemini 4 Neon",
+            "Parent task",
+            "Dispatching helpers",
+            SessionStatus::Answering,
+            10,
+        );
+        parent.parent_session_id = None;
+
+        let mut same_prov_idle_new = make_session(
+            "child-g-idle-new",
+            Provider::Google,
+            "hearth",
+            "Gemini 4 Neon",
+            "Same provider idle new",
+            "Done",
+            SessionStatus::Idle,
+            5,
+        );
+        same_prov_idle_new.is_subagent = true;
+        same_prov_idle_new.parent_session_id = Some("parent-1".into());
+
+        let mut cross_prov_active_old = make_session(
+            "child-a-active-old",
+            Provider::Anthropic,
+            "hearth",
+            "claude-sonnet-4-6",
+            "Cross provider active old",
+            "Editing code",
+            SessionStatus::ToolUse("Edit".into()),
+            60,
+        );
+        cross_prov_active_old.is_subagent = true;
+        cross_prov_active_old.parent_session_id = Some("parent-1".into());
+
+        let mut same_prov_active_new = make_session(
+            "child-g-active-new",
+            Provider::Google,
+            "hearth",
+            "Gemini 4 Neon",
+            "Same provider active new",
+            "Writing reply",
+            SessionStatus::Answering,
+            15,
+        );
+        same_prov_active_new.is_subagent = true;
+        same_prov_active_new.parent_session_id = Some("parent-1".into());
+
+        let mut cross_prov_idle_old = make_session(
+            "child-a-idle-old",
+            Provider::Anthropic,
+            "hearth",
+            "claude-opus-4-6",
+            "Cross provider idle old",
+            "Finished",
+            SessionStatus::Idle,
+            120,
+        );
+        cross_prov_idle_old.is_subagent = true;
+        cross_prov_idle_old.parent_session_id = Some("parent-1".into());
+
+        let mut unrelated_root = make_session(
+            "other-root",
+            Provider::Anthropic,
+            "hearth",
+            "claude-opus-4-6",
+            "Unrelated root",
+            "Idle",
+            SessionStatus::Idle,
+            1,
+        );
+        unrelated_root.parent_session_id = None;
+
+        let mut other_child = make_session(
+            "other-child",
+            Provider::Google,
+            "hearth",
+            "Gemini 3 Pro",
+            "Child of different parent",
+            "Running",
+            SessionStatus::Answering,
+            1,
+        );
+        other_child.is_subagent = true;
+        other_child.parent_session_id = Some("parent-2".into());
+
+        let all = vec![
+            parent,
+            same_prov_idle_new,
+            cross_prov_active_old,
+            same_prov_active_new,
+            cross_prov_idle_old,
+            unrelated_root,
+            other_child,
+        ];
+
+        let children = child_subagents(&all, "parent-1");
+        let ids: Vec<&str> = children.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "child-g-active-new",
+                "child-a-active-old",
+                "child-g-idle-new",
+                "child-a-idle-old",
+            ]
+        );
+        assert!(child_subagents(&all, "no-such-parent").is_empty());
+    }
+}

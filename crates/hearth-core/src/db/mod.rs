@@ -14,6 +14,9 @@
 
 mod queue;
 mod sessions;
+mod worktrees;
+
+pub use worktrees::{TrackedWorktree, WorktreeStatus};
 
 #[cfg(test)]
 mod tests;
@@ -185,7 +188,21 @@ impl HearthDb {
                      created_at TEXT NOT NULL,
                      last_seen_at TEXT,
                      revoked INTEGER NOT NULL DEFAULT 0
-                 );",
+                 );
+
+                 CREATE TABLE IF NOT EXISTS worktrees (
+                     path TEXT PRIMARY KEY,
+                     repo_name TEXT NOT NULL,
+                     repo_root TEXT NOT NULL,
+                     branch TEXT NOT NULL,
+                     slug TEXT NOT NULL,
+                     session_id TEXT,
+                     provider TEXT,
+                     status TEXT NOT NULL DEFAULT 'active',
+                     created_at TEXT NOT NULL,
+                     cleaned_at TEXT
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_worktrees_status ON worktrees(status);",
             )
             .map_err(|e| format!("sqlite migrate: {e}"))?;
         // Backwards-compatible upgrade for existing v1/v2/v3 databases (no rows lost).

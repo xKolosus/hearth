@@ -135,7 +135,7 @@ pub enum Cmd {
     },
     /// A checkout and branch per session (`hearth/<slug>`), outside the repository.
     #[command(subcommand)]
-    Worktree(crate::worktree_cmd::WorktreeCmd),
+    Worktree(WorktreeCmd),
     /// Show the Anvil queue: what runs, what waits, and the machine's budget.
     Anvil {
         #[arg(long)]
@@ -211,6 +211,48 @@ pub enum Cmd {
         #[command(subcommand)]
         action: RemoteCmd,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum WorktreeCmd {
+    /// Make `hearth/<slug>` from the current HEAD (or --base) in `~/.hearth/worktrees/<repo>/<slug>`; prints its path.
+    New {
+        /// What the session is for; it becomes the slug ("Fix the paste" → fix-the-paste).
+        title: String,
+        /// The repository (default: the current folder).
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Commit or branch to start from.
+        #[arg(long)]
+        base: Option<String>,
+    },
+    /// Hearth's worktrees of the repository.
+    List {
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Also each branch's pull request and checks (through `gh`).
+        #[arg(long)]
+        prs: bool,
+    },
+    /// Remove a worktree's folder; its branch stays unless --delete-branch. Refuses uncommitted changes unless --force.
+    Rm {
+        slug: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        force: bool,
+        /// Delete the associated `hearth/<slug>` branch after removing the worktree.
+        #[arg(long)]
+        delete_branch: bool,
+    },
+    /// List all tracked worktrees from SQLite with repo, branch, status, and dirty flag.
+    Status {
+        /// Show only active tracked worktrees.
+        #[arg(long)]
+        active_only: bool,
+    },
+    /// Reconcile missing worktree directories in SQLite and run `git worktree prune` on known repos.
+    Prune,
 }
 
 #[derive(Debug, Subcommand)]

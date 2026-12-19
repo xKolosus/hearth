@@ -11,7 +11,7 @@
 //! - [`application`] — Orchestrated use cases & projections (`engine`, `snapshot`, `refresh`,
 //!   `gallery`, `history`, `session_prefs`).
 //! - [`adapters`] — Concrete infrastructure & provider integrations (`agy`, `claude`, `acp`,
-//!   `runner`, `db`, `serve`, `git`, `os`, `config`, `paths`, `repo`).
+//!   `runner`, `db`, `serve`, `git`, `lore`, `os`, `config`, `paths`, `repo`).
 
 pub mod acp;
 pub mod agy;
@@ -25,6 +25,7 @@ pub mod git;
 pub mod history;
 pub mod keymap;
 pub mod ledger;
+pub mod lore;
 pub mod mailbox;
 pub mod model;
 pub mod model_catalog;
@@ -59,7 +60,7 @@ pub mod application {
 
 /// Infrastructure & provider adapters (CLI parsers, ACP JSON-RPC, SQLite, daemon IPC, Git, OS).
 pub mod adapters {
-    pub use crate::{acp, agy, claude, config, db, git, os, paths, repo, runner, serve, stderr_tail};
+    pub use crate::{acp, agy, claude, config, db, git, lore, os, paths, repo, runner, serve, stderr_tail};
 }
 
 pub use agy::{fetch_agy_usage, parse_agy_usage_json, scan_agy_sessions};
@@ -68,7 +69,7 @@ pub use config::{
     launch_provider_login, probe_diagnostics, register_hearth_mcp_in_agy, DefaultView,
     HearthConfig, ProviderConfig, ProviderHealth, SystemDiagnostics, TerminalPreference,
 };
-pub use db::{HearthDb, SessionSyncMeta, SessionUserPrefs};
+pub use db::{HearthDb, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};
 pub use engine::{
     fmt_bytes, fmt_duration, fmt_relative, fmt_tokens, fmt_turn_secs, ActiveBuildLock, ActiveClaim,
     Artifact, DevicePublicId, EncryptedEnvelope, EnginePaths, HandoffRequest, HandshakeInit,
@@ -78,6 +79,7 @@ pub use engine::{
 pub use gallery::collect_gallery;
 pub use history::{read_history_after, read_history_before, HistoryMessage, HistoryPage};
 pub use ledger::{areas_overlap, detect_overlaps, Ledger};
+pub use lore::{lore_handoff_hint, probe_lore_status, LoreStatus};
 pub use mailbox::{AgentMessage, MailError, NeedsAction, NewMessage};
 pub use model::*;
 pub use model_catalog::{builtin_models, fetch_agy_models, parse_agy_models, Effort, ModelOption};

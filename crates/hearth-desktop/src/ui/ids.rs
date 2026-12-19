@@ -196,6 +196,7 @@ pub struct Ids {
     pub view_settings: Id,
 
     // Focus View: Center Conversation Canvas & Composer
+    pub btn_back_to_parent: Id,
     pub insp_brand_icon: Id,
     pub insp_model: Id,
     pub insp_repo_badge: Id,
@@ -218,6 +219,7 @@ pub struct Ids {
     pub btn_hist_toggle_tools: Option<Id>,
     pub message_link_buttons: Vec<(Id, PathBuf)>,
     pub message_copy_buttons: Vec<(Id, String)>,
+    pub subagent_open_buttons: Vec<(Id, String)>,
     pub image_preview_buttons: Vec<(Id, Vec<PathBuf>, usize)>,
     pub live_run_strip: Id,
     pub live_run_dots: Id,
@@ -278,6 +280,7 @@ pub struct Ids {
     pub btn_aux_view_gallery: Id,
     pub aux_lock_badge: Id,
     pub aux_coord_body: Id,
+    pub btn_clean_worktree: Id,
     pub btn_aux_open_claims: Id,
 
     // Fleet View: Full-Height Dual-Provider Split Board

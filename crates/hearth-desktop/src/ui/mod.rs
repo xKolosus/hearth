@@ -26,6 +26,7 @@ mod message_render;
 mod navigation;
 mod settings;
 mod sidebar;
+mod subagents;
 #[cfg(test)]
 mod tests_fixtures;
 #[cfg(test)]
@@ -54,6 +55,7 @@ use focus_feed::{calm_status_colors, get_list_scroll, is_list_near_bottom, set_l
 #[allow(unused_imports)]
 use media::{decode_image_any, decode_lightbox_bytes, decode_thumbnail_bytes};
 use message_render::{is_image_ext, render_feed_items, FeedItem};
+use subagents::render_subagent_cards;
 
 use crate::format::{parse_rich_message, ContentBlock, ExtractedLink};
 use crate::logos::{
@@ -269,6 +271,7 @@ fn build_with_config_inner(
         view_gallery: views.view_gallery,
         view_charts: views.view_charts,
         view_settings: settings.view_settings,
+        btn_back_to_parent: focus.btn_back_to_parent,
         insp_brand_icon: focus.insp_brand_icon,
         insp_model: focus.insp_model,
         insp_repo_badge: focus.insp_repo_badge,
@@ -289,6 +292,7 @@ fn build_with_config_inner(
         btn_hist_toggle_tools: None,
         message_link_buttons: Vec::new(),
         message_copy_buttons: Vec::new(),
+        subagent_open_buttons: Vec::new(),
         image_preview_buttons: Vec::new(),
         live_run_strip: focus.live_run_strip,
         live_run_dots: focus.live_run_dots,
@@ -347,6 +351,7 @@ fn build_with_config_inner(
         btn_aux_view_gallery: aux.btn_aux_view_gallery,
         aux_lock_badge: aux.aux_lock_badge,
         aux_coord_body: aux.aux_coord_body,
+        btn_clean_worktree: aux.btn_clean_worktree,
         btn_aux_open_claims: aux.btn_aux_open_claims,
         col_google: views.col_google,
         col_google_count: views.col_google_count,

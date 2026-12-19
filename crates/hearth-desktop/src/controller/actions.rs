@@ -439,7 +439,12 @@ impl HearthApp {
         } else {
             &instruction
         };
-        let prompt = build_handoff_prompt(&sel, note);
+        let mut prompt = build_handoff_prompt(&sel, note);
+        let lore_status = hearth_core::probe_lore_status();
+        if let Some(hint) = hearth_core::lore_handoff_hint(&sel.repo, &lore_status) {
+            prompt.push_str("\n\n");
+            prompt.push_str(&hint);
+        }
         let target_provider = sel.provider.other();
         let handoff_from = format!("{}:{}", sel.provider.cli_name(), sel.short_id());
         let (choice, skip_permissions) = self.run_settings(target_provider, None);

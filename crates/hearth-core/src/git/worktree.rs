@@ -80,6 +80,43 @@ pub fn list_worktrees(repo: &Path) -> Result<Vec<SessionWorktree>, String> {
         .collect())
 }
 
+/// Returns `true` when the worktree has uncommitted or untracked changes.
+pub fn is_worktree_dirty(path: &Path) -> Result<bool, String> {
+    let out = git(path, &["status", "--porcelain"])?;
+    Ok(!out.trim().is_empty())
+}
+
+/// Safely cleans up a Hearth worktree: guards against uncommitted changes unless `force`,
+/// removes the worktree, prunes stale metadata, and optionally deletes its branch.
+pub fn cleanup_worktree(
+    repo: &Path,
+    slug: &WorktreeSlug,
+    delete_branch: bool,
+    force: bool,
+) -> Result<SessionWorktree, String> {
+    let branch = slug.branch();
+    let found = list_worktrees(repo)?
+        .into_iter()
+        .find(|w| w.branch == branch)
+        .ok_or_else(|| format!("no worktree on {branch}"))?;
+    if !force && is_worktree_dirty(&found.path)? {
+        return Err(
+            "worktree has uncommitted changes; commit/stash first or pass force=true".into(),
+        );
+    }
+    remove_worktree(repo, slug, force)?;
+    let _ = git(repo, &["worktree", "prune"]);
+    if delete_branch {
+        git(repo, &["branch", if force { "-D" } else { "-d" }, &found.branch])?;
+    }
+    Ok(found)
+}
+
+/// Prunes stale git worktree administrative files for `repo`.
+pub fn prune_repo_worktrees(repo: &Path) -> Result<(), String> {
+    git(repo, &["worktree", "prune"]).map(|_| ())
+}
+
 /// Removes the worktree's folder and keeps its branch. Refuses one with uncommitted changes unless `force`.
 pub fn remove_worktree(repo: &Path, slug: &WorktreeSlug, force: bool) -> Result<SessionWorktree, String> {
     let branch = slug.branch();
@@ -167,5 +204,60 @@ mod tests {
         assert!(!made.path.exists());
         assert!(list_worktrees(&repo).unwrap().is_empty());
         assert_eq!(g(&["branch", "--list", "hearth/try-a-thing"]).trim_start_matches(['*', ' ']), "hearth/try-a-thing");
+    }
+
+    #[test]
+    fn dirty_worktree_blocks_unforced_cleanup_and_force_removes_with_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("demo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = |args: &[&str]| git(&repo, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]);
+        let paths = HearthPaths {
+            agy_brain_dir: tmp.path().join("agy"),
+            claude_projects_dir: tmp.path().join("claude"),
+            hearth_state_dir: tmp.path().join("state"),
+            code_roots: Vec::new(),
+        };
+        let slug = WorktreeSlug::from_title("Dirty check").unwrap();
+        let made = create_worktree(&paths, &repo, &slug, None).unwrap();
+        assert!(!is_worktree_dirty(&made.path).unwrap());
+
+        std::fs::write(made.path.join("notes.txt"), "uncommitted").unwrap();
+        assert!(is_worktree_dirty(&made.path).unwrap());
+
+        let err = cleanup_worktree(&repo, &slug, false, false).unwrap_err();
+        assert!(err.contains("uncommitted changes"), "unexpected error: {err}");
+        assert!(made.path.exists());
+
+        cleanup_worktree(&repo, &slug, true, true).unwrap();
+        assert!(!made.path.exists());
+        assert!(g(&["branch", "--list", "hearth/dirty-check"]).trim().is_empty());
+        prune_repo_worktrees(&repo).unwrap();
+    }
+
+    #[test]
+    fn clean_worktree_cleanup_deletes_branch_and_prunes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("demo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = |args: &[&str]| git(&repo, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]);
+        let paths = HearthPaths {
+            agy_brain_dir: tmp.path().join("agy"),
+            claude_projects_dir: tmp.path().join("claude"),
+            hearth_state_dir: tmp.path().join("state"),
+            code_roots: Vec::new(),
+        };
+        let slug = WorktreeSlug::from_title("Clean exit").unwrap();
+        let made = create_worktree(&paths, &repo, &slug, None).unwrap();
+        assert!(!is_worktree_dirty(&made.path).unwrap());
+
+        let removed = cleanup_worktree(&repo, &slug, true, false).unwrap();
+        assert_eq!(removed.branch, "hearth/clean-exit");
+        assert!(!made.path.exists());
+        assert!(g(&["branch", "--list", "hearth/clean-exit"]).trim().is_empty());
     }
 }

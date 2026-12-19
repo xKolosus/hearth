@@ -115,7 +115,12 @@ impl RelayUiState {
                     format_tokens(sel.tokens.cache_read + sel.tokens.cache_creation)
                 ),
             );
+            ui.set_visible(
+                ids.btn_clean_worktree,
+                sel.branch.as_deref().is_some_and(|b| b.starts_with("hearth/")),
+            );
         } else {
+            ui.set_visible(ids.btn_clean_worktree, false);
             ui.set_visible(ids.aux_lifecycle_badge, false);
             ui.set_visible(ids.aux_status_badge, false);
             ui.set_text(ids.aux_turn_val, "-");

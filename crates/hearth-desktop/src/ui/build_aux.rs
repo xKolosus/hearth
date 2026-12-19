@@ -31,6 +31,7 @@ pub(super) struct AuxPanePart {
     pub btn_aux_view_gallery: Id,
     pub aux_lock_badge: Id,
     pub aux_coord_body: Id,
+    pub btn_clean_worktree: Id,
     pub btn_aux_open_claims: Id,
 }
 
@@ -344,6 +345,17 @@ pub(super) fn build_aux_pane(
         aux_card_coord,
         Style::new().w(Len::Fill(1.0)).gap(5.0),
     );
+    let btn_clean_worktree = ui.button(
+        aux_card_coord,
+        ghost_btn("Clean Worktree", f.sans_med, 11.5, p.amber, &p),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(28.0))
+            .radius(RADII.control)
+            .fill(p.amber_bg),
+    );
+    ui.set_name(btn_clean_worktree, "Safely clean up this hearth worktree");
+    ui.set_visible(btn_clean_worktree, false);
     let btn_aux_open_claims = ui.button(
         aux_card_coord,
         ghost_btn("Open Claims & Lock", f.sans_med, 11.5, p.body, &p),
@@ -382,6 +394,7 @@ pub(super) fn build_aux_pane(
         btn_aux_view_gallery,
         aux_lock_badge,
         aux_coord_body,
+        btn_clean_worktree,
         btn_aux_open_claims,
     }
 }
