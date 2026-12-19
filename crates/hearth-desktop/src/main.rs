@@ -149,6 +149,8 @@ impl App for HearthApp {
         if !self.timers_started {
             self.timers_started = true;
             ctx.set_timer(TIMER_TICK, TICK_MS);
+            // Handoffs read the cached Lore status, so probe it once off the UI thread.
+            self.spawn_lore_probe();
             // P1: defer startup quota CLI probe until the first frame is already painted on screen.
             if self.startup_quota_pending {
                 self.startup_quota_pending = false;
@@ -168,6 +170,7 @@ impl App for HearthApp {
             self.drain_picker(ui);
             self.state.drain_thumbnails(ui, &self.ids);
             self.state.drain_history(ui, &mut self.ids);
+            self.state.drain_bg_tasks(ui, &mut self.ids);
             self.state.drain_lightbox(ui, &self.ids);
             self.diff_panel.poll(ui);
             if self.fast_tick_counter.is_multiple_of(4) {
@@ -248,13 +251,7 @@ impl App for HearthApp {
             UiEvent::Action(ACTION_VIEW_CHARTS) => {
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Charts);
             }
-            UiEvent::Action(ACTION_VIEW_SETTINGS) => {
-                self.state.switch_view(ui, &mut self.ids, ViewMode::Settings);
-                if !self.state.diagnostics_loaded {
-                    let cfg = self.config.clone();
-                    self.spawn_diagnostics_probe(ui, cfg, false);
-                }
-            }
+            UiEvent::Action(ACTION_VIEW_SETTINGS) => self.open_settings(ui),
             // The shortcuts that are keymap commands run as the palette and the typed keys run them.
             UiEvent::Action(ACTION_TOGGLE_AUX) => self.run_command(ui, keymap::Command::ToggleDossier),
             UiEvent::Action(ACTION_FOCUS_SEARCH) => self.run_command(ui, keymap::Command::Search),
@@ -297,11 +294,7 @@ impl App for HearthApp {
                     || id == self.ids.btn_aside_settings
                     || id == self.ids.aside_sub_strip
                 {
-                    self.state.switch_view(ui, &mut self.ids, ViewMode::Settings);
-                    if !self.state.diagnostics_loaded {
-                        let cfg = self.config.clone();
-                        self.spawn_diagnostics_probe(ui, cfg, false);
-                    }
+                    self.open_settings(ui);
                 } else if id == self.ids.btn_set_save {
                     self.handle_save_settings(ui);
                 } else if id == self.ids.btn_set_reset {

@@ -12,14 +12,17 @@ use std::time::SystemTime;
 const MAX_TASKS_PER_SESSION: usize = 16;
 const TAIL_READ_BYTES: u64 = 2048;
 const LAST_LINE_MAX_CHARS: usize = 96;
-const RUNNING_THRESHOLD_SECS: i64 = 30;
+/// A log written within this window counts as active. Task logs carry no completion marker, so this is a
+/// recency signal, not proof that the task is still running.
+const ACTIVE_WINDOW_SECS: i64 = 30;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackgroundTaskInfo {
     pub id: String,
     pub label: String,
+    /// `"active"` or `"idle"`, from how recently the log was written.
     pub status: String,
-    pub is_running: bool,
+    pub is_active: bool,
     pub updated_at: Option<DateTime<Utc>>,
     pub log_path: Option<PathBuf>,
     pub size_bytes: u64,
@@ -58,7 +61,9 @@ pub fn scan_session_background_tasks(
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
             continue;
         };
-        let Ok(meta) = entry.metadata() else {
+        // `fs::metadata`, not `DirEntry::metadata`: on Windows the latter can report a stale size and mtime
+        // for a log another process still has open.
+        let Ok(meta) = fs::metadata(&path) else {
             continue;
         };
         let size_bytes = meta.len();
@@ -73,15 +78,15 @@ pub fn scan_session_background_tasks(
         .into_iter()
         .map(|(mtime, size_bytes, stem, path)| {
             let updated_at = (mtime != SystemTime::UNIX_EPOCH).then(|| DateTime::<Utc>::from(mtime));
-            let is_running =
-                updated_at.is_some_and(|t| (now - t).num_seconds() < RUNNING_THRESHOLD_SECS);
-            let status = if is_running { "RUNNING" } else { "DONE" }.to_string();
+            let is_active =
+                updated_at.is_some_and(|t| (now - t).num_seconds() < ACTIVE_WINDOW_SECS);
+            let status = if is_active { "active" } else { "idle" }.to_string();
             let last_line = read_last_printable_line(&path, size_bytes);
             BackgroundTaskInfo {
                 label: stem.clone(),
                 id: stem,
                 status,
-                is_running,
+                is_active,
                 updated_at,
                 log_path: Some(path),
                 size_bytes,
@@ -91,8 +96,8 @@ pub fn scan_session_background_tasks(
         .collect();
 
     tasks.sort_by(|a, b| {
-        b.is_running
-            .cmp(&a.is_running)
+        b.is_active
+            .cmp(&a.is_active)
             .then_with(|| b.updated_at.cmp(&a.updated_at))
             .then_with(|| a.id.cmp(&b.id))
     });
@@ -176,11 +181,15 @@ mod tests {
         let mut f = fs::File::create(path).unwrap();
         f.write_all(body.as_bytes()).unwrap();
         f.flush().unwrap();
-        let _ = f.set_modified(mtime);
+        f.set_modified(mtime).unwrap();
+        drop(f);
+        let got = fs::metadata(path).unwrap().modified().unwrap();
+        let drift = got.duration_since(mtime).unwrap_or_else(|e| e.duration());
+        assert!(drift < Duration::from_secs(1), "set_modified did not stick on {}", path.display());
     }
 
     #[test]
-    fn sorts_running_first_detects_status_and_reads_tail_line() {
+    fn sorts_active_first_detects_status_and_reads_tail_line() {
         let tmp = TempDir::new().unwrap();
         let paths = HearthPaths {
             agy_brain_dir: tmp.path().join("brain"),
@@ -207,7 +216,7 @@ mod tests {
             base_sys - Duration::from_secs(120),
         );
 
-        // Newer running task with > 2048 bytes of filler before the final line
+        // Newer active task with > 2048 bytes of filler before the final line
         let run_log = tasks_dir.join("cargo_test.log");
         let mut big_body = "x".repeat(3000);
         big_body.push_str("\nrunning 42 tests... test result: ok\n");
@@ -221,14 +230,14 @@ mod tests {
         assert_eq!(tasks.len(), 2);
 
         assert_eq!(tasks[0].id, "cargo_test");
-        assert_eq!(tasks[0].status, "RUNNING");
-        assert!(tasks[0].is_running);
+        assert_eq!(tasks[0].status, "active");
+        assert!(tasks[0].is_active);
         assert_eq!(tasks[0].last_line, "running 42 tests... test result: ok");
         assert!(tasks[0].size_bytes > 3000);
 
         assert_eq!(tasks[1].id, "build_old");
-        assert_eq!(tasks[1].status, "DONE");
-        assert!(!tasks[1].is_running);
+        assert_eq!(tasks[1].status, "idle");
+        assert!(!tasks[1].is_active);
         assert_eq!(tasks[1].last_line, "finished ok");
 
         // Non-Google sessions return empty

@@ -1,6 +1,9 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// How long a background-tasks scan stays fresh before the next inspector refresh asks for another.
+const BG_TASKS_RESCAN: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl RelayUiState {
     pub fn refresh_inspector(&mut self, ui: &mut Ui, ids: &mut Ids) {
         let p = self.palette;
@@ -398,44 +401,99 @@ impl RelayUiState {
         ui.damage_all();
     }
 
+    /// Shows the cached background tasks of the selected session and asks the worker for a fresh scan when the
+    /// cache is stale. Never touches the disk itself: it runs on every inspector refresh.
     pub fn refresh_bg_tasks(&mut self, ui: &mut Ui, ids: &mut Ids) {
-        let now = Utc::now();
-        let tasks = self
+        if self.bg_tasks.session_id != self.selected_session_id {
+            self.bg_tasks.session_id = self.selected_session_id.clone();
+            self.bg_tasks.tasks.clear();
+            self.bg_tasks.scanned_at = None;
+        }
+        self.request_bg_tasks_scan();
+        self.render_bg_tasks_list(ui, ids, Utc::now());
+    }
+
+    fn request_bg_tasks_scan(&mut self) {
+        let fresh = self
+            .bg_tasks
+            .scanned_at
+            .is_some_and(|t| t.elapsed() < BG_TASKS_RESCAN);
+        if self.bg_tasks.pending || fresh {
+            return;
+        }
+        let Some(paths) = self.tasks_paths.clone() else {
+            return;
+        };
+        let Some(sel) = self
             .selected_session()
-            .map(|sel| {
-                let paths = hearth_core::HearthPaths::discover();
-                hearth_core::scan_session_background_tasks(&paths, sel, now)
-            })
-            .unwrap_or_default();
-        self.render_bg_tasks_list(ui, ids, &tasks, now);
+            .filter(|s| s.provider == Provider::Google)
+            .cloned()
+        else {
+            return;
+        };
+        if self.bg_tasks.req_tx.is_none() {
+            let (req_tx, req_rx) = mpsc::channel::<(hearth_core::HearthPaths, SessionRecord)>();
+            let (res_tx, res_rx) = mpsc::channel();
+            thread::spawn(move || {
+                while let Ok((paths, session)) = req_rx.recv() {
+                    let tasks = hearth_core::scan_session_background_tasks(&paths, &session, Utc::now());
+                    if res_tx.send((session.id, tasks)).is_err() {
+                        break;
+                    }
+                }
+            });
+            self.bg_tasks.req_tx = Some(req_tx);
+            self.bg_tasks.res_rx = Some(res_rx);
+        }
+        if let Some(tx) = &self.bg_tasks.req_tx {
+            self.bg_tasks.pending = tx.send((paths, sel)).is_ok();
+        }
+    }
+
+    /// Takes the worker's latest scan. Returns `true` when the selected session's task list changed.
+    pub fn drain_bg_tasks(&mut self, ui: &mut Ui, ids: &mut Ids) -> bool {
+        let Some((session_id, tasks)) = self
+            .bg_tasks
+            .res_rx
+            .as_ref()
+            .and_then(|rx| rx.try_iter().last())
+        else {
+            return false;
+        };
+        self.bg_tasks.pending = false;
+        if self.bg_tasks.session_id.as_deref() != Some(session_id.as_str()) {
+            // The selection moved on while this scan ran: scan the session now selected.
+            self.request_bg_tasks_scan();
+            return false;
+        }
+        self.bg_tasks.scanned_at = Some(std::time::Instant::now());
+        if self.bg_tasks.tasks == tasks {
+            return false;
+        }
+        self.bg_tasks.tasks = tasks;
+        if self.view == ViewMode::Focus {
+            self.render_bg_tasks_list(ui, ids, Utc::now());
+            ui.damage_all();
+        }
+        true
+    }
+
+    fn bg_tasks_expanded_now(&self) -> bool {
+        let active = self.bg_tasks.tasks.iter().any(|t| t.is_active);
+        self.bg_tasks_expanded.unwrap_or(active)
     }
 
     pub fn toggle_bg_tasks_expanded(&mut self, ui: &mut Ui, ids: &mut Ids) {
-        let now = Utc::now();
-        let tasks = self
-            .selected_session()
-            .map(|sel| {
-                let paths = hearth_core::HearthPaths::discover();
-                hearth_core::scan_session_background_tasks(&paths, sel, now)
-            })
-            .unwrap_or_default();
-        let running = tasks.iter().filter(|t| t.is_running).count();
-        let current = self.bg_tasks_expanded.unwrap_or(running > 0);
-        self.bg_tasks_expanded = Some(!current);
-        self.render_bg_tasks_list(ui, ids, &tasks, now);
+        self.bg_tasks_expanded = Some(!self.bg_tasks_expanded_now());
+        self.render_bg_tasks_list(ui, ids, Utc::now());
         self.refresh_aux_pane(ui, ids);
         ui.damage_all();
     }
 
-    fn render_bg_tasks_list(
-        &self,
-        ui: &mut Ui,
-        ids: &mut Ids,
-        tasks: &[hearth_core::BackgroundTaskInfo],
-        now: DateTime<Utc>,
-    ) {
+    fn render_bg_tasks_list(&self, ui: &mut Ui, ids: &mut Ids, now: DateTime<Utc>) {
         let p = self.palette;
         let f = fonts();
+        let tasks = &self.bg_tasks.tasks;
         ui.clear(ids.bg_tasks_list);
         ids.bg_task_open_buttons.clear();
 
@@ -452,18 +510,18 @@ impl RelayUiState {
         ui.set_visible(ids.bg_tasks_section, true);
 
         let total = tasks.len();
-        let running = tasks.iter().filter(|t| t.is_running).count();
-        let expanded = self.bg_tasks_expanded.unwrap_or(running > 0);
+        let active = tasks.iter().filter(|t| t.is_active).count();
+        let expanded = self.bg_tasks_expanded_now();
         let arrow = if expanded { "▾" } else { "▸" };
-        let header_text = if running > 0 {
-            format!("{arrow} BACKGROUND TASKS · {running} running · {total} total")
+        let header_text = if active > 0 {
+            format!("{arrow} BACKGROUND TASKS · {active} active · {total} total")
         } else {
-            format!("{arrow} BACKGROUND TASKS · {total} done")
+            format!("{arrow} BACKGROUND TASKS · {total} idle")
         };
         ui.set_text(ids.bg_tasks_header_label, &header_text);
         ui.set_color(
             ids.bg_tasks_header_label,
-            if running > 0 { p.green } else { p.muted },
+            if active > 0 { p.green } else { p.muted },
         );
         ui.set_visible(ids.bg_tasks_list, expanded);
 
@@ -472,7 +530,7 @@ impl RelayUiState {
         }
 
         for task in tasks.iter().take(6) {
-            let row_border = if task.is_running {
+            let row_border = if task.is_active {
                 p.green.alpha(55)
             } else {
                 p.line
@@ -494,7 +552,7 @@ impl RelayUiState {
                     .cross(Align::Center)
                     .gap(6.0),
             );
-            let dot_color = if task.is_running { p.green } else { p.muted.alpha(120) };
+            let dot_color = if task.is_active { p.green } else { p.muted.alpha(120) };
             ui.column(
                 top,
                 Style::new().size(5.0, 5.0).radius(2.5).fill(dot_color),
@@ -521,7 +579,7 @@ impl RelayUiState {
 
             let mut meta_parts = vec![fmt_bytes(task.size_bytes)];
             if let Some(ts) = task.updated_at {
-                meta_parts.push(format_ago(ts, now));
+                meta_parts.push(format_ago(Some(ts), now));
             } else if !task.status.is_empty() {
                 meta_parts.push(task.status.clone());
             }

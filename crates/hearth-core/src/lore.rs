@@ -7,7 +7,7 @@ use crate::config::resolve_binary;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,100 +24,96 @@ pub struct LoreStatus {
     pub server_online: bool,
     #[serde(default)]
     pub server_addr: String,
+    /// `true` when `LORE_URL` or an MCP `serverUrl` names a Lore server, so an unanswered probe means it is down.
+    #[serde(default)]
+    pub server_url_configured: bool,
 }
 
 impl LoreStatus {
-    /// Returns `true` when the Lore CLI is present, either provider has Lore MCP linked, or the server is reachable.
+    fn mcp_linked(&self) -> bool {
+        self.claude_mcp_linked || self.agy_mcp_linked
+    }
+
+    /// Returns `true` when a Lore server URL is configured but did not answer the probe.
+    pub fn server_down(&self) -> bool {
+        self.server_url_configured && !self.server_online
+    }
+
+    /// Returns `true` when the Lore server is reachable, or the CLI / an MCP link is present and no configured
+    /// server is down.
     pub fn is_connected(&self) -> bool {
-        self.server_online || self.binary_path.is_some() || self.claude_mcp_linked || self.agy_mcp_linked
+        !self.server_down() && (self.server_online || self.binary_path.is_some() || self.mcp_linked())
     }
 
     /// Short status badge suitable for CLI/TUI/desktop headers.
     pub fn summary_badge(&self) -> String {
-        let linked = self.claude_mcp_linked || self.agy_mcp_linked;
-        if self.server_online && linked {
-            "LORE: ONLINE".to_string()
-        } else if self.server_online {
-            "LORE: ONLINE (UNLINKED)".to_string()
-        } else if linked {
-            "LORE: OFFLINE".to_string()
-        } else if self.binary_path.is_some() {
-            "LORE: CLI ONLY".to_string()
-        } else {
-            "LORE: NOT FOUND".to_string()
-        }
+        let badge = match (self.server_online, self.mcp_linked()) {
+            (true, true) => "LORE: ONLINE",
+            (true, false) => "LORE: ONLINE (UNLINKED)",
+            (false, true) if self.server_url_configured => "LORE: OFFLINE",
+            (false, true) => "LORE: LINKED",
+            (false, false) if self.binary_path.is_some() => "LORE: CLI ONLY",
+            (false, false) => "LORE: NOT FOUND",
+        };
+        badge.to_string()
     }
 }
 
 /// Probes the local environment for Lore CLI, config directory, MCP registrations, `lore-*` skills,
-/// and live TCP reachability of the local Lore server (`127.0.0.1:7433` or `LORE_URL`).
+/// and live TCP reachability of the local Lore server (`LORE_URL`, the agy MCP `serverUrl`, or `127.0.0.1:7433`).
+/// Dials the network: call it off the UI thread.
 pub fn probe_lore_status() -> LoreStatus {
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from);
     let binary_path = resolve_binary("lore").map(PathBuf::from);
     let mut status = probe_lore_status_with(home.as_deref(), binary_path);
-    let addr = resolve_lore_addr(home.as_deref());
-    status.server_online = probe_tcp_reachable(&addr);
-    status.server_addr = addr;
+    let configured = configured_lore_addr(std::env::var("LORE_URL").ok().as_deref(), home.as_deref());
+    status.server_url_configured = configured.is_some();
+    status.server_addr = configured.unwrap_or_else(|| DEFAULT_LORE_ADDR.to_string());
+    status.server_online = probe_tcp_reachable(&status.server_addr);
     status
 }
 
-/// Extracts `host:port` from a URL like `http://127.0.0.1:7433/mcp` or `127.0.0.1:7433`.
+/// Extracts `host:port` from a URL like `http://127.0.0.1:7433/mcp`, `https://user@host/x?y` or `127.0.0.1:7433`,
+/// adding the scheme's default port when none is given.
 pub fn extract_host_port(url: &str) -> Option<String> {
     let trimmed = url.trim();
-    if trimmed.is_empty() {
+    let (rest, default_port) = match trimmed.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (rest, 443),
+        Some((_, rest)) => (rest, 80),
+        None => (trimmed, 80),
+    };
+    let authority = rest.split(|c| matches!(c, '/' | '?' | '#')).next()?;
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if host_port.is_empty() {
         return None;
     }
-    let rest = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .unwrap_or(trimmed);
-    let host_port = rest.split('/').next()?.trim();
-    if host_port.contains(':') {
-        Some(host_port.to_string())
-    } else if !host_port.is_empty() {
-        let port = if trimmed.starts_with("https://") { 443 } else { 80 };
-        Some(format!("{host_port}:{port}"))
+    // A bracketed IPv6 host (`[::1]`) has a port only after its closing bracket.
+    let has_port = match host_port.rfind(']') {
+        Some(close) => host_port[close + 1..].starts_with(':'),
+        None => host_port.contains(':'),
+    };
+    Some(if has_port {
+        host_port.to_string()
     } else {
-        None
-    }
+        format!("{host_port}:{default_port}")
+    })
 }
 
-fn resolve_lore_addr(home: Option<&Path>) -> String {
-    if let Ok(env_url) = std::env::var("LORE_URL") {
-        if let Some(hp) = extract_host_port(&env_url) {
-            return hp;
-        }
-    }
-    if let Some(home) = home {
-        let mcp_path = home.join(".gemini").join("config").join("mcp_config.json");
-        if let Ok(raw) = fs::read_to_string(mcp_path) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                if let Some(url) = val.pointer("/mcpServers/lore/serverUrl").and_then(Value::as_str) {
-                    if let Some(hp) = extract_host_port(url) {
-                        return hp;
-                    }
-                }
-            }
-        }
-    }
-    DEFAULT_LORE_ADDR.to_string()
+/// The Lore server address named by `LORE_URL` or the agy MCP config's `serverUrl`, if either is set.
+fn configured_lore_addr(env_url: Option<&str>, home: Option<&Path>) -> Option<String> {
+    env_url.and_then(extract_host_port).or_else(|| {
+        let raw = fs::read_to_string(home?.join(".gemini").join("config").join("mcp_config.json")).ok()?;
+        let val = serde_json::from_str::<Value>(&raw).ok()?;
+        extract_host_port(val.pointer("/mcpServers/lore/serverUrl")?.as_str()?)
+    })
 }
 
 fn probe_tcp_reachable(addr: &str) -> bool {
-    let Ok(addrs) = addr.to_socket_addrs() else {
-        return false;
-    };
     let timeout = Duration::from_millis(150);
-    for sock in addrs.take(2) {
-        if matches!(sock, SocketAddr::V4(_) | SocketAddr::V6(_))
-            && TcpStream::connect_timeout(&sock, timeout).is_ok()
-        {
-            return true;
-        }
-    }
-    false
+    addr.to_socket_addrs()
+        .is_ok_and(|mut addrs| addrs.by_ref().take(2).any(|sock| TcpStream::connect_timeout(&sock, timeout).is_ok()))
 }
 
 pub(crate) fn probe_lore_status_with(home: Option<&Path>, binary_path: Option<PathBuf>) -> LoreStatus {
@@ -148,6 +144,7 @@ pub(crate) fn probe_lore_status_with(home: Option<&Path>, binary_path: Option<Pa
         skills_installed,
         server_online: false,
         server_addr: DEFAULT_LORE_ADDR.to_string(),
+        server_url_configured: false,
     }
 }
 
@@ -250,20 +247,111 @@ mod tests {
         )
         .unwrap();
 
-        let mut linked = probe_lore_status_with(Some(home), Some(PathBuf::from("lore")));
+        let linked = probe_lore_status_with(Some(home), Some(PathBuf::from("lore")));
         assert!(linked.is_connected());
         assert!(linked.claude_mcp_linked);
         assert!(linked.agy_mcp_linked);
         assert_eq!(linked.config_dir, Some(home.join(".config").join("lore")));
         assert_eq!(linked.skills_installed, 2);
-        assert_eq!(linked.summary_badge(), "LORE: OFFLINE");
+        assert_eq!(linked.summary_badge(), "LORE: LINKED");
+    }
 
-        linked.server_online = true;
-        assert_eq!(linked.summary_badge(), "LORE: ONLINE");
+    #[test]
+    fn badge_and_connected_follow_server_reachability_only_when_a_url_is_configured() {
+        let linked = LoreStatus {
+            claude_mcp_linked: true,
+            ..LoreStatus::default()
+        };
+        // Linked stdio Lore with no server URL: no HTTP server is expected, so it stays LINKED.
+        assert_eq!(linked.summary_badge(), "LORE: LINKED");
+        assert!(linked.is_connected());
+        assert!(lore_handoff_hint("hearth", &linked).is_some());
+
+        let down = LoreStatus {
+            server_url_configured: true,
+            ..linked.clone()
+        };
+        assert_eq!(down.summary_badge(), "LORE: OFFLINE");
+        assert!(down.server_down());
+        assert!(!down.is_connected());
+        assert!(lore_handoff_hint("hearth", &down).is_none());
+
+        let online = LoreStatus {
+            server_online: true,
+            ..down.clone()
+        };
+        assert_eq!(online.summary_badge(), "LORE: ONLINE");
+        assert!(online.is_connected());
+
+        let unlinked = LoreStatus {
+            server_online: true,
+            ..LoreStatus::default()
+        };
+        assert_eq!(unlinked.summary_badge(), "LORE: ONLINE (UNLINKED)");
+        assert!(unlinked.is_connected());
+
+        let cli_down = LoreStatus {
+            binary_path: Some(PathBuf::from("lore.exe")),
+            server_url_configured: true,
+            ..LoreStatus::default()
+        };
+        assert_eq!(cli_down.summary_badge(), "LORE: CLI ONLY");
+        assert!(!cli_down.is_connected());
+    }
+
+    #[test]
+    fn extracts_host_port_from_urls() {
+        let cases = [
+            ("http://127.0.0.1:7433/mcp", Some("127.0.0.1:7433")),
+            ("127.0.0.1:7433", Some("127.0.0.1:7433")),
+            ("  http://localhost  ", Some("localhost:80")),
+            ("https://lore.example", Some("lore.example:443")),
+            ("HTTPS://lore.example/x", Some("lore.example:443")),
+            ("http://[::1]/mcp", Some("[::1]:80")),
+            ("http://[::1]:7433/mcp", Some("[::1]:7433")),
+            ("http://127.0.0.1:7433?token=x", Some("127.0.0.1:7433")),
+            ("http://localhost#frag", Some("localhost:80")),
+            ("http://user:pw@127.0.0.1:7433/mcp", Some("127.0.0.1:7433")),
+            ("https://user@lore.example?x=1", Some("lore.example:443")),
+            ("", None),
+            ("http://", None),
+            ("http:///mcp", None),
+        ];
+        for (url, want) in cases {
+            assert_eq!(extract_host_port(url).as_deref(), want, "{url}");
+        }
+    }
+
+    #[test]
+    fn configured_addr_prefers_env_then_agy_server_url() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path();
+        assert_eq!(configured_lore_addr(None, Some(home)), None);
+        assert_eq!(configured_lore_addr(None, None), None);
+
+        fs::create_dir_all(home.join(".gemini").join("config")).unwrap();
+        fs::write(
+            home.join(".gemini").join("config").join("mcp_config.json"),
+            r#"{"mcpServers":{"lore":{"serverUrl":"http://127.0.0.1:9911/mcp"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(configured_lore_addr(None, Some(home)).as_deref(), Some("127.0.0.1:9911"));
         assert_eq!(
-            extract_host_port("http://127.0.0.1:7433/mcp").as_deref(),
-            Some("127.0.0.1:7433")
+            configured_lore_addr(Some("http://localhost:7000"), Some(home)).as_deref(),
+            Some("localhost:7000")
         );
+        // An unusable LORE_URL falls back to the config file.
+        assert_eq!(configured_lore_addr(Some(" "), Some(home)).as_deref(), Some("127.0.0.1:9911"));
+    }
+
+    #[test]
+    fn tcp_probe_reaches_a_listener_and_not_a_closed_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        assert!(probe_tcp_reachable(&addr));
+        drop(listener);
+        assert!(!probe_tcp_reachable(&addr));
+        assert!(!probe_tcp_reachable("not an address"));
     }
 
     #[test]
@@ -294,6 +382,6 @@ mod tests {
         let st = probe_lore_status_with(Some(home), None);
         assert!(st.claude_mcp_linked);
         assert_eq!(st.config_dir, Some(home.join(".lore")));
-        assert_eq!(st.summary_badge(), "LORE: OFFLINE");
+        assert_eq!(st.summary_badge(), "LORE: LINKED");
     }
 }

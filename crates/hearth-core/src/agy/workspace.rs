@@ -15,9 +15,26 @@ pub(super) struct AgySummaryMeta {
     pub(super) parent_conversation_id: String,
 }
 
-/// Strictly read-only loader for Antigravity's `conversation_summaries.db` located
-/// beside `brain_dir`. Silently returns an empty map if missing, locked, or schema differs.
+/// Rows read from `conversation_summaries.db`; agy's summaries table holds a few hundred conversations.
+const MAX_SUMMARY_ROWS: u32 = 2000;
+
+#[derive(Default)]
+struct CachedSummaries {
+    db_path: PathBuf,
+    /// `(len, mtime)` of the database and of its `-wal` file: agy keeps the db in WAL mode, so recent writes may
+    /// only show in the WAL.
+    stamp: [(u64, Option<SystemTime>); 2],
+    summaries: HashMap<String, AgySummaryMeta>,
+}
+
+fn file_stamp(path: &Path) -> (u64, Option<SystemTime>) {
+    std::fs::metadata(path).map_or((0, None), |m| (m.len(), m.modified().ok()))
+}
+
+/// Strictly read-only loader for Antigravity's `conversation_summaries.db` located beside `brain_dir`, cached until
+/// the database or its WAL changes. Returns an empty map if it is missing, locked, or its schema differs.
 pub(super) fn load_agy_summaries(brain_dir: &Path) -> HashMap<String, AgySummaryMeta> {
+    static SUMMARY_CACHE: OnceLock<Mutex<CachedSummaries>> = OnceLock::new();
     let Some(parent) = brain_dir.parent() else {
         return HashMap::new();
     };
@@ -25,18 +42,41 @@ pub(super) fn load_agy_summaries(brain_dir: &Path) -> HashMap<String, AgySummary
     if !db_path.is_file() {
         return HashMap::new();
     }
+    let stamp = [file_stamp(&db_path), file_stamp(&parent.join("conversation_summaries.db-wal"))];
+
+    let lock = SUMMARY_CACHE.get_or_init(|| Mutex::new(CachedSummaries::default()));
+    if let Ok(guard) = lock.lock() {
+        if guard.db_path == db_path && guard.stamp == stamp {
+            return guard.summaries.clone();
+        }
+    }
+
+    let summaries = read_agy_summaries(&db_path);
+    if let Ok(mut guard) = lock.lock() {
+        guard.db_path = db_path;
+        guard.stamp = stamp;
+        guard.summaries = summaries.clone();
+    }
+    summaries
+}
+
+/// Reads the rows that carry a title, an agent name or a parent. The columns used are `NOT NULL DEFAULT ""` in
+/// agy's schema; NULLs are still tolerated.
+fn read_agy_summaries(db_path: &Path) -> HashMap<String, AgySummaryMeta> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
+    let Ok(conn) = Connection::open_with_flags(db_path, flags) else {
         return HashMap::new();
     };
     let _ = conn.busy_timeout(Duration::from_millis(200));
     let Ok(mut stmt) = conn.prepare(
-        "SELECT conversation_id, title, agent_name, parent_conversation_id FROM conversation_summaries",
+        "SELECT conversation_id, title, agent_name, parent_conversation_id FROM conversation_summaries
+         WHERE title <> '' OR agent_name <> '' OR parent_conversation_id <> ''
+         ORDER BY last_modified_time DESC LIMIT ?1",
     ) else {
         return HashMap::new();
     };
     let mut map = HashMap::new();
-    if let Ok(rows) = stmt.query_map([], |row| {
+    if let Ok(rows) = stmt.query_map([MAX_SUMMARY_ROWS], |row| {
         Ok((
             row.get::<_, Option<String>>(0)?.unwrap_or_default(),
             AgySummaryMeta {

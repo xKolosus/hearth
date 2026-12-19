@@ -305,16 +305,13 @@ impl RelayUiState {
         let lore_badge = lore.summary_badge();
         ui.set_text(ids.set_lore_status_badge, &lore_badge);
         let lore_linked = lore.claude_mcp_linked || lore.agy_mcp_linked;
-        if lore.server_online && lore_linked {
-            ui.set_color(ids.set_lore_status_badge, p.green);
-            ui.set_fill(ids.set_lore_status_badge, Some(p.green_bg));
-        } else if lore.server_online || lore_linked || lore.binary_path.is_some() {
-            ui.set_color(ids.set_lore_status_badge, p.amber);
-            ui.set_fill(ids.set_lore_status_badge, Some(p.amber_bg));
-        } else {
-            ui.set_color(ids.set_lore_status_badge, p.muted);
-            ui.set_fill(ids.set_lore_status_badge, Some(p.idle_bg));
-        }
+        let (lore_ink, lore_bg) = match (lore.is_connected(), lore_linked) {
+            (true, true) => (p.green, p.green_bg),
+            (false, false) if lore.binary_path.is_none() => (p.muted, p.idle_bg),
+            _ => (p.amber, p.amber_bg),
+        };
+        ui.set_color(ids.set_lore_status_badge, lore_ink);
+        ui.set_fill(ids.set_lore_status_badge, Some(lore_bg));
         let mut lore_parts: Vec<String> = Vec::new();
         if lore.claude_mcp_linked {
             lore_parts.push("Claude MCP".to_string());
@@ -325,25 +322,17 @@ impl RelayUiState {
         if lore.skills_installed > 0 {
             lore_parts.push(format!("{} skill(s)", lore.skills_installed));
         }
-        let addr = if lore.server_addr.is_empty() {
-            "127.0.0.1:7433"
-        } else {
-            lore.server_addr.as_str()
+        let mut lore_detail = match (lore_parts.is_empty(), &lore.binary_path) {
+            (false, _) => format!("Linked: {}", lore_parts.join(" · ")),
+            (true, Some(bin)) => format!("CLI: {}", bin.display()),
+            (true, None) => "Lore CLI & MCP not detected".to_string(),
         };
-        let srv_note = if lore.server_online {
-            format!("online ({addr})")
-        } else {
-            format!("server offline ({addr})")
-        };
-        let lore_detail = if lore_parts.is_empty() {
-            if let Some(bin) = &lore.binary_path {
-                format!("CLI: {} · {srv_note}", bin.display())
-            } else {
-                "Lore CLI & MCP not detected".to_string()
-            }
-        } else {
-            format!("Linked: {} · {srv_note}", lore_parts.join(" · "))
-        };
+        // A stdio-only Lore has no server to report; a configured one that is down is worth saying.
+        match (lore.server_online, lore.server_url_configured) {
+            (true, _) => lore_detail.push_str(&format!(" · server online ({})", lore.server_addr)),
+            (false, true) => lore_detail.push_str(&format!(" · server offline ({})", lore.server_addr)),
+            (false, false) => {}
+        }
         ui.set_text(ids.set_lore_detail_info, &lore_detail);
 
         self.refresh_hooks_diagnostics(ui, ids);

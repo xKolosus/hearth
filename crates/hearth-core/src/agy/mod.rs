@@ -11,7 +11,7 @@ pub use quota::{fetch_agy_usage, parse_agy_usage_json};
 pub use workspace::extract_user_request;
 
 use crate::db::{ns_to_system_time, system_time_to_ns, DbCachedSession, SessionSyncMeta};
-use crate::model::{Provider, SessionRecord};
+use crate::model::{truncate_clean, Provider, SessionRecord};
 use crate::repo::KnownRepo;
 use chrono::{DateTime, Utc};
 use parser::parse_agy_transcript_with_meta;
@@ -167,27 +167,20 @@ pub fn scan_agy_sessions(
     sessions
 }
 
+/// Overlays agy's own summary row: its generated title, else a subagent's agent name, and the parent link.
+/// agy names clones of the parent agent `self`, which says nothing, so those keep their transcript title.
 fn apply_summary_meta(record: &mut SessionRecord, meta: &AgySummaryMeta) {
-    let meta_title = meta.title.trim();
-    let meta_agent = meta.agent_name.trim();
     let meta_parent = meta.parent_conversation_id.trim();
-
     if record.parent_session_id.is_none() && !meta_parent.is_empty() && meta_parent != record.id {
         record.parent_session_id = Some(meta_parent.to_string());
         record.is_subagent = true;
     }
 
-    if !meta_title.is_empty() {
-        record.title = meta_title.to_string();
-    } else if !meta_agent.is_empty() {
-        let raw_or_long = record.title.is_empty()
-            || record.title == "(untitled)"
-            || record.title.starts_with("You are ")
-            || record.title.starts_with("[sub]")
-            || record.title.starts_with("Generate ")
-            || record.title.chars().count() > 60;
-        if record.is_subagent || raw_or_long {
-            record.title = meta_agent.to_string();
-        }
+    let meta_agent = meta.agent_name.trim();
+    let title = truncate_clean(&meta.title, 72);
+    if !title.is_empty() {
+        record.title = title;
+    } else if record.is_subagent && !meta_agent.is_empty() && meta_agent != "self" {
+        record.title = truncate_clean(meta_agent, 72);
     }
 }

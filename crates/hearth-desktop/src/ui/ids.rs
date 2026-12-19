@@ -26,6 +26,18 @@ pub enum SidebarGrouping {
     Inbox,
 }
 
+/// Background-task logs of the selected session. They are scanned on a worker thread (see `focus_feed.rs`), so
+/// the UI thread only reads this cache.
+#[derive(Default)]
+pub(super) struct BgTasksCache {
+    pub(super) session_id: Option<String>,
+    pub(super) tasks: Vec<hearth_core::BackgroundTaskInfo>,
+    pub(super) scanned_at: Option<std::time::Instant>,
+    pub(super) pending: bool,
+    pub(super) req_tx: Option<Sender<(hearth_core::HearthPaths, SessionRecord)>>,
+    pub(super) res_rx: Option<Receiver<(String, Vec<hearth_core::BackgroundTaskInfo>)>>,
+}
+
 #[derive(Default)]
 pub struct ChartData {
     pub repo_labels: Vec<String>,
@@ -416,6 +428,9 @@ pub struct RelayUiState {
     pub show_subagents: bool,
     pub subagents_expanded: Option<bool>,
     pub bg_tasks_expanded: Option<bool>,
+    /// The app's data paths for the background-tasks scan; `None` (tests, screenshots) scans nothing.
+    pub tasks_paths: Option<hearth_core::HearthPaths>,
+    pub(super) bg_tasks: BgTasksCache,
     pub show_archived: bool,
     pub show_other_repos: bool,
     /// Agent runs in flight, at most one per session.

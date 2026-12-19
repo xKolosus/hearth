@@ -12,7 +12,7 @@ pub use parser::parse_claude_jsonl;
 pub use quota::compute_claude_usage_buckets;
 
 use crate::db::{ns_to_system_time, system_time_to_ns, DbCachedSession, SessionSyncMeta};
-use crate::model::{Provider, SessionRecord};
+use crate::model::{truncate_clean, Provider, SessionRecord, SessionStatus};
 use crate::repo::{decode_claude_project_dir, KnownRepo};
 use chrono::{DateTime, Utc};
 use parser::parse_claude_jsonl_with_meta;
@@ -34,7 +34,13 @@ struct ClaudeStatusMeta {
     agent_name_event: Option<String>,
     #[serde(default)]
     summary_event: Option<String>,
+    /// [`TITLE_EVENTS_VERSION`] once the three title events above were recorded; rows from older builds lack them.
+    #[serde(default)]
+    title_events_v: u8,
 }
+
+/// Bump to make cold starts re-parse every Claude transcript once instead of trusting persisted rows.
+const TITLE_EVENTS_VERSION: u8 = 1;
 
 #[derive(Clone)]
 pub(super) struct CachedClaude {
@@ -74,6 +80,10 @@ pub(crate) fn seed_claude_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
         }
         let meta: ClaudeStatusMeta =
             serde_json::from_str(&entry.last_meta_json).unwrap_or_default();
+        // Rows saved before title events were tracked would pin the old title: force one full re-parse.
+        if meta.title_events_v < TITLE_EVENTS_VERSION {
+            continue;
+        }
         guard.insert(
             path.clone(),
             CachedClaude {
@@ -108,6 +118,7 @@ pub(crate) fn export_claude_sync_meta() -> HashMap<PathBuf, SessionSyncMeta> {
                 custom_title_event: hit.custom_title_event.clone(),
                 agent_name_event: hit.agent_name_event.clone(),
                 summary_event: hit.summary_event.clone(),
+                title_events_v: TITLE_EVENTS_VERSION,
             };
             (
                 path.clone(),
@@ -132,8 +143,8 @@ pub fn scan_claude_sessions(
     let Ok(project_dirs) = std::fs::read_dir(projects_dir) else {
         return Vec::new();
     };
-    let mut primary: Vec<(SystemTime, u64, String, PathBuf, Option<PathBuf>)> = Vec::new();
-    let mut subagents: Vec<(SystemTime, u64, String, PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut primary: Vec<Candidate> = Vec::new();
+    let mut subagents: Vec<Candidate> = Vec::new();
     for entry in project_dirs.flatten() {
         if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
             continue;
@@ -150,47 +161,127 @@ pub fn scan_claude_sessions(
             continue;
         };
         for f in files.flatten() {
-            if !f.file_type().is_ok_and(|ft| ft.is_file()) {
-                continue;
-            }
-            let path = f.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
+            let Ok(ft) = f.file_type() else {
                 continue;
             };
-            let meta = f.metadata().ok();
-            let file_len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-            let mtime = meta
-                .as_ref()
-                .and_then(|m| m.modified().ok())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            if stem.starts_with("agent-") {
-                subagents.push((mtime, file_len, stem, path, fallback_cwd.clone()));
+            // Current layout: `<session-id>/subagents/agent-<id>.jsonl` beside the parent's transcript.
+            if ft.is_dir() {
+                let Some(parent_id) = f.file_name().to_str().filter(|n| is_uuid_like(n)).map(str::to_string)
+                else {
+                    continue;
+                };
+                let Ok(sub_files) = std::fs::read_dir(f.path().join("subagents")) else {
+                    continue;
+                };
+                for sf in sub_files.flatten() {
+                    if let Some(c) = jsonl_candidate(&sf, &fallback_cwd, Some(&parent_id)) {
+                        if c.stem.starts_with("agent-") {
+                            subagents.push(c);
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some(c) = jsonl_candidate(&f, &fallback_cwd, None) else {
+                continue;
+            };
+            // Older layout: `agent-*.jsonl` directly in the project folder.
+            if c.stem.starts_with("agent-") {
+                subagents.push(c);
             } else {
-                primary.push((mtime, file_len, stem, path, fallback_cwd.clone()));
+                primary.push(c);
             }
         }
     }
-    primary.sort_by(|a, b| b.0.cmp(&a.0));
+    primary.sort_by(|a, b| b.mtime.cmp(&a.mtime));
     primary.truncate(120);
-    subagents.sort_by(|a, b| b.0.cmp(&a.0));
+    subagents.sort_by(|a, b| b.mtime.cmp(&a.mtime));
     subagents.truncate(40);
 
     let mut sessions = Vec::new();
-    for (mtime, file_len, stem, path, fallback_cwd) in primary.into_iter().chain(subagents) {
-        if let Some(rec) = parse_claude_jsonl_with_meta(
-            &stem,
-            &path,
-            Some((file_len, mtime)),
-            fallback_cwd.as_deref(),
+    for c in primary.into_iter().chain(subagents) {
+        let Some(mut rec) = parse_claude_jsonl_with_meta(
+            &c.stem,
+            &c.path,
+            Some((c.len, c.mtime)),
+            c.fallback_cwd.as_deref(),
             known_repos,
             now,
-        ) {
-            sessions.push(rec);
+        ) else {
+            continue;
+        };
+        if c.parent_id.is_some() {
+            rec.parent_session_id = c.parent_id;
+            apply_subagent_meta(&mut rec, &c.path);
         }
+        sessions.push(rec);
     }
     sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     sessions
+}
+
+/// A transcript found by [`scan_claude_sessions`]; `parent_id` is set for the current subagent layout.
+struct Candidate {
+    mtime: SystemTime,
+    len: u64,
+    stem: String,
+    path: PathBuf,
+    fallback_cwd: Option<PathBuf>,
+    parent_id: Option<String>,
+}
+
+fn jsonl_candidate(
+    entry: &std::fs::DirEntry,
+    fallback_cwd: &Option<PathBuf>,
+    parent_id: Option<&str>,
+) -> Option<Candidate> {
+    if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
+        return None;
+    }
+    let path = entry.path();
+    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?.to_string();
+    let meta = entry.metadata().ok();
+    Some(Candidate {
+        mtime: meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(std::time::UNIX_EPOCH),
+        len: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+        stem,
+        path,
+        fallback_cwd: fallback_cwd.clone(),
+        parent_id: parent_id.map(str::to_string),
+    })
+}
+
+/// `8-4-4-4-12` hex, the shape of Claude Code session ids.
+fn is_uuid_like(name: &str) -> bool {
+    name.len() == 36
+        && name.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// Applies the sibling `agent-<id>.meta.json` Claude Code writes for a subagent: its `description` becomes the
+/// title, and `finished: true` means it is done whatever the transcript's age suggests.
+fn apply_subagent_meta(rec: &mut SessionRecord, transcript: &Path) {
+    let Ok(raw) = std::fs::read_to_string(transcript.with_extension("meta.json")) else {
+        return;
+    };
+    let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    if let Some(desc) = meta.get("description").and_then(|d| d.as_str()) {
+        let title = truncate_clean(desc, 72);
+        if !title.is_empty() {
+            rec.title = title;
+        }
+    }
+    if meta.get("finished").and_then(|f| f.as_bool()) == Some(true) {
+        rec.status = SessionStatus::Idle;
+    }
 }

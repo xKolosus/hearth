@@ -37,6 +37,7 @@ impl RelayUiState {
         s: &SessionRecord,
         include_provider: bool,
         include_subagent_gate: bool,
+        include_repo: bool,
     ) -> bool {
         if include_subagent_gate && !self.show_subagents && s.is_subagent {
             return false;
@@ -57,10 +58,11 @@ impl RelayUiState {
                 return false;
             }
         }
-        let repo_ok = self
-            .selected_repo
-            .as_deref()
-            .is_none_or(|r| s.repo.eq_ignore_ascii_case(r));
+        let repo_ok = !include_repo
+            || self
+                .selected_repo
+                .as_deref()
+                .is_none_or(|r| s.repo.eq_ignore_ascii_case(r));
         if !repo_ok {
             return false;
         }
@@ -86,7 +88,7 @@ impl RelayUiState {
     }
 
     pub(super) fn matches_session_filters(&self, s: &SessionRecord, include_provider: bool) -> bool {
-        self.matches_session_filters_inner(s, include_provider, true)
+        self.matches_session_filters_inner(s, include_provider, true, true)
     }
 
     pub fn filtered_sessions(&self) -> Vec<&SessionRecord> {
@@ -308,6 +310,12 @@ impl RelayUiState {
     }
 
     pub fn select_session(&mut self, ui: &mut Ui, ids: &mut Ids, session_id: String) {
+        // Selecting a session reopens its repo group if the user had collapsed it, or the row would stay hidden.
+        if let Some(repo) = self.snapshot.find_session(&session_id).map(|s| s.repo.clone()) {
+            if self.collapsed_repos.remove(&repo) {
+                self.threads_sig = 0;
+            }
+        }
         if self.view != ViewMode::Focus {
             self.open_session_in_focus(ui, ids, session_id);
             return;

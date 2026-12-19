@@ -442,8 +442,8 @@ impl HearthApp {
             &instruction
         };
         let mut prompt = build_handoff_prompt(&sel, note);
-        let lore_status = hearth_core::probe_lore_status();
-        if let Some(hint) = hearth_core::lore_handoff_hint(&sel.repo, &lore_status) {
+        // The cached probe: probing here would block the click on a TCP connect.
+        if let Some(hint) = hearth_core::lore_handoff_hint(&sel.repo, &self.state.diagnostics.lore_status) {
             prompt.push_str("\n\n");
             prompt.push_str(&hint);
         }

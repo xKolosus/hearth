@@ -61,37 +61,13 @@ impl RelayUiState {
         }
     }
 
-    fn matches_sidebar_no_repo(&self, s: &SessionRecord, now: DateTime<Utc>, query: &str) -> bool {
-        if !self.show_subagents && s.is_subagent {
-            return false;
-        }
-        if !self.show_archived && (s.archived || (!s.pinned && s.is_archived_or_old(now))) {
-            return false;
-        }
-        let prov_ok = match self.provider_filter {
-            ProviderFilter::Both => true,
-            ProviderFilter::Google => s.provider == Provider::Google,
-            ProviderFilter::Anthropic => s.provider == Provider::Anthropic,
-            ProviderFilter::Other => !s.provider.is_subscription(),
-        };
-        if !prov_ok || (self.active_only && !s.status.is_active()) {
-            return false;
-        }
-        if !query.is_empty() {
-            let hay_match = s.repo.to_ascii_lowercase().contains(query)
-                || s.title.to_ascii_lowercase().contains(query)
-                || s.model.to_ascii_lowercase().contains(query)
-                || s.last_message.to_ascii_lowercase().contains(query)
-                || s.id.to_ascii_lowercase().contains(query)
-                || s.notes.to_ascii_lowercase().contains(query)
-                || s.branch
-                    .as_deref()
-                    .is_some_and(|b| b.to_ascii_lowercase().contains(query));
-            if !hay_match {
-                return false;
-            }
-        }
-        true
+    /// Sessions the by-repo tree lists: every filter but the repo filter, so other repos stay one click away.
+    fn repo_tree_sessions(&self) -> Vec<&SessionRecord> {
+        self.snapshot
+            .all_sessions
+            .iter()
+            .filter(|s| self.matches_session_filters_inner(s, true, true, false))
+            .collect()
     }
 
     fn collect_repo_groups<'a>(
@@ -152,13 +128,7 @@ impl RelayUiState {
         {
             return true;
         }
-        let now = Utc::now();
-        let sidebar_sessions: Vec<&SessionRecord> = self
-            .snapshot
-            .all_sessions
-            .iter()
-            .filter(|s| self.matches_sidebar_no_repo(s, now, &query))
-            .collect();
+        let sidebar_sessions = self.repo_tree_sessions();
         let (primary_order, _, groups) =
             self.collect_repo_groups(&sidebar_sessions, !self.active_only);
         groups
@@ -175,12 +145,7 @@ impl RelayUiState {
 
         let filtered = self.filtered_sessions();
         let sidebar_sessions: Vec<&SessionRecord> = match self.sidebar_grouping {
-            SidebarGrouping::ByRepo => self
-                .snapshot
-                .all_sessions
-                .iter()
-                .filter(|s| self.matches_sidebar_no_repo(s, now, &query))
-                .collect(),
+            SidebarGrouping::ByRepo => self.repo_tree_sessions(),
             SidebarGrouping::Inbox => filtered.clone(),
         };
         let hidden_subs = if self.show_subagents {
@@ -189,7 +154,7 @@ impl RelayUiState {
             self.snapshot
                 .all_sessions
                 .iter()
-                .filter(|s| s.is_subagent && self.matches_session_filters_inner(s, true, false))
+                .filter(|s| s.is_subagent && self.matches_session_filters_inner(s, true, false, true))
                 .count()
         };
 

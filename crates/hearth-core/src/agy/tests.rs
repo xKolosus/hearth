@@ -123,36 +123,46 @@ fn overlays_conversation_summaries_titles_agent_name_and_parent_id() {
     )
     .unwrap();
 
-    // 3. Create synthetic conversation_summaries.db beside brain_dir
+    // 3. A `self` clone subagent: agy's agent name says nothing, so it keeps its transcript title.
+    let self_logs = brain.join("conv-self-003").join(".system_generated").join("logs");
+    std::fs::create_dir_all(&self_logs).unwrap();
+    std::fs::write(
+        self_logs.join("transcript.jsonl"),
+        concat!(
+            r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:02:00Z","content":"<USER_REQUEST>\nCheck the tray icon\n</USER_REQUEST>"}"#,
+            "\n",
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:02:04Z","model":"gemini-4-neon","content":"Checked."}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    // 4. conversation_summaries.db beside brain_dir, with agy's real table definition.
     let db_path = root.join("conversation_summaries.db");
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     conn.execute_batch(
-        "CREATE TABLE conversation_summaries (
-            conversation_id TEXT PRIMARY KEY,
-            title TEXT,
-            agent_name TEXT,
-            parent_conversation_id TEXT
-        );",
+        r#"CREATE TABLE `conversation_summaries` (`conversation_id` text,`title` text NOT NULL DEFAULT "",`preview` text NOT NULL DEFAULT "",`step_count` integer NOT NULL DEFAULT 0,`last_modified_time` datetime NOT NULL,`workspace_uris` text NOT NULL,`status` text NOT NULL DEFAULT "",`source` text NOT NULL DEFAULT "",`project_id` text NOT NULL DEFAULT "",`agent_name` text NOT NULL DEFAULT "",`parent_conversation_id` text NOT NULL DEFAULT "",`nesting_depth` integer NOT NULL DEFAULT 0,`battle_id` text NOT NULL DEFAULT "",`winning_conversation_id` text NOT NULL DEFAULT "",`not_fully_idle` numeric NOT NULL DEFAULT false,`killed` numeric NOT NULL DEFAULT false,`last_user_input_time` datetime NOT NULL,`last_user_input_step_index` integer NOT NULL DEFAULT -1,`app_data_dir` text NOT NULL DEFAULT "",`raw_summary` blob,`group_id` text NOT NULL DEFAULT "",PRIMARY KEY (`conversation_id`));"#,
     )
     .unwrap();
-    conn.execute(
-        "INSERT INTO conversation_summaries (conversation_id, title, agent_name, parent_conversation_id)
-         VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params!["conv-main-001", "Refactor World Generator", "", ""],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO conversation_summaries (conversation_id, title, agent_name, parent_conversation_id)
-         VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params!["conv-sub-002", "", "Core Multi-Provider Engineer", "conv-main-001"],
-    )
-    .unwrap();
+    let insert = |id: &str, title: &str, agent: &str, parent: &str| {
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, title, agent_name, parent_conversation_id,
+                 last_modified_time, workspace_uris, last_user_input_time, nesting_depth)
+             VALUES (?1, ?2, ?3, ?4, '2026-12-12 10:00:00+00:00', '[]', '0001-01-01 00:00:00+00:00', ?5)",
+            rusqlite::params![id, title, agent, parent, i32::from(!parent.is_empty())],
+        )
+        .unwrap();
+    };
+    insert("conv-main-001", "Refactor World\n  Generator", "", "");
+    insert("conv-sub-002", "", "Core Multi-Provider Engineer", "conv-main-001");
+    insert("conv-self-003", "", "self", "conv-main-001");
     drop(conn);
 
     let sessions = scan_agy_sessions(&brain, &[], Utc::now());
-    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions.len(), 3);
 
     let main = sessions.iter().find(|s| s.id == "conv-main-001").unwrap();
+    // Multi-line titles are flattened.
     assert_eq!(main.title, "Refactor World Generator");
     assert!(!main.is_subagent);
     assert_eq!(main.parent_session_id, None);
@@ -161,6 +171,11 @@ fn overlays_conversation_summaries_titles_agent_name_and_parent_id() {
     assert_eq!(sub.title, "Core Multi-Provider Engineer");
     assert!(sub.is_subagent);
     assert_eq!(sub.parent_session_id.as_deref(), Some("conv-main-001"));
+
+    let clone = sessions.iter().find(|s| s.id == "conv-self-003").unwrap();
+    assert!(clone.is_subagent);
+    assert_eq!(clone.parent_session_id.as_deref(), Some("conv-main-001"));
+    assert_ne!(clone.title, "self");
 
     // Cache-hit scan should still reflect overlay cleanly
     let cached = scan_agy_sessions(&brain, &[], Utc::now());

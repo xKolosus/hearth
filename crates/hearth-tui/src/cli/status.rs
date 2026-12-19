@@ -291,6 +291,7 @@ pub(super) fn cmd_doctor(
                 "connected": diag.lore_status.is_connected(),
                 "server_online": diag.lore_status.server_online,
                 "server_addr": diag.lore_status.server_addr,
+                "server_url_configured": diag.lore_status.server_url_configured,
                 "badge": diag.lore_status.summary_badge(),
                 "binary_path": diag.lore_status.binary_path.as_ref().map(|p| p.display().to_string()),
                 "config_dir": diag.lore_status.config_dir.as_ref().map(|p| p.display().to_string()),
@@ -380,12 +381,10 @@ pub(super) fn cmd_doctor(
     writeln!(
         out,
         "  [{}] lore bridge    : {}",
-        if lore.server_online {
-            "OK  "
-        } else if lore.is_connected() {
-            "WARN"
-        } else {
-            "INFO"
+        match (lore.is_connected(), lore.server_down()) {
+            (true, _) => "OK  ",
+            (false, true) => "WARN",
+            (false, false) => "INFO",
         },
         lore_parts.join(" · ")
     )

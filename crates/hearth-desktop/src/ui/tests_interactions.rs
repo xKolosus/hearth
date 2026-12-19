@@ -148,6 +148,13 @@ fn by_repo_keeps_other_repos_visible_collapse_works_and_clicking_session_focuses
     state.toggle_repo_collapsed(&mut ui, &mut ids, "parrots");
     assert!(!state.collapsed_repos.contains("parrots"));
     assert!(ids.thread_rows.iter().any(|(_, _, id)| id == "agy-parrots-0001"));
+
+    // Selecting a session in a collapsed repo reopens that repo so its row shows.
+    state.toggle_repo_collapsed(&mut ui, &mut ids, "parrots");
+    assert!(!ids.thread_rows.iter().any(|(_, _, id)| id == "agy-parrots-0001"));
+    state.select_session(&mut ui, &mut ids, "agy-parrots-0001".into());
+    assert!(!state.collapsed_repos.contains("parrots"));
+    assert!(ids.thread_rows.iter().any(|(_, _, id)| id == "agy-parrots-0001"));
 }
 
 #[test]
@@ -626,4 +633,47 @@ fn scrolling_heavy_chat_feed_stays_submillisecond_per_frame() {
         elapsed_ms < 80.0,
         "60 scroll+layout frames should complete well under 80 ms, took {elapsed_ms:.2} ms"
     );
+}
+
+#[test]
+fn background_tasks_are_scanned_off_thread_and_only_from_the_app_paths() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    // Without app paths (every other UI test) nothing is scanned, so no test reads the real home folder.
+    state.refresh_inspector(&mut ui, &mut ids);
+    assert!(!state.bg_tasks.pending);
+    assert!(!ui.nodes[ids.bg_tasks_section].visible);
+
+    let root = std::env::temp_dir().join(format!("hearth-bg-tasks-{}", std::process::id()));
+    let tasks_dir = root
+        .join("brain")
+        .join("agy-parrots-0001")
+        .join(".system_generated")
+        .join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    std::fs::write(tasks_dir.join("cargo_build.log"), "Compiling hearth\nFinished dev\n").unwrap();
+    state.tasks_paths = Some(hearth_core::HearthPaths {
+        agy_brain_dir: root.join("brain"),
+        claude_projects_dir: root.join("claude"),
+        hearth_state_dir: root.join("state"),
+        code_roots: Vec::new(),
+    });
+    state.refresh_inspector(&mut ui, &mut ids);
+    assert!(state.bg_tasks.pending);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !state.drain_bg_tasks(&mut ui, &mut ids) {
+        assert!(std::time::Instant::now() < deadline, "the scan never arrived");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert!(!state.bg_tasks.pending);
+    assert!(ui.nodes[ids.bg_tasks_section].visible);
+    let header = ui.nodes[ids.bg_tasks_header_label].text().to_string();
+    assert!(header.contains("1 active · 1 total"), "{header}");
+    // Expanded while a task is active, and collapses on click.
+    assert!(ui.nodes[ids.bg_tasks_list].visible);
+    assert_eq!(ids.bg_task_open_buttons.len(), 1);
+    state.toggle_bg_tasks_expanded(&mut ui, &mut ids);
+    assert_eq!(state.bg_tasks_expanded, Some(false));
+    assert!(!ui.nodes[ids.bg_tasks_list].visible);
 }

@@ -492,6 +492,8 @@ fn build_with_config_inner(
         show_subagents: false,
         subagents_expanded: None,
         bg_tasks_expanded: None,
+        tasks_paths: None,
+        bg_tasks: ids::BgTasksCache::default(),
         show_archived: false,
         show_other_repos: false,
         runs: Runs::default(),

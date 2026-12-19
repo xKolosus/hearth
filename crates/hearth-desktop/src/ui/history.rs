@@ -10,6 +10,7 @@ impl RelayUiState {
         self.has_pending_thumbnails()
             || self.has_pending_history()
             || self.lightbox.borrow().loading
+            || self.bg_tasks.pending
             || !self.runs.is_empty()
     }
 

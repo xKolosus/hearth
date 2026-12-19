@@ -47,7 +47,7 @@ impl RelayUiState {
                 .filter(|s| {
                     s.provider == Provider::Google
                         && s.is_subagent
-                        && self.matches_session_filters_inner(s, false, false)
+                        && self.matches_session_filters_inner(s, false, false, true)
                 })
                 .count()
         };
@@ -60,7 +60,7 @@ impl RelayUiState {
                 .filter(|s| {
                     s.provider == Provider::Anthropic
                         && s.is_subagent
-                        && self.matches_session_filters_inner(s, false, false)
+                        && self.matches_session_filters_inner(s, false, false, true)
                 })
                 .count()
         };
@@ -73,7 +73,7 @@ impl RelayUiState {
                 .filter(|s| {
                     !s.provider.is_subscription()
                         && s.is_subagent
-                        && self.matches_session_filters_inner(s, false, false)
+                        && self.matches_session_filters_inner(s, false, false, true)
                 })
                 .count()
         };

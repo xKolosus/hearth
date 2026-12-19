@@ -18,14 +18,14 @@ use crate::serve_follow::ServeEvent;
 use crate::ui::{Ids, RelayUiState, ViewMode};
 use hearth_core::keymap;
 use hearth_core::{
-    build_snapshot, fetch_agy_usage, probe_diagnostics, register_hearth_mcp_in_agy, HearthConfig,
-    HearthDb, HearthPaths, Ledger, Provider, QuotaBucket, RunChoice, SystemDiagnostics,
-    WorkspaceSnapshot,
+    build_snapshot, fetch_agy_usage, probe_diagnostics, probe_lore_status, register_hearth_mcp_in_agy,
+    HearthConfig, HearthDb, HearthPaths, Ledger, LoreStatus, Provider, QuotaBucket, RunChoice,
+    SystemDiagnostics, WorkspaceSnapshot,
 };
 use hyperpane::platform::Ctx;
 use hyperpane::widgets::Ui;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
 
@@ -69,6 +69,11 @@ pub(crate) struct HearthApp {
     pub(crate) mcp_rx: Receiver<Result<String, String>>,
     pub(crate) mcp_in_flight: bool,
 
+    /// Lore's reachability, re-probed off the UI thread at startup and whenever Settings opens.
+    pub(crate) lore_tx: Sender<LoreStatus>,
+    pub(crate) lore_rx: Receiver<LoreStatus>,
+    pub(crate) lore_in_flight: bool,
+
     pub(crate) picker_rx: Option<Receiver<Vec<std::path::PathBuf>>>,
 
     /// Model, effort and plan mode beside the composer, and where each send's choice comes from.
@@ -93,7 +98,7 @@ impl HearthApp {
         config: HearthConfig,
         db: Option<HearthDb>,
         ids: Ids,
-        state: RelayUiState,
+        mut state: RelayUiState,
         serve_rx: Receiver<ServeEvent>,
         snapshot_tx: Sender<WorkspaceSnapshot>,
         snapshot_rx: Receiver<WorkspaceSnapshot>,
@@ -105,6 +110,8 @@ impl HearthApp {
         mcp_tx: Sender<Result<String, String>>,
         mcp_rx: Receiver<Result<String, String>>,
     ) -> Self {
+        state.tasks_paths = Some(paths.clone());
+        let (lore_tx, lore_rx) = mpsc::channel();
         let ledger = Ledger::new(paths.clone());
         let fallback_poll_ticks = config.poll_interval_secs.clamp(5, 60) as u32;
         let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
@@ -139,6 +146,9 @@ impl HearthApp {
             mcp_tx,
             mcp_rx,
             mcp_in_flight: false,
+            lore_tx,
+            lore_rx,
+            lore_in_flight: false,
             picker_rx: None,
             run_picker,
             run_choices: RunChoices::default(),
@@ -244,6 +254,29 @@ impl HearthApp {
         }
     }
 
+    /// Opens Settings, probing diagnostics the first time and re-probing Lore after that, so its badge is current.
+    pub(crate) fn open_settings(&mut self, ui: &mut Ui) {
+        self.state.switch_view(ui, &mut self.ids, ViewMode::Settings);
+        if self.state.diagnostics_loaded {
+            self.spawn_lore_probe();
+        } else {
+            let cfg = self.config.clone();
+            self.spawn_diagnostics_probe(ui, cfg, false);
+        }
+    }
+
+    /// Probes Lore (a TCP connect and maybe a DNS lookup) on a worker thread; `drain_background` applies it.
+    pub(crate) fn spawn_lore_probe(&mut self) {
+        if self.lore_in_flight {
+            return;
+        }
+        self.lore_in_flight = true;
+        let tx = self.lore_tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(probe_lore_status());
+        });
+    }
+
     pub(crate) fn spawn_diagnostics_probe(&mut self, ui: &mut Ui, cfg: HearthConfig, announce: bool) {
         if self.diag_in_flight {
             return;
@@ -319,6 +352,7 @@ impl HearthApp {
         match new_cfg.save(&self.base_paths) {
             Ok(saved_path) => {
                 self.paths = new_cfg.apply_to_paths(&self.base_paths);
+                self.state.tasks_paths = Some(self.paths.clone());
                 self.ledger = Ledger::new(self.paths.clone());
                 self.db = HearthDb::open(&self.paths).ok();
                 self.fallback_poll_ticks = new_cfg.poll_interval_secs.clamp(5, 60) as u32;
@@ -598,6 +632,15 @@ impl HearthApp {
             }
         }
 
+        if let Some(lore) = self.lore_rx.try_iter().last() {
+            self.lore_in_flight = false;
+            self.state.diagnostics.lore_status = lore;
+            if self.state.view == ViewMode::Settings {
+                self.state.refresh_settings_diagnostics(ui, &self.ids);
+                ui.damage_all();
+            }
+        }
+
         let mut re_probe_after_mcp = false;
         while let Ok(res) = self.mcp_rx.try_recv() {
             self.mcp_in_flight = false;
@@ -644,6 +687,7 @@ impl HearthApp {
         self.drain_picker(ui);
         self.state.drain_thumbnails(ui, &self.ids);
         self.state.drain_history(ui, &mut self.ids);
+        self.state.drain_bg_tasks(ui, &mut self.ids);
         self.state.drain_lightbox(ui, &self.ids);
     }
 }

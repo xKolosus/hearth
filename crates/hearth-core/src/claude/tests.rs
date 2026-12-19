@@ -168,3 +168,107 @@ fn title_event_priority_custom_over_agent_over_summary_over_prompt() {
     let r4_upd = parse_claude_jsonl("t-4", &p4, None, &[], now).unwrap();
     assert_eq!(r4_upd.title, "Updated Custom Title");
 }
+
+#[test]
+fn cold_start_reparses_rows_saved_before_title_events_were_tracked() {
+    use crate::db::{system_time_to_ns, DbCachedSession};
+    let tmp = TempDir::new().unwrap();
+    let now = Utc::now();
+    let content = concat!(
+        r#"{"type":"user","sessionId":"seed-1","timestamp":"2026-12-12T10:00:00Z","message":{"role":"user","content":"First user prompt"}}"#,
+        "\n",
+        r#"{"type":"custom-title","customTitle":"Named By User"}"#,
+        "\n"
+    );
+    let old_row = tmp.path().join("seed-old.jsonl");
+    let new_row = tmp.path().join("seed-new.jsonl");
+    std::fs::write(&old_row, content).unwrap();
+    std::fs::write(&new_row, content).unwrap();
+
+    // A row as an older build persisted it: the prompt as title, no title events, no version.
+    let row = |path: &std::path::Path, meta_json: &str| {
+        let mut record = parse_claude_jsonl("seed-1", path, None, &[], now).unwrap();
+        record.title = "First user prompt".into();
+        claude_cache().lock().unwrap().remove(path);
+        let fs_meta = std::fs::metadata(path).unwrap();
+        let entry = DbCachedSession {
+            source_path: path.to_path_buf(),
+            file_len: fs_meta.len(),
+            mtime_ns: system_time_to_ns(fs_meta.modified().unwrap()),
+            record,
+            last_meta_json: meta_json.to_string(),
+        };
+        (path.to_path_buf(), entry)
+    };
+    let legacy = r#"{"last_entry_type":"user","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null}"#;
+    let current = r#"{"last_entry_type":"user","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null,"title_events_v":1}"#;
+    let entries: HashMap<_, _> = [row(&old_row, legacy), row(&new_row, current)].into_iter().collect();
+    seed_claude_cache(&entries);
+
+    {
+        let cache = claude_cache().lock().unwrap();
+        assert!(!cache.contains_key(&old_row), "a legacy row must not be trusted");
+        assert!(cache.contains_key(&new_row));
+    }
+    let reparsed = parse_claude_jsonl("seed-1", &old_row, None, &[], now).unwrap();
+    assert_eq!(reparsed.title, "Named By User");
+    // A current row is trusted as saved (zero reads), so its stored title stands.
+    let trusted = parse_claude_jsonl("seed-1", &new_row, None, &[], now).unwrap();
+    assert_eq!(trusted.title, "First user prompt");
+
+    // What is exported for the next cold start carries the version.
+    let exported = export_claude_sync_meta();
+    assert!(exported[&old_row].last_meta_json.contains("\"title_events_v\":1"));
+}
+
+#[test]
+fn finds_subagents_in_the_session_folder_layout() {
+    let tmp = TempDir::new().unwrap();
+    let now = Utc::now();
+    let parent_id = "39ed8f4d-6f11-4417-bf89-b6d959225055";
+    let proj = tmp.path().join("D--code-hearth");
+    let sub_dir = proj.join(parent_id).join("subagents");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    std::fs::write(
+        proj.join(format!("{parent_id}.jsonl")),
+        format!(
+            r#"{{"type":"user","sessionId":"{parent_id}","timestamp":"2026-12-12T10:00:00Z","message":{{"role":"user","content":"Parent prompt"}}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        sub_dir.join("agent-a0001.jsonl"),
+        format!(
+            r#"{{"type":"user","isSidechain":true,"agentId":"a0001","sessionId":"{parent_id}","timestamp":"{}","message":{{"role":"user","content":"You are fixing review findings"}}}}"#,
+            now.to_rfc3339()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        sub_dir.join("agent-a0001.meta.json"),
+        r#"{"agentType":"general-purpose","description":"Review fixes   C7\nC8","toolUseId":"toolu_x","spawnDepth":1,"model":"opus","finished":true}"#,
+    )
+    .unwrap();
+    std::fs::write(sub_dir.join("agent-a0001.prefix.json"), "{}").unwrap();
+    // A folder that is not a session id is not searched.
+    std::fs::create_dir_all(proj.join("memory").join("subagents")).unwrap();
+    std::fs::write(
+        proj.join("memory").join("subagents").join("agent-zzz.jsonl"),
+        r#"{"type":"user","sessionId":"x","timestamp":"2026-12-12T10:00:00Z","message":{"role":"user","content":"no"}}"#,
+    )
+    .unwrap();
+
+    let sessions = scan_claude_sessions(tmp.path(), &[], now);
+    assert_eq!(sessions.len(), 2, "{:?}", sessions.iter().map(|s| &s.id).collect::<Vec<_>>());
+    let parent = sessions.iter().find(|s| s.id == parent_id).unwrap();
+    assert!(!parent.is_subagent);
+    assert_eq!(parent.parent_session_id, None);
+
+    let sub = sessions.iter().find(|s| s.id == "agent-a0001").unwrap();
+    assert!(sub.is_subagent);
+    assert_eq!(sub.parent_session_id.as_deref(), Some(parent_id));
+    assert_eq!(sub.title, "Review fixes C7 C8");
+    // Its last line is a fresh user turn, which reads as live, but meta.json says it finished.
+    assert_eq!(sub.status, SessionStatus::Idle);
+    assert_eq!(sub.repo, parent.repo);
+}

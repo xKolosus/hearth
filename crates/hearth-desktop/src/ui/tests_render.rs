@@ -544,8 +544,6 @@ fn settings_view_builds_and_renders_offscreen() {
             binary_path: Some(PathBuf::from("lore.exe")),
             claude_mcp_linked: true,
             skills_installed: 3,
-            server_online: true,
-            server_addr: "127.0.0.1:7433".into(),
             ..hearth_core::LoreStatus::default()
         },
         wezterm_found: true,
@@ -570,7 +568,7 @@ fn settings_view_builds_and_renders_offscreen() {
     assert_eq!(ui.nodes[ids.set_a_status_badge].text(), "CONNECTED");
     assert_eq!(ui.nodes[ids.set_wezterm_badge].text(), "FOUND");
     assert_eq!(ui.nodes[ids.set_opencode_status_badge].text(), "FOUND");
-    assert_eq!(ui.nodes[ids.set_lore_status_badge].text(), "LORE: ONLINE");
+    assert_eq!(ui.nodes[ids.set_lore_status_badge].text(), "LORE: LINKED");
     assert!(ui.nodes[ids.set_lore_detail_info].text().contains("Claude MCP"));
     assert!(ui.nodes[ids.set_lore_detail_info].text().contains("3 skill(s)"));
     let hooks_badge = ui.nodes[ids.set_hooks_status_badge].text();

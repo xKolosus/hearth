@@ -186,18 +186,15 @@ impl HearthApp {
     /// Triggered by clicking `+` on any repo group in the collapsible sidebar tree:
     /// selects the repo, opens a fresh draft canvas in Workspace, and pops the 7-provider picker.
     pub(crate) fn handle_quick_new_in_repo(&mut self, ui: &mut Ui, repo_name: String) {
-        self.state.selected_repo = Some(repo_name.clone());
-        self.state.collapsed_repos.remove(&repo_name);
-        self.state.expanded_repos.insert(repo_name.clone());
         self.state.selected_session_id = None;
-        self.state.threads_sig = 0;
+        self.state
+            .set_repo_filter(ui, &mut self.ids, Some(repo_name.clone()));
         if self.state.view != ViewMode::Focus {
             self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
         }
         self.state.provider_picker_open = true;
         self.state.refresh_provider_picker(ui, &mut self.ids);
         self.state.sync_draft_provider_ui(ui, &self.ids);
-        self.state.refresh_sidebar_threads(ui, &mut self.ids);
         self.state.refresh_inspector(ui, &mut self.ids);
         self.state.refresh_aux_pane(ui, &mut self.ids);
         self.run_picker.forget();

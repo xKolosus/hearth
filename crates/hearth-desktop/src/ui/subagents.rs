@@ -4,7 +4,7 @@
 
 use super::{
     draw_provider_logo, format_ago, format_tokens, ghost_btn, provider_colors, truncate_clean,
-    Align, Canvas, Color, DateTime, Ellipsis, Ids, Label, Len, Palette, Rc, Rect,
+    Align, Canvas, Color, DateTime, Ellipsis, Id, Ids, Label, Len, Palette, Rc, Rect,
     SessionRecord, SessionStatus, Style, Ui, Utc, RADII,
 };
 #[cfg(test)]

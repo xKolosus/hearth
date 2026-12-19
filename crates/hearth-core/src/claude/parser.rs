@@ -496,9 +496,16 @@ pub(super) fn parse_claude_jsonl_with_meta(
         .filter(|r| !r.is_empty() && r != "unassigned")
         .unwrap_or_else(|| resolve_repo_name(st.cwd.as_deref(), Some(&hint_buf), known_repos));
 
+    // A subagent's lines carry its parent's `sessionId`: keep the file's own id and link the parent.
     let is_subagent = fallback_id.starts_with("agent-");
+    let (id, parent_session_id) = if is_subagent {
+        let parent = Some(st.session_id).filter(|sid| !sid.is_empty() && sid != fallback_id);
+        (fallback_id.to_string(), parent)
+    } else {
+        (st.session_id, None)
+    };
     let record = SessionRecord {
-        id: st.session_id,
+        id,
         provider: Provider::Anthropic,
         model: st.model,
         title,
@@ -522,7 +529,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
         archived: false,
         pinned: false,
         notes: String::new(),
-        parent_session_id: None,
+        parent_session_id,
         custom_title: None,
     };
 
