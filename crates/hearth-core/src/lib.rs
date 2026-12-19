@@ -19,6 +19,7 @@ pub mod anvil;
 pub mod claude;
 pub mod config;
 pub mod db;
+pub mod delegation;
 pub mod desktop_request;
 pub mod engine;
 pub mod gallery;
