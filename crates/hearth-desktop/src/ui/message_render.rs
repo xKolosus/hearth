@@ -41,19 +41,46 @@ pub(super) fn summarize_tool_group(items: &[FeedItem<'_>]) -> String {
         }
         *counts.entry(name).or_insert(0) += 1;
     }
-    let parts: Vec<String> = order
-        .into_iter()
-        .take(4)
+    let mut parts: Vec<String> = order
+        .iter()
+        .take(6)
         .map(|name| {
-            let n = counts[&name];
+            let n = counts[name];
             if n > 1 {
                 format!("{name} ×{n}")
             } else {
-                name
+                name.clone()
             }
         })
         .collect();
+    if order.len() > 6 {
+        parts.push(format!("+{} more", order.len() - 6));
+    }
     format!("{} tools · {}", items.len(), parts.join(", "))
+}
+
+/// Extracts up to `limit` most recent tool entries that carry a concrete target/detail,
+/// returned in chronological order. Single-item groups return empty because the header
+/// already displays the target.
+pub(super) fn tool_group_recent_details(group: &[FeedItem<'_>], limit: usize) -> Vec<String> {
+    if group.len() <= 1 || limit == 0 {
+        return Vec::new();
+    }
+    let mut details: Vec<String> = group
+        .iter()
+        .rev()
+        .filter_map(|item| {
+            let detail = clean_tool_detail(item.text, item.tool_name);
+            if detail.is_empty() {
+                return None;
+            }
+            let name = item.tool_name.filter(|t| !t.is_empty()).unwrap_or("tool");
+            Some(format!("{name} · {}", truncate_clean(detail, 76)))
+        })
+        .take(limit)
+        .collect();
+    details.reverse();
+    details
 }
 
 fn clean_tool_detail<'a>(text: &'a str, tool_name: Option<&str>) -> &'a str {
@@ -63,11 +90,22 @@ fn clean_tool_detail<'a>(text: &'a str, tool_name: Option<&str>) -> &'a str {
         .or_else(|| raw_t.strip_prefix("tool:"))
         .map(str::trim)
         .unwrap_or(raw_t);
-    if tool_name.is_some_and(|tn| stripped.eq_ignore_ascii_case(tn)) {
-        ""
-    } else {
-        stripped
+    let Some(tn) = tool_name.filter(|t| !t.is_empty()) else {
+        return stripped;
+    };
+    if stripped.eq_ignore_ascii_case(tn) {
+        return "";
     }
+    if stripped
+        .get(..tn.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(tn))
+    {
+        let rest = stripped[tn.len()..].trim_start();
+        if let Some(after_sep) = rest.strip_prefix('·').or_else(|| rest.strip_prefix(':')) {
+            return after_sep.trim();
+        }
+    }
+    stripped
 }
 
 /// Renders an ordered list of feed items, collapsing consecutive `role == "tool"` runs
@@ -88,27 +126,30 @@ pub(super) fn render_feed_items(
 ) {
     let mut i = 0;
     while i < items.len() {
-        if items[i].role == "tool" {
-            let start = i;
-            while i < items.len() && items[i].role == "tool" {
+        match items[i].role {
+            "tool" => {
+                let start = i;
+                while i < items.len() && items[i].role == "tool" {
+                    i += 1;
+                }
+                render_tool_group_pill(ui, ids.insp_messages_list, p, f, now, &items[start..i]);
+            }
+            _ => {
+                render_single_message(
+                    ui,
+                    ids,
+                    p,
+                    f,
+                    now,
+                    prov,
+                    model_short,
+                    &items[i],
+                    feed_inner_w,
+                    thumbs_ref,
+                    needed_thumbs,
+                );
                 i += 1;
             }
-            render_tool_group_pill(ui, ids.insp_messages_list, p, f, now, &items[start..i]);
-        } else {
-            render_single_message(
-                ui,
-                ids,
-                p,
-                f,
-                now,
-                prov,
-                model_short,
-                &items[i],
-                feed_inner_w,
-                thumbs_ref,
-                needed_thumbs,
-            );
-            i += 1;
         }
     }
 }
@@ -122,35 +163,31 @@ fn render_tool_group_pill(
     group: &[FeedItem<'_>],
 ) {
     let summary = summarize_tool_group(group);
+    let details = tool_group_recent_details(group, 4);
+    let earlier = if group.len() > 4 && !details.is_empty() { group.len().saturating_sub(details.len()) } else { 0 };
     let latest_ts = group.iter().rev().find_map(|m| m.timestamp);
-    let row = ui.row(
+    let (pad_y, card_h) = if details.is_empty() {
+        (0.0, 28.0)
+    } else {
+        let child_n = 1 + details.len() + usize::from(earlier > 0);
+        let h = 14.0 + 16.0 + details.len() as f32 * 15.0 + if earlier > 0 { 14.0 } else { 0.0 } + 3.0 * child_n.saturating_sub(1) as f32;
+        (7.0, h)
+    };
+    let card = ui.column(
         parent,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(28.0))
-            .pad(11.0, 0.0, 11.0, 0.0)
-            .gap(8.0)
-            .cross(Align::Center)
-            .radius(RADII.control)
-            .fill(p.surface.alpha(165)),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(card_h)).pad(11.0, pad_y, 11.0, pad_y).gap(3.0).radius(RADII.control).fill(p.surface.alpha(165)),
     );
-    ui.column(
-        row,
-        Style::new()
-            .size(5.0, 5.0)
-            .radius(2.5)
-            .fill(p.amber.alpha(180)),
-    );
-    ui.text(
-        row,
-        Label::new(&summary, f.tab, 11.0, p.muted).ellipsis(Ellipsis::End),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    ui.text(
-        row,
-        Label::new(&format_ago(latest_ts, now), f.tab, 10.0, p.muted.alpha(185)).align(Align::End),
-        Style::new(),
-    );
+    let header_h = if details.is_empty() { 28.0 } else { 16.0 };
+    let header = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(header_h)).gap(8.0).cross(Align::Center));
+    ui.column(header, Style::new().size(5.0, 5.0).radius(2.5).fill(p.amber.alpha(180)));
+    ui.text(header, Label::new(&summary, f.tab, 11.0, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    ui.text(header, Label::new(&format_ago(latest_ts, now), f.tab, 10.0, p.muted.alpha(185)).align(Align::End), Style::new());
+    for line in &details {
+        ui.text(card, Label::new(line, f.tab, 10.5, p.body.alpha(190)).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(15.0)).pad(13.0, 0.0, 0.0, 0.0));
+    }
+    if earlier > 0 {
+        ui.text(card, Label::new(&format!("+{earlier} earlier actions"), f.tab, 10.0, p.muted.alpha(165)), Style::new().w(Len::Fill(1.0)).h(Len::Px(14.0)).pad(13.0, 0.0, 0.0, 0.0));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -168,10 +205,25 @@ fn render_single_message(
     needed_thumbs: &mut Vec<PathBuf>,
 ) {
     let parent = ids.insp_messages_list;
-    let parsed = parse_rich_message(item.text);
-
     match item.role {
+        "thinking" => {
+            let para_w = (feed_inner_w - 24.0).max(160.0);
+            let thought = truncate_clean(item.text, 480);
+            let para = Paragraph::new(&thought, f.sans, 11.5, p.muted).leading(1.42);
+            let ph = para.height_at(para_w).ceil().max(16.0);
+            let card = ui.column(
+                parent,
+                Style::new().w(Len::Fill(1.0)).h(Len::Px(18.0 + 16.0 + 5.0 + ph)).pad(12.0, 9.0, 12.0, 9.0).gap(5.0).radius(RADII.control).fill(p.surface.alpha(145)).border(1.0, p.line.alpha(160)),
+            );
+            let head = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).gap(6.0).cross(Align::Center));
+            ui.column(head, Style::new().size(5.0, 5.0).radius(2.5).fill(Color::hex(0x9B8AFB)));
+            ui.text(head, Label::new("Thinking", f.sans_semi, 10.5, p.muted), Style::new().w(Len::Fill(1.0)));
+            ui.text(head, Label::new(&format_ago(item.timestamp, now), f.tab, 10.0, p.muted.alpha(180)).align(Align::End), Style::new());
+            ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+        }
+        "tool" => render_tool_group_pill(ui, parent, p, f, now, std::slice::from_ref(item)),
         "user" => {
+            let parsed = parse_rich_message(item.text);
             // Soft elevated rounded user bubble (Claude Desktop / T3 Code style)
             let para_w = (feed_inner_w - 32.0).max(160.0);
             let bubble = ui.column(
@@ -230,6 +282,7 @@ fn render_single_message(
             ui.nodes[bubble].style.h = Len::Px(bubble_h);
         }
         _ => {
+            let parsed = parse_rich_message(item.text);
             // Clean borderless assistant reply directly on the calm charcoal canvas
             let para_w = (feed_inner_w - 8.0).max(160.0);
             let block = ui.column(
@@ -297,12 +350,7 @@ fn render_single_message(
 pub(super) fn is_image_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
-        .is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("png")
-                || ext.eq_ignore_ascii_case("jpg")
-                || ext.eq_ignore_ascii_case("jpeg")
-                || ext.eq_ignore_ascii_case("webp")
-        })
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
 }
 
 /// Renders structured message blocks with pre-computed exact pixel heights (warming each
@@ -543,5 +591,41 @@ mod tests {
             tool_name: Some("run_command"),
         }];
         assert_eq!(summarize_tool_group(&items), "run_command");
+    }
+
+    #[test]
+    fn tool_group_summary_overflows_after_six_distinct_names() {
+        let names = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
+        let items: Vec<FeedItem<'_>> = names
+            .iter()
+            .map(|n| FeedItem { role: "tool", text: n, timestamp: None, tool_name: Some(n) })
+            .collect();
+        assert_eq!(
+            summarize_tool_group(&items),
+            "8 tools · t1, t2, t3, t4, t5, t6, +2 more"
+        );
+    }
+
+    #[test]
+    fn tool_group_recent_details_strips_name_prefix_and_keeps_latest_four() {
+        let items = vec![
+            FeedItem { role: "tool", text: "read_file · a.rs", timestamp: None, tool_name: Some("read_file") },
+            FeedItem { role: "tool", text: "Tool: grep", timestamp: None, tool_name: Some("grep") },
+            FeedItem { role: "tool", text: "read_file · b.rs", timestamp: None, tool_name: Some("read_file") },
+            FeedItem { role: "tool", text: "edit_file · c.rs", timestamp: None, tool_name: Some("edit_file") },
+            FeedItem { role: "tool", text: "run_command · Check git status", timestamp: None, tool_name: Some("run_command") },
+            FeedItem { role: "tool", text: "read_file · charts.rs", timestamp: None, tool_name: Some("read_file") },
+        ];
+        assert_eq!(
+            tool_group_recent_details(&items, 4),
+            vec![
+                "read_file · b.rs",
+                "edit_file · c.rs",
+                "run_command · Check git status",
+                "read_file · charts.rs",
+            ]
+        );
+        assert_eq!(clean_tool_detail("read_file · charts.rs", Some("read_file")), "charts.rs");
+        assert!(tool_group_recent_details(&items[..1], 4).is_empty());
     }
 }

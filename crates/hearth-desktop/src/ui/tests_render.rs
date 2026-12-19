@@ -201,6 +201,77 @@ fn charts_view_builds_and_renders_offscreen() {
     let _ = std::fs::remove_file(png);
 }
 
+#[test]
+fn quota_gauges_render_both_columns_and_all_seven_provider_rows() {
+    let now = Utc::now();
+    let mk = |provider, group: &str, id: &str, name: &str, window: &str, frac: f64| QuotaBucket {
+        provider,
+        group: group.into(),
+        id: id.into(),
+        name: name.into(),
+        window: window.into(),
+        remaining_fraction: frac,
+        reset_time: Some(now + Duration::hours(3)),
+        description: None,
+    };
+    let buckets = vec![
+        mk(Provider::Google, "Gemini Models", "g-5h", "Five Hour Limit Remaining", "5h", 0.85),
+        mk(Provider::Google, "Gemini Models", "g-wk", "Weekly Limit Remaining", "weekly", 0.62),
+        mk(Provider::Google, "Claude & GPT", "3p-5h", "Five Hour Limit Remaining", "5h", 0.40),
+        mk(Provider::Google, "Claude & GPT", "3p-wk", "Weekly Limit Remaining", "weekly", 0.15),
+        mk(Provider::Anthropic, "Claude Models", "c-5h", "Claude 5h Rolling", "5h", 0.91),
+        mk(Provider::Anthropic, "Claude Models", "c-7d", "Claude 7d Rolling", "weekly", 0.74),
+    ];
+
+    let (p, bg) = (DARK, DARK.surface);
+    let mut th = theme_for(&p);
+    th.bg = bg;
+    let mut ui = Ui::new(th);
+    let b_ref = buckets.clone();
+    ui.custom(ui.root, Rc::new(move |c, r| draw_quota_gauges(c, r, &b_ref, now, &p)), Style::new().size(900.0, 210.0));
+    let (_ms, pm) = render_offscreen(&mut ui, 900, 210, 1.0);
+    let (pm_w, pm_h, pm_data) = (pm.width(), pm.height(), pm.data());
+    let non_bg = |x0: u32, x1: u32| -> usize {
+        (0..pm_h)
+            .flat_map(|y| (x0..x1).map(move |x| ((y * pm_w + x) * 4) as usize))
+            .filter(|&i| pm_data[i] != bg.r || pm_data[i + 1] != bg.g || pm_data[i + 2] != bg.b)
+            .count()
+    };
+    assert!(non_bg(0, 440) > 500 && non_bg(460, 900) > 500, "both Google and Claude columns must render");
+
+    // Single-column narrow width with empty Claude buckets renders without panic.
+    let mut th_n = theme_for(&p);
+    th_n.bg = bg;
+    let mut ui_n = Ui::new(th_n);
+    let g_only: Vec<_> = buckets.into_iter().filter(|b| b.provider == Provider::Google).collect();
+    ui_n.custom(ui_n.root, Rc::new(move |c, r| draw_quota_gauges(c, r, &g_only, now, &p)), Style::new().size(540.0, 210.0));
+    let (_ms, pm_n) = render_offscreen(&mut ui_n, 540, 210, 1.0);
+    assert!(pm_n.data().iter().any(|&b| b != 0));
+
+    // All 7 Provider::ALL variants appear in provider_rows with expected mode tags and counts.
+    let mut snap = multi_repo_snapshot();
+    snap.all_sessions.push(make_session("oc-001", Provider::OpenCode, "parrots", "oc", "CLI", "ok", SessionStatus::Answering, 10));
+    let rows = charts::build_provider_rows(&snap);
+    assert_eq!(rows.len(), Provider::ALL.len());
+    for (row, &exp) in rows.iter().zip(Provider::ALL.iter()) {
+        assert_eq!(row.provider, exp);
+        let tag = match exp {
+            Provider::Google | Provider::Anthropic => "SUB",
+            Provider::OpenCode => "CLI",
+            _ => "API",
+        };
+        assert_eq!(row.mode_tag, tag);
+    }
+    assert_eq!(rows.iter().find(|r| r.provider == Provider::OpenCode).unwrap().active, 1);
+
+    let mut th_b = theme_for(&p);
+    th_b.bg = bg;
+    let mut ui_b = Ui::new(th_b);
+    ui_b.custom(ui_b.root, Rc::new(move |c, r| draw_provider_breakdown(c, r, &rows, &p)), Style::new().size(480.0, 260.0));
+    let (_ms, pm_b) = render_offscreen(&mut ui_b, 480, 260, 1.0);
+    assert!(pm_b.data().chunks_exact(4).filter(|px| px[0] != bg.r || px[1] != bg.g || px[2] != bg.b).count() > 500);
+}
+
 // Minimal valid 1x1 baseline grayscale JPEG (160 bytes)
 const TINY_JPEG: &[u8] = &[
     0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,

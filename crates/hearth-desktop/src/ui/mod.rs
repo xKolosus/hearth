@@ -41,7 +41,7 @@ pub use composer::format_prompt_with_attachments;
 #[allow(unused_imports)]
 pub use gallery::{canonical_gallery_stem, deduplicate_gallery};
 pub use ids::{
-    ChartData, Ids, LightboxData, ProviderFilter, QueuedMessage, RelayUiState,
+    ChartData, Ids, LightboxData, ProviderFilter, ProviderUsageRow, QueuedMessage, RelayUiState,
     SessionHistoryState, SidebarGrouping, ViewMode,
 };
 #[allow(unused_imports)]
@@ -49,8 +49,8 @@ pub use sidebar::is_other_repo;
 
 use ids::{DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
 use charts::{
-    draw_colored_bar_chart, draw_mini_quota_bar, draw_quota_gauges, draw_token_stacked_bar,
-    selected_session_signature, snapshot_signature,
+    draw_colored_bar_chart, draw_mini_quota_bar, draw_provider_breakdown, draw_quota_gauges,
+    draw_token_stacked_bar, selected_session_signature, snapshot_signature,
 };
 use focus_feed::{calm_status_colors, get_list_scroll, is_list_near_bottom, set_list_scroll};
 #[allow(unused_imports)]

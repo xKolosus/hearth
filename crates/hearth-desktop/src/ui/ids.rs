@@ -38,16 +38,22 @@ pub(super) struct BgTasksCache {
     pub(super) res_rx: Option<Receiver<(String, Vec<hearth_core::BackgroundTaskInfo>)>>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ProviderUsageRow {
+    pub provider: Provider,
+    pub sessions: usize,
+    pub active: usize,
+    pub tokens: TokenUsage,
+    pub mode_tag: &'static str,
+}
+
 #[derive(Default)]
 pub struct ChartData {
     pub repo_labels: Vec<String>,
     pub repo_tokens: Vec<f64>,
     pub repo_value_labels: Vec<String>,
     pub repo_colors: Vec<Color>,
-    pub provider_labels: Vec<String>,
-    pub provider_counts: Vec<f64>,
-    pub provider_value_labels: Vec<String>,
-    pub provider_colors: Vec<Color>,
+    pub provider_rows: Vec<ProviderUsageRow>,
     pub quota: Vec<QuotaBucket>,
     pub now: DateTime<Utc>,
 }

@@ -5,6 +5,7 @@ use super::workspace::{
 };
 use super::{agy_cache, CachedAgy};
 use crate::db::system_time_to_ns;
+use crate::history::format_tool_target;
 use crate::model::{
     extract_png_paths, normalize_model_name, safe_prefix, truncate_clean, MessagePreview, Provider,
     SessionRecord, SessionStatus, TokenUsage,
@@ -257,13 +258,32 @@ pub(super) fn parse_agy_transcript_with_meta(
             }
             "PLANNER_RESPONSE" => {
                 st.pending_questions.clear();
+                if let Some(thinking) = v
+                    .get("thinking")
+                    .or_else(|| v.get("thought"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                {
+                    push_recent(
+                        &mut st.recent,
+                        MessagePreview {
+                            role: "thinking".to_string(),
+                            text: truncate_clean(thinking, 320),
+                            timestamp: ts,
+                            tool_name: None,
+                        },
+                    );
+                }
                 let mut tool_names = Vec::new();
+                let mut tool_details = Vec::new();
                 if let Some(arr) = v.get("tool_calls").and_then(|x| x.as_array()) {
                     for tc in arr {
                         let Some(name) = tc.get("name").and_then(|x| x.as_str()) else {
                             continue;
                         };
                         tool_names.push(name.to_string());
+                        tool_details.push(format_tool_target(name, tc.get("args")));
                         if name == "ask_question" {
                             extract_ask_questions(tc, &mut st.pending_questions);
                         } else if let Some(args) = tc.get("args") {
@@ -299,7 +319,11 @@ pub(super) fn parse_agy_transcript_with_meta(
                         &mut st.recent,
                         MessagePreview {
                             role: "tool".to_string(),
-                            text: format!("Tool: {}", tool_names.join(", ")),
+                            text: if tool_details.len() == 1 {
+                                tool_details[0].clone()
+                            } else {
+                                truncate_clean(&format!("Tool: {}", tool_details.join(", ")), 240)
+                            },
                             timestamp: ts,
                             tool_name: st.last_tool_name.clone(),
                         },

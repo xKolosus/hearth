@@ -1,138 +1,196 @@
 #[allow(unused_imports)]
 use super::*;
 
+fn provider_mode_tag(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Google | Provider::Anthropic => "SUB",
+        Provider::OpenCode => "CLI",
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => "API",
+    }
+}
+
+fn provider_display_short(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Google => "Google AGY",
+        Provider::Anthropic => "Claude",
+        Provider::OpenCode => "OpenCode",
+        Provider::OpenRouter => "OpenRouter",
+        Provider::Mistral => "Mistral",
+        Provider::Groq => "Groq",
+        Provider::GoogleApi => "AI Studio",
+    }
+}
+
+fn quota_status_color(frac: f32, p: &Palette) -> Color {
+    match frac {
+        f if f >= 0.50 => p.green,
+        f if f >= 0.20 => p.amber,
+        _ => p.red,
+    }
+}
+
+fn dominant_repo_color(google: u64, anthropic: u64, other: u64, p: &Palette) -> Color {
+    match (other > 0 && other >= google && other >= anthropic, google >= anthropic) {
+        (true, _) => p.opencode,
+        (false, true) => p.google,
+        (false, false) => p.anthropic,
+    }
+}
+
+fn is_bucket_disabled(b: &QuotaBucket) -> bool {
+    b.name.to_ascii_lowercase().contains("disabled")
+        || b.description
+            .as_deref()
+            .is_some_and(|d| d.to_ascii_lowercase().contains("disabled"))
+}
+
+fn find_bucket<'a>(buckets: &'a [QuotaBucket], needle: &str) -> Option<&'a QuotaBucket> {
+    buckets.iter().find(|b| {
+        b.window.eq_ignore_ascii_case(needle)
+            || b.id.to_ascii_lowercase().contains(needle)
+            || b.name.to_ascii_lowercase().contains(needle)
+    })
+}
+
+fn format_bucket_label(b: &QuotaBucket) -> String {
+    let short_group = match b.group.as_str() {
+        "Gemini Models" => "Gemini",
+        "Claude Models" => "Claude",
+        "Claude & GPT" => "Claude/GPT",
+        other => other,
+    };
+    if b.name.is_empty() {
+        return format!("{short_group} ({})", b.window);
+    }
+    let clean = b
+        .name
+        .trim_end_matches(" Limit Remaining")
+        .trim_end_matches(" Remaining")
+        .replace("Five Hour", "5h");
+    if clean.to_ascii_lowercase().starts_with(&short_group.to_ascii_lowercase()) {
+        clean
+    } else {
+        format!("{short_group} · {clean}")
+    }
+}
+
+pub(super) fn build_provider_rows(snapshot: &WorkspaceSnapshot) -> Vec<ProviderUsageRow> {
+    Provider::ALL
+        .iter()
+        .copied()
+        .map(|provider| ProviderUsageRow {
+            provider,
+            sessions: snapshot.total_count(provider),
+            active: snapshot.active_count(provider),
+            tokens: snapshot.total_tokens(provider),
+            mode_tag: provider_mode_tag(provider),
+        })
+        .collect()
+}
+
+fn draw_pill_bar(c: &mut dyn Canvas, track: Rect, fill_w: f32, fill_color: Color, p: &Palette) {
+    if track.is_empty() {
+        return;
+    }
+    let radius = track.h * 0.5;
+    c.fill_round_rect(track, radius, p.bg);
+    let clamped = fill_w.clamp(0.0, track.w);
+    if clamped > 0.0 {
+        let fill_r = Rect::new(track.x, track.y, clamped, track.h);
+        let fill_rad = radius.min(clamped * 0.5);
+        c.fill_round_rect(fill_r, fill_rad, fill_color);
+        if clamped > 4.0 {
+            c.save();
+            c.clip_rect(Rect::new(fill_r.x, fill_r.y, fill_r.w, 2.5));
+            c.fill_round_rect(fill_r, fill_rad, Color::WHITE.alpha(35));
+            c.restore();
+        }
+    }
+    // Calm Charcoal hairline_strong (p.line is alpha 16; alpha(140) would be overly bright).
+    c.stroke_round_rect(track, radius, p.hairline_strong, 1.0);
+}
+
+fn truncate_to_width(
+    text_str: &str,
+    font: hyperpane::text::Font,
+    size: f32,
+    max_w: f32,
+) -> hyperpane::text::TextRun {
+    let run = text::shape(font, size, text_str);
+    if run.width <= max_w {
+        return run;
+    }
+    let char_count = text_str.chars().count();
+    let est = ((char_count as f32 * (max_w / run.width.max(1.0))).floor() as usize).max(3);
+    for limit in (1..=est.min(char_count)).rev() {
+        let r = text::shape(font, size, &truncate_clean(text_str, limit));
+        if r.width <= max_w {
+            return r;
+        }
+    }
+    text::shape(font, size, "…")
+}
+
 impl RelayUiState {
     pub fn refresh_charts_view(&self, ui: &mut Ui, ids: &Ids) {
         let now = Utc::now();
+        let rows = build_provider_rows(&self.snapshot);
         {
             let mut d = self.chart_data.borrow_mut();
             d.now = now;
             d.quota = self.snapshot.quota.clone();
 
-            let mut repos_sorted: Vec<_> = self
-                .snapshot
-                .repos
-                .iter()
-                .filter(|r| r.total_tokens() > 0)
-                .collect();
+            let mut repos_sorted: Vec<_> = self.snapshot.repos.iter().filter(|r| r.total_tokens() > 0).collect();
             repos_sorted.sort_by(|a, b| b.total_tokens().cmp(&a.total_tokens()));
             repos_sorted.truncate(8);
 
-            d.repo_labels = repos_sorted
-                .iter()
-                .map(|r| truncate_clean(&r.name, 10))
-                .collect();
-            d.repo_tokens = repos_sorted
-                .iter()
-                .map(|r| r.total_tokens() as f64)
-                .collect();
-            d.repo_value_labels = repos_sorted
-                .iter()
-                .map(|r| format_tokens(r.total_tokens()))
-                .collect();
+            d.repo_labels = repos_sorted.iter().map(|r| truncate_clean(&r.name, 10)).collect();
+            d.repo_tokens = repos_sorted.iter().map(|r| r.total_tokens() as f64).collect();
+            d.repo_value_labels = repos_sorted.iter().map(|r| format_tokens(r.total_tokens())).collect();
             d.repo_colors = repos_sorted
                 .iter()
                 .map(|r| {
-                    let g = r.google_tokens.total();
-                    let a = r.anthropic_tokens.total();
-                    let o = r.other_tokens.total();
-                    if o >= g && o >= a && o > 0 {
-                        self.palette.opencode
-                    } else if g >= a {
-                        self.palette.google
-                    } else {
-                        self.palette.anthropic
-                    }
+                    dominant_repo_color(
+                        r.google_tokens.total(),
+                        r.anthropic_tokens.total(),
+                        r.other_tokens.total(),
+                        &self.palette,
+                    )
                 })
                 .collect();
-
-            let g_tot = self.snapshot.total_count(Provider::Google);
-            let g_act = self.snapshot.active_count(Provider::Google);
-            let a_tot = self.snapshot.total_count(Provider::Anthropic);
-            let a_act = self.snapshot.active_count(Provider::Anthropic);
-            let o_tot = self
-                .snapshot
-                .all_sessions
-                .iter()
-                .filter(|s| !s.provider.is_subscription())
-                .count();
-            let o_act = self
-                .snapshot
-                .all_sessions
-                .iter()
-                .filter(|s| !s.provider.is_subscription() && s.status.is_active())
-                .count();
-            d.provider_labels = vec![
-                "Google".into(),
-                "G Active".into(),
-                "Claude".into(),
-                "C Active".into(),
-            ];
-            d.provider_counts = vec![g_tot as f64, g_act as f64, a_tot as f64, a_act as f64];
-            d.provider_value_labels = vec![
-                g_tot.to_string(),
-                g_act.to_string(),
-                a_tot.to_string(),
-                a_act.to_string(),
-            ];
-            d.provider_colors = vec![
-                self.palette.google,
-                self.palette.green,
-                self.palette.anthropic,
-                self.palette.green,
-            ];
-            if o_tot > 0 {
-                d.provider_labels.push("API / OC".into());
-                d.provider_labels.push("API Act".into());
-                d.provider_counts.push(o_tot as f64);
-                d.provider_counts.push(o_act as f64);
-                d.provider_value_labels.push(o_tot.to_string());
-                d.provider_value_labels.push(o_act.to_string());
-                d.provider_colors.push(self.palette.opencode);
-                d.provider_colors.push(self.palette.green);
-            }
+            d.provider_rows = rows.clone();
         }
 
-        let g_t = self.snapshot.total_tokens(Provider::Google);
-        let a_t = self.snapshot.total_tokens(Provider::Anthropic);
-        let o_t = self
-            .snapshot
-            .repos
+        let summary: Vec<String> = rows
             .iter()
-            .fold(TokenUsage::default(), |acc, r| TokenUsage {
-                input: acc.input + r.other_tokens.input,
-                output: acc.output + r.other_tokens.output,
-                thinking: acc.thinking + r.other_tokens.thinking,
-                cache_read: acc.cache_read + r.other_tokens.cache_read,
-                cache_creation: acc.cache_creation + r.other_tokens.cache_creation,
-            });
-        let mut summary = format!(
-            "Google: {} total (in {} · out {} · think {} · cache {})   |   Anthropic: {} total (in {} · out {} · cache {})",
-            format_tokens(g_t.total()),
-            format_tokens(g_t.input),
-            format_tokens(g_t.output),
-            format_tokens(g_t.thinking),
-            format_tokens(g_t.cache_read + g_t.cache_creation),
-            format_tokens(a_t.total()),
-            format_tokens(a_t.input),
-            format_tokens(a_t.output),
-            format_tokens(a_t.cache_read + a_t.cache_creation),
-        );
-        if o_t.total() > 0 {
-            summary.push_str(&format!(
-                "   |   OpenCode/API: {} total (in {} · out {})",
-                format_tokens(o_t.total()),
-                format_tokens(o_t.input),
-                format_tokens(o_t.output),
-            ));
-        }
-        ui.set_text(ids.charts_token_summary, &summary);
-
+            .filter(|r| r.provider.is_subscription() || r.sessions > 0 || r.tokens.total() > 0)
+            .map(|r| {
+                let (t, cache) = (r.tokens, r.tokens.cache_read + r.tokens.cache_creation);
+                match (r.provider, t.thinking > 0) {
+                    (Provider::Google, true) => format!(
+                        "Google: {} (in {} · out {} · think {} · cache {})",
+                        format_tokens(t.total()),
+                        format_tokens(t.input),
+                        format_tokens(t.output),
+                        format_tokens(t.thinking),
+                        format_tokens(cache),
+                    ),
+                    (p, _) => format!(
+                        "{}: {} (in {} · out {} · cache {})",
+                        provider_display_short(p),
+                        format_tokens(t.total()),
+                        format_tokens(t.input),
+                        format_tokens(t.output),
+                        format_tokens(cache),
+                    ),
+                }
+            })
+            .collect();
+        ui.set_text(ids.charts_token_summary, &summary.join("   |   "));
         ui.mark_dirty(ids.chart_tokens_by_repo);
         ui.mark_dirty(ids.chart_sessions_by_provider);
         ui.mark_dirty(ids.quota_gauges_canvas);
     }
-
 }
 
 pub(super) fn snapshot_signature(snap: &WorkspaceSnapshot) -> u64 {
@@ -177,41 +235,6 @@ pub(super) fn selected_session_signature(snap: &WorkspaceSnapshot, selected_id: 
     h.finish()
 }
 
-
-#[allow(dead_code)]
-pub fn format_quota_compact(buckets: &[QuotaBucket]) -> String {
-    if buckets.is_empty() {
-        return "Quota --".to_string();
-    }
-    let find = |needle: &str| {
-        buckets.iter().find(|b| {
-            b.window.eq_ignore_ascii_case(needle)
-                || b.id.to_ascii_lowercase().contains(needle)
-                || b.name.to_ascii_lowercase().contains(needle)
-        })
-    };
-    let mut parts = Vec::new();
-    if let Some(b5) = find("5h") {
-        let pct = (b5.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-        parts.push(format!("5h {pct}%"));
-    }
-    if let Some(bw) = find("weekly") {
-        let pct = (bw.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-        parts.push(format!("Wk {pct}%"));
-    }
-    if parts.is_empty() {
-        if let Some(first) = buckets.first() {
-            let pct = (first.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-            return format!("{} {pct}%", first.window);
-        }
-    }
-    parts.join(" · ")
-}
-
-
-/// Identifies noisy ephemeral / scratch folders that belong under the collapsible
-/// "Show Scratch / Other" toggle in the repo sidebar.
-
 pub(super) fn draw_mini_quota_bar(
     c: &mut dyn Canvas,
     r: Rect,
@@ -222,41 +245,18 @@ pub(super) fn draw_mini_quota_bar(
     if r.is_empty() {
         return;
     }
-    let prov_buckets: Vec<&QuotaBucket> = buckets
-        .iter()
-        .filter(|b| b.provider == provider)
-        .collect();
-    let find = |needle: &str| {
-        prov_buckets.iter().copied().find(|b| {
-            b.window.eq_ignore_ascii_case(needle)
-                || b.id.to_ascii_lowercase().contains(needle)
-                || b.name.to_ascii_lowercase().contains(needle)
-        })
-    };
-    let frac_color = |frac: f32| {
-        if frac >= 0.50 {
-            p.green
-        } else if frac >= 0.20 {
-            p.amber
-        } else {
-            p.red
-        }
-    };
-
-    let b5 = find("5h").map(|b| b.remaining_fraction.clamp(0.0, 1.0) as f32);
-    let bw = find("weekly").map(|b| b.remaining_fraction.clamp(0.0, 1.0) as f32);
-
+    let prov: Vec<QuotaBucket> = buckets.iter().filter(|b| b.provider == provider).cloned().collect();
+    let b5 = find_bucket(&prov, "5h").map(|b| b.remaining_fraction.clamp(0.0, 1.0) as f32);
+    let bw = find_bucket(&prov, "weekly").map(|b| b.remaining_fraction.clamp(0.0, 1.0) as f32);
     match (b5, bw) {
         (Some(f5), Some(fw)) => {
-            let gap = 4.0;
-            let seg_w = ((r.w - gap) * 0.5).max(1.0);
+            let seg_w = ((r.w - 4.0) * 0.5).max(1.0);
             for (i, frac) in [f5, fw].into_iter().enumerate() {
-                let x = r.x + i as f32 * (seg_w + gap);
-                let track = Rect::new(x, r.y, seg_w, r.h);
-                c.fill_rect(track, p.bg);
+                let x = r.x + i as f32 * (seg_w + 4.0);
+                c.fill_rect(Rect::new(x, r.y, seg_w, r.h), p.bg);
                 let fill_w = (seg_w * frac).max(if frac > 0.0 { 2.0 } else { 0.0 });
                 if fill_w > 0.0 {
-                    c.fill_rect(Rect::new(x, r.y, fill_w, r.h), frac_color(frac));
+                    c.fill_rect(Rect::new(x, r.y, fill_w, r.h), quota_status_color(frac, p));
                 }
             }
         }
@@ -264,19 +264,17 @@ pub(super) fn draw_mini_quota_bar(
             c.fill_rect(r, p.bg);
             let fill_w = (r.w * f).max(if f > 0.0 { 2.0 } else { 0.0 });
             if fill_w > 0.0 {
-                c.fill_rect(Rect::new(r.x, r.y, fill_w, r.h), frac_color(f));
+                c.fill_rect(Rect::new(r.x, r.y, fill_w, r.h), quota_status_color(f, p));
             }
         }
         (None, None) => {
-            if let Some(first) = prov_buckets.first() {
+            c.fill_rect(r, p.bg);
+            if let Some(first) = prov.first() {
                 let f = first.remaining_fraction.clamp(0.0, 1.0) as f32;
-                c.fill_rect(r, p.bg);
                 let fill_w = (r.w * f).max(if f > 0.0 { 2.0 } else { 0.0 });
                 if fill_w > 0.0 {
-                    c.fill_rect(Rect::new(r.x, r.y, fill_w, r.h), frac_color(f));
+                    c.fill_rect(Rect::new(r.x, r.y, fill_w, r.h), quota_status_color(f, p));
                 }
-            } else {
-                c.fill_rect(r, p.bg);
             }
         }
     }
@@ -288,15 +286,9 @@ pub(super) fn draw_token_stacked_bar(c: &mut dyn Canvas, r: Rect, tok: &TokenUsa
         return;
     }
     c.fill_rect(r, p.bg);
-
     let cache = tok.cache_read + tok.cache_creation;
     let total = tok.input + tok.output + tok.thinking + cache;
-    let inner = Rect::new(
-        r.x + 1.0,
-        r.y + 1.0,
-        (r.w - 2.0).max(0.0),
-        (r.h - 2.0).max(0.0),
-    );
+    let inner = Rect::new(r.x + 1.0, r.y + 1.0, (r.w - 2.0).max(0.0), (r.h - 2.0).max(0.0));
     if total > 0 && !inner.is_empty() {
         let active: Vec<(u64, Color)> = [
             (tok.input, p.google),
@@ -307,34 +299,27 @@ pub(super) fn draw_token_stacked_bar(c: &mut dyn Canvas, r: Rect, tok: &TokenUsa
         .into_iter()
         .filter(|(v, _)| *v > 0)
         .collect();
-
-        let gap = 1.0_f32;
-        let total_gaps = gap * active.len().saturating_sub(1) as f32;
-        let avail = (inner.w - total_gaps).max(1.0);
+        let avail = (inner.w - active.len().saturating_sub(1) as f32).max(1.0);
         let mut x = inner.x;
         for (idx, (val, col)) in active.iter().enumerate() {
-            let is_last = idx + 1 == active.len();
-            let seg_w = if is_last {
+            let seg_w = if idx + 1 == active.len() {
                 (inner.right() - x).max(0.0)
             } else {
-                let raw = (avail * (*val as f32 / total as f32)).max(2.0);
-                raw.min((inner.right() - x).max(0.0))
+                (avail * (*val as f32 / total as f32)).max(2.0).min((inner.right() - x).max(0.0))
             };
             if seg_w > 0.0 {
                 c.fill_rect(Rect::new(x, inner.y, seg_w, inner.h), *col);
-                x += seg_w + gap;
+                x += seg_w + 1.0;
             }
         }
     }
-
-    // Crisp 1px rectangular steel frame (no rounded-vs-square clash)
     c.line(r.x, r.y + 0.5, r.right(), r.y + 0.5, p.line, 1.0);
     c.line(r.x, r.bottom() - 0.5, r.right(), r.bottom() - 0.5, p.line, 1.0);
     c.line(r.x + 0.5, r.y, r.x + 0.5, r.bottom(), p.line, 1.0);
     c.line(r.right() - 0.5, r.y, r.right() - 0.5, r.bottom(), p.line, 1.0);
 }
 
-/// Bar chart rendered through Hyperpane's `Canvas` with per-bar brand colors.
+/// Modern vertical bar chart with rounded tops, subtle gridlines, and top sheen strips.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_colored_bar_chart(
     c: &mut dyn Canvas,
@@ -346,8 +331,7 @@ pub(super) fn draw_colored_bar_chart(
     axis_label: fn(f64) -> String,
     th: &hyperpane::Theme,
 ) {
-    let (left, bottom, top) = (46.0, 24.0, 20.0);
-    let plot = Rect::new(r.x + left, r.y + top, r.w - left - 4.0, r.h - top - bottom);
+    let plot = Rect::new(r.x + 48.0, r.y + 22.0, r.w - 54.0, r.h - 46.0);
     if plot.is_empty() || values.is_empty() {
         return;
     }
@@ -356,46 +340,232 @@ pub(super) fn draw_colored_bar_chart(
     let ticks = (max / step).ceil().max(1.0) as usize;
     let span = step * ticks as f64;
     let y_of = |v: f64| plot.bottom() - (v / span) as f32 * plot.h;
+    // Preserve Calm Charcoal subtle gridline alpha (th.grid is already alpha 16 in DARK).
+    let grid_color = th.grid.alpha(th.grid.a.min(110).max(16));
 
     for t in 0..=ticks {
         let v = step * t as f64;
         let y = y_of(v).round() + 0.5;
         if t > 0 {
-            c.line(plot.x, y, plot.right(), y, th.grid, 1.0);
+            c.line(plot.x, y, plot.right(), y, grid_color, 1.0);
         }
         let label = text::shape(th.font_numeric, 11.0, &axis_label(v));
         c.draw_text(&label, plot.x - 8.0 - label.width, y + 4.0, th.muted);
     }
 
     let slot = plot.w / values.len() as f32;
-    let bw = (slot * 0.52).min(56.0);
+    let bw = (slot * 0.54).min(54.0).max(6.0);
+    let rad = 4.0_f32.min(bw * 0.5);
     for (i, &v) in values.iter().enumerate() {
-        let x = plot.x + slot * i as f32 + (slot - bw) / 2.0;
+        let x = plot.x + slot * i as f32 + (slot - bw) * 0.5;
         let y = y_of(v.max(0.0));
+        let bar_h = (plot.bottom() - y).max(0.0);
         let bar_color = colors.get(i).copied().unwrap_or(th.accent);
-        c.save();
-        c.clip_rect(Rect::new(x - 1.0, r.y, bw + 2.0, plot.bottom() - r.y));
-        c.fill_round_rect(Rect::new(x, y, bw, plot.bottom() - y + 6.0), 1.5, bar_color);
-        c.restore();
+        if bar_h > 0.5 {
+            c.save();
+            c.clip_rect(Rect::new(x - 1.0, r.y, bw + 2.0, plot.bottom() - r.y));
+            let bar_r = Rect::new(x, y, bw, bar_h + rad);
+            c.fill_round_rect(bar_r, rad, bar_color);
+            if bw > 4.0 && bar_h > 3.0 {
+                c.clip_rect(Rect::new(x, y, bw, 2.5));
+                c.fill_round_rect(bar_r, rad, Color::WHITE.alpha(35));
+            }
+            c.restore();
+        }
         if let Some(l) = value_labels.get(i) {
-            let value = text::shape(th.font_numeric_strong, 11.5, l);
-            c.draw_text(&value, x + (bw - value.width) / 2.0, y - 6.0, th.ink);
+            let value = text::shape(th.font_numeric_strong, 11.0, l);
+            c.draw_text(&value, x + (bw - value.width) * 0.5, (y - 6.0).max(r.y + 11.0), th.ink);
         }
         if let Some(l) = labels.get(i) {
-            let label = text::shape(th.font, 12.0, l);
-            c.draw_text(&label, x + (bw - label.width) / 2.0, plot.bottom() + 17.0, th.muted);
+            let label = truncate_to_width(l, th.font, 11.5, (slot - 4.0).max(20.0));
+            c.draw_text(&label, x + (bw - label.width) * 0.5, plot.bottom() + 17.0, th.muted);
         }
     }
-    c.line(
-        plot.x,
-        plot.bottom().round() + 0.5,
-        plot.right(),
-        plot.bottom().round() + 0.5,
-        th.axis,
-        1.0,
-    );
+    let axis_y = plot.bottom().round() + 0.5;
+    c.line(plot.x, axis_y, plot.right(), axis_y, th.axis.alpha(120), 1.0);
 }
 
+/// Horizontal all-7-providers activity & token breakdown with official logos and mode pills.
+pub(super) fn draw_provider_breakdown(c: &mut dyn Canvas, r: Rect, rows: &[ProviderUsageRow], p: &Palette) {
+    let f = fonts();
+    if r.is_empty() {
+        return;
+    }
+    if rows.is_empty() {
+        c.draw_text(&text::shape(f.sans, 12.5, "No provider usage recorded yet."), r.x + 4.0, r.y + 22.0, p.muted);
+        return;
+    }
+    let (mut primary, mut idle_api) = (Vec::new(), Vec::new());
+    for row in rows {
+        match row.provider.is_subscription() || row.sessions > 0 || row.tokens.total() > 0 {
+            true => primary.push(row),
+            false => idle_api.push(row),
+        }
+    }
+    let footer_h = if !idle_api.is_empty() && r.h >= 62.0 { 26.0 } else { 0.0 };
+    let body_h = (r.h - footer_h).max(0.0);
+    let max_tok = primary.iter().map(|row| row.tokens.total()).max().unwrap_or(0).max(1);
+    let row_h = (body_h / primary.len().max(1) as f32).min(52.0).max(36.0);
+
+    for (i, row) in primary.iter().enumerate() {
+        let y = r.y + i as f32 * row_h;
+        if y + 32.0 > r.y + body_h + 2.0 {
+            break;
+        }
+        let (prov_ink, prov_soft, _) = provider_colors(row.provider, p);
+        crate::logos::draw_provider_logo(c, Rect::new(r.x, y + 3.0, 14.0, 14.0), row.provider);
+
+        let name_x = r.x + 20.0;
+        let name_run = text::shape(f.sans_med, 12.5, provider_display_short(row.provider));
+        c.draw_text(&name_run, name_x, y + 14.0, p.ink);
+
+        let tag_run = text::shape(f.tab_bold, 8.5, row.mode_tag);
+        let (pill_w, pill_x) = (tag_run.width + 8.0, name_x + name_run.width + 6.0);
+        let tok_total = row.tokens.total();
+        let tok_run = text::shape(f.tab_bold, 12.0, &format_tokens(tok_total));
+        let tok_x = r.right() - tok_run.width;
+        if pill_x + pill_w + 8.0 < tok_x {
+            c.fill_round_rect(Rect::new(pill_x, y + 3.5, pill_w, 13.0), 3.5, prov_soft);
+            c.draw_text(&tag_run, pill_x + 4.0, y + 12.8, prov_ink);
+        }
+
+        let (sess_x, sess_avail) = (pill_x + pill_w + 8.0, tok_x - (pill_x + pill_w + 8.0) - 10.0);
+        if sess_avail >= 42.0 {
+            let dot_pad = if row.active > 0 { 9.0 } else { 0.0 };
+            let full_sess = match row.active > 0 {
+                true => format!("{} sess · {} live", row.sessions, row.active),
+                false => format!("{} sess", row.sessions),
+            };
+            let mut sess_run = text::shape(f.tab, 11.0, &full_sess);
+            if sess_run.width + dot_pad > sess_avail && row.active > 0 {
+                sess_run = text::shape(f.tab, 11.0, &format!("{} live", row.active));
+            }
+            if sess_run.width + dot_pad <= sess_avail {
+                if row.active > 0 {
+                    c.fill_round_rect(Rect::new(sess_x, y + 7.5, 5.0, 5.0), 2.5, p.green);
+                }
+                c.draw_text(&sess_run, sess_x + dot_pad, y + 13.5, p.muted);
+            }
+        }
+        c.draw_text(&tok_run, tok_x.max(name_x + name_run.width + 6.0), y + 14.0, if tok_total > 0 { p.ink } else { p.muted });
+
+        let track = Rect::new(r.x, y + 21.0, r.w, 9.0);
+        let frac = if tok_total > 0 { (tok_total as f32 / max_tok as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let fill_w = match (tok_total > 0, row.sessions > 0) {
+            (true, _) | (_, true) => (track.w * frac).max(6.0),
+            (false, false) => 0.0,
+        };
+        draw_pill_bar(c, track, fill_w, prov_ink, p);
+    }
+
+    if footer_h > 0.0 {
+        let div_y = (r.bottom() - footer_h).round() + 0.5;
+        c.line(r.x, div_y, r.right(), div_y, p.line, 1.0);
+        let total_w: f32 = idle_api
+            .iter()
+            .map(|row| 14.0 + text::shape(f.sans, 10.5, &format!("{} · ready", provider_display_short(row.provider))).width + 14.0)
+            .sum();
+        let use_compact = total_w > r.w + 10.0;
+        let (mut x, fy) = (r.x, div_y + 16.5);
+        for row in idle_api {
+            let label = match use_compact {
+                true => provider_display_short(row.provider).to_string(),
+                false => format!("{} · ready", provider_display_short(row.provider)),
+            };
+            let run = text::shape(f.sans, 10.5, &label);
+            let chip_w = 14.0 + run.width;
+            if x + chip_w > r.right() + 2.0 {
+                break;
+            }
+            crate::logos::draw_provider_logo(c, Rect::new(x, fy - 8.5, 10.0, 10.0), row.provider);
+            c.draw_text(&run, x + 14.0, fy, p.muted);
+            x += chip_w + 14.0;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_quota_column(
+    c: &mut dyn Canvas,
+    col: Rect,
+    provider: Provider,
+    title: &str,
+    empty_hint: (&str, &str),
+    all_buckets: &[QuotaBucket],
+    prov_buckets: &[&QuotaBucket],
+    now: DateTime<Utc>,
+    p: &Palette,
+) {
+    let f = fonts();
+    if col.is_empty() {
+        return;
+    }
+    let (prov_ink, prov_soft, _) = provider_colors(provider, p);
+    crate::logos::draw_provider_logo(c, Rect::new(col.x, col.y + 3.0, 15.0, 15.0), provider);
+    let title_run = text::shape(f.sans_semi, 12.5, title);
+    c.draw_text(&title_run, col.x + 21.0, col.y + 14.5, prov_ink);
+
+    let summary = summarize_provider_quota(all_buckets, provider);
+    let (pill_ink, pill_bg) = match (summary.is_blocked, summary.is_estimate, summary.remaining_fraction) {
+        (true, _, _) => (p.red, p.red_bg),
+        (false, true, _) => (p.amber, p.amber_bg),
+        (false, false, Some(_)) => (prov_ink, prov_soft),
+        (false, false, None) => (p.muted, p.idle_bg),
+    };
+    let pill_run = text::shape(f.tab_bold, 10.0, if prov_buckets.is_empty() { "--" } else { &summary.label });
+    let (pill_w, pill_x) = (pill_run.width + 12.0, col.right() - (pill_run.width + 12.0));
+    if pill_x > col.x + 21.0 + title_run.width + 8.0 {
+        c.fill_round_rect(Rect::new(pill_x, col.y + 2.0, pill_w, 17.0), 8.5, pill_bg);
+        c.draw_text(&pill_run, pill_x + 6.0, col.y + 14.0, pill_ink);
+    }
+
+    let (list_y, list_h) = (col.y + 28.0, (col.bottom() - col.y - 28.0).max(0.0));
+    if prov_buckets.is_empty() {
+        let one_line = text::shape(f.sans, 11.5, &format!("{} {}", empty_hint.0, empty_hint.1));
+        if one_line.width <= col.w {
+            c.draw_text(&one_line, col.x + 2.0, list_y + 18.0, p.muted);
+        } else {
+            c.draw_text(&truncate_to_width(empty_hint.0, f.sans, 11.5, col.w - 4.0), col.x + 2.0, list_y + 16.0, p.muted);
+            c.draw_text(&truncate_to_width(empty_hint.1, f.sans, 11.5, col.w - 4.0), col.x + 2.0, list_y + 32.0, p.muted);
+        }
+        return;
+    }
+
+    let row_h = (list_h / prov_buckets.len() as f32).min(42.0).max(22.0);
+    for (i, b) in prov_buckets.iter().enumerate() {
+        let y = list_y + i as f32 * row_h;
+        if y + 18.0 > col.bottom() + 2.0 {
+            break;
+        }
+        let frac = b.remaining_fraction.clamp(0.0, 1.0) as f32;
+        let (pct, reset) = ((frac * 100.0).round() as u32, format_until(b.reset_time, now));
+        let label_run = truncate_to_width(&format_bucket_label(b), f.sans_med, 12.0, (col.w * 0.56).max(80.0));
+        let text_y = if row_h >= 34.0 { y + 13.0 } else { y + 11.0 };
+        c.draw_text(&label_run, col.x, text_y, p.ink);
+
+        let avail_right_w = (col.w - label_run.width - 14.0).max(48.0);
+        let compact_right = match b.reset_time {
+            Some(_) => format!("{pct}% · {reset}"),
+            None => format!("{pct}%"),
+        };
+        let full_right = match (&b.description, b.reset_time) {
+            (Some(desc), Some(_)) if !desc.is_empty() => format!("{pct}% · {desc} · {reset}"),
+            (Some(desc), None) if !desc.is_empty() => format!("{pct}% · {desc}"),
+            _ => compact_right.clone(),
+        };
+        let mut right_run = text::shape(f.tab_med, 11.5, &full_right);
+        if right_run.width > avail_right_w {
+            right_run = truncate_to_width(&compact_right, f.tab_med, 11.5, avail_right_w);
+        }
+        c.draw_text(&right_run, (col.right() - right_run.width).max(col.x + label_run.width + 10.0), text_y, p.body);
+
+        let (bar_y, bar_h) = if row_h >= 34.0 { (y + 19.0, 10.0) } else { (y + 15.0, (row_h - 17.0).clamp(7.0, 10.0)) };
+        let fill_w = if frac > 0.0 { (col.w * frac).max(6.0) } else { 0.0 };
+        draw_pill_bar(c, Rect::new(col.x, bar_y, col.w, bar_h), fill_w, quota_status_color(frac, p), p);
+    }
+}
+
+/// 2-column subscription quota dashboard showing ALL non-disabled Google & Claude buckets.
 pub(super) fn draw_quota_gauges(
     c: &mut dyn Canvas,
     r: Rect,
@@ -403,82 +573,27 @@ pub(super) fn draw_quota_gauges(
     now: DateTime<Utc>,
     p: &Palette,
 ) {
-    let f = fonts();
     if r.is_empty() {
         return;
     }
-    if buckets.is_empty() {
-        let run = text::shape(
-            f.sans,
-            13.0,
-            "No cached Google quota yet — click Quota in the title bar to fetch live agy usage.",
-        );
-        c.draw_text(&run, r.x + 4.0, r.y + 26.0, p.muted);
-        return;
-    }
+    let google: Vec<&QuotaBucket> = buckets.iter().filter(|b| b.provider == Provider::Google && !is_bucket_disabled(b)).collect();
+    let claude: Vec<&QuotaBucket> = buckets.iter().filter(|b| b.provider == Provider::Anthropic && !is_bucket_disabled(b)).collect();
+    let g_hint = ("No cached Google quota yet —", "click Quota in the title bar to fetch live agy usage.");
+    let c_hint = ("No Claude sessions yet —", "local 5h/7d estimate appears automatically");
 
-    let shown: Vec<&QuotaBucket> = buckets.iter().take(4).collect();
-    let row_h = (r.h / shown.len() as f32).min(56.0).max(34.0);
-
-    for (i, b) in shown.iter().enumerate() {
-        let y = r.y + i as f32 * row_h;
-        let frac = b.remaining_fraction.clamp(0.0, 1.0) as f32;
-        let pct = (frac * 100.0).round() as u32;
-        let reset = format_until(b.reset_time, now);
-
-        let title = if b.name.is_empty() {
-            format!("{} ({})", b.group, b.window)
-        } else {
-            format!("{} · {}", b.group, b.name)
-        };
-        let (label_ink, _, _) = provider_colors(b.provider, p);
-        let label_run = text::shape(f.sans_med, 12.5, &title);
-        c.draw_text(&label_run, r.x, y + 13.0, label_ink);
-
-        let avail_right_w = (r.w - label_run.width - 18.0).max(70.0);
-        let compact_right = match b.reset_time {
-            Some(_) => format!("{pct}% · resets {reset}"),
-            None => format!("{pct}% remaining"),
-        };
-        let full_right = match (&b.description, b.reset_time) {
-            (Some(desc), Some(_)) if !desc.is_empty() => {
-                format!("{pct}% · {desc} · resets {reset}")
-            }
-            (Some(desc), None) if !desc.is_empty() => format!("{pct}% · {desc}"),
-            _ => compact_right.clone(),
-        };
-        let mut right_run = text::shape(f.tab_med, 11.5, &full_right);
-        if right_run.width > avail_right_w {
-            // Fall back to concise status first, then hard-truncate cleanly so it never collides with the left title.
-            right_run = text::shape(f.tab_med, 11.5, &compact_right);
-            if right_run.width > avail_right_w {
-                let max_chars = ((avail_right_w / 6.5).floor() as usize).max(6);
-                let clipped = truncate_clean(&compact_right, max_chars);
-                right_run = text::shape(f.tab_med, 11.5, &clipped);
-            }
-        }
-        let right_x = (r.right() - right_run.width).max(r.x + label_run.width + 12.0);
-        c.draw_text(&right_run, right_x, y + 13.0, p.body);
-
-        let bar_y = y + 20.0;
-        let bar_h = 12.0;
-        let track = Rect::new(r.x, bar_y, r.w, bar_h);
-        c.fill_round_rect(track, 4.0, p.bg);
-        let fill_color = if frac >= 0.50 {
-            p.green
-        } else if frac >= 0.20 {
-            p.amber
-        } else {
-            p.red
-        };
-        let fill_w = ((r.w - 2.0) * frac).max(if frac > 0.0 { 6.0 } else { 0.0 });
-        if fill_w > 0.0 {
-            c.fill_round_rect(
-                Rect::new(r.x + 1.0, bar_y + 1.0, fill_w, bar_h - 2.0),
-                3.0,
-                fill_color,
-            );
-        }
-        c.stroke_round_rect(track, 4.0, p.line, 1.0);
+    if r.w >= 680.0 {
+        let col_w = ((r.w - 26.0) * 0.5).max(1.0);
+        let mid_x = (r.x + col_w + 13.0).round() + 0.5;
+        c.line(mid_x, r.y + 4.0, mid_x, r.bottom() - 4.0, p.line, 1.0);
+        draw_quota_column(c, Rect::new(r.x, r.y, col_w, r.h), Provider::Google, "Google Antigravity", g_hint, buckets, &google, now, p);
+        draw_quota_column(c, Rect::new(r.x + col_w + 26.0, r.y, col_w, r.h), Provider::Anthropic, "Anthropic Claude", c_hint, buckets, &claude, now, p);
+    } else {
+        let (gw, cw) = (google.len().max(1) as f32 + 0.8, claude.len().max(1) as f32 + 0.8);
+        let avail_h = (r.h - 14.0).max(2.0);
+        let top_h = avail_h * (gw / (gw + cw));
+        let div_y = (r.y + top_h + 7.0).round() + 0.5;
+        c.line(r.x, div_y, r.right(), div_y, p.line, 1.0);
+        draw_quota_column(c, Rect::new(r.x, r.y, r.w, top_h), Provider::Google, "Google Antigravity", g_hint, buckets, &google, now, p);
+        draw_quota_column(c, Rect::new(r.x, r.y + top_h + 14.0, r.w, (avail_h - top_h).max(1.0)), Provider::Anthropic, "Anthropic Claude", c_hint, buckets, &claude, now, p);
     }
 }
