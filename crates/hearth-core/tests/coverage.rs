@@ -9,7 +9,6 @@ use hearth_core::{
     normalize_model_name, parse_agy_usage_json, resolve_repo_name, safe_prefix, scan_agy_sessions,
     scan_claude_sessions, truncate_clean, HearthEngine, HearthPaths, KnownRepo, Ledger, Provider,
     QuotaBucket, RepoGroup, SessionRecord, SessionStatus, TokenUsage, WorkspaceSnapshot,
-    SUITE_NAME,
 };
 use std::fs;
 use std::io::Write;
@@ -1154,31 +1153,8 @@ fn engine_build_lock_lifecycle_and_contention_refusal() {
 }
 
 #[test]
-fn engine_pqc_self_test_provision_device_and_demo_snapshot() {
+fn engine_demo_snapshot() {
     let tmp = TempDir::new().unwrap();
-    let paths = HearthPaths {
-        agy_brain_dir: tmp.path().join("agy"),
-        claude_projects_dir: tmp.path().join("claude"),
-        hearth_state_dir: tmp.path().join("state"),
-        code_roots: Vec::new(),
-    };
-    let engine = HearthEngine::from_paths(paths);
-
-    let (pub_id, init, env) = engine.pqc_self_test().unwrap();
-    assert!(pub_id.device_id.starts_with("hearth-Hearth-SelfTest-"));
-    assert_eq!(pub_id.suite, SUITE_NAME);
-    assert_eq!(pub_id.mlkem768_ek_b64.len(), 1580);
-    assert_eq!(pub_id.x25519_pk_b64.len(), 44);
-    assert!(init.session_id.starts_with("pqc-"));
-    assert_eq!(init.mlkem768_ct_b64.len(), 1452);
-    assert_eq!(env.seq, 1);
-    assert_eq!(env.nonce_b64.len(), 32);
-    assert_eq!(env.ciphertext_b64.len(), 96);
-
-    // Special-character-only name falls back to `host` slug
-    let fallback_dev = engine.remote_security().provision_device("!!!@@@").unwrap();
-    assert!(fallback_dev.public.device_id.starts_with("hearth-host-"));
-
     // demo_snapshot with a real temp PNG verifies gallery sizing and summary consistency
     let sample_png = tmp.path().join("demo_render.png");
     fs::write(&sample_png, vec![0u8; 1234]).unwrap();

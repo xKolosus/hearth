@@ -246,11 +246,6 @@ pub enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Post-Quantum Remote Control identity & hybrid ML-KEM-768 + X25519 handshake diagnostics.
-    Remote {
-        #[command(subcommand)]
-        action: RemoteCmd,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -305,17 +300,6 @@ pub enum LockCmd {
         command: String,
     },
     Release,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum RemoteCmd {
-    /// Generate a new Hybrid Post-Quantum device public identity (ML-KEM-768 + X25519).
-    Keygen {
-        #[arg(long, default_value = "Hearth-Workstation")]
-        name: String,
-    },
-    /// Run a full end-to-end Hybrid ML-KEM-768 + X25519 -> HKDF-SHA256 -> XChaCha20-Poly1305 self-test.
-    SelfTest,
 }
 
 pub fn execute(cli: Cli) -> Result<(), String> {
@@ -403,6 +387,5 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         Cmd::Doctor { json } => status::cmd_doctor(&engine, json, out),
         Cmd::Providers { json } => providers::cmd_providers(&engine, json, out),
         Cmd::Triage { json } => status::cmd_triage(&engine, cli.demo, json, out),
-        Cmd::Remote { action } => actions::cmd_remote(&engine, action, out),
     }
 }

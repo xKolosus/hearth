@@ -1,4 +1,4 @@
-use super::{execute_with_engine, Cli, CliProvider, Cmd, LockCmd, RemoteCmd};
+use super::{execute_with_engine, Cli, CliProvider, Cmd, LockCmd};
 use chrono::{Duration, Utc};
 use clap::Parser;
 use hearth_core::{EnginePaths, HearthEngine, HearthPaths, Provider};
@@ -324,7 +324,7 @@ fn cli_parses_the_mail_hooks_flags_names_and_switch() {
 }
 
 #[test]
-fn cli_parses_claim_lock_gallery_usage_and_remote() {
+fn cli_parses_claim_lock_gallery_and_usage() {
     let claim = Cli::try_parse_from([
         "hearth",
         "claim",
@@ -410,23 +410,6 @@ fn cli_parses_claim_lock_gallery_usage_and_remote() {
 
     let usage = Cli::try_parse_from(["hearth", "usage"]).unwrap();
     assert!(matches!(usage.command, Some(Cmd::Usage)));
-
-    let keygen =
-        Cli::try_parse_from(["hearth", "remote", "keygen", "--name", "DeskBox"]).unwrap();
-    assert!(matches!(
-        keygen.command,
-        Some(Cmd::Remote {
-            action: RemoteCmd::Keygen { name }
-        }) if name == "DeskBox"
-    ));
-
-    let stest = Cli::try_parse_from(["hearth", "remote", "self-test"]).unwrap();
-    assert!(matches!(
-        stest.command,
-        Some(Cmd::Remote {
-            action: RemoteCmd::SelfTest
-        })
-    ));
 }
 
 #[test]

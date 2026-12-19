@@ -82,9 +82,8 @@ pub use config::{
 pub use db::{HearthDb, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};
 pub use engine::{
     fmt_bytes, fmt_duration, fmt_relative, fmt_tokens, fmt_turn_secs, ActiveBuildLock, ActiveClaim,
-    Artifact, DevicePublicId, EncryptedEnvelope, EnginePaths, HandoffRequest, HandshakeInit,
-    HearthEngine, ProvisionedDevice, QuotaEntry, QuotaInfo, RemoteSecurity, RepoSummary,
-    SendOutcome, SendRequest, Session, Snapshot, SnapshotStats, SUITE_NAME,
+    Artifact, EnginePaths, HandoffRequest, HearthEngine, QuotaEntry, QuotaInfo, RepoSummary,
+    SendOutcome, SendRequest, Session, Snapshot, SnapshotStats,
 };
 pub use gallery::collect_gallery;
 pub use history::{read_history_after, read_history_before, HistoryMessage, HistoryPage};

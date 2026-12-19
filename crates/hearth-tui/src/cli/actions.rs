@@ -1,4 +1,4 @@
-use super::{CliProvider, LockCmd, RemoteCmd, WorktreeCmd};
+use super::{CliProvider, LockCmd, WorktreeCmd};
 use crate::follow::current_snapshot;
 use crate::machine_lock::machine_lock;
 use chrono::Utc;
@@ -9,7 +9,7 @@ use hearth_core::git::{
 use hearth_core::config::resolve_binary;
 use hearth_core::{
     discover_repos, fmt_relative, fmt_tokens, HandoffRequest, HearthConfig, HearthDb, HearthEngine,
-    Provider, SendRequest, TrackedWorktree, WorktreeStatus, SUITE_NAME,
+    Provider, SendRequest, TrackedWorktree, WorktreeStatus,
 };
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -221,58 +221,6 @@ pub(super) fn cmd_lock(
                 } else {
                     "Anvil lock was already free."
                 }
-            )
-            .map_err(|e| e.to_string())
-        }
-    }
-}
-
-pub(super) fn cmd_remote(
-    engine: &HearthEngine,
-    action: RemoteCmd,
-    out: &mut impl Write,
-) -> Result<(), String> {
-    match action {
-        RemoteCmd::Keygen { name } => {
-            let id = engine
-                .remote_security()
-                .provision_device(&name)
-                .map_err(|e| e.to_string())?;
-            writeln!(out, "Device ID : {}", id.public.device_id).map_err(|e| e.to_string())?;
-            writeln!(out, "Suite     : {}", id.public.suite).map_err(|e| e.to_string())?;
-            writeln!(
-                out,
-                "ML-KEM EK : {} chars (base64)",
-                id.public.mlkem768_ek_b64.len()
-            )
-            .map_err(|e| e.to_string())?;
-            writeln!(
-                out,
-                "X25519 PK : {} chars (base64)",
-                id.public.x25519_pk_b64.len()
-            )
-            .map_err(|e| e.to_string())
-        }
-        RemoteCmd::SelfTest => {
-            let t0 = std::time::Instant::now();
-            let (pub_id, init, env) = engine.pqc_self_test().map_err(|e| e.to_string())?;
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            writeln!(out, "PQC Remote Self-Test: PASS ({ms:.2} ms)")
-                .map_err(|e| e.to_string())?;
-            writeln!(out, "  Suite      : {SUITE_NAME}").map_err(|e| e.to_string())?;
-            writeln!(out, "  Host ID    : {}", pub_id.device_id).map_err(|e| e.to_string())?;
-            writeln!(out, "  Session ID : {}", init.session_id).map_err(|e| e.to_string())?;
-            writeln!(
-                out,
-                "  ML-KEM CT  : {} chars (base64)",
-                init.mlkem768_ct_b64.len()
-            )
-            .map_err(|e| e.to_string())?;
-            writeln!(
-                out,
-                "  Envelope   : seq={} nonce_b64={}B",
-                env.seq,
-                env.nonce_b64.len()
             )
             .map_err(|e| e.to_string())
         }

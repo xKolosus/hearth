@@ -98,7 +98,7 @@ pub fn draw(f: &mut Frame, st: &TuiState) {
         Span::styled(&st.status_line, Style::default().fg(MUTED)),
         Span::styled(
             format!(
-                "   |   PQC ML-KEM-768+X25519   |   scan {:.1} ms   |   0 tok",
+                "   |   scan {:.1} ms   |   0 tok",
                 st.snap.stats.scan_ms
             ),
             Style::default().fg(MUTED),

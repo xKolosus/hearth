@@ -5,9 +5,6 @@ mod present;
 #[cfg(test)]
 mod tests;
 
-pub use coordination::{
-    DevicePublicId, EncryptedEnvelope, HandshakeInit, ProvisionedDevice, RemoteSecurity, SUITE_NAME,
-};
 pub use dispatch::{HandoffRequest, SendOutcome, SendRequest};
 pub use present::{
     fmt_bytes, fmt_duration, fmt_relative, fmt_tokens, fmt_turn_secs, ActiveBuildLock, ActiveClaim,
@@ -96,9 +93,5 @@ impl HearthEngine {
 
     pub fn ledger(&self) -> Ledger {
         Ledger::new(self.paths.raw.clone())
-    }
-
-    pub fn remote_security(&self) -> RemoteSecurity {
-        RemoteSecurity
     }
 }

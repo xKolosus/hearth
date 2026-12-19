@@ -23,7 +23,7 @@ fn demo_snapshot_and_formatters_work() {
 }
 
 #[test]
-fn coordination_claims_locks_and_pqc_self_test() {
+fn coordination_claims_and_locks() {
     let tmp = TempDir::new().unwrap();
     let engine = HearthEngine::from_paths(HearthPaths {
         agy_brain_dir: tmp.path().join("agy"),
@@ -31,11 +31,6 @@ fn coordination_claims_locks_and_pqc_self_test() {
         hearth_state_dir: tmp.path().join("hearth"),
         code_roots: Vec::new(),
     });
-
-    let (pub_id, init, env) = engine.pqc_self_test().expect("pqc self-test");
-    assert_eq!(pub_id.suite, SUITE_NAME);
-    assert!(!init.mlkem768_ct_b64.is_empty());
-    assert_eq!(env.seq, 1);
 
     let claim = engine
         .claim_area("hearth", "crates/hearth-core", Provider::Anthropic, None, None, "refactor")

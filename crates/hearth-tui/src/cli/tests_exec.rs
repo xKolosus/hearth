@@ -3,7 +3,7 @@ use super::tests::{run_cli, seed_dual_provider_fixture, test_engine};
 use super::{Cli, Cmd};
 use chrono::{Duration, Utc};
 use clap::Parser;
-use hearth_core::{Provider, QuotaBucket, Snapshot, SUITE_NAME};
+use hearth_core::{Provider, QuotaBucket, Snapshot};
 use std::fs;
 use tempfile::TempDir;
 
@@ -280,25 +280,9 @@ fn cli_usage_formats_cached_quota_and_repo_breakdown() {
 }
 
 #[test]
-fn cli_remote_keygen_self_test_and_open_error_paths() {
+fn cli_open_error_paths() {
     let tmp = TempDir::new().unwrap();
     let engine = seed_dual_provider_fixture(&tmp);
-
-    let keygen = run_cli(
-        &engine,
-        &["hearth", "remote", "keygen", "--name", "TestBox"],
-    )
-    .unwrap();
-    assert!(keygen.contains("Device ID : hearth-TestBox-"));
-    assert!(keygen.contains(SUITE_NAME));
-    assert!(keygen.contains("ML-KEM EK : 1580 chars"));
-    assert!(keygen.contains("X25519 PK : 44 chars"));
-
-    let selftest = run_cli(&engine, &["hearth", "remote", "self-test"]).unwrap();
-    assert!(selftest.contains("PQC Remote Self-Test: PASS"));
-    assert!(selftest.contains(SUITE_NAME));
-    assert!(selftest.contains("ML-KEM CT"));
-    assert!(selftest.contains("Envelope   : seq=1"));
 
     // `open` fails cleanly without spawning external binaries when prefix unknown or bin unset
     let err_missing = run_cli(&engine, &["hearth", "open", "no-such-id"]).unwrap_err();

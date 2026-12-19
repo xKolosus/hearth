@@ -291,7 +291,6 @@ fn renders_wide_layout_160x45_with_dual_provider_fixture() {
     assert!(screen.contains("Composer [Reply Selected] [i/t/h]"));
 
     // Footer
-    assert!(screen.contains("PQC ML-KEM-768+X25519"));
     assert!(screen.contains("3.4 ms"));
     assert!(screen.contains("0 tok"));
 }
