@@ -454,20 +454,14 @@ pub fn resolve_binary(spec: &str) -> Option<String> {
     None
 }
 
+/// How long a provider CLI gets to print its version before Settings shows it without one.
+pub(crate) const VERSION_PROBE_CAP: std::time::Duration = std::time::Duration::from_secs(8);
+
 fn quick_version(bin: &str, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(bin);
     cmd.args(args);
     hide_console_window(&mut cmd);
-    let out = cmd.output().ok()?;
-    let txt = String::from_utf8_lossy(&out.stdout);
-    let first = txt.lines().next().unwrap_or("").trim();
-    if !first.is_empty() {
-        Some(first.to_string())
-    } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let efirst = err.lines().next().unwrap_or("").trim();
-        (!efirst.is_empty()).then(|| efirst.to_string())
-    }
+    crate::os::first_line_capped(cmd, VERSION_PROBE_CAP)
 }
 
 fn user_home_dir() -> Option<PathBuf> {

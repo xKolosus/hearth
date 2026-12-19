@@ -62,15 +62,7 @@ pub fn probe_opencode_version() -> Option<String> {
     let mut cmd = command_for_script_or_bin(&bin);
     cmd.arg("--version");
     hide_console_window(&mut cmd);
-    let out = cmd.output().ok()?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let first = stdout.lines().next().unwrap_or("").trim();
-    if !first.is_empty() {
-        return Some(first.to_string());
-    }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let efirst = stderr.lines().next().unwrap_or("").trim();
-    (!efirst.is_empty()).then(|| efirst.to_string())
+    crate::os::first_line_capped(cmd, crate::config::VERSION_PROBE_CAP)
 }
 
 /// Wraps `.cmd` via `cmd.exe /C` and `.ps1` via `powershell.exe` on Windows.

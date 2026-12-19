@@ -10,7 +10,7 @@ mod process;
 mod secret;
 mod watch;
 
-pub use capped::{wait_capped, Waited, TIMED_OUT_EXIT};
+pub use capped::{first_line_capped, wait_capped, Waited, TIMED_OUT_EXIT};
 pub use file_lock::{lock_path_for, FileLock};
 pub use job::{JobMeter, JobUsage};
 pub use machine::{machine_totals, free_ram_mb, MachineTotals};
