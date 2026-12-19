@@ -408,7 +408,22 @@ pub(super) fn parse_claude_jsonl_with_meta(
                 }
             }
 
-            if !tool_names.is_empty() {
+            let handback = handback_report(msg.and_then(|m| m.get("content")));
+            if let Some(report) = handback.as_deref().filter(|_| text.is_empty()) {
+                // A subagent's last turn is its report to the lead, sent as a tool call: show the report.
+                st.last_tool_name = None;
+                st.last_role = "assistant".to_string();
+                st.last_message = truncate_clean(report, 180);
+                push_recent(
+                    &mut st.recent,
+                    MessagePreview {
+                        role: "assistant".to_string(),
+                        text: truncate_clean(report, 480),
+                        timestamp: ts,
+                        tool_name: None,
+                    },
+                );
+            } else if !tool_names.is_empty() {
                 st.last_tool_name = tool_names.last().cloned();
                 if text.is_empty() {
                     st.last_role = "tool".to_string();
@@ -561,4 +576,19 @@ pub(super) fn parse_claude_jsonl_with_meta(
     }
 
     Some(record)
+}
+
+/// The report a Claude subagent hands back to its lead. Its last turn is a `SubagentHandback` tool call carrying
+/// the report as `input.message`, not text.
+fn handback_report(content: Option<&serde_json::Value>) -> Option<String> {
+    content?
+        .as_array()?
+        .iter()
+        .rev()
+        .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_use"))
+        .find(|b| b.get("name").and_then(|n| n.as_str()) == Some("SubagentHandback"))
+        .and_then(|b| b.get("input")?.get("message")?.as_str())
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
 }

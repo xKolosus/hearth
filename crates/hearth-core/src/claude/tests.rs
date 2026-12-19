@@ -273,3 +273,26 @@ fn finds_subagents_in_the_session_folder_layout() {
     assert_eq!(sub.status, SessionStatus::Idle);
     assert_eq!(sub.repo, parent.repo);
 }
+
+#[test]
+fn a_subagent_that_handed_back_shows_its_report_not_the_handback_tool() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("agent-a0002.jsonl");
+    let content = concat!(
+        r#"{"type":"user","sessionId":"p","timestamp":"2026-12-12T10:00:00Z","message":{"role":"user","content":"Remove the fake keygen"}}"#,
+        "\n",
+        r#"{"type":"assistant","sessionId":"p","timestamp":"2026-12-12T10:05:00Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"SubagentHandback","input":{"message":"  Removed it; 9 files, tests green.  "}}],"usage":{"input_tokens":10,"output_tokens":5}}}"#,
+        "\n"
+    );
+    std::fs::write(&path, content).unwrap();
+    let rec = parse_claude_jsonl("agent-a0002", &path, None, &[], Utc::now()).expect("parse");
+    assert_eq!(rec.last_message, "Removed it; 9 files, tests green.");
+    assert_eq!(rec.last_role, "assistant");
+    assert!(rec.recent_messages.iter().all(|m| !m.text.contains("SubagentHandback")), "{:?}", rec.recent_messages);
+
+    // Any other tool still reads as a tool call.
+    let path2 = tmp.path().join("plain.jsonl");
+    std::fs::write(&path2, content.replace("SubagentHandback", "Bash")).unwrap();
+    let rec2 = parse_claude_jsonl("plain", &path2, None, &[], Utc::now()).expect("parse");
+    assert_eq!(rec2.last_message, "Tool: Bash");
+}
