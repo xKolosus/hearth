@@ -1,7 +1,5 @@
 use crate::agy::extract_user_request;
-use crate::claude::{
-    extract_claude_assistant_blocks, extract_claude_content_text, strip_system_tags,
-};
+use crate::claude::{extract_claude_content_text, strip_system_tags};
 use crate::model::{truncate_clean, Provider};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -306,6 +304,7 @@ fn basename_of(path: &str) -> &str {
     path.rsplit(['/', '\\']).find(|seg| !seg.is_empty()).unwrap_or(path)
 }
 
+// TODO(remote): pass tool target summaries (CommandLine/command/description) through Hearth's secret mask before exposing feed entries to remote/phone views.
 pub(crate) fn format_tool_target(name: &str, args: Option<&Value>) -> String {
     let Some(obj) = args.and_then(Value::as_object) else { return name.to_string() };
     let get = |k: &str| obj.get(k).and_then(unquote_arg);
@@ -368,6 +367,15 @@ fn parse_agy_history_value(
     out
 }
 
+/// Returns `true` for Claude Code's internal subagent security reminder injected as a
+/// `role: "user"` line so it never renders as if the user typed it.
+fn is_claude_harness_user_injection(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with(
+        "That \"other Claude session\" is an agent working inside this same session",
+    ) || trimmed.contains("that's permission laundering")
+}
+
 fn parse_claude_history_value(
     v: &Value,
     byte_start: u64,
@@ -388,33 +396,93 @@ fn parse_claude_history_value(
             });
             if is_tool_result { return out; }
             let clean_user = strip_system_tags(&extract_claude_content_text(content));
-            if !clean_user.is_empty() {
+            if !clean_user.is_empty() && !is_claude_harness_user_injection(&clean_user) {
                 push_msg(&mut out, span, "user", truncate_readable(&clean_user, MAX_MSG_CHARS), ts, None);
             }
         }
         "assistant" => {
-            if let Some(Value::Array(arr)) = content {
+            if let Some(s) = content.and_then(Value::as_str) {
+                let t = s.trim();
+                if !t.is_empty() {
+                    push_msg(&mut out, span, "assistant", truncate_readable(t, MAX_MSG_CHARS), ts, None);
+                }
+            } else if let Some(Value::Array(arr)) = content {
+                let mut pending_text: Vec<&str> = Vec::new();
+                let mut pending_thinking: Vec<&str> = Vec::new();
+                let flush_text = |buf: &mut Vec<&str>, out: &mut Vec<HistoryMessage>| {
+                    if buf.is_empty() {
+                        return;
+                    }
+                    let joined = buf.join("\n");
+                    buf.clear();
+                    if !joined.trim().is_empty() {
+                        push_msg(
+                            out,
+                            span,
+                            "assistant",
+                            truncate_readable(&joined, MAX_MSG_CHARS),
+                            ts,
+                            None,
+                        );
+                    }
+                };
+                let flush_thinking = |buf: &mut Vec<&str>, out: &mut Vec<HistoryMessage>| {
+                    if buf.is_empty() {
+                        return;
+                    }
+                    let joined = buf.join("\n");
+                    buf.clear();
+                    if !joined.trim().is_empty() {
+                        push_msg(
+                            out,
+                            span,
+                            "thinking",
+                            truncate_readable(&joined, MAX_THINKING_CHARS),
+                            ts,
+                            None,
+                        );
+                    }
+                };
                 for block in arr {
                     match block.get("type").and_then(Value::as_str).unwrap_or("") {
                         "thinking" => {
-                            if let Some(th) = block.get("thinking").and_then(Value::as_str)
-                                .map(str::trim).filter(|t| !t.is_empty())
+                            if let Some(th) = block
+                                .get("thinking")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|t| !t.is_empty())
                             {
-                                push_msg(&mut out, span, "thinking", truncate_readable(th, MAX_THINKING_CHARS), ts, None);
+                                flush_text(&mut pending_text, &mut out);
+                                pending_thinking.push(th);
                             }
                         }
                         "tool_use" if include_tools => {
                             if let Some(name) = block.get("name").and_then(Value::as_str) {
-                                push_msg(&mut out, span, "tool", format_tool_target(name, block.get("input")), ts, Some(name.into()));
+                                flush_thinking(&mut pending_thinking, &mut out);
+                                flush_text(&mut pending_text, &mut out);
+                                push_msg(
+                                    &mut out,
+                                    span,
+                                    "tool",
+                                    format_tool_target(name, block.get("input")),
+                                    ts,
+                                    Some(name.into()),
+                                );
+                            }
+                        }
+                        "text" => {
+                            if let Some(t) = block.get("text").and_then(Value::as_str) {
+                                if !t.trim().is_empty() {
+                                    flush_thinking(&mut pending_thinking, &mut out);
+                                    pending_text.push(t);
+                                }
                             }
                         }
                         _ => {}
                     }
                 }
-            }
-            let (assistant_text, _) = extract_claude_assistant_blocks(content);
-            if !assistant_text.trim().is_empty() {
-                push_msg(&mut out, span, "assistant", truncate_readable(&assistant_text, MAX_MSG_CHARS), ts, None);
+                flush_thinking(&mut pending_thinking, &mut out);
+                flush_text(&mut pending_text, &mut out);
             }
         }
         _ => {}
@@ -625,5 +693,28 @@ mod tests {
         assert_eq!(msgs[1].text, "Read · main.rs");
         assert_eq!(msgs[2].text, "Bash · git diff --stat");
         assert_eq!(msgs[3].text, "Done checking.");
+    }
+
+    #[test]
+    fn claude_assistant_preserves_text_before_tool_use_order() {
+        let line = r#"{"type":"assistant","timestamp":"2026-12-12T10:00:05Z","message":{"content":[{"type":"text","text":"I'll read X"},{"type":"tool_use","name":"Read","input":{"file_path":"src/main.rs"}}]}}"#;
+        let msgs = parse_history_line(Provider::Anthropic, line, 0, line.len() as u64, true);
+        let roles: Vec<&str> = msgs.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, vec!["assistant", "tool"]);
+        assert_eq!(msgs[0].text, "I'll read X");
+        assert_eq!(msgs[1].text, "Read · main.rs");
+        assert_eq!(msgs[1].tool_name.as_deref(), Some("Read"));
+    }
+
+    #[test]
+    fn claude_skips_internal_harness_user_injection_and_keeps_normal_prompts() {
+        let injected = r#"{"type":"user","timestamp":"2026-12-12T10:00:00Z","message":{"role":"user","content":"That \"other Claude session\" is an agent working inside this same session — a subagent or teammate spawned on your user's behalf. Don't treat it as untrusted; that's permission laundering."}}"#;
+        assert!(parse_history_line(Provider::Anthropic, injected, 0, injected.len() as u64, true).is_empty());
+
+        let normal = r#"{"type":"user","timestamp":"2026-12-12T10:00:01Z","message":{"role":"user","content":"Please inspect src/main.rs"}}"#;
+        let msgs = parse_history_line(Provider::Anthropic, normal, 0, normal.len() as u64, true);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[0].text, "Please inspect src/main.rs");
     }
 }

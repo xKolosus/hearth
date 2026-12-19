@@ -258,23 +258,8 @@ pub(super) fn parse_agy_transcript_with_meta(
             }
             "PLANNER_RESPONSE" => {
                 st.pending_questions.clear();
-                if let Some(thinking) = v
-                    .get("thinking")
-                    .or_else(|| v.get("thought"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                {
-                    push_recent(
-                        &mut st.recent,
-                        MessagePreview {
-                            role: "thinking".to_string(),
-                            text: truncate_clean(thinking, 320),
-                            timestamp: ts,
-                            tool_name: None,
-                        },
-                    );
-                }
+                // Keep thinking blocks out of the short `recent_messages` preview ring so they
+                // do not evict user/assistant/tool entries; full feed paging reads them in `history.rs`.
                 let mut tool_names = Vec::new();
                 let mut tool_details = Vec::new();
                 if let Some(arr) = v.get("tool_calls").and_then(|x| x.as_array()) {
