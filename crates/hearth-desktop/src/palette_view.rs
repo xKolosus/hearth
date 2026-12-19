@@ -102,7 +102,7 @@ mod tests {
         let all = commands(&view);
         assert!(all.contains(&Command::StopRun) && all.contains(&Command::ShowDiff));
         assert!(!all.contains(&Command::Palette), "the palette is already open");
-        assert!(!all.contains(&Command::NewWorktree), "no desktop handler yet, so no dead row");
+        assert!(all.contains(&Command::NewWorktree));
         assert!(all.iter().all(|c| available(*c)));
         assert_eq!(view.selected(), Some(0));
         assert_eq!(view.notice(), None);
@@ -146,6 +146,8 @@ mod tests {
         assert_eq!(view.selected(), None);
         assert_eq!(view.notice().as_deref(), Some("No command matches \u{201c}zzz\u{201d}."));
         view.search("worktree");
-        assert!(view.rows().is_empty(), "the worktree command has no desktop handler yet");
+        assert_eq!(view.rows().len(), 1);
+        assert_eq!(view.rows()[0].command, Command::NewWorktree);
+        assert_eq!(view.rows()[0].key, "Ctrl+Shift+N");
     }
 }

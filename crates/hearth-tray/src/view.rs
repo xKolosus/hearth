@@ -17,24 +17,35 @@ pub struct TrayView {
 
 impl TrayView {
     /// Before `follow` has said anything.
-    pub fn starting() -> TrayView {
+    pub fn starting(startup_enabled: bool) -> TrayView {
         TrayView {
             icon: IconState::Normal,
             tooltip: "Hearth: connecting to serve…".into(),
-            menu: offline_menu("Connecting to hearth serve…"),
+            menu: offline_menu("Connecting to hearth serve…", startup_enabled),
         }
     }
 
+    /// The view with "Start with Windows" shown off; see `of_with_startup`. The shell passes its real setting, so
+    /// outside tests nothing calls this yet.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn of(feed: &Feed) -> TrayView {
+        TrayView::of_with_startup(feed, false)
+    }
+
+    pub fn of_with_startup(feed: &Feed, startup_enabled: bool) -> TrayView {
         match feed {
             Feed::ServeDown => TrayView {
                 icon: IconState::Normal,
                 tooltip: "Hearth: serve not running".into(),
-                menu: offline_menu("hearth serve is not running"),
+                menu: offline_menu("hearth serve is not running", startup_enabled),
             },
             Feed::Live(obs) => {
                 let counts = Counts::of(&obs.sessions, obs.unread_mail);
-                TrayView { icon: IconState::of(&counts), tooltip: tooltip(&counts), menu: live_menu(obs) }
+                TrayView {
+                    icon: IconState::of(&counts),
+                    tooltip: tooltip(&counts),
+                    menu: live_menu(obs, startup_enabled),
+                }
             }
         }
     }
@@ -100,7 +111,22 @@ mod tests {
 
         let down = TrayView::of(&Feed::ServeDown);
         assert_eq!((down.icon, down.tooltip.as_str()), (IconState::Normal, "Hearth: serve not running"));
-        assert_ne!(TrayView::starting(), down);
+        assert_ne!(TrayView::starting(false), down);
+    }
+
+    #[test]
+    fn of_shows_startup_off_and_of_with_startup_passes_it_through() {
+        use crate::menu_model::MenuAction;
+        let startup_label = |v: &TrayView| {
+            v.menu.iter().find(|e| e.action() == Some(&MenuAction::ToggleStartup)).and_then(|e| e.label()).map(String::from)
+        };
+        let down = Feed::ServeDown;
+        assert_eq!(TrayView::of(&down), TrayView::of_with_startup(&down, false));
+        assert_eq!(startup_label(&TrayView::of(&down)).as_deref(), Some("Start with Windows"));
+        assert_eq!(startup_label(&TrayView::of_with_startup(&down, true)).as_deref(), Some("Start with Windows (On)"));
+        assert_eq!(startup_label(&TrayView::starting(true)).as_deref(), Some("Start with Windows (On)"));
+        let offers_serve = TrayView::of(&down).menu.iter().any(|e| e.action() == Some(&MenuAction::StartServe));
+        assert!(offers_serve, "a down serve can be started from the menu");
     }
 
     #[test]

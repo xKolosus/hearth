@@ -180,8 +180,7 @@ impl HearthApp {
             return;
         }
         let Some(sel) = self.state.selected_session().cloned() else {
-            self.state.toast = Some("Select a session first, or use + Gemini / + Claude.".into());
-            self.state.refresh_banner(ui, &self.ids);
+            self.handle_new_session(ui, self.state.draft_provider);
             return;
         };
         ui.set_field_text(self.ids.composer, "");
@@ -470,48 +469,27 @@ impl HearthApp {
         );
     }
 
-    pub(crate) fn handle_cycle_api_provider(&mut self, ui: &mut Ui) {
-        let non_sub: Vec<Provider> = Provider::ALL
-            .iter()
-            .copied()
-            .filter(|pr| !pr.is_subscription() && self.config.provider(*pr).enabled)
-            .collect();
-        let pool: Vec<Provider> = if non_sub.is_empty() {
-            Provider::ALL
-                .iter()
-                .copied()
-                .filter(|pr| !pr.is_subscription())
-                .collect()
-        } else {
-            non_sub
-        };
-        if pool.is_empty() {
-            return;
-        }
-        let next = match pool.iter().position(|&pr| pr == self.state.draft_provider) {
-            Some(i) => pool[(i + 1) % pool.len()],
-            None => pool[0],
-        };
-        self.state.draft_provider = next;
-        let has_prompt = !ui.field_text(self.ids.composer).trim().is_empty()
-            || !self.state.pending_attachments.is_empty();
-        if self.state.selected_session().is_some() && has_prompt {
-            self.handle_new_session(ui, next);
-            return;
-        }
-        if self.state.selected_session().is_some() {
-            self.state.selected_session_id = None;
-            self.state.refresh_inspector(ui, &mut self.ids);
-            self.state.refresh_sidebar_threads(ui, &mut self.ids);
-        } else {
-            self.state.sync_draft_provider_ui(ui, &self.ids);
-            self.state.sync_perm_mode_button(ui, &self.ids);
-        }
+    pub(crate) fn handle_toggle_provider_picker(&mut self, ui: &mut Ui) {
+        self.state.provider_picker_open = !self.state.provider_picker_open;
+        self.state.refresh_provider_picker(ui, &mut self.ids);
+        self.state.sync_draft_provider_ui(ui, &self.ids);
+        ui.damage_all();
+    }
+
+    pub(crate) fn handle_pick_provider(&mut self, ui: &mut Ui, provider: Provider) {
+        self.state.draft_provider = provider;
+        self.state.provider_picker_open = false;
+        self.state.selected_session_id = None;
+        self.state.refresh_provider_picker(ui, &mut self.ids);
+        self.state.refresh_inspector(ui, &mut self.ids);
+        self.state.refresh_aux_pane(ui, &mut self.ids);
+        self.state.refresh_sidebar_threads(ui, &mut self.ids);
+        self.run_picker.forget();
+        self.sync_run_picker(ui);
         self.state.toast = Some(format!(
-            "Composer targeting {} ({}) — type a prompt and click + {} again to launch.",
-            next.label(),
-            self.config.provider(next).default_model,
-            next.short_tag(),
+            "Ready for a new {} session ({}).",
+            provider.label(),
+            self.config.provider(provider).default_model,
         ));
         self.state.refresh_banner(ui, &self.ids);
         ui.focus(Some(self.ids.composer), false);
@@ -520,6 +498,10 @@ impl HearthApp {
 
     pub(crate) fn handle_new_session(&mut self, ui: &mut Ui, provider: Provider) {
         self.state.draft_provider = provider;
+        if self.state.provider_picker_open {
+            self.state.provider_picker_open = false;
+            self.state.refresh_provider_picker(ui, &mut self.ids);
+        }
         self.state.sync_draft_provider_ui(ui, &self.ids);
         let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
         let attachments = self.state.pending_attachments.clone();

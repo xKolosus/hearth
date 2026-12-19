@@ -74,7 +74,14 @@ pub fn probe_opencode_version() -> Option<String> {
 }
 
 /// Wraps `.cmd` via `cmd.exe /C` and `.ps1` via `powershell.exe` on Windows.
+/// The command never opens a console window, whichever caller spawns it.
 pub(crate) fn command_for_script_or_bin(bin: &str) -> Command {
+    let mut c = script_or_bin_command(bin);
+    crate::model::hide_console_window(&mut c);
+    c
+}
+
+fn script_or_bin_command(bin: &str) -> Command {
     #[cfg(windows)]
     {
         let lower = bin.to_ascii_lowercase();
@@ -411,6 +418,28 @@ fn emit(tx: &Option<Sender<RunEvent>>, ev: RunEvent) {
 mod tests {
     use super::*;
     use crate::run_mode::RunMode;
+
+    #[test]
+    fn script_shims_are_wrapped_and_plain_binaries_are_not() {
+        let program = |bin: &str| {
+            let c = command_for_script_or_bin(bin);
+            let args: Vec<String> =
+                c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            (c.get_program().to_string_lossy().into_owned(), args)
+        };
+        let (prog, args) = program("opencode");
+        assert_eq!(prog, "opencode");
+        assert!(args.is_empty());
+        #[cfg(windows)]
+        {
+            let (prog, args) = program(r"C:\npm\opencode.CMD");
+            assert_eq!(prog, "cmd.exe");
+            assert_eq!(args, ["/C", r"C:\npm\opencode.CMD"]);
+            let (prog, args) = program(r"C:\npm\opencode.ps1");
+            assert_eq!(prog, "powershell.exe");
+            assert_eq!(args.last().map(String::as_str), Some(r"C:\npm\opencode.ps1"));
+        }
+    }
 
     #[test]
     fn build_opencode_args_includes_flags_and_respects_plan_mode() {

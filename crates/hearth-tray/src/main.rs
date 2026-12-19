@@ -16,6 +16,7 @@ mod icon_art;
 mod instance;
 mod menu_model;
 mod notices;
+mod supervise;
 mod tray_state;
 mod view;
 #[cfg(windows)]

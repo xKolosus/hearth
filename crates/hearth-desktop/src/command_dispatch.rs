@@ -25,10 +25,10 @@ pub fn available(command: Command) -> bool {
         | Command::TargetClaude
         | Command::TargetAgy
         | Command::StopRun
-        | Command::ShowDiff => true,
-        // Not on the desktop yet: a help overlay, quitting from a key (the TUI's), cycling repos, and starting a
-        // session in its own worktree.
-        Command::Help | Command::Quit | Command::NextRepo | Command::PrevRepo | Command::NewWorktree => false,
+        | Command::ShowDiff
+        | Command::NewWorktree => true,
+        // Not on the desktop yet: a help overlay, quitting from a key (the TUI's), and cycling repos.
+        Command::Help | Command::Quit | Command::NextRepo | Command::PrevRepo => false,
     }
 }
 
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn commands_without_a_desktop_handler_are_left_out() {
         assert!(available(Command::ShowDiff) && available(Command::StopRun) && available(Command::Palette));
-        assert!(!available(Command::NewWorktree), "no worktree sessions on the desktop yet");
+        assert!(available(Command::NewWorktree));
         assert!(!available(Command::Quit) && !available(Command::Help));
         assert!(!available(Command::NextRepo) && !available(Command::PrevRepo));
     }
@@ -175,12 +175,15 @@ mod tests {
         assert_eq!(desktop_key(Command::Palette), Some("ctrl+k"));
         assert_eq!(desktop_key(Command::StopRun), Some("ctrl+shift+x"));
         assert_eq!(desktop_key(Command::Handoff), Some("h"));
-        assert_eq!(desktop_key(Command::NewWorktree), None);
+        assert_eq!(desktop_key(Command::NewWorktree), Some("ctrl+shift+n"));
         // Every Ctrl or Alt key the palette shows is one the desktop binds as a shortcut.
         for bnd in KEYMAP {
             if let Some(key) = desktop_key(bnd.command) {
                 if !is_typed(key) {
-                    let bound = matches!(bnd.command, Command::Palette | Command::StopRun | Command::ShowDiff);
+                    let bound = matches!(
+                        bnd.command,
+                        Command::Palette | Command::StopRun | Command::ShowDiff | Command::NewWorktree
+                    );
                     assert!(bound, "{key} is not bound");
                 }
             }

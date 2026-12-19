@@ -111,6 +111,7 @@ pub const ACTION_FOCUS_SEARCH: u32 = 7;
 pub const ACTION_TOGGLE_AUX: u32 = 8;
 pub const ACTION_HANDOFF: u32 = 9;
 pub const ACTION_VIEW_SETTINGS: u32 = 10;
+pub const ACTION_NEW_WORKTREE: u32 = 14;
 
 const MAX_SESSION_CARDS_PER_COL: usize = 60;
 const MAX_SIDEBAR_THREADS: usize = 50;
@@ -317,6 +318,8 @@ fn build_with_config_inner(
         queue_edit_buttons: Vec::new(),
         queue_send_now_buttons: Vec::new(),
         queue_remove_buttons: Vec::new(),
+        provider_picker_bar: focus.provider_picker_bar,
+        provider_picker_pills: Vec::new(),
         composer_attachments_row: focus.composer_attachments_row,
         attachment_remove_buttons: Vec::new(),
         insp_target_icon: focus.insp_target_icon,
@@ -342,6 +345,7 @@ fn build_with_config_inner(
         aux_updated_val: aux.aux_updated_val,
         aux_id_val: aux.aux_id_val,
         btn_copy_session_id: aux.btn_copy_session_id,
+        btn_copy_markdown: aux.btn_copy_markdown,
         btn_pin_session: aux.btn_pin_session,
         btn_archive_session: aux.btn_archive_session,
         aux_title_field: aux.aux_title_field,
@@ -467,6 +471,7 @@ fn build_with_config_inner(
         show_aux_pane: initial_show_aux,
         provider_filter: ProviderFilter::Both,
         draft_provider: Provider::Google,
+        provider_picker_open: false,
         sidebar_grouping: SidebarGrouping::ByRepo,
         expanded_repos: HashSet::new(),
         selected_repo: None,

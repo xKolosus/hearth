@@ -197,7 +197,8 @@ impl HearthApp {
             C::TargetAgy => self.handle_new_session(ui, Provider::Google),
             C::StopRun => self.handle_stop_run(ui),
             C::ShowDiff => self.open_diff_panel(ui),
-            C::Help | C::Quit | C::NextRepo | C::PrevRepo | C::NewWorktree => {}
+            C::NewWorktree => self.handle_new_worktree(ui),
+            C::Help | C::Quit | C::NextRepo | C::PrevRepo => {}
         }
     }
 
@@ -440,6 +441,22 @@ impl HearthApp {
         match copy_to_clipboard(&sel.id) {
             Ok(()) => {
                 self.state.toast = Some(format!("Copied session ID: {}", sel.id));
+            }
+            Err(e) => {
+                self.state.toast = Some(format!("Copy failed: {e}"));
+            }
+        }
+        self.state.refresh_banner(ui, &self.ids);
+    }
+
+    pub(crate) fn handle_copy_markdown(&mut self, ui: &mut Ui) {
+        let Some(sel) = self.state.selected_session().cloned() else {
+            return;
+        };
+        let md = crate::format::format_session_markdown(&sel);
+        match copy_to_clipboard(&md) {
+            Ok(()) => {
+                self.state.toast = Some("Copied session transcript as Markdown".into());
             }
             Err(e) => {
                 self.state.toast = Some(format!("Copy failed: {e}"));

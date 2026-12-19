@@ -1,15 +1,17 @@
 //! Following `hearth serve` at near-zero cost, as hearth-tui's follow.rs does: one long poll on the shared scan's
 //! generation (serve answers when a scan finished, or after 25 s), the stored snapshot read from hearth.db only
-//! when the generation rose, and Anvil's status (slots, unread mail) asked on each answer. It never starts serve:
-//! when none answers, the tray says so and looks again every 30 s. No other timer.
+//! when the generation rose, and Anvil's status (slots, unread mail) asked on each answer. When none answers it
+//! starts `hearth serve` hidden (no console window), within `supervise`'s limit; past that limit it says serve is
+//! down and looks again every 30 s. No other timer.
 
 use crate::anvil_line::{unread_total, AnvilLine};
 use crate::feed::{Feed, Observation};
+use crate::supervise::Supervisor;
 use crate::tray_state::{sessions_of, SessionView};
 use chrono::Utc;
 use hearth_core::serve::{Client, Request, Response, StatusView};
 use hearth_core::{load_fast_snapshot, HearthPaths};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Seconds one long poll waits on serve (serve caps it at 25; the client reads for 30).
 const POLL_SECS: u32 = 25;
@@ -42,8 +44,15 @@ fn follow<F: FnMut(Feed) -> bool>(paths: &HearthPaths, mut deliver: F) {
         last = Some(feed.clone());
         deliver(feed)
     };
+    let mut supervisor = Supervisor::default();
     loop {
-        if let Ok(client) = Client::connect(paths) {
+        let client = match Client::connect(paths) {
+            Ok(c) => Some(c),
+            // connect_or_start starts serve with CREATE_NO_WINDOW and waits up to 5 s for it to answer.
+            Err(_) if supervisor.try_start(Instant::now()) => Client::connect_or_start(paths).ok(),
+            Err(_) => None,
+        };
+        if let Some(client) = client {
             match follow_connection(paths, client, &mut send) {
                 Ended::Unheard => return,
                 // Serve restarted or dropped one call: try again at once.

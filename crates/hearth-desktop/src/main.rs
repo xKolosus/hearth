@@ -36,14 +36,14 @@ use crate::palette::Outcome;
 use crate::palette_key::ACTION_PALETTE;
 use crate::platform_os::{
     copy_to_clipboard, open_file_in_explorer, open_folder_in_explorer, quick_initial_diagnostics,
-    render_screenshots,
+    render_screenshots, spawn_hearth_tray_silently,
 };
 use crate::stop_key::ACTION_STOP_RUN;
 use crate::ui::{
     build_with_config, empty_snapshot, ProviderFilter, SidebarGrouping, ViewMode,
-    ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_REFRESH, ACTION_TOGGLE_AUX, ACTION_VIEW_CHARTS,
-    ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS, ACTION_VIEW_GALLERY,
-    ACTION_VIEW_SETTINGS,
+    ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_NEW_WORKTREE, ACTION_REFRESH, ACTION_TOGGLE_AUX,
+    ACTION_VIEW_CHARTS, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS,
+    ACTION_VIEW_GALLERY, ACTION_VIEW_SETTINGS,
 };
 use hearth_core::keymap;
 use hearth_core::{
@@ -261,6 +261,7 @@ impl App for HearthApp {
             UiEvent::Action(ACTION_HANDOFF) => self.run_command(ui, keymap::Command::Handoff),
             UiEvent::Action(ACTION_STOP_RUN) => self.run_command(ui, keymap::Command::StopRun),
             UiEvent::Action(ACTION_SHOW_DIFF) => self.run_command(ui, keymap::Command::ShowDiff),
+            UiEvent::Action(ACTION_NEW_WORKTREE) => self.run_command(ui, keymap::Command::NewWorktree),
             UiEvent::Action(ACTION_PALETTE) => self.run_command(ui, keymap::Command::Palette),
             UiEvent::Changed(id) if id == self.ids.search_input => {
                 let query = ui.field_text(self.ids.search_input).to_string();
@@ -360,6 +361,8 @@ impl App for HearthApp {
                     self.state.set_show_archived(ui, &mut self.ids, next);
                 } else if id == self.ids.btn_copy_session_id {
                     self.handle_copy_session_id(ui);
+                } else if id == self.ids.btn_copy_markdown {
+                    self.handle_copy_markdown(ui);
                 } else if id == self.ids.btn_pin_session {
                     self.handle_toggle_pin_session(ui);
                 } else if id == self.ids.btn_archive_session {
@@ -430,7 +433,9 @@ impl App for HearthApp {
                 {
                     self.handle_new_session(ui, Provider::Anthropic);
                 } else if id == self.ids.btn_new_api_provider {
-                    self.handle_cycle_api_provider(ui);
+                    self.handle_toggle_provider_picker(ui);
+                } else if let Some((_, prov)) = self.ids.provider_picker_pills.iter().find(|(bid, _)| *bid == id).copied() {
+                    self.handle_pick_provider(ui, prov);
                 } else if id == self.ids.btn_show_diff {
                     self.open_diff_panel(ui);
                 } else if id == self.ids.btn_new_worktree {
@@ -604,6 +609,7 @@ fn main() {
         }
         return;
     }
+    spawn_hearth_tray_silently();
 
     // Instant cold startup (< 20 ms, P1): open hearth.db ONCE and read the last indexed snapshot
     // + persisted queue straight out of SQLite WAL without spawning a redundant full disk scan.
@@ -633,6 +639,10 @@ fn main() {
         if let Some(sid) = args.get(pos + 1).filter(|s| !s.is_empty()) {
             state.open_session_in_focus(&mut ui, &mut ids, sid.clone());
         }
+    }
+    if args.iter().any(|a| a == "--compose") {
+        state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+        ui.focus(Some(ids.composer), false);
     }
     if !persisted_queue.is_empty() {
         state.load_persisted_queue(&mut ui, &mut ids, persisted_queue);

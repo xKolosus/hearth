@@ -110,6 +110,29 @@ pub(crate) fn open_folder_in_explorer(dir: &Path) -> Result<(), String> {
 }
 
 
+pub(crate) fn spawn_hearth_tray_silently() {
+    #[cfg(windows)]
+    {
+        use std::process::Stdio;
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let Some(dir) = exe.parent() else {
+            return;
+        };
+        let tray = dir.join("hearth-tray.exe");
+        if !tray.is_file() {
+            return;
+        }
+        let mut cmd = Command::new(&tray);
+        hearth_core::hide_console_window(&mut cmd);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _ = cmd.spawn();
+    }
+}
+
 pub(crate) fn quick_initial_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagnostics {
     let config_path = HearthConfig::config_path(paths);
     SystemDiagnostics {

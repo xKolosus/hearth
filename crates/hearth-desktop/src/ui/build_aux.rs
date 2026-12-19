@@ -14,6 +14,7 @@ pub(super) struct AuxPanePart {
     pub aux_updated_val: Id,
     pub aux_id_val: Id,
     pub btn_copy_session_id: Id,
+    pub btn_copy_markdown: Id,
     pub btn_pin_session: Id,
     pub btn_archive_session: Id,
     pub aux_title_field: Id,
@@ -126,6 +127,16 @@ pub(super) fn build_aux_pane(
             .radius(RADII.badge)
             .fill(p.surface),
     );
+    let btn_copy_markdown = ui.button(
+        aux_id_row,
+        ghost_btn("Copy MD", f.tab_med, 10.0, p.body, &p),
+        Style::new()
+            .h(Len::Px(22.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(RADII.badge)
+            .fill(p.surface),
+    );
+    ui.set_name(btn_copy_markdown, "Copy session transcript as Markdown");
     let aux_life_row = ui.row(
         aux_card_tel,
         Style::new()
@@ -377,6 +388,7 @@ pub(super) fn build_aux_pane(
         aux_updated_val,
         aux_id_val,
         btn_copy_session_id,
+        btn_copy_markdown,
         btn_pin_session,
         btn_archive_session,
         aux_title_field,

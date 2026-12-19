@@ -6,6 +6,7 @@ mod balloon;
 pub mod ffi;
 mod launcher;
 mod menu_view;
+mod startup;
 mod tray_icons;
 
 use crate::feed::Feed;
@@ -14,6 +15,7 @@ use crate::menu_model::MenuAction;
 use crate::notices::{self, Balloon, NoticeTracker};
 use crate::tray_state::IconState;
 use crate::view::TrayView;
+use hearth_core::serve::Client;
 use hearth_core::HearthPaths;
 use launcher::{Launcher, Opened};
 use menu_view::MenuView;
@@ -26,7 +28,8 @@ use tray_icons::TrayIcons;
 pub fn run(paths: HearthPaths) -> Result<(), String> {
     ffi::set_dpi_aware();
     let icons = TrayIcons::new(ffi::small_icon_size())?;
-    let start = TrayView::starting();
+    let startup_enabled = startup::is_enabled();
+    let start = TrayView::starting(startup_enabled);
     let mut menu = MenuView::new();
     menu.apply(&start.menu)?;
     // The menu opens on a right click; a left click opens Hearth itself, as Windows tray icons usually do.
@@ -41,13 +44,14 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
     // The icon's window made this thread's message queue, so the follow thread can post to it from now on.
     let ui_thread = ffi::current_thread_id();
     let (tx, rx) = mpsc::channel::<Feed>();
-    follow::spawn(paths, move |feed| {
+    follow::spawn(paths.clone(), move |feed| {
         if tx.send(feed).is_err() {
             return false;
         }
         ffi::wake(ui_thread);
         true
     });
+    let (serve_tx, serve_rx) = mpsc::channel::<Result<(), String>>();
 
     let mut app = App {
         tray,
@@ -57,6 +61,12 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
         tooltip: start.tooltip,
         tracker: NoticeTracker::default(),
         launcher: Launcher::default(),
+        startup_enabled,
+        feed: None,
+        paths,
+        ui_thread,
+        serve_tx,
+        starting_serve: false,
     };
     while ffi::pump() {
         for event in MenuEvent::receiver().try_iter() {
@@ -70,7 +80,10 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
         }
         // Each feed goes through the notice tracker in order; the view simply ends at the newest.
         for feed in rx.try_iter() {
-            app.apply(&feed);
+            app.apply(feed);
+        }
+        for started in serve_rx.try_iter() {
+            app.on_serve_started(started);
         }
     }
     Ok(())
@@ -91,15 +104,26 @@ struct App {
     tooltip: String,
     tracker: NoticeTracker,
     launcher: Launcher,
+    /// Whether the tray's Run value is set, as the "Start with Windows" row shows it.
+    startup_enabled: bool,
+    /// The newest feed, so the menu can be rebuilt when a setting changes; `None` before the first one.
+    feed: Option<Feed>,
+    paths: HearthPaths,
+    ui_thread: u32,
+    /// The serve-starting thread reports here, then wakes the loop.
+    serve_tx: mpsc::Sender<Result<(), String>>,
+    /// A start is under way, so a second click does not start another.
+    starting_serve: bool,
 }
 
 impl App {
-    fn apply(&mut self, feed: &Feed) {
-        let told = match feed {
+    fn apply(&mut self, feed: Feed) {
+        let told = match &feed {
             Feed::Live(obs) => self.tracker.observe(&obs.sessions),
             Feed::ServeDown => Vec::new(),
         };
-        let view = TrayView::of(feed);
+        let view = TrayView::of_with_startup(&feed, self.startup_enabled);
+        self.feed = Some(feed);
         if view.icon != self.icon && self.tray.set_icon(Some(self.icons.get(view.icon))).is_ok() {
             self.icon = view.icon;
         }
@@ -124,7 +148,60 @@ impl App {
                 self.open(Some(&session));
                 Flow::Continue
             }
+            Some(MenuAction::NewSession) => {
+                if let Err(why) = self.launcher.open_compose() {
+                    self.notify(&Balloon { title: "Hearth could not open".into(), body: why });
+                }
+                Flow::Continue
+            }
+            Some(MenuAction::ToggleStartup) => {
+                self.toggle_startup();
+                Flow::Continue
+            }
+            Some(MenuAction::StartServe) => {
+                self.start_serve();
+                Flow::Continue
+            }
             None => Flow::Continue,
+        }
+    }
+
+    fn toggle_startup(&mut self) {
+        match startup::toggle(self.startup_enabled) {
+            Ok(now) => self.startup_enabled = now,
+            Err(why) => {
+                // Read back what the registry holds, so the row never claims a state it is not in.
+                self.startup_enabled = startup::is_enabled();
+                self.notify(&Balloon { title: "Start with Windows was not changed".into(), body: why });
+            }
+        }
+        let view = match &self.feed {
+            Some(feed) => TrayView::of_with_startup(feed, self.startup_enabled),
+            None => TrayView::starting(self.startup_enabled),
+        };
+        let _ = self.menu.apply(&view.menu);
+    }
+
+    /// Starts serve on its own thread: connecting waits for serve to answer, and the menu must not freeze meanwhile.
+    /// `follow` sees serve come up by itself; only a failure is told.
+    fn start_serve(&mut self) {
+        if self.starting_serve {
+            return;
+        }
+        self.starting_serve = true;
+        let (paths, tx, ui_thread) = (self.paths.clone(), self.serve_tx.clone(), self.ui_thread);
+        std::thread::spawn(move || {
+            let started = Client::connect_or_start(&paths).map(drop);
+            if tx.send(started).is_ok() {
+                ffi::wake(ui_thread);
+            }
+        });
+    }
+
+    fn on_serve_started(&mut self, started: Result<(), String>) {
+        self.starting_serve = false;
+        if let Err(why) = started {
+            self.notify(&Balloon { title: "Hearth daemon did not start".into(), body: why });
         }
     }
 

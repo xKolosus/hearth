@@ -30,6 +30,19 @@ pub struct Launcher {
 impl Launcher {
     /// Opens Hearth, optionally jumping straight to `session` when starting a fresh desktop window.
     pub fn open_hearth(&mut self, session: Option<&str>) -> Result<Opened, String> {
+        match session.filter(|s| !s.is_empty()) {
+            Some(sid) => self.open_with(&["--session", sid]),
+            None => self.open_with(&[]),
+        }
+    }
+
+    /// Opens Hearth on its composer for a new session. A running window is only brought forward: the desktop has no
+    /// channel for being told to compose, so the new session is started from there.
+    pub fn open_compose(&mut self) -> Result<Opened, String> {
+        self.open_with(&["--compose"])
+    }
+
+    fn open_with(&mut self, args: &[&str]) -> Result<Opened, String> {
         if ffi::focus_window_titled(DESKTOP_TITLE) {
             return Ok(Opened::Focused);
         }
@@ -38,13 +51,12 @@ impl Launcher {
         }
         let exe = desktop_exe()?;
         let mut cmd = Command::new(&exe);
-        if let Some(sid) = session.filter(|s| !s.is_empty()) {
-            cmd.args(["--session", sid]);
-        }
+        cmd.args(args);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         if let Some(dir) = exe.parent() {
             cmd.current_dir(dir);
         }
+        hearth_core::hide_console_window(&mut cmd);
         cmd.spawn().map_err(|e| format!("start {}: {e}", exe.display()))?;
         self.started_at = Some(Instant::now());
         Ok(Opened::Started)

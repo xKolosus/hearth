@@ -23,7 +23,11 @@ impl RelayUiState {
                 .unwrap_or(Provider::OpenCode)
         };
         let (ink, _, _) = provider_colors(btn_prov, p);
-        ui.set_text(ids.btn_new_api_provider, &format!("+ {}", btn_prov.short_tag()));
+        let arrow = if self.provider_picker_open { "▴" } else { "▾" };
+        ui.set_text(
+            ids.btn_new_api_provider,
+            &format!("+ {} {arrow}", btn_prov.short_tag()),
+        );
         ui.set_color(ids.btn_new_api_provider, ink);
         if self.selected_session().is_none() {
             self.insp_provider_state.set(Some(self.draft_provider));
@@ -37,6 +41,65 @@ impl RelayUiState {
             );
             ui.mark_dirty(ids.insp_brand_icon);
             ui.mark_dirty(ids.insp_target_icon);
+        }
+    }
+
+    pub fn refresh_provider_picker(&self, ui: &mut Ui, ids: &mut Ids) {
+        let p = &self.palette;
+        let f = fonts();
+        ui.clear(ids.provider_picker_bar);
+        ids.provider_picker_pills.clear();
+        ui.set_visible(ids.provider_picker_bar, self.provider_picker_open);
+        if !self.provider_picker_open {
+            return;
+        }
+        let enabled: Vec<Provider> = Provider::ALL
+            .iter()
+            .copied()
+            .filter(|pr| self.config.provider(*pr).enabled)
+            .collect();
+        let providers: &[Provider] = if enabled.is_empty() {
+            Provider::ALL
+        } else {
+            &enabled
+        };
+        for &prov in providers {
+            let active = self.draft_provider == prov;
+            let (ink, soft, _) = provider_colors(prov, p);
+            let pill = ui.row(
+                ids.provider_picker_bar,
+                Style::new()
+                    .h(Len::Px(26.0))
+                    .pad(8.0, 0.0, 8.0, 0.0)
+                    .gap(5.0)
+                    .cross(Align::Center)
+                    .radius(RADII.control)
+                    .fill(if active { soft } else { p.bg })
+                    .border(
+                        1.0,
+                        if active { ink.alpha(180) } else { p.line },
+                    )
+                    .clickable(),
+            );
+            ui.set_name(pill, &format!("Select {} provider", prov.label()));
+            ui.custom(
+                pill,
+                Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                    draw_provider_logo(c, r, prov);
+                }),
+                Style::new().size(13.0, 13.0),
+            );
+            ui.text(
+                pill,
+                Label::new(
+                    prov.short_tag(),
+                    if active { f.sans_semi } else { f.sans_med },
+                    10.5,
+                    if active { ink } else { p.body },
+                ),
+                Style::new(),
+            );
+            ids.provider_picker_pills.push((pill, prov));
         }
     }
 

@@ -252,6 +252,46 @@ fn all_five_vector_logos_render_non_background_pixels() {
 }
 
 #[test]
+fn all_seven_provider_logos_render_distinct_at_16px_and_32px() {
+    let bg = Color::hex(0x050608);
+    let p = DARK;
+
+    for (dim, min_px) in [(16u32, 24usize), (32u32, 80usize)] {
+        let mut rendered: Vec<(Provider, Vec<u8>)> = Vec::new();
+        for &provider in Provider::ALL.iter() {
+            let mut th = theme_for(&p);
+            th.bg = bg;
+            let mut ui = Ui::new(th);
+            ui.custom(
+                ui.root,
+                Rc::new(move |c, r| crate::logos::draw_provider_logo(c, r, provider)),
+                Style::new().size(dim as f32, dim as f32),
+            );
+            let (_ms, pm) = render_offscreen(&mut ui, dim, dim, 1.0);
+            let non_bg = pm
+                .data()
+                .chunks_exact(4)
+                .filter(|px| px[0] != bg.r || px[1] != bg.g || px[2] != bg.b)
+                .count();
+            assert!(
+                non_bg >= min_px,
+                "{provider:?} expected >= {min_px} non-background pixels at {dim}x{dim}, got {non_bg}"
+            );
+            rendered.push((provider, pm.data().to_vec()));
+        }
+        for i in 0..rendered.len() {
+            for j in (i + 1)..rendered.len() {
+                assert_ne!(
+                    rendered[i].1, rendered[j].1,
+                    "{:?} and {:?} rendered identically at {dim}x{dim}",
+                    rendered[i].0, rendered[j].0
+                );
+            }
+        }
+    }
+}
+
+#[test]
 
 fn decode_image_any_handles_png_jpeg_and_corrupt_fallback() {
     let png_img = decode_image_any(Path::new("sprite.png"), TINY_PNG).expect("valid 1x1 PNG");

@@ -251,7 +251,7 @@ mod tests {
         let b = balloon(&notices).unwrap();
         assert_eq!(b.title, "Hearth: 1 needs you, 5 finished");
         let lines: Vec<&str> = b.body.lines().collect();
-        assert_eq!(lines[0], "hearth · title of n (permission)");
+        assert_eq!(lines[0], "[AGY] hearth · title of n (permission)");
         assert_eq!(lines.len(), MAX_LINES + 1);
         assert_eq!(lines[MAX_LINES], "and 2 more");
     }

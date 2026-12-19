@@ -28,6 +28,23 @@ use std::time::{Duration, Instant};
 
 use crate::cli::CliProvider;
 
+/// Whether this process is attached to a console (a terminal run), so a child can share it.
+#[cfg(windows)]
+fn has_console() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleWindow() -> *mut std::ffi::c_void;
+    }
+    // SAFETY: GetConsoleWindow takes no arguments and only reads the process's console handle.
+    !unsafe { GetConsoleWindow() }.is_null()
+}
+
+/// Off Windows a child never opens a window of its own, so it always shares the parent's terminal.
+#[cfg(not(windows))]
+fn has_console() -> bool {
+    true
+}
+
 /// How often a waiting or running client renews its lease (the lease lasts 90 s).
 const HEARTBEAT: Duration = Duration::from_secs(20);
 /// How often `run` and `wait` look again while queued.
@@ -300,6 +317,11 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
     let w = view.slot.weight;
     let mut cmd = std::process::Command::new(&args.command[0]);
     cmd.args(&args.command[1..]);
+    // Detached runs (tray, desktop, serve) have no console: the build must not open one of its own.
+    // A run from a terminal keeps its console so the build's output shows there.
+    if !has_console() {
+        hearth_core::hide_console_window(&mut cmd);
+    }
     if !w.exclusive && w.cores > 0 && std::env::var_os("CARGO_BUILD_JOBS").is_none() {
         cmd.env("CARGO_BUILD_JOBS", w.cores.to_string());
     }

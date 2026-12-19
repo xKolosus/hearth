@@ -18,6 +18,12 @@ pub enum MenuAction {
     /// Open Hearth on this session.
     OpenSession(String),
     OpenHearth,
+    /// Open Hearth's composer for a new session.
+    NewSession,
+    /// Start `hearth serve` when it is not running.
+    StartServe,
+    /// Turn starting the tray at Windows sign-in on or off.
+    ToggleStartup,
     Quit,
 }
 
@@ -61,7 +67,7 @@ impl MenuEntry {
 }
 
 /// The menu while serve answers: who needs Cosmin, what is live, Anvil, mail, then the fixed actions.
-pub fn live_menu(obs: &Observation) -> Vec<MenuEntry> {
+pub fn live_menu(obs: &Observation, startup_enabled: bool) -> Vec<MenuEntry> {
     let needs = newest_first(obs.sessions.iter().filter(|s| s.needs_you()));
     let working = newest_first(obs.sessions.iter().filter(|s| s.is_working()));
     let mut out = Vec::new();
@@ -85,19 +91,26 @@ pub fn live_menu(obs: &Observation) -> Vec<MenuEntry> {
         out.push(MenuEntry::note(&format!("{} unread mail", obs.unread_mail)));
     }
     out.push(MenuEntry::Separator);
-    push_actions(&mut out);
+    push_actions(&mut out, startup_enabled);
     out
 }
 
-/// The menu while there is nothing live to show: one line saying why, then the fixed actions.
-pub fn offline_menu(why: &str) -> Vec<MenuEntry> {
-    let mut out = vec![MenuEntry::note(why), MenuEntry::Separator];
-    push_actions(&mut out);
+/// The menu while there is nothing live to show: one line saying why, a way to start serve, then the fixed actions.
+pub fn offline_menu(why: &str, startup_enabled: bool) -> Vec<MenuEntry> {
+    let mut out = vec![
+        MenuEntry::note(why),
+        MenuEntry::item("Start Hearth daemon", MenuAction::StartServe),
+        MenuEntry::Separator,
+    ];
+    push_actions(&mut out, startup_enabled);
     out
 }
 
-fn push_actions(out: &mut Vec<MenuEntry>) {
+fn push_actions(out: &mut Vec<MenuEntry>, startup_enabled: bool) {
     out.push(MenuEntry::item("Open Hearth", MenuAction::OpenHearth));
+    out.push(MenuEntry::item("New Session...", MenuAction::NewSession));
+    let startup = if startup_enabled { "Start with Windows (On)" } else { "Start with Windows" };
+    out.push(MenuEntry::item(startup, MenuAction::ToggleStartup));
     out.push(MenuEntry::item("Quit tray", MenuAction::Quit));
 }
 
@@ -153,19 +166,21 @@ mod tests {
             view("n", Activity::NeedsYou(Ask::Permission)),
         ]);
         mail.unread_mail = 2;
-        let menu = live_menu(&mail);
+        let menu = live_menu(&mail, false);
         assert_eq!(
             labels(&menu),
             vec![
                 "Needs you (1)",
-                "hearth · title of n (permission)",
+                "[AGY] hearth · title of n (permission)",
                 "Live (1)",
-                "hearth · title of w",
+                "[AGY] hearth · title of w",
                 "---",
                 "Anvil: idle",
                 "2 unread mail",
                 "---",
                 "Open Hearth",
+                "New Session...",
+                "Start with Windows",
                 "Quit tray",
             ]
         );
@@ -177,14 +192,62 @@ mod tests {
 
     #[test]
     fn a_quiet_machine_says_so() {
-        let menu = live_menu(&obs(vec![view("i", Activity::Idle)]));
+        let menu = live_menu(&obs(vec![view("i", Activity::Idle)]), false);
         assert_eq!(labels(&menu)[0], "No session is live");
-        assert_eq!(labels(&offline_menu("hearth serve is not running")), vec![
+        assert_eq!(labels(&offline_menu("hearth serve is not running", false)), vec![
             "hearth serve is not running",
+            "Start Hearth daemon",
             "---",
             "Open Hearth",
+            "New Session...",
+            "Start with Windows",
             "Quit tray",
         ]);
+    }
+
+    fn row<'a>(menu: &'a [MenuEntry], action: &MenuAction) -> Option<&'a MenuEntry> {
+        menu.iter().find(|e| e.action() == Some(action))
+    }
+
+    #[test]
+    fn start_serve_is_offered_only_while_serve_is_down() {
+        let down = offline_menu("hearth serve is not running", false);
+        assert_eq!(row(&down, &MenuAction::StartServe).and_then(MenuEntry::label), Some("Start Hearth daemon"));
+        let live = live_menu(&obs(vec![view("w", Activity::Working)]), false);
+        assert!(row(&live, &MenuAction::StartServe).is_none());
+    }
+
+    #[test]
+    fn new_session_sits_right_below_open_hearth() {
+        for menu in [live_menu(&obs(vec![]), false), offline_menu("down", true)] {
+            let open = menu.iter().position(|e| e.action() == Some(&MenuAction::OpenHearth)).unwrap();
+            assert_eq!(menu[open + 1].action(), Some(&MenuAction::NewSession));
+            assert_eq!(menu[open + 1].label(), Some("New Session..."));
+        }
+    }
+
+    #[test]
+    fn the_startup_row_says_whether_it_is_on() {
+        let label = |on: bool| {
+            let menu = live_menu(&obs(vec![]), on);
+            row(&menu, &MenuAction::ToggleStartup).and_then(MenuEntry::label).map(str::to_string)
+        };
+        assert_eq!(label(true).as_deref(), Some("Start with Windows (On)"));
+        assert_eq!(label(false).as_deref(), Some("Start with Windows"));
+        let off = offline_menu("down", true);
+        assert_eq!(row(&off, &MenuAction::ToggleStartup).and_then(MenuEntry::label), Some("Start with Windows (On)"));
+    }
+
+    #[test]
+    fn session_rows_carry_their_provider_tag() {
+        let mut c = view("c", Activity::Working);
+        c.provider = hearth_core::Provider::Anthropic;
+        let mut g = view("g", Activity::Working);
+        g.provider = hearth_core::Provider::Groq;
+        g.updated_at = c.updated_at.map(|t| t - Duration::seconds(1));
+        let menu = live_menu(&obs(vec![c, g]), false);
+        assert_eq!(menu[1].label(), Some("[CLAUDE] hearth · title of c"));
+        assert_eq!(menu[2].label(), Some("[GROQ] hearth · title of g"));
     }
 
     #[test]
@@ -197,7 +260,7 @@ mod tests {
                 v
             })
             .collect();
-        let menu = live_menu(&obs(sessions));
+        let menu = live_menu(&obs(sessions), false);
         assert_eq!(menu[0], MenuEntry::Heading(format!("Live ({})", MAX_ROWS + 2)));
         assert_eq!(menu[1].action(), Some(&MenuAction::OpenSession("w0".into())));
         assert_eq!(menu[MAX_ROWS + 1], MenuEntry::Note("+2 more in Hearth".into()));
@@ -207,7 +270,7 @@ mod tests {
     fn ampersands_are_doubled_and_long_titles_clipped() {
         let mut v = view("a", Activity::Working);
         v.title = "Fix R&D\tlog ".repeat(20);
-        let menu = live_menu(&obs(vec![v]));
+        let menu = live_menu(&obs(vec![v]), false);
         let row = menu[1].label().unwrap();
         assert!(row.contains("R&&D"));
         assert!(!row.contains('\t'));

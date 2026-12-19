@@ -2,7 +2,7 @@
 //! builds the views from serve's stored snapshot; `view`, `menu_model` and `notices` read them.
 
 use chrono::{DateTime, Duration, Utc};
-use hearth_core::{truncate_clean, SessionRecord, SessionStatus, WorkspaceSnapshot};
+use hearth_core::{truncate_clean, Provider, SessionRecord, SessionStatus, WorkspaceSnapshot};
 
 /// A question left this long ago no longer counts as waiting on Cosmin. The desktop still lists it; the tray stops
 /// counting it, so one abandoned ask cannot keep the badge lit for good.
@@ -67,6 +67,8 @@ impl LastSpeaker {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionView {
     pub id: String,
+    /// Which agent runs the session; its short tag leads the menu row.
+    pub provider: Provider,
     pub repo: String,
     pub title: String,
     pub activity: Activity,
@@ -91,6 +93,7 @@ impl SessionView {
         let title = if r.title.trim().is_empty() { r.short_id().to_string() } else { r.title.clone() };
         Some(SessionView {
             id: r.id.clone(),
+            provider: r.provider,
             repo: r.repo.clone(),
             title,
             activity,
@@ -99,9 +102,9 @@ impl SessionView {
         })
     }
 
-    /// "repo · title" on one line, the title clipped.
+    /// "[TAG] repo · title" on one line, the title clipped; the tag tells the providers apart.
     pub fn label(&self) -> String {
-        format!("{} · {}", self.repo, truncate_clean(&self.title, TITLE_CHARS))
+        format!("[{}] {} · {}", self.provider.short_tag(), self.repo, truncate_clean(&self.title, TITLE_CHARS))
     }
 
     pub fn needs_you(&self) -> bool {
@@ -173,7 +176,7 @@ pub fn needs_you_phrase(n: usize) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use hearth_core::{Provider, QuestionPrompt, TokenUsage};
+    use hearth_core::{QuestionPrompt, TokenUsage};
 
     pub fn record(id: &str, status: SessionStatus, updated_at: DateTime<Utc>) -> SessionRecord {
         SessionRecord {
@@ -209,6 +212,7 @@ pub(crate) mod tests {
     pub fn view(id: &str, activity: Activity) -> SessionView {
         SessionView {
             id: id.into(),
+            provider: Provider::Google,
             repo: "hearth".into(),
             title: format!("title of {id}"),
             activity,
@@ -258,9 +262,32 @@ pub(crate) mod tests {
         let v = SessionView::from_record(&r, now).unwrap();
         assert_eq!(v.title, "01234567");
         assert_eq!(v.last_speaker, LastSpeaker::Tool);
-        assert_eq!(v.label(), "hearth · 01234567");
+        assert_eq!(v.provider, Provider::Anthropic, "the record's provider is carried over");
+        assert_eq!(v.label(), "[CLAUDE] hearth · 01234567");
         r.last_role = "user".into();
         assert_eq!(SessionView::from_record(&r, now).unwrap().last_speaker, LastSpeaker::User);
+    }
+
+    #[test]
+    fn every_provider_gets_its_own_tag_in_the_label() {
+        let tags: Vec<String> = Provider::ALL
+            .iter()
+            .map(|&p| {
+                let mut v = view("x", Activity::Working);
+                v.provider = p;
+                let label = v.label();
+                assert!(label.ends_with("] hearth · title of x"), "{label}");
+                label[..label.find(']').unwrap() + 1].to_string()
+            })
+            .collect();
+        assert_eq!(tags[0], "[AGY]");
+        assert_eq!(tags[1], "[CLAUDE]");
+        assert!(tags.contains(&"[OC]".to_string()));
+        assert!(tags.contains(&"[GROQ]".to_string()));
+        let mut unique = tags.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), Provider::ALL.len(), "tags must tell all providers apart: {tags:?}");
     }
 
     #[test]

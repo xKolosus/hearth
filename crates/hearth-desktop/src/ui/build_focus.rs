@@ -28,6 +28,7 @@ pub(super) struct FocusPart {
     pub btn_perm_deny: Id,
     pub question_panel: Id,
     pub queue_tray: Id,
+    pub provider_picker_bar: Id,
     pub composer_attachments_row: Id,
     pub insp_target_icon: Id,
     pub insp_target_label: Id,
@@ -326,6 +327,21 @@ pub(super) fn build_focus(
     );
     ui.set_visible(queue_tray, false);
 
+    // 4B. Compact Provider Picker Popover Bar (toggled by `btn_new_api_provider`)
+    let provider_picker_bar = ui.row(
+        composer_wrap,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(10.0, 6.0, 10.0, 6.0)
+            .gap(5.0)
+            .cross(Align::Center)
+            .radius(RADII.card)
+            .fill(p.surface)
+            .border(1.0, p.hairline_strong),
+    );
+    ui.set_name(provider_picker_bar, "Provider picker popover bar");
+    ui.set_visible(provider_picker_bar, false);
+
     // 5. Floating Rounded Composer Card (Claude Desktop / T3 Code / Codex dock)
     let composer_card = ui.column(
         composer_wrap,
@@ -429,7 +445,7 @@ pub(super) fn build_focus(
     );
     let btn_new_api_provider = ui.button(
         composer_actions,
-        ghost_btn("+ OC", f.sans_med, 11.0, p.opencode, &p),
+        ghost_btn("+ OC ▾", f.sans_med, 11.0, p.opencode, &p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(8.0, 0.0, 8.0, 0.0)
@@ -437,7 +453,7 @@ pub(super) fn build_focus(
     );
     ui.set_name(
         btn_new_api_provider,
-        "Cycle OpenCode or API provider for a new session",
+        "Choose provider for a new session",
     );
     ui.column(composer_actions, Style::new().w(Len::Fill(1.0)));
     let btn_race_both = ui.button(
@@ -502,6 +518,7 @@ pub(super) fn build_focus(
         btn_perm_deny,
         question_panel,
         queue_tray,
+        provider_picker_bar,
         composer_attachments_row,
         insp_target_icon,
         insp_target_label,

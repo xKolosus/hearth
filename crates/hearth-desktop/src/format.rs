@@ -329,6 +329,53 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Exports a session's metadata, notes, and recent messages as crisp Markdown.
+pub fn format_session_markdown(session: &hearth_core::SessionRecord) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("# {}\n\n", session.display_title()));
+    out.push_str(&format!("- **Provider:** {}\n", session.provider.label()));
+    if !session.model.trim().is_empty() {
+        out.push_str(&format!("- **Model:** `{}`\n", session.model.trim()));
+    }
+    out.push_str(&format!("- **Repo:** `{}`\n", session.repo));
+    if let Some(branch) = session.branch.as_deref().filter(|b| !b.trim().is_empty()) {
+        out.push_str(&format!("- **Branch:** `{}`\n", branch.trim()));
+    }
+    out.push_str(&format!("- **Session ID:** `{}`\n", session.id));
+    if !session.notes.trim().is_empty() {
+        out.push_str("\n## Notes\n\n");
+        out.push_str(session.notes.trim());
+        out.push('\n');
+    }
+    if !session.recent_messages.is_empty() {
+        out.push_str("\n## Transcript\n\n");
+        for msg in &session.recent_messages {
+            let role_label = match msg.role.to_ascii_lowercase().as_str() {
+                "user" => "User".to_string(),
+                "assistant" => "Assistant".to_string(),
+                "tool" => match msg.tool_name.as_deref().filter(|t| !t.trim().is_empty()) {
+                    Some(name) => format!("Tool (`{}`)", name.trim()),
+                    None => "Tool".to_string(),
+                },
+                other => {
+                    let mut chars = other.chars();
+                    match chars.next() {
+                        Some(c) => c.to_uppercase().chain(chars).collect(),
+                        None => "Message".to_string(),
+                    }
+                }
+            };
+            out.push_str(&format!("### {role_label}\n\n"));
+            let body = msg.text.trim();
+            if !body.is_empty() {
+                out.push_str(body);
+                out.push_str("\n\n");
+            }
+        }
+    }
+    out.trim_end().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,5 +426,68 @@ mod tests {
         assert!(!is_safe_local_path(std::path::Path::new("//attacker/share/leak.png")));
         assert!(!is_safe_local_path(std::path::Path::new(r"\\?\C:\Users\x.png")));
         assert!(parse_file_uri("file:///D:/code/hearth/README.md#L10").is_some());
+    }
+
+    #[test]
+    fn formats_session_markdown_with_metadata_notes_and_messages() {
+        use hearth_core::{MessagePreview, Provider, SessionRecord, SessionStatus, TokenUsage};
+        let session = SessionRecord {
+            id: "sess-1234-5678".into(),
+            provider: Provider::Anthropic,
+            model: "claude-opus-4-6".into(),
+            title: "Raw title".into(),
+            custom_title: Some("Refactor provider picker".into()),
+            repo: "hearth".into(),
+            cwd: None,
+            branch: Some("hearth/picker".into()),
+            status: SessionStatus::Idle,
+            last_role: "assistant".into(),
+            last_message: "Done".into(),
+            recent_messages: vec![
+                MessagePreview {
+                    role: "user".into(),
+                    text: "Build the picker".into(),
+                    timestamp: None,
+                    tool_name: None,
+                },
+                MessagePreview {
+                    role: "tool".into(),
+                    text: "Edited composer.rs".into(),
+                    timestamp: None,
+                    tool_name: Some("edit_file".into()),
+                },
+                MessagePreview {
+                    role: "assistant".into(),
+                    text: "Picker is ready.".into(),
+                    timestamp: None,
+                    tool_name: None,
+                },
+            ],
+            started_at: None,
+            updated_at: None,
+            last_turn_secs: None,
+            active_secs: 42.0,
+            turn_count: 1,
+            tokens: TokenUsage::default(),
+            images: Vec::new(),
+            source_path: None,
+            is_subagent: false,
+            pending_questions: Vec::new(),
+            archived: false,
+            pinned: false,
+            notes: "Keep animations subtle.".into(),
+            parent_session_id: None,
+        };
+        let md = format_session_markdown(&session);
+        assert!(md.starts_with("# Refactor provider picker\n"));
+        assert!(md.contains("- **Provider:** Anthropic (Claude)"));
+        assert!(md.contains("- **Model:** `claude-opus-4-6`"));
+        assert!(md.contains("- **Repo:** `hearth`"));
+        assert!(md.contains("- **Branch:** `hearth/picker`"));
+        assert!(md.contains("- **Session ID:** `sess-1234-5678`"));
+        assert!(md.contains("## Notes\n\nKeep animations subtle."));
+        assert!(md.contains("### User\n\nBuild the picker"));
+        assert!(md.contains("### Tool (`edit_file`)\n\nEdited composer.rs"));
+        assert!(md.contains("### Assistant\n\nPicker is ready."));
     }
 }
