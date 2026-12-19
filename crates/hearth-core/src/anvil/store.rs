@@ -314,7 +314,7 @@ mod tests {
         );
         HearthDb::open_path(&path).unwrap().save_learned_weight(&l).unwrap();
         let db = HearthDb::open_path(&path).unwrap();
-        assert_eq!(db.schema_version(), 3);
+        assert_eq!(db.schema_version(), 4);
         assert_eq!(db.load_learned_weight("k").unwrap(), Some(l));
     }
 }

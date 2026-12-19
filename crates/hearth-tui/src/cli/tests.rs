@@ -305,6 +305,17 @@ fn cli_parses_the_mail_hooks_flags_names_and_switch() {
     assert!(
         Cli::try_parse_from(["hearth", "msg", "--to", "x", "--needs", "deploy", "hi"]).is_err()
     );
+    match Cli::try_parse_from(["hearth", "delegate", "--to", "kid", "--from", "boss"]).unwrap().command.unwrap() {
+        Cmd::Delegate { to, from, end } => {
+            assert_eq!((to.as_str(), from.as_deref(), end), ("kid", Some("boss"), false));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    match Cli::try_parse_from(["hearth", "delegate", "--end", "--to", "kid"]).unwrap().command.unwrap() {
+        Cmd::Delegate { to, from, end } => assert_eq!((to.as_str(), from, end), ("kid", None, true)),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(Cli::try_parse_from(["hearth", "delegate", "--to", "kid"]).is_err(), "a lead unless --end");
     assert!(matches!(
         Cli::try_parse_from(["hearth", "mail", "auto", "on"]).unwrap().command,
         Some(Cmd::Mail { action: MailCmd::Auto { switch: AutoArg::On } })

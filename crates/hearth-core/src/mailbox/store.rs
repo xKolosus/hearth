@@ -5,7 +5,7 @@ use super::access::SenderCheck;
 use super::caps::{admit, UnreadLoad};
 use super::message::{AgentMessage, MailError, NewMessage};
 use super::needs_action::NeedsAction;
-use crate::db::HearthDb;
+use crate::db::{DelegationSource, HearthDb};
 use crate::model::Provider;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -93,7 +93,14 @@ impl HearthDb {
                 ],
             )
             .map_err(|e| MailError::Store(format!("send message: {e}")))?;
-        Ok(self.conn.last_insert_rowid())
+        let id = self.conn.last_insert_rowid();
+        // Mail that asks for work hands it over: the sender leads the receiver. Failing to note it never fails the send.
+        if m.needs_action != NeedsAction::None {
+            if let Some(from) = m.from_session_id.as_deref().filter(|f| *f != m.to_session_id) {
+                let _ = self.record_delegation(&m.to_session_id, from, DelegationSource::Mail, now);
+            }
+        }
+        Ok(id)
     }
 
     /// A session's messages, oldest first; unread only unless `all`. With `mark_read`, the unread ones returned
@@ -404,5 +411,62 @@ mod tests {
         assert_eq!(old.len(), 1);
         assert_eq!((old[0].needs_action, old[0].depth, old[0].sender), (NeedsAction::None, 0, SenderCheck::Unchecked));
         drop(db);
+    }
+
+    #[test]
+    fn mail_that_needs_work_records_a_delegation_and_plain_mail_does_not() {
+        let dir = TempDir::new().unwrap();
+        let db = open(&dir);
+        db.send_agent_message(to_neon("just a question"), t(0)).unwrap();
+        assert!(db.open_delegations().unwrap().is_empty());
+
+        let mut work = to_neon("please write it");
+        work.needs_action = NeedsAction::Write;
+        db.send_agent_message(work, t(1)).unwrap();
+        assert_eq!(db.open_delegations().unwrap().get("neon-1").map(String::as_str), Some("claude-1"));
+
+        let mut build = to_neon("build it");
+        build.needs_action = NeedsAction::Build;
+        build.to_session_id = "neon-2".into();
+        db.send_agent_message(build, t(2)).unwrap();
+        assert_eq!(db.open_delegations().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn mail_without_a_sender_or_to_oneself_records_no_delegation() {
+        let dir = TempDir::new().unwrap();
+        let db = open(&dir);
+        let mut anon = to_neon("do it");
+        anon.needs_action = NeedsAction::Write;
+        anon.from_session_id = None;
+        db.send_agent_message(anon, t(0)).unwrap();
+        let mut me = to_neon("do it");
+        me.needs_action = NeedsAction::Write;
+        me.from_session_id = Some("neon-1".into());
+        db.send_agent_message(me, t(1)).unwrap();
+        assert!(db.open_delegations().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_v3_database_gains_delegations_and_keeps_its_messages() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("hearth.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            migrate_v2(&conn).unwrap();
+            migrate_v3_columns(&conn).unwrap();
+            conn.execute_batch("CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO schema_meta VALUES ('schema_version', '3');").unwrap();
+            conn.execute(
+                "INSERT INTO agent_messages (to_session_id, body, created_at, needs_action) VALUES ('neon-1', 'old', ?1, 'write')",
+                params![t(0).to_rfc3339()],
+            )
+            .unwrap();
+        }
+        let db = HearthDb::open_path(&path).unwrap();
+        assert_eq!(db.schema_version(), 4);
+        let old = db.read_inbox("neon-1", true, false, t(1)).unwrap();
+        assert_eq!((old.len(), old[0].body.as_str(), old[0].needs_action), (1, "old", NeedsAction::Write));
+        assert!(db.open_delegations().unwrap().is_empty());
+        assert!(db.record_delegation("c", "p", DelegationSource::Manual, t(2)).unwrap());
     }
 }

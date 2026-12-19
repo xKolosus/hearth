@@ -236,6 +236,18 @@ pub enum Cmd {
         #[arg(required = true, trailing_var_arg = true)]
         body: Vec<String>,
     },
+    /// Hang a session under a lead in the lead tree (`--to <child> --from <lead>`), or take it off (`--end`).
+    Delegate {
+        /// The child: a full session id, or its short name from `hearth agents`.
+        #[arg(long)]
+        to: String,
+        /// The lead (required unless `--end`; with `--end`, only that link ends).
+        #[arg(long, required_unless_present = "end")]
+        from: Option<String>,
+        /// End the link instead of making one.
+        #[arg(long)]
+        end: bool,
+    },
     /// Mail that reaches agents by itself: `auto on|off|status` (serve wakes idle sessions) and `log`.
     Mail {
         #[command(subcommand)]
@@ -366,6 +378,9 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
             },
             out,
         ),
+        Cmd::Delegate { to, from, end } => {
+            anvil_cmd::cmd_delegate(&engine.paths.raw, &to, from.as_deref(), end, out)
+        }
         Cmd::Mail { action } => crate::mail_cmd::cmd_mail(&engine.paths.raw, action, out),
         Cmd::Agents { json } => crate::mail_cmd::cmd_agents(&engine.paths.raw, json, out),
         Cmd::Status { quota, json, repo } => {

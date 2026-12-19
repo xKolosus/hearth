@@ -79,7 +79,7 @@ pub use config::{
     launch_provider_login, probe_diagnostics, register_hearth_mcp_in_agy, DefaultView,
     HearthConfig, ProviderConfig, ProviderHealth, SystemDiagnostics, TerminalPreference,
 };
-pub use db::{HearthDb, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};
+pub use db::{DelegationSource, HearthDb, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};
 pub use engine::{
     fmt_bytes, fmt_duration, fmt_relative, fmt_tokens, fmt_turn_secs, ActiveBuildLock, ActiveClaim,
     Artifact, EnginePaths, HandoffRequest, HearthEngine, QuotaEntry, QuotaInfo, RepoSummary,

@@ -7,7 +7,7 @@ use chrono::Utc;
 use clap::ValueEnum;
 use hearth_core::mailbox::{address_book, is_session_id, resolve, unknown_name};
 use hearth_core::serve::{Client, Request, Response};
-use hearth_core::{load_fast_snapshot, HearthPaths, NeedsAction, NewMessage, Provider};
+use hearth_core::{load_fast_snapshot, DelegationSource, HearthDb, HearthPaths, NeedsAction, NewMessage, Provider};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -201,4 +201,52 @@ pub fn cmd_message(
             .map_err(|e| e.to_string());
     }
     write!(out, "{}", format_message(m, Utc::now())).map_err(|e| e.to_string())
+}
+
+/// A session named on the command line: a short name from the address book, else a full session id.
+fn resolve_session(snapshot: Option<&hearth_core::WorkspaceSnapshot>, name: &str) -> Result<String, String> {
+    let book = snapshot.map(|s| address_book(&s.all_sessions, Utc::now())).unwrap_or_default();
+    if let Some(e) = resolve(&book, name) {
+        return Ok(e.id.clone());
+    }
+    let t = name.trim();
+    let known = snapshot.is_some_and(|s| s.all_sessions.iter().any(|r| r.id == t));
+    if known || is_session_id(t) {
+        Ok(t.to_string())
+    } else {
+        Err(unknown_name(&book, t))
+    }
+}
+
+fn short(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+/// `hearth delegate --to <child> --from <lead>`, or `--end --to <child> [--from <lead>]`: writes straight to hearth.db.
+pub fn cmd_delegate(
+    paths: &HearthPaths,
+    to: &str,
+    from: Option<&str>,
+    end: bool,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let snapshot = load_fast_snapshot(paths);
+    let child = resolve_session(snapshot.as_ref(), to)?;
+    let lead = from.map(|f| resolve_session(snapshot.as_ref(), f)).transpose()?;
+    let db = HearthDb::open(paths)?;
+    let line = if end {
+        db.end_delegation(&child, lead.as_deref(), Utc::now())?;
+        match &lead {
+            Some(l) => format!("{} no longer hangs under {} (delegated)", short(&child), short(l)),
+            None => format!("{} no longer hangs under a lead (delegated)", short(&child)),
+        }
+    } else {
+        let lead = lead.ok_or("--from <lead> is required unless --end")?;
+        if db.record_delegation(&child, &lead, DelegationSource::Manual, Utc::now())? {
+            format!("{} now hangs under {} (delegated)", short(&child), short(&lead))
+        } else {
+            "refused: that would make a loop".to_string()
+        }
+    };
+    writeln!(out, "{line}").map_err(|e| e.to_string())
 }

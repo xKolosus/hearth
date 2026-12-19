@@ -12,10 +12,12 @@
 //!   (`hearth-desktop`, `hearth`, `hearth-mcp`), user-only directory ACLs, zero plaintext secrets,
 //!   and full transcript bodies kept out of SQLite (streamed on-demand by `history.rs`).
 
+mod delegations;
 mod queue;
 mod sessions;
 mod worktrees;
 
+pub use delegations::DelegationSource;
 pub use worktrees::{TrackedWorktree, WorktreeStatus};
 
 #[cfg(test)]
@@ -33,7 +35,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// v2 (13 Dec 2026) adds Anvil's slots and learned weights and the agent mailbox; v1 tables are unchanged.
 /// v3 (14 Dec 2026) adds the mailbox's reply depth, needs_action flag and auto_turns table; earlier tables are unchanged.
-pub(super) const SCHEMA_VERSION: i64 = 3;
+/// v4 (19 Dec 2026) adds the `delegations` table (the lead tree's links); earlier tables are unchanged.
+pub(super) const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionUserPrefs {
@@ -217,6 +220,8 @@ impl HearthDb {
         crate::session_prefs::migrate_v2(&self.conn)?;
         // v3: additive too (the mailbox's depth, flag and auto_turns).
         crate::mailbox::migrate_v3(&self.conn)?;
+        // v4: additive (the delegations table).
+        delegations::migrate_v4(&self.conn)?;
 
         self.conn
             .execute(

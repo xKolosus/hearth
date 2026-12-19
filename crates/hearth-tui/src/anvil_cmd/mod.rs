@@ -7,7 +7,7 @@ mod mailbox;
 mod tests;
 
 pub use mailbox::{
-    cmd_inbox, cmd_message, cmd_msg, cmd_outbox, InboxArgs, MsgArgs, NeedsArg,
+    cmd_delegate, cmd_inbox, cmd_message, cmd_msg, cmd_outbox, InboxArgs, MsgArgs, NeedsArg,
 };
 
 use chrono::{Local, Utc};
