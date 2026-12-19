@@ -299,3 +299,39 @@ fn a_pause_of_the_whole_pc_does_not_lapse_anyones_lease() {
     let ev = s.tick(at(3601 + 120), &procs, None);
     assert!(ev.contains(&Event::Reaped(b1, ReapReason::LeaseExpired)), "{ev:?}");
 }
+
+#[test]
+fn a_strict_job_is_never_bypassed_even_within_bypass_time() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let first = s.request(light("first", 1), t0());
+    assert_eq!(tick(&mut s, at(1)), vec![first]);
+    let locked = s.request(build("hearth --build-lock", 2), at(2));
+    s.set_order(locked, Order { strict: true, ..Order::default() });
+    let early = s.request(light("early", 3), at(3));
+    assert_eq!(tick(&mut s, at(4)), Vec::<SlotId>::new(), "nothing passes a strict job");
+    assert_eq!(s.position(early), Some(2));
+    s.release(first, at(30)).unwrap();
+    assert_eq!(tick(&mut s, at(31)), vec![locked]);
+    assert!(s.order(locked).strict);
+    assert_eq!(s.order(early), Order::default());
+}
+
+#[test]
+fn a_requeued_job_keeps_its_id_and_age_and_stays_at_the_head_of_the_line() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let locked = s.request(build("hearth --build-lock", 1), t0());
+    s.set_order(locked, Order { strict: true, ..Order::default() });
+    assert_eq!(tick(&mut s, at(1)), vec![locked]);
+    let later = s.request(light("later", 2), at(2));
+    // The holder finds build.lock taken by hand; serve follows that lock as an exclusive hold.
+    let hand = s.hold_external(req("props (build.lock)", JobKind::Other, Weight::exclusive(), 0), None, at(3));
+    assert_eq!(s.requeue(locked, at(3)), Ok(()));
+    assert_eq!(s.requeue(locked, at(3)), Err(SchedError::NotLive(locked, SlotState::Queued)));
+    let back = s.get(locked).unwrap();
+    assert_eq!((back.state, back.created_at, back.started_at), (SlotState::Queued, t0(), None));
+    assert_eq!((s.position(locked), s.position(later)), (Some(1), Some(2)));
+    assert_eq!(tick(&mut s, at(4)), Vec::<SlotId>::new(), "nothing starts beside the hand lock");
+    s.release(hand, at(60)).unwrap();
+    assert_eq!(tick(&mut s, at(61)), vec![locked], "the strict job goes first and the light one still waits");
+    assert_eq!(state(&s, later), SlotState::Queued);
+}

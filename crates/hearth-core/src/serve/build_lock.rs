@@ -5,11 +5,24 @@ use crate::anvil::SlotId;
 use chrono::{DateTime, Local, SecondsFormat};
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The end of every line Anvil writes: what marks the lock as a given slot's.
 pub fn slot_marker(id: SlotId) -> String {
     format!("(anvil slot {id})")
+}
+
+/// Whether a lock line was written by `hearth run --build-lock` (it ends with a slot's marker), not by hand.
+pub fn written_by_anvil(line: &str) -> bool {
+    let line = line.trim();
+    let Some(open) = line.rfind("(anvil slot ") else { return false };
+    let inner = &line[open + "(anvil slot ".len()..];
+    inner.strip_suffix(')').is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The first of the other heavy-job locks (anvil.json's `other_locks`, a file or a folder) that exists now.
+pub fn other_lock_held(others: &[PathBuf]) -> Option<&PathBuf> {
+    others.iter().find(|p| p.exists())
 }
 
 /// "<holder> <ISO time> <what>, cap <N> (anvil slot <id>)": the format other sessions already read.
@@ -31,10 +44,15 @@ pub enum Taken {
 /// One try at the lock: creates it with `line` only if no file is there.
 pub fn try_take(path: &Path, line: &str) -> Result<Taken, String> {
     match OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(mut f) => {
-            f.write_all(format!("{line}\n").as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
-            Ok(Taken::Created)
-        }
+        Ok(mut f) => match f.write_all(format!("{line}\n").as_bytes()) {
+            Ok(()) => Ok(Taken::Created),
+            Err(e) => {
+                // An empty lock would hold the machine with nobody's name on it.
+                drop(f);
+                let _ = std::fs::remove_file(path);
+                Err(format!("write {}: {e}", path.display()))
+            }
+        },
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             Ok(Taken::HeldBy(std::fs::read_to_string(path).unwrap_or_default().trim().to_string()))
         }
@@ -78,6 +96,27 @@ mod tests {
         assert_eq!(try_take(&path, &line(7)), Ok(Taken::Created));
         assert_eq!(try_take(&path, &line(8)), Ok(Taken::HeldBy(line(7))));
         assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), line(7), "the holder's line is untouched");
+    }
+
+    #[test]
+    fn anvils_lines_are_told_from_hand_written_ones() {
+        assert!(written_by_anvil(&line(7)));
+        assert!(written_by_anvil(&format!("{}\n", line(12))));
+        assert!(!written_by_anvil("lore-hub 2026-12-13T19:00:00+01:00 pcboard build, cap 15"));
+        assert!(!written_by_anvil("props (anvil slot x)"));
+        assert!(!written_by_anvil("props (anvil slot )"));
+    }
+
+    #[test]
+    fn another_heavy_lock_counts_as_a_file_or_a_folder() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (file, folder) = (dir.path().join("x.lock"), dir.path().join("round5-heavy.lock"));
+        let others = vec![file.clone(), folder.clone()];
+        assert_eq!(other_lock_held(&others), None);
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(other_lock_held(&others), Some(&folder));
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(other_lock_held(&others), Some(&file));
     }
 
     #[test]

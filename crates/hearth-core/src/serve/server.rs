@@ -46,7 +46,9 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     }
     let lock: Option<Box<dyn LockSource>> =
         settings.external_lock.map(|p| Box::new(LockFile(p)) as Box<dyn LockSource>);
-    let service = Arc::new(Mutex::new(Service::new(sched, db, Box::new(SystemProbe), Box::new(SystemRam), lock)?));
+    let service = Service::new(sched, db, Box::new(SystemProbe), Box::new(SystemRam), lock)?
+        .with_lock_handoff(settings.lock_handoff_secs);
+    let service = Arc::new(Mutex::new(service));
 
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind loopback: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();

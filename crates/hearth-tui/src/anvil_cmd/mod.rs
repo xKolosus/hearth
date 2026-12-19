@@ -16,12 +16,12 @@ use format::{format_status, queued_line, running_line};
 use hearth_core::anvil::{DiskLoad, JobKind, SlotState, Usage, Weight};
 use hearth_core::os::{wait_capped, JobMeter, Waited, TIMED_OUT_EXIT};
 use hearth_core::serve::{
-    lock_line, remove_if_slot, slot_job_name, try_take, AnvilSettings, Client, Request, Response,
-    SlotAsk, SlotView, Taken,
+    lock_line, other_lock_held, remove_if_slot, slot_job_name, try_take, AnvilSettings, Client,
+    Request, Response, SlotAsk, SlotView, Taken,
 };
 use hearth_core::{fmt_duration, HearthPaths, Provider};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -49,8 +49,13 @@ fn has_console() -> bool {
 const HEARTBEAT: Duration = Duration::from_secs(20);
 /// How often `run` and `wait` look again while queued.
 const POLL: Duration = Duration::from_secs(2);
-/// `hearth run --build-lock` found the lock held: one try, then out, like the shell scripts before it.
+/// `hearth run` left without its turn: `--no-wait` found the machine or the lock busy, `--wait-minutes` ran out, or
+/// serve is too old to put a `--build-lock` run back in line.
 const LOCK_HELD_EXIT: i32 = 75;
+/// How often a queued run says it still waits, even when its place has not moved.
+const PROGRESS_EVERY: Duration = Duration::from_secs(60);
+/// How long a queued run keeps trying a serve that does not answer (restarting, say) before it gives up.
+const RETRY_FOR: Duration = Duration::from_secs(10);
 /// How long `hearth run --build-lock` waits for leftovers of its command to end before it keeps the lock.
 const TREE_CONFIRM: Duration = Duration::from_secs(10);
 
@@ -126,6 +131,12 @@ pub struct RunArgs {
     /// removed only while it is still this slot's. Needs --max-minutes and the repo in anvil.json's write_lock_for.
     #[arg(long, requires = "max_minutes")]
     pub build_lock: bool,
+    /// Leave at once (exit 75) when the slot or the build lock is not free, instead of waiting in line.
+    #[arg(long)]
+    pub no_wait: bool,
+    /// Give up after this many minutes in line: the slot is cancelled and `hearth run` exits 75.
+    #[arg(long, conflicts_with = "no_wait", value_parser = clap::value_parser!(u32).range(1..))]
+    pub wait_minutes: Option<u32>,
     /// The command, after `--`.
     #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
     pub command: Vec<String>,
@@ -160,21 +171,278 @@ impl RunArgs {
             weight: self.weight(),
             pid,
             expected_secs: self.minutes.map(|m| m * 60),
+            // Holding the machine's lock, the run keeps its place: nothing lighter passes it.
+            strict: self.build_lock,
+            priority: 0,
+            after: None,
         }
     }
 }
 
-/// Whether a just-requested slot may go on. With `--build-lock` it must run at once: a run that waited in Anvil's
-/// queue would take the lock the moment it frees, possibly ahead of a session booked before it by hand.
-pub fn may_start(build_lock: bool, view: &SlotView) -> Result<(), String> {
-    if build_lock && view.slot.state == SlotState::Queued {
+/// Whether a just-requested slot may go on. With `--no-wait` it must run at once.
+pub fn may_start(no_wait: bool, view: &SlotView) -> Result<(), String> {
+    if no_wait && view.slot.state == SlotState::Queued {
         let pos = view.position.map_or(String::new(), |p| format!(" #{p}"));
         return Err(format!(
-            "MACHINE BUSY: slot {} would wait{pos}; --build-lock never waits in the queue",
+            "MACHINE BUSY: slot {} would wait{pos}; --no-wait never waits in the queue",
             view.slot.id
         ));
     }
     Ok(())
+}
+
+/// What `run` says to serve: the running one over loopback, or a scripted one in tests.
+pub(crate) trait Serve {
+    fn call(&mut self, req: Request) -> Result<Response, String>;
+}
+
+struct Loopback<'a>(&'a HearthPaths);
+
+impl Serve for Loopback<'_> {
+    fn call(&mut self, req: Request) -> Result<Response, String> {
+        call(self.0, req)
+    }
+}
+
+/// How a queued run paces itself; tests shorten it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pace {
+    pub poll: Duration,
+    pub progress: Duration,
+    pub retry_for: Duration,
+    /// How often a granted slot that waits on another heavy-job lock renews its lease.
+    pub heartbeat: Duration,
+}
+
+const PACE: Pace = Pace { poll: POLL, progress: PROGRESS_EVERY, retry_for: RETRY_FOR, heartbeat: HEARTBEAT };
+
+/// What a run waits under: how long, and with `--build-lock`, which lock and cap.
+pub(crate) struct TurnPlan<'a> {
+    pub no_wait: bool,
+    /// `--wait-minutes`, and when it runs out.
+    pub wait: Option<(u32, Instant)>,
+    /// The build lock and the cap its line states.
+    pub lock: Option<(&'a Path, u32)>,
+    /// anvil.json's `other_locks`, rechecked around taking the build lock.
+    pub others: &'a [PathBuf],
+}
+
+/// How the wait ended: the slot runs (with the lock line written, under `--build-lock`), or `run` exits.
+#[derive(Debug)]
+pub(crate) enum Turn {
+    Go(SlotView, Option<String>),
+    Out(i32),
+}
+
+/// What one try at the build lock found.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LockTry {
+    /// The lock is this slot's.
+    Taken,
+    /// Someone holds build.lock (their line): serve follows it, so the slot goes back in line.
+    Held(String),
+    /// Another heavy-job lock serve does not follow is there.
+    Other(PathBuf),
+}
+
+/// Waits in line for the slot, then, under `--build-lock`, for the lock. build.lock found held puts the slot back in
+/// line, keeping its place; another heavy-job lock (which serve does not follow) is waited out holding the granted
+/// slot, so nothing else of Anvil's starts beside that job either. Every way out without a turn releases the slot.
+pub(crate) fn take_turn(
+    srv: &mut impl Serve,
+    mut view: SlotView,
+    secret: &Option<String>,
+    plan: &TurnPlan<'_>,
+    pace: Pace,
+    out: &mut impl Write,
+) -> Result<Turn, String> {
+    let id = view.slot.id;
+    if let Err(why) = may_start(plan.no_wait, &view) {
+        give_back(srv, id, secret);
+        writeln!(out, "{why}\nCancelled slot {id} without running.").map_err(|e| e.to_string())?;
+        return Ok(Turn::Out(LOCK_HELD_EXIT));
+    }
+    let mut shown: Option<(Option<usize>, Instant)> = None;
+    let mut said_busy: Option<String> = None;
+    loop {
+        while view.slot.state == SlotState::Queued {
+            let due = shown.is_none_or(|(p, at)| p != view.position || at.elapsed() >= pace.progress);
+            if due {
+                writeln!(out, "{}", queued_line(&view)).map_err(|e| e.to_string())?;
+                shown = Some((view.position, Instant::now()));
+            }
+            if let Some(m) = waited_out(plan) {
+                give_back(srv, id, secret);
+                writeln!(out, "Waited {m} min without a turn: cancelled slot {id}.").map_err(|e| e.to_string())?;
+                return Ok(Turn::Out(LOCK_HELD_EXIT));
+            }
+            std::thread::sleep(pace.poll);
+            view = expect_slot(call_patiently(srv, Request::Heartbeat { id }, pace)?)?;
+        }
+        if view.slot.state != SlotState::Running {
+            return Err(format!("slot {id} ended while waiting ({})", view.slot.state.as_str()));
+        }
+        let Some((path, cap)) = plan.lock else { return Ok(Turn::Go(view, None)) };
+        let line = lock_line(&view.slot.holder, Local::now(), &view.slot.command, cap, id);
+        let found = match take_lock(path, &line, id, plan.others, pace) {
+            Ok(found) => found,
+            Err(e) => {
+                give_back(srv, id, secret);
+                return Err(e);
+            }
+        };
+        let busy = match &found {
+            LockTry::Taken => return Ok(Turn::Go(view, Some(line))),
+            LockTry::Held(holder) => format!("LOCK HELD: {holder}"),
+            LockTry::Other(other) => format!("OTHER LOCK: {} is there", other.display()),
+        };
+        if plan.no_wait {
+            give_back(srv, id, secret);
+            writeln!(out, "{busy}\nReleased slot {id} without running.").map_err(|e| e.to_string())?;
+            return Ok(Turn::Out(LOCK_HELD_EXIT));
+        }
+        if said_busy.as_deref() != Some(busy.as_str()) {
+            let then = match found {
+                LockTry::Other(_) => format!("Slot {id} keeps its turn and waits for it to go."),
+                _ => format!("Slot {id} goes back in line, keeping its place."),
+            };
+            writeln!(out, "{busy}\n{then}").map_err(|e| e.to_string())?;
+            said_busy = Some(busy);
+        }
+        if let Some(m) = waited_out(plan) {
+            give_back(srv, id, secret);
+            writeln!(out, "Waited {m} min without the lock: released slot {id}.").map_err(|e| e.to_string())?;
+            return Ok(Turn::Out(LOCK_HELD_EXIT));
+        }
+        view = match found {
+            LockTry::Other(_) => match wait_out_others(srv, id, plan, pace) {
+                Ok(Some(v)) => v,
+                Ok(None) => {
+                    give_back(srv, id, secret);
+                    writeln!(out, "Waited too long for the other lock: released slot {id}.")
+                        .map_err(|e| e.to_string())?;
+                    return Ok(Turn::Out(LOCK_HELD_EXIT));
+                }
+                Err(e) => {
+                    give_back(srv, id, secret);
+                    return Err(e);
+                }
+            },
+            _ => match requeue(srv, id, secret, pace) {
+                Ok(Some(v)) => v,
+                // A serve from before Requeue cannot parse it: out, as `--build-lock` was before it waited.
+                Ok(None) => {
+                    give_back(srv, id, secret);
+                    writeln!(out, "hearth serve is too old to requeue (restart it): released slot {id}.")
+                        .map_err(|e| e.to_string())?;
+                    return Ok(Turn::Out(LOCK_HELD_EXIT));
+                }
+                Err(e) => {
+                    give_back(srv, id, secret);
+                    return Err(e);
+                }
+            },
+        };
+        if view.slot.state == SlotState::Running {
+            // Granted again at once (the holder left between our look and serve's): look again after a pause.
+            std::thread::sleep(pace.poll);
+        }
+    }
+}
+
+/// Puts the slot back in line. `None`: serve is too old to know `Requeue`. A retried call whose first reply was lost
+/// finds the slot already queued: that is the answer it wanted.
+fn requeue(srv: &mut impl Serve, id: u64, secret: &Option<String>, pace: Pace) -> Result<Option<SlotView>, String> {
+    let message = match call_patiently(srv, Request::Requeue { id, secret: secret.clone() }, pace)? {
+        Response::Slot { view, .. } => return Ok(Some(view)),
+        Response::Error { message } if message.starts_with("bad request") => return Ok(None),
+        Response::Error { message } => message,
+        other => return Err(format!("unexpected reply: {other:?}")),
+    };
+    match expect_slot(call_patiently(srv, Request::Heartbeat { id }, pace)?) {
+        Ok(view) if view.slot.state == SlotState::Queued => Ok(Some(view)),
+        _ => Err(message),
+    }
+}
+
+/// Holds the granted slot while another heavy-job lock is there, renewing its lease, without writing a slot row
+/// each poll. `Some` once the lock is gone (the slot as serve last showed it); `None` if `--wait-minutes` ran out.
+fn wait_out_others(srv: &mut impl Serve, id: u64, plan: &TurnPlan<'_>, pace: Pace) -> Result<Option<SlotView>, String> {
+    let mut beat = Instant::now();
+    let mut view = None;
+    while other_lock_held(plan.others).is_some() {
+        if waited_out(plan).is_some() {
+            return Ok(None);
+        }
+        std::thread::sleep(pace.poll);
+        if beat.elapsed() >= pace.heartbeat {
+            let v = expect_slot(call_patiently(srv, Request::Heartbeat { id }, pace)?)?;
+            if v.slot.state != SlotState::Running {
+                return Err(format!("slot {id} ended while waiting ({})", v.slot.state.as_str()));
+            }
+            view = Some(v);
+            beat = Instant::now();
+        }
+    }
+    match view {
+        Some(v) => Ok(Some(v)),
+        None => expect_slot(call_patiently(srv, Request::Heartbeat { id }, pace)?).map(Some),
+    }
+}
+
+/// Ends a slot that will not run: a queued one is cancelled, a granted one done.
+fn give_back(srv: &mut impl Serve, id: u64, secret: &Option<String>) {
+    let _ = srv.call(Request::Release { id, usage: None, secret: secret.clone() });
+}
+
+/// `--wait-minutes`, once it has run out.
+fn waited_out(plan: &TurnPlan<'_>) -> Option<u32> {
+    plan.wait.filter(|(_, until)| Instant::now() >= *until).map(|(m, _)| m)
+}
+
+/// How many times a lock taken just as another heavy-job lock appeared is tried to be removed.
+const REMOVE_TRIES: u32 = 5;
+
+/// One try at the build lock with the other heavy-job locks checked before and right after. A lock taken just as
+/// another appeared is given back; if it cannot be, that is an error (the caller's release makes serve end the
+/// slot and clear its line), since serve would otherwise follow this slot's own line and queue the slot behind it.
+pub(crate) fn take_lock(path: &Path, line: &str, id: u64, others: &[PathBuf], pace: Pace) -> Result<LockTry, String> {
+    if let Some(other) = other_lock_held(others) {
+        return Ok(LockTry::Other(other.clone()));
+    }
+    match try_take(path, line)? {
+        // An empty or unreadable lock is not followed by serve, so waiting on it would spin: stop instead.
+        Taken::HeldBy(holder) if holder.is_empty() => {
+            Err(format!("{} is there but empty or unreadable: check it by hand", path.display()))
+        }
+        Taken::HeldBy(holder) => Ok(LockTry::Held(holder)),
+        Taken::Created => {
+            let Some(other) = other_lock_held(others) else { return Ok(LockTry::Taken) };
+            for _ in 0..REMOVE_TRIES {
+                if remove_if_slot(path, id) || !path.exists() {
+                    return Ok(LockTry::Other(other.clone()));
+                }
+                std::thread::sleep(pace.poll);
+            }
+            Err(format!(
+                "{} appeared as {} was taken, and the lock could not be given back",
+                other.display(),
+                path.display()
+            ))
+        }
+    }
+}
+
+/// A call that keeps trying for `pace.retry_for` while serve does not answer (it may be restarting).
+fn call_patiently(srv: &mut impl Serve, req: Request, pace: Pace) -> Result<Response, String> {
+    let started = Instant::now();
+    loop {
+        match srv.call(req.clone()) {
+            Ok(r) => return Ok(r),
+            Err(e) if started.elapsed() >= pace.retry_for => return Err(e),
+            Err(_) => std::thread::sleep(pace.poll.min(pace.retry_for)),
+        }
+    }
 }
 
 /// Where `--build-lock` may write, or why it may not: the lock file must be set, and the repo allowed.
@@ -243,60 +511,38 @@ pub fn cmd_serve(
 /// exits with the command's exit code.
 pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Result<i32, String> {
     let ask = args.ask(std::process::id());
+    let settings = AnvilSettings::load(paths);
     let lock_path = if args.build_lock {
-        Some(build_lock_path(&AnvilSettings::load(paths), &ask.repo)?)
+        Some(build_lock_path(&settings, &ask.repo)?)
     } else {
         None
     };
-    let (mut view, secret) = expect_granted(call(paths, Request::RequestSlot { ask })?)?;
+    let mut srv = Loopback(paths);
+    let (view, secret) = expect_granted(srv.call(Request::RequestSlot { ask })?)?;
     let id = view.slot.id;
     let release = |usage: Option<Usage>| Request::Release { id, usage, secret: secret.clone() };
-    if let Err(why) = may_start(lock_path.is_some(), &view) {
-        let _ = call(paths, release(None));
-        writeln!(out, "{why}\nCancelled slot {id} without running.").map_err(|e| e.to_string())?;
-        return Ok(LOCK_HELD_EXIT);
-    }
-    let mut shown_position = None;
-    while view.slot.state == SlotState::Queued {
-        if shown_position != view.position {
-            writeln!(out, "{}", queued_line(&view)).map_err(|e| e.to_string())?;
-            shown_position = view.position;
-        }
-        std::thread::sleep(POLL);
-        view = expect_slot(call(paths, Request::Heartbeat { id })?)?;
-    }
-    if view.slot.state != SlotState::Running {
-        return Err(format!("slot {id} ended while waiting ({})", view.slot.state.as_str()));
-    }
-    writeln!(out, "{}", running_line(&view)).map_err(|e| e.to_string())?;
     // The command runs in a job named after the slot, so serve can end the whole tree if this run stalls.
     let meter = JobMeter::named(&slot_job_name(id)).ok();
     if lock_path.is_some() && meter.is_none() {
         let _ = call(paths, release(None));
         return Err("--build-lock needs a job object to track the build; none could be made".into());
     }
-    if let Some(path) = &lock_path {
-        let line = lock_line(
-            &view.slot.holder,
-            Local::now(),
-            &view.slot.command,
-            args.max_minutes.unwrap_or(0),
-            id,
-        );
-        let taken = try_take(path, &line);
-        if !matches!(taken, Ok(Taken::Created)) {
-            let _ = call(paths, release(None));
-        }
-        match taken? {
-            Taken::Created => {
-                writeln!(out, "Holding {}: {line}", path.display()).map_err(|e| e.to_string())?
-            }
-            Taken::HeldBy(holder) => {
-                writeln!(out, "LOCK HELD: {holder}\nReleased slot {id} without running.")
-                    .map_err(|e| e.to_string())?;
-                return Ok(LOCK_HELD_EXIT);
-            }
-        }
+    let plan = TurnPlan {
+        no_wait: args.no_wait,
+        wait: args
+            .wait_minutes
+            .map(|m| (m, Instant::now() + Duration::from_secs(u64::from(m) * 60))),
+        lock: lock_path.as_deref().map(|p| (p, args.max_minutes.unwrap_or(0))),
+        others: &settings.other_locks,
+    };
+    let (view, line) = match take_turn(&mut srv, view, &secret, &plan, PACE, out)? {
+        Turn::Go(view, line) => (view, line),
+        Turn::Out(code) => return Ok(code),
+    };
+    // The lock may be held now: a closed stdout must not stop the run before the code that frees it.
+    let _ = writeln!(out, "{}", running_line(&view));
+    if let (Some(path), Some(line)) = (&lock_path, &line) {
+        let _ = writeln!(out, "Holding {}: {line}", path.display());
     }
 
     let stop = Arc::new(AtomicBool::new(false));

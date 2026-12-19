@@ -23,7 +23,7 @@ mod mail_waker_tests;
 #[cfg(test)]
 mod service_tests;
 
-pub use build_lock::{lock_line, remove_if_slot, slot_marker, try_take, Taken};
+pub use build_lock::{lock_line, other_lock_held, remove_if_slot, slot_marker, try_take, written_by_anvil, Taken};
 pub use client::{hearth_exe, Client};
 pub use endpoint::{endpoint_path, Endpoint};
 pub use external_lock::{effective_build_lock, parse_lock_line, LockFile, LockSource};
@@ -32,5 +32,5 @@ pub use protocol::{Envelope, HoldAge, Request, Response, SlotAsk, SlotView, Stat
 pub use scan::{lock_state, LockState, Published, ScanBoard, MAX_WAIT};
 pub use server::serve;
 pub use service::{FreeRam, Service, SystemRam};
-pub use settings::AnvilSettings;
+pub use settings::{AnvilSettings, LOCK_HANDOFF_SECS};
 pub use tree_ender::EndOn;

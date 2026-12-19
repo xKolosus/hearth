@@ -94,8 +94,18 @@ fn ask(holder: &str, kind: JobKind, command: &str) -> Request {
             weight: None,
             pid: std::process::id(),
             expected_secs: None,
+            strict: false,
+            priority: 0,
+            after: None,
         },
     }
+}
+
+/// What `hearth run --build-lock` asks for: never bypassed.
+fn strict_ask(holder: &str, command: &str) -> Request {
+    let Request::RequestSlot { mut ask } = ask(holder, JobKind::Test, command) else { unreachable!() };
+    ask.strict = true;
+    Request::RequestSlot { ask }
 }
 
 fn slot_of(r: Response) -> (u64, SlotState, Option<usize>) {
@@ -528,4 +538,96 @@ fn the_status_shows_each_holds_age() {
     }
     let Response::Status { status } = s.handle(Request::Status, t(31 * 60 + 5)) else { panic!() };
     assert!(status.hold_of(id).unwrap().past_keep_limit, "held 31 min with no stated length: past its 30 min");
+}
+
+#[test]
+fn only_the_holder_puts_its_slot_back_in_line_and_it_keeps_its_place() {
+    let dir = TempDir::new().unwrap();
+    let lock = FakeLock::default();
+    let mut s = service(&dir, Some(lock.clone()));
+    let Response::Slot { view, secret: Some(secret) } = s.handle(strict_ask("hearth", "cargo test"), t(0)) else {
+        panic!("a requested slot comes with its release secret")
+    };
+    let id = view.slot.id;
+    assert_eq!(view.slot.state, SlotState::Running);
+    let (later, _, _) = slot_of(s.handle(ask("later", JobKind::Other, "git gc"), t(1)));
+    // The holder finds build.lock taken by hand between the grant and its own try.
+    lock.set(Some("props 2026-12-13T18:00:01Z bathroom fixes, cap 25"));
+    for wrong in [None, Some("guess".to_string())] {
+        let r = s.handle(Request::Requeue { id, secret: wrong }, t(2));
+        assert!(matches!(&r, Response::Error { message } if message.contains("not yours")), "{r:?}");
+    }
+    assert_eq!(s.scheduler().get(id).unwrap().state, SlotState::Running, "still running");
+    let (back, st, pos) = slot_of(s.handle(Request::Requeue { id, secret: Some(secret.clone()) }, t(3)));
+    assert_eq!((back, st, pos), (id, SlotState::Queued, Some(1)), "back at the head, behind the hand lock");
+    assert_eq!(s.scheduler().position(later), Some(2));
+    assert_eq!(s.scheduler().get(id).unwrap().created_at, t(0), "its age is kept");
+    let r = s.handle(Request::Requeue { id, secret: Some(secret) }, t(4));
+    assert!(matches!(r, Response::Error { .. }), "a queued slot is not requeued: {r:?}");
+
+    lock.set(None);
+    assert_eq!(slot_of(s.handle(Request::Heartbeat { id }, t(5))).1, SlotState::Running, "no handoff by default");
+    assert_eq!(s.scheduler().get(later).unwrap().state, SlotState::Queued, "the strict job came first");
+
+    // Once its own line is in build.lock, it is released, never requeued behind itself.
+    lock.set(Some(&format!("hearth 2026-12-13T18:00:06+00:00 cargo test, cap 15 {}", super::slot_marker(id))));
+    let r = s.handle(Request::Requeue { id, secret: s.secret_of(id) }, t(6));
+    assert!(matches!(&r, Response::Error { message } if message.contains("holds the build lock")), "{r:?}");
+    assert_eq!(s.scheduler().get(id).unwrap().state, SlotState::Running);
+}
+
+#[test]
+fn a_hand_lock_keeps_the_machine_for_its_handoff_after_the_file_goes() {
+    let dir = TempDir::new().unwrap();
+    let lock = FakeLock::default();
+    let mut s = service(&dir, Some(lock.clone())).with_lock_handoff(60);
+    lock.set(Some("props 2026-12-13T18:00:00Z bathroom fixes, cap 25"));
+    s.tick(t(1));
+    let (job, st, _) = slot_of(s.handle(strict_ask("hearth", "cargo test"), t(2)));
+    assert_eq!(st, SlotState::Queued);
+
+    lock.set(None);
+    s.handle(Request::Heartbeat { id: job }, t(10));
+    s.handle(Request::Heartbeat { id: job }, t(69));
+    assert_eq!(s.scheduler().get(job).unwrap().state, SlotState::Queued, "a hand waiter has 60 s to take the file");
+    // One does: the new line is held at once, and a later gap starts a fresh handoff.
+    lock.set(Some("lore-hub 2026-12-13T18:01:09Z pcboard build, cap 15"));
+    s.handle(Request::Heartbeat { id: job }, t(69));
+    lock.set(None);
+    s.handle(Request::Heartbeat { id: job }, t(100));
+    s.handle(Request::Heartbeat { id: job }, t(159));
+    assert_eq!(s.scheduler().get(job).unwrap().state, SlotState::Queued);
+    s.handle(Request::Heartbeat { id: job }, t(160));
+    assert_eq!(s.scheduler().get(job).unwrap().state, SlotState::Running, "past the handoff the queue goes on");
+
+    // A line Anvil wrote has no handoff: the queue already ordered who comes next.
+    let (next, st, _) = slot_of(s.handle(strict_ask("hearth", "cargo build"), t(161)));
+    assert_eq!(st, SlotState::Queued);
+    lock.set(Some(&format!("hearth 2026-12-13T18:02:41+00:00 cargo test, cap 15 {}", super::slot_marker(job))));
+    s.tick(t(162));
+    s.handle(Request::Release { id: job, usage: None, secret: s.secret_of(job) }, t(170));
+    lock.set(None);
+    s.tick(t(171));
+    assert_eq!(s.scheduler().get(next).unwrap().state, SlotState::Running);
+}
+
+#[test]
+fn a_restarted_service_reloads_each_slots_order() {
+    let dir = TempDir::new().unwrap();
+    let (small, strict, light) = {
+        let mut s = service(&dir, None);
+        let (small, _, _) = slot_of(s.handle(ask("small", JobKind::Other, "git gc"), t(0)));
+        let (strict, st, _) = slot_of(s.handle(strict_ask("hearth", "cargo test"), t(1)));
+        assert_eq!(st, SlotState::Queued);
+        let (light, st, _) = slot_of(s.handle(ask("light", JobKind::Other, "ls"), t(2)));
+        assert_eq!(st, SlotState::Queued, "nothing passes a strict job");
+        (small, strict, light)
+    };
+    let mut s = service(&dir, None);
+    assert!(s.scheduler().order(strict).strict);
+    assert!(!s.scheduler().order(light).strict);
+    s.tick(t(3));
+    assert_eq!(s.scheduler().get(light).unwrap().state, SlotState::Queued, "still not passed after the restart");
+    s.handle(Request::Release { id: small, usage: None, secret: s.secret_of(small) }, t(4));
+    assert_eq!(s.scheduler().get(strict).unwrap().state, SlotState::Running);
 }

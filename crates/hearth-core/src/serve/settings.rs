@@ -5,7 +5,10 @@ use crate::paths::HearthPaths;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// How long serve keeps a hand-written build lock's hold after the file goes, by default.
+pub const LOCK_HANDOFF_SECS: u32 = 60;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnvilSettings {
     /// The shared lock file (one line: "<holder> <ISO time> <what>"). While it exists, Anvil counts it as a held
     /// exclusive slot.
@@ -21,6 +24,31 @@ pub struct AnvilSettings {
     /// The waker's guards; any field left out takes its default.
     #[serde(default)]
     pub mail_limits: DeliveryLimits,
+    /// Seconds serve keeps holding the machine after a build lock written by hand disappears, so a session waiting
+    /// on that file by hand can take it before a queued `--build-lock` run does. 0: no grace.
+    #[serde(default = "lock_handoff_default")]
+    pub lock_handoff_secs: u32,
+    /// Other machine-wide heavy-job locks (a file or a folder). `hearth run --build-lock` waits while one exists,
+    /// and rechecks them right after taking its own lock, backing off if one appeared.
+    #[serde(default)]
+    pub other_locks: Vec<PathBuf>,
+}
+
+fn lock_handoff_default() -> u32 {
+    LOCK_HANDOFF_SECS
+}
+
+impl Default for AnvilSettings {
+    fn default() -> Self {
+        Self {
+            external_lock: None,
+            write_lock_for: Vec::new(),
+            mail_auto: AutoSwitch::default(),
+            mail_limits: DeliveryLimits::default(),
+            lock_handoff_secs: LOCK_HANDOFF_SECS,
+            other_locks: Vec::new(),
+        }
+    }
 }
 
 impl AnvilSettings {
@@ -53,6 +81,8 @@ mod tests {
         assert_eq!(s.mail_auto, AutoSwitch::Off);
         assert_eq!(s.mail_limits, DeliveryLimits::default());
         assert_eq!(s.write_lock_for, vec!["hearth".to_string()]);
+        assert_eq!((s.lock_handoff_secs, s.other_locks.len()), (60, 0));
+        assert_eq!(AnvilSettings::default().lock_handoff_secs, 60);
     }
 
     #[test]

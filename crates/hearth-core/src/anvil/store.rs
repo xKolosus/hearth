@@ -45,7 +45,8 @@ pub(crate) fn migrate_v2(conn: &Connection) -> Result<(), String> {
          );",
     )
     .map_err(|e| format!("sqlite migrate anvil: {e}"))?;
-    super::release_secrets::migrate(conn)
+    super::release_secrets::migrate(conn)?;
+    super::order::migrate(conn)
 }
 
 const SLOT_COLUMNS: &str = "id, holder, provider, repo, command, kind, cores, ram_mb, disk, exclusive, pid, \

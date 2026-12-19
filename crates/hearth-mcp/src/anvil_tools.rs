@@ -187,6 +187,9 @@ fn request_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
         weight,
         pid: std::process::id(),
         expected_secs,
+        strict: false,
+        priority: 0,
+        after: None,
     };
     match serve_call(paths, Request::RequestSlot { ask })? {
         Response::Slot { view, secret } => {

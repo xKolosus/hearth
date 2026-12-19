@@ -144,14 +144,17 @@ fn run_flags_set_a_weight_only_when_given() {
         minutes: Some(15),
         max_minutes: None,
         build_lock: false,
+        no_wait: false,
+        wait_minutes: None,
         command: vec!["cargo".into(), "test".into()],
     };
     assert_eq!(base.weight(), None);
     let ask = base.ask(7);
     assert_eq!(
-        (ask.holder.as_str(), ask.command.as_str(), ask.expected_secs, ask.pid),
-        ("hearth", "cargo test", Some(900), 7)
+        (ask.holder.as_str(), ask.command.as_str(), ask.expected_secs, ask.pid, ask.strict),
+        ("hearth", "cargo test", Some(900), 7, false)
     );
+    assert!(RunArgs { build_lock: true, ..base.clone() }.ask(7).strict, "--build-lock keeps its place");
     let two = RunArgs { cores: Some(2), ..base.clone() };
     assert_eq!(two.weight(), Some(Weight::new(2, 4096, DiskLoad::Heavy)));
     assert!(RunArgs { exclusive: true, ..base }.weight().unwrap().exclusive);
@@ -173,12 +176,251 @@ fn the_build_lock_is_written_only_for_allowed_repos_and_a_known_file() {
 }
 
 #[test]
-fn a_build_lock_run_never_waits_in_the_queue_but_a_plain_run_does() {
+fn a_no_wait_run_never_waits_in_the_queue_but_a_plain_run_does() {
     let w = Weight::new(4, 4096, DiskLoad::Heavy);
     let queued = SlotView { slot: slot(14, SlotState::Queued, "hearth", w), position: Some(1) };
     let running = SlotView { slot: slot(15, SlotState::Running, "hearth", w), position: None };
     let why = may_start(true, &queued).unwrap_err();
     assert!(why.starts_with("MACHINE BUSY: slot 14 would wait #1"), "{why}");
     assert_eq!(may_start(true, &running), Ok(()));
-    assert_eq!(may_start(false, &queued), Ok(()), "without the lock, waiting is the point");
+    assert_eq!(may_start(false, &queued), Ok(()), "without --no-wait, waiting is the point");
+}
+
+/// A serve that answers from a script and records what it was asked.
+struct Scripted<F: FnMut(&Request) -> Result<Response, String>> {
+    answer: F,
+    asked: Vec<Request>,
+}
+
+impl<F: FnMut(&Request) -> Result<Response, String>> Serve for Scripted<F> {
+    fn call(&mut self, req: Request) -> Result<Response, String> {
+        self.asked.push(req.clone());
+        (self.answer)(&req)
+    }
+}
+
+fn scripted<F: FnMut(&Request) -> Result<Response, String>>(answer: F) -> Scripted<F> {
+    Scripted { answer, asked: Vec::new() }
+}
+
+const QUICK: Pace = Pace {
+    poll: Duration::from_millis(1),
+    progress: Duration::from_secs(60),
+    retry_for: Duration::from_millis(50),
+    heartbeat: Duration::from_millis(5),
+};
+
+fn view(id: u64, state: SlotState, position: Option<usize>) -> SlotView {
+    SlotView { slot: slot(id, state, "hearth", Weight::new(4, 4096, DiskLoad::Heavy)), position }
+}
+
+fn as_slot(v: SlotView) -> Result<Response, String> {
+    Ok(Response::Slot { view: v, secret: None })
+}
+
+fn plan<'a>(lock: Option<&'a Path>, others: &'a [PathBuf]) -> TurnPlan<'a> {
+    TurnPlan { no_wait: false, wait: None, lock: lock.map(|p| (p, 15)), others }
+}
+
+fn released(asked: &[Request], id: u64) -> bool {
+    asked.iter().any(|r| matches!(r, Request::Release { id: i, secret: Some(s), .. } if *i == id && s == "s3"))
+}
+
+#[test]
+fn wait_minutes_cancels_the_slot_and_exits_75() {
+    let mut srv = scripted(|_| as_slot(view(20, SlotState::Queued, Some(2))));
+    let wait = TurnPlan { wait: Some((5, Instant::now())), ..plan(None, &[]) };
+    let mut out = Vec::new();
+    let turn = take_turn(&mut srv, view(20, SlotState::Queued, Some(2)), &Some("s3".into()), &wait, QUICK, &mut out);
+    assert!(matches!(turn, Ok(Turn::Out(75))), "{turn:?}");
+    assert!(released(&srv.asked, 20), "{:?}", srv.asked);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Slot 20 queued #2") && text.contains("Waited 5 min without a turn: cancelled slot 20."), "{text}");
+}
+
+#[test]
+fn no_wait_leaves_at_once_when_queued_or_when_the_lock_is_held() {
+    let mut srv = scripted(|_| Ok(Response::Released { id: 21, state: SlotState::Cancelled }));
+    let no_wait = TurnPlan { no_wait: true, ..plan(None, &[]) };
+    let mut out = Vec::new();
+    let turn = take_turn(&mut srv, view(21, SlotState::Queued, Some(1)), &Some("s3".into()), &no_wait, QUICK, &mut out);
+    assert!(matches!(turn, Ok(Turn::Out(75))), "{turn:?}");
+    assert_eq!(srv.asked.len(), 1, "one release, no waiting: {:?}", srv.asked);
+    assert!(String::from_utf8(out).unwrap().contains("MACHINE BUSY: slot 21 would wait #1; --no-wait"));
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let lock = dir.path().join("build.lock");
+    std::fs::write(&lock, "props 2026-12-13T18:00:00Z bathroom fixes, cap 25\n").unwrap();
+    let mut srv = scripted(|_| Ok(Response::Released { id: 22, state: SlotState::Done }));
+    let no_wait = TurnPlan { no_wait: true, ..plan(Some(&lock), &[]) };
+    let mut out = Vec::new();
+    let turn = take_turn(&mut srv, view(22, SlotState::Running, None), &Some("s3".into()), &no_wait, QUICK, &mut out);
+    assert!(matches!(turn, Ok(Turn::Out(75))), "{turn:?}");
+    assert!(released(&srv.asked, 22));
+    assert!(String::from_utf8(out).unwrap().contains("LOCK HELD: props"));
+    assert!(std::fs::read_to_string(&lock).unwrap().starts_with("props "), "the holder's line is untouched");
+}
+
+#[test]
+fn a_lock_held_by_hand_puts_the_slot_back_in_line_until_the_lock_is_free() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let lock = dir.path().join("build.lock");
+    std::fs::write(&lock, "props 2026-12-13T18:00:00Z bathroom fixes, cap 25\n").unwrap();
+    let mut beats = 0;
+    let hand = lock.clone();
+    let mut srv = scripted(|req| match req {
+        // The hand holder finishes while the slot waits at the head of the line.
+        Request::Requeue { id: 23, secret: Some(s) } if s == "s3" => {
+            std::fs::remove_file(&hand).unwrap();
+            as_slot(view(23, SlotState::Queued, Some(1)))
+        }
+        // Serve restarts once: the queued loop tries again instead of giving up.
+        Request::Heartbeat { id: 23 } => {
+            beats += 1;
+            match beats {
+                1 => Err("hearth serve does not answer".into()),
+                _ => as_slot(view(23, SlotState::Running, None)),
+            }
+        }
+        other => Err(format!("unexpected {other:?}")),
+    });
+    let mut out = Vec::new();
+    let turn = take_turn(&mut srv, view(23, SlotState::Running, None), &Some("s3".into()), &plan(Some(&lock), &[]), QUICK, &mut out);
+    let Ok(Turn::Go(v, Some(line))) = turn else { panic!("{turn:?}") };
+    assert_eq!(v.slot.state, SlotState::Running);
+    assert!(line.ends_with("(anvil slot 23)"), "{line}");
+    assert_eq!(std::fs::read_to_string(&lock).unwrap().trim(), line, "the lock is this slot's now");
+    assert!(!released(&srv.asked, 23), "{:?}", srv.asked);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("LOCK HELD: props") && text.contains("Slot 23 goes back in line"), "{text}");
+}
+
+#[test]
+fn another_heavy_lock_is_waited_out_holding_the_turn_without_requeueing() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let lock = dir.path().join("build.lock");
+    let other = dir.path().join("round5-heavy.lock");
+    std::fs::create_dir(&other).unwrap();
+    let others = vec![other.clone()];
+    let mut beats = 0;
+    let gone = other.clone();
+    let mut srv = scripted(|req| match req {
+        // The other heavy job ends while the slot keeps its turn.
+        Request::Heartbeat { id: 24 } => {
+            beats += 1;
+            if beats == 2 {
+                std::fs::remove_dir(&gone).unwrap();
+            }
+            as_slot(view(24, SlotState::Running, None))
+        }
+        other => Err(format!("unexpected {other:?}")),
+    });
+    let mut out = Vec::new();
+    let turn = take_turn(&mut srv, view(24, SlotState::Running, None), &Some("s3".into()), &plan(Some(&lock), &others), QUICK, &mut out);
+    let Ok(Turn::Go(_, Some(line))) = turn else { panic!("{turn:?}") };
+    assert_eq!(std::fs::read_to_string(&lock).unwrap().trim(), line);
+    assert!(srv.asked.iter().all(|r| matches!(r, Request::Heartbeat { .. })), "no requeue spin: {:?}", srv.asked);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("OTHER LOCK") && text.contains("keeps its turn"), "{text}");
+
+    // --wait-minutes still applies while waiting it out.
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let mut srv = scripted(|req| match req {
+        Request::Release { .. } => Ok(Response::Released { id: 24, state: SlotState::Done }),
+        _ => as_slot(view(24, SlotState::Running, None)),
+    });
+    let wait = TurnPlan { wait: Some((1, Instant::now() + Duration::from_millis(30))), ..plan(Some(&lock), &others) };
+    let turn = take_turn(&mut srv, view(24, SlotState::Running, None), &Some("s3".into()), &wait, QUICK, &mut Vec::<u8>::new());
+    assert!(matches!(turn, Ok(Turn::Out(75))), "{turn:?}");
+    assert!(released(&srv.asked, 24) && !lock.exists());
+}
+
+#[test]
+fn a_lock_taken_as_another_appears_is_given_back_or_the_run_stops() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let lock = dir.path().join("build.lock");
+    // The other lock "appears" the moment build.lock is created: the recheck after Created sees it.
+    let others = vec![lock.clone()];
+    let mine = format!("hearth 2026-12-13T18:00:00+01:00 cargo test, cap 15 {}", hearth_core::serve::slot_marker(24));
+    assert_eq!(take_lock(&lock, &mine, 24, &others, QUICK), Ok(LockTry::Other(lock.clone())));
+    assert!(!lock.exists(), "given back");
+    // A lock that cannot be given back (here its line is not this slot's) stops the run instead of spinning.
+    let err = take_lock(&lock, "hearth no marker", 24, &others, QUICK).unwrap_err();
+    assert!(err.contains("could not be given back"), "{err}");
+    assert!(lock.exists());
+}
+
+#[test]
+fn an_empty_build_lock_stops_the_run_and_releases_the_slot() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let lock = dir.path().join("build.lock");
+    std::fs::write(&lock, "").unwrap();
+    let mut srv = scripted(|_| Ok(Response::Released { id: 25, state: SlotState::Done }));
+    let turn = take_turn(&mut srv, view(25, SlotState::Running, None), &Some("s3".into()), &plan(Some(&lock), &[]), QUICK, &mut Vec::<u8>::new());
+    assert!(matches!(&turn, Err(e) if e.contains("empty or unreadable")), "{turn:?}");
+    assert!(released(&srv.asked, 25));
+    assert!(!srv.asked.iter().any(|r| matches!(r, Request::Requeue { .. })), "no re-grant spin");
+}
+
+#[test]
+fn a_requeue_granted_again_at_once_or_answered_late_carries_on() {
+    // Serve grants it again in the same answer: the lock is looked at again.
+    let dir = tempfile::TempDir::new().unwrap();
+    let lock = dir.path().join("build.lock");
+    std::fs::write(&lock, "props 2026-12-13T18:00:00Z bathroom fixes, cap 25\n").unwrap();
+    let hand = lock.clone();
+    let mut srv = scripted(|req| match req {
+        Request::Requeue { id: 26, .. } => {
+            std::fs::remove_file(&hand).unwrap();
+            as_slot(view(26, SlotState::Running, None))
+        }
+        other => Err(format!("unexpected {other:?}")),
+    });
+    let turn = take_turn(&mut srv, view(26, SlotState::Running, None), &Some("s3".into()), &plan(Some(&lock), &[]), QUICK, &mut Vec::<u8>::new());
+    assert!(matches!(turn, Ok(Turn::Go(_, Some(_)))), "{turn:?}");
+
+    // The first reply is lost; the retry finds the slot already queued, which is what was asked.
+    std::fs::write(&lock, "props 2026-12-13T18:00:00Z bathroom fixes, cap 25\n").unwrap();
+    let (mut requeues, mut beats) = (0, 0);
+    let hand = lock.clone();
+    let mut srv = scripted(|req| match req {
+        Request::Requeue { id: 27, .. } => {
+            requeues += 1;
+            match requeues {
+                1 => {
+                    std::fs::remove_file(&hand).unwrap();
+                    Err("receive: connection reset".into())
+                }
+                _ => Ok(Response::error("slot 27 is already queued")),
+            }
+        }
+        Request::Heartbeat { id: 27 } => {
+            beats += 1;
+            match beats {
+                1 => as_slot(view(27, SlotState::Queued, Some(1))),
+                _ => as_slot(view(27, SlotState::Running, None)),
+            }
+        }
+        other => Err(format!("unexpected {other:?}")),
+    });
+    let turn = take_turn(&mut srv, view(27, SlotState::Running, None), &Some("s3".into()), &plan(Some(&lock), &[]), QUICK, &mut Vec::<u8>::new());
+    assert!(matches!(turn, Ok(Turn::Go(_, Some(_)))), "{turn:?}");
+    assert!(!released(&srv.asked, 27), "{:?}", srv.asked);
+}
+
+#[test]
+fn an_old_serve_that_cannot_requeue_means_release_and_exit_75() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let lock = dir.path().join("build.lock");
+    std::fs::write(&lock, "props 2026-12-13T18:00:00Z bathroom fixes, cap 25\n").unwrap();
+    let mut srv = scripted(|req| match req {
+        Request::Requeue { .. } => Ok(Response::error("bad request: unknown variant `requeue`")),
+        _ => Ok(Response::Released { id: 25, state: SlotState::Done }),
+    });
+    let mut out = Vec::new();
+    let turn = take_turn(&mut srv, view(25, SlotState::Running, None), &Some("s3".into()), &plan(Some(&lock), &[]), QUICK, &mut out);
+    assert!(matches!(turn, Ok(Turn::Out(75))), "{turn:?}");
+    assert!(released(&srv.asked, 25));
+    assert!(String::from_utf8(out).unwrap().contains("too old to requeue"));
 }

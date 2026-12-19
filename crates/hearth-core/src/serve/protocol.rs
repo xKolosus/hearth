@@ -6,7 +6,7 @@
 //! MCP server shows its registered session's key on mailbox requests. `Shutdown` stays token-only: only Cosmin's
 //! own CLI holds the token by design (`hearth serve --stop`).
 
-use crate::anvil::{past_keep_limit, BudgetSummary, JobKind, Slot, SlotId, SlotState, Usage, Weight};
+use crate::anvil::{past_keep_limit, BudgetSummary, JobKind, Order, Slot, SlotId, SlotState, Usage, Weight};
 use crate::mailbox::{AgentMessage, NewMessage, SessionKey};
 use crate::model::Provider;
 use super::scan::Published;
@@ -30,6 +30,22 @@ pub struct SlotAsk {
     pub weight: Option<Weight>,
     pub pid: u32,
     pub expected_secs: Option<u32>,
+    /// Never bypassed by lighter jobs queued after it (`hearth run --build-lock`).
+    #[serde(default)]
+    pub strict: bool,
+    /// -1 low, 0 normal, 1 high. Stored; ordering by it comes later.
+    #[serde(default)]
+    pub priority: i8,
+    /// Start only after this slot. Stored; ordering by it comes later.
+    #[serde(default)]
+    pub after: Option<SlotId>,
+}
+
+impl SlotAsk {
+    /// How the slot asked to be ordered.
+    pub fn order(&self) -> Order {
+        Order { priority: self.priority.clamp(-1, 1), after: self.after, strict: self.strict }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +66,13 @@ pub enum Request {
     },
     /// The holder stopped the job at its time cap; nothing is learned from it. Needs the release secret too.
     TimedOut {
+        id: SlotId,
+        #[serde(default)]
+        secret: Option<String>,
+    },
+    /// A running slot goes back in line, keeping its id and age (its holder found the build lock taken by hand).
+    /// Answered with the slot. Needs the release secret. A serve older than this answers "bad request".
+    Requeue {
         id: SlotId,
         #[serde(default)]
         secret: Option<String>,
@@ -191,6 +214,9 @@ mod tests {
                     weight: None,
                     pid: 1,
                     expected_secs: None,
+                    strict: true,
+                    priority: 0,
+                    after: None,
                 },
             },
         };
@@ -215,5 +241,26 @@ mod tests {
         assert!(matches!(send, Request::Send { key: None, .. }));
         let inbox: Request = serde_json::from_str(r#"{"op":"inbox","session":"n-1","all":false,"mark_read":true}"#).unwrap();
         assert!(matches!(inbox, Request::Inbox { key: None, .. }));
+        let ask: Request = serde_json::from_str(
+            r#"{"op":"request_slot","ask":{"holder":"h","provider":null,"repo":"hearth","command":"cargo test",
+                "kind":"test","weight":null,"pid":1,"expected_secs":null}}"#,
+        )
+        .unwrap();
+        let Request::RequestSlot { ask } = ask else { panic!("{ask:?}") };
+        assert_eq!((ask.strict, ask.priority, ask.after), (false, 0, None));
+        assert_eq!(ask.order(), Order::default());
+        let requeue: Request = serde_json::from_str(r#"{"op":"requeue","id":9}"#).unwrap();
+        assert_eq!(requeue, Request::Requeue { id: 9, secret: None });
+    }
+
+    #[test]
+    fn an_old_hearth_runs_request_line_reads_with_the_default_order() {
+        // The line an older `hearth run --build-lock` sent, before SlotAsk had an order.
+        let line = r#"{"token":"t","request":{"op":"request_slot","ask":{"holder":"hearth-cosmin-19","provider":"anthropic","repo":"hearth","command":"cargo test --workspace","kind":"test","weight":{"cores":2,"ram_mb":4096,"disk":"heavy","exclusive":false},"pid":4242,"expected_secs":900}}}"#;
+        let env: Envelope = serde_json::from_str(line).unwrap();
+        let Request::RequestSlot { ask } = env.request else { panic!("{:?}", env.request) };
+        assert_eq!((ask.holder.as_str(), ask.pid, ask.expected_secs), ("hearth-cosmin-19", 4242, Some(900)));
+        assert_eq!(ask.weight.map(|w| (w.cores, w.ram_mb)), Some((2, 4096)));
+        assert_eq!(ask.order(), Order::default(), "an old client is never strict");
     }
 }

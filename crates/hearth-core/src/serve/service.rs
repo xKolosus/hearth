@@ -2,6 +2,7 @@
 //! a slot is live (reap, grant, follow the outside lock). No sockets and no clock here, so it is tested directly.
 //! Mailbox requests are answered by `mail_desk`; process trees are ended off its lock by `tree_ender`.
 
+use super::build_lock::written_by_anvil;
 use super::external_lock::{parse_lock_line, LockSource};
 use super::job_tree::{JobTrees, SystemJobTrees, TreeEnd};
 use super::mail_desk;
@@ -49,6 +50,10 @@ pub struct Service {
     lock_source: Option<Box<dyn LockSource>>,
     /// The slot standing for the outside lock, and the lock text it was made from.
     outside: Option<(SlotId, String)>,
+    /// When a hand-written outside lock was last seen gone, while its hold is kept for the handoff.
+    outside_gone_at: Option<DateTime<Utc>>,
+    /// How long a hand-written lock's hold outlives its file (anvil.json's `lock_handoff_secs`; none by default).
+    lock_handoff: Duration,
     /// The lease each live slot last had in hearth.db, so heartbeats write only now and then.
     saved_lease: RefCell<HashMap<SlotId, DateTime<Utc>>>,
     /// Ends a slot's process tree, off the service's lock, before its lock line is cleared.
@@ -71,6 +76,9 @@ impl Service {
         let live = db.load_live_anvil_slots()?;
         let mut rebuilt = Scheduler::from_slots(sched.budget(), sched.policy(), live);
         rebuilt.reserve_ids_through(db.max_anvil_slot_id());
+        for (id, order) in db.load_live_anvil_orders()? {
+            rebuilt.set_order(id, order);
+        }
         sched = rebuilt;
         Ok(Self {
             sched,
@@ -79,11 +87,19 @@ impl Service {
             ram,
             lock_source,
             outside: None,
+            outside_gone_at: None,
+            lock_handoff: Duration::zero(),
             saved_lease: RefCell::new(HashMap::new()),
             pruned_at: None,
             ender: TreeEnder::new(Arc::new(SystemJobTrees), EndOn::HelperThread),
             senders: SenderRegistry::default(),
         })
+    }
+
+    /// Keeps a hand-written lock's hold `secs` after its file goes (serve passes anvil.json's `lock_handoff_secs`).
+    pub fn with_lock_handoff(mut self, secs: u32) -> Self {
+        self.lock_handoff = Duration::seconds(i64::from(secs));
+        self
     }
 
     /// Replaces how process trees are ended, on the caller's thread so tests see a fixed order.
@@ -160,6 +176,23 @@ impl Service {
                     Err(e) => Response::error(e.to_string()),
                 }
             }
+            Request::Requeue { id, secret } => {
+                if let Err(refused) = self.check_holder(id, secret.as_deref()) {
+                    return refused;
+                }
+                // Its own line in build.lock would hold the machine against it: it must release instead.
+                if self.lock_source.as_ref().is_some_and(|src| src.held_by_slot(id)) {
+                    return Response::error(format!("slot {id} holds the build lock: release it, not requeue"));
+                }
+                match self.sched.requeue(id, now) {
+                    Ok(()) => {
+                        self.save(id);
+                        self.tick(now);
+                        self.view(id)
+                    }
+                    Err(e) => Response::error(e.to_string()),
+                }
+            }
             Request::Status => {
                 // An idle serve does not tick, so the outside lock is looked at when someone asks.
                 self.follow_outside_lock(now);
@@ -199,6 +232,7 @@ impl Service {
             self.pruned_at = Some(now);
             let _ = self.db.prune_read_messages(now - Duration::days(KEEP_READ_MESSAGES_DAYS));
             let _ = self.db.prune_release_secrets();
+            let _ = self.db.prune_anvil_orders();
         }
     }
 
@@ -232,6 +266,7 @@ impl Service {
         let weight = resolve_weight(ask.weight, learned.as_ref(), ask.kind);
         let expected_secs =
             ask.expected_secs.or_else(|| learned.as_ref().filter(|l| l.is_trusted()).map(LearnedWeight::expected_secs));
+        let order = ask.order();
         let id = self.sched.request(
             SlotRequest {
                 holder: ask.holder,
@@ -245,6 +280,10 @@ impl Service {
             },
             now,
         );
+        self.sched.set_order(id, order);
+        if !order.is_default() {
+            let _ = self.db.save_anvil_order(id, &order);
+        }
         self.save(id);
         id
     }
@@ -289,6 +328,9 @@ impl Service {
         let Some(src) = &self.lock_source else { return };
         let text = src.read().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let same = matches!((&self.outside, &text), (Some((_, old)), Some(new)) if old == new);
+        if text.is_some() {
+            self.outside_gone_at = None;
+        }
         if same {
             if let Some((id, _)) = &self.outside {
                 let id = *id;
@@ -299,6 +341,10 @@ impl Service {
                 // Its slot was reaped (a restart): hold it again below.
             }
         }
+        if text.is_none() && self.in_handoff(now) {
+            return;
+        }
+        self.outside_gone_at = None;
         if let Some((id, _)) = self.outside.take() {
             if self.sched.release(id, now).is_ok() {
                 self.save(id);
@@ -314,6 +360,23 @@ impl Service {
             }
             self.outside = Some((id, t));
         }
+    }
+
+    /// Whether a hand-written lock that just went still holds the machine for its handoff: a session waiting on the
+    /// file by hand gets the time to take it before a queued `--build-lock` run is granted. A line Anvil wrote has
+    /// no handoff; its slot's queue already ordered who comes next.
+    fn in_handoff(&mut self, now: DateTime<Utc>) -> bool {
+        let Some((id, old)) = &self.outside else { return false };
+        if self.lock_handoff <= Duration::zero() || written_by_anvil(old) {
+            return false;
+        }
+        let id = *id;
+        let gone_at = *self.outside_gone_at.get_or_insert(now);
+        if now - gone_at >= self.lock_handoff || self.sched.heartbeat(id, now).is_err() {
+            return false;
+        }
+        self.save_lease_if_due(id);
+        true
     }
 
     fn status(&self, now: DateTime<Utc>) -> Response {

@@ -2,8 +2,10 @@
 //! is alive, and the RAM free right now; the scheduler grants, queues and reaps slots against the budget.
 
 use super::budget::{Budget, Load};
+use super::order::Order;
 use super::slot::{Slot, SlotId, SlotRequest, SlotState};
 use chrono::{DateTime, Duration, Utc};
+use std::collections::HashMap;
 use std::fmt;
 
 /// Asks the OS whether a process still runs. The real one lives with `hearth serve`; tests pass a fake.
@@ -71,18 +73,20 @@ pub struct Scheduler {
     policy: Policy,
     slots: Vec<Slot>,
     next_id: SlotId,
+    /// Each slot's order, when it asked for one other than the default.
+    orders: HashMap<SlotId, Order>,
 }
 
 impl Scheduler {
     pub fn new(budget: Budget, policy: Policy) -> Self {
-        Self { budget, policy, slots: Vec::new(), next_id: 1 }
+        Self { budget, policy, slots: Vec::new(), next_id: 1, orders: HashMap::new() }
     }
 
     /// Rebuilds the scheduler from stored slots (hearth.db), keeping ids unique.
     pub fn from_slots(budget: Budget, policy: Policy, mut slots: Vec<Slot>) -> Self {
         slots.sort_by_key(|s| s.id);
         let next_id = slots.last().map_or(1, |s| s.id + 1);
-        Self { budget, policy, slots, next_id }
+        Self { budget, policy, slots, next_id, orders: HashMap::new() }
     }
 
     /// Makes every later id larger than `id`: a restarted serve passes the highest id hearth.db has seen, finished
@@ -160,6 +164,33 @@ impl Scheduler {
         id
     }
 
+    /// Sets how slot `id` asked to be ordered (from its request, or hearth.db after a restart).
+    pub fn set_order(&mut self, id: SlotId, order: Order) {
+        if order.is_default() {
+            self.orders.remove(&id);
+        } else {
+            self.orders.insert(id, order);
+        }
+    }
+
+    pub fn order(&self, id: SlotId) -> Order {
+        self.orders.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Puts a running slot back in line, keeping its id and age, so it waits ahead of everything queued after it
+    /// (its holder found the build lock taken by hand after the grant). The lease is renewed.
+    pub fn requeue(&mut self, id: SlotId, now: DateTime<Utc>) -> Result<(), SchedError> {
+        let lease = self.policy.lease;
+        let slot = self.live_mut(id)?;
+        if slot.state != SlotState::Running {
+            return Err(SchedError::NotLive(id, slot.state));
+        }
+        slot.state = SlotState::Queued;
+        slot.started_at = None;
+        slot.lease_expires_at = now + lease;
+        Ok(())
+    }
+
     /// Keeps a live slot's lease; returns the new expiry.
     pub fn heartbeat(&mut self, id: SlotId, now: DateTime<Utc>) -> Result<DateTime<Utc>, SchedError> {
         let lease = self.policy.lease;
@@ -227,7 +258,11 @@ impl Scheduler {
                 load.add(&w);
                 spare_ram = spare_ram.map(|s| s.saturating_sub(w.ram_mb));
                 events.push(Event::Granted(slot.id));
-            } else if w.exclusive || now - slot.created_at >= self.policy.max_bypass {
+            } else if w.exclusive
+                || self.orders.get(&slot.id).is_some_and(|o| o.strict)
+                || now - slot.created_at >= self.policy.max_bypass
+            {
+                // Nothing behind it may start first.
                 break;
             }
         }
@@ -248,6 +283,8 @@ impl Scheduler {
     /// Forgets finished slots that ended before `before` (they stay in hearth.db's history).
     pub fn forget_finished(&mut self, before: DateTime<Utc>) {
         self.slots.retain(|s| s.state.is_live() || s.ended_at.is_none_or(|e| e >= before));
+        let kept: Vec<SlotId> = self.slots.iter().map(|s| s.id).collect();
+        self.orders.retain(|id, _| kept.contains(id));
     }
 
     pub fn summary(&self) -> BudgetSummary {
