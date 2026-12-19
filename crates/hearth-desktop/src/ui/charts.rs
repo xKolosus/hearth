@@ -424,22 +424,35 @@ pub(super) fn draw_quota_gauges(
         let label_run = text::shape(f.sans_med, 12.5, &title);
         c.draw_text(&label_run, r.x, y + 13.0, label_ink);
 
-        let right_txt = match (&b.description, b.reset_time) {
+        let avail_right_w = (r.w - label_run.width - 18.0).max(70.0);
+        let compact_right = match b.reset_time {
+            Some(_) => format!("{pct}% · resets {reset}"),
+            None => format!("{pct}% remaining"),
+        };
+        let full_right = match (&b.description, b.reset_time) {
             (Some(desc), Some(_)) if !desc.is_empty() => {
                 format!("{pct}% · {desc} · resets {reset}")
             }
-            (Some(desc), None) if !desc.is_empty() => {
-                format!("{pct}% · {desc}")
-            }
-            _ => format!("{pct}% remaining · resets in {reset}"),
+            (Some(desc), None) if !desc.is_empty() => format!("{pct}% · {desc}"),
+            _ => compact_right.clone(),
         };
-        let right_run = text::shape(f.tab_med, 11.5, &right_txt);
-        c.draw_text(&right_run, r.right() - right_run.width, y + 13.0, p.body);
+        let mut right_run = text::shape(f.tab_med, 11.5, &full_right);
+        if right_run.width > avail_right_w {
+            // Fall back to concise status first, then hard-truncate cleanly so it never collides with the left title.
+            right_run = text::shape(f.tab_med, 11.5, &compact_right);
+            if right_run.width > avail_right_w {
+                let max_chars = ((avail_right_w / 6.5).floor() as usize).max(6);
+                let clipped = truncate_clean(&compact_right, max_chars);
+                right_run = text::shape(f.tab_med, 11.5, &clipped);
+            }
+        }
+        let right_x = (r.right() - right_run.width).max(r.x + label_run.width + 12.0);
+        c.draw_text(&right_run, right_x, y + 13.0, p.body);
 
         let bar_y = y + 20.0;
-        let bar_h = 14.0;
+        let bar_h = 12.0;
         let track = Rect::new(r.x, bar_y, r.w, bar_h);
-        c.fill_rect(track, p.bg);
+        c.fill_round_rect(track, 4.0, p.bg);
         let fill_color = if frac >= 0.50 {
             p.green
         } else if frac >= 0.20 {
@@ -447,13 +460,14 @@ pub(super) fn draw_quota_gauges(
         } else {
             p.red
         };
-        let fill_w = ((r.w - 2.0) * frac).max(if frac > 0.0 { 4.0 } else { 0.0 });
+        let fill_w = ((r.w - 2.0) * frac).max(if frac > 0.0 { 6.0 } else { 0.0 });
         if fill_w > 0.0 {
-            c.fill_rect(Rect::new(r.x + 1.0, bar_y + 1.0, fill_w, bar_h - 2.0), fill_color);
+            c.fill_round_rect(
+                Rect::new(r.x + 1.0, bar_y + 1.0, fill_w, bar_h - 2.0),
+                3.0,
+                fill_color,
+            );
         }
-        c.line(track.x, track.y + 0.5, track.right(), track.y + 0.5, p.line, 1.0);
-        c.line(track.x, track.bottom() - 0.5, track.right(), track.bottom() - 0.5, p.line, 1.0);
-        c.line(track.x + 0.5, track.y, track.x + 0.5, track.bottom(), p.line, 1.0);
-        c.line(track.right() - 0.5, track.y, track.right() - 0.5, track.bottom(), p.line, 1.0);
+        c.stroke_round_rect(track, 4.0, p.line, 1.0);
     }
 }
