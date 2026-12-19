@@ -126,6 +126,7 @@ pub fn summarize_provider_quota(
 }
 
 /// One line for every front end: the 5h window with its reset, then the weekly one (`"5h 40% (2h) · Wk 70%"`).
+/// A window estimated from local sessions rather than reported by the provider starts with `~` (`"~5h 82% (3h)"`).
 pub fn format_quota_summary(buckets: &[QuotaBucket], now: DateTime<Utc>) -> String {
     if buckets.is_empty() {
         return "Quota: click Quota to refresh".to_string();
@@ -141,19 +142,28 @@ pub fn format_quota_summary(buckets: &[QuotaBucket], now: DateTime<Utc>) -> Stri
     if let Some(b5) = find("5h") {
         let pct = (b5.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
         let reset = format_until(b5.reset_time, now);
-        parts.push(format!("5h {pct}% ({reset})"));
+        parts.push(format!("{}5h {pct}% ({reset})", est_mark(b5)));
     }
     if let Some(bw) = find("weekly") {
         let pct = (bw.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-        parts.push(format!("Wk {pct}%"));
+        parts.push(format!("{}Wk {pct}%", est_mark(bw)));
     }
     if parts.is_empty() {
         if let Some(first) = buckets.first() {
             let pct = (first.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-            return format!("{} {pct}%", first.window);
+            return format!("{}{} {pct}%", est_mark(first), first.window);
         }
     }
     parts.join(" · ")
+}
+
+/// `"~"` for a window Hearth estimated, so no front end shows a guess as the provider's own number.
+fn est_mark(bucket: &QuotaBucket) -> &'static str {
+    if is_estimated_bucket(bucket) {
+        "~"
+    } else {
+        ""
+    }
 }
 
 #[cfg(test)]
@@ -245,5 +255,21 @@ mod tests {
         assert_eq!(s.label, "5h 27%");
         assert!(!s.is_estimate);
         assert!(!s.is_blocked);
+    }
+
+    #[test]
+    fn the_one_line_summary_marks_estimated_windows_and_only_those() {
+        let now = Utc::now();
+        let est5 = bucket(Provider::Anthropic, "claude-5h", "5h (est.)", "5h", 0.82, None);
+        let live_wk = bucket(Provider::Anthropic, "claude-weekly", "Weekly", "weekly", 0.7, None);
+        let line = format_quota_summary(&[est5.clone(), live_wk.clone()], now);
+        assert!(line.starts_with("~5h 82% ("), "got {line}");
+        assert!(line.ends_with(" · Wk 70%"), "got {line}");
+
+        let est_wk = bucket(Provider::Anthropic, "claude-weekly", "Weekly", "weekly", 0.4, Some("local activity (est.)"));
+        assert_eq!(format_quota_summary(&[est_wk], now), "~Wk 40%");
+
+        let other = bucket(Provider::Anthropic, "x", "Daily (est)", "daily", 0.5, None);
+        assert_eq!(format_quota_summary(&[other], now), "~daily 50%");
     }
 }
