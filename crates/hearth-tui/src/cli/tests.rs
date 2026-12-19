@@ -412,3 +412,71 @@ fn cli_parses_claim_lock_gallery_usage_and_remote() {
         })
     ));
 }
+
+#[test]
+fn cli_parses_all_provider_slugs_and_aliases() {
+    let cases = [
+        ("google", Provider::Google),
+        ("agy", Provider::Google),
+        ("anthropic", Provider::Anthropic),
+        ("claude", Provider::Anthropic),
+        ("opencode", Provider::OpenCode),
+        ("oc", Provider::OpenCode),
+        ("openrouter", Provider::OpenRouter),
+        ("or", Provider::OpenRouter),
+        ("mistral", Provider::Mistral),
+        ("groq", Provider::Groq),
+        ("google-api", Provider::GoogleApi),
+        ("google_api", Provider::GoogleApi),
+        ("gemini-api", Provider::GoogleApi),
+        ("aistudio", Provider::GoogleApi),
+    ];
+
+    for (slug, expected) in cases {
+        assert_eq!(
+            super::parse_cli_provider(slug),
+            Some(expected),
+            "parse_cli_provider failed for {slug}"
+        );
+        let parsed = Cli::try_parse_from([
+            "hearth", "send", "-p", slug, "hello",
+        ])
+        .unwrap_or_else(|e| panic!("failed to parse --provider {slug}: {e}"));
+        match parsed.command.unwrap() {
+            Cmd::Send { provider, .. } => assert_eq!(
+                Provider::from(provider),
+                expected,
+                "CliProvider conversion mismatch for {slug}"
+            ),
+            other => panic!("unexpected cmd: {other:?}"),
+        }
+    }
+    assert_eq!(super::parse_cli_provider("unknown-provider"), None);
+}
+
+#[test]
+fn cli_parses_and_runs_providers_subcommand() {
+    let human_cmd = Cli::try_parse_from(["hearth", "providers"]).unwrap();
+    assert!(matches!(human_cmd.command, Some(Cmd::Providers { json: false })));
+
+    let json_cmd = Cli::try_parse_from(["hearth", "providers", "--json"]).unwrap();
+    assert!(matches!(json_cmd.command, Some(Cmd::Providers { json: true })));
+
+    let tmp = TempDir::new().unwrap();
+    let engine = test_engine(&tmp);
+
+    let human = run_cli(&engine, &["hearth", "providers"]).unwrap();
+    assert!(human.contains("HEARTH PROVIDERS (7)"));
+    for p in Provider::ALL {
+        assert!(human.contains(p.label()), "missing label {}", p.label());
+        assert!(human.contains(p.cli_name()), "missing slug {}", p.cli_name());
+    }
+    assert!(human.contains("Subscription CLI"));
+    assert!(human.contains("CLI + ACP"));
+    assert!(human.contains("Direct SSE API"));
+
+    let json_out = run_cli(&engine, &["hearth", "providers", "--json"]).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json_out).expect("valid providers json");
+    let arr = v["providers"].as_array().expect("providers array");
+    assert_eq!(arr.len(), Provider::ALL.len());
+}

@@ -109,6 +109,7 @@ impl TurnMode {
         match (self, provider) {
             (TurnMode::AnswerOnly, Provider::Google) => RunMode::Plan,
             (TurnMode::AnswerOnly, Provider::Anthropic) => RunMode::Default,
+            (TurnMode::AnswerOnly, _) => RunMode::Plan,
             (TurnMode::SessionOwn, _) => own,
         }
     }
@@ -237,6 +238,11 @@ fn quota_hold(provider: Provider, q: &QuotaView, limits: &DeliveryLimits) -> Opt
             .agy_five_hour_left_pct
             .is_some_and(|left| left < f64::from(limits.agy_five_hour_min_left_pct))
             .then_some(HoldReason::AgyQuota),
+        Provider::OpenCode
+        | Provider::OpenRouter
+        | Provider::Mistral
+        | Provider::Groq
+        | Provider::GoogleApi => None,
     }
 }
 

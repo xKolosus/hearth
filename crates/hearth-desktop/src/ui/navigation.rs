@@ -51,6 +51,7 @@ impl RelayUiState {
                 ProviderFilter::Both => true,
                 ProviderFilter::Google => s.provider == Provider::Google,
                 ProviderFilter::Anthropic => s.provider == Provider::Anthropic,
+                ProviderFilter::Other => !s.provider.is_subscription(),
             };
             if !prov_ok {
                 return false;
@@ -504,6 +505,11 @@ impl RelayUiState {
                     apply_to(s);
                 }
             }
+            for s in &mut repo.other_sessions {
+                if s.id == session_id {
+                    apply_to(s);
+                }
+            }
         }
         self.snapshot.all_sessions.sort_by(|a, b| {
             b.pinned
@@ -590,6 +596,8 @@ impl RelayUiState {
             if (self.provider_filter == ProviderFilter::Google && target.provider != Provider::Google)
                 || (self.provider_filter == ProviderFilter::Anthropic
                     && target.provider != Provider::Anthropic)
+                || (self.provider_filter == ProviderFilter::Other
+                    && target.provider.is_subscription())
             {
                 self.provider_filter = ProviderFilter::Both;
                 self.sync_provider_filter(ui, ids);

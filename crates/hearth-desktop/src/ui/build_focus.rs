@@ -41,6 +41,7 @@ pub(super) struct FocusPart {
     pub btn_race_both: Id,
     pub btn_new_google: Id,
     pub btn_new_anthropic: Id,
+    pub btn_new_api_provider: Id,
 }
 
 pub(super) fn build_focus(
@@ -98,8 +99,7 @@ pub(super) fn build_focus(
     let insp_brand_icon = ui.custom(
         hdr_row,
         Rc::new(move |c: &mut dyn Canvas, r: Rect| match ips_head.get() {
-            Some(Provider::Google) => draw_gemini_spark(c, r),
-            Some(Provider::Anthropic) => draw_claude_burst(c, r),
+            Some(prov) => draw_provider_logo(c, r, prov),
             None => draw_hearth_emblem(c, r, &p),
         }),
         Style::new().size(18.0, 18.0),
@@ -350,8 +350,7 @@ pub(super) fn build_focus(
     let insp_target_icon = ui.custom(
         insp_target_pill,
         Rc::new(move |c: &mut dyn Canvas, r: Rect| match ips_target.get() {
-            Some(Provider::Google) => draw_gemini_spark(c, r),
-            Some(Provider::Anthropic) => draw_claude_burst(c, r),
+            Some(prov) => draw_provider_logo(c, r, prov),
             None => draw_hearth_emblem(c, r, &p),
         }),
         Style::new().size(14.0, 14.0),
@@ -427,6 +426,18 @@ pub(super) fn build_focus(
             .h(Len::Px(28.0))
             .pad(8.0, 0.0, 8.0, 0.0)
             .radius(RADII.control),
+    );
+    let btn_new_api_provider = ui.button(
+        composer_actions,
+        ghost_btn("+ OC", f.sans_med, 11.0, p.opencode, &p),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(RADII.control),
+    );
+    ui.set_name(
+        btn_new_api_provider,
+        "Cycle OpenCode or API provider for a new session",
     );
     ui.column(composer_actions, Style::new().w(Len::Fill(1.0)));
     let btn_race_both = ui.button(
@@ -504,5 +515,6 @@ pub(super) fn build_focus(
         btn_race_both,
         btn_new_google,
         btn_new_anthropic,
+        btn_new_api_provider,
     }
 }

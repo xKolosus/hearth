@@ -13,6 +13,10 @@ pub(super) struct ViewsPart {
     pub col_anthropic: Id,
     pub col_anthropic_count: Id,
     pub list_anthropic: Id,
+    pub col_divider_other: Id,
+    pub col_other: Id,
+    pub col_other_count: Id,
+    pub list_other: Id,
     pub claims_overlap_banner: Id,
     pub claims_overlap_text: Id,
     pub claim_repo_field: Id,
@@ -137,6 +141,55 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     ui.set_name(list_anthropic, "Anthropic Claude sessions");
 
+    let col_divider_other = ui.column(
+        view_fleet,
+        Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line),
+    );
+    ui.set_visible(col_divider_other, false);
+
+    // Third column: OpenCode & API-key providers (shown automatically when sessions exist or API filter active)
+    let col_other = ui.column(view_fleet, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    ui.set_visible(col_other, false);
+    ui.column(col_other, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.opencode));
+    let col_o_head = ui.row(
+        col_other,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(36.0))
+            .pad(14.0, 0.0, 14.0, 0.0)
+            .cross(Align::Center)
+            .gap(8.0)
+            .fill(p.rail),
+    );
+    let col_o_logo = ui.custom(
+        col_o_head,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            draw_provider_logo(c, r, Provider::OpenCode);
+        }),
+        Style::new().size(16.0, 16.0),
+    );
+    ui.set_name(col_o_logo, "OpenCode and API logo");
+    ui.text(
+        col_o_head,
+        Label::new("OPENCODE  ·  API", f.sans_semi, 11.5, p.opencode),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let col_other_count = ui.text(
+        col_o_head,
+        Label::new("0 sessions", f.tab, 11.0, p.muted).align(Align::End),
+        Style::new(),
+    );
+    ui.column(col_other, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+    let list_other = ui.list(
+        col_other,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .pad(0.0, 0.0, 0.0, 0.0)
+            .gap(0.0),
+    );
+    ui.set_name(list_other, "OpenCode and API sessions");
+
     // -------------------------------------------------------------------------
     // 4C. Claims & Global Build Lock View
     // -------------------------------------------------------------------------
@@ -185,7 +238,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     ui.text(
         claim_form_card,
-        Label::new("Claim an Area (Coordinate Google + Anthropic work)", f.sans_semi, 13.5, p.ink),
+        Label::new("Claim an Area (Coordinate multi-provider agent work)", f.sans_semi, 13.5, p.ink),
         Style::new(),
     );
     let cf_row = ui.row(
@@ -213,7 +266,21 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     ui.text(prov_col, Label::new("Provider", f.sans_med, 11.5, p.muted), Style::new());
     let claim_provider_choice = ui.choice(
         prov_col,
-        Choice::new(&["Google (AGY)", "Anthropic (Claude)"], 0, f.sans, 12.5, p.ink),
+        Choice::new(
+            &[
+                "Google (AGY)",
+                "Anthropic (Claude)",
+                "OpenCode",
+                "OpenRouter",
+                "Mistral",
+                "Groq",
+                "Google AI Studio",
+            ],
+            0,
+            f.sans,
+            12.5,
+            p.ink,
+        ),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(32.0))
@@ -542,6 +609,10 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
         col_anthropic,
         col_anthropic_count,
         list_anthropic,
+        col_divider_other,
+        col_other,
+        col_other_count,
+        list_other,
         claims_overlap_banner,
         claims_overlap_text,
         claim_repo_field,

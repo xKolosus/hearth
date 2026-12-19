@@ -30,6 +30,10 @@ impl ProviderId {
     pub const ANTHROPIC: &'static str = "anthropic";
     pub const GOOGLE_AGY: &'static str = "google-agy";
     pub const OPENCODE: &'static str = "opencode";
+    pub const OPENROUTER: &'static str = "openrouter";
+    pub const MISTRAL: &'static str = "mistral";
+    pub const GROQ: &'static str = "groq";
+    pub const GOOGLE_API: &'static str = "google_api";
     pub const CODEX: &'static str = "codex";
     pub const CURSOR: &'static str = "cursor";
 
@@ -45,6 +49,10 @@ impl ProviderId {
         Self(Self::GOOGLE_AGY.to_string())
     }
 
+    pub fn opencode() -> Self {
+        Self(Self::OPENCODE.to_string())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -53,6 +61,11 @@ impl ProviderId {
         match provider {
             Provider::Anthropic => Self::anthropic(),
             Provider::Google => Self::google_agy(),
+            Provider::OpenCode => Self::opencode(),
+            Provider::OpenRouter => Self(Self::OPENROUTER.to_string()),
+            Provider::Mistral => Self(Self::MISTRAL.to_string()),
+            Provider::Groq => Self(Self::GROQ.to_string()),
+            Provider::GoogleApi => Self(Self::GOOGLE_API.to_string()),
         }
     }
 
@@ -60,6 +73,11 @@ impl ProviderId {
         match self.0.as_str() {
             Self::ANTHROPIC | "claude" => Some(Provider::Anthropic),
             Self::GOOGLE_AGY | "google" | "agy" => Some(Provider::Google),
+            Self::OPENCODE | "oc" => Some(Provider::OpenCode),
+            Self::OPENROUTER | "or" => Some(Provider::OpenRouter),
+            Self::MISTRAL => Some(Provider::Mistral),
+            Self::GROQ => Some(Provider::Groq),
+            Self::GOOGLE_API | "google-api" | "gemini-api" | "aistudio" => Some(Provider::GoogleApi),
             _ => None,
         }
     }
@@ -247,6 +265,126 @@ impl ProviderAdapter for AnthropicClaudeAdapter {
     }
 }
 
+/// Built-in adapter for OpenCode CLI (`opencode`) with Hearth-native JSONL mirroring.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OpenCodeAdapter;
+
+impl ProviderAdapter for OpenCodeAdapter {
+    fn metadata(&self) -> ProviderMetadata {
+        ProviderMetadata {
+            id: ProviderId::opencode(),
+            display_name: Provider::OpenCode.label().to_string(),
+            short_tag: Provider::OpenCode.short_tag().to_string(),
+            cli_binary: Provider::OpenCode.cli_name().to_string(),
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            sessions: true,
+            streaming: true,
+            acp: false,
+            models: true,
+            quota: false,
+            hooks: false,
+            subagents: false,
+        }
+    }
+
+    fn scan_sessions(
+        &self,
+        paths: &HearthPaths,
+        known_repos: &[KnownRepo],
+        now: DateTime<Utc>,
+    ) -> Vec<SessionRecord> {
+        crate::openai_compat::scan_hearth_native_sessions(&paths.hearth_state_dir, known_repos, now)
+            .into_iter()
+            .filter(|s| s.provider == Provider::OpenCode)
+            .collect()
+    }
+
+    fn parse_transcript(
+        &self,
+        id: &str,
+        transcript_path: &Path,
+        _workspace_hint: Option<&Path>,
+        known_repos: &[KnownRepo],
+        now: DateTime<Utc>,
+    ) -> Option<SessionRecord> {
+        crate::openai_compat::parse_hearth_native_jsonl(
+            Provider::OpenCode,
+            id,
+            transcript_path,
+            known_repos,
+            now,
+        )
+    }
+}
+
+/// Built-in adapter for direct OpenAI-compatible API providers backed by Hearth-native JSONL.
+#[derive(Debug, Clone, Copy)]
+pub struct HearthNativeApiAdapter {
+    pub provider: Provider,
+}
+
+impl HearthNativeApiAdapter {
+    pub fn new(provider: Provider) -> Self {
+        Self { provider }
+    }
+}
+
+impl ProviderAdapter for HearthNativeApiAdapter {
+    fn metadata(&self) -> ProviderMetadata {
+        ProviderMetadata {
+            id: ProviderId::from_legacy(self.provider),
+            display_name: self.provider.label().to_string(),
+            short_tag: self.provider.short_tag().to_string(),
+            cli_binary: self.provider.cli_name().to_string(),
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            sessions: true,
+            streaming: true,
+            acp: false,
+            models: true,
+            quota: false,
+            hooks: false,
+            subagents: false,
+        }
+    }
+
+    fn scan_sessions(
+        &self,
+        paths: &HearthPaths,
+        known_repos: &[KnownRepo],
+        now: DateTime<Utc>,
+    ) -> Vec<SessionRecord> {
+        crate::openai_compat::scan_hearth_native_sessions(&paths.hearth_state_dir, known_repos, now)
+            .into_iter()
+            .filter(|s| s.provider == self.provider)
+            .collect()
+    }
+
+    fn parse_transcript(
+        &self,
+        id: &str,
+        transcript_path: &Path,
+        _workspace_hint: Option<&Path>,
+        known_repos: &[KnownRepo],
+        now: DateTime<Utc>,
+    ) -> Option<SessionRecord> {
+        crate::openai_compat::parse_hearth_native_jsonl(
+            self.provider,
+            id,
+            transcript_path,
+            known_repos,
+            now,
+        )
+    }
+}
+
 /// Deterministic registry of [`ProviderAdapter`] implementations keyed by [`ProviderId`].
 pub struct ProviderRegistry {
     adapters: BTreeMap<ProviderId, Arc<dyn ProviderAdapter>>,
@@ -266,12 +404,16 @@ impl ProviderRegistry {
         }
     }
 
-    /// Creates a registry pre-populated with Hearth's built-in adapters
-    /// (`"anthropic"` and `"google-agy"`).
+    /// Creates a registry pre-populated with Hearth's built-in adapters across all 7 providers.
     pub fn with_builtins() -> Self {
         let mut reg = Self::new();
         reg.register(AnthropicClaudeAdapter);
         reg.register(GoogleAgyAdapter);
+        reg.register(OpenCodeAdapter);
+        reg.register(HearthNativeApiAdapter::new(Provider::OpenRouter));
+        reg.register(HearthNativeApiAdapter::new(Provider::Mistral));
+        reg.register(HearthNativeApiAdapter::new(Provider::Groq));
+        reg.register(HearthNativeApiAdapter::new(Provider::GoogleApi));
         reg
     }
 
@@ -399,7 +541,11 @@ mod tests {
         assert_eq!(ProviderId::from(Provider::Google).as_str(), "google-agy");
         assert_eq!(ProviderId::anthropic().to_legacy(), Some(Provider::Anthropic));
         assert_eq!(ProviderId::google_agy().to_legacy(), Some(Provider::Google));
-        assert_eq!(ProviderId::new(ProviderId::OPENCODE).to_legacy(), None);
+        assert_eq!(ProviderId::new(ProviderId::OPENCODE).to_legacy(), Some(Provider::OpenCode));
+        assert_eq!(ProviderId::new(ProviderId::OPENROUTER).to_legacy(), Some(Provider::OpenRouter));
+        assert_eq!(ProviderId::new(ProviderId::MISTRAL).to_legacy(), Some(Provider::Mistral));
+        assert_eq!(ProviderId::new(ProviderId::GROQ).to_legacy(), Some(Provider::Groq));
+        assert_eq!(ProviderId::new(ProviderId::GOOGLE_API).to_legacy(), Some(Provider::GoogleApi));
         assert_eq!(ProviderId::new(ProviderId::CODEX).to_legacy(), None);
         assert_eq!(ProviderId::new(ProviderId::CURSOR).to_legacy(), None);
     }
@@ -407,7 +553,7 @@ mod tests {
     #[test]
     fn builtin_registry_exposes_capabilities_and_supports_extensibility() {
         let mut reg = ProviderRegistry::with_builtins();
-        assert_eq!(reg.len(), 2);
+        assert_eq!(reg.len(), 7);
         assert!(!reg.is_empty());
 
         let agy = reg.get_legacy(Provider::Google).expect("google-agy");
@@ -422,7 +568,7 @@ mod tests {
         assert!(!claude.capabilities().acp);
 
         reg.register(StubOpenCodeAdapter);
-        assert_eq!(reg.len(), 3);
+        assert_eq!(reg.len(), 7);
         let oc = reg.get_by_key("opencode").expect("opencode");
         assert_eq!(oc.metadata().short_tag, "OC");
         assert!(oc.capabilities().acp);

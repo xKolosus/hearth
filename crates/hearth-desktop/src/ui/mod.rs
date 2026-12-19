@@ -9,6 +9,7 @@ mod build_aux;
 mod build_focus;
 mod build_lightbox;
 mod build_settings;
+mod build_settings_api;
 mod build_shell;
 mod build_views;
 mod charts;
@@ -59,8 +60,13 @@ use subagents::render_subagent_cards;
 
 use crate::format::{parse_rich_message, ContentBlock, ExtractedLink};
 use crate::logos::{
-    draw_antigravity_logo, draw_claude_burst, draw_claude_logo, draw_gemini_spark,
-    draw_hearth_emblem, draw_hearth_pulse_dots,
+    draw_antigravity_logo, draw_claude_logo, draw_hearth_emblem, draw_hearth_pulse_dots,
+    draw_provider_logo,
+};
+#[cfg(test)]
+use crate::logos::{
+    draw_claude_burst, draw_gemini_spark, draw_google_api_logo, draw_groq_logo,
+    draw_mistral_logo, draw_opencode_logo, draw_openrouter_logo,
 };
 use crate::theme::{
     btn, caption_btn, fonts, ghost_btn, provider_colors, status_colors, theme_for, Palette, DARK,
@@ -235,6 +241,7 @@ fn build_with_config_inner(
         filter_both: shell.filter_both,
         filter_google: shell.filter_google,
         filter_anthropic: shell.filter_anthropic,
+        filter_other: shell.filter_other,
         btn_group_repo: shell.btn_group_repo,
         btn_group_inbox: shell.btn_group_inbox,
         sidebar_repos_count: shell.sidebar_repos_count,
@@ -324,6 +331,7 @@ fn build_with_config_inner(
         btn_race_both: focus.btn_race_both,
         btn_new_google: focus.btn_new_google,
         btn_new_anthropic: focus.btn_new_anthropic,
+        btn_new_api_provider: focus.btn_new_api_provider,
         aux_divider: aux.aux_divider,
         aux_pane: aux.aux_pane,
         aux_status_badge: aux.aux_status_badge,
@@ -360,6 +368,10 @@ fn build_with_config_inner(
         col_anthropic: views.col_anthropic,
         col_anthropic_count: views.col_anthropic_count,
         list_anthropic: views.list_anthropic,
+        col_divider_other: views.col_divider_other,
+        col_other: views.col_other,
+        col_other_count: views.col_other_count,
+        list_other: views.list_other,
         session_cards: Vec::new(),
         claims_overlap_banner: views.claims_overlap_banner,
         claims_overlap_text: views.claims_overlap_text,
@@ -424,6 +436,13 @@ fn build_with_config_inner(
         set_wezterm_badge: settings.set_wezterm_badge,
         set_state_dir_label: settings.set_state_dir_label,
         btn_set_open_state_dir: settings.btn_set_open_state_dir,
+        set_keys_dir: settings.set_keys_dir,
+        set_keys_dir_info: settings.set_keys_dir_info,
+        set_opencode_status_badge: settings.set_opencode_status_badge,
+        set_opencode_bin_info: settings.set_opencode_bin_info,
+        set_lore_status_badge: settings.set_lore_status_badge,
+        set_lore_detail_info: settings.set_lore_detail_info,
+        set_api_provider_rows: settings.set_api_provider_rows,
     };
 
     let initial_view = match config.default_view {
@@ -447,6 +466,7 @@ fn build_with_config_inner(
         view: initial_view,
         show_aux_pane: initial_show_aux,
         provider_filter: ProviderFilter::Both,
+        draft_provider: Provider::Google,
         sidebar_grouping: SidebarGrouping::ByRepo,
         expanded_repos: HashSet::new(),
         selected_repo: None,

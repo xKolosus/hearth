@@ -38,7 +38,7 @@ pub fn tool_defs() -> Vec<Value> {
                     "command": { "type": "string", "description": "The command you will run, e.g. 'cargo test -p hearth-core'." },
                     "kind": { "type": "string", "enum": ["build", "test", "bench", "scan", "other"], "description": "Default 'build'. 'bench' runs alone." },
                     "holder": { "type": "string", "description": "Who holds the slot, as shown in the queue." },
-                    "provider": { "type": "string", "enum": ["google", "anthropic"] },
+                    "provider": { "type": "string", "enum": ["google", "anthropic", "opencode", "openrouter", "mistral", "groq", "google-api"], "description": "Provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
                     "minutes": { "type": "integer", "description": "Expected length, shown as 'until'; the slot is kept for twice this (at least 30 min)." },
                     "cores": { "type": "integer" },
                     "ram_mb": { "type": "integer" },
@@ -74,8 +74,8 @@ pub fn tool_defs() -> Vec<Value> {
                     "to_session_id": { "type": "string", "description": "The receiving session's full id." },
                     "body": { "type": "string" },
                     "from_session_id": { "type": "string", "description": "Your own session id (needed once; it binds this server to your session)." },
-                    "provider": { "type": "string", "enum": ["google", "anthropic"], "description": "Your provider." },
-                    "to_provider": { "type": "string", "enum": ["google", "anthropic"] },
+                    "provider": { "type": "string", "enum": ["google", "anthropic", "opencode", "openrouter", "mistral", "groq", "google-api"], "description": "Your provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
+                    "to_provider": { "type": "string", "enum": ["google", "anthropic", "opencode", "openrouter", "mistral", "groq", "google-api"] },
                     "repo": { "type": "string" },
                     "needs_action": { "type": "string", "enum": ["none", "write", "build"], "description": "Default 'none': the receiver answers. 'write' or 'build' lets a turn Hearth wakes for it work in the receiver's own permission mode." }
                 }

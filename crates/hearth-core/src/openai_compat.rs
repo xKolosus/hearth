@@ -1,0 +1,656 @@
+//! Unified OpenAI-compatible SSE adapter and Hearth-native JSONL session store for API providers
+//! (`OpenRouter`, `Mistral`, `Groq`, `GoogleApi`, and `OpenCode` Zen fallback).
+
+use crate::config::HearthConfig;
+use crate::history::HistoryMessage;
+use crate::key_store;
+use crate::ledger::Ledger;
+use crate::model::{
+    clean_session_title, extract_png_paths, truncate_clean, LedgerRun, MessagePreview, Provider,
+    SessionRecord, SessionStatus, TokenUsage,
+};
+use crate::paths::HearthPaths;
+use crate::repo::{resolve_repo_name, KnownRepo};
+use crate::run_control::{RunControl, RunOutcome};
+use crate::run_mode::RunMode;
+use crate::runner::{validate_session_id, RunEvent, RunRequest, RunResult};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+const OPENROUTER_MODELS: &[(&str, &str)] = &[
+    ("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5 (OR)"),
+    ("google/gemini-4-neon", "Gemini 4 Neon (OR)"),
+    ("google/gemini-3.8-flash", "Gemini 3.8 Flash (OR)"),
+    ("openai/gpt-6.3-astra", "GPT-6.3 Astra (OR)"),
+    ("deepseek/deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash (OR)"),
+    ("prime-intellect/intellect-4:free", "Intellect 4 Free (OR)"),
+];
+
+const OPENROUTER_HEADERS: &[(&str, &str)] = &[
+    ("HTTP-Referer", "https://hearth.local"),
+    ("X-Title", "Hearth"),
+];
+
+const MISTRAL_MODELS: &[(&str, &str)] = &[
+    ("mistral-large-latest", "Mistral Large"),
+    ("mistral-5-flash", "Mistral 5 Flash"),
+    ("mistral-small-latest", "Mistral Small"),
+    ("ministral-14b-latest", "Ministral 14B"),
+];
+
+const GROQ_MODELS: &[(&str, &str)] = &[
+    ("openai/gpt-oss-120b", "GPT-OSS 120B (Groq)"),
+    ("openai/gpt-oss-20b", "GPT-OSS 20B (Groq)"),
+    ("qwen/qwen3.8-27b", "Qwen 3.8 27B (Groq)"),
+];
+
+const GOOGLE_API_MODELS: &[(&str, &str)] = &[
+    ("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"),
+    ("gemini-3.5-flash", "Gemini 3.5 Flash"),
+    ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+];
+
+const OPENCODE_ZEN_MODELS: &[(&str, &str)] = &[
+    ("big-pickle", "Big Pickle (Zen)"),
+    ("deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free"),
+    ("flint-v1.1-free", "Flint V1.1 Free"),
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct ApiProviderPreset {
+    pub provider: Provider,
+    pub base_url: &'static str,
+    pub default_model: &'static str,
+    pub models: &'static [(&'static str, &'static str)],
+    pub extra_headers: &'static [(&'static str, &'static str)],
+}
+
+pub fn preset_for(provider: Provider) -> Option<ApiProviderPreset> {
+    match provider {
+        Provider::OpenRouter => Some(ApiProviderPreset {
+            provider,
+            base_url: "https://openrouter.ai/api/v1/chat/completions",
+            default_model: "anthropic/claude-sonnet-5.5",
+            models: OPENROUTER_MODELS,
+            extra_headers: OPENROUTER_HEADERS,
+        }),
+        Provider::Mistral => Some(ApiProviderPreset {
+            provider,
+            base_url: "https://api.mistral.ai/v1/chat/completions",
+            default_model: "mistral-large-latest",
+            models: MISTRAL_MODELS,
+            extra_headers: &[],
+        }),
+        Provider::Groq => Some(ApiProviderPreset {
+            provider,
+            base_url: "https://api.groq.com/openai/v1/chat/completions",
+            default_model: "openai/gpt-oss-120b",
+            models: GROQ_MODELS,
+            extra_headers: &[],
+        }),
+        Provider::GoogleApi => Some(ApiProviderPreset {
+            provider,
+            base_url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            default_model: "gemini-3.5-flash-lite",
+            models: GOOGLE_API_MODELS,
+            extra_headers: &[],
+        }),
+        Provider::OpenCode => Some(ApiProviderPreset {
+            provider,
+            base_url: "https://opencode.ai/zen/v1/chat/completions",
+            default_model: "big-pickle",
+            models: OPENCODE_ZEN_MODELS,
+            extra_headers: &[],
+        }),
+        Provider::Google | Provider::Anthropic => None,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct NativeJsonlLine {
+    role: String,
+    content: String,
+    timestamp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tokens: Option<TokenUsage>,
+}
+
+/// Returns `<state_dir>/sessions/<provider.db_text()>/<session_id>.jsonl`.
+pub fn native_session_path(state_dir: &Path, provider: Provider, session_id: &str) -> PathBuf {
+    state_dir
+        .join("sessions")
+        .join(provider.db_text())
+        .join(format!("{session_id}.jsonl"))
+}
+
+/// Generates a filesystem-safe unique Hearth-native session id for a provider.
+pub fn new_native_session_id(provider: Provider) -> String {
+    let millis = Utc::now().timestamp_millis();
+    format!("{}-{millis}", provider.db_text().replace('_', "-"))
+}
+
+/// Appends one user + assistant turn to the Hearth-native JSONL session log.
+#[allow(clippy::too_many_arguments)]
+pub fn append_native_turn(
+    state_dir: &Path,
+    provider: Provider,
+    session_id: &str,
+    repo: &str,
+    cwd: Option<&Path>,
+    model: &str,
+    prompt: &str,
+    assistant_text: &str,
+    tokens: TokenUsage,
+    timestamp: DateTime<Utc>,
+) -> Result<PathBuf, String> {
+    validate_session_id(session_id)?;
+    let path = native_session_path(state_dir, provider, session_id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let cwd_str = cwd.map(|p| p.to_string_lossy().to_string());
+    let ts_str = timestamp.to_rfc3339();
+    let user_line = NativeJsonlLine {
+        role: "user".to_string(),
+        content: prompt.to_string(),
+        timestamp: ts_str.clone(),
+        model: None,
+        repo: Some(repo.to_string()),
+        cwd: cwd_str.clone(),
+        tokens: None,
+    };
+    let assistant_line = NativeJsonlLine {
+        role: "assistant".to_string(),
+        content: assistant_text.to_string(),
+        timestamp: ts_str,
+        model: (!model.is_empty()).then(|| model.to_string()),
+        repo: Some(repo.to_string()),
+        cwd: cwd_str,
+        tokens: Some(tokens),
+    };
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    let u_json = serde_json::to_string(&user_line).map_err(|e| e.to_string())?;
+    let a_json = serde_json::to_string(&assistant_line).map_err(|e| e.to_string())?;
+    writeln!(f, "{u_json}\n{a_json}").map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Scans `<state_dir>/sessions/<provider>/*.jsonl` for all non-subscription providers.
+pub fn scan_hearth_native_sessions(
+    state_dir: &Path,
+    known_repos: &[KnownRepo],
+    now: DateTime<Utc>,
+) -> Vec<SessionRecord> {
+    let sessions_root = state_dir.join("sessions");
+    if !sessions_root.is_dir() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for &provider in Provider::ALL {
+        if !provider.is_api_key() {
+            continue;
+        }
+        let dir = sessions_root.join(provider.db_text());
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") || !path.is_file() {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if let Some(rec) = parse_hearth_native_jsonl(provider, stem, &path, known_repos, now) {
+                out.push(rec);
+            }
+        }
+    }
+    out
+}
+
+/// Parses a single Hearth-native JSONL file into a [`SessionRecord`].
+pub fn parse_hearth_native_jsonl(
+    provider: Provider,
+    id: &str,
+    path: &Path,
+    known_repos: &[KnownRepo],
+    _now: DateTime<Utc>,
+) -> Option<SessionRecord> {
+    let file = File::open(path).ok()?;
+    let reader = BufReader::new(file);
+
+    let mut title = String::new();
+    let mut model = String::new();
+    let mut repo_hint: Option<String> = None;
+    let mut cwd: Option<PathBuf> = None;
+    let mut started_at: Option<DateTime<Utc>> = None;
+    let mut updated_at: Option<DateTime<Utc>> = None;
+    let mut last_role = String::new();
+    let mut last_message = String::new();
+    let mut recent_messages: Vec<MessagePreview> = Vec::new();
+    let mut turn_count = 0usize;
+    let mut tokens = TokenUsage::default();
+    let mut images: Vec<PathBuf> = Vec::new();
+    let mut saw_any = false;
+
+    for line in reader.lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<NativeJsonlLine>(trimmed) else {
+            continue;
+        };
+        saw_any = true;
+        let ts = DateTime::parse_from_rfc3339(&entry.timestamp)
+            .ok()
+            .map(|d| d.with_timezone(&Utc));
+        if started_at.is_none() {
+            started_at = ts;
+        }
+        if ts.is_some() {
+            updated_at = ts;
+        }
+        if repo_hint.is_none() {
+            if let Some(r) = entry.repo.as_deref().filter(|s| !s.trim().is_empty()) {
+                repo_hint = Some(r.to_string());
+            }
+        }
+        if cwd.is_none() {
+            if let Some(c) = entry.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+                cwd = Some(PathBuf::from(c));
+            }
+        }
+        if let Some(m) = entry.model.as_deref().filter(|s| !s.trim().is_empty()) {
+            model = m.to_string();
+        }
+        if let Some(tok) = entry.tokens {
+            tokens.add(tok);
+        }
+        if entry.role == "user" {
+            turn_count += 1;
+            if title.is_empty() && !entry.content.trim().is_empty() {
+                title = clean_session_title(&entry.content);
+            }
+        }
+        for img in extract_png_paths(&entry.content) {
+            if !images.contains(&img) {
+                images.push(img);
+            }
+        }
+        last_role = entry.role.clone();
+        last_message = truncate_clean(&entry.content, 240);
+        recent_messages.push(MessagePreview {
+            role: entry.role,
+            text: truncate_clean(&entry.content, 300),
+            timestamp: ts,
+            tool_name: None,
+        });
+        if recent_messages.len() > 8 {
+            recent_messages.remove(0);
+        }
+    }
+
+    if !saw_any {
+        return None;
+    }
+    let repo = repo_hint
+        .filter(|r| r != "global")
+        .unwrap_or_else(|| resolve_repo_name(cwd.as_deref(), Some(&title), known_repos));
+    if model.is_empty() {
+        model = preset_for(provider)
+            .map(|p| p.default_model.to_string())
+            .unwrap_or_else(|| provider.cli_name().to_string());
+    }
+    if title.is_empty() {
+        title = "Untitled session".to_string();
+    }
+
+    Some(SessionRecord {
+        id: id.to_string(),
+        provider,
+        model,
+        title,
+        repo,
+        cwd,
+        branch: None,
+        status: SessionStatus::Idle,
+        last_role,
+        last_message,
+        recent_messages,
+        started_at,
+        updated_at,
+        last_turn_secs: None,
+        active_secs: 0.0,
+        turn_count,
+        tokens,
+        images,
+        source_path: Some(path.to_path_buf()),
+        is_subagent: false,
+        pending_questions: Vec::new(),
+        archived: false,
+        pinned: false,
+        notes: String::new(),
+        parent_session_id: None,
+        custom_title: None,
+    })
+}
+
+/// Parses a single Hearth-native JSONL object for paged history viewing.
+pub fn parse_native_history_value(
+    v: &Value,
+    byte_start: u64,
+    byte_end: u64,
+) -> Option<HistoryMessage> {
+    let role = v.get("role").and_then(|x| x.as_str())?.to_string();
+    let text = v.get("content").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    if text.trim().is_empty() {
+        return None;
+    }
+    let timestamp = v
+        .get("timestamp")
+        .and_then(|x| x.as_str())
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.with_timezone(&Utc));
+    Some(HistoryMessage {
+        byte_start,
+        byte_end,
+        role,
+        text,
+        timestamp,
+        tool_name: None,
+    })
+}
+
+/// Reads all messages from a Hearth-native JSONL session file for resume context or history display.
+pub fn read_native_history(path: &Path) -> Vec<HistoryMessage> {
+    let Ok(file) = File::open(path) else {
+        return Vec::new();
+    };
+    let mut reader = BufReader::new(file);
+    let mut out = Vec::new();
+    let mut offset = 0u64;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let Ok(n) = reader.read_line(&mut line) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let start = offset;
+        offset += n as u64;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(msg) = parse_native_history_value(&v, start, offset) {
+                out.push(msg);
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SseDelta {
+    pub content: Option<String>,
+    pub model: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub done: bool,
+}
+
+/// Parses one Server-Sent Events line from an OpenAI-compatible chat completions stream.
+pub fn parse_sse_line(line: &str) -> Option<SseDelta> {
+    let trimmed = line.trim();
+    let payload = trimmed.strip_prefix("data:")?.trim();
+    if payload.is_empty() {
+        return None;
+    }
+    if payload == "[DONE]" {
+        return Some(SseDelta {
+            done: true,
+            ..SseDelta::default()
+        });
+    }
+    let v: Value = serde_json::from_str(payload).ok()?;
+    let model = v
+        .get("model")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let content = v
+        .pointer("/choices/0/delta/content")
+        .or_else(|| v.pointer("/choices/0/message/content"))
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let usage = v.get("usage");
+    let input_tokens = usage
+        .and_then(|u| u.get("prompt_tokens").or_else(|| u.get("input_tokens")))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    let output_tokens = usage
+        .and_then(|u| u.get("completion_tokens").or_else(|| u.get("output_tokens")))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+
+    if content.is_none() && model.is_none() && input_tokens == 0 && output_tokens == 0 {
+        return None;
+    }
+    Some(SseDelta {
+        content,
+        model,
+        input_tokens,
+        output_tokens,
+        done: false,
+    })
+}
+
+/// Executes a streaming chat-completions request against an OpenAI-compatible provider,
+/// persists the turn in Hearth-native JSONL, and appends a [`LedgerRun`].
+pub fn execute_openai_compat_run(
+    paths: &HearthPaths,
+    req: &RunRequest,
+    tx: Option<Sender<RunEvent>>,
+    control: Option<RunControl>,
+) -> Result<RunResult, String> {
+    let started = Instant::now();
+    let preset = preset_for(req.provider)
+        .ok_or_else(|| format!("{} is not an OpenAI-compatible API provider", req.provider.label()))?;
+    let cfg = HearthConfig::load(paths);
+    let keys_dir = cfg.effective_keys_dir();
+    let key = key_store::load_provider_key(req.provider, keys_dir.as_deref())?;
+
+    let session_id = match req.session_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(sid) => {
+            validate_session_id(sid)?;
+            sid.to_string()
+        }
+        None => new_native_session_id(req.provider),
+    };
+    let model = req
+        .model
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or(preset.default_model)
+        .to_string();
+
+    emit(&tx, RunEvent::Started { provider: req.provider, repo: req.repo.clone() });
+    emit(&tx, RunEvent::SessionKnown(session_id.clone()));
+    emit(&tx, RunEvent::Model(model.clone()));
+    emit(&tx, RunEvent::Status(SessionStatus::Answering));
+
+    let mut messages: Vec<Value> = Vec::new();
+    if req.mode == RunMode::Plan {
+        messages.push(json!({
+            "role": "system",
+            "content": "You are in Plan mode. Analyze carefully and propose a clear plan without assuming edits have been applied."
+        }));
+    }
+    let session_path = native_session_path(&paths.hearth_state_dir, req.provider, &session_id);
+    if session_path.is_file() {
+        for msg in read_native_history(&session_path) {
+            if matches!(msg.role.as_str(), "user" | "assistant" | "system") {
+                messages.push(json!({ "role": msg.role, "content": msg.text }));
+            }
+        }
+    }
+    messages.push(json!({ "role": "user", "content": req.prompt }));
+
+    let mut body = json!({
+        "model": model,
+        "messages": messages,
+        "stream": true,
+    });
+    if req.provider != Provider::Mistral {
+        body["stream_options"] = json!({ "include_usage": true });
+    }
+
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(180)))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+
+    let mut request = agent
+        .post(preset.base_url)
+        .header("Authorization", &format!("Bearer {}", key.expose()))
+        .header("Content-Type", "application/json");
+    for (k, v) in preset.extra_headers {
+        request = request.header(*k, *v);
+    }
+
+    let mut resp = request
+        .send_json(&body)
+        .map_err(|e| format!("{} request failed: {e}", req.provider.label()))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let code = status.as_u16();
+        let err_body = resp.body_mut().read_to_string().unwrap_or_default();
+        if let Some(friendly) = crate::runner::classify_run_error(&err_body, None) {
+            return Err(format!("{} (HTTP {code}): {friendly}", req.provider.label()));
+        }
+        let msg = format!(
+            "{} returned HTTP {code}: {}",
+            req.provider.label(),
+            truncate_clean(&err_body, 300)
+        );
+        return Err(msg);
+    }
+
+    let reader = BufReader::new(resp.into_body().into_reader());
+    let mut full_text = String::new();
+    let mut reported_model = model;
+    let mut tokens = TokenUsage::default();
+    let mut stopped = false;
+
+    for line in reader.lines() {
+        if control.as_ref().is_some_and(RunControl::is_stop_requested) {
+            stopped = true;
+            break;
+        }
+        let Ok(line) = line else {
+            break;
+        };
+        let Some(delta) = parse_sse_line(&line) else {
+            continue;
+        };
+        if let Some(m) = delta.model {
+            if m != reported_model {
+                reported_model = m.clone();
+                emit(&tx, RunEvent::Model(m));
+            }
+        }
+        if delta.input_tokens > 0 {
+            tokens.input = tokens.input.max(delta.input_tokens);
+        }
+        if delta.output_tokens > 0 {
+            tokens.output = tokens.output.max(delta.output_tokens);
+        }
+        if let Some(chunk) = delta.content {
+            full_text.push_str(&chunk);
+            emit(&tx, RunEvent::Delta(chunk));
+        }
+        if delta.done {
+            break;
+        }
+    }
+
+    let duration_secs = started.elapsed().as_secs_f64();
+    let outcome = if stopped {
+        RunOutcome::StoppedByUser
+    } else {
+        RunOutcome::Completed
+    };
+    let images = extract_png_paths(&full_text);
+    let now = Utc::now();
+
+    let _ = append_native_turn(
+        &paths.hearth_state_dir,
+        req.provider,
+        &session_id,
+        &req.repo,
+        req.cwd.as_deref(),
+        &reported_model,
+        &req.prompt,
+        &full_text,
+        tokens,
+        now,
+    );
+
+    let run = LedgerRun {
+        run_id: format!("run-{}", now.timestamp_millis()),
+        timestamp: now,
+        provider: req.provider,
+        session_id,
+        repo: req.repo.clone(),
+        tag: req.tag.clone(),
+        model: reported_model,
+        prompt: req.prompt.clone(),
+        response_preview: truncate_clean(&full_text, 400),
+        status: outcome.ledger_status("OK"),
+        duration_secs,
+        tokens,
+        images,
+        handoff_from: req.handoff_from.clone(),
+    };
+
+    let ledger = Ledger::new(paths.clone());
+    let _ = ledger.append_run(&run);
+    emit(&tx, RunEvent::Finished { run: run.clone(), outcome });
+    Ok(RunResult { run, outcome })
+}
+
+fn emit(tx: &Option<Sender<RunEvent>>, ev: RunEvent) {
+    if let Some(s) = tx {
+        let _ = s.send(ev);
+    }
+}
+
+#[cfg(test)]
+#[path = "openai_compat_tests.rs"]
+mod tests;

@@ -33,7 +33,12 @@ impl RelayUiState {
             d.repo_colors = repos_sorted
                 .iter()
                 .map(|r| {
-                    if r.google_tokens.total() >= r.anthropic_tokens.total() {
+                    let g = r.google_tokens.total();
+                    let a = r.anthropic_tokens.total();
+                    let o = r.other_tokens.total();
+                    if o >= g && o >= a && o > 0 {
+                        self.palette.opencode
+                    } else if g >= a {
                         self.palette.google
                     } else {
                         self.palette.anthropic
@@ -45,6 +50,18 @@ impl RelayUiState {
             let g_act = self.snapshot.active_count(Provider::Google);
             let a_tot = self.snapshot.total_count(Provider::Anthropic);
             let a_act = self.snapshot.active_count(Provider::Anthropic);
+            let o_tot = self
+                .snapshot
+                .all_sessions
+                .iter()
+                .filter(|s| !s.provider.is_subscription())
+                .count();
+            let o_act = self
+                .snapshot
+                .all_sessions
+                .iter()
+                .filter(|s| !s.provider.is_subscription() && s.status.is_active())
+                .count();
             d.provider_labels = vec![
                 "Google".into(),
                 "G Active".into(),
@@ -64,25 +81,52 @@ impl RelayUiState {
                 self.palette.anthropic,
                 self.palette.green,
             ];
+            if o_tot > 0 {
+                d.provider_labels.push("API / OC".into());
+                d.provider_labels.push("API Act".into());
+                d.provider_counts.push(o_tot as f64);
+                d.provider_counts.push(o_act as f64);
+                d.provider_value_labels.push(o_tot.to_string());
+                d.provider_value_labels.push(o_act.to_string());
+                d.provider_colors.push(self.palette.opencode);
+                d.provider_colors.push(self.palette.green);
+            }
         }
 
         let g_t = self.snapshot.total_tokens(Provider::Google);
         let a_t = self.snapshot.total_tokens(Provider::Anthropic);
-        ui.set_text(
-            ids.charts_token_summary,
-            &format!(
-                "Google: {} total (in {} · out {} · think {} · cache {})   |   Anthropic: {} total (in {} · out {} · cache {})",
-                format_tokens(g_t.total()),
-                format_tokens(g_t.input),
-                format_tokens(g_t.output),
-                format_tokens(g_t.thinking),
-                format_tokens(g_t.cache_read + g_t.cache_creation),
-                format_tokens(a_t.total()),
-                format_tokens(a_t.input),
-                format_tokens(a_t.output),
-                format_tokens(a_t.cache_read + a_t.cache_creation),
-            ),
+        let o_t = self
+            .snapshot
+            .repos
+            .iter()
+            .fold(TokenUsage::default(), |acc, r| TokenUsage {
+                input: acc.input + r.other_tokens.input,
+                output: acc.output + r.other_tokens.output,
+                thinking: acc.thinking + r.other_tokens.thinking,
+                cache_read: acc.cache_read + r.other_tokens.cache_read,
+                cache_creation: acc.cache_creation + r.other_tokens.cache_creation,
+            });
+        let mut summary = format!(
+            "Google: {} total (in {} · out {} · think {} · cache {})   |   Anthropic: {} total (in {} · out {} · cache {})",
+            format_tokens(g_t.total()),
+            format_tokens(g_t.input),
+            format_tokens(g_t.output),
+            format_tokens(g_t.thinking),
+            format_tokens(g_t.cache_read + g_t.cache_creation),
+            format_tokens(a_t.total()),
+            format_tokens(a_t.input),
+            format_tokens(a_t.output),
+            format_tokens(a_t.cache_read + a_t.cache_creation),
         );
+        if o_t.total() > 0 {
+            summary.push_str(&format!(
+                "   |   OpenCode/API: {} total (in {} · out {})",
+                format_tokens(o_t.total()),
+                format_tokens(o_t.input),
+                format_tokens(o_t.output),
+            ));
+        }
+        ui.set_text(ids.charts_token_summary, &summary);
 
         ui.mark_dirty(ids.chart_tokens_by_repo);
         ui.mark_dirty(ids.chart_sessions_by_provider);
@@ -417,10 +461,7 @@ pub(super) fn draw_quota_gauges(
         } else {
             format!("{} · {}", b.group, b.name)
         };
-        let label_ink = match b.provider {
-            Provider::Google => p.google,
-            Provider::Anthropic => p.anthropic,
-        };
+        let (label_ink, _, _) = provider_colors(b.provider, p);
         let label_run = text::shape(f.sans_med, 12.5, &title);
         c.draw_text(&label_run, r.x, y + 13.0, label_ink);
 

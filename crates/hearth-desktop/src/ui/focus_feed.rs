@@ -90,12 +90,19 @@ impl RelayUiState {
             ui.set_text(ids.insp_target_label, &target_line);
             ui.set_color(ids.insp_target_label, p.ink);
 
-            let (handoff_label, handoff_accent, handoff_soft) = match sel.provider.other() {
-                Provider::Google => ("Hand off → Gemini", p.google, p.google_soft),
-                Provider::Anthropic => ("Hand off → Claude", p.anthropic, p.anthropic_soft),
+            let target = sel.provider.other();
+            let (handoff_ink, handoff_soft, _) = provider_colors(target, &p);
+            let handoff_name = match target {
+                Provider::Google => "Gemini",
+                Provider::Anthropic => "Claude",
+                Provider::OpenCode => "OpenCode",
+                Provider::OpenRouter => "OpenRouter",
+                Provider::Mistral => "Mistral",
+                Provider::Groq => "Groq",
+                Provider::GoogleApi => "AI Studio",
             };
-            ui.set_text(ids.btn_handoff, handoff_label);
-            ui.set_color(ids.btn_handoff, handoff_accent);
+            ui.set_text(ids.btn_handoff, &format!("Hand off → {handoff_name}"));
+            ui.set_color(ids.btn_handoff, handoff_ink);
             ui.set_fill(ids.btn_handoff, Some(handoff_soft));
             ui.set_border(ids.btn_handoff, None);
 
@@ -314,7 +321,7 @@ impl RelayUiState {
                 set_list_scroll(ui, ids.insp_messages_list, 1e9_f32);
             }
         } else {
-            self.insp_provider_state.set(None);
+            self.insp_provider_state.set(Some(self.draft_provider));
             ui.set_visible(ids.btn_back_to_parent, false);
             ui.mark_dirty(ids.insp_brand_icon);
             ui.mark_dirty(ids.insp_target_icon);
@@ -322,7 +329,10 @@ impl RelayUiState {
             let (target_repo, _) = self.active_repo_for_new_session();
             ui.set_text(
                 ids.insp_target_label,
-                &format!("Starting new session in {target_repo}"),
+                &format!(
+                    "Starting new session in {target_repo} ({})",
+                    self.draft_provider.short_tag()
+                ),
             );
             ui.set_color(ids.insp_target_label, p.muted);
             ui.set_text(ids.insp_model, "No session selected");
@@ -354,6 +364,7 @@ impl RelayUiState {
         self.refresh_permission_bar(ui, ids);
         self.refresh_question_panel(ui, ids);
         self.sync_perm_mode_button(ui, ids);
+        self.sync_draft_provider_ui(ui, ids);
     }
 
 

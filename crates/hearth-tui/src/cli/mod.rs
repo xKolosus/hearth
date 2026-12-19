@@ -1,4 +1,5 @@
 mod actions;
+mod providers;
 mod status;
 #[cfg(test)]
 mod tests;
@@ -16,7 +17,7 @@ use std::path::PathBuf;
 #[command(
     name = "hearth",
     version,
-    about = "Hearth — lightweight dual-provider TUI & CLI for Anthropic (Claude) + Google (Antigravity)."
+    about = "Hearth — lightweight multi-provider TUI & CLI (Google, Anthropic, OpenCode, OpenRouter, Mistral, Groq, Google API)."
 )]
 pub struct Cli {
     /// Use rich demo data instead of scanning local sessions.
@@ -29,10 +30,33 @@ pub struct Cli {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliProvider {
+    #[value(name = "anthropic")]
     Anthropic,
+    #[value(name = "claude")]
     Claude,
+    #[value(name = "google")]
     Google,
+    #[value(name = "agy")]
     Agy,
+    #[value(name = "opencode")]
+    OpenCode,
+    #[value(name = "oc")]
+    Oc,
+    #[value(name = "openrouter")]
+    OpenRouter,
+    #[value(name = "or")]
+    Or,
+    #[value(name = "mistral")]
+    Mistral,
+    #[value(name = "groq")]
+    Groq,
+    #[value(
+        name = "google-api",
+        alias = "google_api",
+        alias = "gemini-api",
+        alias = "aistudio"
+    )]
+    GoogleApi,
 }
 
 impl From<CliProvider> for Provider {
@@ -40,8 +64,19 @@ impl From<CliProvider> for Provider {
         match v {
             CliProvider::Anthropic | CliProvider::Claude => Provider::Anthropic,
             CliProvider::Google | CliProvider::Agy => Provider::Google,
+            CliProvider::OpenCode | CliProvider::Oc => Provider::OpenCode,
+            CliProvider::OpenRouter | CliProvider::Or => Provider::OpenRouter,
+            CliProvider::Mistral => Provider::Mistral,
+            CliProvider::Groq => Provider::Groq,
+            CliProvider::GoogleApi => Provider::GoogleApi,
         }
     }
+}
+
+/// Parses a CLI provider string via `hearth_core::Provider::parse_cli`.
+#[allow(dead_code)]
+pub fn parse_cli_provider(raw: &str) -> Option<Provider> {
+    Provider::parse_cli(raw)
 }
 
 #[derive(Debug, Subcommand)]
@@ -57,7 +92,7 @@ pub enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
-    /// Send a prompt through Claude or agy and record timing, tokens, and outputs into ~/.hearth/ledger.jsonl.
+    /// Send a prompt through a configured provider (google|agy, anthropic|claude, opencode|oc, openrouter|or, mistral, groq, google-api|aistudio).
     Send {
         #[arg(short, long, value_enum)]
         provider: CliProvider,
@@ -71,7 +106,7 @@ pub enum Cmd {
         model: Option<String>,
         prompt: String,
     },
-    /// Relay the latest output and artifacts from one provider's session to the other provider.
+    /// Relay the latest output and artifacts from one provider's session to another provider.
     Handoff {
         #[arg(long)]
         from: String,
@@ -81,9 +116,9 @@ pub enum Cmd {
         model: Option<String>,
         instruction: String,
     },
-    /// Reopen any saved Anthropic or Google session interactively in its native CLI.
+    /// Reopen any saved CLI session (Anthropic, Google, or OpenCode) interactively in its native CLI.
     Open { id: String },
-    /// Claim or release a repository area so Claude and agy never overlap on the same files.
+    /// Claim or release a repository area so concurrent agents never overlap on the same files.
     Claim {
         repo: String,
         area: String,
@@ -106,8 +141,13 @@ pub enum Cmd {
     },
     /// Show combined Google quota + local token & timing breakdown by repo and provider.
     Usage,
-    /// Zero-token health check verifying agy/claude binaries, repos, ~/.hearth state, build lock, claims, and quota freshness.
+    /// Zero-token health check verifying agy/claude/opencode binaries, key files, Lore bridge, repos, ~/.hearth state, build lock, claims, and quota freshness.
     Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// List all configured providers, CLI slugs, modes, default models, and binary/key status (never prints secrets).
+    Providers {
         #[arg(long)]
         json: bool,
     },
@@ -361,6 +401,7 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         Cmd::Gallery { repo } => status::cmd_gallery(&engine, repo.as_deref(), out),
         Cmd::Usage => status::cmd_usage_inner(&engine, true, out),
         Cmd::Doctor { json } => status::cmd_doctor(&engine, json, out),
+        Cmd::Providers { json } => providers::cmd_providers(&engine, json, out),
         Cmd::Triage { json } => status::cmd_triage(&engine, cli.demo, json, out),
         Cmd::Remote { action } => actions::cmd_remote(&engine, action, out),
     }

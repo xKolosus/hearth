@@ -266,6 +266,13 @@ fn parse_history_line(
     match provider {
         Provider::Google => parse_agy_history_value(&v, byte_start, byte_end, include_tools),
         Provider::Anthropic => parse_claude_history_value(&v, byte_start, byte_end, include_tools),
+        Provider::OpenCode
+        | Provider::OpenRouter
+        | Provider::Mistral
+        | Provider::Groq
+        | Provider::GoogleApi => crate::openai_compat::parse_native_history_value(&v, byte_start, byte_end)
+            .into_iter()
+            .collect(),
     }
 }
 

@@ -125,6 +125,12 @@ pub(crate) fn quick_initial_diagnostics(cfg: &HearthConfig, paths: &HearthPaths)
             data_dir: paths.claude_projects_dir.clone(),
             ..ProviderHealth::default()
         },
+        opencode: ProviderHealth {
+            provider_name: "OpenCode".to_string(),
+            ..ProviderHealth::default()
+        },
+        key_statuses: Vec::new(),
+        lore_status: Default::default(),
         wezterm_found: Path::new(&cfg.wezterm_path).is_file(),
         hearth_mcp_bin: None,
         config_exists: config_path.is_file(),

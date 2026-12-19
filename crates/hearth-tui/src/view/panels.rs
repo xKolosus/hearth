@@ -1,9 +1,9 @@
 use super::overlays::{draw_composer, sessions_header};
-use super::{ARCANE, BORDER, CYAN, EMBER, EMERALD, GOLD, INK, MUTED, RUBY};
+use super::{provider_color, ARCANE, BORDER, CYAN, EMBER, EMERALD, GOLD, INK, MUTED, RUBY};
 use crate::state::{Tab, TuiState};
 use chrono::Utc;
 use hearth_core::{
-    fmt_bytes, fmt_duration, fmt_relative, fmt_tokens, fmt_turn_secs, Provider, SessionStatus,
+    fmt_bytes, fmt_duration, fmt_relative, fmt_tokens, fmt_turn_secs, SessionStatus,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -160,7 +160,7 @@ pub(super) fn draw_center(f: &mut Frame, area: Rect, st: &TuiState) {
                 .claims
                 .iter()
                 .map(|c| {
-                    let pcol = if c.provider == Provider::Anthropic { EMBER } else { ARCANE };
+                    let pcol = provider_color(c.provider);
                     Row::new(vec![
                         Cell::from(c.provider.short_tag()).style(Style::default().fg(pcol)),
                         Cell::from(c.repo.clone()).style(Style::default().fg(INK)),
@@ -196,7 +196,7 @@ pub(super) fn draw_center(f: &mut Frame, area: Rect, st: &TuiState) {
                 .iter()
                 .enumerate()
                 .map(|(i, s)| {
-                    let pcol = if s.provider == Provider::Anthropic { EMBER } else { ARCANE };
+                    let pcol = provider_color(s.provider);
                     let scol = match s.status {
                         SessionStatus::Answering => EMERALD,
                         SessionStatus::ToolUse(_) => CYAN,
@@ -264,7 +264,7 @@ pub(super) fn draw_focus_switcher(f: &mut Frame, area: Rect, st: &TuiState) {
         )));
     } else {
         for (i, s) in vis.iter().enumerate() {
-            let pcol = if s.provider == Provider::Anthropic { EMBER } else { ARCANE };
+            let pcol = provider_color(s.provider);
             let scol = match s.status {
                 SessionStatus::Answering => EMERALD,
                 SessionStatus::ToolUse(_) => CYAN,
@@ -320,7 +320,7 @@ pub(super) fn draw_right(f: &mut Frame, area: Rect, st: &TuiState) {
         .split(area);
 
     let dossier_text = if let Some(s) = st.selected_session() {
-        let pcol = if s.provider == Provider::Anthropic { EMBER } else { ARCANE };
+        let pcol = provider_color(s.provider);
         let mut lines = vec![
             Line::from(vec![
                 Span::styled(

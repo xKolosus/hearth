@@ -3,6 +3,7 @@
 //! plus Hearth's Forged `H`-Gate emblem — sharp at every DPI (100%–200%+).
 
 use crate::theme::Palette;
+use hearth_core::Provider;
 use hyperpane::canvas::{Canvas, Color, Fill, Path, Rect};
 use std::f32::consts::PI;
 use std::sync::OnceLock;
@@ -286,13 +287,208 @@ pub fn draw_hearth_pulse_dots(c: &mut dyn Canvas, r: Rect, phase: f32, p: &Palet
 }
 
 /// Alias to the official Google Antigravity logo for all Google/Antigravity UI slots.
+#[cfg(test)]
 pub fn draw_gemini_spark(c: &mut dyn Canvas, r: Rect) {
     draw_antigravity_logo(c, r);
 }
 
 /// Alias to the official Claude starburst logo for all Claude/Anthropic UI slots.
+#[cfg(test)]
 pub fn draw_claude_burst(c: &mut dyn Canvas, r: Rect) {
     draw_claude_logo(c, r);
+}
+
+/// Unified crisp vector logo dispatcher for all 7 Hearth providers.
+pub fn draw_provider_logo(c: &mut dyn Canvas, r: Rect, provider: Provider) {
+    match provider {
+        Provider::Google => draw_antigravity_logo(c, r),
+        Provider::Anthropic => draw_claude_logo(c, r),
+        Provider::OpenCode => draw_opencode_logo(c, r),
+        Provider::OpenRouter => draw_openrouter_logo(c, r),
+        Provider::Mistral => draw_mistral_logo(c, r),
+        Provider::Groq => draw_groq_logo(c, r),
+        Provider::GoogleApi => draw_google_api_logo(c, r),
+    }
+}
+
+/// Alias for compact provider icon slots (`draw_provider_badge`).
+#[allow(dead_code)]
+pub fn draw_provider_badge(c: &mut dyn Canvas, r: Rect, provider: Provider) {
+    draw_provider_logo(c, r, provider);
+}
+
+/// OpenCode vector mark: crisp slate-cyan terminal prompt (`>_`) in a subtle rounded tile.
+pub fn draw_opencode_logo(c: &mut dyn Canvas, r: Rect) {
+    let s = r.w.min(r.h);
+    let ox = r.x + (r.w - s) * 0.5;
+    let oy = r.y + (r.h - s) * 0.5;
+    let bg_rect = Rect::new(ox + s * 0.06, oy + s * 0.12, s * 0.88, s * 0.76);
+    c.fill_round_rect(bg_rect, (s * 0.18).max(2.0), Color::hex(0x112430));
+    c.stroke_round_rect(
+        bg_rect,
+        (s * 0.18).max(2.0),
+        Color::hex(0x38BDF8).alpha(165),
+        (s * 0.06).max(1.0),
+    );
+    let mut chevron = Path::new();
+    chevron.move_to(ox + s * 0.24, oy + s * 0.34);
+    chevron.line_to(ox + s * 0.46, oy + s * 0.50);
+    chevron.line_to(ox + s * 0.24, oy + s * 0.66);
+    c.stroke_path(&chevron, Color::hex(0x38BDF8), (s * 0.10).max(1.4));
+    let mut under = Path::new();
+    under.move_to(ox + s * 0.52, oy + s * 0.66);
+    under.line_to(ox + s * 0.76, oy + s * 0.66);
+    c.stroke_path(&under, Color::hex(0xBAE6FD), (s * 0.10).max(1.4));
+}
+
+/// OpenRouter vector mark: calm soft violet split-routing graph (1 input node -> 2 routed nodes).
+pub fn draw_openrouter_logo(c: &mut dyn Canvas, r: Rect) {
+    let s = r.w.min(r.h);
+    let ox = r.x + (r.w - s) * 0.5;
+    let oy = r.y + (r.h - s) * 0.5;
+    let violet = Color::hex(0xA78BFA);
+    let bright = Color::hex(0xDDD6FE);
+    let stroke_w = (s * 0.095).max(1.2);
+    let mut top = Path::new();
+    top.move_to(ox + s * 0.22, oy + s * 0.50);
+    top.cubic_to(
+        ox + s * 0.44,
+        oy + s * 0.50,
+        ox + s * 0.48,
+        oy + s * 0.26,
+        ox + s * 0.76,
+        oy + s * 0.26,
+    );
+    c.stroke_path(&top, violet, stroke_w);
+    let mut bot = Path::new();
+    bot.move_to(ox + s * 0.22, oy + s * 0.50);
+    bot.cubic_to(
+        ox + s * 0.44,
+        oy + s * 0.50,
+        ox + s * 0.48,
+        oy + s * 0.74,
+        ox + s * 0.76,
+        oy + s * 0.74,
+    );
+    c.stroke_path(&bot, violet.alpha(200), stroke_w);
+    let dot = |c: &mut dyn Canvas, nx: f32, ny: f32, rad: f32, col: Color| {
+        let rr = (s * rad).max(1.5);
+        c.fill_round_rect(
+            Rect::new(ox + s * nx - rr, oy + s * ny - rr, rr * 2.0, rr * 2.0),
+            rr,
+            col,
+        );
+    };
+    dot(c, 0.20, 0.50, 0.12, bright);
+    dot(c, 0.78, 0.26, 0.11, violet);
+    dot(c, 0.78, 0.74, 0.11, violet);
+}
+
+/// Mistral vector mark: stepped geometric warm-amber M bars.
+pub fn draw_mistral_logo(c: &mut dyn Canvas, r: Rect) {
+    let s = r.w.min(r.h);
+    let ox = r.x + (r.w - s) * 0.5;
+    let oy = r.y + (r.h - s) * 0.5;
+    let unit = s * 0.16;
+    let x0 = ox + (s - unit * 5.0) * 0.5;
+    let y0 = oy + (s - unit * 4.5) * 0.5;
+    let h_bar = unit * 0.78;
+    let gap_y = unit * 0.90;
+    let bars: &[(f32, f32, f32, Color)] = &[
+        (0.0, 0.0, 1.0, Color::hex(0xFCD34D)),
+        (4.0, 0.0, 1.0, Color::hex(0xFCD34D)),
+        (0.0, 1.0, 2.0, Color::hex(0xFBBF24)),
+        (3.0, 1.0, 2.0, Color::hex(0xFBBF24)),
+        (0.0, 2.0, 5.0, Color::hex(0xFB923C)),
+        (0.0, 3.0, 1.0, Color::hex(0xF97316)),
+        (2.0, 3.0, 1.0, Color::hex(0xF97316)),
+        (4.0, 3.0, 1.0, Color::hex(0xF97316)),
+        (0.0, 4.0, 1.0, Color::hex(0xEA580C)),
+        (4.0, 4.0, 1.0, Color::hex(0xEA580C)),
+    ];
+    for &(gx, gy, gw, col) in bars {
+        c.fill_round_rect(
+            Rect::new(x0 + gx * unit, y0 + gy * gap_y, gw * unit, h_bar.max(1.0)),
+            (unit * 0.12).max(0.5),
+            col,
+        );
+    }
+}
+
+/// Groq vector mark: calm coral-rose kinetic bolt mark inside a soft rounded emblem.
+pub fn draw_groq_logo(c: &mut dyn Canvas, r: Rect) {
+    let s = r.w.min(r.h);
+    let ox = r.x + (r.w - s) * 0.5;
+    let oy = r.y + (r.h - s) * 0.5;
+    let mut bolt = Path::new();
+    let pts = [
+        (0.56, 0.08),
+        (0.18, 0.54),
+        (0.47, 0.54),
+        (0.42, 0.92),
+        (0.82, 0.44),
+        (0.52, 0.44),
+    ];
+    for (i, &(nx, ny)) in pts.iter().enumerate() {
+        if i == 0 {
+            bolt.move_to(ox + s * nx, oy + s * ny);
+        } else {
+            bolt.line_to(ox + s * nx, oy + s * ny);
+        }
+    }
+    bolt.close();
+    c.fill_path_with(
+        &bolt,
+        &Fill::Linear {
+            from: (ox + s * 0.50, oy + s * 0.08),
+            to: (ox + s * 0.50, oy + s * 0.92),
+            stops: vec![
+                (0.0, Color::hex(0xFCA5A5)),
+                (0.55, Color::hex(0xF87171)),
+                (1.0, Color::hex(0xEF4444)),
+            ],
+        },
+    );
+}
+
+/// Google AI Studio vector mark: calm sky-teal 4-point spark star + accent twinkle.
+pub fn draw_google_api_logo(c: &mut dyn Canvas, r: Rect) {
+    let s = r.w.min(r.h);
+    let ox = r.x + (r.w - s) * 0.5;
+    let oy = r.y + (r.h - s) * 0.5;
+    let draw_star = |c: &mut dyn Canvas, cx: f32, cy: f32, rad: f32, col: Fill| {
+        let k = rad * 0.18;
+        let mut star = Path::new();
+        star.move_to(cx, cy - rad);
+        star.cubic_to(cx + k, cy - k, cx + k, cy - k, cx + rad, cy);
+        star.cubic_to(cx + k, cy + k, cx + k, cy + k, cx, cy + rad);
+        star.cubic_to(cx - k, cy + k, cx - k, cy + k, cx - rad, cy);
+        star.cubic_to(cx - k, cy - k, cx - k, cy - k, cx, cy - rad);
+        star.close();
+        c.fill_path_with(&star, &col);
+    };
+    draw_star(
+        c,
+        ox + s * 0.46,
+        oy + s * 0.52,
+        s * 0.39,
+        Fill::Linear {
+            from: (ox + s * 0.15, oy + s * 0.85),
+            to: (ox + s * 0.82, oy + s * 0.16),
+            stops: vec![
+                (0.0, Color::hex(0x0D9488)),
+                (0.5, Color::hex(0x2DD4BF)),
+                (1.0, Color::hex(0x99F6E4)),
+            ],
+        },
+    );
+    draw_star(
+        c,
+        ox + s * 0.79,
+        oy + s * 0.22,
+        s * 0.14,
+        Fill::Solid(Color::hex(0xCCFBF1)),
+    );
 }
 
 /// Official-style 4-color Google "G" mark (kept for compatibility & logo gallery tests).

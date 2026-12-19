@@ -240,7 +240,7 @@ impl HearthApp {
             (sel.provider, Some(sel.id.clone()), sel.repo.clone(), sel.cwd.clone())
         } else {
             let (r, c) = self.state.active_repo_for_new_session();
-            (Provider::Google, None, r, c)
+            (self.state.draft_provider, None, r, c)
         };
         ui.set_field_text(self.ids.composer, "");
         self.state.clear_attachments(ui, &mut self.ids);
@@ -287,16 +287,19 @@ impl HearthApp {
     pub(crate) fn handle_toggle_perm_mode(&mut self, ui: &mut Ui) {
         let prov = self.state.active_composer_provider();
         let next = !self.config.provider(prov).skip_permissions_headless;
-        match prov {
-            Provider::Google => {
-                self.config.google.skip_permissions_headless = next;
-                self.state.config.google.skip_permissions_headless = next;
-            }
-            Provider::Anthropic => {
-                self.config.anthropic.skip_permissions_headless = next;
-                self.state.config.anthropic.skip_permissions_headless = next;
+        fn set_skip(cfg: &mut hearth_core::HearthConfig, prov: Provider, val: bool) {
+            match prov {
+                Provider::Google => cfg.google.skip_permissions_headless = val,
+                Provider::Anthropic => cfg.anthropic.skip_permissions_headless = val,
+                Provider::OpenCode => cfg.opencode.skip_permissions_headless = val,
+                Provider::OpenRouter => cfg.openrouter.skip_permissions_headless = val,
+                Provider::Mistral => cfg.mistral.skip_permissions_headless = val,
+                Provider::Groq => cfg.groq.skip_permissions_headless = val,
+                Provider::GoogleApi => cfg.google_api.skip_permissions_headless = val,
             }
         }
+        set_skip(&mut self.config, prov, next);
+        set_skip(&mut self.state.config, prov, next);
         let _ = self.config.save(&self.base_paths);
         self.state.populate_settings_form(ui, &self.ids);
         self.state.sync_perm_mode_button(ui, &self.ids);
@@ -467,7 +470,57 @@ impl HearthApp {
         );
     }
 
+    pub(crate) fn handle_cycle_api_provider(&mut self, ui: &mut Ui) {
+        let non_sub: Vec<Provider> = Provider::ALL
+            .iter()
+            .copied()
+            .filter(|pr| !pr.is_subscription() && self.config.provider(*pr).enabled)
+            .collect();
+        let pool: Vec<Provider> = if non_sub.is_empty() {
+            Provider::ALL
+                .iter()
+                .copied()
+                .filter(|pr| !pr.is_subscription())
+                .collect()
+        } else {
+            non_sub
+        };
+        if pool.is_empty() {
+            return;
+        }
+        let next = match pool.iter().position(|&pr| pr == self.state.draft_provider) {
+            Some(i) => pool[(i + 1) % pool.len()],
+            None => pool[0],
+        };
+        self.state.draft_provider = next;
+        let has_prompt = !ui.field_text(self.ids.composer).trim().is_empty()
+            || !self.state.pending_attachments.is_empty();
+        if self.state.selected_session().is_some() && has_prompt {
+            self.handle_new_session(ui, next);
+            return;
+        }
+        if self.state.selected_session().is_some() {
+            self.state.selected_session_id = None;
+            self.state.refresh_inspector(ui, &mut self.ids);
+            self.state.refresh_sidebar_threads(ui, &mut self.ids);
+        } else {
+            self.state.sync_draft_provider_ui(ui, &self.ids);
+            self.state.sync_perm_mode_button(ui, &self.ids);
+        }
+        self.state.toast = Some(format!(
+            "Composer targeting {} ({}) — type a prompt and click + {} again to launch.",
+            next.label(),
+            self.config.provider(next).default_model,
+            next.short_tag(),
+        ));
+        self.state.refresh_banner(ui, &self.ids);
+        ui.focus(Some(self.ids.composer), false);
+        ui.damage_all();
+    }
+
     pub(crate) fn handle_new_session(&mut self, ui: &mut Ui, provider: Provider) {
+        self.state.draft_provider = provider;
+        self.state.sync_draft_provider_ui(ui, &self.ids);
         let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
         let attachments = self.state.pending_attachments.clone();
         if raw_prompt.is_empty() && attachments.is_empty() {
@@ -536,11 +589,10 @@ impl HearthApp {
         }
         ui.set_invalid(self.ids.claim_repo_field, false);
         ui.set_invalid(self.ids.claim_area_field, false);
-        let provider = if ui.choice_selected(self.ids.claim_provider_choice) == 0 {
-            Provider::Google
-        } else {
-            Provider::Anthropic
-        };
+        let provider = Provider::ALL
+            .get(ui.choice_selected(self.ids.claim_provider_choice))
+            .copied()
+            .unwrap_or(Provider::Google);
         let sid = self.state.selected_session_id.clone();
         match self.ledger.add_claim(&repo, &area, provider, sid, &purpose) {
             Ok((claim, overlaps)) => {

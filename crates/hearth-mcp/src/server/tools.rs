@@ -89,6 +89,21 @@ pub(super) fn tool_status(paths: &HearthPaths, args: &Map<String, Value>) -> Val
         .filter(|s| s.provider == Provider::Anthropic)
         .map(|s| s.tokens.total())
         .sum();
+    let o_active = filtered_sessions
+        .iter()
+        .filter(|s| {
+            !matches!(s.provider, Provider::Google | Provider::Anthropic) && s.status.is_active()
+        })
+        .count();
+    let o_total = filtered_sessions
+        .iter()
+        .filter(|s| !matches!(s.provider, Provider::Google | Provider::Anthropic))
+        .count();
+    let o_toks: u64 = filtered_sessions
+        .iter()
+        .filter(|s| !matches!(s.provider, Provider::Google | Provider::Anthropic))
+        .map(|s| s.tokens.total())
+        .sum();
 
     if let Some(rf) = repo_filter {
         out.push_str(&format!("Hearth Status (repo: {rf})\n"));
@@ -96,10 +111,17 @@ pub(super) fn tool_status(paths: &HearthPaths, args: &Map<String, Value>) -> Val
         out.push_str("Hearth Status\n");
     }
     out.push_str(&format!(
-        "Sessions: Google {g_active}/{g_total} active ({} tok) | Anthropic {a_active}/{a_total} active ({} tok)\n",
+        "Sessions: Google {g_active}/{g_total} active ({} tok) | Anthropic {a_active}/{a_total} active ({} tok)",
         format_tokens(g_toks),
         format_tokens(a_toks),
     ));
+    if o_total > 0 {
+        out.push_str(&format!(
+            " | Other {o_active}/{o_total} active ({} tok)",
+            format_tokens(o_toks),
+        ));
+    }
+    out.push('\n');
 
     // Build lock
     match &snap.build_lock {
@@ -146,21 +168,36 @@ pub(super) fn tool_status(paths: &HearthPaths, args: &Map<String, Value>) -> Val
     } else {
         out.push_str("Repos:\n");
         for rg in matching_repos {
-            out.push_str(&format!(
-                "* {} (Google {}/{}, Anthropic {}/{}, {} tok)\n",
-                rg.name,
-                rg.active_google,
-                rg.google_sessions.len(),
-                rg.active_anthropic,
-                rg.anthropic_sessions.len(),
-                format_tokens(rg.total_tokens()),
-            ));
+            if rg.other_sessions.is_empty() {
+                out.push_str(&format!(
+                    "* {} (Google {}/{}, Anthropic {}/{}, {} tok)\n",
+                    rg.name,
+                    rg.active_google,
+                    rg.google_sessions.len(),
+                    rg.active_anthropic,
+                    rg.anthropic_sessions.len(),
+                    format_tokens(rg.total_tokens()),
+                ));
+            } else {
+                out.push_str(&format!(
+                    "* {} (Google {}/{}, Anthropic {}/{}, Other {}/{}, {} tok)\n",
+                    rg.name,
+                    rg.active_google,
+                    rg.google_sessions.len(),
+                    rg.active_anthropic,
+                    rg.anthropic_sessions.len(),
+                    rg.active_other,
+                    rg.other_sessions.len(),
+                    format_tokens(rg.total_tokens()),
+                ));
+            }
             let mut shown = 0usize;
             const MAX_PER_REPO: usize = 8;
             for s in rg
                 .google_sessions
                 .iter()
                 .chain(rg.anthropic_sessions.iter())
+                .chain(rg.other_sessions.iter())
             {
                 if shown < MAX_PER_REPO || s.status.is_active() {
                     out.push_str(&format_session_line(s, now));

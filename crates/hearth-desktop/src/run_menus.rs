@@ -54,12 +54,12 @@ impl Menu {
     }
 }
 
-/// The model drop-down for `provider`. agy's rows are `agy_models` (its own list, or the built-in one); Claude
-/// Code's are its aliases.
+/// The model drop-down for `provider`. agy's rows are `agy_models` (its own list, or the built-in one);
+/// other providers offer their built-in model lists.
 pub fn model_menu(provider: Provider, agy_models: &[ModelOption], current: Option<&str>) -> Menu {
     let options = match provider {
         Provider::Google => agy_models.to_vec(),
-        Provider::Anthropic => builtin_models(Provider::Anthropic),
+        other => builtin_models(other),
     };
     Menu::new(options, current)
 }

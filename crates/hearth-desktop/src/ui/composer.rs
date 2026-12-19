@@ -8,7 +8,36 @@ impl RelayUiState {
     pub fn active_composer_provider(&self) -> Provider {
         self.selected_session()
             .map(|s| s.provider)
-            .unwrap_or(Provider::Google)
+            .unwrap_or(self.draft_provider)
+    }
+
+    pub fn sync_draft_provider_ui(&self, ui: &mut Ui, ids: &Ids) {
+        let p = &self.palette;
+        let btn_prov = if !self.draft_provider.is_subscription() {
+            self.draft_provider
+        } else {
+            Provider::ALL
+                .iter()
+                .copied()
+                .find(|pr| !pr.is_subscription() && self.config.provider(*pr).enabled)
+                .unwrap_or(Provider::OpenCode)
+        };
+        let (ink, _, _) = provider_colors(btn_prov, p);
+        ui.set_text(ids.btn_new_api_provider, &format!("+ {}", btn_prov.short_tag()));
+        ui.set_color(ids.btn_new_api_provider, ink);
+        if self.selected_session().is_none() {
+            self.insp_provider_state.set(Some(self.draft_provider));
+            let (target_repo, _) = self.active_repo_for_new_session();
+            ui.set_text(
+                ids.insp_target_label,
+                &format!(
+                    "Starting new session in {target_repo} ({})",
+                    self.draft_provider.short_tag()
+                ),
+            );
+            ui.mark_dirty(ids.insp_brand_icon);
+            ui.mark_dirty(ids.insp_target_icon);
+        }
     }
 
     pub fn sync_perm_mode_button(&self, ui: &mut Ui, ids: &Ids) {
@@ -456,9 +485,8 @@ impl RelayUiState {
             let prov = item.provider;
             ui.custom(
                 row,
-                Rc::new(move |c: &mut dyn Canvas, r: Rect| match prov {
-                    Provider::Google => draw_antigravity_logo(c, r),
-                    Provider::Anthropic => draw_claude_logo(c, r),
+                Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                    draw_provider_logo(c, r, prov);
                 }),
                 Style::new().size(13.0, 13.0),
             );

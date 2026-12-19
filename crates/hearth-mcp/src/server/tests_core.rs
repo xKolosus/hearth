@@ -202,6 +202,34 @@ fn hearth_claim_validates_required_fields_provider_and_aliases() {
     );
     assert!(!e_cl, "{t_cl}");
     assert!(t_cl.contains("provider: ANTHROPIC"));
+
+    for (slug, area, expected_tag) in [
+        ("opencode", "crates/oc", "OPENCODE"),
+        ("oc", "crates/oc2", "OPENCODE"),
+        ("openrouter", "crates/or", "OPENROUTER"),
+        ("or", "crates/or2", "OPENROUTER"),
+        ("mistral", "crates/mi", "MISTRAL"),
+        ("groq", "crates/gq", "GROQ"),
+        ("google-api", "crates/ga", "GEMINI API"),
+        ("aistudio", "crates/as", "GEMINI API"),
+    ] {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let (txt, err) = call_tool(
+            &fix.paths,
+            "hearth_claim",
+            json!({
+                "repo": "parrots",
+                "area": area,
+                "provider": slug,
+                "purpose": "multi-provider check"
+            }),
+        );
+        assert!(!err, "provider '{slug}' failed: {txt}");
+        assert!(
+            txt.contains(&format!("provider: {expected_tag}")),
+            "expected '{expected_tag}' for '{slug}', got: {txt}"
+        );
+    }
 }
 
 #[test]

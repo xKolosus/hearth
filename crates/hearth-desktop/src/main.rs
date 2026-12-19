@@ -387,6 +387,9 @@ impl App for HearthApp {
                 } else if id == self.ids.filter_anthropic {
                     self.state
                         .set_provider_filter(ui, &mut self.ids, ProviderFilter::Anthropic);
+                } else if id == self.ids.filter_other {
+                    self.state
+                        .set_provider_filter(ui, &mut self.ids, ProviderFilter::Other);
                 } else if id == self.ids.btn_send {
                     self.handle_send_selected(ui);
                 } else if id == self.ids.btn_stop_run {
@@ -426,6 +429,8 @@ impl App for HearthApp {
                     || id == self.ids.btn_header_new_anthropic
                 {
                     self.handle_new_session(ui, Provider::Anthropic);
+                } else if id == self.ids.btn_new_api_provider {
+                    self.handle_cycle_api_provider(ui);
                 } else if id == self.ids.btn_show_diff {
                     self.open_diff_panel(ui);
                 } else if id == self.ids.btn_new_worktree {

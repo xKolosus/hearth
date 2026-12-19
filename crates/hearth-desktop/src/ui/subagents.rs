@@ -3,10 +3,12 @@
 //! (Google↔Anthropic) child sessions directly inside the parent feed.
 
 use super::{
-    draw_claude_burst, draw_gemini_spark, format_ago, format_tokens, ghost_btn, truncate_clean,
-    Align, Canvas, Color, DateTime, Ellipsis, Ids, Label, Len, Palette, Provider, Rc, Rect,
+    draw_provider_logo, format_ago, format_tokens, ghost_btn, provider_colors, truncate_clean,
+    Align, Canvas, Color, DateTime, Ellipsis, Ids, Label, Len, Palette, Rc, Rect,
     SessionRecord, SessionStatus, Style, Ui, Utc, RADII,
 };
+#[cfg(test)]
+use super::Provider;
 
 const MAX_INLINE_SUBAGENTS: usize = 8;
 const CONTAINER_PAD_Y: f32 = 10.0;
@@ -136,9 +138,8 @@ pub(super) fn render_subagent_cards(
         let prov = child.provider;
         let icon = ui.custom(
             row,
-            Rc::new(move |c: &mut dyn Canvas, r: Rect| match prov {
-                Provider::Google => draw_gemini_spark(c, r),
-                Provider::Anthropic => draw_claude_burst(c, r),
+            Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                draw_provider_logo(c, r, prov);
             }),
             Style::new().size(15.0, 15.0),
         );
@@ -160,6 +161,15 @@ pub(super) fn render_subagent_cards(
                 .h(Len::Px(16.0))
                 .cross(Align::Center)
                 .gap(6.0),
+        );
+        let (prov_ink, prov_soft, _) = provider_colors(prov, p);
+        ui.text(
+            title_row,
+            Label::new(prov.short_tag(), f.tab_bold, 8.5, prov_ink),
+            Style::new()
+                .pad(4.0, 1.0, 4.0, 1.0)
+                .radius(RADII.badge)
+                .fill(prov_soft),
         );
         let raw_title = child.display_title();
         let display_title = raw_title

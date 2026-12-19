@@ -19,6 +19,14 @@ impl RunMode {
             (RunMode::Default, _) => &[],
             (RunMode::Plan, Provider::Anthropic) => &["--permission-mode", "plan"],
             (RunMode::Plan, Provider::Google) => &["--mode", "plan"],
+            (
+                RunMode::Plan,
+                Provider::OpenCode
+                | Provider::OpenRouter
+                | Provider::Mistral
+                | Provider::Groq
+                | Provider::GoogleApi,
+            ) => &[],
         }
     }
 

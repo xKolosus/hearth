@@ -25,6 +25,10 @@ impl Ledger {
         Self { paths }
     }
 
+    pub fn paths(&self) -> &HearthPaths {
+        &self.paths
+    }
+
     fn ensure_dir(&self) -> Result<(), String> {
         fs::create_dir_all(&self.paths.hearth_state_dir)
             .map_err(|e| format!("failed to create {}: {e}", self.paths.hearth_state_dir.display()))

@@ -1,0 +1,374 @@
+//! Zero-secret key store for API-key providers (`OpenCode`, `OpenRouter`, `Mistral`, `Groq`, `GoogleApi`).
+//!
+//! Security guarantees:
+//! - [`SecretKey`] never derives `Serialize` or `Deserialize`, redacts in `Debug`, and clears/overwrites
+//!   its buffer in `Drop`.
+//! - [`scan_key_statuses`] checks only filesystem existence (`is_file()`) and non-empty env var presence —
+//!   it NEVER reads file contents.
+//! - [`load_provider_key`] reads key files lazily in memory at execution time only, and error messages
+//!   never include secret material.
+
+use crate::model::Provider;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Providers managed by the zero-secret API key store.
+pub const API_KEY_PROVIDERS: &[Provider] = &[
+    Provider::OpenCode,
+    Provider::OpenRouter,
+    Provider::Mistral,
+    Provider::Groq,
+    Provider::GoogleApi,
+];
+
+/// An in-memory API key wrapper that redacts debug output, cannot be serialized,
+/// and overwrites its buffer on drop.
+pub struct SecretKey(String);
+
+impl SecretKey {
+    pub fn new(raw: impl Into<String>) -> Self {
+        Self(raw.into())
+    }
+
+    /// Exposes the underlying secret strictly for outbound request headers or child-process env injection.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretKey([REDACTED])")
+    }
+}
+
+impl Drop for SecretKey {
+    fn drop(&mut self) {
+        let len = self.0.len();
+        if len > 0 {
+            self.0.clear();
+            for _ in 0..len {
+                self.0.push('\0');
+            }
+            std::hint::black_box(self.0.as_bytes());
+        }
+        self.0.clear();
+    }
+}
+
+/// Non-secret availability status for a provider's API key source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyFileStatus {
+    pub provider: Provider,
+    pub env_file: String,
+    pub path: PathBuf,
+    pub found: bool,
+    pub env_var_hint: String,
+}
+
+/// Resolves the default directory where Hearth looks for `<provider>.env` key files.
+pub fn default_keys_dir() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("HEARTH_KEYS_DIR") {
+        let trimmed = raw.to_string_lossy();
+        let trimmed = trimmed.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    let d_keys = PathBuf::from(r"D:\tools\keys");
+    if d_keys.is_dir() {
+        return Some(d_keys);
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let home_keys = PathBuf::from(home).join(".hearth").join("keys");
+        if home_keys.is_dir() {
+            return Some(home_keys);
+        }
+    }
+    None
+}
+
+/// Default `.env` filename for an API-key provider inside the keys directory.
+pub fn default_env_filename(provider: Provider) -> Option<&'static str> {
+    match provider {
+        Provider::OpenCode => Some("opencode.env"),
+        Provider::OpenRouter => Some("openrouter.env"),
+        Provider::Mistral => Some("mistral.env"),
+        Provider::Groq => Some("groq.env"),
+        Provider::GoogleApi => Some("google.env"),
+        Provider::Google | Provider::Anthropic => None,
+    }
+}
+
+/// Environment variable names recognized for each API-key provider, in priority order.
+pub fn expected_env_vars(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::OpenCode => &["OPENCODE_API_KEY", "API_KEY"],
+        Provider::OpenRouter => &["OPENROUTER_API_KEY", "API_KEY"],
+        Provider::Mistral => &["MISTRAL_API_KEY", "API_KEY"],
+        Provider::Groq => &["GROQ_API_KEY", "API_KEY"],
+        Provider::GoogleApi => &[
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GOOGLE_GENERATIVE_AI_API_KEY",
+            "API_KEY",
+        ],
+        Provider::Google | Provider::Anthropic => &[],
+    }
+}
+
+/// Checks ONLY file existence (`is_file()`) and non-empty env var presence. Never reads key files.
+pub fn scan_key_statuses(keys_dir: Option<&Path>) -> Vec<KeyFileStatus> {
+    API_KEY_PROVIDERS
+        .iter()
+        .copied()
+        .map(|provider| {
+            let env_file = default_env_filename(provider).unwrap_or("").to_string();
+            let path = keys_dir
+                .map(|dir| dir.join(&env_file))
+                .unwrap_or_else(|| PathBuf::from(&env_file));
+            let env_vars = expected_env_vars(provider);
+            let env_found = env_vars.iter().any(|var| {
+                std::env::var(var)
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .is_some()
+            });
+            let file_found = keys_dir.is_some() && path.is_file();
+            let env_var_hint = env_vars.first().copied().unwrap_or("").to_string();
+            KeyFileStatus {
+                provider,
+                env_file,
+                path,
+                found: env_found || file_found,
+                env_var_hint,
+            }
+        })
+        .collect()
+}
+
+/// Parses an `.env` file body into a [`SecretKey`].
+///
+/// Supports:
+/// - skipping blank lines and `#` comments
+/// - optional leading `export ` prefix
+/// - `KEY=value` pairs with matching single/double quotes or unquoted inline `#` comments stripped
+/// - case-insensitive lookup of `preferred_vars` in priority order
+/// - fallback to any `*_API_KEY`, `*_KEY`, or `*_TOKEN` entry
+/// - fallback to a single bare non-empty non-comment line without `=`
+pub fn parse_env_key(content: &str, preferred_vars: &[&str]) -> Option<SecretKey> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut bare_lines: Vec<String> = Vec::new();
+
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let body = strip_export_prefix(trimmed);
+        if let Some((raw_key, raw_val)) = body.split_once('=') {
+            let key = raw_key.trim();
+            if key.is_empty() {
+                continue;
+            }
+            let val = clean_env_value(raw_val);
+            if !val.is_empty() {
+                pairs.push((key.to_string(), val));
+            }
+        } else {
+            let val = clean_env_value(body);
+            if !val.is_empty() {
+                bare_lines.push(val);
+            }
+        }
+    }
+
+    for pref in preferred_vars {
+        if let Some((_, val)) = pairs.iter().find(|(k, _)| k.eq_ignore_ascii_case(pref)) {
+            return Some(SecretKey::new(val.clone()));
+        }
+    }
+
+    if let Some((_, val)) = pairs.iter().find(|(k, _)| {
+        let upper = k.to_ascii_uppercase();
+        upper.ends_with("_API_KEY") || upper.ends_with("_KEY") || upper.ends_with("_TOKEN")
+    }) {
+        return Some(SecretKey::new(val.clone()));
+    }
+
+    if pairs.is_empty() && bare_lines.len() == 1 {
+        return Some(SecretKey::new(bare_lines.remove(0)));
+    }
+
+    None
+}
+
+fn strip_export_prefix(line: &str) -> &str {
+    if line.len() > 7 && line[..7].eq_ignore_ascii_case("export ") {
+        line[7..].trim_start()
+    } else {
+        line
+    }
+}
+
+fn clean_env_value(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let first = s.as_bytes()[0];
+    if first == b'"' || first == b'\'' {
+        let quote = first as char;
+        if let Some(end) = s[1..].find(quote) {
+            return s[1..1 + end].trim().to_string();
+        }
+        return s[1..].trim().to_string();
+    }
+    // Unquoted value: strip inline `#` comment when preceded by whitespace or at start.
+    let mut out = s;
+    for (idx, ch) in s.char_indices() {
+        if ch == '#' && (idx == 0 || s[..idx].ends_with(|c: char| c.is_whitespace())) {
+            out = &s[..idx];
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Loads a provider's API key lazily: checks process environment variables first, then
+/// reads `<keys_dir>/<env_file>`. Error messages never include secret values.
+pub fn load_provider_key(provider: Provider, keys_dir: Option<&Path>) -> Result<SecretKey, String> {
+    let env_vars = expected_env_vars(provider);
+    if env_vars.is_empty() {
+        return Err(format!("{} does not use an API key", provider.label()));
+    }
+    for var in env_vars {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Ok(SecretKey::new(trimmed.to_string()));
+            }
+        }
+    }
+    let filename = default_env_filename(provider)
+        .ok_or_else(|| format!("no key file mapping for {}", provider.label()))?;
+    let Some(dir) = keys_dir else {
+        return Err(format!(
+            "No API key found for {} (set {} or configure keys_dir with {filename})",
+            provider.label(),
+            env_vars[0]
+        ));
+    };
+    let path = dir.join(filename);
+    if !path.is_file() {
+        return Err(format!(
+            "API key file missing for {}: expected {} (or set {})",
+            provider.label(),
+            path.display(),
+            env_vars[0]
+        ));
+    }
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read key file {}: {e}", path.display()))?;
+    parse_env_key(&content, env_vars).ok_or_else(|| {
+        format!(
+            "no usable API key entry found in {} (expected {})",
+            path.display(),
+            env_vars[0]
+        )
+    })
+}
+
+/// Loads all available API keys mapped to standard environment variable names for injecting
+/// into child `opencode` processes.
+pub fn collect_child_env_keys(keys_dir: Option<&Path>) -> Vec<(String, SecretKey)> {
+    let mut out = Vec::new();
+    for &provider in API_KEY_PROVIDERS {
+        let Ok(key) = load_provider_key(provider, keys_dir) else {
+            continue;
+        };
+        match provider {
+            Provider::OpenCode => out.push(("OPENCODE_API_KEY".to_string(), key)),
+            Provider::OpenRouter => out.push(("OPENROUTER_API_KEY".to_string(), key)),
+            Provider::Mistral => out.push(("MISTRAL_API_KEY".to_string(), key)),
+            Provider::Groq => out.push(("GROQ_API_KEY".to_string(), key)),
+            Provider::GoogleApi => {
+                let dup = SecretKey::new(key.expose().to_string());
+                out.push(("GEMINI_API_KEY".to_string(), key));
+                out.push(("GOOGLE_GENERATIVE_AI_API_KEY".to_string(), dup));
+            }
+            Provider::Google | Provider::Anthropic => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn secret_key_redacts_in_debug() {
+        let key = SecretKey::new("sk-test-dummy-123");
+        assert_eq!(format!("{key:?}"), "SecretKey([REDACTED])");
+        assert_eq!(key.expose(), "sk-test-dummy-123");
+    }
+
+    #[test]
+    fn parse_env_key_handles_export_quotes_comments_and_priority() {
+        let sample = "\
+            # comment line\n\
+            \n\
+            OTHER_SETTING=hello\n\
+            export API_KEY='sk-fallback-000'\n\
+            OPENROUTER_API_KEY=\"sk-preferred-999\" # inline comment\n\
+        ";
+        let key = parse_env_key(sample, &["OPENROUTER_API_KEY", "API_KEY"]).expect("key");
+        assert_eq!(key.expose(), "sk-preferred-999");
+
+        let unquoted = "GROQ_API_KEY=gsk-dummy-42 # trailing note\n";
+        let key2 = parse_env_key(unquoted, &["GROQ_API_KEY"]).expect("groq key");
+        assert_eq!(key2.expose(), "gsk-dummy-42");
+
+        let generic = "MY_PROVIDER_TOKEN=tok-dummy-77\n";
+        let key3 = parse_env_key(generic, &["MISSING_VAR"]).expect("generic token");
+        assert_eq!(key3.expose(), "tok-dummy-77");
+    }
+
+    #[test]
+    fn parse_env_key_supports_bare_single_line_key() {
+        let bare = "# header\nsk-test-dummy-123\n\n";
+        let key = parse_env_key(bare, &["MISTRAL_API_KEY"]).expect("bare key");
+        assert_eq!(key.expose(), "sk-test-dummy-123");
+    }
+
+    #[test]
+    fn parse_env_key_rejects_empty_or_multiple_bare_lines() {
+        assert!(parse_env_key("# only comments\n   \n", &["API_KEY"]).is_none());
+        assert!(parse_env_key("line1\nline2\n", &["API_KEY"]).is_none());
+        assert!(parse_env_key("API_KEY=\"\" # empty\n", &["API_KEY"]).is_none());
+    }
+
+    #[test]
+    fn scan_key_statuses_checks_existence_only_and_load_reads_lazily() {
+        let tmp = TempDir::new().unwrap();
+        let file = tmp.path().join("mistral.env");
+        fs::write(&file, "MISTRAL_API_KEY=sk-test-dummy-123\n").unwrap();
+
+        let statuses = scan_key_statuses(Some(tmp.path()));
+        assert_eq!(statuses.len(), 5);
+        let mistral = statuses.iter().find(|s| s.provider == Provider::Mistral).unwrap();
+        assert!(mistral.found);
+        assert_eq!(mistral.env_file, "mistral.env");
+        assert_eq!(mistral.path, file);
+
+        // Only check file load when env var is not set in test environment.
+        if std::env::var_os("MISTRAL_API_KEY").is_none() && std::env::var_os("API_KEY").is_none() {
+            let loaded = load_provider_key(Provider::Mistral, Some(tmp.path())).expect("load key");
+            assert_eq!(loaded.expose(), "sk-test-dummy-123");
+        }
+    }
+}

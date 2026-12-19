@@ -52,6 +52,11 @@ fn dummy_session(provider: Provider, id: &str, repo: &str) -> SessionRecord {
         model: match provider {
             Provider::Google => "Gemini 4 Neon (High)".to_string(),
             Provider::Anthropic => "claude-opus-4-6".to_string(),
+            Provider::OpenCode => "big-pickle".to_string(),
+            Provider::OpenRouter => "anthropic/claude-sonnet-4".to_string(),
+            Provider::Mistral => "mistral-large-latest".to_string(),
+            Provider::Groq => "llama-3.3-70b-versatile".to_string(),
+            Provider::GoogleApi => "gemini-2.5-flash".to_string(),
         },
         title: "Sample session".to_string(),
         repo: repo.to_string(),

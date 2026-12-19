@@ -17,6 +17,7 @@ pub enum ProviderFilter {
     Both,
     Google,
     Anthropic,
+    Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +154,7 @@ pub struct Ids {
     pub filter_both: Id,
     pub filter_google: Id,
     pub filter_anthropic: Id,
+    pub filter_other: Id,
     pub btn_group_repo: Id,
     pub btn_group_inbox: Id,
     pub sidebar_repos_count: Id,
@@ -251,6 +253,7 @@ pub struct Ids {
     pub btn_race_both: Id,
     pub btn_new_google: Id,
     pub btn_new_anthropic: Id,
+    pub btn_new_api_provider: Id,
 
     // Focus View: Collapsible Right Auxiliary Pane (276px)
     pub aux_divider: Id,
@@ -291,6 +294,10 @@ pub struct Ids {
     pub col_anthropic: Id,
     pub col_anthropic_count: Id,
     pub list_anthropic: Id,
+    pub col_divider_other: Id,
+    pub col_other: Id,
+    pub col_other_count: Id,
+    pub list_other: Id,
     pub session_cards: Vec<(Id, String)>,
 
     // Claims & Lock view
@@ -364,6 +371,14 @@ pub struct Ids {
     pub set_wezterm_badge: Id,
     pub set_state_dir_label: Id,
     pub btn_set_open_state_dir: Id,
+    // Settings: API & OpenCode Providers + Lore Memory
+    pub set_keys_dir: Id,
+    pub set_keys_dir_info: Id,
+    pub set_opencode_status_badge: Id,
+    pub set_opencode_bin_info: Id,
+    pub set_lore_status_badge: Id,
+    pub set_lore_detail_info: Id,
+    pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
 }
 
 pub struct RelayUiState {
@@ -375,6 +390,7 @@ pub struct RelayUiState {
     pub view: ViewMode,
     pub show_aux_pane: bool,
     pub provider_filter: ProviderFilter,
+    pub draft_provider: Provider,
     pub sidebar_grouping: SidebarGrouping,
     pub expanded_repos: HashSet<String>,
     pub selected_repo: Option<String>,

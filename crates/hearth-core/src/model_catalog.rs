@@ -60,20 +60,29 @@ impl Effort {
         }
     }
 
-    /// The levels `provider`'s CLI accepts, lowest first (Claude Code has no "none"; agy does).
+    /// The levels `provider`'s CLI accepts, lowest first (Claude Code has no "none"; agy does;
+    /// API/OpenCode providers do not accept an `--effort` flag).
     pub fn accepted_by(provider: Provider) -> &'static [Effort] {
         match provider {
             Provider::Anthropic => &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh, Effort::Max],
             Provider::Google => &[Effort::None, Effort::Low, Effort::Medium, Effort::High, Effort::XHigh, Effort::Max],
+            Provider::OpenCode
+            | Provider::OpenRouter
+            | Provider::Mistral
+            | Provider::Groq
+            | Provider::GoogleApi => &[],
         }
     }
 }
 
-/// The models a provider's picker offers when nothing better is known: Claude Code's aliases, or agy's built-in list.
+/// The models a provider's picker offers when nothing better is known.
 pub fn builtin_models(provider: Provider) -> Vec<ModelOption> {
     let table = match provider {
         Provider::Anthropic => CLAUDE_MODELS,
         Provider::Google => AGY_FALLBACK_MODELS,
+        other => crate::openai_compat::preset_for(other)
+            .map(|p| p.models)
+            .unwrap_or(&[]),
     };
     table.iter().map(|(id, label)| ModelOption::new(id, label)).collect()
 }

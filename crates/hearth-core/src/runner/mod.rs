@@ -75,6 +75,8 @@ pub(crate) fn cli_args(req: &RunRequest) -> Vec<String> {
             args.push("--include-partial-messages".into());
             "--resume"
         }
+        Provider::OpenCode => "-s",
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => "-r",
     };
     let mut flag = |name: &str, value: &Option<String>| {
         if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
@@ -151,6 +153,10 @@ pub fn build_handoff_prompt(source: &SessionRecord, user_instruction: &str) -> S
     let resume_hint = match source.provider {
         Provider::Google => format!("agy -r {}", source.id),
         Provider::Anthropic => format!("claude --resume {}", source.id),
+        Provider::OpenCode => format!("opencode run -s {}", source.id),
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => {
+            format!("hearth focus {}", source.short_id())
+        }
     };
     out.push_str(&format!(
         "[Hearth Handoff from {} ({}) | repo: {} | session: {} | state: {}]\n",
@@ -169,9 +175,24 @@ pub fn build_handoff_prompt(source: &SessionRecord, user_instruction: &str) -> S
         out.push_str(source.notes.trim());
         out.push('\n');
     }
-    if !source.last_message.is_empty() {
+    let latest_output = if source.last_message.starts_with("Calling ") {
+        source
+            .recent_messages
+            .iter()
+            .rev()
+            .find(|m| {
+                m.role == "assistant"
+                    && !m.text.trim().is_empty()
+                    && !m.text.starts_with("Calling ")
+            })
+            .map(|m| m.text.as_str())
+            .unwrap_or(source.last_message.as_str())
+    } else {
+        source.last_message.as_str()
+    };
+    if !latest_output.is_empty() {
         out.push_str("\nLatest output from source session:\n");
-        out.push_str(&source.last_message);
+        out.push_str(latest_output);
         out.push('\n');
     }
     if !source.images.is_empty() {
@@ -254,6 +275,26 @@ fn run_to_end(
     events: Option<Sender<RunEvent>>,
     control: &RunControl,
 ) -> Result<RunResult, String> {
+    match req.provider {
+        Provider::OpenCode => {
+            return crate::opencode::execute_opencode_run(
+                ledger.paths(),
+                &req,
+                events,
+                Some(control.clone()),
+            );
+        }
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => {
+            return crate::openai_compat::execute_openai_compat_run(
+                ledger.paths(),
+                &req,
+                events,
+                Some(control.clone()),
+            );
+        }
+        Provider::Google | Provider::Anthropic => {}
+    }
+
     let started = Instant::now();
     if let Some(sid) = req.session_id.as_deref().filter(|s| !s.is_empty()) {
         validate_session_id(sid)?;
@@ -395,17 +436,28 @@ fn run_to_end(
 /// Open an interactive terminal session for a given provider & session ID (Windows PowerShell / WezTerm).
 pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String> {
     validate_session_id(&session.id)?;
-    let bin_name = session.provider.cli_name();
-    let bin = crate::config::resolve_binary(bin_name).unwrap_or_else(|| {
-        if cfg!(windows) {
-            format!("{bin_name}.exe")
-        } else {
-            bin_name.to_string()
+    let (bin, resume_flag) = match session.provider {
+        Provider::Google => {
+            let b = crate::config::resolve_binary("agy")
+                .unwrap_or_else(|| if cfg!(windows) { "agy.exe".into() } else { "agy".into() });
+            (b, "-r")
         }
-    });
-    let resume_flag = match session.provider {
-        Provider::Google => "-r",
-        Provider::Anthropic => "--resume",
+        Provider::Anthropic => {
+            let b = crate::config::resolve_binary("claude")
+                .unwrap_or_else(|| if cfg!(windows) { "claude.exe".into() } else { "claude".into() });
+            (b, "--resume")
+        }
+        Provider::OpenCode => {
+            let b = crate::opencode::resolve_opencode_binary()
+                .ok_or_else(|| "OpenCode CLI (`opencode`) not found on PATH".to_string())?;
+            (b, "-s")
+        }
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => {
+            return Err(format!(
+                "{} is a direct API session and runs inside Hearth (no external terminal CLI)",
+                session.provider.label()
+            ));
+        }
     };
     let args: Vec<String> = vec![bin, resume_flag.into(), session.id.clone()];
 
@@ -427,6 +479,12 @@ pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String
                 }
             }
             c.arg("--");
+            let lower = args[0].to_ascii_lowercase();
+            if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+                c.args(["cmd.exe", "/C"]);
+            } else if lower.ends_with(".ps1") {
+                c.args(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
+            }
             for a in &args {
                 c.arg(a);
             }

@@ -249,9 +249,8 @@ fn render_single_message(
             );
             ui.custom(
                 mhead,
-                Rc::new(move |c: &mut dyn Canvas, r: Rect| match prov {
-                    Provider::Google => draw_gemini_spark(c, r),
-                    Provider::Anthropic => draw_claude_burst(c, r),
+                Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                    draw_provider_logo(c, r, prov);
                 }),
                 Style::new().size(16.0, 16.0),
             );

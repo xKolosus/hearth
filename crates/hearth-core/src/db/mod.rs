@@ -257,18 +257,13 @@ pub fn ns_to_system_time(ns: i64) -> SystemTime {
 }
 
 pub(super) fn parse_provider(s: &str) -> Provider {
-    if s.eq_ignore_ascii_case("anthropic") {
-        Provider::Anthropic
-    } else {
-        Provider::Google
-    }
+    Provider::from_db_text(s)
+        .or_else(|| Provider::parse_cli(s))
+        .unwrap_or(Provider::Google)
 }
 
 pub(super) fn provider_to_str(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Google => "google",
-        Provider::Anthropic => "anthropic",
-    }
+    provider.db_text()
 }
 
 pub(super) fn row_to_session_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {

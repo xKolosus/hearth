@@ -4,7 +4,7 @@ use crate::state::{active_claim_overlaps, needs_attention, session_urgency};
 use chrono::{DateTime, Utc};
 use hearth_core::{
     detect_overlaps, discover_repos, fmt_bytes, fmt_duration, fmt_relative, fmt_tokens,
-    fmt_turn_secs, HearthEngine,
+    fmt_turn_secs, probe_diagnostics, HearthConfig, HearthEngine,
 };
 use serde_json::json;
 use std::io::Write;
@@ -202,6 +202,16 @@ pub(super) fn cmd_doctor(
         .as_ref()
         .filter(|p| p.is_file())
         .cloned();
+    let cfg = HearthConfig::load(&engine.paths.raw);
+    let diag = probe_diagnostics(&cfg, &engine.paths.raw);
+    let keys_dir = cfg.effective_keys_dir();
+    let key_found_files: Vec<&str> = diag
+        .key_statuses
+        .iter()
+        .filter(|k| k.found)
+        .map(|k| k.env_file.as_str())
+        .collect();
+    let key_total = diag.key_statuses.len();
 
     let repos = discover_repos(&engine.paths.raw.code_roots);
     let repo_names: Vec<String> = repos.iter().map(|r| r.name.clone()).collect();
@@ -265,6 +275,26 @@ pub(super) fn cmd_doctor(
                     "available": claude_path.is_some(),
                     "path": claude_path.as_ref().map(|p| p.display().to_string()),
                 },
+                "opencode": {
+                    "available": diag.opencode.binary_found,
+                    "path": diag.opencode.resolved_binary,
+                    "version": diag.opencode.version_line,
+                },
+            },
+            "keys": {
+                "dir": keys_dir.as_ref().map(|p| p.display().to_string()),
+                "found_count": key_found_files.len(),
+                "total_count": key_total,
+                "found_files": key_found_files,
+            },
+            "lore": {
+                "connected": diag.lore_status.is_connected(),
+                "badge": diag.lore_status.summary_badge(),
+                "binary_path": diag.lore_status.binary_path.as_ref().map(|p| p.display().to_string()),
+                "config_dir": diag.lore_status.config_dir.as_ref().map(|p| p.display().to_string()),
+                "claude_mcp_linked": diag.lore_status.claude_mcp_linked,
+                "agy_mcp_linked": diag.lore_status.agy_mcp_linked,
+                "skills_installed": diag.lore_status.skills_installed,
             },
             "repos": {
                 "roots": code_roots,
@@ -306,6 +336,48 @@ pub(super) fn cmd_doctor(
         Some(p) => writeln!(out, "  [OK]   claude binary  : {}", p.display()),
         None => writeln!(out, "  [MISS] claude binary  : not found on PATH"),
     }
+    .map_err(|e| e.to_string())?;
+    match &diag.opencode.resolved_binary {
+        Some(p) => writeln!(out, "  [OK]   opencode bin   : {p}"),
+        None => writeln!(out, "  [INFO] opencode bin   : not found on PATH"),
+    }
+    .map_err(|e| e.to_string())?;
+    let keys_dir_label = keys_dir
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "not configured".into());
+    let key_files_summary = if key_found_files.is_empty() {
+        "none".into()
+    } else {
+        key_found_files.join(", ")
+    };
+    writeln!(
+        out,
+        "  [{}] key files      : {}/{} key files found in {} ({})",
+        if key_found_files.is_empty() { "INFO" } else { "OK  " },
+        key_found_files.len(),
+        key_total,
+        keys_dir_label,
+        key_files_summary
+    )
+    .map_err(|e| e.to_string())?;
+    let lore = &diag.lore_status;
+    let mut lore_parts = vec![lore.summary_badge()];
+    if lore.claude_mcp_linked {
+        lore_parts.push("claude-mcp".into());
+    }
+    if lore.agy_mcp_linked {
+        lore_parts.push("agy-mcp".into());
+    }
+    if lore.skills_installed > 0 {
+        lore_parts.push(format!("{} skill(s)", lore.skills_installed));
+    }
+    writeln!(
+        out,
+        "  [{}] lore bridge    : {}",
+        if lore.is_connected() { "OK  " } else { "INFO" },
+        lore_parts.join(" · ")
+    )
     .map_err(|e| e.to_string())?;
     writeln!(
         out,

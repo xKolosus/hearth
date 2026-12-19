@@ -41,6 +41,10 @@ impl RelayUiState {
 
         ui.set_choice_selected(ids.set_terminal_choice, cfg.terminal.as_index());
         ui.set_field_text(ids.set_wezterm_path, &cfg.wezterm_path);
+        ui.set_field_text(
+            ids.set_keys_dir,
+            cfg.keys_dir.as_deref().unwrap_or(""),
+        );
     }
 
     pub fn read_settings_form(&self, ui: &Ui, ids: &Ids) -> HearthConfig {
@@ -86,6 +90,8 @@ impl RelayUiState {
 
         cfg.terminal = TerminalPreference::from_index(ui.choice_selected(ids.set_terminal_choice));
         cfg.wezterm_path = ui.field_text(ids.set_wezterm_path).trim().to_string();
+        let kd = ui.field_text(ids.set_keys_dir).trim().to_string();
+        cfg.keys_dir = (!kd.is_empty()).then_some(kd);
         cfg
     }
 
@@ -243,6 +249,117 @@ impl RelayUiState {
             ids.set_state_dir_label,
             &format!("State Directory: {state_dir_str}  ·  {mcp_part}"),
         );
+
+        self.refresh_api_and_lore_diagnostics(ui, ids);
+    }
+
+    /// Updates the API & OpenCode Providers card and Lore memory badge.
+    /// Strictly NEVER reads or displays any secret values from `.env` files!
+    pub fn refresh_api_and_lore_diagnostics(&self, ui: &mut Ui, ids: &Ids) {
+        let p = &self.palette;
+        let d = &self.diagnostics;
+
+        let effective_dir = self
+            .config
+            .effective_keys_dir()
+            .map(|pb| pb.display().to_string())
+            .unwrap_or_else(|| "not detected".to_string());
+        ui.set_text(
+            ids.set_keys_dir_info,
+            &format!(
+                "Resolved keys folder: {effective_dir}  ·  filenames & KEY FOUND / MISSING only"
+            ),
+        );
+
+        // OpenCode CLI health badge
+        if !self.diagnostics_loaded {
+            ui.set_text(ids.set_opencode_status_badge, "PROBING…");
+            ui.set_color(ids.set_opencode_status_badge, p.amber);
+            ui.set_fill(ids.set_opencode_status_badge, Some(p.amber_bg));
+        } else if d.opencode.binary_found {
+            ui.set_text(ids.set_opencode_status_badge, "FOUND");
+            ui.set_color(ids.set_opencode_status_badge, p.green);
+            ui.set_fill(ids.set_opencode_status_badge, Some(p.green_bg));
+        } else {
+            ui.set_text(ids.set_opencode_status_badge, "NOT FOUND");
+            ui.set_color(ids.set_opencode_status_badge, p.muted);
+            ui.set_fill(ids.set_opencode_status_badge, Some(p.idle_bg));
+        }
+        let oc_bin_txt = if !self.diagnostics_loaded {
+            format!("Binary: probing {}…", self.config.opencode.binary_path)
+        } else if let Some(bin) = &d.opencode.resolved_binary {
+            match &d.opencode.version_line {
+                Some(ver) => format!("Binary: {bin}  ·  {ver}"),
+                None => format!("Binary: {bin}"),
+            }
+        } else {
+            format!(
+                "Binary: '{}' not found on PATH",
+                self.config.opencode.binary_path
+            )
+        };
+        ui.set_text(ids.set_opencode_bin_info, &oc_bin_txt);
+
+        // Lore memory status badge
+        let lore = &d.lore_status;
+        let lore_badge = lore.summary_badge();
+        ui.set_text(ids.set_lore_status_badge, &lore_badge);
+        if lore.claude_mcp_linked || lore.agy_mcp_linked {
+            ui.set_color(ids.set_lore_status_badge, p.green);
+            ui.set_fill(ids.set_lore_status_badge, Some(p.green_bg));
+        } else if lore.binary_path.is_some() {
+            ui.set_color(ids.set_lore_status_badge, p.amber);
+            ui.set_fill(ids.set_lore_status_badge, Some(p.amber_bg));
+        } else {
+            ui.set_color(ids.set_lore_status_badge, p.muted);
+            ui.set_fill(ids.set_lore_status_badge, Some(p.idle_bg));
+        }
+        let mut lore_parts: Vec<String> = Vec::new();
+        if lore.claude_mcp_linked {
+            lore_parts.push("Claude MCP".to_string());
+        }
+        if lore.agy_mcp_linked {
+            lore_parts.push("AGY MCP".to_string());
+        }
+        if lore.skills_installed > 0 {
+            lore_parts.push(format!("{} skill(s)", lore.skills_installed));
+        }
+        let lore_detail = if lore_parts.is_empty() {
+            if let Some(bin) = &lore.binary_path {
+                format!("CLI: {} (MCP not linked)", bin.display())
+            } else {
+                "Lore CLI & MCP not detected".to_string()
+            }
+        } else {
+            format!("Linked: {}", lore_parts.join(" · "))
+        };
+        ui.set_text(ids.set_lore_detail_info, &lore_detail);
+
+        // Compact provider rows: ONLY default model, .env filename, and KEY FOUND / MISSING pill!
+        for &(prov, model_id, env_file_id, pill_id) in &ids.set_api_provider_rows {
+            let model_str = self.config.provider(prov).default_model.as_str();
+            ui.set_text(
+                model_id,
+                if model_str.is_empty() { "default" } else { model_str },
+            );
+            if let Some(ks) = d.key_statuses.iter().find(|k| k.provider == prov) {
+                ui.set_text(env_file_id, &ks.env_file);
+                if ks.found {
+                    ui.set_text(pill_id, "KEY FOUND");
+                    ui.set_color(pill_id, p.green);
+                    ui.set_fill(pill_id, Some(p.green_bg));
+                } else {
+                    ui.set_text(pill_id, "MISSING");
+                    ui.set_color(pill_id, p.muted);
+                    ui.set_fill(pill_id, Some(p.idle_bg));
+                }
+            } else {
+                ui.set_text(env_file_id, "—");
+                ui.set_text(pill_id, "MISSING");
+                ui.set_color(pill_id, p.muted);
+                ui.set_fill(pill_id, Some(p.idle_bg));
+            }
+        }
     }
 
 }

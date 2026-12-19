@@ -35,6 +35,11 @@ fn make_session(provider: Provider, id: &str, repo: &str) -> SessionRecord {
         model: match provider {
             Provider::Google => "Gemini 4 Neon".to_string(),
             Provider::Anthropic => "claude-opus-4-6".to_string(),
+            Provider::OpenCode => "big-pickle".to_string(),
+            Provider::OpenRouter => "anthropic/claude-sonnet-4".to_string(),
+            Provider::Mistral => "mistral-large-latest".to_string(),
+            Provider::Groq => "llama-3.3-70b-versatile".to_string(),
+            Provider::GoogleApi => "gemini-2.5-flash".to_string(),
         },
         title: "Test session".to_string(),
         repo: repo.to_string(),
@@ -270,11 +275,14 @@ fn provider_metadata_token_usage_and_snapshot_helpers() {
         path: None,
         google_sessions: vec![s_long.clone()],
         anthropic_sessions: vec![s_short.clone()],
+        other_sessions: Vec::new(),
         claims: Vec::new(),
         google_tokens: TokenUsage { input: 100, ..TokenUsage::default() },
         anthropic_tokens: TokenUsage { output: 250, ..TokenUsage::default() },
+        other_tokens: TokenUsage::default(),
         active_google: 0,
         active_anthropic: 0,
+        active_other: 0,
     };
     assert_eq!(rg.total_sessions(), 2);
     assert_eq!(rg.total_tokens(), 350);

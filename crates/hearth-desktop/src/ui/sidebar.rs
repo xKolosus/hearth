@@ -89,6 +89,7 @@ impl RelayUiState {
             ProviderFilter::Both => 0u8,
             ProviderFilter::Google => 1u8,
             ProviderFilter::Anthropic => 2u8,
+            ProviderFilter::Other => 3u8,
         })
         .hash(&mut h);
         self.selected_repo.hash(&mut h);
@@ -203,12 +204,22 @@ impl RelayUiState {
             let prov = s.provider;
             ui.custom(
                 top,
-                Rc::new(move |c: &mut dyn Canvas, r: Rect| match prov {
-                    Provider::Google => draw_antigravity_logo(c, r),
-                    Provider::Anthropic => draw_claude_logo(c, r),
+                Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                    draw_provider_logo(c, r, prov);
                 }),
                 Style::new().size(13.0, 13.0),
             );
+            if !prov.is_subscription() {
+                let (prov_ink, prov_soft, _) = provider_colors(prov, p);
+                ui.text(
+                    top,
+                    Label::new(prov.short_tag(), f.tab_bold, 8.0, prov_ink),
+                    Style::new()
+                        .pad(4.0, 1.0, 4.0, 1.0)
+                        .radius(2.0)
+                        .fill(prov_soft),
+                );
+            }
             let dot_color = if run.is_some() {
                 Some(p.green)
             } else {

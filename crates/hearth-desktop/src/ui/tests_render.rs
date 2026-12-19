@@ -226,6 +226,11 @@ fn all_five_vector_logos_render_non_background_pixels() {
         ("draw_google_g", Rc::new(|c, r| draw_google_g(c, r))),
         ("draw_gemini_spark", Rc::new(|c, r| draw_gemini_spark(c, r))),
         ("draw_claude_burst", Rc::new(|c, r| draw_claude_burst(c, r))),
+        ("draw_opencode_logo", Rc::new(|c, r| draw_opencode_logo(c, r))),
+        ("draw_openrouter_logo", Rc::new(|c, r| draw_openrouter_logo(c, r))),
+        ("draw_mistral_logo", Rc::new(|c, r| draw_mistral_logo(c, r))),
+        ("draw_groq_logo", Rc::new(|c, r| draw_groq_logo(c, r))),
+        ("draw_google_api_logo", Rc::new(|c, r| draw_google_api_logo(c, r))),
     ];
 
     for (name, draw_fn) in logos {
@@ -364,6 +369,20 @@ fn theme_provider_and_status_colors_all_variants() {
     assert_eq!(a_bg, p.anthropic_soft);
     assert_eq!(a_hov, p.anthropic_hover);
     assert_ne!(g_ink, a_ink);
+    assert_eq!(provider_colors(Provider::OpenCode, &p).0, p.opencode);
+    assert_eq!(provider_colors(Provider::OpenRouter, &p).0, p.openrouter);
+    assert_eq!(provider_colors(Provider::Mistral, &p).0, p.mistral);
+    assert_eq!(provider_colors(Provider::Groq, &p).0, p.groq);
+    assert_eq!(provider_colors(Provider::GoogleApi, &p).0, p.google_api);
+    let all_inks: Vec<Color> = Provider::ALL
+        .iter()
+        .map(|&pr| provider_colors(pr, &p).0)
+        .collect();
+    for i in 0..all_inks.len() {
+        for j in (i + 1)..all_inks.len() {
+            assert_ne!(all_inks[i], all_inks[j], "duplicate provider accent color");
+        }
+    }
 
     assert_eq!(status_colors(&SessionStatus::Answering, &p), (p.green, p.green_bg));
     assert_eq!(
@@ -458,6 +477,35 @@ fn settings_view_builds_and_renders_offscreen() {
             data_dir: PathBuf::from(r"C:\Users\dev\.claude\projects"),
             mcp_registered: None,
         },
+        opencode: hearth_core::ProviderHealth {
+            provider_name: "OpenCode".into(),
+            binary_found: true,
+            resolved_binary: Some(r"C:\Users\dev\.local\bin\opencode.exe".into()),
+            version_line: Some("opencode 0.5.0".into()),
+            ..hearth_core::ProviderHealth::default()
+        },
+        key_statuses: vec![
+            hearth_core::KeyFileStatus {
+                provider: Provider::OpenRouter,
+                env_file: "openrouter.env".into(),
+                path: PathBuf::from(r"D:\tools\keys\openrouter.env"),
+                found: true,
+                env_var_hint: "OPENROUTER_API_KEY".into(),
+            },
+            hearth_core::KeyFileStatus {
+                provider: Provider::Groq,
+                env_file: "groq.env".into(),
+                path: PathBuf::from(r"D:\tools\keys\groq.env"),
+                found: false,
+                env_var_hint: "GROQ_API_KEY".into(),
+            },
+        ],
+        lore_status: hearth_core::LoreStatus {
+            binary_path: Some(PathBuf::from("lore.exe")),
+            claude_mcp_linked: true,
+            skills_installed: 3,
+            ..hearth_core::LoreStatus::default()
+        },
         wezterm_found: true,
         hearth_mcp_bin: Some(PathBuf::from(r"D:\tools\hearth\bin\hearth-mcp.exe")),
         config_path: PathBuf::from(r"C:\Users\dev\.hearth\config.json"),
@@ -479,6 +527,21 @@ fn settings_view_builds_and_renders_offscreen() {
     assert_eq!(ui.nodes[ids.set_g_mcp_badge].text(), "MCP: LINKED");
     assert_eq!(ui.nodes[ids.set_a_status_badge].text(), "CONNECTED");
     assert_eq!(ui.nodes[ids.set_wezterm_badge].text(), "FOUND");
+    assert_eq!(ui.nodes[ids.set_opencode_status_badge].text(), "FOUND");
+    assert_eq!(ui.nodes[ids.set_lore_status_badge].text(), "LORE: LINKED");
+    let or_row = ids
+        .set_api_provider_rows
+        .iter()
+        .find(|(pr, _, _, _)| *pr == Provider::OpenRouter)
+        .expect("OpenRouter row");
+    assert_eq!(ui.nodes[or_row.2].text(), "openrouter.env");
+    assert_eq!(ui.nodes[or_row.3].text(), "KEY FOUND");
+    let groq_row = ids
+        .set_api_provider_rows
+        .iter()
+        .find(|(pr, _, _, _)| *pr == Provider::Groq)
+        .expect("Groq row");
+    assert_eq!(ui.nodes[groq_row.3].text(), "MISSING");
 
     let parsed = state.read_settings_form(&ui, &ids);
     assert_eq!(parsed.google.default_model, "gemini-4-neon-high");

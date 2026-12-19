@@ -78,6 +78,12 @@ pub struct ProviderConfig {
 pub struct HearthConfig {
     pub google: ProviderConfig,
     pub anthropic: ProviderConfig,
+    pub opencode: ProviderConfig,
+    pub openrouter: ProviderConfig,
+    pub mistral: ProviderConfig,
+    pub groq: ProviderConfig,
+    pub google_api: ProviderConfig,
+    pub keys_dir: Option<String>,
     pub code_roots: Vec<String>,
     pub poll_interval_secs: u64,
     pub max_sessions_per_provider: usize,
@@ -124,6 +130,46 @@ impl Default for HearthConfig {
                 default_effort: "high".to_string(),
                 skip_permissions_headless: false,
             },
+            opencode: ProviderConfig {
+                enabled: true,
+                binary_path: if cfg!(windows) {
+                    "opencode.cmd".to_string()
+                } else {
+                    "opencode".to_string()
+                },
+                default_model: "big-pickle".to_string(),
+                default_effort: String::new(),
+                skip_permissions_headless: false,
+            },
+            openrouter: ProviderConfig {
+                enabled: true,
+                binary_path: String::new(),
+                default_model: "anthropic/claude-sonnet-5.5".to_string(),
+                default_effort: String::new(),
+                skip_permissions_headless: false,
+            },
+            mistral: ProviderConfig {
+                enabled: true,
+                binary_path: String::new(),
+                default_model: "mistral-large-latest".to_string(),
+                default_effort: String::new(),
+                skip_permissions_headless: false,
+            },
+            groq: ProviderConfig {
+                enabled: true,
+                binary_path: String::new(),
+                default_model: "openai/gpt-oss-120b".to_string(),
+                default_effort: String::new(),
+                skip_permissions_headless: false,
+            },
+            google_api: ProviderConfig {
+                enabled: true,
+                binary_path: String::new(),
+                default_model: "gemini-3.5-flash-lite".to_string(),
+                default_effort: String::new(),
+                skip_permissions_headless: false,
+            },
+            keys_dir: None,
             code_roots: default_roots,
             poll_interval_secs: 3,
             max_sessions_per_provider: 80,
@@ -164,7 +210,22 @@ impl HearthConfig {
         match provider {
             Provider::Google => &self.google,
             Provider::Anthropic => &self.anthropic,
+            Provider::OpenCode => &self.opencode,
+            Provider::OpenRouter => &self.openrouter,
+            Provider::Mistral => &self.mistral,
+            Provider::Groq => &self.groq,
+            Provider::GoogleApi => &self.google_api,
         }
+    }
+
+    pub fn effective_keys_dir(&self) -> Option<PathBuf> {
+        if let Some(raw) = self.keys_dir.as_deref() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+        crate::key_store::default_keys_dir()
     }
 
     pub fn apply_to_paths(&self, base: &HearthPaths) -> HearthPaths {
@@ -206,22 +267,32 @@ pub struct ProviderHealth {
 pub struct SystemDiagnostics {
     pub google: ProviderHealth,
     pub anthropic: ProviderHealth,
+    pub opencode: ProviderHealth,
+    pub key_statuses: Vec<crate::key_store::KeyFileStatus>,
+    pub lore_status: crate::lore::LoreStatus,
     pub wezterm_found: bool,
     pub hearth_mcp_bin: Option<PathBuf>,
     pub config_path: PathBuf,
     pub config_exists: bool,
 }
 
-/// Zero-token read-only health check for both subscriptions & local tooling.
+/// Zero-token read-only health check for subscriptions, OpenCode CLI, key files & local tooling.
 pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagnostics {
     let google_bin = resolve_binary(&cfg.google.binary_path);
     let claude_bin = resolve_binary(&cfg.anthropic.binary_path);
+    let opencode_bin = resolve_binary(&cfg.opencode.binary_path)
+        .or_else(crate::opencode::resolve_opencode_binary);
 
     let google_ver = google_bin.as_deref().and_then(|b| quick_version(b, &["--version"]));
     let claude_ver = claude_bin.as_deref().and_then(|b| quick_version(b, &["--version"]));
+    let opencode_ver = opencode_bin.as_ref().and_then(|_| crate::opencode::probe_opencode_version());
     let google_mcp = google_bin
         .as_deref()
         .map(|b| check_agy_mcp_registered(b));
+
+    let keys_dir = cfg.effective_keys_dir();
+    let key_statuses = crate::key_store::scan_key_statuses(keys_dir.as_deref());
+    let lore_status = crate::lore::probe_lore_status();
 
     let hearth_mcp_bin = resolve_binary(if cfg!(windows) {
         "hearth-mcp.exe"
@@ -235,6 +306,7 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
     });
 
     let config_path = HearthConfig::config_path(paths);
+    let opencode_sessions_dir = paths.hearth_state_dir.join("sessions").join("opencode");
     SystemDiagnostics {
         google: ProviderHealth {
             provider_name: "Google (Antigravity)".to_string(),
@@ -254,6 +326,17 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
             data_dir: paths.claude_projects_dir.clone(),
             mcp_registered: None,
         },
+        opencode: ProviderHealth {
+            provider_name: "OpenCode".to_string(),
+            binary_found: opencode_bin.is_some(),
+            resolved_binary: opencode_bin,
+            version_line: opencode_ver,
+            data_dir_exists: opencode_sessions_dir.is_dir(),
+            data_dir: opencode_sessions_dir,
+            mcp_registered: None,
+        },
+        key_statuses,
+        lore_status,
         wezterm_found: Path::new(&cfg.wezterm_path).is_file(),
         hearth_mcp_bin,
         config_exists: config_path.is_file(),
@@ -294,6 +377,13 @@ pub fn launch_provider_login(provider: Provider, cfg: &HearthConfig) -> Result<(
     let bin = match provider {
         Provider::Google => cfg.google.binary_path.as_str(),
         Provider::Anthropic => cfg.anthropic.binary_path.as_str(),
+        Provider::OpenCode => cfg.opencode.binary_path.as_str(),
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => {
+            return Err(format!(
+                "{} authenticates via API key (env file or environment variable), not interactive CLI login",
+                provider.label()
+            ));
+        }
     };
     #[cfg(windows)]
     {

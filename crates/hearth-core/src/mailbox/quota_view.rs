@@ -22,6 +22,11 @@ pub fn quota_view(provider: Provider, model: &str, buckets: &[QuotaBucket]) -> Q
             claude_five_hour_used_pct: None,
             agy_five_hour_left_pct: agy_left_pct(model, buckets),
         },
+        Provider::OpenCode
+        | Provider::OpenRouter
+        | Provider::Mistral
+        | Provider::Groq
+        | Provider::GoogleApi => QuotaView::default(),
     }
 }
 

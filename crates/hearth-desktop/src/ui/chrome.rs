@@ -214,12 +214,28 @@ impl RelayUiState {
             p.anthropic,
             p.anthropic_soft,
         );
+        apply(
+            ui,
+            ids.filter_other,
+            self.provider_filter == ProviderFilter::Other,
+            p.opencode,
+            p.opencode_soft,
+        );
 
+        let has_other = self
+            .snapshot
+            .all_sessions
+            .iter()
+            .any(|s| !s.provider.is_subscription() && self.matches_session_filters(s, false));
         let show_g = matches!(self.provider_filter, ProviderFilter::Both | ProviderFilter::Google);
         let show_a = matches!(self.provider_filter, ProviderFilter::Both | ProviderFilter::Anthropic);
+        let show_o = self.provider_filter == ProviderFilter::Other
+            || (self.provider_filter == ProviderFilter::Both && has_other);
         ui.set_visible(ids.col_google, show_g);
         ui.set_visible(ids.col_anthropic, show_a);
         ui.set_visible(ids.col_divider, show_g && show_a);
+        ui.set_visible(ids.col_other, show_o);
+        ui.set_visible(ids.col_divider_other, show_o && (show_g || show_a));
     }
 
     pub fn refresh_kpis(&self, ui: &mut Ui, ids: &Ids) {

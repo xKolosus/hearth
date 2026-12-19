@@ -25,6 +25,7 @@ impl RelayUiState {
                     ProviderFilter::Both => true,
                     ProviderFilter::Google => g.provider == Provider::Google,
                     ProviderFilter::Anthropic => g.provider == Provider::Anthropic,
+                    ProviderFilter::Other => !g.provider.is_subscription(),
                 };
                 repo_ok && prov_ok
             })
@@ -152,9 +153,8 @@ impl RelayUiState {
                 let prov = g.provider;
                 ui.custom(
                     prov_pill,
-                    Rc::new(move |c: &mut dyn Canvas, r: Rect| match prov {
-                        Provider::Google => draw_gemini_spark(c, r),
-                        Provider::Anthropic => draw_claude_burst(c, r),
+                    Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                        draw_provider_logo(c, r, prov);
                     }),
                     Style::new().size(12.0, 12.0),
                 );

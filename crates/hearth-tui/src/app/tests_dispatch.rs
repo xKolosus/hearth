@@ -177,6 +177,27 @@ fn parse_composer_slash_handles_all_commands_and_normal_text() {
         })
     );
     assert_eq!(
+        parse_composer_slash("/new oc Refactor parser"),
+        Some(SlashCmd::New {
+            provider: Provider::OpenCode,
+            prompt: "Refactor parser".into(),
+        })
+    );
+    assert_eq!(
+        parse_composer_slash("/new openrouter Summarize diff"),
+        Some(SlashCmd::New {
+            provider: Provider::OpenRouter,
+            prompt: "Summarize diff".into(),
+        })
+    );
+    assert_eq!(
+        parse_composer_slash("/new aistudio Draft tests"),
+        Some(SlashCmd::New {
+            provider: Provider::GoogleApi,
+            prompt: "Draft tests".into(),
+        })
+    );
+    assert_eq!(
         parse_composer_slash("/claim crates/world wind sway shader"),
         Some(SlashCmd::Claim {
             area: "crates/world".into(),

@@ -4,7 +4,7 @@ mod panels;
 mod tests;
 
 use crate::state::TuiState;
-use hearth_core::fmt_tokens;
+use hearth_core::{fmt_tokens, Provider};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -20,6 +20,18 @@ const RUBY: Color = Color::Rgb(240, 101, 101);
 const MUTED: Color = Color::Rgb(128, 138, 155);
 const BORDER: Color = Color::Rgb(46, 54, 70);
 const INK: Color = Color::Rgb(240, 243, 248);
+
+pub(super) fn provider_color(provider: Provider) -> Color {
+    match provider {
+        Provider::Anthropic => EMBER,
+        Provider::Google => ARCANE,
+        Provider::OpenCode => EMERALD,
+        Provider::OpenRouter => Color::Rgb(168, 130, 255),
+        Provider::Mistral => GOLD,
+        Provider::Groq => CYAN,
+        Provider::GoogleApi => Color::Rgb(110, 190, 255),
+    }
+}
 
 pub fn draw(f: &mut Frame, st: &TuiState) {
     let root = Layout::default()

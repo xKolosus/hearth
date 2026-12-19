@@ -451,6 +451,7 @@ impl HearthEngine {
             match s.provider {
                 Provider::Anthropic => anth_tok.add(s.tokens),
                 Provider::Google => goog_tok.add(s.tokens),
+                _ => {}
             }
         }
 

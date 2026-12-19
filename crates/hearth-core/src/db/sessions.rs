@@ -409,11 +409,14 @@ impl HearthDb {
                         path: path_opt.map(PathBuf::from),
                         google_sessions: Vec::new(),
                         anthropic_sessions: Vec::new(),
+                        other_sessions: Vec::new(),
                         claims: Vec::new(),
                         google_tokens: TokenUsage::default(),
                         anthropic_tokens: TokenUsage::default(),
+                        other_tokens: TokenUsage::default(),
                         active_google: 0,
                         active_anthropic: 0,
+                        active_other: 0,
                     },
                 );
             }
@@ -425,11 +428,14 @@ impl HearthDb {
                 path: s.cwd.clone(),
                 google_sessions: Vec::new(),
                 anthropic_sessions: Vec::new(),
+                other_sessions: Vec::new(),
                 claims: Vec::new(),
                 google_tokens: TokenUsage::default(),
                 anthropic_tokens: TokenUsage::default(),
+                other_tokens: TokenUsage::default(),
                 active_google: 0,
                 active_anthropic: 0,
+                active_other: 0,
             });
             match s.provider {
                 Provider::Google => {
@@ -445,6 +451,17 @@ impl HearthDb {
                     }
                     entry.anthropic_tokens.add(s.tokens);
                     entry.anthropic_sessions.push(s.clone());
+                }
+                Provider::OpenCode
+                | Provider::OpenRouter
+                | Provider::Mistral
+                | Provider::Groq
+                | Provider::GoogleApi => {
+                    if s.status.is_active() {
+                        entry.active_other += 1;
+                    }
+                    entry.other_tokens.add(s.tokens);
+                    entry.other_sessions.push(s.clone());
                 }
             }
         }
@@ -463,8 +480,8 @@ impl HearthDb {
 
         let mut repos: Vec<RepoGroup> = by_repo.into_values().collect();
         repos.sort_by(|a, b| {
-            (b.active_google + b.active_anthropic)
-                .cmp(&(a.active_google + a.active_anthropic))
+            b.active_count()
+                .cmp(&a.active_count())
                 .then_with(|| b.total_sessions().cmp(&a.total_sessions()))
                 .then_with(|| a.name.cmp(&b.name))
         });

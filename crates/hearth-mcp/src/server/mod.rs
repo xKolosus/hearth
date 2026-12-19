@@ -223,13 +223,12 @@ pub(crate) fn opt_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Opt
 }
 
 fn parse_provider(raw: &str) -> Result<Provider, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "google" | "agy" | "antigravity" => Ok(Provider::Google),
-        "anthropic" | "claude" => Ok(Provider::Anthropic),
-        other => Err(format!(
-            "Invalid provider '{other}': expected 'google' or 'anthropic'."
-        )),
-    }
+    let trimmed = raw.trim();
+    Provider::parse_cli(trimmed).ok_or_else(|| {
+        format!(
+            "Invalid provider '{trimmed}': expected one of google (agy), anthropic (claude), opencode (oc), openrouter (or), mistral, groq, google-api (aistudio)."
+        )
+    })
 }
 
 pub(crate) fn opt_provider(args: &Map<String, Value>, key: &str) -> Result<Option<Provider>, String> {

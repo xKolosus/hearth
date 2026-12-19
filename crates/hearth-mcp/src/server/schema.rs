@@ -5,7 +5,7 @@ pub(super) fn tool_definitions() -> Value {
         "tools": [
             {
                 "name": "hearth_status",
-                "description": "Live summary of Google (agy) and Anthropic (claude) sessions, timings, quota, claims/overlaps, and build lock.",
+                "description": "Live summary of Google (agy), Anthropic (claude), OpenCode, and API provider sessions, timings, quota, claims/overlaps, and build lock.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -22,7 +22,7 @@ pub(super) fn tool_definitions() -> Value {
                     "properties": {
                         "repo": { "type": "string" },
                         "area": { "type": "string", "description": "Path prefix or '*'." },
-                        "provider": { "type": "string", "enum": ["google", "anthropic"] },
+                        "provider": { "type": "string", "enum": ["google", "anthropic", "opencode", "openrouter", "mistral", "groq", "google-api"], "description": "Provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
                         "purpose": { "type": "string" },
                         "session_id": { "type": "string" }
                     }
@@ -67,7 +67,7 @@ pub(super) fn tool_definitions() -> Value {
                         "repo": { "type": "string" },
                         "command": { "type": "string" },
                         "holder": { "type": "string" },
-                        "provider": { "type": "string", "enum": ["google", "anthropic"] },
+                        "provider": { "type": "string", "enum": ["google", "anthropic", "opencode", "openrouter", "mistral", "groq", "google-api"], "description": "Provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
                         "pid": { "type": "integer", "description": "Caller PID, or 0 for advisory lock (default 0)." }
                     }
                 }
@@ -82,7 +82,7 @@ pub(super) fn tool_definitions() -> Value {
             },
             {
                 "name": "hearth_handoff_context",
-                "description": "Build a structured handoff prompt from a Google or Anthropic session including last output and PNG paths.",
+                "description": "Build a structured handoff prompt from a session (any provider) including last output and PNG paths.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["session_id", "instruction"],

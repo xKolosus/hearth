@@ -8,13 +8,34 @@ use std::path::PathBuf;
 pub enum Provider {
     Google,
     Anthropic,
+    OpenCode,
+    OpenRouter,
+    Mistral,
+    Groq,
+    #[serde(rename = "google_api")]
+    GoogleApi,
 }
 
 impl Provider {
+    pub const ALL: &'static [Provider] = &[
+        Provider::Google,
+        Provider::Anthropic,
+        Provider::OpenCode,
+        Provider::OpenRouter,
+        Provider::Mistral,
+        Provider::Groq,
+        Provider::GoogleApi,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Provider::Google => "Google (Antigravity)",
             Provider::Anthropic => "Anthropic (Claude)",
+            Provider::OpenCode => "OpenCode",
+            Provider::OpenRouter => "OpenRouter",
+            Provider::Mistral => "Mistral",
+            Provider::Groq => "Groq",
+            Provider::GoogleApi => "Google AI Studio",
         }
     }
 
@@ -26,6 +47,11 @@ impl Provider {
         match self {
             Provider::Google => "GOOGLE",
             Provider::Anthropic => "ANTHROPIC",
+            Provider::OpenCode => "OPENCODE",
+            Provider::OpenRouter => "OPENROUTER",
+            Provider::Mistral => "MISTRAL",
+            Provider::Groq => "GROQ",
+            Provider::GoogleApi => "GEMINI API",
         }
     }
 
@@ -33,6 +59,11 @@ impl Provider {
         match self {
             Provider::Google => "AGY",
             Provider::Anthropic => "CLAUDE",
+            Provider::OpenCode => "OC",
+            Provider::OpenRouter => "OR",
+            Provider::Mistral => "MISTRAL",
+            Provider::Groq => "GROQ",
+            Provider::GoogleApi => "AI STUDIO",
         }
     }
 
@@ -40,6 +71,11 @@ impl Provider {
         match self {
             Provider::Google => "agy",
             Provider::Anthropic => "claude",
+            Provider::OpenCode => "opencode",
+            Provider::OpenRouter => "openrouter",
+            Provider::Mistral => "mistral",
+            Provider::Groq => "groq",
+            Provider::GoogleApi => "google-api",
         }
     }
 
@@ -47,6 +83,11 @@ impl Provider {
         match self {
             Provider::Google => "Google (agy)",
             Provider::Anthropic => "Anthropic (Claude)",
+            Provider::OpenCode => "OpenCode (CLI)",
+            Provider::OpenRouter => "OpenRouter (API)",
+            Provider::Mistral => "Mistral (API)",
+            Provider::Groq => "Groq (API)",
+            Provider::GoogleApi => "Google AI Studio (API)",
         }
     }
 
@@ -55,18 +96,46 @@ impl Provider {
         match self {
             Provider::Google => "google",
             Provider::Anthropic => "anthropic",
+            Provider::OpenCode => "opencode",
+            Provider::OpenRouter => "openrouter",
+            Provider::Mistral => "mistral",
+            Provider::Groq => "groq",
+            Provider::GoogleApi => "google_api",
         }
     }
 
     /// The inverse of [`Provider::db_text`]; `None` for anything else.
     pub fn from_db_text(s: &str) -> Option<Provider> {
-        [Provider::Google, Provider::Anthropic].into_iter().find(|p| p.db_text() == s)
+        Self::ALL.iter().copied().find(|p| p.db_text() == s)
+    }
+
+    /// Case-insensitive parser accepting db_text, cli_name, and common aliases.
+    pub fn parse_cli(s: &str) -> Option<Provider> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "google" | "agy" | "antigravity" => Some(Provider::Google),
+            "anthropic" | "claude" => Some(Provider::Anthropic),
+            "opencode" | "oc" => Some(Provider::OpenCode),
+            "openrouter" | "or" => Some(Provider::OpenRouter),
+            "mistral" => Some(Provider::Mistral),
+            "groq" => Some(Provider::Groq),
+            "google-api" | "google_api" | "gemini-api" | "aistudio" => Some(Provider::GoogleApi),
+            _ => None,
+        }
+    }
+
+    pub fn is_subscription(self) -> bool {
+        matches!(self, Provider::Google | Provider::Anthropic)
+    }
+
+    pub fn is_api_key(self) -> bool {
+        !self.is_subscription()
     }
 
     pub fn other(self) -> Provider {
         match self {
             Provider::Google => Provider::Anthropic,
             Provider::Anthropic => Provider::Google,
+            _ => Provider::Anthropic,
         }
     }
 }
@@ -457,20 +526,38 @@ pub struct RepoGroup {
     pub path: Option<PathBuf>,
     pub google_sessions: Vec<SessionRecord>,
     pub anthropic_sessions: Vec<SessionRecord>,
+    #[serde(default)]
+    pub other_sessions: Vec<SessionRecord>,
     pub claims: Vec<Claim>,
     pub google_tokens: TokenUsage,
     pub anthropic_tokens: TokenUsage,
+    #[serde(default)]
+    pub other_tokens: TokenUsage,
     pub active_google: usize,
     pub active_anthropic: usize,
+    #[serde(default)]
+    pub active_other: usize,
 }
 
 impl RepoGroup {
+    pub fn all_sessions(&self) -> Vec<&SessionRecord> {
+        self.google_sessions
+            .iter()
+            .chain(self.anthropic_sessions.iter())
+            .chain(self.other_sessions.iter())
+            .collect()
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.active_google + self.active_anthropic + self.active_other
+    }
+
     pub fn total_sessions(&self) -> usize {
-        self.google_sessions.len() + self.anthropic_sessions.len()
+        self.google_sessions.len() + self.anthropic_sessions.len() + self.other_sessions.len()
     }
 
     pub fn total_tokens(&self) -> u64 {
-        self.google_tokens.total() + self.anthropic_tokens.total()
+        self.google_tokens.total() + self.anthropic_tokens.total() + self.other_tokens.total()
     }
 }
 

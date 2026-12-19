@@ -23,12 +23,15 @@ pub mod engine;
 pub mod gallery;
 pub mod git;
 pub mod history;
+pub mod key_store;
 pub mod keymap;
 pub mod ledger;
 pub mod lore;
 pub mod mailbox;
 pub mod model;
 pub mod model_catalog;
+pub mod openai_compat;
+pub mod opencode;
 pub mod os;
 pub mod paths;
 pub mod providers;
@@ -60,7 +63,10 @@ pub mod application {
 
 /// Infrastructure & provider adapters (CLI parsers, ACP JSON-RPC, SQLite, daemon IPC, Git, OS).
 pub mod adapters {
-    pub use crate::{acp, agy, claude, config, db, git, lore, os, paths, repo, runner, serve, stderr_tail};
+    pub use crate::{
+        acp, agy, claude, config, db, git, key_store, lore, openai_compat, opencode, os, paths,
+        repo, runner, serve, stderr_tail,
+    };
 }
 
 pub use agy::{fetch_agy_usage, parse_agy_usage_json, scan_agy_sessions};
@@ -78,11 +84,13 @@ pub use engine::{
 };
 pub use gallery::collect_gallery;
 pub use history::{read_history_after, read_history_before, HistoryMessage, HistoryPage};
+pub use key_store::{scan_key_statuses, KeyFileStatus};
 pub use ledger::{areas_overlap, detect_overlaps, Ledger};
 pub use lore::{lore_handoff_hint, probe_lore_status, LoreStatus};
 pub use mailbox::{AgentMessage, MailError, NeedsAction, NewMessage};
 pub use model::*;
 pub use model_catalog::{builtin_models, fetch_agy_models, parse_agy_models, Effort, ModelOption};
+pub use openai_compat::preset_for;
 pub use paths::HearthPaths;
 pub use quota_policy::{is_estimated_bucket, summarize_provider_quota, ProviderQuotaSummary};
 pub use repo::{discover_repos, resolve_repo_name, KnownRepo};

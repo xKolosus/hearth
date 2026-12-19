@@ -10,8 +10,10 @@ impl RelayUiState {
 
         let prev_g = get_list_scroll(ui, ids.list_google);
         let prev_a = get_list_scroll(ui, ids.list_anthropic);
+        let prev_o = get_list_scroll(ui, ids.list_other);
         ui.clear(ids.list_google);
         ui.clear(ids.list_anthropic);
+        ui.clear(ids.list_other);
         ids.session_cards.clear();
 
         let google_sessions: Vec<&SessionRecord> = self
@@ -26,9 +28,16 @@ impl RelayUiState {
             .iter()
             .filter(|s| s.provider == Provider::Anthropic && self.matches_session_filters(s, false))
             .collect();
+        let other_sessions: Vec<&SessionRecord> = self
+            .snapshot
+            .all_sessions
+            .iter()
+            .filter(|s| !s.provider.is_subscription() && self.matches_session_filters(s, false))
+            .collect();
 
         let g_active = google_sessions.iter().filter(|s| s.status.is_active()).count();
         let a_active = anthropic_sessions.iter().filter(|s| s.status.is_active()).count();
+        let o_active = other_sessions.iter().filter(|s| s.status.is_active()).count();
         let g_hidden_subs = if self.show_subagents {
             0
         } else {
@@ -55,6 +64,19 @@ impl RelayUiState {
                 })
                 .count()
         };
+        let o_hidden_subs = if self.show_subagents {
+            0
+        } else {
+            self.snapshot
+                .all_sessions
+                .iter()
+                .filter(|s| {
+                    !s.provider.is_subscription()
+                        && s.is_subagent
+                        && self.matches_session_filters_inner(s, false, false)
+                })
+                .count()
+        };
         let g_hdr = if g_hidden_subs > 0 {
             format!("{g_active} active / {} (+{g_hidden_subs} sub)", google_sessions.len())
         } else {
@@ -65,8 +87,24 @@ impl RelayUiState {
         } else {
             format!("{a_active} active / {} total", anthropic_sessions.len())
         };
+        let o_hdr = if o_hidden_subs > 0 {
+            format!("{o_active} active / {} (+{o_hidden_subs} sub)", other_sessions.len())
+        } else {
+            format!("{o_active} active / {} total", other_sessions.len())
+        };
         ui.set_text(ids.col_google_count, &g_hdr);
         ui.set_text(ids.col_anthropic_count, &a_hdr);
+        ui.set_text(ids.col_other_count, &o_hdr);
+
+        let show_g = matches!(self.provider_filter, ProviderFilter::Both | ProviderFilter::Google);
+        let show_a = matches!(self.provider_filter, ProviderFilter::Both | ProviderFilter::Anthropic);
+        let show_o = self.provider_filter == ProviderFilter::Other
+            || (self.provider_filter == ProviderFilter::Both && !other_sessions.is_empty());
+        ui.set_visible(ids.col_google, show_g);
+        ui.set_visible(ids.col_anthropic, show_a);
+        ui.set_visible(ids.col_divider, show_g && show_a);
+        ui.set_visible(ids.col_other, show_o);
+        ui.set_visible(ids.col_divider_other, show_o && (show_g || show_a));
 
         let build_col = |ui: &mut Ui,
                          list_id: Id,
@@ -148,12 +186,22 @@ impl RelayUiState {
                 let prov = s.provider;
                 ui.custom(
                     r1,
-                    Rc::new(move |c: &mut dyn Canvas, r: Rect| match prov {
-                        Provider::Google => draw_antigravity_logo(c, r),
-                        Provider::Anthropic => draw_claude_logo(c, r),
+                    Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                        draw_provider_logo(c, r, prov);
                     }),
                     Style::new().size(14.0, 14.0),
                 );
+                if !prov.is_subscription() {
+                    let (_, prov_soft, _) = provider_colors(prov, p);
+                    ui.text(
+                        r1,
+                        Label::new(prov.short_tag(), f.tab_bold, 9.0, prov_accent),
+                        Style::new()
+                            .pad(5.0, 1.5, 5.0, 1.5)
+                            .radius(RADII.badge)
+                            .fill(prov_soft),
+                    );
+                }
                 let title = s.display_title();
                 ui.text(
                     r1,
@@ -280,8 +328,10 @@ impl RelayUiState {
 
         build_col(ui, ids.list_google, &google_sessions, &mut ids.session_cards);
         build_col(ui, ids.list_anthropic, &anthropic_sessions, &mut ids.session_cards);
+        build_col(ui, ids.list_other, &other_sessions, &mut ids.session_cards);
         set_list_scroll(ui, ids.list_google, prev_g);
         set_list_scroll(ui, ids.list_anthropic, prev_a);
+        set_list_scroll(ui, ids.list_other, prev_o);
     }
 
 }

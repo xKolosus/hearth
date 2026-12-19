@@ -43,11 +43,7 @@ pub(super) fn parse_composer_slash(input: &str) -> Option<SlashCmd> {
         }),
         "/new" => {
             let (prov_raw, prompt_raw) = rest.split_once(char::is_whitespace)?;
-            let provider = match prov_raw.to_ascii_lowercase().as_str() {
-                "google" | "agy" => Provider::Google,
-                "claude" | "anthropic" => Provider::Anthropic,
-                _ => return None,
-            };
+            let provider = Provider::parse_cli(prov_raw)?;
             let prompt = prompt_raw.trim();
             if prompt.is_empty() {
                 return None;
@@ -486,7 +482,7 @@ pub(super) fn dispatch_send(
                 st.status_line = "Help & Command Palette — [Esc] or [?] to close".into();
             }
             None => {
-                st.status_line = "Unknown slash cmd. Try /handoff, /new <google|claude> <prompt>, /claim <area> <purpose>, /unlock, /usage, /help".into();
+                st.status_line = "Unknown slash cmd. Try /handoff, /new <provider> <prompt>, /claim <area> <purpose>, /unlock, /usage, /help".into();
             }
         }
         return;

@@ -39,6 +39,7 @@ pub(super) struct ShellPart {
     pub filter_both: Id,
     pub filter_google: Id,
     pub filter_anthropic: Id,
+    pub filter_other: Id,
     pub btn_group_repo: Id,
     pub btn_group_inbox: Id,
     pub sidebar_repos_count: Id,
@@ -355,9 +356,10 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
                 .radius(5.0),
         )
     };
-    let filter_both = make_filter(ui, "All", 0.85);
+    let filter_both = make_filter(ui, "All", 0.72);
     let filter_google = make_filter(ui, "Gemini", 1.0);
-    let filter_anthropic = make_filter(ui, "Claude", 1.15);
+    let filter_anthropic = make_filter(ui, "Claude", 1.05);
+    let filter_other = make_filter(ui, "API", 0.72);
 
     let toggle_row = ui.row(
         side_top,
@@ -685,6 +687,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         filter_both,
         filter_google,
         filter_anthropic,
+        filter_other,
         btn_group_repo,
         btn_group_inbox,
         sidebar_repos_count,

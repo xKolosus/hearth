@@ -43,6 +43,7 @@ impl HearthApp {
                 .google_sessions
                 .iter_mut()
                 .chain(repo.anthropic_sessions.iter_mut())
+                .chain(repo.other_sessions.iter_mut())
             {
                 if s.id == sid {
                     s.custom_title = custom.clone();

@@ -46,6 +46,11 @@ pub(crate) fn walk_all(
     let known_repos = discover_repos(&paths.code_roots);
     let mut all_sessions: Vec<SessionRecord> = scan_agy_sessions(&paths.agy_brain_dir, &known_repos, now);
     all_sessions.extend(scan_claude_sessions(&paths.claude_projects_dir, &known_repos, now));
+    all_sessions.extend(crate::openai_compat::scan_hearth_native_sessions(
+        &paths.hearth_state_dir,
+        &known_repos,
+        now,
+    ));
     let snap = assemble(paths, db, &known_repos, all_sessions, GallerySource::Collect, now);
     (snap, known_repos)
 }
@@ -136,11 +141,14 @@ pub(crate) fn assemble(
                 path: Some(r.path.clone()),
                 google_sessions: Vec::new(),
                 anthropic_sessions: Vec::new(),
+                other_sessions: Vec::new(),
                 claims: Vec::new(),
                 google_tokens: TokenUsage::default(),
                 anthropic_tokens: TokenUsage::default(),
+                other_tokens: TokenUsage::default(),
                 active_google: 0,
                 active_anthropic: 0,
+                active_other: 0,
             },
         );
     }
@@ -151,11 +159,14 @@ pub(crate) fn assemble(
             path: s.cwd.clone(),
             google_sessions: Vec::new(),
             anthropic_sessions: Vec::new(),
+            other_sessions: Vec::new(),
             claims: Vec::new(),
             google_tokens: TokenUsage::default(),
             anthropic_tokens: TokenUsage::default(),
+            other_tokens: TokenUsage::default(),
             active_google: 0,
             active_anthropic: 0,
+            active_other: 0,
         });
         match s.provider {
             Provider::Google => {
@@ -172,6 +183,17 @@ pub(crate) fn assemble(
                 entry.anthropic_tokens.add(s.tokens);
                 entry.anthropic_sessions.push(s.clone());
             }
+            Provider::OpenCode
+            | Provider::OpenRouter
+            | Provider::Mistral
+            | Provider::Groq
+            | Provider::GoogleApi => {
+                if s.status.is_active() {
+                    entry.active_other += 1;
+                }
+                entry.other_tokens.add(s.tokens);
+                entry.other_sessions.push(s.clone());
+            }
         }
     }
 
@@ -184,8 +206,8 @@ pub(crate) fn assemble(
     let mut repos: Vec<RepoGroup> = by_repo.into_values().collect();
     // Sort repos with active work first, then by session count, then alphabetically
     repos.sort_by(|a, b| {
-        (b.active_google + b.active_anthropic)
-            .cmp(&(a.active_google + a.active_anthropic))
+        b.active_count()
+            .cmp(&a.active_count())
             .then_with(|| b.total_sessions().cmp(&a.total_sessions()))
             .then_with(|| a.name.cmp(&b.name))
     });

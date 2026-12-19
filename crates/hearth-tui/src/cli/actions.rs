@@ -6,9 +6,10 @@ use hearth_core::git::{
     branch_pr, cleanup_worktree, create_worktree, is_worktree_dirty, list_worktrees,
     prune_repo_worktrees, WorktreeSlug,
 };
+use hearth_core::config::resolve_binary;
 use hearth_core::{
-    discover_repos, fmt_relative, fmt_tokens, HandoffRequest, HearthDb, HearthEngine, Provider,
-    SendRequest, TrackedWorktree, WorktreeStatus, SUITE_NAME,
+    discover_repos, fmt_relative, fmt_tokens, HandoffRequest, HearthConfig, HearthDb, HearthEngine,
+    Provider, SendRequest, TrackedWorktree, WorktreeStatus, SUITE_NAME,
 };
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -106,6 +107,22 @@ pub(super) fn cmd_open(engine: &HearthEngine, prefix: &str) -> Result<(), String
             let mut c = Command::new(bin);
             c.arg("--resume").arg(&s.id);
             c
+        }
+        Provider::OpenCode => {
+            let cfg = HearthConfig::load(&engine.paths.raw);
+            let spec = &cfg.provider(Provider::OpenCode).binary_path;
+            let bin = resolve_binary(spec).ok_or("opencode binary not found")?;
+            let mut c = Command::new(bin);
+            c.arg("-s").arg(&s.id);
+            c
+        }
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => {
+            return Err(format!(
+                "{} sessions are direct API threads with no native CLI to open. Continue with: hearth send -p {} -r {} <prompt>",
+                s.provider.label(),
+                s.provider.cli_name(),
+                s.id
+            ));
         }
     };
     if let Some(dir) = s.repo_root.as_deref().or(s.cwd.as_deref()) {
