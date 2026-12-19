@@ -5,8 +5,10 @@
 //! renewed from here. Pure: the clock is passed in.
 
 use chrono::{DateTime, Utc};
-use hearth_core::anvil::keep_limit;
-use std::collections::BTreeMap;
+use hearth_core::anvil::{keep_limit, SlotState};
+use std::collections::{BTreeMap, VecDeque};
+
+const MAX_RELEASED: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hold {
@@ -20,11 +22,17 @@ pub struct Hold {
 #[derive(Debug, Default)]
 pub struct HeldSlots {
     holds: BTreeMap<u64, Hold>,
+    released: BTreeMap<u64, SlotState>,
+    released_order: VecDeque<u64>,
 }
 
 impl HeldSlots {
     pub const fn new() -> Self {
-        HeldSlots { holds: BTreeMap::new() }
+        HeldSlots {
+            holds: BTreeMap::new(),
+            released: BTreeMap::new(),
+            released_order: VecDeque::new(),
+        }
     }
 
     /// A slot serve just granted or queued for this agent.
@@ -44,6 +52,24 @@ impl HeldSlots {
     /// Removes `id` for release, with the secret serve wants; `None` if this server does not hold it.
     pub fn release(&mut self, id: u64) -> Option<Hold> {
         self.holds.remove(&id)
+    }
+
+    /// Remembers a slot this server released so a duplicate release gets an idempotent reply.
+    pub fn record_released(&mut self, id: u64, state: SlotState) {
+        if self.released.insert(id, state).is_some() {
+            self.released_order.retain(|&existing| existing != id);
+        }
+        self.released_order.push_back(id);
+        while self.released_order.len() > MAX_RELEASED {
+            if let Some(oldest) = self.released_order.pop_front() {
+                self.released.remove(&oldest);
+            }
+        }
+    }
+
+    /// Final state of a slot recently released by this server, if still remembered.
+    pub fn was_released(&self, id: u64) -> Option<SlotState> {
+        self.released.get(&id).copied()
     }
 
     /// Forgets a slot serve no longer knows as live.
@@ -91,5 +117,26 @@ mod tests {
         assert_eq!(held.release(8), None, "another agent's slot");
         assert_eq!(held.release(7).map(|h| h.secret), Some("s7".to_string()));
         assert_eq!(held.release(7), None, "released once");
+    }
+
+    #[test]
+    fn released_slots_are_remembered_in_a_bounded_ring() {
+        let mut held = HeldSlots::new();
+        for id in 1..=64 {
+            held.record_released(id, SlotState::Done);
+        }
+        assert_eq!(held.was_released(1), Some(SlotState::Done));
+        assert_eq!(held.was_released(64), Some(SlotState::Done));
+
+        // Recording an existing id refreshes it without evicting id 1 prematurely.
+        held.record_released(2, SlotState::Cancelled);
+        assert_eq!(held.was_released(1), Some(SlotState::Done));
+        assert_eq!(held.was_released(2), Some(SlotState::Cancelled));
+
+        // Adding a 65th id evicts the oldest (id 1), keeping id 2.
+        held.record_released(65, SlotState::Done);
+        assert_eq!(held.was_released(1), None);
+        assert_eq!(held.was_released(2), Some(SlotState::Cancelled));
+        assert_eq!(held.was_released(65), Some(SlotState::Done));
     }
 }

@@ -3,6 +3,94 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 use std::path::Path;
 
+fn parse_reset_time(r: &Value) -> Option<DateTime<Utc>> {
+    r.as_str()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+        .or_else(|| {
+            r.as_i64().and_then(|n| {
+                let secs = if n > 1_000_000_000_000 { n / 1000 } else { n };
+                DateTime::from_timestamp(secs, 0)
+            })
+        })
+}
+
+/// Extract Claude Code `rate_limits` (`five_hour` / `seven_day`) from raw `statusLine` stdin JSON
+/// into a normalized snapshot containing `captured_at`. Returns `None` if stdin is invalid JSON or
+/// lacks any numeric `used_percentage` bucket.
+pub fn extract_claude_rate_limits(raw_stdin: &[u8], now: DateTime<Utc>) -> Option<Value> {
+    let v: Value = serde_json::from_slice(raw_stdin).ok()?;
+    let root = v
+        .get("rate_limits")
+        .filter(|x| {
+            x.is_object() && (x.get("five_hour").is_some() || x.get("seven_day").is_some())
+        })
+        .unwrap_or(&v);
+
+    let mut out = serde_json::Map::new();
+    let mut found = false;
+    for key in ["five_hour", "seven_day"] {
+        if let Some(obj) = root.get(key).and_then(Value::as_object) {
+            if let Some(used_pct) = obj
+                .get("used_percentage")
+                .and_then(Value::as_f64)
+                .filter(|pct| pct.is_finite())
+            {
+                if let Some(num) = serde_json::Number::from_f64(used_pct) {
+                    let mut window = serde_json::Map::new();
+                    window.insert("used_percentage".to_string(), Value::Number(num));
+                    if let Some(resets_at) = obj.get("resets_at").filter(|r| !r.is_null()) {
+                        window.insert("resets_at".to_string(), resets_at.clone());
+                    }
+                    out.insert(key.to_string(), Value::Object(window));
+                    found = true;
+                }
+            }
+        }
+    }
+
+    if !found {
+        return None;
+    }
+
+    out.insert("captured_at".to_string(), Value::String(now.to_rfc3339()));
+    Some(Value::Object(out))
+}
+
+/// Extract and atomically persist `<hearth_state_dir>/claude-quota.json` from raw Claude Code
+/// `statusLine` stdin JSON. Returns `Ok(false)` without touching any existing file if the payload
+/// contains no `rate_limits`.
+pub fn write_claude_quota_snapshot(
+    hearth_state_dir: &Path,
+    raw_stdin: &[u8],
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    let Some(snapshot) = extract_claude_rate_limits(raw_stdin, now) else {
+        return Ok(false);
+    };
+
+    std::fs::create_dir_all(hearth_state_dir)
+        .map_err(|e| format!("create hearth state dir: {e}"))?;
+    let bytes = serde_json::to_vec(&snapshot)
+        .map_err(|e| format!("serialize claude quota snapshot: {e}"))?;
+
+    let dest = hearth_state_dir.join("claude-quota.json");
+    let tmp = hearth_state_dir.join(format!("claude-quota.json.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("write temp quota snapshot: {e}"))?;
+
+    if let Err(first_err) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_file(&dest);
+        if let Err(second_err) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!(
+                "replace claude quota snapshot failed ({first_err}; retry: {second_err})"
+            ));
+        }
+    }
+
+    Ok(true)
+}
+
 /// Build Anthropic Claude usage buckets (`5h` & `weekly`) matching Antigravity's `QuotaBucket`
 /// model. Uses an optional `<hearth_state_dir>/claude-quota.json` snapshot when present and fresh,
 /// otherwise computes accurate local rolling 5-hour and 7-day activity/token telemetry from the
@@ -16,6 +104,8 @@ pub fn compute_claude_usage_buckets(
     let quota_file = hearth_state_dir.join("claude-quota.json");
     if let Ok(raw) = std::fs::read_to_string(&quota_file) {
         if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            let has_captured_at = v.get("captured_at").and_then(parse_reset_time).is_some();
+            let expire_cutoff = now - Duration::minutes(5);
             let mut exact = Vec::new();
             for (key, id, name, window) in [
                 ("five_hour", "claude-5h", "Claude 5-Hour Limit Remaining", "5h"),
@@ -23,18 +113,19 @@ pub fn compute_claude_usage_buckets(
             ] {
                 if let Some(obj) = v.get(key) {
                     if let Some(used_pct) = obj.get("used_percentage").and_then(|x| x.as_f64()) {
+                        let reset_time = obj.get("resets_at").and_then(parse_reset_time);
+                        if key == "five_hour" && has_captured_at {
+                            if let Some(rt) = reset_time {
+                                let has_newer_activity = sessions.iter().any(|s| {
+                                    s.provider == Provider::Anthropic
+                                        && s.updated_at.is_some_and(|ts| ts > rt)
+                                });
+                                if rt < expire_cutoff && has_newer_activity {
+                                    continue;
+                                }
+                            }
+                        }
                         let rem = ((100.0 - used_pct) / 100.0).clamp(0.0, 1.0);
-                        let reset_time = obj.get("resets_at").and_then(|r| {
-                            r.as_str()
-                                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                                .map(|dt| dt.with_timezone(&Utc))
-                                .or_else(|| {
-                                    r.as_i64().and_then(|n| {
-                                        let secs = if n > 1_000_000_000_000 { n / 1000 } else { n };
-                                        DateTime::from_timestamp(secs, 0)
-                                    })
-                                })
-                        });
                         exact.push(QuotaBucket {
                             provider: Provider::Anthropic,
                             group: "Claude Models".to_string(),

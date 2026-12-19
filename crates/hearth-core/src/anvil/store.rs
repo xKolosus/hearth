@@ -95,6 +95,16 @@ impl HearthDb {
             .map_err(|e| format!("save anvil slot {}: {e}", s.id))
     }
 
+    /// One slot by id, live or finished.
+    pub fn load_anvil_slot(&self, id: SlotId) -> Result<Option<Slot>, String> {
+        let sql = format!("SELECT {SLOT_COLUMNS} FROM anvil_slots WHERE id = ?1");
+        self.conn
+            .query_row(&sql, params![id as i64], row_to_slot)
+            .optional()
+            .map_err(|e| format!("load anvil slot {id}: {e}"))
+            .map(Option::flatten)
+    }
+
     /// Queued and running slots, oldest first: what `hearth serve` rebuilds its scheduler from.
     pub fn load_live_anvil_slots(&self) -> Result<Vec<Slot>, String> {
         let sql = format!(

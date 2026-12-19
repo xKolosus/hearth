@@ -251,6 +251,12 @@ pub enum Cmd {
         #[command(subcommand)]
         action: RemoteCmd,
     },
+    /// Mirror Claude Code statusLine rate_limits to ~/.hearth/claude-quota.json and forward stdin/stdout to a wrapped statusline command.
+    StatuslineTee {
+        /// Wrapped statusline command and arguments (pass after `--`).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -404,5 +410,17 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         Cmd::Providers { json } => providers::cmd_providers(&engine, json, out),
         Cmd::Triage { json } => status::cmd_triage(&engine, cli.demo, json, out),
         Cmd::Remote { action } => actions::cmd_remote(&engine, action, out),
+        Cmd::StatuslineTee { command } => {
+            let code = crate::statusline_tee::cmd_statusline_tee(
+                &engine.paths.raw.hearth_state_dir,
+                &command,
+                &mut std::io::stdin().lock(),
+                out,
+            )?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
     }
 }
