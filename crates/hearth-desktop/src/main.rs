@@ -364,6 +364,16 @@ impl App for HearthApp {
                     self.state.toggle_aux_pane(ui, &self.ids);
                 } else if self.ids.btn_toggle_subagents == Some(id) {
                     self.state.toggle_subagents_expanded(ui, &mut self.ids);
+                } else if self.ids.btn_subagents_show_all == Some(id) {
+                    self.state.toggle_subagents_show_all(ui, &mut self.ids);
+                } else if let Some((_, parent_id)) = self
+                    .ids
+                    .btn_feed_back_to_parent
+                    .as_ref()
+                    .filter(|(bid, _)| *bid == id)
+                    .cloned()
+                {
+                    self.state.select_session(ui, &mut self.ids, parent_id);
                 } else if id == self.ids.btn_toggle_bg_tasks {
                     self.state.toggle_bg_tasks_expanded(ui, &mut self.ids);
                 } else if id == self.ids.btn_search_clear {

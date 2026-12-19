@@ -22,6 +22,74 @@ fn is_session_live(s: &SessionRecord, runs: &Runs) -> bool {
     s.status.is_active() || runs.for_session(&s.id).is_some()
 }
 
+fn is_subagent_session(s: &SessionRecord) -> bool {
+    s.is_subagent || s.parent_session_id.is_some()
+}
+
+fn strip_sub_prefix(title: &str) -> &str {
+    title
+        .strip_prefix("[sub] ")
+        .or_else(|| title.strip_prefix("[sub]"))
+        .map(str::trim)
+        .unwrap_or(title)
+}
+
+/// Orders sessions within a repo group so subagents with a visible parent in the same repo
+/// appear directly beneath their parent (newest `updated_at` first among siblings).
+/// Orphan subagents remain in their normal order.
+fn order_repo_sessions_with_subagents<'a>(
+    sessions: &[&'a SessionRecord],
+) -> Vec<&'a SessionRecord> {
+    let present_ids: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+    let mut children_by_parent: HashMap<&str, Vec<&'a SessionRecord>> = HashMap::new();
+    let mut attached_ids: HashSet<&str> = HashSet::new();
+
+    for s in sessions {
+        if is_subagent_session(s) {
+            if let Some(pid) = s.parent_session_id.as_deref() {
+                if pid != s.id && present_ids.contains(pid) {
+                    children_by_parent.entry(pid).or_default().push(*s);
+                    attached_ids.insert(s.id.as_str());
+                }
+            }
+        }
+    }
+    for children in children_by_parent.values_mut() {
+        children.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    }
+
+    fn push_with_children<'a>(
+        s: &'a SessionRecord,
+        children_by_parent: &HashMap<&str, Vec<&'a SessionRecord>>,
+        visited: &mut HashSet<&'a str>,
+        out: &mut Vec<&'a SessionRecord>,
+    ) {
+        if !visited.insert(s.id.as_str()) {
+            return;
+        }
+        out.push(s);
+        if let Some(children) = children_by_parent.get(s.id.as_str()) {
+            for child in children {
+                push_with_children(*child, children_by_parent, visited, out);
+            }
+        }
+    }
+
+    let mut ordered: Vec<&'a SessionRecord> = Vec::with_capacity(sessions.len());
+    let mut visited: HashSet<&'a str> = HashSet::with_capacity(sessions.len());
+    for s in sessions {
+        if !attached_ids.contains(s.id.as_str()) {
+            push_with_children(s, &children_by_parent, &mut visited, &mut ordered);
+        }
+    }
+    for s in sessions {
+        if !visited.contains(s.id.as_str()) {
+            push_with_children(s, &children_by_parent, &mut visited, &mut ordered);
+        }
+    }
+    ordered
+}
+
 impl RelayUiState {
     pub(super) fn refresh_repo_sidebar(&self, ui: &mut Ui, ids: &mut Ids) {
         let p = &self.palette;
@@ -190,6 +258,7 @@ impl RelayUiState {
             self.collapsed_repos.iter().map(|s| s.as_str()).collect();
         collapsed_sorted.sort_unstable();
         collapsed_sorted.hash(&mut h);
+        self.show_subagents.hash(&mut h);
         hidden_subs.hash(&mut h);
         self.show_archived.hash(&mut h);
         filtered.len().hash(&mut h);
@@ -199,6 +268,8 @@ impl RelayUiState {
             s.title.hash(&mut h);
             s.repo.hash(&mut h);
             s.branch.hash(&mut h);
+            s.is_subagent.hash(&mut h);
+            s.parent_session_id.hash(&mut h);
             s.status.badge().hash(&mut h);
             s.tokens.total().hash(&mut h);
             s.pinned.hash(&mut h);
@@ -235,6 +306,8 @@ impl RelayUiState {
             let selected = self.selected_session_id.as_deref() == Some(s.id.as_str());
             let run = self.runs.for_session(&s.id);
             let live = s.status.is_active() || run.is_some();
+            let is_sub = is_subagent_session(s);
+            let effective_indent = if is_sub { indent_left + 14.0 } else { indent_left };
             let (prov_accent, _, _) = provider_colors(s.provider, p);
             let card = ui.column(
                 list_id,
@@ -254,7 +327,7 @@ impl RelayUiState {
                 Style::new()
                     .w(Len::Fill(1.0))
                     .h(Len::Px(46.0))
-                    .pad(indent_left, 0.0, 0.0, 0.0)
+                    .pad(effective_indent, 0.0, 0.0, 0.0)
                     .cross(Align::Center),
             );
             let stripe = ui.column(
@@ -289,6 +362,9 @@ impl RelayUiState {
                     .gap(6.0),
             );
             let prov = s.provider;
+            if is_sub {
+                ui.text(top, Label::new("↳", f.sans, 10.5, p.muted), Style::new());
+            }
             ui.custom(
                 top,
                 Rc::new(move |c: &mut dyn Canvas, r: Rect| {
@@ -307,6 +383,16 @@ impl RelayUiState {
                         .fill(prov_soft),
                 );
             }
+            if is_sub {
+                ui.text(
+                    top,
+                    Label::new("SUB", f.tab_bold, 8.0, p.muted),
+                    Style::new()
+                        .pad(3.5, 1.0, 3.5, 1.0)
+                        .radius(RADII.badge)
+                        .fill(p.surface_alt),
+                );
+            }
             let dot_color = if run.is_some() {
                 Some(p.green)
             } else {
@@ -321,7 +407,12 @@ impl RelayUiState {
             if let Some(dc) = dot_color {
                 ui.column(top, Style::new().size(5.0, 5.0).radius(2.5).fill(dc));
             }
-            let title = s.display_title();
+            let raw_title = s.display_title();
+            let title = if is_sub {
+                strip_sub_prefix(&raw_title).to_string()
+            } else {
+                raw_title
+            };
             ui.text(
                 top,
                 Label::new(
@@ -550,7 +641,12 @@ impl RelayUiState {
                     ids.repo_new_buttons.push((plus_btn, repo_name.to_string()));
 
                     if expanded {
-                        for s in sessions {
+                        let ordered_sessions = if self.show_subagents {
+                            order_repo_sessions_with_subagents(sessions)
+                        } else {
+                            sessions.clone()
+                        };
+                        for s in ordered_sessions {
                             if rendered >= MAX_SIDEBAR_THREADS {
                                 break;
                             }

@@ -153,6 +153,33 @@ fn aux_pane_artifacts_and_coordination_populate_for_selected_session() {
 }
 
 #[test]
+fn aux_pane_does_not_attribute_other_session_artifacts_to_empty_session() {
+    let png = std::env::temp_dir().join("hearth_desktop_test_aux_empty_session.png");
+    std::fs::write(&png, TINY_PNG).expect("write test png");
+    let (mut ui, mut ids, mut state) = build(sample_snapshot(png.clone()));
+
+    // Initially the Google session with its own artifacts is selected.
+    assert_eq!(state.selected_session_id.as_deref(), Some("agy-1111-2222-3333"));
+    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "2");
+
+    // Switching to the Claude session in the same repo (0 images of its own) must show 0 artifacts.
+    state.select_session(&mut ui, &mut ids, "claude-9999-8888-7777".into());
+    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "0");
+    assert!(ids.aux_thumb_canvases.is_empty());
+    let empty_id = ui.nodes[ids.aux_artifacts_grid].children[0];
+    assert_eq!(ui.nodes[empty_id].text(), "No artifacts in this session");
+
+    let _ = std::fs::remove_file(png);
+}
+
+#[test]
+fn format_chart_tokens_compacts_billions_and_preserves_millions() {
+    assert_eq!(charts::format_chart_tokens(1_066_800_000), "1.1B");
+    assert_eq!(charts::format_chart_tokens(1_500_000_000), "1.5B");
+    assert_eq!(charts::format_chart_tokens(636_900_000), "636.9M");
+}
+
+#[test]
 fn claims_view_builds_and_renders_offscreen() {
     let png = std::env::temp_dir().join("hearth_desktop_test_claims.png");
     std::fs::write(&png, TINY_PNG).expect("write test png");

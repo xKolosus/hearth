@@ -122,6 +122,14 @@ pub(super) fn format_quota_freshness(
     (format!("{agy_part}  ·  {claude_part}"), agy_stale || claude_stale)
 }
 
+pub(super) fn format_chart_tokens(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        format!("{:.1}B", n as f64 / 1_000_000_000.0)
+    } else {
+        format_tokens(n)
+    }
+}
+
 pub(super) fn build_provider_rows(snapshot: &WorkspaceSnapshot) -> Vec<ProviderUsageRow> {
     Provider::ALL
         .iter()
@@ -194,7 +202,7 @@ impl RelayUiState {
 
             d.repo_labels = repos_sorted.iter().map(|r| truncate_clean(&r.name, 10)).collect();
             d.repo_tokens = repos_sorted.iter().map(|r| r.total_tokens() as f64).collect();
-            d.repo_value_labels = repos_sorted.iter().map(|r| format_tokens(r.total_tokens())).collect();
+            d.repo_value_labels = repos_sorted.iter().map(|r| format_chart_tokens(r.total_tokens())).collect();
             d.repo_colors = repos_sorted
                 .iter()
                 .map(|r| {
@@ -428,25 +436,41 @@ pub(super) fn draw_colored_bar_chart(
     axis_label: fn(f64) -> String,
     th: &hyperpane::Theme,
 ) {
-    let plot = Rect::new(r.x + 48.0, r.y + 22.0, r.w - 54.0, r.h - 46.0);
-    if plot.is_empty() || values.is_empty() {
+    if values.is_empty() || r.w <= 0.0 || r.h <= 46.0 {
         return;
     }
     let max = values.iter().copied().fold(f64::MIN, f64::max).max(1e-9);
     let step = chart::nice_step(max / 4.0);
     let ticks = (max / step).ceil().max(1.0) as usize;
     let span = step * ticks as f64;
+    let tick_runs: Vec<(f64, hyperpane::text::TextRun)> = (0..=ticks)
+        .map(|t| {
+            let v = step * t as f64;
+            let n = v.max(0.0).round() as u64;
+            let raw = axis_label(v);
+            let txt = if n >= 1_000_000_000 && raw == format_tokens(n) {
+                format_chart_tokens(n)
+            } else {
+                raw
+            };
+            (v, text::shape(th.font_numeric, 11.0, &txt))
+        })
+        .collect();
+    let max_tick_w = tick_runs.iter().map(|(_, run)| run.width).fold(0.0_f32, f32::max);
+    let pad_l = (max_tick_w + 14.0).max(52.0);
+    let plot = Rect::new(r.x + pad_l, r.y + 22.0, r.w - pad_l - 6.0, r.h - 46.0);
+    if plot.is_empty() {
+        return;
+    }
     let y_of = |v: f64| plot.bottom() - (v / span) as f32 * plot.h;
     // Preserve Calm Charcoal subtle gridline alpha (th.grid is already alpha 16 in DARK).
     let grid_color = th.grid.alpha(th.grid.a.min(110).max(16));
 
-    for t in 0..=ticks {
-        let v = step * t as f64;
+    for (t, (v, label)) in tick_runs.into_iter().enumerate() {
         let y = y_of(v).round() + 0.5;
         if t > 0 {
             c.line(plot.x, y, plot.right(), y, grid_color, 1.0);
         }
-        let label = text::shape(th.font_numeric, 11.0, &axis_label(v));
         c.draw_text(&label, plot.x - 8.0 - label.width, y + 4.0, th.muted);
     }
 

@@ -240,8 +240,10 @@ pub struct Ids {
     pub btn_hist_toggle_tools: Option<Id>,
     pub message_link_buttons: Vec<(Id, PathBuf)>,
     pub message_copy_buttons: Vec<(Id, String)>,
+    pub btn_feed_back_to_parent: Option<(Id, String)>,
     pub subagent_open_buttons: Vec<(Id, String)>,
     pub btn_toggle_subagents: Option<Id>,
+    pub btn_subagents_show_all: Option<Id>,
     pub image_preview_buttons: Vec<(Id, Vec<PathBuf>, usize)>,
     pub live_run_strip: Id,
     pub live_run_dots: Id,
@@ -434,6 +436,7 @@ pub struct RelayUiState {
     pub active_only: bool,
     pub show_subagents: bool,
     pub subagents_expanded: Option<bool>,
+    pub subagents_show_all: bool,
     pub bg_tasks_expanded: Option<bool>,
     /// The app's data paths for the background-tasks scan; `None` (tests, screenshots) scans nothing.
     pub tasks_paths: Option<hearth_core::HearthPaths>,

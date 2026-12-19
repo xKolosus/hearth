@@ -367,10 +367,80 @@ impl RelayUiState {
         ui.damage_all();
     }
 
-    /// Selects a session (e.g. clicked in Fleet) and switches seamlessly into Focus view.
+    /// Selects a session (e.g. clicked in Fleet or from the tray), clears excluding filters,
+    /// expands its repo group, reveals it in the sidebar, and switches seamlessly into Focus view.
     pub fn open_session_in_focus(&mut self, ui: &mut Ui, ids: &mut Ids, session_id: String) {
-        self.selected_session_id = Some(session_id);
+        if let Some(target) = self
+            .snapshot
+            .all_sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .cloned()
+        {
+            self.collapsed_repos.remove(&target.repo);
+            self.expanded_repos.insert(target.repo.clone());
+
+            let mut repo_sidebar_dirty = false;
+            if is_other_repo(&target.repo) && !self.show_other_repos {
+                self.show_other_repos = true;
+                repo_sidebar_dirty = true;
+            }
+            if self
+                .selected_repo
+                .as_deref()
+                .is_some_and(|r| !target.repo.eq_ignore_ascii_case(r))
+            {
+                self.selected_repo = None;
+                repo_sidebar_dirty = true;
+            }
+            if (target.is_subagent || target.parent_session_id.is_some()) && !self.show_subagents {
+                self.show_subagents = true;
+                self.sync_subagents_button(ui, ids);
+                repo_sidebar_dirty = true;
+            }
+            if (self.provider_filter == ProviderFilter::Google
+                && target.provider != Provider::Google)
+                || (self.provider_filter == ProviderFilter::Anthropic
+                    && target.provider != Provider::Anthropic)
+                || (self.provider_filter == ProviderFilter::Other
+                    && target.provider.is_subscription())
+            {
+                self.provider_filter = ProviderFilter::Both;
+                self.sync_provider_filter(ui, ids);
+            }
+            if repo_sidebar_dirty {
+                self.refresh_repo_sidebar(ui, ids);
+            }
+            self.threads_sig = 0;
+        }
+        self.selected_session_id = Some(session_id.clone());
         self.switch_view(ui, ids, ViewMode::Focus);
+        self.reveal_sidebar_session(ui, ids, &session_id);
+    }
+
+    fn reveal_sidebar_session(&self, ui: &mut Ui, ids: &Ids, session_id: &str) {
+        let Some((card_id, _, _)) = ids.thread_rows.iter().find(|(_, _, sid)| sid == session_id)
+        else {
+            return;
+        };
+        if ui.nodes[ids.sidebar_threads_list].rect.h <= 1.0 {
+            return;
+        }
+        ui.layout();
+        let list_rect = ui.nodes[ids.sidebar_threads_list].rect;
+        let row_rect = ui.nodes[*card_id].rect;
+        let cur_scroll = get_list_scroll(ui, ids.sidebar_threads_list);
+        let row_top = (row_rect.y - list_rect.y) + cur_scroll;
+        let row_bot = row_top + row_rect.h;
+        if row_top < cur_scroll {
+            set_list_scroll(ui, ids.sidebar_threads_list, row_top);
+        } else if row_bot > cur_scroll + list_rect.h {
+            set_list_scroll(
+                ui,
+                ids.sidebar_threads_list,
+                (row_bot - list_rect.h + 8.0).max(0.0),
+            );
+        }
     }
 
     /// Cycles to the next visible filtered session (`Alt+Down`).

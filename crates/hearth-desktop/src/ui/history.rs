@@ -240,7 +240,9 @@ impl RelayUiState {
             self.refresh_inspector(ui, ids);
             match mode {
                 HistoryLoadMode::Latest => {
-                    if prev_was_empty || was_near_bottom {
+                    if prev_was_empty
+                        || (was_near_bottom && self.subagents_expanded != Some(true))
+                    {
                         set_list_scroll(ui, ids.insp_messages_list, 1e9_f32);
                     } else {
                         set_list_scroll(ui, ids.insp_messages_list, prev_scroll);
