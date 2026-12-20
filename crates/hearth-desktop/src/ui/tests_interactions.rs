@@ -677,3 +677,43 @@ fn background_tasks_are_scanned_off_thread_and_only_from_the_app_paths() {
     assert_eq!(state.bg_tasks_expanded, Some(false));
     assert!(!ui.nodes[ids.bg_tasks_list].visible);
 }
+
+#[test]
+fn utility_views_hide_sidebar_and_session_views_restore_it() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let side_id = ui.nodes[ids.workspace_body].children[0];
+    let side_div_id = ui.nodes[ids.workspace_body].children[1];
+
+    // Focus (default session view): sidebar and divider visible
+    assert_eq!(state.view, ViewMode::Focus);
+    assert!(ui.nodes[side_id].visible);
+    assert!(ui.nodes[side_div_id].visible);
+
+    // Fleet (session view): sidebar and divider stay visible
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    assert!(ui.nodes[side_id].visible);
+    assert!(ui.nodes[side_div_id].visible);
+
+    // Utility views: sidebar and divider are hidden
+    for view in [
+        ViewMode::Charts,
+        ViewMode::Claims,
+        ViewMode::Gallery,
+        ViewMode::Settings,
+    ] {
+        state.switch_view(&mut ui, &mut ids, view);
+        assert!(
+            !ui.nodes[side_id].visible,
+            "sidebar should be hidden on {view:?}"
+        );
+        assert!(
+            !ui.nodes[side_div_id].visible,
+            "sidebar divider should be hidden on {view:?}"
+        );
+    }
+
+    // Returning to Focus restores both sidebar and divider
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    assert!(ui.nodes[side_id].visible);
+    assert!(ui.nodes[side_div_id].visible);
+}

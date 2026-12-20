@@ -176,7 +176,12 @@ impl HearthApp {
                 // Not "from the keyboard": that would select a draft, and the next letter would replace it.
                 ui.focus(Some(self.ids.composer), false);
             }
-            C::Search => ui.focus(Some(self.ids.search_input), true),
+            C::Search => {
+                if !matches!(self.state.view, ViewMode::Focus | ViewMode::Fleet) {
+                    self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
+                }
+                ui.focus(Some(self.ids.search_input), true);
+            }
             C::Triage => {
                 self.state.jump_to_most_urgent(ui, &mut self.ids);
             }
