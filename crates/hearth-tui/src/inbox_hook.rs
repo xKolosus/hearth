@@ -5,15 +5,25 @@
 //! - `context` (Claude Code UserPromptSubmit) adds the digest to the prompt Cosmin just typed.
 //! - `agy-pre` (`agy` PreInvocation) prints `{"injectSteps":[{"systemMessage":{"systemMessage":<digest>}}]}`.
 //! - `agy-stop` (`agy` Stop) prints `{"decision":"continue","reason":<digest>}`.
+//! - `tool` (Claude Code PostToolUse) adds the digest after a tool's result, so a session busy for an hour sees mail
+//!   between two steps without its turn being cut. Checked at most once a minute per session (a stamp file, read
+//!   before hearth.db is opened), so most tool calls cost nothing.
+//! - `text` prints the bare digest, for harnesses that wrap the call themselves (the OpenCode plugin appends it to a
+//!   tool's output); throttled like `tool`.
 //!
-//! For both Stop hooks, when `stop_hook_active` / `continuationActive` is true only mail newer than the last
-//! delivery blocks, so the agent cannot loop. An empty inbox costs no serve call: Claude Code prints nothing,
+//! A Stop hook keeps a turn going only for mail that opens a conversation (depth 0: a question gets its one answer)
+//! or asks for work (`--needs write|build`) less than [`STOP_MAX_DEPTH`] replies deep; replies and deep chains wait
+//! for the next turn (the `tool` and `context` hooks
+//! still show them, and those never start or extend a turn). Replies count one deeper however their mail arrived
+//! (`REPLY_WINDOW_SECS`), so two sessions whose Stop hooks hand each other's replies back stop after a few rounds.
+//! When `stop_hook_active` / `continuationActive` is true only such mail newer than the last delivery blocks. An empty inbox costs no serve call: Claude Code prints nothing,
 //! while `agy` prints `{}` for its strict protojson parser. A hook never fails the session: errors go to stderr
 //! and the exit code stays 0.
 
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
-use hearth_core::mailbox::{build_digest, AgentMessage, Digest};
+use hearth_core::mailbox::{build_digest, AgentMessage, DeliveryLimits, Digest};
+use hearth_core::NeedsAction;
 use hearth_core::serve::{Client, Request, Response};
 use hearth_core::{HearthDb, HearthPaths};
 use serde_json::{json, Value};
@@ -31,6 +41,10 @@ pub enum HookArg {
     /// Antigravity (`agy`) Stop hook: continue the turn with the digest.
     #[value(name = "agy-stop")]
     AgyStop,
+    /// Claude Code's PostToolUse hook: add the digest after the tool's result, at most once a minute.
+    Tool,
+    /// The bare digest as text, at most once a minute (for a plugin that places it itself).
+    Text,
 }
 
 impl HookArg {
@@ -41,6 +55,31 @@ impl HookArg {
     fn is_agy(self) -> bool {
         matches!(self, Self::AgyPre | Self::AgyStop)
     }
+
+    /// Runs on every tool call: throttled.
+    fn is_per_tool(self) -> bool {
+        matches!(self, Self::Tool | Self::Text)
+    }
+}
+
+/// How often a per-tool hook looks at the inbox, per session.
+pub const TOOL_CHECK_SECS: u64 = 60;
+
+/// Whether a per-tool hook for `session` looked less than [`TOOL_CHECK_SECS`] ago; if not, records that it looks now.
+/// A stamp file per session under the state folder, read before hearth.db is opened. Any error reads as "look now".
+pub fn tool_check_throttled(state_dir: &std::path::Path, session: &str, now_secs: u64) -> bool {
+    let name: String = session.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(80).collect();
+    if name.is_empty() {
+        return false;
+    }
+    let dir = state_dir.join("hook-tool");
+    let path = dir.join(&name);
+    let last = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<u64>().ok());
+    if last.is_some_and(|l| now_secs < l.saturating_add(TOOL_CHECK_SECS) && now_secs >= l) {
+        return true;
+    }
+    let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, now_secs.to_string()));
+    false
 }
 
 /// What the hook reads from its stdin.
@@ -69,6 +108,18 @@ pub fn parse_input(text: &str) -> HookInput {
     }
 }
 
+/// How deep in a reply chain mail may be and still keep a turn going: the waker's own limit.
+pub const STOP_MAX_DEPTH: u32 = DeliveryLimits::DEFAULT_MAX_DEPTH;
+
+/// Mail worth keeping a turn going for: it opens a conversation (an answer is enough, and gets one), or it asks for
+/// work and is not deep in a reply chain. An answer to an answer never keeps a turn going.
+pub fn keeps_turn_going(m: &AgentMessage) -> bool {
+    match m.needs_action {
+        NeedsAction::None => m.depth == 0,
+        NeedsAction::Write | NeedsAction::Build => m.depth < STOP_MAX_DEPTH,
+    }
+}
+
 /// Whether a Stop hook may block. A turn already continued by a Stop hook blocks again only for mail that came
 /// after the last delivery: mail the last digest only counted ("+N more") waits for the next turn.
 pub fn stop_may_block(stop_hook_active: bool, unread: &[AgentMessage], last_delivery: Option<DateTime<Utc>>) -> bool {
@@ -93,6 +144,10 @@ pub fn hook_output(kind: HookArg, digest: &Digest) -> String {
             "injectSteps": [{ "systemMessage": { "systemMessage": text } }]
         }),
         HookArg::AgyStop => json!({ "decision": "continue", "reason": text }),
+        HookArg::Tool => json!({
+            "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": text }
+        }),
+        HookArg::Text => return text.to_string(),
     };
     line.to_string()
 }
@@ -118,11 +173,20 @@ fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl
     if session.is_empty() {
         return write_empty(kind, out);
     }
+    if kind.is_per_tool() {
+        let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if tool_check_throttled(&paths.hearth_state_dir, session, now_secs) {
+            return write_empty(kind, out);
+        }
+    }
     // A peek straight from hearth.db: an empty inbox costs no serve start and no tokens.
     let db = HearthDb::open(paths)?;
     let unread = db.read_inbox(session, false, false, Utc::now())?;
-    if kind.is_stop() && !stop_may_block(input.stop_hook_active, &unread, db.last_delivery_at(session)?) {
-        return write_empty(kind, out);
+    if kind.is_stop() {
+        let worth: Vec<AgentMessage> = unread.iter().filter(|m| keeps_turn_going(m)).cloned().collect();
+        if !stop_may_block(input.stop_hook_active, &worth, db.last_delivery_at(session)?) {
+            return write_empty(kind, out);
+        }
     }
     let Some(digest) = build_digest(session, &unread) else { return write_empty(kind, out) };
     // Marked read through serve, the one writer, before it is printed: what the agent is shown counts as delivered.
@@ -239,6 +303,93 @@ mod tests {
         let stdin = r#"{"session_id":"me-1","stop_hook_active":true}"#;
         cmd_inbox_hook(&paths, HookArg::Stop, &mut stdin.as_bytes(), &mut out).unwrap();
         assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
+    }
+
+    #[test]
+    fn tool_adds_context_after_the_tools_result_and_text_is_the_bare_digest() {
+        let d = Digest { text: "Hearth mail: 1 new message.\n#1 from neon-1: hi\n".into(), listed: vec![1], more: 0 };
+        let tool: Value = serde_json::from_str(&hook_output(HookArg::Tool, &d)).unwrap();
+        assert_eq!(tool["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+        assert!(tool["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("#1 from neon-1"));
+        assert!(tool.get("decision").is_none(), "never blocks or cuts the turn");
+        assert_eq!(hook_output(HookArg::Text, &d), "Hearth mail: 1 new message.\n#1 from neon-1: hi");
+    }
+
+    #[test]
+    fn a_per_tool_check_runs_at_most_once_a_minute_per_session() {
+        let dir = TempDir::new().unwrap();
+        let state = dir.path();
+        assert!(!tool_check_throttled(state, "me-1", 1_000), "first call looks");
+        assert!(tool_check_throttled(state, "me-1", 1_030), "30 s later: skipped");
+        assert!(tool_check_throttled(state, "me-1", 1_059));
+        assert!(!tool_check_throttled(state, "me-1", 1_060), "a minute later: looks again");
+        assert!(!tool_check_throttled(state, "other-2", 1_061), "per session");
+        assert!(!tool_check_throttled(state, "me-1", 10), "a clock gone back looks rather than going quiet");
+        assert!(!tool_check_throttled(state, "../..", 2_000), "no usable name: looks, writes nothing outside");
+        assert_eq!(std::fs::read_dir(state.join("hook-tool")).unwrap().count(), 2, "only me-1 and other-2 stamped");
+    }
+
+    #[test]
+    fn per_tool_hooks_print_nothing_for_an_empty_inbox() {
+        let dir = TempDir::new().unwrap();
+        let paths = temp_paths(&dir);
+        for kind in [HookArg::Tool, HookArg::Text] {
+            let mut out = Vec::new();
+            cmd_inbox_hook(&paths, kind, &mut r#"{"session_id":"me-1"}"#.as_bytes(), &mut out).unwrap();
+            assert!(out.is_empty(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn only_an_opening_message_or_shallow_work_keeps_a_turn_going() {
+        let with = |needs, depth| AgentMessage { needs_action: needs, depth, ..msg(1, 0) };
+        assert!(keeps_turn_going(&with(NeedsAction::None, 0)), "a question gets its answer");
+        assert!(!keeps_turn_going(&with(NeedsAction::None, 1)), "an answer to it does not bounce back");
+        assert!(keeps_turn_going(&with(NeedsAction::Write, 2)));
+        assert!(!keeps_turn_going(&with(NeedsAction::Build, STOP_MAX_DEPTH)), "deep work waits for a person");
+    }
+
+    #[test]
+    fn two_sessions_whose_stop_hooks_hand_replies_back_stop_by_themselves() {
+        // A and B both have Stop hooks. Each reads what the other sent (as its Stop hook would) and answers at
+        // once. Count how many turns the hooks keep going: it must end without anyone stepping in.
+        let dir = TempDir::new().unwrap();
+        let db = HearthDb::open(&temp_paths(&dir)).unwrap();
+        let send = |from: &str, to: &str, needs, at| {
+            db.send_agent_message(
+                NewMessage {
+                    from_provider: None,
+                    from_session_id: Some(from.into()),
+                    to_provider: None,
+                    to_session_id: to.into(),
+                    repo: None,
+                    body: "reply".into(),
+                    needs_action: needs,
+                },
+                t(at),
+            )
+            .unwrap()
+        };
+        for needs in [NeedsAction::None, NeedsAction::Write] {
+            let (a, b) = (format!("a-{needs:?}"), format!("b-{needs:?}"));
+            send(&a, &b, needs, 0);
+            let (mut to, mut from, mut kept, mut at) = (b.clone(), a.clone(), 0, 1);
+            loop {
+                let unread = db.read_inbox(&to, false, false, t(at)).unwrap();
+                if !unread.iter().any(keeps_turn_going) {
+                    break;
+                }
+                kept += 1;
+                assert!(kept <= 5, "{needs:?}: still going after {kept} turns");
+                let ids: Vec<i64> = unread.iter().map(|m| m.id).collect();
+                db.mark_messages_read(&to, &ids, t(at)).unwrap();
+                send(&to, &from, needs, at + 1); // the continued turn answers, in the same breath
+                std::mem::swap(&mut to, &mut from);
+                at += 2;
+            }
+            let most = if needs == NeedsAction::None { 1 } else { STOP_MAX_DEPTH as usize };
+            assert_eq!(kept, most, "{needs:?}");
+        }
     }
 
     #[test]

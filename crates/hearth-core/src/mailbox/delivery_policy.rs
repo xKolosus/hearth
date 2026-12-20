@@ -45,12 +45,17 @@ pub struct DeliveryLimits {
     pub agy_five_hour_min_left_pct: u8,
 }
 
+impl DeliveryLimits {
+    /// The default reply depth past which mail wakes no one and keeps no turn going.
+    pub const DEFAULT_MAX_DEPTH: u32 = 3;
+}
+
 impl Default for DeliveryLimits {
     fn default() -> Self {
         DeliveryLimits {
             idle_minutes: 3,
             turns_per_hour: 4,
-            max_depth: 3,
+            max_depth: Self::DEFAULT_MAX_DEPTH,
             claude_weekly_max_used_pct: 92,
             claude_five_hour_max_used_pct: 85,
             agy_five_hour_min_left_pct: 20,

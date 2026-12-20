@@ -189,7 +189,8 @@ pub enum Cmd {
         /// One message by id, with its whole body.
         #[arg(long, conflicts_with_all = ["hook", "wait", "all"])]
         id: Option<i64>,
-        /// Run as a Claude Code hook (`--hook=stop` for Stop, `--hook=context` for UserPromptSubmit): reads the
+        /// Run as a harness hook: `stop` (Claude Code Stop), `context` (UserPromptSubmit), `tool` (PostToolUse, at
+        /// most once a minute), `agy-pre`/`agy-stop` (Antigravity), `text` (bare digest, for plugins). Reads the
         /// hook's JSON on stdin and prints a digest of new mail, or nothing for an empty inbox.
         #[arg(long, value_enum, conflicts_with_all = ["wait", "all", "peek", "json"])]
         hook: Option<crate::inbox_hook::HookArg>,

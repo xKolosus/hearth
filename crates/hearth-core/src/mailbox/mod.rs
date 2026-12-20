@@ -26,6 +26,7 @@ mod sender_registry;
 mod session_owner;
 mod session_probe;
 mod store;
+pub use store::REPLY_WINDOW_SECS;
 mod wake_prompt;
 
 pub use access::{may_mark_read, sender_for, Caller, SenderCheck, SHELL_SENDER};

@@ -53,6 +53,11 @@ fn add_column_if_missing(conn: &Connection, table: &str, column: &str, decl: &st
         .map_err(|e| format!("sqlite migrate {table}.{column}: {e}"))
 }
 
+/// Mail a session read this recently makes what it sends next a reply, one step deeper in the chain: however the mail
+/// reached it (a woken turn, a hook, a read by hand). Without this two live sessions whose Stop hooks hand each other's
+/// replies back could talk forever.
+pub const REPLY_WINDOW_SECS: i64 = 900;
+
 const COLUMNS: &str = "id, from_provider, from_session_id, to_provider, to_session_id, repo, body, created_at, \
                        read_at, needs_action, depth, sender_checked";
 
@@ -63,14 +68,19 @@ impl HearthDb {
     }
 
     /// Stores a message; returns its id. A message sent from a session inside a woken turn is one step deeper than
-    /// the mail that woke it; anything else (a person, a working session) starts a chain at 0. The store sets this,
+    /// the mail that woke it, or than the deepest mail it read within [`REPLY_WINDOW_SECS`]; anything else (a person, a
+    /// session that read no mail lately) starts a chain at 0. The store sets this,
     /// not the sender, so no client can forget it. A message past the unread caps is refused.
     pub fn send_agent_message_as(&self, msg: NewMessage, sender: SenderCheck, now: DateTime<Utc>) -> Result<i64, MailError> {
         let m = msg.validated()?;
         let load = self.unread_load(&m.to_session_id).map_err(MailError::Store)?;
         admit(load, &m.to_session_id, m.body.chars().count())?;
         let depth = match m.from_session_id.as_deref() {
-            Some(from) => self.open_auto_turn_depth(from, now).map_err(MailError::Store)?.map_or(0, |d| d + 1),
+            Some(from) => {
+                let woken = self.open_auto_turn_depth(from, now).map_err(MailError::Store)?;
+                let read = self.recently_read_depth(from, now).map_err(MailError::Store)?;
+                woken.into_iter().chain(read).max().map_or(0, |d| d + 1)
+            }
             None => 0,
         };
         self.conn
@@ -167,6 +177,20 @@ impl HearthDb {
     }
 
     /// When a session's mail was last marked read: mail newer than this has not been delivered.
+    /// The deepest mail `session` read within [`REPLY_WINDOW_SECS`] of `now`, if any.
+    pub fn recently_read_depth(&self, session: &str, now: DateTime<Utc>) -> Result<Option<u32>, String> {
+        let since = now - chrono::Duration::seconds(REPLY_WINDOW_SECS);
+        let depth: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT MAX(depth) FROM agent_messages WHERE to_session_id = ?1 AND read_at IS NOT NULL AND read_at >= ?2",
+                params![session.trim(), since.to_rfc3339()],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("recently read depth: {e}"))?;
+        Ok(depth.map(|d| d.max(0) as u32))
+    }
+
     pub fn last_delivery_at(&self, to_session_id: &str) -> Result<Option<DateTime<Utc>>, String> {
         let text: Option<String> = self
             .conn
@@ -282,6 +306,26 @@ mod tests {
 
     fn open(dir: &TempDir) -> HearthDb {
         HearthDb::open_path(&dir.path().join("hearth.db")).unwrap()
+    }
+
+    #[test]
+    fn mail_sent_soon_after_reading_mail_is_a_reply_one_step_deeper() {
+        let dir = TempDir::new().unwrap();
+        let db = open(&dir);
+        // claude-1 writes to neon-1 (depth 0); neon-1 reads it (a hook, or by hand) and answers within the window.
+        let first = db.send_agent_message(to_neon("question"), t(0)).unwrap();
+        db.mark_messages_read("neon-1", &[first], t(10)).unwrap();
+        let answer = NewMessage {
+            from_session_id: Some("neon-1".into()),
+            to_session_id: "claude-1".into(),
+            ..to_neon("answer")
+        };
+        let a = db.send_agent_message(answer.clone(), t(20)).unwrap();
+        assert_eq!(db.agent_message(a, false, t(21)).unwrap().unwrap().depth, 1, "a reply");
+        // Long after that read, what neon-1 sends opens a new chain.
+        let later = db.send_agent_message(answer, t(10 + REPLY_WINDOW_SECS + 1)).unwrap();
+        assert_eq!(db.agent_message(later, false, t(5_000)).unwrap().unwrap().depth, 0, "a new conversation");
+        assert_eq!(db.recently_read_depth("nobody", t(0)).unwrap(), None);
     }
 
     #[test]
