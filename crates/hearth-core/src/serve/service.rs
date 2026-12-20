@@ -17,7 +17,7 @@ use crate::mailbox::SenderRegistry;
 use crate::os::random_token;
 use chrono::{DateTime, Duration, Utc};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// How long finished slots stay in memory (they stay in hearth.db).
@@ -62,6 +62,9 @@ pub struct Service {
     senders: SenderRegistry,
     /// When read messages were last pruned.
     pruned_at: Option<DateTime<Utc>>,
+    /// Slots that started by backfill, live or recently finished, for `hearth anvil`: loaded once at start from
+    /// hearth.db, then kept here, so a status never reads the table.
+    backfilled: HashSet<SlotId>,
 }
 
 impl Service {
@@ -79,7 +82,16 @@ impl Service {
         for (id, order) in db.load_live_anvil_orders()? {
             rebuilt.set_order(id, order);
         }
-        sched = rebuilt.with_night(sched.night());
+        // Caps only refine backfill: one that cannot be read must not keep serve from starting.
+        let caps = db.load_live_anvil_caps().unwrap_or_else(|e| {
+            eprintln!("hearth serve: slot caps not loaded, starting without them: {e}");
+            HashMap::new()
+        });
+        let backfilled = caps.iter().filter(|(_, c)| c.backfilled).map(|(id, _)| *id).collect();
+        for (id, cap) in caps {
+            rebuilt.set_cap(id, cap);
+        }
+        sched = rebuilt.with_night(sched.night()).with_backfill(sched.backfill());
         Ok(Self {
             sched,
             db,
@@ -91,6 +103,7 @@ impl Service {
             lock_handoff: Duration::zero(),
             saved_lease: RefCell::new(HashMap::new()),
             pruned_at: None,
+            backfilled,
             ender: TreeEnder::new(Arc::new(SystemJobTrees), EndOn::HelperThread),
             senders: SenderRegistry::default(),
         })
@@ -263,6 +276,10 @@ impl Service {
                 match self.sched.requeue(id, now) {
                     Ok(()) => {
                         self.save(id);
+                        // Back in line it is no longer backfilled (the scheduler cleared its flag).
+                        if self.backfilled.remove(&id) {
+                            let _ = self.db.save_anvil_cap(id, &self.sched.cap(id));
+                        }
                         self.tick(now);
                         self.view(id, now)
                     }
@@ -296,6 +313,12 @@ impl Service {
             if let Event::Reaped(id, _) = e {
                 self.clear_lock_of(id);
             }
+            if let Event::Granted(id) = e {
+                if self.sched.is_backfilled(id) {
+                    self.backfilled.insert(id);
+                    let _ = self.db.save_anvil_cap(id, &self.sched.cap(id));
+                }
+            }
             let (Event::Granted(id) | Event::Reaped(id, _)) = e;
             self.save(id);
             if self.outside.as_ref().is_some_and(|(o, _)| *o == id) && !self.is_live(id) {
@@ -311,6 +334,12 @@ impl Service {
             let _ = self.db.prune_release_secrets_before(keep_since);
             let _ = self.db.prune_request_tokens_before(keep_since);
             let _ = self.db.prune_anvil_orders();
+            let _ = self.db.prune_anvil_caps();
+            // Remembered as long as `hearth anvil` lists the slot.
+            if let Ok(listed) = self.db.list_anvil_slots() {
+                let listed: HashSet<SlotId> = listed.iter().map(|s| s.id).collect();
+                self.backfilled.retain(|id| listed.contains(id));
+            }
         }
     }
 
@@ -354,6 +383,7 @@ impl Service {
         let night = self.sched.night();
         let long = night.is_long_exclusive(&weight, expected_run_secs(ask.expected_secs, learned.as_ref(), ask.max_minutes));
         let (night_only, night_skip) = (long && !ask.now, ask.now);
+        let max_minutes = ask.max_minutes;
         let id = self.sched.request(
             SlotRequest {
                 holder: ask.holder,
@@ -369,9 +399,15 @@ impl Service {
         );
         self.sched.set_order(id, order);
         self.sched.set_night(id, night_only, night_skip);
+        self.sched.set_max_minutes(id, max_minutes);
         if !order.is_default() {
             let _ = self.db.save_anvil_order(id, &order);
         }
+        // Ids are never reused, but a stale row for this id must not lend it a cap it did not ask for.
+        let _ = match max_minutes {
+            Some(_) => self.db.save_anvil_cap(id, &self.sched.cap(id)),
+            None => self.db.delete_anvil_cap(id),
+        };
         self.save(id);
         id
     }
@@ -480,7 +516,10 @@ impl Service {
             Ok(s) => s,
             Err(e) => return Response::error(e),
         };
-        let holds = slots.iter().map(|slot| HoldAge::of(slot, now)).collect();
+        let holds = slots
+            .iter()
+            .map(|slot| HoldAge { backfilled: self.backfilled.contains(&slot.id), ..HoldAge::of(slot, now) })
+            .collect();
         let slots = slots
             .into_iter()
             .map(|slot| {

@@ -1,6 +1,7 @@
 //! `hearth serve`: the one process that writes Anvil's slots and the agent mailbox to hearth.db. Clients reach it
 //! over loopback with a per-user token kept in the private `~/.hearth/serve.json`.
 
+mod artifact_refresh;
 mod build_lock;
 mod client;
 mod endpoint;

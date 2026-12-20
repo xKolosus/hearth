@@ -14,6 +14,8 @@ pub(super) struct StreamAccumulator {
     pub(super) tokens: TokenUsage,
     pub(super) status_label: String,
     pub(super) images: Vec<PathBuf>,
+    /// An error agy reported in its stream (`{"event":"error",..}`, or a record's own `error`).
+    pub(super) error: Option<String>,
     saw_partial_delta: bool,
 }
 
@@ -27,6 +29,7 @@ impl StreamAccumulator {
             tokens: TokenUsage::default(),
             status_label: String::from("SUCCESS"),
             images: Vec::new(),
+            error: None,
             saw_partial_delta: false,
         }
     }
@@ -42,6 +45,10 @@ impl StreamAccumulator {
             send(events, RunEvent::Delta(format!("{trimmed}\n")));
             return;
         };
+        let (v, agy_kind) = unwrap_agy_envelope(v);
+        if let Some(e) = agy_kind.as_deref().and_then(|kind| agy_error(kind, &v)) {
+            self.error.get_or_insert(e);
+        }
 
         // Capture session/conversation id
         if let Some(cid) = v
@@ -99,6 +106,7 @@ impl StreamAccumulator {
         // Streamed text chunks (works for both agy and claude stream-json envelopes)
         if let Some(delta) = v
             .get("delta")
+            .or_else(|| v.get("text_delta"))
             .or_else(|| v.get("text"))
             .or_else(|| v.pointer("/content/text"))
             .and_then(|x| x.as_str())
@@ -163,7 +171,7 @@ impl StreamAccumulator {
 
         // Token usage object (both agy & claude conventions)
         if let Some(u) = v.get("usage").or_else(|| v.pointer("/message/usage")) {
-            let parsed = TokenUsage {
+            let mut parsed = TokenUsage {
                 input: u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
                 output: u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
                 thinking: u.get("thinking_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
@@ -177,6 +185,13 @@ impl StreamAccumulator {
                     .and_then(|x| x.as_u64())
                     .unwrap_or(0),
             };
+            // agy's `total_tokens` is the true sum, its thinking already counted inside `output_tokens`. The kinds
+            // here are summed, so thinking keeps only what the total holds beyond the others (0 when, as agy reports
+            // today, input + output is the total), and the run's total is agy's own.
+            if let Some(total) = u.get("total_tokens").and_then(|x| x.as_u64()) {
+                let others = parsed.input + parsed.output + parsed.cache_read + parsed.cache_creation;
+                parsed.thinking = total.saturating_sub(others);
+            }
             if parsed.total() > 0 && parsed.total() >= self.tokens.total() {
                 self.tokens = parsed;
             }
@@ -188,4 +203,54 @@ impl StreamAccumulator {
             }
         }
     }
+
+    /// Once the stream has ended: an error agy reported makes the run's status `ERROR` and leads its reply, so a
+    /// send never ends as an empty success.
+    pub(super) fn surface_error(&mut self) {
+        let Some(e) = &self.error else { return };
+        self.status_label = "ERROR".to_string();
+        if !self.final_response.contains(e.as_str()) {
+            let line = format!("agy error: {e}");
+            self.final_response = if self.final_response.is_empty() {
+                line
+            } else {
+                format!("{line}\n\n{}", self.final_response)
+            };
+        }
+    }
+}
+
+/// agy's `stream-json` wraps each record in an envelope named by its `event`: `{"event":"init","conversation_id":..,
+/// "init":{..}}`, `{"event":"step_update","step_update":{"conversation_id":..,"text_delta":..,"usage":{..}}}` and,
+/// last, `{"event":"result","result":{"conversation_id":..,"status":"SUCCESS","response":..,"usage":{..}}}`. The
+/// record's fields are read from inside the envelope, with the envelope's own `conversation_id` kept; the event's
+/// name comes back beside it. A payload that is not an object (`{"event":"error","error":"..."}`) leaves the record
+/// as it is. Claude's records carry no string `event` (its `stream_event` has an object there) and pass through
+/// unchanged, with no name.
+fn unwrap_agy_envelope(v: Value) -> (Value, Option<String>) {
+    let Some(kind) = v.get("event").and_then(Value::as_str).map(str::to_string) else { return (v, None) };
+    let Some(Value::Object(inner)) = v.get(&kind) else { return (v, Some(kind)) };
+    let mut inner = inner.clone();
+    if let Some(cid) = v.get("conversation_id") {
+        inner.entry("conversation_id").or_insert_with(|| cid.clone());
+    }
+    (Value::Object(inner), Some(kind))
+}
+
+/// The error an agy record reports, if any: an `error` event (its payload, or the payload's `message`), or any
+/// record carrying a non-empty `error` text.
+fn agy_error(kind: &str, v: &Value) -> Option<String> {
+    let text = |x: &Value| match x {
+        Value::String(s) => s.trim().to_string(),
+        Value::Null => String::new(),
+        Value::Object(m) if m.is_empty() => String::new(),
+        other => other.to_string(),
+    };
+    let found = if kind == "error" {
+        let payload = v.get("message").or_else(|| v.get("error"));
+        payload.map(text).unwrap_or_else(|| text(v))
+    } else {
+        v.get("error").map(text).unwrap_or_default()
+    };
+    (!found.is_empty()).then_some(found)
 }

@@ -5,7 +5,7 @@ mod present;
 #[cfg(test)]
 mod tests;
 
-pub use dispatch::{HandoffRequest, SendOutcome, SendRequest};
+pub use dispatch::{run_error, HandoffRequest, SendOutcome, SendRequest};
 pub use present::{
     fmt_bytes, fmt_duration, fmt_relative, fmt_tokens, fmt_turn_secs, ActiveBuildLock, ActiveClaim,
     Artifact, QuotaEntry, QuotaInfo, RepoSummary, Session, Snapshot, SnapshotStats,

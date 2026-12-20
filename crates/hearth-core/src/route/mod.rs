@@ -14,7 +14,7 @@ pub mod live;
 #[cfg(test)]
 mod tests;
 
-pub use config::{RoleEntry, RoleList, RouteConfig};
+pub use config::{ClaudeWithoutReading, RoleEntry, RoleList, RouteConfig};
 pub use live::{pick_live, LiveSources};
 
 use serde::Serialize;
@@ -93,6 +93,10 @@ impl Route {
     }
 }
 
+/// The note a claude-plan route qualifies with when there is no usable percentage and no limit hit in force.
+pub(crate) const CLAUDE_PASS_NOTE: &str =
+    "claude-plan: no percentage reading (desktop sessions don't run the statusline); no limit hit in force";
+
 /// What the machine says about one route's provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderStatus {
@@ -122,6 +126,8 @@ impl QuotaWindow {
 pub enum QuotaReading {
     /// The route has no quota to read (an API key). Passes the floor.
     NoSource,
+    /// There is no number to check, and the route qualifies anyway; the text is the whole note.
+    PassNoted(String),
     /// There is a source and no usable reading: the text finishes "<route>: ...", e.g. "no quota reading".
     Unavailable(String),
     /// A reading `age_minutes` old. `windows` holds only the windows that have not reset since; empty means every
@@ -250,20 +256,30 @@ fn evaluate(cfg: &RouteConfig, src: &dyn RouteSources, entry: &RoleEntry, privat
     }
     match src.quota(route, &entry.model) {
         QuotaReading::NoSource => notes.push(format!("{name}: no quota source (API key), so the floor cannot be checked")),
+        QuotaReading::PassNoted(note) => notes.push(note),
         QuotaReading::Unavailable(why) => return Verdict::Skip(format!("{name}: {why}")),
         QuotaReading::Read { age_minutes, windows } => {
             let max = i64::from(cfg.quota_max_age_minutes);
-            if age_minutes > max {
+            let stale = age_minutes > max;
+            if stale && route != Route::ClaudePlan {
                 return Verdict::Skip(format!("{name}: no quota reading newer than {max} min"));
             }
-            match windows.iter().min_by(|a, b| a.remaining.total_cmp(&b.remaining)) {
-                None => notes.push(format!("{name}: every quota window has reset since the reading")),
-                Some(worst) => {
-                    let floor = cfg.floor_percent(route);
-                    // Fractions, not rounded percents: 14.5% fails a 15% floor.
-                    if worst.remaining < floor as f64 / 100.0 {
-                        return Verdict::Skip(format!("{name}: {} {} < floor {floor}%", worst.label, pct(worst.remaining)));
-                    }
+            // A stale claude-plan reading still counts for the windows that have not reset: one below the floor
+            // skips. Only a stale reading with every window at or above the floor falls to the config switch.
+            if let Some(worst) = windows.iter().min_by(|a, b| a.remaining.total_cmp(&b.remaining)) {
+                let floor = cfg.floor_percent(route);
+                // Fractions, not rounded percents: 14.5% fails a 15% floor.
+                if worst.remaining < floor as f64 / 100.0 {
+                    let old = if stale { format!(" (reading {age_minutes} min old)") } else { String::new() };
+                    return Verdict::Skip(format!("{name}: {} {} < floor {floor}%{old}", worst.label, pct(worst.remaining)));
+                }
+            } else if !stale {
+                notes.push(format!("{name}: every quota window has reset since the reading"));
+            }
+            if stale {
+                match cfg.claude_without_reading {
+                    ClaudeWithoutReading::Pass => notes.push(CLAUDE_PASS_NOTE.to_string()),
+                    ClaudeWithoutReading::Skip => return Verdict::Skip(format!("{name}: no quota reading newer than {max} min")),
                 }
             }
         }
@@ -343,6 +359,7 @@ pub fn format_list(
                 None => "unknown route".to_string(),
                 Some(r) => match src.quota(r, &e.model) {
                     QuotaReading::NoSource => "no quota source".to_string(),
+                    QuotaReading::PassNoted(note) => note,
                     QuotaReading::Unavailable(why) => why,
                     QuotaReading::Read { age_minutes, windows } => {
                         let w = if windows.is_empty() { "all windows reset".to_string() } else { windows_text(&windows) };

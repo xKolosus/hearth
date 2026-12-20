@@ -92,13 +92,44 @@ fn a_hold_past_its_keep_limit_is_flagged_with_its_age() {
         "{text}"
     );
     let served = StatusView {
-        holds: vec![HoldAge { id: 12, held_secs: 600, past_keep_limit: false }],
+        holds: vec![HoldAge { id: 12, held_secs: 600, past_keep_limit: false, backfilled: false }],
         ..status
     };
     assert!(
         !format_status(&served, now).contains("keep limit"),
         "serve's own figure is used when sent"
     );
+}
+
+#[test]
+fn a_backfilled_slot_says_so_under_its_row() {
+    let w = Weight::new(1, 1024, DiskLoad::Light);
+    let status = StatusView {
+        summary: hearth_core::anvil::BudgetSummary {
+            budget: Budget { cores: 4, ram_mb: 13 * 1024 },
+            in_use: Load { cores: 1, ram_mb: 1024, disk_heavy: 0, exclusive: false, running: 1 },
+            queued: 1,
+            free_cores: 3,
+            free_ram_mb: 12 * 1024,
+        },
+        slots: vec![
+            SlotView { slot: slot(20, SlotState::Running, "gate", w), position: None, deferred: None },
+            SlotView { slot: slot(21, SlotState::Queued, "props", w), position: Some(1), deferred: None },
+        ],
+        unread: vec![],
+        holds: vec![
+            HoldAge { id: 20, held_secs: 60, past_keep_limit: false, backfilled: true },
+            HoldAge { id: 21, held_secs: 600, past_keep_limit: false, backfilled: false },
+        ],
+    };
+    let now = Utc.with_ymd_and_hms(2026, 12, 13, 17, 1, 0).unwrap();
+    let text = format_status(&status, now);
+    let lines: Vec<&str> = text.lines().collect();
+    let row = lines.iter().position(|l| l.starts_with("20 ")).unwrap();
+    assert!(lines[row + 1].contains("backfilled"), "{text}");
+    assert_eq!(text.matches("backfilled").count(), 1, "only the backfilled slot says so: {text}");
+    let older = StatusView { holds: vec![], ..status };
+    assert!(!format_status(&older, now).contains("backfilled"), "an older serve sends no flag");
 }
 
 #[test]

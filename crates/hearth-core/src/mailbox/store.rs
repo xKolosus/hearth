@@ -507,7 +507,7 @@ mod tests {
             .unwrap();
         }
         let db = HearthDb::open_path(&path).unwrap();
-        assert_eq!(db.schema_version(), 6);
+        assert_eq!(db.schema_version(), 7);
         let old = db.read_inbox("neon-1", true, false, t(1)).unwrap();
         assert_eq!((old.len(), old[0].body.as_str(), old[0].needs_action), (1, "old", NeedsAction::Write));
         assert!(db.open_delegations().unwrap().is_empty());

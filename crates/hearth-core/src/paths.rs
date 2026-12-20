@@ -81,4 +81,44 @@ impl HearthPaths {
     pub fn db_path(&self) -> PathBuf {
         self.hearth_state_dir.join("hearth.db")
     }
+
+    /// OpenCode's own session store (`~/.local/share/opencode/opencode.db`, read only by Hearth). `HEARTH_OPENCODE_DB`
+    /// overrides it; otherwise the home folder is the one Claude's projects folder sits in (`<home>/.claude/projects`),
+    /// so paths built for a temp folder never reach the real store.
+    pub fn opencode_db_path(&self) -> PathBuf {
+        if let Some(p) = std::env::var_os(OPENCODE_DB_ENV).filter(|p| !p.is_empty()) {
+            return PathBuf::from(p);
+        }
+        let home = self
+            .claude_projects_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        home.join(".local").join("share").join("opencode").join("opencode.db")
+    }
+}
+
+/// Overrides [`HearthPaths::opencode_db_path`] (tests, unusual installs).
+pub const OPENCODE_DB_ENV: &str = "HEARTH_OPENCODE_DB";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_opencode_store_sits_under_the_home_of_the_claude_projects_folder() {
+        let p = HearthPaths {
+            agy_brain_dir: PathBuf::from("/u/.gemini/antigravity-cli/brain"),
+            claude_projects_dir: PathBuf::from("/u/.claude/projects"),
+            hearth_state_dir: PathBuf::from("/u/.hearth"),
+            code_roots: Vec::new(),
+        };
+        if std::env::var_os(OPENCODE_DB_ENV).is_none() {
+            assert_eq!(
+                p.opencode_db_path(),
+                PathBuf::from("/u").join(".local").join("share").join("opencode").join("opencode.db")
+            );
+        }
+    }
 }

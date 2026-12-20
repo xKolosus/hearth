@@ -32,10 +32,25 @@ pub struct AnvilSettings {
     /// and rechecks them right after taking its own lock, backing off if one appeared.
     #[serde(default)]
     pub other_locks: Vec<PathBuf>,
+    /// Short-job backfill: when the head of the queue cannot start yet, a short job behind it (a `--max-minutes` of
+    /// at most `short_job_minutes`) may start now if it fits, no exclusive job runs, and it is sure to end before the
+    /// head could start. Never past an exclusive head (a bench starts the moment the machine is free), and never
+    /// beside an exclusive job. On an idle machine, a long head that is neither exclusive nor `--build-lock` may let
+    /// one short job go first, once, while it has waited under 15 minutes. Off by default: the shared queue's policy
+    /// is the owners' call. Read when serve starts.
+    #[serde(default)]
+    pub backfill: bool,
+    /// What counts as short for backfill, in minutes of `--max-minutes`; held to 1..=15.
+    #[serde(default = "short_job_minutes_default")]
+    pub short_job_minutes: u32,
 }
 
 fn lock_handoff_default() -> u32 {
     LOCK_HANDOFF_SECS
+}
+
+fn short_job_minutes_default() -> u32 {
+    crate::anvil::DEFAULT_SHORT_JOB_MINUTES
 }
 
 impl Default for AnvilSettings {
@@ -47,7 +62,16 @@ impl Default for AnvilSettings {
             mail_limits: DeliveryLimits::default(),
             lock_handoff_secs: LOCK_HANDOFF_SECS,
             other_locks: Vec::new(),
+            backfill: false,
+            short_job_minutes: crate::anvil::DEFAULT_SHORT_JOB_MINUTES,
         }
+    }
+}
+
+impl AnvilSettings {
+    /// The scheduler's backfill rule these settings describe.
+    pub fn backfill_rule(&self) -> crate::anvil::BackfillRule {
+        crate::anvil::BackfillRule::new(self.backfill, self.short_job_minutes)
     }
 }
 
@@ -83,6 +107,15 @@ mod tests {
         assert_eq!(s.write_lock_for, vec!["hearth".to_string()]);
         assert_eq!((s.lock_handoff_secs, s.other_locks.len()), (60, 0));
         assert_eq!(AnvilSettings::default().lock_handoff_secs, 60);
+        assert!(!s.backfill && !AnvilSettings::default().backfill, "backfill is off unless switched on");
+        assert_eq!(s.short_job_minutes, 10);
+        assert_eq!(s.backfill_rule(), crate::anvil::BackfillRule::default());
+        let on: AnvilSettings = serde_json::from_str(r#"{"backfill": true, "short_job_minutes": 4}"#).unwrap();
+        assert_eq!(on.backfill_rule(), crate::anvil::BackfillRule::on(4));
+        let wide: AnvilSettings = serde_json::from_str(r#"{"backfill": true, "short_job_minutes": 90}"#).unwrap();
+        assert_eq!(wide.backfill_rule().short_minutes, 15, "held to 15 minutes");
+        let zero: AnvilSettings = serde_json::from_str(r#"{"backfill": true, "short_job_minutes": 0}"#).unwrap();
+        assert_eq!(zero.backfill_rule().short_minutes, 1);
     }
 
     #[test]

@@ -517,6 +517,11 @@ pub fn cmd_serve(
 /// Asks for a slot, waits for it, runs the command in it with the slot's cores, measures it, releases it, and
 /// exits with the command's exit code.
 pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Result<i32, String> {
+    // Before a slot is asked for: a bare `bash` that would start WSL's is refused here, not after the wait.
+    let program = hearth_core::os::resolve_run_program(&args.command[0])?;
+    if let Some(note) = &program.note {
+        writeln!(out, "{note}").map_err(|e| e.to_string())?;
+    }
     let mut ask = args.ask(std::process::id());
     ask.client_token = hearth_core::os::random_token().ok();
     let settings = AnvilSettings::load(paths);
@@ -569,7 +574,7 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
     };
 
     let w = view.slot.weight;
-    let mut cmd = std::process::Command::new(&args.command[0]);
+    let mut cmd = std::process::Command::new(&program.program);
     cmd.args(&args.command[1..]);
     // Detached runs (tray, desktop, serve) have no console: the build must not open one of its own.
     // A run from a terminal keeps its console so the build's output shows there.
@@ -595,7 +600,7 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
                 wait_capped(&mut child, meter.as_ref(), cap).map_err(|e| e.to_string())
             }
         }
-        Err(e) => Err(format!("start {}: {e}", args.command[0])),
+        Err(e) => Err(format!("start {}: {e}", program.program)),
     };
     stop.store(true, Ordering::Relaxed);
     let _ = beat.join();

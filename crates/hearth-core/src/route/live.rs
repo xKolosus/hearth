@@ -1,7 +1,8 @@
 //! The real sources: installed-binary and key-file existence (nothing is run, no secret is read), the Claude
 //! statusline cache, the cached agy usage and the config's project list. Read-only.
 
-use super::{pick, PickOutcome, ProviderStatus, QuotaReading, QuotaWindow, Route, RouteSources};
+use super::{pick, ClaudeWithoutReading, PickOutcome, ProviderStatus, QuotaReading, QuotaWindow, Route, RouteSources};
+use crate::claude::{claude_limit_events_cached, LimitHit};
 use crate::config::{resolve_binary, HearthConfig};
 use crate::model::{Provider, QuotaBucket};
 use crate::paths::HearthPaths;
@@ -14,6 +15,7 @@ const KNOWN_CLAUDE_IDS: &[&str] = &["claude-opus-5-5", "claude-fable-5-2", "clau
 
 /// One Claude reading: when it was captured and its windows still ahead of their reset.
 struct ClaudeReading {
+    captured: DateTime<Utc>,
     age_minutes: i64,
     windows: Vec<QuotaWindow>,
 }
@@ -27,6 +29,11 @@ pub struct LiveSources {
     now: DateTime<Utc>,
     statuses: Vec<(Route, ProviderStatus)>,
     claude: Option<ClaudeReading>,
+    /// Plan-limit hits from the transcripts that are still in force at `now`.
+    hits: Vec<LimitHit>,
+    /// `routes.quota_max_age_minutes`: a statusline reading older than this is stale.
+    max_age_minutes: i64,
+    claude_without_reading: ClaudeWithoutReading,
     agy: Option<AgyReading>,
     projects: Vec<(String, bool)>,
 }
@@ -71,7 +78,7 @@ fn read_claude(state_dir: &Path, now: DateTime<Utc>) -> Option<ClaudeReading> {
         windows.push(QuotaWindow::new(label, ((100.0 - used) / 100.0).clamp(0.0, 1.0)));
     }
     let age_minutes = age_minutes(now, captured)?;
-    any.then(|| ClaudeReading { age_minutes, windows })
+    any.then(|| ClaudeReading { captured, age_minutes, windows })
 }
 
 /// `<state>/quota-cache.json`, written by serve's refresher; its age is the file's mtime.
@@ -136,7 +143,94 @@ fn status_of(route: Route, config: &HearthConfig, paths: &HearthPaths, keys: &[c
     })
 }
 
+/// "18:00" in local time; with the weekday when it is more than a day away.
+fn reset_text(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let local = at.with_timezone(&chrono::Local);
+    if at - now > chrono::Duration::hours(24) {
+        local.format("%a %H:%M").to_string()
+    } else {
+        local.format("%H:%M").to_string()
+    }
+}
+
+const FAMILIES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
+
+fn family_in(s: &str) -> Option<&'static str> {
+    let s = s.to_ascii_lowercase();
+    FAMILIES.iter().copied().find(|f| s.contains(f))
+}
+
+/// Whether a limit window bears on `model`. 5h and weekly are plan-wide. Any other window applies unless both it
+/// and the model name a family and the families differ: an unknown window type, or a model with no recognisable
+/// family (`best`, `default`), fails closed.
+fn hit_applies(window: &str, model: &str) -> bool {
+    if window == "5h" || window == "weekly" {
+        return true;
+    }
+    match (family_in(window), family_in(model)) {
+        (Some(w), Some(m)) => w == m,
+        _ => true,
+    }
+}
+
+fn hit_text(h: &LimitHit, now: DateTime<Utc>) -> String {
+    format!("{} limit hit, resets {}", h.window, reset_text(h.resets_at, now))
+}
+
 impl LiveSources {
+    /// A hit is superseded when a fresh statusline reading, captured after the hit was seen, shows that window above
+    /// 0: the window reset early or the plan was upgraded.
+    fn superseded(&self, h: &LimitHit) -> bool {
+        self.claude.as_ref().is_some_and(|c| {
+            c.age_minutes <= self.max_age_minutes
+                && c.captured > h.seen_at
+                && c.windows.iter().any(|w| w.label == h.window && w.remaining > 0.0)
+        })
+    }
+
+    /// The hits in force that apply to `model`.
+    fn hits_for(&self, model: &str) -> Vec<&LimitHit> {
+        self.hits
+            .iter()
+            .filter(|h| h.resets_at > self.now && hit_applies(&h.window, model) && !self.superseded(h))
+            .collect()
+    }
+
+    /// What `route list` says about where the Claude plan's quota comes from.
+    pub fn claude_source_summary(&self) -> String {
+        let live: Vec<&LimitHit> = self.hits.iter().filter(|h| h.resets_at > self.now && !self.superseded(h)).collect();
+        let hits = if live.is_empty() {
+            "no plan-limit hit in force".to_string()
+        } else {
+            live.iter()
+                .map(|h| {
+                    let scope = match family_in(&h.window) {
+                        Some(f) if h.window != "5h" && h.window != "weekly" => format!(" ({f} models; every model if its family is unknown)"),
+                        _ => String::new(),
+                    };
+                    format!("{}{scope}", hit_text(h, self.now))
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        let source = match (&self.claude, self.claude_without_reading) {
+            (Some(c), _) if c.age_minutes <= self.max_age_minutes => {
+                format!("statusline reading ({} min ago) plus transcript hits", c.age_minutes)
+            }
+            (Some(c), _) => format!(
+                "stale statusline reading ({} min old: still skips below the floor) plus transcript hits; otherwise claude_without_reading",
+                c.age_minutes
+            ),
+            (None, ClaudeWithoutReading::Pass) => {
+                "transcript hits only (no statusline reading; passes unless a hit is in force)".to_string()
+            }
+            (None, ClaudeWithoutReading::Skip) => {
+                "transcript hits only (no statusline reading; skipped, claude_without_reading is skip)".to_string()
+            }
+        };
+        format!("claude-plan quota source: {source}\nclaude-plan limits: {hits}\n")
+    }
+
     pub fn load(paths: &HearthPaths, config: &HearthConfig) -> Self {
         Self::load_at(paths, config, Utc::now())
     }
@@ -147,7 +241,11 @@ impl LiveSources {
         Self {
             now,
             statuses: Route::ALL.iter().filter_map(|r| status_of(*r, config, paths, &keys).map(|s| (*r, s))).collect(),
+            // A stale reading is kept: its windows below the floor still skip (see `evaluate`).
             claude: read_claude(&paths.hearth_state_dir, now),
+            hits: claude_limit_events_cached(&paths.claude_projects_dir, Some(&paths.hearth_state_dir), now),
+            max_age_minutes: i64::from(config.routes.quota_max_age_minutes),
+            claude_without_reading: config.routes.claude_without_reading,
             agy: read_agy(paths, now),
             projects: config.machine.projects.iter().map(|p| (p.display_name(), p.private)).collect(),
         }
@@ -162,10 +260,19 @@ impl RouteSources for LiveSources {
     fn quota(&self, route: Route, model: &str) -> QuotaReading {
         let none = || QuotaReading::Unavailable("no quota reading".to_string());
         match route {
-            Route::ClaudePlan => match &self.claude {
-                Some(c) => QuotaReading::Read { age_minutes: c.age_minutes, windows: c.windows.clone() },
-                None => none(),
-            },
+            Route::ClaudePlan => {
+                // A hit in force is a known 0% reading: the route is skipped, whatever the statusline says.
+                let hits = self.hits_for(model);
+                if !hits.is_empty() {
+                    let text: Vec<String> = hits.iter().map(|h| hit_text(h, self.now)).collect();
+                    return QuotaReading::Unavailable(text.join("; "));
+                }
+                match (&self.claude, self.claude_without_reading) {
+                    (Some(c), _) => QuotaReading::Read { age_minutes: c.age_minutes, windows: c.windows.clone() },
+                    (None, ClaudeWithoutReading::Skip) => none(),
+                    (None, ClaudeWithoutReading::Pass) => QuotaReading::PassNoted(super::CLAUDE_PASS_NOTE.to_string()),
+                }
+            }
             Route::Agy => {
                 let Some(a) = &self.agy else { return none() };
                 // The entry's own model group: Gemini's quota says nothing about Claude on agy.
@@ -225,7 +332,10 @@ pub fn pick_live(paths: &HearthPaths, role: &str, project: Option<&str>) -> Resu
 pub fn list_live(paths: &HearthPaths, role: Option<&str>, project: Option<&str>) -> Result<String, String> {
     let config = HearthConfig::load_strict(paths)?;
     let sources = LiveSources::load(paths, &config);
-    super::format_list(&config.routes, &sources, role, project)
+    let mut out = super::format_list(&config.routes, &sources, role, project)?;
+    out.push('\n');
+    out.push_str(&sources.claude_source_summary());
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -302,18 +412,23 @@ mod tests {
 
     #[test]
     fn a_missing_claude_file_is_no_reading_and_age_grows_with_time() {
-        let f = fix();
+        let mut f = fix();
+        f.config.routes.claude_without_reading = ClaudeWithoutReading::Skip;
         let now = Utc::now();
         let s = LiveSources::load_at(&f.paths, &f.config, now);
         assert_eq!(s.quota(Route::ClaudePlan, "x"), QuotaReading::Unavailable("no quota reading".into()));
         write_claude(&f, now, 10.0, 10.0, now + Duration::hours(1));
-        let later = LiveSources::load_at(&f.paths, &f.config, now + Duration::minutes(90));
-        assert_eq!(windows(later.quota(Route::ClaudePlan, "x")).0, 90);
+        let later = LiveSources::load_at(&f.paths, &f.config, now + Duration::minutes(40));
+        assert_eq!(windows(later.quota(Route::ClaudePlan, "x")).0, 40);
+        // Past the max age the reading is still returned (with its age); `evaluate` decides what a stale one means.
+        let stale = LiveSources::load_at(&f.paths, &f.config, now + Duration::minutes(90));
+        assert_eq!(windows(stale.quota(Route::ClaudePlan, "x")).0, 90);
     }
 
     #[test]
     fn a_future_dated_reading_is_no_reading_not_fresh_forever() {
-        let f = fix();
+        let mut f = fix();
+        f.config.routes.claude_without_reading = ClaudeWithoutReading::Skip;
         let now = Utc::now();
         write_claude(&f, now + Duration::days(30), 10.0, 10.0, now + Duration::hours(1));
         let s = LiveSources::load_at(&f.paths, &f.config, now);
@@ -457,8 +572,35 @@ mod tests {
         write_claude(&f, now - Duration::minutes(5), 50.0, 30.0, now + Duration::hours(1));
         let s = LiveSources::load_at(&f.paths, &f.config, now);
         assert_eq!(pick(&f.config.routes, &s, "lead", None).unwrap().pick.unwrap().route, "claude-plan");
+        // A stale reading with every live window above the floor: skip mode skips, pass mode passes with the note.
+        f.config.routes.claude_without_reading = ClaudeWithoutReading::Skip;
         let s = LiveSources::load_at(&f.paths, &f.config, now + Duration::hours(2));
-        assert_eq!(pick(&f.config.routes, &s, "lead", None).unwrap().skipped[0].reason, "claude-plan: no quota reading newer than 60 min");
+        assert_eq!(
+            pick(&f.config.routes, &s, "lead", None).unwrap().skipped[0].reason,
+            "claude-plan: no quota reading newer than 60 min"
+        );
+        f.config.routes.claude_without_reading = ClaudeWithoutReading::Pass;
+        let s = LiveSources::load_at(&f.paths, &f.config, now + Duration::hours(2));
+        assert!(pick(&f.config.routes, &s, "lead", None).unwrap().pick.is_some());
+    }
+
+    #[test]
+    fn a_stale_reading_below_the_floor_still_skips() {
+        let mut f = fix();
+        lead(&mut f);
+        let now = Utc::now();
+        // Weekly 95% used, 65 minutes ago, its window not reset: still 5% left, below the 15% floor.
+        write_claude(&f, now - Duration::minutes(65), 10.0, 95.0, now + Duration::hours(1));
+        for mode in [ClaudeWithoutReading::Pass, ClaudeWithoutReading::Skip] {
+            f.config.routes.claude_without_reading = mode;
+            assert_eq!(reason_of(&f, now).unwrap_err(), "claude-plan: weekly 5% < floor 15% (reading 65 min old)");
+        }
+        // A stale reading that is fine falls to the switch.
+        write_claude(&f, now - Duration::minutes(65), 10.0, 20.0, now + Duration::hours(1));
+        f.config.routes.claude_without_reading = ClaudeWithoutReading::Pass;
+        assert!(reason_of(&f, now).unwrap().contains("no percentage reading"));
+        f.config.routes.claude_without_reading = ClaudeWithoutReading::Skip;
+        assert_eq!(reason_of(&f, now).unwrap_err(), "claude-plan: no quota reading newer than 60 min");
     }
 
     #[test]
@@ -472,5 +614,280 @@ mod tests {
         assert!(pick_live(&f.paths, "lead", None).unwrap_err().contains("unknown route 'claude'"));
         std::fs::remove_file(HearthConfig::config_path(&f.paths)).unwrap();
         assert!(HearthConfig::load_strict(&f.paths).is_ok());
+    }
+
+    fn write_transcript(f: &Fix, rel: &str, lines: &[String]) -> std::path::PathBuf {
+        let p = f.paths.claude_projects_dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+        p
+    }
+
+    fn hit_line(kind: &str, resets: i64) -> String {
+        hit_line_at(kind, resets, Utc::now())
+    }
+
+    fn hit_line_at(kind: &str, resets: i64, seen: DateTime<Utc>) -> String {
+        let ts = seen.to_rfc3339();
+        format!(
+            r#"{{"type":"assistant","timestamp":"{ts}","message":{{"x":1}},"rate_limit_info":{{"status":"rejected","resetsAt":{resets},"rateLimitType":"{kind}","overageStatus":"rejected","isUsingOverage":false}}}}"#
+        )
+    }
+
+    fn lead(f: &mut Fix) {
+        f.config.routes.roles = vec![crate::route::RoleList {
+            role: "lead".into(),
+            entries: vec![RoleEntry::new("claude-opus-5-5", Route::ClaudePlan, None)],
+        }];
+    }
+
+    fn reason_of(f: &Fix, now: DateTime<Utc>) -> Result<String, String> {
+        let s = LiveSources::load_at(&f.paths, &f.config, now);
+        let out = pick(&f.config.routes, &s, "lead", None).unwrap();
+        match out.pick {
+            Some(_) => Ok(out.notes.join(" | ")),
+            None => Err(out.skipped[0].reason.clone()),
+        }
+    }
+
+    #[test]
+    fn a_hit_in_force_blocks_the_route_and_an_expired_one_is_ignored() {
+        let mut f = fix();
+        lead(&mut f);
+        let now = Utc::now();
+        write_transcript(&f, "proj/s1.jsonl", &[hit_line("five_hour", (now + Duration::hours(2)).timestamp())]);
+        let why = reason_of(&f, now).unwrap_err();
+        assert!(why.starts_with("claude-plan: 5h limit hit, resets "), "{why}");
+        // Past its reset the hit is ignored, and the route passes again.
+        let later = reason_of(&f, now + Duration::hours(3));
+        assert!(later.is_ok(), "{later:?}");
+        // An expired hit written alone is ignored too.
+        write_transcript(&f, "proj/s1.jsonl", &[hit_line("seven_day", (now - Duration::hours(1)).timestamp())]);
+        assert!(reason_of(&f, now).is_ok());
+    }
+
+    #[test]
+    fn the_latest_hit_per_window_wins_across_files_and_subfolders() {
+        let f = fix();
+        let now = Utc::now();
+        write_transcript(&f, "p/a.jsonl", &[hit_line("five_hour", (now + Duration::hours(1)).timestamp())]);
+        write_transcript(&f, "p/sub/b.jsonl", &[hit_line("five_hour", (now + Duration::hours(4)).timestamp())]);
+        write_transcript(&f, "q/c.jsonl", &[hit_line("seven_day", (now + Duration::days(2)).timestamp())]);
+        // Four folder levels down is out of reach.
+        write_transcript(&f, "p/a/b/c/d.jsonl", &[hit_line("five_hour", (now + Duration::hours(9)).timestamp())]);
+        let hits = crate::claude::claude_limit_events(&f.paths.claude_projects_dir, now);
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        let five = hits.iter().find(|h| h.window == "5h").unwrap();
+        assert_eq!(five.resets_at.timestamp(), (now + Duration::hours(4)).timestamp());
+        assert!(hits.iter().any(|h| h.window == "weekly"));
+    }
+
+    #[test]
+    fn garbage_truncated_lines_and_big_files_are_handled() {
+        let f = fix();
+        let now = Utc::now();
+        let good = hit_line("five_hour", (now + Duration::hours(2)).timestamp());
+        let cut = &good[..good.len() - 30];
+        let lines = vec![
+            "not json \"rate_limit_info\" at all".to_string(),
+            cut.to_string(),
+            r#"{"rate_limit_info":"oops"}"#.to_string(),
+            r#"{"rate_limit_info":{"status":"allowed_warning","resetsAt":9999999999,"rateLimitType":"five_hour"}}"#.to_string(),
+            r#"{"rate_limit_info":{"status":"rejected","resetsAt":"soon","rateLimitType":"five_hour"}}"#.to_string(),
+            "\u{fffd}\u{0}".to_string(),
+        ];
+        write_transcript(&f, "g/garbage.jsonl", &lines);
+        assert!(crate::claude::claude_limit_events(&f.paths.claude_projects_dir, now).is_empty());
+        // The hit sits at the end of a file over 512 KB: found. One pushed out of the tail window: not read.
+        let filler = format!("{{\"pad\":\"{}\"}}", "x".repeat(1000));
+        let mut big: Vec<String> = (0..700).map(|_| filler.clone()).collect();
+        big.push(good.clone());
+        write_transcript(&f, "g/big.jsonl", &big);
+        let hits = crate::claude::claude_limit_events(&f.paths.claude_projects_dir, now);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        let mut old_first = vec![hit_line("seven_day", (now + Duration::days(1)).timestamp())];
+        old_first.extend((0..700).map(|_| filler.clone()));
+        write_transcript(&f, "g/big.jsonl", &old_first);
+        assert!(crate::claude::claude_limit_events(&f.paths.claude_projects_dir, now).is_empty());
+    }
+
+    #[test]
+    fn a_file_untouched_for_more_than_8_days_is_not_looked_at() {
+        let f = fix();
+        let now = Utc::now();
+        let p = write_transcript(&f, "o/old.jsonl", &[hit_line("five_hour", (now + Duration::hours(2)).timestamp())]);
+        assert_eq!(crate::claude::claude_limit_events(&f.paths.claude_projects_dir, now).len(), 1);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 86_400);
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+        assert!(crate::claude::claude_limit_events(&f.paths.claude_projects_dir, now).is_empty());
+    }
+
+    #[test]
+    fn pass_and_skip_with_no_reading_and_no_hit() {
+        let mut f = fix();
+        lead(&mut f);
+        let now = Utc::now();
+        let note = reason_of(&f, now).unwrap();
+        assert!(note.contains(
+            "claude-plan: no percentage reading (desktop sessions don't run the statusline); no limit hit in force"
+        ));
+        f.config.routes.claude_without_reading = ClaudeWithoutReading::Skip;
+        assert_eq!(reason_of(&f, now).unwrap_err(), "claude-plan: no quota reading");
+    }
+
+    #[test]
+    fn a_statusline_reading_plus_a_hit_skips_for_that_window() {
+        let mut f = fix();
+        lead(&mut f);
+        let now = Utc::now();
+        write_claude(&f, now - Duration::minutes(3), 10.0, 20.0, now + Duration::hours(1));
+        assert!(reason_of(&f, now).is_ok());
+        write_transcript(&f, "p/a.jsonl", &[hit_line("seven_day", (now + Duration::days(1)).timestamp())]);
+        let why = reason_of(&f, now).unwrap_err();
+        assert!(why.starts_with("claude-plan: weekly limit hit, resets "), "{why}");
+        let s = LiveSources::load_at(&f.paths, &f.config, now);
+        let summary = s.claude_source_summary();
+        assert!(summary.contains("statusline reading (3 min ago)") && summary.contains("weekly limit hit"), "{summary}");
+    }
+
+    #[test]
+    fn subagent_transcripts_are_scanned() {
+        let f = fix();
+        let now = Utc::now();
+        write_transcript(
+            &f,
+            "proj/0b1c2d3e-uuid/subagents/agent-a1.jsonl",
+            &[hit_line("seven_day", (now + Duration::days(2)).timestamp())],
+        );
+        let hits = crate::claude::claude_limit_events(&f.paths.claude_projects_dir, now);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].window, "weekly");
+    }
+
+    #[test]
+    fn only_the_known_places_count_and_far_future_resets_and_odd_names_are_handled() {
+        let f = fix();
+        let now = Utc::now();
+        let soon = (now + Duration::hours(2)).timestamp();
+        let nested = format!(
+            r#"{{"a":{{"b":{{"rate_limit_info":{{"status":"rejected","resetsAt":{soon},"rateLimitType":"five_hour"}}}}}}}}"#
+        );
+        let api = format!(
+            r#"{{"apiErrorParams":{{"rate_limit_info":{{"status":"rejected","resetsAt":{soon},"rateLimitType":"seven_day"}}}}}}"#
+        );
+        let far = (now + Duration::days(30)).timestamp();
+        let far_line = format!(r#"{{"rate_limit_info":{{"status":"rejected","resetsAt":{far},"rateLimitType":"seven_day_opus"}}}}"#);
+        let odd = format!(
+            r#"{{"rate_limit_info":{{"status":"rejected","resetsAt":{soon},"rateLimitType":"weird\u0007{}"}}}}"#,
+            "y".repeat(80)
+        );
+        write_transcript(&f, "x/a.jsonl", &[nested, api, far_line, odd]);
+        let hits = crate::claude::claude_limit_events(&f.paths.claude_projects_dir, now);
+        let names: Vec<&str> = hits.iter().map(|h| h.window.as_str()).collect();
+        assert!(names.contains(&"weekly") && !names.contains(&"5h") && !names.contains(&"seven_day_opus"), "{names:?}");
+        let weird = hits.iter().find(|h| h.window.starts_with("weird")).unwrap();
+        assert_eq!(weird.window.chars().count(), 32);
+        assert!(weird.window.chars().all(|c| !c.is_control()));
+    }
+
+    #[test]
+    fn unknown_window_types_and_unknown_model_families_fail_closed() {
+        let mut f = fix();
+        let now = Utc::now();
+        let soon = (now + Duration::hours(2)).timestamp();
+        write_transcript(&f, "x/a.jsonl", &[hit_line("seven_day_opus", soon), hit_line("mystery_limit", soon)]);
+        f.config.routes.roles = vec![crate::route::RoleList {
+            role: "r".into(),
+            entries: vec![
+                RoleEntry::new("claude-sonnet-5-5", Route::ClaudePlan, None),
+                RoleEntry::new("best", Route::ClaudePlan, None),
+            ],
+        }];
+        let s = LiveSources::load_at(&f.paths, &f.config, now);
+        // The unknown window type applies to everything, so both entries are skipped.
+        let out = pick(&f.config.routes, &s, "r", None).unwrap();
+        assert!(out.pick.is_none() && out.skipped.iter().all(|k| k.reason.contains("mystery_limit limit hit")), "{out:?}");
+        // With only the per-model hit: opus is blocked, sonnet is not, an alias with no family is.
+        write_transcript(&f, "x/a.jsonl", &[hit_line("seven_day_opus", soon)]);
+        let s = LiveSources::load_at(&f.paths, &f.config, now);
+        assert!(matches!(s.quota(Route::ClaudePlan, "claude-opus-5-5"), QuotaReading::Unavailable(_)));
+        assert!(matches!(s.quota(Route::ClaudePlan, "claude-sonnet-5-5"), QuotaReading::PassNoted(_)));
+        assert!(matches!(s.quota(Route::ClaudePlan, "best"), QuotaReading::Unavailable(_)));
+        let summary = s.claude_source_summary();
+        assert!(summary.contains("seven_day_opus limit hit") && summary.contains("opus models"), "{summary}");
+    }
+
+    #[test]
+    fn a_newer_fresh_reading_showing_the_window_above_zero_beats_an_older_hit() {
+        let mut f = fix();
+        lead(&mut f);
+        let now = Utc::now();
+        let resets = (now + Duration::hours(3)).timestamp();
+        write_claude(&f, now - Duration::minutes(2), 10.0, 20.0, now + Duration::hours(1));
+        // Hit seen before the reading: the reading wins.
+        write_transcript(&f, "p/a.jsonl", &[hit_line_at("five_hour", resets, now - Duration::minutes(30))]);
+        assert!(reason_of(&f, now).is_ok());
+        // Hit seen after the reading: the hit stands.
+        write_transcript(&f, "p/a.jsonl", &[hit_line_at("five_hour", resets, now - Duration::minutes(1))]);
+        assert!(reason_of(&f, now).unwrap_err().contains("5h limit hit"));
+    }
+
+    #[test]
+    fn a_line_starting_exactly_at_the_tail_boundary_is_kept_and_a_single_huge_line_is_skipped() {
+        let f = fix();
+        let now = Utc::now();
+        let hit = hit_line("five_hour", (now + Duration::hours(2)).timestamp());
+        let tail = 512 * 1024;
+        let rest = tail - (hit.len() + 1);
+        let mut body = String::from("{\"head\":1}\n");
+        body.push_str(&hit);
+        body.push('\n');
+        body.push_str(&"z".repeat(rest));
+        let p = f.paths.claude_projects_dir.join("t/a.jsonl");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, &body).unwrap();
+        assert_eq!(crate::claude::claude_limit_events(&f.paths.claude_projects_dir, now).len(), 1);
+        // One line over 512 KB with no newline: nothing to read, no panic.
+        std::fs::write(&p, format!("{hit}{}", "z".repeat(600 * 1024))).unwrap();
+        assert!(crate::claude::claude_limit_events(&f.paths.claude_projects_dir, now).is_empty());
+    }
+
+    #[test]
+    fn the_cache_follows_growth_and_a_corrupt_cache_is_a_full_scan() {
+        let f = fix();
+        let now = Utc::now();
+        let state = f.paths.hearth_state_dir.clone();
+        let scan = || crate::claude::claude_limit_events_cached(&f.paths.claude_projects_dir, Some(&state), now);
+        let p = write_transcript(&f, "c/a.jsonl", &[hit_line("seven_day", (now + Duration::days(1)).timestamp())]);
+        assert_eq!(scan().len(), 1);
+        let cache = std::fs::read_to_string(state.join("claude-limit-hits.json")).unwrap();
+        assert!(cache.contains("weekly"), "{cache}");
+        // The file grows: the new hit is picked up on top of the cached one.
+        let mut text = std::fs::read_to_string(&p).unwrap();
+        text.push_str(&hit_line("five_hour", (now + Duration::hours(2)).timestamp()));
+        text.push('\n');
+        std::fs::write(&p, text).unwrap();
+        let names: Vec<String> = scan().into_iter().map(|h| h.window).collect();
+        assert_eq!(names, ["5h", "weekly"]);
+        // A corrupt cache is a full scan; a deleted file drops out.
+        std::fs::write(state.join("claude-limit-hits.json"), "{ not json").unwrap();
+        assert_eq!(scan().len(), 2);
+        std::fs::remove_file(&p).unwrap();
+        assert!(scan().is_empty());
+    }
+
+    #[test]
+    fn an_old_config_without_the_switch_loads_as_pass_and_bad_values_are_rejected() {
+        let f = fix();
+        let cfg = HearthConfig::config_path(&f.paths);
+        std::fs::write(&cfg, r#"{"routes":{"default_floor_percent":10}}"#).unwrap();
+        let c = HearthConfig::load_strict(&f.paths).unwrap();
+        assert_eq!(c.routes.claude_without_reading, ClaudeWithoutReading::Pass);
+        for (v, ok) in [("pass", true), ("skip", true), ("maybe", false), ("Pass", false)] {
+            std::fs::write(&cfg, format!(r#"{{"routes":{{"claude_without_reading":"{v}"}}}}"#)).unwrap();
+            assert_eq!(HearthConfig::load_strict(&f.paths).is_ok(), ok, "{v}");
+        }
+        let default_json = serde_json::to_string(&HearthConfig::default()).unwrap();
+        assert!(default_json.contains(r#""claude_without_reading":"pass""#));
     }
 }

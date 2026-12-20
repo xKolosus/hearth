@@ -452,14 +452,16 @@ fn is_safe_session_id(id: &str) -> bool {
         && !id.contains(':')
 }
 
-fn normalize_path_key(path: &Path) -> String {
+/// The key two spellings of one file share: forward slashes, no `\\?\` prefix, no trailing slash, and lowercase (Unicode) on
+/// Windows. Also the artifacts index's primary key.
+pub fn normalize_path_key(path: &Path) -> String {
     let mut s = path.to_string_lossy().replace('\\', "/");
     if let Some(rest) = s.strip_prefix("//?/") {
         s = rest.to_string();
     }
     let trimmed = s.trim_end_matches('/');
     if cfg!(windows) {
-        trimmed.to_ascii_lowercase()
+        trimmed.to_lowercase()
     } else {
         trimmed.to_string()
     }

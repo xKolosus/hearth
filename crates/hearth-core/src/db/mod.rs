@@ -12,11 +12,16 @@
 //!   (`hearth-desktop`, `hearth`, `hearth-mcp`), user-only directory ACLs, zero plaintext secrets,
 //!   and full transcript bodies kept out of SQLite (streamed on-demand by `history.rs`).
 
+mod artifacts;
 mod delegations;
 mod queue;
 mod sessions;
 mod worktrees;
 
+pub use artifacts::{
+    ApplyCounts, ArtifactChanges, ArtifactQuery, ArtifactRow, ArtifactStamp, IndexedArtifact, Reprojected, LAST_SEEN_STEP_SECS,
+    MISSING_KEEP_SECS,
+};
 pub use delegations::DelegationSource;
 pub use worktrees::{TrackedWorktree, WorktreeStatus};
 
@@ -37,7 +42,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// v3 (14 Dec 2026) adds the mailbox's reply depth, needs_action flag and auto_turns table; earlier tables are unchanged.
 /// v4 (19 Dec 2026) adds the `delegations` table (the lead tree's links); earlier tables are unchanged.
 /// v5 (20 Dec 2026) adds `night_only` and `night_skip` to Anvil's slots (the night window); earlier columns are unchanged.
-pub(super) const SCHEMA_VERSION: i64 = 6;
+/// v6 adds the gateway's pairing codes and device tokens.
+/// v7 (20 Dec 2026) adds `artifact_index`, the local artifacts index across providers; earlier tables are unchanged.
+pub(super) const SCHEMA_VERSION: i64 = 7;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionUserPrefs {
@@ -227,6 +234,8 @@ impl HearthDb {
         crate::anvil::store::migrate_v5(&self.conn)?;
         // v6: additive (the gateway's pairing codes and device tokens).
         crate::gateway::migrate_v6(&self.conn)?;
+        // v7: additive (the artifacts index; the v1 `artifacts` table stays the gallery's).
+        artifacts::migrate_v7(&self.conn)?;
 
         self.conn
             .execute(

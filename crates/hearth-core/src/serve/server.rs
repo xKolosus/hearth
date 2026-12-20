@@ -36,8 +36,10 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     let totals = machine_totals();
     let config = crate::config::HearthConfig::load(paths);
     let night = NightRule::from_settings(&config.anvil_night_window, config.anvil_long_exclusive_minutes);
-    let sched = Scheduler::new(Budget::for_machine(totals.cores, totals.ram_mb), Policy::default()).with_night(night);
     let settings = AnvilSettings::load(paths);
+    let sched = Scheduler::new(Budget::for_machine(totals.cores, totals.ram_mb), Policy::default())
+        .with_night(night)
+        .with_backfill(settings.backfill_rule());
     let board = scan::start(paths.clone(), settings.external_lock.clone());
     // The waker reads anvil.json each pass: off (the default), it does nothing.
     let waker_lock = settings.external_lock.clone().map(|p| Box::new(LockFile(p)) as Box<dyn LockSource>);
@@ -70,6 +72,7 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
 
     ticker::start(Arc::clone(&service), Arc::clone(&bell));
     super::quota_refresh::start(paths.clone(), Arc::clone(&service));
+    super::artifact_refresh::start(paths.clone(), Arc::clone(&service));
 
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };

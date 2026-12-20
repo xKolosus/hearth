@@ -75,6 +75,7 @@ fn tools_list_exposes_the_ten_hearth_tools_and_the_five_anvil_tools() {
         "hearth_handoff_context",
         "hearth_gallery",
         "hearth_route_pick",
+        "hearth_artifacts",
         "hearth_request_slot",
         "hearth_release_slot",
         "hearth_renew_slot",
@@ -83,7 +84,7 @@ fn tools_list_exposes_the_ten_hearth_tools_and_the_five_anvil_tools() {
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
-    assert_eq!(tools.len(), 15);
+    assert_eq!(tools.len(), 16);
 }
 
 #[test]
@@ -321,7 +322,7 @@ fn process_stream_handles_multi_message_stdio_roundtrip_and_framing() {
 
     // 2. tools/list (notifications/initialized produced no line)
     assert_eq!(resps[1]["id"], 2);
-    assert_eq!(resps[1]["result"]["tools"].as_array().unwrap().len(), 15, "10 hearth tools and 5 Anvil tools");
+    assert_eq!(resps[1]["result"]["tools"].as_array().unwrap().len(), 16, "11 hearth tools and 5 Anvil tools");
 
     // 3. tools/call -> hearth_lock_status
     assert_eq!(resps[2]["id"], 3);

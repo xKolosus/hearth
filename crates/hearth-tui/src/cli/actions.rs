@@ -46,7 +46,12 @@ pub(super) fn cmd_send(
         fmt_tokens(o.tokens.effective_total())
     )
     .map_err(|e| e.to_string())?;
-    writeln!(out, "{}", o.response).map_err(|e| e.to_string())
+    writeln!(out, "{}", o.response).map_err(|e| e.to_string())?;
+    // A run that reported an error is not a quiet success: the command fails.
+    match o.error {
+        Some(e) => Err(format!("{} run failed: {e}", o.provider.short_tag())),
+        None => Ok(()),
+    }
 }
 
 pub(super) fn cmd_handoff(

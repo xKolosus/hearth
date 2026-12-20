@@ -447,6 +447,7 @@ fn run_to_end(
     for line in reader.lines().map_while(Result::ok) {
         acc.ingest_line(&line, &events);
     }
+    acc.surface_error();
 
     let exit = control.wait().map_err(|e| format!("wait failed: {e}"))?;
     let duration_secs = started.elapsed().as_secs_f64();

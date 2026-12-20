@@ -22,6 +22,15 @@ pub struct SendOutcome {
     pub duration_ms: u64,
     pub tokens: TokenUsage,
     pub response: String,
+    /// Set when the run did not succeed: the provider reported an error (status `ERROR`, e.g. agy's error event) or
+    /// its CLI exited non-zero. `response` then holds what it said.
+    pub error: Option<String>,
+}
+
+/// The error a finished run's ledger status and reply stand for, if it failed.
+pub fn run_error(status: &str, response: &str) -> Option<String> {
+    let failed = status.eq_ignore_ascii_case("error") || status.starts_with("EXIT(");
+    failed.then(|| if response.trim().is_empty() { status.to_string() } else { format!("{status}: {}", response.trim()) })
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +60,7 @@ impl HearthEngine {
         };
         let run = execute_run(run_req, &self.ledger(), None)?;
         Ok(SendOutcome {
+            error: run_error(&run.status, &run.response_preview),
             provider: run.provider,
             session_id: run.session_id,
             duration_ms: (run.duration_secs * 1000.0).round() as u64,
@@ -83,5 +93,19 @@ impl HearthEngine {
 
     pub fn open_terminal(&self, session: &Session) -> Result<(), String> {
         launch_interactive_terminal(&session.to_record())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_error;
+
+    #[test]
+    fn a_reported_error_or_a_failed_exit_is_a_send_error_and_success_is_not() {
+        assert_eq!(run_error("SUCCESS", "done"), None);
+        assert_eq!(run_error("success", ""), None);
+        assert_eq!(run_error("ERROR", "agy error: quota exhausted"), Some("ERROR: agy error: quota exhausted".into()));
+        assert_eq!(run_error("EXIT(3)", ""), Some("EXIT(3)".into()));
+        assert_eq!(run_error("STOPPED", ""), None, "a run stopped by its user is not an error");
     }
 }

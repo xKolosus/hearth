@@ -51,8 +51,29 @@ pub(crate) fn walk_all(
         &known_repos,
         now,
     ));
+    merge_opencode_sessions(
+        &mut all_sessions,
+        crate::opencode_store::scan_opencode_sessions(paths, &known_repos, now),
+    );
     let snap = assemble(paths, db, &known_repos, all_sessions, GallerySource::Collect, now);
     (snap, known_repos)
+}
+
+/// Adds OpenCode's own sessions. A session Hearth ran through `opencode run` also has a Hearth-native mirror under the
+/// same id: OpenCode's record (the whole session) replaces it, keeping the mirror's transcript path for the history
+/// view, so the session is listed once.
+pub(crate) fn merge_opencode_sessions(all: &mut Vec<SessionRecord>, from_store: Vec<SessionRecord>) {
+    for mut rec in from_store {
+        match all.iter().position(|s| s.provider == Provider::OpenCode && s.id == rec.id) {
+            Some(i) => {
+                if rec.source_path.is_none() {
+                    rec.source_path = all[i].source_path.take();
+                }
+                all[i] = rec;
+            }
+            None => all.push(rec),
+        }
+    }
 }
 
 /// The repos a stored snapshot already knows, so a start under a held lock needs no walk of the code folders.

@@ -17,6 +17,7 @@ pub mod acp;
 pub mod agy;
 pub mod anvil;
 pub mod artifact_bundle;
+pub mod artifact_index;
 pub mod artifact_scan;
 pub mod claude;
 pub mod config;
@@ -38,7 +39,9 @@ pub mod model;
 pub mod model_catalog;
 pub mod openai_compat;
 pub mod opencode;
+pub mod opencode_store;
 pub mod os;
+pub mod path_key;
 pub mod paths;
 pub mod providers;
 pub mod quota_policy;
@@ -73,12 +76,13 @@ pub mod application {
 /// Infrastructure & provider adapters (CLI parsers, ACP JSON-RPC, SQLite, daemon IPC, Git, OS).
 pub mod adapters {
     pub use crate::{
-        acp, agy, claude, config, db, desktop_request, git, key_store, lore, openai_compat, opencode, os, paths,
+        acp, agy, claude, config, db, desktop_request, git, key_store, lore, openai_compat, opencode, opencode_store, os, paths,
         repo, runner, serve, session_guard, stderr_tail, tasks,
     };
 }
 
 pub use agy::{fetch_agy_usage, parse_agy_usage_json, scan_agy_sessions};
+pub use artifact_index::{artifacts_json, list_artifacts, reindex as reindex_artifacts, ArtifactListing, PassReport};
 pub use artifact_bundle::{
     bundle_html_artifact, bundle_html_str, bundle_html_str_strict, BundleReport,
 };
@@ -91,7 +95,7 @@ pub use config::{
     launch_provider_login, probe_diagnostics, register_hearth_mcp_in_agy, DefaultView,
     HearthConfig, ProviderConfig, ProviderHealth, SystemDiagnostics, TerminalPreference,
 };
-pub use db::{DelegationSource, HearthDb, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};
+pub use db::{ArtifactQuery, DelegationSource, HearthDb, IndexedArtifact, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};
 pub use engine::{
     fmt_bytes, fmt_duration, fmt_relative, fmt_tokens, fmt_turn_secs, ActiveBuildLock, ActiveClaim,
     Artifact, EnginePaths, HandoffRequest, HearthEngine, QuotaEntry, QuotaInfo, RepoSummary,

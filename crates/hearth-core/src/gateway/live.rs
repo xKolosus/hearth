@@ -12,7 +12,6 @@ use crate::serve::Service;
 use crate::HearthEngine;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::{Component, Path};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,41 +35,12 @@ pub fn gateway_env(d: &MachineDescriptor, probes_ready: bool) -> Value {
     })
 }
 
-/// A path as comparable components: `.` dropped, `..` applied, case folded on Windows. Empty for an empty path.
-fn parts(p: &Path) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for c in p.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => {
-                let t = other.as_os_str().to_string_lossy().to_string();
-                out.push(if cfg!(windows) { t.to_lowercase() } else { t });
-            }
-        }
-    }
-    out
-}
-
 /// The project a session belongs to, if any: by working folder (whole path components, never a string prefix; the
-/// longest project path wins), and by name only when the session has no folder at all. Projects with no path never
-/// match a folder.
+/// longest project path wins; the shared matcher in `path_key`), and by name only when the session has no folder at
+/// all. Projects with no path never match a folder.
 fn project_of<'a>(s: &Session, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
     match s.cwd.as_deref().or(s.repo_root.as_deref()) {
-        Some(dir) => {
-            let dir = parts(dir);
-            projects
-                .iter()
-                .filter(|p| !p.path.trim().is_empty())
-                .filter_map(|p| {
-                    let pp = parts(Path::new(p.path.trim()));
-                    (!pp.is_empty() && dir.starts_with(&pp)).then_some((pp.len(), p))
-                })
-                .max_by_key(|(n, _)| *n)
-                .map(|(_, p)| p)
-        }
+        Some(dir) => crate::path_key::project_for_path(dir, projects),
         None => projects.iter().find(|p| s.repo_name.eq_ignore_ascii_case(&p.display_name())),
     }
 }

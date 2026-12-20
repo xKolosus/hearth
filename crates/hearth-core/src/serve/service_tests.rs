@@ -877,3 +877,116 @@ fn releasing_an_unknown_slot_errors_and_timed_out_retry_after_forget_is_idempote
         Response::Released { id: a, state: SlotState::TimedOut }
     );
 }
+
+// Short-job backfill, through the service: the cap is kept from the ask, the flag is stored and shown, and both
+// survive a restart.
+
+fn backfill_service(dir: &TempDir) -> Service {
+    backfill_service_with(dir, None)
+}
+
+fn backfill_service_with(dir: &TempDir, lock: Option<FakeLock>) -> Service {
+    let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+    let sched = Scheduler::new(Budget::for_machine(6, 16 * 1024), Policy::default())
+        .with_backfill(crate::anvil::BackfillRule::on(10));
+    Service::new(sched, db, Box::new(Alive), Box::new(Unknown), lock.map(|l| Box::new(l) as Box<dyn LockSource>))
+        .unwrap()
+        .with_job_trees(Box::new(FakeTrees::new(TreeEnd::Gone)))
+}
+
+fn capped(holder: &str, cores: u32, max: u32, strict: bool) -> Request {
+    let Request::RequestSlot { mut ask } = ask(holder, JobKind::Other, &format!("{holder} gate")) else { unreachable!() };
+    ask.weight = Some(crate::anvil::Weight::new(cores, 1024, crate::anvil::DiskLoad::Light));
+    ask.max_minutes = Some(max);
+    ask.strict = strict;
+    Request::RequestSlot { ask }
+}
+
+#[test]
+fn a_short_capped_job_is_backfilled_past_a_strict_head_shown_and_kept_across_a_restart() {
+    let dir = TempDir::new().unwrap();
+    let (running, head, short) = {
+        let mut s = backfill_service(&dir);
+        let (running, st, _) = slot_of(s.handle(capped("lore", 3, 60, false), t(0)));
+        assert_eq!(st, SlotState::Running);
+        let (head, st, _) = slot_of(s.handle(capped("hearth", 2, 30, true), t(1)));
+        assert_eq!(st, SlotState::Queued);
+        let (short, st, _) = slot_of(s.handle(capped("props", 1, 4, false), t(2)));
+        assert_eq!(st, SlotState::Running, "4 minutes fit before the hour-capped job could end");
+        assert!(s.scheduler().is_backfilled(short));
+        let Response::Status { status } = s.handle(Request::Status, t(3)) else { panic!() };
+        assert!(status.hold_of(short).unwrap().backfilled);
+        assert!(!status.hold_of(running).unwrap().backfilled && !status.hold_of(head).unwrap().backfilled);
+        (running, head, short)
+    };
+    let mut s = backfill_service(&dir);
+    assert!(s.scheduler().is_backfilled(short), "the flag comes back from hearth.db");
+    assert_eq!(s.scheduler().cap(running).max_minutes, Some(60));
+    assert_eq!(s.scheduler().cap(head).max_minutes, Some(30));
+    s.handle(Request::Release { id: short, usage: None, secret: s.secret_of(short) }, t(200));
+    s.tick(t(1000));
+    assert!(s.scheduler().get(short).is_none(), "forgotten by the scheduler, kept in hearth.db");
+    let Response::Status { status } = s.handle(Request::Status, t(1001)) else { panic!() };
+    assert!(status.hold_of(short).unwrap().backfilled, "a finished slot still says it was backfilled");
+}
+
+#[test]
+fn without_backfill_the_service_keeps_the_short_job_behind_the_strict_head() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    slot_of(s.handle(capped("lore", 3, 60, false), t(0)));
+    slot_of(s.handle(capped("hearth", 2, 30, true), t(1)));
+    let (short, st, _) = slot_of(s.handle(capped("props", 1, 4, false), t(2)));
+    assert_eq!(st, SlotState::Queued);
+    let Response::Status { status } = s.handle(Request::Status, t(3)) else { panic!() };
+    assert!(!status.hold_of(short).unwrap().backfilled);
+}
+
+#[test]
+fn serve_starts_without_caps_when_they_cannot_be_read() {
+    let dir = TempDir::new().unwrap();
+    let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+    db.conn.execute_batch("DROP TABLE anvil_slot_cap;").unwrap();
+    let sched = Scheduler::new(Budget::for_machine(6, 16 * 1024), Policy::default());
+    let mut s = Service::new(sched, db, Box::new(Alive), Box::new(Unknown), None).expect("serve still starts");
+    let (_, st, _) = slot_of(s.handle(capped("lore", 1, 5, false), t(0)));
+    assert_eq!(st, SlotState::Running, "and still grants");
+}
+
+#[test]
+fn a_request_without_a_cap_leaves_no_cap_row_and_ended_slots_rows_are_pruned() {
+    let dir = TempDir::new().unwrap();
+    let mut s = backfill_service(&dir);
+    let (capped_id, _, _) = slot_of(s.handle(capped("lore", 1, 5, false), t(0)));
+    // A stale row waiting for the next id (ids are never reused, but a row must not lend a cap).
+    let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+    db.save_anvil_cap(capped_id + 1, &crate::anvil::SlotCap { max_minutes: Some(3), backfilled: true }).unwrap();
+    let (plain, _, _) = slot_of(s.handle(ask("plain", JobKind::Other, "ls"), t(1)));
+    assert_eq!(plain, capped_id + 1);
+    let caps = db.load_live_anvil_caps().unwrap();
+    assert_eq!(caps.get(&capped_id).and_then(|c| c.max_minutes), Some(5), "a request's cap is written");
+    assert!(!caps.contains_key(&plain), "the uncapped request removed the row");
+    s.handle(Request::Release { id: capped_id, usage: None, secret: s.secret_of(capped_id) }, t(2));
+    assert!(db.load_live_anvil_caps().unwrap().is_empty());
+    s.tick(t(3700));
+    assert_eq!(db.prune_anvil_caps().unwrap(), 0, "serve's hourly prune already took the ended slot's row");
+}
+
+#[test]
+fn a_requeued_backfilled_slot_is_no_longer_shown_as_backfilled() {
+    let dir = TempDir::new().unwrap();
+    let lock = FakeLock::default();
+    let mut s = backfill_service_with(&dir, Some(lock.clone()));
+    slot_of(s.handle(capped("lore", 3, 60, false), t(0)));
+    slot_of(s.handle(capped("hearth", 2, 30, true), t(1)));
+    let (short, st, _) = slot_of(s.handle(capped("props", 1, 4, false), t(2)));
+    assert_eq!(st, SlotState::Running);
+    // Its holder finds build.lock taken by hand, so it goes back in line (and nothing starts beside that lock).
+    lock.set(Some("parrots 2026-12-13T18:00:03+00:00 cargo build"));
+    s.handle(Request::Requeue { id: short, secret: s.secret_of(short) }, t(3));
+    assert!(!s.scheduler().is_backfilled(short));
+    let Response::Status { status } = s.handle(Request::Status, t(4)) else { panic!() };
+    assert!(!status.hold_of(short).unwrap().backfilled);
+    let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+    assert_eq!(db.load_live_anvil_caps().unwrap().get(&short).map(|c| c.backfilled), Some(false));
+}

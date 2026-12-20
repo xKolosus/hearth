@@ -10,7 +10,7 @@ use crate::db::HearthDb;
 use crate::model::WorkspaceSnapshot;
 use crate::os::{watch_folder, FolderChange, FolderWatch};
 use crate::paths::HearthPaths;
-use crate::refresh::{active_transcripts, refresh_files};
+use crate::refresh::{active_transcripts, refresh_files, OpenCodeWatch};
 use crate::repo::KnownRepo;
 use crate::serve::external_lock::{LockFile, LockSource};
 use crate::snapshot::{load_fast_snapshot, open_seeded, repos_known_to, walk_all};
@@ -41,9 +41,14 @@ fn run(paths: HearthPaths, lock: Option<LockFile>, board: &ScanBoard) {
     let (live_tx, live_rx) = channel();
     let _live_watch = watch_folder(&paths.claude_sessions_dir(), live_tx).ok();
     let mut live = LiveRecheck::new();
+    // OpenCode's sessions live in one SQLite store, not in watched transcript folders.
+    let mut opencode = OpenCodeWatch::new(&paths);
     let mut scanner = Scanner::open(paths);
     loop {
         listen(&rx, &mut planner);
+        if let Some(store) = opencode.poll(Instant::now()) {
+            planner.changed(FolderChange::Paths(vec![store]), Instant::now());
+        }
         let changed = live_rx.try_iter().count() > 0;
         if live.due(changed, Instant::now()) && scanner.sync_live() {
             board.publish(Utc::now(), None);

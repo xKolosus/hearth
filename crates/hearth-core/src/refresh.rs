@@ -1,7 +1,9 @@
 //! Refreshing a snapshot from the files a change notification named, without walking the transcript folders:
 //! Parrots master counts reading only those files as light beside a held build lock, and a full walk as heavy.
 //! A path is matched to the session it belongs to and only that transcript is parsed again (the parsers' own
-//! `(len, mtime)` cache makes an unchanged one a single file check).
+//! `(len, mtime)` cache makes an unchanged one a single file check). OpenCode keeps its sessions in one SQLite
+//! store instead of transcripts: [`OpenCodeWatch`] notices when that store's files change, and a refresh naming the
+//! store reads its sessions again (one bounded read-only query pass, see [`crate::opencode_store`]).
 
 use crate::agy::parse_agy_transcript_with_workspace;
 use crate::claude::parse_claude_jsonl;
@@ -11,8 +13,56 @@ use crate::paths::HearthPaths;
 use crate::repo::KnownRepo;
 use crate::gallery::GallerySource;
 use crate::snapshot::assemble;
+use crate::opencode_store::{scan_opencode_sessions, store_stamp, StoreStamp};
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// OpenCode's store is checked (two file stats) at most this often.
+const OPENCODE_POLL: Duration = Duration::from_secs(2);
+
+/// Notices new OpenCode sessions without a walk: OpenCode writes no transcript files, so no folder watch sees its
+/// sessions. The store's db and WAL (size and mtime) are compared on each planner tick.
+#[derive(Debug)]
+pub struct OpenCodeWatch {
+    db: PathBuf,
+    stamp: Option<StoreStamp>,
+    last: Option<Instant>,
+}
+
+impl OpenCodeWatch {
+    /// Takes the store as it is now as the baseline: the first full walk reads it anyway.
+    pub fn new(paths: &HearthPaths) -> Self {
+        let db = paths.opencode_db_path();
+        let stamp = store_stamp(&db);
+        OpenCodeWatch { db, stamp, last: None }
+    }
+
+    /// The store's path when it changed since the last check (and the check is due), for the planner.
+    pub fn poll(&mut self, now: Instant) -> Option<PathBuf> {
+        if self.last.is_some_and(|t| now.duration_since(t) < OPENCODE_POLL) {
+            return None;
+        }
+        self.last = Some(now);
+        let stamp = store_stamp(&self.db);
+        if stamp == self.stamp {
+            return None;
+        }
+        self.stamp = stamp;
+        Some(self.db.clone())
+    }
+}
+
+/// True when `path` is OpenCode's store or one of its WAL files.
+pub fn is_opencode_store(paths: &HearthPaths, path: &Path) -> bool {
+    let db = paths.opencode_db_path();
+    if path == db {
+        return true;
+    }
+    let (Some(name), Some(db_name)) = (path.file_name(), db.file_name()) else { return false };
+    let (name, db_name) = (name.to_string_lossy(), db_name.to_string_lossy());
+    path.parent() == db.parent() && [format!("{db_name}-wal"), format!("{db_name}-shm")].contains(&name.to_string())
+}
 
 /// A changed file that is some session's transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +135,12 @@ pub fn refresh_files(
             None => sessions.push(rec),
         }
         touched.push(id);
+    }
+    if changed.iter().any(|p| is_opencode_store(paths, p)) {
+        // Busy or disabled: the store's last good records (or none), as a full walk would show.
+        let from_store = scan_opencode_sessions(paths, repos, now);
+        touched.extend(from_store.iter().map(|s| s.id.clone()));
+        crate::snapshot::merge_opencode_sessions(&mut sessions, from_store);
     }
     let gallery = GallerySource::Reuse { previous: previous.gallery.clone(), changed: touched };
     assemble(paths, db, repos, sessions, gallery, now)
@@ -164,5 +220,40 @@ mod tests {
         assert_eq!(after.all_sessions.len(), 2);
         assert_ne!(find(&after, "ref-a").updated_at, a0.updated_at, "the changed transcript was read again");
         assert_eq!(find(&after, "ref-b").updated_at, b0.updated_at, "the other one kept its record");
+    }
+
+    #[test]
+    fn a_changed_opencode_store_is_noticed_and_its_sessions_reach_the_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = HearthPaths {
+            agy_brain_dir: tmp.path().join("brain"),
+            claude_projects_dir: tmp.path().join("home").join(".claude").join("projects"),
+            hearth_state_dir: tmp.path().join("state"),
+            code_roots: Vec::new(),
+        };
+        std::fs::create_dir_all(&p.claude_projects_dir).unwrap();
+        let db = p.opencode_db_path();
+        let t0 = Instant::now();
+        let mut watch = OpenCodeWatch::new(&p);
+        assert_eq!(watch.poll(t0), None, "no store yet");
+
+        let now = Utc::now();
+        let (before, repos) = crate::snapshot::walk_all(&p, None, now);
+        assert!(before.all_sessions.iter().all(|s| s.provider != Provider::OpenCode));
+
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        crate::opencode_store::fixture::write(&db, &tmp.path().join("proj"), false);
+        assert_eq!(watch.poll(t0 + Duration::from_millis(500)), None, "not due yet");
+        let seen = watch.poll(t0 + OPENCODE_POLL).expect("the new store is noticed");
+        assert!(is_opencode_store(&p, &seen));
+        assert_eq!(watch.poll(t0 + OPENCODE_POLL * 2), None, "unchanged since");
+        assert!(is_opencode_store(&p, &db.with_file_name("opencode.db-wal")));
+        assert!(!is_opencode_store(&p, &db.with_file_name("other.db")));
+
+        let after = refresh_files(&p, None, &repos, &before, &[seen], now);
+        let ids: Vec<&str> =
+            after.all_sessions.iter().filter(|s| s.provider == Provider::OpenCode).map(|s| s.id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&"ses_a") && ids.contains(&"ses_b"));
     }
 }

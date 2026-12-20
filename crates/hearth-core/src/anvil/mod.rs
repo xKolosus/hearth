@@ -2,6 +2,7 @@
 //! timed bench); lighter ones run side by side, heavy ones wait their turn, and a slot ends when its holder releases
 //! it, its process dies or its lease lapses. Pure: the OS and storage meet it through `hearth serve`.
 
+mod backfill;
 mod budget;
 mod keep_limit;
 pub(crate) mod store;
@@ -14,8 +15,13 @@ mod slot;
 mod weight;
 
 #[cfg(test)]
+mod backfill_tests;
+#[cfg(test)]
 mod scheduler_tests;
 
+pub use backfill::{
+    BackfillRule, SlotCap, DEFAULT_SHORT_JOB_MINUTES, HEAD_AGING_MINUTES, LONG_HEAD_MINUTES, MAX_SHORT_JOB_MINUTES,
+};
 pub use budget::{Budget, Load, RESERVE_CORES, RESERVE_RAM_MB};
 pub use keep_limit::{keep_limit, past_keep_limit, MIN_KEEP_MINUTES};
 pub use store::RECENT_FINISHED;

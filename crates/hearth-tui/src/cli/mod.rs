@@ -1,4 +1,5 @@
 mod actions;
+mod artifacts;
 mod env;
 mod gateway;
 mod route;
@@ -137,6 +138,26 @@ pub enum Cmd {
         #[command(subcommand)]
         action: LockCmd,
     },
+    /// The local artifacts index: plans, docs, HTML previews, data, images and diagrams any agent produced, across
+    /// providers (files stay local). Filters combine; `reindex` runs one index pass now.
+    Artifacts {
+        /// Only this session's artifacts (full id).
+        #[arg(long)]
+        session: Option<String>,
+        /// Only this project's (a name from `hearth env`).
+        #[arg(long)]
+        project: Option<String>,
+        /// Text searched in titles and paths.
+        #[arg(long)]
+        search: Option<String>,
+        /// Most rows shown, newest first (at most 1000).
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<ArtifactsCmd>,
+    },
     /// List Nano Banana / generated image artifacts discovered across sessions.
     Gallery {
         #[arg(long)]
@@ -210,6 +231,14 @@ pub enum Cmd {
     #[command(subcommand)]
     Worktree(WorktreeCmd),
     /// Show the Anvil queue: what runs, what waits, and the machine's budget.
+    ///
+    /// Short-job backfill (~/.hearth/anvil.json: "backfill": true, "short_job_minutes": 1-15, default 10; off by
+    /// default, read when serve starts): when the head of the queue cannot start yet, a job behind it with a
+    /// --max-minutes of at most short_job_minutes may start now, if it fits the free cores and RAM, no exclusive job
+    /// runs, it is not exclusive, and its cap ends before any running job is projected to end. It never passes an
+    /// exclusive head: a benchmark starts the moment the machine is free. On an idle machine a long head (over 30
+    /// min, not exclusive, not --build-lock, waiting under 15 min) may let one short job (a cap of at most a quarter
+    /// of the head's length) go first, once. Such slots are marked "backfilled".
     Anvil {
         #[arg(long)]
         json: bool,
@@ -297,6 +326,18 @@ pub enum Cmd {
         /// Wrapped statusline command and arguments (pass after `--`).
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum ArtifactsCmd {
+    /// Run one index pass now (sessions updated since the last pass; `--full` scans every stored session again).
+    Reindex {
+        #[arg(long)]
+        full: bool,
+        /// Print the pass's counts as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -508,6 +549,12 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
             actions::cmd_claim(&engine, &repo, &area, provider, &purpose, release, out)
         }
         Cmd::Lock { action } => actions::cmd_lock(&engine, action, out),
+        Cmd::Artifacts { session, project, search, limit, json, action } => artifacts::cmd_artifacts(
+            &engine,
+            artifacts::ListArgs { session, project, search, limit, json },
+            action,
+            out,
+        ),
         Cmd::Gallery { repo } => status::cmd_gallery(&engine, repo.as_deref(), out),
         Cmd::Usage => status::cmd_usage_inner(&engine, true, out),
         Cmd::Doctor { json } => status::cmd_doctor(&engine, json, out),

@@ -148,6 +148,9 @@ pub struct HoldAge {
     /// Seconds queued, running, or (once ended) held in all.
     pub held_secs: i64,
     pub past_keep_limit: bool,
+    /// Started ahead of the head of the queue by the short-job backfill rule (false from an older serve).
+    #[serde(default)]
+    pub backfilled: bool,
 }
 
 impl HoldAge {
@@ -158,7 +161,7 @@ impl HoldAge {
         };
         let overdue = slot.state == SlotState::Running
             && past_keep_limit(chrono::Duration::seconds(held_secs), slot.expected_secs);
-        HoldAge { id: slot.id, held_secs, past_keep_limit: overdue }
+        HoldAge { id: slot.id, held_secs, past_keep_limit: overdue, backfilled: false }
     }
 }
 

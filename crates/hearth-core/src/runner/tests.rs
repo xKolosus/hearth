@@ -151,6 +151,117 @@ fn stream_accumulator_parses_deltas_tools_and_usage() {
         .any(|e| matches!(e, RunEvent::Tool(name) if name == "Read")));
 }
 
+/// The shape `agy -p <prompt> --output-format stream-json` prints, captured from a real run on 20 Dec 2026 (the tool
+/// list shortened, the reply cut to three deltas): every record sits inside an envelope named by its `event`.
+const AGY_STREAM_JSON: &str = r#"{"event":"init","conversation_id":"58e0a03b-f688-4e3a-8aed-19e0593b89eb","init":{"cwd":"C:\\scratch","tools":["run_command","view_file"],"permission_mode":"always-proceed"}}
+{"event":"step_update","step_update":{"conversation_id":"58e0a03b-f688-4e3a-8aed-19e0593b89eb","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"58e0a03b-f688-4e3a-8aed-19e0593b89eb","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"It looks lik"}}
+{"event":"step_update","step_update":{"conversation_id":"58e0a03b-f688-4e3a-8aed-19e0593b89eb","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"e you meant `/help`."}}
+{"event":"step_update","step_update":{"conversation_id":"58e0a03b-f688-4e3a-8aed-19e0593b89eb","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":9.1051566,"usage":{"input_tokens":12026,"output_tokens":725,"thinking_tokens":403,"cache_read_tokens":0,"total_tokens":12751}}}
+{"event":"result","result":{"conversation_id":"58e0a03b-f688-4e3a-8aed-19e0593b89eb","status":"SUCCESS","response":"It looks like you meant `/help`.\n","duration_seconds":20.7378312,"num_turns":1,"usage":{"input_tokens":12026,"output_tokens":725,"thinking_tokens":403,"cache_read_tokens":0,"total_tokens":12751}}}"#;
+
+#[test]
+fn agy_stream_json_gives_the_reply_the_session_and_the_usage() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let events = Some(tx);
+    let mut acc = StreamAccumulator::new(String::new(), String::new());
+    for line in AGY_STREAM_JSON.lines() {
+        acc.ingest_line(line, &events);
+    }
+    assert_eq!(acc.session_id, "58e0a03b-f688-4e3a-8aed-19e0593b89eb");
+    assert_eq!(acc.streamed_text, "It looks like you meant `/help`.\n", "the deltas stream as they come");
+    assert_eq!(acc.final_response, "It looks like you meant `/help`.\n", "the result's response is the reply");
+    assert_eq!(acc.status_label, "SUCCESS");
+    let t = &acc.tokens;
+    assert_eq!((t.input, t.output, t.cache_read), (12026, 725, 0), "the kinds as agy reported them");
+    assert_eq!(t.total(), 12751, "agy's total_tokens: its 403 thinking tokens are inside output, not added on top");
+    assert_eq!(t.thinking, 0);
+    assert_eq!(acc.error, None);
+
+    let collected: Vec<RunEvent> = rx.try_iter().collect();
+    let deltas: String =
+        collected.iter().filter_map(|e| if let RunEvent::Delta(d) = e { Some(d.as_str()) } else { None }).collect();
+    assert_eq!(deltas, "It looks like you meant `/help`.\n");
+    let known = collected.iter().filter(|e| matches!(e, RunEvent::SessionKnown(_))).count();
+    assert_eq!(known, 1, "the session is named once");
+}
+
+#[test]
+fn an_agy_result_without_deltas_still_gives_the_reply_and_the_usage() {
+    // `--output-format json` prints the result record alone; a run that streamed nothing ends the same way.
+    let mut acc = StreamAccumulator::new("given".into(), String::new());
+    acc.ingest_line(
+        r#"{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"Done.","usage":{"input_tokens":10,"output_tokens":2}}}"#,
+        &None,
+    );
+    assert_eq!((acc.session_id.as_str(), acc.final_response.as_str()), ("c-1", "Done."));
+    assert_eq!(acc.tokens.total(), 12);
+    assert!(acc.streamed_text.is_empty());
+}
+
+#[test]
+fn thinking_beyond_the_other_kinds_counts_toward_agys_total() {
+    let mut acc = StreamAccumulator::new(String::new(), String::new());
+    acc.ingest_line(
+        r#"{"event":"result","result":{"status":"SUCCESS","response":"ok","usage":{"input_tokens":100,"output_tokens":20,"thinking_tokens":50,"cache_read_tokens":30,"total_tokens":180}}}"#,
+        &None,
+    );
+    let t = &acc.tokens;
+    assert_eq!((t.input, t.output, t.cache_read, t.thinking), (100, 20, 30, 30));
+    assert_eq!(t.total(), 180);
+    // Without a total, the kinds are summed as before.
+    let mut plain = StreamAccumulator::new(String::new(), String::new());
+    plain.ingest_line(r#"{"usage":{"input_tokens":1,"output_tokens":2,"thinking_tokens":3}}"#, &None);
+    assert_eq!(plain.tokens.total(), 6);
+}
+
+#[test]
+fn an_agy_error_event_with_a_text_payload_ends_the_run_as_an_error() {
+    let mut acc = StreamAccumulator::new(String::new(), String::new());
+    for line in AGY_STREAM_JSON.lines().take(3) {
+        acc.ingest_line(line, &None);
+    }
+    acc.ingest_line(r#"{"event":"error","error":"RESOURCE_EXHAUSTED: weekly quota used up"}"#, &None);
+    assert_eq!(acc.error.as_deref(), Some("RESOURCE_EXHAUSTED: weekly quota used up"));
+    acc.surface_error();
+    assert_eq!(acc.status_label, "ERROR");
+    assert_eq!(acc.final_response, "agy error: RESOURCE_EXHAUSTED: weekly quota used up");
+    let error = crate::engine::run_error(&acc.status_label, &acc.final_response);
+    assert_eq!(error.as_deref(), Some("ERROR: agy error: RESOURCE_EXHAUSTED: weekly quota used up"));
+}
+
+#[test]
+fn an_agy_error_object_or_a_results_error_text_is_kept_too() {
+    let mut acc = StreamAccumulator::new(String::new(), String::new());
+    acc.ingest_line(r#"{"event":"error","error":{"message":"model unavailable","code":503}}"#, &None);
+    assert_eq!(acc.error.as_deref(), Some("model unavailable"));
+    let mut result = StreamAccumulator::new(String::new(), String::new());
+    result.ingest_line(
+        r#"{"event":"result","result":{"status":"ERROR","response":"partial","error":"stream dropped","finished_reason":"error"}}"#,
+        &None,
+    );
+    result.surface_error();
+    assert_eq!((result.status_label.as_str(), result.final_response.as_str()), ("ERROR", "agy error: stream dropped\n\npartial"));
+    // A record with an empty or null error is no error.
+    let mut fine = StreamAccumulator::new(String::new(), String::new());
+    fine.ingest_line(r#"{"event":"result","result":{"status":"SUCCESS","response":"ok","error":null}}"#, &None);
+    fine.ingest_line(r#"{"event":"step_update","step_update":{"error":"","text_delta":"x"}}"#, &None);
+    fine.surface_error();
+    assert_eq!((fine.error, fine.status_label.as_str(), fine.final_response.as_str()), (None, "SUCCESS", "ok"));
+}
+
+#[test]
+fn a_claude_stream_event_is_not_mistaken_for_an_agy_envelope() {
+    let mut acc = StreamAccumulator::new(String::new(), String::new());
+    acc.ingest_line(
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":"Hi"}},"session_id":"s-1"}"#,
+        &None,
+    );
+    acc.ingest_line(r#"{"type":"result","result":"Hi","session_id":"s-1","usage":{"input_tokens":3,"output_tokens":1}}"#, &None);
+    assert_eq!((acc.streamed_text.as_str(), acc.final_response.as_str()), ("Hi", "Hi"));
+    assert_eq!((acc.session_id.as_str(), acc.tokens.total()), ("s-1", 4));
+}
+
 #[test]
 fn classify_run_error_detects_quota_and_rate_limit_signatures() {
     for sig in [

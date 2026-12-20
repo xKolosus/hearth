@@ -192,6 +192,7 @@ fn handle_tools_call(paths: &HearthPaths, id: Value, params: &Value) -> Value {
         "hearth_handoff_context" => tools::tool_handoff_context(paths, args),
         "hearth_gallery" => tools::tool_gallery(paths, args),
         "hearth_route_pick" => tools::tool_route_pick(paths, args),
+        "hearth_artifacts" => tools::tool_artifacts(paths, args),
         other => match crate::anvil_tools::call(paths, other, args) {
             Some(result) => result,
             None => tool_result(format!("Unknown tool: {other}"), true),

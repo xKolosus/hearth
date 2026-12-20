@@ -13,7 +13,8 @@ pub(super) struct TestFixture {
 }
 
 pub(super) fn setup_fixture() -> TestFixture {
-    let tmp = TempDir::new().unwrap();
+    // Not `TempDir::new()`: the artifacts index refuses files under dot-folders such as `.tmpXXXX`.
+    let tmp = tempfile::Builder::new().prefix("hearth-mcp-").tempdir().unwrap();
     let root = tmp.path();
 
     let parrots = root.join("code").join("parrots");

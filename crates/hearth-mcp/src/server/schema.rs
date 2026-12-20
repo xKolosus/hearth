@@ -104,6 +104,19 @@ pub(super) fn tool_definitions() -> Value {
                 }
             },
             {
+                "name": "hearth_artifacts",
+                "description": "Read-only list of the local artifacts index: plans, docs, HTML previews, data files, images and diagrams any agent session produced, across providers (files stay local; nothing is uploaded). Returns compact JSON in the shape of `hearth artifacts --json`: {count, last_pass, artifacts: [{path, kind, title, provider, session_id, project, private, size, mtime, first_seen, last_seen, sha256, missing}]}, newest file first. Filters combine. Rows of private projects are never returned here. Never runs an index pass (serve does, every few minutes; or `hearth artifacts reindex`).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "session": { "type": "string", "description": "Only this session's artifacts (full id)." },
+                        "project": { "type": "string", "description": "Only this project's (a name from hearth env)." },
+                        "search": { "type": "string", "description": "Text searched in titles and paths." },
+                        "limit": { "type": "integer", "description": "Max rows (default 100, at most 500)." }
+                    }
+                }
+            },
+            {
                 "name": "hearth_route_pick",
                 "description": "Ask Hearth which model on which route (account) should do a role's work right now, instead of guessing. Returns {role, pick: {model, route, effort, unverified} | null, skipped: [{model, route, reason}], notes}. Picks the first entry of the role's configured list whose route is installed, logged in, above its quota floor and allowed for the project. Without a project, or on a private one, the third-party routes (openrouter, groq, mistral, opencode, google-api) are refused. pick is null when nothing qualifies: skipped then holds every reason and the result has isError true.",
                 "inputSchema": {

@@ -222,17 +222,15 @@ fn spawn_send_request(engine: &HearthEngine, tx: &Sender<BgMsg>, req: SendReques
     let eng = engine.clone();
     let tx = tx.clone();
     thread::spawn(move || {
-        let res = eng
-            .send(&req)
-            .map(|o| {
-                format!(
-                    "{} done in {:.1}s ({} tok)",
-                    o.provider.display_name(),
-                    o.duration_ms as f64 / 1000.0,
-                    fmt_tokens(o.tokens.effective_total())
-                )
-            })
-            .map_err(|e| e.to_string());
+        let res = eng.send(&req).map_err(|e| e.to_string()).and_then(|o| match o.error {
+            Some(e) => Err(format!("{} failed: {e}", o.provider.display_name())),
+            None => Ok(format!(
+                "{} done in {:.1}s ({} tok)",
+                o.provider.display_name(),
+                o.duration_ms as f64 / 1000.0,
+                fmt_tokens(o.tokens.effective_total())
+            )),
+        });
         let _ = tx.send(BgMsg::Done(res));
     });
 }

@@ -460,3 +460,62 @@ fn hearth_status_shows_filtered_vs_unfiltered_with_lock_and_claims() {
     assert!(bad_err);
     assert!(bad_text.contains("'repo'"));
 }
+
+#[test]
+fn hearth_artifacts_reads_the_index_with_the_same_json_as_the_cli() {
+    let fix = setup_fixture();
+    let (empty, is_err) = call_tool(&fix.paths, "hearth_artifacts", json!({}));
+    assert!(!is_err, "{empty}");
+    assert!(empty.contains("\"count\":0"), "{empty}");
+
+    // A stored session mentions a spec; one index pass picks it up.
+    let spec = fix.paths.code_roots[0].join("parrots").join("wind-spec.html");
+    fs::write(&spec, "<title>Wind spec</title>").unwrap();
+    let mut snap = hearth_core::build_snapshot(&fix.paths);
+    let mut s = snap.all_sessions[0].clone();
+    s.id = "mcp-art-1".into();
+    // And a plan in a private project.
+    let vault = fix.paths.code_roots[0].join("vault");
+    fs::create_dir_all(&vault).unwrap();
+    let hidden = vault.join("wind-plan.md");
+    fs::write(&hidden, "# Wind plan, private").unwrap();
+    let mut cfg = hearth_core::HearthConfig::load(&fix.paths);
+    cfg.machine.projects.push(hearth_core::machine::MachineProject {
+        path: vault.to_string_lossy().to_string(),
+        private: true,
+        ..Default::default()
+    });
+    cfg.save(&fix.paths).unwrap();
+    s.last_message = format!("Wrote {}\n{}", spec.display(), hidden.display());
+    s.recent_messages.clear();
+    snap.all_sessions.push(s);
+    hearth_core::HearthDb::open(&fix.paths).unwrap().sync_snapshot(&snap, &Default::default()).unwrap();
+    hearth_core::reindex_artifacts(&fix.paths, true).unwrap();
+
+    let args = json!({ "session": "mcp-art-1", "search": "wind" });
+    let (text, is_err) = call_tool(&fix.paths, "hearth_artifacts", args);
+    assert!(!is_err, "{text}");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["count"], 1);
+    assert_eq!(v["artifacts"][0]["kind"], "html");
+    assert_eq!(v["artifacts"][0]["title"], "Wind spec");
+    assert!(!text.contains("vault") && !text.contains('\n'), "no private rows, compact: {text}");
+    let q = hearth_core::ArtifactQuery {
+        session: Some("mcp-art-1".into()),
+        search: Some("wind".into()),
+        limit: 100,
+        exclude_private: true,
+        ..Default::default()
+    };
+    assert_eq!(text, hearth_core::artifacts_json(&fix.paths, &q, false).unwrap(), "one shared function");
+    // The user's own view (the CLI's query) still shows the private row, titled by its file name.
+    let mine = hearth_core::ArtifactQuery { exclude_private: false, ..q };
+    let v: serde_json::Value = serde_json::from_str(&hearth_core::artifacts_json(&fix.paths, &mine, true).unwrap()).unwrap();
+    assert_eq!(v["count"], 2);
+    assert!(v["artifacts"].as_array().unwrap().iter().any(|a| a["private"] == true && a["title"] == "wind-plan.md"));
+
+    let (bad, is_err) = call_tool(&fix.paths, "hearth_artifacts", json!({ "limit": "ten" }));
+    assert!(is_err && bad.contains("'limit'"), "{bad}");
+    let (bad, is_err) = call_tool(&fix.paths, "hearth_artifacts", json!({ "project": 3 }));
+    assert!(is_err && bad.contains("'project'"), "{bad}");
+}

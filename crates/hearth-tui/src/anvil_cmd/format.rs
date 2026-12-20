@@ -128,6 +128,9 @@ pub(super) fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
         if let Some(d) = &v.deferred {
             out.push_str(&format!("{:<5} {:<11} {}\n", "", "", d.line()));
         }
+        if hold.backfilled {
+            out.push_str(&format!("{:<5} {:<11} backfilled: a short job started ahead of the queue's head\n", "", ""));
+        }
         if sl.night_skip {
             skipped.push(format!("Slot {} ({}) skipped the night window (--now).\n", sl.id, sl.holder));
         }

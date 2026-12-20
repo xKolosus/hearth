@@ -141,12 +141,17 @@ fn the_floor_compares_fractions_not_rounded_percents() {
 
 #[test]
 fn a_stale_or_missing_reading_skips_the_route() {
+    let mut skip = cfg();
+    skip.claude_without_reading = crate::route::ClaudeWithoutReading::Skip;
     let f = healthy().with_quota(Route::ClaudePlan, 61, &[("5h", 0.9)]);
+    // Default (pass): a stale reading that is fine qualifies with the note.
     let out = pick(&cfg(), &f, "lead", None).unwrap();
+    assert!(out.pick.is_some() && out.notes.iter().any(|n| n.contains("no percentage reading")), "{out:?}");
+    let out = pick(&skip, &f, "lead", None).unwrap();
     assert_eq!(out.skipped[0].reason, "claude-plan: no quota reading newer than 60 min");
     let f = healthy().with_quota(Route::ClaudePlan, 60, &[("5h", 0.9)]);
     assert_eq!(pick(&cfg(), &f, "lead", None).unwrap().pick.unwrap().route, "claude-plan");
-    let mut c = cfg();
+    let mut c = skip.clone();
     c.quota_max_age_minutes = 10;
     let f = healthy().with_quota(Route::ClaudePlan, 11, &[("5h", 0.9)]);
     assert_eq!(pick(&c, &f, "lead", None).unwrap().skipped[0].reason, "claude-plan: no quota reading newer than 10 min");

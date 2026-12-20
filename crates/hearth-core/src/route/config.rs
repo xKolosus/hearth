@@ -36,6 +36,17 @@ pub struct ProjectRoutes {
     pub roles: Vec<RoleList>,
 }
 
+/// What a Claude plan route does with no fresh statusline percentage and no plan-limit hit in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ClaudeWithoutReading {
+    /// The route qualifies, with a note. The default: the plan is used fully until a limit is hit.
+    #[default]
+    Pass,
+    /// The route is skipped ("no quota reading").
+    Skip,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RouteConfig {
@@ -47,6 +58,8 @@ pub struct RouteConfig {
     pub floors: std::collections::BTreeMap<String, u32>,
     /// A quota reading older than this many minutes counts as no reading, and the route is skipped.
     pub quota_max_age_minutes: u32,
+    /// `"pass"` (default) or `"skip"`: claude-plan with no fresh statusline reading and no limit hit in force.
+    pub claude_without_reading: ClaudeWithoutReading,
 }
 
 impl Default for RouteConfig {
@@ -57,6 +70,7 @@ impl Default for RouteConfig {
             default_floor_percent: 15,
             floors: Default::default(),
             quota_max_age_minutes: 60,
+            claude_without_reading: ClaudeWithoutReading::Pass,
         }
     }
 }

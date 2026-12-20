@@ -563,6 +563,35 @@ pub(super) fn tool_gallery(paths: &HearthPaths, args: &Map<String, Value>) -> Va
     tool_result(out.trim_end(), false)
 }
 
+/// `hearth_artifacts`: the local artifacts index, read only (never runs a pass). The same JSON as
+/// `hearth artifacts --json`, from the one shared function.
+pub fn tool_artifacts(paths: &HearthPaths, args: &Map<String, Value>) -> Value {
+    let run = || -> Result<String, String> {
+        let limit = match args.get("limit") {
+            None | Some(Value::Null) => 100,
+            Some(Value::Number(n)) => match n.as_u64() {
+                Some(v) if v >= 1 => v.min(500) as usize,
+                _ => return Err("Argument 'limit' must be a positive integer.".to_string()),
+            },
+            Some(_) => return Err("Argument 'limit' must be an integer.".to_string()),
+        };
+        let q = hearth_core::ArtifactQuery {
+            session: opt_str(args, "session")?.map(str::to_string),
+            project: opt_str(args, "project")?.map(str::to_string),
+            search: opt_str(args, "search")?.map(str::to_string),
+            limit,
+            include_missing: false,
+            // Never to an agent: rows of private projects stay with the user (the CLI shows them).
+            exclude_private: true,
+        };
+        hearth_core::artifacts_json(paths, &q, false)
+    };
+    match run() {
+        Ok(text) => tool_result(text, false),
+        Err(e) => tool_result(e, true),
+    }
+}
+
 /// `hearth_route_pick`: the same answer as `hearth route pick --json`, from the one shared function. Nothing
 /// qualifying is the same JSON with `isError: true`, as the CLI exits non-zero.
 pub fn tool_route_pick(paths: &HearthPaths, args: &Map<String, Value>) -> Value {

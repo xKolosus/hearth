@@ -297,10 +297,17 @@ impl ProviderAdapter for OpenCodeAdapter {
         known_repos: &[KnownRepo],
         now: DateTime<Utc>,
     ) -> Vec<SessionRecord> {
-        crate::openai_compat::scan_hearth_native_sessions(&paths.hearth_state_dir, known_repos, now)
-            .into_iter()
-            .filter(|s| s.provider == Provider::OpenCode)
-            .collect()
+        let mut sessions: Vec<SessionRecord> =
+            crate::openai_compat::scan_hearth_native_sessions(&paths.hearth_state_dir, known_repos, now)
+                .into_iter()
+                .filter(|s| s.provider == Provider::OpenCode)
+                .collect();
+        // OpenCode's own store (read only, behind the provider's `enabled` switch).
+        crate::snapshot::merge_opencode_sessions(
+            &mut sessions,
+            crate::opencode_store::scan_opencode_sessions(paths, known_repos, now),
+        );
+        sessions
     }
 
     fn parse_transcript(
