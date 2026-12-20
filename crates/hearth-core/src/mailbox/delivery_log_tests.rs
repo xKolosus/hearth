@@ -351,3 +351,63 @@ fn an_abandoned_turn_puts_back_the_mail_its_wake_delivered_and_only_that() {
     assert_eq!(db.recent_auto_turns(1).unwrap()[0].outcome, Some(TurnOutcome::Abandoned));
     assert_eq!(db.abandon_open_auto_turns(t(101)).unwrap(), 0, "once");
 }
+
+/// Makes SQLite refuse some mail event writes, as a store that fails partway would (tests).
+fn refuse(db: &HearthDb, when: &str) {
+    db.conn
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse BEFORE INSERT ON mail_events WHEN {when} BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ))
+        .unwrap();
+}
+
+fn allow(db: &HearthDb) {
+    db.conn.execute_batch("DROP TRIGGER refuse;").unwrap();
+}
+
+#[test]
+fn a_sweep_that_fails_partway_leaves_the_turn_whole_and_the_retry_returns_its_mail_once() {
+    use crate::mailbox::{Decision, NewAutoTurn, TurnMode, TurnOutcome};
+    let dir = TempDir::new().unwrap();
+    let db = open(&dir);
+    let a = db.send_agent_message(note("lead", "kid", LONG), t(0)).unwrap();
+    let b = db.send_agent_message(note("lead", "kid", LONG), t(1)).unwrap();
+    let turn = NewAutoTurn {
+        session_id: "kid".into(),
+        provider: Provider::Anthropic,
+        message_ids: vec![a, b],
+        depth: 0,
+        decision: Decision::Deliver { mode: TurnMode::AnswerOnly },
+    };
+    db.start_auto_turn(&turn, t(2)).unwrap();
+    db.mark_delivered("kid", &[a, b], Some(DeliveryRoute::Wake), false, t(3)).unwrap();
+    // The second message's return is refused: nothing of the turn's sweep stays, its row still running.
+    refuse(&db, &format!("NEW.kind = 'returned' AND NEW.message_id = {b}"));
+    assert!(db.abandon_open_auto_turns(t(100)).is_err());
+    assert_eq!(db.recent_auto_turns(1).unwrap()[0].outcome, Some(TurnOutcome::Running));
+    assert!(record(&db, a).delivered_at.is_some(), "the first message's return was undone with the rest");
+    allow(&db);
+    assert_eq!(db.abandon_open_auto_turns(t(101)).unwrap(), 1);
+    assert_eq!(db.recent_auto_turns(1).unwrap()[0].outcome, Some(TurnOutcome::Abandoned));
+    for id in [a, b] {
+        let r = record(&db, id);
+        assert_eq!(r.delivered_at, None);
+        assert_eq!(r.held.iter().filter(|h| h.reason == HELD_WAKE_FAILED).count(), 1, "returned once: {:?}", r.held);
+    }
+    assert_eq!(db.abandon_open_auto_turns(t(102)).unwrap(), 0);
+}
+
+#[test]
+fn notes_are_written_all_or_none_so_a_retry_never_doubles_them() {
+    let dir = TempDir::new().unwrap();
+    let db = open(&dir);
+    let a = db.send_agent_message(note("lead", "kid", LONG), t(0)).unwrap();
+    let b = db.send_agent_message(note("lead", "kid", LONG), t(1)).unwrap();
+    db.mark_delivered("kid", &[a, b], Some(DeliveryRoute::Wake), false, t(3)).unwrap();
+    refuse(&db, &format!("NEW.kind = 'noted' AND NEW.message_id = {b}"));
+    assert!(db.note_mail(&[a, b], NOTED_FORKED, Some("pids 1, 2"), t(4)).is_err());
+    assert!(record(&db, a).notes.is_empty(), "the first note went with the failed second");
+    allow(&db);
+    db.note_mail(&[a, b], NOTED_FORKED, Some("pids 1, 2"), t(5)).unwrap();
+    assert_eq!((record(&db, a).notes.len(), record(&db, b).notes.len()), (1, 1));
+}

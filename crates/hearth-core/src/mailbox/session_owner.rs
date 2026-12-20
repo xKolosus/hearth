@@ -61,18 +61,32 @@ pub fn program_name(program: &str) -> String {
     Path::new(program).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
-/// A Windows command line split into its arguments: whitespace separates them outside double quotes, the quotes
-/// themselves are dropped and `\"` is a literal quote. Enough to tell a flag from text inside a quoted prompt.
+/// A Windows command line split into its arguments as `CommandLineToArgvW` splits them: whitespace separates them
+/// outside double quotes; a run of 2n backslashes before a quote gives n backslashes and the quote opens or closes
+/// quoting, 2n+1 give n backslashes and a literal quote; backslashes anywhere else are literal. Enough to tell a
+/// flag from text inside a quoted prompt.
 pub fn command_args(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let (mut cur, mut quoted, mut started) = (String::new(), false, false);
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\\' if chars.peek() == Some(&'"') => {
-                cur.push('"');
-                chars.next();
+            '\\' => {
+                let mut run = 1;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    run += 1;
+                }
                 started = true;
+                if chars.peek() == Some(&'"') {
+                    cur.extend(std::iter::repeat_n('\\', run / 2));
+                    if run % 2 == 1 {
+                        cur.push('"');
+                        chars.next();
+                    }
+                } else {
+                    cur.extend(std::iter::repeat_n('\\', run));
+                }
             }
             '"' => {
                 quoted = !quoted;
@@ -162,6 +176,14 @@ mod tests {
             r"D:\tools\agy\bin\agy.exe", "--model", "m", "-i", r#"Read the brief -r and say "hi""#, "-r", "1234",
         ]);
         assert_eq!(command_args(r#"a "" b"#), vec!["a", "", "b"], "an empty quoted argument stays");
+        // Backslash runs before a quote, as CommandLineToArgvW reads them.
+        let id = "5747cee4-ef4c-4285-b84d-27dcefa0b650";
+        assert_eq!(command_args(&format!(r#"agy -i "look in D:\code\\" -r {id}"#)), vec![
+            "agy", "-i", r"look in D:\code\", "-r", id,
+        ]);
+        assert_eq!(command_args(r#"a\\\"b c"#), vec![r#"a\"b"#, "c"], "2n+1: n backslashes and a literal quote");
+        assert_eq!(command_args(r#""a\\\\" b"#), vec![r"a\\", "b"], "2n: n backslashes, the quote closes");
+        assert_eq!(command_args(r"C:\dir\\x y"), vec![r"C:\dir\\x", "y"], "not before a quote: literal");
         assert!(command_args("   ").is_empty());
         let p = RunningProcess::from_line(7, r#""C:\Program Files\Agy\AGY.EXE" -r x"#);
         assert_eq!((p.pid, p.name.as_str()), (7, "agy.exe"));

@@ -8,7 +8,7 @@ use crate::db::HearthDb;
 use crate::model::Provider;
 use crate::run_control::RunOutcome;
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Connection, Row, Transaction, TransactionBehavior};
 use serde::Serialize;
 
 /// A running turn older than this is not trusted to stand for its session any more (serve may have died under
@@ -194,8 +194,8 @@ impl HearthDb {
     /// Marks turns still "running" that nothing runs any more (an earlier serve's, or one whose end could not be
     /// written) as abandoned, and puts their mail back in the inbox: whether the turn ever showed it cannot be told,
     /// and mail twice beats mail lost. Only mail whose last delivery was that wake goes back. Returns how many turns.
-    /// The mail goes back before the turn is marked: a sweep cut short is safe to run again (mail already back is
-    /// unread, so it is not returned twice).
+    /// Each turn's mail goes back and the turn is marked in one transaction: a sweep cut short leaves each turn
+    /// either swept whole or untouched, so running it again never returns mail a second time.
     pub fn abandon_open_auto_turns(&self, now: DateTime<Utc>) -> Result<usize, String> {
         let open: Vec<(i64, String)> = {
             let mut stmt = self
@@ -208,19 +208,31 @@ impl HearthDb {
             rows.collect::<Result<_, _>>().map_err(|e| format!("abandon auto turns: {e}"))?
         };
         for (id, ids) in &open {
-            let ids: Vec<i64> = serde_json::from_str(ids).unwrap_or_default();
-            let back = self.delivered_by_wake(&ids)?;
-            if !back.is_empty() {
-                self.return_messages(&back, super::HELD_WAKE_FAILED, Some("its woken turn never finished"), now)?;
-            }
-            self.conn
-                .execute(
-                    "UPDATE auto_turns SET outcome = 'abandoned', ended_at = ?1 WHERE id = ?2 AND outcome = 'running'",
-                    params![now.to_rfc3339(), id],
-                )
-                .map_err(|e| format!("abandon auto turns: {e}"))?;
+            self.abandon_auto_turn(*id, ids, now)?;
         }
         Ok(open.len())
+    }
+
+    /// One turn of [`HearthDb::abandon_open_auto_turns`]: its mail back and its row marked, together or not at all.
+    fn abandon_auto_turn(&self, id: i64, message_ids: &str, now: DateTime<Utc>) -> Result<(), String> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(|e| format!("abandon auto turn: {e}"))?;
+        let swept: usize = self
+            .conn
+            .execute(
+                "UPDATE auto_turns SET outcome = 'abandoned', ended_at = ?1 WHERE id = ?2 AND outcome = 'running'",
+                params![now.to_rfc3339(), id],
+            )
+            .map_err(|e| format!("abandon auto turns: {e}"))?;
+        // Ended meanwhile (its thread wrote its end after the select): its mail is its own to settle.
+        if swept == 1 {
+            let ids: Vec<i64> = serde_json::from_str(message_ids).unwrap_or_default();
+            let back = self.delivered_by_wake(&ids)?;
+            if !back.is_empty() {
+                self.return_messages_within(&back, super::HELD_WAKE_FAILED, Some("its woken turn never finished"), now)?;
+            }
+        }
+        tx.commit().map_err(|e| format!("abandon auto turn: {e}"))
     }
 
     /// The newest turns and holds first, at most `limit`.

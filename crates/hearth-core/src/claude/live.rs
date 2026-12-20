@@ -275,6 +275,10 @@ pub fn process_state(entry: &EntryProcess) -> Option<bool> {
     started_state(entry, pid_state(entry.pid)?, || process_started_filetime(entry.pid))
 }
 
+/// How much later than its entry's last write a process must have started before it counts as a reused pid: a
+/// small clock step (a time sync between the write and the start) must read as cannot-tell, never as gone.
+const START_SLACK: u64 = 2 * 10_000_000; // 2 s in 100 ns FILETIME ticks
+
 /// [`process_state`]'s rule, given whether the pid runs and how to read its real start.
 fn started_state(entry: &EntryProcess, pid_runs: bool, real_start: impl FnOnce() -> Option<u64>) -> Option<bool> {
     if !pid_runs {
@@ -286,7 +290,7 @@ fn started_state(entry: &EntryProcess, pid_runs: bool, real_start: impl FnOnce()
         return Some(true);
     }
     match entry.written {
-        Some(written) if real > written => Some(false),
+        Some(written) if real > written.saturating_add(START_SLACK) => Some(false),
         _ => None,
     }
 }
@@ -354,8 +358,10 @@ mod tests {
         assert!(process_runs(&EntryProcess::pid(me)));
         if let Some(start) = process_started_filetime(me) {
             assert!(process_runs(&entry(Some(start), None)));
-            // Started after its entry was last written: a reused pid, not the writer.
-            assert_eq!(process_state(&entry(Some(start + 1), Some(start - 10))), Some(false));
+            // Started over 2 s after its entry was last written: a reused pid, not the writer.
+            assert_eq!(process_state(&entry(Some(start + 1), Some(start - START_SLACK - 10))), Some(false));
+            // Within 2 s of the write: maybe a clock step, cannot be told.
+            assert_eq!(process_state(&entry(Some(start + 1), Some(start - 10))), None);
             // Started before the entry was written, yet the entry names another start: cannot be told.
             assert_eq!(process_state(&entry(Some(start + 1), Some(start + 10))), None);
             assert_eq!(process_state(&entry(Some(start + 1), None)), None, "no write time");
@@ -434,9 +440,14 @@ mod start_tests {
         assert_eq!(started_state(&e(Some(100), Some(500)), true, || Some(100)), Some(true), "same start");
         assert_eq!(started_state(&e(None, Some(500)), true, || Some(900)), Some(true), "no claimed start");
         assert_eq!(started_state(&e(Some(100), Some(500)), true, || None), Some(true), "start unreadable");
-        assert_eq!(started_state(&e(Some(100), Some(500)), true, || Some(900)), Some(false), "reused after the write");
+        let after = 500 + START_SLACK;
+        assert_eq!(started_state(&e(Some(100), Some(500)), true, || Some(after + 1)), Some(false), "reused after the write");
         assert_eq!(started_state(&e(Some(100), Some(500)), true, || Some(300)), None, "older than its entry");
-        assert_eq!(started_state(&e(Some(100), None), true, || Some(900)), None, "no write time");
+        assert_eq!(started_state(&e(Some(100), None), true, || Some(after + 1)), None, "no write time");
+        // A start up to 2 s after the write may be a clock step: cannot tell.
+        assert_eq!(started_state(&e(Some(100), Some(500)), true, || Some(900)), None, "within the slack");
+        assert_eq!(started_state(&e(Some(100), Some(500)), true, || Some(after)), None, "at the slack's edge");
+        assert_eq!(started_state(&e(Some(100), Some(u64::MAX)), true, || Some(u64::MAX - 1)), None, "no overflow");
     }
 
     #[test]

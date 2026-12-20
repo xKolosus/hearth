@@ -520,3 +520,33 @@ fn a_turn_that_never_wrote_its_end_is_swept_and_its_mail_put_back() {
     let swept = rec.held.iter().find(|h| h.reason == "wake_failed").expect("put back as a failed wake");
     assert_eq!(swept.why.as_deref(), Some("its woken turn never finished"));
 }
+
+#[test]
+fn no_session_is_woken_while_an_unfinished_turn_cannot_be_swept() {
+    let mut r = rig(AutoSwitch::On, None, vec![]);
+    let first = r.mail(NEON, NeedsAction::None);
+    let sessions = [session(NEON, Provider::Google, 10)];
+    assert_eq!(r.waker.pass_with(&sessions, &[], now()), Some(NEON.to_string()));
+    r.waker.lose_turn();
+    // The store refuses the sweep's writes; new mail waits rather than being woken for beside the unswept turn.
+    r.db()
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON auto_turns WHEN NEW.outcome = 'abandoned'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    let second = r.mail(NEON, NeedsAction::None);
+    let later = now() + Duration::minutes(5);
+    assert_eq!(r.waker.pass_with(&sessions, &[], later), None);
+    assert_eq!(r.started.started().len(), 1, "no second wake");
+    // Once the sweep gets through, the lost turn's mail is back and one wake takes both.
+    r.db().conn.execute_batch("DROP TRIGGER refuse;").unwrap();
+    let after = later + Duration::minutes(5);
+    assert_eq!(r.waker.pass_with(&sessions, &[], after), Some(NEON.to_string()));
+    let started = r.started.started();
+    assert_eq!(started.len(), 2);
+    let mut ids = started[1].message_ids.clone();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![first, second]);
+}

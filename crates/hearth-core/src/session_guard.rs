@@ -24,7 +24,7 @@ use crate::claude::live::{read_live_with, same_session, LiveSession};
 use std::collections::HashSet;
 use crate::db::HearthDb;
 use crate::mailbox::{
-    command_args, ownership, program_name, HoldReason, NewMessage, OncePerPass, OpenBecause, Ownership, RunningProcess,
+    command_args, ownership, HoldReason, NewMessage, OncePerPass, OpenBecause, Ownership, RunningProcess,
     SessionProbe, SystemSessionProbe, MAX_BODY_CHARS,
 };
 use crate::model::Provider;
@@ -215,14 +215,14 @@ const AGY_PROMPT_FLAGS: [&str; 5] = ["-p", "--prompt", "--print", "-i", "--promp
 /// Of those, the ones that run one prompt and end: a new conversation, never one a person is in.
 const AGY_PRINT_FLAGS: [&str; 3] = ["-p", "--prompt", "--print"];
 
-/// What an agy command line says, its prompts left out: the arguments after the program (each prompt flag kept,
-/// its text dropped). `None` for any other program.
-fn agy_args(line: &str) -> Option<Vec<String>> {
-    let args = command_args(line);
-    let (program, rest) = args.split_first()?;
-    if !matches!(program_name(program).as_str(), "agy" | "agy.exe") {
+/// What an agy process's command line says, its prompts left out: the arguments after the program (each prompt
+/// flag kept, its text dropped). `None` for any other program (by its image name, as the mail check's filter
+/// decides it too) and for a command line that cannot be read.
+fn agy_args(p: &RunningProcess) -> Option<Vec<String>> {
+    if !p.is("agy") {
         return None;
     }
+    let rest = command_args(after_program(p.command_line.as_deref()?, &p.name));
     let mut out = Vec::new();
     let mut prompt_next = false;
     for arg in rest {
@@ -244,24 +244,46 @@ fn agy_args(line: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// A command line past its program. A quoted program ends at its closing quote. An unquoted one may hold spaces
+/// (`C:\Program Files\Agy\agy.exe -r <id>` starts fine), so it ends where the line first names the image itself
+/// (`agy.exe`, or `agy`) followed by a space or the end; failing that, at the first space.
+fn after_program<'a>(line: &'a str, image: &str) -> &'a str {
+    let line = line.trim_start();
+    if let Some(quoted) = line.strip_prefix('"') {
+        return quoted.split_once('"').map_or("", |(_, rest)| rest);
+    }
+    // ASCII lower-casing keeps every byte where it was, so an index into `lower` is one into `line`.
+    let lower = line.to_ascii_lowercase();
+    let image = image.trim().to_ascii_lowercase();
+    let stem = image.strip_suffix(".exe").unwrap_or(&image).to_string();
+    for name in [image.as_str(), stem.as_str()].into_iter().filter(|n| !n.is_empty()) {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(name) {
+            let end = from + at + name.len();
+            if lower[end..].chars().next().is_none_or(char::is_whitespace) {
+                return &line[end..];
+            }
+            from = end;
+        }
+    }
+    line.split_once(char::is_whitespace).map_or("", |(_, rest)| rest)
+}
+
 fn resumes(args: &[String]) -> bool {
     args.iter().any(|t| t == "-r" || t == "--resume" || t.starts_with("--resume="))
 }
 
 /// Whether some running agy names `session_id` outside its prompt (`-r <id>`, `--resume=<id>`, any other flag).
-pub fn agy_names(session_id: &str, command_lines: &[String]) -> bool {
+pub fn agy_names(session_id: &str, processes: &[RunningProcess]) -> bool {
     let id = session_id.trim().to_ascii_lowercase();
     id.len() >= MIN_ID_LEN
-        && command_lines
-            .iter()
-            .filter_map(|l| agy_args(l))
-            .any(|args| args.iter().any(|a| a.to_ascii_lowercase().contains(&id)))
+        && processes.iter().filter_map(agy_args).any(|args| args.iter().any(|a| a.to_ascii_lowercase().contains(&id)))
 }
 
 /// Whether some interactive agy runs that names no conversation: it keeps the one it has open to itself (until its
 /// presence lock says), so for mail it may hold any. A one-prompt run (`-p`) starts a new conversation.
-pub fn bare_agy_runs(command_lines: &[String]) -> bool {
-    command_lines.iter().filter_map(|l| agy_args(l)).any(|args| {
+pub fn bare_agy_runs(processes: &[RunningProcess]) -> bool {
+    processes.iter().filter_map(agy_args).any(|args| {
         !resumes(&args) && !args.iter().any(|a| AGY_PRINT_FLAGS.contains(&a.as_str()))
     })
 }
@@ -290,13 +312,32 @@ fn agy_presence(paths: &HearthPaths, session_id: &str, probe: &dyn SessionProbe)
     probe.holders(&agy_presence_lock(paths, session_id))
 }
 
+/// At most this many presence locks are asked about at once.
+const PRESENCE_ASKS_AT_ONCE: usize = 8;
+
 /// The agy conversations among `ids` that agy has open, by its presence lock. Lenient, for views: a lock that
-/// cannot be asked about is not shown as open.
+/// cannot be asked about is not shown as open. Only ids with a lock file are asked about, a few at a time in
+/// parallel. Restart Manager answers which processes hold any of the files registered, not which file each holds,
+/// so each lock needs its own session. What each costs is Windows walking every open handle for the file (13-15 ms
+/// a file on the dev machine, 20 Dec, the same through NtQueryInformationFile directly); one session over ten
+/// locks took 67 ms and still needs this pass whenever it finds a holder, so it saves nothing while agy runs.
 pub fn agy_open_ids<'a>(paths: &HearthPaths, ids: impl IntoIterator<Item = &'a str>, probe: &dyn SessionProbe) -> HashSet<String> {
-    ids.into_iter()
-        .filter(|id| agy_presence(paths, id, probe).is_ok_and(|pids| !pids.is_empty()))
-        .map(str::to_string)
-        .collect()
+    let candidates: Vec<&str> = ids.into_iter().filter(|id| agy_presence_lock(paths, id).is_file()).collect();
+    let mut open = HashSet::new();
+    for batch in candidates.chunks(PRESENCE_ASKS_AT_ONCE) {
+        std::thread::scope(|scope| {
+            let asks: Vec<_> = batch
+                .iter()
+                .map(|id| (id, scope.spawn(move || agy_presence(paths, id, probe).is_ok_and(|pids| !pids.is_empty()))))
+                .collect();
+            for (id, ask) in asks {
+                if ask.join().unwrap_or(false) {
+                    open.insert(id.to_string());
+                }
+            }
+        });
+    }
+    open
 }
 
 /// The provider's own sign that another process has `session_id` open; an error when that sign cannot be read. A
@@ -329,12 +370,12 @@ fn held_outside(
                 return agy(Some(pid));
             }
             // A process resuming it by name, before it has taken the lock (a person's send must not fork it).
-            let lines = probe.command_lines()?;
-            if agy_names(session_id, &lines) {
+            let processes = probe.processes()?;
+            if agy_names(session_id, &processes) {
                 return agy(None);
             }
             // For mail, an interactive agy naming nothing is given the benefit of the doubt it may need.
-            if mail && bare_agy_runs(&lines) {
+            if mail && bare_agy_runs(&processes) {
                 return agy(None);
             }
             Ok(None)
@@ -425,7 +466,7 @@ fn outside(
     // agy's own command lines were read for its flags above; their prompts may name any session.
     let lines: Vec<String> = processes
         .into_iter()
-        .filter(|p| !(provider == Provider::Google && p.is("agy")))
+        .filter(|p| !(provider == Provider::Google && agy_args(p).is_some()))
         .filter_map(|p| p.command_line)
         .collect();
     match ownership(session_id, &lines, None, now) {
@@ -754,7 +795,7 @@ mod tests {
 
     #[test]
     fn agy_command_lines_are_read_for_their_flags_never_their_prompts() {
-        let lines = |ls: &[&str]| ls.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let lines = |ls: &[&str]| ls.iter().map(|l| RunningProcess::from_line(1, l)).collect::<Vec<_>>();
         assert!(agy_names(ID, &lines(&[&format!(r#""C:\Program Files\agy\agy.exe" -p hi -r {ID}"#)])));
         assert!(agy_names(ID, &lines(&[&format!("agy --resume={}", ID.to_ascii_uppercase())])), "case ignored");
         assert!(!agy_names(ID, &lines(&[&format!(r#"agy -i "look at {ID}""#)])), "in the prompt only");
@@ -767,6 +808,53 @@ mod tests {
         assert!(!bare_agy_runs(&lines(&[r#"agy.exe -p "hi""#])), "one prompt: a new conversation");
         assert!(!bare_agy_runs(&lines(&["notagy.exe", "agyx.exe"])));
         assert!(!bare_agy_runs(&[]));
+        // A prompt ending in a backslash: `\\"` closes the quote, so the flags after it are flags.
+        assert!(agy_names(ID, &lines(&[&format!(r#"agy -i "look in D:\code\\" -r {ID}"#)])));
+    }
+
+    #[test]
+    fn an_agy_started_from_an_unquoted_path_with_spaces_is_still_agy() {
+        // Windows starts it all the same; argv[0] then splits at the space, so the image name decides.
+        let spaced = |line: String| RunningProcess { pid: 9, name: "agy.exe".into(), command_line: Some(line) };
+        let named = spaced(format!(r"C:\Program Files\Agy\agy.exe -r {ID}"));
+        assert!(agy_names(ID, std::slice::from_ref(&named)));
+        assert!(!bare_agy_runs(std::slice::from_ref(&named)));
+        let bare = spaced(r#"C:\Program Files\Agy\agy.exe -i "go""#.into());
+        assert!(bare_agy_runs(std::slice::from_ref(&bare)));
+        assert!(agy_names(ID, &[spaced(format!(r"C:\Program Files\Agy\agy -r {ID}"))]), "named without .exe");
+        // The mail check leaves its line out of the generic id match only because it was read as agy's.
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let probe = Fake { lines: Ok(Vec::new()), hidden: vec![named], ..fake(all_run, &[]) };
+        let state = open_state(&p, Provider::Google, ID, &Check::Mail { transcript: None }, &probe, Utc::now());
+        assert!(matches!(state, Openness::Open(Busy { holder: Holder::Agy { pid: None }, .. })), "{state:?}");
+        assert!(claim_checked(&p, Provider::Google, ID, &Check::Resume, &probe, Utc::now()).is_err());
+        assert_eq!(after_program(r#""C:\a b\agy.exe" -r x"#, "agy.exe"), " -r x");
+        assert_eq!(after_program("agy", "agy.exe"), "");
+        assert_eq!(after_program(r"C:\agyhome\agy.exe -r x", "agy.exe"), " -r x", "a folder starting with agy");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_open_agy_conversations_are_found_among_many_by_the_locks_held() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let ids: Vec<String> = (0..12).map(|i| format!("{i:08x}-4f48-41c9-84d4-047ef816f03d")).collect();
+        // Ten conversations with a lock, two without; this process holds two of the locks.
+        for id in &ids[..10] {
+            let lock = agy_presence_lock(&p, id);
+            std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+            std::fs::write(&lock, b"").unwrap();
+        }
+        let held = [3, 9].map(|i| std::fs::File::open(agy_presence_lock(&p, &ids[i])).unwrap());
+        let probe = Fake { holders: None, ..fake(all_run, &[]) };
+        let started = std::time::Instant::now();
+        let open = agy_open_ids(&p, ids.iter().map(String::as_str), &probe);
+        // Measured 20 Dec: 132-140 ms here, 181 ms one lock after another (`--nocapture` shows it).
+        eprintln!("agy_open_ids over 10 presence locks: {:?}", started.elapsed());
+        assert_eq!(open, HashSet::from([ids[3].clone(), ids[9].clone()]));
+        drop(held);
+        assert!(agy_open_ids(&p, ids.iter().map(String::as_str), &probe).is_empty());
     }
 
     /// A Claude desktop app (Code tab) session's registry entry, as Claude Code 2.1.345 writes it (values neutral):

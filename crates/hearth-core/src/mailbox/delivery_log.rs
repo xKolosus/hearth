@@ -300,33 +300,49 @@ impl HearthDb {
     pub fn return_messages(&self, ids: &[i64], reason: &str, why: Option<&str>, now: DateTime<Utc>) -> Result<(), String> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
             .map_err(|e| format!("return mail: {e}"))?;
-        self.mark_messages_unread(ids)?;
-        let at = now.to_rfc3339();
-        for &id in ids {
-            tx.execute("DELETE FROM mail_events WHERE message_id = ?1 AND kind = 'opened'", params![id])
-                .map_err(|e| format!("mail event: {e}"))?;
-            tx.execute(
-                "INSERT INTO mail_events (message_id, at, kind, detail, note) VALUES (?1, ?2, 'returned', ?3, ?4)",
-                params![id, at, reason, why],
-            )
-            .map_err(|e| format!("mail event: {e}"))?;
-        }
+        self.return_messages_within(ids, reason, why, now)?;
         tx.commit().map_err(|e| format!("return mail: {e}"))
     }
 
-    /// Notes on these messages' records something that held nothing back (`reason`, `why` in words): a woken
-    /// turn that ran to its end beside another process holding the session.
-    pub fn note_mail(&self, ids: &[i64], reason: &str, why: Option<&str>, now: DateTime<Utc>) -> Result<(), String> {
+    /// [`HearthDb::return_messages`] inside a transaction the caller holds (and commits with its own writes).
+    pub(super) fn return_messages_within(
+        &self,
+        ids: &[i64],
+        reason: &str,
+        why: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        self.mark_messages_unread(ids)?;
         let at = now.to_rfc3339();
         for &id in ids {
             self.conn
+                .execute("DELETE FROM mail_events WHERE message_id = ?1 AND kind = 'opened'", params![id])
+                .map_err(|e| format!("mail event: {e}"))?;
+            self.conn
                 .execute(
-                    "INSERT INTO mail_events (message_id, at, kind, detail, note) VALUES (?1, ?2, 'noted', ?3, ?4)",
+                    "INSERT INTO mail_events (message_id, at, kind, detail, note) VALUES (?1, ?2, 'returned', ?3, ?4)",
                     params![id, at, reason, why],
                 )
                 .map_err(|e| format!("mail event: {e}"))?;
         }
         Ok(())
+    }
+
+    /// Notes on these messages' records something that held nothing back (`reason`, `why` in words): a woken
+    /// turn that ran to its end beside another process holding the session. All of them or none, so a caller that
+    /// tries again after an error never notes a message twice.
+    pub fn note_mail(&self, ids: &[i64], reason: &str, why: Option<&str>, now: DateTime<Utc>) -> Result<(), String> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(|e| format!("note mail: {e}"))?;
+        let at = now.to_rfc3339();
+        for &id in ids {
+            tx.execute(
+                "INSERT INTO mail_events (message_id, at, kind, detail, note) VALUES (?1, ?2, 'noted', ?3, ?4)",
+                params![id, at, reason, why],
+            )
+            .map_err(|e| format!("mail event: {e}"))?;
+        }
+        tx.commit().map_err(|e| format!("note mail: {e}"))
     }
 
     /// Of these messages, the ones a woken turn delivered and nothing has since: read, and their last delivery

@@ -46,10 +46,10 @@ pub struct RunnerStarter {
 impl TurnStarter for RunnerStarter {
     fn start(&self, turn: WokenTurn, busy: Arc<AtomicBool>) {
         let paths = self.paths.clone();
-        std::thread::spawn(move || {
-            // Freed however the thread ends, a panic included: a stuck flag would stop every later wake. It is
-            // freed last, after the turn's end is written, so the waker's sweep never takes a live turn for a lost one.
-            let _free = FreeOnDrop(busy);
+        let turn_id = turn.turn_id;
+        // Freed however the thread ends, a panic included: a stuck flag would stop every later wake. It is freed
+        // last, after the turn's end is written, so the waker's sweep never takes a live turn for a lost one.
+        let spawned = run_freeing(busy, spawn_named, move || {
             let ledger = Ledger::new(paths.clone());
             // The session's own mail woke it: if it turned out open after all (the claim reads every sign the waker
             // read, again), that mail waits in its inbox.
@@ -72,7 +72,34 @@ impl TurnStarter for RunnerStarter {
                 eprintln!("hearth serve: woken turn {} could not record its end ({e}); the next pass sweeps it", turn.turn_id);
             }
         });
+        if let Err(e) = spawned {
+            // Never ran: left "running", so the waker's next pass abandons it and puts its mail back.
+            eprintln!("hearth serve: woken turn {turn_id} could not start ({e}); the next pass sweeps it");
+        }
     }
+}
+
+/// A job to run on a thread of its own.
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+/// Starts a woken turn's thread; an error when the system would not give one.
+fn spawn_named(job: Job) -> std::io::Result<()> {
+    std::thread::Builder::new().name("hearth-woken-turn".into()).spawn(job).map(drop)
+}
+
+/// Runs `work` by `spawn` with `busy` freed once it ends, or at once when it could not be started: the guard is
+/// made before the spawn, and a refused spawn frees the flag itself.
+fn run_freeing(
+    busy: Arc<AtomicBool>,
+    spawn: impl FnOnce(Job) -> std::io::Result<()>,
+    work: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    let free = FreeOnDrop(Arc::clone(&busy));
+    spawn(Box::new(move || {
+        let _free = free;
+        work();
+    }))
+    .inspect_err(|_| busy.store(false, Ordering::SeqCst))
 }
 
 /// How a woken turn ended, as its mail's fate reads it.
@@ -357,5 +384,39 @@ mod tests {
         let busy = Arc::new(AtomicBool::new(true));
         drop(FreeOnDrop(Arc::clone(&busy)));
         assert!(!busy.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_turn_whose_thread_cannot_start_frees_the_busy_flag() {
+        let busy = Arc::new(AtomicBool::new(true));
+        // A spawn the system refuses, keeping the job alive meanwhile: the flag is freed all the same.
+        let kept = Arc::new(Mutex::new(None::<Job>));
+        let k = Arc::clone(&kept);
+        let refused = run_freeing(
+            Arc::clone(&busy),
+            move |job| {
+                *k.lock().unwrap() = Some(job);
+                Err(std::io::Error::other("no threads left"))
+            },
+            || panic!("never runs"),
+        );
+        assert!(refused.is_err());
+        assert!(!busy.load(Ordering::SeqCst));
+        // One that starts holds the flag until its work ends.
+        busy.store(true, Ordering::SeqCst);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let b = Arc::clone(&busy);
+        let ran = run_freeing(Arc::clone(&busy), spawn_named, move || {
+            wait.recv().unwrap();
+            assert!(b.load(Ordering::SeqCst), "busy while it runs");
+        });
+        assert!(ran.is_ok());
+        assert!(busy.load(Ordering::SeqCst));
+        go.send(()).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while busy.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!busy.load(Ordering::SeqCst), "freed once it ended");
     }
 }

@@ -5,10 +5,14 @@
 use std::path::Path;
 
 /// The pids of the running processes that have `path` open; empty when none has (or it does not exist). An error
-/// when Windows cannot be asked.
+/// when Windows cannot be asked. A relative path is taken from the current directory: Restart Manager matches the
+/// full path, so it is made absolute first (a relative one would match no process).
 #[cfg(windows)]
 pub fn file_users(path: &Path) -> Result<Vec<u32>, String> {
     use std::os::windows::ffi::OsStrExt;
+
+    let full = std::path::absolute(path).map_err(|e| format!("who has {} open: {e}", path.display()))?;
+    let path = full.as_path();
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -115,5 +119,18 @@ mod tests {
         drop(held);
         assert!(file_users(&path).unwrap().is_empty());
         assert!(file_users(&dir.path().join("missing.lock")).unwrap_or_default().is_empty());
+    }
+
+    #[test]
+    fn a_relative_path_is_asked_about_as_the_file_it_names() {
+        let dir = tempfile::Builder::new().prefix(".file-users-").tempdir_in(".").unwrap();
+        let name = dir.path().file_name().unwrap();
+        let relative = Path::new(name).join("presence.lock");
+        assert!(relative.is_relative());
+        std::fs::write(&relative, b"").unwrap();
+        let held = std::fs::File::open(&relative).unwrap();
+        assert_eq!(file_users(&relative).unwrap(), vec![std::process::id()]);
+        drop(held);
+        assert!(file_users(&relative).unwrap().is_empty());
     }
 }

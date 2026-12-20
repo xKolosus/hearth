@@ -141,9 +141,11 @@ impl MailWaker {
             return None;
         }
         // No turn of ours runs, so a turn still marked running never wrote its end (its thread could not reach the
-        // store): abandon it and put its mail back. Retried every pass until it goes through.
+        // store): abandon it and put its mail back. Retried every pass until it goes through; until then nothing is
+        // woken, since a wake beside an unswept turn could deliver its mail a third time once the sweep succeeds.
         if let Err(e) = self.db.abandon_open_auto_turns(now) {
-            eprintln!("hearth serve: sweeping unfinished woken turns failed ({e}); the next pass tries again");
+            eprintln!("hearth serve: sweeping unfinished woken turns failed ({e}); no wake until a pass gets through");
+            return None;
         }
         let settings = AnvilSettings::load(&self.paths);
         if settings.mail_auto == AutoSwitch::Off {
