@@ -4,7 +4,7 @@
 use super::team_icons::{draw_chevron, draw_gauge, draw_handed_off, draw_status_icon};
 use super::team_inspector::team_quota;
 use super::team_tree::{
-    compact_ago, finished_label, guides, team_counts, team_items, tokens_cell, attention_count, FinishedItem, Item,
+    active_descendant_count, active_team_items, compact_ago, finished_label, guides, tokens_cell, FinishedItem, Item,
     RowItem, RowStatus, Seg, TeamCtx,
 };
 use super::{
@@ -67,7 +67,7 @@ pub(super) struct TeamParams<'a> {
 }
 
 /// Draws the Team block into `ids.insp_messages_list`. Returns the clickable header (folds the whole block), or
-/// `None` when the lead has nobody under it.
+/// `None` when the lead has no live or attention-needed agents under it.
 pub(super) fn render_team(
     ui: &mut Ui,
     ids: &mut Ids,
@@ -76,23 +76,24 @@ pub(super) fn render_team(
     now: DateTime<Utc>,
     t: &TeamParams<'_>,
 ) -> Option<Id> {
-    if t.tree.descendants() == 0 {
+    let ctx = TeamCtx { now, anvil: t.anvil, folded: t.folded, finished_open: t.finished_open };
+    let mut items = active_team_items(t.tree, &ctx);
+    if items.is_empty() {
         return None;
     }
-    let (agents, working) = team_counts(t.tree);
-    let expanded = effective_subagents_expanded(attention_count(t.tree), t.expanded_override);
+    let live_count = active_descendant_count(t.tree, t.anvil);
+    let needs = t.tree.rows.iter().skip(1).filter(|r| !r.session.pending_questions.is_empty()).count();
+    let expanded = effective_subagents_expanded(live_count, t.expanded_override);
     let card = ui.column(
         ids.insp_messages_list,
         Style::new().w(Len::Fill(1.0)).radius(RADII.card).fill(p.surface).border(1.0, p.line).pad(6.0, 6.0, 6.0, 6.0),
     );
     ui.set_name(card, "Team panel");
-    let header = render_header(ui, card, p, f, t, expanded, agents, working);
+    let header = render_header(ui, card, p, f, t, expanded, live_count, needs);
     if !expanded {
         return Some(header);
     }
 
-    let ctx = TeamCtx { now, anvil: t.anvil, folded: t.folded, finished_open: t.finished_open };
-    let mut items = team_items(t.tree, &ctx);
     let (shown, hidden) = shown_subagents_count(items.len(), t.show_all);
     items.truncate(shown);
     let lines = guides(&items);
@@ -121,6 +122,7 @@ pub(super) fn render_team(
     Some(header)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_header(
     ui: &mut Ui,
     card: Id,
@@ -128,15 +130,19 @@ fn render_header(
     f: &crate::theme::Fonts,
     t: &TeamParams<'_>,
     expanded: bool,
-    agents: usize,
-    working: usize,
+    live_count: usize,
+    needs: usize,
 ) -> Id {
     let hdr = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(HEADER_H)).pad(10.0, 0.0, 10.0, 0.0).cross(Align::Center).gap(10.0).clickable());
     ui.set_name(hdr, if expanded { "Collapse team" } else { "Expand team" });
     let ink = p.muted;
     ui.custom(hdr, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_chevron(c, r, expanded, ink)), Style::new().size(14.0, 14.0));
     ui.text(hdr, Label::new("Team", f.sans_semi, 13.0, p.ink), Style::new());
-    let sub = format!("{agents} agents · {working} working");
+    let sub = if needs > 0 {
+        format!("{live_count} active · {needs} needs you")
+    } else {
+        format!("{live_count} active")
+    };
     ui.text(hdr, Label::new(&sub, f.sans, 12.0, p.muted), Style::new());
     ui.column(hdr, Style::new().w(Len::Fill(1.0)));
     let stats = ui.row(hdr, Style::new().cross(Align::Center).gap(14.0));
@@ -259,7 +265,7 @@ fn render_title_line(ui: &mut Ui, ids: &mut Ids, body: Id, p: &Palette, f: &crat
     }
 }
 
-fn row_title(s: &SessionRecord) -> String {
+pub(super) fn row_title(s: &SessionRecord) -> String {
     let raw = s.display_title();
     raw.strip_prefix("[sub] ").or_else(|| raw.strip_prefix("[sub]")).unwrap_or(&raw).trim().to_string()
 }

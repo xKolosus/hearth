@@ -31,6 +31,7 @@ pub(super) struct AuxPanePart {
     pub aux_tok_think: Id,
     pub aux_tok_cache: Id,
     pub aux_artifacts_count: Id,
+    pub aux_artifacts_docs: Id,
     pub aux_artifacts_grid: Id,
     pub btn_aux_view_gallery: Id,
     pub bg_tasks_divider: Id,
@@ -117,7 +118,51 @@ pub(super) fn build_aux_pane(
     sections.push(team_ids);
     let team_body = ui.column(team_head.card, Style::new().w(Len::Fill(1.0)).gap(4.0));
 
-    // Section 1: Session (telemetry)
+    // Section 1: Tasks (unified live Anvil slots + AGY/Claude background tasks; hidden when both empty)
+    let tasks_head = section_head(ui, aux_pane, &p, &f, AuxSection::Tasks, aux_open);
+    let bg_tasks_divider = ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+    let (bg_tasks_header_label, tasks_ids) =
+        section_summary(ui, &tasks_head, &p, &f, AuxSection::Tasks, Some(bg_tasks_divider));
+    sections.push(tasks_ids);
+    ui.set_text(bg_tasks_header_label, "idle");
+    let bg_tasks_section = tasks_head.card;
+    let btn_toggle_bg_tasks = tasks_head.header;
+    ui.set_name(bg_tasks_section, "Background tasks section");
+    ui.set_name(btn_toggle_bg_tasks, "Toggle background tasks");
+    ui.set_visible(bg_tasks_section, false);
+    ui.set_visible(bg_tasks_divider, false);
+    let bg_tasks_list = ui.column(
+        bg_tasks_section,
+        Style::new().w(Len::Fill(1.0)).gap(5.0),
+    );
+    ui.set_visible(bg_tasks_list, false);
+
+    // Section 2: Unified Artifacts (local docs/HTML/plans + conversation images)
+    let art_head = section_head(ui, aux_pane, &p, &f, AuxSection::Artifacts, aux_open);
+    let aux_card_art = art_head.card;
+    let (aux_artifacts_count, art_ids) = section_summary(ui, &art_head, &p, &f, AuxSection::Artifacts, None);
+    sections.push(art_ids);
+    let aux_artifacts_docs = ui.column(
+        aux_card_art,
+        Style::new().w(Len::Fill(1.0)).gap(4.0),
+    );
+    let aux_artifacts_grid = ui.column(
+        aux_card_art,
+        Style::new().w(Len::Fill(1.0)).gap(6.0),
+    );
+    let btn_aux_view_gallery = ui.button(
+        aux_card_art,
+        ghost_btn("View all in Gallery", f.sans_med, 11.5, p.body, &p),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(28.0))
+            .radius(RADII.control)
+            .fill(p.surface),
+    );
+
+    ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+
+    // Section 3: Session (telemetry)
     let tel_head = section_head(ui, aux_pane, &p, &f, AuxSection::Session, aux_open);
     let aux_card_tel = tel_head.card;
     let aux_lifecycle_badge = ui.text(
@@ -305,62 +350,7 @@ pub(super) fn build_aux_pane(
 
     ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
-    // Section 3: Session & Repo Artifacts (borderless)
-    let art_head = section_head(ui, aux_pane, &p, &f, AuxSection::Artifacts, aux_open);
-    let aux_card_art = art_head.card;
-    let (aux_artifacts_count, art_ids) = section_summary(ui, &art_head, &p, &f, AuxSection::Artifacts, None);
-    sections.push(art_ids);
-    let aux_artifacts_grid = ui.column(
-        aux_card_art,
-        Style::new().w(Len::Fill(1.0)).gap(6.0),
-    );
-    let btn_aux_view_gallery = ui.button(
-        aux_card_art,
-        ghost_btn("View all in Gallery", f.sans_med, 11.5, p.body, &p),
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(28.0))
-            .radius(RADII.control)
-            .fill(p.surface),
-    );
-
-    let bg_tasks_divider = ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
-    ui.set_visible(bg_tasks_divider, false);
-
-    // Section 3B: Background Tasks (collapsible, auto-collapsed when idle, hidden when empty)
-    let bg_tasks_section = ui.column(
-        aux_pane,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(14.0, 10.0, 14.0, 10.0)
-            .gap(7.0),
-    );
-    ui.set_name(bg_tasks_section, "Background tasks section");
-    ui.set_visible(bg_tasks_section, false);
-    let btn_toggle_bg_tasks = ui.row(
-        bg_tasks_section,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(22.0))
-            .cross(Align::Center)
-            .gap(6.0)
-            .clickable(),
-    );
-    ui.set_name(btn_toggle_bg_tasks, "Toggle background tasks");
-    let bg_tasks_header_label = ui.text(
-        btn_toggle_bg_tasks,
-        Label::new("▸ BACKGROUND TASKS (0)", f.sans_semi, 10.0, p.muted).ellipsis(Ellipsis::End),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let bg_tasks_list = ui.column(
-        bg_tasks_section,
-        Style::new().w(Len::Fill(1.0)).gap(5.0),
-    );
-    ui.set_visible(bg_tasks_list, false);
-
-    ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
-
-    // Section 4: Coordination (borderless)
+    // Section 6: Coordination (borderless)
     let coord_head = section_head(ui, aux_pane, &p, &f, AuxSection::Coordination, aux_open);
     let aux_card_coord = coord_head.card;
     let (aux_lock_badge, coord_ids) = section_summary(ui, &coord_head, &p, &f, AuxSection::Coordination, None);
@@ -417,6 +407,7 @@ pub(super) fn build_aux_pane(
         aux_tok_think,
         aux_tok_cache,
         aux_artifacts_count,
+        aux_artifacts_docs,
         aux_artifacts_grid,
         btn_aux_view_gallery,
         bg_tasks_divider,

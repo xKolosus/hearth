@@ -32,10 +32,17 @@ pub enum SidebarGrouping {
 pub(super) struct BgTasksCache {
     pub(super) session_id: Option<String>,
     pub(super) tasks: Vec<hearth_core::BackgroundTaskInfo>,
+    pub(super) artifacts: Vec<hearth_core::SessionArtifact>,
     pub(super) scanned_at: Option<std::time::Instant>,
     pub(super) pending: bool,
     pub(super) req_tx: Option<Sender<(hearth_core::HearthPaths, SessionRecord)>>,
-    pub(super) res_rx: Option<Receiver<(String, Vec<hearth_core::BackgroundTaskInfo>)>>,
+    pub(super) res_rx: Option<
+        Receiver<(
+            String,
+            Vec<hearth_core::BackgroundTaskInfo>,
+            Vec<hearth_core::SessionArtifact>,
+        )>,
+    >,
 }
 
 #[derive(Debug, Clone)]
@@ -139,7 +146,8 @@ pub struct Ids {
     pub btn_refresh: Id,
     pub btn_quota_refresh: Id,
 
-    // Unified 42px Top Bar (Brand + Inline Tabs + Quiet Telemetry + Caption Controls)
+    // Unified 36px Top Bar (Brand + Context Breadcrumb + Quiet Telemetry + Caption Controls)
+    pub topbar_breadcrumb: Id,
     pub nav_focus: Id,
     pub nav_fleet: Id,
     pub nav_gallery: Id,
@@ -152,6 +160,7 @@ pub struct Ids {
     pub nav_ind_claims: Id,
     pub nav_ind_charts: Id,
     pub nav_ind_settings: Id,
+    pub btn_toggle_sidebar: Id,
     pub pill_google: Id,
     pub kpi_google_text: Id,
     pub kpi_google_quota_bar: Id,
@@ -304,6 +313,8 @@ pub struct Ids {
     pub aux_tok_think: Id,
     pub aux_tok_cache: Id,
     pub aux_artifacts_count: Id,
+    pub aux_artifacts_docs: Id,
+    pub aux_artifact_open_buttons: Vec<(Id, PathBuf)>,
     pub aux_artifacts_grid: Id,
     pub btn_aux_view_gallery: Id,
     pub(super) bg_tasks_divider: Id,
@@ -429,6 +440,7 @@ pub struct RelayUiState {
     pub diagnostics_loaded: bool,
     pub view: ViewMode,
     pub show_aux_pane: bool,
+    pub sidebar_hidden_manual: bool,
     pub provider_filter: ProviderFilter,
     pub draft_provider: Provider,
     pub provider_picker_open: bool,
@@ -494,20 +506,22 @@ pub struct RelayUiState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuxSection {
     Team,
-    Session,
-    Tokens,
-    Notes,
+    Tasks,
     Artifacts,
+    Session,
+    Notes,
+    Tokens,
     Coordination,
 }
 
 impl AuxSection {
-    pub const ALL: [AuxSection; 6] = [
+    pub const ALL: [AuxSection; 7] = [
         AuxSection::Team,
-        AuxSection::Session,
-        AuxSection::Tokens,
-        AuxSection::Notes,
+        AuxSection::Tasks,
         AuxSection::Artifacts,
+        AuxSection::Session,
+        AuxSection::Notes,
+        AuxSection::Tokens,
         AuxSection::Coordination,
     ];
 
@@ -523,10 +537,11 @@ impl AuxSection {
     pub fn title(self) -> &'static str {
         match self {
             AuxSection::Team => "TEAM",
-            AuxSection::Session => "SESSION",
-            AuxSection::Tokens => "TOKENS",
-            AuxSection::Notes => "NOTES",
+            AuxSection::Tasks => "TASKS",
             AuxSection::Artifacts => "ARTIFACTS",
+            AuxSection::Session => "SESSION",
+            AuxSection::Notes => "NOTES",
+            AuxSection::Tokens => "TOKENS",
             AuxSection::Coordination => "COORDINATION",
         }
     }

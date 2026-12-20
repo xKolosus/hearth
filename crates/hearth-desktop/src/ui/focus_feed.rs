@@ -459,6 +459,7 @@ impl RelayUiState {
         if self.bg_tasks.session_id != self.selected_session_id {
             self.bg_tasks.session_id = self.selected_session_id.clone();
             self.bg_tasks.tasks.clear();
+            self.bg_tasks.artifacts.clear();
             self.bg_tasks.scanned_at = None;
         }
         self.request_bg_tasks_scan();
@@ -476,11 +477,7 @@ impl RelayUiState {
         let Some(paths) = self.tasks_paths.clone() else {
             return;
         };
-        let Some(sel) = self
-            .selected_session()
-            .filter(|s| s.provider == Provider::Google)
-            .cloned()
-        else {
+        let Some(sel) = self.selected_session().cloned() else {
             return;
         };
         if self.bg_tasks.req_tx.is_none() {
@@ -489,7 +486,8 @@ impl RelayUiState {
             thread::spawn(move || {
                 while let Ok((paths, session)) = req_rx.recv() {
                     let tasks = hearth_core::scan_session_background_tasks(&paths, &session, Utc::now());
-                    if res_tx.send((session.id, tasks)).is_err() {
+                    let artifacts = hearth_core::scan_session_artifacts(&paths, &session);
+                    if res_tx.send((session.id, tasks, artifacts)).is_err() {
                         break;
                     }
                 }
@@ -502,9 +500,9 @@ impl RelayUiState {
         }
     }
 
-    /// Takes the worker's latest scan. Returns `true` when the selected session's task list changed.
+    /// Takes the worker's latest scan. Returns `true` when the selected session's tasks or artifacts changed.
     pub fn drain_bg_tasks(&mut self, ui: &mut Ui, ids: &mut Ids) -> bool {
-        let Some((session_id, tasks)) = self
+        let Some((session_id, tasks, artifacts)) = self
             .bg_tasks
             .res_rx
             .as_ref()
@@ -519,66 +517,196 @@ impl RelayUiState {
             return false;
         }
         self.bg_tasks.scanned_at = Some(std::time::Instant::now());
-        if self.bg_tasks.tasks == tasks {
+        let tasks_changed = self.bg_tasks.tasks != tasks;
+        let artifacts_changed = self.bg_tasks.artifacts != artifacts;
+        if !tasks_changed && !artifacts_changed {
             return false;
         }
         self.bg_tasks.tasks = tasks;
+        self.bg_tasks.artifacts = artifacts;
         if self.view == ViewMode::Focus {
-            self.render_bg_tasks_list(ui, ids, Utc::now());
+            if artifacts_changed {
+                self.refresh_aux_pane(ui, ids);
+            } else {
+                self.render_bg_tasks_list(ui, ids, Utc::now());
+            }
             ui.damage_all();
         }
         true
     }
 
+    pub(super) fn matching_anvil_slots<'a>(
+        sel: Option<&SessionRecord>,
+        anvil: Option<&'a hearth_core::serve::StatusView>,
+    ) -> Vec<&'a hearth_core::serve::SlotView> {
+        let (Some(s), Some(st)) = (sel, anvil) else {
+            return Vec::new();
+        };
+        let title = s.display_title();
+        let live_name = s.live.as_ref().and_then(|l| l.name.as_deref());
+        let repo_matchable = !s.repo.is_empty() && !s.repo.eq_ignore_ascii_case("general");
+        st.slots
+            .iter()
+            .filter(|v| {
+                if !v.slot.state.is_live() {
+                    return false;
+                }
+                let h = v.slot.holder.as_str();
+                let holder_match = !h.is_empty()
+                    && (h.eq_ignore_ascii_case(&s.id)
+                        || h.eq_ignore_ascii_case(&title)
+                        || live_name.is_some_and(|n| h.eq_ignore_ascii_case(n))
+                        || (h.len() >= 8 && s.id.starts_with(h)));
+                let repo_match = repo_matchable
+                    && !v.slot.repo.is_empty()
+                    && v.slot.repo.eq_ignore_ascii_case(&s.repo);
+                holder_match || repo_match
+            })
+            .collect()
+    }
+
+    fn set_tasks_section_bit(&self, open: bool) {
+        let bits = self.team.aux_open.get();
+        let bit = AuxSection::Tasks.bit();
+        self.team
+            .aux_open
+            .set(if open { bits | bit } else { bits & !bit });
+    }
+
     fn bg_tasks_expanded_now(&self) -> bool {
-        let active = self.bg_tasks.tasks.iter().any(|t| t.is_active);
+        let active = self.bg_tasks.tasks.iter().any(|t| t.is_active)
+            || !Self::matching_anvil_slots(self.selected_session(), self.anvil_status.as_ref())
+                .is_empty();
         self.bg_tasks_expanded.unwrap_or(active)
     }
 
     pub fn toggle_bg_tasks_expanded(&mut self, ui: &mut Ui, ids: &mut Ids) {
-        self.bg_tasks_expanded = Some(!self.bg_tasks_expanded_now());
+        let next = !self.bg_tasks_expanded_now();
+        self.bg_tasks_expanded = Some(next);
+        self.set_tasks_section_bit(next);
         self.render_bg_tasks_list(ui, ids, Utc::now());
         self.refresh_aux_pane(ui, ids);
         ui.damage_all();
     }
 
-    fn render_bg_tasks_list(&self, ui: &mut Ui, ids: &mut Ids, now: DateTime<Utc>) {
+    pub(super) fn render_bg_tasks_list(&self, ui: &mut Ui, ids: &mut Ids, now: DateTime<Utc>) {
         let p = self.palette;
         let f = fonts();
         let tasks = &self.bg_tasks.tasks;
+        let anvil_slots =
+            Self::matching_anvil_slots(self.selected_session(), self.anvil_status.as_ref());
         ui.clear(ids.bg_tasks_list);
         ids.bg_task_open_buttons.clear();
 
-        if tasks.is_empty() {
+        if tasks.is_empty() && anvil_slots.is_empty() {
             ui.set_visible(ids.bg_tasks_divider, false);
             ui.set_visible(ids.bg_tasks_section, false);
             ui.set_visible(ids.bg_tasks_list, false);
-            ui.set_text(ids.bg_tasks_header_label, "▸ BACKGROUND TASKS (0)");
+            ui.set_text(ids.bg_tasks_header_label, "idle");
             ui.set_color(ids.bg_tasks_header_label, p.muted);
+            self.set_tasks_section_bit(false);
+            if let Some(sec) = ids.aux_sections.iter().find(|s| s.kind == AuxSection::Tasks) {
+                ui.mark_dirty(sec.chevron);
+            }
             return;
         }
 
         ui.set_visible(ids.bg_tasks_divider, true);
         ui.set_visible(ids.bg_tasks_section, true);
 
-        let total = tasks.len();
-        let active = tasks.iter().filter(|t| t.is_active).count();
+        let total = tasks.len() + anvil_slots.len();
+        let active_tasks = tasks.iter().filter(|t| t.is_active).count();
+        let active_total = active_tasks + anvil_slots.len();
         let expanded = self.bg_tasks_expanded_now();
-        let arrow = if expanded { "▾" } else { "▸" };
-        let header_text = if active > 0 {
-            format!("{arrow} BACKGROUND TASKS · {active} active · {total} total")
+        self.set_tasks_section_bit(expanded);
+        if let Some(sec) = ids.aux_sections.iter().find(|s| s.kind == AuxSection::Tasks) {
+            ui.mark_dirty(sec.chevron);
+        }
+        let header_text = if active_total > 0 {
+            format!("{active_total} active · {total} total")
+        } else if total > 0 {
+            format!("{total} recent")
         } else {
-            format!("{arrow} BACKGROUND TASKS · {total} idle")
+            "idle".to_string()
         };
         ui.set_text(ids.bg_tasks_header_label, &header_text);
         ui.set_color(
             ids.bg_tasks_header_label,
-            if active > 0 { p.green } else { p.muted },
+            if active_total > 0 { p.green } else { p.muted },
         );
         ui.set_visible(ids.bg_tasks_list, expanded);
 
         if !expanded {
             return;
+        }
+
+        for slot_view in anvil_slots.iter().take(4) {
+            let slot = &slot_view.slot;
+            let is_running = slot.state == hearth_core::anvil::SlotState::Running;
+            let accent = if is_running { p.green } else { p.amber };
+            let badge_bg = if is_running { p.green_bg } else { p.amber_bg };
+            let card = ui.column(
+                ids.bg_tasks_list,
+                Style::new()
+                    .w(Len::Fill(1.0))
+                    .radius(RADII.control)
+                    .fill(p.surface)
+                    .border(1.0, accent.alpha(65))
+                    .pad(8.0, 6.0, 8.0, 6.0)
+                    .gap(3.0),
+            );
+            let top = ui.row(
+                card,
+                Style::new()
+                    .w(Len::Fill(1.0))
+                    .cross(Align::Center)
+                    .gap(6.0),
+            );
+            ui.column(
+                top,
+                Style::new().size(5.0, 5.0).radius(2.5).fill(accent),
+            );
+            ui.text(
+                top,
+                Label::new("ANVIL", f.sans_semi, 9.0, accent),
+                Style::new()
+                    .pad(4.0, 1.0, 4.0, 1.0)
+                    .radius(RADII.badge)
+                    .fill(badge_bg),
+            );
+            ui.text(
+                top,
+                Label::new(&format!("#{}", slot.id), f.tab_med, 10.5, p.ink),
+                Style::new().w(Len::Fill(1.0)),
+            );
+            let state_label = if is_running {
+                let held = self
+                    .anvil_status
+                    .as_ref()
+                    .and_then(|st| st.hold_of(slot.id))
+                    .map(|h| h.held_secs)
+                    .unwrap_or_else(|| slot.age_secs(now));
+                format!("RUNNING · {}", format_duration(held.max(0) as f64))
+            } else {
+                match slot_view.position {
+                    Some(pos) => format!("QUEUED #{pos}"),
+                    None => "QUEUED".to_string(),
+                }
+            };
+            ui.text(
+                top,
+                Label::new(&state_label, f.tab_med, 9.5, accent),
+                Style::new(),
+            );
+            let cmd = slot.command.trim();
+            if !cmd.is_empty() {
+                ui.text(
+                    card,
+                    Label::new(&truncate_clean(cmd, 56), f.tab, 9.5, p.muted)
+                        .ellipsis(Ellipsis::End),
+                    Style::new().w(Len::Fill(1.0)),
+                );
+            }
         }
 
         for task in tasks.iter().take(6) {

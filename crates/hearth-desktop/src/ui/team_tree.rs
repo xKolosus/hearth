@@ -2,17 +2,23 @@
 //! status mark and activity line say, and which tree lines each row draws. `lead_tree` gives the order and the
 //! depths; this module only decides what is visible of it.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
+#[cfg(test)]
+use chrono::Duration;
 use hearth_core::delegation::{is_running, LeadTree, Via};
 use hearth_core::serve::{SlotView, StatusView};
-use hearth_core::{format_tokens, truncate_clean, Provider, SessionRecord};
+use hearth_core::{format_tokens, truncate_clean, SessionRecord};
+#[cfg(test)]
+use hearth_core::Provider;
 use std::collections::HashSet;
 
 use super::subagents::clean_subagent_preview;
 
 /// A child that has not worked for this long, and needs nothing from the person, counts as finished.
+#[cfg(test)]
 pub(super) const FINISHED_AFTER_MINUTES: i64 = 30;
 /// Finished siblings fold into one row only when there are at least this many.
+#[cfg(test)]
 pub(super) const MIN_FINISHED_FOLD: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +56,10 @@ pub(super) struct FinishedItem {
 
 pub(super) enum Item<'a> {
     Row(RowItem<'a>),
+    #[cfg_attr(not(test), allow(dead_code))]
     Finished(FinishedItem),
     /// Sessions below the depth cap.
+    #[cfg_attr(not(test), allow(dead_code))]
     Deeper(usize),
 }
 
@@ -79,9 +87,11 @@ pub(super) enum Seg {
 
 /// Everything the Team block needs to decide what to show.
 pub(super) struct TeamCtx<'a> {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub now: DateTime<Utc>,
     pub anvil: Option<&'a StatusView>,
     pub folded: &'a HashSet<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub finished_open: &'a HashSet<String>,
 }
 
@@ -100,11 +110,80 @@ fn parse(rows: &[hearth_core::delegation::TreeRow<'_>], pos: &mut usize, depth: 
     out
 }
 
+#[cfg(test)]
 fn count(n: &Node) -> usize {
     n.kids.iter().map(|k| 1 + count(k)).sum()
 }
 
+/// Whether a row is still live or needs attention (anything except `Done`).
+pub(super) fn is_live_status(status: RowStatus) -> bool {
+    !matches!(status, RowStatus::Done)
+}
+
+/// Number of descendants (depth >= 1) whose status is live or needs attention.
+pub(super) fn active_descendant_count(tree: &LeadTree<'_>, anvil: Option<&StatusView>) -> usize {
+    tree.rows
+        .iter()
+        .skip(1)
+        .filter(|r| is_live_status(row_status(r.session, own_queued_slot(r.session, anvil))))
+        .count()
+}
+
+/// Rows under the lead for the in-conversation Team card: only live / attention-needed subtrees,
+/// keeping ancestors of live descendants so the tree hierarchy stays intact, with no `Finished` folds.
+pub(super) fn active_team_items<'a>(tree: &LeadTree<'a>, ctx: &TeamCtx<'_>) -> Vec<Item<'a>> {
+    let mut pos = 1;
+    let nodes = parse(&tree.rows, &mut pos, 1);
+    let mut out = Vec::new();
+    emit_active(tree, ctx, &nodes, &mut out);
+    out
+}
+
+fn has_live(tree: &LeadTree<'_>, ctx: &TeamCtx<'_>, n: &Node) -> bool {
+    let s = tree.rows[n.idx].session;
+    let slot = own_queued_slot(s, ctx.anvil);
+    is_live_status(row_status(s, slot)) || n.kids.iter().any(|k| has_live(tree, ctx, k))
+}
+
+fn live_descendants(tree: &LeadTree<'_>, ctx: &TeamCtx<'_>, n: &Node) -> usize {
+    n.kids
+        .iter()
+        .map(|k| {
+            let s = tree.rows[k.idx].session;
+            let slot = own_queued_slot(s, ctx.anvil);
+            usize::from(is_live_status(row_status(s, slot))) + live_descendants(tree, ctx, k)
+        })
+        .sum()
+}
+
+fn emit_active<'a>(tree: &LeadTree<'a>, ctx: &TeamCtx<'_>, nodes: &[Node], out: &mut Vec<Item<'a>>) {
+    for n in nodes {
+        if !has_live(tree, ctx, n) {
+            continue;
+        }
+        let row = &tree.rows[n.idx];
+        let s = row.session;
+        let slot = own_queued_slot(s, ctx.anvil);
+        let status = row_status(s, slot);
+        let kids = live_descendants(tree, ctx, n);
+        let folded = kids > 0 && ctx.folded.contains(&s.id);
+        out.push(Item::Row(RowItem {
+            session: s,
+            depth: row.depth,
+            via: row.via,
+            status,
+            kids,
+            folded,
+            activity: activity_line(s, status, slot),
+        }));
+        if !folded {
+            emit_active(tree, ctx, &n.kids, out);
+        }
+    }
+}
+
 /// Rows under the lead for display: depth 1 and deeper, in the tree's order, with the finished ones folded.
+#[cfg(test)]
 pub(super) fn team_items<'a>(tree: &LeadTree<'a>, ctx: &TeamCtx<'_>) -> Vec<Item<'a>> {
     let mut pos = 1;
     let nodes = parse(&tree.rows, &mut pos, 1);
@@ -117,6 +196,7 @@ pub(super) fn team_items<'a>(tree: &LeadTree<'a>, ctx: &TeamCtx<'_>) -> Vec<Item
     out
 }
 
+#[cfg(test)]
 fn emit<'a>(tree: &LeadTree<'a>, ctx: &TeamCtx<'_>, nodes: &[Node], depth: usize, parent: &str, out: &mut Vec<Item<'a>>) {
     let finished: Vec<&Node> = nodes.iter().filter(|n| is_finished(tree, ctx, n)).collect();
     if finished.len() < MIN_FINISHED_FOLD {
@@ -137,6 +217,7 @@ fn emit<'a>(tree: &LeadTree<'a>, ctx: &TeamCtx<'_>, nodes: &[Node], depth: usize
     out.push(Item::Finished(summarize_finished(tree, &finished, depth, parent, open)));
 }
 
+#[cfg(test)]
 fn emit_node<'a>(tree: &LeadTree<'a>, ctx: &TeamCtx<'_>, n: &Node, out: &mut Vec<Item<'a>>) {
     let row = &tree.rows[n.idx];
     let s = row.session;
@@ -157,6 +238,7 @@ fn emit_node<'a>(tree: &LeadTree<'a>, ctx: &TeamCtx<'_>, n: &Node, out: &mut Vec
     }
 }
 
+#[cfg(test)]
 fn is_finished(tree: &LeadTree<'_>, ctx: &TeamCtx<'_>, n: &Node) -> bool {
     let s = tree.rows[n.idx].session;
     let quiet = !is_running(s)
@@ -166,6 +248,7 @@ fn is_finished(tree: &LeadTree<'_>, ctx: &TeamCtx<'_>, n: &Node) -> bool {
     quiet && n.kids.iter().all(|k| is_finished(tree, ctx, k))
 }
 
+#[cfg(test)]
 fn summarize_finished(tree: &LeadTree<'_>, nodes: &[&Node], depth: usize, parent: &str, open: bool) -> FinishedItem {
     fn walk<'t>(tree: &'t LeadTree<'_>, n: &Node, all: &mut Vec<&'t SessionRecord>) {
         all.push(tree.rows[n.idx].session);
@@ -206,7 +289,7 @@ pub(super) fn row_status(s: &SessionRecord, slot: Option<&SlotView>) -> RowStatu
         RowStatus::Waiting
     } else if is_running(s) {
         RowStatus::Running
-    } else if s.turn_count == 0 {
+    } else if s.turn_count == 0 && s.tokens.total() == 0 {
         RowStatus::Queued
     } else {
         RowStatus::Done
@@ -436,6 +519,35 @@ mod tests {
     }
 
     #[test]
+    fn active_team_items_omit_done_leaves_keep_live_ancestors_and_skip_finished_rows() {
+        let lead = make_session("lead", Provider::Anthropic, "hearth", "m", "lead", "x", SessionStatus::Answering, 1);
+        let all = vec![
+            lead,
+            child("done_parent", Provider::Anthropic, "lead", SessionStatus::Idle, 10),
+            child("live_kid", Provider::Google, "done_parent", SessionStatus::Answering, 1),
+            child("done_kid", Provider::Google, "done_parent", SessionStatus::Idle, 120),
+            child("done_branch", Provider::Anthropic, "lead", SessionStatus::Idle, 120),
+            child("done_grandkid", Provider::Anthropic, "done_branch", SessionStatus::Idle, 130),
+            child("old0", Provider::Google, "lead", SessionStatus::Idle, 140),
+            child("old1", Provider::Google, "lead", SessionStatus::Idle, 150),
+        ];
+        let tree = lead_tree(&all, &HashMap::new(), "lead", DEFAULT_MAX_DEPTH);
+        let (mut folded, open) = (HashSet::new(), HashSet::new());
+        assert_eq!(active_descendant_count(&tree, None), 1);
+        let items = active_team_items(&tree, &ctx(&folded, &open));
+        assert_eq!(ids(&items), vec!["done_parent@1", "live_kid@2"]);
+        let Item::Row(parent) = &items[0] else { panic!() };
+        assert_eq!(parent.status, RowStatus::Done);
+        assert_eq!(parent.kids, 1);
+
+        folded.insert("done_parent".to_string());
+        let items = active_team_items(&tree, &ctx(&folded, &open));
+        assert_eq!(ids(&items), vec!["done_parent@1"]);
+        let Item::Row(parent) = &items[0] else { panic!() };
+        assert!(parent.folded && parent.kids == 1);
+    }
+
+    #[test]
     fn short_times_and_ordinals() {
         let now = Utc::now();
         assert_eq!(compact_ago(Some(now), now), "now");
@@ -443,5 +555,18 @@ mod tests {
         assert_eq!(compact_ago(Some(now - Duration::hours(5)), now), "5h");
         assert_eq!(compact_ago(None, now), "");
         assert_eq!([ordinal(1), ordinal(2), ordinal(3), ordinal(4), ordinal(11), ordinal(22)], ["1st", "2nd", "3rd", "4th", "11th", "22nd"]);
+    }
+
+    #[test]
+    fn idle_subagent_with_zero_turns_and_tokens_is_done_not_queued() {
+        let mut completed_agy = child("agy-sub", Provider::Google, "lead", SessionStatus::Idle, 30);
+        completed_agy.turn_count = 0;
+        completed_agy.tokens = hearth_core::TokenUsage { input: 120_000, output: 4_000, ..Default::default() };
+        assert_eq!(row_status(&completed_agy, None), RowStatus::Done);
+
+        let mut unstarted = child("fresh", Provider::Google, "lead", SessionStatus::Idle, 1);
+        unstarted.turn_count = 0;
+        unstarted.tokens = hearth_core::TokenUsage::default();
+        assert_eq!(row_status(&unstarted, None), RowStatus::Queued);
     }
 }
