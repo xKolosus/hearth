@@ -19,6 +19,7 @@ const NEEDS_YOU: [u8; 3] = [0xFF, 0x4D, 0x2E];
 /// The desktop app's green for an answering session (hearth-desktop theme.rs, `green`).
 const WORKING: [u8; 3] = [0x36, 0xD9, 0x8B];
 /// The cool grey of a session open and waiting (hearth-desktop's steel text).
+#[cfg_attr(not(test), allow(dead_code))]
 const STEEL: [u8; 3] = [0x8A, 0x96, 0xA8];
 /// A dark ring around the dot, so it reads on the emblem's steel rim and on light or dark taskbars alike.
 const RING: [u8; 3] = [0x0A, 0x0C, 0x10];
@@ -80,6 +81,7 @@ pub fn badged(base: &[u8], size: u32, state: IconState) -> Vec<u8> {
     px
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn dot_color(dot: Dot) -> [u8; 3] {
     match dot {
         Dot::Ember => NEEDS_YOU,
@@ -90,6 +92,7 @@ fn dot_color(dot: Dot) -> [u8; 3] {
 
 /// A menu row's status dot: `size` x `size` RGBA, a filled circle centred on a clear square, anti-aliased (4x4
 /// samples), a little smaller than the square so rows do not look crowded.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn dot(size: u32, dot: Dot) -> Vec<u8> {
     let color = dot_color(dot);
     let n = size as usize;

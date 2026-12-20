@@ -677,3 +677,101 @@ fn background_tasks_are_scanned_off_thread_and_only_from_the_app_paths() {
     assert_eq!(state.bg_tasks_expanded, Some(false));
     assert!(!ui.nodes[ids.bg_tasks_list].visible);
 }
+
+#[test]
+fn utility_views_hide_sidebar_and_session_views_restore_it() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    assert_eq!(ids.bar.height, 36.0);
+    let body_children = ui.nodes[ids.workspace_body].children.clone();
+    assert_eq!(
+        body_children.len(),
+        5,
+        "workspace_body should be [rail, rail_div, side, side_div, main_stage]"
+    );
+    let rail_id = body_children[0];
+    let rail_div_id = body_children[1];
+    let side_id = body_children[2];
+    let side_div_id = body_children[3];
+
+    let nav_items = [
+        (ViewMode::Focus, ids.nav_focus, ids.nav_ind_focus),
+        (ViewMode::Fleet, ids.nav_fleet, ids.nav_ind_fleet),
+        (ViewMode::Gallery, ids.nav_gallery, ids.nav_ind_gallery),
+        (ViewMode::Claims, ids.nav_claims, ids.nav_ind_claims),
+        (ViewMode::Charts, ids.nav_charts, ids.nav_ind_charts),
+        (ViewMode::Settings, ids.nav_settings, ids.nav_ind_settings),
+    ];
+    let accent = state.palette.accent;
+    let assert_active_rail = |ui: &Ui, expected: ViewMode| {
+        for (mode, btn_id, ind_id) in nav_items {
+            let active = mode == expected;
+            let expected_ind = if active { accent } else { Color::TRANSPARENT };
+            assert_eq!(
+                ui.nodes[ind_id].style.fill,
+                Some(expected_ind),
+                "unexpected indicator fill for {mode:?} when viewing {expected:?}"
+            );
+            let icons = &ui.nodes[btn_id].children;
+            assert_eq!(icons.len(), 2, "rail button should hold [active_icon, muted_icon]");
+            assert_eq!(
+                ui.nodes[icons[0]].visible, active,
+                "active icon visibility mismatch for {mode:?} when viewing {expected:?}"
+            );
+            assert_eq!(
+                ui.nodes[icons[1]].visible, !active,
+                "muted icon visibility mismatch for {mode:?} when viewing {expected:?}"
+            );
+        }
+    };
+
+    // Focus (default session view): rail + divider + sidebar + divider visible
+    assert_eq!(state.view, ViewMode::Focus);
+    assert!(ui.nodes[rail_id].visible);
+    assert!(ui.nodes[rail_div_id].visible);
+    assert!(ui.nodes[side_id].visible);
+    assert!(ui.nodes[side_div_id].visible);
+    assert_active_rail(&ui, ViewMode::Focus);
+
+    // Fleet (session view): rail + divider + sidebar + divider stay visible
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    assert!(ui.nodes[rail_id].visible);
+    assert!(ui.nodes[rail_div_id].visible);
+    assert!(ui.nodes[side_id].visible);
+    assert!(ui.nodes[side_div_id].visible);
+    assert_active_rail(&ui, ViewMode::Fleet);
+
+    // Utility views: rail + divider stay visible, sidebar + divider are hidden
+    for view in [
+        ViewMode::Charts,
+        ViewMode::Claims,
+        ViewMode::Gallery,
+        ViewMode::Settings,
+    ] {
+        state.switch_view(&mut ui, &mut ids, view);
+        assert!(
+            ui.nodes[rail_id].visible,
+            "icon rail should stay visible on {view:?}"
+        );
+        assert!(
+            ui.nodes[rail_div_id].visible,
+            "icon rail divider should stay visible on {view:?}"
+        );
+        assert!(
+            !ui.nodes[side_id].visible,
+            "sidebar should be hidden on {view:?}"
+        );
+        assert!(
+            !ui.nodes[side_div_id].visible,
+            "sidebar divider should be hidden on {view:?}"
+        );
+        assert_active_rail(&ui, view);
+    }
+
+    // Returning to Focus restores both sidebar and divider and updates rail state
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    assert!(ui.nodes[rail_id].visible);
+    assert!(ui.nodes[rail_div_id].visible);
+    assert!(ui.nodes[side_id].visible);
+    assert!(ui.nodes[side_div_id].visible);
+    assert_active_rail(&ui, ViewMode::Focus);
+}

@@ -13,6 +13,7 @@ pub const MAX_WAITING: usize = 5;
 const LABEL_CHARS: usize = 72;
 /// Menu row ids are "<prefix><row>": rows are reused across menu changes (see `win::menu_view`), so an id names a
 /// position and the action comes from the model shown.
+#[cfg_attr(not(test), allow(dead_code))]
 const ROW_PREFIX: &str = "hearth-tray-row-";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +65,7 @@ impl MenuEntry {
     }
 
     /// The row's text; `None` for a separator.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn label(&self) -> Option<&str> {
         match self {
             MenuEntry::Heading(t) | MenuEntry::Note(t) | MenuEntry::Item { label: t, .. } => Some(t.as_str()),
@@ -78,6 +80,7 @@ impl MenuEntry {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn dot(&self) -> Option<Dot> {
         match self {
             MenuEntry::Item { dot, .. } => *dot,
@@ -178,10 +181,12 @@ fn menu_text(text: &str) -> String {
     truncate_clean(text, LABEL_CHARS).replace('&', "&&")
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn row_id(row: usize) -> String {
     format!("{ROW_PREFIX}{row}")
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn row_of(id: &str) -> Option<usize> {
     id.strip_prefix(ROW_PREFIX)?.parse().ok()
 }

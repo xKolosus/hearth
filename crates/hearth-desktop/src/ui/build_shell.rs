@@ -62,20 +62,20 @@ pub(super) struct ShellPart {
 
 pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fonts, chart_data: &Rc<RefCell<ChartData>>) -> ShellPart {
     // -------------------------------------------------------------------------
-    // 1. Unified Single 42px Top Header Bar (Brand + Inline Tabs + Quiet Telemetry)
+    // 1. Slim 36px Minimal Top Header Bar (Brand + Drag Spacer + Quiet Telemetry)
     // -------------------------------------------------------------------------
     let bar = ui.row(
         root,
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(42.0))
-            .pad(12.0, 0.0, 0.0, 0.0)
+            .h(Len::Px(36.0))
+            .pad(10.0, 0.0, 0.0, 0.0)
             .cross(Align::Center)
             .gap(0.0)
             .fill(p.bar),
     );
 
-    // Brand mark: 24x24 Forged H-Gate + Hearth wordmark
+    // Brand mark: 20x20 Forged H-Gate + Hearth wordmark
     let brand_group = ui.row(
         bar,
         Style::new()
@@ -89,52 +89,22 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         Rc::new(move |c: &mut dyn Canvas, r: Rect| {
             draw_hearth_emblem(c, r, &p);
         }),
-        Style::new().size(24.0, 24.0),
+        Style::new().size(20.0, 20.0),
     );
     ui.set_name(ember_icon, "Hearth emblem");
     ui.text(
         brand_group,
-        Label::new("Hearth", f.sans_semi, 13.5, p.ink),
+        Label::new("Hearth", f.sans_semi, 13.0, p.ink),
         Style::new(),
     );
 
-    // Subtle 1px x 16px vertical hairline divider
-    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(16.0)).fill(p.line));
-    ui.column(bar, Style::new().w(Len::Px(6.0)));
-
-    // Soft rounded pill navigation tabs (Linear / Codex / T3 Code style)
-    let make_inline_tab = |ui: &mut Ui, label: &str| -> (Id, Id) {
-        let wrap = ui.column(
-            bar,
-            Style::new()
-                .h(Len::Px(42.0))
-                .pad(2.0, 0.0, 2.0, 0.0)
-                .main(Align::Center)
-                .gap(0.0),
-        );
-        let tab_btn = ui.button(
-            wrap,
-            ghost_btn(label, f.sans_med, 12.0, p.muted, &p),
-            Style::new()
-                .h(Len::Px(28.0))
-                .pad(11.0, 0.0, 11.0, 0.0)
-                .radius(RADII.control),
-        );
-        let ind = ui.column(
-            wrap,
-            Style::new()
-                .w(Len::Fill(1.0))
-                .h(Len::Px(0.0))
-                .fill(Color::TRANSPARENT),
-        );
-        (tab_btn, ind)
-    };
-    let (nav_focus, nav_ind_focus) = make_inline_tab(ui, "Workspace");
-    let (nav_fleet, nav_ind_fleet) = make_inline_tab(ui, "Board");
-    let (nav_gallery, nav_ind_gallery) = make_inline_tab(ui, "Gallery");
-    let (nav_claims, nav_ind_claims) = make_inline_tab(ui, "Claims");
-    let (nav_charts, nav_ind_charts) = make_inline_tab(ui, "Usage");
-    let (nav_settings, nav_ind_settings) = make_inline_tab(ui, "Settings");
+    // Subtle 1px x 14px vertical hairline divider + quiet Ctrl+K hint
+    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
+    ui.text(
+        bar,
+        Label::new("Ctrl+K", f.sans, 11.0, p.muted),
+        Style::new().pad(8.0, 0.0, 8.0, 0.0),
+    );
 
     // Center drag spacer (smoothly drags the window as part of TitleBar)
     ui.column(bar, Style::new().w(Len::Fill(1.0)));
@@ -144,8 +114,8 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let pill_google = ui.row(
         bar,
         Style::new()
-            .h(Len::Px(28.0))
-            .pad(9.0, 3.0, 9.0, 3.0)
+            .h(Len::Px(26.0))
+            .pad(9.0, 2.0, 9.0, 2.0)
             .gap(6.0)
             .cross(Align::Center)
             .radius(RADII.control)
@@ -176,14 +146,14 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     ui.set_name(kpi_google_quota_bar, "Google quota mini bar");
 
-    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(16.0)).fill(p.line));
+    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
 
     // 1B. Claude inline telemetry (mirroring Antigravity with 5h/7d bar, clickable -> Usage)
     let pill_anthropic = ui.row(
         bar,
         Style::new()
-            .h(Len::Px(28.0))
-            .pad(9.0, 3.0, 9.0, 3.0)
+            .h(Len::Px(26.0))
+            .pad(9.0, 2.0, 9.0, 2.0)
             .gap(6.0)
             .cross(Align::Center)
             .radius(RADII.control)
@@ -214,13 +184,13 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     ui.set_name(kpi_anthropic_quota_bar, "Claude quota mini bar");
 
-    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(16.0)).fill(p.line));
+    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
 
     // 1C. Lock & Claims inline status (clickable -> Claims)
     let pill_coord = ui.row(
         bar,
         Style::new()
-            .h(Len::Px(28.0))
+            .h(Len::Px(26.0))
             .pad(9.0, 0.0, 9.0, 0.0)
             .gap(6.0)
             .cross(Align::Center)
@@ -237,7 +207,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         Style::new(),
     );
 
-    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(16.0)).fill(p.line));
+    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
 
     // 1D. Compact flat utility micro-buttons (Inspector, Refresh, Quota)
     let util_row = ui.row(
@@ -251,7 +221,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         util_row,
         ghost_btn("Inspector", f.sans_med, 11.5, p.body, &p),
         Style::new()
-            .h(Len::Px(26.0))
+            .h(Len::Px(24.0))
             .pad(9.0, 0.0, 9.0, 0.0)
             .radius(RADII.control)
             .fill(p.surface),
@@ -260,7 +230,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         util_row,
         ghost_btn("↻", f.sans_semi, 13.5, p.muted, &p),
         Style::new()
-            .size(26.0, 26.0)
+            .size(24.0, 24.0)
             .radius(RADII.control),
     );
     ui.set_name(btn_refresh, "Refresh");
@@ -268,14 +238,14 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         util_row,
         ghost_btn("Quota", f.sans_med, 11.5, p.muted, &p),
         Style::new()
-            .h(Len::Px(26.0))
+            .h(Len::Px(24.0))
             .pad(9.0, 0.0, 9.0, 0.0)
             .radius(RADII.control),
     );
 
-    // Win32 caption buttons (44x42)
-    let min = ui.button(bar, caption_btn(Icon::Minimize, f.sans, &p), Style::new().size(44.0, 42.0));
-    let max = ui.button(bar, caption_btn(Icon::Maximize, f.sans, &p), Style::new().size(44.0, 42.0));
+    // Win32 caption buttons (44x36)
+    let min = ui.button(bar, caption_btn(Icon::Minimize, f.sans, &p), Style::new().size(44.0, 36.0));
+    let max = ui.button(bar, caption_btn(Icon::Maximize, f.sans, &p), Style::new().size(44.0, 36.0));
     let close = ui.button(
         bar,
         Button {
@@ -284,19 +254,84 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
             hover_ink: Some(Color::WHITE),
             ..caption_btn(Icon::Close, f.sans, &p)
         },
-        Style::new().size(44.0, 42.0),
+        Style::new().size(44.0, 36.0),
     );
     ui.column(root, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
     // -------------------------------------------------------------------------
-    // 2. Body: Calm Obsidian Aside Rail (264px) + Main Workspace
+    // 2. Body: 48px Icon Rail + 248px Sessions Drawer + Main Workspace
     // -------------------------------------------------------------------------
     let body = ui.row(root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+
+    let rail = ui.column(
+        body,
+        Style::new()
+            .w(Len::Px(48.0))
+            .h(Len::Fill(1.0))
+            .pad(0.0, 8.0, 0.0, 8.0)
+            .gap(4.0)
+            .cross(Align::Center)
+            .fill(p.bar),
+    );
+    let make_rail_item = |ui: &mut Ui, rail: Id, icon: nav_icons::NavIcon, name: &str| -> (Id, Id) {
+        let slot = ui.row(
+            rail,
+            Style::new()
+                .w(Len::Px(48.0))
+                .h(Len::Px(36.0))
+                .cross(Align::Center)
+                .gap(0.0),
+        );
+        let ind = ui.column(
+            slot,
+            Style::new()
+                .size(2.0, 20.0)
+                .radius(1.0)
+                .fill(Color::TRANSPARENT),
+        );
+        ui.column(slot, Style::new().w(Len::Px(4.0)));
+        let btn = ui.row(
+            slot,
+            Style::new()
+                .size(36.0, 34.0)
+                .main(Align::Center)
+                .cross(Align::Center)
+                .radius(RADII.control)
+                .clickable(),
+        );
+        ui.set_name(btn, name);
+        let active_icon = ui.custom(
+            btn,
+            Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                nav_icons::draw_nav_icon(c, r, icon, p.ink);
+            }),
+            Style::new().size(18.0, 18.0),
+        );
+        ui.set_visible(active_icon, false);
+        let _muted_icon = ui.custom(
+            btn,
+            Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                nav_icons::draw_nav_icon(c, r, icon, p.muted);
+            }),
+            Style::new().size(18.0, 18.0),
+        );
+        (btn, ind)
+    };
+    let (nav_focus, nav_ind_focus) = make_rail_item(ui, rail, nav_icons::NavIcon::Workspace, "Workspace (Ctrl+1)");
+    let (nav_fleet, nav_ind_fleet) = make_rail_item(ui, rail, nav_icons::NavIcon::Board, "Board (Ctrl+2)");
+    let (nav_gallery, nav_ind_gallery) = make_rail_item(ui, rail, nav_icons::NavIcon::Gallery, "Gallery (Ctrl+3)");
+    let (nav_claims, nav_ind_claims) = make_rail_item(ui, rail, nav_icons::NavIcon::Claims, "Claims (Ctrl+4)");
+    let (nav_charts, nav_ind_charts) = make_rail_item(ui, rail, nav_icons::NavIcon::Usage, "Usage (Ctrl+5)");
+    ui.column(rail, Style::new().h(Len::Fill(1.0)));
+    ui.column(rail, Style::new().size(24.0, 1.0).fill(p.line));
+    let (nav_settings, nav_ind_settings) = make_rail_item(ui, rail, nav_icons::NavIcon::Settings, "Settings (Ctrl+,)");
+
+    ui.column(body, Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line));
 
     let side = ui.column(
         body,
         Style::new()
-            .w(Len::Px(264.0))
+            .w(Len::Px(248.0))
             .h(Len::Fill(1.0))
             .fill(p.rail),
     );

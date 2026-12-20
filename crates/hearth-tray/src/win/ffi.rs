@@ -48,6 +48,8 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentThreadId() -> u32;
+    fn GetCurrentProcess() -> *mut c_void;
+    fn SetProcessWorkingSetSize(process: *mut c_void, min: usize, max: usize) -> i32;
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -57,6 +59,14 @@ pub fn wide(s: &str) -> Vec<u16> {
 pub fn current_thread_id() -> u32 {
     // SAFETY: no arguments, no failure.
     unsafe { GetCurrentThreadId() }
+}
+
+/// Asks Windows to page out unused working-set memory after startup or hiding the popup.
+pub fn trim_working_set() {
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle; `usize::MAX` for both limits trims the working set.
+    unsafe {
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
 }
 
 /// Wakes the UI thread's message loop. A wake posted while a menu is open is eaten by the menu's own loop; the

@@ -129,6 +129,8 @@ impl RelayUiState {
                         != h.file_len
             });
 
+        self.sync_sidebar_visibility(ui, ids);
+
         // Fast path: if workspace data didn't change since the last poll, update ONLY
         // the lightweight footer timestamp and KPIs — zero widget rebuilds, zero scroll jank!
         if !tail_grew
@@ -175,6 +177,7 @@ impl RelayUiState {
         self.view = view;
         self.sync_nav(ui, ids);
         self.sync_aux_pane_visibility(ui, ids);
+        self.sync_sidebar_visibility(ui, ids);
         self.refresh_triage_strip(ui, ids);
 
         let is_focus = view == ViewMode::Focus;
@@ -236,6 +239,28 @@ impl RelayUiState {
         } else {
             ui.set_fill(ids.btn_toggle_aux, None);
             ui.set_color(ids.btn_toggle_aux, p.muted);
+        }
+    }
+
+    pub fn sync_sidebar_visibility(&self, ui: &mut Ui, ids: &Ids) {
+        let show_sidebar = matches!(self.view, ViewMode::Focus | ViewMode::Fleet);
+        let mut cur = ids.sidebar_threads_list;
+        let mut side_and_div = None;
+        while let Some(parent) = ui.nodes[cur].parent {
+            if parent == ids.workspace_body {
+                let children = &ui.nodes[parent].children;
+                if let Some(pos) = children.iter().position(|&c| c == cur) {
+                    if pos + 1 < children.len() {
+                        side_and_div = Some((cur, children[pos + 1]));
+                    }
+                }
+                break;
+            }
+            cur = parent;
+        }
+        if let Some((side_id, div_id)) = side_and_div {
+            ui.set_visible(side_id, show_sidebar);
+            ui.set_visible(div_id, show_sidebar);
         }
     }
 
