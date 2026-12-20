@@ -57,6 +57,17 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     let endpoint = Endpoint { port, token: random_token()?, pid: std::process::id() };
     endpoint.write(paths)?;
 
+    // The read-only LAN gateway: a separate listener, off unless `hearth gateway on`. Serve's own control port above
+    // stays loopback-only and is not exposed through it. Hearth never touches firewall rules.
+    {
+        let source = Arc::new(crate::gateway::LiveSource::new(paths.clone(), Arc::clone(&service)));
+        match crate::gateway::start_if_enabled(&config.gateway, paths, source) {
+            Ok(Some(addr)) => eprintln!("hearth gateway (read only) listening on {addr}"),
+            Ok(None) => {}
+            Err(e) => eprintln!("hearth gateway not started: {e}"),
+        }
+    }
+
     ticker::start(Arc::clone(&service), Arc::clone(&bell));
     super::quota_refresh::start(paths.clone(), Arc::clone(&service));
 

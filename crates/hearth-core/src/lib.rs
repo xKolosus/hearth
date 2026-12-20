@@ -24,6 +24,7 @@ pub mod delegation;
 pub mod desktop_request;
 pub mod engine;
 pub mod gallery;
+pub mod gateway;
 pub mod git;
 pub mod history;
 pub mod key_store;

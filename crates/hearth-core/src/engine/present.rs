@@ -179,7 +179,7 @@ impl HearthEngine {
         Some(self.present(&ws, t0.elapsed().as_secs_f64() * 1000.0, None))
     }
 
-    fn present(&self, ws: &WorkspaceSnapshot, scan_ms: f64, quota_err: Option<String>) -> Snapshot {
+    pub(crate) fn present(&self, ws: &WorkspaceSnapshot, scan_ms: f64, quota_err: Option<String>) -> Snapshot {
         let sessions: Vec<Session> = ws
             .all_sessions
             .iter()

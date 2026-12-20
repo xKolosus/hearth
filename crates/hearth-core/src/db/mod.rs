@@ -37,7 +37,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// v3 (14 Dec 2026) adds the mailbox's reply depth, needs_action flag and auto_turns table; earlier tables are unchanged.
 /// v4 (19 Dec 2026) adds the `delegations` table (the lead tree's links); earlier tables are unchanged.
 /// v5 (20 Dec 2026) adds `night_only` and `night_skip` to Anvil's slots (the night window); earlier columns are unchanged.
-pub(super) const SCHEMA_VERSION: i64 = 5;
+pub(super) const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionUserPrefs {
@@ -225,6 +225,8 @@ impl HearthDb {
         delegations::migrate_v4(&self.conn)?;
         // v5: additive (two columns on anvil_slots, default 0).
         crate::anvil::store::migrate_v5(&self.conn)?;
+        // v6: additive (the gateway's pairing codes and device tokens).
+        crate::gateway::migrate_v6(&self.conn)?;
 
         self.conn
             .execute(

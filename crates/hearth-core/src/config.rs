@@ -98,6 +98,8 @@ pub struct HearthConfig {
     pub anvil_long_exclusive_minutes: u32,
     /// This machine's identity: its name, the projects it offers and an optional session cap.
     pub machine: crate::machine::MachineConfig,
+    /// The read-only LAN gateway: off by default.
+    pub gateway: crate::gateway::GatewayConfig,
 }
 
 impl Default for HearthConfig {
@@ -187,6 +189,7 @@ impl Default for HearthConfig {
             anvil_night_window: crate::anvil::DEFAULT_NIGHT_WINDOW.to_string(),
             anvil_long_exclusive_minutes: crate::anvil::DEFAULT_LONG_EXCLUSIVE_MINUTES,
             machine: crate::machine::MachineConfig::default(),
+            gateway: crate::gateway::GatewayConfig::default(),
         }
     }
 }

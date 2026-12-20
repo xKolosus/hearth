@@ -1,5 +1,6 @@
 mod actions;
 mod env;
+mod gateway;
 mod providers;
 mod status;
 #[cfg(test)]
@@ -159,6 +160,24 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<EnvCmd>,
     },
+    /// The read-only LAN gateway: `on`, `off`, `status` (restart serve to apply).
+    Gateway {
+        #[command(subcommand)]
+        action: GatewayCmd,
+    },
+    /// Pair another machine: print a one-time code and address (`--name` names the device), or `list` / `revoke <device>`.
+    Pair {
+        /// The device's name (else it names itself when it pairs).
+        #[arg(long)]
+        name: Option<String>,
+        #[command(subcommand)]
+        action: Option<PairCmd>,
+    },
+    /// Paired machines with online/offline and latency; `add <host:port> <code>` pairs one, `rm <name>` forgets one.
+    Machines {
+        #[command(subcommand)]
+        action: Option<MachinesCmd>,
+    },
     /// Concise zero-token triage of sessions needing attention, claim overlaps, and held build lock.
     Triage {
         #[arg(long)]
@@ -273,6 +292,30 @@ pub enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum GatewayCmd {
+    On,
+    Off,
+    Status,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum PairCmd {
+    /// Paired devices (names, scope, last used; never tokens).
+    List,
+    /// End a device's token.
+    Revoke { device: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum MachinesCmd {
+    /// Trade a pairing code for a token and remember the machine: `add <host:port> <code>` as `hearth pair`
+    /// printed them (the token is never printed).
+    Add { addr: String, code: String },
+    /// Forget a machine.
+    Rm { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -442,6 +485,9 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         Cmd::Doctor { json } => status::cmd_doctor(&engine, json, out),
         Cmd::Providers { json } => providers::cmd_providers(&engine, json, out),
         Cmd::Env { json, action } => env::cmd_env(&engine, cli.demo, json, action, out),
+        Cmd::Gateway { action } => gateway::cmd_gateway(&engine, action, out),
+        Cmd::Pair { name, action } => gateway::cmd_pair(&engine, name, action, out),
+        Cmd::Machines { action } => gateway::cmd_machines(&engine, action, out),
         Cmd::Triage { json } => status::cmd_triage(&engine, cli.demo, json, out),
         Cmd::StatuslineTee { command } => {
             let code = crate::statusline_tee::cmd_statusline_tee(

@@ -467,6 +467,14 @@ impl Service {
         true
     }
 
+    /// Anvil's status without side effects (no outside-lock following): for read-only observers such as the gateway.
+    pub fn read_status(&self, now: DateTime<Utc>) -> Option<StatusView> {
+        match self.status(now) {
+            Response::Status { status } => Some(status),
+            _ => None,
+        }
+    }
+
     fn status(&self, now: DateTime<Utc>) -> Response {
         let slots = match self.db.list_anvil_slots() {
             Ok(s) => s,
