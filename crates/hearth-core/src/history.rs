@@ -368,12 +368,10 @@ fn parse_agy_history_value(
 }
 
 /// Returns `true` for Claude Code's internal subagent security reminder injected as a
-/// `role: "user"` line so it never renders as if the user typed it.
+/// `role: "user"` line so it never renders as if the user typed it. Matched by how the reminder starts only: a
+/// person's message that quotes or discusses it is still theirs and stays.
 fn is_claude_harness_user_injection(text: &str) -> bool {
-    let trimmed = text.trim();
-    trimmed.starts_with(
-        "That \"other Claude session\" is an agent working inside this same session",
-    ) || trimmed.contains("that's permission laundering")
+    text.trim_start().starts_with("That \"other Claude session\" is an agent working inside this same session")
 }
 
 fn parse_claude_history_value(
@@ -716,5 +714,10 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].role, "user");
         assert_eq!(msgs[0].text, "Please inspect src/main.rs");
+
+        // A person quoting the reminder's wording is still a person's message.
+        let quoted = r#"{"type":"user","timestamp":"2026-12-12T10:00:02Z","message":{"role":"user","content":"Why did it say that's permission laundering? Explain."}}"#;
+        let msgs = parse_history_line(Provider::Anthropic, quoted, 0, quoted.len() as u64, true);
+        assert_eq!(msgs.len(), 1, "a user message that mentions the phrase stays");
     }
 }
