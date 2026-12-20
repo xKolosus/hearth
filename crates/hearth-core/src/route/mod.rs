@@ -1,0 +1,357 @@
+//! Route picking: which model on which account (route) should do a role's work right now.
+//!
+//! A role (lead, deep, implementer-hard, ...) has an ordered list of `{model, route, effort?}` entries in the
+//! config. [`pick`] returns the first entry whose route is installed and logged in, has quota above its floor and is
+//! allowed for the project, and says why every earlier entry was skipped. Nothing about roles, models or floors is
+//! hardcoded here: the seed lists in [`config::seed_roles`] are only the defaults a fresh config starts with.
+//!
+//! The selection takes its facts from a [`RouteSources`], so tests inject providers, quota and project privacy and
+//! never read the real machine. [`live::LiveSources`] is the real one.
+
+pub mod config;
+pub mod live;
+
+#[cfg(test)]
+mod tests;
+
+pub use config::{RoleEntry, RoleList, RouteConfig};
+pub use live::{pick_live, LiveSources};
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+/// The account that pays for a model call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Route {
+    ClaudePlan,
+    Agy,
+    GoogleApi,
+    OpenRouter,
+    Groq,
+    Mistral,
+    OpenCode,
+    Local,
+}
+
+impl Route {
+    pub const ALL: &'static [Route] = &[
+        Route::ClaudePlan,
+        Route::Agy,
+        Route::GoogleApi,
+        Route::OpenRouter,
+        Route::Groq,
+        Route::Mistral,
+        Route::OpenCode,
+        Route::Local,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Route::ClaudePlan => "claude-plan",
+            Route::Agy => "agy",
+            Route::GoogleApi => "google-api",
+            Route::OpenRouter => "openrouter",
+            Route::Groq => "groq",
+            Route::Mistral => "mistral",
+            Route::OpenCode => "opencode",
+            Route::Local => "local",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Route> {
+        let s = s.trim().to_ascii_lowercase();
+        Route::ALL.iter().copied().find(|r| r.name() == s)
+    }
+
+    /// The provider name `hearth env` lists for this route (E0's `ProviderProbe::provider`). `local` has no probe.
+    pub fn provider_name(self) -> Option<&'static str> {
+        match self {
+            Route::ClaudePlan => Some("claude"),
+            Route::Agy => Some("agy"),
+            Route::GoogleApi => Some("google-api"),
+            Route::OpenRouter => Some("openrouter"),
+            Route::Groq => Some("groq"),
+            Route::Mistral => Some("mistral"),
+            Route::OpenCode => Some("opencode"),
+            Route::Local => None,
+        }
+    }
+
+    pub fn names() -> Vec<&'static str> {
+        Route::ALL.iter().map(|r| r.name()).collect()
+    }
+
+    /// Free or third-party routes: a private project, or no project at all, refuses them. google-api counts as
+    /// third-party too: Hearth cannot tell whether a given key is on the free tier, so it fails closed.
+    pub fn is_third_party(self) -> bool {
+        matches!(self, Route::OpenRouter | Route::Groq | Route::Mistral | Route::OpenCode | Route::GoogleApi)
+    }
+
+    /// Routes that are an API key rather than an installed program.
+    pub fn is_key_route(self) -> bool {
+        matches!(self, Route::GoogleApi | Route::OpenRouter | Route::Groq | Route::Mistral)
+    }
+}
+
+/// What the machine says about one route's provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderStatus {
+    /// The provider is switched off in the config.
+    Disabled,
+    /// The program is not installed, or the API key is not there.
+    Missing,
+    /// `logged_in` is `None` when Hearth cannot tell.
+    Present { logged_in: Option<bool> },
+}
+
+/// One quota window: remaining share, 0.0 to 1.0.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuotaWindow {
+    pub label: String,
+    pub remaining: f64,
+}
+
+impl QuotaWindow {
+    pub fn new(label: &str, remaining: f64) -> Self {
+        Self { label: label.to_string(), remaining }
+    }
+}
+
+/// What a route's quota source says for one model.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QuotaReading {
+    /// The route has no quota to read (an API key). Passes the floor.
+    NoSource,
+    /// There is a source and no usable reading: the text finishes "<route>: ...", e.g. "no quota reading".
+    Unavailable(String),
+    /// A reading `age_minutes` old. `windows` holds only the windows that have not reset since; empty means every
+    /// window has.
+    Read { age_minutes: i64, windows: Vec<QuotaWindow> },
+}
+
+/// Where the selection gets its facts. Tests implement it; [`live::LiveSources`] reads the machine.
+pub trait RouteSources {
+    fn provider(&self, route: Route) -> ProviderStatus;
+    fn quota(&self, route: Route, model: &str) -> QuotaReading;
+    /// `None`: the project is not on this machine's list. With duplicate names, private if any is.
+    fn project_private(&self, project: &str) -> Option<bool>;
+    fn project_names(&self) -> Vec<String>;
+    /// Whether Hearth knows `model` as an id on `route`. Unknown ids are marked "unverified", not refused.
+    fn model_known(&self, route: Route, model: &str) -> bool;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Picked {
+    pub model: String,
+    pub route: String,
+    pub effort: Option<String>,
+    pub unverified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Skipped {
+    pub model: String,
+    pub route: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickOutcome {
+    pub role: String,
+    pub pick: Option<Picked>,
+    pub skipped: Vec<Skipped>,
+    /// Things worth saying about the pick itself (no quota source, login not verified, unverified model).
+    pub notes: Vec<String>,
+}
+
+impl PickOutcome {
+    /// The one JSON answer the CLI and the MCP tool both print.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "role": self.role,
+            "pick": self.pick,
+            "skipped": self.skipped,
+            "notes": self.notes,
+        })
+    }
+
+    pub fn format_text(&self) -> String {
+        use std::fmt::Write;
+        let mut s = String::new();
+        match &self.pick {
+            Some(p) => {
+                let effort = p.effort.as_deref().map(|e| format!(" (effort {e})")).unwrap_or_default();
+                let unv = if p.unverified { " [unverified model id]" } else { "" };
+                let _ = writeln!(s, "{}: {} on {}{effort}{unv}", self.role, p.model, p.route);
+            }
+            None => {
+                let _ = writeln!(s, "{}: no route qualifies", self.role);
+            }
+        }
+        for n in &self.notes {
+            let _ = writeln!(s, "  note: {n}");
+        }
+        for k in &self.skipped {
+            let _ = writeln!(s, "  skipped {}: {}", k.model, k.reason);
+        }
+        s
+    }
+}
+
+/// 12, or 14.5: whole numbers stay whole, fractions keep one decimal so a 14.5% reading never reads as the floor.
+fn pct(fraction: f64) -> String {
+    let p = fraction * 100.0;
+    if (p - p.round()).abs() < 0.05 {
+        format!("{}%", p.round() as i64)
+    } else {
+        format!("{p:.1}%")
+    }
+}
+
+fn windows_text(w: &[QuotaWindow]) -> String {
+    w.iter().map(|w| format!("{} {}", w.label, pct(w.remaining))).collect::<Vec<_>>().join(", ")
+}
+
+enum Verdict {
+    Skip(String),
+    Ok { notes: Vec<String> },
+}
+
+fn evaluate(cfg: &RouteConfig, src: &dyn RouteSources, entry: &RoleEntry, private: Option<(bool, &str)>) -> Verdict {
+    let Some(route) = Route::parse(&entry.route) else {
+        return Verdict::Skip(format!("unknown route '{}' (routes: {})", entry.route, Route::names().join(", ")));
+    };
+    let name = route.name();
+    // `private`: None means no project was given. Either way a third-party route is refused.
+    if route.is_third_party() {
+        match private {
+            None => {
+                return Verdict::Skip(format!("{name}: no project given: third-party routes refused (pass --project)"))
+            }
+            Some((true, project)) => {
+                return Verdict::Skip(format!(
+                    "{name}: refused, project {project} is private and {name} is a third-party route"
+                ))
+            }
+            Some((false, _)) => {}
+        }
+    }
+    if route == Route::Local {
+        return Verdict::Skip("local: no probe yet".to_string());
+    }
+    let mut notes = Vec::new();
+    match src.provider(route) {
+        ProviderStatus::Disabled => return Verdict::Skip(format!("{name}: provider disabled in config")),
+        ProviderStatus::Missing if route.is_key_route() => return Verdict::Skip(format!("{name}: API key missing")),
+        ProviderStatus::Missing => return Verdict::Skip(format!("{name}: not installed")),
+        ProviderStatus::Present { logged_in: Some(false) } => return Verdict::Skip(format!("{name}: not logged in")),
+        ProviderStatus::Present { logged_in: None } => notes.push(format!("{name}: login not verified")),
+        ProviderStatus::Present { logged_in: Some(true) } => {}
+    }
+    match src.quota(route, &entry.model) {
+        QuotaReading::NoSource => notes.push(format!("{name}: no quota source (API key), so the floor cannot be checked")),
+        QuotaReading::Unavailable(why) => return Verdict::Skip(format!("{name}: {why}")),
+        QuotaReading::Read { age_minutes, windows } => {
+            let max = i64::from(cfg.quota_max_age_minutes);
+            if age_minutes > max {
+                return Verdict::Skip(format!("{name}: no quota reading newer than {max} min"));
+            }
+            match windows.iter().min_by(|a, b| a.remaining.total_cmp(&b.remaining)) {
+                None => notes.push(format!("{name}: every quota window has reset since the reading")),
+                Some(worst) => {
+                    let floor = cfg.floor_percent(route);
+                    // Fractions, not rounded percents: 14.5% fails a 15% floor.
+                    if worst.remaining < floor as f64 / 100.0 {
+                        return Verdict::Skip(format!("{name}: {} {} < floor {floor}%", worst.label, pct(worst.remaining)));
+                    }
+                }
+            }
+        }
+    }
+    Verdict::Ok { notes }
+}
+
+/// Picks the entry for `role`: the first one that qualifies, in list order. `Err` is a request that cannot be
+/// answered at all (unknown or empty role or project); "nothing qualifies" is an `Ok` outcome with `pick: None`
+/// and every reason.
+pub fn pick(
+    cfg: &RouteConfig,
+    src: &dyn RouteSources,
+    role: &str,
+    project: Option<&str>,
+) -> Result<PickOutcome, String> {
+    let project = match project {
+        None => None,
+        Some(p) if p.trim().is_empty() => {
+            return Err("project must not be empty (leave it out to pick without a project)".to_string())
+        }
+        Some(p) => Some(p.trim()),
+    };
+    let entries = cfg.entries_for(role, project).ok_or_else(|| {
+        format!("no role named '{role}' (roles: {})", cfg.role_names(project).join(", "))
+    })?;
+    let private = match project {
+        None => None,
+        Some(p) => Some((
+            src.project_private(p).ok_or_else(|| {
+                let names = src.project_names();
+                let valid = if names.is_empty() { "none yet: `hearth env project add <path>`".to_string() } else { names.join(", ") };
+                format!("project '{p}' is not on this machine's list (projects: {valid})")
+            })?,
+            p,
+        )),
+    };
+    let mut skipped = Vec::new();
+    for e in entries {
+        match evaluate(cfg, src, e, private) {
+            Verdict::Skip(reason) => skipped.push(Skipped { model: e.model.clone(), route: e.route.clone(), reason }),
+            Verdict::Ok { mut notes } => {
+                let route = Route::parse(&e.route).expect("a qualifying entry has a valid route");
+                let unverified = !src.model_known(route, &e.model);
+                if unverified {
+                    notes.push(format!("{} is not a model id Hearth knows on {}: unverified", e.model, route.name()));
+                }
+                let pick = Picked { model: e.model.clone(), route: e.route.clone(), effort: e.effort.clone(), unverified };
+                return Ok(PickOutcome { role: role.to_string(), pick: Some(pick), skipped, notes });
+            }
+        }
+    }
+    Ok(PickOutcome { role: role.to_string(), pick: None, skipped, notes: Vec::new() })
+}
+
+/// `hearth route list`: each role's list with the live quota beside each route.
+pub fn format_list(
+    cfg: &RouteConfig,
+    src: &dyn RouteSources,
+    role: Option<&str>,
+    project: Option<&str>,
+) -> Result<String, String> {
+    use std::fmt::Write;
+    let names: Vec<String> = match role {
+        Some(r) => vec![r.to_string()],
+        None => cfg.role_names(project),
+    };
+    let mut s = String::new();
+    for name in names {
+        let entries = cfg.entries_for(&name, project).ok_or_else(|| {
+            format!("no role named '{name}' (roles: {})", cfg.role_names(project).join(", "))
+        })?;
+        let _ = writeln!(s, "{name}");
+        for (i, e) in entries.iter().enumerate() {
+            let effort = e.effort.as_deref().map(|x| format!(" ({x})")).unwrap_or_default();
+            let quota = match Route::parse(&e.route) {
+                None => "unknown route".to_string(),
+                Some(r) => match src.quota(r, &e.model) {
+                    QuotaReading::NoSource => "no quota source".to_string(),
+                    QuotaReading::Unavailable(why) => why,
+                    QuotaReading::Read { age_minutes, windows } => {
+                        let w = if windows.is_empty() { "all windows reset".to_string() } else { windows_text(&windows) };
+                        format!("{w} (floor {}%, read {age_minutes} min ago)", cfg.floor_percent(r))
+                    }
+                },
+            };
+            let _ = writeln!(s, "  {}. {} @ {}{effort}  {quota}", i + 1, e.model, e.route);
+        }
+    }
+    Ok(s)
+}

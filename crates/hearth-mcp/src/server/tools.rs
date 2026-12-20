@@ -562,3 +562,24 @@ pub(super) fn tool_gallery(paths: &HearthPaths, args: &Map<String, Value>) -> Va
 
     tool_result(out.trim_end(), false)
 }
+
+/// `hearth_route_pick`: the same answer as `hearth route pick --json`, from the one shared function. Nothing
+/// qualifying is the same JSON with `isError: true`, as the CLI exits non-zero.
+pub fn tool_route_pick(paths: &HearthPaths, args: &Map<String, Value>) -> Value {
+    let run = || -> Result<(String, bool), String> {
+        let role = req_str(args, "role")?;
+        // Not opt_str: an empty project is an error here as in the CLI, never "no project".
+        let project = match args.get("project") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => return Err("Argument 'project' must be a string.".to_string()),
+        };
+        let outcome = hearth_core::route::pick_live(paths, role, project)?;
+        let text = serde_json::to_string_pretty(&outcome.to_json()).map_err(|e| e.to_string())?;
+        Ok((text, outcome.pick.is_none()))
+    };
+    match run() {
+        Ok((text, nothing)) => tool_result(text, nothing),
+        Err(e) => tool_result(e, true),
+    }
+}

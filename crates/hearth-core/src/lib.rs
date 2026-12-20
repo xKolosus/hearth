@@ -45,6 +45,7 @@ pub mod refresh;
 pub mod repo;
 pub mod run_control;
 pub mod run_mode;
+pub mod route;
 pub mod runner;
 pub mod serve;
 pub mod session_guard;

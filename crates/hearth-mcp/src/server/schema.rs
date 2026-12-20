@@ -102,6 +102,18 @@ pub(super) fn tool_definitions() -> Value {
                         "limit": { "type": "integer", "description": "Max images to return (default 20)." }
                     }
                 }
+            },
+            {
+                "name": "hearth_route_pick",
+                "description": "Ask Hearth which model on which route (account) should do a role's work right now, instead of guessing. Returns {role, pick: {model, route, effort, unverified} | null, skipped: [{model, route, reason}], notes}. Picks the first entry of the role's configured list whose route is installed, logged in, above its quota floor and allowed for the project. Without a project, or on a private one, the third-party routes (openrouter, groq, mistral, opencode, google-api) are refused. pick is null when nothing qualifies: skipped then holds every reason and the result has isError true.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "role": { "type": "string", "description": "A role in Hearth's config: lead, deep, implementer-hard, implementer-easy, docs, chores (or one the user added)." },
+                        "project": { "type": "string", "description": "A project on this machine's list (hearth env). Applies its privacy rule and its role overrides." }
+                    },
+                    "required": ["role"]
+                }
             }
         ]
     });

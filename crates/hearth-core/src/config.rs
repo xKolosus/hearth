@@ -100,6 +100,8 @@ pub struct HearthConfig {
     pub machine: crate::machine::MachineConfig,
     /// The read-only LAN gateway: off by default.
     pub gateway: crate::gateway::GatewayConfig,
+    /// Route picking: each role's ordered model/route list, quota floors and per-project overrides.
+    pub routes: crate::route::RouteConfig,
 }
 
 impl Default for HearthConfig {
@@ -190,6 +192,7 @@ impl Default for HearthConfig {
             anvil_long_exclusive_minutes: crate::anvil::DEFAULT_LONG_EXCLUSIVE_MINUTES,
             machine: crate::machine::MachineConfig::default(),
             gateway: crate::gateway::GatewayConfig::default(),
+            routes: crate::route::RouteConfig::default(),
         }
     }
 }
@@ -205,6 +208,21 @@ impl HearthConfig {
             return Self::default();
         };
         serde_json::from_str::<HearthConfig>(&raw).unwrap_or_default()
+    }
+
+    /// Like [`load`](Self::load), but a config that exists and does not parse (or has an invalid route section) is an
+    /// error, never silently replaced by the defaults. A missing file is the defaults.
+    pub fn load_strict(paths: &HearthPaths) -> Result<Self, String> {
+        let path = Self::config_path(paths);
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("read {}: {e}", path.display())),
+        };
+        let config: HearthConfig =
+            serde_json::from_str(&raw).map_err(|e| format!("{} does not parse: {e}", path.display()))?;
+        config.routes.validate().map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(config)
     }
 
     pub fn save(&self, paths: &HearthPaths) -> Result<PathBuf, String> {

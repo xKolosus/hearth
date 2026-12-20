@@ -46,7 +46,7 @@ pub(super) fn cmd_env(
 }
 
 fn edit(engine: &HearthEngine, action: EnvCmd, out: &mut impl Write) -> Result<(), String> {
-    let mut config = HearthConfig::load(&engine.paths.raw);
+    let mut config = HearthConfig::load_strict(&engine.paths.raw)?;
     let line = match action {
         EnvCmd::Name { name } => format!("machine name: {}", config.machine.set_name(&name)?),
         EnvCmd::Project(EnvProjectCmd::Add { path, private, same_folder }) => {

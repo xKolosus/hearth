@@ -7,6 +7,8 @@ mod tests;
 mod tests_core;
 #[cfg(test)]
 mod tests_protocol;
+#[cfg(test)]
+mod tests_route;
 
 use hearth_core::{HearthPaths, Provider};
 use serde_json::{json, Map, Value};
@@ -189,6 +191,7 @@ fn handle_tools_call(paths: &HearthPaths, id: Value, params: &Value) -> Value {
         "hearth_lock_release" => tools::tool_lock_release(paths),
         "hearth_handoff_context" => tools::tool_handoff_context(paths, args),
         "hearth_gallery" => tools::tool_gallery(paths, args),
+        "hearth_route_pick" => tools::tool_route_pick(paths, args),
         other => match crate::anvil_tools::call(paths, other, args) {
             Some(result) => result,
             None => tool_result(format!("Unknown tool: {other}"), true),

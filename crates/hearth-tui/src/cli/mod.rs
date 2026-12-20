@@ -1,6 +1,7 @@
 mod actions;
 mod env;
 mod gateway;
+mod route;
 mod providers;
 mod status;
 #[cfg(test)]
@@ -178,6 +179,11 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<MachinesCmd>,
     },
+    /// Route picking: which model on which account should do a role's work right now.
+    Route {
+        #[command(subcommand)]
+        action: RouteCmd,
+    },
     /// Concise zero-token triage of sessions needing attention, claim overlaps, and held build lock.
     Triage {
         #[arg(long)]
@@ -316,6 +322,28 @@ pub enum MachinesCmd {
     Add { addr: String, code: String },
     /// Forget a machine.
     Rm { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum RouteCmd {
+    /// The first entry of a role's list whose route is installed, logged in, above its quota floor and allowed for the
+    /// project. Prints why each earlier entry was skipped; exits non-zero when nothing qualifies.
+    Pick {
+        #[arg(long)]
+        role: String,
+        /// A project on this machine's list (a private project refuses third-party routes).
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Each role's list with the live quota beside each route.
+    List {
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -488,6 +516,7 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         Cmd::Gateway { action } => gateway::cmd_gateway(&engine, action, out),
         Cmd::Pair { name, action } => gateway::cmd_pair(&engine, name, action, out),
         Cmd::Machines { action } => gateway::cmd_machines(&engine, action, out),
+        Cmd::Route { action } => route::cmd_route(&engine, action, out),
         Cmd::Triage { json } => status::cmd_triage(&engine, cli.demo, json, out),
         Cmd::StatuslineTee { command } => {
             let code = crate::statusline_tee::cmd_statusline_tee(

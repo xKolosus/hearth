@@ -11,7 +11,7 @@ fn io(e: std::io::Error) -> String {
 }
 
 pub(super) fn cmd_gateway(engine: &HearthEngine, action: GatewayCmd, out: &mut impl Write) -> Result<(), String> {
-    let mut config = HearthConfig::load(&engine.paths.raw);
+    let mut config = HearthConfig::load_strict(&engine.paths.raw)?;
     match action {
         GatewayCmd::Status => {
             let g = &config.gateway;

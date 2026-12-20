@@ -1,0 +1,145 @@
+//! The role lists, floors and per-project overrides, as the config file holds them. Every field has a serde
+//! default, so a config written before routes existed (or with only some of the fields) still loads.
+
+use serde::{Deserialize, Serialize};
+
+use super::Route;
+
+/// One choice in a role's list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleEntry {
+    pub model: String,
+    /// A route name (`claude-plan`, `agy`, ...). Kept as text so a typo skips that entry instead of failing the
+    /// whole config load.
+    pub route: String,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+impl RoleEntry {
+    pub fn new(model: &str, route: Route, effort: Option<&str>) -> Self {
+        Self { model: model.into(), route: route.name().into(), effort: effort.map(Into::into) }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleList {
+    pub role: String,
+    pub entries: Vec<RoleEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ProjectRoutes {
+    pub project: String,
+    /// A role listed here replaces the global list for that role in this project.
+    pub roles: Vec<RoleList>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RouteConfig {
+    pub roles: Vec<RoleList>,
+    pub projects: Vec<ProjectRoutes>,
+    /// Remaining quota (percent) below which a route is skipped, unless the route has its own floor.
+    pub default_floor_percent: u32,
+    /// Per-route floors by route name, in percent.
+    pub floors: std::collections::BTreeMap<String, u32>,
+    /// A quota reading older than this many minutes counts as no reading, and the route is skipped.
+    pub quota_max_age_minutes: u32,
+}
+
+impl Default for RouteConfig {
+    fn default() -> Self {
+        Self {
+            roles: seed_roles(),
+            projects: Vec::new(),
+            default_floor_percent: 15,
+            floors: Default::default(),
+            quota_max_age_minutes: 60,
+        }
+    }
+}
+
+impl RouteConfig {
+    /// Errors for what the lenient serde load cannot catch: a floor for a route that does not exist.
+    pub fn validate(&self) -> Result<(), String> {
+        for name in self.floors.keys() {
+            if Route::parse(name).is_none() {
+                return Err(format!("routes.floors names unknown route '{name}' (routes: {})", Route::names().join(", ")));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn floor_percent(&self, route: Route) -> i64 {
+        // Keys are matched the way `validate` accepts them (Route::parse), so "Agy" is the agy floor, not ignored.
+        let set = self.floors.iter().find(|(k, _)| Route::parse(k) == Some(route)).map(|(_, v)| *v);
+        i64::from(set.unwrap_or(self.default_floor_percent))
+    }
+
+    fn project_roles(&self, project: Option<&str>) -> Option<&ProjectRoutes> {
+        let p = project?;
+        self.projects.iter().find(|x| x.project.eq_ignore_ascii_case(p))
+    }
+
+    /// The list for `role`: the project's override when it has one, else the global list.
+    pub fn entries_for(&self, role: &str, project: Option<&str>) -> Option<&[RoleEntry]> {
+        fn find<'a>(lists: &'a [RoleList], role: &str) -> Option<&'a [RoleEntry]> {
+            lists.iter().find(|l| l.role.eq_ignore_ascii_case(role)).map(|l| &l.entries[..])
+        }
+        self.project_roles(project).and_then(|p| find(&p.roles, role)).or_else(|| find(&self.roles, role))
+    }
+
+    /// Role names in config order, with any a project adds.
+    pub fn role_names(&self, project: Option<&str>) -> Vec<String> {
+        let mut names: Vec<String> = self.roles.iter().map(|l| l.role.clone()).collect();
+        if let Some(p) = self.project_roles(project) {
+            for l in &p.roles {
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&l.role)) {
+                    names.push(l.role.clone());
+                }
+            }
+        }
+        names
+    }
+}
+
+/// The lists a fresh config starts with. Defaults only: Cosmin edits them, and the selection reads the config.
+/// Antigravity ids Hearth does not know (Gemini Pro, Helium) keep their display names and show as unverified.
+pub fn seed_roles() -> Vec<RoleList> {
+    use Route::{Agy, ClaudePlan};
+    let list = |role: &str, entries: Vec<RoleEntry>| RoleList { role: role.into(), entries };
+    vec![
+        list(
+            "lead",
+            vec![RoleEntry::new("claude-opus-5-5", ClaudePlan, Some("high")), RoleEntry::new("gemini-4-neon-high", Agy, None)],
+        ),
+        list(
+            "deep",
+            vec![
+                RoleEntry::new("claude-fable-5-2", ClaudePlan, Some("high")),
+                RoleEntry::new("claude-opus-5-5", ClaudePlan, Some("high")),
+                RoleEntry::new("claude-opus-5-5-high", Agy, None),
+            ],
+        ),
+        list(
+            "implementer-hard",
+            vec![
+                RoleEntry::new("claude-opus-5-5", ClaudePlan, None),
+                RoleEntry::new("Gemini Pro", Agy, None),
+                RoleEntry::new("claude-opus-5-5-high", Agy, None),
+            ],
+        ),
+        list(
+            "implementer-easy",
+            vec![
+                RoleEntry::new("claude-sonnet-5-5", ClaudePlan, None),
+                RoleEntry::new("Helium", Agy, None),
+                RoleEntry::new("claude-sonnet-5-5-medium", Agy, None),
+            ],
+        ),
+        list("docs", vec![RoleEntry::new("Helium", Agy, None), RoleEntry::new("claude-sonnet-5-5", ClaudePlan, None)]),
+        list("chores", vec![RoleEntry::new("claude-haiku-5-5", ClaudePlan, None), RoleEntry::new("Helium", Agy, None)]),
+    ]
+}
