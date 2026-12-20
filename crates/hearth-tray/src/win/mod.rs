@@ -1,11 +1,12 @@
-//! The Windows shell around the pure modules: the notification-area icon (tray-icon), its menu (muda), balloons,
-//! and the message loop they need on the thread that made them. `follow` feeds it from its own thread through a
-//! channel and a posted wake-up message, so the loop sleeps in `GetMessageW` between changes.
+//! The Windows shell around the pure modules: the notification-area icon (tray-icon), its custom Calm Charcoal popup
+//! window (`hearth_popup`), balloons, and the message loop they need on the thread that made them. `follow` feeds it
+//! from its own thread through a channel and a posted wake-up message, so the loop sleeps in `GetMessageW` between
+//! changes.
 
 mod balloon;
 pub mod ffi;
+mod hearth_popup;
 mod launcher;
-mod menu_view;
 mod startup;
 mod tray_icons;
 
@@ -18,9 +19,8 @@ use crate::tray_state::IconState;
 use crate::view::TrayView;
 use hearth_core::serve::Client;
 use hearth_core::HearthPaths;
+use hearth_popup::HearthPopup;
 use launcher::{Launcher, Opened};
-use menu_view::MenuView;
-use muda::{MenuEvent, MenuId};
 use std::sync::mpsc;
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tray_icons::TrayIcons;
@@ -31,19 +31,20 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
     let icons = TrayIcons::new(ffi::small_icon_size())?;
     let startup_enabled = startup::is_enabled();
     let start = TrayView::starting(startup_enabled);
-    let mut menu = MenuView::new(ffi::small_icon_size());
-    menu.apply(&start.menu)?;
-    // The menu opens on a right click; a left click opens Hearth itself, as Windows tray icons usually do.
+    // No native menu attached: right-click toggles Hearth's custom Calm Charcoal popup; left-click opens Hearth.
     let tray = TrayIconBuilder::new()
         .with_icon(icons.get(start.icon))
         .with_tooltip(&start.tooltip)
-        .with_menu(menu.context_menu())
         .with_menu_on_left_click(false)
         .build()
         .map_err(|e| format!("tray icon: {e}"))?;
 
-    // The icon's window made this thread's message queue, so the follow thread can post to it from now on.
+    // The icon's window made this thread's message queue, so background threads and the popup can post to it.
     let ui_thread = ffi::current_thread_id();
+    let (popup_tx, popup_rx) = mpsc::channel::<MenuAction>();
+    let popup = HearthPopup::new(&start.menu, popup_tx, ui_thread)?;
+    ffi::trim_working_set();
+
     let (tx, rx) = mpsc::channel::<Feed>();
     follow::spawn(paths.clone(), move |feed| {
         if tx.send(feed).is_err() {
@@ -57,7 +58,7 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
     let mut app = App {
         tray,
         icons,
-        menu,
+        popup,
         icon: start.icon,
         tooltip: start.tooltip,
         tracker: NoticeTracker::default(),
@@ -70,8 +71,8 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
         starting_serve: false,
     };
     while ffi::pump() {
-        for event in MenuEvent::receiver().try_iter() {
-            if app.on_menu(&event.id) == Flow::Quit {
+        for action in popup_rx.try_iter() {
+            if app.on_action(action) == Flow::Quit {
                 return Ok(());
             }
         }
@@ -99,7 +100,7 @@ enum Flow {
 struct App {
     tray: TrayIcon,
     icons: TrayIcons,
-    menu: MenuView,
+    popup: HearthPopup,
     /// The icon and tooltip shown, so each is set only when it changes.
     icon: IconState,
     tooltip: String,
@@ -107,7 +108,7 @@ struct App {
     launcher: Launcher,
     /// Whether the tray's Run value is set, as the "Start with Windows" row shows it.
     startup_enabled: bool,
-    /// The newest feed, so the menu can be rebuilt when a setting changes; `None` before the first one.
+    /// The newest feed, so the popup can be rebuilt when a setting changes; `None` before the first one.
     feed: Option<Feed>,
     paths: HearthPaths,
     ui_thread: u32,
@@ -131,41 +132,38 @@ impl App {
         if view.tooltip != self.tooltip && self.tray.set_tooltip(Some(view.tooltip.as_str())).is_ok() {
             self.tooltip = view.tooltip;
         }
-        // A failed menu update leaves the old menu, which still works; the next change tries again.
-        let _ = self.menu.apply(&view.menu);
+        self.popup.set_entries(&view.menu);
         if let Some(b) = notices::balloon(&told) {
             self.notify(&b);
         }
     }
 
-    fn on_menu(&mut self, id: &MenuId) -> Flow {
-        let action = self.menu.action_for(id).cloned();
-        trace::log(|| format!("click: menu {action:?}"));
+    fn on_action(&mut self, action: MenuAction) -> Flow {
+        trace::log(|| format!("click: popup {action:?}"));
         match action {
-            Some(MenuAction::Quit) => Flow::Quit,
-            Some(MenuAction::OpenHearth) => {
+            MenuAction::Quit => Flow::Quit,
+            MenuAction::OpenHearth => {
                 self.open(None);
                 Flow::Continue
             }
-            Some(MenuAction::OpenSession(session)) => {
+            MenuAction::OpenSession(session) => {
                 self.open(Some(&session));
                 Flow::Continue
             }
-            Some(MenuAction::NewSession) => {
+            MenuAction::NewSession => {
                 trace::log(|| "click: new session".into());
                 let opened = self.launcher.open_compose();
                 self.opened(opened);
                 Flow::Continue
             }
-            Some(MenuAction::ToggleStartup) => {
+            MenuAction::ToggleStartup => {
                 self.toggle_startup();
                 Flow::Continue
             }
-            Some(MenuAction::StartServe) => {
+            MenuAction::StartServe => {
                 self.start_serve();
                 Flow::Continue
             }
-            None => Flow::Continue,
         }
     }
 
@@ -182,10 +180,10 @@ impl App {
             Some(feed) => TrayView::of_with_startup(feed, self.startup_enabled),
             None => TrayView::starting(self.startup_enabled),
         };
-        let _ = self.menu.apply(&view.menu);
+        self.popup.set_entries(&view.menu);
     }
 
-    /// Starts serve on its own thread: connecting waits for serve to answer, and the menu must not freeze meanwhile.
+    /// Starts serve on its own thread: connecting waits for serve to answer, and the popup must not freeze meanwhile.
     /// `follow` sees serve come up by itself; only a failure is told.
     fn start_serve(&mut self) {
         if self.starting_serve {
@@ -209,8 +207,19 @@ impl App {
     }
 
     fn on_tray_event(&mut self, event: &TrayIconEvent) {
-        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-            self.open(None);
+        match event {
+            TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
+                self.open(None);
+            }
+            TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Up,
+                position,
+                ..
+            } => {
+                self.popup.toggle_at(position.x as i32, position.y as i32);
+            }
+            _ => {}
         }
     }
 
