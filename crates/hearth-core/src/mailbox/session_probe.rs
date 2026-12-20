@@ -3,7 +3,8 @@
 //! PowerShell, capped in time; serve's waker calls it only for a session every other guard already lets through, at
 //! most once a pass ([`OncePerPass`]) and keeps the answer for a while ([`KeptLines`]).
 
-use super::session_owner::SessionProbe;
+use super::session_owner::{RunningProcess, SessionProbe};
+use crate::claude::live::EntryProcess;
 use chrono::{DateTime, Utc};
 use std::path::Path;
 use std::sync::Mutex;
@@ -17,13 +18,13 @@ const COMMAND_LINES_CAP: Duration = Duration::from_secs(15);
 pub struct SystemSessionProbe;
 
 impl SessionProbe for SystemSessionProbe {
-    fn command_lines(&self) -> Result<Vec<String>, String> {
-        let lines = command_lines()?;
-        // Some process always runs (this one): an empty answer is a failed read.
-        if lines.is_empty() {
+    fn processes(&self) -> Result<Vec<RunningProcess>, String> {
+        let all = processes()?;
+        // Some process always runs (this one, with a command line): anything less is a failed read.
+        if !all.iter().any(|p| p.command_line.is_some()) {
             return Err("no process command lines could be read".into());
         }
-        Ok(lines)
+        Ok(all)
     }
 
     fn written_at(&self, transcript: &Path) -> Result<Option<DateTime<Utc>>, String> {
@@ -35,10 +36,10 @@ impl SessionProbe for SystemSessionProbe {
     }
 }
 
-/// A probe that reads the command lines once, whoever asks how often: one waker pass, one PowerShell.
+/// A probe that lists the processes once, whoever asks how often: one waker pass, one PowerShell.
 pub struct OncePerPass<'a> {
     inner: &'a dyn SessionProbe,
-    lines: Mutex<Option<Result<Vec<String>, String>>>,
+    lines: Mutex<Option<Result<Vec<RunningProcess>, String>>>,
 }
 
 impl<'a> OncePerPass<'a> {
@@ -48,17 +49,21 @@ impl<'a> OncePerPass<'a> {
 }
 
 impl SessionProbe for OncePerPass<'_> {
-    fn command_lines(&self) -> Result<Vec<String>, String> {
-        let mut held = self.lines.lock().map_err(|_| "command lines: a poisoned lock".to_string())?;
-        held.get_or_insert_with(|| self.inner.command_lines()).clone()
+    fn processes(&self) -> Result<Vec<RunningProcess>, String> {
+        let mut held = self.lines.lock().map_err(|_| "processes: a poisoned lock".to_string())?;
+        held.get_or_insert_with(|| self.inner.processes()).clone()
     }
 
     fn written_at(&self, transcript: &Path) -> Result<Option<DateTime<Utc>>, String> {
         self.inner.written_at(transcript)
     }
 
-    fn runs(&self, pid: u32, proc_start: Option<u64>) -> Option<bool> {
-        self.inner.runs(pid, proc_start)
+    fn runs(&self, entry: &EntryProcess) -> Option<bool> {
+        self.inner.runs(entry)
+    }
+
+    fn holders(&self, path: &Path) -> Result<Vec<u32>, String> {
+        self.inner.holders(path)
     }
 }
 
@@ -68,7 +73,7 @@ impl SessionProbe for OncePerPass<'_> {
 pub struct KeptLines {
     inner: Box<dyn SessionProbe>,
     ttl: Duration,
-    kept: Mutex<Option<(Instant, Vec<String>)>>,
+    kept: Mutex<Option<(Instant, Vec<RunningProcess>)>>,
 }
 
 impl KeptLines {
@@ -78,12 +83,12 @@ impl KeptLines {
 }
 
 impl SessionProbe for KeptLines {
-    fn command_lines(&self) -> Result<Vec<String>, String> {
-        let mut kept = self.kept.lock().map_err(|_| "command lines: a poisoned lock".to_string())?;
+    fn processes(&self) -> Result<Vec<RunningProcess>, String> {
+        let mut kept = self.kept.lock().map_err(|_| "processes: a poisoned lock".to_string())?;
         if let Some((_, lines)) = kept.as_ref().filter(|(at, _)| at.elapsed() < self.ttl) {
             return Ok(lines.clone());
         }
-        let lines = self.inner.command_lines()?;
+        let lines = self.inner.processes()?;
         *kept = Some((Instant::now(), lines.clone()));
         Ok(lines)
     }
@@ -92,13 +97,46 @@ impl SessionProbe for KeptLines {
         self.inner.written_at(transcript)
     }
 
-    fn runs(&self, pid: u32, proc_start: Option<u64>) -> Option<bool> {
-        self.inner.runs(pid, proc_start)
+    fn runs(&self, entry: &EntryProcess) -> Option<bool> {
+        self.inner.runs(entry)
+    }
+
+    fn holders(&self, path: &Path) -> Result<Vec<u32>, String> {
+        self.inner.holders(path)
     }
 }
 
+/// One process as PowerShell's JSON gives it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct CimProcess {
+    process_id: u32,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    command_line: Option<String>,
+}
+
+/// The processes in CIM's JSON (an array; one process alone may come as an object). A command line that is empty
+/// or missing is one Windows would not give.
+fn parse_processes(json: &str) -> Result<Vec<RunningProcess>, String> {
+    let value: serde_json::Value = serde_json::from_str(json.trim()).map_err(|e| format!("process list: {e}"))?;
+    let items = match value {
+        serde_json::Value::Array(items) => items,
+        one => vec![one],
+    };
+    items
+        .into_iter()
+        .map(|v| {
+            let p: CimProcess = serde_json::from_value(v).map_err(|e| format!("process list: {e}"))?;
+            let command_line = p.command_line.map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
+            Ok(RunningProcess { pid: p.process_id, name: p.name.unwrap_or_default().to_ascii_lowercase(), command_line })
+        })
+        .collect()
+}
+
 #[cfg(windows)]
-fn command_lines() -> Result<Vec<String>, String> {
+fn processes() -> Result<Vec<RunningProcess>, String> {
     use crate::os::{wait_capped, Waited};
     use std::io::Read;
     let mut cmd = std::process::Command::new("powershell.exe");
@@ -106,15 +144,16 @@ fn command_lines() -> Result<Vec<String>, String> {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }",
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; ConvertTo-Json -Compress -InputObject \
+         @(Get-CimInstance Win32_Process | Select-Object ProcessId, Name, CommandLine)",
     ])
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::piped())
     .stderr(std::process::Stdio::null());
     crate::model::hide_console_window(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("start powershell for command lines: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("start powershell for the process list: {e}"))?;
     // Read while it runs: the list is larger than a pipe holds, so waiting first could wait for ever.
-    let mut stdout = child.stdout.take().ok_or("powershell for command lines: no stdout")?;
+    let mut stdout = child.stdout.take().ok_or("powershell for the process list: no stdout")?;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
         let _ = stdout.read_to_end(&mut out);
@@ -122,30 +161,28 @@ fn command_lines() -> Result<Vec<String>, String> {
     });
     match wait_capped(&mut child, None, Some(COMMAND_LINES_CAP)) {
         Ok(Waited::Exited(status)) if status.success() => {}
-        Ok(Waited::Exited(status)) => return Err(format!("powershell for command lines ended with {status}")),
+        Ok(Waited::Exited(status)) => return Err(format!("powershell for the process list ended with {status}")),
         Ok(Waited::TimedOut) => {
-            return Err(format!("powershell for command lines took over {} s", COMMAND_LINES_CAP.as_secs()))
+            return Err(format!("powershell for the process list took over {} s", COMMAND_LINES_CAP.as_secs()))
         }
         Err(e) => return Err(format!("wait for powershell: {e}")),
     }
-    let out = reader.join().map_err(|_| "powershell for command lines: the reader failed".to_string())?;
-    Ok(String::from_utf8_lossy(&out)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect())
+    let out = reader.join().map_err(|_| "powershell for the process list: the reader failed".to_string())?;
+    parse_processes(&String::from_utf8_lossy(&out))
 }
 
 #[cfg(not(windows))]
-fn command_lines() -> Result<Vec<String>, String> {
+fn processes() -> Result<Vec<RunningProcess>, String> {
     let dir = std::fs::read_dir("/proc").map_err(|e| format!("list /proc: {e}"))?;
     Ok(dir
         .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
-        .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
-        .map(|raw| String::from_utf8_lossy(&raw).replace('\0', " ").trim().to_string())
-        .filter(|l| !l.is_empty())
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_string_lossy().parse().ok()?;
+            let raw = std::fs::read(e.path().join("cmdline")).ok();
+            let line = raw.map(|r| String::from_utf8_lossy(&r).replace('\0', " ").trim().to_string());
+            let name = std::fs::read_to_string(e.path().join("comm")).ok().map(|n| n.trim().to_ascii_lowercase());
+            Some(RunningProcess { pid, name: name.unwrap_or_default(), command_line: line.filter(|l| !l.is_empty()) })
+        })
         .collect())
 }
 
@@ -165,7 +202,7 @@ mod tests {
 
     struct Counting(std::sync::atomic::AtomicU32);
     impl SessionProbe for Counting {
-        fn command_lines(&self) -> Result<Vec<String>, String> {
+        fn processes(&self) -> Result<Vec<RunningProcess>, String> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err("no CIM".into())
         }
@@ -176,9 +213,9 @@ mod tests {
 
     struct Listing(std::sync::Arc<std::sync::atomic::AtomicU32>);
     impl SessionProbe for Listing {
-        fn command_lines(&self) -> Result<Vec<String>, String> {
+        fn processes(&self) -> Result<Vec<RunningProcess>, String> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(vec!["claude.exe".into()])
+            Ok(vec![RunningProcess::from_line(1, "claude.exe")])
         }
         fn written_at(&self, _: &Path) -> Result<Option<DateTime<Utc>>, String> {
             Ok(None)
@@ -211,5 +248,32 @@ mod tests {
         assert!(pass.command_lines().is_err());
         assert!(pass.command_lines().is_err());
         assert_eq!(inner.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn the_process_list_keeps_processes_whose_command_line_windows_would_not_give() {
+        let json = r#"[{"ProcessId":8940,"Name":"agy.exe","CommandLine":null},
+            {"ProcessId":14340,"Name":"agy.exe","CommandLine":"D:\\tools\\agy\\bin\\agy.exe"},
+            {"ProcessId":4,"Name":"System","CommandLine":"  "}]"#;
+        let all = parse_processes(json).unwrap();
+        assert_eq!(all[0], RunningProcess { pid: 8940, name: "agy.exe".into(), command_line: None });
+        assert_eq!(all[1].command_line.as_deref(), Some(r"D:\tools\agy\bin\agy.exe"));
+        assert_eq!((all[2].name.as_str(), all[2].command_line.as_deref()), ("system", None));
+        let one = parse_processes(r#"{"ProcessId":1,"Name":"a.exe","CommandLine":"a"}"#).unwrap();
+        assert_eq!(one.len(), 1, "a single process comes as an object");
+        assert!(parse_processes("not json").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_real_list_has_this_process_with_its_command_line() {
+        let all = SystemSessionProbe.processes().unwrap();
+        let me = all.iter().find(|p| p.pid == std::process::id()).expect("this test process is listed");
+        assert!(me.command_line.is_some(), "{me:?}");
     }
 }

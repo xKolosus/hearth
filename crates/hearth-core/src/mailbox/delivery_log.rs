@@ -22,7 +22,7 @@ use super::digest::subject;
 use crate::db::HearthDb;
 use crate::model::{format_duration, Provider};
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
-use rusqlite::{params, params_from_iter, Connection};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -32,6 +32,8 @@ pub const HELD_SUBAGENT: &str = "subagent";
 pub const HELD_WAKE_FAILED: &str = "wake_failed";
 /// Mail for a session no scan knows: nothing can resume it.
 pub const HELD_NO_SESSION: &str = "no_session";
+/// A record note: the woken turn ran while another process held the session too.
+pub const NOTED_FORKED: &str = "forked";
 
 /// SQL: message `m` has no `held` note for reason `?3` since its last delivery or return.
 const NOT_NOTED: &str = "NOT EXISTS (SELECT 1 FROM mail_events e WHERE e.message_id = m.id AND e.kind = 'held'
@@ -117,6 +119,7 @@ pub fn held_label(reason: &str) -> String {
         HELD_SUBAGENT => "subagent context".into(),
         HELD_WAKE_FAILED => "wake failed".into(),
         HELD_NO_SESSION => "session unknown".into(),
+        NOTED_FORKED => "ran beside another process".into(),
         other => other.to_string(),
     }
 }
@@ -161,8 +164,12 @@ pub struct DeliveryRecord {
     pub answered_at: Option<DateTime<Utc>>,
     /// The message that answered it.
     pub answer_id: Option<i64>,
-    /// Every reason it waited, in the order first seen, before delivery or still.
+    /// Every reason it waited, in the order first seen, before delivery or still: each hold reason once, each time
+    /// it was put back on its own.
     pub held: Vec<HeldNote>,
+    /// What happened to it that held nothing back (a woken turn that ran beside another process holding the session).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub notes: Vec<HeldNote>,
     pub state: DeliveryState,
 }
 
@@ -188,22 +195,35 @@ impl HearthDb {
         full_body: bool,
         now: DateTime<Utc>,
     ) -> Result<usize, String> {
+        self.mark_delivered_ids(to, ids, route, full_body, now).map(|ids| ids.len())
+    }
+
+    /// [`HearthDb::mark_delivered`], saying which of `ids` this call delivered: those still unread when it ran.
+    /// One transaction: the marks and their records are written together or not at all.
+    pub fn mark_delivered_ids(
+        &self,
+        to: &str,
+        ids: &[i64],
+        route: Option<DeliveryRoute>,
+        full_body: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<i64>, String> {
         let (to, at) = (to.trim(), now.to_rfc3339());
-        let mut changed = 0;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(|e| format!("mark read: {e}"))?;
+        let mut delivered = Vec::new();
         for &id in ids {
-            let n = self
-                .conn
+            let n = tx
                 .execute(
                     "UPDATE agent_messages SET read_at = ?1 WHERE id = ?2 AND to_session_id = ?3 AND read_at IS NULL",
                     params![at, id, to],
                 )
                 .map_err(|e| format!("mark read: {e}"))?;
             if n > 0 {
-                changed += n;
+                delivered.push(id);
                 self.insert_mail_event(id, &at, "delivered", route.map(DeliveryRoute::db_text))?;
             }
-            let body: Option<String> = self
-                .conn
+            let body: Option<String> = tx
                 .query_row("SELECT body FROM agent_messages WHERE id = ?1 AND to_session_id = ?2", params![id, to], |r| {
                     r.get(0)
                 })
@@ -211,17 +231,17 @@ impl HearthDb {
             let Some(body) = body else { continue };
             // A digest line is the body's subject: when that is all the body says, the digest showed it whole.
             if full_body || (n > 0 && subject(&body) == body.trim()) {
-                self.conn
-                    .execute(
-                        "INSERT INTO mail_events (message_id, at, kind, detail)
-                         SELECT ?1, ?2, 'opened', ?3
-                         WHERE NOT EXISTS (SELECT 1 FROM mail_events WHERE message_id = ?1 AND kind = 'opened')",
-                        params![id, at, route.map(DeliveryRoute::db_text)],
-                    )
-                    .map_err(|e| format!("note read: {e}"))?;
+                tx.execute(
+                    "INSERT INTO mail_events (message_id, at, kind, detail)
+                     SELECT ?1, ?2, 'opened', ?3
+                     WHERE NOT EXISTS (SELECT 1 FROM mail_events WHERE message_id = ?1 AND kind = 'opened')",
+                    params![id, at, route.map(DeliveryRoute::db_text)],
+                )
+                .map_err(|e| format!("note read: {e}"))?;
             }
         }
-        Ok(changed)
+        tx.commit().map_err(|e| format!("mark read: {e}"))?;
+        Ok(delivered)
     }
 
     /// Notes that these of `to`'s unread messages are held for `reason` (`why`: more detail, when there is any),
@@ -278,20 +298,58 @@ impl HearthDb {
     /// Puts delivered messages back in the inbox and records why (`reason`, as a hold, and `why` in words): what
     /// was to deliver them never ran, so they were neither delivered nor read.
     pub fn return_messages(&self, ids: &[i64], reason: &str, why: Option<&str>, now: DateTime<Utc>) -> Result<(), String> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(|e| format!("return mail: {e}"))?;
         self.mark_messages_unread(ids)?;
         let at = now.to_rfc3339();
         for &id in ids {
-            self.conn
-                .execute("DELETE FROM mail_events WHERE message_id = ?1 AND kind = 'opened'", params![id])
+            tx.execute("DELETE FROM mail_events WHERE message_id = ?1 AND kind = 'opened'", params![id])
                 .map_err(|e| format!("mail event: {e}"))?;
+            tx.execute(
+                "INSERT INTO mail_events (message_id, at, kind, detail, note) VALUES (?1, ?2, 'returned', ?3, ?4)",
+                params![id, at, reason, why],
+            )
+            .map_err(|e| format!("mail event: {e}"))?;
+        }
+        tx.commit().map_err(|e| format!("return mail: {e}"))
+    }
+
+    /// Notes on these messages' records something that held nothing back (`reason`, `why` in words): a woken
+    /// turn that ran to its end beside another process holding the session.
+    pub fn note_mail(&self, ids: &[i64], reason: &str, why: Option<&str>, now: DateTime<Utc>) -> Result<(), String> {
+        let at = now.to_rfc3339();
+        for &id in ids {
             self.conn
                 .execute(
-                    "INSERT INTO mail_events (message_id, at, kind, detail, note) VALUES (?1, ?2, 'returned', ?3, ?4)",
+                    "INSERT INTO mail_events (message_id, at, kind, detail, note) VALUES (?1, ?2, 'noted', ?3, ?4)",
                     params![id, at, reason, why],
                 )
                 .map_err(|e| format!("mail event: {e}"))?;
         }
         Ok(())
+    }
+
+    /// Of these messages, the ones a woken turn delivered and nothing has since: read, and their last delivery
+    /// by the wake route. What an abandoned turn puts back.
+    pub fn delivered_by_wake(&self, ids: &[i64]) -> Result<Vec<i64>, String> {
+        let mut out = Vec::new();
+        for &id in ids {
+            let route: Option<Option<String>> = self
+                .conn
+                .query_row(
+                    "SELECT e.detail FROM mail_events e JOIN agent_messages m ON m.id = e.message_id
+                     WHERE e.message_id = ?1 AND m.read_at IS NOT NULL AND e.kind IN ('delivered', 'returned')
+                     ORDER BY e.id DESC LIMIT 1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("mail events: {e}"))?;
+            if route.flatten().as_deref() == Some(DeliveryRoute::Wake.db_text()) {
+                out.push(id);
+            }
+        }
+        Ok(out)
     }
 
     fn insert_mail_event(&self, id: i64, at: &str, kind: &str, detail: Option<&str>) -> Result<(), String> {
@@ -423,12 +481,8 @@ struct Event {
 /// A message's record from its row and its events (answers are found by the caller).
 fn summarize(m: &AgentMessage, events: &[Event]) -> DeliveryRecord {
     let (mut delivered, mut route, mut read) = (None, None, None);
-    let mut held: Vec<HeldNote> = Vec::new();
-    let mut hold = |reason: &str, at: DateTime<Utc>, why: &Option<String>| {
-        if !held.iter().any(|h| h.reason == reason) {
-            held.push(HeldNote { reason: reason.to_string(), at, why: why.clone() });
-        }
-    };
+    let (mut held, mut notes): (Vec<HeldNote>, Vec<HeldNote>) = (Vec::new(), Vec::new());
+    let note = |reason: &str, at: DateTime<Utc>, why: &Option<String>| HeldNote { reason: reason.to_string(), at, why: why.clone() };
     for e in events {
         match e.kind.as_str() {
             "delivered" if delivered.is_none() => {
@@ -436,11 +490,19 @@ fn summarize(m: &AgentMessage, events: &[Event]) -> DeliveryRecord {
                 route = e.detail.as_deref().and_then(DeliveryRoute::from_db_text);
             }
             "opened" if read.is_none() => read = Some(e.at),
-            "held" => hold(e.detail.as_deref().unwrap_or("?"), e.at, &e.note),
+            // A hold reason is told once however often it was noted...
+            "held" => {
+                let reason = e.detail.as_deref().unwrap_or("?");
+                if !held.iter().any(|h| h.reason == reason) {
+                    held.push(note(reason, e.at, &e.note));
+                }
+            }
+            // ...but each time mail was put back is its own event, never folded into an older hold.
             "returned" => {
                 (delivered, route, read) = (None, None, None);
-                hold(e.detail.as_deref().unwrap_or(HELD_WAKE_FAILED), e.at, &e.note);
+                held.push(note(e.detail.as_deref().unwrap_or(HELD_WAKE_FAILED), e.at, &e.note));
             }
+            "noted" => notes.push(note(e.detail.as_deref().unwrap_or("?"), e.at, &e.note)),
             _ => {}
         }
     }
@@ -471,6 +533,7 @@ fn summarize(m: &AgentMessage, events: &[Event]) -> DeliveryRecord {
         answered_at: None,
         answer_id: None,
         held,
+        notes,
         state,
     }
 }
@@ -495,15 +558,17 @@ pub fn format_record(r: &DeliveryRecord, now: DateTime<Utc>) -> String {
         if tag.is_empty() { String::new() } else { format!(" {tag}") },
         if r.depth > 0 { format!(" d{}", r.depth) } else { String::new() },
     )];
-    let reasons = r
-        .held
-        .iter()
-        .map(|h| match h.why.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
-            Some(why) => format!("{} ({})", held_label(&h.reason), crate::model::truncate_clean(why, 80)),
-            None => held_label(&h.reason),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let told = |notes: &[HeldNote]| {
+        notes
+            .iter()
+            .map(|h| match h.why.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+                Some(why) => format!("{} ({})", held_label(&h.reason), crate::model::truncate_clean(why, 80)),
+                None => held_label(&h.reason),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let reasons = told(&r.held);
     match r.delivered_at {
         Some(d) => {
             parts.push(format!("{} {}", r.route.map_or("delivered", DeliveryRoute::label), after(d)));
@@ -515,6 +580,9 @@ pub fn format_record(r: &DeliveryRecord, now: DateTime<Utc>) -> String {
             }
             if !reasons.is_empty() {
                 parts.push(format!("waited: {reasons}"));
+            }
+            if !r.notes.is_empty() {
+                parts.push(format!("note: {}", told(&r.notes)));
             }
         }
         None if reasons.is_empty() => parts.push(format!("waiting {}", after(now))),

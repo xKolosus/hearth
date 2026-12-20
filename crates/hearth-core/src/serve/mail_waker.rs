@@ -44,8 +44,10 @@ const TAG: &str = "mail-wake";
 pub fn start(paths: HearthPaths, board: Arc<ScanBoard>, lock: Option<Box<dyn LockSource>>) {
     std::thread::spawn(move || {
         let Ok(db) = HearthDb::open(&paths) else { return };
-        // A turn still marked running was started by an earlier serve that never saw it end.
-        let _ = db.abandon_open_auto_turns(Utc::now());
+        // A turn still marked running was started by an earlier serve that never saw it end: its mail goes back.
+        if let Err(e) = db.abandon_open_auto_turns(Utc::now()) {
+            eprintln!("hearth serve: sweeping unfinished woken turns failed ({e}); the first pass tries again");
+        }
         let starter = Box::new(RunnerStarter { paths: paths.clone() });
         // The process list is kept between passes for a while: a PowerShell start each minute is most of the cost.
         let probe = Box::new(KeptLines::new(Box::new(SystemSessionProbe), KEEP_COMMAND_LINES));
@@ -137,6 +139,11 @@ impl MailWaker {
     fn may_look(&mut self, now: DateTime<Utc>) -> Option<(AnvilSettings, LockState)> {
         if self.busy.load(Ordering::SeqCst) {
             return None;
+        }
+        // No turn of ours runs, so a turn still marked running never wrote its end (its thread could not reach the
+        // store): abandon it and put its mail back. Retried every pass until it goes through.
+        if let Err(e) = self.db.abandon_open_auto_turns(now) {
+            eprintln!("hearth serve: sweeping unfinished woken turns failed ({e}); the next pass tries again");
         }
         let settings = AnvilSettings::load(&self.paths);
         if settings.mail_auto == AutoSwitch::Off {
@@ -313,15 +320,25 @@ impl MailWaker {
         };
         // Recorded before anything is sent, so a reply the session sends is already one level deeper.
         let turn_id = self.db.start_auto_turn(&turn, now).ok()?;
-        if self.db.mark_delivered(&session.id, &digest.listed, Some(DeliveryRoute::Wake), false, now).is_err() {
-            let _ = self.db.finish_auto_turn(turn_id, TurnOutcome::Failed, 0, now);
-            return None;
-        }
+        // Only what this wake marks is its to deliver (and to put back): the session's own hook may have shown some,
+        // or all, since the inbox was read. With nothing left, there is no turn to run.
+        let marked = self.db.mark_delivered_ids(&session.id, &digest.listed, Some(DeliveryRoute::Wake), false, now);
+        let message_ids = match marked {
+            Ok(ids) if !ids.is_empty() => ids,
+            Ok(_) => {
+                let _ = self.db.finish_auto_turn(turn_id, TurnOutcome::Abandoned, 0, now);
+                return None;
+            }
+            Err(_) => {
+                let _ = self.db.finish_auto_turn(turn_id, TurnOutcome::Failed, 0, now);
+                return None;
+            }
+        };
         self.held.remove(&session.id);
         // Mail the turn puts back may be held again, and that is noted afresh.
         self.noted.remove(&session.id);
         self.busy.store(true, Ordering::SeqCst);
-        let turn = WokenTurn { turn_id, request, message_ids: digest.listed, transcript: session.source_path.clone() };
+        let turn = WokenTurn { turn_id, request, message_ids, transcript: session.source_path.clone() };
         self.starter.start(turn, Arc::clone(&self.busy));
         Some(turn_id)
     }
@@ -332,9 +349,20 @@ impl MailWaker {
         self.busy.load(Ordering::SeqCst)
     }
 
-    /// Frees the waker as a finished turn would (tests).
+    /// Frees the waker as a turn whose thread never reached the store would: its row still running (tests).
+    #[cfg(test)]
+    pub(crate) fn lose_turn(&self) {
+        self.busy.store(false, Ordering::SeqCst);
+    }
+
+    /// Frees the waker as a finished turn would, its end written first (tests).
     #[cfg(test)]
     pub(crate) fn free(&self) {
+        for t in self.db.recent_auto_turns(100).unwrap_or_default() {
+            if t.outcome == Some(TurnOutcome::Running) {
+                let _ = self.db.finish_auto_turn(t.id, TurnOutcome::Completed, 0, Utc::now());
+            }
+        }
         self.busy.store(false, Ordering::SeqCst);
     }
 }

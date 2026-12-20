@@ -76,15 +76,31 @@ pub fn same_session(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
+/// What a registry entry says of the process that wrote it, for asking whether that process still runs: its pid,
+/// its start (`procStart`, a FILETIME) when the entry has one, and when the entry file was last written (a FILETIME).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryProcess {
+    pub pid: u32,
+    pub proc_start: Option<u64>,
+    pub written: Option<u64>,
+}
+
+impl EntryProcess {
+    /// Only a pid (a file that could not be read, named after its writer).
+    pub fn pid(pid: u32) -> Self {
+        EntryProcess { pid, proc_start: None, written: None }
+    }
+}
+
 /// The sessions whose Claude process runs now, one per session id, sorted by it. Lenient, for views: an entry
 /// that cannot be read, or whose process cannot be asked about, is left out. A guard uses [`read_live`].
 pub fn scan_live(dir: &Path) -> Vec<LiveSession> {
     scan_live_with(dir, process_runs)
 }
 
-/// As [`scan_live`], with `runs(pid, proc_start)` saying whether an entry's process still runs.
-pub fn scan_live_with(dir: &Path, runs: impl Fn(u32, Option<u64>) -> bool) -> Vec<LiveSession> {
-    walk(dir, |pid, started| Some(runs(pid, started)), None).unwrap_or_default()
+/// As [`scan_live`], with `runs` saying whether an entry's process still runs.
+pub fn scan_live_with(dir: &Path, runs: impl Fn(&EntryProcess) -> bool) -> Vec<LiveSession> {
+    walk(dir, |p| Some(runs(p)), None).unwrap_or_default()
 }
 
 /// The sessions whose Claude process runs now, or why that cannot be told: for guards, which must never take a
@@ -96,33 +112,40 @@ pub fn read_live(dir: &Path, target: Option<&str>) -> Result<Vec<LiveSession>, S
     read_live_with(dir, target, process_state)
 }
 
-/// As [`read_live`], with `runs(pid, proc_start)` saying whether an entry's process runs (`None`: cannot tell).
+/// As [`read_live`], with `runs` saying whether an entry's process runs (`None`: cannot tell).
 pub fn read_live_with(
     dir: &Path,
     target: Option<&str>,
-    runs: impl Fn(u32, Option<u64>) -> Option<bool>,
+    runs: impl Fn(&EntryProcess) -> Option<bool>,
 ) -> Result<Vec<LiveSession>, String> {
     walk(dir, runs, Some(target))
 }
 
-/// Every running process holding `session`, by pid (two or more: the session is forked). Lenient.
-pub fn live_pids_of(dir: &Path, session: &str, runs: impl Fn(u32, Option<u64>) -> bool) -> Vec<u32> {
+/// Every process that may hold `session`, by pid: those `holds` says may still run (two or more: the session is
+/// forked). Entries that cannot be read are left out.
+pub fn live_pids_of(dir: &Path, session: &str, holds: impl Fn(&EntryProcess) -> bool) -> Vec<u32> {
     let mut pids: Vec<u32> = entries(dir)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|(_, read)| read.ok().flatten())
-        .filter_map(|v| entry_of(&v))
-        .filter(|(s, started)| same_session(&s.session_id, session) && runs(s.pid, *started))
-        .map(|(s, _)| s.pid)
+        .filter_map(|(v, written)| entry_of(&v).map(|(s, started)| (s, started, written)))
+        .filter(|(s, started, written)| {
+            same_session(&s.session_id, session)
+                && holds(&EntryProcess { pid: s.pid, proc_start: *started, written: *written })
+        })
+        .map(|(s, _, _)| s.pid)
         .collect();
     pids.sort_unstable();
     pids.dedup();
     pids
 }
 
+/// One registry file: its JSON and when it was last written (a FILETIME, when known).
+type Read = Result<Option<(Value, Option<u64>)>, String>;
+
 /// The registry's `.json` files, each read as JSON: `Ok(None)` when it went away (or is not a file), `Err` when it
 /// could not be read or parsed. `Err` overall when the folder cannot be listed; a missing folder lists nothing.
-fn entries(dir: &Path) -> Result<Vec<(PathBuf, Result<Option<Value>, String>)>, String> {
+fn entries(dir: &Path) -> Result<Vec<(PathBuf, Read)>, String> {
     let listing = match std::fs::read_dir(dir) {
         Ok(listing) => listing,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -143,7 +166,7 @@ fn entries(dir: &Path) -> Result<Vec<(PathBuf, Result<Option<Value>, String>)>, 
 /// instead of being skipped, except entries of a session other than `target` (when given).
 fn walk(
     dir: &Path,
-    runs: impl Fn(u32, Option<u64>) -> Option<bool>,
+    runs: impl Fn(&EntryProcess) -> Option<bool>,
     strict: Option<Option<&str>>,
 ) -> Result<Vec<LiveSession>, String> {
     let listed = match entries(dir) {
@@ -156,27 +179,27 @@ fn walk(
         let parsed = match read {
             // Gone since the listing (its process ended).
             Ok(None) => continue,
-            Ok(Some(v)) => match entry_of(&v) {
-                Some(found) => Ok(found),
+            Ok(Some((v, written))) => match entry_of(&v) {
+                Some((session, started)) => Ok((session, started, written)),
                 // Whole JSON that yields no entry: the pid it names, if any, says whether it matters.
                 None => Err((pid_of(&v), "no pid and sessionId in it".to_string())),
             },
             Err(why) => Err((None, why)),
         };
-        let (session, started) = match parsed {
+        let (session, started, written) = match parsed {
             Ok(found) => found,
             Err((named, why)) => {
                 // The file's name is its writer's pid: an entry that cannot be read matters while that pid may run.
                 // A file naming no pid at all, in it or as its name, is not one of the registry's.
                 let named = named.or_else(|| path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse().ok()));
-                let gone = named.is_none_or(|pid| runs(pid, None) == Some(false));
+                let gone = named.is_none_or(|pid| runs(&EntryProcess::pid(pid)) == Some(false));
                 if strict.is_some() && !gone {
                     return Err(format!("unreadable live registry entry {}: {why}", path.display()));
                 }
                 continue;
             }
         };
-        match runs(session.pid, started) {
+        match runs(&EntryProcess { pid: session.pid, proc_start: started, written }) {
             Some(true) => merge(&mut out, session),
             Some(false) => {}
             None => match strict {
@@ -193,8 +216,9 @@ fn walk(
     Ok(out)
 }
 
-/// One registry file as JSON: `Ok(None)` when it is gone or not a file, `Err` when it cannot be read or parsed.
-fn read_json(path: &Path) -> Result<Option<Value>, String> {
+/// One registry file as JSON, with its write time: `Ok(None)` when it is gone or not a file, `Err` when it cannot be
+/// read or parsed.
+fn read_json(path: &Path) -> Read {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -212,7 +236,16 @@ fn read_json(path: &Path) -> Result<Option<Value>, String> {
         Err(e) => return Err(e.to_string()),
     };
     // Half-written JSON is an error: the writer may be mid-save.
-    serde_json::from_str::<Value>(&text).map(Some).map_err(|e| format!("not JSON: {e}"))
+    let v = serde_json::from_str::<Value>(&text).map_err(|e| format!("not JSON: {e}"))?;
+    Ok(Some((v, meta.modified().ok().and_then(filetime_of))))
+}
+
+/// A time as a Windows FILETIME: 100 ns ticks since 1601.
+pub fn filetime_of(t: std::time::SystemTime) -> Option<u64> {
+    /// 1601 to 1970 in 100 ns ticks.
+    const EPOCH_GAP: u64 = 116_444_736_000_000_000;
+    let since = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_nanos() / 100).ok()?.checked_add(EPOCH_GAP)
 }
 
 /// Two processes can hold one session (a resumed one beside the original): busy wins, then the newer status.
@@ -227,22 +260,35 @@ fn merge(out: &mut Vec<LiveSession>, session: LiveSession) {
     }
 }
 
-/// The real check: the pid runs and, when the entry says when its process started, it is that same process. A
-/// process that cannot be asked about reads as gone; guards use [`process_state`].
-pub(crate) fn process_runs(pid: u32, proc_start: Option<u64>) -> bool {
-    process_state(pid, proc_start).unwrap_or(false)
+/// The real check, lenient: [`process_state`] with "cannot tell" read as gone. For views; guards use
+/// [`process_state`].
+pub(crate) fn process_runs(entry: &EntryProcess) -> bool {
+    process_state(entry).unwrap_or(false)
 }
 
-/// As [`process_runs`], saying `None` when the pid cannot be asked about. A start time that cannot be read leaves
-/// the pid's own answer standing: a live process is never taken for a reused pid on a guess.
-pub fn process_state(pid: u32, proc_start: Option<u64>) -> Option<bool> {
-    if !pid_state(pid)? {
+/// Whether the process that wrote an entry still runs: `None` when that cannot be told. A pid that runs is that
+/// process when the entry has no start, when the start cannot be read, or when it matches; one with another start
+/// is a reused pid only when it started after the entry was last written (the writer kept writing while it ran).
+/// Any other mismatch (an entry with no write time, or a process older than its entry with another start: what
+/// Claude means by `procStart` changed) cannot be told, never taken for gone.
+pub fn process_state(entry: &EntryProcess) -> Option<bool> {
+    started_state(entry, pid_state(entry.pid)?, || process_started_filetime(entry.pid))
+}
+
+/// [`process_state`]'s rule, given whether the pid runs and how to read its real start.
+fn started_state(entry: &EntryProcess, pid_runs: bool, real_start: impl FnOnce() -> Option<u64>) -> Option<bool> {
+    if !pid_runs {
         return Some(false);
     }
-    Some(match proc_start {
-        Some(start) => process_started_filetime(pid).is_none_or(|t| t == start),
-        None => true,
-    })
+    let Some(claimed) = entry.proc_start else { return Some(true) };
+    let Some(real) = real_start() else { return Some(true) };
+    if real == claimed {
+        return Some(true);
+    }
+    match entry.written {
+        Some(written) if real > written => Some(false),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -290,9 +336,9 @@ mod tests {
         write("5.json", r#"{"pid":5,"sessionId":"b","status":"idle"}"#);
         write("1.abc.key", r#"{"pid":1,"sessionId":"key"}"#);
         // Pid 3 is gone; pid 4 runs, but it is a later process than the one that wrote its entry.
-        let runs = |pid: u32, started: Option<u64>| match pid {
+        let runs = |p: &EntryProcess| match p.pid {
             3 => false,
-            4 => started == Some(41),
+            4 => p.proc_start == Some(41),
             _ => true,
         };
         let live = scan_live_with(dir.path(), runs);
@@ -304,14 +350,19 @@ mod tests {
     #[test]
     fn this_process_runs_by_its_own_start_and_not_by_another() {
         let me = std::process::id();
-        assert!(process_runs(me, None));
+        let entry = |proc_start: Option<u64>, written: Option<u64>| EntryProcess { pid: me, proc_start, written };
+        assert!(process_runs(&EntryProcess::pid(me)));
         if let Some(start) = process_started_filetime(me) {
-            assert!(process_runs(me, Some(start)));
-            assert!(!process_runs(me, Some(start + 1)), "a reused pid is not the process that wrote the entry");
+            assert!(process_runs(&entry(Some(start), None)));
+            // Started after its entry was last written: a reused pid, not the writer.
+            assert_eq!(process_state(&entry(Some(start + 1), Some(start - 10))), Some(false));
+            // Started before the entry was written, yet the entry names another start: cannot be told.
+            assert_eq!(process_state(&entry(Some(start + 1), Some(start + 10))), None);
+            assert_eq!(process_state(&entry(Some(start + 1), None)), None, "no write time");
         }
-        assert!(!process_runs(0, None));
-        assert_eq!(process_state(me, None), Some(true));
-        assert_eq!(process_state(0, None), Some(false));
+        assert!(!process_runs(&EntryProcess::pid(0)));
+        assert_eq!(process_state(&EntryProcess::pid(me)), Some(true));
+        assert_eq!(process_state(&EntryProcess::pid(0)), Some(false));
     }
 
     #[test]
@@ -323,7 +374,7 @@ mod tests {
         write("12.json", r#"{"pid":12,"sess"#); // half-written
         write("notes.json", "not a registry entry");
         write("13.json", r#"{"peerToken":"x"}"#); // whole JSON, no session
-        let only = |alive: &'static [u32]| move |pid: u32, _: Option<u64>| Some(alive.contains(&pid));
+        let only = |alive: &'static [u32]| move |p: &EntryProcess| Some(alive.contains(&p.pid));
         let live = read_live_with(dir.path(), None, only(&[10])).unwrap();
         assert_eq!(live.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>(), vec!["desk"]);
         assert!(read_live_with(&dir.path().join("missing"), None, only(&[10])).unwrap().is_empty(), "no registry, no one");
@@ -334,13 +385,13 @@ mod tests {
         let err = read_live_with(dir.path(), Some("desk"), only(&[10, 12])).unwrap_err();
         assert!(err.contains("12.json"), "{err}");
         // A process that cannot be asked about is not taken for gone when it may hold the target...
-        let blind = |pid: u32, _: Option<u64>| if pid == 10 { None } else { Some(false) };
+        let blind = |p: &EntryProcess| if p.pid == 10 { None } else { Some(false) };
         assert!(read_live_with(dir.path(), None, blind).unwrap_err().contains("pid 10"));
         assert!(read_live_with(dir.path(), Some(" DESK "), blind).unwrap_err().contains("pid 10"), "ids compare loosely");
         // ...but an entry naming another session does not block this one.
         assert!(read_live_with(dir.path(), Some("other"), blind).unwrap().is_empty());
         // The lenient reader skips all of these.
-        assert_eq!(scan_live_with(dir.path(), |pid, _| pid == 12 || pid == 13).len(), 0);
+        assert_eq!(scan_live_with(dir.path(), |p| p.pid == 12 || p.pid == 13).len(), 0);
         // A registry path that is a file cannot be listed.
         assert!(read_live_with(&dir.path().join("10.json"), None, only(&[10])).is_err());
     }
@@ -353,7 +404,7 @@ mod tests {
         assert_eq!((s.session_id.as_str(), s.pid, s.status, s.status_at, s.cwd, started), ("desk", 4242, LiveStatus::Idle, None, None, Some(77)));
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("4242.json"), changed).unwrap();
-        let live = read_live_with(dir.path(), Some("desk"), |pid, at| Some(pid == 4242 && at == Some(77))).unwrap();
+        let live = read_live_with(dir.path(), Some("desk"), |p| Some(p.pid == 4242 && p.proc_start == Some(77))).unwrap();
         assert_eq!(live.len(), 1);
     }
 
@@ -365,7 +416,31 @@ mod tests {
         write("2.json", r#"{"pid":2,"sessionId":"S"}"#);
         write("3.json", r#"{"pid":3,"sessionId":"s"}"#);
         write("4.json", r#"{"pid":4,"sessionId":"t"}"#);
-        assert_eq!(live_pids_of(dir.path(), "s", |pid, _| pid != 3), vec![1, 2]);
-        assert!(live_pids_of(&dir.path().join("missing"), "s", |_, _| true).is_empty());
+        assert_eq!(live_pids_of(dir.path(), "s", |p| p.pid != 3), vec![1, 2]);
+        assert!(live_pids_of(&dir.path().join("missing"), "s", |_| true).is_empty());
+        // Every entry carries its file's write time, for telling a reused pid.
+        assert!(live_pids_of(dir.path(), "s", |p| p.written.is_some()).len() == 3);
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    #[test]
+    fn a_start_that_does_not_match_is_gone_only_when_the_process_is_newer_than_its_entry() {
+        let e = |proc_start: Option<u64>, written: Option<u64>| EntryProcess { pid: 7, proc_start, written };
+        assert_eq!(started_state(&e(Some(100), Some(500)), false, || Some(100)), Some(false), "not running");
+        assert_eq!(started_state(&e(Some(100), Some(500)), true, || Some(100)), Some(true), "same start");
+        assert_eq!(started_state(&e(None, Some(500)), true, || Some(900)), Some(true), "no claimed start");
+        assert_eq!(started_state(&e(Some(100), Some(500)), true, || None), Some(true), "start unreadable");
+        assert_eq!(started_state(&e(Some(100), Some(500)), true, || Some(900)), Some(false), "reused after the write");
+        assert_eq!(started_state(&e(Some(100), Some(500)), true, || Some(300)), None, "older than its entry");
+        assert_eq!(started_state(&e(Some(100), None), true, || Some(900)), None, "no write time");
+    }
+
+    #[test]
+    fn a_file_time_is_counted_from_1601() {
+        assert_eq!(filetime_of(std::time::UNIX_EPOCH), Some(116_444_736_000_000_000));
     }
 }

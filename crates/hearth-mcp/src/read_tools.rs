@@ -11,11 +11,11 @@ use crate::server::{req_str, tool_result};
 use chrono::{DateTime, Utc};
 use hearth_core::anvil::{keep_limit, DiskLoad, SlotState, Weight};
 use hearth_core::mailbox::{
-    address_book, format_record, framed, parse_since, AgentEntry, DeliveryFilter, SessionProbe, SystemSessionProbe,
+    address_book, format_record, framed, parse_since, AgentEntry, DeliveryFilter, SystemSessionProbe,
 };
 use hearth_core::route::LiveSources;
 use hearth_core::serve::{Client, HoldAge, Request, Response, StatusView};
-use hearth_core::session_guard::{agy_conversations_dir, agy_process_may_hold};
+use hearth_core::session_guard;
 use hearth_core::{
     build_snapshot, detect_overlaps, fmt_duration, format_until, load_fast_snapshot, truncate_clean, AgentMessage, HearthConfig,
     HearthDb, HearthPaths, Ledger, LiveStatus, Provider, SessionRecord, SessionStatus, WorkspaceSnapshot,
@@ -504,20 +504,11 @@ fn mail_log(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, St
 
 // ---- hearth_agents ----
 
-/// The agy sessions agy itself has open, by the sign the resume guard trusts: the conversation's write-ahead log
-/// exists and an agy process may hold it. Process command lines are read once, and only when some log exists.
+/// The agy sessions agy itself has open: an agy process holds the conversation's presence lock (the sign the resume
+/// guard trusts first; see `session_guard::agy_presence_lock`). Asked per conversation of the file, no process list.
 fn agy_open_ids(paths: &HearthPaths, book: &[AgentEntry]) -> HashSet<String> {
-    let dir = agy_conversations_dir(paths);
-    let mut lines: Option<Vec<String>> = None;
-    let mut open = HashSet::new();
-    for e in book.iter().filter(|e| e.live.is_none() && e.provider == Provider::Google) {
-        if dir.join(format!("{}.db-wal", e.id)).is_file()
-            && agy_process_may_hold(&e.id, lines.get_or_insert_with(|| SystemSessionProbe.command_lines().unwrap_or_default()))
-        {
-            open.insert(e.id.clone());
-        }
-    }
-    open
+    let agy = book.iter().filter(|e| e.live.is_none() && e.provider == Provider::Google).map(|e| e.id.as_str());
+    session_guard::agy_open_ids(paths, agy, &SystemSessionProbe)
 }
 
 /// As `hearth agents`: busy or idle from Claude's live registry; `open` when agy has the session open; `closed` when

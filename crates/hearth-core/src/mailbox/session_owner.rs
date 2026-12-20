@@ -3,6 +3,7 @@
 //! transcript written in the last two minutes. `session_guard::open_state` reads them with the others (Hearth's
 //! lock, Claude's live registry, agy's log) for every resume made for mail; `session_probe` reads the machine.
 
+use crate::claude::live::EntryProcess;
 use chrono::{DateTime, Duration, Utc};
 use std::path::Path;
 
@@ -31,16 +32,98 @@ impl Ownership {
     }
 }
 
+/// One running process as the probe saw it: its pid, its program's file name (lower case, e.g. `agy.exe`) and its
+/// command line, `None` when Windows would not give it (another user's or an elevated process, a service).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningProcess {
+    pub pid: u32,
+    pub name: String,
+    pub command_line: Option<String>,
+}
+
+impl RunningProcess {
+    /// A process known by its command line alone (tests, and views that have only lines): its name is the line's
+    /// program's file name.
+    pub fn from_line(pid: u32, line: &str) -> Self {
+        let name = command_args(line).first().map(|p| program_name(p)).unwrap_or_default();
+        RunningProcess { pid, name, command_line: Some(line.to_string()) }
+    }
+
+    /// Whether this is `program` (`agy`, `claude`), with or without `.exe`, case ignored.
+    pub fn is(&self, program: &str) -> bool {
+        let name = self.name.to_ascii_lowercase();
+        name == program || name.strip_suffix(".exe") == Some(program)
+    }
+}
+
+/// A program path's file name, lower case.
+pub fn program_name(program: &str) -> String {
+    Path::new(program).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// A Windows command line split into its arguments: whitespace separates them outside double quotes, the quotes
+/// themselves are dropped and `\"` is a literal quote. Enough to tell a flag from text inside a quoted prompt.
+pub fn command_args(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut cur, mut quoted, mut started) = (String::new(), false, false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+                started = true;
+            }
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if started {
+                    out.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        out.push(cur);
+    }
+    out
+}
+
 /// What the machine says about a session, as the probe read it. Every read can fail, and a guard treats a failed
 /// read as "cannot tell", never as "closed".
 pub trait SessionProbe: Send + Sync {
-    /// The command lines of the running processes; an error when they could not be read.
-    fn command_lines(&self) -> Result<Vec<String>, String>;
+    /// The running processes; an error when they could not be listed.
+    fn processes(&self) -> Result<Vec<RunningProcess>, String>;
+    /// The command lines that could be read, of [`SessionProbe::processes`].
+    fn command_lines(&self) -> Result<Vec<String>, String> {
+        Ok(self.processes()?.into_iter().filter_map(|p| p.command_line).collect())
+    }
     /// When a transcript was last written: `None` if it does not exist, an error if it could not be asked.
     fn written_at(&self, transcript: &Path) -> Result<Option<DateTime<Utc>>, String>;
-    /// Whether process `pid` (started at `proc_start`, a FILETIME, when known) runs; `None` when that cannot be told.
-    fn runs(&self, pid: u32, proc_start: Option<u64>) -> Option<bool> {
-        crate::claude::live::process_state(pid, proc_start)
+    /// Whether the process that wrote a Claude registry entry still runs; `None` when that cannot be told.
+    fn runs(&self, entry: &EntryProcess) -> Option<bool> {
+        crate::claude::live::process_state(entry)
+    }
+    /// The running processes that have `path` open (none when it does not exist); an error when that cannot be
+    /// asked.
+    fn holders(&self, path: &Path) -> Result<Vec<u32>, String> {
+        file_holders(path)
+    }
+}
+
+/// The running processes that have `path` open, none when it does not exist: [`SessionProbe::holders`]'s machine.
+pub fn file_holders(path: &Path) -> Result<Vec<u32>, String> {
+    match std::fs::metadata(path) {
+        Ok(_) => crate::os::file_users(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("stat {}: {e}", path.display())),
     }
 }
 
@@ -70,6 +153,19 @@ mod tests {
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn a_command_line_splits_into_its_arguments_with_quoted_text_kept_whole() {
+        let line = r#""D:\tools\agy\bin\agy.exe" --model m -i "Read the brief -r and say \"hi\"" -r 1234"#;
+        assert_eq!(command_args(line), vec![
+            r"D:\tools\agy\bin\agy.exe", "--model", "m", "-i", r#"Read the brief -r and say "hi""#, "-r", "1234",
+        ]);
+        assert_eq!(command_args(r#"a "" b"#), vec!["a", "", "b"], "an empty quoted argument stays");
+        assert!(command_args("   ").is_empty());
+        let p = RunningProcess::from_line(7, r#""C:\Program Files\Agy\AGY.EXE" -r x"#);
+        assert_eq!((p.pid, p.name.as_str()), (7, "agy.exe"));
+        assert!(p.is("agy") && !p.is("claude"));
     }
 
     #[test]

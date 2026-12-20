@@ -6,12 +6,14 @@
 //!   holds while it runs (the OS frees it with the process, so nothing goes stale); `<id>.pid` beside it names
 //!   the holder for the message only;
 //! - Claude: its live registry (`claude::live`) naming a running process for the session;
-//! - agy: the conversation's SQLite database open (`conversations/<id>.db-wal` exists) while an agy process that
-//!   may hold it runs. A run that was stopped leaves its write-ahead log behind, so the log alone proves nothing.
+//! - agy: a process holding the conversation's presence lock (`presence/<id>.lock`, kept open by the agy that has
+//!   it open; asked of Windows' Restart Manager, never opened or locked here), or an agy whose flags name it
+//!   (`-r <id>`; its prompt is never read for flags). agy's SQLite store keeps no write-ahead log to go by.
 //!
-//! A resume made for mail ([`Check::Mail`]: serve's waker deciding, then the woken turn's own claim) also reads two
-//! signs a person's resume does not: a process naming the session on its command line, and a transcript written in
-//! the last two minutes. A Claude desktop app session keeps no id on its command line unless it was resumed, so for
+//! A resume made for mail ([`Check::Mail`]: serve's waker deciding, then the woken turn's own claim) also reads
+//! signs a person's resume does not: an interactive agy naming no conversation, a process naming the session on its
+//! command line, a process of the session's agent whose command line cannot be read (unknown), and a transcript
+//! written in the last two minutes. A Claude desktop app session keeps no id on its command line unless it was resumed, so for
 //! it the registry is the sign that counts; the other two catch what the registry may miss.
 //!
 //! Anything that cannot be checked counts as held ([`Openness::Unknown`]). A refused send can still reach the
@@ -19,10 +21,11 @@
 //! its turn's end.
 
 use crate::claude::live::{read_live_with, same_session, LiveSession};
+use std::collections::HashSet;
 use crate::db::HearthDb;
 use crate::mailbox::{
-    ownership, HoldReason, NewMessage, OncePerPass, OpenBecause, Ownership, SessionProbe, SystemSessionProbe,
-    MAX_BODY_CHARS,
+    command_args, ownership, program_name, HoldReason, NewMessage, OncePerPass, OpenBecause, Ownership, RunningProcess,
+    SessionProbe, SystemSessionProbe, MAX_BODY_CHARS,
 };
 use crate::model::Provider;
 use crate::os::process_started_filetime;
@@ -48,8 +51,8 @@ const UNCHECKED: &str = " could not be checked for another process ";
 pub enum Holder {
     /// A Claude Code process, as its live registry says.
     Claude { pid: u32 },
-    /// An agy process has the conversation open; agy does not say which.
-    Agy,
+    /// An agy process has the conversation open: its pid when agy's presence lock names it.
+    Agy { pid: Option<u32> },
     /// A Hearth run (desktop, serve or CLI) holds the session's lock; its pid when its stamp could be read.
     Hearth { pid: Option<u32> },
     /// A running process names the session on its command line (a mail check only).
@@ -96,7 +99,8 @@ impl Busy {
         let who = match &self.holder {
             Holder::Claude { pid } | Holder::Hearth { pid: Some(pid) } => format!("pid {pid}"),
             Holder::Hearth { pid: None } => "another Hearth run".to_string(),
-            Holder::Agy => "agy".to_string(),
+            Holder::Agy { pid: Some(pid) } => format!("agy, pid {pid}"),
+            Holder::Agy { pid: None } => "agy".to_string(),
             Holder::CommandLine => "a process naming it".to_string(),
             Holder::FreshTranscript => "its transcript was written in the last 2 minutes".to_string(),
             Holder::Unchecked(why) => return format!("{name}{UNCHECKED}({why}); {fate}"),
@@ -206,41 +210,66 @@ pub fn claude_holder<'a>(live: &'a [LiveSession], session_id: &str) -> Option<&'
     live.iter().find(|s| same_session(&s.session_id, session_id))
 }
 
-/// A command line's program file name, lower case, and the rest of the line.
-fn program_and_rest(line: &str) -> (Option<String>, &str) {
-    let line = line.trim();
-    let (program, rest) = match line.strip_prefix('"') {
-        Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
-        None => line.split_once(char::is_whitespace).unwrap_or((line, "")),
-    };
-    (Path::new(program).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()), rest)
+/// agy flags whose next argument is a prompt: text, never read as flags.
+const AGY_PROMPT_FLAGS: [&str; 5] = ["-p", "--prompt", "--print", "-i", "--prompt-interactive"];
+/// Of those, the ones that run one prompt and end: a new conversation, never one a person is in.
+const AGY_PRINT_FLAGS: [&str; 3] = ["-p", "--prompt", "--print"];
+
+/// What an agy command line says, its prompts left out: the arguments after the program (each prompt flag kept,
+/// its text dropped). `None` for any other program.
+fn agy_args(line: &str) -> Option<Vec<String>> {
+    let args = command_args(line);
+    let (program, rest) = args.split_first()?;
+    if !matches!(program_name(program).as_str(), "agy" | "agy.exe") {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut prompt_next = false;
+    for arg in rest {
+        if std::mem::take(&mut prompt_next) {
+            continue;
+        }
+        if AGY_PROMPT_FLAGS.contains(&arg.as_str()) {
+            prompt_next = true;
+            out.push(arg.clone());
+            continue;
+        }
+        // `--prompt=<text>`: the flag stays, its text goes.
+        if let Some(flag) = AGY_PROMPT_FLAGS.iter().find(|f| f.starts_with("--") && arg.starts_with(&format!("{f}="))) {
+            out.push((*flag).to_string());
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    Some(out)
 }
 
-/// Whether some command line runs `claude` (Claude Code; the desktop app's own `Claude.exe` too, which is harmless:
-/// it only makes a missing registry count as unknown).
-fn claude_runs(command_lines: &[String]) -> bool {
-    command_lines.iter().any(|l| matches!(program_and_rest(l).0.as_deref(), Some("claude" | "claude.exe")))
+fn resumes(args: &[String]) -> bool {
+    args.iter().any(|t| t == "-r" || t == "--resume" || t.starts_with("--resume="))
 }
 
-/// Whether some running agy names no conversation: an interactive `agy`, which keeps its conversation's id to
-/// itself, so it may hold any of them.
-fn bare_agy_runs(command_lines: &[String]) -> bool {
-    command_lines.iter().any(|line| {
-        let (name, rest) = program_and_rest(line);
-        matches!(name.as_deref(), Some("agy" | "agy.exe"))
-            && !rest.split_whitespace().any(|t| t == "-r" || t == "--resume" || t.starts_with("--resume="))
+/// Whether some running agy names `session_id` outside its prompt (`-r <id>`, `--resume=<id>`, any other flag).
+pub fn agy_names(session_id: &str, command_lines: &[String]) -> bool {
+    let id = session_id.trim().to_ascii_lowercase();
+    id.len() >= MIN_ID_LEN
+        && command_lines
+            .iter()
+            .filter_map(|l| agy_args(l))
+            .any(|args| args.iter().any(|a| a.to_ascii_lowercase().contains(&id)))
+}
+
+/// Whether some interactive agy runs that names no conversation: it keeps the one it has open to itself (until its
+/// presence lock says), so for mail it may hold any. A one-prompt run (`-p`) starts a new conversation.
+pub fn bare_agy_runs(command_lines: &[String]) -> bool {
+    command_lines.iter().filter_map(|l| agy_args(l)).any(|args| {
+        !resumes(&args) && !args.iter().any(|a| AGY_PRINT_FLAGS.contains(&a.as_str()))
     })
 }
 
-/// Whether some running agy process may hold `session_id`: one naming it on its command line, or one naming no
-/// session at all (an interactive `agy` keeps its conversation's id to itself).
-pub fn agy_process_may_hold(session_id: &str, command_lines: &[String]) -> bool {
-    let id = session_id.trim();
-    let named = |rest: &str| id.len() >= MIN_ID_LEN && rest.to_ascii_lowercase().contains(&id.to_ascii_lowercase());
-    command_lines.iter().any(|line| {
-        let (name, rest) = program_and_rest(line);
-        matches!(name.as_deref(), Some("agy" | "agy.exe")) && named(rest)
-    }) || bare_agy_runs(command_lines)
+/// The first process of `program` (`agy`, `claude`) whose command line Windows would not give: it could hold any
+/// session of its provider, and nothing says which.
+fn unreadable(processes: &[RunningProcess], program: &str) -> Option<u32> {
+    processes.iter().find(|p| p.is(program) && p.command_line.is_none()).map(|p| p.pid)
 }
 
 /// agy's conversations folder, beside its brain folder.
@@ -248,9 +277,31 @@ pub fn agy_conversations_dir(paths: &HearthPaths) -> PathBuf {
     paths.agy_brain_dir.with_file_name("conversations")
 }
 
+/// agy's presence lock for a conversation: `presence/<id>.lock` beside its brain folder. The file stays once made;
+/// an agy process keeps it open while it has the conversation open (seen 20 Dec: the interactive agy with
+/// conversation a3ea2d32 open held its lock, and no other of the 66 was held). It is the one sign agy gives; its
+/// SQLite store keeps no `-wal` (182 conversations, none with one).
+pub fn agy_presence_lock(paths: &HearthPaths, session_id: &str) -> PathBuf {
+    paths.agy_brain_dir.with_file_name("presence").join(format!("{}.lock", session_id.trim()))
+}
+
+/// The processes holding agy's presence lock for `session_id`; an error when that cannot be asked.
+fn agy_presence(paths: &HearthPaths, session_id: &str, probe: &dyn SessionProbe) -> Result<Vec<u32>, String> {
+    probe.holders(&agy_presence_lock(paths, session_id))
+}
+
+/// The agy conversations among `ids` that agy has open, by its presence lock. Lenient, for views: a lock that
+/// cannot be asked about is not shown as open.
+pub fn agy_open_ids<'a>(paths: &HearthPaths, ids: impl IntoIterator<Item = &'a str>, probe: &dyn SessionProbe) -> HashSet<String> {
+    ids.into_iter()
+        .filter(|id| agy_presence(paths, id, probe).is_ok_and(|pids| !pids.is_empty()))
+        .map(str::to_string)
+        .collect()
+}
+
 /// The provider's own sign that another process has `session_id` open; an error when that sign cannot be read. A
 /// mail check is stricter: a missing Claude registry while a `claude` runs cannot be read as "nobody", and an
-/// interactive agy may hold any conversation, its log written yet or not.
+/// interactive agy that names no conversation may hold any.
 fn held_outside(
     paths: &HearthPaths,
     provider: Provider,
@@ -262,23 +313,31 @@ fn held_outside(
     match provider {
         Provider::Anthropic => {
             let dir = paths.claude_sessions_dir();
-            if mail && !exists(&dir)? && claude_runs(&probe.command_lines()?) {
+            if mail && !exists(&dir)? && probe.processes()?.iter().any(|p| p.is("claude")) {
                 return Err(format!("no Claude live registry at {} while a claude process runs", dir.display()));
             }
-            let live = read_live_with(&dir, Some(session_id), |pid, started| probe.runs(pid, started))?;
+            let live = read_live_with(&dir, Some(session_id), |entry| probe.runs(entry))?;
             Ok(claude_holder(&live, session_id).map(|s| Busy {
                 name: s.name.clone().unwrap_or_else(|| short(session_id)),
                 holder: Holder::Claude { pid: s.pid },
             }))
         }
         Provider::Google => {
-            let wal = agy_conversations_dir(paths).join(format!("{session_id}.db-wal"));
-            let held = if exists(&wal)? {
-                agy_process_may_hold(session_id, &probe.command_lines()?)
-            } else {
-                mail && bare_agy_runs(&probe.command_lines()?)
-            };
-            Ok(held.then(|| Busy { name: short(session_id), holder: Holder::Agy }))
+            let agy = |pid| Ok(Some(Busy { name: short(session_id), holder: Holder::Agy { pid } }));
+            // agy's own sign first: a file's holders, no process list.
+            if let Some(&pid) = agy_presence(paths, session_id, probe)?.first() {
+                return agy(Some(pid));
+            }
+            // A process resuming it by name, before it has taken the lock (a person's send must not fork it).
+            let lines = probe.command_lines()?;
+            if agy_names(session_id, &lines) {
+                return agy(None);
+            }
+            // For mail, an interactive agy naming nothing is given the benefit of the doubt it may need.
+            if mail && bare_agy_runs(&lines) {
+                return agy(None);
+            }
+            Ok(None)
         }
         // Hearth runs these itself: its own lock is the whole story.
         Provider::OpenCode | Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => Ok(None),
@@ -297,7 +356,8 @@ fn exists(path: &Path) -> Result<bool, String> {
 /// Which signs a check reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check<'a> {
-    /// Before any resume: Hearth's lock and the provider's own sign (Claude's registry, agy's log).
+    /// Before any resume: Hearth's lock and the provider's own sign (Claude's registry; agy's presence lock or an
+    /// agy process naming the conversation).
     Resume,
     /// Before a resume made for mail: those, then a process naming the session on its command line, then its
     /// transcript (when known) written in the last two minutes.
@@ -346,10 +406,28 @@ fn outside(
     if ownership(session_id, &[], written, now) == Ownership::Open(OpenBecause::FreshTranscript) {
         return busy(Holder::FreshTranscript);
     }
-    let lines = match probe.command_lines() {
-        Ok(lines) => lines,
+    let processes = match probe.processes() {
+        Ok(all) => all,
         Err(why) => return Openness::Unknown(why),
     };
+    // A process of the session's own agent whose command line cannot be read could be holding it.
+    let program = match provider {
+        Provider::Anthropic => Some("claude"),
+        Provider::Google => Some("agy"),
+        _ => None,
+    };
+    if let Some(pid) = program.and_then(|p| unreadable(&processes, p)) {
+        return Openness::Unknown(format!(
+            "the command line of {} process {pid} cannot be read",
+            program.unwrap_or_default()
+        ));
+    }
+    // agy's own command lines were read for its flags above; their prompts may name any session.
+    let lines: Vec<String> = processes
+        .into_iter()
+        .filter(|p| !(provider == Provider::Google && p.is("agy")))
+        .filter_map(|p| p.command_line)
+        .collect();
     match ownership(session_id, &lines, None, now) {
         Ownership::Open(_) => busy(Holder::CommandLine),
         Ownership::Free => Openness::Closed,
@@ -441,6 +519,7 @@ fn short(session_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude::live::EntryProcess;
     use std::sync::{Arc, Barrier};
 
     const ID: &str = "5747cee4-ef4c-4285-b84d-27dcefa0b650";
@@ -462,29 +541,50 @@ mod tests {
     }
 
     /// The machine as a test sets it: which pids run (`None`: cannot tell), the command lines (or why they could
-    /// not be read) and a transcript's write time.
+    /// not be read), processes whose command line Windows would not give, a transcript's write time, and who holds
+    /// any file (`None`: ask the real machine).
     struct Fake {
         runs: fn(u32) -> Option<bool>,
         lines: Result<Vec<String>, String>,
+        hidden: Vec<RunningProcess>,
         written: Result<Option<DateTime<Utc>>, String>,
+        holders: Option<Result<Vec<u32>, String>>,
     }
 
     impl SessionProbe for Fake {
-        fn command_lines(&self) -> Result<Vec<String>, String> {
-            self.lines.clone()
+        fn processes(&self) -> Result<Vec<RunningProcess>, String> {
+            let lines = self.lines.clone()?;
+            let shown = lines.iter().enumerate().map(|(i, l)| RunningProcess::from_line(1000 + i as u32, l));
+            Ok(shown.chain(self.hidden.iter().cloned()).collect())
         }
         fn written_at(&self, _: &Path) -> Result<Option<DateTime<Utc>>, String> {
             self.written.clone()
         }
-        /// A running pid is the registry's process only when the entry's start is [`STARTED`] (or unrecorded):
-        /// any other start is a reused pid's.
-        fn runs(&self, pid: u32, proc_start: Option<u64>) -> Option<bool> {
-            (self.runs)(pid).map(|runs| runs && proc_start.is_none_or(|s| s == STARTED))
+        /// A running pid is the registry's process only when the entry's start is [`STARTED`] (or unrecorded); one
+        /// with another start is a reused pid's when it started after the entry was written, else cannot be told.
+        fn runs(&self, entry: &EntryProcess) -> Option<bool> {
+            if !(self.runs)(entry.pid)? {
+                return Some(false);
+            }
+            match entry.proc_start {
+                None => Some(true),
+                Some(s) if s == STARTED => Some(true),
+                Some(_) => entry.written.is_some_and(|w| STARTED > w).then_some(false),
+            }
+        }
+        fn holders(&self, path: &Path) -> Result<Vec<u32>, String> {
+            self.holders.clone().unwrap_or_else(|| crate::mailbox::file_holders(path))
         }
     }
 
     fn fake(runs: fn(u32) -> Option<bool>, lines: &[&str]) -> Fake {
-        Fake { runs, lines: Ok(lines.iter().map(|l| l.to_string()).collect()), written: Ok(None) }
+        Fake {
+            runs,
+            lines: Ok(lines.iter().map(|l| l.to_string()).collect()),
+            hidden: Vec::new(),
+            written: Ok(None),
+            holders: Some(Ok(Vec::new())),
+        }
     }
 
     fn claim_on(p: &HearthPaths, provider: Provider, runs: fn(u32) -> Option<bool>, lines: &[&str]) -> Result<SessionLock, Busy> {
@@ -604,42 +704,69 @@ mod tests {
     }
 
     #[test]
-    fn an_agy_conversation_is_open_only_while_an_agy_process_may_hold_it() {
+    fn an_agy_conversation_is_open_while_an_agy_process_holds_its_presence_lock_or_names_it() {
         let tmp = tempfile::tempdir().unwrap();
         let p = paths(tmp.path());
-        let conv = agy_conversations_dir(&p);
-        assert_eq!(conv, tmp.path().join("agy").join("conversations"));
-        std::fs::create_dir_all(&conv).unwrap();
-        std::fs::write(conv.join(format!("{ID}.db")), b"").unwrap();
-        let bare_agy = r"C:\Users\c\.local\bin\agy.exe";
-        assert!(claim_on(&p, Provider::Google, all_run, &[bare_agy]).is_ok(), "closed: no write-ahead log");
-        // For mail an interactive agy may hold it all the same: its log may not be written yet.
-        let mail = Check::Mail { transcript: None };
-        let state = open_state(&p, Provider::Google, ID, &mail, &fake(all_run, &[bare_agy]), Utc::now());
-        assert!(matches!(state, Openness::Open(Busy { holder: Holder::Agy, .. })), "{state:?}");
-        let state = open_state(&p, Provider::Google, ID, &mail, &fake(all_run, &[]), Utc::now());
-        assert_eq!(state, Openness::Closed);
-        std::fs::write(conv.join(format!("{ID}.db-wal")), b"").unwrap();
-        // A stopped run's leftover log, with no agy running: free.
-        assert!(claim_on(&p, Provider::Google, all_run, &[]).is_ok());
-        // An interactive agy names no conversation, so it may hold this one.
-        let busy = claim_on(&p, Provider::Google, all_run, &[bare_agy]).unwrap_err();
-        assert_eq!(busy.message(true), "5747cee4 is open in another process (agy); message queued in its inbox");
-        // With the log there, process command lines that cannot be read leave the conversation unchecked.
+        assert_eq!(agy_conversations_dir(&p), tmp.path().join("agy").join("conversations"));
+        let lock = agy_presence_lock(&p, ID);
+        assert_eq!(lock, tmp.path().join("agy").join("presence").join(format!("{ID}.lock")));
+        let resume = |probe: &Fake| claim_checked(&p, Provider::Google, ID, &Check::Resume, probe, Utc::now());
+        let mail = |probe: &Fake| open_state(&p, Provider::Google, ID, &Check::Mail { transcript: None }, probe, Utc::now());
+
+        // The presence lock, held: open for a person's send and for mail, by that pid.
+        let held = Fake { holders: Some(Ok(vec![777])), ..fake(all_run, &[]) };
+        let busy = resume(&held).unwrap_err();
+        assert_eq!(busy.message(true), "5747cee4 is open in another process (agy, pid 777); message queued in its inbox");
+        assert!(matches!(mail(&held), Openness::Open(Busy { holder: Holder::Agy { pid: Some(777) }, .. })));
+        // The real machine: a process holding the lock file open (this test) is found.
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        std::fs::write(&lock, b"").unwrap();
+        let machine = Fake { holders: None, ..fake(all_run, &[]) };
+        assert!(resume(&machine).is_ok(), "the lock file left behind, held by no one");
+        let open = std::fs::File::open(&lock).unwrap();
+        assert_eq!(resume(&machine).unwrap_err().holder, Holder::Agy { pid: Some(std::process::id()) });
+        drop(open);
+
+        // `agy -r <id>` before it takes the lock: a person's send must not fork it.
+        let named = format!(r#""D:\tools\agy\bin\agy.exe" -r {ID}"#);
+        assert_eq!(resume(&fake(all_run, &[&named])).unwrap_err().holder, Holder::Agy { pid: None });
+        // An interactive agy naming nothing: it holds this conversation only if its lock says so. Mail waits for it.
+        let bare = r#""D:\tools\agy\bin\agy.exe" --model m -i "Read the brief -r and go""#;
+        assert!(resume(&fake(all_run, &[bare])).is_ok(), "a person's send goes ahead: the lock is agy's own sign");
+        assert!(matches!(mail(&fake(all_run, &[bare])), Openness::Open(Busy { holder: Holder::Agy { pid: None }, .. })));
+        assert_eq!(mail(&fake(all_run, &[])), Openness::Closed);
+        // A one-prompt run whose prompt names the conversation and `-r` neither holds it nor waits mail.
+        let print = format!(r#"agy.exe -p "answer {ID} with -r" --model m"#);
+        assert_eq!(mail(&fake(all_run, &[print.as_str()])), Openness::Closed);
+
+        // What cannot be read leaves it unchecked.
+        let no_lock = Fake { holders: Some(Err("restart manager: error 5".into())), ..fake(all_run, &[]) };
+        assert!(matches!(resume(&no_lock).unwrap_err().holder, Holder::Unchecked(_)));
         let blind = Fake { lines: Err("no CIM".into()), ..fake(all_run, &[]) };
-        let busy = claim_checked(&p, Provider::Google, ID, &Check::Resume, &blind, Utc::now()).unwrap_err();
-        assert_eq!(busy.holder, Holder::Unchecked("no CIM".into()));
+        assert_eq!(resume(&blind).unwrap_err().holder, Holder::Unchecked("no CIM".into()));
+        // An agy whose command line Windows will not give (agy's daemon, which serves remote-control clients
+        // conversations): mail cannot tell, a person's send goes by the lock.
+        let daemon = RunningProcess { pid: 8940, name: "agy.exe".into(), command_line: None };
+        let hidden = Fake { hidden: vec![daemon], ..fake(all_run, &[]) };
+        assert!(matches!(mail(&hidden), Openness::Unknown(why) if why.contains("agy process 8940")));
+        assert!(resume(&hidden).is_ok());
     }
 
     #[test]
-    fn agy_command_lines_are_read_for_the_session_they_may_hold() {
+    fn agy_command_lines_are_read_for_their_flags_never_their_prompts() {
         let lines = |ls: &[&str]| ls.iter().map(|l| l.to_string()).collect::<Vec<_>>();
-        assert!(agy_process_may_hold(ID, &lines(&[&format!(r#""C:\Program Files\agy\agy.exe" -p hi -r {ID}"#)])));
-        assert!(agy_process_may_hold(ID, &lines(&["agy"])), "interactive, conversation unknown");
-        assert!(!agy_process_may_hold(ID, &lines(&[r#""C:\Program Files\agy\agy.exe" -p hi -r 11111111-2222"#])));
-        assert!(!agy_process_may_hold(ID, &lines(&[&format!(r"C:\bin\claude.exe --resume {ID}")])), "not agy");
-        assert!(!agy_process_may_hold(ID, &lines(&["notagy.exe", "agyx.exe"])));
-        assert!(!agy_process_may_hold(ID, &[]));
+        assert!(agy_names(ID, &lines(&[&format!(r#""C:\Program Files\agy\agy.exe" -p hi -r {ID}"#)])));
+        assert!(agy_names(ID, &lines(&[&format!("agy --resume={}", ID.to_ascii_uppercase())])), "case ignored");
+        assert!(!agy_names(ID, &lines(&[&format!(r#"agy -i "look at {ID}""#)])), "in the prompt only");
+        assert!(!agy_names(ID, &lines(&[&format!(r"C:\bin\claude.exe --resume {ID}")])), "not agy");
+        assert!(!agy_names("short", &lines(&["agy -r short"])), "too short to match safely");
+        assert!(bare_agy_runs(&lines(&["agy"])), "interactive, conversation unknown");
+        assert!(bare_agy_runs(&lines(&[r#"agy.exe -i "then -r it""#])), "a -r inside the prompt is text");
+        assert!(bare_agy_runs(&lines(&[r#"agy.exe --prompt-interactive="go -r""#])));
+        assert!(!bare_agy_runs(&lines(&[r#"agy.exe -r 11111111-2222 -i "go""#])));
+        assert!(!bare_agy_runs(&lines(&[r#"agy.exe -p "hi""#])), "one prompt: a new conversation");
+        assert!(!bare_agy_runs(&lines(&["notagy.exe", "agyx.exe"])));
+        assert!(!bare_agy_runs(&[]));
     }
 
     /// A Claude desktop app (Code tab) session's registry entry, as Claude Code 2.1.345 writes it (values neutral):
@@ -694,8 +821,14 @@ mod tests {
         let q = paths(reused.path());
         std::fs::create_dir_all(q.claude_sessions_dir()).unwrap();
         let entry = format!(r#"{{"pid":4242,"sessionId":"{ID}","procStart":"{}"}}"#, STARTED + 1);
-        std::fs::write(q.claude_sessions_dir().join("4242.json"), entry).unwrap();
+        let file = q.claude_sessions_dir().join("4242.json");
+        std::fs::write(&file, entry).unwrap();
         let alive = Fake { written: old.clone(), ..fake(all_run, &DESKTOP_LINES) };
+        // Written just now, by a process the pid's (older) start cannot be: what procStart means is in doubt.
+        assert!(matches!(mail_state(&q, &alive), Openness::Unknown(why) if why.contains("pid 4242")));
+        // Written before the running process started: the pid was reused since.
+        let before = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(before).unwrap();
         assert_eq!(mail_state(&q, &alive), Openness::Closed);
 
         let fresh = Fake { written: Ok(Some(Utc::now() - chrono::Duration::seconds(30))), ..fake(|_| Some(false), &[]) };

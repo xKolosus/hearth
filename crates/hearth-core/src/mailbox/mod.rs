@@ -36,7 +36,7 @@ pub use address_book::{address_book, is_session_id, resolve, unknown_name, Agent
 pub use auto_turns::{AutoTurn, NewAutoTurn, TurnOutcome, OPEN_TURN_SECS};
 pub use delivery_log::{
     format_record, held_label, parse_since, DeliveryFilter, DeliveryRecord, DeliveryRoute, DeliveryState, HeldNote,
-    HELD_NO_SESSION, HELD_SUBAGENT, HELD_WAKE_FAILED,
+    HELD_NO_SESSION, HELD_SUBAGENT, HELD_WAKE_FAILED, NOTED_FORKED,
 };
 pub use delivery_policy::{
     decide, AutoSwitch, Decision, DeliveryInputs, DeliveryLimits, HoldReason, QuotaView, TurnMode,
@@ -48,7 +48,9 @@ pub use message::{AgentMessage, MailError, NewMessage, MAX_BODY_CHARS};
 pub use needs_action::NeedsAction;
 pub use quota_view::quota_view;
 pub use sender_registry::{RegisterError, SenderRegistry, SessionKey};
-pub use session_owner::{ownership, OpenBecause, Ownership, SessionProbe, FRESH_TRANSCRIPT_SECS};
+pub use session_owner::{
+    command_args, file_holders, ownership, program_name, OpenBecause, Ownership, RunningProcess, SessionProbe, FRESH_TRANSCRIPT_SECS,
+};
 pub use session_probe::{KeptLines, OncePerPass, SystemSessionProbe};
 pub use wake_prompt::wake_prompt;
 

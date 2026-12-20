@@ -9,8 +9,8 @@ use hearth_core::mailbox::{
     DeliveryRecord, TurnOutcome,
 };
 use hearth_core::serve::AnvilSettings;
-use hearth_core::mailbox::{SessionProbe, SystemSessionProbe};
-use hearth_core::session_guard::{agy_conversations_dir, agy_process_may_hold};
+use hearth_core::mailbox::SystemSessionProbe;
+use hearth_core::session_guard;
 use hearth_core::{fmt_duration, fmt_tokens, load_fast_snapshot, HearthDb, HearthPaths, LiveStatus, Provider};
 use std::collections::HashSet;
 use std::io::Write;
@@ -157,21 +157,11 @@ pub fn cmd_agents(paths: &HearthPaths, json: bool, out: &mut impl Write) -> Resu
     write!(out, "{}", format_agents(&book, &open, now)).map_err(|e| e.to_string())
 }
 
-/// The agy sessions agy itself has open. agy keeps no live registry like Claude's, so the same sign the resume guard
-/// trusts is used: the conversation's write-ahead log exists and an agy process may hold it. Process command lines
-/// are read once, and only when some log exists.
+/// The agy sessions agy itself has open: an agy process holds the conversation's presence lock (the sign the resume
+/// guard trusts first; see `session_guard::agy_presence_lock`). Asked per conversation of the file, no process list.
 fn agy_open_ids(paths: &HearthPaths, book: &[AgentEntry]) -> HashSet<String> {
-    let dir = agy_conversations_dir(paths);
-    let mut lines: Option<Vec<String>> = None;
-    let mut open = HashSet::new();
-    for e in book.iter().filter(|e| e.live.is_none() && e.provider == Provider::Google) {
-        if dir.join(format!("{}.db-wal", e.id)).is_file()
-            && agy_process_may_hold(&e.id, lines.get_or_insert_with(|| SystemSessionProbe.command_lines().unwrap_or_default()))
-        {
-            open.insert(e.id.clone());
-        }
-    }
-    open
+    let agy = book.iter().filter(|e| e.live.is_none() && e.provider == Provider::Google).map(|e| e.id.as_str());
+    session_guard::agy_open_ids(paths, agy, &SystemSessionProbe)
 }
 
 /// One line per session. STATE: busy or idle from Claude's live registry; `open` when agy has the session open (agy
@@ -391,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn agy_open_ids_needs_the_conversation_log() {
+    fn agy_open_ids_go_by_the_presence_lock_agy_holds() {
         let dir = TempDir::new().unwrap();
         let paths = temp_paths(&dir);
         let e = AgentEntry {
@@ -403,7 +393,15 @@ mod tests {
             updated_at: Some(t0()),
             live: None,
         };
-        // No write-ahead log: not open, and no process scan needed to say so.
+        // No presence lock, or one no process holds: not open.
         assert!(agy_open_ids(&paths, std::slice::from_ref(&e)).is_empty());
+        let lock = hearth_core::session_guard::agy_presence_lock(&paths, &e.id);
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        std::fs::write(&lock, b"").unwrap();
+        assert!(agy_open_ids(&paths, std::slice::from_ref(&e)).is_empty());
+        // Held open, as agy holds the conversation it has open.
+        let held = std::fs::File::open(&lock).unwrap();
+        assert_eq!(agy_open_ids(&paths, std::slice::from_ref(&e)), HashSet::from([e.id.clone()]));
+        drop(held);
     }
 }

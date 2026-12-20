@@ -191,14 +191,36 @@ impl HearthDb {
         Ok(depth.map(|d| u32::try_from(d.max(0)).unwrap_or(u32::MAX)))
     }
 
-    /// Marks turns still "running" from an earlier serve as abandoned; returns how many.
+    /// Marks turns still "running" that nothing runs any more (an earlier serve's, or one whose end could not be
+    /// written) as abandoned, and puts their mail back in the inbox: whether the turn ever showed it cannot be told,
+    /// and mail twice beats mail lost. Only mail whose last delivery was that wake goes back. Returns how many turns.
+    /// The mail goes back before the turn is marked: a sweep cut short is safe to run again (mail already back is
+    /// unread, so it is not returned twice).
     pub fn abandon_open_auto_turns(&self, now: DateTime<Utc>) -> Result<usize, String> {
-        self.conn
-            .execute(
-                "UPDATE auto_turns SET outcome = 'abandoned', ended_at = ?1 WHERE outcome = 'running'",
-                params![now.to_rfc3339()],
-            )
-            .map_err(|e| format!("abandon auto turns: {e}"))
+        let open: Vec<(i64, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, message_ids FROM auto_turns WHERE outcome = 'running'")
+                .map_err(|e| format!("abandon auto turns: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| format!("abandon auto turns: {e}"))?;
+            rows.collect::<Result<_, _>>().map_err(|e| format!("abandon auto turns: {e}"))?
+        };
+        for (id, ids) in &open {
+            let ids: Vec<i64> = serde_json::from_str(ids).unwrap_or_default();
+            let back = self.delivered_by_wake(&ids)?;
+            if !back.is_empty() {
+                self.return_messages(&back, super::HELD_WAKE_FAILED, Some("its woken turn never finished"), now)?;
+            }
+            self.conn
+                .execute(
+                    "UPDATE auto_turns SET outcome = 'abandoned', ended_at = ?1 WHERE id = ?2 AND outcome = 'running'",
+                    params![now.to_rfc3339(), id],
+                )
+                .map_err(|e| format!("abandon auto turns: {e}"))?;
+        }
+        Ok(open.len())
     }
 
     /// The newest turns and holds first, at most `limit`.

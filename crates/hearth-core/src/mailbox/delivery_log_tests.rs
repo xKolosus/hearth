@@ -291,3 +291,63 @@ fn a_read_only_viewer_of_a_v7_database_sees_its_mail_without_records() {
     db.conn.execute("DROP TABLE mail_events", []).unwrap();
     assert_eq!(record(&db, id).state, DeliveryState::Waiting);
 }
+
+#[test]
+fn each_return_is_its_own_event_never_folded_into_an_older_hold() {
+    let dir = TempDir::new().unwrap();
+    let db = open(&dir);
+    let id = db.send_agent_message(note("lead", "kid", LONG), t(0)).unwrap();
+    db.note_held("kid", &[id], "session_open", None, t(5)).unwrap();
+    db.mark_delivered("kid", &[id], Some(DeliveryRoute::Wake), false, t(10)).unwrap();
+    let fork = "pids 100, 300 held it at once; ours was stopped";
+    db.return_messages(&[id], "session_open", Some(fork), t(20)).unwrap();
+    db.mark_delivered("kid", &[id], Some(DeliveryRoute::Wake), false, t(30)).unwrap();
+    db.return_messages(&[id], "session_open", Some(fork), t(40)).unwrap();
+    let r = record(&db, id);
+    assert_eq!(r.held, vec![
+        HeldNote { reason: "session_open".into(), at: t(5), why: None },
+        HeldNote { reason: "session_open".into(), at: t(20), why: Some(fork.into()) },
+        HeldNote { reason: "session_open".into(), at: t(40), why: Some(fork.into()) },
+    ]);
+    assert!(format_record(&r, t(60)).contains(fork), "{}", format_record(&r, t(60)));
+}
+
+#[test]
+fn a_delivery_says_which_messages_it_marked_and_a_fork_that_ran_is_a_note() {
+    let dir = TempDir::new().unwrap();
+    let db = open(&dir);
+    let a = db.send_agent_message(note("lead", "kid", LONG), t(0)).unwrap();
+    let b = db.send_agent_message(note("lead", "kid", LONG), t(1)).unwrap();
+    db.mark_delivered("kid", &[a], Some(DeliveryRoute::PromptHook), false, t(5)).unwrap();
+    assert_eq!(db.mark_delivered_ids("kid", &[a, b], Some(DeliveryRoute::Wake), false, t(6)).unwrap(), vec![b]);
+    assert!(db.mark_delivered_ids("kid", &[a, b], Some(DeliveryRoute::Wake), false, t(7)).unwrap().is_empty());
+    db.note_mail(&[b], NOTED_FORKED, Some("pids 1, 2 held it at once"), t(9)).unwrap();
+    let r = record(&db, b);
+    assert_eq!((r.state, r.held.len(), r.notes.len()), (DeliveryState::Delivered, 0, 1));
+    let line = format_record(&r, t(60));
+    assert!(line.contains("note: ran beside another process (pids 1, 2 held it at once)"), "{line}");
+}
+
+#[test]
+fn an_abandoned_turn_puts_back_the_mail_its_wake_delivered_and_only_that() {
+    use crate::mailbox::{Decision, NewAutoTurn, TurnMode, TurnOutcome};
+    let dir = TempDir::new().unwrap();
+    let db = open(&dir);
+    let woken = db.send_agent_message(note("lead", "kid", LONG), t(0)).unwrap();
+    let hooked = db.send_agent_message(note("lead", "kid", LONG), t(1)).unwrap();
+    let turn = NewAutoTurn {
+        session_id: "kid".into(),
+        provider: Provider::Anthropic,
+        message_ids: vec![woken, hooked],
+        depth: 0,
+        decision: Decision::Deliver { mode: TurnMode::AnswerOnly },
+    };
+    db.start_auto_turn(&turn, t(2)).unwrap();
+    db.mark_delivered("kid", &[hooked], Some(DeliveryRoute::ToolHook), false, t(3)).unwrap();
+    db.mark_delivered("kid", &[woken], Some(DeliveryRoute::Wake), false, t(4)).unwrap();
+    assert_eq!(db.abandon_open_auto_turns(t(100)).unwrap(), 1);
+    assert_eq!(record(&db, woken).delivered_at, None, "the wake's mail is back");
+    assert_eq!(record(&db, hooked).route, Some(DeliveryRoute::ToolHook), "the hook's stays delivered");
+    assert_eq!(db.recent_auto_turns(1).unwrap()[0].outcome, Some(TurnOutcome::Abandoned));
+    assert_eq!(db.abandon_open_auto_turns(t(101)).unwrap(), 0, "once");
+}

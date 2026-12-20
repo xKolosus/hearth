@@ -5,10 +5,11 @@ use super::external_lock::LockSource;
 use super::mail_waker::{pass_due, MailWaker};
 use super::settings::AnvilSettings;
 use super::woken_turn::{TurnStarter, WokenTurn};
+use crate::claude::live::EntryProcess;
 use crate::db::HearthDb;
 use crate::mailbox::{
-    AutoSwitch, Decision, DeliveryFilter, DeliveryRoute, HoldReason, NeedsAction, NewMessage, SessionProbe, TurnMode,
-    TurnOutcome,
+    AutoSwitch, Decision, DeliveryFilter, DeliveryRoute, HoldReason, NeedsAction, NewMessage, RunningProcess,
+    SessionProbe, TurnMode, TurnOutcome,
 };
 use crate::model::{Provider, SessionRecord, SessionStatus, TokenUsage};
 use crate::paths::HearthPaths;
@@ -43,17 +44,26 @@ impl FakeProbe {
 }
 
 impl SessionProbe for FakeProbe {
-    fn command_lines(&self) -> Result<Vec<String>, String> {
-        self.lines.clone()
+    fn processes(&self) -> Result<Vec<RunningProcess>, String> {
+        Ok(self.lines.clone()?.iter().enumerate().map(|(i, l)| RunningProcess::from_line(1000 + i as u32, l)).collect())
+    }
+    fn holders(&self, _: &Path) -> Result<Vec<u32>, String> {
+        Ok(Vec::new())
     }
     fn written_at(&self, _: &Path) -> Result<Option<DateTime<Utc>>, String> {
         Ok(self.written)
     }
     /// A live pid is the process the registry names only when the entry's start matches [`STARTED`]: an entry
     /// with another start is a reused pid's.
-    fn runs(&self, pid: u32, proc_start: Option<u64>) -> Option<bool> {
-        let state = self.alive.iter().find(|(p, _)| *p == pid).map_or(Some(false), |(_, state)| *state)?;
-        Some(state && proc_start.is_none_or(|s| s == STARTED))
+    /// ...and with another start, a reused pid's when that process started after the entry was written.
+    fn runs(&self, entry: &EntryProcess) -> Option<bool> {
+        let state = self.alive.iter().find(|(p, _)| *p == entry.pid).map_or(Some(false), |(_, state)| *state)?;
+        match entry.proc_start {
+            _ if !state => Some(false),
+            None => Some(true),
+            Some(s) if s == STARTED => Some(true),
+            Some(_) => entry.written.is_some_and(|w| STARTED > w).then_some(false),
+        }
     }
 }
 
@@ -89,6 +99,10 @@ fn rig(auto: AutoSwitch, lock: Option<&str>, command_lines: Vec<String>) -> Rig 
 }
 
 fn rig_with(auto: AutoSwitch, lock: Option<&str>, probe: FakeProbe) -> Rig {
+    rig_boxed(auto, lock, Box::new(probe))
+}
+
+fn rig_boxed(auto: AutoSwitch, lock: Option<&str>, probe: Box<dyn SessionProbe>) -> Rig {
     let dir = TempDir::new().unwrap();
     let paths = HearthPaths {
         agy_brain_dir: dir.path().join("agy"),
@@ -103,7 +117,7 @@ fn rig_with(auto: AutoSwitch, lock: Option<&str>, probe: FakeProbe) -> Rig {
         paths.clone(),
         HearthDb::open(&paths).unwrap(),
         lock,
-        Box::new(probe),
+        probe,
         Box::new(started.clone()),
     );
     Rig { _dir: dir, paths, started, waker }
@@ -247,6 +261,10 @@ fn a_dead_pid_file_and_an_old_transcript_are_closed_and_the_session_is_woken() {
     let probe = FakeProbe { lines: Ok(vec![desktop_line()]), alive: vec![(4242, Some(true))], written: None };
     let mut r = rig_with(AutoSwitch::On, None, probe);
     desktop_registry_started(&r, 4242, CLAUDE, STARTED + 1);
+    // ...one that started after its entry was last written.
+    let before = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let entry = r.paths.claude_sessions_dir().join("4242.json");
+    std::fs::File::options().write(true).open(entry).unwrap().set_modified(before).unwrap();
     r.mail(CLAUDE, NeedsAction::None);
     assert_eq!(r.waker.pass_with(std::slice::from_ref(&desk), &[], now()), Some(CLAUDE.to_string()), "reused pid");
     // Another session's process that cannot be asked about holds this one no more than a dead one.
@@ -445,4 +463,60 @@ fn passes_come_after_a_generation_at_most_every_15_s_and_once_a_minute_without_o
     assert!(pass_due(Some(t0), true, t0 + Duration::seconds(15)));
     assert!(!pass_due(Some(t0), false, t0 + Duration::seconds(59)));
     assert!(pass_due(Some(t0), false, t0 + Duration::seconds(60)));
+}
+
+/// A probe whose transcript look stands in for the session's own prompt hook delivering its mail meanwhile: after
+/// the waker read the inbox, before it marks anything.
+struct HookMeanwhile(Arc<Mutex<Option<HearthPaths>>>);
+
+impl SessionProbe for HookMeanwhile {
+    fn processes(&self) -> Result<Vec<RunningProcess>, String> {
+        Ok(Vec::new())
+    }
+    fn written_at(&self, _: &Path) -> Result<Option<DateTime<Utc>>, String> {
+        if let Some(paths) = self.0.lock().unwrap().as_ref() {
+            let db = HearthDb::open(paths).unwrap();
+            let ids: Vec<i64> = db.read_inbox(CLAUDE, false, false, now()).unwrap().iter().map(|m| m.id).collect();
+            db.mark_delivered(CLAUDE, &ids, Some(DeliveryRoute::PromptHook), false, now()).unwrap();
+        }
+        Ok(None)
+    }
+    fn holders(&self, _: &Path) -> Result<Vec<u32>, String> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn mail_its_own_hook_delivered_meanwhile_is_neither_woken_for_nor_put_back() {
+    let slot = Arc::new(Mutex::new(None));
+    let mut r = rig_boxed(AutoSwitch::On, None, Box::new(HookMeanwhile(Arc::clone(&slot))));
+    *slot.lock().unwrap() = Some(r.paths.clone());
+    let id = r.mail(CLAUDE, NeedsAction::None);
+    let mut desk = session(CLAUDE, Provider::Anthropic, 10);
+    desk.source_path = Some(PathBuf::from(r"C:\claude\projects\demo\bbbb2222.jsonl"));
+    assert_eq!(r.waker.pass_with(std::slice::from_ref(&desk), &[], now()), None, "nothing left to wake it for");
+    assert!(r.started.started().is_empty());
+    assert!(!r.waker.is_busy());
+    let turns = r.db().recent_auto_turns(5).unwrap();
+    assert_eq!(turns[0].outcome, Some(TurnOutcome::Abandoned), "the turn row says it never ran");
+    let rec = &r.db().delivery_records(&DeliveryFilter { limit: 1, ..Default::default() }).unwrap()[0];
+    assert_eq!((rec.id, rec.route, rec.held.len()), (id, Some(DeliveryRoute::PromptHook), 0), "delivered once, by the hook");
+}
+
+#[test]
+fn a_turn_that_never_wrote_its_end_is_swept_and_its_mail_put_back() {
+    let mut r = rig(AutoSwitch::On, None, vec![]);
+    let id = r.mail(NEON, NeedsAction::None);
+    let sessions = [session(NEON, Provider::Google, 10)];
+    assert_eq!(r.waker.pass_with(&sessions, &[], now()), Some(NEON.to_string()));
+    // Its thread ended without reaching the store: the flag is down, the row still says running.
+    r.waker.lose_turn();
+    let later = now() + Duration::minutes(5);
+    assert_eq!(r.waker.pass_with(&[], &[], later), None);
+    let turns = r.db().recent_auto_turns(5).unwrap();
+    assert_eq!(turns[0].outcome, Some(TurnOutcome::Abandoned));
+    let rec = &r.db().delivery_records(&DeliveryFilter { limit: 1, ..Default::default() }).unwrap()[0];
+    assert_eq!((rec.id, rec.delivered_at, rec.read_at), (id, None, None), "back in the inbox");
+    let swept = rec.held.iter().find(|h| h.reason == "wake_failed").expect("put back as a failed wake");
+    assert_eq!(swept.why.as_deref(), Some("its woken turn never finished"));
 }

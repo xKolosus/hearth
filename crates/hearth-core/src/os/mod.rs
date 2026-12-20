@@ -4,6 +4,7 @@
 
 mod capped;
 mod file_lock;
+mod file_users;
 mod job;
 mod machine;
 mod process;
@@ -13,6 +14,7 @@ mod watch;
 
 pub use capped::{first_line_capped, wait_capped, Waited, TIMED_OUT_EXIT};
 pub use file_lock::{lock_path_for, FileLock};
+pub use file_users::file_users;
 pub use job::{JobMeter, JobUsage};
 pub use machine::{computer_name, machine_totals, os_info, free_ram_mb, MachineTotals};
 pub use process::{is_pid_alive, pid_state, process_started_filetime, SystemProbe};
