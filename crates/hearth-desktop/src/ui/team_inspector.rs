@@ -1,15 +1,18 @@
 //! The right inspector's collapsible sections: the TEAM summary, the one-line summaries that stay visible when a
 //! section is closed, and the clicks that fold the sections and the Team block.
 
+use super::subagents::row_title;
 use super::team_icons::{draw_gauge, draw_status_icon};
-use super::team_tree::{team_counts, RowStatus};
+use super::team_tree::{compact_ago, is_live_status, own_queued_slot, row_status, team_counts, tokens_cell, RowStatus};
 use super::{
     draw_provider_logo, format_duration, format_tokens, get_list_scroll, provider_colors, set_list_scroll,
-    summarize_provider_quota, truncate_clean, Align, AuxSection, Canvas, Ellipsis, Id, Ids, Label, Len, Palette, Provider,
-    QuotaBucket, Rc, Rect, RelayUiState, SessionRecord, Style, TeamClick, Ui, RADII,
+    summarize_provider_quota, truncate_clean, Align, AuxSection, Canvas, DateTime, Ellipsis, Id, Ids, Label, Len,
+    Palette, Provider, QuotaBucket, Rc, Rect, RelayUiState, SessionRecord, Style, TeamClick, Ui, Utc, RADII,
 };
 use hearth_core::delegation::{lead_tree, LeadTree, DEFAULT_MAX_DEPTH};
 use hearth_core::quota_policy::is_estimated_bucket;
+
+const MAX_INSPECTOR_COMPLETED: usize = 6;
 
 /// A provider's quota as a gauge: how full the bar is and what to write beside it.
 pub(super) struct QuotaView {
@@ -53,11 +56,14 @@ impl RelayUiState {
         }
     }
 
-    /// Shows or hides the TEAM section and fills it: one line per provider, then who needs the person.
-    pub(super) fn refresh_team_section(&self, ui: &mut Ui, ids: &Ids) {
+    /// Shows or hides the TEAM section and fills it: provider rollups, who needs you, and clickable active/completed rows.
+    pub(super) fn refresh_team_section(&self, ui: &mut Ui, ids: &mut Ids) {
         let p = self.palette;
         let f = super::fonts();
+        let now = Utc::now();
         ui.clear(ids.aux_team_body);
+        ids.subagent_open_buttons.retain(|(id, _)| ui.nodes.get(*id).is_some_and(|n| n.parent.is_some()));
+        ids.team_clicks.retain(|(id, _)| ui.nodes.get(*id).is_some_and(|n| n.parent.is_some()));
         let Some(team) = ids.aux_sections.iter().find(|s| s.kind == AuxSection::Team) else { return };
         let tree = self.selected_team().filter(|t| t.descendants() > 0);
         for id in [Some(team.card), team.after].into_iter().flatten() {
@@ -65,7 +71,12 @@ impl RelayUiState {
         }
         let Some(tree) = tree else { return };
         let (agents, working) = team_counts(&tree);
-        ui.set_text(team.summary, &format!("{agents} agents · {working} working"));
+        let summary = if working > 0 {
+            format!("{agents} agents · {working} working")
+        } else {
+            format!("{} completed", tree.descendants())
+        };
+        ui.set_text(team.summary, &summary);
         for tot in &tree.totals {
             let prov = tot.provider;
             let row = ui.row(ids.aux_team_body, Style::new().w(Len::Fill(1.0)).h(Len::Px(30.0)).cross(Align::Center).gap(8.0));
@@ -83,6 +94,57 @@ impl RelayUiState {
             ui.text(row, Label::new(&label, f.sans, 11.0, p.muted.alpha(190)).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(58.0)));
         }
         needs_you_line(ui, ids.aux_team_body, &p, &f, &tree);
+
+        let lead_id = tree.rows.first().map(|r| r.session.id.clone()).unwrap_or_default();
+        let mut active_rows = Vec::new();
+        let mut completed_rows = Vec::new();
+        for r in tree.rows.iter().skip(1) {
+            let s = r.session;
+            let status = row_status(s, own_queued_slot(s, self.anvil_status.as_ref()));
+            if is_live_status(status) {
+                active_rows.push((s, status));
+            } else {
+                completed_rows.push(s);
+            }
+        }
+        completed_rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+        ui.column(ids.aux_team_body, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+
+        for (s, status) in active_rows {
+            render_inspector_active_row(ui, ids, &p, &f, now, s, status);
+        }
+
+        if !completed_rows.is_empty() {
+            let hdr = ui.row(
+                ids.aux_team_body,
+                Style::new().w(Len::Fill(1.0)).pad(6.0, 4.0, 6.0, 0.0).cross(Align::Center),
+            );
+            ui.text(
+                hdr,
+                Label::new(&format!("COMPLETED ({})", completed_rows.len()), f.sans_semi, 9.5, p.muted),
+                Style::new(),
+            );
+            let open = self.team.finished_open.contains(&lead_id);
+            let shown = if open { completed_rows.len() } else { completed_rows.len().min(MAX_INSPECTOR_COMPLETED) };
+            for s in &completed_rows[..shown] {
+                render_inspector_completed_row(ui, ids, &p, &f, now, s);
+            }
+            if completed_rows.len() > MAX_INSPECTOR_COMPLETED {
+                let label = if open {
+                    "Show fewer".to_string()
+                } else {
+                    format!("+{} older completed", completed_rows.len() - MAX_INSPECTOR_COMPLETED)
+                };
+                let toggle = ui.row(
+                    ids.aux_team_body,
+                    Style::new().w(Len::Fill(1.0)).h(Len::Px(24.0)).pad(6.0, 0.0, 6.0, 0.0).radius(RADII.badge).cross(Align::Center).clickable(),
+                );
+                ui.set_name(toggle, &label);
+                ui.text(toggle, Label::new(&label, f.sans_med, 10.5, p.muted), Style::new());
+                ids.team_clicks.push((toggle, TeamClick::Finished(lead_id)));
+            }
+        }
     }
 
     /// Opens or closes each section's body and writes the summaries that need the selected session.
@@ -131,6 +193,7 @@ impl RelayUiState {
         let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
         self.selected_sig = 0;
         self.refresh_inspector(ui, ids);
+        self.refresh_aux_pane(ui, ids);
         set_list_scroll(ui, ids.insp_messages_list, prev_scroll);
         ui.damage_all();
         true
@@ -164,4 +227,62 @@ fn needs_you_line(ui: &mut Ui, body: Id, p: &Palette, f: &crate::theme::Fonts, t
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, RowStatus::Needs, &pal)), Style::new().size(15.0, 15.0));
     let text = format!("{} needs you · {}", asking.len(), truncate_clean(&first.display_title(), 34));
     ui.text(row, Label::new(&text, f.sans, 12.0, p.red).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+}
+
+fn render_inspector_active_row(
+    ui: &mut Ui,
+    ids: &mut Ids,
+    p: &Palette,
+    f: &crate::theme::Fonts,
+    now: DateTime<Utc>,
+    s: &SessionRecord,
+    status: RowStatus,
+) {
+    let row = ui.row(
+        ids.aux_team_body,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(28.0)).pad(6.0, 0.0, 6.0, 0.0).radius(RADII.badge).cross(Align::Center).gap(6.0).clickable(),
+    );
+    ui.set_name(row, &format!("Inspector team {}", s.display_title()));
+    ids.subagent_open_buttons.push((row, s.id.clone()));
+    let pal = *p;
+    ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, status, &pal)), Style::new().size(13.0, 13.0));
+    let prov = s.provider;
+    ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(13.0, 13.0));
+    ui.text(row, Label::new(&row_title(s), f.sans_med, 11.0, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    let ago = compact_ago(s.updated_at, now);
+    let tok = s.tokens.total();
+    let meta = match (ago.is_empty(), tok > 0) {
+        (false, true) => format!("{ago} · {}", tokens_cell(tok)),
+        (false, false) => ago,
+        (true, true) => tokens_cell(tok),
+        (true, false) => String::new(),
+    };
+    if !meta.is_empty() {
+        ui.text(row, Label::new(&meta, f.tab, 10.0, p.muted), Style::new());
+    }
+}
+
+fn render_inspector_completed_row(
+    ui: &mut Ui,
+    ids: &mut Ids,
+    p: &Palette,
+    f: &crate::theme::Fonts,
+    now: DateTime<Utc>,
+    s: &SessionRecord,
+) {
+    let row = ui.row(
+        ids.aux_team_body,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(26.0)).pad(6.0, 0.0, 6.0, 0.0).radius(RADII.badge).cross(Align::Center).gap(6.0).clickable(),
+    );
+    ui.set_name(row, &format!("Inspector completed {}", s.display_title()));
+    ids.subagent_open_buttons.push((row, s.id.clone()));
+    let pal = *p;
+    ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, RowStatus::Done, &pal)), Style::new().size(12.0, 12.0));
+    let prov = s.provider;
+    ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(12.0, 12.0));
+    ui.text(row, Label::new(&row_title(s), f.sans, 11.0, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    let ago = compact_ago(s.updated_at, now);
+    if !ago.is_empty() {
+        ui.text(row, Label::new(&ago, f.tab, 10.0, p.muted), Style::new());
+    }
 }

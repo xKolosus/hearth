@@ -7,8 +7,10 @@ impl RelayUiState {
         let f = fonts();
         let now = Utc::now();
 
+        ui.clear(ids.aux_artifacts_docs);
         ui.clear(ids.aux_artifacts_grid);
         ui.clear(ids.aux_coord_body);
+        ids.aux_artifact_open_buttons.clear();
         ids.aux_thumb_canvases.clear();
 
         let sel_cloned = self.selected_session().cloned();
@@ -148,11 +150,71 @@ impl RelayUiState {
             ui.set_text(ids.aux_tok_cache, "Cache 0");
         }
 
-        // 3. Session Artifacts (Nano Banana — strictly scoped to the selected session, up to 4 thumbnails)
+        // 3. Unified Session Artifacts (local docs/HTML/plans + up to 6 conversation images)
+        let session_docs: Vec<hearth_core::SessionArtifact> = if self.bg_tasks.session_id == self.selected_session_id {
+            self.bg_tasks.artifacts.iter().take(8).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        let n_docs = if self.bg_tasks.session_id == self.selected_session_id {
+            self.bg_tasks.artifacts.len()
+        } else {
+            0
+        };
+        for artifact in &session_docs {
+            let (badge_ink, badge_bg) = match artifact.kind {
+                hearth_core::ArtifactKind::Markdown => (p.google, p.google_soft),
+                hearth_core::ArtifactKind::Html => (p.accent, p.ember_soft),
+                hearth_core::ArtifactKind::Data => (p.amber, p.amber_bg),
+                hearth_core::ArtifactKind::Code => (p.opencode, p.opencode_soft),
+                hearth_core::ArtifactKind::Document | hearth_core::ArtifactKind::Image => {
+                    (p.body, p.surface_alt)
+                }
+            };
+            let row = ui.row(
+                ids.aux_artifacts_docs,
+                Style::new()
+                    .w(Len::Fill(1.0))
+                    .h(Len::Px(26.0))
+                    .pad(7.0, 0.0, 7.0, 0.0)
+                    .gap(6.0)
+                    .cross(Align::Center)
+                    .radius(RADII.badge)
+                    .fill(p.surface)
+                    .clickable(),
+            );
+            ui.set_name(row, &format!("Open artifact {}", artifact.name));
+            ui.text(
+                row,
+                Label::new(artifact.kind.badge(), f.sans_semi, 9.0, badge_ink),
+                Style::new()
+                    .pad(4.0, 1.5, 4.0, 1.5)
+                    .radius(RADII.badge)
+                    .fill(badge_bg),
+            );
+            ui.text(
+                row,
+                Label::new(&artifact.name, f.sans_med, 11.0, p.ink).ellipsis(Ellipsis::Middle),
+                Style::new().w(Len::Fill(1.0)),
+            );
+            let meta = if let Some(ts) = artifact.updated_at {
+                format_ago(Some(ts), now)
+            } else {
+                fmt_bytes(artifact.size_bytes)
+            };
+            ui.text(
+                row,
+                Label::new(&meta, f.tab, 9.5, p.muted),
+                Style::new(),
+            );
+            ids.aux_artifact_open_buttons
+                .push((row, artifact.path.clone()));
+        }
+
         let mut artifact_paths: Vec<(PathBuf, String)> = Vec::new();
         if let Some(sel) = &sel_cloned {
             for img_path in &sel.images {
-                if artifact_paths.len() >= 4 {
+                if artifact_paths.len() >= 6 {
                     break;
                 }
                 if !crate::format::is_safe_local_path(img_path) || !img_path.is_file() {
@@ -167,7 +229,7 @@ impl RelayUiState {
                     artifact_paths.push((img_path.clone(), name));
                 }
             }
-            if artifact_paths.len() < 4 {
+            if artifact_paths.len() < 6 {
                 let session_gallery: Vec<GalleryImage> = self
                     .snapshot
                     .gallery
@@ -176,7 +238,7 @@ impl RelayUiState {
                     .cloned()
                     .collect();
                 for g in deduplicate_gallery(session_gallery) {
-                    if artifact_paths.len() >= 4 {
+                    if artifact_paths.len() >= 6 {
                         break;
                     }
                     if !artifact_paths.iter().any(|(existing, _)| existing == &g.path) {
@@ -187,17 +249,20 @@ impl RelayUiState {
         }
 
         let n_images = artifact_paths.len();
-        ui.set_text(
-            ids.aux_artifacts_count,
-            &format!("{n_images} image{}", if n_images == 1 { "" } else { "s" }),
-        );
-        if artifact_paths.is_empty() {
+        let art_summary = match (n_docs > 0, n_images > 0) {
+            (true, true) => format!("{n_docs} docs · {n_images} img"),
+            (true, false) => format!("{n_docs} doc{}", if n_docs == 1 { "" } else { "s" }),
+            (false, true) => format!("{n_images} image{}", if n_images == 1 { "" } else { "s" }),
+            (false, false) => "0 images".to_string(),
+        };
+        ui.set_text(ids.aux_artifacts_count, &art_summary);
+        if artifact_paths.is_empty() && session_docs.is_empty() {
             ui.text(
                 ids.aux_artifacts_grid,
                 Label::new("No artifacts in this session", f.sans, 11.5, p.muted),
                 Style::new(),
             );
-        } else {
+        } else if !artifact_paths.is_empty() {
             let all_aux_paths: Vec<PathBuf> =
                 artifact_paths.iter().map(|(p, _)| p.clone()).collect();
             for (path, _) in &artifact_paths {
@@ -397,6 +462,7 @@ impl RelayUiState {
 
         self.refresh_team_section(ui, ids);
         self.sync_aux_sections(ui, ids, sel_cloned.as_ref());
+        self.render_bg_tasks_list(ui, ids, now);
     }
 
 }

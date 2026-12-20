@@ -9,6 +9,7 @@ pub(super) struct ShellPart {
     pub main_stage: Id,
     pub btn_refresh: Id,
     pub btn_quota_refresh: Id,
+    pub topbar_breadcrumb: Id,
     pub nav_focus: Id,
     pub nav_fleet: Id,
     pub nav_gallery: Id,
@@ -21,6 +22,7 @@ pub(super) struct ShellPart {
     pub nav_ind_claims: Id,
     pub nav_ind_charts: Id,
     pub nav_ind_settings: Id,
+    pub btn_toggle_sidebar: Id,
     pub pill_google: Id,
     pub kpi_google_text: Id,
     pub kpi_google_quota_bar: Id,
@@ -98,16 +100,14 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         Style::new(),
     );
 
-    // Subtle 1px x 14px vertical hairline divider + quiet Ctrl+K hint
+    // Subtle 1px x 14px vertical hairline divider + live context breadcrumb (also drags window)
     ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
-    ui.text(
+    let topbar_breadcrumb = ui.text(
         bar,
-        Label::new("Ctrl+K", f.sans, 11.0, p.muted),
-        Style::new().pad(8.0, 0.0, 8.0, 0.0),
+        Label::new("Workspace", f.sans, 11.5, p.body).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)).pad(10.0, 0.0, 10.0, 0.0),
     );
-
-    // Center drag spacer (smoothly drags the window as part of TitleBar)
-    ui.column(bar, Style::new().w(Len::Fill(1.0)));
+    ui.set_name(topbar_breadcrumb, "Titlebar context breadcrumb");
 
     // Right: Quiet flat inline telemetry separated by faint 1px hairlines
     // 1A. Antigravity inline telemetry (clickable -> Usage)
@@ -323,6 +323,12 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let (nav_claims, nav_ind_claims) = make_rail_item(ui, rail, nav_icons::NavIcon::Claims, "Claims (Ctrl+4)");
     let (nav_charts, nav_ind_charts) = make_rail_item(ui, rail, nav_icons::NavIcon::Usage, "Usage (Ctrl+5)");
     ui.column(rail, Style::new().h(Len::Fill(1.0)));
+    let (btn_toggle_sidebar, _) = make_rail_item(
+        ui,
+        rail,
+        nav_icons::NavIcon::ToggleDrawer,
+        "Toggle sessions drawer (Ctrl+Shift+B)",
+    );
     ui.column(rail, Style::new().size(24.0, 1.0).fill(p.line));
     let (nav_settings, nav_ind_settings) = make_rail_item(ui, rail, nav_icons::NavIcon::Settings, "Settings (Ctrl+,)");
 
@@ -692,6 +698,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         main_stage,
         btn_refresh,
         btn_quota_refresh,
+        topbar_breadcrumb,
         nav_focus,
         nav_fleet,
         nav_gallery,
@@ -704,6 +711,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         nav_ind_claims,
         nav_ind_charts,
         nav_ind_settings,
+        btn_toggle_sidebar,
         pill_google,
         kpi_google_text,
         kpi_google_quota_bar,

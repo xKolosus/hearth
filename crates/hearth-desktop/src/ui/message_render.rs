@@ -207,13 +207,15 @@ fn render_single_message(
     let parent = ids.insp_messages_list;
     match item.role {
         "thinking" => {
-            let para_w = (feed_inner_w - 24.0).max(160.0);
+            // Account for card horizontal padding (24px) + borders/scrollbar rounding slack so wrapped
+            // lines never exceed the computed paragraph height and overflow the Thinking card border.
+            let para_w = (feed_inner_w - 38.0).max(160.0);
             let thought = truncate_clean(item.text, 480);
             let para = Paragraph::new(&thought, f.sans, 11.5, p.muted).leading(1.42);
-            let ph = para.height_at(para_w).ceil().max(16.0);
+            let ph = (para.height_at(para_w).ceil() + 4.0).max(18.0);
             let card = ui.column(
                 parent,
-                Style::new().w(Len::Fill(1.0)).h(Len::Px(18.0 + 16.0 + 5.0 + ph)).pad(12.0, 9.0, 12.0, 9.0).gap(5.0).radius(RADII.control).fill(p.surface.alpha(145)).border(1.0, p.line.alpha(160)),
+                Style::new().w(Len::Fill(1.0)).pad(12.0, 9.0, 12.0, 9.0).gap(5.0).radius(RADII.control).fill(p.surface.alpha(145)).border(1.0, p.line.alpha(160)),
             );
             let head = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).gap(6.0).cross(Align::Center));
             ui.column(head, Style::new().size(5.0, 5.0).radius(2.5).fill(Color::hex(0x9B8AFB)));

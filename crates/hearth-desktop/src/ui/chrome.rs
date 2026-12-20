@@ -84,6 +84,7 @@ impl RelayUiState {
         self.refresh_banner(ui, ids);
         self.refresh_kpis(ui, ids);
         self.sync_nav(ui, ids);
+        self.refresh_topbar_breadcrumb(ui, ids);
         self.sync_aux_pane_visibility(ui, ids);
         self.sync_sidebar_visibility(ui, ids);
         self.sync_provider_filter(ui, ids);
@@ -149,6 +150,42 @@ impl RelayUiState {
         }
     }
 
+    pub fn refresh_topbar_breadcrumb(&self, ui: &mut Ui, ids: &Ids) {
+        let p = &self.palette;
+        let (label, color) = match self.view {
+            ViewMode::Focus => {
+                if let Some(sel) = self.selected_session() {
+                    (format!("{} / {}", sel.repo, sel.display_title()), p.body)
+                } else {
+                    ("Workspace".to_string(), p.muted)
+                }
+            }
+            ViewMode::Fleet => {
+                let mut providers = HashSet::new();
+                for s in &self.snapshot.all_sessions {
+                    if self.matches_session_filters(s, false) {
+                        providers.insert(s.provider);
+                    }
+                }
+                let n = providers.len();
+                if n == 0 {
+                    ("Board".to_string(), p.body)
+                } else {
+                    (
+                        format!("Board · {n} provider{}", if n == 1 { "" } else { "s" }),
+                        p.body,
+                    )
+                }
+            }
+            ViewMode::Charts => ("Usage & Quotas".to_string(), p.body),
+            ViewMode::Settings => ("Settings".to_string(), p.body),
+            ViewMode::Claims => ("Claims & Build Lock".to_string(), p.body),
+            ViewMode::Gallery => ("Gallery".to_string(), p.body),
+        };
+        ui.set_text(ids.topbar_breadcrumb, &label);
+        ui.set_color(ids.topbar_breadcrumb, color);
+    }
+
     pub(super) fn sync_nav(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
         let items = [
@@ -181,6 +218,7 @@ impl RelayUiState {
             ui.set_fill(ids.btn_aside_settings, None);
             ui.set_color(ids.btn_aside_settings, p.muted);
         }
+        self.refresh_topbar_breadcrumb(ui, ids);
     }
 
     pub(super) fn sync_grouping_buttons(&self, ui: &mut Ui, ids: &Ids) {

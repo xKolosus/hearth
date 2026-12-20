@@ -775,3 +775,134 @@ fn utility_views_hide_sidebar_and_session_views_restore_it() {
     assert!(ui.nodes[side_div_id].visible);
     assert_active_rail(&ui, ViewMode::Focus);
 }
+
+#[test]
+fn toggle_sidebar_drawer_and_topbar_breadcrumb_update_cleanly() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let body_children = ui.nodes[ids.workspace_body].children.clone();
+    let rail_id = body_children[0];
+    let side_id = body_children[2];
+    let side_div_id = body_children[3];
+
+    // Focus breadcrumb shows "<repo> / <title>"
+    let focus_bc = ui.nodes[ids.topbar_breadcrumb].text().to_string();
+    assert!(focus_bc.contains(" / "), "expected repo / title breadcrumb, got {focus_bc:?}");
+
+    // Toggle sidebar drawer hides only the 248px drawer while keeping the 48px rail anchored
+    assert!(!state.sidebar_hidden_manual);
+    assert!(ui.nodes[rail_id].visible);
+    assert!(ui.nodes[side_id].visible);
+    assert!(ui.nodes[side_div_id].visible);
+    assert!(ui.nodes[ids.btn_toggle_sidebar].visible);
+
+    state.toggle_sidebar_drawer(&mut ui, &ids);
+    assert!(state.sidebar_hidden_manual);
+    assert!(ui.nodes[rail_id].visible);
+    assert!(!ui.nodes[side_id].visible);
+    assert!(!ui.nodes[side_div_id].visible);
+
+    state.toggle_sidebar_drawer(&mut ui, &ids);
+    assert!(!state.sidebar_hidden_manual);
+    assert!(ui.nodes[side_id].visible);
+    assert!(ui.nodes[side_div_id].visible);
+
+    // Selecting another session updates the Focus breadcrumb
+    state.select_session(&mut ui, &mut ids, "agy-lore-0002".into());
+    let selected_bc = ui.nodes[ids.topbar_breadcrumb].text().to_string();
+    assert!(selected_bc.contains("lore / "), "got {selected_bc:?}");
+
+    // Breadcrumb updates across all views, and toggle button hides on utility views
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    assert!(ui.nodes[ids.btn_toggle_sidebar].visible);
+    assert!(ui.nodes[ids.topbar_breadcrumb].text().starts_with("Board"));
+
+    state.switch_view(&mut ui, &mut ids, ViewMode::Charts);
+    assert!(!ui.nodes[ids.btn_toggle_sidebar].visible);
+    assert_eq!(ui.nodes[ids.topbar_breadcrumb].text(), "Usage & Quotas");
+
+    state.switch_view(&mut ui, &mut ids, ViewMode::Claims);
+    assert_eq!(ui.nodes[ids.topbar_breadcrumb].text(), "Claims & Build Lock");
+
+    state.switch_view(&mut ui, &mut ids, ViewMode::Gallery);
+    assert_eq!(ui.nodes[ids.topbar_breadcrumb].text(), "Gallery");
+
+    state.switch_view(&mut ui, &mut ids, ViewMode::Settings);
+    assert_eq!(ui.nodes[ids.topbar_breadcrumb].text(), "Settings");
+}
+
+#[test]
+fn unified_artifacts_and_anvil_tasks_render_in_inspector() {
+    use hearth_core::anvil::{Budget, BudgetSummary, DiskLoad, JobKind, Load, Slot, SlotState, Weight};
+    use hearth_core::serve::{SlotView, StatusView};
+    use hearth_core::{ArtifactKind, SessionArtifact};
+
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let sel_id = state.selected_session_id.clone().unwrap();
+    let sel_repo = state.selected_session().unwrap().repo.clone();
+    let now = Utc::now();
+
+    // Seed local doc artifacts for the selected session and verify unified summary + open handles
+    state.bg_tasks.session_id = Some(sel_id.clone());
+    state.bg_tasks.artifacts = vec![
+        SessionArtifact {
+            path: PathBuf::from(r"C:\tmp\design-plan.md"),
+            name: "design-plan.md".into(),
+            kind: ArtifactKind::Markdown,
+            size_bytes: 2048,
+            updated_at: Some(now - Duration::minutes(2)),
+        },
+        SessionArtifact {
+            path: PathBuf::from(r"C:\tmp\preview.html"),
+            name: "preview.html".into(),
+            kind: ArtifactKind::Html,
+            size_bytes: 4096,
+            updated_at: Some(now - Duration::minutes(5)),
+        },
+    ];
+
+    // Seed a matching live Anvil slot and verify unified TASKS section auto-expands
+    state.anvil_status = Some(StatusView {
+        summary: BudgetSummary {
+            budget: Budget { cores: 6, ram_mb: 12288 },
+            in_use: Load { cores: 2, ram_mb: 2048, disk_heavy: 1, exclusive: false, running: 1 },
+            queued: 0,
+            free_cores: 4,
+            free_ram_mb: 10240,
+        },
+        slots: vec![SlotView {
+            slot: Slot {
+                id: 42,
+                holder: sel_id.clone(),
+                provider: Some(Provider::Google),
+                repo: sel_repo,
+                command: "cargo test -p hearth-desktop".into(),
+                kind: JobKind::Test,
+                weight: Weight::new(2, 2048, DiskLoad::Heavy),
+                pid: 1234,
+                expected_secs: Some(120),
+                state: SlotState::Running,
+                lease_expires_at: now + Duration::minutes(5),
+                created_at: now - Duration::seconds(45),
+                started_at: Some(now - Duration::seconds(30)),
+                ended_at: None,
+                night_only: false,
+                night_skip: false,
+            },
+            position: None,
+            deferred: None,
+        }],
+        unread: Vec::new(),
+        holds: Vec::new(),
+    });
+
+    state.refresh_aux_pane(&mut ui, &mut ids);
+
+    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "2 docs");
+    assert_eq!(ids.aux_artifact_open_buttons.len(), 2);
+    assert_eq!(ui.nodes[ids.aux_artifacts_docs].children.len(), 2);
+
+    assert!(ui.nodes[ids.bg_tasks_section].visible);
+    assert!(ui.nodes[ids.bg_tasks_list].visible);
+    assert_eq!(ui.nodes[ids.bg_tasks_header_label].text(), "1 active · 1 total");
+    assert!(state.team.is_open(AuxSection::Tasks));
+}

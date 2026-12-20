@@ -122,6 +122,10 @@ impl App for HearthApp {
             self.sync_thumb_timer(ctx);
             return true;
         }
+        if mods.ctrl && mods.shift && !mods.alt && key == Key::Letter('B') {
+            self.state.toggle_sidebar_drawer(ui, &self.ids);
+            return true;
+        }
         if mods.alt && !mods.ctrl && !mods.shift {
             match key {
                 Key::Up => {
@@ -360,12 +364,16 @@ impl App for HearthApp {
                         self.state.toast = Some(e);
                         self.state.refresh_banner(ui, &self.ids);
                     }
+                } else if id == self.ids.btn_toggle_sidebar {
+                    self.state.toggle_sidebar_drawer(ui, &self.ids);
                 } else if id == self.ids.btn_toggle_aux {
                     self.state.toggle_aux_pane(ui, &self.ids);
                 } else if self.ids.btn_toggle_subagents == Some(id) {
                     self.state.toggle_subagents_expanded(ui, &mut self.ids);
                 } else if self.ids.btn_subagents_show_all == Some(id) {
                     self.state.toggle_subagents_show_all(ui, &mut self.ids);
+                } else if id == self.ids.btn_toggle_bg_tasks {
+                    self.state.toggle_bg_tasks_expanded(ui, &mut self.ids);
                 } else if self.state.handle_team_click(ui, &mut self.ids, id) {
                 } else if let Some((_, parent_id)) = self
                     .ids
@@ -375,8 +383,6 @@ impl App for HearthApp {
                     .cloned()
                 {
                     self.state.select_session(ui, &mut self.ids, parent_id);
-                } else if id == self.ids.btn_toggle_bg_tasks {
-                    self.state.toggle_bg_tasks_expanded(ui, &mut self.ids);
                 } else if id == self.ids.btn_search_clear {
                     ui.set_field_text(self.ids.search_input, "");
                     self.state.set_search_query(ui, &mut self.ids, String::new());
@@ -532,6 +538,7 @@ impl App for HearthApp {
                     .ids
                     .bg_task_open_buttons
                     .iter()
+                    .chain(self.ids.aux_artifact_open_buttons.iter())
                     .chain(self.ids.gallery_open_buttons.iter())
                     .find(|(bid, _)| *bid == id)
                     .cloned()

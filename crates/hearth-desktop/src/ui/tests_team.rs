@@ -23,6 +23,7 @@ fn team_snapshot() -> (WorkspaceSnapshot, HashMap<String, String>) {
         vec![QuestionPrompt { question: "two models fit in 8 GB".into(), options: vec![], is_multi_select: false }];
     let mut queued = sub("h-queued", Provider::Google, "neon", SessionStatus::Idle, 30);
     queued.turn_count = 0;
+    queued.tokens = hearth_core::TokenUsage::default();
     let mut all = vec![
         make_session("lead", Provider::Anthropic, "hearth", "Claude Opus", "Hearth lead", "hello", SessionStatus::ToolUse("Edit".into()), 5),
         sub("sonnet", Provider::Anthropic, "lead", SessionStatus::ToolUse("Bash".into()), 20),
@@ -88,7 +89,7 @@ fn all_texts(ui: &Ui, id: Id) -> Vec<String> {
 }
 
 #[test]
-fn team_block_lists_the_tree_in_order_with_one_indent_per_depth_and_folds_old_work() {
+fn team_block_lists_only_live_and_attention_rows_in_order_with_one_indent_per_depth() {
     let (ui, ids, _) = team_ui();
     assert_eq!(
         team_row_names(&ui),
@@ -97,25 +98,28 @@ fn team_block_lists_the_tree_in_order_with_one_indent_per_depth_and_folds_old_wo
             "Team row Neon QA",
             "Team row task h-run",
             "Team row task h-queued",
-            "Team row task h-done",
             "Team row Pick a local model",
-            "Team fold 3 finished · task old0, task old1, task old2",
         ]
+    );
+    assert!(node_named(&ui, "Team row task h-done").is_none(), "completed rows never appear in the feed");
+    assert!(
+        !team_row_names(&ui).iter().any(|n| n.starts_with("Team fold ")),
+        "finished fold rows never appear in the feed"
     );
     let indent = |name: &str| ui.nodes[ui.nodes[node_named(&ui, name).unwrap()].children[0]].rect.w;
     assert_eq!(indent("Team row Neon QA"), 34.0);
     assert_eq!(indent("Team row task h-run"), 58.0);
-    assert_eq!(ids.subagent_open_buttons.len(), 6, "every real row opens its session; the fold row does not");
+    assert_eq!(ids.subagent_open_buttons.len(), 5 + 9, "5 live feed rows + 9 inspector rows open their session");
     assert!(node_named(&ui, "Handed off from another session").is_some());
 }
 
 #[test]
-fn team_header_counts_agents_and_working_and_totals_each_provider() {
+fn team_header_counts_active_agents_and_needs_you_and_totals_each_provider() {
     let (ui, _, _) = team_ui();
-    let hdr = node_named(&ui, "Collapse team").expect("expanded while agents work");
+    let hdr = node_named(&ui, "Collapse team").expect("expanded while agents are active");
     let texts = all_texts(&ui, hdr);
     assert!(texts.contains(&"Team".to_string()));
-    assert!(texts.contains(&"10 agents · 4 working".to_string()), "{texts:?}");
+    assert!(texts.contains(&"5 active · 1 needs you".to_string()), "{texts:?}");
     assert!(texts.contains(&"free".to_string()), "a provider without quota says free");
 }
 
@@ -125,36 +129,32 @@ fn rows_say_what_each_agent_is_doing_and_the_question_row_asks_for_the_person() 
     let row = |name: &str| all_texts(&ui, node_named(&ui, name).unwrap());
     assert!(row("Team row Pick a local model").contains(&"Needs you: two models fit in 8 GB".to_string()));
     assert!(row("Team row task h-queued").contains(&"Queued · not started".to_string()));
-    assert!(row("Team row task h-done").iter().any(|t| t.starts_with("Done")));
     assert!(row("Team row task sonnet").iter().any(|t| t.starts_with("Running command")));
-    assert!(row("Team row Neon QA").contains(&"3".to_string()), "a parent shows how many are under it");
+    assert!(row("Team row Neon QA").contains(&"2".to_string()), "a parent shows how many live agents are under it");
+    assert!(node_named(&ui, "Team row task h-done").is_none());
+    assert!(node_named(&ui, "Inspector completed task h-done").is_some());
 }
 
 #[test]
-fn clicking_the_finished_row_expands_it_and_a_branch_chip_folds_its_children() {
+fn clicking_a_branch_chip_folds_its_children() {
     let (mut ui, mut ids, mut state) = team_ui();
-    let fold = node_named(&ui, "Team fold 3 finished · task old0, task old1, task old2").unwrap();
-    assert!(state.handle_team_click(&mut ui, &mut ids, fold));
-    render_offscreen(&mut ui, 1420, 860, 1.0);
-    let names = team_row_names(&ui);
-    assert!(names.contains(&"Team row task old1".to_string()));
-    assert!(names.contains(&"Team fold Hide 3 finished".to_string()));
-
-    let chip = node_named(&ui, "Fold 3 under Neon QA").unwrap();
+    assert!(!team_row_names(&ui).iter().any(|n| n.starts_with("Team fold ")));
+    let chip = node_named(&ui, "Fold 2 under Neon QA").unwrap();
     assert!(state.handle_team_click(&mut ui, &mut ids, chip));
     render_offscreen(&mut ui, 1420, 860, 1.0);
     let names = team_row_names(&ui);
     assert!(!names.contains(&"Team row task h-run".to_string()));
-    assert!(node_named(&ui, "Unfold 3 under Neon QA").is_some());
+    assert!(node_named(&ui, "Unfold 2 under Neon QA").is_some());
 }
 
 #[test]
-fn a_team_that_is_idle_folds_to_its_header_and_the_header_opens_it() {
+fn when_all_subagents_are_completed_feed_hides_team_card_and_inspector_lists_them() {
     let (snap, links) = team_snapshot();
     let mut snap = snap;
     for s in &mut snap.all_sessions {
         s.status = SessionStatus::Idle;
         s.pending_questions.clear();
+        s.turn_count = s.turn_count.max(1);
         s.updated_at = s.updated_at.map(|t| t - chrono::Duration::hours(5));
     }
     let (mut ui, mut ids, mut state) = build(snap);
@@ -162,19 +162,34 @@ fn a_team_that_is_idle_folds_to_its_header_and_the_header_opens_it() {
     state.team.delegations = links;
     state.selected_session_id = Some("lead".into());
     redraw(&mut ui, &mut ids, &mut state);
+    assert!(node_named(&ui, "Team panel").is_none(), "no Team card in feed when all subagents are completed");
     assert!(team_row_names(&ui).is_empty());
-    let hdr = node_named(&ui, "Expand team").expect("collapsed when nothing works");
-    assert_eq!(ids.btn_toggle_subagents, Some(hdr));
+    assert_eq!(ids.btn_toggle_subagents, None);
+
+    let team = ids.aux_sections.iter().find(|s| s.kind == AuxSection::Team).unwrap();
+    assert!(ui.nodes[team.card].visible, "Inspector TEAM stays visible for completed work");
+    assert_eq!(ui.nodes[team.summary].text(), "9 completed");
+    let completed_count = |ui: &Ui| {
+        (0..ui.nodes.len())
+            .filter(|&id| ui.nodes[id].visible && ui.name(id).is_some_and(|n| n.starts_with("Inspector completed ")))
+            .count()
+    };
+    assert_eq!(completed_count(&ui), 6);
+    let more = node_named(&ui, "+3 older completed").expect("toggle for remaining completed rows");
+    assert!(state.handle_team_click(&mut ui, &mut ids, more));
+    render_offscreen(&mut ui, 1420, 860, 1.0);
+    assert_eq!(completed_count(&ui), 9);
+    assert!(node_named(&ui, "Show fewer").is_some());
 }
 
 #[test]
 fn the_block_is_open_with_rows_while_anything_works_and_a_hand_chosen_fold_wins() {
     let (snap, links) = team_snapshot();
     let mut snap = snap;
-    // Only the lead works: every child is idle and old, none asks anything.
-    for s in snap.all_sessions.iter_mut().filter(|s| s.id != "lead") {
+    for s in snap.all_sessions.iter_mut().filter(|s| s.id != "lead" && s.id != "sonnet") {
         s.status = SessionStatus::Idle;
         s.pending_questions.clear();
+        s.turn_count = s.turn_count.max(1);
         s.updated_at = s.updated_at.map(|t| t - chrono::Duration::hours(5));
     }
     let (mut ui, mut ids, mut state) = build(snap);
@@ -183,10 +198,11 @@ fn the_block_is_open_with_rows_while_anything_works_and_a_hand_chosen_fold_wins(
     state.selected_session_id = Some("lead".into());
     redraw(&mut ui, &mut ids, &mut state);
     assert!(node_named(&ui, "Collapse team").is_some(), "open while one agent works");
-    assert!(!team_row_names(&ui).is_empty());
+    assert_eq!(team_row_names(&ui), vec!["Team row task sonnet"]);
     state.subagents_expanded = Some(false);
     redraw(&mut ui, &mut ids, &mut state);
     assert!(team_row_names(&ui).is_empty(), "a fold chosen by hand wins over the default");
+    assert!(node_named(&ui, "Expand team").is_some());
 }
 
 #[test]
@@ -200,13 +216,17 @@ fn a_session_with_nobody_under_it_shows_no_team_block_and_no_team_section() {
 }
 
 #[test]
-fn inspector_team_section_sums_each_provider_and_names_who_needs_you() {
+fn inspector_team_section_sums_each_provider_names_who_needs_you_and_lists_all_rows() {
     let (ui, ids, _) = team_ui();
     let team = ids.aux_sections.iter().find(|s| s.kind == AuxSection::Team).unwrap();
     assert_eq!(ui.nodes[team.summary].text(), "10 agents · 4 working");
     let texts = all_texts(&ui, ids.aux_team_body);
     assert!(texts.contains(&"1 needs you · Pick a local model".to_string()), "{texts:?}");
     assert!(texts.iter().any(|t| t.starts_with("of 5 · ")), "{texts:?}");
+    assert!(texts.contains(&"COMPLETED (4)".to_string()), "{texts:?}");
+    assert!(node_named(&ui, "Inspector team task sonnet").is_some());
+    assert!(node_named(&ui, "Inspector completed task h-done").is_some());
+    assert!(node_named(&ui, "Inspector completed task old0").is_some());
 }
 
 #[test]

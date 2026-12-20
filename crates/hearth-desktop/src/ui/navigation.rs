@@ -148,6 +148,7 @@ impl RelayUiState {
 
         self.refresh_banner(ui, ids);
         self.refresh_kpis(ui, ids);
+        self.refresh_topbar_breadcrumb(ui, ids);
         self.sync_active_only_button(ui, ids);
         self.sync_subagents_button(ui, ids);
         self.sync_archived_button(ui, ids);
@@ -242,8 +243,19 @@ impl RelayUiState {
         }
     }
 
+    pub fn toggle_sidebar_drawer(&mut self, ui: &mut Ui, ids: &Ids) {
+        if !matches!(self.view, ViewMode::Focus | ViewMode::Fleet) {
+            return;
+        }
+        self.sidebar_hidden_manual = !self.sidebar_hidden_manual;
+        self.sync_sidebar_visibility(ui, ids);
+        ui.damage_all();
+    }
+
     pub fn sync_sidebar_visibility(&self, ui: &mut Ui, ids: &Ids) {
-        let show_sidebar = matches!(self.view, ViewMode::Focus | ViewMode::Fleet);
+        let p = &self.palette;
+        let in_session_view = matches!(self.view, ViewMode::Focus | ViewMode::Fleet);
+        let show_sidebar = in_session_view && !self.sidebar_hidden_manual;
         let mut cur = ids.sidebar_threads_list;
         let mut side_and_div = None;
         while let Some(parent) = ui.nodes[cur].parent {
@@ -261,6 +273,14 @@ impl RelayUiState {
         if let Some((side_id, div_id)) = side_and_div {
             ui.set_visible(side_id, show_sidebar);
             ui.set_visible(div_id, show_sidebar);
+        }
+        ui.set_visible(ids.btn_toggle_sidebar, in_session_view);
+        ui.set_fill(ids.btn_toggle_sidebar, show_sidebar.then_some(p.surface_alt));
+        if ui.nodes[ids.btn_toggle_sidebar].children.len() == 2 {
+            let active_icon = ui.nodes[ids.btn_toggle_sidebar].children[0];
+            let muted_icon = ui.nodes[ids.btn_toggle_sidebar].children[1];
+            ui.set_visible(active_icon, show_sidebar);
+            ui.set_visible(muted_icon, !show_sidebar);
         }
     }
 
@@ -386,6 +406,7 @@ impl RelayUiState {
             self.threads_sig = 0;
             self.refresh_sidebar_threads(ui, ids);
         }
+        self.refresh_topbar_breadcrumb(ui, ids);
         self.refresh_triage_strip(ui, ids);
         self.refresh_inspector(ui, ids);
         self.refresh_aux_pane(ui, ids);
