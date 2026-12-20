@@ -24,6 +24,8 @@ mod ids;
 mod inspector;
 mod media;
 mod message_render;
+#[allow(dead_code)]
+pub(crate) mod nav_icons;
 mod navigation;
 mod settings;
 mod sidebar;
