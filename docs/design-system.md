@@ -1,182 +1,247 @@
-# Hearth Design System v1
+# Hearth Design System v2 — Calm Charcoal & Option A Chrome
 
-Shared visual language, tokens, layout grammar, and public-readiness rules across **Hearth Desktop** (native Hyperpane) and **Hearth TUI** (cross-platform Ratatui).
+Shared visual language, design tokens, shell architecture, tray popup specification, and public-readiness rules across **Hearth Desktop** (native Hyperpane), **Hearth Tray** (native Win32 popup), and **Hearth TUI** (cross-platform Ratatui).
 
 ---
 
-## 1. Brand Mark & Philosophy — Forged `H`-Gate & Calm Obsidian Monochrome
+## 1. Brand Mark & Philosophy — Forged `H`-Gate & Calm Charcoal
 
-Hearth is a dual-provider command deck for **Google Antigravity** and **Anthropic Claude**. Its locked visual identity pairs one unmistakable forged mark with calm, distraction-free monochrome chrome:
+Hearth is a multi-provider command deck tuned for long-session visual comfort (inspired by Claude Desktop, T3 Code, and Codex). Its identity pairs one forged brand mark with warm-neutral charcoal surfaces and translucent hairlines:
 
-- **Locked Brand Mark (Concept A — Forged `H`-Gate)**: a heavy beveled dark-titanium architectural `H` with flared forged serifs, bridged by a glowing molten ember crossbar slit (`#FF7A2F → #FFD08A` with a `#FFE7B8` hot core and `#FF8630` bounce on the inner pillar edges), framed inside a crisp chamfered dark obsidian tile (`#14171E → #0A0C10`) with a brushed titanium-steel bevel rim (`#5B6474 → #262B35`).
-- **Locked Chrome (Calm Obsidian Monochrome)**: `#0B0C0F` primary canvas, `#0E1015` rails and merged header bar, `#1F2532` `1px` structural hairlines, and **zero nested boxes**. Warm ember `#E87A30` is reserved strictly for active focus cues and Hearth's `H`-Gate crossbar; providers are always signaled by their official **Google Antigravity ascending arch** and **Anthropic Claude starburst**.
+- **Locked Brand Mark (Concept A — Forged `H`-Gate)**: a heavy beveled dark-titanium architectural `H` with flared forged serifs, bridged by a glowing molten ember crossbar slit (`#FF7A2F → #FFD08A` with a `#FFE7B8` hot core and `#FF8630` bounce on the inner pillar edges), framed inside a crisp chamfered obsidian tile (`#14171E → #0A0C10`) with a brushed titanium-steel bevel rim (`#5B6474 → #262B35`).
+- **Locked Chrome (Calm Charcoal)**: `#141518` primary canvas, `#101114` titlebar/rail chrome, `#1B1C21` elevated surfaces, translucent white alpha hairlines (`WHITE.alpha(16)` / `WHITE.alpha(28)`) instead of heavy opaque box outlines, and soft off-white ink (`#E6E7EC`, ~12:1 contrast) to eliminate harsh OLED halation. Ember `#E27D3E` is reserved for Hearth identity, active focus cues, and primary actions.
 
-Never dilute clarity with nested card-in-card boxes, soft glassmorphism, heavy drop shadows, bubbly pill shapes, or decorative gradients inside dense workspace views.
+Avoid nested opaque card-in-card outlines, soft glassmorphism, heavy drop shadows, or decorative gradients inside dense workspace views.
 
 ### Iconography & Brand Assets
 
-The canonical Forged `H`-Gate geometry lives in `crates/hearth-icon/src/lib.rs` (4×4 supersampled rasterizer) and is mirrored across all vector and bitmap assets:
+The canonical Forged `H`-Gate geometry lives in `crates/hearth-icon/src/lib.rs` (4×4 supersampled rasterizer) and is mirrored across vector and bitmap assets. All 7 provider marks are rendered from authentic W3C SVG geometry in `crates/hearth-desktop/src/logos.rs`.
 
 | Mark | Source / Asset | Specification |
 |---|---|---|
-| **Hearth Forged `H`-Gate** | `crates/hearth-icon/src/lib.rs`<br>`docs/brand/hearth-icon.svg` (`512×512`)<br>`assets/hearth-icon.png` (`512×512`)<br>`assets/hearth.ico` (`16, 20, 24, 32, 40, 48, 64, 256`) | Chamfered octagonal dark obsidian tile (`#14171E → #0A0C10`) with brushed titanium-steel rim (`#5B6474 → #262B35`), beveled dark-titanium `H` pillars (`#96A0B2 → #677082` lit facet / `#5A6374 → #363C48` shaded facet), forged crossbar housing, and glowing molten ember crossbar slit (`#FF7A2F → #FFD08A → #FFE7B8`). **Strictly no text inside the icon.** |
-| **Hearth Banner** | `docs/brand/hearth-banner.svg` (`1280×320`) | Calm `#090A0D` obsidian backdrop with subtle `32px` `#1F2532` hairline grid, Forged `H`-Gate on the left, crisp geometric `HEARTH` wordmark + subtitle, and zero-box hairline provider strip with official Antigravity arch and Claude starburst. |
-| **Google Antigravity** | `antigravity.google/favicon.svg` (`draw_antigravity_logo`) | Exact cubic-bezier ascending arch with authentic 4-color Google spectral sweep (`#00B95C → #FBBC04 → #FC413D → #3186FF → #529BFF`). |
+| **Hearth Forged `H`-Gate** | `crates/hearth-icon/src/lib.rs`<br>`docs/brand/hearth-icon.svg` (`512×512`)<br>`assets/hearth-icon.png` (`512×512`)<br>`assets/hearth.ico` (`16, 20, 24, 32, 40, 48, 64, 256`) | Chamfered octagonal dark tile (`#14171E → #0A0C10`) with brushed titanium-steel rim (`#5B6474 → #262B35`), beveled dark-titanium `H` pillars (`#96A0B2 → #677082` lit / `#5A6374 → #363C48` shaded), forged crossbar housing, and molten ember slit (`#FF7A2F → #FFD08A → #FFE7B8`). **Strictly no text inside the icon.** |
+| **Hearth Banner** | `docs/brand/hearth-banner.svg` (`1280×320`) | Dark backdrop with subtle hairline grid, Forged `H`-Gate on the left, geometric `HEARTH` wordmark + subtitle, and hairline provider strip. |
+| **Google Antigravity** | `antigravity.google/favicon.svg` (`draw_antigravity_logo`) | Exact cubic-bezier ascending arch with 4-color Google spectral sweep (`#EA4335 → #FBBC04 → #34A853 → #4285F4 → #3186FF`). |
 | **Anthropic Claude** | Official `viewBox="0 0 24 24"` starburst (`draw_claude_logo`) | Exact 24×24 vector starburst path filled flat in `#D97757`. |
+| **OpenCode** | `opencode.ai/favicon.svg` (`draw_opencode_logo`) | Dark rounded tile (`#131010`, border `#2C2828`), inner `#5A5858` counter block, and crisp 4-bar white `O`-frame. |
+| **OpenRouter** | Simple Icons `viewBox="0 0 24 24"` split-arrow (`draw_openrouter_logo`) | Exact split-arrow SVG path with violet linear gradient (`#C4B5FD → #8B5CF6 → #6D28D9`). |
+| **Mistral** | `mistral-color.svg`, `viewBox="0 0 24 24"` (`draw_mistral_logo`) | Exact 5-band warm pixel mosaic (`#FFD800`, `#FFAF00`, `#FF8205`, `#FA500F`, `#E10500`). |
+| **Groq** | `groq.svg`, `viewBox="0 0 24 24"` (`draw_groq_logo`) | Exact geometric `g`-hook SVG path filled flat in `#F55036`. |
+| **Google AI Studio** | `aistudio.svg`, `viewBox="0 0 24 24"` (`draw_google_api_logo`) | Rounded code frame (`#4285F4 → #60A5FA`) plus Gemini 4-point spark (`#3186FF → #38BDF8 → #34A853`). |
 
 ### Mark Hygiene
 - Preserve clear space equal to at least `12.5%` of icon width around standalone Forged `H`-Gate marks.
-- Never alter provider aspect ratios, recolor the Claude starburst off `#D97757`, or place text inside the chamfered Hearth tile.
-- When generating `.ico` updates, always embed crisp 32-bit RGBA PNG frames at all 8 Windows shell sizes (`16, 20, 24, 32, 40, 48, 64, 256`), matching `hearth_icon::ICON_SIZES`.
+- Always render authentic W3C SVG provider logos without altering aspect ratios, recoloring brand marks (e.g., Claude `#D97757`, Groq `#F55036`), or substituting generic glyphs.
+- Never place text inside the chamfered Hearth tile.
+- When updating `.ico` files, always embed crisp 32-bit RGBA PNG frames at all 8 Windows shell sizes (`16, 20, 24, 32, 40, 48, 64, 256`), matching `hearth_icon::ICON_SIZES`.
 
 ---
 
-## 2. Color Tokens — Calm Obsidian Monochrome
+## 2. Color Tokens — Calm Charcoal
 
-All desktop tokens live in `crates/hearth-desktop/src/theme.rs` (`Palette` / `DARK`). TUI surfaces in `crates/hearth-tui/src/view.rs` map directly to the same RGB values on 24-bit terminals.
+Canonical desktop tokens live in `crates/hearth-desktop/src/theme.rs` (`Palette` / `DARK`). `hearth-tray` mirrors them 1:1 in `crates/hearth-tray/src/popup_layout.rs`, and `hearth-tui` maps semantic roles directly to the same RGB values on 24-bit terminals.
 
-### Calm Obsidian Monochrome Ramp
+### Calm Charcoal Surface, Hairline & Ink Ramp
 
-| Token | Hex | RGB (TUI) | Role |
+| Token | Value | RGB | Role |
 |---|---|---|---|
-| `banner` / `recessed` | `#090A0D` | `9, 10, 13` | Brand banner backdrop & deep recessed troughs |
-| `bg` / `canvas` | `#0B0C0F` | `11, 12, 15` | Primary application canvas, borderless Focus stream, Fleet lanes |
-| `rail` / `bar` | `#0E1015` | `14, 16, 21` | Merged 42px top header bar, 264px calm aside rail, hairline right telemetry rail |
-| `surface` | `#12151C` | `18, 21, 28` | Flat interactive inputs, composer well, subtle controls (zero nested boxes) |
-| `surface_hover` | `#171B24` | `23, 27, 36` | Pointer hover fill on interactive rows & buttons |
-| `selection` | `#1A202C` | `26, 32, 44` | Active selected thread / repo row highlight |
+| `bg` | `#141518` | `20, 21, 24` | Primary application canvas, conversation stream, workspace lanes |
+| `bar` / `rail` | `#101114` | `16, 17, 20` | Minimal 36px titlebar, 48px far-left icon rail, tray popup header |
+| `surface` | `#1B1C21` | `27, 28, 33` | Elevated panels, inputs, composer surface, quota track |
+| `surface_alt` | `#22242B` | `34, 36, 43` | Secondary recessed/raised surface & tray separators |
+| `surface_hover` | `#292C34` | `41, 44, 52` | Pointer hover fill on buttons/rows & tray outer border |
+| `selection` | `#23262F` | `35, 38, 47` | Active selected thread/row highlight & pressed ghost fill |
+| `bubble_user` | `#1E2027` | `30, 32, 39` | User message bubble fill |
+| `code_bg` | `#0F1014` | `15, 16, 20` | Recessed code block & inline preformatted backdrop |
+| `line` | `WHITE.alpha(16)` | `255, 255, 255, 16` | Default translucent structural hairline & chart gridline |
+| `hairline_strong` | `WHITE.alpha(28)` | `255, 255, 255, 28` | Emphasized translucent hairline (focused/elevated edges) |
+| `ink` | `#E6E7EC` | `230, 231, 236` | Primary headings, active titles, KPI values (~12:1 on `bg`) |
+| `body` | `#B4B8C5` | `180, 184, 197` | Readable body copy & conversation prose |
+| `muted` | `#787E8F` | `120, 126, 143` | Metadata, timestamps, uppercase section labels, idle ink |
+| `on_accent` | `#111215` | `17, 18, 21` | High-contrast ink over filled ember actions |
 
-### Hairlines & Ink Ramp
+### Forged Ember Accent (Identity, Active Focus & Primary Actions)
 
-| Token | Hex | RGB (TUI) | Role |
+| Token | Hex | RGB | Role |
 |---|---|---|---|
-| `line` | `#1F2532` | `31, 37, 50` | `1px` structural hairlines, rail dividers, 50/50 Fleet split seam, chart gridlines |
-| `ink` | `#F3F6FC` | `243, 246, 252` | Primary headings, active titles, KPI values |
-| `body` | `#CDD5E3` | `205, 213, 227` | Primary readable body copy & conversation prose |
-| `muted` | `#848FA6` | `132, 143, 166` | Metadata, timestamps, tracked section labels, idle ink |
-| `on_accent` | `#0A0C10` | `10, 12, 16` | High-contrast ink over filled ember action buttons |
+| `accent` | `#E27D3E` | `226, 125, 62` | Active rail/nav bar, focus indicator, primary CTA, Hearth identity |
+| `accent_hover` | `#EE8E52` | `238, 142, 82` | Primary button hover state |
+| `ember_soft` | `#281D17` | `40, 29, 23` | Warm tint for waiting-for-input callouts & tray count badge |
+| `ember_bright` | `#F0AE62` | `240, 174, 98` | Waiting-for-input badge ink & warm highlights |
+| `ember_slit` | `#FF7A2F → #FFD08A` | `255, 122, 47 → 255, 208, 138` | Molten crossbar slit inside the Forged `H`-Gate mark |
 
-### Forged Ember Accent (Active Focus & `H`-Gate Only)
+### Provider Tokens (All 7 Providers)
 
-| Token | Hex | RGB (TUI) | Role |
-|---|---|---|---|
-| `accent` | `#E87A30` | `232, 122, 48` | Strictly active focus indicator, active nav cue, primary CTA, and Hearth brand chrome |
-| `accent_hover` | `#F59247` | `245, 146, 71` | Primary button hover state |
-| `ember_slit` | `#FF7A2F → #FFD08A` | `255, 122, 47 → 255, 208, 138` | Molten crossbar slit inside the Forged `H`-Gate emblem |
-| `ember_soft` | `#281B12` | `40, 27, 18` | Subtle warm tint for waiting-for-input callouts |
-| `ember_bright` | `#F6B05B` | `246, 176, 91` | Waiting-for-input badge ink & ember highlights |
+Every provider is identified by **both its authentic W3C SVG logo and its Calm Charcoal color triplet** `(primary, soft, hover)` from `provider_colors()` in `theme.rs` — never by color alone.
 
-### Provider Accents
-
-Providers are always distinguished by both **official mark** and **hue** — never by color alone.
-
-| Provider | Token | Hex | RGB (TUI) | Role |
-|---|---|---|---|---|
-| **Google Antigravity** | `google` | `#4DA3FF` | `77, 163, 255` | Antigravity telemetry, quota meter, lane accent (paired with official ascending arch) |
-| | `google_soft` | `#112036` | `17, 32, 54` | Subtle tinted state surface when selected/active |
-| | `google_hover` | `#192E4D` | `25, 46, 77` | Hover fill for Antigravity actions |
-| **Anthropic Claude** | `anthropic` | `#D97757` | `217, 119, 87` | Official Claude terracotta mark & telemetry (paired with official starburst) |
-| | `anthropic_soft` | `#291B15` | `41, 27, 21` | Subtle tinted state surface when selected/active |
-| | `anthropic_hover` | `#3B261E` | `59, 38, 30` | Hover fill for Claude actions |
+| Provider | Token Base | Primary | Soft Bg | Hover Bg | Authentic Logo Rule |
+|---|---|---|---|---|---|
+| **Google Antigravity** | `google` | `#6BA8F2` | `#182334` | `#1F2E44` | `antigravity.google/favicon.svg` ascending arch |
+| **Anthropic Claude** | `anthropic` | `#D98262` | `#281D18` | `#35261F` | Official 24×24 starburst (`#D97757`) |
+| **OpenCode** | `opencode` | `#38BDF8` | `#112430` | `#163142` | `opencode.ai/favicon.svg` 4-bar `O`-frame tile |
+| **OpenRouter** | `openrouter` | `#A78BFA` | `#211A33` | `#2D2345` | Simple Icons 24×24 split-arrow mark |
+| **Mistral** | `mistral` | `#FB923C` | `#2A1D12` | `#382618` | `mistral-color.svg` 5-band warm pixel mosaic |
+| **Groq** | `groq` | `#F87171` | `#2B181A` | `#3A2023` | `groq.svg` 24×24 geometric `g`-hook (`#F55036`) |
+| **Google AI Studio** | `google_api` | `#2DD4BF` | `#122626` | `#183434` | `aistudio.svg` frame + Gemini 4-point spark |
 
 ### Status Tokens
 
-| State | Ink Token | Ink Hex | Ink RGB | Surface Token | Surface Hex | Surface RGB |
-|---|---|---|---|---|---|---|
-| **Answering / Live** | `green` | `#36D98B` | `54, 217, 139` | `green_bg` | `#0F291E` | `15, 41, 30` |
-| **Tool Use / Active Work** | `amber` | `#F0B44C` | `240, 180, 76` | `amber_bg` | `#2B2112` | `43, 33, 18` |
-| **Waiting / Needs Input** | `ember_bright` | `#F6B05B` | `246, 176, 91` | `ember_soft` | `#281B12` | `40, 27, 18` |
-| **Idle** | `muted` | `#848FA6` | `132, 143, 166` | `idle_bg` | `#1A1F2B` | `26, 31, 43` |
-| **Error** | `red` | `#F26868` | `242, 104, 104` | `red_bg` | `#301619` | `48, 22, 25` |
-| **Destructive Action** | `danger` / `danger_hover` | `#C42B1C` / `#D93B2B` | `196, 43, 28` / `217, 59, 43` | — | — | — |
+Desaturated for calm legibility on charcoal (`status_colors()` in `theme.rs`):
 
-> **TUI alignment note:** `hearth-tui` uses 24-bit `Color::Rgb(...)` constants in `crates/hearth-tui/src/view.rs`. Keep TUI semantic roles aligned with this table (`EMBER` / `ARCANE` / `EMERALD` / `GOLD` / `RUBY` / `BORDER` / `MUTED` / `INK`), converging exact RGB values whenever TUI styles are updated.
+| State | Ink Token | Ink Hex | Surface Token | Surface Hex |
+|---|---|---|---|---|
+| **Answering / Live** | `green` | `#4CC88E` | `green_bg` | `#152720` |
+| **Tool Use / Active Work** | `amber` | `#E5B45B` | `amber_bg` | `#272015` |
+| **Waiting / Needs Input** | `ember_bright` | `#F0AE62` | `ember_soft` | `#281D17` |
+| **Idle** | `muted` | `#787E8F` | `idle_bg` | `#1F2128` |
+| **Error** | `red` | `#E56F72` | `red_bg` | `#2B191B` |
+| **Destructive Action** | `danger` / `danger_hover` | `#C42B1C` / `#D93B2B` | — | — |
 
 ---
 
-## 3. Geometry & Layout Rules
+## 3. Corner-Radius Hierarchy (`RADII`) & Geometry Rules
 
-Every surface follows calm, architectural hairline discipline:
+All corner radii come from `RADII` in `crates/hearth-desktop/src/theme.rs`:
 
-- **Zero Nested Boxes**: Do not stack bordered cards inside bordered panels. Separate primary regions with single `1px` `#1F2532` hairlines and subtle plane contrast (`#0B0C0F` canvas vs. `#0E1015` rails).
-- **Sharp Radii (`0px`–`2px`)**: Buttons, inputs, status tags, and progress tracks use `0px` or `2px` corner radius. Never use bubbly `999px` pill capsules or large rounded squircles.
-- **Restrained `2px` Focus Indicator**: Use a crisp `2px` `#E87A30` ember bar strictly to mark the active view tab, selected row, or focused input — never decorate idle containers with warm stripes.
-- **`1px` Obsidian Hairlines**: Separate structural regions, list sections, and the 50/50 Fleet lanes with solid `1px` `line` (`#1F2532`) seams rather than drop shadows or blurred halos.
-- **`4px` Spacing Grid**: All padding, gaps, and control heights snap to `4px` increments (`4, 8, 12, 16, 20, 24px`).
-- **`14px` Scrollbar Clearance Rule**: Every vertically scrollable container reserves at least **`14px` of trailing right padding** so badges, timestamps, and action buttons never clip behind or collide with the scrollbar thumb.
-- **Crisp Rectangular Telemetry Meters**: Quota gauges, context-window bars, and token share meters use sharp `0px` rectangular fills inside `0px`–`1px` hairline tracks.
+| Token | Radius | Usage |
+|---|---|---|
+| `composer` | `14px` | Floating composer dock and modal surfaces |
+| `card` | `10px` | User message bubbles, cards, and code blocks |
+| `control` | `7px` | Primary buttons, search inputs, segmented tracks, and sidebar rows |
+| `badge` | `6px` | Compact inline badges, file chips, status tags, and tray popup rows |
+
+Additional layout discipline:
+- **Translucent Alpha Hairlines**: separate regions with `1px` `line` (`WHITE.alpha(16)`) or `hairline_strong` (`WHITE.alpha(28)`) rather than heavy opaque borders or drop shadows.
+- **Restrained `2px` Ember Active Bar**: mark the active icon-rail destination (and focused row/input cue) with a crisp `2px` `#E27D3E` ember bar — never decorate idle containers with warm stripes.
+- **`4px` Spacing Grid**: snap padding, gaps, and control heights to `4px` increments (`4, 8, 12, 16, 20, 24px`).
+- **`14px` Scrollbar Clearance**: every vertically scrollable container reserves at least `14px` trailing right padding so badges, timestamps, and buttons never clip behind the scrollbar thumb.
 
 ---
 
 ## 4. Typography & Tabular Numerals
 
-Hearth pairs two bundled Figtree cuts (`crates/hearth-desktop/src/theme.rs`), with `Segoe UI` as the Windows fallback:
+Hearth bundles two Figtree cuts in `crates/hearth-desktop/src/theme.rs`, falling back to `Segoe UI` on Windows if registration fails:
 
 | Role | Font Family | Weights | Size | Rules |
 |---|---|---|---|---|
 | **UI Copy & Prose** | `Figtree` | Regular, Medium, SemiBold | `12px–14px` | Navigation, repo names, conversation messages, composer input, tooltips |
-| **Section Headers** | `Figtree` | SemiBold | `10.5px–12px` | **UPPERCASE**, tracked letter-spacing (`+0.08em`–`+0.12em`), `muted` (`#848FA6`) or semantic accent ink |
-| **Numeric Telemetry** | `FigtreeTab` | Regular, Medium, Bold | `11px–20px` | **Mandatory** for all timers, turn durations, token counts, costs, percentages, session counts, and table numbers so 500ms live ticks never jitter horizontally |
+| **Section Headers** | `Figtree` | SemiBold | `10.5px–12px` | **UPPERCASE**, tracked letter-spacing (`+0.08em`–`+0.12em`), `muted` (`#787E8F`) or semantic accent ink |
+| **Numeric Telemetry** | `FigtreeTab` | Regular, Medium, Bold | `11px–20px` | **Mandatory** for timers, turn durations, token counts, costs, percentages, and table numbers so live ticks never jitter horizontally |
 
 ---
 
-## 5. Shell Information Architecture — Hybrid A + B Single-Bar Shell
+## 5. Locked Shell Architecture — Option A (Approved 2026-12-20)
 
-The locked desktop layout combines **single-bar chrome** (no stacked title + nav bars) with **calm hairline rails** and **borderless workspaces**:
-
-### Shell Hierarchy (Desktop)
+Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`) with a minimal `36px` titlebar, a `48px` far-left icon rail, and collapsible side drawers so utility views reclaim maximum horizontal canvas.
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Merged Top Header Bar (42px · #0E1015 · bottom 1px #1F2532 hairline)       │
-│  [H-Gate + View Tabs: Focus · Fleet · Gallery · Claims · Charts · Settings] │
-│                                  [Compact Quota · Anvil Lock · Win Controls]│
-├──────────────────┬─────────────────────────────────────────┬────────────────┤
-│ Calm Aside Rail  │ Main Canvas (#0B0C0F · zero nested box) │ Hairline Right │
-│ (264px · #0E1015)│                                         │ Telemetry Rail │
-│                  │ • Focus: Borderless conversation stream │ (#0E1015,      │
-│ • Search         │          + flat docked composer         │  collapsible   │
-│ • Active /       │ • Fleet: Hairline 50/50 split lanes     │  via Alt+I)    │
-│   Provider       │          [Antigravity │ Claude]         │                │
-│ • Repos          │          divided by 1px #1F2532 seam    │ • Status/Times │
-│ • Threads        │ • Gallery: Generated image artifacts    │ • Token Split  │
-│                  │ • Claims: Territory + Anvil Build Lock  │ • Artifacts    │
-│                  │ • Charts: Tokens, Activity, Quota       │                │
-│                  │ • Settings / Diagnostics                │                │
-└──────────────────┴─────────────────────────────────────────┴────────────────┘
-  ↑ 1px #1F2532 hairline                                     ↑ 1px #1F2532
+│  Minimal Titlebar (36px · #101114 · drag region + OS window controls)       │
+│  [H-Gate]  Workspace / Repo / Active Session        [Quota · Lock · ─ □ ×]  │
+├───┬──────────────────┬───────────────────────────────────────┬──────────────┤
+│48 │ Sessions Drawer  │ Main Canvas (#141518)                 │ Inspector    │
+│px │ (248px, collaps- │                                       │ Rail         │
+│   │  ible · Ctrl+B)  │ • Workspace: Stream + 14px composer   │ (collapsible │
+│▌W │                  │ • Board: Multi-provider split lanes   │  Alt+I /     │
+│ B │ • Search (Ctrl+F)│ • Gallery: Generated image artifacts  │  Ctrl+B)     │
+│ G │ • Provider filter│ • Claims: Territory + Build Lock      │              │
+│ C │ • Repos & threads│ • Usage: Tokens, Activity, Quota      │ • Status     │
+│ U │                  │ • Settings / Diagnostics              │ • Tokens     │
+│   │ Auto-hidden on   │                                       │ • Diffs      │
+│   │ Usage, Claims,   │                                       │ • Artifacts  │
+│[◧]│ Gallery, Settings│                                       │              │
+│[⚙]│ (+216px canvas)  │                                       │              │
+└───┴──────────────────┴───────────────────────────────────────┴──────────────┘
+  ↑ 48px Rail (#101114)  ↑ 1px WHITE.alpha(16) hairlines
 ```
 
-### Core Structural Guarantees
-1. **Single Merged `42px` Top Header Bar (`#0E1015`)**: hosts the Forged `H`-Gate mark, primary view navigation (active tab underscored by `#E87A30`), compact live telemetry/lock indicators, and native window controls in one calm horizontal band.
-2. **`264px` Calm Aside Rail (`#0E1015`)**: houses session search, provider filter, repository index, and thread rows separated cleanly by `1px` `#1F2532` hairlines — no boxed list containers.
-3. **Borderless Focus Stream (`#0B0C0F`) + Hairline Right Telemetry Rail (`#0E1015`)**: conversation prose breathes directly on the `#0B0C0F` canvas with zero nested message cards; the right telemetry rail (`Alt+I`) sits flush behind a `1px` `#1F2532` hairline.
-4. **Hairline 50/50 Split Fleet Lanes (`#0B0C0F`)**: Google Antigravity on the left and Anthropic Claude on the right, separated strictly by a single `1px` `#1F2532` vertical hairline and headed by each provider's official mark.
+### Shell Structure & Guarantees
+1. **Minimal `36px` Titlebar (`#101114`)**: pure window drag area, contextual breadcrumb, compact live telemetry (quota + lock state), and native OS window captions — no primary nav tabs competing for width.
+2. **Far-Left `48px` Calm Charcoal Icon Rail (`#101114`)**:
+   - Primary destinations (top): **Workspace**, **Board**, **Gallery**, **Claims**, **Usage** — active item signaled by a **`2px` `#E27D3E` ember bar**.
+   - Utility controls (bottom): **Toggle Drawer** (`Ctrl+B`) and **Settings** (`Ctrl+,`).
+3. **Collapsible `248px` Sessions Drawer**: houses search, provider filter, repository index, and thread list. Auto-hides on utility pages (**Usage**, **Claims**, **Gallery**, **Settings**) to yield **`+216px` net canvas width**.
+4. **Collapsible Right Inspector Rail**: toggled via `Alt+I` (or panel controls with `Ctrl+B`), showing session status, token breakdown, diffs, and artifacts behind a `1px` `WHITE.alpha(16)` hairline.
+
+### Hearth vs. Hyperpane Ownership
+- **`hyperpane::platform::TitleBar`** owns **OS hit-testing, Windows Snap Layouts, and caption button clicks only**.
+- **Navigation chrome lives 100% inside `hearth-desktop`** (titlebar breadcrumb/telemetry, `48px` icon rail, collapsible drawer, and view routing). Keeping chrome out of the platform widget yields identical geometry across Windows captions and macOS traffic lights.
 
 ### Keyboard Shortcut Map & TUI Parity
 
 | Action | Desktop (`hearth-desktop`) | TUI (`hearth`) |
 |---|---|---|
-| Switch primary views | `Ctrl+1` Focus · `Ctrl+2` Fleet · `Ctrl+3` Gallery · `Ctrl+4` Claims · `Ctrl+5` Charts · `Ctrl+6` View 6 | `1` Camp · `2` Anthropic · `3` Google · `4` Loot · `5` Claims |
+| Switch primary views | `Ctrl+1` Workspace · `Ctrl+2` Board · `Ctrl+3` Gallery · `Ctrl+4` Claims · `Ctrl+5` Usage · `Ctrl+6` Settings | `1` Camp · `2` Anthropic · `3` Google · `4` Loot · `5` Claims |
+| Open Command Palette | `Ctrl+K` | `?` or `Ctrl+P` or `/help` |
 | Open Settings / Preferences | `Ctrl+,` | CLI flags / config file |
 | Focus live session search | `Ctrl+F` | `/` (typeahead filter, `Esc` clear) |
 | Cross-provider handoff | `Ctrl+H` | `h` or `/handoff [msg]` |
+| Toggle Sessions Drawer | `Ctrl+B` | `f` (hide Repos rail for wide Focus Dossier) |
+| Toggle Right Inspector Rail | `Alt+I` | `b` (toggle Dossier / compact switcher) |
+| Toggle Diff panel | `d` (plain key when no field has keyboard focus) | — |
 | Send prompt from composer | `Ctrl+Enter` | `i` to compose, `Enter` to send |
 | Refresh sessions & live quota | `F5` | `r` (or `/usage`) |
-| Toggle Right Telemetry Rail | `Alt+I` | `b` (toggle Dossier / compact switcher) |
-| Toggle Focus / single-thread mode | `Ctrl+1` | `f` (hide Repos rail for wide Focus Dossier) |
+| Stop active run / New worktree | `Ctrl+Shift+X` / `Ctrl+Shift+N` | — |
 | Navigate sessions / repos | Click / Arrow keys | `j` / `k` (`↑`/`↓`) sessions · `[` / `]` (`←`/`→`) repos |
-| Jump to highest-urgency session | Triage Strip *Jump* button | `!` (Error > Waiting > Tool > Answering) |
-| Command Palette / Help | Top bar controls | `?` or `Ctrl+P` or `/help` |
 
 ---
 
-## 6. Public-Readiness Checklist
+## 6. Calm Charcoal Win32 Tray Popup (`hearth-tray`)
+
+The Windows system tray popup (`crates/hearth-tray/src/popup_layout.rs` + `crates/hearth-tray/src/win/hearth_popup.rs`) is a pure Win32 FFI (`user32`, `gdi32`, `dwmapi`, `kernel32`) surface implementing Calm Charcoal directly at 0 runtime framework overhead.
+
+### Window, Rendering & Memory Rules
+- **Window Class**: `HearthTrayPopupClass`
+- **Double-Buffered GDI**: renders the entire frame into an offscreen bitmap (`CreateCompatibleDC` / `CreateCompatibleBitmap`) and blits once to eliminate flicker; strict GDI handle cleanup on every paint cycle.
+- **Windows 11 Rounded Corners**: applies `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND` and `DWMWA_BORDER_COLOR` matching `BORDER_FRAME`.
+- **Keyboard Navigation**: `Up` / `Down` step through actionable rows (`step_selection`), `Enter` dispatches the selected row action, and `Esc` dismisses.
+- **Working-Set Trim on Hide**: invokes `SetProcessWorkingSetSize` (`ffi::trim_working_set()`) whenever the popup hides to keep idle tray footprint minimal.
+
+### Logical Metrics (96 DPI Baseline)
+
+| Metric | Value | Constant |
+|---|---|---|
+| Popup width (default / min) | `360px` / `220px` | `POPUP_WIDTH_LOGICAL` / `MIN_POPUP_WIDTH_LOGICAL` |
+| Header / Section heading height | `34px` / `24px` | `HEADER_HEIGHT_LOGICAL` / `HEADING_HEIGHT_LOGICAL` |
+| Item row / Note row height | `30px` / `22px` | `ITEM_HEIGHT_LOGICAL` / `NOTE_HEIGHT_LOGICAL` |
+| Separator height / Bottom pad | `9px` / `8px` | `SEPARATOR_HEIGHT_LOGICAL` / `BOTTOM_PAD_LOGICAL` |
+| Row horizontal margin / radius | `10px` / `6px` | `ROW_MARGIN_X_LOGICAL` / `ITEM_RADIUS_LOGICAL` |
+| Quota mini-bar (`W × H`) | `48px × 5px` | `QUOTA_BAR_WIDTH_LOGICAL` / `QUOTA_BAR_HEIGHT_LOGICAL` |
+
+### 1:1 Palette Mapping (`popup_layout::palette`)
+
+| Tray Constant | Hex | Matches `theme.rs` | Usage |
+|---|---|---|---|
+| `BG_CARD` / `BG_HEADER` | `#141518` / `#101114` | `bg` / `bar` | Popup canvas / top header band |
+| `BORDER_FRAME` / `SEPARATOR` | `#292C34` / `#22242B` | `surface_hover` / `surface_alt` | Outer frame / section dividers |
+| `HOVER_ROW` | `#23262F` | `selection` | Active/hovered row fill |
+| `DANGER_HOVER` / `DANGER_TEXT` | `#2B191B` / `#E56F72` | `red_bg` / `red` | Destructive row hover & ink |
+| `TEXT_PRIMARY` / `TEXT_SECONDARY` / `TEXT_HEADING` | `#E6E7EC` / `#B4B8C5` / `#787E8F` | `ink` / `body` / `muted` | Primary label / subtitle / section heading |
+| `ACCENT_EMBER` / `BADGE_BG` | `#E27D3E` / `#281D17` | `accent` / `ember_soft` | Hearth mark accent / badge fill |
+| `DOT_GREEN` / `DOT_EMBER` / `DOT_STEEL` | `#4CC88E` / `#E5B45B` / `#787E8F` | `green` / `amber` / `muted` | Live / tool-use / idle status dots |
+| `QUOTA_TRACK` | `#1B1C21` | `surface` | `5px` quota mini-bar track |
+| `QUOTA_GREEN` / `QUOTA_AMBER` / `QUOTA_RED` | `#4CC88E` / `#E5B45B` / `#E56F72` | `green` / `amber` / `red` | Mini-bar fill (`> 40%` green, `> 15%` amber, `≤ 15%` red) |
+
+### Colored Provider Pills (`ProviderTag::colors_for`)
+
+| Tag | Foreground | Background | Provider |
+|---|---|---|---|
+| `[CLAUDE]` | `#D98262` | `#281D18` | Anthropic Claude |
+| `[AGY]` | `#6BA8F2` | `#182334` | Google Antigravity |
+| `[OC]` | `#38BDF8` | `#112430` | OpenCode (and default fallback) |
+| `[OR]` | `#A78BFA` | `#211A33` | OpenRouter |
+| `[GROQ]` | `#F87171` | `#2B181A` | Groq |
+| `[MISTRAL]` | `#FB923C` | `#2A1D12` | Mistral |
+| `[AI STUDIO]` | `#2DD4BF` | `#122626` | Google AI Studio |
+
+---
+
+## 7. Public-Readiness Checklist
 
 Before publishing or tagging a public release, verify every gate below:
 
-- [ ] **Zero secrets**: no API keys, bearer tokens, OAuth cookies, or private credentials anywhere in source, git history, test fixtures, or storyboard screenshots.
-- [ ] **Zero personal hardcoded paths**: no user-specific home paths (e.g., `C:\Users\<name>`, machine hostnames, or local drive tool directories) hardcoded in production code or public docs — derive paths via OS standard directories (`dirs` / environment variables) with clean fallbacks.
+- [ ] **Zero secrets**: no API keys, bearer tokens, OAuth cookies, or private credentials anywhere in source, git history, test fixtures, or screenshots.
+- [ ] **Zero personal hardcoded paths**: no user-specific home paths, machine hostnames, or local tool directories hardcoded in production code or public docs — derive paths via OS standard directories (`dirs` / environment variables) with clean fallbacks.
 - [ ] **Dual licensing**: repository root contains both [`LICENSE-MIT`](../LICENSE-MIT) and [`LICENSE-APACHE`](../LICENSE-APACHE), matching `license = "MIT OR Apache-2.0"` in `Cargo.toml`.
-- [ ] **Read-only provider observation**: default inspection reads local Antigravity and Claude session files strictly read-only at **0 token cost**; active dispatch or terminal launch only occurs on explicit user action, with no shell-interpolation injection vectors.
-- [ ] **Brand asset hygiene**: `docs/brand/hearth-icon.svg`, `docs/brand/hearth-banner.svg`, `assets/hearth-icon.png`, and `assets/hearth.ico` all match `crates/hearth-icon/src/lib.rs` (Forged `H`-Gate) and are verified crisp across dark/light backgrounds and all 8 Windows icon sizes (`16, 20, 24, 32, 40, 48, 64, 256`).
+- [ ] **Read-only provider observation**: default inspection reads local provider session files strictly read-only at **0 token cost**; active dispatch or terminal launch only occurs on explicit user action, with no shell-interpolation injection vectors.
+- [ ] **Brand asset hygiene**: `docs/brand/hearth-icon.svg`, `docs/brand/hearth-banner.svg`, `assets/hearth-icon.png`, and `assets/hearth.ico` all match `crates/hearth-icon/src/lib.rs` (Forged `H`-Gate) across dark/light backgrounds and all 8 Windows icon sizes (`16, 20, 24, 32, 40, 48, 64, 256`), and all 7 provider logos match their authentic W3C SVG marks.
