@@ -7,6 +7,7 @@ mod input;
 mod machine_lock;
 mod mail_cmd;
 mod state;
+mod statusline_tee;
 mod view;
 
 use clap::Parser;

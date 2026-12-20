@@ -45,6 +45,8 @@ pub struct SlotAsk {
     /// Skip the night window (`hearth run --now`): never deferred, and recorded on the slot.
     #[serde(default)]
     pub now: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_token: Option<String>,
 }
 
 impl SlotAsk {
@@ -228,6 +230,7 @@ mod tests {
                     after: None,
                     max_minutes: None,
                     now: false,
+                    client_token: None,
                 },
             },
         };
@@ -260,6 +263,7 @@ mod tests {
         let Request::RequestSlot { ask } = ask else { panic!("{ask:?}") };
         assert_eq!((ask.strict, ask.priority, ask.after), (false, 0, None));
         assert_eq!(ask.order(), Order::default());
+        assert!(ask.client_token.is_none());
         let requeue: Request = serde_json::from_str(r#"{"op":"requeue","id":9}"#).unwrap();
         assert_eq!(requeue, Request::Requeue { id: 9, secret: None });
     }
@@ -273,5 +277,6 @@ mod tests {
         assert_eq!((ask.holder.as_str(), ask.pid, ask.expected_secs), ("hearth-cosmin-19", 4242, Some(900)));
         assert_eq!(ask.weight.map(|w| (w.cores, w.ram_mb)), Some((2, 4096)));
         assert_eq!(ask.order(), Order::default(), "an old client is never strict");
+        assert!(ask.client_token.is_none());
     }
 }

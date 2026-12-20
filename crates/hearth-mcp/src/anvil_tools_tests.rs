@@ -72,11 +72,21 @@ fn slots_and_messages_round_trip_through_a_real_serve() {
     identity::reset();
 
     let (t, err) = text(&call(&p, "hearth_request_slot", &args(json!({
-        "repo": "hearth", "command": "cargo test -p hearth-core", "kind": "test", "provider": "anthropic"
+        "repo": "hearth", "command": "cargo test -p hearth-core", "kind": "test", "provider": "anthropic",
+        "idempotency_key": "mcp-tok-1"
     }))).unwrap());
     assert!(!err, "{t}");
     assert!(t.starts_with("Slot ") && t.contains("RUNNING now") && t.contains("kept until"), "{t}");
     let id: u64 = t.split_whitespace().nth(1).unwrap().parse().unwrap();
+
+    // Retrying with the same idempotency_key returns the same slot instead of queuing a duplicate.
+    let (t_retry, err) = text(&call(&p, "hearth_request_slot", &args(json!({
+        "repo": "hearth", "command": "cargo test -p hearth-core", "kind": "test", "provider": "anthropic",
+        "idempotency_key": "mcp-tok-1"
+    }))).unwrap());
+    assert!(!err, "{t_retry}");
+    let retry_id: u64 = t_retry.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert_eq!(retry_id, id, "duplicate request with same idempotency_key must return same slot");
 
     let (t, err) = text(&call(&p, "hearth_request_slot", &args(json!({
         "repo": "hearth", "command": "cargo build", "kind": "build"
@@ -89,7 +99,9 @@ fn slots_and_messages_round_trip_through_a_real_serve() {
     let (t, err) = text(&call(&p, "hearth_release_slot", &args(json!({"id": id}))).unwrap());
     assert!(!err && t.contains("released (done)"), "{t}");
     let (t, err) = text(&call(&p, "hearth_release_slot", &args(json!({"id": id}))).unwrap());
-    assert!(err && t.contains("not held"), "released once: {t}");
+    assert!(!err && t.contains("already released (done)"), "duplicate release is idempotent: {t}");
+    let (t, err) = text(&call(&p, "hearth_release_slot", &args(json!({"id": 9_999_999}))).unwrap());
+    assert!(err && t.contains("not held by this session"), "unknown slot still errors: {t}");
     // Serve itself refuses a release without the holder's secret.
     let bare = Client::connect(&p).unwrap().call(Request::Release { id: queued, usage: None, secret: None }).unwrap();
     assert!(matches!(bare, Response::Error { .. }), "{bare:?}");

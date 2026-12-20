@@ -84,6 +84,10 @@ fn service_with(dir: &TempDir, lock: Option<FakeLock>, trees: FakeTrees) -> Serv
 }
 
 fn ask(holder: &str, kind: JobKind, command: &str) -> Request {
+    ask_with(holder, kind, command, std::process::id(), None)
+}
+
+fn ask_with(holder: &str, kind: JobKind, command: &str, pid: u32, client_token: Option<&str>) -> Request {
     Request::RequestSlot {
         ask: SlotAsk {
             holder: holder.into(),
@@ -92,13 +96,14 @@ fn ask(holder: &str, kind: JobKind, command: &str) -> Request {
             command: command.into(),
             kind,
             weight: None,
-            pid: std::process::id(),
+            pid,
             expected_secs: None,
             strict: false,
             priority: 0,
             after: None,
             max_minutes: None,
             now: false,
+            client_token: client_token.map(str::to_string),
         },
     }
 }
@@ -136,7 +141,11 @@ fn a_request_is_granted_at_once_the_next_waits_and_a_good_run_teaches_its_weight
     let (c, _, _) = slot_of(s.handle(ask("three", JobKind::Test, "cargo test -p hearth-core"), t(121)));
     let slot = s.scheduler().get(c).unwrap();
     assert_eq!((slot.weight.cores, slot.weight.ram_mb, slot.expected_secs), (4, 2875, Some(300)));
-    assert!(matches!(s.handle(Request::Release { id: a, usage: None, secret: s.secret_of(a) }, t(122)), Response::Error { .. }));
+    // Releasing an already-ended slot with its right secret is idempotent.
+    assert_eq!(
+        s.handle(Request::Release { id: a, usage: None, secret: s.secret_of(a) }, t(122)),
+        Response::Released { id: a, state: SlotState::Done }
+    );
 }
 
 #[test]
@@ -289,7 +298,11 @@ fn a_run_stopped_at_its_cap_is_stored_as_timed_out_and_the_queue_moves_on() {
     let (b, _, _) = slot_of(s.handle(ask("two", JobKind::Test, "cargo test"), t(1)));
     assert_eq!(s.handle(Request::TimedOut { id: a, secret: s.secret_of(a) }, t(30)), Response::Released { id: a, state: SlotState::TimedOut });
     assert_eq!(slot_of(s.handle(Request::Heartbeat { id: b }, t(31))).1, SlotState::Running);
-    assert!(matches!(s.handle(Request::TimedOut { id: a, secret: s.secret_of(a) }, t(32)), Response::Error { .. }));
+    // Retrying TimedOut on an already-ended slot with its right secret is idempotent.
+    assert_eq!(
+        s.handle(Request::TimedOut { id: a, secret: s.secret_of(a) }, t(32)),
+        Response::Released { id: a, state: SlotState::TimedOut }
+    );
     drop(s);
     let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
     let stored = db.list_anvil_slots().unwrap();
@@ -755,4 +768,112 @@ fn expected_minutes_come_from_minutes_then_the_learned_run_then_max_minutes() {
         s.handle(Request::Release { id: v.slot.id, usage: Some(usage), secret }, at + Duration::minutes(10));
     }
     assert!(!deferred(&mut s, "bench learned", None, Some(90), day(14, 0) + Duration::days(1)), "learned 10 min beats the cap");
+}
+
+#[test]
+fn request_slot_with_same_client_token_is_idempotent_and_guards_secret() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    let pid = std::process::id();
+
+    let Response::Slot { view: first, secret: Some(secret_a) } =
+        s.handle(ask_with("one", JobKind::Test, "cargo test -p hearth-core", pid, Some("tok-1")), t(0))
+    else {
+        panic!("expected slot with secret")
+    };
+    let a = first.slot.id;
+    assert_eq!(first.slot.state, SlotState::Running);
+
+    // Retry with the exact same holder, token, command, and pid returns the same slot and secret.
+    let Response::Slot { view: retry, secret: retry_secret } =
+        s.handle(ask_with("one", JobKind::Test, "cargo test -p hearth-core", pid, Some("  tok-1  ")), t(1))
+    else {
+        panic!("expected slot")
+    };
+    assert_eq!(retry.slot.id, a);
+    assert_eq!(retry_secret.as_deref(), Some(secret_a.as_str()));
+    assert_eq!(s.scheduler().summary().queued, 0, "no duplicate slot queued");
+
+    // Same token with mismatched command or pid does not leak the release secret.
+    let Response::Slot { view: bad_cmd, secret: bad_cmd_secret } =
+        s.handle(ask_with("one", JobKind::Test, "cargo build", pid, Some("tok-1")), t(2))
+    else {
+        panic!("expected slot")
+    };
+    assert_eq!(bad_cmd.slot.id, a);
+    assert_eq!(bad_cmd_secret, None, "mismatched command must not leak secret");
+
+    let Response::Slot { view: bad_pid, secret: bad_pid_secret } =
+        s.handle(ask_with("one", JobKind::Test, "cargo test -p hearth-core", pid + 1, Some("tok-1")), t(3))
+    else {
+        panic!("expected slot")
+    };
+    assert_eq!(bad_pid.slot.id, a);
+    assert_eq!(bad_pid_secret, None, "mismatched pid must not leak secret");
+
+    // Different client_token allocates a new slot.
+    let (b, st, pos) = slot_of(s.handle(ask_with("one", JobKind::Test, "cargo test -p hearth-core", pid, Some("tok-2")), t(4)));
+    assert_ne!(b, a);
+    assert_eq!((st, pos), (SlotState::Queued, Some(1)));
+}
+
+#[test]
+fn retrying_release_is_idempotent_without_double_learning_and_still_checks_secret() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    let Response::Slot { view, secret: Some(secret) } =
+        s.handle(ask("one", JobKind::Test, "cargo test -p hearth-core"), t(0))
+    else {
+        panic!("expected slot with secret")
+    };
+    let a = view.slot.id;
+    let usage = Usage { peak_cores: 3.0, peak_ram_mb: 2048.0, disk_mb: 500.0, secs: 120.0 };
+
+    assert_eq!(
+        s.handle(Request::Release { id: a, usage: Some(usage), secret: Some(secret.clone()) }, t(10)),
+        Response::Released { id: a, state: SlotState::Done }
+    );
+    // Duplicate release with right secret succeeds idempotently and does not double-learn.
+    assert_eq!(
+        s.handle(Request::Release { id: a, usage: Some(usage), secret: Some(secret) }, t(11)),
+        Response::Released { id: a, state: SlotState::Done }
+    );
+    // Duplicate release with wrong or missing secret is still rejected.
+    for wrong in [None, Some("wrong".to_string())] {
+        let r = s.handle(Request::Release { id: a, usage: None, secret: wrong }, t(12));
+        assert!(matches!(&r, Response::Error { message } if message.contains("not yours")), "{r:?}");
+    }
+
+    drop(s);
+    let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+    let learned = db
+        .load_learned_weight(&crate::anvil::cmd_key("hearth", "cargo test -p hearth-core"))
+        .unwrap()
+        .expect("learned weight written once");
+    assert_eq!(learned.samples, 1, "retried release must not double-count usage");
+}
+
+#[test]
+fn releasing_an_unknown_slot_errors_and_timed_out_retry_after_forget_is_idempotent() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    assert!(matches!(
+        s.handle(Request::Release { id: 9999, usage: None, secret: None }, t(0)),
+        Response::Error { .. }
+    ));
+    let Response::Slot { view, secret: Some(secret) } = s.handle(ask("one", JobKind::Test, "cargo test"), t(1)) else {
+        panic!("expected slot with secret")
+    };
+    let a = view.slot.id;
+    assert_eq!(
+        s.handle(Request::TimedOut { id: a, secret: Some(secret.clone()) }, t(10)),
+        Response::Released { id: a, state: SlotState::TimedOut }
+    );
+    // Even after the scheduler forgets the finished slot, DB lookup keeps retry idempotent.
+    s.tick(t(10 + 601));
+    assert!(s.scheduler().get(a).is_none());
+    assert_eq!(
+        s.handle(Request::TimedOut { id: a, secret: Some(secret) }, t(10 + 602)),
+        Response::Released { id: a, state: SlotState::TimedOut }
+    );
 }

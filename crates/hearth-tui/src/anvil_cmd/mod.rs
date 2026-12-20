@@ -181,6 +181,7 @@ impl RunArgs {
             after: None,
             max_minutes: self.max_minutes,
             now: self.now,
+            client_token: None,
         }
     }
 }
@@ -516,7 +517,8 @@ pub fn cmd_serve(
 /// Asks for a slot, waits for it, runs the command in it with the slot's cores, measures it, releases it, and
 /// exits with the command's exit code.
 pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Result<i32, String> {
-    let ask = args.ask(std::process::id());
+    let mut ask = args.ask(std::process::id());
+    ask.client_token = hearth_core::os::random_token().ok();
     let settings = AnvilSettings::load(paths);
     let lock_path = if args.build_lock {
         Some(build_lock_path(&settings, &ask.repo)?)

@@ -9,8 +9,8 @@ use super::mail_desk;
 use super::protocol::{HoldAge, Request, Response, SlotAsk, SlotView, StatusView};
 use super::tree_ender::{EndOn, TreeEnder};
 use crate::anvil::{
-    check_release, cmd_key, expected_run_secs, resolve_weight, Event, LearnedWeight, ProcessProbe, ReleaseCheck, Scheduler, SlotId,
-    SlotRequest, SlotState, Usage,
+    check_release, cmd_key, expected_run_secs, resolve_weight, Event, LearnedWeight, ProcessProbe, ReleaseCheck,
+    SchedError, Scheduler, SlotId, SlotRequest, SlotState, Usage,
 };
 use crate::db::HearthDb;
 use crate::mailbox::SenderRegistry;
@@ -120,16 +120,72 @@ impl Service {
     pub fn handle(&mut self, req: Request, now: DateTime<Utc>) -> Response {
         match req {
             Request::RequestSlot { ask } => {
+                let client_token = ask
+                    .client_token
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let Some(ref tok) = client_token {
+                    if let Some(existing_id) =
+                        self.db.slot_by_request_token(&ask.holder, tok).ok().flatten()
+                    {
+                        let existing = self
+                            .sched
+                            .get(existing_id)
+                            .cloned()
+                            .or_else(|| self.db.load_anvil_slot(existing_id).ok().flatten());
+                        if let Some(slot) = existing {
+                            let within_window = slot.state.is_live()
+                                || slot
+                                    .ended_at
+                                    .is_none_or(|e| now - e <= Duration::seconds(KEEP_FINISHED));
+                            if within_window {
+                                self.tick(now);
+                                let slot = self
+                                    .sched
+                                    .get(existing_id)
+                                    .cloned()
+                                    .or_else(|| self.db.load_anvil_slot(existing_id).ok().flatten())
+                                    .unwrap_or(slot);
+                                let secret = if slot.holder == ask.holder
+                                    && slot.command == ask.command
+                                    && slot.pid == ask.pid
+                                {
+                                    self.db.release_secret(existing_id).ok().flatten()
+                                } else {
+                                    None
+                                };
+                                return Response::Slot {
+                                    view: SlotView {
+                                        slot,
+                                        position: self.sched.position(existing_id),
+                                        deferred: self.sched.deferral(existing_id, now),
+                                    },
+                                    secret,
+                                };
+                            }
+                        }
+                    }
+                }
                 // Made first: a slot is never granted that its holder could not end.
                 let secret = match random_token() {
                     Ok(s) => s,
                     Err(e) => return Response::error(e),
                 };
+                let holder = ask.holder.clone();
                 let id = self.request(ask, now);
                 if let Err(e) = self.db.save_release_secret(id, &secret) {
                     let _ = self.sched.release(id, now);
                     self.save(id);
                     return Response::error(e);
+                }
+                if let Some(ref tok) = client_token {
+                    if let Err(e) = self.db.save_request_token(&holder, tok, id) {
+                        let _ = self.sched.release(id, now);
+                        self.save(id);
+                        return Response::error(e);
+                    }
                 }
                 self.tick(now);
                 match self.view(id, now) {
@@ -159,7 +215,17 @@ impl Service {
                         self.tick(now);
                         Response::Released { id, state }
                     }
-                    Err(e) => Response::error(e.to_string()),
+                    Err(SchedError::NotLive(id, existing_state)) => {
+                        Response::Released { id, state: existing_state }
+                    }
+                    Err(SchedError::UnknownSlot(id)) => {
+                        match self.db.load_anvil_slot(id).ok().flatten() {
+                            Some(slot) if !slot.state.is_live() => {
+                                Response::Released { id, state: slot.state }
+                            }
+                            _ => Response::error(format!("no slot {id}")),
+                        }
+                    }
                 }
             }
             Request::TimedOut { id, secret } => {
@@ -173,7 +239,17 @@ impl Service {
                         self.tick(now);
                         Response::Released { id, state }
                     }
-                    Err(e) => Response::error(e.to_string()),
+                    Err(SchedError::NotLive(id, existing_state)) => {
+                        Response::Released { id, state: existing_state }
+                    }
+                    Err(SchedError::UnknownSlot(id)) => {
+                        match self.db.load_anvil_slot(id).ok().flatten() {
+                            Some(slot) if !slot.state.is_live() => {
+                                Response::Released { id, state: slot.state }
+                            }
+                            _ => Response::error(format!("no slot {id}")),
+                        }
+                    }
                 }
             }
             Request::Requeue { id, secret } => {
@@ -231,7 +307,9 @@ impl Service {
         if self.pruned_at.is_none_or(|t| now - t >= Duration::seconds(PRUNE_EVERY_SECS)) {
             self.pruned_at = Some(now);
             let _ = self.db.prune_read_messages(now - Duration::days(KEEP_READ_MESSAGES_DAYS));
-            let _ = self.db.prune_release_secrets();
+            let keep_since = now - Duration::seconds(KEEP_FINISHED);
+            let _ = self.db.prune_release_secrets_before(keep_since);
+            let _ = self.db.prune_request_tokens_before(keep_since);
             let _ = self.db.prune_anvil_orders();
         }
     }

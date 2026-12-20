@@ -10,7 +10,9 @@ pub(crate) use content::{
     extract_claude_assistant_blocks, extract_claude_content_text, strip_system_tags,
 };
 pub use parser::parse_claude_jsonl;
-pub use quota::compute_claude_usage_buckets;
+pub use quota::{
+    compute_claude_usage_buckets, extract_claude_rate_limits, write_claude_quota_snapshot,
+};
 
 use crate::db::{ns_to_system_time, system_time_to_ns, DbCachedSession, SessionSyncMeta};
 use crate::model::{truncate_clean, Provider, SessionRecord, SessionStatus};

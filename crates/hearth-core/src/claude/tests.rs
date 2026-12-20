@@ -296,3 +296,148 @@ fn a_subagent_that_handed_back_shows_its_report_not_the_handback_tool() {
     let rec2 = parse_claude_jsonl("plain", &path2, None, &[], Utc::now()).expect("parse");
     assert_eq!(rec2.last_message, "Tool: Bash");
 }
+
+#[test]
+fn extracts_rate_limits_across_resets_at_formats_and_ignores_missing() {
+    let now = DateTime::parse_from_rfc3339("2026-12-19T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+
+    // Nested rate_limits with Unix seconds and Unix ms
+    let nested = br#"{
+        "model": { "id": "claude-opus-5-5", "display_name": "Opus 5.5" },
+        "rate_limits": {
+            "five_hour": { "used_percentage": 32.0, "resets_at": 1797697200 },
+            "seven_day": { "used_percentage": 14.5, "resets_at": 1798280000000 }
+        }
+    }"#;
+    let extracted = extract_claude_rate_limits(nested, now).expect("nested rate_limits");
+    assert_eq!(extracted["captured_at"], now.to_rfc3339());
+    assert_eq!(extracted["five_hour"]["used_percentage"], 32.0);
+    assert_eq!(extracted["five_hour"]["resets_at"], 1797697200);
+    assert_eq!(extracted["seven_day"]["used_percentage"], 14.5);
+    assert_eq!(extracted["seven_day"]["resets_at"], 1798280000000i64);
+
+    // RFC3339 resets_at with top-level fallback
+    let top_level = br#"{
+        "five_hour": { "used_percentage": 41.0, "resets_at": "2026-12-19T17:00:00Z" }
+    }"#;
+    let extracted_top = extract_claude_rate_limits(top_level, now).expect("top-level rate_limits");
+    assert_eq!(extracted_top["five_hour"]["used_percentage"], 41.0);
+    assert_eq!(extracted_top["five_hour"]["resets_at"], "2026-12-19T17:00:00Z");
+    assert!(extracted_top.get("seven_day").is_none());
+
+    // Missing rate_limits or non-numeric used_percentage
+    assert!(extract_claude_rate_limits(br#"{"model":{"id":"opus"}}"#, now).is_none());
+    assert!(extract_claude_rate_limits(
+        br#"{"rate_limits":{"five_hour":{"used_percentage":"bad"}}}"#,
+        now
+    )
+    .is_none());
+    assert!(extract_claude_rate_limits(b"not json", now).is_none());
+}
+
+#[test]
+fn writes_quota_snapshot_atomically_preserves_existing_and_round_trips() {
+    let tmp = TempDir::new().unwrap();
+    let now = DateTime::parse_from_rfc3339("2026-12-19T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let reset_secs = 1_797_697_200i64;
+    let payload = format!(
+        r#"{{"model":{{"id":"claude-opus-5-5"}},"rate_limits":{{"five_hour":{{"used_percentage":32.0,"resets_at":{reset_secs}}},"seven_day":{{"used_percentage":14.0,"resets_at":"2026-12-26T00:00:00Z"}}}}}}"#
+    );
+
+    assert!(write_claude_quota_snapshot(tmp.path(), payload.as_bytes(), now).unwrap());
+    let temp_leftover = tmp
+        .path()
+        .join(format!("claude-quota.json.tmp.{}", std::process::id()));
+    assert!(!temp_leftover.exists());
+
+    // Payload lacking rate_limits must not overwrite existing snapshot
+    let before = std::fs::read_to_string(tmp.path().join("claude-quota.json")).unwrap();
+    assert!(!write_claude_quota_snapshot(tmp.path(), br#"{"model":{"id":"opus"}}"#, now).unwrap());
+    let after = std::fs::read_to_string(tmp.path().join("claude-quota.json")).unwrap();
+    assert_eq!(before, after);
+
+    // Round-trip through compute_claude_usage_buckets
+    let buckets = compute_claude_usage_buckets(&[], now, tmp.path());
+    assert_eq!(buckets.len(), 2);
+    assert_eq!(buckets[0].id, "claude-5h");
+    assert!((buckets[0].remaining_fraction - 0.68).abs() < 1e-6);
+    assert_eq!(
+        buckets[0].reset_time,
+        DateTime::from_timestamp(reset_secs, 0)
+    );
+    assert_eq!(buckets[1].id, "claude-weekly");
+    assert!((buckets[1].remaining_fraction - 0.86).abs() < 1e-6);
+    assert_eq!(
+        buckets[1].reset_time,
+        DateTime::parse_from_rfc3339("2026-12-26T00:00:00Z")
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc))
+    );
+}
+
+#[test]
+fn discards_expired_five_hour_snapshot_only_with_captured_at_and_newer_activity() {
+    let tmp = TempDir::new().unwrap();
+    let reset_at = DateTime::parse_from_rfc3339("2026-12-19T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let captured_at = reset_at - chrono::Duration::hours(1);
+    let now = reset_at + chrono::Duration::minutes(10);
+
+    let payload = format!(
+        r#"{{"rate_limits":{{"five_hour":{{"used_percentage":80.0,"resets_at":"{}"}}}}}}"#,
+        reset_at.to_rfc3339()
+    );
+    assert!(write_claude_quota_snapshot(tmp.path(), payload.as_bytes(), captured_at).unwrap());
+
+    let newer_session = SessionRecord {
+        id: "cl-new".into(),
+        provider: Provider::Anthropic,
+        model: "Claude Opus".into(),
+        title: "New turn".into(),
+        repo: "hearth".into(),
+        cwd: None,
+        branch: None,
+        status: SessionStatus::Idle,
+        last_role: "assistant".into(),
+        last_message: "ok".into(),
+        recent_messages: Vec::new(),
+        started_at: Some(now),
+        updated_at: Some(reset_at + chrono::Duration::minutes(2)),
+        last_turn_secs: None,
+        active_secs: 0.0,
+        turn_count: 1,
+        tokens: TokenUsage {
+            input: 1000,
+            output: 500,
+            thinking: 0,
+            cache_read: 0,
+            cache_creation: 0,
+        },
+        images: Vec::new(),
+        source_path: None,
+        is_subagent: false,
+        pending_questions: Vec::new(),
+        archived: false,
+        pinned: false,
+        notes: String::new(),
+        parent_session_id: None,
+        custom_title: None,
+        live: None,
+    };
+
+    // With no newer activity, snapshot is still returned
+    let kept = compute_claude_usage_buckets(&[], now, tmp.path());
+    assert_eq!(kept.len(), 1);
+    assert!((kept[0].remaining_fraction - 0.20).abs() < 1e-6);
+
+    // With captured_at present, reset_at > 5m in the past, and newer Anthropic session activity,
+    // fall back to rolling local estimate
+    let fallback = compute_claude_usage_buckets(&[newer_session], now, tmp.path());
+    assert_eq!(fallback.len(), 2);
+    assert_eq!(fallback[0].name, "Claude 5h Est.");
+}

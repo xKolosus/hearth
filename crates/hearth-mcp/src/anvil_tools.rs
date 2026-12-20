@@ -42,7 +42,8 @@ pub fn tool_defs() -> Vec<Value> {
                     "minutes": { "type": "integer", "description": "Expected length, shown as 'until'; the slot is kept for twice this (at least 30 min)." },
                     "cores": { "type": "integer" },
                     "ram_mb": { "type": "integer" },
-                    "disk": { "type": "string", "enum": ["light", "heavy"] }
+                    "disk": { "type": "string", "enum": ["light", "heavy"] },
+                    "idempotency_key": { "type": "string", "description": "Optional client token so retrying hearth_request_slot returns the same slot instead of queuing a duplicate." }
                 }
             }
         }),
@@ -178,6 +179,10 @@ fn request_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
         provider.map_or_else(|| format!("{repo} (mcp)"), |p| format!("{repo} ({})", p.cli_name()))
     });
     let expected_secs = opt_u32(args, "minutes")?.map(|m| m.saturating_mul(60));
+    let client_token = match opt_str(args, "idempotency_key")? {
+        Some(tok) => Some(tok.to_string()),
+        None => opt_str(args, "client_token")?.map(str::to_string),
+    };
     let ask = SlotAsk {
         holder,
         provider,
@@ -192,6 +197,7 @@ fn request_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
         after: None,
         max_minutes: None,
         now: false,
+        client_token,
     };
     match serve_call(paths, Request::RequestSlot { ask })? {
         Response::Slot { view, secret } => {
@@ -231,9 +237,20 @@ fn renew_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, 
 
 fn release_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, String> {
     let id = req_id(args)?;
-    let hold = HELD.lock().ok().and_then(|mut h| h.release(id)).ok_or_else(|| not_held(id))?;
+    let hold = HELD.lock().ok().and_then(|mut h| h.release(id));
+    let Some(hold) = hold else {
+        if let Some(state) = HELD.lock().ok().and_then(|h| h.was_released(id)) {
+            return Ok(format!("Slot {id} already released ({}).", state.as_str()));
+        }
+        return Err(not_held(id));
+    };
     match serve_call(paths, Request::Release { id, usage: None, secret: Some(hold.secret) })? {
-        Response::Released { id, state } => Ok(format!("Slot {id} released ({}).", state.as_str())),
+        Response::Released { id, state } => {
+            if let Ok(mut held) = HELD.lock() {
+                held.record_released(id, state);
+            }
+            Ok(format!("Slot {id} released ({}).", state.as_str()))
+        }
         Response::Error { message } => Err(message),
         other => Err(format!("Unexpected reply from hearth serve: {other:?}")),
     }
