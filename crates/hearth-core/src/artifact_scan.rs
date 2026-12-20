@@ -16,11 +16,15 @@ const MAX_AGY_SCRATCH_CANDIDATES: usize = 16;
 const MAX_AGY_SCRATCH_ENTRIES: usize = 64;
 const MAX_CLAUDE_PLANS: usize = 8;
 const MAX_CLAUDE_PLAN_ENTRIES: usize = 512;
+const MAX_OPENCODE_CANDIDATES: usize = 8;
+const MAX_OPENCODE_ENTRIES: usize = 128;
+const MAX_RECENT_MESSAGES: usize = 24;
 const CLAUDE_PLAN_BEFORE_MINS: i64 = 5;
 const CLAUDE_PLAN_AFTER_MINS: i64 = 10;
 
 const AGY_DOC_EXTENSIONS: &[&str] = &["md", "html", "htm", "txt", "json", "csv", "pdf"];
 const CLAUDE_PLAN_EXTENSIONS: &[&str] = &["md", "html", "htm", "txt"];
+const PLAN_ARTIFACT_EXTENSIONS: &[&str] = &["md", "html", "htm", "txt", "json", "csv", "pdf"];
 const EXCLUDED_DIRS: &[&str] = &["keys", ".ssh", ".aws", ".gnupg", "secrets", ".system_generated"];
 const EXCLUDED_NAME_SUBSTRINGS: &[&str] = &[
     "secret",
@@ -78,9 +82,28 @@ pub struct SessionArtifact {
     pub updated_at: Option<DateTime<Utc>>,
 }
 
-/// Returns `true` if `path` looks sensitive, hidden, or like an internal sidecar file that must
-/// never be surfaced as a session artifact.
-pub(crate) fn is_excluded_artifact_path(path: &Path) -> bool {
+/// Returns `true` if `path` looks like a UNC or remote network path (while allowing local
+/// Windows verbatim drive paths like `\\?\C:\...`).
+fn is_unc_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\").or_else(|| raw.strip_prefix("//?/")) {
+        let b = rest.as_bytes();
+        let is_drive = b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/');
+        return !is_drive;
+    }
+    raw.starts_with(r"\\") || raw.starts_with("//")
+}
+
+/// Returns `true` if `path` looks sensitive, hidden, remote/UNC, or like an internal sidecar file
+/// that must never be surfaced as a session artifact.
+pub fn is_excluded_artifact_path(path: &Path) -> bool {
+    if is_unc_path(path) {
+        return true;
+    }
+
     for component in path.components() {
         if let Component::Normal(seg) = component {
             let lower = seg.to_string_lossy().to_ascii_lowercase();
@@ -114,6 +137,17 @@ pub(crate) fn is_excluded_artifact_path(path: &Path) -> bool {
 /// Discovers local non-image document/file artifacts belonging to `session`.
 /// Strictly read-only and bounded; images are handled separately by `session.images` / gallery.
 pub fn scan_session_artifacts(paths: &HearthPaths, session: &SessionRecord) -> Vec<SessionArtifact> {
+    scan_session_artifacts_with_messages(paths, session, std::slice::from_ref(&session.last_message))
+}
+
+/// Discovers local non-image document/file artifacts belonging to `session`, also scanning up to
+/// the last 24 messages in `recent_messages` across all providers (Antigravity, Claude, Codex,
+/// OpenCode, OpenRouter, Mistral, Groq, and Google AI Studio).
+pub fn scan_session_artifacts_with_messages(
+    paths: &HearthPaths,
+    session: &SessionRecord,
+    recent_messages: &[String],
+) -> Vec<SessionArtifact> {
     let mut artifacts: Vec<SessionArtifact> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -141,17 +175,82 @@ pub fn scan_session_artifacts(paths: &HearthPaths, session: &SessionRecord) -> V
             }
         }
         Provider::Anthropic => {
-            if let Some(plans_dir) = paths.claude_projects_dir.parent().map(|d| d.join("plans")) {
-                collect_claude_plan_artifacts(&plans_dir, session, &mut seen, &mut artifacts);
+            if let Some(claude_dir) = paths.claude_projects_dir.parent() {
+                collect_windowed_plan_artifacts(
+                    &claude_dir.join("plans"),
+                    CLAUDE_PLAN_EXTENSIONS,
+                    session,
+                    &mut seen,
+                    &mut artifacts,
+                );
+                collect_windowed_plan_artifacts(
+                    &claude_dir.join("artifacts"),
+                    PLAN_ARTIFACT_EXTENSIONS,
+                    session,
+                    &mut seen,
+                    &mut artifacts,
+                );
             }
         }
-        _ => {}
+        Provider::OpenCode => {
+            if let Some(cwd) = session.cwd.as_deref() {
+                if !is_unc_path(cwd) && cwd.is_dir() {
+                    let opencode_dir = cwd.join(".opencode");
+                    collect_dir_artifacts(
+                        &opencode_dir.join("plans"),
+                        PLAN_ARTIFACT_EXTENSIONS,
+                        MAX_OPENCODE_ENTRIES,
+                        MAX_OPENCODE_CANDIDATES,
+                        &mut seen,
+                        &mut artifacts,
+                    );
+                    collect_dir_artifacts(
+                        &opencode_dir.join("artifacts"),
+                        PLAN_ARTIFACT_EXTENSIONS,
+                        MAX_OPENCODE_ENTRIES,
+                        MAX_OPENCODE_CANDIDATES,
+                        &mut seen,
+                        &mut artifacts,
+                    );
+                }
+            }
+        }
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => {}
     }
 
-    // Unified pass: safe non-image local file paths referenced in `session.last_message`.
-    for path in extract_local_artifact_paths(&session.last_message) {
-        if let Some(artifact) = build_artifact_if_allowed(&path, &mut seen) {
-            artifacts.push(artifact);
+    // Codex (`~/.codex/plans` & `~/.codex/artifacts`): `Provider` does not yet carry a dedicated
+    // `OpenAI` variant, so match Codex sessions by model/id/source_path cleanly.
+    if is_codex_session(session) {
+        if let Some(home_dir) = derive_home_dir(paths) {
+            let codex_dir = home_dir.join(".codex");
+            collect_windowed_plan_artifacts(
+                &codex_dir.join("plans"),
+                PLAN_ARTIFACT_EXTENSIONS,
+                session,
+                &mut seen,
+                &mut artifacts,
+            );
+            collect_windowed_plan_artifacts(
+                &codex_dir.join("artifacts"),
+                PLAN_ARTIFACT_EXTENSIONS,
+                session,
+                &mut seen,
+                &mut artifacts,
+            );
+        }
+    }
+
+    // Unified pass across ALL providers: extract safe non-image local file paths from up to the
+    // last 24 messages (newest first so truncation preserves the latest references).
+    let start = recent_messages.len().saturating_sub(MAX_RECENT_MESSAGES);
+    for msg in recent_messages[start..].iter().rev() {
+        if msg.is_empty() {
+            continue;
+        }
+        for path in extract_local_artifact_paths(msg) {
+            if let Some(artifact) = build_artifact_if_allowed(&path, &mut seen) {
+                artifacts.push(artifact);
+            }
         }
     }
 
@@ -162,6 +261,35 @@ pub fn scan_session_artifacts(paths: &HearthPaths, session: &SessionRecord) -> V
     });
     artifacts.truncate(MAX_ARTIFACTS);
     artifacts
+}
+
+fn derive_home_dir(paths: &HearthPaths) -> Option<PathBuf> {
+    paths
+        .claude_projects_dir
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(PathBuf::from)
+        })
+}
+
+fn is_codex_session(session: &SessionRecord) -> bool {
+    if session.model.to_ascii_lowercase().contains("codex")
+        || session.id.to_ascii_lowercase().starts_with("codex")
+    {
+        return true;
+    }
+    session.source_path.as_deref().is_some_and(|p| {
+        p.components().any(|c| {
+            matches!(
+                c,
+                Component::Normal(seg) if seg.to_string_lossy().eq_ignore_ascii_case(".codex")
+            )
+        })
+    })
 }
 
 fn collect_dir_artifacts(
@@ -195,13 +323,14 @@ fn collect_dir_artifacts(
     }
 }
 
-fn collect_claude_plan_artifacts(
-    plans_dir: &Path,
+fn collect_windowed_plan_artifacts(
+    dir: &Path,
+    allowed_exts: &[&str],
     session: &SessionRecord,
     seen: &mut HashSet<String>,
     out: &mut Vec<SessionArtifact>,
 ) {
-    let Ok(entries) = fs::read_dir(plans_dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
 
@@ -225,8 +354,7 @@ fn collect_claude_plan_artifacts(
             continue;
         }
         let path = entry.path();
-        if !has_allowed_extension(&path, CLAUDE_PLAN_EXTENSIONS) || is_excluded_artifact_path(&path)
-        {
+        if !has_allowed_extension(&path, allowed_exts) || is_excluded_artifact_path(&path) {
             continue;
         }
         let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
@@ -744,5 +872,158 @@ mod tests {
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].name, "report.md");
         assert_eq!(artifacts[0].kind, ArtifactKind::Markdown);
+
+        // UNC / remote paths must always be excluded.
+        assert!(is_excluded_artifact_path(Path::new(r"\\attacker\share\report.md")));
+        assert!(is_excluded_artifact_path(Path::new("//attacker/share/report.md")));
+        assert!(is_excluded_artifact_path(Path::new(r"\\?\UNC\attacker\share\report.md")));
+    }
+
+    #[test]
+    fn claude_artifacts_dir_discovers_matching_docs() {
+        let tmp = TempDir::new().unwrap();
+        let paths = test_paths(tmp.path());
+        let artifacts_dir = paths.claude_projects_dir.parent().unwrap().join("artifacts");
+        let now = Utc::now();
+
+        write_with_mtime(
+            &artifacts_dir.join("hearth-architecture.json"),
+            "{}",
+            now - Duration::minutes(1),
+        );
+        write_with_mtime(
+            &artifacts_dir.join("hearth-secret.json"),
+            "{}",
+            now - Duration::minutes(1),
+        );
+        write_with_mtime(
+            &artifacts_dir.join("other-repo.md"),
+            "# Other",
+            now - Duration::hours(4),
+        );
+
+        let mut session = dummy_session("cl-art-001", Provider::Anthropic, "hearth");
+        session.started_at = Some(now - Duration::minutes(5));
+        session.updated_at = Some(now);
+
+        let artifacts = scan_session_artifacts(&paths, &session);
+        let names: Vec<&str> = artifacts.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["hearth-architecture.json"]);
+    }
+
+    #[test]
+    fn codex_plans_and_artifacts_discover_matching_files() {
+        let tmp = TempDir::new().unwrap();
+        let paths = test_paths(tmp.path());
+        let codex_dir = tmp.path().join(".codex");
+        let now = Utc::now();
+
+        write_with_mtime(
+            &codex_dir.join("plans").join("hearth-rollout.md"),
+            "# Rollout",
+            now - Duration::minutes(3),
+        );
+        write_with_mtime(
+            &codex_dir.join("artifacts").join("codex-007-demo.html"),
+            "<h1>Demo</h1>",
+            now - Duration::hours(2),
+        );
+        write_with_mtime(
+            &codex_dir.join("plans").join("unrelated.md"),
+            "# Nope",
+            now - Duration::hours(6),
+        );
+        write_with_mtime(
+            &codex_dir.join("plans").join("hearth-token.md"),
+            "secret",
+            now - Duration::minutes(1),
+        );
+
+        let mut session = dummy_session("codex-007", Provider::OpenRouter, "hearth");
+        session.model = "codex-mini-latest".into();
+        session.started_at = Some(now - Duration::minutes(5));
+        session.updated_at = Some(now);
+
+        let artifacts = scan_session_artifacts(&paths, &session);
+        let names: Vec<&str> = artifacts.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["hearth-rollout.md", "codex-007-demo.html"]);
+    }
+
+    #[test]
+    fn opencode_cwd_plans_and_artifacts_discover_safe_local_files() {
+        let tmp = TempDir::new().unwrap();
+        let paths = test_paths(tmp.path());
+        let cwd = tmp.path().join("repo");
+        let now = Utc::now();
+
+        write_with_mtime(
+            &cwd.join(".opencode").join("plans").join("spec.md"),
+            "# Spec",
+            now - Duration::seconds(5),
+        );
+        write_with_mtime(
+            &cwd.join(".opencode").join("artifacts").join("bundle.html"),
+            "<h1>Bundle</h1>",
+            now - Duration::seconds(15),
+        );
+        write_with_mtime(
+            &cwd.join(".opencode").join("plans").join(".env"),
+            "KEY=1",
+            now,
+        );
+        write_with_mtime(
+            &cwd.join(".opencode").join("artifacts").join("api_credential.json"),
+            "{}",
+            now,
+        );
+
+        let mut session = dummy_session("oc-001", Provider::OpenCode, "repo");
+        session.cwd = Some(cwd);
+
+        let artifacts = scan_session_artifacts(&paths, &session);
+        let names: Vec<&str> = artifacts.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["spec.md", "bundle.html"]);
+    }
+
+    #[test]
+    fn multi_message_scan_covers_last_24_messages_across_api_providers() {
+        let tmp = TempDir::new().unwrap();
+        let paths = test_paths(tmp.path());
+        let now = Utc::now();
+
+        // Create 26 distinct doc files so the oldest 2 fall outside the last-24 window.
+        let mut messages = Vec::new();
+        for idx in 0..26 {
+            let p = tmp.path().join(format!("note_{idx:02}.md"));
+            write_with_mtime(&p, &format!("# Note {idx}"), now - Duration::seconds(30 - idx as i64));
+            messages.push(format!("Generated artifact at {}", p.display()));
+        }
+        // Also drop a secret file in the latest message and a duplicate of note_25.
+        let secret = tmp.path().join("secret_dump.md");
+        write_with_mtime(&secret, "nope", now);
+        let last_doc = tmp.path().join("note_25.md");
+        messages.last_mut().unwrap().push_str(&format!(
+            " and {} plus {}",
+            secret.display(),
+            last_doc.display()
+        ));
+
+        for provider in [Provider::OpenRouter, Provider::Mistral, Provider::Groq, Provider::GoogleApi] {
+            let session = dummy_session("api-001", provider, "hearth");
+            let artifacts = scan_session_artifacts_with_messages(&paths, &session, &messages);
+            // Bounded to MAX_ARTIFACTS (16) and never includes excluded paths or messages older than last 24.
+            assert_eq!(artifacts.len(), MAX_ARTIFACTS);
+            assert_eq!(artifacts[0].name, "note_25.md");
+            assert!(artifacts.iter().all(|a| a.name != "note_00.md"));
+            assert!(artifacts.iter().all(|a| a.name != "note_01.md"));
+            assert!(artifacts.iter().all(|a| a.name != "secret_dump.md"));
+        }
+
+        // Verify note_02 IS discovered when fewer than MAX_ARTIFACTS total messages are scanned.
+        let short_slice = &messages[..25]; // indices 0..=24 -> last 24 are 1..=24
+        let session = dummy_session("api-short", Provider::Groq, "hearth");
+        let artifacts = scan_session_artifacts_with_messages(&paths, &session, short_slice);
+        assert!(artifacts.iter().all(|a| a.name != "note_00.md"));
+        assert!(artifacts.iter().any(|a| a.name == "note_24.md"));
     }
 }
