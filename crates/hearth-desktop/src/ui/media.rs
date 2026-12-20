@@ -315,6 +315,17 @@ pub(super) fn decode_thumbnail_bytes(path: &Path) -> Option<DecodedThumb> {
     })
 }
 
+/// The image types [`decode_image_any`] decodes (JPEG through zune-jpeg, PNG through Hyperpane): thumbnails and the
+/// lightbox show these, and only these open in the lightbox. WebP, GIF and SVG are not among them.
+pub(super) const DECODABLE_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg"];
+
+/// `true` when the extension is one [`decode_image_any`] decodes.
+pub(super) fn is_decodable_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| DECODABLE_IMAGE_EXTENSIONS.iter().any(|d| e.eq_ignore_ascii_case(d)))
+}
+
 pub(super) fn decode_image_any(path: &Path, bytes: &[u8]) -> Option<Image> {
     let ext = path
         .extension()

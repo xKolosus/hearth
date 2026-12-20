@@ -451,6 +451,76 @@ fn listing_json_is_shared_and_the_agent_view_leaves_private_rows_out() {
 }
 
 #[test]
+fn session_artifacts_reads_one_sessions_rows_read_only_with_its_private_rows() {
+    let w = world();
+    // Nothing built yet: empty, and neither reader creates hearth.db.
+    assert_eq!(session_artifacts(&w.paths, "agy-a", 50).unwrap(), SessionFiles::default());
+    assert!(HearthDb::open_read_only(&w.paths).is_err());
+    assert!(!w.paths.db_path().exists());
+
+    let secret = w.vault.join("plan.md");
+    let public = w.proj.join("readme.md");
+    let other = w.proj.join("other.md");
+    write(&secret, "# Secret plan");
+    write(&public, "# Readme");
+    write(&other, "# Other");
+    set_mtime(&secret, 300);
+    set_mtime(&public, 200);
+    let a = session("agy-a", Provider::Google, &w.proj, &lines(&[&secret, &public]), 1);
+    let b = session("cl-b", Provider::Anthropic, &w.proj, &lines(&[&other]), 1);
+    let mut db = HearthDb::open(&w.paths).unwrap();
+    let input = PassInput {
+        paths: &w.paths,
+        config: &w.config,
+        sessions: &[a, b],
+        opencode: Ok(Vec::new()),
+        limits: IndexLimits::default(),
+        full: true,
+        now: 50,
+    };
+    run_pass(&mut db, input, &|| false).unwrap();
+    // Newer screenshots than the docs: they must not push the docs out of a small limit.
+    let shots: Vec<ArtifactRow> = (0..3)
+        .map(|i| {
+            let path = w.proj.join(format!("shot{i}.png"));
+            ArtifactRow {
+                key: crate::artifact_scan::normalize_path_key(&path),
+                path: path.display().to_string(),
+                kind: "image".into(),
+                title: format!("shot{i}.png"),
+                provider: "google".into(),
+                session_id: "agy-a".into(),
+                session_cwd: None,
+                project: Some("proj".into()),
+                private: false,
+                size: 3,
+                mtime: Utc::now().timestamp() + 60,
+                sha256: None,
+            }
+        })
+        .collect();
+    db.apply_artifact_changes(&ArtifactChanges { upserts: shots, ..Default::default() }, 60, false).unwrap();
+    let images = all_rows(&db).iter().filter(|r| r.session_id == "agy-a" && r.kind == "image").count();
+    assert_eq!(images, 3);
+
+    let files = session_artifacts(&w.paths, "agy-a", 50).unwrap();
+    assert_eq!(files.total, 2);
+    assert_eq!(files.rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), vec!["Readme", "plan.md"]);
+    assert!(files.rows.iter().all(|r| r.session_id == "agy-a" && r.kind != "image"));
+    assert!(files.rows.iter().any(|r| r.private), "the session's own private rows are shown to its viewer");
+    let first = session_artifacts(&w.paths, "agy-a", 1).unwrap();
+    assert_eq!((first.rows.len(), first.total), (1, 2), "the limit caps the rows, not the total");
+    assert_eq!(first.rows[0].title, "Readme");
+    let rows = session_artifacts(&w.paths, "cl-b", 50).unwrap().rows;
+    assert_eq!(rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), vec!["Other"]);
+    assert_eq!(session_artifacts(&w.paths, "nobody", 50).unwrap(), SessionFiles::default());
+    assert_eq!(session_artifacts(&w.paths, "  ", 50).unwrap(), SessionFiles::default());
+
+    let ro = HearthDb::open_read_only(&w.paths).unwrap();
+    assert!(ro.conn.execute("DELETE FROM artifact_index", []).is_err(), "the reader cannot write");
+}
+
+#[test]
 fn kinds_and_titles() {
     assert_eq!(index_kind(Path::new("x/plans/a.md")), Some("plan"));
     assert_eq!(index_kind(Path::new("x/spec.md")), Some("doc"));

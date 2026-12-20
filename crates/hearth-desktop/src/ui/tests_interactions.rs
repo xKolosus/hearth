@@ -897,7 +897,7 @@ fn unified_artifacts_and_anvil_tasks_render_in_inspector() {
 
     state.refresh_aux_pane(&mut ui, &mut ids);
 
-    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "2 docs");
+    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "2 files");
     assert_eq!(ids.aux_artifact_open_buttons.len(), 2);
     assert_eq!(ui.nodes[ids.aux_artifacts_docs].children.len(), 2);
 
@@ -905,6 +905,288 @@ fn unified_artifacts_and_anvil_tasks_render_in_inspector() {
     assert!(ui.nodes[ids.bg_tasks_list].visible);
     assert_eq!(ui.nodes[ids.bg_tasks_header_label].text(), "1 active · 1 total");
     assert!(state.team.is_open(AuxSection::Tasks));
+}
+
+fn indexed(path: &Path, kind: &str, title: &str, session_id: &str, age_mins: i64) -> hearth_core::IndexedArtifact {
+    hearth_core::IndexedArtifact {
+        path: path.display().to_string(),
+        kind: kind.into(),
+        title: title.into(),
+        provider: "google".into(),
+        session_id: session_id.into(),
+        project: Some("parrots".into()),
+        private: false,
+        size: 12,
+        mtime: Some((Utc::now() - Duration::minutes(age_mins)).to_rfc3339()),
+        first_seen: None,
+        last_seen: None,
+        sha256: None,
+        missing: false,
+    }
+}
+
+fn files(rows: Vec<hearth_core::IndexedArtifact>) -> hearth_core::SessionFiles {
+    hearth_core::SessionFiles { total: rows.len(), rows }
+}
+
+#[test]
+fn inspector_thumbnail_click_opens_the_image_preview_even_after_a_feed_refresh() {
+    let png = std::env::temp_dir().join(format!("hearth_aux_thumb_click_{}.png", std::process::id()));
+    std::fs::write(&png, TINY_PNG).expect("write test png");
+    let (mut ui, mut ids, mut state) = build(sample_snapshot(png.clone()));
+    assert!(!ids.aux_image_preview_buttons.is_empty());
+    let (tile, images, _) = ids.aux_image_preview_buttons[0].clone();
+    assert!(images.contains(&png));
+
+    // The feed refresh clears the feed's own preview buttons; the Inspector's thumbnails stay clickable.
+    state.refresh_inspector(&mut ui, &mut ids);
+    assert!(ids.aux_image_preview_buttons.iter().any(|(b, _, _)| *b == tile));
+
+    assert!(state.handle_aux_artifact_click(&mut ui, &ids, tile));
+    assert!(state.lightbox_open);
+    assert!(!ui.nodes[ids.workspace_body].visible);
+    assert_eq!(state.lightbox.borrow().images, images);
+    // A double click is a second click on the same tile: still one open preview.
+    assert!(state.handle_aux_artifact_click(&mut ui, &ids, tile));
+    assert!(state.lightbox_open);
+    assert!(!state.artifact_preview.open);
+
+    // An id that is no Inspector artifact is left to the other handlers.
+    assert!(!state.handle_aux_artifact_click(&mut ui, &ids, ids.btn_pin_session));
+    let _ = std::fs::remove_file(png);
+}
+
+#[test]
+fn inspector_lists_indexed_files_of_the_selected_session_only_and_opens_them_in_app() {
+    let dir = std::env::temp_dir().join(format!("hearth_aux_indexed_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let plan = dir.join("rollout-plan.md");
+    let page = dir.join("preview.html");
+    let shot = dir.join("shot.png");
+    let foreign = dir.join("someone-else.md");
+    std::fs::write(&plan, "# Rollout plan\n- step\n").unwrap();
+    std::fs::write(&page, "<html><body>Hi</body></html>").unwrap();
+    std::fs::write(&shot, TINY_PNG).unwrap();
+    std::fs::write(&foreign, "# Not yours").unwrap();
+
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let sel_id = state.selected_session_id.clone().unwrap();
+    state.bg_tasks.session_id = Some(sel_id.clone());
+    let mut private_plan = indexed(&plan, "plan", "Rollout plan", &sel_id, 1);
+    private_plan.private = true;
+    state.bg_tasks.indexed = files(vec![
+        indexed(&page, "html", "Live Preview", &sel_id, 5),
+        private_plan,
+        indexed(&shot, "image", "shot.png", &sel_id, 0),
+        indexed(&foreign, "doc", "Not yours", "some-other-session", 0),
+    ]);
+    state.refresh_aux_pane(&mut ui, &mut ids);
+
+    // Images stay thumbnails; another session's row never shows; the session's private row does.
+    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "2 files");
+    let rows = ui.nodes[ids.aux_artifacts_docs].children.clone();
+    assert_eq!(rows.len(), 2);
+    let names: Vec<String> = rows.iter().map(|r| ui.name(*r).unwrap_or_default().to_string()).collect();
+    assert!(names[0].contains("Rollout plan") && names[0].contains("rollout-plan.md"), "{names:?}");
+    assert!(names[1].contains("Live Preview"), "{names:?}");
+    assert!(names.iter().all(|n| !n.contains("Not yours") && !n.contains("shot.png")));
+    assert_eq!(ids.aux_artifact_open_buttons.len(), 2);
+
+    assert!(state.handle_aux_artifact_click(&mut ui, &ids, rows[0]));
+    assert!(state.artifact_preview.open);
+    assert_eq!(state.artifact_preview.path.as_deref(), Some(plan.as_path()));
+    assert!(state.artifact_preview.error.is_none());
+    assert_eq!(state.artifact_preview.kind_badge, "MD");
+
+    // Another real session selected while the cache still holds the first one's rows: none of them show.
+    state.close_artifact_preview(&mut ui, &ids);
+    assert_ne!(sel_id, "agy-lore-0002");
+    state.selected_session_id = Some("agy-lore-0002".into());
+    state.refresh_aux_pane(&mut ui, &mut ids);
+    assert_eq!(state.bg_tasks.session_id.as_deref(), Some(sel_id.as_str()));
+    assert!(ui.nodes[ids.aux_artifacts_docs].children.is_empty());
+    assert!(ids.aux_artifact_open_buttons.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unsupported_indexed_kinds_get_no_click_and_only_reveal_or_copy_path() {
+    let dir = std::env::temp_dir().join(format!("hearth_aux_unsupported_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let flow = dir.join("flow.mmd");
+    let report = dir.join("report.pdf");
+    let notes = dir.join("notes.txt");
+    std::fs::write(&flow, "graph TD; a-->b").unwrap();
+    std::fs::write(&report, b"%PDF-1.4").unwrap();
+    std::fs::write(&notes, "plain notes").unwrap();
+
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let sel_id = state.selected_session_id.clone().unwrap();
+    state.bg_tasks.session_id = Some(sel_id.clone());
+    state.bg_tasks.indexed = files(vec![
+        indexed(&flow, "diagram", "flow.mmd", &sel_id, 1),
+        indexed(&report, "doc", "report.pdf", &sel_id, 2),
+        indexed(&notes, "doc", "notes", &sel_id, 3),
+    ]);
+    state.refresh_aux_pane(&mut ui, &mut ids);
+
+    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "3 files");
+    let rows = ui.nodes[ids.aux_artifacts_docs].children.clone();
+    assert_eq!(rows.len(), 3);
+    // Only the txt opens in-app.
+    assert_eq!(ids.aux_artifact_open_buttons.len(), 1);
+    assert_eq!(ids.aux_artifact_open_buttons[0].1, notes);
+    for row in &rows[..2] {
+        assert!(!state.handle_aux_artifact_click(&mut ui, &ids, *row));
+        assert!(!state.artifact_preview.open && !state.lightbox_open);
+    }
+
+    // Their context menu keeps Reveal / Copy Path, with Open disabled.
+    for path in [&flow, &report] {
+        let target = ContextMenuTarget::InspectorArtifact { path: path.clone() };
+        assert_eq!(ids.context_targets.get(&rows[if path == &flow { 0 } else { 1 }]), Some(&target));
+        let entries = build_entries(&target, &ui, &state);
+        let item = |id: &str| {
+            entries.iter().find_map(|e| match e {
+                hyperpane::menu::MenuEntry::Item(i) if i.id == id => Some(i.clone()),
+                _ => None,
+            })
+        };
+        assert!(item("artifact_open").unwrap().disabled_reason.is_some());
+        assert!(item("artifact_reveal").unwrap().disabled_reason.is_none());
+        assert!(item("artifact_copy_path").unwrap().disabled_reason.is_none());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn file_rows_merge_newest_first_and_count_past_the_shown_rows() {
+    use hearth_core::{ArtifactKind, SessionArtifact};
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let sel_id = state.selected_session_id.clone().unwrap();
+    let now = Utc::now();
+    state.bg_tasks.session_id = Some(sel_id.clone());
+    state.bg_tasks.artifacts = vec![SessionArtifact {
+        path: PathBuf::from(r"C:\tmp\old-notes.md"),
+        name: "old-notes.md".into(),
+        kind: ArtifactKind::Markdown,
+        size_bytes: 10,
+        updated_at: Some(now - Duration::minutes(30)),
+    }];
+    // 10 indexed rows newer than the scanned file, and 40 more in the index than were fetched.
+    let rows: Vec<_> = (0..10)
+        .map(|i| indexed(&PathBuf::from(format!(r"C:\tmp\doc{i}.md")), "doc", &format!("Doc {i}"), &sel_id, i))
+        .collect();
+    state.bg_tasks.indexed = hearth_core::SessionFiles { rows, total: 50 };
+    state.refresh_aux_pane(&mut ui, &mut ids);
+
+    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "51 files");
+    let children = ui.nodes[ids.aux_artifacts_docs].children.clone();
+    assert_eq!(children.len(), 9, "8 rows and the +N line");
+    assert!(ui.name(children[0]).unwrap_or_default().contains("Doc 0"));
+    assert!(ui.name(children[7]).unwrap_or_default().contains("Doc 7"));
+    assert_eq!(ui.nodes[children[8]].text(), "+43 more");
+}
+
+#[test]
+fn a_late_index_result_for_the_previous_session_is_dropped() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let first = state.selected_session_id.clone().unwrap();
+    let (tx, rx) = mpsc::channel();
+    state.bg_tasks.res_rx = Some(rx);
+    // B is selected (the cache moves to B and empties) before A's answer arrives.
+    state.select_session(&mut ui, &mut ids, "agy-lore-0002".into());
+    assert_eq!(state.bg_tasks.session_id.as_deref(), Some("agy-lore-0002"));
+    let late = files(vec![indexed(Path::new(r"C:\tmp\a-plan.md"), "plan", "A plan", &first, 0)]);
+    tx.send((first.clone(), Vec::new(), Vec::new(), Ok(late))).unwrap();
+    assert!(!state.drain_bg_tasks(&mut ui, &mut ids));
+    assert_eq!(state.bg_tasks.indexed, hearth_core::SessionFiles::default());
+    assert!(ui.nodes[ids.aux_artifacts_docs].children.is_empty());
+}
+
+#[test]
+fn an_index_read_error_keeps_the_rows_already_shown() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let sel_id = state.selected_session_id.clone().unwrap();
+    let (tx, rx) = mpsc::channel();
+    state.bg_tasks.res_rx = Some(rx);
+    state.bg_tasks.session_id = Some(sel_id.clone());
+    let shown = files(vec![indexed(Path::new(r"C:\tmp\plan.md"), "plan", "Plan", &sel_id, 0)]);
+    tx.send((sel_id.clone(), Vec::new(), Vec::new(), Ok(shown.clone()))).unwrap();
+    assert!(state.drain_bg_tasks(&mut ui, &mut ids));
+    assert_eq!(state.bg_tasks.indexed, shown);
+    let rows_before = ui.nodes[ids.aux_artifacts_docs].children.len();
+    assert_eq!(rows_before, 1);
+
+    // A busy database: nothing changed, so no rebuild, and the row stays.
+    tx.send((sel_id.clone(), Vec::new(), Vec::new(), Err("database is locked".into()))).unwrap();
+    assert!(!state.drain_bg_tasks(&mut ui, &mut ids));
+    assert_eq!(state.bg_tasks.indexed, shown);
+    assert_eq!(ui.nodes[ids.aux_artifacts_docs].children.len(), 1);
+}
+
+#[test]
+fn only_decodable_images_open_in_the_lightbox() {
+    for (name, lightbox) in [("a.png", true), ("a.JPG", true), ("a.jpeg", true), ("a.webp", false), ("a.gif", false), ("a.svg", false)] {
+        let path = PathBuf::from(name);
+        assert_eq!(is_lightbox_image(&path), lightbox, "{name}");
+        assert_eq!(previewable_in_app(&path), lightbox, "{name}");
+    }
+    let dir = std::env::temp_dir().join(format!("hearth_aux_webp_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let webp = dir.join("shot.webp");
+    std::fs::write(&webp, b"RIFF....WEBP").unwrap();
+    let (mut ui, ids, mut state) = build(multi_repo_snapshot());
+    state.open_artifact_preview(&mut ui, &ids, &webp);
+    assert!(!state.lightbox_open, "no empty lightbox for an undecodable image");
+    assert!(state.artifact_preview.error.is_some(), "and no bytes shown as text");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn undecodable_thumbnails_are_not_clickable_and_menu_open_uses_the_thumbnail_list() {
+    let dir = std::env::temp_dir().join(format!("hearth_aux_thumb_kinds_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("one.png");
+    let png2 = dir.join("two.png");
+    let svg = dir.join("flow.svg");
+    std::fs::write(&png, TINY_PNG).unwrap();
+    std::fs::write(&png2, TINY_PNG).unwrap();
+    std::fs::write(&svg, "<svg/>").unwrap();
+    let mut snap = sample_snapshot(png.clone());
+    let sel = snap.all_sessions.iter_mut().find(|s| s.id == "agy-1111-2222-3333").unwrap();
+    sel.images = vec![png.clone(), svg.clone(), png2.clone()];
+    let (mut ui, ids, mut state) = build(snap);
+
+    let clickable: Vec<PathBuf> = ids
+        .aux_image_preview_buttons
+        .iter()
+        .map(|(_, images, idx)| images[*idx].clone())
+        .collect();
+    assert!(clickable.contains(&png) && clickable.contains(&png2));
+    assert!(!clickable.contains(&svg));
+    assert!(ids.aux_image_preview_buttons.iter().all(|(_, images, _)| !images.contains(&svg)));
+
+    // The menu's Open on the second PNG opens the lightbox on it, with Prev / Next over the PNGs.
+    state.open_aux_artifact(&mut ui, &ids, &png2);
+    assert!(state.lightbox_open);
+    let lb = state.lightbox.borrow();
+    assert_eq!(lb.images[lb.index], png2);
+    assert!(lb.images.contains(&png) && !lb.images.contains(&svg));
+    drop(lb);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn artifacts_summary_counts_images_and_files() {
+    assert_eq!(super::inspector::aux_artifacts_summary(3, 5), "3 images · 5 files");
+    assert_eq!(super::inspector::aux_artifacts_summary(1, 0), "1 image");
+    assert_eq!(super::inspector::aux_artifacts_summary(0, 1), "1 file");
+    assert_eq!(super::inspector::aux_artifacts_summary(0, 0), "0 images");
 }
 
 #[test]

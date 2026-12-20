@@ -579,7 +579,7 @@ impl HearthApp {
 
     fn exec_artifact_action(&mut self, ui: &mut Ui, action_id: &str, path: &Path) {
         match action_id {
-            "artifact_open" => self.state.open_artifact_preview(ui, &self.ids, path),
+            "artifact_open" => self.state.open_aux_artifact(ui, &self.ids, path),
             "artifact_reveal" => self.open_file_with_toast(ui, path),
             "artifact_copy_path" => {
                 let s = path.display().to_string();
@@ -811,13 +811,8 @@ impl HearthApp {
     ) {
         match action_id {
             "chip_preview" => {
-                let is_img = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| {
-                        matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp")
-                    });
-                if is_img {
+                // Only formats the lightbox decodes; others (webp, gif, svg) go to the text/preview path.
+                if crate::ui::is_lightbox_image(path) {
                     self.state
                         .open_lightbox(ui, &self.ids, vec![path.to_path_buf()], 0);
                 } else {

@@ -423,9 +423,7 @@ fn render_single_message(
 }
 
 pub(super) fn is_image_ext(path: &Path) -> bool {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"))
+    super::media::is_decodable_image(path)
 }
 
 /// Renders structured message blocks with pre-computed exact pixel heights (warming each

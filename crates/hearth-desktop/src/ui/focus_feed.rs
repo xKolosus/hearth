@@ -462,6 +462,7 @@ impl RelayUiState {
             self.bg_tasks.session_id = self.selected_session_id.clone();
             self.bg_tasks.tasks.clear();
             self.bg_tasks.artifacts.clear();
+            self.bg_tasks.indexed = hearth_core::SessionFiles::default();
             self.bg_tasks.scanned_at = None;
         }
         self.request_bg_tasks_scan();
@@ -489,7 +490,11 @@ impl RelayUiState {
                 while let Ok((paths, session)) = req_rx.recv() {
                     let tasks = hearth_core::scan_session_background_tasks(&paths, &session, Utc::now());
                     let artifacts = hearth_core::scan_session_artifacts(&paths, &session);
-                    if res_tx.send((session.id, tasks, artifacts)).is_err() {
+                    // The index is only read here (read-only connection, never a pass). An error (a busy or older
+                    // database) goes to the UI thread, which then keeps the rows it has.
+                    let indexed = hearth_core::session_artifacts(&paths, &session.id, super::inspector::AUX_INDEX_LIMIT)
+                        .map(|files| super::inspector::drop_scanned_duplicates(files, &artifacts));
+                    if res_tx.send((session.id, tasks, artifacts, indexed)).is_err() {
                         break;
                     }
                 }
@@ -502,9 +507,10 @@ impl RelayUiState {
         }
     }
 
-    /// Takes the worker's latest scan. Returns `true` when the selected session's tasks or artifacts changed.
+    /// Takes the worker's latest scan. Returns `true` when the selected session's tasks, artifacts or indexed
+    /// artifacts changed.
     pub fn drain_bg_tasks(&mut self, ui: &mut Ui, ids: &mut Ids) -> bool {
-        let Some((session_id, tasks, artifacts)) = self
+        let Some((session_id, tasks, artifacts, indexed)) = self
             .bg_tasks
             .res_rx
             .as_ref()
@@ -520,12 +526,15 @@ impl RelayUiState {
         }
         self.bg_tasks.scanned_at = Some(std::time::Instant::now());
         let tasks_changed = self.bg_tasks.tasks != tasks;
-        let artifacts_changed = self.bg_tasks.artifacts != artifacts;
+        // A failed index read keeps the rows already shown rather than emptying the list.
+        let indexed = indexed.unwrap_or_else(|_| self.bg_tasks.indexed.clone());
+        let artifacts_changed = self.bg_tasks.artifacts != artifacts || self.bg_tasks.indexed != indexed;
         if !tasks_changed && !artifacts_changed {
             return false;
         }
         self.bg_tasks.tasks = tasks;
         self.bg_tasks.artifacts = artifacts;
+        self.bg_tasks.indexed = indexed;
         if self.view == ViewMode::Focus {
             if artifacts_changed {
                 self.refresh_aux_pane(ui, ids);

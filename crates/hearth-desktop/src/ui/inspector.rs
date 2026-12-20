@@ -12,6 +12,7 @@ impl RelayUiState {
         ui.clear(ids.aux_coord_body);
         ids.prune_context_targets(ui);
         ids.aux_artifact_open_buttons.clear();
+        ids.aux_image_preview_buttons.clear();
         ids.aux_thumb_canvases.clear();
 
         let sel_cloned = self.selected_session().cloned();
@@ -151,72 +152,15 @@ impl RelayUiState {
             ui.set_text(ids.aux_tok_cache, "Cache 0");
         }
 
-        // 3. Unified Session Artifacts (local docs/HTML/plans + up to 6 conversation images)
-        let session_docs: Vec<hearth_core::SessionArtifact> = if self.bg_tasks.session_id == self.selected_session_id {
-            self.bg_tasks.artifacts.iter().take(8).cloned().collect()
-        } else {
-            Vec::new()
+        // 3. Unified Session Artifacts: up to 6 conversation images as thumbnails, then file rows (the local scan's
+        //    docs/HTML/plans and the artifacts index's non-image rows of this session, newest first).
+        let (files, n_files): (Vec<AuxFileRow>, usize) = match sel_cloned.as_ref() {
+            Some(sel) if self.bg_tasks.session_id.as_deref() == Some(sel.id.as_str()) => {
+                aux_file_rows(&sel.id, &self.bg_tasks.artifacts, &self.bg_tasks.indexed, now)
+            }
+            _ => (Vec::new(), 0),
         };
-        let n_docs = if self.bg_tasks.session_id == self.selected_session_id {
-            self.bg_tasks.artifacts.len()
-        } else {
-            0
-        };
-        for artifact in &session_docs {
-            let (badge_ink, badge_bg) = match artifact.kind {
-                hearth_core::ArtifactKind::Markdown => (p.google, p.google_soft),
-                hearth_core::ArtifactKind::Html => (p.accent, p.ember_soft),
-                hearth_core::ArtifactKind::Data => (p.amber, p.amber_bg),
-                hearth_core::ArtifactKind::Code => (p.opencode, p.opencode_soft),
-                hearth_core::ArtifactKind::Document | hearth_core::ArtifactKind::Image => {
-                    (p.body, p.surface_alt)
-                }
-            };
-            let row = ui.row(
-                ids.aux_artifacts_docs,
-                Style::new()
-                    .w(Len::Fill(1.0))
-                    .h(Len::Px(26.0))
-                    .pad(7.0, 0.0, 7.0, 0.0)
-                    .gap(6.0)
-                    .cross(Align::Center)
-                    .radius(RADII.badge)
-                    .fill(p.surface)
-                    .clickable(),
-            );
-            ui.set_name(row, &format!("Open artifact {}", artifact.name));
-            ui.text(
-                row,
-                Label::new(artifact.kind.badge(), f.sans_semi, 9.0, badge_ink),
-                Style::new()
-                    .pad(4.0, 1.5, 4.0, 1.5)
-                    .radius(RADII.badge)
-                    .fill(badge_bg),
-            );
-            ui.text(
-                row,
-                Label::new(&artifact.name, f.sans_med, 11.0, p.ink).ellipsis(Ellipsis::Middle),
-                Style::new().w(Len::Fill(1.0)),
-            );
-            let meta = if let Some(ts) = artifact.updated_at {
-                format_ago(Some(ts), now)
-            } else {
-                fmt_bytes(artifact.size_bytes)
-            };
-            ui.text(
-                row,
-                Label::new(&meta, f.tab, 9.5, p.muted),
-                Style::new(),
-            );
-            ids.aux_artifact_open_buttons
-                .push((row, artifact.path.clone()));
-            ids.set_context_target(
-                row,
-                ContextMenuTarget::InspectorArtifact {
-                    path: artifact.path.clone(),
-                },
-            );
-        }
+        self.render_aux_file_rows(ui, ids, &files, n_files);
 
         let mut artifact_paths: Vec<(PathBuf, String)> = Vec::new();
         if let Some(sel) = &sel_cloned {
@@ -256,43 +200,44 @@ impl RelayUiState {
         }
 
         let n_images = artifact_paths.len();
-        let art_summary = match (n_docs > 0, n_images > 0) {
-            (true, true) => format!("{n_docs} docs · {n_images} img"),
-            (true, false) => format!("{n_docs} doc{}", if n_docs == 1 { "" } else { "s" }),
-            (false, true) => format!("{n_images} image{}", if n_images == 1 { "" } else { "s" }),
-            (false, false) => "0 images".to_string(),
-        };
-        ui.set_text(ids.aux_artifacts_count, &art_summary);
-        if artifact_paths.is_empty() && session_docs.is_empty() {
+        ui.set_text(ids.aux_artifacts_count, &aux_artifacts_summary(n_images, n_files));
+        if artifact_paths.is_empty() && files.is_empty() {
             ui.text(
                 ids.aux_artifacts_grid,
                 Label::new("No artifacts in this session", f.sans, 11.5, p.muted),
                 Style::new(),
             );
         } else if !artifact_paths.is_empty() {
-            let all_aux_paths: Vec<PathBuf> =
-                artifact_paths.iter().map(|(p, _)| p.clone()).collect();
+            // Only what the lightbox decodes opens there (Prev / Next walk those); other thumbnails keep the menu.
+            let all_aux_paths: Vec<PathBuf> = artifact_paths
+                .iter()
+                .map(|(p, _)| p.clone())
+                .filter(|p| is_lightbox_image(p))
+                .collect();
             for (path, _) in &artifact_paths {
                 self.request_thumbnail(path);
             }
-            for (chunk_idx, chunk) in artifact_paths.chunks(2).enumerate() {
+            for chunk in artifact_paths.chunks(2) {
                 let row = ui.row(
                     ids.aux_artifacts_grid,
                     Style::new().w(Len::Fill(1.0)).gap(6.0),
                 );
-                for (sub_idx, (path, name)) in chunk.iter().enumerate() {
-                    let img_idx = chunk_idx * 2 + sub_idx;
+                for (path, name) in chunk.iter() {
                     let thumbs_ref = Rc::clone(&self.thumbs_shared);
                     let path_key = path.clone();
-                    let tile = ui.column(
-                        row,
-                        Style::new()
-                            .w(Len::Fill(1.0))
-                            .gap(3.0)
-                            .clickable(),
-                    );
-                    ids.image_preview_buttons
-                        .push((tile, all_aux_paths.clone(), img_idx));
+                    let lightbox_idx = all_aux_paths.iter().position(|p| p == path);
+                    let mut tile_style = Style::new().w(Len::Fill(1.0)).gap(3.0);
+                    if lightbox_idx.is_some() {
+                        tile_style = tile_style.clickable();
+                    }
+                    let tile = ui.column(row, tile_style);
+                    if let Some(idx) = lightbox_idx {
+                        ui.set_name(tile, &format!("Open image {name}"));
+                        ids.aux_image_preview_buttons
+                            .push((tile, all_aux_paths.clone(), idx));
+                    } else {
+                        ui.set_name(tile, &format!("Image {name}, no in-app preview"));
+                    }
                     ids.set_context_target(
                         tile,
                         ContextMenuTarget::InspectorArtifact { path: path.clone() },
@@ -478,4 +423,229 @@ impl RelayUiState {
         self.render_bg_tasks_list(ui, ids, now);
     }
 
+    /// Opens what a click on an Inspector ARTIFACTS entry shows, as the Gallery does: a thumbnail in the image
+    /// lightbox (with the section's other images for Prev / Next), a file row in the in-app preview. Returns `false`
+    /// when `id` is neither.
+    pub fn handle_aux_artifact_click(&mut self, ui: &mut Ui, ids: &Ids, id: Id) -> bool {
+        if let Some((_, images, idx)) = ids
+            .aux_image_preview_buttons
+            .iter()
+            .find(|(bid, _, _)| *bid == id)
+            .cloned()
+        {
+            self.open_lightbox(ui, ids, images, idx);
+            return true;
+        }
+        if let Some((_, path)) = ids
+            .aux_artifact_open_buttons
+            .iter()
+            .find(|(bid, _)| *bid == id)
+            .cloned()
+        {
+            self.open_artifact_preview(ui, ids, &path);
+            return true;
+        }
+        false
+    }
+
+    /// The context menu's Open on an Inspector artifact: a thumbnail opens as its click does (lightbox with the
+    /// section's images for Prev / Next), anything else through [`Self::open_artifact_preview`].
+    pub fn open_aux_artifact(&mut self, ui: &mut Ui, ids: &Ids, path: &Path) {
+        let entry = ids
+            .aux_image_preview_buttons
+            .iter()
+            .find(|(_, images, idx)| images.get(*idx).is_some_and(|p| p == path))
+            .cloned();
+        match entry {
+            Some((_, images, idx)) => self.open_lightbox(ui, ids, images, idx),
+            None => self.open_artifact_preview(ui, ids, path),
+        }
+    }
+
+    /// The ARTIFACTS section's file rows: kind tag, title (ellipsized) and age. A row opens on click only when
+    /// Hearth can preview it; every row keeps the artifact context menu (Reveal, Copy Path).
+    fn render_aux_file_rows(&self, ui: &mut Ui, ids: &mut Ids, files: &[AuxFileRow], total: usize) {
+        let p = self.palette;
+        let f = fonts();
+        for file in files.iter().take(MAX_AUX_FILE_ROWS) {
+            let (badge_ink, badge_bg) = aux_badge_colors(&file.badge, &p);
+            let mut style = Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(26.0))
+                .pad(7.0, 0.0, 7.0, 0.0)
+                .gap(6.0)
+                .cross(Align::Center)
+                .radius(RADII.badge)
+                .fill(p.surface);
+            if file.openable {
+                style = style.clickable();
+            }
+            let row = ui.row(ids.aux_artifacts_docs, style);
+            // No tooltips in Hyperpane: the accessible name carries the full path.
+            let name = if file.openable {
+                format!("Open artifact {} ({})", file.label, file.path.display())
+            } else {
+                format!("Artifact {} ({}), no in-app preview", file.label, file.path.display())
+            };
+            ui.set_name(row, &name);
+            ui.text(
+                row,
+                Label::new(&file.badge, f.sans_semi, 9.0, badge_ink),
+                Style::new()
+                    .pad(4.0, 1.5, 4.0, 1.5)
+                    .radius(RADII.badge)
+                    .fill(badge_bg),
+            );
+            let title_ink = if file.openable { p.ink } else { p.body };
+            ui.text(
+                row,
+                Label::new(&file.label, f.sans_med, 11.0, title_ink).ellipsis(Ellipsis::End),
+                Style::new().w(Len::Fill(1.0)),
+            );
+            ui.text(row, Label::new(&file.meta, f.tab, 9.5, p.muted), Style::new());
+            if file.openable {
+                ids.aux_artifact_open_buttons.push((row, file.path.clone()));
+            }
+            ids.set_context_target(
+                row,
+                ContextMenuTarget::InspectorArtifact {
+                    path: file.path.clone(),
+                },
+            );
+        }
+        let shown = files.len().min(MAX_AUX_FILE_ROWS);
+        if total > shown {
+            ui.text(
+                ids.aux_artifacts_docs,
+                Label::new(
+                    &format!("+{} more", total - shown),
+                    f.tab,
+                    10.0,
+                    p.muted,
+                ),
+                Style::new().pad(7.0, 0.0, 7.0, 0.0),
+            );
+        }
+    }
+}
+
+/// File rows shown in the Inspector's ARTIFACTS section before the rest are summed up as "+N more".
+const MAX_AUX_FILE_ROWS: usize = 8;
+
+/// One file row of the Inspector's ARTIFACTS section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AuxFileRow {
+    pub(super) path: PathBuf,
+    /// The kind tag: the scan's badge (`MD`, `HTML`, ...) or the index's kind upper-cased (`PLAN`, `DOC`, ...).
+    pub(super) badge: String,
+    pub(super) label: String,
+    pub(super) meta: String,
+    /// The file's modification time, for the newest-first order.
+    pub(super) when: Option<DateTime<Utc>>,
+    /// `true` when a click opens it in Hearth (see [`previewable_in_app`]).
+    pub(super) openable: bool,
+}
+
+/// Index rows fetched for the Inspector: enough to fill its rows after the scan's duplicates are dropped.
+pub(super) const AUX_INDEX_LIMIT: usize = 200;
+
+/// Drops the index rows that name a file the local scan already lists, by core's path key of the real path (links
+/// and junctions followed, so an alias does not list a file twice), and lowers the total to match. Runs on the
+/// worker thread: following links touches the disk.
+pub(super) fn drop_scanned_duplicates(
+    mut files: hearth_core::SessionFiles,
+    scanned: &[hearth_core::SessionArtifact],
+) -> hearth_core::SessionFiles {
+    use hearth_core::artifact_scan::normalize_path_key;
+    use hearth_core::path_key::canonical_path;
+    let keys: HashSet<String> = scanned.iter().map(|a| normalize_path_key(&canonical_path(&a.path))).collect();
+    let before = files.rows.len();
+    // Index paths are stored canonical already.
+    files.rows.retain(|r| !keys.contains(&normalize_path_key(Path::new(&r.path))));
+    files.total = files.total.saturating_sub(before - files.rows.len());
+    files
+}
+
+/// The selected session's file rows, newest first, and how many there are in all: the local scan's artifacts and
+/// the index's non-image rows of that session (the worker already dropped the ones the scan lists; another
+/// session's row is never shown, even if one slipped into `indexed`).
+pub(super) fn aux_file_rows(
+    session_id: &str,
+    scanned: &[hearth_core::SessionArtifact],
+    indexed: &hearth_core::SessionFiles,
+    now: DateTime<Utc>,
+) -> (Vec<AuxFileRow>, usize) {
+    let mut rows = Vec::new();
+    for a in scanned {
+        let meta = match a.updated_at {
+            Some(ts) => format_ago(Some(ts), now),
+            None => fmt_bytes(a.size_bytes),
+        };
+        rows.push(AuxFileRow {
+            path: a.path.clone(),
+            badge: a.kind.badge().to_string(),
+            label: a.name.clone(),
+            meta,
+            when: a.updated_at,
+            openable: previewable_in_app(&a.path),
+        });
+    }
+    let mut index_total = indexed.total;
+    for a in &indexed.rows {
+        if a.session_id != session_id || a.missing || a.kind.eq_ignore_ascii_case("image") {
+            index_total = index_total.saturating_sub(1);
+            continue;
+        }
+        let path = PathBuf::from(&a.path);
+        let label = if a.title.trim().is_empty() {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&a.path)
+                .to_string()
+        } else {
+            a.title.trim().to_string()
+        };
+        let when = a
+            .mtime
+            .as_deref()
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&Utc));
+        let meta = match when {
+            Some(t) => format_ago(Some(t), now),
+            None => fmt_bytes(a.size),
+        };
+        rows.push(AuxFileRow {
+            openable: previewable_in_app(&path),
+            path,
+            badge: a.kind.to_ascii_uppercase(),
+            label,
+            meta,
+            when,
+        });
+    }
+    // Newest first; files without a time last, in their listed order.
+    rows.sort_by(|a, b| b.when.cmp(&a.when));
+    let total = scanned.len() + index_total.max(rows.len() - scanned.len());
+    (rows, total)
+}
+
+/// The ARTIFACTS header: "3 images · 5 files", "5 files", "1 image", or "0 images" when there is nothing.
+pub(super) fn aux_artifacts_summary(n_images: usize, n_files: usize) -> String {
+    let images = format!("{n_images} image{}", if n_images == 1 { "" } else { "s" });
+    let files = format!("{n_files} file{}", if n_files == 1 { "" } else { "s" });
+    match (n_images > 0, n_files > 0) {
+        (true, true) => format!("{images} · {files}"),
+        (false, true) => files,
+        _ => images,
+    }
+}
+
+fn aux_badge_colors(badge: &str, p: &Palette) -> (Color, Color) {
+    match badge {
+        "MD" | "PLAN" => (p.google, p.google_soft),
+        "HTML" => (p.accent, p.ember_soft),
+        "JSON" | "DATA" => (p.amber, p.amber_bg),
+        "CODE" | "DIAGRAM" => (p.opencode, p.opencode_soft),
+        _ => (p.body, p.surface_alt),
+    }
 }

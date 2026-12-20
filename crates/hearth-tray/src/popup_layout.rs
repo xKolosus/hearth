@@ -476,11 +476,6 @@ impl PopupLayout {
         Self::build_clamped_in_work_area(entries, dpi, i32::MAX, i32::MAX)
     }
 
-    /// Computes the full DPI-scaled layout, clamping width smoothly to `max_width` if a monitor is narrow.
-    pub fn build_clamped(entries: &[MenuEntry], dpi: u32, max_width: i32) -> PopupLayout {
-        Self::build_clamped_in_work_area(entries, dpi, max_width, i32::MAX)
-    }
-
     /// Computes the DPI-scaled layout clamped to `(max_width, max_height)` (in physical pixels at `dpi`).
     ///
     /// When height exceeds `max_height`, excess session rows are trimmed lowest-priority first

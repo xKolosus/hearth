@@ -47,8 +47,8 @@ mod tests_render;
 mod tests_team;
 
 pub use artifact_preview::{
-    build_artifact_preview_modal, handle_artifact_preview_click, refresh_artifact_preview_modal,
-    ArtifactPreviewIds, ArtifactPreviewState, PreviewAction,
+    build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, previewable_in_app,
+    refresh_artifact_preview_modal, ArtifactPreviewIds, ArtifactPreviewState, PreviewAction,
 };
 #[allow(unused_imports)]
 pub use charts::format_quota_compact;
@@ -396,6 +396,7 @@ fn build_with_config_inner(
         aux_artifacts_count: aux.aux_artifacts_count,
         aux_artifacts_docs: aux.aux_artifacts_docs,
         aux_artifact_open_buttons: Vec::new(),
+        aux_image_preview_buttons: Vec::new(),
         aux_artifacts_grid: aux.aux_artifacts_grid,
         btn_aux_view_gallery: aux.btn_aux_view_gallery,
         bg_tasks_divider: aux.bg_tasks_divider,
@@ -638,8 +639,16 @@ fn build_with_config_inner(
 }
 
 impl RelayUiState {
-    /// Opens the Calm Charcoal in-app Artifact Preview modal for a local document/code/HTML file.
+    /// Opens the Calm Charcoal in-app Artifact Preview modal for a local document/code/HTML file. A PNG or JPEG
+    /// opens in the image lightbox instead (the text preview would show its bytes).
     pub fn open_artifact_preview(&mut self, ui: &mut Ui, ids: &Ids, path: &Path) {
+        if is_lightbox_image(path) {
+            if self.artifact_preview.open {
+                self.close_artifact_preview(ui, ids);
+            }
+            self.open_lightbox(ui, ids, vec![path.to_path_buf()], 0);
+            return;
+        }
         if self.lightbox_open {
             self.close_lightbox(ui, ids);
         }

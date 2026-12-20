@@ -137,18 +137,19 @@ pub(super) fn build_aux_pane(
     );
     ui.set_visible(bg_tasks_list, false);
 
-    // Section 2: Unified Artifacts (local docs/HTML/plans + conversation images)
+    // Section 2: Unified Artifacts (conversation image thumbnails, then file rows: local docs/HTML/plans and the
+    // session's indexed artifacts)
     let art_head = section_head(ui, aux_pane, &p, &f, AuxSection::Artifacts, aux_open);
     let aux_card_art = art_head.card;
     let (aux_artifacts_count, art_ids) = section_summary(ui, &art_head, &p, &f, AuxSection::Artifacts, None);
     sections.push(art_ids);
-    let aux_artifacts_docs = ui.column(
-        aux_card_art,
-        Style::new().w(Len::Fill(1.0)).gap(4.0),
-    );
     let aux_artifacts_grid = ui.column(
         aux_card_art,
         Style::new().w(Len::Fill(1.0)).gap(6.0),
+    );
+    let aux_artifacts_docs = ui.column(
+        aux_card_art,
+        Style::new().w(Len::Fill(1.0)).gap(4.0),
     );
     let btn_aux_view_gallery = ui.button(
         aux_card_art,

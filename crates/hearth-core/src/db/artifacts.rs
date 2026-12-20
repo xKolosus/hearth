@@ -135,6 +135,14 @@ pub struct IndexedArtifact {
     pub missing: bool,
 }
 
+/// One session's non-image rows for a viewer: the newest `rows` (up to the limit asked) and how many there are.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SessionFiles {
+    pub rows: Vec<IndexedArtifact>,
+    /// Present non-image rows of the session, including those past the limit.
+    pub total: usize,
+}
+
 /// Filters for [`HearthDb::query_artifacts`]; all optional, combined with AND. Newest file first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArtifactQuery {
@@ -165,6 +173,26 @@ fn like_pattern(text: &str) -> String {
     }
     out.push('%');
     out
+}
+
+/// A row of the `SELECT display_path, kind, title, provider, session_id, project, private, size, mtime,
+/// first_seen, last_seen, sha256, missing` the queries share.
+fn indexed_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedArtifact> {
+    Ok(IndexedArtifact {
+        path: r.get(0)?,
+        kind: r.get(1)?,
+        title: r.get(2)?,
+        provider: r.get(3)?,
+        session_id: r.get(4)?,
+        project: r.get(5)?,
+        private: r.get::<_, i64>(6)? != 0,
+        size: r.get::<_, i64>(7)?.max(0) as u64,
+        mtime: iso(r.get(8)?),
+        first_seen: iso(r.get(9)?),
+        last_seen: iso(r.get(10)?),
+        sha256: r.get(11)?,
+        missing: r.get::<_, i64>(12)? != 0,
+    })
 }
 
 impl HearthDb {
@@ -342,25 +370,33 @@ impl HearthDb {
         );
         let mut stmt = self.conn.prepare(&sql).map_err(|e| format!("query artifacts: {e}"))?;
         let rows = stmt
-            .query_map(params_from_iter(args.iter()), |r| {
-                Ok(IndexedArtifact {
-                    path: r.get(0)?,
-                    kind: r.get(1)?,
-                    title: r.get(2)?,
-                    provider: r.get(3)?,
-                    session_id: r.get(4)?,
-                    project: r.get(5)?,
-                    private: r.get::<_, i64>(6)? != 0,
-                    size: r.get::<_, i64>(7)?.max(0) as u64,
-                    mtime: iso(r.get(8)?),
-                    first_seen: iso(r.get(9)?),
-                    last_seen: iso(r.get(10)?),
-                    sha256: r.get(11)?,
-                    missing: r.get::<_, i64>(12)? != 0,
-                })
-            })
+            .query_map(params_from_iter(args.iter()), indexed_artifact)
             .map_err(|e| format!("map artifacts: {e}"))?;
         Ok(rows.flatten().collect())
+    }
+
+    /// One session's present rows that are not images (those show as thumbnails), newest file first, at most
+    /// `limit` (at least 1, capped at 1000), with the total. The kind is filtered in SQL, so a session with many
+    /// newer screenshots still shows its plans and docs.
+    pub fn session_files(&self, session_id: &str, limit: usize) -> Result<SessionFiles, String> {
+        const WHERE: &str = "WHERE session_id = ?1 AND missing = 0 AND kind != 'image'";
+        let total: i64 = self
+            .conn
+            .query_row(&format!("SELECT COUNT(*) FROM artifact_index {WHERE}"), params![session_id], |r| r.get(0))
+            .map_err(|e| format!("count session artifacts: {e}"))?;
+        let sql = format!(
+            "SELECT display_path, kind, title, provider, session_id, project, private, size, mtime, first_seen,
+                    last_seen, sha256, missing
+             FROM artifact_index {WHERE}
+             ORDER BY mtime DESC, display_path
+             LIMIT ?2"
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| format!("query session artifacts: {e}"))?;
+        let limit = limit.clamp(1, 1000) as i64;
+        let rows = stmt
+            .query_map(params![session_id, limit], indexed_artifact)
+            .map_err(|e| format!("map session artifacts: {e}"))?;
+        Ok(SessionFiles { rows: rows.flatten().collect(), total: total.max(0) as usize })
     }
 
     pub fn artifacts_by_session(&self, session_id: &str) -> Result<Vec<IndexedArtifact>, String> {

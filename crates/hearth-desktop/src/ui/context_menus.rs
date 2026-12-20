@@ -279,7 +279,7 @@ pub fn build_entries(
             last_output,
             ..
         } => build_team_row(parent_id.is_some(), *has_children, *is_folded, *is_running, last_output),
-        ContextMenuTarget::InspectorArtifact { .. } => build_inspector_artifact(),
+        ContextMenuTarget::InspectorArtifact { path } => build_inspector_artifact(path),
         ContextMenuTarget::InspectorTask {
             path,
             command,
@@ -480,9 +480,13 @@ fn build_team_row(
     entries
 }
 
-fn build_inspector_artifact() -> Vec<MenuEntry> {
+fn build_inspector_artifact(path: &std::path::Path) -> Vec<MenuEntry> {
+    let mut open = MenuItem::new("artifact_open", "Open File");
+    if !super::previewable_in_app(path) {
+        open = open.disabled("No in-app preview for this file type");
+    }
     vec![
-        MenuEntry::Item(MenuItem::new("artifact_open", "Open File")),
+        MenuEntry::Item(open),
         MenuEntry::Item(MenuItem::new("artifact_reveal", "Reveal in Explorer")),
         MenuEntry::Item(MenuItem::new("artifact_copy_path", "Copy Path")),
         MenuEntry::Separator,

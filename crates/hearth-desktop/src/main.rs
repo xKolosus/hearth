@@ -619,14 +619,8 @@ impl App for HearthApp {
                     .cloned()
                 {
                     self.handle_release_claim(ui, &cid);
-                } else if let Some((_, path)) = self
-                    .ids
-                    .aux_artifact_open_buttons
-                    .iter()
-                    .find(|(bid, _)| *bid == id)
-                    .cloned()
-                {
-                    self.state.open_artifact_preview(ui, &self.ids, &path);
+                } else if self.state.handle_aux_artifact_click(ui, &self.ids, id) {
+                    // An Inspector ARTIFACTS thumbnail or file row: opened in-app.
                 } else if let Some((_, path)) = self
                     .ids
                     .bg_task_open_buttons

@@ -19,7 +19,8 @@ mod sessions;
 mod worktrees;
 
 pub use artifacts::{
-    ApplyCounts, ArtifactChanges, ArtifactQuery, ArtifactRow, ArtifactStamp, IndexedArtifact, Reprojected, LAST_SEEN_STEP_SECS,
+    ApplyCounts, ArtifactChanges, ArtifactQuery, ArtifactRow, ArtifactStamp, IndexedArtifact, Reprojected, SessionFiles,
+    LAST_SEEN_STEP_SECS,
     MISSING_KEEP_SECS,
 };
 pub use delegations::DelegationSource;
@@ -34,7 +35,7 @@ use crate::model::{
 };
 use crate::paths::HearthPaths;
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -85,6 +86,20 @@ impl HearthDb {
             restrict_private_dir(dir);
         }
         Self::open_path(&paths.db_path())
+    }
+
+    /// Opens an existing `hearth.db` read-only: it never creates `hearth.db` or its folder, runs no migration and
+    /// the connection is `query_only` (SQLite may still create the `-wal` / `-shm` side files of a WAL database). For
+    /// viewers that must never write (the desktop Inspector reading the artifacts index). Fails when `hearth.db` does
+    /// not exist.
+    pub fn open_read_only(paths: &HearthPaths) -> Result<Self, String> {
+        let db_path = paths.db_path();
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(&db_path, flags)
+            .map_err(|e| format!("open sqlite read-only {}: {e}", db_path.display()))?;
+        conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 2000;")
+            .map_err(|e| format!("sqlite pragmas: {e}"))?;
+        Ok(Self { conn })
     }
 
     pub fn open_path(db_path: &Path) -> Result<Self, String> {

@@ -20,6 +20,34 @@ const MAX_HTML_SNIPPET_LINES: usize = 160;
 /// Conservative inner wrap width used to precompute exact paragraph heights cleanly.
 const PREVIEW_WRAP_WIDTH: f32 = 860.0;
 
+/// `true` for an image the lightbox decodes (the shared list in `media.rs`: PNG and JPEG): those open there, not in
+/// this text preview, which would show their bytes. Other images (WebP, GIF, SVG) have no in-app preview.
+pub fn is_lightbox_image(path: &Path) -> bool {
+    super::media::is_decodable_image(path)
+}
+
+/// `true` when this modal shows the file as something readable: Markdown, HTML, data, code, `txt` and `rst`.
+/// PDFs, SVGs, diagram sources and unknown types are left to Reveal / Copy Path.
+pub fn is_text_previewable(path: &Path) -> bool {
+    match ArtifactKind::from_path(path) {
+        Some(ArtifactKind::Markdown | ArtifactKind::Html | ArtifactKind::Data | ArtifactKind::Code) => true,
+        Some(ArtifactKind::Document) => path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("rst")),
+        Some(ArtifactKind::Image) | None => false,
+    }
+}
+
+fn is_svg(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+}
+
+/// `true` when a click can open the file in Hearth: the text preview, or the lightbox for a PNG or JPEG.
+pub fn previewable_in_app(path: &Path) -> bool {
+    is_text_previewable(path) || is_lightbox_image(path)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewLine {
     Heading { level: u8, text: String },
@@ -89,6 +117,10 @@ impl ArtifactPreviewState {
 
         if !is_safe_local_path(path) || is_excluded_artifact_path(path) {
             self.error = Some("Refused to preview sensitive, hidden, or remote path.".to_string());
+            return;
+        }
+        if matches!(kind, Some(ArtifactKind::Image)) && !is_text_previewable(path) && !is_svg(path) {
+            self.error = Some("No in-app preview for this image format.".to_string());
             return;
         }
 

@@ -25,7 +25,7 @@ use crate::artifact_scan::{
     is_excluded_artifact_path, normalize_path_key, scan_session_artifacts_with_messages, ArtifactKind,
 };
 use crate::config::HearthConfig;
-use crate::db::{ArtifactChanges, ArtifactQuery, ArtifactRow, HearthDb, IndexedArtifact, Reprojected};
+use crate::db::{ArtifactChanges, ArtifactQuery, ArtifactRow, HearthDb, IndexedArtifact, Reprojected, SessionFiles};
 use crate::machine::MachineProject;
 use crate::model::SessionRecord;
 use crate::opencode_store::{scan_opencode_sessions_with_files, OpenCodeSession};
@@ -582,6 +582,18 @@ pub fn list_artifacts(paths: &HearthPaths, q: &ArtifactQuery) -> Result<Artifact
         .and_then(|s| Utc.timestamp_opt(s, 0).single())
         .map(|t: DateTime<Utc>| t.to_rfc3339());
     Ok(ArtifactListing { count: artifacts.len(), last_pass, artifacts })
+}
+
+/// One session's present non-image rows (newest file first, at most `limit`) and their total, for a viewer of that
+/// session (the desktop Inspector): read through a read-only connection, so it never runs a pass, a migration or a
+/// write. Private rows are included: they belong to the session's own project. A missing database reads as empty;
+/// an older one without the index, or a busy one, is an error.
+pub fn session_artifacts(paths: &HearthPaths, session_id: &str, limit: usize) -> Result<SessionFiles, String> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() || !paths.db_path().is_file() {
+        return Ok(SessionFiles::default());
+    }
+    HearthDb::open_read_only(paths)?.session_files(session_id, limit)
 }
 
 /// [`list_artifacts`] as JSON (pretty for people, compact for agents): the one function behind

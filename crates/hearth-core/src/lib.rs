@@ -82,7 +82,9 @@ pub mod adapters {
 }
 
 pub use agy::{fetch_agy_usage, parse_agy_usage_json, scan_agy_sessions};
-pub use artifact_index::{artifacts_json, list_artifacts, reindex as reindex_artifacts, ArtifactListing, PassReport};
+pub use artifact_index::{
+    artifacts_json, list_artifacts, reindex as reindex_artifacts, session_artifacts, ArtifactListing, PassReport,
+};
 pub use artifact_bundle::{
     bundle_html_artifact, bundle_html_str, bundle_html_str_strict, BundleReport,
 };
@@ -95,7 +97,7 @@ pub use config::{
     launch_provider_login, probe_diagnostics, register_hearth_mcp_in_agy, DefaultView,
     HearthConfig, ProviderConfig, ProviderHealth, SystemDiagnostics, TerminalPreference,
 };
-pub use db::{ArtifactQuery, DelegationSource, HearthDb, IndexedArtifact, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};
+pub use db::{ArtifactQuery, DelegationSource, HearthDb, IndexedArtifact, SessionFiles, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};
 pub use engine::{
     fmt_bytes, fmt_duration, fmt_relative, fmt_tokens, fmt_turn_secs, ActiveBuildLock, ActiveClaim,
     Artifact, EnginePaths, HandoffRequest, HearthEngine, QuotaEntry, QuotaInfo, RepoSummary,

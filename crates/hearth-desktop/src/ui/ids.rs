@@ -26,24 +26,30 @@ pub enum SidebarGrouping {
     Inbox,
 }
 
-/// Background-task logs of the selected session. They are scanned on a worker thread (see `focus_feed.rs`), so
-/// the UI thread only reads this cache.
+/// Background-task logs of the selected session, plus its rows in the local artifacts index. Both are read on a
+/// worker thread (see `focus_feed.rs`), so the UI thread only reads this cache.
 #[derive(Default)]
 pub(super) struct BgTasksCache {
     pub(super) session_id: Option<String>,
     pub(super) tasks: Vec<hearth_core::BackgroundTaskInfo>,
     pub(super) artifacts: Vec<hearth_core::SessionArtifact>,
+    /// The session's non-image rows in the artifacts index (read-only, never a pass), newest first, with their
+    /// total. Kept as they were when a read fails, cleared when the selection changes.
+    pub(super) indexed: hearth_core::SessionFiles,
     pub(super) scanned_at: Option<std::time::Instant>,
     pub(super) pending: bool,
     pub(super) req_tx: Option<Sender<(hearth_core::HearthPaths, SessionRecord)>>,
-    pub(super) res_rx: Option<
-        Receiver<(
-            String,
-            Vec<hearth_core::BackgroundTaskInfo>,
-            Vec<hearth_core::SessionArtifact>,
-        )>,
-    >,
+    pub(super) res_rx: Option<Receiver<BgScanResult>>,
 }
+
+/// One worker answer: session id, its background tasks, its scanned artifacts and its indexed files (an `Err`
+/// when the index could not be read, e.g. a busy database).
+pub(super) type BgScanResult = (
+    String,
+    Vec<hearth_core::BackgroundTaskInfo>,
+    Vec<hearth_core::SessionArtifact>,
+    Result<hearth_core::SessionFiles, String>,
+);
 
 #[derive(Debug, Clone)]
 pub struct ProviderUsageRow {
@@ -315,6 +321,9 @@ pub struct Ids {
     pub aux_artifacts_count: Id,
     pub aux_artifacts_docs: Id,
     pub aux_artifact_open_buttons: Vec<(Id, PathBuf)>,
+    /// The Inspector's image thumbnails (images, index). Owned by `refresh_aux_pane` alone, so a feed or gallery
+    /// refresh (which clears `image_preview_buttons`) cannot leave them dead.
+    pub aux_image_preview_buttons: Vec<(Id, Vec<PathBuf>, usize)>,
     pub aux_artifacts_grid: Id,
     pub btn_aux_view_gallery: Id,
     pub(super) bg_tasks_divider: Id,
