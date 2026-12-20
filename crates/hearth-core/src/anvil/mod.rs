@@ -6,6 +6,7 @@ mod budget;
 mod keep_limit;
 pub(crate) mod store;
 mod learned;
+mod night;
 mod order;
 mod release_secrets;
 mod scheduler;
@@ -19,6 +20,9 @@ pub use budget::{Budget, Load, RESERVE_CORES, RESERVE_RAM_MB};
 pub use keep_limit::{keep_limit, past_keep_limit, MIN_KEEP_MINUTES};
 pub use store::RECENT_FINISHED;
 pub use release_secrets::{check_release, ReleaseCheck};
+pub use night::{
+    expected_run_secs, Deferral, NightRule, NightWindow, DEFAULT_LONG_EXCLUSIVE_MINUTES, DEFAULT_NIGHT_WINDOW,
+};
 pub use order::Order;
 pub use learned::{cmd_key, resolve_weight, LearnedWeight, Usage, EMA_ALPHA, HEAVY_DISK_MB, MIN_SAMPLES};
 pub use scheduler::{BudgetSummary, Event, Policy, ProcessProbe, ReapReason, SchedError, Scheduler};

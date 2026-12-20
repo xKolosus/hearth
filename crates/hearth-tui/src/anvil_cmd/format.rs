@@ -47,7 +47,8 @@ pub(super) fn weight_label(w: &Weight) -> String {
 
 pub(super) fn queued_line(v: &SlotView) -> String {
     let pos = v.position.map_or(String::new(), |p| format!(" #{p}"));
-    format!("Slot {} queued{pos} · {} · waiting for room", v.slot.id, weight_label(&v.slot.weight))
+    let why = v.deferred.as_ref().map_or_else(|| "waiting for room".to_string(), |d| d.line());
+    format!("Slot {} queued{pos} · {} · {why}", v.slot.id, weight_label(&v.slot.weight))
 }
 
 pub(super) fn running_line(v: &SlotView) -> String {
@@ -92,9 +93,11 @@ pub(super) fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
     ));
     out.push_str(&format!("{}\n", "-".repeat(104)));
     let mut overdue = Vec::new();
+    let mut skipped = Vec::new();
     for v in &s.slots {
         let sl = &v.slot;
         let state = match (sl.state, v.position) {
+            (SlotState::Queued, _) if v.deferred.is_some() => "DEFERRED".to_string(),
             (SlotState::Queued, Some(p)) => format!("QUEUED #{p}"),
             (st, _) => st.as_str().to_uppercase(),
         };
@@ -122,11 +125,17 @@ pub(super) fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
             until.unwrap_or_else(|| "—".into()),
             clip(&sl.command, 48),
         ));
+        if let Some(d) = &v.deferred {
+            out.push_str(&format!("{:<5} {:<11} {}\n", "", "", d.line()));
+        }
+        if sl.night_skip {
+            skipped.push(format!("Slot {} ({}) skipped the night window (--now).\n", sl.id, sl.holder));
+        }
     }
     if s.slots.is_empty() {
         out.push_str("Nothing queued or running. `hearth run -- <command>` takes a slot.\n");
     }
-    for line in overdue {
+    for line in overdue.into_iter().chain(skipped) {
         out.push_str(&line);
     }
     out

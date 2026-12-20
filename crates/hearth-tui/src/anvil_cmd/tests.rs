@@ -22,6 +22,8 @@ fn slot(id: u64, state: SlotState, holder: &str, w: Weight) -> Slot {
         created_at: t0,
         started_at: (state == SlotState::Running).then_some(t0),
         ended_at: None,
+        night_only: false,
+        night_skip: false,
     }
 }
 
@@ -44,8 +46,8 @@ fn the_queue_prints_a_summary_and_a_table_in_status_style() {
             free_ram_mb: 9 * 1024,
         },
         slots: vec![
-            SlotView { slot: slot(12, SlotState::Running, "hearth", w), position: None },
-            SlotView { slot: slot(13, SlotState::Queued, "props", w), position: Some(1) },
+            SlotView { slot: slot(12, SlotState::Running, "hearth", w), position: None, deferred: None },
+            SlotView { slot: slot(13, SlotState::Queued, "props", w), position: Some(1), deferred: None },
         ],
         unread: vec![("neon-1".into(), 2)],
         holds: vec![],
@@ -78,6 +80,7 @@ fn a_hold_past_its_keep_limit_is_flagged_with_its_age() {
         slots: vec![SlotView {
             slot: slot(12, SlotState::Running, "hearth (mcp)", w),
             position: None,
+            deferred: None,
         }],
         unread: vec![],
         holds: vec![],
@@ -143,6 +146,7 @@ fn run_flags_set_a_weight_only_when_given() {
         provider: None,
         minutes: Some(15),
         max_minutes: None,
+        now: false,
         build_lock: false,
         no_wait: false,
         wait_minutes: None,
@@ -178,8 +182,8 @@ fn the_build_lock_is_written_only_for_allowed_repos_and_a_known_file() {
 #[test]
 fn a_no_wait_run_never_waits_in_the_queue_but_a_plain_run_does() {
     let w = Weight::new(4, 4096, DiskLoad::Heavy);
-    let queued = SlotView { slot: slot(14, SlotState::Queued, "hearth", w), position: Some(1) };
-    let running = SlotView { slot: slot(15, SlotState::Running, "hearth", w), position: None };
+    let queued = SlotView { slot: slot(14, SlotState::Queued, "hearth", w), position: Some(1), deferred: None };
+    let running = SlotView { slot: slot(15, SlotState::Running, "hearth", w), position: None, deferred: None };
     let why = may_start(true, &queued).unwrap_err();
     assert!(why.starts_with("MACHINE BUSY: slot 14 would wait #1"), "{why}");
     assert_eq!(may_start(true, &running), Ok(()));
@@ -211,7 +215,7 @@ const QUICK: Pace = Pace {
 };
 
 fn view(id: u64, state: SlotState, position: Option<usize>) -> SlotView {
-    SlotView { slot: slot(id, state, "hearth", Weight::new(4, 4096, DiskLoad::Heavy)), position }
+    SlotView { slot: slot(id, state, "hearth", Weight::new(4, 4096, DiskLoad::Heavy)), position, deferred: None }
 }
 
 fn as_slot(v: SlotView) -> Result<Response, String> {
@@ -423,4 +427,38 @@ fn an_old_serve_that_cannot_requeue_means_release_and_exit_75() {
     assert!(matches!(turn, Ok(Turn::Out(75))), "{turn:?}");
     assert!(released(&srv.asked, 25));
     assert!(String::from_utf8(out).unwrap().contains("too old to requeue"));
+}
+
+#[test]
+fn a_deferred_slot_shows_what_it_waits_for_and_a_skipped_window_is_named() {
+    let w = Weight::exclusive();
+    let rule = hearth_core::anvil::NightRule::default();
+    let mut waiting = view(20, SlotState::Queued, Some(1));
+    waiting.slot.weight = w;
+    waiting.slot.kind = JobKind::Bench;
+    waiting.slot.night_only = true;
+    waiting.deferred = Some(rule.deferral(JobKind::Bench));
+    let line = queued_line(&waiting);
+    assert!(line.ends_with("waits for 22:00 (bench > 20 min)"), "{line}");
+    assert!(queued_line(&view(21, SlotState::Queued, Some(1))).ends_with("waiting for room"));
+    let mut urgent = view(22, SlotState::Running, None);
+    urgent.slot.night_skip = true;
+    urgent.slot.holder = "cosmin".into();
+    let status = StatusView {
+        summary: hearth_core::anvil::BudgetSummary {
+            budget: Budget { cores: 4, ram_mb: 13 * 1024 },
+            in_use: Load { cores: 0, ram_mb: 0, disk_heavy: 0, exclusive: true, running: 1 },
+            queued: 1,
+            free_cores: 0,
+            free_ram_mb: 0,
+        },
+        slots: vec![urgent, waiting],
+        unread: vec![],
+        holds: vec![],
+    };
+    let text = format_status(&status, Utc.with_ymd_and_hms(2026, 12, 13, 17, 5, 0).unwrap());
+    assert!(text.contains("DEFERRED"), "{text}");
+    assert!(!text.contains("QUEUED #"), "{text}");
+    assert!(text.contains("waits for 22:00 (bench > 20 min)"), "{text}");
+    assert!(text.contains("Slot 22 (cosmin) skipped the night window (--now)."), "{text}");
 }

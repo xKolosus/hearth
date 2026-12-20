@@ -13,7 +13,11 @@ pub struct AnvilLine {
     pub lock_holder: Option<String>,
     /// Running jobs, the build lock's own hold not counted.
     pub running: u32,
+    /// Queued, not deferred.
     pub queued: u32,
+    /// Queued for the night window, and when it opens ("22:00").
+    pub deferred: u32,
+    pub deferred_until: Option<String>,
 }
 
 impl AnvilLine {
@@ -27,7 +31,13 @@ impl AnvilLine {
                     line.lock_holder = Some(slot.repo.clone());
                 }
                 SlotState::Running => line.running += 1,
-                SlotState::Queued => line.queued += 1,
+                SlotState::Queued => match &view.deferred {
+                    Some(d) => {
+                        line.deferred += 1;
+                        line.deferred_until.get_or_insert_with(|| d.opens_at.clone());
+                    }
+                    None => line.queued += 1,
+                },
                 _ => {}
             }
         }
@@ -35,12 +45,18 @@ impl AnvilLine {
     }
 
     pub fn label(&self) -> String {
-        let jobs = match (self.running, self.queued) {
-            (0, 0) => None,
-            (r, 0) => Some(format!("{r} running")),
-            (0, q) => Some(format!("{q} queued")),
-            (r, q) => Some(format!("{r} running, {q} queued")),
-        };
+        let mut parts = Vec::new();
+        if self.running > 0 {
+            parts.push(format!("{} running", self.running));
+        }
+        if self.queued > 0 {
+            parts.push(format!("{} queued", self.queued));
+        }
+        if self.deferred > 0 {
+            let to = self.deferred_until.as_deref().map_or(String::new(), |t| format!(" to {t}"));
+            parts.push(format!("{} deferred{to}", self.deferred));
+        }
+        let jobs = (!parts.is_empty()).then(|| parts.join(", "));
         match (&self.lock_holder, jobs) {
             (None, None) => "Anvil: idle".into(),
             (Some(who), None) => format!("Anvil: build.lock held by {who}"),
@@ -80,8 +96,11 @@ mod tests {
                 created_at: now,
                 started_at: Some(now),
                 ended_at: None,
+                night_only: false,
+                night_skip: false,
             },
             position: None,
+            deferred: None,
         }
     }
 
@@ -96,7 +115,7 @@ mod tests {
             slot(4, "old", "old", SlotState::Done),
         ];
         let line = AnvilLine::from_slots(&slots);
-        assert_eq!(line, AnvilLine { lock_holder: Some("parrots-ui".into()), running: 1, queued: 1 });
+        assert_eq!(line, AnvilLine { lock_holder: Some("parrots-ui".into()), running: 1, queued: 1, ..AnvilLine::default() });
         assert_eq!(line.label(), "Anvil: build.lock held by parrots-ui · 1 running, 1 queued");
     }
 
@@ -107,6 +126,18 @@ mod tests {
         assert_eq!(AnvilLine { queued: 3, ..AnvilLine::default() }.label(), "Anvil: 3 queued");
         let held = AnvilLine { lock_holder: Some("props".into()), ..AnvilLine::default() };
         assert_eq!(held.label(), "Anvil: build.lock held by props");
+    }
+
+    #[test]
+    fn jobs_deferred_to_the_night_are_counted_apart_from_the_queue() {
+        let mut deferred = slot(5, "hp", "hp", SlotState::Queued);
+        deferred.deferred = Some(hearth_core::anvil::NightRule::default().deferral(JobKind::Bench));
+        let slots = vec![slot(1, "a", "a", SlotState::Running), slot(2, "b", "b", SlotState::Queued), deferred];
+        let line = AnvilLine::from_slots(&slots);
+        assert_eq!((line.queued, line.deferred), (1, 1));
+        assert_eq!(line.label(), "Anvil: 1 running, 1 queued, 1 deferred to 22:00");
+        let only = AnvilLine { deferred: 2, deferred_until: Some("22:00".into()), ..AnvilLine::default() };
+        assert_eq!(only.label(), "Anvil: 2 deferred to 22:00");
     }
 
     #[test]

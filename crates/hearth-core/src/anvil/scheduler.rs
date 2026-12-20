@@ -2,6 +2,7 @@
 //! is alive, and the RAM free right now; the scheduler grants, queues and reaps slots against the budget.
 
 use super::budget::{Budget, Load};
+use super::night::{Deferral, NightRule};
 use super::order::Order;
 use super::slot::{Slot, SlotId, SlotRequest, SlotState};
 use chrono::{DateTime, Duration, Utc};
@@ -62,6 +63,7 @@ impl std::error::Error for SchedError {}
 pub struct BudgetSummary {
     pub budget: Budget,
     pub in_use: Load,
+    /// Queued slots, those deferred to the night included.
     pub queued: u32,
     pub free_cores: u32,
     pub free_ram_mb: u32,
@@ -75,24 +77,36 @@ pub struct Scheduler {
     next_id: SlotId,
     /// Each slot's order, when it asked for one other than the default.
     orders: HashMap<SlotId, Order>,
+    /// The night window and the length that counts as long.
+    night: NightRule,
 }
 
 impl Scheduler {
     pub fn new(budget: Budget, policy: Policy) -> Self {
-        Self { budget, policy, slots: Vec::new(), next_id: 1, orders: HashMap::new() }
+        Self { budget, policy, slots: Vec::new(), next_id: 1, orders: HashMap::new(), night: NightRule::default() }
     }
 
     /// Rebuilds the scheduler from stored slots (hearth.db), keeping ids unique.
     pub fn from_slots(budget: Budget, policy: Policy, mut slots: Vec<Slot>) -> Self {
         slots.sort_by_key(|s| s.id);
         let next_id = slots.last().map_or(1, |s| s.id + 1);
-        Self { budget, policy, slots, next_id, orders: HashMap::new() }
+        Self { budget, policy, slots, next_id, orders: HashMap::new(), night: NightRule::default() }
     }
 
     /// Makes every later id larger than `id`: a restarted serve passes the highest id hearth.db has seen, finished
     /// slots included, so history rows are never overwritten.
     pub fn reserve_ids_through(&mut self, id: SlotId) {
         self.next_id = self.next_id.max(id + 1);
+    }
+
+    /// Sets the night window (serve passes the Hearth config's).
+    pub fn with_night(mut self, night: NightRule) -> Self {
+        self.night = night;
+        self
+    }
+
+    pub fn night(&self) -> NightRule {
+        self.night
     }
 
     pub fn budget(&self) -> Budget {
@@ -149,6 +163,8 @@ impl Scheduler {
             created_at: now,
             started_at: None,
             ended_at: None,
+            night_only: false,
+            night_skip: false,
         });
         id
     }
@@ -162,6 +178,22 @@ impl Scheduler {
             slot.started_at = Some(since.unwrap_or(now));
         }
         id
+    }
+
+    /// Records the night decision made when slot `id` was queued: it waits for the window (`only`), or it asked to
+    /// skip the window (`skip`, `hearth run --now`).
+    pub fn set_night(&mut self, id: SlotId, only: bool, skip: bool) {
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.id == id) {
+            slot.night_only = only;
+            slot.night_skip = skip;
+        }
+    }
+
+    /// Why slot `id` waits for the night, while it does: queued, night-only, and the window shut.
+    pub fn deferral(&self, id: SlotId, now: DateTime<Utc>) -> Option<Deferral> {
+        let slot = self.get(id)?;
+        (slot.state == SlotState::Queued && slot.night_only && !self.night.is_open(now))
+            .then(|| self.night.deferral(slot.kind))
     }
 
     /// Sets how slot `id` asked to be ordered (from its request, or hearth.db after a restart).
@@ -249,7 +281,12 @@ impl Scheduler {
         // RAM the OS can still give jobs started this tick, keeping the reserve.
         let mut spare_ram = free_ram_mb.map(|f| f.saturating_sub(super::budget::RESERVE_RAM_MB));
         let mut events = Vec::new();
+        let night_open = self.night.is_open(now);
         for slot in self.slots.iter_mut().filter(|s| s.state == SlotState::Queued) {
+            if slot.night_only && !night_open {
+                // Deferred to the night: it holds no place, so the jobs behind it are admitted as if it were absent.
+                continue;
+            }
             let w = slot.weight;
             let ram_ok = load.running == 0 || spare_ram.is_none_or(|spare| w.ram_mb <= spare);
             if load.admits(&w, &budget) && ram_ok {

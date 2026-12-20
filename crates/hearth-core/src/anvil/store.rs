@@ -1,4 +1,4 @@
-//! Anvil's tables in hearth.db (schema v2): slots and learned weights. Every state, kind and disk load is written
+//! Anvil's tables in hearth.db (schema v2; the night flags came with v5): slots and learned weights. Every state, kind and disk load is written
 //! through its enum's one text form. `hearth serve` is the only writer; the desktop and the tray read.
 
 use super::budget::Budget;
@@ -49,8 +49,26 @@ pub(crate) fn migrate_v2(conn: &Connection) -> Result<(), String> {
     super::order::migrate(conn)
 }
 
+/// v5 (20 Dec 2026): the night window's two flags on each slot. Rows from before read 0, so jobs already queued keep
+/// their place.
+pub(crate) fn migrate_v5(conn: &Connection) -> Result<(), String> {
+    for column in ["night_only", "night_skip"] {
+        let has: bool = conn
+            .query_row("SELECT COUNT(*) FROM pragma_table_info('anvil_slots') WHERE name = ?1", params![column], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map_err(|e| format!("sqlite anvil_slots columns: {e}"))?
+            > 0;
+        if !has {
+            conn.execute(&format!("ALTER TABLE anvil_slots ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"), [])
+                .map_err(|e| format!("sqlite add anvil_slots.{column}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 const SLOT_COLUMNS: &str = "id, holder, provider, repo, command, kind, cores, ram_mb, disk, exclusive, pid, \
-     expected_secs, state, lease_expires_at, created_at, started_at, ended_at";
+     expected_secs, state, lease_expires_at, created_at, started_at, ended_at, night_only, night_skip";
 
 /// How many finished slots `list_anvil_slots` shows after the live ones.
 pub const RECENT_FINISHED: u32 = 20;
@@ -62,14 +80,15 @@ impl HearthDb {
             .execute(
                 &format!(
                     "INSERT INTO anvil_slots ({SLOT_COLUMNS}) VALUES
-                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                      ON CONFLICT(id) DO UPDATE SET
                        holder = excluded.holder, provider = excluded.provider, repo = excluded.repo,
                        command = excluded.command, kind = excluded.kind, cores = excluded.cores,
                        ram_mb = excluded.ram_mb, disk = excluded.disk, exclusive = excluded.exclusive,
                        pid = excluded.pid, expected_secs = excluded.expected_secs, state = excluded.state,
                        lease_expires_at = excluded.lease_expires_at, created_at = excluded.created_at,
-                       started_at = excluded.started_at, ended_at = excluded.ended_at"
+                       started_at = excluded.started_at, ended_at = excluded.ended_at,
+                       night_only = excluded.night_only, night_skip = excluded.night_skip"
                 ),
                 params![
                     s.id as i64,
@@ -89,6 +108,8 @@ impl HearthDb {
                     s.created_at.to_rfc3339(),
                     s.started_at.map(|t| t.to_rfc3339()),
                     s.ended_at.map(|t| t.to_rfc3339()),
+                    s.night_only,
+                    s.night_skip,
                 ],
             )
             .map(|_| ())
@@ -215,6 +236,8 @@ fn row_to_slot(r: &Row<'_>) -> rusqlite::Result<Option<Slot>> {
         created_at,
         started_at: r.get::<_, Option<String>>(15)?.as_deref().and_then(parse_time),
         ended_at: r.get::<_, Option<String>>(16)?.as_deref().and_then(parse_time),
+        night_only: r.get(17)?,
+        night_skip: r.get(18)?,
     }))
 }
 
@@ -314,7 +337,69 @@ mod tests {
         );
         HearthDb::open_path(&path).unwrap().save_learned_weight(&l).unwrap();
         let db = HearthDb::open_path(&path).unwrap();
-        assert_eq!(db.schema_version(), 4);
+        assert_eq!(db.schema_version(), 5);
         assert_eq!(db.load_learned_weight("k").unwrap(), Some(l));
+    }
+}
+
+#[cfg(test)]
+mod night_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn night_flags_round_trip() {
+        let dir = TempDir::new().unwrap();
+        let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+        let mut s = Scheduler::new(Budget::for_machine(6, 16 * 1024), Policy::default());
+        let req = |holder: &str| super::super::slot::SlotRequest {
+            holder: holder.into(),
+            provider: None,
+            repo: "lore".into(),
+            command: "bench".into(),
+            kind: JobKind::Bench,
+            weight: JobKind::Bench.default_weight(),
+            pid: 1,
+            expected_secs: None,
+        };
+        let now = Utc::now();
+        let (a, b) = (s.request(req("a"), now), s.request(req("b"), now));
+        s.set_night(a, true, false);
+        s.set_night(b, false, true);
+        for slot in s.slots() {
+            db.save_anvil_slot(slot).unwrap();
+        }
+        let back = db.load_live_anvil_slots().unwrap();
+        assert_eq!((back[0].night_only, back[0].night_skip), (true, false));
+        assert_eq!((back[1].night_only, back[1].night_skip), (false, true));
+    }
+
+    #[test]
+    fn a_v4_database_migrates_to_v5_and_its_queued_slots_read_night_only_0() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("hearth.db");
+        {
+            // Make a v4 file: the v5 columns gone, the version stamp back at 4, a bench already waiting.
+            let db = HearthDb::open_path(&path).unwrap();
+            db.conn.execute_batch("ALTER TABLE anvil_slots DROP COLUMN night_only; ALTER TABLE anvil_slots DROP COLUMN night_skip;").unwrap();
+            db.conn.execute("UPDATE schema_meta SET value = '4' WHERE key = 'schema_version'", []).unwrap();
+            db.conn
+                .execute(
+                    "INSERT INTO anvil_slots (id, holder, repo, command, kind, cores, ram_mb, disk, exclusive, pid,
+                       state, lease_expires_at, created_at)
+                     VALUES (3, 'lore', 'lore', 'bench x', 'bench', 0, 0, 'heavy', 1, 0, 'queued', ?1, ?1)",
+                    params![Utc::now().to_rfc3339()],
+                )
+                .unwrap();
+            assert_eq!(db.schema_version(), 4);
+        }
+        let db = HearthDb::open_path(&path).unwrap();
+        assert_eq!(db.schema_version(), 5);
+        let queued = db.load_live_anvil_slots().unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!((queued[0].id, queued[0].night_only, queued[0].night_skip), (3, false, false));
+        // Opening again changes nothing.
+        let db = HearthDb::open_path(&path).unwrap();
+        assert_eq!(db.load_live_anvil_slots().unwrap().len(), 1);
     }
 }

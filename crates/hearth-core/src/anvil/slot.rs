@@ -86,6 +86,13 @@ pub struct Slot {
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
+    /// A long exclusive job, queued before the night window: it waits for the window while it is shut, and does not
+    /// hold its place against others. Decided once, when the slot was queued; slots from before the rule read false.
+    #[serde(default)]
+    pub night_only: bool,
+    /// Asked to skip the night window (`hearth run --now`), recorded so `hearth anvil` can show who did.
+    #[serde(default)]
+    pub night_skip: bool,
 }
 
 impl Slot {

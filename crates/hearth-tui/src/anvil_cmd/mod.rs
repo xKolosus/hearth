@@ -131,6 +131,10 @@ pub struct RunArgs {
     /// removed only while it is still this slot's. Needs --max-minutes and the repo in anvil.json's write_lock_for.
     #[arg(long, requires = "max_minutes")]
     pub build_lock: bool,
+    /// Skip the night window; for urgent runs only. Without it, a long exclusive job (more than the configured
+    /// minutes, 20 by default) waits for the night window (22:00-08:00 by default) and lets others go first.
+    #[arg(long)]
+    pub now: bool,
     /// Leave at once (exit 75) when the slot or the build lock is not free, instead of waiting in line.
     #[arg(long)]
     pub no_wait: bool,
@@ -175,6 +179,8 @@ impl RunArgs {
             strict: self.build_lock,
             priority: 0,
             after: None,
+            max_minutes: self.max_minutes,
+            now: self.now,
         }
     }
 }

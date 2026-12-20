@@ -97,6 +97,8 @@ fn ask(holder: &str, kind: JobKind, command: &str) -> Request {
             strict: false,
             priority: 0,
             after: None,
+            max_minutes: None,
+            now: false,
         },
     }
 }
@@ -630,4 +632,127 @@ fn a_restarted_service_reloads_each_slots_order() {
     assert_eq!(s.scheduler().get(light).unwrap().state, SlotState::Queued, "still not passed after the restart");
     s.handle(Request::Release { id: small, usage: None, secret: s.secret_of(small) }, t(4));
     assert_eq!(s.scheduler().get(strict).unwrap().state, SlotState::Running);
+}
+
+// The night window, through the service: the decision is made when the slot is queued.
+
+fn night_service(dir: &TempDir) -> Service {
+    let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+    let rule = crate::anvil::NightRule::default().at_offset(chrono::FixedOffset::east_opt(0).unwrap());
+    let sched = Scheduler::new(Budget::for_machine(6, 16 * 1024), Policy::default()).with_night(rule);
+    Service::new(sched, db, Box::new(Alive), Box::new(Unknown), None)
+        .unwrap()
+        .with_job_trees(Box::new(FakeTrees::new(TreeEnd::Gone)))
+}
+
+/// 2026-12-14 at h:m on the wall (the rule reads UTC as local here).
+fn day(h: u32, m: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 14, h, m, 0).unwrap()
+}
+
+fn timed(holder: &str, kind: JobKind, command: &str, minutes: Option<u32>, max: Option<u32>, now: bool) -> Request {
+    let Request::RequestSlot { mut ask } = ask(holder, kind, command) else { unreachable!() };
+    ask.expected_secs = minutes.map(|m| m * 60);
+    ask.max_minutes = max;
+    ask.now = now;
+    Request::RequestSlot { ask }
+}
+
+/// The waiting client's heartbeat, once a minute from `from` to `to`; the last answer.
+fn beat(s: &mut Service, id: u64, from: DateTime<Utc>, to: DateTime<Utc>) -> super::protocol::SlotView {
+    let mut at = from;
+    loop {
+        let v = view_of(s.handle(Request::Heartbeat { id }, at));
+        if at >= to {
+            return v;
+        }
+        at = (at + Duration::minutes(1)).min(to);
+    }
+}
+
+fn view_of(r: Response) -> super::protocol::SlotView {
+    match r {
+        Response::Slot { view, .. } => view,
+        other => panic!("expected a slot, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_long_bench_is_deferred_by_day_a_short_test_goes_first_and_the_bench_starts_at_22() {
+    let dir = TempDir::new().unwrap();
+    let mut s = night_service(&dir);
+    let bench = view_of(s.handle(timed("lore", JobKind::Bench, "bench a", Some(45), None, false), day(14, 0)));
+    assert_eq!((bench.slot.state, bench.slot.night_only), (SlotState::Queued, true));
+    assert_eq!(bench.deferred.as_ref().map(|d| d.line()).as_deref(), Some("waits for 22:00 (bench > 20 min)"));
+    let test = view_of(s.handle(timed("hearth", JobKind::Test, "cargo test", Some(5), None, false), day(14, 1)));
+    assert_eq!((test.slot.state, test.slot.night_only, test.deferred), (SlotState::Running, false, None));
+    let secret = s.secret_of(test.slot.id);
+    s.handle(Request::Release { id: test.slot.id, usage: None, secret }, day(14, 1));
+    assert_eq!(beat(&mut s, bench.slot.id, day(14, 2), day(21, 59)).slot.state, SlotState::Queued);
+    // A restarted serve keeps the decision.
+    drop(s);
+    let mut s = night_service(&dir);
+    let v = view_of(s.handle(Request::Heartbeat { id: bench.slot.id }, day(21, 59)));
+    assert!(v.slot.night_only && v.deferred.is_some() && v.slot.state == SlotState::Queued);
+    let v = view_of(s.handle(Request::Heartbeat { id: bench.slot.id }, day(22, 0)));
+    assert_eq!((v.slot.state, v.deferred), (SlotState::Running, None));
+}
+
+#[test]
+fn inside_the_window_a_bench_is_not_deferred_and_holds_its_place() {
+    let dir = TempDir::new().unwrap();
+    let mut s = night_service(&dir);
+    let bench = view_of(s.handle(timed("lore", JobKind::Bench, "bench a", Some(45), None, false), day(23, 0)));
+    assert_eq!((bench.slot.state, bench.deferred), (SlotState::Running, None));
+    let behind = view_of(s.handle(timed("hearth", JobKind::Test, "cargo test", Some(5), None, false), day(23, 1)));
+    assert_eq!(behind.slot.state, SlotState::Queued, "behind the running bench, plain FIFO");
+}
+
+#[test]
+fn short_exclusive_and_long_shared_jobs_are_not_deferred() {
+    let dir = TempDir::new().unwrap();
+    let mut s = night_service(&dir);
+    let short = view_of(s.handle(timed("a", JobKind::Bench, "bench short", Some(20), None, false), day(14, 0)));
+    assert_eq!((short.slot.night_only, short.slot.state), (false, SlotState::Running), "20 min is not more than 20");
+    let secret = s.secret_of(short.slot.id);
+    s.handle(Request::Release { id: short.slot.id, usage: None, secret }, day(14, 5));
+    let long_shared = view_of(s.handle(timed("b", JobKind::Test, "cargo test --all", Some(120), None, false), day(14, 6)));
+    assert_eq!((long_shared.slot.night_only, long_shared.slot.state), (false, SlotState::Running));
+}
+
+#[test]
+fn now_skips_the_window_and_is_recorded() {
+    let dir = TempDir::new().unwrap();
+    let mut s = night_service(&dir);
+    let v = view_of(s.handle(timed("cosmin", JobKind::Bench, "bench urgent", Some(60), None, true), day(14, 0)));
+    assert_eq!((v.slot.state, v.slot.night_only, v.slot.night_skip, v.deferred), (SlotState::Running, false, true, None));
+    let listed = s.scheduler().get(v.slot.id).unwrap();
+    assert!(listed.night_skip);
+    let Response::Status { status } = s.handle(Request::Status, day(14, 1)) else { panic!() };
+    assert!(status.slots.iter().any(|sv| sv.slot.id == v.slot.id && sv.slot.night_skip), "stored, so anvil can show it");
+}
+
+#[test]
+fn expected_minutes_come_from_minutes_then_the_learned_run_then_max_minutes() {
+    let dir = TempDir::new().unwrap();
+    let mut s = night_service(&dir);
+    let deferred = |s: &mut Service, cmd: &str, minutes, max, at: DateTime<Utc>| {
+        let v = view_of(s.handle(timed("h", JobKind::Bench, cmd, minutes, max, false), at));
+        let secret = s.secret_of(v.slot.id);
+        s.handle(Request::Release { id: v.slot.id, usage: None, secret }, at + Duration::seconds(1));
+        v.slot.night_only
+    };
+    assert!(!deferred(&mut s, "bench m", Some(10), Some(90), day(14, 0)), "--minutes wins over --max-minutes");
+    assert!(deferred(&mut s, "bench c", None, Some(90), day(14, 2)), "else the cap");
+    assert!(!deferred(&mut s, "bench c2", None, Some(10), day(14, 4)));
+    assert!(!deferred(&mut s, "bench none", None, None, day(14, 6)), "no figure at all is not long");
+    // A command that really ran for 10 minutes twice is expected to take 10, whatever its cap.
+    let usage = Usage { peak_cores: 1.0, peak_ram_mb: 100.0, disk_mb: 0.0, secs: 600.0 };
+    for i in 0..2 {
+        let at = day(23, 0) + Duration::minutes(i * 20);
+        let v = view_of(s.handle(timed("h", JobKind::Bench, "bench learned", Some(5), None, false), at));
+        let secret = s.secret_of(v.slot.id);
+        s.handle(Request::Release { id: v.slot.id, usage: Some(usage), secret }, at + Duration::minutes(10));
+    }
+    assert!(!deferred(&mut s, "bench learned", None, Some(90), day(14, 0) + Duration::days(1)), "learned 10 min beats the cap");
 }

@@ -92,6 +92,10 @@ pub struct HearthConfig {
     pub wezterm_path: String,
     pub auto_refresh_quota_on_startup: bool,
     pub show_aux_pane_by_default: bool,
+    /// Anvil's night window, "HH:MM-HH:MM" in local time (may wrap past midnight): long exclusive jobs wait for it.
+    pub anvil_night_window: String,
+    /// An exclusive job expected to run longer than this many minutes waits for the night window.
+    pub anvil_long_exclusive_minutes: u32,
 }
 
 impl Default for HearthConfig {
@@ -178,6 +182,8 @@ impl Default for HearthConfig {
             wezterm_path: r"D:\tools\wezterm\wezterm-gui.exe".to_string(),
             auto_refresh_quota_on_startup: true,
             show_aux_pane_by_default: true,
+            anvil_night_window: crate::anvil::DEFAULT_NIGHT_WINDOW.to_string(),
+            anvil_long_exclusive_minutes: crate::anvil::DEFAULT_LONG_EXCLUSIVE_MINUTES,
         }
     }
 }

@@ -183,6 +183,8 @@ mod tests {
             ended_at: None,
             lease_expires_at: Utc::now() + chrono::Duration::seconds(90),
             expected_secs: Some(60),
+            night_only: false,
+            night_skip: false,
         };
         let status = StatusView {
             summary: BudgetSummary {
@@ -195,6 +197,7 @@ mod tests {
             slots: vec![SlotView {
                 slot,
                 position: None,
+                deferred: None,
             }],
             unread: Vec::new(),
             holds: Vec::new(),

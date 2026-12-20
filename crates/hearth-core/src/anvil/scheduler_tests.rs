@@ -1,6 +1,7 @@
 //! The scheduler's behaviour on a simulated 6-core, 16 GB PC: no clock, no processes, no builds.
 
 use super::*;
+use crate::anvil::NightRule;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -334,4 +335,90 @@ fn a_requeued_job_keeps_its_id_and_age_and_stays_at_the_head_of_the_line() {
     s.release(hand, at(60)).unwrap();
     assert_eq!(tick(&mut s, at(61)), vec![locked], "the strict job goes first and the light one still waits");
     assert_eq!(state(&s, later), SlotState::Queued);
+}
+
+// The night window. The rule reads UTC as local time here, so `day(h, m)` is the clock on the wall.
+
+fn day(h: u32, m: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 14, h, m, 0).unwrap()
+}
+
+fn night_sched() -> Scheduler {
+    let rule = NightRule::default().at_offset(chrono::FixedOffset::east_opt(0).unwrap());
+    Scheduler::new(PC, Policy::default()).with_night(rule)
+}
+
+/// A bench queued as the service queues one: long and exclusive, so it waits for the night.
+fn night_bench(s: &mut Scheduler, holder: &str, pid: u32, now: DateTime<Utc>) -> SlotId {
+    let id = s.request(req(holder, JobKind::Bench, JobKind::Bench.default_weight(), pid), now);
+    s.set_night(id, true, false);
+    id
+}
+
+fn tick_at(s: &mut Scheduler, now: DateTime<Utc>) -> Vec<SlotId> {
+    let ids: Vec<SlotId> = s.live().map(|sl| sl.id).collect();
+    for id in ids {
+        s.heartbeat(id, now).unwrap();
+    }
+    granted(&s.tick(now, &Procs::default(), None))
+}
+
+#[test]
+fn a_long_bench_queued_by_day_is_deferred_and_a_later_short_job_runs_before_it() {
+    let mut s = night_sched();
+    let bench = night_bench(&mut s, "lore", 1, day(14, 0));
+    let test = s.request(build("hearth", 2), day(14, 1));
+    assert_eq!(tick_at(&mut s, day(14, 2)), vec![test], "the deferred bench holds no place against it");
+    assert_eq!(state(&s, bench), SlotState::Queued);
+    let why = s.deferral(bench, day(14, 2)).expect("deferred by day");
+    assert_eq!(why.line(), "waits for 22:00 (bench > 20 min)");
+    assert_eq!(s.deferral(test, day(14, 2)), None);
+    s.release(test, day(14, 30)).unwrap();
+    assert_eq!(tick_at(&mut s, day(15, 0)), Vec::<SlotId>::new(), "an idle machine still does not start it by day");
+}
+
+#[test]
+fn the_deferred_bench_starts_when_the_window_opens_and_a_running_one_is_never_stopped() {
+    let mut s = night_sched();
+    let bench = night_bench(&mut s, "lore", 1, day(14, 0));
+    assert_eq!(tick_at(&mut s, day(21, 59)), Vec::<SlotId>::new());
+    assert_eq!(tick_at(&mut s, day(22, 0)), vec![bench]);
+    assert_eq!(s.deferral(bench, day(22, 0)), None);
+    // The window closes at 08:00; the bench keeps running past it, and still holds the machine.
+    assert_eq!(tick_at(&mut s, day(8, 30) + Duration::days(1)), Vec::<SlotId>::new());
+    assert_eq!(state(&s, bench), SlotState::Running);
+}
+
+#[test]
+fn deferred_benches_keep_their_order_among_themselves() {
+    let mut s = night_sched();
+    let first = night_bench(&mut s, "a", 1, day(13, 0));
+    let second = night_bench(&mut s, "b", 2, day(13, 1));
+    let short = s.request(light("c", 3), day(13, 2));
+    assert_eq!(tick_at(&mut s, day(14, 0)), vec![short]);
+    s.release(short, day(14, 5)).unwrap();
+    assert_eq!(tick_at(&mut s, day(22, 0)), vec![first], "the older bench first, the other waits behind it");
+    assert_eq!(state(&s, second), SlotState::Queued);
+    s.release(first, day(22, 50)).unwrap();
+    assert_eq!(tick_at(&mut s, day(22, 51)), vec![second]);
+}
+
+#[test]
+fn inside_the_window_a_night_slot_is_plain_fifo_and_nothing_jumps_it() {
+    let mut s = night_sched();
+    let a = s.request(light("a", 1), day(23, 0));
+    let bench = night_bench(&mut s, "lore", 2, day(23, 1));
+    let late = s.request(light("late", 3), day(23, 2));
+    assert_eq!(tick_at(&mut s, day(23, 3)), vec![a]);
+    assert_eq!(state(&s, late), SlotState::Queued, "an exclusive job holds the line, as before the rule");
+    s.release(a, day(23, 10)).unwrap();
+    assert_eq!(tick_at(&mut s, day(23, 11)), vec![bench]);
+    assert_eq!(s.deferral(bench, day(23, 11)), None);
+}
+
+#[test]
+fn a_slot_not_marked_night_only_is_never_deferred_whatever_the_hour() {
+    let mut s = night_sched();
+    let bench = s.request(req("old", JobKind::Bench, JobKind::Bench.default_weight(), 1), day(14, 0));
+    assert_eq!(tick_at(&mut s, day(14, 1)), vec![bench], "a slot queued before the rule keeps its place");
 }

@@ -9,7 +9,7 @@ use super::mail_desk;
 use super::protocol::{HoldAge, Request, Response, SlotAsk, SlotView, StatusView};
 use super::tree_ender::{EndOn, TreeEnder};
 use crate::anvil::{
-    check_release, cmd_key, resolve_weight, Event, LearnedWeight, ProcessProbe, ReleaseCheck, Scheduler, SlotId,
+    check_release, cmd_key, expected_run_secs, resolve_weight, Event, LearnedWeight, ProcessProbe, ReleaseCheck, Scheduler, SlotId,
     SlotRequest, SlotState, Usage,
 };
 use crate::db::HearthDb;
@@ -79,7 +79,7 @@ impl Service {
         for (id, order) in db.load_live_anvil_orders()? {
             rebuilt.set_order(id, order);
         }
-        sched = rebuilt;
+        sched = rebuilt.with_night(sched.night());
         Ok(Self {
             sched,
             db,
@@ -132,7 +132,7 @@ impl Service {
                     return Response::error(e);
                 }
                 self.tick(now);
-                match self.view(id) {
+                match self.view(id, now) {
                     Response::Slot { view, .. } => Response::Slot { view, secret: Some(secret) },
                     other => other,
                 }
@@ -141,7 +141,7 @@ impl Service {
                 Ok(_) => {
                     self.save_lease_if_due(id);
                     self.tick(now);
-                    self.view(id)
+                    self.view(id, now)
                 }
                 Err(e) => Response::error(e.to_string()),
             },
@@ -188,7 +188,7 @@ impl Service {
                     Ok(()) => {
                         self.save(id);
                         self.tick(now);
-                        self.view(id)
+                        self.view(id, now)
                     }
                     Err(e) => Response::error(e.to_string()),
                 }
@@ -272,6 +272,10 @@ impl Service {
         let expected_secs =
             ask.expected_secs.or_else(|| learned.as_ref().filter(|l| l.is_trusted()).map(LearnedWeight::expected_secs));
         let order = ask.order();
+        // The night decision is made once, now, and kept on the slot: queued jobs keep it whatever the config says later.
+        let night = self.sched.night();
+        let long = night.is_long_exclusive(&weight, expected_run_secs(ask.expected_secs, learned.as_ref(), ask.max_minutes));
+        let (night_only, night_skip) = (long && !ask.now, ask.now);
         let id = self.sched.request(
             SlotRequest {
                 holder: ask.holder,
@@ -286,6 +290,7 @@ impl Service {
             now,
         );
         self.sched.set_order(id, order);
+        self.sched.set_night(id, night_only, night_skip);
         if !order.is_default() {
             let _ = self.db.save_anvil_order(id, &order);
         }
@@ -394,7 +399,8 @@ impl Service {
             .into_iter()
             .map(|slot| {
                 let position = self.sched.position(slot.id);
-                SlotView { slot, position }
+                let deferred = self.sched.deferral(slot.id, now);
+                SlotView { slot, position, deferred }
             })
             .collect();
         Response::Status {
@@ -407,11 +413,16 @@ impl Service {
         }
     }
 
-    fn view(&self, id: SlotId) -> Response {
+    fn view(&self, id: SlotId, now: DateTime<Utc>) -> Response {
         match self.sched.get(id) {
-            Some(slot) => {
-                Response::Slot { view: SlotView { slot: slot.clone(), position: self.sched.position(id) }, secret: None }
-            }
+            Some(slot) => Response::Slot {
+                view: SlotView {
+                    slot: slot.clone(),
+                    position: self.sched.position(id),
+                    deferred: self.sched.deferral(id, now),
+                },
+                secret: None,
+            },
             None => Response::error(format!("no slot {id}")),
         }
     }

@@ -6,7 +6,7 @@
 //! MCP server shows its registered session's key on mailbox requests. `Shutdown` stays token-only: only Cosmin's
 //! own CLI holds the token by design (`hearth serve --stop`).
 
-use crate::anvil::{past_keep_limit, BudgetSummary, JobKind, Order, Slot, SlotId, SlotState, Usage, Weight};
+use crate::anvil::{past_keep_limit, BudgetSummary, Deferral, JobKind, Order, Slot, SlotId, SlotState, Usage, Weight};
 use crate::mailbox::{AgentMessage, NewMessage, SessionKey};
 use crate::model::Provider;
 use super::scan::Published;
@@ -39,6 +39,12 @@ pub struct SlotAsk {
     /// Start only after this slot. Stored; ordering by it comes later.
     #[serde(default)]
     pub after: Option<SlotId>,
+    /// The job's hard cap (`hearth run --max-minutes`): the night window's last resort for how long it will run.
+    #[serde(default)]
+    pub max_minutes: Option<u32>,
+    /// Skip the night window (`hearth run --now`): never deferred, and recorded on the slot.
+    #[serde(default)]
+    pub now: bool,
 }
 
 impl SlotAsk {
@@ -127,6 +133,9 @@ pub enum Request {
 pub struct SlotView {
     pub slot: Slot,
     pub position: Option<usize>,
+    /// Set while the slot is queued for the night and the window is shut: what it waits for.
+    #[serde(default)]
+    pub deferred: Option<Deferral>,
 }
 
 /// How long a slot has been held when serve answered, and whether a running one is past its keep limit (an
@@ -217,6 +226,8 @@ mod tests {
                     strict: true,
                     priority: 0,
                     after: None,
+                    max_minutes: None,
+                    now: false,
                 },
             },
         };

@@ -12,7 +12,7 @@ use super::scan::{self, ScanBoard};
 use super::service::{Service, SystemRam};
 use super::settings::AnvilSettings;
 use super::ticker::{self, Bell};
-use crate::anvil::{Budget, Policy, Scheduler};
+use crate::anvil::{Budget, NightRule, Policy, Scheduler};
 use crate::db::HearthDb;
 use crate::os::{machine_totals, random_token, same_secret, SystemProbe};
 use crate::paths::HearthPaths;
@@ -34,7 +34,9 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     let _instance = claim_instance(paths)?;
     let db = HearthDb::open(paths)?;
     let totals = machine_totals();
-    let sched = Scheduler::new(Budget::for_machine(totals.cores, totals.ram_mb), Policy::default());
+    let config = crate::config::HearthConfig::load(paths);
+    let night = NightRule::from_settings(&config.anvil_night_window, config.anvil_long_exclusive_minutes);
+    let sched = Scheduler::new(Budget::for_machine(totals.cores, totals.ram_mb), Policy::default()).with_night(night);
     let settings = AnvilSettings::load(paths);
     let board = scan::start(paths.clone(), settings.external_lock.clone());
     // The waker reads anvil.json each pass: off (the default), it does nothing.

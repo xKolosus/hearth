@@ -213,6 +213,14 @@ fn cli_parses_anvil_and_mailbox_commands() {
         Some(Cmd::Run(a)) => assert!(a.build_lock && a.max_minutes == Some(15)),
         other => panic!("unexpected {other:?}"),
     }
+    match Cli::try_parse_from(["hearth", "run", "--now", "--", "cargo", "bench"]).unwrap().command {
+        Some(Cmd::Run(a)) => assert!(a.now && a.ask(1).now, "--now reaches the ask"),
+        other => panic!("unexpected {other:?}"),
+    }
+    match Cli::try_parse_from(["hearth", "run", "--", "cargo", "bench"]).unwrap().command {
+        Some(Cmd::Run(a)) => assert!(!a.now && !a.ask(1).now),
+        other => panic!("unexpected {other:?}"),
+    }
     match Cli::try_parse_from(["hearth", "run", "--wait-minutes", "20", "--", "cargo", "build"]).unwrap().command {
         Some(Cmd::Run(a)) => assert!(a.wait_minutes == Some(20) && !a.no_wait),
         other => panic!("unexpected {other:?}"),
