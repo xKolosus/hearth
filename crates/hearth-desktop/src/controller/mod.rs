@@ -95,6 +95,19 @@ pub(crate) struct HearthApp {
     pub(crate) context_menus: ContextMenuState,
 }
 
+/// Loads `config.json` strictly from disk, applies `apply`, and writes the result back.
+/// Refuses to write if the existing file fails to parse or fails route validation, so
+/// hand-edited fields are never silently replaced with defaults.
+pub(crate) fn save_config_guarded(
+    base_paths: &HearthPaths,
+    apply: impl FnOnce(&mut HearthConfig),
+) -> Result<(HearthConfig, PathBuf), String> {
+    let mut disk_cfg = HearthConfig::load_strict(base_paths)?;
+    apply(&mut disk_cfg);
+    let saved_path = disk_cfg.save(base_paths)?;
+    Ok((disk_cfg, saved_path))
+}
+
 impl HearthApp {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -268,6 +281,20 @@ impl HearthApp {
     /// Opens Settings, probing diagnostics the first time and re-probing Lore after that, so its badge is current.
     pub(crate) fn open_settings(&mut self, ui: &mut Ui) {
         self.state.switch_view(ui, &mut self.ids, ViewMode::Settings);
+        let had_error = self.state.config_parse_error.is_some();
+        match HearthConfig::load_strict(&self.base_paths) {
+            Ok(disk_cfg) => {
+                self.state.set_config_parse_error(ui, &self.ids, None);
+                if had_error {
+                    self.config = disk_cfg.clone();
+                    self.state.config = disk_cfg;
+                    self.state.populate_settings_form(ui, &self.ids);
+                }
+            }
+            Err(err) => {
+                self.state.set_config_parse_error(ui, &self.ids, Some(err));
+            }
+        }
         if self.state.diagnostics_loaded {
             self.spawn_lore_probe();
         } else {
@@ -359,16 +386,18 @@ impl HearthApp {
     }
 
     pub(crate) fn handle_save_settings(&mut self, ui: &mut Ui) {
-        let new_cfg = self.state.read_settings_form(ui, &self.ids);
-        match new_cfg.save(&self.base_paths) {
-            Ok(saved_path) => {
-                self.paths = new_cfg.apply_to_paths(&self.base_paths);
+        match save_config_guarded(&self.base_paths, |cfg| {
+            self.state.apply_settings_form_to(ui, &self.ids, cfg);
+        }) {
+            Ok((saved_cfg, saved_path)) => {
+                self.state.set_config_parse_error(ui, &self.ids, None);
+                self.paths = saved_cfg.apply_to_paths(&self.base_paths);
                 self.state.tasks_paths = Some(self.paths.clone());
                 self.ledger = Ledger::new(self.paths.clone());
                 self.db = HearthDb::open(&self.paths).ok();
-                self.fallback_poll_ticks = new_cfg.poll_interval_secs.clamp(5, 60) as u32;
-                self.config = new_cfg.clone();
-                self.state.config = new_cfg.clone();
+                self.fallback_poll_ticks = saved_cfg.poll_interval_secs.clamp(5, 60) as u32;
+                self.config = saved_cfg.clone();
+                self.state.config = saved_cfg.clone();
                 // Sessions without a saved choice follow the defaults, which may have changed.
                 self.run_picker.forget();
                 self.state.diagnostics.config_path = saved_path.clone();
@@ -377,10 +406,11 @@ impl HearthApp {
                 self.state.refresh_settings_diagnostics(ui, &self.ids);
                 self.state.refresh_banner(ui, &self.ids);
                 self.spawn_snapshot_refresh();
-                self.spawn_diagnostics_probe(ui, new_cfg, false);
+                self.spawn_diagnostics_probe(ui, saved_cfg, false);
             }
-            Err(e) => {
-                self.state.toast = Some(format!("Failed to save settings: {e}"));
+            Err(err) => {
+                self.state.set_config_parse_error(ui, &self.ids, Some(err.clone()));
+                self.state.toast = Some(format!("Refused to save: {err}"));
                 self.state.refresh_banner(ui, &self.ids);
             }
         }
@@ -703,5 +733,93 @@ impl HearthApp {
         self.state.drain_history(ui, &mut self.ids);
         self.state.drain_bg_tasks(ui, &mut self.ids);
         self.state.drain_lightbox(ui, &self.ids);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempStateDir {
+        paths: HearthPaths,
+    }
+
+    impl TempStateDir {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "hearth-desktop-cfg-{tag}-{}-{n}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).expect("create temp state dir");
+            let paths = HearthPaths {
+                agy_brain_dir: dir.join("agy"),
+                claude_projects_dir: dir.join("claude"),
+                hearth_state_dir: dir,
+                code_roots: Vec::new(),
+            };
+            Self { paths }
+        }
+    }
+
+    impl Drop for TempStateDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.paths.hearth_state_dir);
+        }
+    }
+
+    #[test]
+    fn save_config_guarded_refuses_to_overwrite_broken_config_json() {
+        let tmp = TempStateDir::new("broken");
+        let cfg_path = HearthConfig::config_path(&tmp.paths);
+        let original = b"{ bad json";
+        fs::write(&cfg_path, original).expect("write broken config");
+
+        let err = save_config_guarded(&tmp.paths, |cfg| {
+            cfg.poll_interval_secs = 10;
+        })
+        .expect_err("broken config must refuse save");
+
+        assert!(
+            err.contains("does not parse"),
+            "expected parse error message, got: {err}"
+        );
+        let after = fs::read(&cfg_path).expect("read config after refused save");
+        assert_eq!(after.as_slice(), original);
+    }
+
+    #[test]
+    fn save_config_guarded_preserves_unmodified_fields_from_disk() {
+        let tmp = TempStateDir::new("preserve");
+        let mut initial = HearthConfig::default();
+        initial.machine.name = Some("workstation-alpha".into());
+        initial.machine.max_sessions = Some(4);
+        initial.machine.projects.push(hearth_core::machine::MachineProject {
+            path: r"D:\code\hearth".into(),
+            name: Some("hearth".into()),
+            private: true,
+            spawn: hearth_core::machine::SpawnMode::SameFolder,
+        });
+        initial.gateway.enabled = true;
+        initial.gateway.port = 8420;
+        initial.gateway.bind = Some("192.168.1.42".into());
+        initial.routes.default_floor_percent = 25;
+        initial.poll_interval_secs = 3;
+        initial.save(&tmp.paths).expect("save initial config");
+
+        let (saved, _) = save_config_guarded(&tmp.paths, |cfg| {
+            cfg.poll_interval_secs = 10;
+        })
+        .expect("guarded save should succeed");
+        assert_eq!(saved.poll_interval_secs, 10);
+
+        let reloaded = HearthConfig::load_strict(&tmp.paths).expect("reload saved config");
+        assert_eq!(reloaded.poll_interval_secs, 10);
+        assert_eq!(reloaded.machine, initial.machine);
+        assert_eq!(reloaded.gateway, initial.gateway);
+        assert_eq!(reloaded.routes.default_floor_percent, 25);
     }
 }

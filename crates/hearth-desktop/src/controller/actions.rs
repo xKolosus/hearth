@@ -134,6 +134,7 @@ impl HearthApp {
         // it exists, since nothing else would lead to it.
         if ended.run.kind == RunKind::NewSession {
             if let Some(sid) = &session {
+                self.state.composing_new_session = false;
                 self.state.selected_session_id = Some(sid.clone());
             }
         }
@@ -297,18 +298,28 @@ impl HearthApp {
                 Provider::GoogleApi => cfg.google_api.skip_permissions_headless = val,
             }
         }
-        set_skip(&mut self.config, prov, next);
-        set_skip(&mut self.state.config, prov, next);
-        let _ = self.config.save(&self.base_paths);
-        self.state.populate_settings_form(ui, &self.ids);
-        self.state.sync_perm_mode_button(ui, &self.ids);
-        self.state.toast = Some(format!(
-            "{} permissions: {}",
-            prov.short(),
-            if next { "Auto-approve enabled" } else { "Ask before risky actions" }
-        ));
-        self.state.refresh_banner(ui, &self.ids);
-        ui.damage_all();
+        match super::save_config_guarded(&self.base_paths, |cfg| set_skip(cfg, prov, next)) {
+            Ok((saved_cfg, _)) => {
+                self.state.set_config_parse_error(ui, &self.ids, None);
+                self.config = saved_cfg.clone();
+                self.state.config = saved_cfg;
+                self.state.populate_settings_form(ui, &self.ids);
+                self.state.sync_perm_mode_button(ui, &self.ids);
+                self.state.toast = Some(format!(
+                    "{} permissions: {}",
+                    prov.short(),
+                    if next { "Auto-approve enabled" } else { "Ask before risky actions" }
+                ));
+                self.state.refresh_banner(ui, &self.ids);
+                ui.damage_all();
+            }
+            Err(err) => {
+                self.state.set_config_parse_error(ui, &self.ids, Some(err));
+                self.state.toast =
+                    Some("Refused to save permission change: config.json has a parse error.".into());
+                self.state.refresh_banner(ui, &self.ids);
+            }
+        }
     }
 
     pub(crate) fn handle_permission_reply(&mut self, ui: &mut Ui, approved: bool) {
@@ -479,6 +490,7 @@ impl HearthApp {
     pub(crate) fn handle_pick_provider(&mut self, ui: &mut Ui, provider: Provider) {
         self.state.draft_provider = provider;
         self.state.provider_picker_open = false;
+        self.state.composing_new_session = true;
         self.state.selected_session_id = None;
         self.state.refresh_provider_picker(ui, &mut self.ids);
         self.state.refresh_inspector(ui, &mut self.ids);

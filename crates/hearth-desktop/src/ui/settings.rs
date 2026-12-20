@@ -47,51 +47,69 @@ impl RelayUiState {
         );
     }
 
-    pub fn read_settings_form(&self, ui: &Ui, ids: &Ids) -> HearthConfig {
-        let mut cfg = self.config.clone();
-        cfg.google.enabled = ui.toggle_on(ids.set_g_enabled);
-        cfg.google.binary_path = ui.field_text(ids.set_g_binary).trim().to_string();
-        cfg.google.default_model = ui.field_text(ids.set_g_model).trim().to_string();
-        cfg.google.default_effort = EFFORT_LEVELS
+    pub fn set_config_parse_error(&mut self, ui: &mut Ui, ids: &Ids, err: Option<String>) {
+        self.config_parse_error = err;
+        ui.set_visible(ids.set_config_error_banner, self.config_parse_error.is_some());
+        if let Some(msg) = &self.config_parse_error {
+            ui.set_text(
+                ids.set_config_error_text,
+                &format!("Config parse error — saving disabled until fixed: {msg}"),
+            );
+        } else {
+            ui.set_text(ids.set_config_error_text, "");
+        }
+        ui.damage_all();
+    }
+
+    pub fn apply_settings_form_to(&self, ui: &Ui, ids: &Ids, target: &mut HearthConfig) {
+        target.google.enabled = ui.toggle_on(ids.set_g_enabled);
+        target.google.binary_path = ui.field_text(ids.set_g_binary).trim().to_string();
+        target.google.default_model = ui.field_text(ids.set_g_model).trim().to_string();
+        target.google.default_effort = EFFORT_LEVELS
             .get(ui.choice_selected(ids.set_g_effort))
             .copied()
             .unwrap_or("high")
             .to_string();
-        cfg.google.skip_permissions_headless = ui.toggle_on(ids.set_g_skip_perms);
+        target.google.skip_permissions_headless = ui.toggle_on(ids.set_g_skip_perms);
 
-        cfg.anthropic.enabled = ui.toggle_on(ids.set_a_enabled);
-        cfg.anthropic.binary_path = ui.field_text(ids.set_a_binary).trim().to_string();
-        cfg.anthropic.default_model = ui.field_text(ids.set_a_model).trim().to_string();
-        cfg.anthropic.default_effort = EFFORT_LEVELS
+        target.anthropic.enabled = ui.toggle_on(ids.set_a_enabled);
+        target.anthropic.binary_path = ui.field_text(ids.set_a_binary).trim().to_string();
+        target.anthropic.default_model = ui.field_text(ids.set_a_model).trim().to_string();
+        target.anthropic.default_effort = EFFORT_LEVELS
             .get(ui.choice_selected(ids.set_a_effort))
             .copied()
             .unwrap_or("high")
             .to_string();
-        cfg.anthropic.skip_permissions_headless = ui.toggle_on(ids.set_a_skip_perms);
+        target.anthropic.skip_permissions_headless = ui.toggle_on(ids.set_a_skip_perms);
 
-        cfg.code_roots = ui
+        target.code_roots = ui
             .field_text(ids.set_code_roots)
             .split(';')
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
             .collect();
-        cfg.poll_interval_secs = POLL_INTERVAL_SECS
+        target.poll_interval_secs = POLL_INTERVAL_SECS
             .get(ui.choice_selected(ids.set_poll_choice))
             .copied()
             .unwrap_or(3);
-        cfg.default_view = DefaultView::from_index(ui.choice_selected(ids.set_default_view_choice));
-        cfg.max_sessions_per_provider = MAX_SESSIONS_VALS
+        target.default_view = DefaultView::from_index(ui.choice_selected(ids.set_default_view_choice));
+        target.max_sessions_per_provider = MAX_SESSIONS_VALS
             .get(ui.choice_selected(ids.set_max_sessions_choice))
             .copied()
             .unwrap_or(80);
-        cfg.auto_refresh_quota_on_startup = ui.toggle_on(ids.set_auto_quota);
-        cfg.show_aux_pane_by_default = ui.toggle_on(ids.set_show_aux_default);
+        target.auto_refresh_quota_on_startup = ui.toggle_on(ids.set_auto_quota);
+        target.show_aux_pane_by_default = ui.toggle_on(ids.set_show_aux_default);
 
-        cfg.terminal = TerminalPreference::from_index(ui.choice_selected(ids.set_terminal_choice));
-        cfg.wezterm_path = ui.field_text(ids.set_wezterm_path).trim().to_string();
+        target.terminal = TerminalPreference::from_index(ui.choice_selected(ids.set_terminal_choice));
+        target.wezterm_path = ui.field_text(ids.set_wezterm_path).trim().to_string();
         let kd = ui.field_text(ids.set_keys_dir).trim().to_string();
-        cfg.keys_dir = (!kd.is_empty()).then_some(kd);
+        target.keys_dir = (!kd.is_empty()).then_some(kd);
+    }
+
+    pub fn read_settings_form(&self, ui: &Ui, ids: &Ids) -> HearthConfig {
+        let mut cfg = self.config.clone();
+        self.apply_settings_form_to(ui, ids, &mut cfg);
         cfg
     }
 

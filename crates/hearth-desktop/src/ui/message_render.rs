@@ -277,7 +277,8 @@ fn render_single_message(
         "user" => {
             let parsed = parse_rich_message(item.text);
             // Soft elevated rounded user bubble (Claude Desktop / T3 Code style)
-            let para_w = (feed_inner_w - 32.0).max(160.0);
+            // Account for card horizontal padding (32px) + borders/scrollbar rounding slack.
+            let para_w = (feed_inner_w - 46.0).max(160.0);
             let bubble = ui.column(
                 parent,
                 Style::new()
@@ -330,7 +331,7 @@ fn render_single_message(
             );
             let child_n = 1 + blocks_n + extras_n;
             let bubble_h =
-                24.0 + 18.0 + blocks_h + extras_h + 6.0 * child_n.saturating_sub(1) as f32;
+                24.0 + 18.0 + blocks_h + extras_h + 6.0 * child_n.saturating_sub(1) as f32 + 4.0;
             ui.nodes[bubble].style.h = Len::Px(bubble_h);
             ids.set_context_target(
                 bubble,
@@ -424,7 +425,7 @@ fn render_single_message(
 pub(super) fn is_image_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
-        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"))
 }
 
 /// Renders structured message blocks with pre-computed exact pixel heights (warming each
@@ -447,7 +448,7 @@ fn render_rich_blocks(
                 let hh = 24.0f32;
                 ui.text(
                     parent,
-                    Label::new(h, f.sans_semi, 14.0, p.ink),
+                    Label::new(h, f.sans_semi, 14.0, p.ink).ellipsis(Ellipsis::End),
                     Style::new()
                         .w(Len::Fill(1.0))
                         .h(Len::Px(hh))
@@ -458,7 +459,7 @@ fn render_rich_blocks(
             }
             ContentBlock::Paragraph(t) => {
                 let para = Paragraph::new(t, f.sans, 13.5, body_ink).leading(1.52);
-                let ph = para.height_at(para_w).ceil().max(20.0);
+                let ph = (para.height_at(para_w).ceil() + 4.0).max(20.0);
                 ui.paragraph(
                     parent,
                     para,
@@ -468,11 +469,11 @@ fn render_rich_blocks(
                 count += 1;
             }
             ContentBlock::Code { lang, code } => {
-                let code_w = (para_w - 24.0).max(120.0);
+                let code_w = (para_w - 38.0).max(120.0);
                 let code_para = Paragraph::new(code, f.tab, 12.0, p.ink).leading(1.45);
-                let code_h = code_para.height_at(code_w).ceil().max(18.0);
+                let code_h = (code_para.height_at(code_w).ceil() + 4.0).max(18.0);
                 let lang_h = if lang.is_empty() { 0.0 } else { 15.0 + 4.0 };
-                let card_h = 20.0 + lang_h + code_h;
+                let card_h = 20.0 + lang_h + code_h + 4.0;
                 let card = ui.column(
                     parent,
                     Style::new()

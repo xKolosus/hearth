@@ -18,6 +18,7 @@ impl RelayUiState {
             self.bg_tasks_expanded = None;
         }
         let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
+        let was_near_bottom = is_list_near_bottom(ui, ids.insp_messages_list);
 
         let actual_feed_w = ui.nodes[ids.insp_messages_list].rect.w;
         let feed_list_w = if actual_feed_w > 60.0 {
@@ -381,9 +382,9 @@ impl RelayUiState {
                 }
             }
 
-            if session_switched {
+            if session_switched || was_near_bottom {
                 set_list_scroll(ui, ids.insp_messages_list, 1e9_f32);
-            } else if self.subagents_expanded == Some(true) {
+            } else {
                 set_list_scroll(ui, ids.insp_messages_list, prev_scroll);
             }
         } else {

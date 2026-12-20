@@ -139,7 +139,7 @@ impl RelayUiState {
                 let meta = ui.row(card, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(6.0));
                 ui.text(
                     meta,
-                    Label::new(&g.name, f.sans_semi, 12.5, p.ink),
+                    Label::new(&g.name, f.sans_semi, 12.5, p.ink).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
                 let prov_pill = ui.row(
@@ -171,7 +171,8 @@ impl RelayUiState {
                         f.tab,
                         11.0,
                         p.muted,
-                    ),
+                    )
+                    .ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
                 let caption = if g.prompt.trim().is_empty() {
@@ -181,7 +182,7 @@ impl RelayUiState {
                 };
                 ui.text(
                     card,
-                    Label::new(&caption, f.sans, 11.5, p.body),
+                    Label::new(&caption, f.sans, 11.5, p.body).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
                 let open_btn = ui.button(

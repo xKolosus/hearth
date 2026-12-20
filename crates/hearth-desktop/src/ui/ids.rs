@@ -378,6 +378,8 @@ pub struct Ids {
 
     // Settings & Subscriptions view
     pub set_config_path_label: Id,
+    pub set_config_error_banner: Id,
+    pub set_config_error_text: Id,
     pub btn_set_probe: Id,
     pub btn_set_reset: Id,
     pub btn_set_save: Id,
@@ -456,6 +458,7 @@ pub struct RelayUiState {
     pub palette: Palette,
     pub snapshot: WorkspaceSnapshot,
     pub config: HearthConfig,
+    pub config_parse_error: Option<String>,
     pub diagnostics: SystemDiagnostics,
     pub diagnostics_loaded: bool,
     pub view: ViewMode,
@@ -469,6 +472,7 @@ pub struct RelayUiState {
     pub collapsed_repos: HashSet<String>,
     pub selected_repo: Option<String>,
     pub selected_session_id: Option<String>,
+    pub composing_new_session: bool,
     pub search_query: String,
     pub active_only: bool,
     pub show_subagents: bool,

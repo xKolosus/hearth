@@ -275,7 +275,7 @@ impl RelayUiState {
                 let left_meta = format!("{repo_branch} · {}", truncate_clean(&s.model, 28));
                 ui.text(
                     r2,
-                    Label::new(&left_meta, f.sans, 11.0, p.muted),
+                    Label::new(&left_meta, f.sans, 11.0, p.muted).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
                 let turn_str = s
@@ -307,7 +307,7 @@ impl RelayUiState {
                     };
                     ui.text(
                         content,
-                        Label::new(&preview, f.sans, 11.5, p.body),
+                        Label::new(&preview, f.sans, 11.5, p.body).ellipsis(Ellipsis::End),
                         Style::new()
                             .w(Len::Fill(1.0))
                             .h(Len::Px(16.0))

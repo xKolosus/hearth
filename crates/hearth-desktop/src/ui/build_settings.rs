@@ -4,6 +4,8 @@ use super::*;
 pub(super) struct SettingsPart {
     pub view_settings: Id,
     pub set_config_path_label: Id,
+    pub set_config_error_banner: Id,
+    pub set_config_error_text: Id,
     pub btn_set_probe: Id,
     pub btn_set_reset: Id,
     pub btn_set_save: Id,
@@ -51,7 +53,13 @@ pub(super) struct SettingsPart {
     pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
 }
 
-pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: crate::theme::Fonts) -> SettingsPart {
+pub(super) fn build_settings_view(
+    ui: &mut Ui,
+    main_stage: Id,
+    p: Palette,
+    f: crate::theme::Fonts,
+    config: &HearthConfig,
+) -> SettingsPart {
     // -------------------------------------------------------------------------
     // 4F. Settings & Subscriptions View (Ctrl+6 / Ctrl+,)
     // -------------------------------------------------------------------------
@@ -83,7 +91,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     );
     let set_config_path_label = ui.text(
         set_hdr_titles,
-        Label::new("Config: ~/.hearth/config.json", f.tab, 11.0, p.muted),
+        Label::new("Config: ~/.hearth/config.json", f.tab, 11.0, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let btn_set_probe = ui.button(
@@ -119,6 +127,23 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         view_settings,
         Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line),
     );
+
+    // One-line Calm Charcoal danger banner shown whenever config.json fails strict load/validation.
+    let set_config_error_banner = ui.row(
+        view_settings,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .pad(20.0, 7.0, 20.0, 7.0)
+            .cross(Align::Center)
+            .fill(Color::hex(0x2B191B))
+            .border(1.0, Color::hex(0x5B2B2E)),
+    );
+    let set_config_error_text = ui.text(
+        set_config_error_banner,
+        Label::new("", f.sans_med, 11.5, Color::hex(0xE56F72)).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    ui.set_visible(set_config_error_banner, false);
 
     // Scrollable settings body
     let settings_scroll = ui.list(
@@ -632,8 +657,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         Label::new("THIS MACHINE", f.sans_semi, 12.0, p.body),
         Style::new(),
     );
-    let machine_config = hearth_core::HearthConfig::load(&hearth_core::HearthPaths::discover());
-    for line in hearth_core::machine::card_lines(&machine_config) {
+    for line in hearth_core::machine::card_lines(config) {
         ui.text(
             card_machine_body,
             Label::new(&line, f.tab, 11.0, p.body).ellipsis(Ellipsis::Middle),
@@ -649,6 +673,8 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     SettingsPart {
         view_settings,
         set_config_path_label,
+        set_config_error_banner,
+        set_config_error_text,
         btn_set_probe,
         btn_set_reset,
         btn_set_save,

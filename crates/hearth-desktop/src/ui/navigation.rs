@@ -102,11 +102,12 @@ impl RelayUiState {
     pub fn apply_snapshot(&mut self, ui: &mut Ui, ids: &mut Ids, snapshot: WorkspaceSnapshot) {
         let new_sig = snapshot_signature(&snapshot);
         self.snapshot = snapshot;
-        if self
-            .selected_session_id
-            .as_deref()
-            .and_then(|id| self.snapshot.find_session(id))
-            .is_none()
+        if !self.composing_new_session
+            && self
+                .selected_session_id
+                .as_deref()
+                .and_then(|id| self.snapshot.find_session(id))
+                .is_none()
         {
             self.selected_session_id = self
                 .snapshot
@@ -175,6 +176,12 @@ impl RelayUiState {
     }
 
     pub fn switch_view(&mut self, ui: &mut Ui, ids: &mut Ids, view: ViewMode) {
+        if self.artifact_preview.open {
+            self.close_artifact_preview(ui, ids);
+        }
+        if self.lightbox_open {
+            self.close_lightbox(ui, ids);
+        }
         self.view = view;
         self.sync_nav(ui, ids);
         self.sync_aux_pane_visibility(ui, ids);
@@ -366,6 +373,7 @@ impl RelayUiState {
             return;
         }
         let prev_id = self.selected_session_id.clone();
+        self.composing_new_session = false;
         self.selected_session_id = Some(session_id.clone());
         // Fast path: if the target row is already rendered in the sidebar, mutate ONLY
         // the previous and newly selected rows in-place without rebuilding the list.
@@ -459,6 +467,7 @@ impl RelayUiState {
             }
             self.threads_sig = 0;
         }
+        self.composing_new_session = false;
         self.selected_session_id = Some(session_id.clone());
         self.switch_view(ui, ids, ViewMode::Focus);
         self.reveal_sidebar_session(ui, ids, &session_id);
@@ -718,6 +727,7 @@ impl RelayUiState {
                 self.provider_filter = ProviderFilter::Both;
                 self.sync_provider_filter(ui, ids);
             }
+            self.composing_new_session = false;
             self.selected_session_id = Some(sid.clone());
             self.switch_view(ui, ids, ViewMode::Focus);
             return Some(sid);

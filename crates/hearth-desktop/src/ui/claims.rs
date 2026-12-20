@@ -77,8 +77,16 @@ impl RelayUiState {
                         .fill(if is_overlapping { p.red_bg } else { p.bg })
                         .border(1.0, if is_overlapping { p.red } else { p.line }),
                 );
-                ui.text(row, Label::new(&c.id, f.tab, 11.5, p.muted), Style::new().w(Len::Px(96.0)));
-                ui.text(row, Label::new(&c.repo, f.sans_semi, 12.5, p.ink), Style::new().w(Len::Px(120.0)));
+                ui.text(
+                    row,
+                    Label::new(&c.id, f.tab, 11.5, p.muted).ellipsis(Ellipsis::End),
+                    Style::new().w(Len::Px(96.0)),
+                );
+                ui.text(
+                    row,
+                    Label::new(&c.repo, f.sans_semi, 12.5, p.ink).ellipsis(Ellipsis::End),
+                    Style::new().w(Len::Px(120.0)),
+                );
                 ui.text(
                     row,
                     Label::new(&c.area, f.sans_med, 12.5, p.ink).ellipsis(Ellipsis::Middle),
@@ -95,7 +103,7 @@ impl RelayUiState {
                 );
                 ui.text(
                     row,
-                    Label::new(&c.purpose, f.sans, 12.0, p.body),
+                    Label::new(&c.purpose, f.sans, 12.0, p.body).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.4)),
                 );
                 ui.text(

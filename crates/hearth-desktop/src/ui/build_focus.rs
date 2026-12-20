@@ -76,14 +76,14 @@ pub(super) fn build_focus(
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(58.0))
-            .pad(20.0, 7.0, 18.0, 7.0)
+            .pad(14.0, 7.0, 14.0, 7.0)
             .gap(3.0)
             .main(Align::Center)
             .fill(p.bg),
     );
     let hdr_row = ui.row(
         focus_header,
-        Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(8.0),
+        Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(5.0),
     );
     let btn_back_to_parent = ui.button(
         hdr_row,
@@ -113,45 +113,45 @@ pub(super) fn build_focus(
     );
     let btn_show_diff = ui.button(
         hdr_row,
-        ghost_btn(&crate::diff_key::button_label(), f.sans_med, 11.5, p.body, &p),
+        ghost_btn(&crate::diff_key::button_label(), f.sans_med, 10.5, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
+            .pad(6.0, 0.0, 6.0, 0.0)
             .radius(RADII.control),
     );
     ui.set_name(btn_show_diff, "Show this session's changes");
     let btn_new_worktree = ui.button(
         hdr_row,
-        ghost_btn("Worktree", f.sans_med, 11.5, p.body, &p),
+        ghost_btn("Worktree", f.sans_med, 10.5, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
+            .pad(6.0, 0.0, 6.0, 0.0)
             .radius(RADII.control),
     );
     ui.set_name(btn_new_worktree, "Start a new git worktree session");
     let btn_open_terminal = ui.button(
         hdr_row,
-        ghost_btn("Terminal", f.sans_med, 11.5, p.body, &p),
+        ghost_btn("Terminal", f.sans_med, 10.5, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
+            .pad(6.0, 0.0, 6.0, 0.0)
             .radius(RADII.control),
     );
     let btn_header_new_google = ui.button(
         hdr_row,
-        btn("+ Gemini", f.sans_med, 11.5, p.google, p.google_hover),
+        btn("+ Gemini", f.sans_med, 10.5, p.google, p.google_hover),
         Style::new()
             .h(Len::Px(26.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
+            .pad(7.0, 0.0, 7.0, 0.0)
             .radius(RADII.control)
             .fill(p.google_soft),
     );
     let btn_header_new_anthropic = ui.button(
         hdr_row,
-        btn("+ Claude", f.sans_med, 11.5, p.anthropic, p.anthropic_hover),
+        btn("+ Claude", f.sans_med, 10.5, p.anthropic, p.anthropic_hover),
         Style::new()
             .h(Len::Px(26.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
+            .pad(7.0, 0.0, 7.0, 0.0)
             .radius(RADII.control)
             .fill(p.anthropic_soft),
     );
@@ -162,7 +162,7 @@ pub(super) fn build_focus(
     );
     let insp_repo_badge = ui.text(
         hdr_meta_row,
-        Label::new("no repo", f.sans_med, 11.0, p.body),
+        Label::new("no repo", f.sans_med, 11.0, p.body).ellipsis(Ellipsis::End),
         Style::new()
             .pad(7.0, 2.0, 7.0, 2.0)
             .radius(RADII.badge)
@@ -170,7 +170,7 @@ pub(super) fn build_focus(
     );
     let insp_status_badge = ui.text(
         hdr_meta_row,
-        Label::new("", f.sans_med, 10.5, p.body),
+        Label::new("", f.sans_med, 10.5, p.body).ellipsis(Ellipsis::End),
         Style::new()
             .pad(7.0, 2.0, 7.0, 2.0)
             .radius(RADII.badge)
@@ -347,8 +347,8 @@ pub(super) fn build_focus(
         composer_wrap,
         Style::new()
             .w(Len::Fill(1.0))
-            .pad(15.0, 11.0, 15.0, 11.0)
-            .gap(8.0)
+            .pad(12.0, 10.0, 12.0, 10.0)
+            .gap(6.0)
             .radius(RADII.composer)
             .fill(p.surface)
             .border(1.0, p.hairline_strong),
@@ -374,7 +374,7 @@ pub(super) fn build_focus(
     ui.set_name(insp_target_icon, "Composer target brand icon");
     let insp_target_label = ui.text(
         insp_target_pill,
-        Label::new("Starting new session", f.sans_med, 11.5, p.muted),
+        Label::new("Starting new session", f.sans_med, 11.5, p.muted).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
     // Model, effort and plan mode for the target session: run_picker.rs fills this row.
@@ -407,6 +407,59 @@ pub(super) fn build_focus(
     );
     ui.set_name(composer, "Prompt composer");
 
+    // Secondary quick-launch / handoff strip so primary Send/Queue always fit at 1020x640
+    let composer_quick_row = ui.row(
+        composer_card,
+        Style::new().w(Len::Fill(1.0)).gap(3.0).cross(Align::Center),
+    );
+    let btn_new_google = ui.button(
+        composer_quick_row,
+        ghost_btn("+ Gemini", f.sans_med, 10.5, p.google, &p),
+        Style::new()
+            .h(Len::Px(24.0))
+            .pad(5.0, 0.0, 5.0, 0.0)
+            .radius(RADII.control),
+    );
+    let btn_new_anthropic = ui.button(
+        composer_quick_row,
+        ghost_btn("+ Claude", f.sans_med, 10.5, p.anthropic, &p),
+        Style::new()
+            .h(Len::Px(24.0))
+            .pad(5.0, 0.0, 5.0, 0.0)
+            .radius(RADII.control),
+    );
+    let btn_new_api_provider = ui.button(
+        composer_quick_row,
+        ghost_btn("+ OC ▾", f.sans_med, 10.5, p.opencode, &p),
+        Style::new()
+            .h(Len::Px(24.0))
+            .pad(5.0, 0.0, 5.0, 0.0)
+            .radius(RADII.control),
+    );
+    ui.set_name(
+        btn_new_api_provider,
+        "Choose provider for a new session",
+    );
+    ui.column(composer_quick_row, Style::new().w(Len::Fill(1.0)));
+    let btn_race_both = ui.button(
+        composer_quick_row,
+        ghost_btn("Race Both", f.sans_med, 10.5, p.body, &p),
+        Style::new()
+            .h(Len::Px(24.0))
+            .pad(5.0, 0.0, 5.0, 0.0)
+            .radius(RADII.control),
+    );
+    ui.set_name(btn_race_both, "Send this prompt to both Gemini and Claude in parallel");
+    let btn_handoff = ui.button(
+        composer_quick_row,
+        ghost_btn("Hand off →", f.sans_med, 10.5, p.body, &p),
+        Style::new()
+            .h(Len::Px(24.0))
+            .pad(6.0, 0.0, 6.0, 0.0)
+            .radius(RADII.control),
+    );
+
+    // Primary composer action row (always fits inside narrow 1020px min-width)
     let composer_actions = ui.row(
         composer_card,
         Style::new().w(Len::Fill(1.0)).gap(4.0).cross(Align::Center),
@@ -416,7 +469,7 @@ pub(super) fn build_focus(
         ghost_btn("+ Attach", f.sans_med, 11.0, p.body, &p),
         Style::new()
             .h(Len::Px(28.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
+            .pad(8.0, 0.0, 8.0, 0.0)
             .radius(RADII.control),
     );
     let btn_perm_mode = ui.button(
@@ -424,55 +477,10 @@ pub(super) fn build_focus(
         ghost_btn("Ask", f.tab_med, 10.5, p.muted, &p),
         Style::new()
             .h(Len::Px(28.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(RADII.control),
-    );
-    let btn_new_google = ui.button(
-        composer_actions,
-        ghost_btn("+ Gemini", f.sans_med, 11.0, p.google, &p),
-        Style::new()
-            .h(Len::Px(28.0))
             .pad(8.0, 0.0, 8.0, 0.0)
             .radius(RADII.control),
-    );
-    let btn_new_anthropic = ui.button(
-        composer_actions,
-        ghost_btn("+ Claude", f.sans_med, 11.0, p.anthropic, &p),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(RADII.control),
-    );
-    let btn_new_api_provider = ui.button(
-        composer_actions,
-        ghost_btn("+ OC ▾", f.sans_med, 11.0, p.opencode, &p),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(RADII.control),
-    );
-    ui.set_name(
-        btn_new_api_provider,
-        "Choose provider for a new session",
     );
     ui.column(composer_actions, Style::new().w(Len::Fill(1.0)));
-    let btn_race_both = ui.button(
-        composer_actions,
-        ghost_btn("Race Both", f.sans_med, 11.0, p.body, &p),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(RADII.control),
-    );
-    ui.set_name(btn_race_both, "Send this prompt to both Gemini and Claude in parallel");
-    let btn_handoff = ui.button(
-        composer_actions,
-        ghost_btn("Hand off →", f.sans_med, 11.0, p.body, &p),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(RADII.control),
-    );
     let btn_queue = ui.button(
         composer_actions,
         ghost_btn("Queue", f.sans_med, 11.0, p.body, &p),
@@ -486,7 +494,7 @@ pub(super) fn build_focus(
         btn("Send ↵", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
         Style::new()
             .h(Len::Px(28.0))
-            .pad(14.0, 0.0, 14.0, 0.0)
+            .pad(13.0, 0.0, 13.0, 0.0)
             .radius(RADII.control)
             .fill(p.accent),
     );

@@ -225,7 +225,7 @@ fn build_with_config_inner(
     let team = ids::TeamUiState::new();
     let aux = build_aux::build_aux_pane(&mut ui, focus.view_focus, p, f, &aux_token_state, &team.aux_open);
     let views = build_views::build_secondary_views(&mut ui, shell.main_stage, p, f, &chart_data);
-    let settings = build_settings::build_settings_view(&mut ui, shell.main_stage, p, f);
+    let settings = build_settings::build_settings_view(&mut ui, shell.main_stage, p, f, &config);
     let lb = build_lightbox::build_footer_and_lightbox(
         &mut ui,
         root,
@@ -453,6 +453,8 @@ fn build_with_config_inner(
         quota_freshness_label: views.quota_freshness_label,
         charts_token_summary: views.charts_token_summary,
         set_config_path_label: settings.set_config_path_label,
+        set_config_error_banner: settings.set_config_error_banner,
+        set_config_error_text: settings.set_config_error_text,
         btn_set_probe: settings.btn_set_probe,
         btn_set_reset: settings.btn_set_reset,
         btn_set_save: settings.btn_set_save,
@@ -516,6 +518,7 @@ fn build_with_config_inner(
         palette: p,
         snapshot,
         config,
+        config_parse_error: None,
         diagnostics,
         diagnostics_loaded,
         view: initial_view,
@@ -529,6 +532,7 @@ fn build_with_config_inner(
         collapsed_repos: HashSet::new(),
         selected_repo: None,
         selected_session_id: initial_selected,
+        composing_new_session: false,
         search_query: String::new(),
         active_only: false,
         show_subagents: false,

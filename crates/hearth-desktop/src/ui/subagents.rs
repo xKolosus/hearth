@@ -101,7 +101,7 @@ pub(super) fn render_team(
     for (item, segs) in items.iter().zip(&lines) {
         match item {
             Item::Row(r) => render_row(ui, ids, card, p, f, now, card_w, r, segs),
-            Item::Finished(fin) => render_finished(ui, ids, card, p, f, now, fin, segs),
+            Item::Finished(fin) => render_finished(ui, ids, card, p, f, now, card_w, fin, segs),
             Item::Deeper(n) => render_deeper(ui, card, p, f, *n, segs),
         }
     }
@@ -197,11 +197,25 @@ fn fixed_text(ui: &mut Ui, parent: Id, label: Label, w: f32) {
     ui.text(parent, label.align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(w)));
 }
 
-fn right_cells(ui: &mut Ui, row: Id, p: &Palette, f: &crate::theme::Fonts, model: &str, tokens: &str, ago: &str) {
-    let right = ui.row(row, Style::new().cross(Align::Center).gap(RIGHT_GAP).pad(RIGHT_GAP, 0.0, 0.0, 0.0));
-    fixed_text(ui, right, Label::new(model, f.sans, 12.0, p.muted), MODEL_W);
-    fixed_text(ui, right, Label::new(tokens, f.tab, 12.0, p.muted), TOKENS_W);
-    fixed_text(ui, right, Label::new(ago, f.sans, 12.0, p.muted.alpha(160)), AGO_W);
+fn right_metrics(card_w: f32) -> (f32, f32, f32, f32, f32) {
+    if card_w < 460.0 {
+        let right_w = (card_w * 0.40).clamp(132.0, 210.0);
+        let gap = 8.0;
+        let tokens_w = 40.0;
+        let ago_w = 38.0;
+        let model_w = (right_w - gap * 3.0 - tokens_w - ago_w).max(30.0);
+        (right_w, gap, model_w, tokens_w, ago_w)
+    } else {
+        (RIGHT_GAP * 3.0 + MODEL_W + TOKENS_W + AGO_W, RIGHT_GAP, MODEL_W, TOKENS_W, AGO_W)
+    }
+}
+
+fn right_cells(ui: &mut Ui, row: Id, p: &Palette, f: &crate::theme::Fonts, card_w: f32, model: &str, tokens: &str, ago: &str) {
+    let (_, gap, model_w, tokens_w, ago_w) = right_metrics(card_w);
+    let right = ui.row(row, Style::new().cross(Align::Center).gap(gap).pad(gap, 0.0, 0.0, 0.0));
+    fixed_text(ui, right, Label::new(model, f.sans, 12.0, p.muted), model_w);
+    fixed_text(ui, right, Label::new(tokens, f.tab, 12.0, p.muted), tokens_w);
+    fixed_text(ui, right, Label::new(ago, f.sans, 12.0, p.muted.alpha(160)), ago_w);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -242,7 +256,7 @@ fn render_row(
     let logo = ui.custom(row, Rc::new(move |c: &mut dyn Canvas, rc: Rect| draw_provider_logo(c, Rect::new(rc.x, rc.y, 18.0, rc.h), prov)), Style::new().size(LOGO_W, 18.0));
     ui.set_name(logo, &format!("{} agent logo", prov.short_tag()));
 
-    let right_w = RIGHT_GAP * 3.0 + MODEL_W + TOKENS_W + AGO_W;
+    let (right_w, _, _, _, _) = right_metrics(card_w);
     let body_w = (card_w - (INDENT_PER_DEPTH * r.depth as f32 + INDENT_BASE) - STATUS_W - LOGO_W - right_w - 10.0).max(80.0);
     let body = ui.column(row, Style::new().w(Len::Px(body_w)).gap(1.0));
     render_title_line(ui, ids, body, p, f, r, &title, body_w);
@@ -251,7 +265,7 @@ fn render_row(
     ui.column(row, Style::new().w(Len::Fill(1.0)));
 
     let model = truncate_clean(&s.model, 26);
-    right_cells(ui, row, p, f, &model, &tokens_cell(s.tokens.total()), &compact_ago(s.updated_at, now));
+    right_cells(ui, row, p, f, card_w, &model, &tokens_cell(s.tokens.total()), &compact_ago(s.updated_at, now));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -282,7 +296,7 @@ pub(super) fn row_title(s: &SessionRecord) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_finished(ui: &mut Ui, ids: &mut Ids, card: Id, p: &Palette, f: &crate::theme::Fonts, now: DateTime<Utc>, fin: &FinishedItem, segs: &[Seg]) {
+fn render_finished(ui: &mut Ui, ids: &mut Ids, card: Id, p: &Palette, f: &crate::theme::Fonts, now: DateTime<Utc>, card_w: f32, fin: &FinishedItem, segs: &[Seg]) {
     let row = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(ROW_H)).pad(0.0, 0.0, 10.0, 0.0).radius(8.0).cross(Align::Center).clickable());
     let label = finished_label(fin);
     ui.set_name(row, &format!("Team fold {label}"));
@@ -291,7 +305,7 @@ fn render_finished(ui: &mut Ui, ids: &mut Ids, card: Id, p: &Palette, f: &crate:
     let (open, ink) = (fin.open, p.muted);
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, rc: Rect| draw_chevron(c, Rect::new(rc.x, rc.y, 18.0, rc.h), open, ink)), Style::new().size(STATUS_W + LOGO_W, 18.0));
     ui.text(row, Label::new(&label, f.sans, 12.5, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-    right_cells(ui, row, p, f, "", &tokens_cell(fin.tokens), &compact_ago(fin.newest, now));
+    right_cells(ui, row, p, f, card_w, "", &tokens_cell(fin.tokens), &compact_ago(fin.newest, now));
 }
 
 fn render_deeper(ui: &mut Ui, card: Id, p: &Palette, f: &crate::theme::Fonts, n: usize, segs: &[Seg]) {

@@ -513,10 +513,16 @@ pub fn refresh_artifact_preview_modal(
     }
 
     ui.clear(ids.body_scroll);
+    let list_w = ui.nodes[ids.body_scroll].rect.w;
+    let wrap_w = if list_w > 120.0 {
+        (list_w - 56.0).max(240.0)
+    } else {
+        PREVIEW_WRAP_WIDTH
+    };
 
     if let Some(err) = &state.error {
         let para = Paragraph::new(err, f.sans_med, 12.5, p.red).leading(1.45);
-        let ph = (para.height_at(PREVIEW_WRAP_WIDTH - 28.0).ceil() + 4.0).max(20.0);
+        let ph = (para.height_at((wrap_w - 28.0).max(160.0)).ceil() + 4.0).max(20.0);
         let card = ui.column(
             ids.body_scroll,
             Style::new()
@@ -534,7 +540,7 @@ pub fn refresh_artifact_preview_modal(
     if state.is_html {
         let msg = "Interactive HTML artifact — click \"Open Interactive HTML in Browser\" below to render layout, styles, and scripts safely.";
         let para = Paragraph::new(msg, f.sans_med, 12.5, p.ember_bright).leading(1.45);
-        let ph = (para.height_at(PREVIEW_WRAP_WIDTH - 28.0).ceil() + 4.0).max(20.0);
+        let ph = (para.height_at((wrap_w - 28.0).max(160.0)).ceil() + 4.0).max(20.0);
         let banner = ui.column(
             ids.body_scroll,
             Style::new()
@@ -554,7 +560,7 @@ pub fn refresh_artifact_preview_modal(
             code_batch.push(c.as_str());
             continue;
         }
-        flush_code_batch(ui, ids.body_scroll, &mut code_batch, p, f);
+        flush_code_batch(ui, ids.body_scroll, &mut code_batch, wrap_w, p, f);
         match line {
             PreviewLine::Heading { level, text } => {
                 let (size, h) = match level {
@@ -573,7 +579,7 @@ pub fn refresh_artifact_preview_modal(
             }
             PreviewLine::Bullet(text) => {
                 let para = Paragraph::new(text, f.sans, 12.8, p.body).leading(1.48);
-                let ph = (para.height_at(PREVIEW_WRAP_WIDTH - 20.0).ceil() + 4.0).max(19.0);
+                let ph = (para.height_at((wrap_w - 20.0).max(160.0)).ceil() + 4.0).max(19.0);
                 let row = ui.row(
                     ids.body_scroll,
                     Style::new()
@@ -598,7 +604,7 @@ pub fn refresh_artifact_preview_modal(
             }
             PreviewLine::Prose(text) => {
                 let para = Paragraph::new(text, f.sans, 13.0, p.body).leading(1.52);
-                let ph = (para.height_at(PREVIEW_WRAP_WIDTH).ceil() + 4.0).max(20.0);
+                let ph = (para.height_at(wrap_w).ceil() + 4.0).max(20.0);
                 ui.paragraph(
                     ids.body_scroll,
                     para,
@@ -611,12 +617,12 @@ pub fn refresh_artifact_preview_modal(
             PreviewLine::Code(_) => unreachable!(),
         }
     }
-    flush_code_batch(ui, ids.body_scroll, &mut code_batch, p, f);
+    flush_code_batch(ui, ids.body_scroll, &mut code_batch, wrap_w, p, f);
 
     if state.truncated {
         let notice = "Preview truncated at 128 KB — click Open External to inspect the full file.";
         let para = Paragraph::new(notice, f.tab, 11.5, p.amber).leading(1.4);
-        let ph = (para.height_at(PREVIEW_WRAP_WIDTH - 24.0).ceil() + 4.0).max(18.0);
+        let ph = (para.height_at((wrap_w - 24.0).max(160.0)).ceil() + 4.0).max(18.0);
         let card = ui.column(
             ids.body_scroll,
             Style::new()
@@ -635,6 +641,7 @@ fn flush_code_batch(
     ui: &mut Ui,
     parent: Id,
     batch: &mut Vec<&str>,
+    wrap_w: f32,
     p: &Palette,
     f: &Fonts,
 ) {
@@ -644,7 +651,7 @@ fn flush_code_batch(
     let joined = batch.join("\n");
     batch.clear();
     let para = Paragraph::new(&joined, f.tab, 11.5, p.ink).leading(1.45);
-    let ph = (para.height_at(PREVIEW_WRAP_WIDTH - 26.0).ceil() + 4.0).max(18.0);
+    let ph = (para.height_at((wrap_w - 26.0).max(160.0)).ceil() + 4.0).max(18.0);
     let card = ui.column(
         parent,
         Style::new()

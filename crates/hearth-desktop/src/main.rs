@@ -58,13 +58,28 @@ impl HearthApp {
     /// Carries out what the tray asked for (`hearth_core::desktop_request`): a session to show, or the composer.
     fn take_desktop_request(&mut self, ui: &mut Ui) {
         let state_dir = &self.base_paths.hearth_state_dir;
-        match desktop_request::take(state_dir, chrono::Utc::now()) {
-            Some(DesktopRequest::OpenSession(sid)) => self.state.open_session_in_focus(ui, &mut self.ids, sid),
-            Some(DesktopRequest::Compose) => {
+        let Some(req) = desktop_request::take(state_dir, chrono::Utc::now()) else {
+            return;
+        };
+        if self.state.artifact_preview.open {
+            self.state.close_artifact_preview(ui, &self.ids);
+        }
+        if self.state.lightbox_open {
+            self.state.close_lightbox(ui, &self.ids);
+        }
+        self.context_menus.close(ui);
+        if self.palette.is_open(ui) {
+            self.palette.close(ui);
+        }
+        self.diff_panel.close(ui);
+        match req {
+            DesktopRequest::OpenSession(sid) => self.state.open_session_in_focus(ui, &mut self.ids, sid),
+            DesktopRequest::Compose => {
+                self.state.composing_new_session = true;
+                self.state.selected_session_id = None;
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
                 ui.focus(Some(self.ids.composer), false);
             }
-            None => {}
         }
     }
 }
@@ -75,6 +90,12 @@ impl App for HearthApp {
         self.typed_keys.cancel();
         match self.palette.key(ui, key, mods) {
             Outcome::Run(command) => {
+                if self.state.artifact_preview.open {
+                    self.state.close_artifact_preview(ui, &self.ids);
+                }
+                if self.state.lightbox_open {
+                    self.state.close_lightbox(ui, &self.ids);
+                }
                 self.run_command(ui, command);
                 self.sync_thumb_timer(ctx);
                 return true;
@@ -708,7 +729,10 @@ impl App for HearthApp {
 
 fn main() {
     let base_paths = HearthPaths::discover();
-    let config = HearthConfig::load(&base_paths);
+    let (config, config_parse_error) = match HearthConfig::load_strict(&base_paths) {
+        Ok(cfg) => (cfg, None),
+        Err(err) => (HearthConfig::default(), Some(err)),
+    };
     let paths = config.apply_to_paths(&base_paths);
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--screenshot") {
@@ -745,15 +769,31 @@ fn main() {
             empty
         });
 
+    // Only trigger startup quota probe when cache is missing/empty or older than 10 minutes
+    // (since `hearth serve` already keeps `quota-cache.json` fresh every 10 minutes).
+    let google_quota_fresh = !initial.quota.is_empty()
+        && initial.quota.iter().any(|b| b.provider == Provider::Google)
+        && std::fs::metadata(paths.quota_cache_path())
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < std::time::Duration::from_secs(10 * 60));
+    let startup_quota_pending = config.auto_refresh_quota_on_startup && !google_quota_fresh;
+
     let initial_diag = quick_initial_diagnostics(&config, &paths);
     let (mut ui, mut ids, mut state) =
         build_with_config(initial, config.clone(), initial_diag, false);
+    if config_parse_error.is_some() {
+        state.set_config_parse_error(&mut ui, &ids, config_parse_error);
+    }
     if let Some(pos) = args.iter().position(|a| a == "--session") {
         if let Some(sid) = args.get(pos + 1).filter(|s| !s.is_empty()) {
             state.open_session_in_focus(&mut ui, &mut ids, sid.clone());
         }
     }
     if args.iter().any(|a| a == "--compose") {
+        state.composing_new_session = true;
+        state.selected_session_id = None;
         state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
         ui.focus(Some(ids.composer), false);
     }
@@ -773,7 +813,6 @@ fn main() {
 
     let (snapshot_tx, snapshot_rx) = mpsc::channel();
     let (quota_tx, quota_rx) = mpsc::channel();
-    let startup_quota_pending = config.auto_refresh_quota_on_startup;
     // Defer diagnostics CLI probes until Settings is actually opened — zero extra CLI spawns at launch.
     let (diag_tx, diag_rx) = mpsc::channel();
     let (mcp_tx, mcp_rx) = mpsc::channel();

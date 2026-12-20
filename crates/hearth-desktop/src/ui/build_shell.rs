@@ -132,7 +132,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let pill_g_col = ui.column(pill_google, Style::new().gap(2.0));
     let kpi_google_text = ui.text(
         pill_g_col,
-        Label::new("0/0 · Quota --", f.tab_med, 11.0, p.body),
+        Label::new("0/0 · Quota --", f.tab_med, 11.0, p.body).ellipsis(Ellipsis::End),
         Style::new(),
     );
     let cd_kpi_q = chart_data.clone();
@@ -170,7 +170,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let pill_a_col = ui.column(pill_anthropic, Style::new().gap(2.0));
     let kpi_anthropic_text = ui.text(
         pill_a_col,
-        Label::new("0/0 · 5h --", f.tab_med, 11.0, p.body),
+        Label::new("0/0 · 5h --", f.tab_med, 11.0, p.body).ellipsis(Ellipsis::End),
         Style::new(),
     );
     let cd_kpi_a = chart_data.clone();
@@ -203,7 +203,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let kpi_coord_text = ui.text(
         pill_coord,
-        Label::new("LOCK: FREE", f.tab_med, 11.0, p.muted),
+        Label::new("LOCK: FREE", f.tab_med, 11.0, p.muted).ellipsis(Ellipsis::End),
         Style::new(),
     );
 

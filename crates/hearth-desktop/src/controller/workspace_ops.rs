@@ -186,6 +186,7 @@ impl HearthApp {
     /// Triggered by clicking `+` on any repo group in the collapsible sidebar tree:
     /// selects the repo, opens a fresh draft canvas in Workspace, and pops the 7-provider picker.
     pub(crate) fn handle_quick_new_in_repo(&mut self, ui: &mut Ui, repo_name: String) {
+        self.state.composing_new_session = true;
         self.state.selected_session_id = None;
         self.state
             .set_repo_filter(ui, &mut self.ids, Some(repo_name.clone()));

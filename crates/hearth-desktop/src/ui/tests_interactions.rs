@@ -906,3 +906,104 @@ fn unified_artifacts_and_anvil_tasks_render_in_inspector() {
     assert_eq!(ui.nodes[ids.bg_tasks_header_label].text(), "1 active · 1 total");
     assert!(state.team.is_open(AuxSection::Tasks));
 }
+
+#[test]
+fn settings_config_error_banner_shows_and_clears_parse_error() {
+    let (mut ui, ids, mut state) = build(multi_repo_snapshot());
+    assert!(state.config_parse_error.is_none());
+    assert!(!ui.nodes[ids.set_config_error_banner].visible);
+
+    state.set_config_parse_error(&mut ui, &ids, Some("bad json".into()));
+    assert_eq!(state.config_parse_error.as_deref(), Some("bad json"));
+    assert!(ui.nodes[ids.set_config_error_banner].visible);
+    assert!(
+        ui.nodes[ids.set_config_error_text].text().contains("bad json"),
+        "expected banner text to include error message, got: {}",
+        ui.nodes[ids.set_config_error_text].text()
+    );
+
+    state.set_config_parse_error(&mut ui, &ids, None);
+    assert!(state.config_parse_error.is_none());
+    assert!(!ui.nodes[ids.set_config_error_banner].visible);
+    assert_eq!(ui.nodes[ids.set_config_error_text].text(), "");
+}
+
+#[test]
+fn composing_new_session_draft_survives_snapshot_refresh() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    state.composing_new_session = true;
+    state.selected_session_id = None;
+
+    state.apply_snapshot(&mut ui, &mut ids, multi_repo_snapshot());
+    assert!(state.composing_new_session);
+    assert!(
+        state.selected_session_id.is_none(),
+        "background snapshot refresh should not overwrite an active new-session draft"
+    );
+
+    // Selecting a concrete session clears compose mode
+    state.select_session(&mut ui, &mut ids, "agy-parrots-0001".into());
+    assert!(!state.composing_new_session);
+    assert_eq!(state.selected_session_id.as_deref(), Some("agy-parrots-0001"));
+}
+
+#[test]
+fn switch_view_dismisses_open_artifact_preview_and_lightbox() {
+    let dir = std::env::temp_dir().join(format!("hearth_switch_view_modal_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir temp dir");
+    let md_path = dir.join("notes.md");
+    let png_path = dir.join("shot.png");
+    std::fs::write(&md_path, "# Hello\nWorld\n").expect("write md");
+    std::fs::write(&png_path, TINY_PNG).expect("write png");
+
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+
+    // Open artifact preview, then switch to Fleet
+    state.open_artifact_preview(&mut ui, &ids, &md_path);
+    assert!(state.artifact_preview.open);
+    assert!(!ui.nodes[ids.workspace_body].visible);
+
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    assert!(!state.artifact_preview.open);
+    assert!(ui.nodes[ids.workspace_body].visible);
+    assert_eq!(state.view, ViewMode::Fleet);
+
+    // Open lightbox, then switch to Claims
+    state.open_lightbox(&mut ui, &ids, vec![png_path.clone()], 0);
+    assert!(state.lightbox_open);
+    assert!(!ui.nodes[ids.workspace_body].visible);
+
+    state.switch_view(&mut ui, &mut ids, ViewMode::Claims);
+    assert!(!state.lightbox_open);
+    assert!(ui.nodes[ids.workspace_body].visible);
+    assert_eq!(state.view, ViewMode::Claims);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn focus_view_composer_send_and_queue_fit_within_1020px_min_width() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    state.sidebar_hidden_manual = false;
+    state.show_aux_pane = true;
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+
+    ui.size = (1020.0, 640.0);
+    ui.layout();
+    state.sync_feed_width_if_resized(&mut ui, &mut ids);
+    let _ = hyperpane::skia::render_offscreen(&mut ui, 1020, 640, 1.0);
+
+    let send_rect = ui.nodes[ids.btn_send].rect;
+    let queue_rect = ui.nodes[ids.btn_queue].rect;
+    assert!(send_rect.w > 0.0, "btn_send should have positive width, got {send_rect:?}");
+    assert!(queue_rect.w > 0.0, "btn_queue should have positive width, got {queue_rect:?}");
+    assert!(
+        send_rect.x + send_rect.w <= 1020.0,
+        "btn_send overflows 1020px min-width: {send_rect:?}"
+    );
+    assert!(
+        queue_rect.x + queue_rect.w <= 1020.0,
+        "btn_queue overflows 1020px min-width: {queue_rect:?}"
+    );
+}

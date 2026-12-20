@@ -373,7 +373,8 @@ impl RelayUiState {
                     f.tab_med,
                     11.0,
                     p.red,
-                ),
+                )
+                .ellipsis(Ellipsis::End),
                 Style::new()
                     .w(Len::Fill(1.0))
                     .pad(7.0, 4.0, 7.0, 4.0)
@@ -385,7 +386,7 @@ impl RelayUiState {
             ui.set_color(ids.aux_lock_badge, p.green);
             ui.text(
                 ids.aux_coord_body,
-                Label::new("Build lock: FREE", f.tab, 11.0, p.green),
+                Label::new("Build lock: FREE", f.tab, 11.0, p.green).ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
         }
@@ -412,7 +413,8 @@ impl RelayUiState {
                     f.sans_semi,
                     11.0,
                     p.red,
-                ),
+                )
+                .ellipsis(Ellipsis::End),
                 Style::new()
                     .w(Len::Fill(1.0))
                     .pad(7.0, 4.0, 7.0, 4.0)
