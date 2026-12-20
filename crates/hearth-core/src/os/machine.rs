@@ -18,6 +18,50 @@ pub fn free_ram_mb() -> Option<u32> {
     memory_mb().map(|(free, _)| free)
 }
 
+/// The computer's name as the system reports it (no process started), if any.
+pub fn computer_name() -> Option<String> {
+    let from_env = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok();
+    from_env
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// The operating system family ("windows", "linux", "macos") and, when the kernel says, its version.
+pub fn os_info() -> (&'static str, Option<String>) {
+    (std::env::consts::OS, os_version())
+}
+
+#[cfg(windows)]
+fn os_version() -> Option<String> {
+    #[repr(C)]
+    struct OsVersionInfo {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        csd: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
+    }
+    let mut v = OsVersionInfo { size: std::mem::size_of::<OsVersionInfo>() as u32, major: 0, minor: 0, build: 0, platform: 0, csd: [0; 128] };
+    // SAFETY: the struct is laid out as OSVERSIONINFOW and its size field is set, as the call requires.
+    if unsafe { RtlGetVersion(&mut v) } != 0 {
+        return None;
+    }
+    Some(format!("{}.{}.{}", v.major, v.minor, v.build))
+}
+
+#[cfg(not(windows))]
+fn os_version() -> Option<String> {
+    let text = std::fs::read_to_string("/etc/os-release").ok()?;
+    let line = text.lines().find(|l| l.starts_with("PRETTY_NAME="))?;
+    Some(line.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
+}
+
 #[cfg(windows)]
 fn memory_mb() -> Option<(u32, u32)> {
     #[repr(C)]

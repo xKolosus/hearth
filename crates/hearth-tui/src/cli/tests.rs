@@ -498,3 +498,28 @@ fn cli_parses_and_runs_providers_subcommand() {
     let arr = v["providers"].as_array().expect("providers array");
     assert_eq!(arr.len(), Provider::ALL.len());
 }
+
+#[test]
+fn env_edits_config_and_prints_the_descriptor() {
+    let tmp = TempDir::new().unwrap();
+    let engine = test_engine(&tmp);
+    let repo = tmp.path().join("work").join("Alpha");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let repo_s = repo.to_string_lossy().to_string();
+
+    assert!(run_cli(&engine, &["hearth", "env", "project", "add", "nope-missing"]).is_err());
+    let added = run_cli(&engine, &["hearth", "env", "project", "add", &repo_s, "--private", "--same-folder"]).unwrap();
+    assert!(added.contains("added Alpha"));
+    assert_eq!(run_cli(&engine, &["hearth", "env", "name", "Work Laptop"]).unwrap().trim(), "machine name: work-laptop");
+
+    let human = run_cli(&engine, &["hearth", "env"]).unwrap();
+    assert!(human.contains("work-laptop") && human.contains("Alpha") && human.contains("private"));
+    let json: serde_json::Value =
+        serde_json::from_str(&run_cli(&engine, &["hearth", "env", "--json"]).unwrap()).unwrap();
+    assert_eq!(json["name"], "work-laptop");
+    assert_eq!(json["projects"][0]["spawn"], "same_folder");
+    assert_eq!(json["max_sessions"], serde_json::Value::Null);
+
+    run_cli(&engine, &["hearth", "env", "project", "rm", "alpha"]).unwrap();
+    assert!(run_cli(&engine, &["hearth", "env", "project", "rm", "alpha"]).is_err());
+}

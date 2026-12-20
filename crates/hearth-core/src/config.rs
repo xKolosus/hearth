@@ -96,6 +96,8 @@ pub struct HearthConfig {
     pub anvil_night_window: String,
     /// An exclusive job expected to run longer than this many minutes waits for the night window.
     pub anvil_long_exclusive_minutes: u32,
+    /// This machine's identity: its name, the projects it offers and an optional session cap.
+    pub machine: crate::machine::MachineConfig,
 }
 
 impl Default for HearthConfig {
@@ -184,6 +186,7 @@ impl Default for HearthConfig {
             show_aux_pane_by_default: true,
             anvil_night_window: crate::anvil::DEFAULT_NIGHT_WINDOW.to_string(),
             anvil_long_exclusive_minutes: crate::anvil::DEFAULT_LONG_EXCLUSIVE_MINUTES,
+            machine: crate::machine::MachineConfig::default(),
         }
     }
 }
@@ -463,7 +466,7 @@ pub fn resolve_binary(spec: &str) -> Option<String> {
 /// How long a provider CLI gets to print its version before Settings shows it without one.
 pub(crate) const VERSION_PROBE_CAP: std::time::Duration = std::time::Duration::from_secs(8);
 
-fn quick_version(bin: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn quick_version(bin: &str, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(bin);
     cmd.args(args);
     hide_console_window(&mut cmd);

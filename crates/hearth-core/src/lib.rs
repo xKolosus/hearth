@@ -29,6 +29,7 @@ pub mod key_store;
 pub mod keymap;
 pub mod ledger;
 pub mod lore;
+pub mod machine;
 pub mod mailbox;
 pub mod model;
 pub mod model_catalog;

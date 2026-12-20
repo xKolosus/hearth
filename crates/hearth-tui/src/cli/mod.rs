@@ -1,4 +1,5 @@
 mod actions;
+mod env;
 mod providers;
 mod status;
 #[cfg(test)]
@@ -151,6 +152,13 @@ pub enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// This machine's identity: name, OS, providers, allow-listed projects, sessions and Anvil (local only, no secrets).
+    Env {
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<EnvCmd>,
+    },
     /// Concise zero-token triage of sessions needing attention, claim overlaps, and held build lock.
     Triage {
         #[arg(long)]
@@ -265,6 +273,31 @@ pub enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum EnvCmd {
+    /// The allow-listed projects.
+    #[command(subcommand)]
+    Project(EnvProjectCmd),
+    /// Set this machine's name (lowercased, spaces become `-`).
+    Name { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum EnvProjectCmd {
+    /// Allow a git repository on this machine.
+    Add {
+        path: PathBuf,
+        /// Free and local models are refused on this project.
+        #[arg(long)]
+        private: bool,
+        /// Sessions work in the project's own folder instead of a worktree.
+        #[arg(long)]
+        same_folder: bool,
+    },
+    /// Take a project off the list, by name.
+    Rm { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -408,6 +441,7 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         Cmd::Usage => status::cmd_usage_inner(&engine, true, out),
         Cmd::Doctor { json } => status::cmd_doctor(&engine, json, out),
         Cmd::Providers { json } => providers::cmd_providers(&engine, json, out),
+        Cmd::Env { json, action } => env::cmd_env(&engine, cli.demo, json, action, out),
         Cmd::Triage { json } => status::cmd_triage(&engine, cli.demo, json, out),
         Cmd::StatuslineTee { command } => {
             let code = crate::statusline_tee::cmd_statusline_tee(

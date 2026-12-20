@@ -613,6 +613,39 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
             .border(1.0, p.line),
     );
 
+    // Section 4: THIS MACHINE (read-only; edits go through `hearth env`). Read from the config when the view is built.
+    let card_machine = ui.column(
+        settings_scroll,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .radius(RADII.control)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    ui.column(card_machine, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.accent));
+    let card_machine_body = ui.column(
+        card_machine,
+        Style::new().w(Len::Fill(1.0)).pad(16.0, 12.0, 16.0, 14.0).gap(6.0),
+    );
+    ui.text(
+        card_machine_body,
+        Label::new("THIS MACHINE", f.sans_semi, 12.0, p.body),
+        Style::new(),
+    );
+    let machine_config = hearth_core::HearthConfig::load(&hearth_core::HearthPaths::discover());
+    for line in hearth_core::machine::card_lines(&machine_config) {
+        ui.text(
+            card_machine_body,
+            Label::new(&line, f.tab, 11.0, p.body).ellipsis(Ellipsis::Middle),
+            Style::new().w(Len::Fill(1.0)),
+        );
+    }
+    ui.text(
+        card_machine_body,
+        Label::new("Edit with `hearth env project add|rm` and `hearth env name`.", f.sans, 11.0, p.muted),
+        Style::new(),
+    );
+
     SettingsPart {
         view_settings,
         set_config_path_label,
