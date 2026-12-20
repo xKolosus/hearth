@@ -140,6 +140,32 @@ fn the_floor_compares_fractions_not_rounded_percents() {
 }
 
 #[test]
+fn an_entry_floor_overrides_its_routes_floor_for_that_entry_only() {
+    // Opus at high effort and Sonnet share agy's Claude quota: 25% left skips Opus (floor 30) and keeps Sonnet.
+    let mut c = cfg();
+    c.roles = vec![list(
+        "work",
+        vec![
+            RoleEntry::new("claude-opus-5-5-high", Route::Agy, None).with_floor(30),
+            RoleEntry::new("claude-sonnet-5-5-medium", Route::Agy, None),
+        ],
+    )];
+    let f = healthy().with_quota(Route::Agy, 5, &[("5h", 0.25)]);
+    let out = pick(&c, &f, "work", None).unwrap();
+    assert_eq!(out.skipped[0].reason, "agy: 5h 25% < floor 30%");
+    assert_eq!(out.pick.unwrap().model, "claude-sonnet-5-5-medium");
+    // The list shows each entry's own floor.
+    let shown = format_list(&c, &f, Some("work"), None).unwrap();
+    assert!(shown.contains("(floor 30%"), "{shown}");
+    assert!(shown.contains("(floor 15%"), "{shown}");
+    // It survives the config round trip, and an entry without one writes no field.
+    let json = serde_json::to_string(&c.roles[0]).unwrap();
+    assert_eq!(json.matches("floor_percent").count(), 1, "{json}");
+    let back: RoleList = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, c.roles[0]);
+}
+
+#[test]
 fn a_stale_or_missing_reading_skips_the_route() {
     let mut skip = cfg();
     skip.claude_without_reading = crate::route::ClaudeWithoutReading::Skip;
@@ -272,7 +298,7 @@ fn an_unverified_model_is_picked_but_marked() {
 #[test]
 fn an_unknown_route_name_skips_that_entry_and_lists_the_valid_ones() {
     let mut c = cfg();
-    c.roles = vec![list("docs", vec![RoleEntry { model: "x".into(), route: "carrier-pigeon".into(), effort: None }, RoleEntry::new("y", Route::Agy, None)])];
+    c.roles = vec![list("docs", vec![RoleEntry { model: "x".into(), route: "carrier-pigeon".into(), effort: None, floor_percent: None }, RoleEntry::new("y", Route::Agy, None)])];
     let out = pick(&c, &healthy(), "docs", None).unwrap();
     assert!(out.skipped[0].reason.starts_with("unknown route 'carrier-pigeon' (routes: claude-plan, agy, google-api"), "{}", out.skipped[0].reason);
     assert_eq!(out.pick.unwrap().model, "y");

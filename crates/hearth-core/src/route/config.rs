@@ -14,11 +14,20 @@ pub struct RoleEntry {
     pub route: String,
     #[serde(default)]
     pub effort: Option<String>,
+    /// This entry's own floor in percent, above the route's: e.g. Opus at high effort on agy kept for when
+    /// more of the shared Claude quota is left than Sonnet needs. `None` uses the route's floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_percent: Option<u32>,
 }
 
 impl RoleEntry {
     pub fn new(model: &str, route: Route, effort: Option<&str>) -> Self {
-        Self { model: model.into(), route: route.name().into(), effort: effort.map(Into::into) }
+        Self { model: model.into(), route: route.name().into(), effort: effort.map(Into::into), floor_percent: None }
+    }
+
+    pub fn with_floor(mut self, percent: u32) -> Self {
+        self.floor_percent = Some(percent);
+        self
     }
 }
 
@@ -90,6 +99,11 @@ impl RouteConfig {
         // Keys are matched the way `validate` accepts them (Route::parse), so "Agy" is the agy floor, not ignored.
         let set = self.floors.iter().find(|(k, _)| Route::parse(k) == Some(route)).map(|(_, v)| *v);
         i64::from(set.unwrap_or(self.default_floor_percent))
+    }
+
+    /// The floor for one entry: its own when set, else its route's.
+    pub fn entry_floor_percent(&self, entry: &RoleEntry, route: Route) -> i64 {
+        entry.floor_percent.map(i64::from).unwrap_or_else(|| self.floor_percent(route))
     }
 
     fn project_roles(&self, project: Option<&str>) -> Option<&ProjectRoutes> {

@@ -267,7 +267,7 @@ fn evaluate(cfg: &RouteConfig, src: &dyn RouteSources, entry: &RoleEntry, privat
             // A stale claude-plan reading still counts for the windows that have not reset: one below the floor
             // skips. Only a stale reading with every window at or above the floor falls to the config switch.
             if let Some(worst) = windows.iter().min_by(|a, b| a.remaining.total_cmp(&b.remaining)) {
-                let floor = cfg.floor_percent(route);
+                let floor = cfg.entry_floor_percent(entry, route);
                 // Fractions, not rounded percents: 14.5% fails a 15% floor.
                 if worst.remaining < floor as f64 / 100.0 {
                     let old = if stale { format!(" (reading {age_minutes} min old)") } else { String::new() };
@@ -363,7 +363,7 @@ pub fn format_list(
                     QuotaReading::Unavailable(why) => why,
                     QuotaReading::Read { age_minutes, windows } => {
                         let w = if windows.is_empty() { "all windows reset".to_string() } else { windows_text(&windows) };
-                        format!("{w} (floor {}%, read {age_minutes} min ago)", cfg.floor_percent(r))
+                        format!("{w} (floor {}%, read {age_minutes} min ago)", cfg.entry_floor_percent(e, r))
                     }
                 },
             };
