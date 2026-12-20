@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const MAX_TASKS_PER_SESSION: usize = 16;
+const MAX_CLAUDE_TEMP_VISITS: usize = 64;
+const CLAUDE_TASK_WINDOW_SECS: i64 = 2 * 3600;
 const TAIL_READ_BYTES: u64 = 2048;
 const LAST_LINE_MAX_CHARS: usize = 96;
 /// A log written within this window counts as active. Task logs carry no completion marker, so this is a
@@ -29,14 +31,30 @@ pub struct BackgroundTaskInfo {
     pub last_line: String,
 }
 
-/// Scans background task logs associated with `session` (currently Antigravity
-/// `.system_generated/tasks/*.log`). Strictly read-only.
+/// Scans background task logs associated with `session` (Antigravity
+/// `.system_generated/tasks/*.log` and Claude Code temp `tasks/*.output` / `tasks/*.log`).
+/// Strictly read-only.
 pub fn scan_session_background_tasks(
     paths: &HearthPaths,
     session: &SessionRecord,
     now: DateTime<Utc>,
 ) -> Vec<BackgroundTaskInfo> {
-    if session.provider != Provider::Google || !is_safe_session_id(&session.id) {
+    match session.provider {
+        Provider::Google => scan_agy_background_tasks(paths, session, now),
+        Provider::Anthropic => {
+            let temp_root = std::env::temp_dir().join("claude");
+            scan_claude_temp_tasks(&temp_root, session, now)
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn scan_agy_background_tasks(
+    paths: &HearthPaths,
+    session: &SessionRecord,
+    now: DateTime<Utc>,
+) -> Vec<BackgroundTaskInfo> {
+    if !is_safe_session_id(&session.id) {
         return Vec::new();
     }
 
@@ -71,6 +89,161 @@ pub fn scan_session_background_tasks(
         candidates.push((mtime, size_bytes, stem, path));
     }
 
+    finalize_task_candidates(candidates, now)
+}
+
+/// Scans Claude Code temp task logs (`tasks/*.output` or `tasks/*.log`) up to 2 directory levels
+/// below `temp_root`. Bounded and strictly read-only.
+fn scan_claude_temp_tasks(
+    temp_root: &Path,
+    session: &SessionRecord,
+    now: DateTime<Utc>,
+) -> Vec<BackgroundTaskInfo> {
+    let Some(session_updated_at) = session.updated_at else {
+        return Vec::new();
+    };
+    if !temp_root.is_dir() {
+        return Vec::new();
+    }
+
+    let id_lower = (is_safe_session_id(&session.id) && session.id.len() >= 4)
+        .then(|| session.id.to_ascii_lowercase());
+    let cwd_slug = session.cwd.as_deref().map(claude_project_slug);
+    let repo_lower = (session.repo.len() >= 3 && !session.repo.eq_ignore_ascii_case("general"))
+        .then(|| session.repo.to_ascii_lowercase());
+
+    let mut visited = 0usize;
+    let mut stack: Vec<(PathBuf, usize)> = vec![(temp_root.to_path_buf(), 0)];
+    let mut candidates: Vec<(SystemTime, u64, String, PathBuf)> = Vec::new();
+
+    while let Some((dir, depth)) = stack.pop() {
+        if visited >= MAX_CLAUDE_TEMP_VISITS {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if visited >= MAX_CLAUDE_TEMP_VISITS {
+                break;
+            }
+            visited += 1;
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if ft.is_dir() {
+                let is_tasks_dir = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("tasks"));
+                if is_tasks_dir {
+                    scan_claude_tasks_leaf(
+                        &path,
+                        id_lower.as_deref(),
+                        cwd_slug.as_deref(),
+                        repo_lower.as_deref(),
+                        session_updated_at,
+                        &mut visited,
+                        &mut candidates,
+                    );
+                } else if depth < 2 {
+                    stack.push((path, depth + 1));
+                }
+            }
+        }
+    }
+
+    finalize_task_candidates(candidates, now)
+}
+
+fn scan_claude_tasks_leaf(
+    tasks_dir: &Path,
+    id_lower: Option<&str>,
+    cwd_slug: Option<&str>,
+    repo_lower: Option<&str>,
+    session_updated_at: DateTime<Utc>,
+    visited: &mut usize,
+    candidates: &mut Vec<(SystemTime, u64, String, PathBuf)>,
+) {
+    let Ok(entries) = fs::read_dir(tasks_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if *visited >= MAX_CLAUDE_TEMP_VISITS {
+            break;
+        }
+        *visited += 1;
+        if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        let ext_ok = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("output") || ext.eq_ignore_ascii_case("log"));
+        if !ext_ok {
+            continue;
+        }
+        if !claude_task_path_matches(&path, id_lower, cwd_slug, repo_lower) {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
+            continue;
+        };
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if mtime == SystemTime::UNIX_EPOCH {
+            continue;
+        }
+        let updated_at = DateTime::<Utc>::from(mtime);
+        if (updated_at - session_updated_at).num_seconds().abs() > CLAUDE_TASK_WINDOW_SECS {
+            continue;
+        }
+        candidates.push((mtime, meta.len(), stem, path));
+    }
+}
+
+fn claude_project_slug(cwd: &Path) -> String {
+    cwd.to_string_lossy()
+        .chars()
+        .map(|c| match c {
+            ':' | '\\' | '/' | '_' => '-',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+fn claude_task_path_matches(
+    path: &Path,
+    id_lower: Option<&str>,
+    cwd_slug: Option<&str>,
+    repo_lower: Option<&str>,
+) -> bool {
+    let normalized = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    if id_lower.is_some_and(|id| normalized.contains(id)) {
+        return true;
+    }
+    if cwd_slug.is_some_and(|slug| !slug.is_empty() && normalized.contains(slug)) {
+        return true;
+    }
+    if let Some(repo) = repo_lower {
+        if normalized
+            .split('/')
+            .any(|seg| seg == repo || seg.ends_with(&format!("-{repo}")) || seg.contains(&format!("-{repo}-")))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn finalize_task_candidates(
+    mut candidates: Vec<(SystemTime, u64, String, PathBuf)>,
+    now: DateTime<Utc>,
+) -> Vec<BackgroundTaskInfo> {
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
     candidates.truncate(MAX_TASKS_PER_SESSION);
 
@@ -277,5 +450,86 @@ mod tests {
         assert_eq!(tasks[0].id, "task_00");
         assert!(tasks[0].last_line.ends_with('…'));
         assert!(tasks[0].last_line.chars().count() <= 97);
+    }
+
+    #[test]
+    fn claude_temp_tasks_scans_matching_output_logs() {
+        let tmp = TempDir::new().unwrap();
+        let temp_root = tmp.path().join("claude");
+        let base_sys = SystemTime::now();
+        let now = DateTime::<Utc>::from(base_sys);
+
+        let mut session = dummy_session("cl-session-42", Provider::Anthropic);
+        session.repo = "hearth".into();
+        session.cwd = Some(PathBuf::from(r"D:\code\hearth"));
+        session.updated_at = Some(now);
+
+        // Matches session id, 2 levels deep under temp_root, active
+        let by_id = temp_root
+            .join("D--code-hearth")
+            .join("cl-session-42")
+            .join("tasks")
+            .join("build_app.output");
+        fs::create_dir_all(by_id.parent().unwrap()).unwrap();
+        write_log_with_mtime(
+            &by_id,
+            "compiling...\nbuild complete\n",
+            base_sys - Duration::from_secs(4),
+        );
+
+        // Matches project slug / repo, 1 level deep, idle (within 2h window)
+        let by_slug = temp_root
+            .join("D--code-hearth")
+            .join("tasks")
+            .join("test_run.log");
+        fs::create_dir_all(by_slug.parent().unwrap()).unwrap();
+        write_log_with_mtime(
+            &by_slug,
+            "running suite\nall tests passed\n",
+            base_sys - Duration::from_secs(600),
+        );
+
+        // Matches slug, but older than 2 hours -> excluded
+        let stale = temp_root
+            .join("D--code-hearth")
+            .join("tasks")
+            .join("old_task.output");
+        write_log_with_mtime(
+            &stale,
+            "stale line",
+            base_sys - Duration::from_secs(3 * 3600),
+        );
+
+        // Wrong extension -> excluded
+        fs::write(
+            temp_root.join("D--code-hearth").join("tasks").join("notes.txt"),
+            "ignore me",
+        )
+        .unwrap();
+
+        // Unrelated repo and session id -> excluded
+        let unrelated = temp_root
+            .join("D--code-otherrepo")
+            .join("tasks")
+            .join("unrelated.output");
+        fs::create_dir_all(unrelated.parent().unwrap()).unwrap();
+        write_log_with_mtime(
+            &unrelated,
+            "other output",
+            base_sys - Duration::from_secs(5),
+        );
+
+        let tasks = scan_claude_temp_tasks(&temp_root, &session, now);
+        assert_eq!(tasks.len(), 2);
+
+        assert_eq!(tasks[0].id, "build_app");
+        assert_eq!(tasks[0].status, "active");
+        assert!(tasks[0].is_active);
+        assert_eq!(tasks[0].last_line, "build complete");
+
+        assert_eq!(tasks[1].id, "test_run");
+        assert_eq!(tasks[1].status, "idle");
+        assert!(!tasks[1].is_active);
+        assert_eq!(tasks[1].last_line, "all tests passed");
     }
 }

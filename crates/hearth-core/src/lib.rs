@@ -16,6 +16,7 @@
 pub mod acp;
 pub mod agy;
 pub mod anvil;
+pub mod artifact_scan;
 pub mod claude;
 pub mod config;
 pub mod db;
@@ -75,6 +76,7 @@ pub mod adapters {
 }
 
 pub use agy::{fetch_agy_usage, parse_agy_usage_json, scan_agy_sessions};
+pub use artifact_scan::{scan_session_artifacts, ArtifactKind, SessionArtifact};
 pub use claude::{compute_claude_usage_buckets, scan_claude_sessions};
 pub use config::{
     launch_provider_login, probe_diagnostics, register_hearth_mcp_in_agy, DefaultView,
