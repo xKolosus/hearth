@@ -126,13 +126,52 @@ pub const fn quota_bar_rgb(pct: u8) -> u32 {
 }
 
 /// Extracts a percentage (`0..=100`) from a quota note line such as `"CLAUDE quota: 5h 40% (2h) · Wk 70%"`.
-/// For quota lines containing multiple percentages, returns the minimum (tightest remaining bucket).
+///
+/// Mirrors Desktop's `summarize_provider_quota` semantics: when both a `5h` and `Wk` bucket are present
+/// (case-insensitive, allowing leading `~` estimates), returns the weekly percentage if it is critically
+/// exhausted (`<= 1%`), otherwise returns the primary `5h` percentage. When only one percentage exists
+/// on the line, returns it directly (clamped to `0..=100`).
 pub fn parse_quota_percent(text: &str) -> Option<u8> {
     if !text.contains('%') {
         return None;
     }
-    let mut best: Option<u8> = None;
-    let is_quota = text.contains("quota:");
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("quota:") {
+        let mut five_h: Option<u8> = None;
+        let mut weekly: Option<u8> = None;
+        let tokens: Vec<&str> = lower.split_whitespace().collect();
+        for (i, raw) in tokens.iter().enumerate() {
+            let tok = raw.trim_start_matches('~').trim_end_matches(':');
+            if tok == "5h" && five_h.is_none() {
+                if let Some(next) = tokens.get(i + 1) {
+                    five_h = parse_leading_percent(next);
+                }
+            } else if (tok == "wk" || tok == "weekly") && weekly.is_none() {
+                if let Some(next) = tokens.get(i + 1) {
+                    weekly = parse_leading_percent(next);
+                }
+            }
+        }
+        return match (five_h, weekly) {
+            (Some(h5), Some(wk)) => Some(if wk <= 1 { wk } else { h5 }),
+            (Some(h5), None) => Some(h5),
+            (None, Some(wk)) => Some(wk),
+            (None, None) => first_percent(text),
+        };
+    }
+    first_percent(text)
+}
+
+fn parse_leading_percent(token: &str) -> Option<u8> {
+    let pct_pos = token.find('%')?;
+    let digits = &token[..pct_pos];
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok().map(|v| v.min(100) as u8)
+}
+
+fn first_percent(text: &str) -> Option<u8> {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -143,21 +182,13 @@ pub fn parse_quota_percent(text: &str) -> Option<u8> {
             }
             if start < i {
                 if let Ok(val) = text[start..i].parse::<u32>() {
-                    let clamped = val.min(100) as u8;
-                    best = match best {
-                        None => Some(clamped),
-                        Some(prev) if is_quota => Some(prev.min(clamped)),
-                        Some(prev) => Some(prev),
-                    };
-                    if !is_quota {
-                        return best;
-                    }
+                    return Some(val.min(100) as u8);
                 }
             }
         }
         i += 1;
     }
-    best
+    None
 }
 
 /// Unescapes Win32 mnemonic doubling (`&&` -> `&`) applied by `menu_model`.
@@ -264,14 +295,204 @@ pub struct PopupLayout {
     pub rows: Vec<PopupRow>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SectionPriority {
+    Idle = 0,
+    Running = 1,
+    NeedsYou = 2,
+}
+
+enum LayoutChunk {
+    Section {
+        priority: SectionPriority,
+        heading: MenuEntry,
+        items: Vec<MenuEntry>,
+        overflow: usize,
+    },
+    Other(MenuEntry),
+}
+
+fn section_priority(label: &str) -> Option<SectionPriority> {
+    let lower = label.to_ascii_lowercase();
+    if lower.starts_with("idle") {
+        Some(SectionPriority::Idle)
+    } else if lower.starts_with("running") {
+        Some(SectionPriority::Running)
+    } else if lower.starts_with("needs you") {
+        Some(SectionPriority::NeedsYou)
+    } else {
+        None
+    }
+}
+
+fn parse_more_count(label: &str) -> Option<usize> {
+    let rest = label.strip_prefix('+')?;
+    let num = rest.strip_suffix(" more in Hearth")?;
+    num.parse::<usize>().ok()
+}
+
+fn overflow_entry(count: usize) -> MenuEntry {
+    MenuEntry::Item {
+        label: format!("+{count} more in Hearth"),
+        action: MenuAction::OpenHearth,
+        dot: None,
+    }
+}
+
+fn entries_height(entries: &[MenuEntry], dpi: u32) -> i32 {
+    let header_h = scale_px(HEADER_HEIGHT_LOGICAL, dpi);
+    let heading_h = scale_px(HEADING_HEIGHT_LOGICAL, dpi);
+    let item_h = scale_px(ITEM_HEIGHT_LOGICAL, dpi);
+    let note_h = scale_px(NOTE_HEIGHT_LOGICAL, dpi);
+    let sep_h = scale_px(SEPARATOR_HEIGHT_LOGICAL, dpi);
+    let bottom_pad = scale_px(BOTTOM_PAD_LOGICAL, dpi);
+    let body_h: i32 = entries
+        .iter()
+        .map(|e| match e {
+            MenuEntry::Heading(_) => heading_h,
+            MenuEntry::Item { .. } => item_h,
+            MenuEntry::Note(_) => note_h,
+            MenuEntry::Separator => sep_h,
+        })
+        .sum();
+    header_h + body_h + bottom_pad
+}
+
+fn parse_chunks(entries: &[MenuEntry]) -> Vec<LayoutChunk> {
+    let mut chunks = Vec::new();
+    let mut i = 0;
+    while i < entries.len() {
+        if let MenuEntry::Heading(ref label) = entries[i] {
+            if let Some(priority) = section_priority(label) {
+                let heading = entries[i].clone();
+                let mut items = Vec::new();
+                let mut overflow = 0usize;
+                i += 1;
+                while i < entries.len() {
+                    match &entries[i] {
+                        MenuEntry::Item { action: MenuAction::OpenSession(_), .. } => {
+                            items.push(entries[i].clone());
+                            i += 1;
+                        }
+                        MenuEntry::Item { label, action: MenuAction::OpenHearth, dot: None } => {
+                            if let Some(n) = parse_more_count(label) {
+                                overflow += n;
+                                i += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                chunks.push(LayoutChunk::Section { priority, heading, items, overflow });
+                continue;
+            }
+        }
+        chunks.push(LayoutChunk::Other(entries[i].clone()));
+        i += 1;
+    }
+    chunks
+}
+
+fn materialize_chunks(chunks: &[LayoutChunk]) -> Vec<MenuEntry> {
+    let mut collapsed_overflow = 0usize;
+    let mut last_nonempty_section: Option<usize> = None;
+    let mut last_any_section: Option<usize> = None;
+    for (idx, chunk) in chunks.iter().enumerate() {
+        if let LayoutChunk::Section { items, overflow, .. } = chunk {
+            last_any_section = Some(idx);
+            if items.is_empty() {
+                collapsed_overflow += *overflow;
+            } else {
+                last_nonempty_section = Some(idx);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        match chunk {
+            LayoutChunk::Other(entry) => out.push(entry.clone()),
+            LayoutChunk::Section { heading, items, overflow, .. } => {
+                if items.is_empty() {
+                    if last_nonempty_section.is_none()
+                        && last_any_section == Some(idx)
+                        && collapsed_overflow > 0
+                    {
+                        out.push(overflow_entry(collapsed_overflow));
+                    }
+                    continue;
+                }
+                out.push(heading.clone());
+                out.extend(items.iter().cloned());
+                let extra = if last_nonempty_section == Some(idx) { collapsed_overflow } else { 0 };
+                let total_overflow = *overflow + extra;
+                if total_overflow > 0 {
+                    out.push(overflow_entry(total_overflow));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn clamp_entries_to_height(entries: &[MenuEntry], dpi: u32, max_height: i32) -> Vec<MenuEntry> {
+    let mut chunks = parse_chunks(entries);
+    loop {
+        let candidate = materialize_chunks(&chunks);
+        if entries_height(&candidate, dpi) <= max_height {
+            return candidate;
+        }
+        // Trim lowest-priority section first (`Idle`, then `Running`, then `NeedsYou`),
+        // keeping at least 1 row in `NeedsYou` if present.
+        let victim = chunks
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, c)| match c {
+                LayoutChunk::Section { priority, items, .. } => {
+                    let min_keep = if *priority == SectionPriority::NeedsYou { 1 } else { 0 };
+                    (items.len() > min_keep).then_some((*priority, idx))
+                }
+                LayoutChunk::Other(_) => None,
+            })
+            .min_by_key(|&(priority, idx)| (priority, std::cmp::Reverse(idx)))
+            .map(|(_, idx)| idx);
+
+        let Some(idx) = victim else {
+            return candidate;
+        };
+        if let LayoutChunk::Section { items, overflow, .. } = &mut chunks[idx] {
+            if items.pop().is_some() {
+                *overflow += 1;
+            }
+        }
+    }
+}
+
 impl PopupLayout {
     /// Computes the full DPI-scaled layout for `entries` at the default 360px logical width.
     pub fn build(entries: &[MenuEntry], dpi: u32) -> PopupLayout {
-        Self::build_clamped(entries, dpi, i32::MAX)
+        Self::build_clamped_in_work_area(entries, dpi, i32::MAX, i32::MAX)
     }
 
     /// Computes the full DPI-scaled layout, clamping width smoothly to `max_width` if a monitor is narrow.
     pub fn build_clamped(entries: &[MenuEntry], dpi: u32, max_width: i32) -> PopupLayout {
+        Self::build_clamped_in_work_area(entries, dpi, max_width, i32::MAX)
+    }
+
+    /// Computes the DPI-scaled layout clamped to `(max_width, max_height)` (in physical pixels at `dpi`).
+    ///
+    /// When height exceeds `max_height`, excess session rows are trimmed lowest-priority first
+    /// (`IDLE`, then `RUNNING`, then `NEEDS YOU`, keeping at least 1 row in `NEEDS YOU` if present)
+    /// and folded into a `"+N more in Hearth"` overflow row (`MenuAction::OpenHearth`). Header,
+    /// quota/Anvil notes, and bottom actions are never dropped.
+    pub fn build_clamped_in_work_area(
+        entries: &[MenuEntry],
+        dpi: u32,
+        max_width: i32,
+        max_height: i32,
+    ) -> PopupLayout {
         let desired_w = scale_px(POPUP_WIDTH_LOGICAL, dpi);
         let min_w = scale_px(MIN_POPUP_WIDTH_LOGICAL, dpi).min(max_width.max(1));
         let width = desired_w.min(max_width).max(min_w);
@@ -283,11 +504,20 @@ impl PopupLayout {
         let sep_h = scale_px(SEPARATOR_HEIGHT_LOGICAL, dpi);
         let bottom_pad = scale_px(BOTTOM_PAD_LOGICAL, dpi);
 
+        // Derive the header badge from the full untrimmed entries so counts stay accurate.
         let (status_text, status_color) = header_status(entries);
 
-        let mut rows = Vec::with_capacity(entries.len());
+        let clamped_owned;
+        let effective_entries = if max_height < i32::MAX && entries_height(entries, dpi) > max_height {
+            clamped_owned = clamp_entries_to_height(entries, dpi, max_height);
+            clamped_owned.as_slice()
+        } else {
+            entries
+        };
+
+        let mut rows = Vec::with_capacity(effective_entries.len());
         let mut y = header_height;
-        for entry in entries {
+        for entry in effective_entries {
             match entry {
                 MenuEntry::Heading(label) => {
                     rows.push(PopupRow {
@@ -505,10 +735,185 @@ mod tests {
     fn parse_quota_percent_handles_single_and_multi_buckets() {
         assert_eq!(parse_quota_percent("AGY quota: Wk 25%"), Some(25));
         assert_eq!(parse_quota_percent("CLAUDE quota: 5h 40% (2h) · Wk 70%"), Some(40));
-        assert_eq!(parse_quota_percent("CLAUDE quota: 5h 85% (2h) · Wk 12%"), Some(12));
+        // Desktop parity: 5h is primary unless weekly is critically exhausted (<= 1%).
+        assert_eq!(parse_quota_percent("CLAUDE quota: 5h 85% (2h) · Wk 12%"), Some(85));
+        assert_eq!(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 29%"), Some(95));
+        assert_eq!(quota_bar_rgb(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 29%").unwrap()), palette::QUOTA_GREEN);
+        assert_eq!(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 0%"), Some(0));
+        assert_eq!(quota_bar_rgb(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 0%").unwrap()), palette::QUOTA_RED);
+        assert_eq!(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 1%"), Some(1));
+        assert_eq!(quota_bar_rgb(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 1%").unwrap()), palette::QUOTA_RED);
+        assert_eq!(parse_quota_percent("CLAUDE quota: ~5h 5% (13m) · ~wk 48%"), Some(5));
+        assert_eq!(quota_bar_rgb(parse_quota_percent("CLAUDE quota: ~5h 5% (13m) · ~wk 48%").unwrap()), palette::QUOTA_RED);
         assert_eq!(parse_quota_percent("Anvil: idle"), None);
         assert_eq!(parse_quota_percent("2 unread mail"), None);
         assert_eq!(parse_quota_percent("Usage: 140%"), Some(100));
+    }
+
+    #[test]
+    fn build_clamped_in_work_area_trims_sessions_lowest_priority_first_and_preserves_actions() {
+        let mut entries = Vec::new();
+        entries.push(MenuEntry::Heading("Needs you (8)".into()));
+        for i in 0..8 {
+            entries.push(MenuEntry::Item {
+                label: format!("[CLAUDE] hearth · needs {i}"),
+                action: MenuAction::OpenSession(format!("n{i}")),
+                dot: Some(Dot::Ember),
+            });
+        }
+        entries.push(MenuEntry::Heading("Running (8)".into()));
+        for i in 0..8 {
+            entries.push(MenuEntry::Item {
+                label: format!("[AGY] hearth · running {i}"),
+                action: MenuAction::OpenSession(format!("r{i}")),
+                dot: Some(Dot::Green),
+            });
+        }
+        entries.push(MenuEntry::Heading("Idle (6)".into()));
+        for i in 0..6 {
+            entries.push(MenuEntry::Item {
+                label: format!("[AGY] hearth · idle {i}"),
+                action: MenuAction::OpenSession(format!("i{i}")),
+                dot: Some(Dot::Steel),
+            });
+        }
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::Note("AGY quota: 5h 95% (now) · Wk 29%".into()));
+        entries.push(MenuEntry::Note("Anvil: 2 running".into()));
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::Item {
+            label: "Open Hearth".into(),
+            action: MenuAction::OpenHearth,
+            dot: None,
+        });
+        entries.push(MenuEntry::Item {
+            label: "New Session...".into(),
+            action: MenuAction::NewSession,
+            dot: None,
+        });
+        entries.push(MenuEntry::Item {
+            label: "Start with Windows".into(),
+            action: MenuAction::ToggleStartup,
+            dot: None,
+        });
+        entries.push(MenuEntry::Item {
+            label: "Quit tray".into(),
+            action: MenuAction::Quit,
+            dot: None,
+        });
+
+        let max_h = 420;
+        let layout = PopupLayout::build_clamped_in_work_area(&entries, 96, 360, max_h);
+        assert!(layout.height <= max_h, "height {} exceeded max {}", layout.height, max_h);
+        assert_eq!(layout.status_text, "8 needs you");
+
+        // All bottom actions and status notes are preserved.
+        let texts: Vec<&str> = layout.rows.iter().map(|r| r.text.as_str()).collect();
+        assert!(texts.contains(&"Open Hearth"));
+        assert!(texts.contains(&"New Session..."));
+        assert!(texts.contains(&"Start with Windows"));
+        assert!(texts.contains(&"Quit tray"));
+        assert!(texts.contains(&"AGY quota: 5h 95% (now) · Wk 29%"));
+        assert!(texts.contains(&"Anvil: 2 running"));
+
+        // Needs-you rows remain present (lowest-priority Idle/Running trimmed first).
+        let visible_sessions = layout
+            .rows
+            .iter()
+            .filter(|r| matches!(r.action, Some(MenuAction::OpenSession(_))))
+            .count();
+        let needs_visible = layout
+            .rows
+            .iter()
+            .filter(|r| r.dot == Some(Dot::Ember))
+            .count();
+        let running_visible = layout
+            .rows
+            .iter()
+            .filter(|r| r.dot == Some(Dot::Green))
+            .count();
+        let idle_visible = layout
+            .rows
+            .iter()
+            .filter(|r| r.dot == Some(Dot::Steel))
+            .count();
+        assert!(needs_visible >= 1, "at least one NEEDS YOU row must remain");
+        assert_eq!(idle_visible, 0, "IDLE should be trimmed first");
+        assert_eq!(running_visible, 0, "RUNNING should be trimmed before NEEDS YOU");
+
+        let more_total: usize = layout
+            .rows
+            .iter()
+            .filter(|r| r.action == Some(MenuAction::OpenHearth))
+            .filter_map(|r| parse_more_count(&r.text))
+            .sum();
+        assert!(more_total > 0, "trimmed sessions must fold into +N more in Hearth");
+        assert_eq!(visible_sessions + more_total, 22, "visible + overflow must equal all 22 sessions");
+    }
+
+    #[test]
+    fn build_clamped_in_work_area_folds_existing_overflow_counts() {
+        let entries = vec![
+            MenuEntry::Heading("Needs you (2)".into()),
+            MenuEntry::Item {
+                label: "hearth · n0".into(),
+                action: MenuAction::OpenSession("n0".into()),
+                dot: Some(Dot::Ember),
+            },
+            MenuEntry::Item {
+                label: "hearth · n1".into(),
+                action: MenuAction::OpenSession("n1".into()),
+                dot: Some(Dot::Ember),
+            },
+            MenuEntry::Heading("Idle (7)".into()),
+            MenuEntry::Item {
+                label: "hearth · i0".into(),
+                action: MenuAction::OpenSession("i0".into()),
+                dot: Some(Dot::Steel),
+            },
+            MenuEntry::Item {
+                label: "hearth · i1".into(),
+                action: MenuAction::OpenSession("i1".into()),
+                dot: Some(Dot::Steel),
+            },
+            MenuEntry::Item {
+                label: "+5 more in Hearth".into(),
+                action: MenuAction::OpenHearth,
+                dot: None,
+            },
+            MenuEntry::Separator,
+            MenuEntry::Note("Anvil: idle".into()),
+            MenuEntry::Separator,
+            MenuEntry::Item { label: "Open Hearth".into(), action: MenuAction::OpenHearth, dot: None },
+            MenuEntry::Item { label: "Quit tray".into(), action: MenuAction::Quit, dot: None },
+        ];
+        // Full height: 34 + 24 + 60 + 24 + 90 + 9 + 22 + 9 + 60 + 8 = 340.
+        // Force trimming inside Idle while preserving both Needs you rows and both actions.
+        let layout = PopupLayout::build_clamped_in_work_area(&entries, 96, 360, 290);
+        assert!(layout.height <= 290, "height {} exceeded 290", layout.height);
+        let visible_sessions = layout
+            .rows
+            .iter()
+            .filter(|r| matches!(r.action, Some(MenuAction::OpenSession(_))))
+            .count();
+        let more_total: usize = layout
+            .rows
+            .iter()
+            .filter(|r| r.action == Some(MenuAction::OpenHearth))
+            .filter_map(|r| parse_more_count(&r.text))
+            .sum();
+        assert_eq!(visible_sessions + more_total, 9);
+        assert!(layout.rows.iter().any(|r| r.text == "Open Hearth"));
+        assert!(layout.rows.iter().any(|r| r.text == "Quit tray"));
+    }
+
+    #[test]
+    fn build_clamped_in_work_area_scales_with_hi_dpi_and_preserves_unclamped_layout() {
+        let entries = sample_entries();
+        let full_144 = PopupLayout::build(&entries, 144);
+        // When max_height is generous, layout is completely unchanged.
+        let same = PopupLayout::build_clamped_in_work_area(&entries, 144, 1920, 2000);
+        assert_eq!(same, full_144);
     }
 
     #[test]

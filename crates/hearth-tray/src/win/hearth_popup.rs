@@ -366,10 +366,21 @@ struct PopupInner {
     layout: PopupLayout,
     fonts: Fonts,
     max_w: i32,
+    max_h: i32,
+    anchor: Option<(i32, i32)>,
+    work: Option<WorkRect>,
     hovered: Option<usize>,
     tracking_mouse: bool,
     visible: bool,
     deactivated_at: Option<Instant>,
+}
+
+const WORK_AREA_MARGIN: i32 = 12;
+
+fn work_max_size(work: WorkRect) -> (i32, i32) {
+    let max_w = (work.right - work.left - WORK_AREA_MARGIN).max(1);
+    let max_h = (work.bottom - work.top - WORK_AREA_MARGIN).max(1);
+    (max_w, max_h)
 }
 
 struct PopupState {
@@ -429,6 +440,9 @@ impl HearthPopup {
                 layout,
                 fonts: Fonts::new(dpi),
                 max_w: i32::MAX,
+                max_h: i32::MAX,
+                anchor: None,
+                work: None,
                 hovered: None,
                 tracking_mouse: false,
                 visible: false,
@@ -442,37 +456,59 @@ impl HearthPopup {
         Ok(HearthPopup { hwnd, state })
     }
 
-    /// Updates menu entries; if the popup is currently open, resizes and repaints smoothly.
+    /// Updates menu entries; if the popup is currently open, resizes, re-anchors upward, and repaints smoothly.
     pub fn set_entries(&mut self, entries: &[MenuEntry]) {
-        let (resize_to, is_visible) = {
+        let (reposition, is_visible) = {
             let mut inner = self.state.inner.borrow_mut();
             if inner.entries.as_slice() == entries {
                 return;
             }
+            let prev_size = (inner.layout.width, inner.layout.height);
             inner.entries = entries.to_vec();
             let dpi = inner.fonts.dpi;
-            let max_w = inner.max_w;
-            inner.layout = PopupLayout::build_clamped(&inner.entries, dpi, max_w);
+            let (max_w, max_h) = (inner.max_w, inner.max_h);
+            inner.layout = PopupLayout::build_clamped_in_work_area(&inner.entries, dpi, max_w, max_h);
             // Keep hovered index valid if rows shrank.
             if let Some(h) = inner.hovered {
                 if !inner.layout.rows.get(h).is_some_and(|r| r.clickable) {
                     inner.hovered = None;
                 }
             }
-            ((inner.layout.width, inner.layout.height), inner.visible)
+            let next_size = (inner.layout.width, inner.layout.height);
+            let pos = if next_size != prev_size {
+                match (inner.anchor, inner.work) {
+                    (Some((ax, ay)), Some(work)) => {
+                        let (px, py) = popup_layout::place_popup(ax, ay, next_size.0, next_size.1, work);
+                        Some((Some((px, py)), next_size.0, next_size.1))
+                    }
+                    _ => Some((None, next_size.0, next_size.1)),
+                }
+            } else {
+                None
+            };
+            (pos, inner.visible)
         };
         if is_visible {
-            // SAFETY: valid owned window; preserves position and focus while resizing.
+            // SAFETY: valid owned window; re-anchors upward when size changes so rows never clip below the taskbar.
             unsafe {
-                SetWindowPos(
-                    self.hwnd,
-                    null_mut(),
-                    0,
-                    0,
-                    resize_to.0,
-                    resize_to.1,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+                if let Some((coords, w, h)) = reposition {
+                    match coords {
+                        Some((px, py)) => {
+                            SetWindowPos(self.hwnd, null_mut(), px, py, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
+                        None => {
+                            SetWindowPos(
+                                self.hwnd,
+                                null_mut(),
+                                0,
+                                0,
+                                w,
+                                h,
+                                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                }
                 InvalidateRect(self.hwnd, null(), 0);
                 UpdateWindow(self.hwnd);
             }
@@ -500,14 +536,17 @@ impl HearthPopup {
     pub fn show_at(&mut self, anchor_x: i32, anchor_y: i32) {
         let work = monitor_work_rect(anchor_x, anchor_y);
         let dpi = query_dpi(self.hwnd);
-        let max_w = (work.right - work.left - 12).max(1);
+        let (max_w, max_h) = work_max_size(work);
         let (px, py, w, h) = {
             let mut inner = self.state.inner.borrow_mut();
             if inner.fonts.dpi != dpi {
                 inner.fonts = Fonts::new(dpi);
             }
             inner.max_w = max_w;
-            inner.layout = PopupLayout::build_clamped(&inner.entries, dpi, max_w);
+            inner.max_h = max_h;
+            inner.anchor = Some((anchor_x, anchor_y));
+            inner.work = Some(work);
+            inner.layout = PopupLayout::build_clamped_in_work_area(&inner.entries, dpi, max_w, max_h);
             let (w, h) = (inner.layout.width, inner.layout.height);
             let (px, py) = popup_layout::place_popup(anchor_x, anchor_y, w, h, work);
             inner.hovered = None;
@@ -822,19 +861,59 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xFFFF) as u32;
             if new_dpi > 0 {
-                let (w, h, visible) = {
-                    let mut inner = state.inner.borrow_mut();
-                    inner.fonts = Fonts::new(new_dpi);
-                    let max_w = inner.max_w;
-                    inner.layout = PopupLayout::build_clamped(&inner.entries, new_dpi, max_w);
-                    (inner.layout.width, inner.layout.height, inner.visible)
+                // Use the suggested rectangle's monitor when Win32 supplies one so cross-monitor DPI
+                // transitions clamp to the destination monitor's work area.
+                let suggested_center = if lparam != 0 {
+                    // SAFETY: Windows passes a valid `*const Rect` in `lparam` for `WM_DPICHANGED`.
+                    let suggested = unsafe { &*(lparam as *const Rect) };
+                    Some((
+                        (suggested.left + suggested.right) / 2,
+                        (suggested.top + suggested.bottom) / 2,
+                    ))
+                } else {
+                    None
                 };
-                // SAFETY: valid owned window handle; resize/repaint on DPI change.
+                let (coords, w, h, visible) = {
+                    let mut inner = state.inner.borrow_mut();
+                    let work = match (suggested_center, inner.anchor, inner.work) {
+                        (Some((cx, cy)), _, _) => monitor_work_rect(cx, cy),
+                        (None, Some((ax, ay)), _) => monitor_work_rect(ax, ay),
+                        (None, None, Some(w)) => w,
+                        (None, None, None) => WorkRect { left: 0, top: 0, right: 1920, bottom: 1040 },
+                    };
+                    let (max_w, max_h) = work_max_size(work);
+                    inner.fonts = Fonts::new(new_dpi);
+                    inner.max_w = max_w;
+                    inner.max_h = max_h;
+                    inner.work = Some(work);
+                    inner.layout =
+                        PopupLayout::build_clamped_in_work_area(&inner.entries, new_dpi, max_w, max_h);
+                    if let Some(hov) = inner.hovered {
+                        if !inner.layout.rows.get(hov).is_some_and(|r| r.clickable) {
+                            inner.hovered = None;
+                        }
+                    }
+                    let (w, h) = (inner.layout.width, inner.layout.height);
+                    let pos = inner
+                        .anchor
+                        .or(suggested_center)
+                        .map(|(ax, ay)| popup_layout::place_popup(ax, ay, w, h, work));
+                    (pos, w, h, inner.visible)
+                };
+                // SAFETY: valid owned window handle; re-anchor and repaint cleanly for the new DPI and work area.
                 unsafe {
                     if visible {
-                        SetWindowPos(hwnd, null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        match coords {
+                            Some((px, py)) => {
+                                SetWindowPos(hwnd, null_mut(), px, py, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                            }
+                            None => {
+                                SetWindowPos(hwnd, null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                            }
+                        }
                     }
                     InvalidateRect(hwnd, null(), 0);
+                    UpdateWindow(hwnd);
                 }
             }
             0
