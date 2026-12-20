@@ -5,7 +5,10 @@ use chrono::{DateTime, Local, Utc};
 use clap::{Subcommand, ValueEnum};
 use hearth_core::mailbox::{address_book, AgentEntry, AutoSwitch, AutoTurn, DeliveryLimits, TurnOutcome};
 use hearth_core::serve::AnvilSettings;
-use hearth_core::{fmt_duration, fmt_tokens, load_fast_snapshot, HearthDb, HearthPaths, LiveStatus};
+use hearth_core::mailbox::{SessionProbe, SystemSessionProbe};
+use hearth_core::session_guard::{agy_conversations_dir, agy_process_may_hold};
+use hearth_core::{fmt_duration, fmt_tokens, load_fast_snapshot, HearthDb, HearthPaths, LiveStatus, Provider};
+use std::collections::HashSet;
 use std::io::Write;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -110,10 +113,31 @@ pub fn cmd_agents(paths: &HearthPaths, json: bool, out: &mut impl Write) -> Resu
         let text = serde_json::to_string_pretty(&book).map_err(|e| e.to_string())?;
         return writeln!(out, "{text}").map_err(|e| e.to_string());
     }
-    write!(out, "{}", format_agents(&book, now)).map_err(|e| e.to_string())
+    let open = agy_open_ids(paths, &book);
+    write!(out, "{}", format_agents(&book, &open, now)).map_err(|e| e.to_string())
 }
 
-pub fn format_agents(book: &[AgentEntry], now: DateTime<Utc>) -> String {
+/// The agy sessions agy itself has open. agy keeps no live registry like Claude's, so the same sign the resume guard
+/// trusts is used: the conversation's write-ahead log exists and an agy process may hold it. Process command lines
+/// are read once, and only when some log exists.
+fn agy_open_ids(paths: &HearthPaths, book: &[AgentEntry]) -> HashSet<String> {
+    let dir = agy_conversations_dir(paths);
+    let mut lines: Option<Vec<String>> = None;
+    let mut open = HashSet::new();
+    for e in book.iter().filter(|e| e.live.is_none() && e.provider == Provider::Google) {
+        if dir.join(format!("{}.db-wal", e.id)).is_file()
+            && agy_process_may_hold(&e.id, lines.get_or_insert_with(|| SystemSessionProbe.command_lines()))
+        {
+            open.insert(e.id.clone());
+        }
+    }
+    open
+}
+
+/// One line per session. STATE: busy or idle from Claude's live registry; `open` when agy has the session open (agy
+/// says no more than that); `closed` when the provider's own sign says no process holds it; `—` for providers that
+/// give no such sign.
+pub fn format_agents(book: &[AgentEntry], open: &HashSet<String>, now: DateTime<Utc>) -> String {
     if book.is_empty() {
         return "No live sessions (active in the last day). `hearth serve` keeps the list fresh.\n".into();
     }
@@ -121,11 +145,7 @@ pub fn format_agents(book: &[AgentEntry], now: DateTime<Utc>) -> String {
     out.push_str(&format!("{}\n", "-".repeat(100)));
     for e in book {
         let last = e.updated_at.map_or("—".to_string(), |t| fmt_duration((now - t).num_seconds().max(0) as f64));
-        let state = match e.live {
-            Some(LiveStatus::Busy) => "busy",
-            Some(LiveStatus::Idle) => "idle",
-            None => "closed",
-        };
+        let state = state_label(e, open);
         out.push_str(&format!(
             "{:<28} {:<7} {:<6} {:<38} {:>6}  {}\n",
             e.name,
@@ -136,10 +156,23 @@ pub fn format_agents(book: &[AgentEntry], now: DateTime<Utc>) -> String {
             e.title.chars().take(40).collect::<String>(),
         ));
     }
-    if book.iter().any(|e| e.live.is_none()) {
+    if book.iter().any(|e| state_label(e, open) == "closed") {
         out.push_str("closed: no running process (stopped, or archived in its app); mail waits until it runs again\n");
     }
+    if book.iter().any(|e| state_label(e, open) == "open") {
+        out.push_str("open: agy has it open (agy does not say whether it is busy or idle)\n");
+    }
     out
+}
+
+fn state_label(e: &AgentEntry, open: &HashSet<String>) -> &'static str {
+    match e.live {
+        Some(LiveStatus::Busy) => "busy",
+        Some(LiveStatus::Idle) => "idle",
+        None if open.contains(&e.id) => "open",
+        None if matches!(e.provider, Provider::Anthropic | Provider::Google) => "closed",
+        None => "—",
+    }
 }
 
 #[cfg(test)]
@@ -238,12 +271,52 @@ mod tests {
             updated_at: Some(t0() - Duration::minutes(3)),
             live: Some(LiveStatus::Busy),
         }];
-        let text = format_agents(&book, t0());
+        let none = HashSet::new();
+        let text = format_agents(&book, &none, t0());
         assert!(text.contains("hearth-neon") && text.contains("agy") && text.contains("aaaa1111-x"), "{text}");
         assert!(text.contains("busy") && !text.contains("closed"), "{text}");
         let closed = [AgentEntry { live: None, ..book[0].clone() }];
-        let text = format_agents(&closed, t0());
+        let text = format_agents(&closed, &none, t0());
         assert!(text.contains(" closed ") && text.contains("mail waits until it runs again"), "{text}");
-        assert!(format_agents(&[], t0()).starts_with("No live sessions"));
+        assert!(format_agents(&[], &none, t0()).starts_with("No live sessions"));
+    }
+
+    #[test]
+    fn an_agy_session_agy_has_open_reads_open_not_closed() {
+        // agy keeps no busy/idle registry: a session it has open (Cosmin working in it, even over remote control)
+        // must not read as closed.
+        let agy = AgentEntry {
+            name: "hearth-neon".into(),
+            id: "a3ea2d32-4f48-41c9-84d4-047ef816f03d".into(),
+            provider: Provider::Google,
+            repo: "hearth".into(),
+            title: "Neon".into(),
+            updated_at: Some(t0()),
+            live: None,
+        };
+        let open: HashSet<String> = [agy.id.clone()].into();
+        let text = format_agents(std::slice::from_ref(&agy), &open, t0());
+        assert!(text.contains(" open ") && !text.contains(" closed ") && text.contains("open: agy has it open"), "{text}");
+        // A provider with no sign of its own says nothing rather than "closed".
+        let oc = AgentEntry { provider: Provider::OpenCode, id: "oc-1".into(), ..agy.clone() };
+        let text = format_agents(std::slice::from_ref(&oc), &HashSet::new(), t0());
+        assert!(!text.contains("closed") && text.contains(" — "), "{text}");
+    }
+
+    #[test]
+    fn agy_open_ids_needs_the_conversation_log() {
+        let dir = TempDir::new().unwrap();
+        let paths = temp_paths(&dir);
+        let e = AgentEntry {
+            name: "n".into(),
+            id: "a3ea2d32-4f48-41c9-84d4-047ef816f03d".into(),
+            provider: Provider::Google,
+            repo: "hearth".into(),
+            title: "t".into(),
+            updated_at: Some(t0()),
+            live: None,
+        };
+        // No write-ahead log: not open, and no process scan needed to say so.
+        assert!(agy_open_ids(&paths, std::slice::from_ref(&e)).is_empty());
     }
 }
