@@ -5,6 +5,7 @@
 //!   `inspector`, `composer`, `fleet`, `claims`, `gallery`, `charts`, `settings`
 //! - Async Workers: `history`, `media`
 
+mod artifact_preview;
 mod build_aux;
 mod build_focus;
 mod build_lightbox;
@@ -16,6 +17,8 @@ mod charts;
 mod chrome;
 mod claims;
 mod composer;
+mod context_menus;
+mod context_menus_actions;
 mod fleet;
 mod focus_feed;
 mod gallery;
@@ -33,6 +36,8 @@ mod team_icons;
 mod team_inspector;
 mod team_tree;
 #[cfg(test)]
+mod tests_context_menus;
+#[cfg(test)]
 mod tests_fixtures;
 #[cfg(test)]
 mod tests_interactions;
@@ -41,19 +46,36 @@ mod tests_render;
 #[cfg(test)]
 mod tests_team;
 
+pub use artifact_preview::{
+    build_artifact_preview_modal, handle_artifact_preview_click, refresh_artifact_preview_modal,
+    ArtifactPreviewIds, ArtifactPreviewState, PreviewAction,
+};
 #[allow(unused_imports)]
 pub use charts::format_quota_compact;
 pub use composer::format_prompt_with_attachments;
+pub use context_menus::{
+    handoff_provider_for_action, ContextMenuState, ContextMenuTarget, MenuEventOutcome,
+};
+#[cfg(test)]
+pub use context_menus::{build_entries, calm_charcoal_style};
+pub use context_menus_actions::{
+    apply_text_field_action, collapse_all_repos, expand_all_repos, format_usage_csv,
+    format_usage_summary_md, set_all_aux_sections,
+};
+#[cfg(test)]
+pub use context_menus_actions::{
+    extract_first_code_block, extract_tool_command, is_destructive_action,
+};
 #[allow(unused_imports)]
 pub use gallery::{canonical_gallery_stem, deduplicate_gallery};
 pub use ids::{
-    ChartData, Ids, LightboxData, ProviderFilter, ProviderUsageRow, QueuedMessage, RelayUiState,
-    SessionHistoryState, SidebarGrouping, ViewMode,
+    AuxSection, ChartData, Ids, LightboxData, ProviderFilter, ProviderUsageRow, QueuedMessage,
+    RelayUiState, SessionHistoryState, SidebarGrouping, ViewMode,
 };
 #[allow(unused_imports)]
 pub use sidebar::is_other_repo;
 
-use ids::{AuxSection, AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
+use ids::{AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
 use charts::{
     draw_colored_bar_chart, draw_mini_quota_bar, draw_provider_breakdown, draw_quota_gauges,
     draw_token_stacked_bar, selected_session_signature, snapshot_signature,
@@ -212,6 +234,7 @@ fn build_with_config_inner(
         f,
         &lightbox,
     );
+    let artifact_preview_ids = build_artifact_preview_modal(&mut ui, root, &p, &f);
 
     let mut ids = Ids {
         bar: TitleBar { height: 36.0, min: shell.min, max: shell.max, close: shell.close },
@@ -388,6 +411,8 @@ fn build_with_config_inner(
         aux_sections: aux.sections,
         aux_team_body: aux.team_body,
         team_clicks: Vec::new(),
+        context_targets: HashMap::new(),
+        artifact_preview: artifact_preview_ids,
         col_google: views.col_google,
         col_google_count: views.col_google_count,
         list_google: views.list_google,
@@ -550,9 +575,85 @@ fn build_with_config_inner(
         selected_sig: 0,
         threads_sig: 0,
         last_feed_w: 0.0,
+        selected_session_ids: HashSet::new(),
+        selected_gallery_paths: HashSet::new(),
+        artifact_preview: ArtifactPreviewState::default(),
     };
+
+    // Register static context-menu targets for text fields, inspector headers, and usage cards.
+    let sec_targets: Vec<(Id, String)> = ids
+        .aux_sections
+        .iter()
+        .map(|s| (s.header, s.kind.title().to_string()))
+        .collect();
+    for (header_id, section) in sec_targets {
+        ids.set_context_target(header_id, ContextMenuTarget::InspectorSection { section });
+    }
+    ids.set_context_target(
+        ids.composer,
+        ContextMenuTarget::TextField {
+            node_id: ids.composer,
+            is_composer: true,
+        },
+    );
+    for field_id in [
+        ids.search_input,
+        ids.aux_title_field,
+        ids.aux_notes_field,
+        ids.claim_repo_field,
+        ids.claim_area_field,
+        ids.claim_purpose_field,
+        ids.lock_repo_field,
+        ids.lock_cmd_field,
+    ] {
+        ids.set_context_target(
+            field_id,
+            ContextMenuTarget::TextField {
+                node_id: field_id,
+                is_composer: false,
+            },
+        );
+    }
+    for canvas_id in [
+        ids.chart_tokens_by_repo,
+        ids.chart_sessions_by_provider,
+        ids.quota_gauges_canvas,
+    ] {
+        let target = ContextMenuTarget::UsageCard {
+            summary_md: String::new(),
+        };
+        ids.set_context_target(canvas_id, target.clone());
+        if let Some(card_id) = ui.nodes[canvas_id].parent {
+            ids.set_context_target(card_id, target);
+        }
+    }
 
     state.populate_settings_form(&mut ui, &ids);
     state.sync_all(&mut ui, &mut ids);
     (ui, ids, state)
+}
+
+impl RelayUiState {
+    /// Opens the Calm Charcoal in-app Artifact Preview modal for a local document/code/HTML file.
+    pub fn open_artifact_preview(&mut self, ui: &mut Ui, ids: &Ids, path: &Path) {
+        if self.lightbox_open {
+            self.close_lightbox(ui, ids);
+        }
+        self.artifact_preview.open_path(path);
+        ui.set_visible(ids.workspace_body, false);
+        let f = fonts();
+        refresh_artifact_preview_modal(ui, &ids.artifact_preview, &self.artifact_preview, &self.palette, &f);
+    }
+
+    /// Closes the in-app Artifact Preview modal and restores the workspace body.
+    pub fn close_artifact_preview(&mut self, ui: &mut Ui, ids: &Ids) {
+        if !self.artifact_preview.open {
+            return;
+        }
+        self.artifact_preview.close();
+        let f = fonts();
+        refresh_artifact_preview_modal(ui, &ids.artifact_preview, &self.artifact_preview, &self.palette, &f);
+        ui.set_visible(ids.workspace_body, true);
+        ui.damage_all();
+    }
 }

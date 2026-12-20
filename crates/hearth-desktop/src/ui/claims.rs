@@ -32,6 +32,7 @@ impl RelayUiState {
         }
 
         ui.clear(ids.claims_list);
+        ids.prune_context_targets(ui);
         ids.claim_release_buttons.clear();
 
         let filtered_claims: Vec<_> = self
@@ -114,6 +115,14 @@ impl RelayUiState {
                         .border(1.0, p.red.alpha(110)),
                 );
                 ids.claim_release_buttons.push((rel, c.id.clone()));
+                ids.set_context_target(
+                    row,
+                    ContextMenuTarget::ClaimRow {
+                        claim_id: c.id.clone(),
+                        area: c.area.clone(),
+                        repo: c.repo.clone(),
+                    },
+                );
             }
         }
 

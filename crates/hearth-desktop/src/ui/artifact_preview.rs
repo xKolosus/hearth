@@ -1,0 +1,838 @@
+//! Standalone Calm Charcoal in-app Artifact Preview modal widget.
+//!
+//! Safely previews local text, Markdown, JSON, code, and HTML artifact files (capped at 128 KB,
+//! rejecting sensitive/excluded and UNC/remote paths). Ready to mount as a sibling of
+//! `workspace_body` alongside the image lightbox in `ui/mod.rs`.
+
+use crate::format::is_safe_local_path;
+use crate::theme::{btn, ghost_btn, Fonts, Palette, RADII};
+use hearth_core::{bundle_html_str, fmt_bytes, is_excluded_artifact_path, ArtifactKind};
+use hyperpane::canvas::Color;
+use hyperpane::widgets::{Align, Ellipsis, Id, Label, Len, Paragraph, Style, Ui};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+/// Maximum bytes read from disk for an in-app preview (128 KB).
+pub const MAX_PREVIEW_BYTES: usize = 128 * 1024;
+/// Maximum lines of raw HTML source shown below the sandbox-status summary.
+const MAX_HTML_SNIPPET_LINES: usize = 160;
+/// Conservative inner wrap width used to precompute exact paragraph heights cleanly.
+const PREVIEW_WRAP_WIDTH: f32 = 860.0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewLine {
+    Heading { level: u8, text: String },
+    Bullet(String),
+    Code(String),
+    Prose(String),
+    Blank,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ArtifactPreviewState {
+    pub open: bool,
+    pub path: Option<PathBuf>,
+    pub title: String,
+    pub kind_badge: &'static str,
+    pub content_lines: Vec<PreviewLine>,
+    pub truncated: bool,
+    pub is_html: bool,
+    pub size_bytes: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewAction {
+    Close,
+    CopyContent,
+    CopyPath,
+    OpenExternal,
+    RevealInExplorer,
+    AttachToComposer,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ArtifactPreviewIds {
+    pub overlay: Id,
+    pub title: Id,
+    pub badge: Id,
+    pub meta: Id,
+    pub body_scroll: Id,
+    pub btn_copy: Id,
+    pub btn_copy_path: Id,
+    pub btn_open_ext: Id,
+    pub btn_reveal: Id,
+    pub btn_attach: Id,
+    pub btn_close: Id,
+}
+
+impl ArtifactPreviewState {
+    /// Safely opens and parses a local artifact for preview (up to 128 KB).
+    /// Sensitive/excluded and UNC/remote paths are refused without reading their contents.
+    pub fn open_path(&mut self, path: &Path) {
+        self.open = true;
+        self.path = Some(path.to_path_buf());
+        self.title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| path.display().to_string());
+        let kind = ArtifactKind::from_path(path);
+        self.kind_badge = kind.map(|k| k.badge()).unwrap_or("FILE");
+        self.is_html = matches!(kind, Some(ArtifactKind::Html));
+        self.content_lines.clear();
+        self.truncated = false;
+        self.size_bytes = 0;
+        self.error = None;
+
+        if !is_safe_local_path(path) || is_excluded_artifact_path(path) {
+            self.error = Some("Refused to preview sensitive, hidden, or remote path.".to_string());
+            return;
+        }
+
+        let meta = match fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) => {
+                self.error = Some(format!("Unable to access file: {e}"));
+                return;
+            }
+        };
+        if !meta.is_file() {
+            self.error = Some("Selected path is not a regular file.".to_string());
+            return;
+        }
+        self.size_bytes = meta.len();
+
+        let mut file = match File::open(path) {
+            Ok(f) => f,
+            Err(e) => {
+                self.error = Some(format!("Unable to open file: {e}"));
+                return;
+            }
+        };
+        let mut buf = Vec::new();
+        if let Err(e) = file
+            .by_ref()
+            .take((MAX_PREVIEW_BYTES as u64) + 1)
+            .read_to_end(&mut buf)
+        {
+            self.error = Some(format!("Unable to read file: {e}"));
+            return;
+        }
+        if buf.len() > MAX_PREVIEW_BYTES {
+            self.truncated = true;
+            buf.truncate(MAX_PREVIEW_BYTES);
+        }
+
+        let text = match std::str::from_utf8(&buf) {
+            Ok(s) => s.to_string(),
+            Err(e) if self.truncated && e.error_len().is_none() => {
+                String::from_utf8_lossy(&buf[..e.valid_up_to()]).into_owned()
+            }
+            Err(_) => String::from_utf8_lossy(&buf).into_owned(),
+        };
+
+        if self.is_html {
+            let base_dir = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            self.content_lines = build_html_preview_lines(&text, base_dir);
+        } else if matches!(kind, Some(ArtifactKind::Markdown)) {
+            self.content_lines = parse_markdown_lines(&text);
+        } else {
+            self.content_lines = text
+                .lines()
+                .map(|line| PreviewLine::Code(line.to_string()))
+                .collect();
+        }
+    }
+
+    /// Closes the modal without destroying the previously loaded path metadata.
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
+    /// Flattens the parsed preview content into plain text for clipboard copy actions.
+    pub fn plain_text(&self) -> String {
+        let mut out = String::new();
+        for line in &self.content_lines {
+            match line {
+                PreviewLine::Heading { level, text } => {
+                    for _ in 0..(*level).clamp(1, 3) {
+                        out.push('#');
+                    }
+                    out.push(' ');
+                    out.push_str(text);
+                }
+                PreviewLine::Bullet(text) => {
+                    out.push_str("- ");
+                    out.push_str(text);
+                }
+                PreviewLine::Code(text) | PreviewLine::Prose(text) => {
+                    out.push_str(text);
+                }
+                PreviewLine::Blank => {}
+            }
+            out.push('\n');
+        }
+        out.trim_end().to_string()
+    }
+}
+
+/// Parses lightweight Markdown into structured `PreviewLine` entries.
+pub fn parse_markdown_lines(input: &str) -> Vec<PreviewLine> {
+    let mut out = Vec::new();
+    let mut in_code = false;
+
+    for raw in input.lines() {
+        let line = raw.trim_end_matches('\r');
+        let trimmed_start = line.trim_start();
+        if trimmed_start.starts_with("```") {
+            in_code = !in_code;
+            out.push(PreviewLine::Blank);
+            continue;
+        }
+        if in_code {
+            out.push(PreviewLine::Code(line.to_string()));
+            continue;
+        }
+        if trimmed_start.is_empty() {
+            out.push(PreviewLine::Blank);
+            continue;
+        }
+        if let Some((level, heading)) = parse_heading(trimmed_start) {
+            out.push(PreviewLine::Heading {
+                level,
+                text: heading.to_string(),
+            });
+            continue;
+        }
+        if let Some(bullet) = parse_bullet(trimmed_start) {
+            out.push(PreviewLine::Bullet(bullet.to_string()));
+            continue;
+        }
+        out.push(PreviewLine::Prose(line.to_string()));
+    }
+
+    out
+}
+
+fn parse_heading(s: &str) -> Option<(u8, &str)> {
+    let hashes = s.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        if let Some(rest) = s[hashes..].strip_prefix(' ') {
+            let text = rest.trim();
+            if !text.is_empty() {
+                return Some((hashes.min(3) as u8, text));
+            }
+        }
+    }
+    None
+}
+
+fn parse_bullet(s: &str) -> Option<&str> {
+    if let Some(rest) = s
+        .strip_prefix("- ")
+        .or_else(|| s.strip_prefix("* "))
+        .or_else(|| s.strip_prefix("+ "))
+    {
+        return Some(rest.trim());
+    }
+    let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 && digits <= 3 {
+        if let Some(rest) = s[digits..].strip_prefix(". ") {
+            return Some(rest.trim());
+        }
+    }
+    None
+}
+
+fn build_html_preview_lines(html: &str, base_dir: &Path) -> Vec<PreviewLine> {
+    let report = bundle_html_str(html, base_dir);
+    let mut lines = Vec::new();
+    lines.push(PreviewLine::Heading {
+        level: 2,
+        text: "HTML Sandbox Status".to_string(),
+    });
+    if report.warnings.is_empty() {
+        lines.push(PreviewLine::Bullet(
+            "Self-contained & sandbox-safe (zero external network fetches detected).".to_string(),
+        ));
+    } else {
+        lines.push(PreviewLine::Bullet(format!(
+            "{} warning(s) detected — review before embedding in strict sandboxes.",
+            report.warnings.len()
+        )));
+    }
+    lines.push(PreviewLine::Bullet(format!(
+        "Local stylesheets resolved: {} · Local scripts resolved: {}",
+        report.inlined_stylesheets, report.inlined_scripts
+    )));
+    for warning in report.warnings.iter().take(6) {
+        lines.push(PreviewLine::Bullet(format!("Warning: {warning}")));
+    }
+    if report.warnings.len() > 6 {
+        lines.push(PreviewLine::Bullet(format!(
+            "+{} more warning(s)",
+            report.warnings.len() - 6
+        )));
+    }
+    lines.push(PreviewLine::Blank);
+    lines.push(PreviewLine::Heading {
+        level: 3,
+        text: "Source Snippet".to_string(),
+    });
+    let mut count = 0usize;
+    for raw in html.lines().take(MAX_HTML_SNIPPET_LINES) {
+        lines.push(PreviewLine::Code(raw.to_string()));
+        count += 1;
+    }
+    let total_lines = html.lines().count();
+    if total_lines > count {
+        lines.push(PreviewLine::Prose(format!(
+            "… {} additional source line(s) omitted from snippet.",
+            total_lines - count
+        )));
+    }
+    lines
+}
+
+/// Builds the hidden Calm Charcoal Artifact Preview modal overlay as a child of `root`.
+pub fn build_artifact_preview_modal(
+    ui: &mut Ui,
+    root: Id,
+    p: &Palette,
+    f: &Fonts,
+) -> ArtifactPreviewIds {
+    let overlay = ui.column(
+        root,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .pad(32.0, 22.0, 32.0, 22.0)
+            .main(Align::Center)
+            .cross(Align::Center)
+            .fill(Color::hex(0x090A0D)),
+    );
+    ui.set_name(overlay, "Artifact preview modal");
+
+    let card = ui.column(
+        overlay,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .radius(RADII.composer)
+            .fill(p.surface)
+            .border(1.0, p.hairline_strong),
+    );
+
+    // Header bar
+    let header = ui.row(
+        card,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(46.0))
+            .pad(16.0, 0.0, 14.0, 0.0)
+            .gap(10.0)
+            .cross(Align::Center)
+            .fill(p.bar),
+    );
+    let badge = ui.text(
+        header,
+        Label::new("FILE", f.sans_semi, 10.0, p.body),
+        Style::new()
+            .pad(7.0, 2.5, 7.0, 2.5)
+            .radius(RADII.badge)
+            .fill(p.surface_alt),
+    );
+    let title = ui.text(
+        header,
+        Label::new("Artifact Preview", f.sans_semi, 14.0, p.ink).ellipsis(Ellipsis::Middle),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let meta = ui.text(
+        header,
+        Label::new("", f.tab, 11.0, p.muted).align(Align::End),
+        Style::new(),
+    );
+    let btn_close = ui.button(
+        header,
+        btn("Close · Esc", f.sans_med, 11.5, p.ink, p.surface_hover),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(11.0, 0.0, 11.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
+    );
+    ui.set_name(btn_close, "Close artifact preview");
+
+    ui.column(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+
+    // Scrollable body
+    let body_scroll = ui.list(
+        card,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Fill(1.0))
+            .pad(22.0, 18.0, 22.0, 18.0)
+            .gap(6.0)
+            .fill(p.bg),
+    );
+    ui.set_name(body_scroll, "Artifact preview body");
+
+    ui.column(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+
+    // Footer action bar
+    let footer = ui.row(
+        card,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(46.0))
+            .pad(14.0, 0.0, 14.0, 0.0)
+            .gap(8.0)
+            .cross(Align::Center)
+            .fill(p.bar),
+    );
+    let btn_copy = ui.button(
+        footer,
+        ghost_btn("Copy Content", f.sans_med, 11.5, p.body, p),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    let btn_copy_path = ui.button(
+        footer,
+        ghost_btn("Copy Path", f.sans_med, 11.5, p.body, p),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    let btn_reveal = ui.button(
+        footer,
+        ghost_btn("Reveal", f.sans_med, 11.5, p.body, p),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    let btn_attach = ui.button(
+        footer,
+        ghost_btn("Attach to Composer", f.sans_med, 11.5, p.body, p),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    ui.row(footer, Style::new().w(Len::Fill(1.0)));
+    let btn_open_ext = ui.button(
+        footer,
+        btn("Open External", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(12.0, 0.0, 12.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.accent),
+    );
+
+    ui.set_visible(overlay, false);
+
+    ArtifactPreviewIds {
+        overlay,
+        title,
+        badge,
+        meta,
+        body_scroll,
+        btn_copy,
+        btn_copy_path,
+        btn_open_ext,
+        btn_reveal,
+        btn_attach,
+        btn_close,
+    }
+}
+
+/// Synchronizes the Artifact Preview modal's visibility, header metadata, CTA state, and body.
+pub fn refresh_artifact_preview_modal(
+    ui: &mut Ui,
+    ids: &ArtifactPreviewIds,
+    state: &ArtifactPreviewState,
+    p: &Palette,
+    f: &Fonts,
+) {
+    ui.set_visible(ids.overlay, state.open);
+    if !state.open {
+        return;
+    }
+
+    let (badge_ink, badge_bg) = badge_colors(state.kind_badge, p);
+    ui.set_text(ids.badge, state.kind_badge);
+    ui.set_color(ids.badge, badge_ink);
+    ui.set_fill(ids.badge, Some(badge_bg));
+    ui.set_text(
+        ids.title,
+        if state.title.is_empty() {
+            "Artifact Preview"
+        } else {
+            &state.title
+        },
+    );
+
+    let meta_text = if state.error.is_some() {
+        "Blocked".to_string()
+    } else if state.truncated {
+        format!("{} · truncated at 128 KB", fmt_bytes(state.size_bytes))
+    } else {
+        fmt_bytes(state.size_bytes)
+    };
+    ui.set_text(ids.meta, &meta_text);
+
+    if state.is_html {
+        ui.set_text(ids.btn_open_ext, "Open Interactive HTML in Browser");
+        ui.set_color(ids.btn_open_ext, p.on_accent);
+        ui.set_fill(ids.btn_open_ext, Some(p.accent));
+        ui.set_border(ids.btn_open_ext, None);
+    } else {
+        ui.set_text(ids.btn_open_ext, "Open External");
+        ui.set_color(ids.btn_open_ext, p.on_accent);
+        ui.set_fill(ids.btn_open_ext, Some(p.accent));
+        ui.set_border(ids.btn_open_ext, None);
+    }
+
+    ui.clear(ids.body_scroll);
+
+    if let Some(err) = &state.error {
+        let para = Paragraph::new(err, f.sans_med, 12.5, p.red).leading(1.45);
+        let ph = (para.height_at(PREVIEW_WRAP_WIDTH - 28.0).ceil() + 4.0).max(20.0);
+        let card = ui.column(
+            ids.body_scroll,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(ph + 24.0))
+                .pad(14.0, 12.0, 14.0, 12.0)
+                .radius(RADII.card)
+                .fill(p.red_bg)
+                .border(1.0, p.red.alpha(110)),
+        );
+        ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+        return;
+    }
+
+    if state.is_html {
+        let msg = "Interactive HTML artifact — click \"Open Interactive HTML in Browser\" below to render layout, styles, and scripts safely.";
+        let para = Paragraph::new(msg, f.sans_med, 12.5, p.ember_bright).leading(1.45);
+        let ph = (para.height_at(PREVIEW_WRAP_WIDTH - 28.0).ceil() + 4.0).max(20.0);
+        let banner = ui.column(
+            ids.body_scroll,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(ph + 22.0))
+                .pad(14.0, 11.0, 14.0, 11.0)
+                .radius(RADII.card)
+                .fill(p.ember_soft)
+                .border(1.0, p.accent.alpha(110)),
+        );
+        ui.paragraph(banner, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+    }
+
+    let mut code_batch: Vec<&str> = Vec::new();
+    for line in &state.content_lines {
+        if let PreviewLine::Code(c) = line {
+            code_batch.push(c.as_str());
+            continue;
+        }
+        flush_code_batch(ui, ids.body_scroll, &mut code_batch, p, f);
+        match line {
+            PreviewLine::Heading { level, text } => {
+                let (size, h) = match level {
+                    1 => (18.0, 28.0),
+                    2 => (15.0, 24.0),
+                    _ => (13.5, 22.0),
+                };
+                ui.text(
+                    ids.body_scroll,
+                    Label::new(text, f.sans_semi, size, p.ink).ellipsis(Ellipsis::End),
+                    Style::new()
+                        .w(Len::Fill(1.0))
+                        .h(Len::Px(h))
+                        .pad(0.0, 4.0, 0.0, 0.0),
+                );
+            }
+            PreviewLine::Bullet(text) => {
+                let para = Paragraph::new(text, f.sans, 12.8, p.body).leading(1.48);
+                let ph = (para.height_at(PREVIEW_WRAP_WIDTH - 20.0).ceil() + 4.0).max(19.0);
+                let row = ui.row(
+                    ids.body_scroll,
+                    Style::new()
+                        .w(Len::Fill(1.0))
+                        .h(Len::Px(ph))
+                        .pad(4.0, 0.0, 0.0, 0.0)
+                        .gap(8.0)
+                        .cross(Align::Start),
+                );
+                let dot_wrap = ui.column(
+                    row,
+                    Style::new()
+                        .w(Len::Px(5.0))
+                        .h(Len::Px(14.0))
+                        .pad(0.0, 7.0, 0.0, 0.0),
+                );
+                ui.column(
+                    dot_wrap,
+                    Style::new().size(5.0, 5.0).radius(2.5).fill(p.accent),
+                );
+                ui.paragraph(row, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+            }
+            PreviewLine::Prose(text) => {
+                let para = Paragraph::new(text, f.sans, 13.0, p.body).leading(1.52);
+                let ph = (para.height_at(PREVIEW_WRAP_WIDTH).ceil() + 4.0).max(20.0);
+                ui.paragraph(
+                    ids.body_scroll,
+                    para,
+                    Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)),
+                );
+            }
+            PreviewLine::Blank => {
+                ui.column(ids.body_scroll, Style::new().w(Len::Fill(1.0)).h(Len::Px(6.0)));
+            }
+            PreviewLine::Code(_) => unreachable!(),
+        }
+    }
+    flush_code_batch(ui, ids.body_scroll, &mut code_batch, p, f);
+
+    if state.truncated {
+        let notice = "Preview truncated at 128 KB — click Open External to inspect the full file.";
+        let para = Paragraph::new(notice, f.tab, 11.5, p.amber).leading(1.4);
+        let ph = (para.height_at(PREVIEW_WRAP_WIDTH - 24.0).ceil() + 4.0).max(18.0);
+        let card = ui.column(
+            ids.body_scroll,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(ph + 18.0))
+                .pad(12.0, 9.0, 12.0, 9.0)
+                .radius(RADII.control)
+                .fill(p.amber_bg)
+                .border(1.0, p.amber.alpha(95)),
+        );
+        ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+    }
+}
+
+fn flush_code_batch(
+    ui: &mut Ui,
+    parent: Id,
+    batch: &mut Vec<&str>,
+    p: &Palette,
+    f: &Fonts,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    let joined = batch.join("\n");
+    batch.clear();
+    let para = Paragraph::new(&joined, f.tab, 11.5, p.ink).leading(1.45);
+    let ph = (para.height_at(PREVIEW_WRAP_WIDTH - 26.0).ceil() + 4.0).max(18.0);
+    let card = ui.column(
+        parent,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(ph + 20.0))
+            .pad(13.0, 10.0, 13.0, 10.0)
+            .radius(RADII.card)
+            .fill(p.code_bg)
+            .border(1.0, p.line),
+    );
+    ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+}
+
+fn badge_colors(badge: &str, p: &Palette) -> (Color, Color) {
+    match badge {
+        "MD" => (p.google, p.google_soft),
+        "HTML" => (p.accent, p.ember_soft),
+        "JSON" => (p.amber, p.amber_bg),
+        "CODE" => (p.opencode, p.opencode_soft),
+        _ => (p.body, p.surface_alt),
+    }
+}
+
+/// Maps a clicked widget `Id` inside the Artifact Preview modal to a `PreviewAction`.
+pub fn handle_artifact_preview_click(
+    ids: &ArtifactPreviewIds,
+    clicked: Id,
+) -> Option<PreviewAction> {
+    if clicked == ids.btn_close {
+        Some(PreviewAction::Close)
+    } else if clicked == ids.btn_copy {
+        Some(PreviewAction::CopyContent)
+    } else if clicked == ids.btn_copy_path {
+        Some(PreviewAction::CopyPath)
+    } else if clicked == ids.btn_open_ext {
+        Some(PreviewAction::OpenExternal)
+    } else if clicked == ids.btn_reveal {
+        Some(PreviewAction::RevealInExplorer)
+    } else if clicked == ids.btn_attach {
+        Some(PreviewAction::AttachToComposer)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{fonts, theme_for, DARK};
+    use hyperpane::skia::render_offscreen;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth_artifact_preview_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir temp test dir");
+        dir
+    }
+
+    #[test]
+    fn parses_markdown_headings_bullets_code_and_prose() {
+        let md = concat!(
+            "# Title\n",
+            "## Section\n",
+            "### Sub\n",
+            "- First item\n",
+            "* Second item\n",
+            "1. Numbered item\n",
+            "\n",
+            "```rust\n",
+            "fn main() {}\n",
+            "```\n",
+            "Plain prose line."
+        );
+        let lines = parse_markdown_lines(md);
+        assert_eq!(lines[0], PreviewLine::Heading { level: 1, text: "Title".into() });
+        assert_eq!(lines[1], PreviewLine::Heading { level: 2, text: "Section".into() });
+        assert_eq!(lines[2], PreviewLine::Heading { level: 3, text: "Sub".into() });
+        assert_eq!(lines[3], PreviewLine::Bullet("First item".into()));
+        assert_eq!(lines[4], PreviewLine::Bullet("Second item".into()));
+        assert_eq!(lines[5], PreviewLine::Bullet("Numbered item".into()));
+        assert!(lines.contains(&PreviewLine::Code("fn main() {}".into())));
+        assert!(lines.contains(&PreviewLine::Prose("Plain prose line.".into())));
+    }
+
+    #[test]
+    fn open_path_truncates_large_files_at_128kb() {
+        let dir = temp_dir("truncate");
+        let file = dir.join("big.md");
+        let big = format!("# Big\n{}", "a".repeat(MAX_PREVIEW_BYTES + 2048));
+        fs::write(&file, big).expect("write large file");
+
+        let mut state = ArtifactPreviewState::default();
+        state.open_path(&file);
+        assert!(state.open);
+        assert!(state.error.is_none());
+        assert!(state.truncated);
+        assert!(state.size_bytes > MAX_PREVIEW_BYTES as u64);
+        assert_eq!(state.kind_badge, "MD");
+        assert!(!state.is_html);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_path_refuses_secret_env_and_unc_paths() {
+        let dir = temp_dir("secrets");
+        let env_file = dir.join(".env");
+        let secret_file = dir.join("api_token.json");
+        fs::write(&env_file, "SECRET=123").expect("write .env");
+        fs::write(&secret_file, "{\"token\":\"xyz\"}").expect("write token file");
+
+        let mut state = ArtifactPreviewState::default();
+        for bad in [
+            env_file.as_path(),
+            secret_file.as_path(),
+            Path::new(r"\\attacker\share\report.md"),
+        ] {
+            state.open_path(bad);
+            assert!(state.open);
+            assert!(state.error.is_some(), "expected refusal for {}", bad.display());
+            assert!(state.content_lines.is_empty());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_path_html_shows_sandbox_summary_and_renders_offscreen() {
+        let dir = temp_dir("html_render");
+        fs::write(dir.join("base.css"), "body { color: #E6E7EC; }").expect("write css");
+        let html_file = dir.join("mockup.html");
+        fs::write(
+            &html_file,
+            concat!(
+                "<!DOCTYPE html><html><head>",
+                "<link rel=\"stylesheet\" href=\"base.css\">",
+                "<script src=\"https://cdn.example.com/lib.js\"></script>",
+                "</head><body><h1>Mockup</h1></body></html>"
+            ),
+        )
+        .expect("write html");
+
+        let mut state = ArtifactPreviewState::default();
+        state.open_path(&html_file);
+        assert!(state.open);
+        assert!(state.is_html);
+        assert_eq!(state.kind_badge, "HTML");
+        assert!(state.error.is_none());
+        let text = state.plain_text();
+        assert!(text.contains("HTML Sandbox Status"));
+        assert!(text.contains("Local stylesheets resolved: 1"));
+        assert!(text.contains("Warning: External script: https://cdn.example.com/lib.js"));
+        assert!(text.contains("Source Snippet"));
+
+        let p = DARK;
+        let f = fonts();
+        let mut ui = Ui::new(theme_for(&p));
+        ui.size = (1280.0, 820.0);
+        let root = ui.root;
+        let ids = build_artifact_preview_modal(&mut ui, root, &p, &f);
+        assert!(!ui.nodes[ids.overlay].visible);
+        assert_eq!(handle_artifact_preview_click(&ids, ids.btn_close), Some(PreviewAction::Close));
+        assert_eq!(handle_artifact_preview_click(&ids, ids.btn_copy), Some(PreviewAction::CopyContent));
+        assert_eq!(handle_artifact_preview_click(&ids, ids.btn_copy_path), Some(PreviewAction::CopyPath));
+        assert_eq!(handle_artifact_preview_click(&ids, ids.btn_open_ext), Some(PreviewAction::OpenExternal));
+        assert_eq!(handle_artifact_preview_click(&ids, ids.btn_reveal), Some(PreviewAction::RevealInExplorer));
+        assert_eq!(handle_artifact_preview_click(&ids, ids.btn_attach), Some(PreviewAction::AttachToComposer));
+        assert_eq!(handle_artifact_preview_click(&ids, ids.overlay), None);
+
+        refresh_artifact_preview_modal(&mut ui, &ids, &state, &p, &f);
+        assert!(ui.nodes[ids.overlay].visible);
+        assert_eq!(ui.nodes[ids.btn_open_ext].text(), "Open Interactive HTML in Browser");
+
+        let (_ms, pm) = render_offscreen(&mut ui, 1280, 820, 1.0);
+        assert_eq!((pm.width(), pm.height()), (1280, 820));
+        assert!(pm.data().iter().any(|&b| b != 0));
+        if let Ok(out) = std::env::var("HEARTH_PREVIEW_PNG") {
+            let _ = crate::platform_os::write_png(
+                std::path::Path::new(&out),
+                pm.width(),
+                pm.height(),
+                pm.data(),
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

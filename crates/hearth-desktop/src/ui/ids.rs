@@ -430,6 +430,26 @@ pub struct Ids {
     pub aux_team_body: Id,
     /// Clicks inside the Team block of the feed.
     pub team_clicks: Vec<(Id, TeamClick)>,
+    /// Right-click context menu target registry keyed by widget node ID.
+    pub context_targets: HashMap<Id, super::ContextMenuTarget>,
+    /// Standalone Calm Charcoal in-app Artifact Preview modal widget IDs.
+    pub artifact_preview: super::ArtifactPreviewIds,
+}
+
+impl Ids {
+    /// Registers (or replaces) the context-menu target attached to `id`.
+    pub fn set_context_target(&mut self, id: Id, target: super::ContextMenuTarget) {
+        self.context_targets.insert(id, target);
+    }
+
+    /// Removes detached widget IDs from `context_targets` right after `ui.clear(...)`.
+    pub fn prune_context_targets(&mut self, ui: &Ui) {
+        self.context_targets.retain(|id, _| {
+            ui.nodes
+                .get(*id)
+                .is_some_and(|n| *id == ui.root || n.parent.is_some())
+        });
+    }
 }
 
 pub struct RelayUiState {
@@ -500,6 +520,12 @@ pub struct RelayUiState {
     pub(super) last_feed_w: f32,
     /// Delegation links, the Team block's folds and the inspector sections' open state.
     pub team: TeamUiState,
+    /// Multi-selected session IDs for bulk context-menu actions.
+    pub selected_session_ids: HashSet<String>,
+    /// Multi-selected Gallery image paths for bulk context-menu actions.
+    pub selected_gallery_paths: HashSet<PathBuf>,
+    /// In-app Calm Charcoal Artifact Preview modal state.
+    pub artifact_preview: super::ArtifactPreviewState,
 }
 
 /// A collapsible section of the right inspector pane.

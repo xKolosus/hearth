@@ -132,7 +132,30 @@ pub(super) fn render_feed_items(
                 while i < items.len() && items[i].role == "tool" {
                     i += 1;
                 }
-                render_tool_group_pill(ui, ids.insp_messages_list, p, f, now, &items[start..i]);
+                let card = render_tool_group_pill(ui, ids.insp_messages_list, p, f, now, &items[start..i]);
+                let last_tool = &items[i - 1];
+                let joined_text = items[start..i]
+                    .iter()
+                    .map(|m| m.text)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let cmd = super::context_menus_actions::extract_tool_command(
+                    last_tool.text,
+                    last_tool.tool_name,
+                );
+                let parsed_tool = parse_rich_message(&joined_text);
+                let target_path = parsed_tool.links.first().map(|l| l.path.clone());
+                ids.set_context_target(
+                    card,
+                    ContextMenuTarget::FeedMessage {
+                        message_idx: start,
+                        text: joined_text.clone(),
+                        markdown: joined_text,
+                        code: super::context_menus_actions::extract_first_code_block(last_tool.text),
+                        command: cmd,
+                        target_path,
+                    },
+                );
             }
             _ => {
                 render_single_message(
@@ -143,6 +166,7 @@ pub(super) fn render_feed_items(
                     now,
                     prov,
                     model_short,
+                    i,
                     &items[i],
                     feed_inner_w,
                     thumbs_ref,
@@ -161,7 +185,7 @@ fn render_tool_group_pill(
     f: &crate::theme::Fonts,
     now: DateTime<Utc>,
     group: &[FeedItem<'_>],
-) {
+) -> Id {
     let summary = summarize_tool_group(group);
     let details = tool_group_recent_details(group, 4);
     let earlier = if group.len() > 4 && !details.is_empty() { group.len().saturating_sub(details.len()) } else { 0 };
@@ -188,6 +212,7 @@ fn render_tool_group_pill(
     if earlier > 0 {
         ui.text(card, Label::new(&format!("+{earlier} earlier actions"), f.tab, 10.0, p.muted.alpha(165)), Style::new().w(Len::Fill(1.0)).h(Len::Px(14.0)).pad(13.0, 0.0, 0.0, 0.0));
     }
+    card
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -199,6 +224,7 @@ fn render_single_message(
     now: DateTime<Utc>,
     prov: Provider,
     model_short: &str,
+    message_idx: usize,
     item: &FeedItem<'_>,
     feed_inner_w: f32,
     thumbs_ref: &Rc<RefCell<HashMap<PathBuf, Option<Rc<Image>>>>>,
@@ -222,8 +248,32 @@ fn render_single_message(
             ui.text(head, Label::new("Thinking", f.sans_semi, 10.5, p.muted), Style::new().w(Len::Fill(1.0)));
             ui.text(head, Label::new(&format_ago(item.timestamp, now), f.tab, 10.0, p.muted.alpha(180)).align(Align::End), Style::new());
             ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+            ids.set_context_target(
+                card,
+                ContextMenuTarget::FeedMessage {
+                    message_idx,
+                    text: item.text.to_string(),
+                    markdown: item.text.to_string(),
+                    code: super::context_menus_actions::extract_first_code_block(item.text),
+                    command: None,
+                    target_path: None,
+                },
+            );
         }
-        "tool" => render_tool_group_pill(ui, parent, p, f, now, std::slice::from_ref(item)),
+        "tool" => {
+            let card = render_tool_group_pill(ui, parent, p, f, now, std::slice::from_ref(item));
+            ids.set_context_target(
+                card,
+                ContextMenuTarget::FeedMessage {
+                    message_idx,
+                    text: item.text.to_string(),
+                    markdown: item.text.to_string(),
+                    code: super::context_menus_actions::extract_first_code_block(item.text),
+                    command: super::context_menus_actions::extract_tool_command(item.text, item.tool_name),
+                    target_path: None,
+                },
+            );
+        }
         "user" => {
             let parsed = parse_rich_message(item.text);
             // Soft elevated rounded user bubble (Claude Desktop / T3 Code style)
@@ -282,6 +332,17 @@ fn render_single_message(
             let bubble_h =
                 24.0 + 18.0 + blocks_h + extras_h + 6.0 * child_n.saturating_sub(1) as f32;
             ui.nodes[bubble].style.h = Len::Px(bubble_h);
+            ids.set_context_target(
+                bubble,
+                ContextMenuTarget::FeedMessage {
+                    message_idx,
+                    text: item.text.to_string(),
+                    markdown: item.text.to_string(),
+                    code: super::context_menus_actions::extract_first_code_block(item.text),
+                    command: None,
+                    target_path: parsed.links.first().map(|l| l.path.clone()),
+                },
+            );
         }
         _ => {
             let parsed = parse_rich_message(item.text);
@@ -345,6 +406,17 @@ fn render_single_message(
             let block_h =
                 16.0 + 20.0 + blocks_h + extras_h + 8.0 * child_n.saturating_sub(1) as f32;
             ui.nodes[block].style.h = Len::Px(block_h);
+            ids.set_context_target(
+                block,
+                ContextMenuTarget::FeedMessage {
+                    message_idx,
+                    text: item.text.to_string(),
+                    markdown: item.text.to_string(),
+                    code: super::context_menus_actions::extract_first_code_block(item.text),
+                    command: None,
+                    target_path: parsed.links.first().map(|l| l.path.clone()),
+                },
+            );
         }
     }
 }

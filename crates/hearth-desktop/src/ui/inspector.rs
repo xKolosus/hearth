@@ -10,6 +10,7 @@ impl RelayUiState {
         ui.clear(ids.aux_artifacts_docs);
         ui.clear(ids.aux_artifacts_grid);
         ui.clear(ids.aux_coord_body);
+        ids.prune_context_targets(ui);
         ids.aux_artifact_open_buttons.clear();
         ids.aux_thumb_canvases.clear();
 
@@ -209,6 +210,12 @@ impl RelayUiState {
             );
             ids.aux_artifact_open_buttons
                 .push((row, artifact.path.clone()));
+            ids.set_context_target(
+                row,
+                ContextMenuTarget::InspectorArtifact {
+                    path: artifact.path.clone(),
+                },
+            );
         }
 
         let mut artifact_paths: Vec<(PathBuf, String)> = Vec::new();
@@ -286,6 +293,10 @@ impl RelayUiState {
                     );
                     ids.image_preview_buttons
                         .push((tile, all_aux_paths.clone(), img_idx));
+                    ids.set_context_target(
+                        tile,
+                        ContextMenuTarget::InspectorArtifact { path: path.clone() },
+                    );
                     let canvas = ui.custom(
                         tile,
                         Rc::new(move |c: &mut dyn Canvas, r: Rect| {

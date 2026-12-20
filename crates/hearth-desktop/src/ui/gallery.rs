@@ -8,6 +8,7 @@ impl RelayUiState {
         let now = Utc::now();
 
         ui.clear(ids.gallery_list);
+        ids.prune_context_targets(ui);
         ids.gallery_open_buttons.clear();
         ids.gallery_thumb_canvases.clear();
         ids.image_preview_buttons.clear();
@@ -194,6 +195,14 @@ impl RelayUiState {
                         .border(1.0, p.line),
                 );
                 ids.gallery_open_buttons.push((open_btn, g.path.clone()));
+                ids.set_context_target(
+                    card,
+                    ContextMenuTarget::GalleryTile {
+                        path: g.path.clone(),
+                        session_id: g.session_id.clone(),
+                        idx: img_idx,
+                    },
+                );
             }
             for _ in chunk.len()..3 {
                 ui.column(row, Style::new().w(Len::Fill(1.0)));

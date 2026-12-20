@@ -36,6 +36,7 @@ impl RelayUiState {
         let feed_inner_w = (feed_list_w - measure_pad_x * 2.0).max(200.0);
 
         ui.clear(ids.insp_messages_list);
+        ids.prune_context_targets(ui);
         ids.btn_hist_older = None;
         ids.btn_hist_oldest = None;
         ids.btn_hist_newer = None;
@@ -596,6 +597,7 @@ impl RelayUiState {
         let anvil_slots =
             Self::matching_anvil_slots(self.selected_session(), self.anvil_status.as_ref());
         ui.clear(ids.bg_tasks_list);
+        ids.prune_context_targets(ui);
         ids.bg_task_open_buttons.clear();
 
         if tasks.is_empty() && anvil_slots.is_empty() {
@@ -707,6 +709,20 @@ impl RelayUiState {
                     Style::new().w(Len::Fill(1.0)),
                 );
             }
+            let is_foreign = self
+                .selected_session()
+                .is_none_or(|s| !slot.holder.eq_ignore_ascii_case(&s.id));
+            ids.set_context_target(
+                card,
+                ContextMenuTarget::InspectorTask {
+                    name: format!("Anvil slot #{}", slot.id),
+                    path: None,
+                    command: (!cmd.is_empty()).then(|| cmd.to_string()),
+                    anvil_slot_id: Some(slot.id),
+                    is_foreign_holder: is_foreign,
+                    holder: slot.holder.clone(),
+                },
+            );
         }
 
         for task in tasks.iter().take(6) {
@@ -779,6 +795,17 @@ impl RelayUiState {
                     Style::new().w(Len::Fill(1.0)),
                 );
             }
+            ids.set_context_target(
+                card,
+                ContextMenuTarget::InspectorTask {
+                    name: task.label.clone(),
+                    path: task.log_path.clone(),
+                    command: None,
+                    anvil_slot_id: None,
+                    is_foreign_holder: false,
+                    holder: String::new(),
+                },
+            );
         }
     }
 

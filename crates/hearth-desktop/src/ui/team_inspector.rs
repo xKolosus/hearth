@@ -62,6 +62,7 @@ impl RelayUiState {
         let f = super::fonts();
         let now = Utc::now();
         ui.clear(ids.aux_team_body);
+        ids.prune_context_targets(ui);
         ids.subagent_open_buttons.retain(|(id, _)| ui.nodes.get(*id).is_some_and(|n| n.parent.is_some()));
         ids.team_clicks.retain(|(id, _)| ui.nodes.get(*id).is_some_and(|n| n.parent.is_some()));
         let Some(team) = ids.aux_sections.iter().find(|s| s.kind == AuxSection::Team) else { return };
@@ -244,6 +245,17 @@ fn render_inspector_active_row(
     );
     ui.set_name(row, &format!("Inspector team {}", s.display_title()));
     ids.subagent_open_buttons.push((row, s.id.clone()));
+    ids.set_context_target(
+        row,
+        super::ContextMenuTarget::TeamRow {
+            session_id: s.id.clone(),
+            parent_id: s.parent_session_id.clone(),
+            has_children: false,
+            is_folded: false,
+            is_running: matches!(status, RowStatus::Running),
+            last_output: s.last_message.clone(),
+        },
+    );
     let pal = *p;
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, status, &pal)), Style::new().size(13.0, 13.0));
     let prov = s.provider;
@@ -276,6 +288,17 @@ fn render_inspector_completed_row(
     );
     ui.set_name(row, &format!("Inspector completed {}", s.display_title()));
     ids.subagent_open_buttons.push((row, s.id.clone()));
+    ids.set_context_target(
+        row,
+        super::ContextMenuTarget::TeamRow {
+            session_id: s.id.clone(),
+            parent_id: s.parent_session_id.clone(),
+            has_children: false,
+            is_folded: false,
+            is_running: false,
+            last_output: s.last_message.clone(),
+        },
+    );
     let pal = *p;
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, RowStatus::Done, &pal)), Style::new().size(12.0, 12.0));
     let prov = s.provider;

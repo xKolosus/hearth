@@ -285,6 +285,7 @@ impl RelayUiState {
 
         let prev_scroll = get_list_scroll(ui, ids.sidebar_threads_list);
         ui.clear(ids.sidebar_threads_list);
+        ids.prune_context_targets(ui);
         ids.thread_rows.clear();
         ids.repo_chevron_buttons.clear();
         ids.repo_buttons.clear();
@@ -300,6 +301,7 @@ impl RelayUiState {
         let render_thread_row = |ui: &mut Ui,
                                  list_id: Id,
                                  thread_rows: &mut Vec<(Id, Id, String)>,
+                                 context_targets: &mut HashMap<Id, ContextMenuTarget>,
                                  s: &SessionRecord,
                                  indent_left: f32,
                                  show_repo_prefix: bool| {
@@ -483,6 +485,12 @@ impl RelayUiState {
             );
 
             thread_rows.push((card, stripe, s.id.clone()));
+            context_targets.insert(
+                card,
+                ContextMenuTarget::SessionRow {
+                    session_id: s.id.clone(),
+                },
+            );
         };
 
         let mut rendered = 0usize;
@@ -548,6 +556,7 @@ impl RelayUiState {
                     .and_then(|id| self.snapshot.find_session(id))
                     .map(|s| s.repo.as_str());
 
+                let list_id = ids.sidebar_threads_list;
                 let mut render_repo_group = |ui: &mut Ui, repo_name: &str, default_open: bool| {
                     let Some(sessions) = groups.get(repo_name) else {
                         return;
@@ -568,7 +577,7 @@ impl RelayUiState {
                     };
 
                     let hdr_row = ui.row(
-                        ids.sidebar_threads_list,
+                        list_id,
                         Style::new()
                             .w(Len::Fill(1.0))
                             .h(Len::Px(30.0))
@@ -639,6 +648,19 @@ impl RelayUiState {
                     ids.repo_buttons
                         .push((repo_select_btn, Some(repo_name.to_string())));
                     ids.repo_new_buttons.push((plus_btn, repo_name.to_string()));
+                    let repo_path = self
+                        .snapshot
+                        .repos
+                        .iter()
+                        .find(|r| r.name == repo_name)
+                        .and_then(|r| r.path.clone());
+                    ids.set_context_target(
+                        hdr_row,
+                        ContextMenuTarget::RepoHeader {
+                            repo: repo_name.to_string(),
+                            path: repo_path,
+                        },
+                    );
 
                     if expanded {
                         let ordered_sessions = if self.show_subagents {
@@ -652,8 +674,9 @@ impl RelayUiState {
                             }
                             render_thread_row(
                                 ui,
-                                ids.sidebar_threads_list,
+                                list_id,
                                 &mut ids.thread_rows,
+                                &mut ids.context_targets,
                                 s,
                                 14.0,
                                 false,
@@ -669,7 +692,7 @@ impl RelayUiState {
 
                 if self.show_other_repos && !other_order.is_empty() {
                     ui.text(
-                        ids.sidebar_threads_list,
+                        list_id,
                         Label::new("SCRATCH / OTHER", f.sans_semi, 9.5, p.muted),
                         Style::new().pad(8.0, 8.0, 8.0, 2.0),
                     );
@@ -730,6 +753,7 @@ impl RelayUiState {
                             ui,
                             ids.sidebar_threads_list,
                             &mut ids.thread_rows,
+                            &mut ids.context_targets,
                             s,
                             2.0,
                             true,

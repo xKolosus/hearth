@@ -14,6 +14,7 @@ impl RelayUiState {
         ui.clear(ids.list_google);
         ui.clear(ids.list_anthropic);
         ui.clear(ids.list_other);
+        ids.prune_context_targets(ui);
         ids.session_cards.clear();
 
         let google_sessions: Vec<&SessionRecord> = self
@@ -109,7 +110,8 @@ impl RelayUiState {
         let build_col = |ui: &mut Ui,
                          list_id: Id,
                          sessions: &[&SessionRecord],
-                         cards_out: &mut Vec<(Id, String)>| {
+                         cards_out: &mut Vec<(Id, String)>,
+                         context_targets: &mut HashMap<Id, ContextMenuTarget>| {
             if sessions.is_empty() {
                 ui.text(
                     list_id,
@@ -323,12 +325,18 @@ impl RelayUiState {
                 );
 
                 cards_out.push((card, s.id.clone()));
+                context_targets.insert(
+                    card,
+                    ContextMenuTarget::BoardCard {
+                        session_id: s.id.clone(),
+                    },
+                );
             }
         };
 
-        build_col(ui, ids.list_google, &google_sessions, &mut ids.session_cards);
-        build_col(ui, ids.list_anthropic, &anthropic_sessions, &mut ids.session_cards);
-        build_col(ui, ids.list_other, &other_sessions, &mut ids.session_cards);
+        build_col(ui, ids.list_google, &google_sessions, &mut ids.session_cards, &mut ids.context_targets);
+        build_col(ui, ids.list_anthropic, &anthropic_sessions, &mut ids.session_cards, &mut ids.context_targets);
+        build_col(ui, ids.list_other, &other_sessions, &mut ids.session_cards, &mut ids.context_targets);
         set_list_scroll(ui, ids.list_google, prev_g);
         set_list_scroll(ui, ids.list_anthropic, prev_a);
         set_list_scroll(ui, ids.list_other, prev_o);

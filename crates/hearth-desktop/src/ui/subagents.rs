@@ -221,6 +221,17 @@ fn render_row(
     let row = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(ROW_H)).pad(0.0, 0.0, 10.0, 0.0).radius(8.0).cross(Align::Center).clickable());
     ui.set_name(row, &format!("Team row {title}"));
     ids.subagent_open_buttons.push((row, s.id.clone()));
+    ids.set_context_target(
+        row,
+        super::ContextMenuTarget::TeamRow {
+            session_id: s.id.clone(),
+            parent_id: s.parent_session_id.clone(),
+            has_children: r.kids > 0,
+            is_folded: r.folded,
+            is_running: matches!(r.status, RowStatus::Running),
+            last_output: s.last_message.clone(),
+        },
+    );
     guide_canvas(ui, row, p, segs, ROW_H);
 
     let status = r.status;

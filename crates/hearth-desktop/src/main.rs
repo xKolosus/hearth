@@ -84,6 +84,11 @@ impl App for HearthApp {
             Outcome::Ignored if self.palette.is_open(ui) => return false,
             Outcome::Ignored => {}
         }
+        if self.state.artifact_preview.open && key == Key::Escape {
+            self.state.close_artifact_preview(ui, &self.ids);
+            self.sync_thumb_timer(ctx);
+            return true;
+        }
         if self.state.lightbox_open {
             match key {
                 Key::Escape => {
@@ -151,7 +156,7 @@ impl App for HearthApp {
         }
         // Hyperpane sends typed text here only when no field has the keyboard, so the keymap's plain keys ("d",
         // "j", "/") never eat a letter typed in the composer. Not over a dialog or the lightbox.
-        if ui.top_overlay().is_some() || self.state.lightbox_open {
+        if ui.top_overlay().is_some() || self.state.lightbox_open || self.state.artifact_preview.open {
             return;
         }
         match self.typed_keys.press(text) {
@@ -256,6 +261,10 @@ impl App for HearthApp {
             self.sync_thumb_timer(ctx);
             return;
         }
+        if self.handle_context_menu_event(ui, &ev) {
+            self.sync_thumb_timer(ctx);
+            return;
+        }
         match ev {
             UiEvent::Action(ACTION_REFRESH) => {
                 self.state.toast = None;
@@ -294,6 +303,61 @@ impl App for HearthApp {
                 self.handle_send_selected(ui);
             }
             UiEvent::Clicked(id) => {
+                if let Some(action) =
+                    crate::ui::handle_artifact_preview_click(&self.ids.artifact_preview, id)
+                {
+                    match action {
+                        crate::ui::PreviewAction::Close => {
+                            self.state.close_artifact_preview(ui, &self.ids);
+                        }
+                        crate::ui::PreviewAction::CopyContent => {
+                            let text = self.state.artifact_preview.plain_text();
+                            match copy_to_clipboard(&text) {
+                                Ok(()) => {
+                                    self.state.toast =
+                                        Some("Copied artifact content to clipboard.".into());
+                                }
+                                Err(e) => {
+                                    self.state.toast = Some(format!("Copy failed: {e}"));
+                                }
+                            }
+                            self.state.refresh_banner(ui, &self.ids);
+                        }
+                        crate::ui::PreviewAction::CopyPath => {
+                            if let Some(p) = self.state.artifact_preview.path.clone() {
+                                let s = p.display().to_string();
+                                match copy_to_clipboard(&s) {
+                                    Ok(()) => {
+                                        self.state.toast = Some(format!("Copied path: {s}"));
+                                    }
+                                    Err(e) => {
+                                        self.state.toast = Some(format!("Copy failed: {e}"));
+                                    }
+                                }
+                                self.state.refresh_banner(ui, &self.ids);
+                            }
+                        }
+                        crate::ui::PreviewAction::OpenExternal
+                        | crate::ui::PreviewAction::RevealInExplorer => {
+                            if let Some(p) = self.state.artifact_preview.path.clone() {
+                                if let Err(e) = open_file_in_explorer(&p) {
+                                    self.state.toast = Some(e);
+                                    self.state.refresh_banner(ui, &self.ids);
+                                }
+                            }
+                        }
+                        crate::ui::PreviewAction::AttachToComposer => {
+                            if let Some(p) = self.state.artifact_preview.path.clone() {
+                                self.state.close_artifact_preview(ui, &self.ids);
+                                self.state.add_attachments(ui, &mut self.ids, vec![p]);
+                                self.state.toast = Some("Attached artifact to composer.".into());
+                                self.state.refresh_banner(ui, &self.ids);
+                            }
+                        }
+                    }
+                    self.sync_thumb_timer(ctx);
+                    return;
+                }
                 if id == self.ids.btn_refresh {
                     self.state.toast = None;
                     self.spawn_snapshot_refresh();
@@ -536,9 +600,16 @@ impl App for HearthApp {
                     self.handle_release_claim(ui, &cid);
                 } else if let Some((_, path)) = self
                     .ids
+                    .aux_artifact_open_buttons
+                    .iter()
+                    .find(|(bid, _)| *bid == id)
+                    .cloned()
+                {
+                    self.state.open_artifact_preview(ui, &self.ids, &path);
+                } else if let Some((_, path)) = self
+                    .ids
                     .bg_task_open_buttons
                     .iter()
-                    .chain(self.ids.aux_artifact_open_buttons.iter())
                     .chain(self.ids.gallery_open_buttons.iter())
                     .find(|(bid, _)| *bid == id)
                     .cloned()

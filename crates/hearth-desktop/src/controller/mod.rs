@@ -3,6 +3,7 @@
 //! `RunPicker`, diagnostics, and SQLite persistence).
 
 mod actions;
+mod context_menu_dispatch;
 mod workspace_ops;
 
 use crate::agy_models::AgyModelList;
@@ -15,7 +16,7 @@ use crate::pr_watch::PrWatch;
 use crate::run_choices::{PickerTarget, RunChoices};
 use crate::run_picker::RunPicker;
 use crate::serve_follow::ServeEvent;
-use crate::ui::{Ids, RelayUiState, ViewMode};
+use crate::ui::{ContextMenuState, Ids, RelayUiState, ViewMode};
 use hearth_core::keymap;
 use hearth_core::{
     build_snapshot, fetch_agy_usage, probe_diagnostics, probe_lore_status, register_hearth_mcp_in_agy,
@@ -90,6 +91,8 @@ pub(crate) struct HearthApp {
     pub(crate) typed_keys: TypedKeys,
     /// The pull requests of the sessions on screen, read through `gh` in the background.
     pub(crate) pr_watch: PrWatch,
+    /// Calm Charcoal right-click context menu & destructive-action confirmation state.
+    pub(crate) context_menus: ContextMenuState,
 }
 
 impl HearthApp {
@@ -159,6 +162,7 @@ impl HearthApp {
             palette,
             typed_keys: TypedKeys::default(),
             pr_watch: PrWatch::default(),
+            context_menus: ContextMenuState::default(),
         }
     }
 

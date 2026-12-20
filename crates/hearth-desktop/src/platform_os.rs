@@ -69,6 +69,68 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
     }
 }
 
+pub(crate) fn read_from_clipboard() -> Option<String> {
+    #[cfg(windows)]
+    {
+        const CF_UNICODETEXT: u32 = 13;
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd_new_owner: *mut core::ffi::c_void) -> i32;
+            fn GetClipboardData(format: u32) -> *mut core::ffi::c_void;
+            fn CloseClipboard() -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalLock(hmem: *mut core::ffi::c_void) -> *mut u16;
+            fn GlobalUnlock(hmem: *mut core::ffi::c_void) -> i32;
+            fn GlobalSize(hmem: *mut core::ffi::c_void) -> usize;
+        }
+
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return None;
+            }
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            if handle.is_null() {
+                CloseClipboard();
+                return None;
+            }
+            let ptr = GlobalLock(handle) as *const u16;
+            if ptr.is_null() {
+                CloseClipboard();
+                return None;
+            }
+            let max_units = GlobalSize(handle) / std::mem::size_of::<u16>();
+            let mut len = 0;
+            while len < max_units && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let out = String::from_utf16_lossy(slice);
+            GlobalUnlock(handle);
+            CloseClipboard();
+            Some(out)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+pub(crate) struct WinClipboard;
+
+impl hyperpane::widgets::Clipboard for WinClipboard {
+    fn get(&mut self) -> Option<String> {
+        read_from_clipboard()
+    }
+
+    fn set(&mut self, text: &str) {
+        let _ = copy_to_clipboard(text);
+    }
+}
+
 
 pub(crate) fn open_file_in_explorer(path: &Path) -> Result<(), String> {
     // S1: never hand UNC / remote network paths from transcripts to explorer.exe.

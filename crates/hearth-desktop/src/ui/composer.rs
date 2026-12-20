@@ -339,6 +339,7 @@ impl RelayUiState {
         let p = &self.palette;
         let f = fonts();
         ui.clear(ids.composer_attachments_row);
+        ids.prune_context_targets(ui);
         ids.attachment_remove_buttons.clear();
 
         if self.pending_attachments.is_empty() {
@@ -369,6 +370,13 @@ impl RelayUiState {
                     .border(1.0, p.accent.alpha(120)),
             );
             ids.attachment_remove_buttons.push((chip, idx));
+            ids.set_context_target(
+                chip,
+                ContextMenuTarget::AttachmentChip {
+                    idx,
+                    path: path.clone(),
+                },
+            );
         }
     }
 
