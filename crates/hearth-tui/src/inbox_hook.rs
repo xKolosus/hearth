@@ -87,6 +87,9 @@ pub fn tool_check_throttled(state_dir: &std::path::Path, session: &str, now_secs
 pub struct HookInput {
     pub session_id: String,
     pub stop_hook_active: bool,
+    /// The hook fired inside a subagent (Claude Code's `agent_id`). A subagent carries its parent's `session_id`,
+    /// so its hooks must leave the parent's mail alone: shown there, it would count as read and never reach the parent.
+    pub in_subagent: bool,
 }
 
 /// The hook's stdin; accepts Claude Code snake_case and Antigravity camelCase. Anything unreadable reads as no session.
@@ -105,6 +108,7 @@ pub fn parse_input(text: &str) -> HookInput {
             .or_else(|| v.get("continuationActive"))
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        in_subagent: v.get("agent_id").and_then(Value::as_str).is_some_and(|a| !a.trim().is_empty()),
     }
 }
 
@@ -170,7 +174,7 @@ pub fn cmd_inbox_hook(paths: &HearthPaths, kind: HookArg, stdin: &mut impl Read,
 
 fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl Write) -> Result<(), String> {
     let session = input.session_id.as_str();
-    if session.is_empty() {
+    if session.is_empty() || input.in_subagent {
         return write_empty(kind, out);
     }
     if kind.is_per_tool() {
@@ -240,7 +244,7 @@ mod tests {
     #[test]
     fn the_hooks_stdin_gives_the_session_and_whether_a_stop_hook_already_continued_it() {
         let i = parse_input(r#"{"session_id":"abc-1","transcript_path":"x","hook_event_name":"Stop","stop_hook_active":true}"#);
-        assert_eq!(i, HookInput { session_id: "abc-1".into(), stop_hook_active: true });
+        assert_eq!(i, HookInput { session_id: "abc-1".into(), stop_hook_active: true, in_subagent: false });
         assert!(!parse_input(r#"{"session_id":"abc-1"}"#).stop_hook_active);
         assert_eq!(parse_input("not json"), HookInput::default());
         assert_eq!(parse_input(""), HookInput::default());
@@ -395,9 +399,9 @@ mod tests {
     #[test]
     fn parse_input_accepts_agy_camel_case_fields() {
         let i = parse_input(r#"{"conversationId":"conv-42","continuationActive":true}"#);
-        assert_eq!(i, HookInput { session_id: "conv-42".into(), stop_hook_active: true });
+        assert_eq!(i, HookInput { session_id: "conv-42".into(), stop_hook_active: true, in_subagent: false });
         let i = parse_input(r#"{"conversationId":"  conv-99  "}"#);
-        assert_eq!(i, HookInput { session_id: "conv-99".into(), stop_hook_active: false });
+        assert_eq!(i, HookInput { session_id: "conv-99".into(), stop_hook_active: false, in_subagent: false });
     }
 
     #[test]
@@ -459,5 +463,32 @@ mod tests {
         let stdin = r#"{"conversationId":"me-1","continuationActive":true}"#;
         cmd_inbox_hook(&paths, HookArg::AgyStop, &mut stdin.as_bytes(), &mut out).unwrap();
         assert_eq!(String::from_utf8_lossy(&out), "{}\n");
+    }
+
+    #[test]
+    fn a_subagents_hook_leaves_the_parents_mail_unread_and_prints_nothing() {
+        let i = parse_input(r#"{"session_id":"me-1","agent_id":"a1b2","agent_type":"general-purpose"}"#);
+        assert!(i.in_subagent);
+        assert!(!parse_input(r#"{"session_id":"me-1","agent_type":"reviewer"}"#).in_subagent, "--agent alone is the main agent");
+        assert!(!parse_input(r#"{"session_id":"me-1","agent_id":"  "}"#).in_subagent);
+        let dir = TempDir::new().unwrap();
+        let paths = temp_paths(&dir);
+        let db = HearthDb::open(&paths).unwrap();
+        let note = NewMessage {
+            from_provider: None,
+            from_session_id: Some("neon-1".into()),
+            to_provider: None,
+            to_session_id: "me-1".into(),
+            repo: None,
+            body: "for the lead".into(),
+            needs_action: NeedsAction::None,
+        };
+        db.send_agent_message(note, t(0)).unwrap();
+        for kind in [HookArg::Tool, HookArg::Context, HookArg::Stop] {
+            let mut out = Vec::new();
+            deliver(&paths, kind, &i, &mut out).unwrap();
+            assert!(out.is_empty(), "{kind:?} printed in a subagent");
+        }
+        assert_eq!(db.read_inbox("me-1", false, false, t(5)).unwrap().len(), 1, "still unread for the parent");
     }
 }
