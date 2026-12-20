@@ -366,6 +366,7 @@ impl App for HearthApp {
                     self.state.toggle_subagents_expanded(ui, &mut self.ids);
                 } else if self.ids.btn_subagents_show_all == Some(id) {
                     self.state.toggle_subagents_show_all(ui, &mut self.ids);
+                } else if self.state.handle_team_click(ui, &mut self.ids, id) {
                 } else if let Some((_, parent_id)) = self
                     .ids
                     .btn_feed_back_to_parent

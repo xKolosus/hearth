@@ -186,7 +186,11 @@ impl RelayUiState {
             }
         }
 
-        ui.set_text(ids.aux_artifacts_count, &artifact_paths.len().to_string());
+        let n_images = artifact_paths.len();
+        ui.set_text(
+            ids.aux_artifacts_count,
+            &format!("{n_images} image{}", if n_images == 1 { "" } else { "s" }),
+        );
         if artifact_paths.is_empty() {
             ui.text(
                 ids.aux_artifacts_grid,
@@ -277,9 +281,11 @@ impl RelayUiState {
 
         // 4. Repo Coordination Card (Area Claims + Overlap Alert + Global Build Lock)
         if let Some(lock) = &self.snapshot.build_lock {
-            ui.set_text(ids.aux_lock_badge, "LOCKED");
-            ui.set_color(ids.aux_lock_badge, p.red);
-            ui.set_fill(ids.aux_lock_badge, Some(p.red_bg));
+            ui.set_text(
+                ids.aux_lock_badge,
+                &format!("locked · {}", truncate_clean(&lock.holder, 16)),
+            );
+            ui.set_color(ids.aux_lock_badge, p.amber);
             ui.text(
                 ids.aux_coord_body,
                 Label::new(
@@ -299,9 +305,8 @@ impl RelayUiState {
                     .fill(p.red_bg),
             );
         } else {
-            ui.set_text(ids.aux_lock_badge, "FREE");
+            ui.set_text(ids.aux_lock_badge, "lock free");
             ui.set_color(ids.aux_lock_badge, p.green);
-            ui.set_fill(ids.aux_lock_badge, Some(p.green_bg));
             ui.text(
                 ids.aux_coord_body,
                 Label::new("Build lock: FREE", f.tab, 11.0, p.green),
@@ -389,6 +394,9 @@ impl RelayUiState {
                 );
             }
         }
+
+        self.refresh_team_section(ui, ids);
+        self.sync_aux_sections(ui, ids, sel_cloned.as_ref());
     }
 
 }

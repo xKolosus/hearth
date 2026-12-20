@@ -2,8 +2,11 @@
 
 #[allow(unused_imports)]
 use super::*;
+use super::team_icons::draw_chevron;
 
 pub(super) struct AuxPanePart {
+    pub sections: Vec<AuxSectionIds>,
+    pub team_body: Id,
     pub aux_divider: Id,
     pub aux_pane: Id,
     pub aux_status_badge: Id,
@@ -41,12 +44,53 @@ pub(super) struct AuxPanePart {
     pub btn_aux_open_claims: Id,
 }
 
+
+/// A section card with its clickable header: a chevron, the title in small caps and (added by the caller) a
+/// one-line summary that stays visible while the section is closed.
+struct SectionHead {
+    card: Id,
+    header: Id,
+    chevron: Id,
+}
+
+fn section_head(
+    ui: &mut Ui,
+    aux_pane: Id,
+    p: &Palette,
+    f: &crate::theme::Fonts,
+    kind: AuxSection,
+    open: &Rc<Cell<u8>>,
+) -> SectionHead {
+    let card = ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).pad(14.0, 4.0, 14.0, 10.0).gap(8.0));
+    ui.set_name(card, &format!("{} section", kind.title()));
+    let header = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(30.0)).cross(Align::Center).gap(7.0).clickable());
+    ui.set_name(header, &format!("Toggle {} section", kind.title()));
+    let (open, bit, ink) = (Rc::clone(open), kind.bit(), p.muted.alpha(190));
+    let chevron = ui.custom(
+        header,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_chevron(c, r, open.get() & bit != 0, ink)),
+        Style::new().size(13.0, 13.0),
+    );
+    ui.text(header, Label::new(kind.title(), f.sans_semi, 10.5, p.muted), Style::new());
+    SectionHead { card, header, chevron }
+}
+
+fn section_summary(ui: &mut Ui, head: &SectionHead, p: &Palette, f: &crate::theme::Fonts, kind: AuxSection, after: Option<Id>) -> (Id, AuxSectionIds) {
+    let summary = ui.text(
+        head.header,
+        Label::new("", f.sans, 11.5, p.muted.alpha(190)).align(Align::End).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    (summary, AuxSectionIds { kind, card: head.card, header: head.header, chevron: head.chevron, summary, after })
+}
+
 pub(super) fn build_aux_pane(
     ui: &mut Ui,
     view_focus: Id,
     p: Palette,
     f: crate::theme::Fonts,
     aux_token_state: &Rc<RefCell<TokenUsage>>,
+    aux_open: &Rc<Cell<u8>>,
 ) -> AuxPanePart {
     // Collapsible Right Auxiliary Inspector (276px on p.rail — borderless stacked architectural sections)
     let aux_divider = ui.column(
@@ -64,25 +108,20 @@ pub(super) fn build_aux_pane(
     );
     ui.set_name(aux_pane, "Right auxiliary inspector pane");
 
-    // Section 1: Session Telemetry (borderless)
-    let aux_card_tel = ui.column(
-        aux_pane,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(14.0, 12.0, 14.0, 12.0)
-            .gap(7.0),
-    );
-    let aux_tel_hdr = ui.row(
-        aux_card_tel,
-        Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(6.0),
-    );
-    ui.text(
-        aux_tel_hdr,
-        Label::new("SESSION TELEMETRY", f.sans_semi, 10.0, p.muted),
-        Style::new().w(Len::Fill(1.0)),
-    );
+    let mut sections: Vec<AuxSectionIds> = Vec::new();
+
+    // Section 0: Team (filled by refresh_aux_pane, hidden when the session has nobody under it)
+    let team_head = section_head(ui, aux_pane, &p, &f, AuxSection::Team, aux_open);
+    let team_divider = ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+    let (_, team_ids) = section_summary(ui, &team_head, &p, &f, AuxSection::Team, Some(team_divider));
+    sections.push(team_ids);
+    let team_body = ui.column(team_head.card, Style::new().w(Len::Fill(1.0)).gap(4.0));
+
+    // Section 1: Session (telemetry)
+    let tel_head = section_head(ui, aux_pane, &p, &f, AuxSection::Session, aux_open);
+    let aux_card_tel = tel_head.card;
     let aux_lifecycle_badge = ui.text(
-        aux_tel_hdr,
+        tel_head.header,
         Label::new("STALE", f.sans_semi, 9.5, p.amber),
         Style::new()
             .pad(6.0, 2.0, 6.0, 2.0)
@@ -91,7 +130,7 @@ pub(super) fn build_aux_pane(
     );
     ui.set_visible(aux_lifecycle_badge, false);
     let aux_status_badge = ui.text(
-        aux_tel_hdr,
+        tel_head.header,
         Label::new("", f.sans_med, 10.0, p.body),
         Style::new()
             .pad(7.0, 2.0, 7.0, 2.0)
@@ -99,6 +138,7 @@ pub(super) fn build_aux_pane(
             .fill(p.surface_alt),
     );
     ui.set_visible(aux_status_badge, false);
+    sections.push(section_summary(ui, &tel_head, &p, &f, AuxSection::Session, None).1);
     let make_kv = |ui: &mut Ui, parent: Id, k: &str, v: &str| {
         let col = ui.column(parent, Style::new().w(Len::Fill(1.0)).gap(2.0));
         ui.text(col, Label::new(k, f.sans, 10.5, p.muted), Style::new());
@@ -201,31 +241,9 @@ pub(super) fn build_aux_pane(
     ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
     // Section 1B: Session Notes (persisted in SQLite, automatically carried into Handoffs)
-    let aux_card_notes = ui.column(
-        aux_pane,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(14.0, 10.0, 14.0, 11.0)
-            .gap(6.0),
-    );
-    let aux_notes_hdr = ui.row(
-        aux_card_notes,
-        Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(6.0),
-    );
-    ui.text(
-        aux_notes_hdr,
-        Label::new("SESSION NOTES", f.sans_semi, 10.0, p.muted),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let btn_save_notes = ui.button(
-        aux_notes_hdr,
-        ghost_btn("Save Note", f.tab_med, 10.0, p.accent, &p),
-        Style::new()
-            .h(Len::Px(22.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(RADII.badge)
-            .fill(p.ember_soft),
-    );
+    let notes_head = section_head(ui, aux_pane, &p, &f, AuxSection::Notes, aux_open);
+    let aux_card_notes = notes_head.card;
+    sections.push(section_summary(ui, &notes_head, &p, &f, AuxSection::Notes, None).1);
     let aux_notes_field = ui.field(
         aux_card_notes,
         Field::new("", f.sans, 11.0, p.ink)
@@ -239,31 +257,24 @@ pub(super) fn build_aux_pane(
             .fill(p.surface)
             .border(1.0, p.line),
     );
+    let btn_save_notes = ui.button(
+        aux_card_notes,
+        ghost_btn("Save Note", f.tab_med, 10.0, p.accent, &p),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(24.0))
+            .radius(RADII.badge)
+            .fill(p.ember_soft),
+    );
 
     ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
-    // Section 2: Token Breakdown (borderless stacked bar + counts)
-    let aux_card_tok = ui.column(
-        aux_pane,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(14.0, 12.0, 14.0, 12.0)
-            .gap(8.0),
-    );
-    let aux_tok_hdr = ui.row(
-        aux_card_tok,
-        Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(6.0),
-    );
-    ui.text(
-        aux_tok_hdr,
-        Label::new("TOKEN BREAKDOWN", f.sans_semi, 10.0, p.muted),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let aux_tokens_total = ui.text(
-        aux_tok_hdr,
-        Label::new("0 tok", f.tab_bold, 12.0, p.ink).align(Align::End),
-        Style::new(),
-    );
+    // Section 2: Tokens (borderless stacked bar + counts)
+    let tok_head = section_head(ui, aux_pane, &p, &f, AuxSection::Tokens, aux_open);
+    let aux_card_tok = tok_head.card;
+    let (aux_tokens_total, tok_ids) = section_summary(ui, &tok_head, &p, &f, AuxSection::Tokens, None);
+    sections.push(tok_ids);
+    ui.set_text(aux_tokens_total, "0 tok");
     let ts_bar = aux_token_state.clone();
     let aux_token_bar = ui.custom(
         aux_card_tok,
@@ -295,27 +306,10 @@ pub(super) fn build_aux_pane(
     ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
     // Section 3: Session & Repo Artifacts (borderless)
-    let aux_card_art = ui.column(
-        aux_pane,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(14.0, 12.0, 14.0, 12.0)
-            .gap(8.0),
-    );
-    let aux_art_hdr = ui.row(
-        aux_card_art,
-        Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(6.0),
-    );
-    ui.text(
-        aux_art_hdr,
-        Label::new("ARTIFACTS · NANO BANANA", f.sans_semi, 10.0, p.muted),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let aux_artifacts_count = ui.text(
-        aux_art_hdr,
-        Label::new("0", f.tab, 11.0, p.muted).align(Align::End),
-        Style::new(),
-    );
+    let art_head = section_head(ui, aux_pane, &p, &f, AuxSection::Artifacts, aux_open);
+    let aux_card_art = art_head.card;
+    let (aux_artifacts_count, art_ids) = section_summary(ui, &art_head, &p, &f, AuxSection::Artifacts, None);
+    sections.push(art_ids);
     let aux_artifacts_grid = ui.column(
         aux_card_art,
         Style::new().w(Len::Fill(1.0)).gap(6.0),
@@ -366,31 +360,11 @@ pub(super) fn build_aux_pane(
 
     ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
-    // Section 4: Repo Coordination (borderless)
-    let aux_card_coord = ui.column(
-        aux_pane,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(14.0, 12.0, 14.0, 12.0)
-            .gap(8.0),
-    );
-    let aux_coord_hdr = ui.row(
-        aux_card_coord,
-        Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(6.0),
-    );
-    ui.text(
-        aux_coord_hdr,
-        Label::new("REPO COORDINATION", f.sans_semi, 10.0, p.muted),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let aux_lock_badge = ui.text(
-        aux_coord_hdr,
-        Label::new("FREE", f.sans_semi, 10.0, p.green),
-        Style::new()
-            .pad(7.0, 2.0, 7.0, 2.0)
-            .radius(RADII.badge)
-            .fill(p.green_bg),
-    );
+    // Section 4: Coordination (borderless)
+    let coord_head = section_head(ui, aux_pane, &p, &f, AuxSection::Coordination, aux_open);
+    let aux_card_coord = coord_head.card;
+    let (aux_lock_badge, coord_ids) = section_summary(ui, &coord_head, &p, &f, AuxSection::Coordination, None);
+    sections.push(coord_ids);
     let aux_coord_body = ui.column(
         aux_card_coord,
         Style::new().w(Len::Fill(1.0)).gap(5.0),
@@ -417,6 +391,8 @@ pub(super) fn build_aux_pane(
     );
 
     AuxPanePart {
+        sections,
+        team_body,
         aux_divider,
         aux_pane,
         aux_status_badge,

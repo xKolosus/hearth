@@ -28,12 +28,17 @@ mod navigation;
 mod settings;
 mod sidebar;
 mod subagents;
+mod team_icons;
+mod team_inspector;
+mod team_tree;
 #[cfg(test)]
 mod tests_fixtures;
 #[cfg(test)]
 mod tests_interactions;
 #[cfg(test)]
 mod tests_render;
+#[cfg(test)]
+mod tests_team;
 
 #[allow(unused_imports)]
 pub use charts::format_quota_compact;
@@ -47,7 +52,7 @@ pub use ids::{
 #[allow(unused_imports)]
 pub use sidebar::is_other_repo;
 
-use ids::{DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
+use ids::{AuxSection, AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
 use charts::{
     draw_colored_bar_chart, draw_mini_quota_bar, draw_provider_breakdown, draw_quota_gauges,
     draw_token_stacked_bar, selected_session_signature, snapshot_signature,
@@ -56,7 +61,6 @@ use focus_feed::{calm_status_colors, get_list_scroll, is_list_near_bottom, set_l
 #[allow(unused_imports)]
 use media::{decode_image_any, decode_lightbox_bytes, decode_thumbnail_bytes};
 use message_render::{is_image_ext, render_feed_items, FeedItem};
-use subagents::render_subagent_cards;
 
 use crate::format::{parse_rich_message, ContentBlock, ExtractedLink};
 use crate::logos::{
@@ -195,7 +199,8 @@ fn build_with_config_inner(
         &insp_provider_state,
         &live_anim_phase,
     );
-    let aux = build_aux::build_aux_pane(&mut ui, focus.view_focus, p, f, &aux_token_state);
+    let team = ids::TeamUiState::new();
+    let aux = build_aux::build_aux_pane(&mut ui, focus.view_focus, p, f, &aux_token_state, &team.aux_open);
     let views = build_views::build_secondary_views(&mut ui, shell.main_stage, p, f, &chart_data);
     let settings = build_settings::build_settings_view(&mut ui, shell.main_stage, p, f);
     let lb = build_lightbox::build_footer_and_lightbox(
@@ -375,6 +380,9 @@ fn build_with_config_inner(
         aux_coord_body: aux.aux_coord_body,
         btn_clean_worktree: aux.btn_clean_worktree,
         btn_aux_open_claims: aux.btn_aux_open_claims,
+        aux_sections: aux.sections,
+        aux_team_body: aux.team_body,
+        team_clicks: Vec::new(),
         col_google: views.col_google,
         col_google_count: views.col_google_count,
         list_google: views.list_google,
@@ -496,6 +504,7 @@ fn build_with_config_inner(
         subagents_expanded: None,
         subagents_show_all: false,
         bg_tasks_expanded: None,
+        team,
         tasks_paths: None,
         bg_tasks: ids::BgTasksCache::default(),
         show_archived: false,

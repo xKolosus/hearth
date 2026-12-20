@@ -596,6 +596,9 @@ impl HearthApp {
             if let Some(ref st) = self.state.anvil_status {
                 crate::serve_follow::overlay_anvil_status(&mut snap, st);
             }
+            // Who handed work to whom lives in hearth.db: read it once per refresh, not per frame.
+            let links = self.db.as_ref().and_then(|d| d.open_delegations().ok()).unwrap_or_default();
+            self.state.set_delegations(links);
             self.state.apply_snapshot(ui, &mut self.ids, snap);
         }
 

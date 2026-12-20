@@ -145,8 +145,8 @@ fn aux_pane_artifacts_and_coordination_populate_for_selected_session() {
     assert_eq!(ui.nodes[ids.aux_tok_out].text(), "Out 3.2k");
     assert_eq!(ui.nodes[ids.aux_tok_think].text(), "Think 4.5k");
     assert_eq!(ui.nodes[ids.aux_tok_cache].text(), "Cache 16.4k");
-    assert_eq!(ui.nodes[ids.aux_lock_badge].text(), "LOCKED");
-    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "2");
+    assert!(ui.nodes[ids.aux_lock_badge].text().starts_with("locked"));
+    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "2 images");
     assert!(state.thumbs.get(&png).and_then(|o| o.as_ref()).is_some());
 
     let _ = std::fs::remove_file(png);
@@ -160,11 +160,11 @@ fn aux_pane_does_not_attribute_other_session_artifacts_to_empty_session() {
 
     // Initially the Google session with its own artifacts is selected.
     assert_eq!(state.selected_session_id.as_deref(), Some("agy-1111-2222-3333"));
-    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "2");
+    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "2 images");
 
     // Switching to the Claude session in the same repo (0 images of its own) must show 0 artifacts.
     state.select_session(&mut ui, &mut ids, "claude-9999-8888-7777".into());
-    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "0");
+    assert_eq!(ui.nodes[ids.aux_artifacts_count].text(), "0 images");
     assert!(ids.aux_thumb_canvases.is_empty());
     let empty_id = ui.nodes[ids.aux_artifacts_grid].children[0];
     assert_eq!(ui.nodes[empty_id].text(), "No artifacts in this session");

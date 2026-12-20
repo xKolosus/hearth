@@ -5,7 +5,7 @@
 use crate::format::is_safe_local_path;
 use crate::ui::{build_with_config, ViewMode};
 use hearth_core::{
-    build_snapshot, fetch_agy_usage, probe_diagnostics, HearthConfig, HearthPaths, Ledger,
+    build_snapshot, fetch_agy_usage, probe_diagnostics, HearthConfig, HearthDb, HearthPaths, Ledger,
     ProviderHealth, SystemDiagnostics,
 };
 use std::path::Path;
@@ -161,7 +161,7 @@ pub(crate) fn quick_initial_diagnostics(cfg: &HearthConfig, paths: &HearthPaths)
     }
 }
 
-fn write_png(dest: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
+pub(crate) fn write_png(dest: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
     let file = std::fs::File::create(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
     enc.set_color(png::ColorType::Rgba);
@@ -191,6 +191,8 @@ pub(crate) fn render_screenshots(
     let diag = probe_diagnostics(config, paths);
     let (mut ui, mut ids, mut state) = build_with_config(snap, config.clone(), diag, true);
     state.show_aux_pane = true;
+    state.team.delegations =
+        HearthDb::open(paths).ok().and_then(|d| d.open_delegations().ok()).unwrap_or_default();
     let views = [
         (ViewMode::Focus, "hearth-focus.png"),
         (ViewMode::Fleet, "hearth-fleet.png"),

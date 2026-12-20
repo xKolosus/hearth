@@ -1,5 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
+use hearth_core::delegation::{lead_tree, DEFAULT_MAX_DEPTH};
 
 /// How long a background-tasks scan stays fresh before the next inspector refresh asks for another.
 const BG_TASKS_RESCAN: std::time::Duration = std::time::Duration::from_secs(3);
@@ -44,6 +45,7 @@ impl RelayUiState {
         ids.message_copy_buttons.clear();
         ids.btn_feed_back_to_parent = None;
         ids.subagent_open_buttons.clear();
+        ids.team_clicks.clear();
         ids.btn_toggle_subagents = None;
         ids.btn_subagents_show_all = None;
         ids.feed_thumb_canvases.clear();
@@ -298,16 +300,28 @@ impl RelayUiState {
                 );
             }
 
-            let children = subagents::child_subagents(&self.snapshot.all_sessions, &sel.id);
-            ids.btn_toggle_subagents = render_subagent_cards(
+            let tree = lead_tree(
+                &self.snapshot.all_sessions,
+                &self.team.delegations,
+                &sel.id,
+                DEFAULT_MAX_DEPTH,
+            );
+            ids.btn_toggle_subagents = subagents::render_team(
                 ui,
                 ids,
                 &p,
                 &f,
                 now,
-                &children,
-                self.subagents_expanded,
-                self.subagents_show_all,
+                &subagents::TeamParams {
+                    tree: &tree,
+                    anvil: self.anvil_status.as_ref(),
+                    quota: &self.snapshot.quota,
+                    folded: &self.team.folded,
+                    finished_open: &self.team.finished_open,
+                    feed_w: feed_inner_w,
+                    expanded_override: self.subagents_expanded,
+                    show_all: self.subagents_show_all,
+                },
             );
 
             // Bottom history bar (ONLY when paged back in history and newer messages live on disk)
@@ -420,15 +434,7 @@ impl RelayUiState {
     }
 
     pub fn toggle_subagents_expanded(&mut self, ui: &mut Ui, ids: &mut Ids) {
-        let active = self
-            .selected_session()
-            .map(|sel| {
-                subagents::child_subagents(&self.snapshot.all_sessions, &sel.id)
-                    .iter()
-                    .filter(|c| c.status.is_active())
-                    .count()
-            })
-            .unwrap_or(0);
+        let active = self.selected_team().map_or(0, |t| team_tree::attention_count(&t));
         let current = subagents::effective_subagents_expanded(active, self.subagents_expanded);
         let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
         self.subagents_expanded = Some(!current);

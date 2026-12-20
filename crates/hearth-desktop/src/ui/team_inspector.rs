@@ -1,0 +1,167 @@
+//! The right inspector's collapsible sections: the TEAM summary, the one-line summaries that stay visible when a
+//! section is closed, and the clicks that fold the sections and the Team block.
+
+use super::team_icons::{draw_gauge, draw_status_icon};
+use super::team_tree::{team_counts, RowStatus};
+use super::{
+    draw_provider_logo, format_duration, format_tokens, get_list_scroll, provider_colors, set_list_scroll,
+    summarize_provider_quota, truncate_clean, Align, AuxSection, Canvas, Ellipsis, Id, Ids, Label, Len, Palette, Provider,
+    QuotaBucket, Rc, Rect, RelayUiState, SessionRecord, Style, TeamClick, Ui, RADII,
+};
+use hearth_core::delegation::{lead_tree, LeadTree, DEFAULT_MAX_DEPTH};
+use hearth_core::quota_policy::is_estimated_bucket;
+
+/// A provider's quota as a gauge: how full the bar is and what to write beside it.
+pub(super) struct QuotaView {
+    pub fraction: f32,
+    pub label: String,
+}
+
+/// Claude shows the weekly share used; the others show what the governing window has left. `None` means the
+/// provider has no quota to show (a local model): the UI says "free" and draws no gauge.
+pub(super) fn team_quota(buckets: &[QuotaBucket], provider: Provider) -> Option<QuotaView> {
+    if provider == Provider::Anthropic {
+        let weekly = buckets.iter().find(|b| {
+            b.provider == provider
+                && (b.window.eq_ignore_ascii_case("weekly")
+                    || b.id.to_ascii_lowercase().contains("weekly")
+                    || b.name.to_ascii_lowercase().contains("weekly"))
+        });
+        if let Some(w) = weekly {
+            let used = (1.0 - w.remaining_fraction).clamp(0.0, 1.0);
+            let mark = if is_estimated_bucket(w) { "~" } else { "" };
+            return Some(QuotaView { fraction: used as f32, label: format!("{mark}wk {}%", (used * 100.0).round() as u32) });
+        }
+    }
+    let s = summarize_provider_quota(buckets, provider);
+    s.remaining_fraction.map(|f| QuotaView { fraction: f as f32, label: s.label })
+}
+
+impl RelayUiState {
+    /// The selected session with everything under it, or `None` when nothing is selected.
+    pub(super) fn selected_team(&self) -> Option<LeadTree<'_>> {
+        let sel = self.selected_session_id.as_deref()?;
+        let tree = lead_tree(&self.snapshot.all_sessions, &self.team.delegations, sel, DEFAULT_MAX_DEPTH);
+        (!tree.rows.is_empty()).then_some(tree)
+    }
+
+    /// Keeps the delegation links read from hearth.db. A changed map forces the next snapshot to redraw the feed.
+    pub fn set_delegations(&mut self, links: std::collections::HashMap<String, String>) {
+        if links != self.team.delegations {
+            self.team.delegations = links;
+            self.selected_sig = 0;
+        }
+    }
+
+    /// Shows or hides the TEAM section and fills it: one line per provider, then who needs the person.
+    pub(super) fn refresh_team_section(&self, ui: &mut Ui, ids: &Ids) {
+        let p = self.palette;
+        let f = super::fonts();
+        ui.clear(ids.aux_team_body);
+        let Some(team) = ids.aux_sections.iter().find(|s| s.kind == AuxSection::Team) else { return };
+        let tree = self.selected_team().filter(|t| t.descendants() > 0);
+        for id in [Some(team.card), team.after].into_iter().flatten() {
+            ui.set_visible(id, tree.is_some());
+        }
+        let Some(tree) = tree else { return };
+        let (agents, working) = team_counts(&tree);
+        ui.set_text(team.summary, &format!("{agents} agents · {working} working"));
+        for tot in &tree.totals {
+            let prov = tot.provider;
+            let row = ui.row(ids.aux_team_body, Style::new().w(Len::Fill(1.0)).h(Len::Px(30.0)).cross(Align::Center).gap(8.0));
+            ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(16.0, 16.0));
+            ui.text(row, Label::new(&format!("{}", tot.running), f.tab_bold, 12.0, p.ink), Style::new());
+            let rest = format!("of {} · {}", tot.agents, format_tokens(tot.tokens));
+            ui.text(row, Label::new(&rest, f.tab, 12.0, p.muted), Style::new());
+            ui.column(row, Style::new().w(Len::Fill(1.0)));
+            let quota = team_quota(&self.snapshot.quota, prov);
+            if let Some(q) = &quota {
+                let (frac, fill, track) = (q.fraction, provider_colors(prov, &p).0, p.surface_alt);
+                ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_gauge(c, r, frac, fill, track)), Style::new().size(56.0, 4.0));
+            }
+            let label = quota.map_or_else(|| "free".to_string(), |q| q.label);
+            ui.text(row, Label::new(&label, f.sans, 11.0, p.muted.alpha(190)).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(58.0)));
+        }
+        needs_you_line(ui, ids.aux_team_body, &p, &f, &tree);
+    }
+
+    /// Opens or closes each section's body and writes the summaries that need the selected session.
+    pub(super) fn sync_aux_sections(&self, ui: &mut Ui, ids: &Ids, sel: Option<&SessionRecord>) {
+        for sec in &ids.aux_sections {
+            let open = self.team.is_open(sec.kind);
+            ui.mark_dirty(sec.chevron);
+            let body: Vec<Id> = ui.nodes[sec.card].children.iter().copied().skip(1).collect();
+            for id in body {
+                let own = id == ids.btn_clean_worktree;
+                let show = open && (!own || sel.and_then(|s| s.branch.as_deref()).is_some_and(|b| b.starts_with("hearth/")));
+                ui.set_visible(id, show);
+            }
+            match sec.kind {
+                AuxSection::Session => {
+                    ui.set_text(sec.summary, &session_summary(sel));
+                    // The status badge would crowd the summary out of a closed header.
+                    if !open {
+                        ui.set_visible(ids.aux_status_badge, false);
+                    }
+                }
+                AuxSection::Notes => ui.set_text(sec.summary, &notes_summary(sel)),
+                _ => {}
+            }
+        }
+    }
+
+    /// Handles a click on a section header or inside the Team block. Returns whether it was one of those.
+    pub fn handle_team_click(&mut self, ui: &mut Ui, ids: &mut Ids, id: Id) -> bool {
+        if let Some(kind) = ids.aux_sections.iter().find(|s| s.header == id).map(|s| s.kind) {
+            self.team.toggle(kind);
+            self.refresh_aux_pane(ui, ids);
+            ui.damage_all();
+            return true;
+        }
+        let Some(click) = ids.team_clicks.iter().find(|(cid, _)| *cid == id).map(|(_, c)| c.clone()) else {
+            return false;
+        };
+        let set = match click {
+            TeamClick::Fold(sid) => (&mut self.team.folded, sid),
+            TeamClick::Finished(sid) => (&mut self.team.finished_open, sid),
+        };
+        if !set.0.remove(&set.1) {
+            set.0.insert(set.1);
+        }
+        let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
+        self.selected_sig = 0;
+        self.refresh_inspector(ui, ids);
+        set_list_scroll(ui, ids.insp_messages_list, prev_scroll);
+        ui.damage_all();
+        true
+    }
+}
+
+fn session_summary(sel: Option<&SessionRecord>) -> String {
+    sel.map_or_else(String::new, |s| format!("{} turns · {} active", s.turn_count, format_duration(s.active_secs)))
+}
+
+fn notes_summary(sel: Option<&SessionRecord>) -> String {
+    let notes = sel.map_or("", |s| s.notes.trim());
+    if notes.is_empty() {
+        "empty".to_string()
+    } else {
+        truncate_clean(notes, 22)
+    }
+}
+
+/// The red line under the provider rows: how many need the person, and the first title.
+fn needs_you_line(ui: &mut Ui, body: Id, p: &Palette, f: &crate::theme::Fonts, tree: &LeadTree<'_>) {
+    let asking: Vec<&SessionRecord> =
+        tree.rows.iter().skip(1).map(|r| r.session).filter(|s| !s.pending_questions.is_empty()).collect();
+    let Some(first) = asking.first() else { return };
+    let row = ui.row(
+        body,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(30.0)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.control).fill(p.red_bg).cross(Align::Center).gap(8.0),
+    );
+    ui.set_name(row, "Team needs you");
+    let pal = *p;
+    ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, RowStatus::Needs, &pal)), Style::new().size(15.0, 15.0));
+    let text = format!("{} needs you · {}", asking.len(), truncate_clean(&first.display_title(), 34));
+    ui.text(row, Label::new(&text, f.sans, 12.0, p.red).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+}

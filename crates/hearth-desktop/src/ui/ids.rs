@@ -414,6 +414,11 @@ pub struct Ids {
     pub set_lore_detail_info: Id,
     pub set_hooks_status_badge: Id,
     pub set_hooks_detail_info: Id,
+    /// The collapsible sections of the right pane, top to bottom, and the TEAM section's own body.
+    pub aux_sections: Vec<AuxSectionIds>,
+    pub aux_team_body: Id,
+    /// Clicks inside the Team block of the feed.
+    pub team_clicks: Vec<(Id, TeamClick)>,
 }
 
 pub struct RelayUiState {
@@ -481,4 +486,101 @@ pub struct RelayUiState {
     pub(super) selected_sig: u64,
     pub(super) threads_sig: u64,
     pub(super) last_feed_w: f32,
+    /// Delegation links, the Team block's folds and the inspector sections' open state.
+    pub team: TeamUiState,
+}
+
+/// A collapsible section of the right inspector pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuxSection {
+    Team,
+    Session,
+    Tokens,
+    Notes,
+    Artifacts,
+    Coordination,
+}
+
+impl AuxSection {
+    pub const ALL: [AuxSection; 6] = [
+        AuxSection::Team,
+        AuxSection::Session,
+        AuxSection::Tokens,
+        AuxSection::Notes,
+        AuxSection::Artifacts,
+        AuxSection::Coordination,
+    ];
+
+    pub fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+
+    /// Team and Tokens start open, the rest closed.
+    pub fn default_open(self) -> bool {
+        matches!(self, AuxSection::Team | AuxSection::Tokens)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            AuxSection::Team => "TEAM",
+            AuxSection::Session => "SESSION",
+            AuxSection::Tokens => "TOKENS",
+            AuxSection::Notes => "NOTES",
+            AuxSection::Artifacts => "ARTIFACTS",
+            AuxSection::Coordination => "COORDINATION",
+        }
+    }
+}
+
+/// The nodes of one inspector section: its card, its clickable header and the one-line summary in that header.
+#[derive(Debug, Clone, Copy)]
+pub struct AuxSectionIds {
+    pub kind: AuxSection,
+    pub card: Id,
+    pub header: Id,
+    pub chevron: Id,
+    pub summary: Id,
+    /// The divider line after the card, when it needs to follow the card's visibility.
+    pub after: Option<Id>,
+}
+
+/// What a click in the Team block means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TeamClick {
+    /// Fold or unfold the branch under this session.
+    Fold(String),
+    /// Expand or fold the finished children of this session.
+    Finished(String),
+}
+
+/// What the Team block and the inspector sections remember between refreshes.
+pub struct TeamUiState {
+    /// Child session id to the lead that handed it work: read from hearth.db once per snapshot refresh.
+    pub delegations: HashMap<String, String>,
+    /// Sessions whose branch is folded.
+    pub folded: HashSet<String>,
+    /// Parents whose finished children are shown instead of one summary row.
+    pub finished_open: HashSet<String>,
+    /// One bit per `AuxSection`: set when the section is open. Shared with the chevron drawings.
+    pub aux_open: Rc<Cell<u8>>,
+}
+
+impl TeamUiState {
+    pub fn new() -> Self {
+        let open = AuxSection::ALL.iter().filter(|s| s.default_open()).fold(0, |acc, s| acc | s.bit());
+        TeamUiState {
+            delegations: HashMap::new(),
+            folded: HashSet::new(),
+            finished_open: HashSet::new(),
+            aux_open: Rc::new(Cell::new(open)),
+        }
+    }
+
+    pub fn is_open(&self, s: AuxSection) -> bool {
+        self.aux_open.get() & s.bit() != 0
+    }
+
+    pub fn toggle(&self, s: AuxSection) {
+        self.aux_open.set(self.aux_open.get() ^ s.bit());
+    }
 }
