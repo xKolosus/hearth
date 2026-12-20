@@ -10,6 +10,9 @@ impl RelayUiState {
             .all_sessions
             .iter()
             .filter(|s| {
+                if s.is_subagent && !s.status.is_active() {
+                    return false;
+                }
                 (self.show_subagents || !s.is_subagent)
                     && (s.status.is_active() || matches!(s.status, SessionStatus::Error(_)))
             })

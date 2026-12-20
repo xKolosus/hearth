@@ -38,16 +38,22 @@ pub(super) struct BgTasksCache {
     pub(super) res_rx: Option<Receiver<(String, Vec<hearth_core::BackgroundTaskInfo>)>>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ProviderUsageRow {
+    pub provider: Provider,
+    pub sessions: usize,
+    pub active: usize,
+    pub tokens: TokenUsage,
+    pub mode_tag: &'static str,
+}
+
 #[derive(Default)]
 pub struct ChartData {
     pub repo_labels: Vec<String>,
     pub repo_tokens: Vec<f64>,
     pub repo_value_labels: Vec<String>,
     pub repo_colors: Vec<Color>,
-    pub provider_labels: Vec<String>,
-    pub provider_counts: Vec<f64>,
-    pub provider_value_labels: Vec<String>,
-    pub provider_colors: Vec<Color>,
+    pub provider_rows: Vec<ProviderUsageRow>,
     pub quota: Vec<QuotaBucket>,
     pub now: DateTime<Utc>,
 }
@@ -234,8 +240,10 @@ pub struct Ids {
     pub btn_hist_toggle_tools: Option<Id>,
     pub message_link_buttons: Vec<(Id, PathBuf)>,
     pub message_copy_buttons: Vec<(Id, String)>,
+    pub btn_feed_back_to_parent: Option<(Id, String)>,
     pub subagent_open_buttons: Vec<(Id, String)>,
     pub btn_toggle_subagents: Option<Id>,
+    pub btn_subagents_show_all: Option<Id>,
     pub image_preview_buttons: Vec<(Id, Vec<PathBuf>, usize)>,
     pub live_run_strip: Id,
     pub live_run_dots: Id,
@@ -354,6 +362,7 @@ pub struct Ids {
     pub chart_tokens_by_repo: Id,
     pub chart_sessions_by_provider: Id,
     pub quota_gauges_canvas: Id,
+    pub quota_freshness_label: Id,
     pub charts_token_summary: Id,
 
     // Settings & Subscriptions view
@@ -427,6 +436,7 @@ pub struct RelayUiState {
     pub active_only: bool,
     pub show_subagents: bool,
     pub subagents_expanded: Option<bool>,
+    pub subagents_show_all: bool,
     pub bg_tasks_expanded: Option<bool>,
     /// The app's data paths for the background-tasks scan; `None` (tests, screenshots) scans nothing.
     pub tasks_paths: Option<hearth_core::HearthPaths>,

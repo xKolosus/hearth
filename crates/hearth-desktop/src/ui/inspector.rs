@@ -148,7 +148,7 @@ impl RelayUiState {
             ui.set_text(ids.aux_tok_cache, "Cache 0");
         }
 
-        // 3. Session & Repo Artifacts (Nano Banana — up to 4 real existing inline thumbnails)
+        // 3. Session Artifacts (Nano Banana — strictly scoped to the selected session, up to 4 thumbnails)
         let mut artifact_paths: Vec<(PathBuf, String)> = Vec::new();
         if let Some(sel) = &sel_cloned {
             for img_path in &sel.images {
@@ -167,25 +167,21 @@ impl RelayUiState {
                     artifact_paths.push((img_path.clone(), name));
                 }
             }
-        }
-        if artifact_paths.len() < 4 {
-            let repo_gallery: Vec<GalleryImage> = self
-                .snapshot
-                .gallery
-                .iter()
-                .filter(|g| {
-                    focus_repo
-                        .as_deref()
-                        .is_none_or(|r| g.repo.eq_ignore_ascii_case(r))
-                })
-                .cloned()
-                .collect();
-            for g in deduplicate_gallery(repo_gallery) {
-                if artifact_paths.len() >= 4 {
-                    break;
-                }
-                if !artifact_paths.iter().any(|(existing, _)| existing == &g.path) {
-                    artifact_paths.push((g.path, g.name));
+            if artifact_paths.len() < 4 {
+                let session_gallery: Vec<GalleryImage> = self
+                    .snapshot
+                    .gallery
+                    .iter()
+                    .filter(|g| g.session_id == sel.id)
+                    .cloned()
+                    .collect();
+                for g in deduplicate_gallery(session_gallery) {
+                    if artifact_paths.len() >= 4 {
+                        break;
+                    }
+                    if !artifact_paths.iter().any(|(existing, _)| existing == &g.path) {
+                        artifact_paths.push((g.path, g.name));
+                    }
                 }
             }
         }
@@ -194,7 +190,7 @@ impl RelayUiState {
         if artifact_paths.is_empty() {
             ui.text(
                 ids.aux_artifacts_grid,
-                Label::new("No images for this session/repo yet.", f.sans, 11.5, p.muted),
+                Label::new("No artifacts in this session", f.sans, 11.5, p.muted),
                 Style::new(),
             );
         } else {

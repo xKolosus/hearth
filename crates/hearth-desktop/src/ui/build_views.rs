@@ -37,6 +37,7 @@ pub(super) struct ViewsPart {
     pub chart_tokens_by_repo: Id,
     pub chart_sessions_by_provider: Id,
     pub quota_gauges_canvas: Id,
+    pub quota_freshness_label: Id,
     pub charts_token_summary: Id,
 }
 
@@ -493,6 +494,8 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     ui.text(ch1_hdr, Label::new("Google", f.sans, 11.0, p.muted), Style::new());
     ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.anthropic));
     ui.text(ch1_hdr, Label::new("Claude", f.sans, 11.0, p.muted), Style::new());
+    ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.opencode));
+    ui.text(ch1_hdr, Label::new("API/OC", f.sans, 11.0, p.muted), Style::new());
     let cd1 = chart_data.clone();
     let th1 = theme_for(&p);
     let chart_tokens_by_repo = ui.custom(
@@ -519,7 +522,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     ui.set_name(chart_tokens_by_repo, "Tokens by repository bar chart");
 
-    // Chart 2: Sessions by Provider
+    // Chart 2: All-7-Providers Activity & Token Breakdown
     let card_ch2 = ui.column(
         charts_top,
         Style::new()
@@ -534,50 +537,47 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     let ch2_hdr = ui.row(card_ch2, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(8.0));
     ui.text(
         ch2_hdr,
-        Label::new("Sessions by Provider", f.sans_semi, 13.5, p.ink),
+        Label::new("All Providers · Activity & Tokens", f.sans_semi, 13.5, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
-    ui.column(ch2_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.green));
-    ui.text(ch2_hdr, Label::new("Active", f.sans, 11.0, p.muted), Style::new());
+    ui.text(ch2_hdr, Label::new("7 providers", f.tab, 11.0, p.muted), Style::new());
     let cd2 = chart_data.clone();
-    let th2 = theme_for(&p);
     let chart_sessions_by_provider = ui.custom(
         card_ch2,
         Rc::new(move |c: &mut dyn Canvas, r: Rect| {
             let d = cd2.borrow();
-            if d.provider_counts.is_empty() {
-                return;
-            }
-            draw_colored_bar_chart(
-                c,
-                r,
-                &d.provider_labels,
-                &d.provider_counts,
-                &d.provider_value_labels,
-                &d.provider_colors,
-                |v| format!("{}", v.max(0.0).round() as u64),
-                &th2,
-            );
+            draw_provider_breakdown(c, r, &d.provider_rows, &p);
         }),
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)),
     );
-    ui.set_name(chart_sessions_by_provider, "Sessions by provider bar chart");
+    ui.set_name(chart_sessions_by_provider, "All providers activity and token breakdown");
 
-    // Bottom card: Google Quota Gauges
+    // Bottom card: 2-Column Subscription Quota Gauges (Google Antigravity & Anthropic Claude)
     let card_gauges = ui.column(
         view_charts,
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(220.0))
             .pad(16.0, 12.0, 16.0, 12.0)
             .gap(8.0)
             .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
-    ui.text(
+    let gauges_hdr = ui.row(
         card_gauges,
-        Label::new("Google (Antigravity) Live Quota Gauges", f.sans_semi, 13.5, p.ink),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .cross(Align::Center)
+            .gap(8.0),
+    );
+    ui.text(
+        gauges_hdr,
+        Label::new("Subscription Quotas  ·  Google Antigravity & Anthropic Claude", f.sans_semi, 13.5, p.ink),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let quota_freshness_label = ui.text(
+        gauges_hdr,
+        Label::new("Checking freshness…", f.tab, 11.0, p.muted).align(Align::End),
         Style::new(),
     );
     let cd3 = chart_data.clone();
@@ -587,13 +587,13 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             let d = cd3.borrow();
             draw_quota_gauges(c, r, &d.quota, d.now, &p);
         }),
-        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(210.0)),
     );
-    ui.set_name(quota_gauges_canvas, "Google Antigravity quota gauges");
+    ui.set_name(quota_gauges_canvas, "Google Antigravity and Anthropic Claude quota gauges");
 
     let charts_token_summary = ui.text(
         card_gauges,
-        Label::new("Google: 0 tok  ·  Anthropic: 0 tok", f.tab, 12.0, p.muted),
+        Label::new("Google: 0  ·  Claude: 0", f.tab, 11.5, p.muted),
         Style::new().w(Len::Fill(1.0)),
     );
 
@@ -633,6 +633,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
         chart_tokens_by_repo,
         chart_sessions_by_provider,
         quota_gauges_canvas,
+        quota_freshness_label,
         charts_token_summary,
     }
 }

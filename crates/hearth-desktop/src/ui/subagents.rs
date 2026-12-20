@@ -16,11 +16,31 @@ const CONTAINER_GAP: f32 = 6.0;
 const CONTAINER_COLLAPSED_H: f32 = 32.0;
 const HEADER_HEIGHT: f32 = 20.0;
 const ROW_HEIGHT: f32 = 46.0;
+const FOOTER_HEIGHT: f32 = 28.0;
 
 /// Returns whether the inline subagents panel should render expanded.
 /// Auto-collapses when `active == 0` and no explicit override has been set.
 pub(super) fn effective_subagents_expanded(active: usize, expanded_override: Option<bool>) -> bool {
     expanded_override.unwrap_or(active > 0)
+}
+
+/// Returns `(shown, hidden)` subagent counts for the inline orchestration panel.
+pub(super) fn shown_subagents_count(total: usize, show_all: bool) -> (usize, usize) {
+    if show_all || total <= MAX_INLINE_SUBAGENTS {
+        (total, 0)
+    } else {
+        (MAX_INLINE_SUBAGENTS, total - MAX_INLINE_SUBAGENTS)
+    }
+}
+
+/// Strips internal handback tool noise from subagent preview text so rows stay concise.
+pub(super) fn clean_subagent_preview(last_message: &str) -> String {
+    let trimmed = last_message.trim();
+    if trimmed == "Tool: SubagentHandback" || trimmed.starts_with("Tool: SubagentHandback") {
+        String::new()
+    } else {
+        truncate_clean(trimmed, 68)
+    }
 }
 
 /// Returns all child subagent sessions belonging to `parent_id`, regardless of provider.
@@ -63,8 +83,9 @@ fn row_tint(status: &SessionStatus, p: &Palette) -> (Color, Color) {
 }
 
 /// Renders a sleek rounded orchestration container listing up to 8 child subagents
-/// inside `ids.insp_messages_list`. Auto-collapses to a compact 32px clickable header
-/// when no subagents are active (unless overridden). Returns the clickable toggle header ID.
+/// (or all when `show_all` is true) inside `ids.insp_messages_list`. Auto-collapses to a
+/// compact 32px clickable header when no subagents are active (unless overridden).
+/// Returns the clickable toggle header ID.
 pub(super) fn render_subagent_cards(
     ui: &mut Ui,
     ids: &mut Ids,
@@ -73,6 +94,7 @@ pub(super) fn render_subagent_cards(
     now: DateTime<Utc>,
     children: &[&SessionRecord],
     expanded_override: Option<bool>,
+    show_all: bool,
 ) -> Option<Id> {
     if children.is_empty() {
         return None;
@@ -81,7 +103,8 @@ pub(super) fn render_subagent_cards(
     let total = children.len();
     let active = children.iter().filter(|c| c.status.is_active()).count();
     let expanded = effective_subagents_expanded(active, expanded_override);
-    let shown = total.min(MAX_INLINE_SUBAGENTS);
+    let (shown, hidden) = shown_subagents_count(total, show_all);
+    let has_footer = total > MAX_INLINE_SUBAGENTS;
     let (badge_text, badge_ink, badge_bg) = if active > 0 {
         (
             format!("{active} running · {total} total"),
@@ -131,9 +154,15 @@ pub(super) fn render_subagent_cards(
         return Some(hdr_row);
     }
 
+    let footer_h = if has_footer {
+        FOOTER_HEIGHT + CONTAINER_GAP
+    } else {
+        0.0
+    };
     let container_h = CONTAINER_PAD_Y * 2.0
         + HEADER_HEIGHT
-        + (shown as f32) * (ROW_HEIGHT + CONTAINER_GAP);
+        + (shown as f32) * (ROW_HEIGHT + CONTAINER_GAP)
+        + footer_h;
 
     let container = ui.column(
         ids.insp_messages_list,
@@ -172,7 +201,7 @@ pub(super) fn render_subagent_cards(
             .fill(badge_bg),
     );
 
-    for child in children.iter().take(MAX_INLINE_SUBAGENTS) {
+    for child in children.iter().take(shown) {
         let (row_fill, row_border) = row_tint(&child.status, p);
         let row = ui.row(
             container,
@@ -250,7 +279,7 @@ pub(super) fn render_subagent_cards(
             }
         };
         let mut meta_parts = vec![status_verb];
-        let preview = truncate_clean(&child.last_message, 68);
+        let preview = clean_subagent_preview(&child.last_message);
         if !preview.is_empty() {
             meta_parts.push(preview);
         }
@@ -275,6 +304,27 @@ pub(super) fn render_subagent_cards(
         );
         ui.set_name(btn, &format!("Inspect subagent {display_title}"));
         ids.subagent_open_buttons.push((btn, child.id.clone()));
+    }
+
+    if has_footer {
+        let footer_label = if show_all {
+            "Show fewer".to_string()
+        } else {
+            let noun = if hidden == 1 { "subagent" } else { "subagents" };
+            format!("+{hidden} older {noun} · Show all")
+        };
+        let footer_btn = ui.button(
+            container,
+            ghost_btn(&footer_label, f.sans_med, 10.5, p.body, p),
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(FOOTER_HEIGHT))
+                .radius(RADII.control)
+                .fill(p.bg)
+                .border(1.0, p.line),
+        );
+        ui.set_name(footer_btn, &footer_label);
+        ids.btn_subagents_show_all = Some(footer_btn);
     }
 
     Some(hdr_row)
@@ -409,5 +459,31 @@ mod tests {
             ]
         );
         assert!(child_subagents(&all, "no-such-parent").is_empty());
+    }
+
+    #[test]
+    fn clean_subagent_preview_strips_handback_noise() {
+        assert_eq!(clean_subagent_preview("Tool: SubagentHandback"), "");
+        assert_eq!(clean_subagent_preview("  Tool: SubagentHandback  "), "");
+        assert_eq!(clean_subagent_preview("Tool: SubagentHandback\nextra"), "");
+        assert_eq!(
+            clean_subagent_preview("Tool: SubagentHandback: completed"),
+            ""
+        );
+        assert_eq!(
+            clean_subagent_preview("Found 3 matching files"),
+            "Found 3 matching files"
+        );
+    }
+
+    #[test]
+    fn shown_subagents_count_respects_show_all_and_cap() {
+        assert_eq!(shown_subagents_count(0, false), (0, 0));
+        assert_eq!(shown_subagents_count(5, false), (5, 0));
+        assert_eq!(shown_subagents_count(8, false), (8, 0));
+        assert_eq!(shown_subagents_count(12, false), (8, 4));
+        assert_eq!(shown_subagents_count(12, true), (12, 0));
+        assert_eq!(shown_subagents_count(20, false), (8, 12));
+        assert_eq!(shown_subagents_count(20, true), (20, 0));
     }
 }

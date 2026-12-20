@@ -13,8 +13,10 @@ impl RelayUiState {
         let session_switched = self.ensure_history_loaded_or_queued();
         if session_switched {
             self.subagents_expanded = None;
+            self.subagents_show_all = false;
             self.bg_tasks_expanded = None;
         }
+        let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
 
         let actual_feed_w = ui.nodes[ids.insp_messages_list].rect.w;
         let feed_list_w = if actual_feed_w > 60.0 {
@@ -40,8 +42,10 @@ impl RelayUiState {
         ids.btn_hist_toggle_tools = None;
         ids.message_link_buttons.clear();
         ids.message_copy_buttons.clear();
+        ids.btn_feed_back_to_parent = None;
         ids.subagent_open_buttons.clear();
         ids.btn_toggle_subagents = None;
+        ids.btn_subagents_show_all = None;
         ids.feed_thumb_canvases.clear();
         ids.image_preview_buttons.clear();
 
@@ -113,6 +117,34 @@ impl RelayUiState {
             ui.set_color(ids.btn_handoff, handoff_ink);
             ui.set_fill(ids.btn_handoff, Some(handoff_soft));
             ui.set_border(ids.btn_handoff, None);
+
+            // Compact clickable breadcrumb back to parent session when viewing a subagent
+            if let Some(pid) = sel.parent_session_id.as_deref().filter(|p| *p != sel.id) {
+                if let Some(parent) = self.snapshot.find_session(pid) {
+                    let parent_title = truncate_clean(&parent.display_title(), 64);
+                    let label_text = format!("← Back to parent: {parent_title}");
+                    let bc_row = ui.row(
+                        ids.insp_messages_list,
+                        Style::new()
+                            .w(Len::Fill(1.0))
+                            .h(Len::Px(32.0))
+                            .pad(10.0, 0.0, 10.0, 0.0)
+                            .gap(6.0)
+                            .cross(Align::Center)
+                            .radius(RADII.card)
+                            .fill(p.surface)
+                            .border(1.0, p.line)
+                            .clickable(),
+                    );
+                    ui.set_name(bc_row, &label_text);
+                    ui.text(
+                        bc_row,
+                        Label::new(&label_text, f.sans_med, 11.5, p.accent).ellipsis(Ellipsis::End),
+                        Style::new().w(Len::Fill(1.0)),
+                    );
+                    ids.btn_feed_back_to_parent = Some((bc_row, pid.to_string()));
+                }
+            }
 
             // Determine whether we have an active paged history window for this session
             let hist_for_sel = self
@@ -275,6 +307,7 @@ impl RelayUiState {
                 now,
                 &children,
                 self.subagents_expanded,
+                self.subagents_show_all,
             );
 
             // Bottom history bar (ONLY when paged back in history and newer messages live on disk)
@@ -335,6 +368,8 @@ impl RelayUiState {
 
             if session_switched {
                 set_list_scroll(ui, ids.insp_messages_list, 1e9_f32);
+            } else if self.subagents_expanded == Some(true) {
+                set_list_scroll(ui, ids.insp_messages_list, prev_scroll);
             }
         } else {
             self.insp_provider_state.set(Some(self.draft_provider));
@@ -395,9 +430,20 @@ impl RelayUiState {
             })
             .unwrap_or(0);
         let current = subagents::effective_subagents_expanded(active, self.subagents_expanded);
+        let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
         self.subagents_expanded = Some(!current);
         self.selected_sig = 0;
         self.refresh_inspector(ui, ids);
+        set_list_scroll(ui, ids.insp_messages_list, prev_scroll);
+        ui.damage_all();
+    }
+
+    pub fn toggle_subagents_show_all(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
+        self.subagents_show_all = !self.subagents_show_all;
+        self.selected_sig = 0;
+        self.refresh_inspector(ui, ids);
+        set_list_scroll(ui, ids.insp_messages_list, prev_scroll);
         ui.damage_all();
     }
 

@@ -41,7 +41,7 @@ pub use composer::format_prompt_with_attachments;
 #[allow(unused_imports)]
 pub use gallery::{canonical_gallery_stem, deduplicate_gallery};
 pub use ids::{
-    ChartData, Ids, LightboxData, ProviderFilter, QueuedMessage, RelayUiState,
+    ChartData, Ids, LightboxData, ProviderFilter, ProviderUsageRow, QueuedMessage, RelayUiState,
     SessionHistoryState, SidebarGrouping, ViewMode,
 };
 #[allow(unused_imports)]
@@ -49,8 +49,8 @@ pub use sidebar::is_other_repo;
 
 use ids::{DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
 use charts::{
-    draw_colored_bar_chart, draw_mini_quota_bar, draw_quota_gauges, draw_token_stacked_bar,
-    selected_session_signature, snapshot_signature,
+    draw_colored_bar_chart, draw_mini_quota_bar, draw_provider_breakdown, draw_quota_gauges,
+    draw_token_stacked_bar, selected_session_signature, snapshot_signature,
 };
 use focus_feed::{calm_status_colors, get_list_scroll, is_list_near_bottom, set_list_scroll};
 #[allow(unused_imports)]
@@ -301,8 +301,10 @@ fn build_with_config_inner(
         btn_hist_toggle_tools: None,
         message_link_buttons: Vec::new(),
         message_copy_buttons: Vec::new(),
+        btn_feed_back_to_parent: None,
         subagent_open_buttons: Vec::new(),
         btn_toggle_subagents: None,
+        btn_subagents_show_all: None,
         image_preview_buttons: Vec::new(),
         live_run_strip: focus.live_run_strip,
         live_run_dots: focus.live_run_dots,
@@ -410,6 +412,7 @@ fn build_with_config_inner(
         chart_tokens_by_repo: views.chart_tokens_by_repo,
         chart_sessions_by_provider: views.chart_sessions_by_provider,
         quota_gauges_canvas: views.quota_gauges_canvas,
+        quota_freshness_label: views.quota_freshness_label,
         charts_token_summary: views.charts_token_summary,
         set_config_path_label: settings.set_config_path_label,
         btn_set_probe: settings.btn_set_probe,
@@ -491,6 +494,7 @@ fn build_with_config_inner(
         active_only: false,
         show_subagents: false,
         subagents_expanded: None,
+        subagents_show_all: false,
         bg_tasks_expanded: None,
         tasks_paths: None,
         bg_tasks: ids::BgTasksCache::default(),

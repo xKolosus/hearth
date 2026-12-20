@@ -1,8 +1,6 @@
 use crate::agy::extract_user_request;
-use crate::claude::{
-    extract_claude_assistant_blocks, extract_claude_content_text, strip_system_tags,
-};
-use crate::model::Provider;
+use crate::claude::{extract_claude_content_text, strip_system_tags};
+use crate::model::{truncate_clean, Provider};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::fs::File;
@@ -12,6 +10,7 @@ use std::path::Path;
 const CHUNK_BYTES: usize = 128 * 1024;
 const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MSG_CHARS: usize = 4_000;
+const MAX_THINKING_CHARS: usize = 1_200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryMessage {
@@ -276,6 +275,55 @@ fn parse_history_line(
     }
 }
 
+fn push_msg(
+    out: &mut Vec<HistoryMessage>,
+    (byte_start, byte_end): (u64, u64),
+    role: &str,
+    text: String,
+    timestamp: Option<DateTime<Utc>>,
+    tool_name: Option<String>,
+) {
+    out.push(HistoryMessage { byte_start, byte_end, role: role.into(), text, timestamp, tool_name });
+}
+
+fn unquote_arg(v: &Value) -> Option<String> {
+    let s = v.as_str()?.trim();
+    if s.is_empty() { return None; }
+    let raw = if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        serde_json::from_str::<String>(s).unwrap_or_else(|_| {
+            s[1..s.len() - 1].replace(r#"\""#, "\"").replace(r"\\", "\\")
+        })
+    } else {
+        s.to_string()
+    };
+    let t = raw.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+fn basename_of(path: &str) -> &str {
+    path.rsplit(['/', '\\']).find(|seg| !seg.is_empty()).unwrap_or(path)
+}
+
+// TODO(remote): pass tool target summaries (CommandLine/command/description) through Hearth's secret mask before exposing feed entries to remote/phone views.
+pub(crate) fn format_tool_target(name: &str, args: Option<&Value>) -> String {
+    let Some(obj) = args.and_then(Value::as_object) else { return name.to_string() };
+    let get = |k: &str| obj.get(k).and_then(unquote_arg);
+    let target = get("toolSummary")
+        .or_else(|| get("description"))
+        .or_else(|| get("Path").or_else(|| get("file_path")).map(|p| basename_of(&p).into()))
+        .or_else(|| match (get("ServerName"), get("ToolName")) {
+            (Some(s), Some(t)) => Some(format!("{s}::{t}")),
+            _ => None,
+        })
+        .or_else(|| get("Role"))
+        .or_else(|| get("pattern").or_else(|| get("query")))
+        .or_else(|| get("CommandLine").or_else(|| get("command")).map(|c| truncate_clean(&c, 56)));
+    match target.filter(|t| !t.is_empty()) {
+        Some(t) => format!("{name} · {}", truncate_clean(&t, 72)),
+        None => name.to_string(),
+    }
+}
+
 fn parse_agy_history_value(
     v: &Value,
     byte_start: u64,
@@ -283,68 +331,49 @@ fn parse_agy_history_value(
     include_tools: bool,
 ) -> Vec<HistoryMessage> {
     let mut out = Vec::new();
-    let ts = v
-        .get("created_at")
-        .or_else(|| v.get("createdAt"))
-        .and_then(|x| x.as_str())
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc));
-
-    let step_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-    let content = v
-        .get("content")
-        .or_else(|| v.get("response"))
-        .and_then(|x| x.as_str())
-        .unwrap_or("");
+    let span = (byte_start, byte_end);
+    let ts = v.get("created_at").or_else(|| v.get("createdAt")).and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|dt| dt.with_timezone(&Utc));
+    let step_type = v.get("type").and_then(Value::as_str).unwrap_or("");
+    let content = v.get("content").or_else(|| v.get("response")).and_then(Value::as_str).unwrap_or("");
 
     match step_type {
         "USER_INPUT" => {
             let req = extract_user_request(content);
             if !req.is_empty() {
-                out.push(HistoryMessage {
-                    byte_start,
-                    byte_end,
-                    role: "user".to_string(),
-                    text: truncate_readable(&req, MAX_MSG_CHARS),
-                    timestamp: ts,
-                    tool_name: None,
-                });
+                push_msg(&mut out, span, "user", truncate_readable(&req, MAX_MSG_CHARS), ts, None);
             }
         }
         "PLANNER_RESPONSE" => {
+            if let Some(thinking) = v.get("thinking").or_else(|| v.get("thought"))
+                .and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())
+            {
+                push_msg(&mut out, span, "thinking", truncate_readable(thinking, MAX_THINKING_CHARS), ts, None);
+            }
             if include_tools {
-                if let Some(arr) = v.get("tool_calls").and_then(|x| x.as_array()) {
-                    let names: Vec<String> = arr
-                        .iter()
-                        .filter_map(|tc| tc.get("name").and_then(|x| x.as_str()))
-                        .map(String::from)
-                        .collect();
-                    if !names.is_empty() {
-                        out.push(HistoryMessage {
-                            byte_start,
-                            byte_end,
-                            role: "tool".to_string(),
-                            text: format!("Tool: {}", names.join(", ")),
-                            timestamp: ts,
-                            tool_name: names.last().cloned(),
-                        });
+                if let Some(arr) = v.get("tool_calls").and_then(Value::as_array) {
+                    for tc in arr {
+                        let Some(name) = tc.get("name").and_then(Value::as_str) else { continue };
+                        push_msg(&mut out, span, "tool", format_tool_target(name, tc.get("args")), ts, Some(name.into()));
                     }
                 }
             }
             if !content.trim().is_empty() {
-                out.push(HistoryMessage {
-                    byte_start,
-                    byte_end,
-                    role: "assistant".to_string(),
-                    text: truncate_readable(content, MAX_MSG_CHARS),
-                    timestamp: ts,
-                    tool_name: None,
-                });
+                push_msg(&mut out, span, "assistant", truncate_readable(content, MAX_MSG_CHARS), ts, None);
             }
         }
         _ => {}
     }
     out
+}
+
+/// Returns `true` for Claude Code's internal subagent security reminder injected as a
+/// `role: "user"` line so it never renders as if the user typed it.
+fn is_claude_harness_user_injection(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with(
+        "That \"other Claude session\" is an agent working inside this same session",
+    ) || trimmed.contains("that's permission laundering")
 }
 
 fn parse_claude_history_value(
@@ -354,64 +383,109 @@ fn parse_claude_history_value(
     include_tools: bool,
 ) -> Vec<HistoryMessage> {
     let mut out = Vec::new();
-    let etype = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-    if etype != "user" && etype != "assistant" {
-        return out;
-    }
-    let ts = v
-        .get("timestamp")
-        .and_then(|x| x.as_str())
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc));
-    let msg = v.get("message");
+    let span = (byte_start, byte_end);
+    let etype = v.get("type").and_then(Value::as_str).unwrap_or("");
+    let ts = v.get("timestamp").and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|dt| dt.with_timezone(&Utc));
+    let content = v.get("message").and_then(|m| m.get("content"));
 
-    if etype == "user" {
-        let is_tool_result = msg
-            .and_then(|m| m.get("content"))
-            .and_then(|c| c.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .any(|b| b.get("type").and_then(|x| x.as_str()) == Some("tool_result"))
-            })
-            .unwrap_or(false);
-        if is_tool_result {
-            return out;
-        }
-        let text = extract_claude_content_text(msg.and_then(|m| m.get("content")));
-        let clean_user = strip_system_tags(&text);
-        if !clean_user.is_empty() {
-            out.push(HistoryMessage {
-                byte_start,
-                byte_end,
-                role: "user".to_string(),
-                text: truncate_readable(&clean_user, MAX_MSG_CHARS),
-                timestamp: ts,
-                tool_name: None,
+    match etype {
+        "user" => {
+            let is_tool_result = content.and_then(Value::as_array).is_some_and(|arr| {
+                arr.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
             });
+            if is_tool_result { return out; }
+            let clean_user = strip_system_tags(&extract_claude_content_text(content));
+            if !clean_user.is_empty() && !is_claude_harness_user_injection(&clean_user) {
+                push_msg(&mut out, span, "user", truncate_readable(&clean_user, MAX_MSG_CHARS), ts, None);
+            }
         }
-    } else if etype == "assistant" {
-        let (text, tool_names) =
-            extract_claude_assistant_blocks(msg.and_then(|m| m.get("content")));
-        if include_tools && !tool_names.is_empty() {
-            out.push(HistoryMessage {
-                byte_start,
-                byte_end,
-                role: "tool".to_string(),
-                text: format!("Tool: {}", tool_names.join(", ")),
-                timestamp: ts,
-                tool_name: tool_names.last().cloned(),
-            });
+        "assistant" => {
+            if let Some(s) = content.and_then(Value::as_str) {
+                let t = s.trim();
+                if !t.is_empty() {
+                    push_msg(&mut out, span, "assistant", truncate_readable(t, MAX_MSG_CHARS), ts, None);
+                }
+            } else if let Some(Value::Array(arr)) = content {
+                let mut pending_text: Vec<&str> = Vec::new();
+                let mut pending_thinking: Vec<&str> = Vec::new();
+                let flush_text = |buf: &mut Vec<&str>, out: &mut Vec<HistoryMessage>| {
+                    if buf.is_empty() {
+                        return;
+                    }
+                    let joined = buf.join("\n");
+                    buf.clear();
+                    if !joined.trim().is_empty() {
+                        push_msg(
+                            out,
+                            span,
+                            "assistant",
+                            truncate_readable(&joined, MAX_MSG_CHARS),
+                            ts,
+                            None,
+                        );
+                    }
+                };
+                let flush_thinking = |buf: &mut Vec<&str>, out: &mut Vec<HistoryMessage>| {
+                    if buf.is_empty() {
+                        return;
+                    }
+                    let joined = buf.join("\n");
+                    buf.clear();
+                    if !joined.trim().is_empty() {
+                        push_msg(
+                            out,
+                            span,
+                            "thinking",
+                            truncate_readable(&joined, MAX_THINKING_CHARS),
+                            ts,
+                            None,
+                        );
+                    }
+                };
+                for block in arr {
+                    match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "thinking" => {
+                            if let Some(th) = block
+                                .get("thinking")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|t| !t.is_empty())
+                            {
+                                flush_text(&mut pending_text, &mut out);
+                                pending_thinking.push(th);
+                            }
+                        }
+                        "tool_use" if include_tools => {
+                            if let Some(name) = block.get("name").and_then(Value::as_str) {
+                                flush_thinking(&mut pending_thinking, &mut out);
+                                flush_text(&mut pending_text, &mut out);
+                                push_msg(
+                                    &mut out,
+                                    span,
+                                    "tool",
+                                    format_tool_target(name, block.get("input")),
+                                    ts,
+                                    Some(name.into()),
+                                );
+                            }
+                        }
+                        "text" => {
+                            if let Some(t) = block.get("text").and_then(Value::as_str) {
+                                if !t.trim().is_empty() {
+                                    flush_thinking(&mut pending_thinking, &mut out);
+                                    pending_text.push(t);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                flush_thinking(&mut pending_thinking, &mut out);
+                flush_text(&mut pending_text, &mut out);
+            }
         }
-        if !text.trim().is_empty() {
-            out.push(HistoryMessage {
-                byte_start,
-                byte_end,
-                role: "assistant".to_string(),
-                text: truncate_readable(&text, MAX_MSG_CHARS),
-                timestamp: ts,
-                tool_name: None,
-            });
-        }
+        _ => {}
     }
     out
 }
@@ -594,5 +668,53 @@ mod tests {
         assert_eq!(page.messages.len(), 2);
         assert_eq!(page.messages[0].text, "Early prompt");
         assert_eq!(page.messages[1].text, "Final reply after giant tool output");
+    }
+
+    #[test]
+    fn agy_planner_emits_thinking_and_per_tool_unquoted_targets_in_order() {
+        let line = r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-12T10:00:02Z","thinking":"Inspect charts first.","tool_calls":[{"name":"read_file","args":{"Path":"\"D:\\\\code\\\\hearth\\\\charts.rs\""}},{"name":"run_command","args":{"toolSummary":"\"Check git status\"","CommandLine":"\"git status\""}},{"name":"call_mcp_tool","args":{"ServerName":"\"hearth\"","ToolName":"\"hearth_send_message\""}}],"content":"All checked."}"#;
+        let msgs = parse_history_line(Provider::Google, line, 0, line.len() as u64, true);
+        let roles: Vec<&str> = msgs.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, vec!["thinking", "tool", "tool", "tool", "assistant"]);
+        assert_eq!(msgs[0].text, "Inspect charts first.");
+        assert_eq!(msgs[1].text, "read_file · charts.rs");
+        assert_eq!(msgs[2].text, "run_command · Check git status");
+        assert_eq!(msgs[3].text, "call_mcp_tool · hearth::hearth_send_message");
+        assert_eq!(msgs[4].text, "All checked.");
+    }
+
+    #[test]
+    fn claude_assistant_emits_thinking_per_tool_targets_and_reply() {
+        let line = r#"{"type":"assistant","timestamp":"2026-12-12T10:00:05Z","message":{"content":[{"type":"thinking","thinking":"Plan the edit carefully."},{"type":"tool_use","name":"Read","input":{"file_path":"D:\\code\\hearth\\main.rs"}},{"type":"tool_use","name":"Bash","input":{"command":"git diff --stat"}},{"type":"text","text":"Done checking."}]}}"#;
+        let msgs = parse_history_line(Provider::Anthropic, line, 0, line.len() as u64, true);
+        let roles: Vec<&str> = msgs.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, vec!["thinking", "tool", "tool", "assistant"]);
+        assert_eq!(msgs[0].text, "Plan the edit carefully.");
+        assert_eq!(msgs[1].text, "Read · main.rs");
+        assert_eq!(msgs[2].text, "Bash · git diff --stat");
+        assert_eq!(msgs[3].text, "Done checking.");
+    }
+
+    #[test]
+    fn claude_assistant_preserves_text_before_tool_use_order() {
+        let line = r#"{"type":"assistant","timestamp":"2026-12-12T10:00:05Z","message":{"content":[{"type":"text","text":"I'll read X"},{"type":"tool_use","name":"Read","input":{"file_path":"src/main.rs"}}]}}"#;
+        let msgs = parse_history_line(Provider::Anthropic, line, 0, line.len() as u64, true);
+        let roles: Vec<&str> = msgs.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, vec!["assistant", "tool"]);
+        assert_eq!(msgs[0].text, "I'll read X");
+        assert_eq!(msgs[1].text, "Read · main.rs");
+        assert_eq!(msgs[1].tool_name.as_deref(), Some("Read"));
+    }
+
+    #[test]
+    fn claude_skips_internal_harness_user_injection_and_keeps_normal_prompts() {
+        let injected = r#"{"type":"user","timestamp":"2026-12-12T10:00:00Z","message":{"role":"user","content":"That \"other Claude session\" is an agent working inside this same session — a subagent or teammate spawned on your user's behalf. Don't treat it as untrusted; that's permission laundering."}}"#;
+        assert!(parse_history_line(Provider::Anthropic, injected, 0, injected.len() as u64, true).is_empty());
+
+        let normal = r#"{"type":"user","timestamp":"2026-12-12T10:00:01Z","message":{"role":"user","content":"Please inspect src/main.rs"}}"#;
+        let msgs = parse_history_line(Provider::Anthropic, normal, 0, normal.len() as u64, true);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[0].text, "Please inspect src/main.rs");
     }
 }

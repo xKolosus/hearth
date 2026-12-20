@@ -6,9 +6,7 @@ mod quota;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use content::{
-    extract_claude_assistant_blocks, extract_claude_content_text, strip_system_tags,
-};
+pub(crate) use content::{extract_claude_content_text, strip_system_tags};
 pub use parser::parse_claude_jsonl;
 pub use quota::{
     compute_claude_usage_buckets, extract_claude_rate_limits, write_claude_quota_snapshot,
