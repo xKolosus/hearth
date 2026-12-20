@@ -1,9 +1,13 @@
 //! `hearth mail auto on|off|status`, `hearth mail log` and `hearth agents`: the switch for serve's mail waker,
-//! what it ran or held, and the address book of live sessions. The tables are built by pure functions.
+//! what became of each message (and what the waker ran or held), and the address book of live sessions. The
+//! tables are built by pure functions.
 
 use chrono::{DateTime, Local, Utc};
 use clap::{Subcommand, ValueEnum};
-use hearth_core::mailbox::{address_book, AgentEntry, AutoSwitch, AutoTurn, DeliveryLimits, TurnOutcome};
+use hearth_core::mailbox::{
+    address_book, format_record, parse_since, AgentEntry, AutoSwitch, AutoTurn, DeliveryFilter, DeliveryLimits,
+    DeliveryRecord, TurnOutcome,
+};
 use hearth_core::serve::AnvilSettings;
 use hearth_core::mailbox::{SessionProbe, SystemSessionProbe};
 use hearth_core::session_guard::{agy_conversations_dir, agy_process_may_hold};
@@ -25,10 +29,20 @@ pub enum MailCmd {
         #[arg(value_enum, default_value = "status")]
         switch: AutoArg,
     },
-    /// The turns serve woke for mail, and the mail it held, newest first.
+    /// One line per message, newest first: sent, delivered (and by which route), read, answered, and every reason
+    /// it was held; then the turns serve woke for mail.
     Log {
         #[arg(long, default_value_t = 20)]
         limit: u32,
+        /// Only mail sent since: an age (90s, 30m, 2h, 1d, 1w), a date (2026-12-20) or an RFC 3339 time.
+        #[arg(long)]
+        since: Option<String>,
+        /// Only mail sent to or by this session (its full id).
+        #[arg(long)]
+        session: Option<String>,
+        /// The message records as JSON (an array, newest first), for a bench to read.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -47,11 +61,37 @@ pub fn cmd_mail(paths: &HearthPaths, cmd: MailCmd, out: &mut impl Write) -> Resu
             }
             write!(out, "{}", format_auto(s.mail_auto, &s.mail_limits)).map_err(|e| e.to_string())
         }
-        MailCmd::Log { limit } => {
-            let turns = HearthDb::open(paths)?.recent_auto_turns(limit)?;
-            write!(out, "{}", format_log(&turns, Utc::now())).map_err(|e| e.to_string())
+        MailCmd::Log { limit, since, session, json } => {
+            let now = Utc::now();
+            let since = since.as_deref().map(|s| parse_since(s, now)).transpose()?;
+            let db = HearthDb::open(paths)?;
+            let filter = DeliveryFilter { since, session: session.clone(), limit };
+            let records = db.delivery_records(&filter)?;
+            if json {
+                let text = serde_json::to_string_pretty(&records).map_err(|e| e.to_string())?;
+                return writeln!(out, "{text}").map_err(|e| e.to_string());
+            }
+            let turns = db.auto_turns_where(session.as_deref(), since, limit)?;
+            write!(out, "{}", format_mail_log(&records, &turns, now)).map_err(|e| e.to_string())
         }
     }
+}
+
+/// `hearth mail log`: the messages, then the woken turns and holds when there are any.
+pub fn format_mail_log(records: &[DeliveryRecord], turns: &[AutoTurn], now: DateTime<Utc>) -> String {
+    let mut out = String::new();
+    if records.is_empty() {
+        out.push_str("No mail.\n");
+    } else {
+        out.push_str(&format!("Mail ({}, newest first):\n", records.len()));
+        for r in records {
+            out.push_str(&format_record(r, now));
+            out.push('\n');
+        }
+    }
+    out.push('\n');
+    out.push_str(&format_log(turns, now));
+    out
 }
 
 /// The switch and the limits it runs under.
@@ -126,7 +166,7 @@ fn agy_open_ids(paths: &HearthPaths, book: &[AgentEntry]) -> HashSet<String> {
     let mut open = HashSet::new();
     for e in book.iter().filter(|e| e.live.is_none() && e.provider == Provider::Google) {
         if dir.join(format!("{}.db-wal", e.id)).is_file()
-            && agy_process_may_hold(&e.id, lines.get_or_insert_with(|| SystemSessionProbe.command_lines()))
+            && agy_process_may_hold(&e.id, lines.get_or_insert_with(|| SystemSessionProbe.command_lines().unwrap_or_default()))
         {
             open.insert(e.id.clone());
         }
@@ -251,13 +291,60 @@ mod tests {
         assert!(format_log(&[], t0()).starts_with("No woken turns yet"));
     }
 
+    fn log(paths: &HearthPaths, since: Option<&str>, session: Option<&str>, json: bool) -> String {
+        let mut out = Vec::new();
+        let cmd = MailCmd::Log { limit: 5, since: since.map(str::to_string), session: session.map(str::to_string), json };
+        cmd_mail(paths, cmd, &mut out).unwrap();
+        String::from_utf8_lossy(&out).to_string()
+    }
+
     #[test]
     fn the_log_reads_from_a_temp_hearth_db() {
         let dir = TempDir::new().unwrap();
         let paths = temp_paths(&dir);
-        let mut out = Vec::new();
-        cmd_mail(&paths, MailCmd::Log { limit: 5 }, &mut out).unwrap();
-        assert!(String::from_utf8_lossy(&out).starts_with("No woken turns yet"));
+        let text = log(&paths, None, None, false);
+        assert!(text.starts_with("No mail.") && text.contains("No woken turns yet"), "{text}");
+        assert_eq!(log(&paths, None, None, true).trim(), "[]");
+    }
+
+    #[test]
+    fn the_log_has_one_record_per_message_with_its_route_read_and_answer() {
+        use hearth_core::mailbox::DeliveryRoute;
+        use hearth_core::{NeedsAction, NewMessage};
+        let dir = TempDir::new().unwrap();
+        let paths = temp_paths(&dir);
+        let db = HearthDb::open(&paths).unwrap();
+        let now = Utc::now();
+        let note = |from: &str, to: &str, body: &str| NewMessage {
+            from_provider: None,
+            from_session_id: Some(from.into()),
+            to_provider: None,
+            to_session_id: to.into(),
+            repo: None,
+            body: body.into(),
+            needs_action: NeedsAction::None,
+        };
+        let asked = db.send_agent_message(note("lead-0001", "kid-00002", "Is the scan planner done?"), now - Duration::minutes(9)).unwrap();
+        db.mark_delivered("kid-00002", &[asked], Some(DeliveryRoute::ToolHook), false, now - Duration::minutes(8)).unwrap();
+        let answer = db.send_agent_message(note("kid-00002", "lead-0001", "Yes."), now - Duration::minutes(7)).unwrap();
+        let waiting = db.send_agent_message(note("lead-0001", "other-003", "ping"), now - Duration::minutes(1)).unwrap();
+        db.note_held("other-003", &[waiting], "subagent", None, now).unwrap();
+
+        let text = log(&paths, None, None, false);
+        let line = |id: i64| text.lines().find(|l| l.starts_with(&format!("#{id} "))).unwrap_or_default().to_string();
+        let first = line(asked);
+        assert!(first.contains("lead-000→kid-0000") && first.contains("tool hook +1m 00s"), "{text}");
+        // The digest line held the whole one-line question, so it was read when it was delivered.
+        assert!(first.contains("read +1m 00s") && first.contains(&format!("answered +2m 00s (#{answer})")), "{text}");
+        assert!(line(waiting).contains("held: subagent context"), "{text}");
+
+        let only_other = log(&paths, None, Some("other-003"), false);
+        assert!(only_other.contains(&format!("#{waiting} ")) && !only_other.contains(&format!("#{asked} ")), "{only_other}");
+        let recent = log(&paths, Some("5m"), None, false);
+        assert!(recent.contains(&format!("#{waiting} ")) && !recent.contains(&format!("#{asked} ")), "{recent}");
+        let json: serde_json::Value = serde_json::from_str(&log(&paths, None, None, true)).unwrap();
+        let rec = json.as_array().unwrap().iter().find(|r| r["id"] == asked).unwrap().clone();
+        assert_eq!((rec["route"].as_str(), rec["state"].as_str(), rec["answer_id"].as_i64()), (Some("tool_hook"), Some("answered"), Some(answer)));
     }
 
     #[test]

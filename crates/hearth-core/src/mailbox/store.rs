@@ -3,6 +3,7 @@
 
 use super::access::SenderCheck;
 use super::caps::{admit, UnreadLoad};
+use super::delivery_log::DeliveryRoute;
 use super::message::{AgentMessage, MailError, NewMessage};
 use super::needs_action::NeedsAction;
 use crate::db::{DelegationSource, HearthDb};
@@ -58,7 +59,7 @@ fn add_column_if_missing(conn: &Connection, table: &str, column: &str, decl: &st
 /// replies back could talk forever.
 pub const REPLY_WINDOW_SECS: i64 = 900;
 
-const COLUMNS: &str = "id, from_provider, from_session_id, to_provider, to_session_id, repo, body, created_at, \
+pub(super) const COLUMNS: &str = "id, from_provider, from_session_id, to_provider, to_session_id, repo, body, created_at, \
                        read_at, needs_action, depth, sender_checked";
 
 impl HearthDb {
@@ -122,6 +123,19 @@ impl HearthDb {
         mark_read: bool,
         now: DateTime<Utc>,
     ) -> Result<Vec<AgentMessage>, String> {
+        self.read_inbox_via(to_session_id, all, mark_read, None, now)
+    }
+
+    /// [`HearthDb::read_inbox`], recording `route` as what delivered the mail it marks read. Whole bodies are
+    /// returned, so with `mark_read` every message returned counts as read (see `delivery_log`).
+    pub fn read_inbox_via(
+        &self,
+        to_session_id: &str,
+        all: bool,
+        mark_read: bool,
+        route: Option<DeliveryRoute>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<AgentMessage>, String> {
         let filter = if all { "" } else { " AND read_at IS NULL" };
         let sql = format!("SELECT {COLUMNS} FROM agent_messages WHERE to_session_id = ?1{filter} ORDER BY id");
         let msgs: Vec<AgentMessage> = {
@@ -130,8 +144,8 @@ impl HearthDb {
             rows.filter_map(Result::ok).collect()
         };
         if mark_read {
-            let unread: Vec<i64> = msgs.iter().filter(|m| m.read_at.is_none()).map(|m| m.id).collect();
-            self.mark_messages_read(to_session_id, &unread, now)?;
+            let shown: Vec<i64> = msgs.iter().map(|m| m.id).collect();
+            self.mark_delivered(to_session_id, &shown, route, true, now)?;
         }
         Ok(msgs)
     }
@@ -152,18 +166,9 @@ impl HearthDb {
 
     /// Marks these of `to_session_id`'s messages read at `now` (ones already read keep their time). Only the
     /// messages a digest named are delivered, so only they are marked. Returns how many changed.
+    /// No route is recorded: see [`HearthDb::mark_delivered`].
     pub fn mark_messages_read(&self, to_session_id: &str, ids: &[i64], now: DateTime<Utc>) -> Result<usize, String> {
-        let mut changed = 0;
-        for id in ids {
-            changed += self
-                .conn
-                .execute(
-                    "UPDATE agent_messages SET read_at = ?1 WHERE id = ?2 AND to_session_id = ?3 AND read_at IS NULL",
-                    params![now.to_rfc3339(), id, to_session_id.trim()],
-                )
-                .map_err(|e| format!("mark read: {e}"))?;
-        }
-        Ok(changed)
+        self.mark_delivered(to_session_id, ids, None, false, now)
     }
 
     /// Puts messages back in the inbox: a woken turn that never ran delivered nothing.
@@ -213,14 +218,18 @@ impl HearthDb {
         Ok(rows.filter_map(Result::ok).collect())
     }
 
-    /// Removes messages read before `before`; unread ones are never removed. Returns how many went.
+    /// Removes messages read before `before`, with their delivery records; unread ones are never removed. Returns
+    /// how many went.
     pub fn prune_read_messages(&self, before: DateTime<Utc>) -> Result<usize, String> {
-        self.conn
+        let gone = self
+            .conn
             .execute(
                 "DELETE FROM agent_messages WHERE read_at IS NOT NULL AND read_at < ?1",
                 params![before.to_rfc3339()],
             )
-            .map_err(|e| format!("prune messages: {e}"))
+            .map_err(|e| format!("prune messages: {e}"))?;
+        self.prune_orphan_mail_events()?;
+        Ok(gone)
     }
 
     /// The unread mail the caps weigh a new message for `to_session_id` against.
@@ -260,7 +269,7 @@ pub(crate) fn parse_time(s: Option<String>) -> Option<DateTime<Utc>> {
     s.as_deref().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map(|d| d.with_timezone(&Utc))
 }
 
-fn row_to_message(r: &Row<'_>) -> rusqlite::Result<AgentMessage> {
+pub(super) fn row_to_message(r: &Row<'_>) -> rusqlite::Result<AgentMessage> {
     let provider = |s: Option<String>| s.as_deref().and_then(Provider::from_db_text);
     let needs: Option<String> = r.get(9)?;
     let depth: i64 = r.get(10)?;
@@ -507,7 +516,7 @@ mod tests {
             .unwrap();
         }
         let db = HearthDb::open_path(&path).unwrap();
-        assert_eq!(db.schema_version(), 7);
+        assert_eq!(db.schema_version(), crate::db::SCHEMA_VERSION);
         let old = db.read_inbox("neon-1", true, false, t(1)).unwrap();
         assert_eq!((old.len(), old[0].body.as_str(), old[0].needs_action), (1, "old", NeedsAction::Write));
         assert!(db.open_delegations().unwrap().is_empty());

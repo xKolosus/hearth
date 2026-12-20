@@ -348,7 +348,7 @@ mod tests {
         );
         HearthDb::open_path(&path).unwrap().save_learned_weight(&l).unwrap();
         let db = HearthDb::open_path(&path).unwrap();
-        assert_eq!(db.schema_version(), 7);
+        assert_eq!(db.schema_version(), crate::db::SCHEMA_VERSION);
         assert_eq!(db.load_learned_weight("k").unwrap(), Some(l));
     }
 }
@@ -405,7 +405,7 @@ mod night_tests {
             assert_eq!(db.schema_version(), 4);
         }
         let db = HearthDb::open_path(&path).unwrap();
-        assert_eq!(db.schema_version(), 7);
+        assert_eq!(db.schema_version(), crate::db::SCHEMA_VERSION);
         let queued = db.load_live_anvil_slots().unwrap();
         assert_eq!(queued.len(), 1);
         assert_eq!((queued[0].id, queued[0].night_only, queued[0].night_skip), (3, false, false));

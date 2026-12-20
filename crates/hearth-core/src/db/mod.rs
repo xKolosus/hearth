@@ -45,7 +45,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// v5 (20 Dec 2026) adds `night_only` and `night_skip` to Anvil's slots (the night window); earlier columns are unchanged.
 /// v6 adds the gateway's pairing codes and device tokens.
 /// v7 (20 Dec 2026) adds `artifact_index`, the local artifacts index across providers; earlier tables are unchanged.
-pub(super) const SCHEMA_VERSION: i64 = 7;
+/// v8 (20 Dec 2026) adds `mail_events`, the mailbox's delivery records (routes, reads, holds); earlier tables are
+/// unchanged.
+pub(super) const SCHEMA_VERSION: i64 = 8;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionUserPrefs {
@@ -75,6 +77,12 @@ pub struct HearthDb {
     pub(crate) conn: Connection,
 }
 
+/// Whether a store error says another writer held `hearth.db` past the wait (SQLite's "database is locked").
+pub fn is_busy(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    e.contains("database is locked") || e.contains("database is busy")
+}
+
 impl HearthDb {
     /// Opens (and initializes/migrates) `~/.hearth/hearth.db` with WAL concurrency and private ACLs.
     pub fn open(paths: &HearthPaths) -> Result<Self, String> {
@@ -102,19 +110,35 @@ impl HearthDb {
         Ok(Self { conn })
     }
 
+    /// Opens an existing `hearth.db` for a write that may be skipped (a hook's note): SQLite waits at most
+    /// `busy_ms` for another writer, where [`HearthDb::open`] waits seconds. Fails when `hearth.db` does not exist
+    /// (it is not created) and, like every other call on it, when the store stays busy past that time; see
+    /// [`is_busy`].
+    pub fn open_brief(paths: &HearthPaths, busy_ms: u32) -> Result<Self, String> {
+        let db_path = paths.db_path();
+        if !db_path.is_file() {
+            return Err(format!("no {}", db_path.display()));
+        }
+        Self::open_path_with(&db_path, busy_ms)
+    }
+
     pub fn open_path(db_path: &Path) -> Result<Self, String> {
+        Self::open_path_with(db_path, 5000)
+    }
+
+    fn open_path_with(db_path: &Path, busy_ms: u32) -> Result<Self, String> {
         if let Some(parent) = db_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
         let conn = Connection::open(db_path)
             .map_err(|e| format!("open sqlite {}: {e}", db_path.display()))?;
-        conn.execute_batch(
+        conn.execute_batch(&format!(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;
-             PRAGMA temp_store = MEMORY;",
-        )
+             PRAGMA busy_timeout = {busy_ms};
+             PRAGMA temp_store = MEMORY;"
+        ))
         .map_err(|e| format!("sqlite pragmas: {e}"))?;
 
         let mut db = Self { conn };
@@ -251,6 +275,8 @@ impl HearthDb {
         crate::gateway::migrate_v6(&self.conn)?;
         // v7: additive (the artifacts index; the v1 `artifacts` table stays the gallery's).
         artifacts::migrate_v7(&self.conn)?;
+        // v8: additive (the mailbox's delivery records).
+        crate::mailbox::migrate_v8(&self.conn)?;
 
         self.conn
             .execute(
@@ -388,5 +414,32 @@ fn restrict_private_dir(dir: &Path) {
                 let _ = cmd.output();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod brief_tests {
+    use super::*;
+
+    #[test]
+    fn a_brief_open_gives_up_on_a_busy_store_and_creates_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = HearthPaths {
+            agy_brain_dir: tmp.path().join("agy"),
+            claude_projects_dir: tmp.path().join("claude"),
+            hearth_state_dir: tmp.path().join("state"),
+            code_roots: Vec::new(),
+        };
+        assert!(HearthDb::open_brief(&paths, 200).is_err());
+        assert!(!paths.db_path().exists(), "not created");
+        let db = HearthDb::open(&paths).unwrap();
+        let brief = HearthDb::open_brief(&paths, 200).unwrap();
+        // Another writer holds the store.
+        db.conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let started = std::time::Instant::now();
+        let err = brief.conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e| e.to_string()).unwrap_err();
+        assert!(is_busy(&err), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+        db.conn.execute_batch("COMMIT;").unwrap();
     }
 }

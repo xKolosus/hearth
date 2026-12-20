@@ -123,7 +123,7 @@ fn slots_and_messages_round_trip_through_a_real_serve() {
     assert!(t.contains("from claude-1") && t.contains("sender checked by Hearth"), "{t}");
     assert!(t.contains(NOTICE) && t.contains("Anvil tools are live"), "the body comes in its frame: {t}");
     assert!(t.contains("Peeked"), "{t}");
-    let shell_peek = Request::Inbox { session: "neon-1".into(), all: false, mark_read: false, key: None };
+    let shell_peek = Request::Inbox { session: "neon-1".into(), all: false, mark_read: false, key: None, route: None };
     let Response::Inbox { messages } = Client::connect(&p).unwrap().call(shell_peek).unwrap() else { panic!() };
     assert_eq!(messages.len(), 1, "still unread for neon-1");
 

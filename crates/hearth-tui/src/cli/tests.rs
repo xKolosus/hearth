@@ -334,8 +334,17 @@ fn cli_parses_the_mail_hooks_flags_names_and_switch() {
     ));
     assert!(matches!(
         Cli::try_parse_from(["hearth", "mail", "log"]).unwrap().command,
-        Some(Cmd::Mail { action: MailCmd::Log { limit: 20 } })
+        Some(Cmd::Mail { action: MailCmd::Log { limit: 20, since: None, session: None, json: false } })
     ));
+    match Cli::try_parse_from(["hearth", "mail", "log", "--since", "2h", "--session", "s-1", "--limit", "5", "--json"])
+        .unwrap()
+        .command
+    {
+        Some(Cmd::Mail { action: MailCmd::Log { limit, since, session, json } }) => {
+            assert_eq!((limit, since.as_deref(), session.as_deref(), json), (5, Some("2h"), Some("s-1"), true));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
     assert!(matches!(
         Cli::try_parse_from(["hearth", "agents", "--json"]).unwrap().command,
         Some(Cmd::Agents { json: true })

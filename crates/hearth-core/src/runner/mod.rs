@@ -221,12 +221,13 @@ pub fn execute_run(
 }
 
 /// What a run does when its session is open in another process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WhenOpen {
     /// Queue the prompt in the session's inbox (Claude, agy), else refuse: a person's send.
     Queue,
-    /// Refuse only: a woken turn, whose mail is still in the inbox.
-    Refuse,
+    /// Refuse only, after the mail check (`session_guard::Check::Mail`, the one serve's waker made): a woken turn,
+    /// whose mail goes back in the inbox. `transcript` is the session's transcript, when known.
+    Mail { transcript: Option<PathBuf> },
 }
 
 /// [`execute_run`] that `control` can stop from another thread; a stopped run ends with
@@ -261,7 +262,7 @@ fn guarded(
     when_open: WhenOpen,
     run: impl FnOnce(RunRequest, Option<Sender<RunEvent>>) -> Result<RunResult, String>,
 ) -> Result<RunResult, String> {
-    let claim = match claim_session(&req, paths, when_open) {
+    let claim = match claim_session(&req, paths, &when_open) {
         Ok(claim) => claim,
         Err(msg) => {
             send(&events, RunEvent::Failed(msg.clone()));
@@ -310,13 +311,19 @@ fn relay(
 /// Claims a resumed session for this run; a new session is claimed by [`relay`] once its id is known. A session
 /// open elsewhere gets the prompt in its inbox when `when_open` allows and its agent reads mail, and the run is
 /// refused either way.
-fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: WhenOpen) -> Result<Option<SessionLock>, String> {
+fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: &WhenOpen) -> Result<Option<SessionLock>, String> {
     let Some(sid) = req.session_id.as_deref().filter(|s| !s.trim().is_empty()) else { return Ok(None) };
     validate_session_id(sid)?;
-    match session_guard::claim(paths, req.provider, sid) {
+    let check = match when_open {
+        WhenOpen::Queue => session_guard::Check::Resume,
+        WhenOpen::Mail { transcript } => session_guard::Check::Mail { transcript: transcript.as_deref() },
+    };
+    // One claim, one look at the process list whatever the signs ask.
+    let probe = crate::mailbox::OncePerPass::new(&crate::mailbox::SystemSessionProbe);
+    match session_guard::claim_checked(paths, req.provider, sid, &check, &probe, Utc::now()) {
         Ok(lock) => Ok(Some(lock)),
         Err(busy) => {
-            let queued = when_open == WhenOpen::Queue
+            let queued = *when_open == WhenOpen::Queue
                 && session_guard::deliver_to_inbox(paths, req.provider, sid, &req.repo, &req.prompt);
             Err(busy.message(queued))
         }

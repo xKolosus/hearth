@@ -5,7 +5,7 @@ use super::format::{format_message, format_outbox};
 use crate::cli::CliProvider;
 use chrono::Utc;
 use clap::ValueEnum;
-use hearth_core::mailbox::{address_book, is_session_id, resolve, unknown_name};
+use hearth_core::mailbox::{address_book, is_session_id, resolve, unknown_name, DeliveryRoute};
 use hearth_core::serve::{Client, Request, Response};
 use hearth_core::{load_fast_snapshot, DelegationSource, HearthDb, HearthPaths, NeedsAction, NewMessage, Provider};
 use std::io::Write;
@@ -34,7 +34,7 @@ fn wait_for_mail(
     let deadline = timeout_secs.map(|s| Instant::now() + Duration::from_secs(s));
     let mut client = Client::connect_or_start(paths)?;
     loop {
-        let peek = Request::Inbox { session: session.into(), all: false, mark_read: false, key: None };
+        let peek = Request::Inbox { session: session.into(), all: false, mark_read: false, key: None, route: None };
         let reply = match client.call(peek.clone()) {
             Ok(r) => r,
             Err(_) => {
@@ -67,7 +67,7 @@ pub fn cmd_inbox(paths: &HearthPaths, a: InboxArgs<'_>, out: &mut impl Write) ->
     }
     let messages = match call(
         paths,
-        Request::Inbox { session: session.into(), all, mark_read: !peek, key: None },
+        Request::Inbox { session: session.into(), all, mark_read: !peek, key: None, route: Some(DeliveryRoute::Cli) },
     )? {
         Response::Inbox { messages } => messages,
         Response::Error { message } => return Err(message),
@@ -190,7 +190,7 @@ pub fn cmd_message(
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), String> {
-    let messages = match call(paths, Request::Message { id, mark_read: !peek, key: None })? {
+    let messages = match call(paths, Request::Message { id, mark_read: !peek, key: None, route: Some(DeliveryRoute::Cli) })? {
         Response::Inbox { messages } => messages,
         Response::Error { message } => return Err(message),
         other => return Err(format!("unexpected reply: {other:?}")),

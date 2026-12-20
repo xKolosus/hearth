@@ -9,17 +9,25 @@
 //! - agy: the conversation's SQLite database open (`conversations/<id>.db-wal` exists) while an agy process that
 //!   may hold it runs. A run that was stopped leaves its write-ahead log behind, so the log alone proves nothing.
 //!
-//! Anything that cannot be checked counts as held. A refused send can still reach the session:
-//! [`deliver_to_inbox`] queues it in Hearth's mailbox, which Claude and agy hand to the open session at its
-//! turn's end.
+//! A resume made for mail ([`Check::Mail`]: serve's waker deciding, then the woken turn's own claim) also reads two
+//! signs a person's resume does not: a process naming the session on its command line, and a transcript written in
+//! the last two minutes. A Claude desktop app session keeps no id on its command line unless it was resumed, so for
+//! it the registry is the sign that counts; the other two catch what the registry may miss.
+//!
+//! Anything that cannot be checked counts as held ([`Openness::Unknown`]). A refused send can still reach the
+//! session: [`deliver_to_inbox`] queues it in Hearth's mailbox, which Claude and agy hand to the open session at
+//! its turn's end.
 
-use crate::claude::live::{process_runs, scan_live_with, LiveSession};
+use crate::claude::live::{read_live_with, same_session, LiveSession};
 use crate::db::HearthDb;
-use crate::mailbox::{NewMessage, SessionProbe, SystemSessionProbe, MAX_BODY_CHARS};
+use crate::mailbox::{
+    ownership, HoldReason, NewMessage, OncePerPass, OpenBecause, Ownership, SessionProbe, SystemSessionProbe,
+    MAX_BODY_CHARS,
+};
 use crate::model::Provider;
 use crate::os::process_started_filetime;
 use crate::paths::HearthPaths;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 
@@ -30,6 +38,11 @@ const CONTENDED_WAIT: std::time::Duration = std::time::Duration::from_millis(25)
 /// Session ids are UUIDs; anything much shorter would match command lines by accident.
 const MIN_ID_LEN: usize = 8;
 
+/// A refused send's fate when nothing queued it.
+const NOT_SENT: &str = "not sent";
+/// How a refusal says the session could not be checked.
+const UNCHECKED: &str = " could not be checked for another process ";
+
 /// Who holds a session open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Holder {
@@ -39,6 +52,10 @@ pub enum Holder {
     Agy,
     /// A Hearth run (desktop, serve or CLI) holds the session's lock; its pid when its stamp could be read.
     Hearth { pid: Option<u32> },
+    /// A running process names the session on its command line (a mail check only).
+    CommandLine,
+    /// Its transcript was written in the last two minutes (a mail check only).
+    FreshTranscript,
     /// The lock could not be taken or checked, so the session counts as held.
     Unchecked(String),
 }
@@ -54,7 +71,7 @@ pub struct Busy {
 impl Busy {
     /// "<name> is open in another process (pid N)", then what became of the message.
     pub fn message(&self, queued: bool) -> String {
-        let fate = if queued { "message queued in its inbox" } else { "not sent" };
+        let fate = if queued { "message queued in its inbox" } else { NOT_SENT };
         self.said(fate)
     }
 
@@ -63,13 +80,26 @@ impl Busy {
         self.said("not opened")
     }
 
+    /// What a refusal of a woken turn holds its mail for: the session open, or its state unknown. Read back from
+    /// [`Busy::message`]`(false)`, the text the runner's claim returns.
+    pub fn held_for(refusal: &str) -> Option<HoldReason> {
+        let lead = refusal.strip_suffix(&format!("; {NOT_SENT}"))?;
+        if lead.contains(UNCHECKED) {
+            Some(HoldReason::OpenUnknown)
+        } else {
+            lead.contains(" is open in another process (").then_some(HoldReason::SessionOpen)
+        }
+    }
+
     fn said(&self, fate: &str) -> String {
         let name = &self.name;
         let who = match &self.holder {
             Holder::Claude { pid } | Holder::Hearth { pid: Some(pid) } => format!("pid {pid}"),
             Holder::Hearth { pid: None } => "another Hearth run".to_string(),
             Holder::Agy => "agy".to_string(),
-            Holder::Unchecked(why) => return format!("{name} could not be checked for another process ({why}); {fate}"),
+            Holder::CommandLine => "a process naming it".to_string(),
+            Holder::FreshTranscript => "its transcript was written in the last 2 minutes".to_string(),
+            Holder::Unchecked(why) => return format!("{name}{UNCHECKED}({why}); {fate}"),
         };
         format!("{name} is open in another process ({who}); {fate}")
     }
@@ -173,35 +203,44 @@ pub fn held_by_hearth(state_dir: &Path, session_id: &str) -> bool {
 
 /// The Claude process holding `session_id`, among the live registry's running entries.
 pub fn claude_holder<'a>(live: &'a [LiveSession], session_id: &str) -> Option<&'a LiveSession> {
-    live.iter().find(|s| s.session_id == session_id)
+    live.iter().find(|s| same_session(&s.session_id, session_id))
+}
+
+/// A command line's program file name, lower case, and the rest of the line.
+fn program_and_rest(line: &str) -> (Option<String>, &str) {
+    let line = line.trim();
+    let (program, rest) = match line.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+        None => line.split_once(char::is_whitespace).unwrap_or((line, "")),
+    };
+    (Path::new(program).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()), rest)
+}
+
+/// Whether some command line runs `claude` (Claude Code; the desktop app's own `Claude.exe` too, which is harmless:
+/// it only makes a missing registry count as unknown).
+fn claude_runs(command_lines: &[String]) -> bool {
+    command_lines.iter().any(|l| matches!(program_and_rest(l).0.as_deref(), Some("claude" | "claude.exe")))
+}
+
+/// Whether some running agy names no conversation: an interactive `agy`, which keeps its conversation's id to
+/// itself, so it may hold any of them.
+fn bare_agy_runs(command_lines: &[String]) -> bool {
+    command_lines.iter().any(|line| {
+        let (name, rest) = program_and_rest(line);
+        matches!(name.as_deref(), Some("agy" | "agy.exe"))
+            && !rest.split_whitespace().any(|t| t == "-r" || t == "--resume" || t.starts_with("--resume="))
+    })
 }
 
 /// Whether some running agy process may hold `session_id`: one naming it on its command line, or one naming no
 /// session at all (an interactive `agy` keeps its conversation's id to itself).
 pub fn agy_process_may_hold(session_id: &str, command_lines: &[String]) -> bool {
     let id = session_id.trim();
+    let named = |rest: &str| id.len() >= MIN_ID_LEN && rest.to_ascii_lowercase().contains(&id.to_ascii_lowercase());
     command_lines.iter().any(|line| {
-        let line = line.trim();
-        let (program, rest) = match line.strip_prefix('"') {
-            Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
-            None => line.split_once(char::is_whitespace).unwrap_or((line, "")),
-        };
-        let name = Path::new(program).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
-        if !matches!(name.as_deref(), Some("agy" | "agy.exe")) {
-            return false;
-        }
-        if id.len() >= MIN_ID_LEN && rest.contains(id) {
-            return true;
-        }
-        !rest.split_whitespace().any(|t| t == "-r" || t == "--resume" || t.starts_with("--resume="))
-    })
-}
-
-/// Whether agy has `session_id`'s conversation open: its write-ahead log exists and an agy process that may hold
-/// it runs. `command_lines` is asked only when the log exists.
-pub fn agy_open(conversations_dir: &Path, session_id: &str, command_lines: impl FnOnce() -> Vec<String>) -> bool {
-    conversations_dir.join(format!("{session_id}.db-wal")).is_file()
-        && agy_process_may_hold(session_id, &command_lines())
+        let (name, rest) = program_and_rest(line);
+        matches!(name.as_deref(), Some("agy" | "agy.exe")) && named(rest)
+    }) || bare_agy_runs(command_lines)
 }
 
 /// agy's conversations folder, beside its brain folder.
@@ -209,41 +248,152 @@ pub fn agy_conversations_dir(paths: &HearthPaths) -> PathBuf {
     paths.agy_brain_dir.with_file_name("conversations")
 }
 
-/// What the machine says about processes: whether one runs (pid, start), and every command line.
-pub struct Machine<'a> {
-    pub runs: &'a dyn Fn(u32, Option<u64>) -> bool,
-    pub command_lines: &'a dyn Fn() -> Vec<String>,
-}
-
-/// The provider's own sign that another process has `session_id` open.
-fn held_outside(paths: &HearthPaths, provider: Provider, session_id: &str, machine: &Machine<'_>) -> Option<Busy> {
+/// The provider's own sign that another process has `session_id` open; an error when that sign cannot be read. A
+/// mail check is stricter: a missing Claude registry while a `claude` runs cannot be read as "nobody", and an
+/// interactive agy may hold any conversation, its log written yet or not.
+fn held_outside(
+    paths: &HearthPaths,
+    provider: Provider,
+    session_id: &str,
+    check: &Check<'_>,
+    probe: &dyn SessionProbe,
+) -> Result<Option<Busy>, String> {
+    let mail = matches!(check, Check::Mail { .. });
     match provider {
         Provider::Anthropic => {
-            let live = scan_live_with(&paths.claude_sessions_dir(), machine.runs);
-            claude_holder(&live, session_id).map(|s| Busy {
+            let dir = paths.claude_sessions_dir();
+            if mail && !exists(&dir)? && claude_runs(&probe.command_lines()?) {
+                return Err(format!("no Claude live registry at {} while a claude process runs", dir.display()));
+            }
+            let live = read_live_with(&dir, Some(session_id), |pid, started| probe.runs(pid, started))?;
+            Ok(claude_holder(&live, session_id).map(|s| Busy {
                 name: s.name.clone().unwrap_or_else(|| short(session_id)),
                 holder: Holder::Claude { pid: s.pid },
-            })
+            }))
         }
-        Provider::Google => agy_open(&agy_conversations_dir(paths), session_id, machine.command_lines)
-            .then(|| Busy { name: short(session_id), holder: Holder::Agy }),
+        Provider::Google => {
+            let wal = agy_conversations_dir(paths).join(format!("{session_id}.db-wal"));
+            let held = if exists(&wal)? {
+                agy_process_may_hold(session_id, &probe.command_lines()?)
+            } else {
+                mail && bare_agy_runs(&probe.command_lines()?)
+            };
+            Ok(held.then(|| Busy { name: short(session_id), holder: Holder::Agy }))
+        }
         // Hearth runs these itself: its own lock is the whole story.
-        Provider::OpenCode | Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => None,
+        Provider::OpenCode | Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => Ok(None),
     }
+}
+
+/// Whether `path` exists; an error when that cannot be asked (anything but "not found").
+fn exists(path: &Path) -> Result<bool, String> {
+    match std::fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("stat {}: {e}", path.display())),
+    }
+}
+
+/// Which signs a check reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check<'a> {
+    /// Before any resume: Hearth's lock and the provider's own sign (Claude's registry, agy's log).
+    Resume,
+    /// Before a resume made for mail: those, then a process naming the session on its command line, then its
+    /// transcript (when known) written in the last two minutes.
+    Mail { transcript: Option<&'a Path> },
+}
+
+/// Whether a session is open, by every sign a check reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Openness {
+    /// Some sign says another process has it: who, as a refusal names it.
+    Open(Busy),
+    /// Every sign was read and none says open.
+    Closed,
+    /// A sign could not be read: never resume on it.
+    Unknown(String),
+}
+
+impl Openness {
+    /// Whether a resume may go ahead: only when every sign was read and none says open.
+    pub fn is_closed(&self) -> bool {
+        matches!(self, Openness::Closed)
+    }
+}
+
+/// The signs past Hearth's own lock, in order, cheapest first; the first that says open or cannot be read decides.
+fn outside(
+    paths: &HearthPaths,
+    provider: Provider,
+    session_id: &str,
+    check: &Check<'_>,
+    probe: &dyn SessionProbe,
+    now: DateTime<Utc>,
+) -> Openness {
+    match held_outside(paths, provider, session_id, check, probe) {
+        Ok(Some(busy)) => return Openness::Open(busy),
+        Ok(None) => {}
+        Err(why) => return Openness::Unknown(why),
+    }
+    let Check::Mail { transcript } = check else { return Openness::Closed };
+    let busy = |holder| Openness::Open(Busy { name: short(session_id), holder });
+    // The transcript first: a file's time is cheaper than the process list.
+    let written = match transcript.map(|t| probe.written_at(t)).transpose() {
+        Ok(at) => at.flatten(),
+        Err(why) => return Openness::Unknown(why),
+    };
+    if ownership(session_id, &[], written, now) == Ownership::Open(OpenBecause::FreshTranscript) {
+        return busy(Holder::FreshTranscript);
+    }
+    let lines = match probe.command_lines() {
+        Ok(lines) => lines,
+        Err(why) => return Openness::Unknown(why),
+    };
+    match ownership(session_id, &lines, None, now) {
+        Ownership::Open(_) => busy(Holder::CommandLine),
+        Ownership::Free => Openness::Closed,
+    }
+}
+
+/// Whether `session_id` is open, by every sign `check` reads, taking nothing: Hearth's lock is probed and let go.
+/// What serve's waker asks before it resumes a session for its mail.
+pub fn open_state(
+    paths: &HearthPaths,
+    provider: Provider,
+    session_id: &str,
+    check: &Check<'_>,
+    probe: &dyn SessionProbe,
+    now: DateTime<Utc>,
+) -> Openness {
+    match lock_file(&paths.hearth_state_dir, session_id) {
+        Ok(file) => {
+            let _ = file.unlock();
+        }
+        Err(Refused::Held(_)) => {
+            let pid = read_stamp(&stamp_path(&paths.hearth_state_dir, session_id));
+            return Openness::Open(Busy { name: short(session_id), holder: Holder::Hearth { pid } });
+        }
+        Err(Refused::Failed(why)) => return Openness::Unknown(why),
+    }
+    outside(paths, provider, session_id, check, probe, now)
 }
 
 /// Claims `session_id` for a Hearth run that resumes it: its lock, held until dropped, or who holds it already.
 pub fn claim(paths: &HearthPaths, provider: Provider, session_id: &str) -> Result<SessionLock, Busy> {
-    let lines = || SystemSessionProbe.command_lines();
-    claim_with(paths, provider, session_id, &Machine { runs: &process_runs, command_lines: &lines })
+    let probe = OncePerPass::new(&SystemSessionProbe);
+    claim_checked(paths, provider, session_id, &Check::Resume, &probe, Utc::now())
 }
 
-/// [`claim`] against `machine`.
-pub fn claim_with(
+/// [`claim`] against `probe`, reading the signs `check` names. The lock is taken first, so no other Hearth run can
+/// start the session while the other signs are read; any sign that says open, or cannot be read, refuses.
+pub fn claim_checked(
     paths: &HearthPaths,
     provider: Provider,
     session_id: &str,
-    machine: &Machine<'_>,
+    check: &Check<'_>,
+    probe: &dyn SessionProbe,
+    now: DateTime<Utc>,
 ) -> Result<SessionLock, Busy> {
     let me = std::process::id();
     let lock = try_lock(&paths.hearth_state_dir, session_id, (me, process_started_filetime(me))).map_err(|r| {
@@ -253,9 +403,10 @@ pub fn claim_with(
         };
         Busy { name: short(session_id), holder }
     })?;
-    match held_outside(paths, provider, session_id, machine) {
-        Some(busy) => Err(busy),
-        None => Ok(lock),
+    match outside(paths, provider, session_id, check, probe, now) {
+        Openness::Closed => Ok(lock),
+        Openness::Open(busy) => Err(busy),
+        Openness::Unknown(why) => Err(Busy { name: short(session_id), holder: Holder::Unchecked(why) }),
     }
 }
 
@@ -310,28 +461,66 @@ mod tests {
         std::fs::write(dir.join(format!("{pid}.json")), entry).unwrap();
     }
 
-    fn claim_on(
-        p: &HearthPaths,
-        provider: Provider,
-        runs: impl Fn(u32, Option<u64>) -> bool,
-        lines: &[&str],
-    ) -> Result<SessionLock, Busy> {
-        let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-        let command_lines = move || lines.clone();
-        claim_with(p, provider, ID, &Machine { runs: &runs, command_lines: &command_lines })
+    /// The machine as a test sets it: which pids run (`None`: cannot tell), the command lines (or why they could
+    /// not be read) and a transcript's write time.
+    struct Fake {
+        runs: fn(u32) -> Option<bool>,
+        lines: Result<Vec<String>, String>,
+        written: Result<Option<DateTime<Utc>>, String>,
     }
+
+    impl SessionProbe for Fake {
+        fn command_lines(&self) -> Result<Vec<String>, String> {
+            self.lines.clone()
+        }
+        fn written_at(&self, _: &Path) -> Result<Option<DateTime<Utc>>, String> {
+            self.written.clone()
+        }
+        /// A running pid is the registry's process only when the entry's start is [`STARTED`] (or unrecorded):
+        /// any other start is a reused pid's.
+        fn runs(&self, pid: u32, proc_start: Option<u64>) -> Option<bool> {
+            (self.runs)(pid).map(|runs| runs && proc_start.is_none_or(|s| s == STARTED))
+        }
+    }
+
+    fn fake(runs: fn(u32) -> Option<bool>, lines: &[&str]) -> Fake {
+        Fake { runs, lines: Ok(lines.iter().map(|l| l.to_string()).collect()), written: Ok(None) }
+    }
+
+    fn claim_on(p: &HearthPaths, provider: Provider, runs: fn(u32) -> Option<bool>, lines: &[&str]) -> Result<SessionLock, Busy> {
+        claim_checked(p, provider, ID, &Check::Resume, &fake(runs, lines), Utc::now())
+    }
+
+    fn all_run(_: u32) -> Option<bool> {
+        Some(true)
+    }
+
+    /// The process start of the desktop fixture's live pids.
+    const STARTED: u64 = 134421370458845081;
 
     #[test]
     fn a_live_claude_registry_entry_blocks_a_resume() {
         let tmp = tempfile::tempdir().unwrap();
         let p = paths(tmp.path());
         registry(&p, 4242, ID);
-        let busy = claim_on(&p, Provider::Anthropic, |_, _| true, &[]).unwrap_err();
+        let busy = claim_on(&p, Provider::Anthropic, all_run, &[]).unwrap_err();
         assert_eq!(busy, Busy { name: "Demo".into(), holder: Holder::Claude { pid: 4242 } });
         assert_eq!(busy.message(true), "Demo is open in another process (pid 4242); message queued in its inbox");
         assert_eq!(busy.message(false), "Demo is open in another process (pid 4242); not sent");
         assert_eq!(busy.not_opened(), "Demo is open in another process (pid 4242); not opened");
         assert!(!held_by_hearth(&p.hearth_state_dir, ID), "a refused claim keeps no lock");
+        // A woken turn's refusal reads back as the reason its mail waits.
+        assert_eq!(Busy::held_for(&busy.message(false)), Some(HoldReason::SessionOpen));
+        let unchecked = Busy { name: "x".into(), holder: Holder::Unchecked("no CIM".into()) };
+        assert_eq!(Busy::held_for(&unchecked.message(false)), Some(HoldReason::OpenUnknown));
+        assert_eq!(Busy::held_for(&busy.message(true)), None, "queued, not refused");
+        assert_eq!(Busy::held_for("claude: not found; not sent"), None);
+
+        // The registry's id in another case, or padded, is the same session.
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        registry(&p, 4242, &format!(" {} ", ID.to_ascii_uppercase()));
+        assert!(claim_on(&p, Provider::Anthropic, all_run, &[]).is_err());
     }
 
     #[test]
@@ -340,7 +529,7 @@ mod tests {
         let p = paths(tmp.path());
         registry(&p, 4242, ID);
         registry(&p, 4343, "another-session-0000");
-        let lock = claim_on(&p, Provider::Anthropic, |pid, _| pid != 4242, &[]).expect("a dead pid holds nothing");
+        let lock = claim_on(&p, Provider::Anthropic, |pid| Some(pid != 4242), &[]).expect("a dead pid holds nothing");
         assert!(held_by_hearth(&p.hearth_state_dir, ID));
         drop(lock);
         assert!(!held_by_hearth(&p.hearth_state_dir, ID), "the lock is freed when the run ends");
@@ -353,7 +542,7 @@ mod tests {
         let p = paths(tmp.path());
         let _held = try_lock(&p.hearth_state_dir, ID, (777, Some(5))).unwrap();
         for provider in Provider::ALL {
-            let busy = claim_on(&p, *provider, |_, _| true, &[]).unwrap_err();
+            let busy = claim_on(&p, *provider, all_run, &[]).unwrap_err();
             assert_eq!(busy.holder, Holder::Hearth { pid: Some(777) }, "{provider:?}");
             assert_eq!(busy.message(false), "5747cee4 is open in another process (pid 777); not sent");
         }
@@ -409,7 +598,7 @@ mod tests {
         assert!(matches!(try_lock(&state, ID, (1, None)), Err(Refused::Failed(_))));
         let mut p = paths(tmp.path());
         p.hearth_state_dir = state;
-        let busy = claim_on(&p, Provider::Groq, |_, _| true, &[]).unwrap_err();
+        let busy = claim_on(&p, Provider::Groq, all_run, &[]).unwrap_err();
         assert!(matches!(busy.holder, Holder::Unchecked(_)));
         assert!(busy.message(false).starts_with("5747cee4 could not be checked for another process ("));
     }
@@ -423,13 +612,23 @@ mod tests {
         std::fs::create_dir_all(&conv).unwrap();
         std::fs::write(conv.join(format!("{ID}.db")), b"").unwrap();
         let bare_agy = r"C:\Users\c\.local\bin\agy.exe";
-        assert!(claim_on(&p, Provider::Google, |_, _| true, &[bare_agy]).is_ok(), "closed: no write-ahead log");
+        assert!(claim_on(&p, Provider::Google, all_run, &[bare_agy]).is_ok(), "closed: no write-ahead log");
+        // For mail an interactive agy may hold it all the same: its log may not be written yet.
+        let mail = Check::Mail { transcript: None };
+        let state = open_state(&p, Provider::Google, ID, &mail, &fake(all_run, &[bare_agy]), Utc::now());
+        assert!(matches!(state, Openness::Open(Busy { holder: Holder::Agy, .. })), "{state:?}");
+        let state = open_state(&p, Provider::Google, ID, &mail, &fake(all_run, &[]), Utc::now());
+        assert_eq!(state, Openness::Closed);
         std::fs::write(conv.join(format!("{ID}.db-wal")), b"").unwrap();
         // A stopped run's leftover log, with no agy running: free.
-        assert!(claim_on(&p, Provider::Google, |_, _| true, &[]).is_ok());
+        assert!(claim_on(&p, Provider::Google, all_run, &[]).is_ok());
         // An interactive agy names no conversation, so it may hold this one.
-        let busy = claim_on(&p, Provider::Google, |_, _| true, &[bare_agy]).unwrap_err();
+        let busy = claim_on(&p, Provider::Google, all_run, &[bare_agy]).unwrap_err();
         assert_eq!(busy.message(true), "5747cee4 is open in another process (agy); message queued in its inbox");
+        // With the log there, process command lines that cannot be read leave the conversation unchecked.
+        let blind = Fake { lines: Err("no CIM".into()), ..fake(all_run, &[]) };
+        let busy = claim_checked(&p, Provider::Google, ID, &Check::Resume, &blind, Utc::now()).unwrap_err();
+        assert_eq!(busy.holder, Holder::Unchecked("no CIM".into()));
     }
 
     #[test]
@@ -441,6 +640,116 @@ mod tests {
         assert!(!agy_process_may_hold(ID, &lines(&[&format!(r"C:\bin\claude.exe --resume {ID}")])), "not agy");
         assert!(!agy_process_may_hold(ID, &lines(&["notagy.exe", "agyx.exe"])));
         assert!(!agy_process_may_hold(ID, &[]));
+    }
+
+    /// A Claude desktop app (Code tab) session's registry entry, as Claude Code 2.1.345 writes it (values neutral):
+    /// started fresh from the app, its process carries no session id on its command line.
+    fn desktop_entry(p: &HearthPaths, pid: u32, session: &str) {
+        let dir = p.claude_sessions_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = format!(
+            r#"{{"pid":{pid},"sessionId":"{session}","cwd":"D:\\code\\demo","procStart":"134421370458845081","version":"2.1.345","kind":"interactive","entrypoint":"claude-desktop","hostSessionId":"local_8c0b","name":"Desk","status":"idle","statusUpdatedAt":1797673428151}}"#
+        );
+        std::fs::write(dir.join(format!("{pid}.json")), entry).unwrap();
+    }
+
+    /// The desktop app's own command line for a session it started (no `--resume`), and an unrelated one.
+    const DESKTOP_LINES: [&str; 2] = [
+        r"C:\Users\c\AppData\Local\Claude-Data\claude-code\2.1.345\claude.exe --output-format stream-json --verbose --input-format stream-json --model=claude-opus-5-5 --permission-prompt-tool=stdio",
+        r"C:\Windows\system32\svchost.exe -k netsvcs",
+    ];
+
+    fn mail_state(p: &HearthPaths, probe: &Fake) -> Openness {
+        let transcript = p.claude_projects_dir.join("demo").join(format!("{ID}.jsonl"));
+        open_state(p, Provider::Anthropic, ID, &Check::Mail { transcript: Some(&transcript) }, probe, Utc::now())
+    }
+
+    #[test]
+    fn an_idle_desktop_session_with_a_live_pid_file_and_no_id_on_any_command_line_is_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        desktop_entry(&p, 4242, ID);
+        // Idle for ten minutes: neither the transcript nor any command line says open; the registry does.
+        let idle = Fake { written: Ok(Some(Utc::now() - chrono::Duration::minutes(10))), ..fake(all_run, &DESKTOP_LINES) };
+        let state = mail_state(&p, &idle);
+        assert_eq!(state, Openness::Open(Busy { name: "Desk".into(), holder: Holder::Claude { pid: 4242 } }));
+        assert!(!state.is_closed());
+        // The woken turn's own claim reads the same signs and refuses too.
+        let transcript = p.claude_projects_dir.join("x.jsonl");
+        let check = Check::Mail { transcript: Some(&transcript) };
+        let busy = claim_checked(&p, Provider::Anthropic, ID, &check, &idle, Utc::now()).unwrap_err();
+        assert_eq!(busy.holder, Holder::Claude { pid: 4242 });
+    }
+
+    #[test]
+    fn a_dead_pid_file_and_an_old_transcript_are_closed_and_each_live_sign_opens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        desktop_entry(&p, 4242, ID);
+        let old = Ok(Some(Utc::now() - chrono::Duration::minutes(10)));
+        let dead = Fake { written: old.clone(), ..fake(|_| Some(false), &DESKTOP_LINES) };
+        assert_eq!(mail_state(&p, &dead), Openness::Closed);
+        // A running pid that started at another time is a reused pid: closed too.
+        let reused = tempfile::tempdir().unwrap();
+        let q = paths(reused.path());
+        std::fs::create_dir_all(q.claude_sessions_dir()).unwrap();
+        let entry = format!(r#"{{"pid":4242,"sessionId":"{ID}","procStart":"{}"}}"#, STARTED + 1);
+        std::fs::write(q.claude_sessions_dir().join("4242.json"), entry).unwrap();
+        let alive = Fake { written: old.clone(), ..fake(all_run, &DESKTOP_LINES) };
+        assert_eq!(mail_state(&q, &alive), Openness::Closed);
+
+        let fresh = Fake { written: Ok(Some(Utc::now() - chrono::Duration::seconds(30))), ..fake(|_| Some(false), &[]) };
+        assert!(matches!(mail_state(&p, &fresh), Openness::Open(Busy { holder: Holder::FreshTranscript, .. })));
+        let resumed = format!(r"C:\bin\claude.exe --resume={ID} --verbose");
+        let named = Fake { written: old.clone(), ..fake(|_| Some(false), &[resumed.as_str()]) };
+        assert!(matches!(mail_state(&p, &named), Openness::Open(Busy { holder: Holder::CommandLine, .. })));
+        let _held = try_lock(&p.hearth_state_dir, ID, (777, None)).unwrap();
+        assert!(matches!(mail_state(&p, &dead), Openness::Open(Busy { holder: Holder::Hearth { pid: Some(777) }, .. })));
+    }
+
+    #[test]
+    fn a_sign_that_cannot_be_read_leaves_the_session_unknown_never_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let old = Ok(Some(Utc::now() - chrono::Duration::minutes(10)));
+        let quiet = || Fake { written: old.clone(), ..fake(|_| Some(false), &DESKTOP_LINES) };
+        // No registry folder while a claude runs: the registry is somewhere this cannot see.
+        assert!(matches!(mail_state(&p, &quiet()), Openness::Unknown(why) if why.contains("no Claude live registry")));
+        let no_claude = Fake { written: old.clone(), ..fake(|_| Some(false), &DESKTOP_LINES[1..]) };
+        assert_eq!(mail_state(&p, &no_claude), Openness::Closed, "no registry and no claude: nobody holds it");
+        std::fs::create_dir_all(p.claude_sessions_dir()).unwrap();
+        assert_eq!(mail_state(&p, &quiet()), Openness::Closed, "an empty registry: nobody holds it");
+
+        let no_lines = Fake { lines: Err("no CIM".into()), ..quiet() };
+        assert_eq!(mail_state(&p, &no_lines), Openness::Unknown("no CIM".into()));
+        let no_stat = Fake { written: Err("stat failed".into()), ..quiet() };
+        assert_eq!(mail_state(&p, &no_stat), Openness::Unknown("stat failed".into()));
+
+        // A registry entry whose process cannot be asked about.
+        desktop_entry(&p, 4242, ID);
+        let blind = Fake { runs: |_| None, ..quiet() };
+        assert!(matches!(mail_state(&p, &blind), Openness::Unknown(why) if why.contains("pid 4242")));
+        // A half-written entry whose pid may still run.
+        std::fs::write(p.claude_sessions_dir().join("5151.json"), r#"{"pid":5151,"sessionId":"#).unwrap();
+        let other_runs = Fake { runs: |pid| Some(pid == 5151), ..quiet() };
+        assert!(matches!(mail_state(&p, &other_runs), Openness::Unknown(why) if why.contains("5151.json")));
+        assert!(claim_on(&p, Provider::Anthropic, |pid| Some(pid == 5151), &[]).is_err(), "a resume is refused too");
+        // Gone with its process, the same file is no reason to wait.
+        assert_eq!(mail_state(&p, &quiet()), Openness::Closed);
+
+        // Hearth's lock folder cannot be made.
+        let mut broken = paths(tmp.path());
+        broken.hearth_state_dir = tmp.path().join("state-file");
+        std::fs::write(&broken.hearth_state_dir, b"").unwrap();
+        assert!(matches!(mail_state(&broken, &quiet()), Openness::Unknown(_)));
+    }
+
+    #[test]
+    fn a_persons_resume_reads_neither_command_lines_nor_the_transcript() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let blind = Fake { lines: Err("no CIM".into()), written: Err("no stat".into()), ..fake(all_run, &[]) };
+        assert!(claim_checked(&p, Provider::Anthropic, ID, &Check::Resume, &blind, Utc::now()).is_ok());
     }
 
     #[test]

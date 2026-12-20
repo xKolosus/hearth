@@ -1,6 +1,7 @@
 //! Is a session open? Then resuming it headless would fork its transcript, and its mail waits for the turn-end
-//! hook instead. Open means a live process whose command line holds the session's id, or a transcript written in
-//! the last two minutes. This file is the rule; `session_probe` reads the processes and the file.
+//! hook instead. Here are two of the signs: a live process whose command line holds the session's id, or a
+//! transcript written in the last two minutes. `session_guard::open_state` reads them with the others (Hearth's
+//! lock, Claude's live registry, agy's log) for every resume made for mail; `session_probe` reads the machine.
 
 use chrono::{DateTime, Duration, Utc};
 use std::path::Path;
@@ -30,12 +31,17 @@ impl Ownership {
     }
 }
 
-/// What the machine says about a session, as the probe read it.
-pub trait SessionProbe: Send {
-    /// The command lines of the running processes.
-    fn command_lines(&self) -> Vec<String>;
-    /// When a transcript was last written, if it exists.
-    fn written_at(&self, transcript: &Path) -> Option<DateTime<Utc>>;
+/// What the machine says about a session, as the probe read it. Every read can fail, and a guard treats a failed
+/// read as "cannot tell", never as "closed".
+pub trait SessionProbe: Send + Sync {
+    /// The command lines of the running processes; an error when they could not be read.
+    fn command_lines(&self) -> Result<Vec<String>, String>;
+    /// When a transcript was last written: `None` if it does not exist, an error if it could not be asked.
+    fn written_at(&self, transcript: &Path) -> Result<Option<DateTime<Utc>>, String>;
+    /// Whether process `pid` (started at `proc_start`, a FILETIME, when known) runs; `None` when that cannot be told.
+    fn runs(&self, pid: u32, proc_start: Option<u64>) -> Option<bool> {
+        crate::claude::live::process_state(pid, proc_start)
+    }
 }
 
 /// The rule, pure: a process naming the session, or a fresh transcript.
@@ -45,8 +51,8 @@ pub fn ownership(
     transcript_written: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Ownership {
-    let id = session_id.trim();
-    if id.len() >= MIN_ID_LEN && command_lines.iter().any(|line| line.contains(id)) {
+    let id = session_id.trim().to_ascii_lowercase();
+    if id.len() >= MIN_ID_LEN && command_lines.iter().any(|line| line.to_ascii_lowercase().contains(&id)) {
         return Ownership::Open(OpenBecause::LiveProcess);
     }
     if transcript_written.is_some_and(|t| now - t < Duration::seconds(FRESH_TRANSCRIPT_SECS)) {

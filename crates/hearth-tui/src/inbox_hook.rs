@@ -19,10 +19,14 @@
 //! When `stop_hook_active` / `continuationActive` is true only such mail newer than the last delivery blocks. An empty inbox costs no serve call: Claude Code prints nothing,
 //! while `agy` prints `{}` for its strict protojson parser. A hook never fails the session: errors go to stderr
 //! and the exit code stays 0.
+//!
+//! Each delivery is recorded with its route (tool, prompt or stop hook: see `mailbox::delivery_log`). A hook that
+//! fires inside a subagent prints nothing and notes the parent's unread mail as held ("subagent context"),
+//! straight in hearth.db, at most once a minute per session for the per-tool hooks.
 
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
-use hearth_core::mailbox::{build_digest, AgentMessage, DeliveryLimits, Digest};
+use hearth_core::mailbox::{build_digest, AgentMessage, DeliveryLimits, DeliveryRoute, Digest, HELD_SUBAGENT};
 use hearth_core::NeedsAction;
 use hearth_core::serve::{Client, Request, Response};
 use hearth_core::{HearthDb, HearthPaths};
@@ -59,6 +63,15 @@ impl HookArg {
     /// Runs on every tool call: throttled.
     fn is_per_tool(self) -> bool {
         matches!(self, Self::Tool | Self::Text)
+    }
+
+    /// The route a delivery by this hook is recorded under.
+    pub fn route(self) -> DeliveryRoute {
+        match self {
+            Self::Stop | Self::AgyStop => DeliveryRoute::StopHook,
+            Self::Context | Self::AgyPre => DeliveryRoute::PromptHook,
+            Self::Tool | Self::Text => DeliveryRoute::ToolHook,
+        }
     }
 }
 
@@ -174,7 +187,13 @@ pub fn cmd_inbox_hook(paths: &HearthPaths, kind: HookArg, stdin: &mut impl Read,
 
 fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl Write) -> Result<(), String> {
     let session = input.session_id.as_str();
-    if session.is_empty() || input.in_subagent {
+    if session.is_empty() {
+        return write_empty(kind, out);
+    }
+    if input.in_subagent {
+        if let Err(e) = note_left_for_parent(paths, kind, session) {
+            eprintln!("hearth inbox --hook: {e}");
+        }
         return write_empty(kind, out);
     }
     if kind.is_per_tool() {
@@ -195,7 +214,12 @@ fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl
     let Some(digest) = build_digest(session, &unread) else { return write_empty(kind, out) };
     // Marked read through serve, the one writer, before it is printed: what the agent is shown counts as delivered.
     // No session key: the hook runs from the agent's own harness, which names its session on stdin.
-    let mark = Request::MarkRead { session: session.to_string(), ids: digest.listed.clone(), key: None };
+    let mark = Request::MarkRead {
+        session: session.to_string(),
+        ids: digest.listed.clone(),
+        key: None,
+        route: Some(kind.route()),
+    };
     match Client::connect_or_start(paths)?.call(mark)? {
         Response::Ok => {}
         Response::Error { message } => return Err(message),
@@ -203,6 +227,38 @@ fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl
     }
     writeln!(out, "{}", hook_output(kind, &digest)).map_err(|e| e.to_string())
 }
+
+/// A subagent's hook leaves its parent's mail unread; its records say so. Written straight to hearth.db (no serve
+/// start from inside a subagent), only for mail not already noted so, and for per-tool hooks at most once a
+/// minute per session (a stamp of its own, so the parent's own checks are not delayed).
+fn note_left_for_parent(paths: &HearthPaths, kind: HookArg, session: &str) -> Result<(), String> {
+    if kind.is_per_tool() {
+        let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if tool_check_throttled(&paths.hearth_state_dir, &format!("{session}-sub"), now_secs) {
+            return Ok(());
+        }
+    }
+    // A note that may be skipped: never hold up a subagent's tool call behind another writer.
+    if !paths.db_path().is_file() {
+        return Ok(());
+    }
+    let skip_busy = |r: Result<(), String>| match r {
+        Err(e) if hearth_core::db::is_busy(&e) => Ok(()),
+        other => other,
+    };
+    skip_busy((|| {
+        let db = HearthDb::open_brief(paths, SUBAGENT_NOTE_WAIT_MS)?;
+        let now = Utc::now();
+        let unread: Vec<i64> = db.read_inbox(session, false, false, now)?.iter().map(|m| m.id).collect();
+        if !unread.is_empty() {
+            db.note_held(session, &unread, HELD_SUBAGENT, None, now)?;
+        }
+        Ok(())
+    })())
+}
+
+/// How long a subagent's hook waits for hearth.db before it skips its note.
+const SUBAGENT_NOTE_WAIT_MS: u32 = 200;
 
 #[cfg(test)]
 mod tests {
@@ -490,5 +546,21 @@ mod tests {
             assert!(out.is_empty(), "{kind:?} printed in a subagent");
         }
         assert_eq!(db.read_inbox("me-1", false, false, t(5)).unwrap().len(), 1, "still unread for the parent");
+        // Its record says why it waits, once however many hooks fired.
+        let filter = hearth_core::mailbox::DeliveryFilter { limit: 10, ..Default::default() };
+        let records = db.delivery_records(&filter).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state, hearth_core::mailbox::DeliveryState::Held);
+        assert_eq!(records[0].held.iter().map(|h| h.reason.as_str()).collect::<Vec<_>>(), vec![HELD_SUBAGENT]);
+    }
+
+    #[test]
+    fn each_hook_records_the_route_it_delivers_by() {
+        assert_eq!(HookArg::Tool.route(), DeliveryRoute::ToolHook);
+        assert_eq!(HookArg::Text.route(), DeliveryRoute::ToolHook);
+        assert_eq!(HookArg::Context.route(), DeliveryRoute::PromptHook);
+        assert_eq!(HookArg::AgyPre.route(), DeliveryRoute::PromptHook);
+        assert_eq!(HookArg::Stop.route(), DeliveryRoute::StopHook);
+        assert_eq!(HookArg::AgyStop.route(), DeliveryRoute::StopHook);
     }
 }

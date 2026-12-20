@@ -46,19 +46,19 @@ pub(super) fn handle(
                 Err(e) => Response::error(e.to_string()),
             }
         }
-        Request::Inbox { session, all, mark_read, key } => {
+        Request::Inbox { session, all, mark_read, key, route } => {
             let caller = match caller_of(senders, key.as_ref()) {
                 Ok(c) => c,
                 Err(refused) => return refused,
             };
             // Someone else's inbox is read as a peek, whatever was asked.
             let mark = mark_read && may_mark_read(&caller, &session);
-            match db.read_inbox(&session, all, mark, now) {
+            match db.read_inbox_via(&session, all, mark, route, now) {
                 Ok(messages) => Response::Inbox { messages },
                 Err(e) => Response::error(e),
             }
         }
-        Request::Message { id, mark_read, key } => {
+        Request::Message { id, mark_read, key, route } => {
             let caller = match caller_of(senders, key.as_ref()) {
                 Ok(c) => c,
                 Err(refused) => return refused,
@@ -68,13 +68,14 @@ pub(super) fn handle(
                 Err(e) => return Response::error(e),
             };
             if let Some(m) = found.as_ref().filter(|m| mark_read && may_mark_read(&caller, &m.to_session_id)) {
-                if let Err(e) = db.mark_messages_read(&m.to_session_id, &[m.id], now) {
+                // Its whole body is shown: read, whatever delivered it first.
+                if let Err(e) = db.mark_delivered(&m.to_session_id, &[m.id], route, true, now) {
                     return Response::error(e);
                 }
             }
             Response::Inbox { messages: found.into_iter().collect() }
         }
-        Request::MarkRead { session, ids, key } => {
+        Request::MarkRead { session, ids, key, route } => {
             let caller = match caller_of(senders, key.as_ref()) {
                 Ok(c) => c,
                 Err(refused) => return refused,
@@ -82,7 +83,8 @@ pub(super) fn handle(
             if !may_mark_read(&caller, &session) {
                 return Response::error(format!("{session}'s inbox is peek-only for another session"));
             }
-            match db.mark_messages_read(&session, &ids, now) {
+            // A digest: one line per message, so only a message that line held whole counts as read.
+            match db.mark_delivered(&session, &ids, route, false, now) {
                 Ok(_) => Response::Ok,
                 Err(e) => Response::error(e),
             }

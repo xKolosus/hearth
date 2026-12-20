@@ -493,7 +493,7 @@ mod tests {
             assert_eq!(db.schema_version(), 6);
         }
         let mut db = HearthDb::open_path(&path).unwrap();
-        assert_eq!(db.schema_version(), 7);
+        assert_eq!(db.schema_version(), crate::db::SCHEMA_VERSION);
         let gallery: i64 = db.conn.query_row("SELECT COUNT(*) FROM artifacts", [], |r| r.get(0)).unwrap();
         assert_eq!(gallery, 1);
         let changes = ArtifactChanges { upserts: vec![row("D:/a/p.md", "P", "s", None, 1)], ..Default::default() };

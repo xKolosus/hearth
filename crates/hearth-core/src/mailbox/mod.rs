@@ -7,6 +7,7 @@
 //! - `access`, `sender_registry`: who is asking, and the sender serve records (pure).
 //! - `caps`: how much unread mail is held before more is refused (pure).
 //! - `store`, `auto_turns`: hearth.db.
+//! - `delivery_log`: what became of each message (hearth.db v8): routes, reads, answers, holds.
 //! - `delivery_policy`, `quota_view`, `session_owner`: when mail may wake a session (pure).
 //! - `session_probe`: the processes and transcripts the owner rule reads.
 //! - `frame`, `digest`, `wake_prompt`: what an agent is handed, always marked as information, not instruction (pure).
@@ -16,6 +17,7 @@ mod access;
 mod address_book;
 mod auto_turns;
 mod caps;
+mod delivery_log;
 mod delivery_policy;
 mod digest;
 mod frame;
@@ -32,6 +34,10 @@ mod wake_prompt;
 pub use access::{may_mark_read, sender_for, Caller, SenderCheck, SHELL_SENDER};
 pub use address_book::{address_book, is_session_id, resolve, unknown_name, AgentEntry};
 pub use auto_turns::{AutoTurn, NewAutoTurn, TurnOutcome, OPEN_TURN_SECS};
+pub use delivery_log::{
+    format_record, held_label, parse_since, DeliveryFilter, DeliveryRecord, DeliveryRoute, DeliveryState, HeldNote,
+    HELD_NO_SESSION, HELD_SUBAGENT, HELD_WAKE_FAILED,
+};
 pub use delivery_policy::{
     decide, AutoSwitch, Decision, DeliveryInputs, DeliveryLimits, HoldReason, QuotaView, TurnMode,
 };
@@ -43,11 +49,12 @@ pub use needs_action::NeedsAction;
 pub use quota_view::quota_view;
 pub use sender_registry::{RegisterError, SenderRegistry, SessionKey};
 pub use session_owner::{ownership, OpenBecause, Ownership, SessionProbe, FRESH_TRANSCRIPT_SECS};
-pub use session_probe::SystemSessionProbe;
+pub use session_probe::{KeptLines, OncePerPass, SystemSessionProbe};
 pub use wake_prompt::wake_prompt;
 
 use rusqlite::Connection;
 
+pub(crate) use delivery_log::migrate_v8;
 pub(crate) use store::migrate_v2;
 
 /// v3, additive: the messages' depth and flag, and the auto_turns table. Every statement can run again.

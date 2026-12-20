@@ -7,7 +7,7 @@
 //! own CLI holds the token by design (`hearth serve --stop`).
 
 use crate::anvil::{past_keep_limit, BudgetSummary, Deferral, JobKind, Order, Slot, SlotId, SlotState, Usage, Weight};
-use crate::mailbox::{AgentMessage, NewMessage, SessionKey};
+use crate::mailbox::{AgentMessage, DeliveryRoute, NewMessage, SessionKey};
 use crate::model::Provider;
 use super::scan::Published;
 use chrono::{DateTime, Utc};
@@ -100,13 +100,16 @@ pub enum Request {
         #[serde(default)]
         key: Option<SessionKey>,
     },
-    /// With `key`, mail is marked read only in the key's own inbox: another session's is peek-only.
+    /// With `key`, mail is marked read only in the key's own inbox: another session's is peek-only. `route` is what
+    /// the delivery record notes as having delivered what is marked read (older clients send none).
     Inbox {
         session: String,
         all: bool,
         mark_read: bool,
         #[serde(default)]
         key: Option<SessionKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<DeliveryRoute>,
     },
     /// One message by id (`hearth inbox --id N`); answered as an inbox of one, or none.
     Message {
@@ -114,13 +117,18 @@ pub enum Request {
         mark_read: bool,
         #[serde(default)]
         key: Option<SessionKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<DeliveryRoute>,
     },
-    /// Marks these of `session`'s messages read: the ones a digest delivered, not the ones it only counted.
+    /// Marks these of `session`'s messages read: the ones a digest delivered, not the ones it only counted. `route`
+    /// is the hook that showed the digest.
     MarkRead {
         session: String,
         ids: Vec<i64>,
         #[serde(default)]
         key: Option<SessionKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<DeliveryRoute>,
     },
     /// What `session` sent, newest first, with read times.
     Outbox { session: String, limit: u32 },

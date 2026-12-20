@@ -11,7 +11,7 @@ use crate::identity;
 use crate::server::{opt_provider, opt_str, req_str, tool_result};
 use chrono::{DateTime, Utc};
 use hearth_core::anvil::{DiskLoad, JobKind, SlotState, Weight};
-use hearth_core::mailbox::framed;
+use hearth_core::mailbox::{framed, DeliveryRoute};
 use hearth_core::serve::{Client, Request, Response, SlotAsk, SlotView};
 use hearth_core::{fmt_duration, HearthPaths, NeedsAction, NewMessage};
 use serde_json::{json, Map, Value};
@@ -302,7 +302,7 @@ fn read_inbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, 
         String::new()
     };
     if let Some(id) = id {
-        let reply = identity::call_with_key(paths, None, |key| Request::Message { id, mark_read: !peek, key: Some(key) })?;
+        let reply = identity::call_with_key(paths, None, |key| Request::Message { id, mark_read: !peek, key: Some(key), route: Some(DeliveryRoute::Mcp) })?;
         return match reply {
             Response::Inbox { messages } => messages
                 .first()
@@ -320,6 +320,7 @@ fn read_inbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, 
                 all: false,
                 mark_read: false,
                 key: Some(key),
+                route: None,
             })?;
             match reply {
                 Response::Inbox { messages } if !messages.is_empty() => break,
@@ -334,6 +335,7 @@ fn read_inbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, 
         all,
         mark_read: !peek,
         key: Some(key),
+        route: Some(DeliveryRoute::Mcp),
     })?;
     match reply {
         Response::Inbox { messages } if messages.is_empty() => {

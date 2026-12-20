@@ -6,7 +6,10 @@ use super::mail_waker::{pass_due, MailWaker};
 use super::settings::AnvilSettings;
 use super::woken_turn::{TurnStarter, WokenTurn};
 use crate::db::HearthDb;
-use crate::mailbox::{AutoSwitch, Decision, HoldReason, NeedsAction, NewMessage, SessionProbe, TurnMode, TurnOutcome};
+use crate::mailbox::{
+    AutoSwitch, Decision, DeliveryFilter, DeliveryRoute, HoldReason, NeedsAction, NewMessage, SessionProbe, TurnMode,
+    TurnOutcome,
+};
 use crate::model::{Provider, SessionRecord, SessionStatus, TokenUsage};
 use crate::paths::HearthPaths;
 use crate::run_mode::RunMode;
@@ -24,13 +27,33 @@ fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 14, 12, 0, 0).unwrap()
 }
 
-struct FakeProbe(Vec<String>);
-impl SessionProbe for FakeProbe {
-    fn command_lines(&self) -> Vec<String> {
-        self.0.clone()
+/// The machine as a test sets it: the command lines (or why they could not be read), which pids run (`None`:
+/// cannot tell; pids not listed are gone) and when the transcript was written.
+#[derive(Clone)]
+struct FakeProbe {
+    lines: Result<Vec<String>, String>,
+    alive: Vec<(u32, Option<bool>)>,
+    written: Option<DateTime<Utc>>,
+}
+
+impl FakeProbe {
+    fn lines(lines: Vec<String>) -> Self {
+        FakeProbe { lines: Ok(lines), alive: Vec::new(), written: None }
     }
-    fn written_at(&self, _: &Path) -> Option<DateTime<Utc>> {
-        None
+}
+
+impl SessionProbe for FakeProbe {
+    fn command_lines(&self) -> Result<Vec<String>, String> {
+        self.lines.clone()
+    }
+    fn written_at(&self, _: &Path) -> Result<Option<DateTime<Utc>>, String> {
+        Ok(self.written)
+    }
+    /// A live pid is the process the registry names only when the entry's start matches [`STARTED`]: an entry
+    /// with another start is a reused pid's.
+    fn runs(&self, pid: u32, proc_start: Option<u64>) -> Option<bool> {
+        let state = self.alive.iter().find(|(p, _)| *p == pid).map_or(Some(false), |(_, state)| *state)?;
+        Some(state && proc_start.is_none_or(|s| s == STARTED))
     }
 }
 
@@ -62,6 +85,10 @@ struct Rig {
 }
 
 fn rig(auto: AutoSwitch, lock: Option<&str>, command_lines: Vec<String>) -> Rig {
+    rig_with(auto, lock, FakeProbe::lines(command_lines))
+}
+
+fn rig_with(auto: AutoSwitch, lock: Option<&str>, probe: FakeProbe) -> Rig {
     let dir = TempDir::new().unwrap();
     let paths = HearthPaths {
         agy_brain_dir: dir.path().join("agy"),
@@ -76,7 +103,7 @@ fn rig(auto: AutoSwitch, lock: Option<&str>, command_lines: Vec<String>) -> Rig 
         paths.clone(),
         HearthDb::open(&paths).unwrap(),
         lock,
-        Box::new(FakeProbe(command_lines)),
+        Box::new(probe),
         Box::new(started.clone()),
     );
     Rig { _dir: dir, paths, started, waker }
@@ -134,13 +161,149 @@ fn session(id: &str, provider: Provider, idle_minutes: i64) -> SessionRecord {
 }
 
 #[test]
-fn switched_off_the_waker_does_nothing_at_all() {
+fn switched_off_the_waker_wakes_nothing_and_only_notes_why_the_mail_waits() {
     let mut r = rig(AutoSwitch::Off, None, vec![]);
     r.mail(NEON, NeedsAction::None);
-    assert_eq!(r.waker.pass_with(&[session(NEON, Provider::Google, 10)], &[], now()), None);
+    for _ in 0..2 {
+        assert_eq!(r.waker.pass_with(&[session(NEON, Provider::Google, 10)], &[], now()), None);
+    }
     assert!(r.started.started().is_empty());
-    assert!(r.db().recent_auto_turns(10).unwrap().is_empty(), "not even a hold is written");
+    assert!(r.db().recent_auto_turns(10).unwrap().is_empty(), "no turn and no hold row");
     assert_eq!(r.db().unread_message_counts().unwrap().len(), 1);
+    assert_eq!(held_reasons(&r), vec!["auto_off"], "noted once however many passes");
+    // Mail that comes while it is off is noted on the next pass.
+    r.mail(CLAUDE, NeedsAction::None);
+    r.waker.pass_with(&[session(NEON, Provider::Google, 10)], &[], now());
+    assert_eq!(held_reasons(&r), vec!["auto_off"]);
+}
+
+/// The hold reasons in the newest message's delivery record.
+fn held_reasons(r: &Rig) -> Vec<String> {
+    let records = r.db().delivery_records(&DeliveryFilter { limit: 1, ..Default::default() }).unwrap();
+    records[0].held.iter().map(|h| h.reason.clone()).collect()
+}
+
+/// The process start the fake probe's live pids have.
+const STARTED: u64 = 134421370458845081;
+
+/// A Claude desktop app session's registry entry, as Claude Code writes it: no session id on its command line.
+fn desktop_registry(r: &Rig, pid: u32, session: &str) {
+    desktop_registry_started(r, pid, session, STARTED);
+}
+
+fn desktop_registry_started(r: &Rig, pid: u32, session: &str, started: u64) {
+    let dir = r.paths.claude_sessions_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = format!(
+        r#"{{"pid":{pid},"sessionId":"{session}","procStart":"{started}","kind":"interactive","entrypoint":"claude-desktop","status":"idle","statusUpdatedAt":1797673428151}}"#
+    );
+    std::fs::write(dir.join(format!("{pid}.json")), entry).unwrap();
+}
+
+/// The desktop app's command line for a session it started itself: no `--resume`, no id.
+fn desktop_line() -> String {
+    r"C:\Users\c\AppData\Local\Claude-Data\claude-code\2.1.345\claude.exe --output-format stream-json --input-format stream-json --permission-prompt-tool=stdio".to_string()
+}
+
+#[test]
+fn an_idle_desktop_session_with_a_live_pid_file_and_no_id_on_any_command_line_is_open_and_not_woken() {
+    // Idle ten minutes, its transcript old, nothing on any command line, and serve's snapshot has not seen it
+    // live: only the registry entry and its running pid say it is open. That is enough.
+    let probe = FakeProbe {
+        lines: Ok(vec![desktop_line()]),
+        alive: vec![(4242, Some(true))],
+        written: Some(now() - Duration::minutes(10)),
+    };
+    let mut r = rig_with(AutoSwitch::On, None, probe);
+    desktop_registry(&r, 4242, CLAUDE);
+    r.mail(CLAUDE, NeedsAction::None);
+    let mut desk = session(CLAUDE, Provider::Anthropic, 10);
+    desk.source_path = Some(PathBuf::from(r"C:\claude\projects\demo\bbbb2222.jsonl"));
+    for _ in 0..3 {
+        assert_eq!(r.waker.pass_with(std::slice::from_ref(&desk), &[], now()), None);
+    }
+    assert!(r.started.started().is_empty(), "never resumed");
+    let decisions: Vec<Decision> = r.db().recent_auto_turns(10).unwrap().iter().filter_map(|t| t.decision).collect();
+    assert_eq!(decisions, vec![Decision::Hold(HoldReason::SessionOpen)]);
+    assert_eq!(held_reasons(&r), vec!["session_open"]);
+    assert_eq!(r.db().unread_message_counts().unwrap().len(), 1, "left for the session's own hooks");
+}
+
+#[test]
+fn a_dead_pid_file_and_an_old_transcript_are_closed_and_the_session_is_woken() {
+    let probe = FakeProbe { lines: Ok(vec![desktop_line()]), alive: vec![], written: Some(now() - Duration::minutes(10)) };
+    let mut r = rig_with(AutoSwitch::On, None, probe);
+    desktop_registry(&r, 4242, CLAUDE);
+    let id = r.mail(CLAUDE, NeedsAction::None);
+    let mut desk = session(CLAUDE, Provider::Anthropic, 10);
+    desk.source_path = Some(PathBuf::from(r"C:\claude\projects\demo\bbbb2222.jsonl"));
+    assert_eq!(r.waker.pass_with(std::slice::from_ref(&desk), &[], now()), Some(CLAUDE.to_string()));
+    let started = r.started.started();
+    assert_eq!(started[0].transcript, desk.source_path, "the turn's own claim checks the same transcript");
+    let rec = &r.db().delivery_records(&DeliveryFilter { limit: 5, ..Default::default() }).unwrap()[0];
+    assert_eq!((rec.id, rec.route, rec.delivered_at), (id, Some(DeliveryRoute::Wake), Some(now())));
+
+    // A live pid whose process started at another time is a reused pid, not the session's process.
+    let probe = FakeProbe { lines: Ok(vec![desktop_line()]), alive: vec![(4242, Some(true))], written: None };
+    let mut r = rig_with(AutoSwitch::On, None, probe);
+    desktop_registry_started(&r, 4242, CLAUDE, STARTED + 1);
+    r.mail(CLAUDE, NeedsAction::None);
+    assert_eq!(r.waker.pass_with(std::slice::from_ref(&desk), &[], now()), Some(CLAUDE.to_string()), "reused pid");
+    // Another session's process that cannot be asked about holds this one no more than a dead one.
+    let probe = FakeProbe { lines: Ok(vec![desktop_line()]), alive: vec![(5151, None)], written: None };
+    let mut r = rig_with(AutoSwitch::On, None, probe);
+    desktop_registry(&r, 5151, "cccc3333-other-session");
+    r.mail(CLAUDE, NeedsAction::None);
+    assert_eq!(r.waker.pass_with(std::slice::from_ref(&desk), &[], now()), Some(CLAUDE.to_string()), "another's pid");
+}
+
+#[test]
+fn a_sign_that_cannot_be_read_counts_as_unknown_and_wakes_no_one() {
+    let mut desk = session(CLAUDE, Provider::Anthropic, 10);
+    desk.source_path = Some(PathBuf::from(r"C:\claude\projects\demo\bbbb2222.jsonl"));
+    let old = Some(now() - Duration::minutes(10));
+    let cases = [
+        ("no command lines", FakeProbe { lines: Err("no CIM".into()), alive: vec![], written: old }, true, "no CIM"),
+        (
+            "its own pid cannot be asked about",
+            FakeProbe { lines: Ok(vec![]), alive: vec![(4242, None)], written: old },
+            true,
+            "cannot tell whether pid 4242",
+        ),
+        (
+            "no registry while a claude runs",
+            FakeProbe { lines: Ok(vec![desktop_line()]), alive: vec![], written: old },
+            false,
+            "no Claude live registry",
+        ),
+    ];
+    for (what, probe, with_entry, why) in cases {
+        let mut r = rig_with(AutoSwitch::On, None, probe);
+        if with_entry {
+            desktop_registry(&r, 4242, CLAUDE);
+        }
+        r.mail(CLAUDE, NeedsAction::None);
+        for _ in 0..3 {
+            assert_eq!(r.waker.pass_with(std::slice::from_ref(&desk), &[], now()), None, "{what}");
+        }
+        assert!(r.started.started().is_empty(), "{what}");
+        let decisions: Vec<Decision> = r.db().recent_auto_turns(10).unwrap().iter().filter_map(|t| t.decision).collect();
+        assert_eq!(decisions, vec![Decision::Hold(HoldReason::OpenUnknown)], "{what}");
+        let records = r.db().delivery_records(&DeliveryFilter { limit: 1, ..Default::default() }).unwrap();
+        let held = &records[0].held;
+        assert_eq!(held.len(), 1, "{what}: noted once over three passes");
+        assert_eq!(held[0].reason, "open_unknown", "{what}");
+        assert!(held[0].why.as_deref().is_some_and(|w| w.contains(why)), "{what}: {:?}", held[0].why);
+    }
+    // A half-written registry entry whose pid runs: nobody can say whom it holds.
+    let probe = FakeProbe { lines: Ok(vec![]), alive: vec![(5151, Some(true))], written: old };
+    let mut r = rig_with(AutoSwitch::On, None, probe);
+    let dir = r.paths.claude_sessions_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("5151.json"), r#"{"pid":5151,"sessionId":"#).unwrap();
+    r.mail(CLAUDE, NeedsAction::None);
+    assert_eq!(r.waker.pass_with(std::slice::from_ref(&desk), &[], now()), None);
+    assert_eq!(held_reasons(&r), vec!["open_unknown"]);
 }
 
 #[test]
@@ -266,6 +429,7 @@ fn a_busy_or_unknown_session_and_a_timed_lock_hold_the_mail() {
     assert_eq!(r.waker.pass_with(&[], &[], now()), None, "a session the snapshot does not know");
     let log = r.db().recent_auto_turns(10).unwrap();
     assert_eq!(log.iter().filter_map(|t| t.decision).collect::<Vec<_>>(), vec![Decision::Hold(HoldReason::NotIdle)]);
+    assert_eq!(held_reasons(&r), vec!["not_idle", "no_session"]);
 
     let mut r = rig(AutoSwitch::On, Some("timed: hyperpane A/B round 3"), vec![]);
     r.mail(NEON, NeedsAction::None);

@@ -1,5 +1,5 @@
 //! The zero-token read views that were CLI-only: hearth_anvil, hearth_quota, hearth_route_list, hearth_triage,
-//! hearth_outbox, hearth_agents. Each calls the same hearth-core function (or serve request) the `hearth` command
+//! hearth_outbox, hearth_agents, hearth_mail_log. Each calls the same hearth-core function (or serve request) the `hearth` command
 //! calls and returns compact text. Read only: nothing here starts a job, sends mail or changes a file, and none of
 //! them starts `hearth serve` (a peek must not boot a daemon nobody supervises): with serve down they say so.
 //!
@@ -10,7 +10,9 @@
 use crate::server::{req_str, tool_result};
 use chrono::{DateTime, Utc};
 use hearth_core::anvil::{keep_limit, DiskLoad, SlotState, Weight};
-use hearth_core::mailbox::{address_book, framed, AgentEntry, SessionProbe, SystemSessionProbe};
+use hearth_core::mailbox::{
+    address_book, format_record, framed, parse_since, AgentEntry, DeliveryFilter, SessionProbe, SystemSessionProbe,
+};
 use hearth_core::route::LiveSources;
 use hearth_core::serve::{Client, HoldAge, Request, Response, StatusView};
 use hearth_core::session_guard::{agy_conversations_dir, agy_process_may_hold};
@@ -67,6 +69,15 @@ pub fn tool_defs() -> Vec<Value> {
             } }
         }),
         json!({
+            "name": "hearth_mail_log",
+            "description": "What became of each mailbox message, newest first: when it was sent, delivered and by which route (tool, prompt or stop hook, a woken turn, hearth inbox, an MCP read), read in full and answered, and every reason it was held (auto off, session open, subagent context, ...). Use it to see whether mail reached a session and why it waits. Same as `hearth mail log` (without its woken-turn table). No bodies.",
+            "inputSchema": { "type": "object", "properties": {
+                "since": { "type": "string", "description": "Only mail sent since: an age (90s, 30m, 2h, 1d, 1w), a date (2026-12-20) or an RFC 3339 time." },
+                "session_id": { "type": "string", "description": "Only mail sent to or by this session (its full id)." },
+                "limit": { "type": "integer", "description": "Max messages (default 20, at most 200)." }
+            } }
+        }),
+        json!({
             "name": "hearth_agents",
             "description": "Live sessions (active in the last day) with the short names hearth_send_message and `hearth msg` accept, their provider, state, id and last activity. Use it to find who to write to. Same as `hearth agents`.",
             "inputSchema": { "type": "object", "properties": {
@@ -76,7 +87,7 @@ pub fn tool_defs() -> Vec<Value> {
     ]
 }
 
-/// Runs one of the six tools; `None` if `name` is not one of them.
+/// Runs one of the seven tools; `None` if `name` is not one of them.
 pub fn call(paths: &HearthPaths, name: &str, args: &Map<String, Value>) -> Option<Value> {
     let result = match name {
         "hearth_anvil" => anvil(paths, args),
@@ -85,6 +96,7 @@ pub fn call(paths: &HearthPaths, name: &str, args: &Map<String, Value>) -> Optio
         "hearth_triage" => triage(paths, args),
         "hearth_outbox" => outbox(paths, args),
         "hearth_agents" => agents(paths, args),
+        "hearth_mail_log" => mail_log(paths, args),
         _ => return None,
     };
     Some(match result {
@@ -459,6 +471,37 @@ fn format_outbox(session: &str, messages: &[AgentMessage], now: DateTime<Utc>) -
     out.trim_end().to_string()
 }
 
+// ---- hearth_mail_log ----
+
+fn mail_log(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, String> {
+    let max = limit(args)?;
+    let now = Utc::now();
+    let text = |key: &str| -> Result<Option<String>, String> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.trim().to_string())),
+            Some(_) => Err(format!("Argument '{key}' must be a non-empty string.")),
+        }
+    };
+    let since = text("since")?.map(|s| parse_since(&s, now)).transpose()?;
+    let session = text("session_id")?;
+    // Straight from the mailbox database, read-only (a viewer writes nothing, migrations included): serve need
+    // not run. No database yet: no mail.
+    if !paths.db_path().is_file() {
+        return Ok("No mail matches.".to_string());
+    }
+    let db = HearthDb::open_read_only(paths)?;
+    let records = db.delivery_records(&DeliveryFilter { since, session, limit: max as u32 })?;
+    if records.is_empty() {
+        return Ok("No mail matches.".to_string());
+    }
+    let mut out = format!("Mail ({}, newest first):\n", records.len());
+    for r in &records {
+        let _ = writeln!(out, "- {}", format_record(r, now));
+    }
+    Ok(out.trim_end().to_string())
+}
+
 // ---- hearth_agents ----
 
 /// The agy sessions agy itself has open, by the sign the resume guard trusts: the conversation's write-ahead log
@@ -469,7 +512,7 @@ fn agy_open_ids(paths: &HearthPaths, book: &[AgentEntry]) -> HashSet<String> {
     let mut open = HashSet::new();
     for e in book.iter().filter(|e| e.live.is_none() && e.provider == Provider::Google) {
         if dir.join(format!("{}.db-wal", e.id)).is_file()
-            && agy_process_may_hold(&e.id, lines.get_or_insert_with(|| SystemSessionProbe.command_lines()))
+            && agy_process_may_hold(&e.id, lines.get_or_insert_with(|| SystemSessionProbe.command_lines().unwrap_or_default()))
         {
             open.insert(e.id.clone());
         }

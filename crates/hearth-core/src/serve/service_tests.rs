@@ -204,7 +204,7 @@ fn messages_go_through_the_one_writer() {
     };
     assert!(matches!(s.handle(Request::Send { message: msg, key: None }, t(0)), Response::Sent { .. }));
     let Response::Inbox { messages } =
-        s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: None }, t(1))
+        s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: None, route: None }, t(1))
     else {
         panic!()
     };
@@ -232,16 +232,16 @@ fn a_digest_marks_only_what_it_delivered_and_one_message_opens_by_id() {
     };
     let Response::Sent { id: a } = s.handle(Request::Send { message: note("first"), key: None }, t(0)) else { panic!() };
     let Response::Sent { id: b } = s.handle(Request::Send { message: note("second"), key: None }, t(1)) else { panic!() };
-    assert_eq!(s.handle(Request::MarkRead { session: "neon-1".into(), ids: vec![a], key: None }, t(2)), Response::Ok);
+    assert_eq!(s.handle(Request::MarkRead { session: "neon-1".into(), ids: vec![a], key: None, route: None }, t(2)), Response::Ok);
     let Response::Inbox { messages } =
-        s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: false, key: None }, t(3))
+        s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: false, key: None, route: None }, t(3))
     else {
         panic!()
     };
     assert_eq!(messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![b], "the counted one waits");
-    let Response::Inbox { messages } = s.handle(Request::Message { id: b, mark_read: true, key: None }, t(4)) else { panic!() };
+    let Response::Inbox { messages } = s.handle(Request::Message { id: b, mark_read: true, key: None, route: None }, t(4)) else { panic!() };
     assert_eq!((messages.len(), messages[0].needs_action), (1, NeedsAction::Write));
-    let Response::Inbox { messages } = s.handle(Request::Message { id: 999, mark_read: true, key: None }, t(5)) else { panic!() };
+    let Response::Inbox { messages } = s.handle(Request::Message { id: 999, mark_read: true, key: None, route: None }, t(5)) else { panic!() };
     assert!(messages.is_empty());
     let Response::Status { status } = s.handle(Request::Status, t(6)) else { panic!() };
     assert!(status.unread.is_empty());
@@ -278,12 +278,12 @@ fn read_messages_older_than_a_week_are_pruned_by_the_tick_and_unread_ones_stay()
         needs_action: NeedsAction::None,
     };
     s.handle(Request::Send { message: note("read"), key: None }, t(0));
-    s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: None }, t(1));
+    s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: None, route: None }, t(1));
     s.handle(Request::Send { message: note("unread"), key: None }, t(2));
     let eight_days = 8 * 24 * 3600;
     s.tick(t(eight_days));
     let Response::Inbox { messages } =
-        s.handle(Request::Inbox { session: "neon-1".into(), all: true, mark_read: false, key: None }, t(eight_days + 1))
+        s.handle(Request::Inbox { session: "neon-1".into(), all: true, mark_read: false, key: None, route: None }, t(eight_days + 1))
     else {
         panic!()
     };
@@ -482,7 +482,7 @@ fn serve_records_the_sender_and_refuses_a_spoofed_one() {
     else {
         panic!()
     };
-    let Response::Inbox { messages } = s.handle(Request::Message { id, mark_read: false, key: None }, t(3)) else { panic!() };
+    let Response::Inbox { messages } = s.handle(Request::Message { id, mark_read: false, key: None, route: None }, t(3)) else { panic!() };
     assert_eq!((messages[0].from_session_id.as_deref(), messages[0].sender), (Some("claude-1"), SenderCheck::Checked));
 
     // A living registrant keeps its session; a key serve never gave is refused, not read as a shell.
@@ -496,7 +496,7 @@ fn serve_records_the_sender_and_refuses_a_spoofed_one() {
     let Response::Sent { id } = s.handle(Request::Send { message: note_to("neon-1", None, "from me"), key: None }, t(6)) else {
         panic!()
     };
-    let Response::Inbox { messages } = s.handle(Request::Message { id, mark_read: false, key: None }, t(7)) else { panic!() };
+    let Response::Inbox { messages } = s.handle(Request::Message { id, mark_read: false, key: None, route: None }, t(7)) else { panic!() };
     assert_eq!((messages[0].from_session_id.as_deref(), messages[0].sender), (Some("cosmin"), SenderCheck::Unchecked));
 }
 
@@ -510,17 +510,17 @@ fn another_sessions_inbox_is_peek_only() {
         panic!()
     };
 
-    let peek = Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: Some(snoop.clone()) };
+    let peek = Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: Some(snoop.clone()), route: None };
     let Response::Inbox { messages } = s.handle(peek, t(2)) else { panic!() };
     assert_eq!(messages.len(), 1, "it may look");
-    s.handle(Request::Message { id, mark_read: true, key: Some(snoop.clone()) }, t(3));
-    let r = s.handle(Request::MarkRead { session: "neon-1".into(), ids: vec![id], key: Some(snoop) }, t(4));
+    s.handle(Request::Message { id, mark_read: true, key: Some(snoop.clone()), route: None }, t(3));
+    let r = s.handle(Request::MarkRead { session: "neon-1".into(), ids: vec![id], key: Some(snoop), route: None }, t(4));
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
     let Response::Status { status } = s.handle(Request::Status, t(5)) else { panic!() };
     assert_eq!(status.unread, vec![("neon-1".to_string(), 1)], "but nothing was swallowed");
 
     let own = register(&mut s, "neon-1", std::process::id());
-    let mine = Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: Some(own) };
+    let mine = Request::Inbox { session: "neon-1".into(), all: false, mark_read: true, key: Some(own), route: None };
     s.handle(mine, t(6));
     let Response::Status { status } = s.handle(Request::Status, t(7)) else { panic!() };
     assert!(status.unread.is_empty(), "its own session reads it");

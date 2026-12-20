@@ -1,4 +1,5 @@
-//! The read views (hearth_anvil, hearth_quota, hearth_route_list, hearth_triage, hearth_outbox, hearth_agents):
+//! The read views (hearth_anvil, hearth_quota, hearth_route_list, hearth_triage, hearth_outbox, hearth_agents,
+//! hearth_mail_log):
 //! each against a temp state dir, never the real ~/.hearth.
 
 use super::handle_request;
@@ -22,16 +23,54 @@ fn add_claude_session(fix: &TestFixture, id: &str, title: &str) {
 }
 
 #[test]
-fn tools_list_describes_the_six_read_views() {
+fn tools_list_describes_the_seven_read_views() {
     let resp = handle_request(&setup_fixture().paths, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    for name in ["hearth_anvil", "hearth_quota", "hearth_route_list", "hearth_triage", "hearth_outbox", "hearth_agents"] {
+    for name in ["hearth_anvil", "hearth_quota", "hearth_route_list", "hearth_triage", "hearth_outbox", "hearth_agents", "hearth_mail_log"] {
         let t = tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("missing {name}"));
         assert!(t["description"].as_str().unwrap().len() > 40);
         assert_eq!(t["inputSchema"]["type"], "object");
     }
     let outbox = tools.iter().find(|t| t["name"] == "hearth_outbox").unwrap();
     assert_eq!(outbox["inputSchema"]["required"], json!(["session_id"]));
+}
+
+#[test]
+fn mail_log_gives_one_line_per_message_without_bodies_and_takes_its_filters() {
+    let fix = setup_fixture();
+    let (t, err) = call_tool(&fix.paths, "hearth_mail_log", json!({}));
+    assert!(!err && t == "No mail matches.", "{t}");
+    // Read-only: where there is no database, none is made.
+    let empty = tempfile::tempdir().unwrap();
+    let mut bare = fix.paths.clone();
+    bare.hearth_state_dir = empty.path().join("state");
+    let (t, err) = call_tool(&bare, "hearth_mail_log", json!({}));
+    assert!(!err && t == "No mail matches." && !bare.db_path().exists(), "{t}");
+    let db = hearth_core::HearthDb::open(&fix.paths).unwrap();
+    let now = chrono::Utc::now();
+    let note = |to: &str| NewMessage {
+        from_provider: None,
+        from_session_id: Some("claude-7".into()),
+        to_provider: None,
+        to_session_id: to.into(),
+        repo: None,
+        body: "secret plan body".into(),
+        needs_action: NeedsAction::None,
+    };
+    let a = db.send_agent_message(note("neon-2"), now - chrono::Duration::hours(3)).unwrap();
+    let b = db.send_agent_message(note("neon-3"), now).unwrap();
+    db.mark_delivered("neon-3", &[b], Some(hearth_core::mailbox::DeliveryRoute::Mcp), true, now).unwrap();
+    let (t, err) = call_tool(&fix.paths, "hearth_mail_log", json!({"limit": 5}));
+    assert!(!err && t.starts_with("Mail (2, newest first):"), "{t}");
+    assert!(t.contains(&format!("- #{b} claude-7→neon-3")) && t.contains("mcp read +") && t.contains("read +"), "{t}");
+    assert!(t.contains(&format!("- #{a} claude-7→neon-2")) && t.contains("waiting"), "{t}");
+    assert!(!t.contains("secret plan body"), "no bodies: {t}");
+    let (t, _) = call_tool(&fix.paths, "hearth_mail_log", json!({"since": "1h"}));
+    assert!(t.contains(&format!("#{b} ")) && !t.contains(&format!("#{a} ")), "{t}");
+    let (t, _) = call_tool(&fix.paths, "hearth_mail_log", json!({"session_id": "neon-2"}));
+    assert!(t.contains(&format!("#{a} ")) && !t.contains(&format!("#{b} ")), "{t}");
+    let (t, err) = call_tool(&fix.paths, "hearth_mail_log", json!({"since": "yesterday-ish"}));
+    assert!(err && t.contains("--since"), "{t}");
 }
 
 #[test]

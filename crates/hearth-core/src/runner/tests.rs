@@ -328,6 +328,23 @@ mod guard {
     }
 
     #[test]
+    fn a_woken_turns_claim_reads_the_mail_signs_and_a_persons_does_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        // An empty registry (so no process list is read) and a transcript written just now: open only by a sign
+        // that the mail check alone reads.
+        std::fs::create_dir_all(p.claude_sessions_dir()).unwrap();
+        let transcript = tmp.path().join("sid-fresh-0001.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let sid = "sid-fresh-0001";
+        let when_open = WhenOpen::Mail { transcript: Some(transcript) };
+        let err = guarded(resume(Some(sid)), &p, None, when_open, never_runs).unwrap_err();
+        assert_eq!(err, "sid-fres is open in another process (its transcript was written in the last 2 minutes); not sent");
+        let err = guarded(resume(Some(sid)), &p, None, WhenOpen::Queue, |_, _| Err("ran".to_string())).unwrap_err();
+        assert_eq!(err, "ran", "a person's resume is not stopped by a fresh transcript");
+    }
+
+    #[test]
     fn an_open_session_is_queued_for_a_person_and_refused_for_a_woken_turn() {
         let tmp = tempfile::tempdir().unwrap();
         let p = paths(tmp.path());
@@ -337,7 +354,7 @@ mod guard {
         let err = guarded(resume(Some(sid)), &p, Some(tx), WhenOpen::Queue, never_runs).unwrap_err();
         assert_eq!(err, "sid-busy is open in another process (pid 777); message queued in its inbox");
         assert!(matches!(rx.try_recv(), Ok(RunEvent::Failed(m)) if m == err), "the front end is told");
-        let err = guarded(resume(Some(sid)), &p, None, WhenOpen::Refuse, never_runs).unwrap_err();
+        let err = guarded(resume(Some(sid)), &p, None, WhenOpen::Mail { transcript: None }, never_runs).unwrap_err();
         assert_eq!(err, "sid-busy is open in another process (pid 777); not sent");
         let inbox = HearthDb::open(&p).unwrap().read_inbox(sid, false, false, Utc::now()).unwrap();
         assert_eq!(inbox.len(), 1, "only the person's send was queued");

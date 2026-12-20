@@ -4,9 +4,9 @@
 //! started (`procStart`, a FILETIME), only while that same process does.
 
 use crate::model::{LiveState, LiveStatus};
-use crate::os::{is_pid_alive, process_started_filetime};
+use crate::os::{pid_state, process_started_filetime};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// A registry file larger than this is not one of Claude's (they are about 1 KB).
@@ -29,74 +29,190 @@ impl LiveSession {
     }
 }
 
-/// The fields Hearth reads; the registry has many more, which are ignored.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Entry {
-    pid: u32,
-    session_id: String,
-    #[serde(default)]
-    cwd: Option<PathBuf>,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    status: Option<String>,
-    /// Milliseconds since the Unix epoch.
-    #[serde(default)]
-    status_updated_at: Option<i64>,
-    /// The process's start as a decimal FILETIME.
-    #[serde(default)]
-    proc_start: Option<String>,
+/// One registry file's session, with the process start it claims; `None` if it is not a session entry. Read
+/// field by field from the JSON, so a field Claude changes the type of costs that field, not the whole entry: only
+/// `pid` and `sessionId` are needed.
+pub fn parse_entry(text: &str) -> Option<(LiveSession, Option<u64>)> {
+    entry_of(&serde_json::from_str(text).ok()?)
 }
 
-/// One registry file's session, with the process start it claims; `None` if it is not a session entry.
-pub fn parse_entry(text: &str) -> Option<(LiveSession, Option<u64>)> {
-    let e: Entry = serde_json::from_str(text).ok()?;
-    if e.session_id.trim().is_empty() || e.pid == 0 {
+fn entry_of(v: &Value) -> Option<(LiveSession, Option<u64>)> {
+    let pid = pid_of(v)?;
+    let session_id = v.get("sessionId")?.as_str()?.trim().to_string();
+    if session_id.is_empty() || pid == 0 {
         return None;
     }
-    let status = match e.status.as_deref() {
+    let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let status = match text("status") {
         Some("busy") => LiveStatus::Busy,
         _ => LiveStatus::Idle,
     };
     let session = LiveSession {
-        session_id: e.session_id,
-        pid: e.pid,
+        session_id,
+        pid,
         status,
-        status_at: e.status_updated_at.and_then(DateTime::<Utc>::from_timestamp_millis),
-        name: e.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()),
-        cwd: e.cwd,
+        status_at: v.get("statusUpdatedAt").and_then(Value::as_i64).and_then(DateTime::<Utc>::from_timestamp_millis),
+        name: text("name").map(str::to_string),
+        cwd: text("cwd").map(PathBuf::from),
     };
-    Some((session, e.proc_start.and_then(|s| s.trim().parse().ok())))
+    Some((session, number_of(v.get("procStart"))))
 }
 
-/// The sessions whose Claude process runs now, one per session id, sorted by it.
+/// The `pid` field, as a number or a decimal string.
+fn pid_of(v: &Value) -> Option<u32> {
+    number_of(v.get("pid")).and_then(|n| u32::try_from(n).ok())
+}
+
+fn number_of(v: Option<&Value>) -> Option<u64> {
+    match v? {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Whether two session ids name the same session (Claude writes lower-case UUIDs; nothing else is trusted to).
+pub fn same_session(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// The sessions whose Claude process runs now, one per session id, sorted by it. Lenient, for views: an entry
+/// that cannot be read, or whose process cannot be asked about, is left out. A guard uses [`read_live`].
 pub fn scan_live(dir: &Path) -> Vec<LiveSession> {
     scan_live_with(dir, process_runs)
 }
 
 /// As [`scan_live`], with `runs(pid, proc_start)` saying whether an entry's process still runs.
 pub fn scan_live_with(dir: &Path, runs: impl Fn(u32, Option<u64>) -> bool) -> Vec<LiveSession> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    walk(dir, |pid, started| Some(runs(pid, started)), None).unwrap_or_default()
+}
+
+/// The sessions whose Claude process runs now, or why that cannot be told: for guards, which must never take a
+/// live session for a closed one. A registry folder that does not exist holds no one (a guard that has more to go
+/// on checks that itself); one that cannot be listed is an error, and so is any file that does not yield an entry
+/// while the pid it names (in the JSON or the file name) may still run, and an entry whose process cannot be asked
+/// about. With `target`, entries of other sessions may be left out when their process cannot be asked about.
+pub fn read_live(dir: &Path, target: Option<&str>) -> Result<Vec<LiveSession>, String> {
+    read_live_with(dir, target, process_state)
+}
+
+/// As [`read_live`], with `runs(pid, proc_start)` saying whether an entry's process runs (`None`: cannot tell).
+pub fn read_live_with(
+    dir: &Path,
+    target: Option<&str>,
+    runs: impl Fn(u32, Option<u64>) -> Option<bool>,
+) -> Result<Vec<LiveSession>, String> {
+    walk(dir, runs, Some(target))
+}
+
+/// Every running process holding `session`, by pid (two or more: the session is forked). Lenient.
+pub fn live_pids_of(dir: &Path, session: &str, runs: impl Fn(u32, Option<u64>) -> bool) -> Vec<u32> {
+    let mut pids: Vec<u32> = entries(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(_, read)| read.ok().flatten())
+        .filter_map(|v| entry_of(&v))
+        .filter(|(s, started)| same_session(&s.session_id, session) && runs(s.pid, *started))
+        .map(|(s, _)| s.pid)
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
+/// The registry's `.json` files, each read as JSON: `Ok(None)` when it went away (or is not a file), `Err` when it
+/// could not be read or parsed. `Err` overall when the folder cannot be listed; a missing folder lists nothing.
+fn entries(dir: &Path) -> Result<Vec<(PathBuf, Result<Option<Value>, String>)>, String> {
+    let listing = match std::fs::read_dir(dir) {
+        Ok(listing) => listing,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("list {}: {e}", dir.display())),
+    };
+    let mut out = Vec::new();
+    for entry in listing {
+        let path = entry.map_err(|e| format!("list {}: {e}", dir.display()))?.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            let read = read_json(&path);
+            out.push((path, read));
+        }
+    }
+    Ok(out)
+}
+
+/// One walk for both readers. `strict` is `Some(target)` for a guard: what cannot be read becomes an error
+/// instead of being skipped, except entries of a session other than `target` (when given).
+fn walk(
+    dir: &Path,
+    runs: impl Fn(u32, Option<u64>) -> Option<bool>,
+    strict: Option<Option<&str>>,
+) -> Result<Vec<LiveSession>, String> {
+    let listed = match entries(dir) {
+        Ok(listed) => listed,
+        Err(e) if strict.is_some() => return Err(e),
+        Err(_) => return Ok(Vec::new()),
+    };
     let mut out: Vec<LiveSession> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        if !entry.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_ENTRY_BYTES) {
-            continue;
-        }
-        let Some((session, started)) = std::fs::read_to_string(&path).ok().as_deref().and_then(parse_entry) else {
-            continue;
+    for (path, read) in listed {
+        let parsed = match read {
+            // Gone since the listing (its process ended).
+            Ok(None) => continue,
+            Ok(Some(v)) => match entry_of(&v) {
+                Some(found) => Ok(found),
+                // Whole JSON that yields no entry: the pid it names, if any, says whether it matters.
+                None => Err((pid_of(&v), "no pid and sessionId in it".to_string())),
+            },
+            Err(why) => Err((None, why)),
         };
-        if !runs(session.pid, started) {
-            continue;
+        let (session, started) = match parsed {
+            Ok(found) => found,
+            Err((named, why)) => {
+                // The file's name is its writer's pid: an entry that cannot be read matters while that pid may run.
+                // A file naming no pid at all, in it or as its name, is not one of the registry's.
+                let named = named.or_else(|| path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse().ok()));
+                let gone = named.is_none_or(|pid| runs(pid, None) == Some(false));
+                if strict.is_some() && !gone {
+                    return Err(format!("unreadable live registry entry {}: {why}", path.display()));
+                }
+                continue;
+            }
+        };
+        match runs(session.pid, started) {
+            Some(true) => merge(&mut out, session),
+            Some(false) => {}
+            None => match strict {
+                // Another session's process: whatever it is, it does not hold this one.
+                Some(Some(target)) if !same_session(&session.session_id, target) => {}
+                Some(_) => {
+                    return Err(format!("cannot tell whether pid {} (session {}) runs", session.pid, session.session_id))
+                }
+                None => {}
+            },
         }
-        merge(&mut out, session);
     }
     out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
-    out
+    Ok(out)
+}
+
+/// One registry file as JSON: `Ok(None)` when it is gone or not a file, `Err` when it cannot be read or parsed.
+fn read_json(path: &Path) -> Result<Option<Value>, String> {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    if meta.len() > MAX_ENTRY_BYTES {
+        return Err(format!("{} bytes, more than an entry holds", meta.len()));
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    // Half-written JSON is an error: the writer may be mid-save.
+    serde_json::from_str::<Value>(&text).map(Some).map_err(|e| format!("not JSON: {e}"))
 }
 
 /// Two processes can hold one session (a resumed one beside the original): busy wins, then the newer status.
@@ -111,12 +227,22 @@ fn merge(out: &mut Vec<LiveSession>, session: LiveSession) {
     }
 }
 
-/// The real check: the pid runs and, when the entry says when its process started, it is that same process.
+/// The real check: the pid runs and, when the entry says when its process started, it is that same process. A
+/// process that cannot be asked about reads as gone; guards use [`process_state`].
 pub(crate) fn process_runs(pid: u32, proc_start: Option<u64>) -> bool {
-    match proc_start {
-        Some(start) => process_started_filetime(pid).map_or_else(|| is_pid_alive(pid), |t| t == start),
-        None => is_pid_alive(pid),
+    process_state(pid, proc_start).unwrap_or(false)
+}
+
+/// As [`process_runs`], saying `None` when the pid cannot be asked about. A start time that cannot be read leaves
+/// the pid's own answer standing: a live process is never taken for a reused pid on a guess.
+pub fn process_state(pid: u32, proc_start: Option<u64>) -> Option<bool> {
+    if !pid_state(pid)? {
+        return Some(false);
     }
+    Some(match proc_start {
+        Some(start) => process_started_filetime(pid).is_none_or(|t| t == start),
+        None => true,
+    })
 }
 
 #[cfg(test)]
@@ -184,5 +310,62 @@ mod tests {
             assert!(!process_runs(me, Some(start + 1)), "a reused pid is not the process that wrote the entry");
         }
         assert!(!process_runs(0, None));
+        assert_eq!(process_state(me, None), Some(true));
+        assert_eq!(process_state(0, None), Some(false));
+    }
+
+    #[test]
+    fn the_strict_reader_fails_on_what_it_cannot_read_while_its_writer_may_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write("10.json", r#"{"pid":10,"sessionId":"desk","status":"idle","procStart":"5"}"#);
+        write("11.json", r#"{"pid":11,"sessionId":"gone","status":"idle"}"#);
+        write("12.json", r#"{"pid":12,"sess"#); // half-written
+        write("notes.json", "not a registry entry");
+        write("13.json", r#"{"peerToken":"x"}"#); // whole JSON, no session
+        let only = |alive: &'static [u32]| move |pid: u32, _: Option<u64>| Some(alive.contains(&pid));
+        let live = read_live_with(dir.path(), None, only(&[10])).unwrap();
+        assert_eq!(live.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>(), vec!["desk"]);
+        assert!(read_live_with(&dir.path().join("missing"), None, only(&[10])).unwrap().is_empty(), "no registry, no one");
+
+        // A file that yields no entry while the pid in its name runs: nobody can say whom that process holds.
+        let err = read_live_with(dir.path(), None, only(&[10, 13])).unwrap_err();
+        assert!(err.contains("13.json"), "{err}");
+        let err = read_live_with(dir.path(), Some("desk"), only(&[10, 12])).unwrap_err();
+        assert!(err.contains("12.json"), "{err}");
+        // A process that cannot be asked about is not taken for gone when it may hold the target...
+        let blind = |pid: u32, _: Option<u64>| if pid == 10 { None } else { Some(false) };
+        assert!(read_live_with(dir.path(), None, blind).unwrap_err().contains("pid 10"));
+        assert!(read_live_with(dir.path(), Some(" DESK "), blind).unwrap_err().contains("pid 10"), "ids compare loosely");
+        // ...but an entry naming another session does not block this one.
+        assert!(read_live_with(dir.path(), Some("other"), blind).unwrap().is_empty());
+        // The lenient reader skips all of these.
+        assert_eq!(scan_live_with(dir.path(), |pid, _| pid == 12 || pid == 13).len(), 0);
+        // A registry path that is a file cannot be listed.
+        assert!(read_live_with(&dir.path().join("10.json"), None, only(&[10])).is_err());
+    }
+
+    #[test]
+    fn an_entry_whose_other_fields_changed_type_still_names_its_session() {
+        // A later Claude Code writing `status` as an object and `procStart` as a number keeps pid and sessionId.
+        let changed = r#"{"pid":"4242","sessionId":"desk","status":{"kind":"busy"},"procStart":77,"statusUpdatedAt":"soon","cwd":7}"#;
+        let (s, started) = parse_entry(changed).unwrap();
+        assert_eq!((s.session_id.as_str(), s.pid, s.status, s.status_at, s.cwd, started), ("desk", 4242, LiveStatus::Idle, None, None, Some(77)));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("4242.json"), changed).unwrap();
+        let live = read_live_with(dir.path(), Some("desk"), |pid, at| Some(pid == 4242 && at == Some(77))).unwrap();
+        assert_eq!(live.len(), 1);
+    }
+
+    #[test]
+    fn every_live_pid_of_a_session_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write("1.json", r#"{"pid":1,"sessionId":"s"}"#);
+        write("2.json", r#"{"pid":2,"sessionId":"S"}"#);
+        write("3.json", r#"{"pid":3,"sessionId":"s"}"#);
+        write("4.json", r#"{"pid":4,"sessionId":"t"}"#);
+        assert_eq!(live_pids_of(dir.path(), "s", |pid, _| pid != 3), vec![1, 2]);
+        assert!(live_pids_of(&dir.path().join("missing"), "s", |_, _| true).is_empty());
     }
 }

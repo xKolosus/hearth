@@ -77,7 +77,9 @@ pub struct DeliveryInputs {
     pub auto: AutoSwitch,
     pub lock: LockState,
     pub provider: Provider,
-    /// A live process owns the session (its CLI or a fresh transcript): resuming it would fork the transcript.
+    /// A live process owns the session (Claude's registry, a Hearth run, its CLI or a fresh transcript): resuming it
+    /// would fork the transcript. The waker reads the cheap signs first and the rest (`session_guard::open_state`)
+    /// only for a session every other guard lets through.
     pub session_open: bool,
     /// Seconds since the session's last turn.
     pub idle_secs: i64,
@@ -126,6 +128,8 @@ pub enum HoldReason {
     AutoOff,
     TimedRun,
     SessionOpen,
+    /// Whether the session is open could not be told (a sign could not be read): never resumed on a guess.
+    OpenUnknown,
     NotIdle,
     DepthLimit,
     TurnLimit,
@@ -134,10 +138,11 @@ pub enum HoldReason {
 }
 
 impl HoldReason {
-    pub const ALL: [HoldReason; 8] = [
+    pub const ALL: [HoldReason; 9] = [
         HoldReason::AutoOff,
         HoldReason::TimedRun,
         HoldReason::SessionOpen,
+        HoldReason::OpenUnknown,
         HoldReason::NotIdle,
         HoldReason::DepthLimit,
         HoldReason::TurnLimit,
@@ -150,6 +155,7 @@ impl HoldReason {
             HoldReason::AutoOff => "auto_off",
             HoldReason::TimedRun => "timed_run",
             HoldReason::SessionOpen => "session_open",
+            HoldReason::OpenUnknown => "open_unknown",
             HoldReason::NotIdle => "not_idle",
             HoldReason::DepthLimit => "depth_limit",
             HoldReason::TurnLimit => "turn_limit",
@@ -164,6 +170,7 @@ impl HoldReason {
             HoldReason::AutoOff => "held: auto off",
             HoldReason::TimedRun => "held: timed run",
             HoldReason::SessionOpen => "held: session open",
+            HoldReason::OpenUnknown => "held: open state unknown",
             HoldReason::NotIdle => "held: not idle yet",
             HoldReason::DepthLimit => "held: reply depth",
             HoldReason::TurnLimit => "held: turns this hour",

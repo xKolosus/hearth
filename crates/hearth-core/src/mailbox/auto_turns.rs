@@ -203,10 +203,25 @@ impl HearthDb {
 
     /// The newest turns and holds first, at most `limit`.
     pub fn recent_auto_turns(&self, limit: u32) -> Result<Vec<AutoTurn>, String> {
-        let sql = format!("SELECT {COLUMNS} FROM auto_turns ORDER BY id DESC LIMIT ?1");
+        self.auto_turns_where(None, None, limit)
+    }
+
+    /// [`HearthDb::recent_auto_turns`] of one session only, and only those started at or after `since`, when given.
+    pub fn auto_turns_where(
+        &self,
+        session: Option<&str>,
+        since: Option<DateTime<Utc>>,
+        limit: u32,
+    ) -> Result<Vec<AutoTurn>, String> {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM auto_turns
+             WHERE (?1 IS NULL OR session_id = ?1) AND (?2 IS NULL OR started_at >= ?2)
+             ORDER BY id DESC LIMIT ?3"
+        );
         let mut stmt = self.conn.prepare(&sql).map_err(|e| format!("auto turns: {e}"))?;
+        let session = session.map(str::trim).filter(|s| !s.is_empty());
         let rows = stmt
-            .query_map(params![i64::from(limit.max(1))], row_to_turn)
+            .query_map(params![session, since.map(|t| t.to_rfc3339()), i64::from(limit.max(1))], row_to_turn)
             .map_err(|e| format!("auto turns: {e}"))?;
         Ok(rows.filter_map(Result::ok).collect())
     }
