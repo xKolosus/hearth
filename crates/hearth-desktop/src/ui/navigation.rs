@@ -249,8 +249,10 @@ impl RelayUiState {
         while let Some(parent) = ui.nodes[cur].parent {
             if parent == ids.workspace_body {
                 let children = &ui.nodes[parent].children;
-                if children.len() == 3 && children[0] == cur {
-                    side_and_div = Some((cur, children[1]));
+                if let Some(pos) = children.iter().position(|&c| c == cur) {
+                    if pos + 1 < children.len() {
+                        side_and_div = Some((cur, children[pos + 1]));
+                    }
                 }
                 break;
             }

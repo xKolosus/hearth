@@ -16,6 +16,7 @@ pub enum NavIcon {
     Gallery,
     Claims,
     Usage,
+    #[cfg_attr(not(test), allow(dead_code))]
     ToggleDrawer,
     Settings,
 }
@@ -34,6 +35,7 @@ impl NavIcon {
 }
 
 /// Maps every [`ViewMode`] to its corresponding rail [`NavIcon`].
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn icon_for_view(view: ViewMode) -> NavIcon {
     match view {
         ViewMode::Focus => NavIcon::Workspace,

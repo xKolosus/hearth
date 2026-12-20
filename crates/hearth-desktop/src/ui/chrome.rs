@@ -85,6 +85,7 @@ impl RelayUiState {
         self.refresh_kpis(ui, ids);
         self.sync_nav(ui, ids);
         self.sync_aux_pane_visibility(ui, ids);
+        self.sync_sidebar_visibility(ui, ids);
         self.sync_provider_filter(ui, ids);
         self.sync_grouping_buttons(ui, ids);
         self.sync_active_only_button(ui, ids);
@@ -162,8 +163,13 @@ impl RelayUiState {
             let active = self.view == mode;
             ui.set_fill(btn_id, active.then_some(p.surface_alt));
             ui.set_border(btn_id, None);
-            ui.set_color(btn_id, if active { p.ink } else { p.muted });
-            ui.set_fill(ind_id, Some(Color::TRANSPARENT));
+            ui.set_fill(ind_id, Some(if active { p.accent } else { Color::TRANSPARENT }));
+            if ui.nodes[btn_id].children.len() == 2 {
+                let active_icon = ui.nodes[btn_id].children[0];
+                let muted_icon = ui.nodes[btn_id].children[1];
+                ui.set_visible(active_icon, active);
+                ui.set_visible(muted_icon, !active);
+            }
         }
 
         let in_settings = self.view == ViewMode::Settings;

@@ -24,7 +24,6 @@ mod ids;
 mod inspector;
 mod media;
 mod message_render;
-#[allow(dead_code)]
 pub(crate) mod nav_icons;
 mod navigation;
 mod settings;
@@ -210,7 +209,7 @@ fn build_with_config_inner(
     );
 
     let mut ids = Ids {
-        bar: TitleBar { height: 42.0, min: shell.min, max: shell.max, close: shell.close },
+        bar: TitleBar { height: 36.0, min: shell.min, max: shell.max, close: shell.close },
         status_banner: lb.status_banner,
         btn_refresh: shell.btn_refresh,
         btn_quota_refresh: shell.btn_quota_refresh,
