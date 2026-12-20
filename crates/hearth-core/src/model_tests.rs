@@ -84,4 +84,11 @@ fn status_human_label_and_clean_title_work() {
     let mut renamed = rec.clone();
     renamed.custom_title = Some("  My Name  ".into());
     assert_eq!(renamed.display_title(), "My Name");
+
+    // Ids with non-ASCII text never slice inside a character.
+    let mut odd = rec.clone();
+    odd.id = "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}-tail".into();
+    assert_eq!(odd.short_id(), "\u{e9}".repeat(8));
+    odd.id = "\u{e9}\u{e9}".into();
+    assert_eq!(odd.short_id(), "\u{e9}\u{e9}");
 }

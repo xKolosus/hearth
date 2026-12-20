@@ -8,6 +8,8 @@ mod tests_core;
 #[cfg(test)]
 mod tests_protocol;
 #[cfg(test)]
+mod tests_read;
+#[cfg(test)]
 mod tests_route;
 
 use hearth_core::{HearthPaths, Provider};
@@ -193,7 +195,7 @@ fn handle_tools_call(paths: &HearthPaths, id: Value, params: &Value) -> Value {
         "hearth_gallery" => tools::tool_gallery(paths, args),
         "hearth_route_pick" => tools::tool_route_pick(paths, args),
         "hearth_artifacts" => tools::tool_artifacts(paths, args),
-        other => match crate::anvil_tools::call(paths, other, args) {
+        other => match crate::anvil_tools::call(paths, other, args).or_else(|| crate::read_tools::call(paths, other, args)) {
             Some(result) => result,
             None => tool_result(format!("Unknown tool: {other}"), true),
         },

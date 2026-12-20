@@ -116,7 +116,7 @@ pub fn call(paths: &HearthPaths, name: &str, args: &Map<String, Value>) -> Optio
     })
 }
 
-fn serve_call(paths: &HearthPaths, req: Request) -> Result<Response, String> {
+pub(crate) fn serve_call(paths: &HearthPaths, req: Request) -> Result<Response, String> {
     Client::connect_or_start(paths)?.call(req)
 }
 

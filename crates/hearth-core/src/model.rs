@@ -418,10 +418,10 @@ pub fn hide_console_window(cmd: &mut std::process::Command) {
 
 impl SessionRecord {
     pub fn short_id(&self) -> &str {
-        if self.id.len() >= 8 {
-            &self.id[..8]
-        } else {
-            &self.id
+        // Eight characters, not bytes: an id with non-ASCII text must not slice inside one.
+        match self.id.char_indices().nth(8) {
+            Some((end, _)) => &self.id[..end],
+            None => &self.id,
         }
     }
 

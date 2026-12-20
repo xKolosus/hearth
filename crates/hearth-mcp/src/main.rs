@@ -2,6 +2,7 @@ mod anvil_tools;
 mod held_slots;
 mod identity;
 mod own_lock;
+mod read_tools;
 mod server;
 
 #[cfg(test)]

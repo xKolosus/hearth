@@ -42,10 +42,9 @@ pub struct Session {
 
 impl Session {
     pub fn short_id(&self) -> &str {
-        if self.id.len() >= 8 {
-            &self.id[..8]
-        } else {
-            &self.id
+        match self.id.char_indices().nth(8) {
+            Some((end, _)) => &self.id[..end],
+            None => &self.id,
         }
     }
 

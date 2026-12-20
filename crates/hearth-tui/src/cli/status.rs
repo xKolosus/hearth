@@ -115,11 +115,11 @@ pub(super) fn cmd_status(
             "{:<8} {:<10} {:<18} {:<20} {:>7} {:>7}  {} ({})",
             s.provider.short_tag(),
             s.status.badge(),
-            &s.repo_name[..s.repo_name.len().min(18)],
-            &s.model[..s.model.len().min(20)],
+            s.repo_name.chars().take(18).collect::<String>(),
+            s.model.chars().take(20).collect::<String>(),
             fmt_tokens(s.tokens.effective_total()),
             fmt_turn_secs(s.last_turn_secs),
-            &s.title[..s.title.len().min(36)],
+            s.title.chars().take(36).collect::<String>(),
             fmt_relative(s.updated_at, now),
         )
         .map_err(|e| e.to_string())?;
@@ -598,7 +598,7 @@ pub(super) fn cmd_triage(
                 "{:<8} {:<12} {:<16} {:<10} {:<36} {}",
                 s.provider.short_tag(),
                 s.status.badge(),
-                &s.repo_name[..s.repo_name.len().min(16)],
+                s.repo_name.chars().take(16).collect::<String>(),
                 s.short_id(),
                 title_cut,
                 fmt_relative(s.updated_at, now),
