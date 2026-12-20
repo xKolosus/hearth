@@ -20,12 +20,12 @@ impl RelayUiState {
         let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
         let was_near_bottom = is_list_near_bottom(ui, ids.insp_messages_list);
 
-        let actual_feed_w = ui.nodes[ids.insp_messages_list].rect.w;
+        let actual_feed_w = unzoom(ui.nodes[ids.insp_messages_list].rect.w);
         let feed_list_w = if actual_feed_w > 60.0 {
             actual_feed_w
         } else {
             let aux_w = if self.show_aux_pane { 277.0 } else { 0.0 };
-            let win_w = if ui.size.0 > 400.0 { ui.size.0 } else { 1420.0 };
+            let win_w = if ui.size.0 > 400.0 { unzoom(ui.size.0) } else { 1420.0 };
             (win_w - 265.0 - aux_w).max(320.0)
         };
         self.last_feed_w = feed_list_w;
@@ -91,7 +91,7 @@ impl RelayUiState {
 
             let meta_line = format!(
                 "{} · {} turns · {} active",
-                truncate_clean(&sel.model, 32),
+                truncate_clean(&crate::run_menus::model_display_name(&sel.model), 32),
                 sel.turn_count,
                 format_duration(sel.active_secs),
             );
@@ -99,9 +99,9 @@ impl RelayUiState {
 
             let target_line = match sel.branch.as_deref() {
                 Some(br) if !br.is_empty() => {
-                    format!("{} · {br} · {}", sel.repo, truncate_clean(&sel.model, 32))
+                    format!("{} · {br} · {}", sel.repo, truncate_clean(&crate::run_menus::model_display_name(&sel.model), 32))
                 }
-                _ => format!("{} · {}", sel.repo, truncate_clean(&sel.model, 32)),
+                _ => format!("{} · {}", sel.repo, truncate_clean(&crate::run_menus::model_display_name(&sel.model), 32)),
             };
             ui.set_text(ids.insp_target_label, &target_line);
             ui.set_color(ids.insp_target_label, p.ink);
@@ -143,7 +143,7 @@ impl RelayUiState {
                     ui.set_name(bc_row, &label_text);
                     ui.text(
                         bc_row,
-                        Label::new(&label_text, f.sans_med, 11.5, p.accent).ellipsis(Ellipsis::End),
+                        Label::new(&label_text, f.sans_med, TEXT_UI, p.accent).ellipsis(Ellipsis::End),
                         Style::new().w(Len::Fill(1.0)),
                     );
                     ids.btn_feed_back_to_parent = Some((bc_row, pid.to_string()));
@@ -176,7 +176,7 @@ impl RelayUiState {
                         ghost_btn(
                             &format!("↑ Load older ({HISTORY_PAGE_SIZE})"),
                             f.sans_med,
-                            11.0,
+                            TEXT_UI,
                             p.ink,
                             &p,
                         ),
@@ -188,7 +188,7 @@ impl RelayUiState {
                     );
                     let b_oldest = ui.button(
                         top_bar,
-                        ghost_btn("⤒ Start", f.sans_med, 11.0, p.body, &p),
+                        ghost_btn("⤒ Start", f.sans_med, TEXT_UI, p.body, &p),
                         Style::new()
                             .h(Len::Px(24.0))
                             .pad(8.0, 0.0, 8.0, 0.0)
@@ -213,7 +213,7 @@ impl RelayUiState {
                 };
                 ui.text(
                     top_bar,
-                    Label::new(&status_str, f.tab, 10.5, p.muted).ellipsis(Ellipsis::End),
+                    Label::new(&status_str, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
 
@@ -227,7 +227,7 @@ impl RelayUiState {
                     ghost_btn(
                         tools_label,
                         f.tab_med,
-                        10.5,
+                        TEXT_SECONDARY,
                         if self.show_history_tools { p.body } else { p.amber },
                         &p,
                     ),
@@ -243,7 +243,7 @@ impl RelayUiState {
             // Build unified slice of messages to render (either paged disk window or quick recent fallback)
             let use_paged = hist_for_sel.is_some_and(|h| !h.messages.is_empty() || !h.loading);
             let prov = sel.provider;
-            let model_short = truncate_clean(&sel.model, 36);
+            let model_short = truncate_clean(&crate::run_menus::model_display_name(&sel.model), 36);
             let mut needed_thumbs: Vec<PathBuf> = Vec::new();
             let thumbs_ref = Rc::clone(&self.thumbs_shared);
 
@@ -294,7 +294,7 @@ impl RelayUiState {
             if rendered_count == 0 && self.shown_run().is_none() {
                 ui.text(
                     ids.insp_messages_list,
-                    Label::new("Transcript has no captured messages yet.", f.sans, 12.5, p.muted),
+                    Label::new("Transcript has no captured messages yet.", f.sans, TEXT_UI, p.muted),
                     Style::new()
                         .w(Len::Fill(1.0))
                         .h(Len::Px(32.0))
@@ -323,6 +323,7 @@ impl RelayUiState {
                     feed_w: feed_inner_w,
                     expanded_override: self.subagents_expanded,
                     show_all: self.subagents_show_all,
+                    ledger: &self.snapshot.ledger_runs,
                 },
             );
 
@@ -346,7 +347,7 @@ impl RelayUiState {
                         ghost_btn(
                             &format!("↓ Load newer ({HISTORY_PAGE_SIZE})"),
                             f.sans_med,
-                            11.0,
+                            TEXT_UI,
                             p.ink,
                             &p,
                         ),
@@ -358,7 +359,7 @@ impl RelayUiState {
                     );
                     let b_latest = ui.button(
                         bot_bar,
-                        ghost_btn("⤓ Latest", f.sans_med, 11.0, p.accent, &p),
+                        ghost_btn("⤓ Latest", f.sans_med, TEXT_UI, p.accent, &p),
                         Style::new()
                             .h(Len::Px(24.0))
                             .pad(9.0, 0.0, 9.0, 0.0)
@@ -371,7 +372,7 @@ impl RelayUiState {
                         Label::new(
                             &format!("{} newer on disk", fmt_bytes(remaining_newer)),
                             f.tab,
-                            10.5,
+                            TEXT_SECONDARY,
                             p.muted,
                         )
                         .align(Align::End),
@@ -419,7 +420,7 @@ impl RelayUiState {
             if self.shown_run().is_none() {
                 ui.text(
                     ids.insp_messages_list,
-                    Label::new("No messages to display.", f.sans, 12.5, p.muted),
+                    Label::new("No messages to display.", f.sans, TEXT_UI, p.muted),
                     Style::new().pad(4.0, 8.0, 4.0, 8.0),
                 );
             }
@@ -680,7 +681,7 @@ impl RelayUiState {
             );
             ui.text(
                 top,
-                Label::new("ANVIL", f.sans_semi, 9.0, accent),
+                Label::new("ANVIL", f.sans_semi, TEXT_HEADER, accent),
                 Style::new()
                     .pad(4.0, 1.0, 4.0, 1.0)
                     .radius(RADII.badge)
@@ -688,7 +689,7 @@ impl RelayUiState {
             );
             ui.text(
                 top,
-                Label::new(&format!("#{}", slot.id), f.tab_med, 10.5, p.ink),
+                Label::new(&format!("#{}", slot.id), f.tab_med, TEXT_SECONDARY, p.ink),
                 Style::new().w(Len::Fill(1.0)),
             );
             let state_label = if is_running {
@@ -707,14 +708,14 @@ impl RelayUiState {
             };
             ui.text(
                 top,
-                Label::new(&state_label, f.tab_med, 9.5, accent),
+                Label::new(&state_label, f.tab_med, TEXT_HEADER, accent),
                 Style::new(),
             );
             let cmd = slot.command.trim();
             if !cmd.is_empty() {
                 ui.text(
                     card,
-                    Label::new(&truncate_clean(cmd, 56), f.tab, 9.5, p.muted)
+                    Label::new(&truncate_clean(cmd, 56), f.tab, TEXT_HEADER, p.muted)
                         .ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
@@ -765,14 +766,14 @@ impl RelayUiState {
             );
             ui.text(
                 top,
-                Label::new(&truncate_clean(&task.label, 28), f.sans_med, 11.0, p.ink)
+                Label::new(&truncate_clean(&task.label, 28), f.sans_med, TEXT_SECONDARY, p.ink)
                     .ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
             if let Some(ref log_path) = task.log_path {
                 let btn = ui.button(
                     top,
-                    ghost_btn("Log", f.tab_med, 9.5, p.body, &p),
+                    ghost_btn("Log", f.tab_med, TEXT_SECONDARY, p.body, &p),
                     Style::new()
                         .h(Len::Px(20.0))
                         .pad(6.0, 0.0, 6.0, 0.0)
@@ -791,7 +792,7 @@ impl RelayUiState {
             }
             ui.text(
                 card,
-                Label::new(&meta_parts.join(" · "), f.tab, 9.5, p.muted)
+                Label::new(&meta_parts.join(" · "), f.tab, TEXT_HEADER, p.muted)
                     .ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
@@ -800,7 +801,7 @@ impl RelayUiState {
             if !tail.is_empty() {
                 ui.text(
                     card,
-                    Label::new(&truncate_clean(tail, 56), f.tab, 9.5, p.muted)
+                    Label::new(&truncate_clean(tail, 56), f.tab, TEXT_HEADER, p.muted)
                         .ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );

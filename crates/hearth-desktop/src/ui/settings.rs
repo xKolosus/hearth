@@ -2,7 +2,7 @@
 use super::*;
 
 impl RelayUiState {
-    pub fn populate_settings_form(&self, ui: &mut Ui, ids: &Ids) {
+    pub fn populate_settings_form(&mut self, ui: &mut Ui, ids: &Ids) {
         let cfg = &self.config;
         ui.set_toggle(ids.set_g_enabled, cfg.google.enabled);
         ui.set_field_text(ids.set_g_binary, &cfg.google.binary_path);
@@ -11,7 +11,7 @@ impl RelayUiState {
             .iter()
             .position(|e| e.eq_ignore_ascii_case(&cfg.google.default_effort))
             .unwrap_or(2);
-        ui.set_choice_selected(ids.set_g_effort, g_eff);
+        self.pickers.set_selected(ui, ids.set_g_effort, g_eff);
         ui.set_toggle(ids.set_g_skip_perms, cfg.google.skip_permissions_headless);
 
         ui.set_toggle(ids.set_a_enabled, cfg.anthropic.enabled);
@@ -21,7 +21,7 @@ impl RelayUiState {
             .iter()
             .position(|e| e.eq_ignore_ascii_case(&cfg.anthropic.default_effort))
             .unwrap_or(2);
-        ui.set_choice_selected(ids.set_a_effort, a_eff);
+        self.pickers.set_selected(ui, ids.set_a_effort, a_eff);
         ui.set_toggle(ids.set_a_skip_perms, cfg.anthropic.skip_permissions_headless);
 
         ui.set_field_text(ids.set_code_roots, &cfg.code_roots.join("; "));
@@ -29,17 +29,18 @@ impl RelayUiState {
             .iter()
             .position(|&s| s == cfg.poll_interval_secs)
             .unwrap_or(1);
-        ui.set_choice_selected(ids.set_poll_choice, poll_idx);
-        ui.set_choice_selected(ids.set_default_view_choice, cfg.default_view.as_index());
+        self.pickers.set_selected(ui, ids.set_poll_choice, poll_idx);
+        self.pickers.set_selected(ui, ids.set_default_view_choice, cfg.default_view.as_index());
         let max_idx = MAX_SESSIONS_VALS
             .iter()
             .position(|&v| v == cfg.max_sessions_per_provider)
             .unwrap_or(1);
-        ui.set_choice_selected(ids.set_max_sessions_choice, max_idx);
+        self.pickers.set_selected(ui, ids.set_max_sessions_choice, max_idx);
+        self.pickers.set_selected(ui, ids.set_ui_zoom, crate::theme::zoom_index(cfg.ui_zoom));
         ui.set_toggle(ids.set_auto_quota, cfg.auto_refresh_quota_on_startup);
         ui.set_toggle(ids.set_show_aux_default, cfg.show_aux_pane_by_default);
 
-        ui.set_choice_selected(ids.set_terminal_choice, cfg.terminal.as_index());
+        self.pickers.set_selected(ui, ids.set_terminal_choice, cfg.terminal.as_index());
         ui.set_field_text(ids.set_wezterm_path, &cfg.wezterm_path);
         ui.set_field_text(
             ids.set_keys_dir,
@@ -66,7 +67,7 @@ impl RelayUiState {
         target.google.binary_path = ui.field_text(ids.set_g_binary).trim().to_string();
         target.google.default_model = ui.field_text(ids.set_g_model).trim().to_string();
         target.google.default_effort = EFFORT_LEVELS
-            .get(ui.choice_selected(ids.set_g_effort))
+            .get(self.pickers.selected(ids.set_g_effort))
             .copied()
             .unwrap_or("high")
             .to_string();
@@ -76,7 +77,7 @@ impl RelayUiState {
         target.anthropic.binary_path = ui.field_text(ids.set_a_binary).trim().to_string();
         target.anthropic.default_model = ui.field_text(ids.set_a_model).trim().to_string();
         target.anthropic.default_effort = EFFORT_LEVELS
-            .get(ui.choice_selected(ids.set_a_effort))
+            .get(self.pickers.selected(ids.set_a_effort))
             .copied()
             .unwrap_or("high")
             .to_string();
@@ -90,18 +91,22 @@ impl RelayUiState {
             .map(String::from)
             .collect();
         target.poll_interval_secs = POLL_INTERVAL_SECS
-            .get(ui.choice_selected(ids.set_poll_choice))
+            .get(self.pickers.selected(ids.set_poll_choice))
             .copied()
             .unwrap_or(3);
-        target.default_view = DefaultView::from_index(ui.choice_selected(ids.set_default_view_choice));
+        target.default_view = DefaultView::from_index(self.pickers.selected(ids.set_default_view_choice));
         target.max_sessions_per_provider = MAX_SESSIONS_VALS
-            .get(ui.choice_selected(ids.set_max_sessions_choice))
+            .get(self.pickers.selected(ids.set_max_sessions_choice))
             .copied()
             .unwrap_or(80);
+        target.ui_zoom = crate::theme::ZOOM_LEVELS
+            .get(self.pickers.selected(ids.set_ui_zoom))
+            .copied()
+            .unwrap_or(1.0);
         target.auto_refresh_quota_on_startup = ui.toggle_on(ids.set_auto_quota);
         target.show_aux_pane_by_default = ui.toggle_on(ids.set_show_aux_default);
 
-        target.terminal = TerminalPreference::from_index(ui.choice_selected(ids.set_terminal_choice));
+        target.terminal = TerminalPreference::from_index(self.pickers.selected(ids.set_terminal_choice));
         target.wezterm_path = ui.field_text(ids.set_wezterm_path).trim().to_string();
         let kd = ui.field_text(ids.set_keys_dir).trim().to_string();
         target.keys_dir = (!kd.is_empty()).then_some(kd);

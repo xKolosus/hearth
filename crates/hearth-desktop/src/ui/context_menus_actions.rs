@@ -2,6 +2,7 @@
 //! usage summary Markdown/CSV formatters, message code/command extraction, and native text-field
 //! editing via Hyperpane's `Ui::key`.
 
+use crate::theme::{TEXT_TITLE, TEXT_UI};
 use super::context_menus::{
     ContextMenuState, ContextMenuTarget, MENU_BG, MENU_BORDER, MENU_DANGER_HOVER, MENU_DANGER_INK,
     MENU_RADIUS,
@@ -116,10 +117,10 @@ impl ContextMenuState {
                 .border(1.0, MENU_BORDER),
         );
         ui.set_name(overlay, &title);
-        ui.text(overlay, Label::new(&title, f.sans_semi, 14.5, p.ink), Style::new());
+        ui.text(overlay, Label::new(&title, f.sans_semi, TEXT_TITLE, p.ink), Style::new());
         ui.text(
             overlay,
-            Label::new(&body, f.sans, 12.5, p.body),
+            Label::new(&body, f.sans, TEXT_UI, p.body),
             Style::new().w(Len::Fill(1.0)),
         );
         let btn_row = ui.row(
@@ -132,18 +133,18 @@ impl ContextMenuState {
         );
         let cancel_btn = ui.button(
             btn_row,
-            ghost_btn("Cancel", f.sans_med, 12.0, p.body, p),
+            ghost_btn("Cancel", f.sans_med, TEXT_UI, p.body, p),
             Style::new()
-                .h(Len::Px(30.0))
+                .h(Len::Px(crate::theme::CONTROL_H))
                 .pad(14.0, 0.0, 14.0, 0.0)
                 .radius(RADII.control)
                 .fill(p.surface_alt),
         );
         let ok_btn = ui.button(
             btn_row,
-            btn(ok_label, f.sans_semi, 12.0, MENU_DANGER_INK, p.danger_hover),
+            btn(ok_label, f.sans_semi, TEXT_UI, MENU_DANGER_INK, p.danger_hover),
             Style::new()
-                .h(Len::Px(30.0))
+                .h(Len::Px(crate::theme::CONTROL_H))
                 .pad(14.0, 0.0, 14.0, 0.0)
                 .radius(RADII.control)
                 .fill(MENU_DANGER_HOVER)

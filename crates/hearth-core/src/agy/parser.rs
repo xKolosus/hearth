@@ -65,10 +65,31 @@ fn refresh_cached_agy(hit: &CachedAgy, now: DateTime<Utc>) -> SessionRecord {
     }
     if rec.status.is_active() {
         if let Some(start) = hit.open_turn_start {
-            rec.last_turn_secs = Some((now - start).num_milliseconds().max(0) as f64 / 1000.0);
+            // `active_secs` holds the closed turns plus the open one: swap the open one's time for the new one.
+            let closed = (rec.active_secs - rec.last_turn_secs.unwrap_or(0.0)).max(0.0);
+            let secs = secs_between(start, now);
+            rec.last_turn_secs = Some(secs);
+            rec.active_secs = closed + secs;
         }
     }
     rec
+}
+
+fn secs_between(start: DateTime<Utc>, end: DateTime<Utc>) -> f64 {
+    (end - start).num_milliseconds().max(0) as f64 / 1000.0
+}
+
+/// When a turn that is no longer running ended. agy writes each step's line when the step is done but stamps it
+/// with the time the step started, so the last step's stamp falls short by however long that step took (a
+/// Claude reply that thought for 40 s is stamped 2 s into the turn). The transcript's last write is the true end
+/// of the last turn; it counts only when it comes soon after the last stamp, so a file touched days later does
+/// not stretch the turn.
+fn turn_end(last_step: DateTime<Utc>, file_written: Option<DateTime<Utc>>) -> DateTime<Utc> {
+    const MAX_STEP_SECS: i64 = 15 * 60;
+    match file_written {
+        Some(w) if w > last_step && (w - last_step).num_seconds() <= MAX_STEP_SECS => w,
+        _ => last_step,
+    }
 }
 
 fn read_transcript_lines(
@@ -175,6 +196,7 @@ pub(super) fn parse_agy_transcript_with_meta(
     for line in lines_to_parse {
         if line == "__HEARTH_GAP__" {
             st.turn_start = None;
+            st.turn_last = None;
             continue;
         }
         let trimmed = line.trim();
@@ -187,6 +209,7 @@ pub(super) fn parse_agy_transcript_with_meta(
 
         let ts = v
             .get("created_at")
+            .or_else(|| v.get("createdAt"))
             .and_then(|x| x.as_str())
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|dt| dt.with_timezone(&Utc));
@@ -200,6 +223,12 @@ pub(super) fn parse_agy_transcript_with_meta(
 
         let step_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
         let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("");
+        // Every step of a turn moves its end; the turn runs until the next user input.
+        if let (Some(t), Some(_)) = (ts, st.turn_start) {
+            if step_type != "USER_INPUT" {
+                st.turn_last = Some(t);
+            }
+        }
         st.last_step_type = step_type.to_string();
         st.last_step_status = status.to_string();
 
@@ -251,7 +280,12 @@ pub(super) fn parse_agy_transcript_with_meta(
                         },
                     );
                 }
+                // The previous turn is over: it ran from its input to its last step.
+                if let (Some(start), Some(end)) = (st.turn_start, st.turn_last) {
+                    st.active_secs += secs_between(start, end);
+                }
                 st.turn_start = ts;
+                st.turn_last = ts;
                 st.turn_count += 1;
                 st.last_planner_had_tools = false;
                 st.last_tool_name = None;
@@ -336,15 +370,6 @@ pub(super) fn parse_agy_transcript_with_meta(
                             tool_name: None,
                         },
                     );
-                    if tool_names.is_empty() {
-                        if let (Some(start), Some(end)) = (st.turn_start.take(), ts) {
-                            let secs = (end - start).num_milliseconds().max(0) as f64 / 1000.0;
-                            if secs <= 3600.0 {
-                                st.active_secs += secs;
-                                st.last_turn_secs = Some(secs);
-                            }
-                        }
-                    }
                 }
             }
             "SYSTEM_MESSAGE" => {
@@ -383,10 +408,13 @@ pub(super) fn parse_agy_transcript_with_meta(
         age_secs,
     );
 
-    if status.is_active() {
-        if let Some(start) = st.turn_start {
-            st.last_turn_secs = Some((now - start).num_milliseconds().max(0) as f64 / 1000.0);
-        }
+    // The last turn stays open (a follow-up may still come): `active_secs` is the closed turns plus this one.
+    let mut active_secs = st.active_secs;
+    if let Some(start) = st.turn_start {
+        let end = if status.is_active() { now } else { turn_end(st.turn_last.unwrap_or(start), file_mtime) };
+        let secs = secs_between(start, end);
+        st.last_turn_secs = Some(secs);
+        active_secs += secs;
     }
 
     if st.model.is_empty() {
@@ -443,7 +471,7 @@ pub(super) fn parse_agy_transcript_with_meta(
         started_at: st.started_at,
         updated_at: updated,
         last_turn_secs: st.last_turn_secs,
-        active_secs: st.active_secs,
+        active_secs,
         turn_count: st.turn_count,
         tokens: st.tokens,
         images: st.images,

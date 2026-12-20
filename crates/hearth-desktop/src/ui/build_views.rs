@@ -41,7 +41,14 @@ pub(super) struct ViewsPart {
     pub charts_token_summary: Id,
 }
 
-pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: crate::theme::Fonts, chart_data: &Rc<RefCell<ChartData>>) -> ViewsPart {
+pub(super) fn build_secondary_views(
+    ui: &mut Ui,
+    main_stage: Id,
+    p: Palette,
+    f: crate::theme::Fonts,
+    chart_data: &Rc<RefCell<ChartData>>,
+    pickers: &mut Pickers,
+) -> ViewsPart {
     // -------------------------------------------------------------------------
     // 4B. Fleet View (Orca-style Full-Height Split Google vs Anthropic Board)
     // -------------------------------------------------------------------------
@@ -75,12 +82,12 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     ui.set_name(col_g_logo, "Google Antigravity logo");
     ui.text(
         col_g_head,
-        Label::new("ANTIGRAVITY  ·  GOOGLE", f.sans_semi, 11.5, p.google),
+        Label::new("ANTIGRAVITY  ·  GOOGLE", f.sans_semi, TEXT_HEADER, p.google),
         Style::new().w(Len::Fill(1.0)),
     );
     let col_google_count = ui.text(
         col_g_head,
-        Label::new("0 sessions", f.tab, 11.0, p.muted).align(Align::End),
+        Label::new("0 sessions", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
         Style::new(),
     );
     ui.column(col_google, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
@@ -123,12 +130,12 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     ui.set_name(col_a_burst, "Claude logo");
     ui.text(
         col_a_head,
-        Label::new("CLAUDE  ·  ANTHROPIC", f.sans_semi, 11.5, p.anthropic),
+        Label::new("CLAUDE  ·  ANTHROPIC", f.sans_semi, TEXT_HEADER, p.anthropic),
         Style::new().w(Len::Fill(1.0)),
     );
     let col_anthropic_count = ui.text(
         col_a_head,
-        Label::new("0 sessions", f.tab, 11.0, p.muted).align(Align::End),
+        Label::new("0 sessions", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
         Style::new(),
     );
     ui.column(col_anthropic, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
@@ -172,12 +179,12 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     ui.set_name(col_o_logo, "OpenCode and API logo");
     ui.text(
         col_o_head,
-        Label::new("OPENCODE  ·  API", f.sans_semi, 11.5, p.opencode),
+        Label::new("OPENCODE  ·  API", f.sans_semi, TEXT_HEADER, p.opencode),
         Style::new().w(Len::Fill(1.0)),
     );
     let col_other_count = ui.text(
         col_o_head,
-        Label::new("0 sessions", f.tab, 11.0, p.muted).align(Align::End),
+        Label::new("0 sessions", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
         Style::new(),
     );
     ui.column(col_other, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
@@ -216,12 +223,12 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     ui.text(
         claims_overlap_banner,
-        Label::new("OVERLAP WARNING — Conflicting area claims detected!", f.sans_semi, 13.0, p.red),
+        Label::new("OVERLAP WARNING — Conflicting area claims detected!", f.sans_semi, TEXT_UI, p.red),
         Style::new(),
     );
     let claims_overlap_text = ui.paragraph(
         claims_overlap_banner,
-        Paragraph::new("", f.sans, 12.5, p.ink).leading(1.3),
+        Paragraph::new("", f.sans, TEXT_UI, p.ink).leading(leading(f.sans, LINE_UI)),
         Style::new().w(Len::Fill(1.0)),
     );
     ui.set_visible(claims_overlap_banner, false);
@@ -239,7 +246,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     ui.text(
         claim_form_card,
-        Label::new("Claim an Area (Coordinate multi-provider agent work)", f.sans_semi, 13.5, p.ink),
+        Label::new("Claim an Area (Coordinate multi-provider agent work)", f.sans_semi, TEXT_UI, p.ink),
         Style::new(),
     );
     let cf_row = ui.row(
@@ -248,13 +255,13 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     let make_form_field = |ui: &mut Ui, parent: Id, title: &str, ph: &str, w: Len| {
         let c = ui.column(parent, Style::new().w(w).gap(4.0));
-        ui.text(c, Label::new(title, f.sans_med, 11.5, p.muted), Style::new());
+        ui.text(c, Label::new(title, f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
         ui.field(
             c,
-            Field::new("", f.sans, 13.0, p.ink).placeholder(ph, p.muted),
+            Field::new("", f.sans, TEXT_UI, p.ink).placeholder(ph, p.muted),
             Style::new()
                 .w(Len::Fill(1.0))
-                .h(Len::Px(32.0))
+                .h(Len::Px(CONTROL_H))
                 .pad(8.0, 0.0, 8.0, 0.0)
                 .radius(RADII.control)
                 .fill(p.bg)
@@ -264,38 +271,15 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     let claim_repo_field = make_form_field(ui, cf_row, "Repo", "e.g. parrots", Len::Px(140.0));
     let claim_area_field = make_form_field(ui, cf_row, "Area / Path", "e.g. crates/world/src", Len::Fill(1.2));
     let prov_col = ui.column(cf_row, Style::new().w(Len::Px(170.0)).gap(4.0));
-    ui.text(prov_col, Label::new("Provider", f.sans_med, 11.5, p.muted), Style::new());
-    let claim_provider_choice = ui.choice(
-        prov_col,
-        Choice::new(
-            &[
-                "Google (AGY)",
-                "Anthropic (Claude)",
-                "OpenCode",
-                "OpenRouter",
-                "Mistral",
-                "Groq",
-                "Google AI Studio",
-            ],
-            0,
-            f.sans,
-            12.5,
-            p.ink,
-        ),
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(32.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.bg)
-            .border(1.0, p.line),
-    );
+    ui.text(prov_col, Label::new("Provider", f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
+    let claim_provider_items = Provider::ALL.iter().map(|pr| PickItem::new(provider_display_name(*pr))).collect();
+    let claim_provider_choice = pickers.add(ui, prov_col, claim_provider_items, 0, Len::Fill(1.0), "Claim provider");
     let claim_purpose_field = make_form_field(ui, cf_row, "Purpose", "What is being edited?", Len::Fill(1.5));
     let btn_add_claim = ui.button(
         cf_row,
-        btn("Add Claim", f.sans_semi, 12.5, p.on_accent, p.accent_hover),
+        btn("Add Claim", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
         Style::new()
-            .h(Len::Px(32.0))
+            .h(Len::Px(CONTROL_H))
             .pad(14.0, 0.0, 14.0, 0.0)
             .radius(RADII.control)
             .fill(p.accent),
@@ -316,12 +300,12 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     let claims_hdr = ui.row(claims_card, Style::new().w(Len::Fill(1.0)).cross(Align::Center));
     ui.text(
         claims_hdr,
-        Label::new("Active Area Claims", f.sans_semi, 13.5, p.ink),
+        Label::new("Active Area Claims", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let claims_count = ui.text(
         claims_hdr,
-        Label::new("0 active", f.tab, 12.0, p.muted),
+        Label::new("0 active", f.tab, TEXT_SECONDARY, p.muted),
         Style::new(),
     );
     let tbl_hdr = ui.row(
@@ -333,13 +317,13 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
             .gap(10.0)
             .cross(Align::Center),
     );
-    ui.text(tbl_hdr, Label::new("ID", f.sans_med, 11.5, p.muted), Style::new().w(Len::Px(96.0)));
-    ui.text(tbl_hdr, Label::new("Repo", f.sans_med, 11.5, p.muted), Style::new().w(Len::Px(120.0)));
-    ui.text(tbl_hdr, Label::new("Area", f.sans_med, 11.5, p.muted), Style::new().w(Len::Fill(1.2)));
-    ui.text(tbl_hdr, Label::new("Provider", f.sans_med, 11.5, p.muted), Style::new().w(Len::Px(92.0)));
-    ui.text(tbl_hdr, Label::new("Purpose", f.sans_med, 11.5, p.muted), Style::new().w(Len::Fill(1.4)));
-    ui.text(tbl_hdr, Label::new("Age", f.sans_med, 11.5, p.muted).align(Align::End), Style::new().w(Len::Px(72.0)));
-    ui.text(tbl_hdr, Label::new("", f.sans_med, 11.5, p.muted), Style::new().w(Len::Px(76.0)));
+    ui.text(tbl_hdr, Label::new("ID", f.sans_med, TEXT_SECONDARY, p.muted), Style::new().w(Len::Px(96.0)));
+    ui.text(tbl_hdr, Label::new("Repo", f.sans_med, TEXT_SECONDARY, p.muted), Style::new().w(Len::Px(120.0)));
+    ui.text(tbl_hdr, Label::new("Area", f.sans_med, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.2)));
+    ui.text(tbl_hdr, Label::new("Provider", f.sans_med, TEXT_SECONDARY, p.muted), Style::new().w(Len::Px(92.0)));
+    ui.text(tbl_hdr, Label::new("Purpose", f.sans_med, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.4)));
+    ui.text(tbl_hdr, Label::new("Age", f.sans_med, TEXT_SECONDARY, p.muted).align(Align::End), Style::new().w(Len::Px(72.0)));
+    ui.text(tbl_hdr, Label::new("", f.sans_med, TEXT_SECONDARY, p.muted), Style::new().w(Len::Px(76.0)));
     ui.column(claims_card, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
     let claims_list = ui.list(
@@ -362,12 +346,12 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     let lock_hdr = ui.row(lock_card, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(10.0));
     ui.text(
         lock_hdr,
-        Label::new("Global Build Lock (CPU / RAM guard)", f.sans_semi, 13.5, p.ink),
+        Label::new("Global Build Lock (CPU / RAM guard)", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let lock_status_badge = ui.text(
         lock_hdr,
-        Label::new("FREE", f.sans_semi, 11.5, p.green),
+        Label::new("FREE", f.sans_semi, TEXT_HEADER, p.green),
         Style::new()
             .pad(8.0, 3.0, 8.0, 3.0)
             .radius(RADII.control)
@@ -375,7 +359,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     let lock_detail_text = ui.text(
         lock_card,
-        Label::new("No build lock held — builds can proceed.", f.sans, 12.5, p.body),
+        Label::new("No build lock held — builds can proceed.", f.sans, TEXT_UI, p.body),
         Style::new().w(Len::Fill(1.0)),
     );
     let lock_controls = ui.row(
@@ -384,10 +368,10 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     let lock_repo_field = ui.field(
         lock_controls,
-        Field::new("", f.sans, 13.0, p.ink).placeholder("repo (e.g. parrots)", p.muted),
+        Field::new("", f.sans, TEXT_UI, p.ink).placeholder("repo (e.g. parrots)", p.muted),
         Style::new()
             .w(Len::Px(160.0))
-            .h(Len::Px(32.0))
+            .h(Len::Px(CONTROL_H))
             .pad(8.0, 0.0, 8.0, 0.0)
             .radius(RADII.control)
             .fill(p.bg)
@@ -395,10 +379,10 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     let lock_cmd_field = ui.field(
         lock_controls,
-        Field::new("cargo test", f.sans, 13.0, p.ink).placeholder("command", p.muted),
+        Field::new("cargo test", f.sans, TEXT_UI, p.ink).placeholder("command", p.muted),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(32.0))
+            .h(Len::Px(CONTROL_H))
             .pad(8.0, 0.0, 8.0, 0.0)
             .radius(RADII.control)
             .fill(p.bg)
@@ -406,9 +390,9 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     let btn_acquire_lock = ui.button(
         lock_controls,
-        btn("Acquire Manual Lock", f.sans_semi, 12.0, p.amber, p.surface_hover),
+        btn("Acquire Manual Lock", f.sans_semi, TEXT_UI, p.amber, p.surface_hover),
         Style::new()
-            .h(Len::Px(32.0))
+            .h(Len::Px(CONTROL_H))
             .pad(12.0, 0.0, 12.0, 0.0)
             .radius(RADII.control)
             .fill(p.amber_bg)
@@ -416,9 +400,9 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     let btn_release_lock = ui.button(
         lock_controls,
-        btn("Release Lock", f.sans_semi, 12.0, p.on_accent, p.danger_hover),
+        btn("Release Lock", f.sans_semi, TEXT_UI, p.on_accent, p.danger_hover),
         Style::new()
-            .h(Len::Px(32.0))
+            .h(Len::Px(CONTROL_H))
             .pad(12.0, 0.0, 12.0, 0.0)
             .radius(RADII.control)
             .fill(p.danger),
@@ -440,12 +424,12 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     let gal_hdr = ui.row(view_gallery, Style::new().w(Len::Fill(1.0)).cross(Align::Center));
     ui.text(
         gal_hdr,
-        Label::new("Nano Banana & Generated Images Gallery", f.sans_semi, 15.0, p.ink),
+        Label::new("Nano Banana & Generated Images Gallery", f.sans_semi, TEXT_TITLE, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let gallery_count = ui.text(
         gal_hdr,
-        Label::new("0 images", f.tab, 12.5, p.muted),
+        Label::new("0 images", f.tab, TEXT_SECONDARY, p.muted),
         Style::new(),
     );
     let gallery_list = ui.list(
@@ -487,15 +471,15 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     let ch1_hdr = ui.row(card_ch1, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(8.0));
     ui.text(
         ch1_hdr,
-        Label::new("Tokens by Repository", f.sans_semi, 13.5, p.ink),
+        Label::new("Tokens by Repository", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.google));
-    ui.text(ch1_hdr, Label::new("Google", f.sans, 11.0, p.muted), Style::new());
+    ui.text(ch1_hdr, Label::new("Google", f.sans, TEXT_SECONDARY, p.muted), Style::new());
     ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.anthropic));
-    ui.text(ch1_hdr, Label::new("Claude", f.sans, 11.0, p.muted), Style::new());
+    ui.text(ch1_hdr, Label::new("Claude", f.sans, TEXT_SECONDARY, p.muted), Style::new());
     ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.opencode));
-    ui.text(ch1_hdr, Label::new("API/OC", f.sans, 11.0, p.muted), Style::new());
+    ui.text(ch1_hdr, Label::new("API/OC", f.sans, TEXT_HEADER, p.muted), Style::new());
     let cd1 = chart_data.clone();
     let th1 = theme_for(&p);
     let chart_tokens_by_repo = ui.custom(
@@ -503,7 +487,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
         Rc::new(move |c: &mut dyn Canvas, r: Rect| {
             let d = cd1.borrow();
             if d.repo_tokens.is_empty() {
-                let run = text::shape(th1.font, 13.0, "No repository token usage recorded yet.");
+                let run = text::shape(th1.font, TEXT_UI, "No repository token usage recorded yet.");
                 c.draw_text(&run, r.x + 12.0, r.y + 28.0, th1.muted);
                 return;
             }
@@ -537,10 +521,10 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     let ch2_hdr = ui.row(card_ch2, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(8.0));
     ui.text(
         ch2_hdr,
-        Label::new("All Providers · Activity & Tokens", f.sans_semi, 13.5, p.ink),
+        Label::new("All Providers · Activity & Tokens", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
-    ui.text(ch2_hdr, Label::new("7 providers", f.tab, 11.0, p.muted), Style::new());
+    ui.text(ch2_hdr, Label::new("7 providers", f.tab, TEXT_SECONDARY, p.muted), Style::new());
     let cd2 = chart_data.clone();
     let chart_sessions_by_provider = ui.custom(
         card_ch2,
@@ -572,12 +556,12 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
     );
     ui.text(
         gauges_hdr,
-        Label::new("Subscription Quotas  ·  Google Antigravity & Anthropic Claude", f.sans_semi, 13.5, p.ink),
+        Label::new("Subscription Quotas  ·  Google Antigravity & Anthropic Claude", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let quota_freshness_label = ui.text(
         gauges_hdr,
-        Label::new("Checking freshness…", f.tab, 11.0, p.muted).align(Align::End),
+        Label::new("Checking freshness…", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
         Style::new(),
     );
     let cd3 = chart_data.clone();
@@ -593,7 +577,7 @@ pub(super) fn build_secondary_views(ui: &mut Ui, main_stage: Id, p: Palette, f: 
 
     let charts_token_summary = ui.text(
         card_gauges,
-        Label::new("Google: 0  ·  Claude: 0", f.tab, 11.5, p.muted),
+        Label::new("Google: 0  ·  Claude: 0", f.tab, TEXT_SECONDARY, p.muted),
         Style::new().w(Len::Fill(1.0)),
     );
 

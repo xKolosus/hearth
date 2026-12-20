@@ -48,7 +48,7 @@ impl RelayUiState {
                 Label::new(
                     "No generated PNGs found for this filter. Nano Banana outputs appear here automatically.",
                     f.sans,
-                    13.0,
+                    TEXT_UI,
                     p.muted,
                 ),
                 Style::new().pad(6.0, 12.0, 6.0, 12.0),
@@ -111,7 +111,7 @@ impl RelayUiState {
                                 c.draw_image(&img, dest);
                             }
                             Some(None) => {
-                                let run = text::shape(f.sans, 11.5, "Preview unavailable");
+                                let run = text::shape(f.sans, TEXT_SECONDARY, "Preview unavailable");
                                 c.draw_text(
                                     &run,
                                     r.x + (r.w - run.width) / 2.0,
@@ -120,7 +120,7 @@ impl RelayUiState {
                                 );
                             }
                             None => {
-                                let run = text::shape(f.sans, 11.5, "Loading…");
+                                let run = text::shape(f.sans, TEXT_SECONDARY, "Loading…");
                                 c.draw_text(
                                     &run,
                                     r.x + (r.w - run.width) / 2.0,
@@ -139,7 +139,7 @@ impl RelayUiState {
                 let meta = ui.row(card, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(6.0));
                 ui.text(
                     meta,
-                    Label::new(&g.name, f.sans_semi, 12.5, p.ink).ellipsis(Ellipsis::End),
+                    Label::new(&g.name, f.sans_semi, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
                 let prov_pill = ui.row(
@@ -161,7 +161,7 @@ impl RelayUiState {
                 );
                 ui.text(
                     prov_pill,
-                    Label::new(g.provider.short(), f.sans_semi, 10.0, prov_ink),
+                    Label::new(g.provider.short(), f.sans_semi, TEXT_SECONDARY, prov_ink),
                     Style::new(),
                 );
                 ui.text(
@@ -169,7 +169,7 @@ impl RelayUiState {
                     Label::new(
                         &format!("{}  ·  {}", g.repo, format_ago(g.modified_at, now)),
                         f.tab,
-                        11.0,
+                        TEXT_SECONDARY,
                         p.muted,
                     )
                     .ellipsis(Ellipsis::End),
@@ -182,12 +182,12 @@ impl RelayUiState {
                 };
                 ui.text(
                     card,
-                    Label::new(&caption, f.sans, 11.5, p.body).ellipsis(Ellipsis::End),
+                    Label::new(&caption, f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
                 let open_btn = ui.button(
                     card,
-                    btn("Open File", f.sans_med, 11.5, p.ink, p.surface_hover),
+                    btn("Open File", f.sans_med, TEXT_UI, p.ink, p.surface_hover),
                     Style::new()
                         .w(Len::Fill(1.0))
                         .h(Len::Px(26.0))

@@ -2,6 +2,7 @@
 //! [`PaletteView`] and hands the chosen command back to the window, which runs it (`HearthApp::run_command`), so
 //! the palette knows nothing of what commands do. Its widgets are made the first time it opens.
 
+use crate::theme::{TEXT_UI, TEXT_SECONDARY};
 use crate::palette_view::{PaletteRow, PaletteView, Step};
 use crate::theme::{fonts, Palette};
 use hearth_core::keymap::Command;
@@ -176,7 +177,7 @@ fn build(ui: &mut Ui, p: &Palette, rows: Rc<RefCell<Vec<PaletteRow>>>) -> Widget
         root,
         Style::new().w(Len::Fill(1.0)).h(Len::Px(52.0)).pad(12.0, 10.0, 12.0, 10.0).cross(Align::Center),
     );
-    let mut field = Field::new("", f.sans, 13.0, p.ink).placeholder("Type a command", p.muted);
+    let mut field = Field::new("", f.sans, TEXT_UI, p.ink).placeholder("Type a command", p.muted);
     // The field draws its own frame below; the accent ring would double it.
     field.focus_ring = false;
     let search = ui.field(
@@ -195,7 +196,7 @@ fn build(ui: &mut Ui, p: &Palette, rows: Rc<RefCell<Vec<PaletteRow>>>) -> Widget
 
     let notice = ui.text(
         root,
-        Label::new("", f.sans, 12.0, p.muted),
+        Label::new("", f.sans, TEXT_SECONDARY, p.muted),
         Style::new().w(Len::Fill(1.0)).pad(16.0, 14.0, 16.0, 14.0),
     );
     let list = ui.virtual_list(
@@ -212,7 +213,7 @@ fn build(ui: &mut Ui, p: &Palette, rows: Rc<RefCell<Vec<PaletteRow>>>) -> Widget
     ui.column(root, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
     ui.text(
         root,
-        Label::new("\u{2191}\u{2193} move \u{b7} Enter run \u{b7} Esc close", f.sans, 11.0, p.muted),
+        Label::new("\u{2191}\u{2193} move \u{b7} Enter run \u{b7} Esc close", f.sans, TEXT_SECONDARY, p.muted),
         Style::new().w(Len::Fill(1.0)).h(Len::Px(28.0)).pad(14.0, 7.0, 14.0, 0.0),
     );
     ui.set_visible(notice, false);
@@ -227,8 +228,8 @@ fn make_row(p: Palette) -> RowMake {
             row,
             Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(16.0, 0.0, 16.0, 0.0).gap(10.0).cross(Align::Center),
         );
-        ui.text(inner, Label::new("", f.sans, 12.5, p.body), Style::new().w(Len::Fill(1.0)));
-        ui.text(inner, Label::new("", f.tab_med, 11.0, p.muted), Style::new());
+        ui.text(inner, Label::new("", f.sans, TEXT_UI, p.body), Style::new().w(Len::Fill(1.0)));
+        ui.text(inner, Label::new("", f.tab_med, TEXT_SECONDARY, p.muted), Style::new());
     })
 }
 

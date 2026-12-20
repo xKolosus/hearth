@@ -1,6 +1,7 @@
 //! The right inspector's collapsible sections: the TEAM summary, the one-line summaries that stay visible when a
 //! section is closed, and the clicks that fold the sections and the Team block.
 
+use crate::theme::{TEXT_SECONDARY, TEXT_HEADER};
 use super::subagents::row_title;
 use super::team_icons::{draw_gauge, draw_status_icon};
 use super::team_tree::{compact_ago, is_live_status, own_queued_slot, row_status, team_counts, tokens_cell, RowStatus};
@@ -82,9 +83,9 @@ impl RelayUiState {
             let prov = tot.provider;
             let row = ui.row(ids.aux_team_body, Style::new().w(Len::Fill(1.0)).h(Len::Px(30.0)).cross(Align::Center).gap(8.0));
             ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(16.0, 16.0));
-            ui.text(row, Label::new(&format!("{}", tot.running), f.tab_bold, 12.0, p.ink), Style::new());
+            ui.text(row, Label::new(&format!("{}", tot.running), f.tab_bold, TEXT_SECONDARY, p.ink), Style::new());
             let rest = format!("of {} · {}", tot.agents, format_tokens(tot.tokens));
-            ui.text(row, Label::new(&rest, f.tab, 12.0, p.muted), Style::new());
+            ui.text(row, Label::new(&rest, f.tab, TEXT_SECONDARY, p.muted), Style::new());
             ui.column(row, Style::new().w(Len::Fill(1.0)));
             let quota = team_quota(&self.snapshot.quota, prov);
             if let Some(q) = &quota {
@@ -92,7 +93,7 @@ impl RelayUiState {
                 ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_gauge(c, r, frac, fill, track)), Style::new().size(56.0, 4.0));
             }
             let label = quota.map_or_else(|| "free".to_string(), |q| q.label);
-            ui.text(row, Label::new(&label, f.sans, 11.0, p.muted.alpha(190)).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(58.0)));
+            ui.text(row, Label::new(&label, f.sans, TEXT_SECONDARY, p.muted.alpha(190)).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(58.0)));
         }
         needs_you_line(ui, ids.aux_team_body, &p, &f, &tree);
 
@@ -123,7 +124,7 @@ impl RelayUiState {
             );
             ui.text(
                 hdr,
-                Label::new(&format!("COMPLETED ({})", completed_rows.len()), f.sans_semi, 9.5, p.muted),
+                Label::new(&format!("COMPLETED ({})", completed_rows.len()), f.sans_semi, TEXT_HEADER, p.muted),
                 Style::new(),
             );
             let open = self.team.finished_open.contains(&lead_id);
@@ -142,7 +143,7 @@ impl RelayUiState {
                     Style::new().w(Len::Fill(1.0)).h(Len::Px(24.0)).pad(6.0, 0.0, 6.0, 0.0).radius(RADII.badge).cross(Align::Center).clickable(),
                 );
                 ui.set_name(toggle, &label);
-                ui.text(toggle, Label::new(&label, f.sans_med, 10.5, p.muted), Style::new());
+                ui.text(toggle, Label::new(&label, f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
                 ids.team_clicks.push((toggle, TeamClick::Finished(lead_id)));
             }
         }
@@ -227,7 +228,7 @@ fn needs_you_line(ui: &mut Ui, body: Id, p: &Palette, f: &crate::theme::Fonts, t
     let pal = *p;
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, RowStatus::Needs, &pal)), Style::new().size(15.0, 15.0));
     let text = format!("{} needs you · {}", asking.len(), truncate_clean(&first.display_title(), 34));
-    ui.text(row, Label::new(&text, f.sans, 12.0, p.red).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    ui.text(row, Label::new(&text, f.sans, TEXT_SECONDARY, p.red).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
 }
 
 fn render_inspector_active_row(
@@ -260,7 +261,7 @@ fn render_inspector_active_row(
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, status, &pal)), Style::new().size(13.0, 13.0));
     let prov = s.provider;
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(13.0, 13.0));
-    ui.text(row, Label::new(&row_title(s), f.sans_med, 11.0, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    ui.text(row, Label::new(&row_title(s), f.sans_med, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
     let ago = compact_ago(s.updated_at, now);
     let tok = s.tokens.total();
     let meta = match (ago.is_empty(), tok > 0) {
@@ -270,7 +271,7 @@ fn render_inspector_active_row(
         (true, false) => String::new(),
     };
     if !meta.is_empty() {
-        ui.text(row, Label::new(&meta, f.tab, 10.0, p.muted), Style::new());
+        ui.text(row, Label::new(&meta, f.tab, TEXT_SECONDARY, p.muted), Style::new());
     }
 }
 
@@ -303,9 +304,9 @@ fn render_inspector_completed_row(
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, RowStatus::Done, &pal)), Style::new().size(12.0, 12.0));
     let prov = s.provider;
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(12.0, 12.0));
-    ui.text(row, Label::new(&row_title(s), f.sans, 11.0, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    ui.text(row, Label::new(&row_title(s), f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
     let ago = compact_ago(s.updated_at, now);
     if !ago.is_empty() {
-        ui.text(row, Label::new(&ago, f.tab, 10.0, p.muted), Style::new());
+        ui.text(row, Label::new(&ago, f.tab, TEXT_SECONDARY, p.muted), Style::new());
     }
 }

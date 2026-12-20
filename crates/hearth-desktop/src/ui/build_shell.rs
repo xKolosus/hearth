@@ -96,7 +96,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     ui.set_name(ember_icon, "Hearth emblem");
     ui.text(
         brand_group,
-        Label::new("Hearth", f.sans_semi, 13.0, p.ink),
+        Label::new("Hearth", f.sans_semi, TEXT_UI, p.ink),
         Style::new(),
     );
 
@@ -104,7 +104,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
     let topbar_breadcrumb = ui.text(
         bar,
-        Label::new("Workspace", f.sans, 11.5, p.body).ellipsis(Ellipsis::End),
+        Label::new("Workspace", f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)).pad(10.0, 0.0, 10.0, 0.0),
     );
     ui.set_name(topbar_breadcrumb, "Titlebar context breadcrumb");
@@ -132,7 +132,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let pill_g_col = ui.column(pill_google, Style::new().gap(2.0));
     let kpi_google_text = ui.text(
         pill_g_col,
-        Label::new("0/0 · Quota --", f.tab_med, 11.0, p.body).ellipsis(Ellipsis::End),
+        Label::new("0/0 · Quota --", f.tab_med, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
         Style::new(),
     );
     let cd_kpi_q = chart_data.clone();
@@ -170,7 +170,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let pill_a_col = ui.column(pill_anthropic, Style::new().gap(2.0));
     let kpi_anthropic_text = ui.text(
         pill_a_col,
-        Label::new("0/0 · 5h --", f.tab_med, 11.0, p.body).ellipsis(Ellipsis::End),
+        Label::new("0/0 · 5h --", f.tab_med, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
         Style::new(),
     );
     let cd_kpi_a = chart_data.clone();
@@ -203,7 +203,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let kpi_coord_text = ui.text(
         pill_coord,
-        Label::new("LOCK: FREE", f.tab_med, 11.0, p.muted).ellipsis(Ellipsis::End),
+        Label::new("LOCK: FREE", f.tab_med, TEXT_HEADER, p.muted).ellipsis(Ellipsis::End),
         Style::new(),
     );
 
@@ -219,7 +219,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let btn_toggle_aux = ui.button(
         util_row,
-        ghost_btn("Inspector", f.sans_med, 11.5, p.body, &p),
+        ghost_btn("Inspector", f.sans_med, TEXT_UI, p.body, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(9.0, 0.0, 9.0, 0.0)
@@ -228,7 +228,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let btn_refresh = ui.button(
         util_row,
-        ghost_btn("↻", f.sans_semi, 13.5, p.muted, &p),
+        ghost_btn("↻", f.sans_semi, TEXT_UI, p.muted, &p),
         Style::new()
             .size(24.0, 24.0)
             .radius(RADII.control),
@@ -236,7 +236,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     ui.set_name(btn_refresh, "Refresh");
     let btn_quota_refresh = ui.button(
         util_row,
-        ghost_btn("Quota", f.sans_med, 11.5, p.muted, &p),
+        ghost_btn("Quota", f.sans_med, TEXT_UI, p.muted, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(9.0, 0.0, 9.0, 0.0)
@@ -356,10 +356,10 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let search_input = ui.field(
         search_row,
-        Field::new("", f.sans, 12.0, p.ink).placeholder("Search… (Ctrl+F)", p.muted),
+        Field::new("", f.sans, TEXT_UI, p.ink).placeholder("Search… (Ctrl+F)", p.muted),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(30.0))
+            .h(Len::Px(CONTROL_H))
             .pad(10.0, 0.0, 10.0, 0.0)
             .radius(RADII.control)
             .fill(p.surface)
@@ -368,9 +368,9 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     ui.set_name(search_input, "Filter sessions");
     let btn_search_clear = ui.button(
         search_row,
-        ghost_btn("×", f.sans_semi, 13.0, p.body, &p),
+        ghost_btn("×", f.sans_semi, TEXT_UI, p.body, &p),
         Style::new()
-            .size(28.0, 30.0)
+            .size(CONTROL_H, CONTROL_H)
             .radius(RADII.control)
             .fill(p.surface),
     );
@@ -390,7 +390,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let make_filter = |ui: &mut Ui, label: &str, weight: f32| {
         ui.button(
             filter_row,
-            ghost_btn(label, f.sans_med, 11.0, p.muted, &p),
+            ghost_btn(label, f.sans_med, TEXT_UI, p.muted, &p),
             Style::new()
                 .w(Len::Fill(weight))
                 .h(Len::Px(24.0))
@@ -411,7 +411,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let btn_active_only = ui.button(
         toggle_row,
-        ghost_btn("Active", f.tab_med, 10.5, p.muted, &p),
+        ghost_btn("Active", f.tab_med, TEXT_SECONDARY, p.muted, &p),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(24.0))
@@ -420,7 +420,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let btn_show_subagents = ui.button(
         toggle_row,
-        ghost_btn("Sub", f.tab_med, 10.0, p.muted, &p),
+        ghost_btn("Sub", f.tab_med, TEXT_SECONDARY, p.muted, &p),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(24.0))
@@ -429,7 +429,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let btn_show_archived = ui.button(
         toggle_row,
-        ghost_btn("Archived", f.tab_med, 10.0, p.muted, &p),
+        ghost_btn("Archived", f.tab_med, TEXT_SECONDARY, p.muted, &p),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(24.0))
@@ -466,12 +466,12 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     ui.text(
         repos_hdr,
-        Label::new("REPOSITORIES", f.sans_semi, 10.0, p.muted),
+        Label::new("REPOSITORIES", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new().w(Len::Fill(1.0)),
     );
     let sidebar_repos_count = ui.text(
         repos_hdr,
-        Label::new("0", f.tab, 10.0, p.muted).align(Align::End),
+        Label::new("0", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
         Style::new(),
     );
     let repo_list = ui.list(
@@ -519,7 +519,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let btn_group_repo = ui.button(
         group_track,
-        ghost_btn("Repos", f.sans_med, 10.5, p.ink, &p),
+        ghost_btn("Repos", f.sans_med, TEXT_SECONDARY, p.ink, &p),
         Style::new()
             .h(Len::Px(22.0))
             .pad(9.0, 0.0, 9.0, 0.0)
@@ -529,7 +529,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     ui.set_name(btn_group_repo, "Group by repo");
     let btn_group_inbox = ui.button(
         group_track,
-        ghost_btn("Inbox", f.sans_med, 10.5, p.muted, &p),
+        ghost_btn("Inbox", f.sans_med, TEXT_SECONDARY, p.muted, &p),
         Style::new()
             .h(Len::Px(22.0))
             .pad(9.0, 0.0, 9.0, 0.0)
@@ -539,7 +539,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     ui.column(threads_hdr, Style::new().w(Len::Fill(1.0)));
     let sidebar_threads_count = ui.text(
         threads_hdr,
-        Label::new("0", f.tab, 10.5, p.muted).align(Align::End),
+        Label::new("0", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
         Style::new(),
     );
     let sidebar_threads_list = ui.list(
@@ -553,7 +553,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let btn_toggle_other_repos = ui.button(
         sidebar_threads_section,
         Button {
-            label: Label::new("Show Scratch / Other", f.sans_med, 10.5, p.muted).align(Align::Start),
+            label: Label::new("Show Scratch / Other", f.sans_med, TEXT_SECONDARY, p.muted).align(Align::Start),
             icon: None,
             hover_fill: p.surface_alt,
             press_fill: p.selection,
@@ -604,7 +604,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     ui.text(
         aside_sub_strip,
-        Label::new("AGY", f.tab_med, 10.0, p.body),
+        Label::new("AGY", f.tab_med, TEXT_HEADER, p.body),
         Style::new(),
     );
     ui.column(
@@ -624,14 +624,14 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     ui.text(
         aside_sub_strip,
-        Label::new("CLAUDE", f.tab_med, 10.0, p.body),
+        Label::new("CLAUDE", f.tab_med, TEXT_HEADER, p.body),
         Style::new(),
     );
     ui.column(aside_footer, Style::new().w(Len::Fill(1.0)));
     let btn_aside_settings = ui.button(
         aside_footer,
         Button {
-            label: Label::new("Settings", f.sans_med, 11.0, p.muted).align(Align::Center),
+            label: Label::new("Settings", f.sans_med, TEXT_SECONDARY, p.muted).align(Align::Center),
             icon: None,
             hover_fill: p.surface_hover,
             press_fill: p.selection,
@@ -671,12 +671,12 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     let triage_text = ui.text(
         triage_strip,
-        Label::new("0 active · Jump to session", f.sans_med, 12.0, p.ink),
+        Label::new("0 active · Jump to session", f.sans_med, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let btn_jump_active = ui.button(
         triage_strip,
-        btn("Jump to Active", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
+        btn("Jump to Active", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
         Style::new()
             .h(Len::Px(22.0))
             .pad(10.0, 0.0, 10.0, 0.0)

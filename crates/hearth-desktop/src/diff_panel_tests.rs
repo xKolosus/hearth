@@ -73,7 +73,7 @@ fn opening_shows_the_files_and_the_first_patch() {
     let kinds: Vec<LineKind> = panel.lines.borrow().iter().map(|l| l.kind).collect();
     assert_eq!(kinds, [LineKind::FileHeader, LineKind::Hunk, LineKind::Removed, LineKind::Added]);
     assert_eq!(*panel.active_lang.borrow(), SyntaxLang::Rust);
-    assert_eq!(ui.nodes[w.filter.unwrap()].text(), "All changes");
+    assert_eq!(panel.pickers.selected_label(w.filter.unwrap()), Some("All changes"));
     assert_eq!(w.filter_labels, ["All changes", "turn 2", "turn 1"]);
     assert_eq!(ui.nodes[w.subtitle].text(), "D:/code/demo \u{b7} against main");
     assert!(!ui.nodes[w.cut_bar].visible);
@@ -94,8 +94,11 @@ fn choosing_a_file_and_a_commit_follows_the_view() {
     assert!(panel.lines.borrow()[0].text.contains("logo.png"));
     assert_eq!(*panel.active_lang.borrow(), SyntaxLang::Fallback);
 
-    ui.set_choice_selected(filter, 2);
-    assert!(panel.handle(&mut ui, UiEvent::Changed(filter)));
+    // Open the turn filter (the shared picker) and click its third row.
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(filter)));
+    let third = panel.pickers.open_rows()[2];
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(third)));
+    assert!(panel.pickers.open_trigger().is_none(), "picking closes the list");
     assert_eq!(panel.view.filter(), 2);
     settle(&mut ui, &mut panel);
     assert_eq!(panel.files.borrow().len(), 1, "turn 1 changed one file");

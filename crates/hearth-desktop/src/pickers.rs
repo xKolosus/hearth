@@ -1,0 +1,624 @@
+//! Hearth's one picker: every place a value is chosen from a list (the composer's model and effort, the Settings
+//! selects, the Claims provider) uses it, so they all look and behave like the Calm Charcoal context menus.
+//!
+//! - **Trigger**: a control-height button (radius 7, `surface` fill, hairline border, hover fill) showing the
+//!   current value's display name and a chevron.
+//! - **List**: a popover under the trigger (above it when there is no room) with the context menus' radius,
+//!   border and shadow; rows with a hover fill, a check on the current value, optional section headers and an
+//!   optional one-line description; scrolls past [`LIST_MAX_H`].
+//! - **Keys**: Enter, Space, F4, Up or Down on the trigger open it; Up and Down move, Enter picks, Esc closes,
+//!   letters jump to the next row starting with them (type-ahead), Home and End go to the ends.
+//! - **Closes** on a press outside, on Esc, on a view switch and when the command palette opens.
+//!
+//! The list's nodes are built when it opens and freed when it closes, so a closed picker costs one button and
+//! two children, and nothing runs per frame.
+
+use crate::theme::{
+    fonts, Palette, CONTROL_H, MENU_ROW_H, POPOVER_BG, POPOVER_BORDER, RADII, TEXT_HEADER, TEXT_SECONDARY, TEXT_UI,
+};
+use hyperpane::canvas::{Canvas, Color, Path, Rect};
+use hyperpane::text::shape;
+use hyperpane::widgets::{Align, Button, Ellipsis, Id, Key, Label, Len, Overlay, Style, Ui, UiEvent};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// The list scrolls beyond this height.
+pub const LIST_MAX_H: f32 = 340.0;
+/// A row with a description line.
+const DETAIL_ROW_H: f32 = 44.0;
+const SECTION_H: f32 = 26.0;
+const POP_PAD: f32 = 5.0;
+const ROW_PAD_X: f32 = 10.0;
+const CHECK_W: f32 = 16.0;
+const ROW_GAP: f32 = 8.0;
+const SCROLL_CLEARANCE: f32 = 14.0;
+const POP_MAX_W: f32 = 380.0;
+const TYPE_AHEAD: Duration = Duration::from_millis(1000);
+
+/// One row of a picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickItem {
+    pub label: String,
+    /// A one-line description under the label.
+    pub detail: Option<String>,
+    /// The section header the row sits under; rows of one section must be next to each other.
+    pub section: Option<String>,
+}
+
+impl PickItem {
+    pub fn new(label: impl Into<String>) -> PickItem {
+        PickItem { label: label.into(), detail: None, section: None }
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> PickItem {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn section(mut self, section: impl Into<String>) -> PickItem {
+        self.section = Some(section.into());
+        self
+    }
+
+    /// Plain rows from labels.
+    pub fn plain(labels: &[&str]) -> Vec<PickItem> {
+        labels.iter().map(|l| PickItem::new(*l)).collect()
+    }
+}
+
+/// What [`Pickers::handle`] made of an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerOutcome {
+    /// Not a picker's event.
+    Ignored,
+    /// A picker's event with nothing more to do (opened, closed).
+    Consumed,
+    /// The value of the picker with this trigger changed.
+    Changed(Id),
+}
+
+struct Entry {
+    items: Vec<PickItem>,
+    selected: usize,
+    /// The trigger's text node.
+    label: Id,
+}
+
+struct OpenList {
+    trigger: Id,
+    overlay: Id,
+    /// Row button per item, in item order.
+    rows: Vec<Id>,
+    typed: String,
+    typed_at: Option<Instant>,
+}
+
+/// Every picker in the window, and the one list that may be open.
+pub struct Pickers {
+    palette: Palette,
+    entries: HashMap<Id, Entry>,
+    open: Option<OpenList>,
+}
+
+impl Pickers {
+    pub fn new(palette: Palette) -> Pickers {
+        Pickers { palette, entries: HashMap::new(), open: None }
+    }
+
+    /// Adds a picker's trigger to `parent`: `width` wide, showing `items[selected]`. Returns the trigger's id,
+    /// which is the picker's id everywhere else.
+    pub fn add(&mut self, ui: &mut Ui, parent: Id, items: Vec<PickItem>, selected: usize, width: Len, name: &str) -> Id {
+        self.add_sized(ui, parent, items, selected, width, CONTROL_H, name)
+    }
+
+    /// [`Pickers::add`] with a height other than [`CONTROL_H`] (the composer's compact toolbar).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_sized(
+        &mut self,
+        ui: &mut Ui,
+        parent: Id,
+        items: Vec<PickItem>,
+        selected: usize,
+        width: Len,
+        height: f32,
+        name: &str,
+    ) -> Id {
+        let p = self.palette;
+        let f = fonts();
+        let selected = selected.min(items.len().saturating_sub(1));
+        let trigger = ui.button(
+            parent,
+            Button {
+                label: Label::new("", f.sans, TEXT_UI, p.ink),
+                icon: None,
+                hover_fill: p.surface_hover,
+                press_fill: p.selection,
+                hover_ink: None,
+                focusable: true,
+            },
+            Style::new()
+                .w(width)
+                .h(Len::Px(height))
+                .radius(RADII.control)
+                .fill(p.surface)
+                .border(1.0, p.line)
+                .main(Align::Center),
+        );
+        ui.set_name(trigger, name);
+        let row = ui.row(
+            trigger,
+            Style::new().w(Len::Fill(1.0)).h(Len::Px(height)).pad(10.0, 0.0, 8.0, 0.0).gap(6.0).cross(Align::Center),
+        );
+        let text = items.get(selected).map_or("", |i| i.label.as_str());
+        let label = ui.text(
+            row,
+            Label::new(text, f.sans, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
+            Style::new().w(Len::Fill(1.0)),
+        );
+        let ink = p.muted;
+        ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_chevron_down(c, r, ink)), Style::new().size(10.0, 10.0));
+        self.entries.insert(trigger, Entry { items, selected, label });
+        trigger
+    }
+
+    /// The width a trigger needs to show the longest of `items` whole, clamped to `[min, max]`.
+    pub fn fit_width(items: &[PickItem], min: f32, max: f32) -> f32 {
+        let f = fonts();
+        let widest = crate::theme::unzoom(items.iter().map(|i| shape(f.sans, TEXT_UI, &i.label).width).fold(0.0, f32::max));
+        // Text, the two paddings, the gap and the chevron.
+        (widest + 10.0 + 8.0 + 6.0 + 10.0 + 2.0).ceil().clamp(min, max)
+    }
+
+    /// Replaces a picker's rows (closing its list if open).
+    pub fn set_items(&mut self, ui: &mut Ui, trigger: Id, items: Vec<PickItem>, selected: usize) {
+        if self.open.as_ref().is_some_and(|o| o.trigger == trigger) {
+            self.close(ui);
+        }
+        if let Some(e) = self.entries.get_mut(&trigger) {
+            e.items = items;
+            e.selected = selected.min(e.items.len().saturating_sub(1));
+            let text = e.items.get(e.selected).map_or("", |i| i.label.as_str()).to_string();
+            ui.set_text(e.label, &text);
+        }
+    }
+
+    /// The selected row of a picker (0 for an unknown one).
+    pub fn selected(&self, trigger: Id) -> usize {
+        self.entries.get(&trigger).map_or(0, |e| e.selected)
+    }
+
+    /// The shown text of a picker.
+    pub fn selected_label(&self, trigger: Id) -> Option<&str> {
+        self.entries.get(&trigger).and_then(|e| e.items.get(e.selected)).map(|i| i.label.as_str())
+    }
+
+    pub fn items(&self, trigger: Id) -> &[PickItem] {
+        self.entries.get(&trigger).map_or(&[], |e| e.items.as_slice())
+    }
+
+    /// Selects row `i` without telling anyone (filling a form).
+    pub fn set_selected(&mut self, ui: &mut Ui, trigger: Id, i: usize) {
+        if let Some(e) = self.entries.get_mut(&trigger) {
+            if i < e.items.len() && i != e.selected {
+                e.selected = i;
+                let text = e.items[i].label.clone();
+                ui.set_text(e.label, &text);
+            }
+        }
+    }
+
+    /// Whether `id` is a picker's trigger.
+    pub fn is_trigger(&self, id: Id) -> bool {
+        self.entries.contains_key(&id)
+    }
+
+    /// Lets go of a picker whose trigger is about to be removed from the tree.
+    pub fn forget(&mut self, ui: &mut Ui, trigger: Id) {
+        if self.open.as_ref().is_some_and(|o| o.trigger == trigger) {
+            self.close(ui);
+        }
+        self.entries.remove(&trigger);
+    }
+
+    /// The trigger whose list is open, if one is.
+    pub fn open_trigger(&self) -> Option<Id> {
+        self.open.as_ref().map(|o| o.trigger)
+    }
+
+    /// The open list's row buttons, in item order.
+    pub fn open_rows(&self) -> &[Id] {
+        self.open.as_ref().map_or(&[], |o| o.rows.as_slice())
+    }
+
+    /// The open list's overlay root.
+    pub fn open_overlay(&self) -> Option<Id> {
+        self.open.as_ref().map(|o| o.overlay)
+    }
+
+    /// Opens `trigger`'s list, focused on the current value.
+    pub fn open(&mut self, ui: &mut Ui, trigger: Id) {
+        self.close(ui);
+        let Some(entry) = self.entries.get(&trigger) else { return };
+        let p = self.palette;
+        let f = fonts();
+        // Headers only help when there is more than one section.
+        let has_sections = entry.items.windows(2).any(|w| w[0].section != w[1].section);
+        let text_w = |font, size, s: &str| crate::theme::unzoom(shape(font, size, s).width);
+        let mut content_h = 0.0;
+        let mut widest: f32 = 0.0;
+        let mut last_section: Option<&str> = None;
+        for item in &entry.items {
+            if has_sections && item.section.as_deref() != last_section {
+                content_h += SECTION_H;
+                last_section = item.section.as_deref();
+            }
+            content_h += if item.detail.is_some() { DETAIL_ROW_H } else { MENU_ROW_H } + 1.0;
+            widest = widest.max(text_w(f.sans, TEXT_UI, &item.label));
+            if let Some(d) = &item.detail {
+                widest = widest.max(text_w(f.sans, TEXT_SECONDARY, d));
+            }
+        }
+        let scrolls = content_h > LIST_MAX_H;
+        let list_h = content_h.min(LIST_MAX_H);
+        let trigger_w = crate::theme::unzoom(ui.nodes[trigger].rect.w);
+        let row_w = ROW_PAD_X * 2.0 + CHECK_W + ROW_GAP + widest + if scrolls { SCROLL_CLEARANCE } else { 0.0 };
+        let pop_w = (row_w + POP_PAD * 2.0 + 2.0).ceil().max(trigger_w).clamp(120.0, POP_MAX_W);
+
+        let overlay = ui.overlay(
+            Overlay::popup(trigger),
+            Style::new()
+                .w(Len::Px(pop_w))
+                .pad_all(POP_PAD)
+                .radius(RADII.card)
+                .fill(POPOVER_BG)
+                .border(1.0, POPOVER_BORDER),
+        );
+        let name = ui.name(trigger).unwrap_or("Picker").to_string();
+        ui.set_name(overlay, &name);
+        let list = ui.list(
+            overlay,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(list_h))
+                .gap(1.0)
+                .pad(0.0, 0.0, if scrolls { SCROLL_CLEARANCE } else { 0.0 }, 0.0),
+        );
+        let mut rows = Vec::with_capacity(entry.items.len());
+        let mut last_section: Option<&str> = None;
+        for (i, item) in entry.items.iter().enumerate() {
+            if has_sections && item.section.as_deref() != last_section {
+                last_section = item.section.as_deref();
+                let head = last_section.unwrap_or("Other").to_uppercase();
+                ui.text(
+                    list,
+                    Label::new(&head, f.sans_semi, TEXT_HEADER, p.muted),
+                    Style::new().w(Len::Fill(1.0)).h(Len::Px(SECTION_H)).pad(ROW_PAD_X, 8.0, ROW_PAD_X, 2.0),
+                );
+            }
+            rows.push(add_row(ui, list, item, i == entry.selected, &p));
+        }
+        ui.open(overlay);
+        if let Some(&row) = rows.get(entry.selected) {
+            ui.focus(Some(row), false);
+            ui.scroll_into_view(row);
+        }
+        self.open = Some(OpenList { trigger, overlay, rows, typed: String::new(), typed_at: None });
+    }
+
+    /// Closes the open list, if any, and frees its nodes.
+    pub fn close(&mut self, ui: &mut Ui) {
+        if let Some(open) = self.open.take() {
+            ui.remove_overlay(open.overlay);
+        }
+    }
+
+    /// Takes in an event: opens a list from its trigger, picks a row, or tidies up after the list closed itself.
+    pub fn handle(&mut self, ui: &mut Ui, ev: &UiEvent) -> PickerOutcome {
+        match *ev {
+            UiEvent::Clicked(id) => {
+                if let Some(i) = self.open.as_ref().and_then(|o| o.rows.iter().position(|&r| r == id)) {
+                    let trigger = self.open.as_ref().map(|o| o.trigger).unwrap_or(id);
+                    self.close(ui);
+                    let changed = self.entries.get(&trigger).is_some_and(|e| e.selected != i);
+                    self.set_selected(ui, trigger, i);
+                    ui.focus(Some(trigger), false);
+                    return if changed { PickerOutcome::Changed(trigger) } else { PickerOutcome::Consumed };
+                }
+                if self.entries.contains_key(&id) {
+                    if self.open.as_ref().is_some_and(|o| o.trigger == id) {
+                        self.close(ui);
+                    } else {
+                        self.open(ui, id);
+                    }
+                    return PickerOutcome::Consumed;
+                }
+                PickerOutcome::Ignored
+            }
+            UiEvent::Closed(id) if self.open.as_ref().is_some_and(|o| o.overlay == id) => {
+                self.close(ui);
+                PickerOutcome::Consumed
+            }
+            _ => PickerOutcome::Ignored,
+        }
+    }
+
+    /// Keys the list or a focused trigger takes; true when taken.
+    pub fn key(&mut self, ui: &mut Ui, key: Key) -> bool {
+        if let Some(open) = &self.open {
+            let target = match key {
+                Key::Home => open.rows.first().copied(),
+                Key::End => open.rows.last().copied(),
+                _ => None,
+            };
+            if let Some(row) = target {
+                ui.focus(Some(row), true);
+                ui.scroll_into_view(row);
+                return true;
+            }
+            return false;
+        }
+        match (ui.focused, key) {
+            (Some(id), Key::Down | Key::Up | Key::F4) if self.entries.contains_key(&id) => {
+                self.open(ui, id);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Type-ahead while a list is open: focuses the next row whose label starts with what was typed in the last
+    /// second. True when a list is open (the text is the picker's either way).
+    pub fn typed(&mut self, ui: &mut Ui, text: &str) -> bool {
+        self.typed_at(ui, text, Instant::now())
+    }
+
+    fn typed_at(&mut self, ui: &mut Ui, text: &str, now: Instant) -> bool {
+        let Some(open) = self.open.as_mut() else { return false };
+        if open.typed_at.is_none_or(|t| now.duration_since(t) > TYPE_AHEAD) {
+            open.typed.clear();
+        }
+        open.typed.push_str(&text.to_lowercase());
+        open.typed_at = Some(now);
+        let Some(entry) = self.entries.get(&open.trigger) else { return true };
+        let n = entry.items.len();
+        let from = ui.focused.and_then(|f| open.rows.iter().position(|&r| r == f)).unwrap_or(entry.selected);
+        // A fresh single letter moves on from the current row; a longer search may stay on it.
+        let start = if open.typed.chars().count() == 1 { 1 } else { 0 };
+        let hit = (start..n + start)
+            .map(|k| (from + k) % n.max(1))
+            .find(|&i| entry.items[i].label.to_lowercase().starts_with(&open.typed));
+        if let Some(i) = hit {
+            let row = open.rows[i];
+            ui.focus(Some(row), true);
+            ui.scroll_into_view(row);
+        }
+        true
+    }
+}
+
+fn add_row(ui: &mut Ui, list: Id, item: &PickItem, current: bool, p: &Palette) -> Id {
+    let f = fonts();
+    let h = if item.detail.is_some() { DETAIL_ROW_H } else { MENU_ROW_H };
+    let row = ui.button(
+        list,
+        Button {
+            label: Label::new("", f.sans, TEXT_UI, p.ink),
+            icon: None,
+            hover_fill: p.surface_hover,
+            press_fill: p.selection,
+            hover_ink: None,
+            focusable: true,
+        },
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(h)).radius(RADII.badge).main(Align::Center),
+    );
+    ui.set_name(row, &item.label);
+    let inner = ui.row(
+        row,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(h)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0).gap(ROW_GAP).cross(Align::Center),
+    );
+    let check_ink = p.accent;
+    ui.custom(
+        inner,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            if current {
+                draw_check(c, r, check_ink);
+            }
+        }),
+        Style::new().size(CHECK_W, CHECK_W),
+    );
+    let ink = if current { p.ink } else { p.body };
+    let font = if current { f.sans_med } else { f.sans };
+    match &item.detail {
+        None => {
+            ui.text(inner, Label::new(&item.label, font, TEXT_UI, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        }
+        Some(detail) => {
+            let col = ui.column(inner, Style::new().w(Len::Fill(1.0)).gap(1.0));
+            ui.text(col, Label::new(&item.label, font, TEXT_UI, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+            ui.text(col, Label::new(detail, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        }
+    }
+    row
+}
+
+/// The trigger's chevron, pointing down.
+fn draw_chevron_down(c: &mut dyn Canvas, r: Rect, ink: Color) {
+    let s = r.w.min(r.h);
+    let (x, y) = (r.x + (r.w - s) * 0.5, r.y + (r.h - s) * 0.5);
+    let mut path = Path::new();
+    path.move_to(x + s * 0.2, y + s * 0.38);
+    path.line_to(x + s * 0.5, y + s * 0.66);
+    path.line_to(x + s * 0.8, y + s * 0.38);
+    c.stroke_path(&path, ink, (s * 0.15).max(1.25));
+}
+
+/// The current value's check mark.
+fn draw_check(c: &mut dyn Canvas, r: Rect, ink: Color) {
+    let s = r.w.min(r.h);
+    let (x, y) = (r.x + (r.w - s) * 0.5, r.y + (r.h - s) * 0.5);
+    let mut path = Path::new();
+    path.move_to(x + s * 0.18, y + s * 0.52);
+    path.line_to(x + s * 0.42, y + s * 0.74);
+    path.line_to(x + s * 0.84, y + s * 0.28);
+    c.stroke_path(&path, ink, (s * 0.12).max(1.5));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{theme_for, DARK};
+    use hyperpane::widgets::Mods;
+
+    struct NoClip;
+    impl hyperpane::widgets::Clipboard for NoClip {
+        fn get(&mut self) -> Option<String> {
+            None
+        }
+        fn set(&mut self, _: &str) {}
+    }
+
+    fn setup(items: Vec<PickItem>, selected: usize) -> (Ui, Pickers, Id) {
+        let mut ui = Ui::new(theme_for(&DARK));
+        ui.size = (800.0, 600.0);
+        let parent = ui.row(ui.root, Style::new().w(Len::Fill(1.0)).pad_all(20.0));
+        let mut pickers = Pickers::new(DARK);
+        let trigger = pickers.add(&mut ui, parent, items, selected, Len::Px(160.0), "Model");
+        ui.layout();
+        (ui, pickers, trigger)
+    }
+
+    fn models() -> Vec<PickItem> {
+        vec![
+            PickItem::new("Gemini 4 Neon (High)").section("Gemini"),
+            PickItem::new("Gemini 4 Carbon (High)").section("Gemini"),
+            PickItem::new("Claude Opus 5.5 (High)").section("Claude").detail("Default for new sessions"),
+            PickItem::new("Claude Sonnet 5.5 (Medium)").section("Claude"),
+        ]
+    }
+
+    #[test]
+    fn a_click_opens_the_list_on_the_current_value_and_a_row_picks() {
+        let (mut ui, mut pickers, trigger) = setup(models(), 2);
+        assert_eq!(ui.nodes[pickers.entries[&trigger].label].text(), "Claude Opus 5.5 (High)");
+        assert_eq!(pickers.handle(&mut ui, &UiEvent::Clicked(trigger)), PickerOutcome::Consumed);
+        let overlay = pickers.open_overlay().expect("open");
+        assert!(ui.is_open(overlay));
+        assert_eq!(pickers.open_rows().len(), 4);
+        assert_eq!(ui.focused, Some(pickers.open_rows()[2]), "focus starts on the current value");
+        let row = pickers.open_rows()[3];
+        assert_eq!(pickers.handle(&mut ui, &UiEvent::Clicked(row)), PickerOutcome::Changed(trigger));
+        assert_eq!(pickers.selected(trigger), 3);
+        assert_eq!(pickers.selected_label(trigger), Some("Claude Sonnet 5.5 (Medium)"));
+        assert!(!ui.is_open(overlay));
+        assert!(pickers.open_trigger().is_none());
+        assert_eq!(ui.focused, Some(trigger), "the keyboard goes back to the trigger");
+    }
+
+    #[test]
+    fn the_list_has_section_headers_a_check_and_menu_styling() {
+        let (mut ui, mut pickers, trigger) = setup(models(), 0);
+        pickers.open(&mut ui, trigger);
+        ui.layout();
+        let overlay = pickers.open_overlay().unwrap();
+        let st = &ui.nodes[overlay].style;
+        assert_eq!(st.radius, RADII.card);
+        assert_eq!(st.fill, Some(POPOVER_BG));
+        assert_eq!(st.border, Some((1.0, POPOVER_BORDER)));
+        let list = ui.nodes[overlay].children[0];
+        let texts: Vec<String> = ui.nodes[list]
+            .children
+            .iter()
+            .filter(|&&c| matches!(ui.nodes[c].kind, hyperpane::widgets::Kind::Text(_)))
+            .map(|&c| ui.nodes[c].text().to_string())
+            .collect();
+        assert_eq!(texts, ["GEMINI", "CLAUDE"]);
+        // The row with a description is taller.
+        assert_eq!(ui.nodes[pickers.open_rows()[2]].style.h, Len::Px(DETAIL_ROW_H));
+        assert_eq!(ui.nodes[pickers.open_rows()[0]].style.h, Len::Px(MENU_ROW_H));
+        assert!(ui.nodes[overlay].rect.w >= 160.0, "never narrower than its trigger");
+    }
+
+    #[test]
+    fn esc_closes_without_changing_and_the_nodes_are_freed() {
+        let (mut ui, mut pickers, trigger) = setup(models(), 1);
+        let live = ui.live_nodes();
+        pickers.open(&mut ui, trigger);
+        let overlay = pickers.open_overlay().unwrap();
+        let events = ui.key(Key::Escape, Mods::default(), &mut NoClip);
+        assert!(events.contains(&UiEvent::Closed(overlay)));
+        for ev in events {
+            pickers.handle(&mut ui, &ev);
+        }
+        assert!(pickers.open_trigger().is_none());
+        assert_eq!(pickers.selected(trigger), 1);
+        assert_eq!(ui.live_nodes(), live, "the list's nodes went back to the pool");
+    }
+
+    #[test]
+    fn a_press_outside_closes_the_list() {
+        let (mut ui, mut pickers, trigger) = setup(models(), 0);
+        pickers.open(&mut ui, trigger);
+        ui.layout();
+        let overlay = pickers.open_overlay().unwrap();
+        ui.mouse_down(790.0, 590.0, false, false);
+        let mut events = ui.take_events();
+        events.extend(ui.mouse_up(790.0, 590.0));
+        assert!(events.contains(&UiEvent::Closed(overlay)), "{events:?}");
+        for ev in events {
+            pickers.handle(&mut ui, &ev);
+        }
+        assert!(pickers.open_trigger().is_none());
+    }
+
+    #[test]
+    fn clicking_the_trigger_again_closes_and_close_is_idempotent() {
+        let (mut ui, mut pickers, trigger) = setup(models(), 0);
+        pickers.handle(&mut ui, &UiEvent::Clicked(trigger));
+        assert!(pickers.open_trigger().is_some());
+        pickers.handle(&mut ui, &UiEvent::Clicked(trigger));
+        assert!(pickers.open_trigger().is_none());
+        pickers.close(&mut ui);
+        let root = ui.root;
+        assert_eq!(pickers.handle(&mut ui, &UiEvent::Clicked(root)), PickerOutcome::Ignored);
+    }
+
+    #[test]
+    fn arrows_open_a_focused_trigger_and_letters_jump() {
+        let (mut ui, mut pickers, trigger) = setup(models(), 0);
+        ui.focus(Some(trigger), true);
+        assert!(pickers.key(&mut ui, Key::Down));
+        assert!(pickers.open_trigger().is_some());
+        let t0 = Instant::now();
+        assert!(pickers.typed_at(&mut ui, "c", t0));
+        assert_eq!(ui.focused, Some(pickers.open_rows()[2]));
+        assert!(pickers.typed_at(&mut ui, "laude s", t0 + Duration::from_millis(200)));
+        assert_eq!(ui.focused, Some(pickers.open_rows()[3]));
+        assert!(pickers.key(&mut ui, Key::Home));
+        assert_eq!(ui.focused, Some(pickers.open_rows()[0]));
+        pickers.close(&mut ui);
+        assert!(!pickers.typed(&mut ui, "x"), "text with no list open is not the picker's");
+    }
+
+    #[test]
+    fn a_long_list_scrolls_with_clearance() {
+        let items: Vec<PickItem> = (0..30).map(|i| PickItem::new(format!("Model {i:02}"))).collect();
+        let (mut ui, mut pickers, trigger) = setup(items, 25);
+        pickers.open(&mut ui, trigger);
+        let overlay = pickers.open_overlay().unwrap();
+        let list = ui.nodes[overlay].children[0];
+        assert_eq!(ui.nodes[list].style.h, Len::Px(LIST_MAX_H));
+        assert_eq!(ui.nodes[list].style.pad[2], SCROLL_CLEARANCE);
+    }
+
+    #[test]
+    fn set_items_and_forget() {
+        let (mut ui, mut pickers, trigger) = setup(models(), 0);
+        pickers.set_items(&mut ui, trigger, PickItem::plain(&["Low", "High"]), 1);
+        assert_eq!(pickers.selected_label(trigger), Some("High"));
+        pickers.open(&mut ui, trigger);
+        pickers.forget(&mut ui, trigger);
+        assert!(pickers.open_trigger().is_none());
+        assert!(!pickers.is_trigger(trigger));
+    }
+}

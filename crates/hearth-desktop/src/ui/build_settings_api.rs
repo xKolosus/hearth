@@ -36,7 +36,7 @@ pub(super) fn build_api_section(
 ) -> SettingsApiPart {
     ui.text(
         settings_scroll,
-        Label::new("API & OPENCODE PROVIDERS", f.sans_semi, 10.5, p.muted),
+        Label::new("API & OPENCODE PROVIDERS", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
     );
 
@@ -67,16 +67,16 @@ pub(super) fn build_api_section(
     let keys_col = ui.column(body, Style::new().w(Len::Fill(1.0)).gap(4.0));
     ui.text(
         keys_col,
-        Label::new("Keys Folder (.env directory)", f.sans_med, 11.0, p.muted),
+        Label::new("Keys Folder (.env directory)", f.sans_med, TEXT_SECONDARY, p.muted),
         Style::new(),
     );
     let set_keys_dir = ui.field(
         keys_col,
-        Field::new("", f.tab, 12.0, p.ink)
+        Field::new("", f.tab, TEXT_UI, p.ink)
             .placeholder(r"D:\tools\keys (auto-detected)", p.muted),
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(30.0))
+            .h(Len::Px(crate::theme::CONTROL_H))
             .pad(8.0, 0.0, 8.0, 0.0)
             .radius(RADII.control)
             .fill(p.bg)
@@ -87,7 +87,7 @@ pub(super) fn build_api_section(
         Label::new(
             "Only filenames and KEY FOUND / MISSING status are probed — secret values are never displayed.",
             f.tab,
-            10.5,
+            TEXT_SECONDARY,
             p.muted,
         )
         .ellipsis(Ellipsis::Middle),
@@ -121,12 +121,12 @@ pub(super) fn build_api_section(
     );
     ui.text(
         oc_hdr,
-        Label::new("OPENCODE CLI", f.sans_semi, 11.5, p.opencode),
+        Label::new("OPENCODE CLI", f.sans_semi, TEXT_HEADER, p.opencode),
         Style::new().w(Len::Fill(1.0)),
     );
     let set_opencode_status_badge = ui.text(
         oc_hdr,
-        Label::new("PROBING…", f.sans_semi, 10.0, p.amber),
+        Label::new("PROBING…", f.sans_semi, TEXT_HEADER, p.amber),
         Style::new()
             .pad(6.0, 2.0, 6.0, 2.0)
             .radius(RADII.badge)
@@ -134,7 +134,7 @@ pub(super) fn build_api_section(
     );
     let set_opencode_bin_info = ui.text(
         oc_box,
-        Label::new("Binary: probing…", f.tab, 10.5, p.muted).ellipsis(Ellipsis::Middle),
+        Label::new("Binary: probing…", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
 
@@ -156,22 +156,22 @@ pub(super) fn build_api_section(
     );
     ui.text(
         tbl_hdr,
-        Label::new("PROVIDER", f.sans_semi, 10.0, p.muted),
+        Label::new("PROVIDER", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new().w(Len::Px(176.0)),
     );
     ui.text(
         tbl_hdr,
-        Label::new("DEFAULT MODEL", f.sans_semi, 10.0, p.muted),
+        Label::new("DEFAULT MODEL", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new().w(Len::Fill(1.0)),
     );
     ui.text(
         tbl_hdr,
-        Label::new("ENV FILE", f.sans_semi, 10.0, p.muted),
+        Label::new("ENV FILE", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new().w(Len::Px(150.0)),
     );
     ui.text(
         tbl_hdr,
-        Label::new("KEY STATUS", f.sans_semi, 10.0, p.muted).align(Align::End),
+        Label::new("KEY STATUS", f.sans_semi, TEXT_HEADER, p.muted).align(Align::End),
         Style::new().w(Len::Px(96.0)),
     );
 
@@ -210,18 +210,18 @@ pub(super) fn build_api_section(
         );
         ui.text(
             name_wrap,
-            Label::new(prov.label(), f.sans_med, 12.0, p.ink).ellipsis(Ellipsis::End),
+            Label::new(prov.label(), f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
             Style::new().w(Len::Fill(1.0)),
         );
 
         let model_id = ui.text(
             row,
-            Label::new("-", f.tab, 11.5, p.body).ellipsis(Ellipsis::End),
+            Label::new("-", f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
             Style::new().w(Len::Fill(1.0)),
         );
         let env_file_id = ui.text(
             row,
-            Label::new("-", f.tab, 11.0, p.muted).ellipsis(Ellipsis::Middle),
+            Label::new("-", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
             Style::new().w(Len::Px(150.0)),
         );
         let status_wrap = ui.row(
@@ -233,7 +233,7 @@ pub(super) fn build_api_section(
         );
         let status_pill = ui.text(
             status_wrap,
-            Label::new("MISSING", f.tab_bold, 9.5, p.muted),
+            Label::new("MISSING", f.tab_bold, TEXT_HEADER, p.muted),
             Style::new()
                 .pad(7.0, 2.0, 7.0, 2.0)
                 .radius(RADII.badge)
@@ -259,7 +259,7 @@ pub(super) fn build_knowledge_and_integrations_section(
 ) -> SettingsIntegrationsPart {
     ui.text(
         settings_scroll,
-        Label::new("KNOWLEDGE & INTEGRATIONS", f.sans_semi, 10.5, p.muted),
+        Label::new("KNOWLEDGE & INTEGRATIONS", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
     );
 
@@ -312,12 +312,12 @@ pub(super) fn build_knowledge_and_integrations_section(
     );
     ui.text(
         lore_hdr,
-        Label::new("LORE MEMORY", f.sans_semi, 11.5, p.ember_bright),
+        Label::new("LORE MEMORY", f.sans_semi, TEXT_HEADER, p.ember_bright),
         Style::new().w(Len::Fill(1.0)),
     );
     let set_lore_status_badge = ui.text(
         lore_hdr,
-        Label::new("LORE: --", f.sans_semi, 10.0, p.muted),
+        Label::new("LORE: --", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new()
             .pad(6.0, 2.0, 6.0, 2.0)
             .radius(RADII.badge)
@@ -325,7 +325,7 @@ pub(super) fn build_knowledge_and_integrations_section(
     );
     let set_lore_detail_info = ui.text(
         lore_box,
-        Label::new("MCP links & skills: probing…", f.tab, 10.5, p.muted)
+        Label::new("MCP links & skills: probing…", f.tab, TEXT_SECONDARY, p.muted)
             .ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
@@ -334,10 +334,10 @@ pub(super) fn build_knowledge_and_integrations_section(
         Paragraph::new(
             "Shared cross-provider memory, decisions & skills across Antigravity, Claude & OpenCode",
             f.sans,
-            10.5,
+            TEXT_SECONDARY,
             p.muted,
         )
-        .leading(1.35),
+        .leading(leading(f.sans, LINE_UI)),
         Style::new().w(Len::Fill(1.0)),
     );
 
@@ -365,12 +365,12 @@ pub(super) fn build_knowledge_and_integrations_section(
     );
     ui.text(
         hooks_hdr,
-        Label::new("AGENT INBOX HOOKS", f.sans_semi, 11.5, p.google_api),
+        Label::new("AGENT INBOX HOOKS", f.sans_semi, TEXT_HEADER, p.google_api),
         Style::new().w(Len::Fill(1.0)),
     );
     let set_hooks_status_badge = ui.text(
         hooks_hdr,
-        Label::new("NOT SET", f.sans_semi, 10.0, p.muted),
+        Label::new("NOT SET", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new()
             .pad(6.0, 2.0, 6.0, 2.0)
             .radius(RADII.badge)
@@ -381,7 +381,7 @@ pub(super) fn build_knowledge_and_integrations_section(
         Label::new(
             "AGY hooks.json: probing… · Claude settings.json: probing…",
             f.tab,
-            10.5,
+            TEXT_SECONDARY,
             p.muted,
         )
         .ellipsis(Ellipsis::Middle),
@@ -392,10 +392,10 @@ pub(super) fn build_knowledge_and_integrations_section(
         Paragraph::new(
             "Auto-delivers Hearth mailbox digests into live turns with zero token cost when empty",
             f.sans,
-            10.5,
+            TEXT_SECONDARY,
             p.muted,
         )
-        .leading(1.35),
+        .leading(leading(f.sans, LINE_UI)),
         Style::new().w(Len::Fill(1.0)),
     );
 

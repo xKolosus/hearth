@@ -45,6 +45,8 @@ mod tests_interactions;
 mod tests_render;
 #[cfg(test)]
 mod tests_team;
+#[cfg(test)]
+mod tests_type_scale;
 
 pub use artifact_preview::{
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, previewable_in_app,
@@ -95,9 +97,9 @@ use crate::logos::{
     draw_claude_burst, draw_gemini_spark, draw_google_api_logo, draw_groq_logo,
     draw_mistral_logo, draw_opencode_logo, draw_openrouter_logo,
 };
+use crate::pickers::{PickItem, Pickers};
 use crate::theme::{
-    btn, caption_btn, fonts, ghost_btn, provider_colors, status_colors, theme_for, Palette, DARK,
-    RADII,
+    btn, caption_btn, fonts, ghost_btn, provider_colors, status_colors, theme_for, Palette, DARK, RADII, TEXT_PROSE, TEXT_TITLE, TEXT_UI, TEXT_SECONDARY, TEXT_HEADER, CONTROL_H, CONTROL_H_SM, LINE_PROSE, LINE_UI, leading, para_height, unzoom,
 };
 use chrono::{DateTime, Utc};
 use hearth_core::{
@@ -112,7 +114,7 @@ use hyperpane::chart;
 use hyperpane::platform::TitleBar;
 use hyperpane::text;
 use hyperpane::widgets::{
-    Align, Button, Choice, Ellipsis, Field, Icon, Id, Kind, Label, Len, Paragraph, ShortcutTarget,
+    Align, Button, Ellipsis, Field, Icon, Id, Kind, Label, Len, Paragraph, ShortcutTarget,
     Style, Toggle, Ui,
 };
 use std::cell::{Cell, RefCell};
@@ -150,10 +152,31 @@ const HISTORY_PAGE_SIZE: usize = 30;
 const HISTORY_WINDOW_MAX: usize = 60;
 
 const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-const POLL_INTERVAL_LABELS: &[&str] = &["2s", "3s", "5s", "10s", "Manual"];
+/// What the effort pickers show for [`EFFORT_LEVELS`].
+const EFFORT_LABELS: &[&str] = &["Low", "Medium", "High", "Extra high", "Max"];
+const POLL_INTERVAL_DETAILS: &[&str] = &["Fastest, most disk reads", "", "", "Quietest", "Only F5 refreshes"];
+const POLL_INTERVAL_LABELS: &[&str] = &["2 s", "3 s", "5 s", "10 s", "Manual"];
 const POLL_INTERVAL_SECS: &[u64] = &[2, 3, 5, 10, 0];
 const MAX_SESSIONS_LABELS: &[&str] = &["40", "80", "150"];
 const MAX_SESSIONS_VALS: &[usize] = &[40, 80, 150];
+
+/// The effort pickers' rows, by name.
+fn effort_pick_items() -> Vec<PickItem> {
+    PickItem::plain(EFFORT_LABELS)
+}
+
+/// A provider's everyday name, as people say it: "Antigravity", "Claude".
+pub(crate) fn provider_display_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Google => "Antigravity",
+        Provider::Anthropic => "Claude",
+        Provider::OpenCode => "OpenCode",
+        Provider::OpenRouter => "OpenRouter",
+        Provider::Mistral => "Mistral",
+        Provider::Groq => "Groq",
+        Provider::GoogleApi => "AI Studio",
+    }
+}
 
 pub fn empty_snapshot() -> WorkspaceSnapshot {
     WorkspaceSnapshot {
@@ -201,6 +224,7 @@ fn build_with_config_inner(
     let th = theme_for(&p);
     let mut ui = Ui::new(th);
     let root = ui.root;
+    let mut pickers = Pickers::new(p);
 
     let chart_data = Rc::new(RefCell::new(ChartData {
         now: snapshot.generated_at,
@@ -224,8 +248,8 @@ fn build_with_config_inner(
     );
     let team = ids::TeamUiState::new();
     let aux = build_aux::build_aux_pane(&mut ui, focus.view_focus, p, f, &aux_token_state, &team.aux_open);
-    let views = build_views::build_secondary_views(&mut ui, shell.main_stage, p, f, &chart_data);
-    let settings = build_settings::build_settings_view(&mut ui, shell.main_stage, p, f, &config);
+    let views = build_views::build_secondary_views(&mut ui, shell.main_stage, p, f, &chart_data, &mut pickers);
+    let settings = build_settings::build_settings_view(&mut ui, shell.main_stage, p, f, &config, &mut pickers);
     let lb = build_lightbox::build_footer_and_lightbox(
         &mut ui,
         root,
@@ -485,6 +509,7 @@ fn build_with_config_inner(
         set_poll_choice: settings.set_poll_choice,
         set_default_view_choice: settings.set_default_view_choice,
         set_max_sessions_choice: settings.set_max_sessions_choice,
+        set_ui_zoom: settings.set_ui_zoom,
         set_auto_quota: settings.set_auto_quota,
         set_show_aux_default: settings.set_show_aux_default,
         set_terminal_choice: settings.set_terminal_choice,
@@ -517,6 +542,7 @@ fn build_with_config_inner(
         .map(|s| s.id.clone());
     let mut state = RelayUiState {
         palette: p,
+        pickers,
         snapshot,
         config,
         config_parse_error: None,

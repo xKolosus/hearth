@@ -20,13 +20,14 @@ use hyperpane::widgets::{Id, Ui, UiEvent};
 use std::path::PathBuf;
 
 /// Exact approved Calm Charcoal menu tokens.
-pub const MENU_BG: Color = Color::hex(0x1B1C21);
-pub const MENU_BORDER: Color = Color::hex(0x323741);
+pub const MENU_BG: Color = crate::theme::POPOVER_BG;
+pub const MENU_BORDER: Color = crate::theme::POPOVER_BORDER;
+/// The palette's `red`.
 pub const MENU_DANGER_INK: Color = Color::hex(0xE56F72);
 pub const MENU_DANGER_HOVER: Color = Color::hex(0x2B191B);
 pub const MENU_SEPARATOR: Color = Color::hex(0x2E333C);
 pub const MENU_RADIUS: f32 = RADII.card;
-pub const MENU_ROW_HEIGHT: f32 = 30.0;
+pub const MENU_ROW_HEIGHT: f32 = crate::theme::MENU_ROW_H;
 
 /// All right-clickable interactive targets across Hearth Desktop.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,9 +116,9 @@ pub fn calm_charcoal_style(p: &Palette, f: &Fonts) -> ContextMenuStyle {
         tooltip_ink: p.ink,
         radius: MENU_RADIUS,
         font: f.sans,
-        font_size: 13.0,
+        font_size: crate::theme::TEXT_UI,
         shortcut_font: f.tab,
-        shortcut_size: 11.5,
+        shortcut_size: crate::theme::TEXT_SECONDARY,
         min_width: 212.0,
         row_height: MENU_ROW_HEIGHT,
         padding: 5.0,

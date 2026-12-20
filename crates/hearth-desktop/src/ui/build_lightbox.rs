@@ -28,7 +28,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     );
     let status_banner = ui.text(
         status_footer,
-        Label::new("Live · Scanning…", f.tab, 10.5, p.muted).ellipsis(Ellipsis::End),
+        Label::new("Live · Scanning…", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
     ui.text(
@@ -36,11 +36,13 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
         Label::new(
             "Ctrl+K Palette · Ctrl+1–6 Views · Ctrl+B Inspector · Ctrl+F Search · d Diff",
             f.tab,
-            10.0,
+            TEXT_SECONDARY,
             p.muted.alpha(145),
         )
-        .align(Align::End),
-        Style::new(),
+        .align(Align::End)
+        .ellipsis(Ellipsis::End),
+        // Shares the line with the status text, so neither pushes the other out on a narrow window.
+        Style::new().w(Len::Fill(1.4)),
     );
 
     // Full-Detail Image Lightbox View (sibling of workspace_body; covers workspace cleanly on image click)
@@ -63,17 +65,17 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     );
     let lightbox_title = ui.text(
         lb_hdr,
-        Label::new("Image preview", f.sans_semi, 13.0, p.ink).ellipsis(Ellipsis::Middle),
+        Label::new("Image preview", f.sans_semi, TEXT_UI, p.ink).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let lightbox_counter = ui.text(
         lb_hdr,
-        Label::new("1 / 1", f.tab_med, 11.5, p.muted),
+        Label::new("1 / 1", f.tab_med, TEXT_SECONDARY, p.muted),
         Style::new(),
     );
     let btn_lightbox_prev = ui.button(
         lb_hdr,
-        btn("← Prev", f.sans_med, 11.5, p.ink, p.surface_hover),
+        btn("← Prev", f.sans_med, TEXT_UI, p.ink, p.surface_hover),
         Style::new()
             .h(Len::Px(26.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -83,7 +85,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     );
     let btn_lightbox_next = ui.button(
         lb_hdr,
-        btn("Next →", f.sans_med, 11.5, p.ink, p.surface_hover),
+        btn("Next →", f.sans_med, TEXT_UI, p.ink, p.surface_hover),
         Style::new()
             .h(Len::Px(26.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -93,7 +95,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     );
     let btn_lightbox_open = ui.button(
         lb_hdr,
-        btn("Open File", f.sans_med, 11.5, p.body, p.surface_hover),
+        btn("Open File", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(26.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -103,7 +105,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     );
     let btn_lightbox_close = ui.button(
         lb_hdr,
-        btn("Close · Esc", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
+        btn("Close · Esc", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
         Style::new()
             .h(Len::Px(26.0))
             .pad(12.0, 0.0, 12.0, 0.0)
@@ -134,7 +136,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
                 } else {
                     "Unable to decode image preview."
                 };
-                let run = text::shape(f.sans, 13.0, msg);
+                let run = text::shape(f.sans, TEXT_UI, msg);
                 c.draw_text(
                     &run,
                     r.x + (r.w - run.width) / 2.0,

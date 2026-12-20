@@ -21,6 +21,9 @@ pub(super) struct AgyParseState {
     pub(super) pending_questions: Vec<QuestionPrompt>,
     pub(super) parent_session_id: Option<String>,
     pub(super) turn_start: Option<DateTime<Utc>>,
+    /// The last step of the open turn.
+    pub(super) turn_last: Option<DateTime<Utc>>,
+    /// Closed turns only; the open turn is added when the record is made.
     pub(super) active_secs: f64,
     pub(super) last_turn_secs: Option<f64>,
     pub(super) turn_count: usize,
@@ -56,7 +59,12 @@ impl AgyParseState {
                 pending_questions: r.pending_questions,
                 parent_session_id: r.parent_session_id,
                 turn_start: base.open_turn_start,
-                active_secs: r.active_secs,
+                turn_last: base.open_turn_start.and(r.updated_at),
+                active_secs: if base.open_turn_start.is_some() {
+                    (r.active_secs - r.last_turn_secs.unwrap_or(0.0)).max(0.0)
+                } else {
+                    r.active_secs
+                },
                 last_turn_secs: r.last_turn_secs,
                 turn_count: r.turn_count,
                 last_step_type: base.last_step_type,
@@ -85,6 +93,7 @@ impl AgyParseState {
                 pending_questions: Vec::new(),
                 parent_session_id: None,
                 turn_start: None,
+                turn_last: None,
                 active_secs: 0.0,
                 last_turn_secs: None,
                 turn_count: 0,

@@ -418,6 +418,8 @@ pub struct Ids {
     pub set_poll_choice: Id,
     pub set_default_view_choice: Id,
     pub set_max_sessions_choice: Id,
+    /// Interface zoom (80–150%), applied as soon as it is picked.
+    pub set_ui_zoom: Id,
     pub set_auto_quota: Id,
     pub set_show_aux_default: Id,
     pub set_terminal_choice: Id,
@@ -465,6 +467,8 @@ impl Ids {
 
 pub struct RelayUiState {
     pub palette: Palette,
+    /// Every Hearth picker in the window (`pickers.rs`).
+    pub pickers: crate::pickers::Pickers,
     pub snapshot: WorkspaceSnapshot,
     pub config: HearthConfig,
     pub config_parse_error: Option<String>,

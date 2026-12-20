@@ -1,6 +1,7 @@
 //! The Team block of the lead's conversation: the lead's subagents and the sessions it handed work to, on any
 //! provider, as a tree. The rows come from `hearth_core::delegation::lead_tree`; `team_tree` decides what is shown.
 
+use crate::theme::{TEXT_UI, TEXT_SECONDARY};
 use super::team_icons::{draw_chevron, draw_gauge, draw_handed_off, draw_status_icon};
 use super::team_inspector::team_quota;
 use super::team_tree::{
@@ -23,7 +24,8 @@ const SMALL_ROW_H: f32 = 32.0;
 const FOOTER_H: f32 = 28.0;
 const INDENT_PER_DEPTH: f32 = 24.0;
 const INDENT_BASE: f32 = 10.0;
-const MODEL_W: f32 = 130.0;
+/// Room for "Antigravity · Claude Opus 5.5" at the secondary size; longer routes end in "…".
+const MODEL_W: f32 = 176.0;
 const TOKENS_W: f32 = 46.0;
 const AGO_W: f32 = 52.0;
 const RIGHT_GAP: f32 = 16.0;
@@ -64,6 +66,34 @@ pub(super) struct TeamParams<'a> {
     pub feed_w: f32,
     pub expanded_override: Option<bool>,
     pub show_all: bool,
+    /// Hearth's run ledger: names the model of a run whose transcript does not (yet).
+    pub ledger: &'a [hearth_core::LedgerRun],
+}
+
+/// A row's route: the provider and the model it runs, "Antigravity · Claude Opus 5.5"; just the provider when no
+/// model is known.
+pub(super) fn route_label(s: &SessionRecord, ledger: &[hearth_core::LedgerRun]) -> String {
+    let provider = super::provider_display_name(s.provider);
+    let is_model = |m: &str| {
+        let m = m.trim();
+        !m.is_empty()
+            && !m.eq_ignore_ascii_case("unknown")
+            && !m.eq_ignore_ascii_case("antigravity")
+            && !m.eq_ignore_ascii_case(provider)
+    };
+    let model = if is_model(&s.model) {
+        Some(hearth_core::normalize_model_name(&s.model))
+    } else {
+        ledger
+            .iter()
+            .filter(|r| r.session_id == s.id && is_model(&r.model))
+            .max_by_key(|r| r.timestamp)
+            .map(|r| hearth_core::normalize_model_name(&r.model))
+    };
+    match model {
+        Some(m) => format!("{provider} · {m}"),
+        None => provider.to_string(),
+    }
 }
 
 /// Draws the Team block into `ids.insp_messages_list`. Returns the clickable header (folds the whole block), or
@@ -100,7 +130,7 @@ pub(super) fn render_team(
     let card_w = (t.feed_w - 14.0).max(300.0);
     for (item, segs) in items.iter().zip(&lines) {
         match item {
-            Item::Row(r) => render_row(ui, ids, card, p, f, now, card_w, r, segs),
+            Item::Row(r) => render_row(ui, ids, card, p, f, now, card_w, r, segs, &route_label(r.session, t.ledger)),
             Item::Finished(fin) => render_finished(ui, ids, card, p, f, now, card_w, fin, segs),
             Item::Deeper(n) => render_deeper(ui, card, p, f, *n, segs),
         }
@@ -113,7 +143,7 @@ pub(super) fn render_team(
         };
         let btn = ui.button(
             card,
-            ghost_btn(&label, f.sans_med, 10.5, p.body, p),
+            ghost_btn(&label, f.sans_med, TEXT_SECONDARY, p.body, p),
             Style::new().w(Len::Fill(1.0)).h(Len::Px(FOOTER_H)).radius(RADII.control).fill(p.bg).border(1.0, p.line),
         );
         ui.set_name(btn, &label);
@@ -137,21 +167,21 @@ fn render_header(
     ui.set_name(hdr, if expanded { "Collapse team" } else { "Expand team" });
     let ink = p.muted;
     ui.custom(hdr, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_chevron(c, r, expanded, ink)), Style::new().size(14.0, 14.0));
-    ui.text(hdr, Label::new("Team", f.sans_semi, 13.0, p.ink), Style::new());
+    ui.text(hdr, Label::new("Team", f.sans_semi, TEXT_UI, p.ink), Style::new());
     let sub = if needs > 0 {
         format!("{live_count} active · {needs} needs you")
     } else {
         format!("{live_count} active")
     };
-    ui.text(hdr, Label::new(&sub, f.sans, 12.0, p.muted), Style::new());
+    ui.text(hdr, Label::new(&sub, f.sans, TEXT_SECONDARY, p.muted), Style::new());
     ui.column(hdr, Style::new().w(Len::Fill(1.0)));
     let stats = ui.row(hdr, Style::new().cross(Align::Center).gap(14.0));
     for tot in &t.tree.totals {
         let stat = ui.row(stats, Style::new().cross(Align::Center).gap(6.0));
         let prov = tot.provider;
         ui.custom(stat, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(15.0, 15.0));
-        ui.text(stat, Label::new(&tot.agents.to_string(), f.tab_bold, 12.0, p.ink), Style::new());
-        ui.text(stat, Label::new(&format_tokens(tot.tokens), f.tab, 12.0, p.muted), Style::new());
+        ui.text(stat, Label::new(&tot.agents.to_string(), f.tab_bold, TEXT_SECONDARY, p.ink), Style::new());
+        ui.text(stat, Label::new(&format_tokens(tot.tokens), f.tab, TEXT_SECONDARY, p.muted), Style::new());
         match team_quota(t.quota, prov) {
             Some(q) => {
                 let (frac, fill, track) = (q.fraction, super::provider_colors(prov, p).0, p.surface_alt);
@@ -159,7 +189,7 @@ fn render_header(
                 ui.set_name(g, &format!("{} quota {}", prov.short_tag(), q.label));
             }
             None => {
-                ui.text(stat, Label::new("free", f.sans, 12.0, p.muted), Style::new());
+                ui.text(stat, Label::new("free", f.sans, TEXT_SECONDARY, p.muted), Style::new());
             }
         }
     }
@@ -213,9 +243,9 @@ fn right_metrics(card_w: f32) -> (f32, f32, f32, f32, f32) {
 fn right_cells(ui: &mut Ui, row: Id, p: &Palette, f: &crate::theme::Fonts, card_w: f32, model: &str, tokens: &str, ago: &str) {
     let (_, gap, model_w, tokens_w, ago_w) = right_metrics(card_w);
     let right = ui.row(row, Style::new().cross(Align::Center).gap(gap).pad(gap, 0.0, 0.0, 0.0));
-    fixed_text(ui, right, Label::new(model, f.sans, 12.0, p.muted), model_w);
-    fixed_text(ui, right, Label::new(tokens, f.tab, 12.0, p.muted), tokens_w);
-    fixed_text(ui, right, Label::new(ago, f.sans, 12.0, p.muted.alpha(160)), ago_w);
+    fixed_text(ui, right, Label::new(model, f.sans, TEXT_SECONDARY, p.muted), model_w);
+    fixed_text(ui, right, Label::new(tokens, f.tab, TEXT_SECONDARY, p.muted), tokens_w);
+    fixed_text(ui, right, Label::new(ago, f.sans, TEXT_SECONDARY, p.muted.alpha(160)), ago_w);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -229,6 +259,7 @@ fn render_row(
     card_w: f32,
     r: &RowItem<'_>,
     segs: &[Seg],
+    route: &str,
 ) {
     let s = r.session;
     let title = row_title(s);
@@ -261,20 +292,19 @@ fn render_row(
     let body = ui.column(row, Style::new().w(Len::Px(body_w)).gap(1.0));
     render_title_line(ui, ids, body, p, f, r, &title, body_w);
     let ink = if r.status == RowStatus::Needs { p.red } else { p.muted };
-    ui.text(body, Label::new(&r.activity, f.sans, 12.0, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    ui.text(body, Label::new(&r.activity, f.sans, TEXT_SECONDARY, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
     ui.column(row, Style::new().w(Len::Fill(1.0)));
 
-    let model = truncate_clean(&s.model, 26);
-    right_cells(ui, row, p, f, card_w, &model, &tokens_cell(s.tokens.total()), &compact_ago(s.updated_at, now));
+    right_cells(ui, row, p, f, card_w, route, &tokens_cell(s.tokens.total()), &compact_ago(s.updated_at, now));
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_title_line(ui: &mut Ui, ids: &mut Ids, body: Id, p: &Palette, f: &crate::theme::Fonts, r: &RowItem<'_>, title: &str, body_w: f32) {
-    let line = ui.row(body, Style::new().w(Len::Fill(1.0)).h(Len::Px(18.0)).cross(Align::Center).gap(6.0));
+    let line = ui.row(body, Style::new().w(Len::Fill(1.0)).h(Len::Px(20.0)).cross(Align::Center).gap(6.0));
     let extras = if r.via == Via::Delegated { 19.0 } else { 0.0 } + if r.kids > 0 { 44.0 } else { 0.0 };
-    let natural = text::shape(f.sans_semi, 13.0, title).width + 2.0;
+    let natural = crate::theme::unzoom(text::shape(f.sans_semi, TEXT_UI, title).width) + 2.0;
     let ink = if r.status == RowStatus::Done { p.body } else { p.ink };
-    ui.text(line, Label::new(title, f.sans_semi, 13.0, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Px(natural.min((body_w - extras).max(40.0)))));
+    ui.text(line, Label::new(title, f.sans_semi, TEXT_UI, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Px(natural.min((body_w - extras).max(40.0)))));
     if r.via == Via::Delegated {
         let dim = p.muted.alpha(170);
         let g = ui.custom(line, Rc::new(move |c: &mut dyn Canvas, rc: Rect| draw_handed_off(c, rc, dim)), Style::new().size(13.0, 13.0));
@@ -282,9 +312,9 @@ fn render_title_line(ui: &mut Ui, ids: &mut Ids, body: Id, p: &Palette, f: &crat
     }
     if r.kids > 0 {
         let (folded, muted) = (r.folded, p.muted);
-        let chip = ui.row(line, Style::new().h(Len::Px(16.0)).pad(4.0, 0.0, 7.0, 0.0).radius(8.0).fill(p.surface_alt).cross(Align::Center).gap(2.0).clickable());
+        let chip = ui.row(line, Style::new().h(Len::Px(18.0)).pad(4.0, 0.0, 7.0, 0.0).radius(8.0).fill(p.surface_alt).cross(Align::Center).gap(2.0).clickable());
         ui.custom(chip, Rc::new(move |c: &mut dyn Canvas, rc: Rect| draw_chevron(c, rc, !folded, muted)), Style::new().size(9.0, 9.0));
-        ui.text(chip, Label::new(&r.kids.to_string(), f.sans_med, 11.0, p.muted), Style::new());
+        ui.text(chip, Label::new(&r.kids.to_string(), f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
         ui.set_name(chip, &format!("{} {} under {title}", if folded { "Unfold" } else { "Fold" }, r.kids));
         ids.team_clicks.push((chip, TeamClick::Fold(r.session.id.clone())));
     }
@@ -304,7 +334,7 @@ fn render_finished(ui: &mut Ui, ids: &mut Ids, card: Id, p: &Palette, f: &crate:
     guide_canvas(ui, row, p, segs, ROW_H);
     let (open, ink) = (fin.open, p.muted);
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, rc: Rect| draw_chevron(c, Rect::new(rc.x, rc.y, 18.0, rc.h), open, ink)), Style::new().size(STATUS_W + LOGO_W, 18.0));
-    ui.text(row, Label::new(&label, f.sans, 12.5, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    ui.text(row, Label::new(&label, f.sans, TEXT_UI, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
     right_cells(ui, row, p, f, card_w, "", &tokens_cell(fin.tokens), &compact_ago(fin.newest, now));
 }
 
@@ -312,7 +342,7 @@ fn render_deeper(ui: &mut Ui, card: Id, p: &Palette, f: &crate::theme::Fonts, n:
     let row = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(SMALL_ROW_H)).cross(Align::Center));
     ui.set_name(row, &format!("{n} deeper"));
     guide_canvas(ui, row, p, segs, SMALL_ROW_H);
-    ui.text(row, Label::new(&format!("+{n} deeper · open a child to see its team"), f.sans, 12.0, p.muted), Style::new().pad(STATUS_W + LOGO_W - 8.0, 0.0, 0.0, 0.0));
+    ui.text(row, Label::new(&format!("+{n} deeper · open a child to see its team"), f.sans, TEXT_SECONDARY, p.muted), Style::new().pad(STATUS_W + LOGO_W - 8.0, 0.0, 0.0, 0.0));
 }
 
 #[cfg(test)]

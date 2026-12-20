@@ -35,6 +35,7 @@ pub(super) struct SettingsPart {
     pub set_poll_choice: Id,
     pub set_default_view_choice: Id,
     pub set_max_sessions_choice: Id,
+    pub set_ui_zoom: Id,
     pub set_auto_quota: Id,
     pub set_show_aux_default: Id,
     pub set_terminal_choice: Id,
@@ -59,6 +60,7 @@ pub(super) fn build_settings_view(
     p: Palette,
     f: crate::theme::Fonts,
     config: &HearthConfig,
+    pickers: &mut Pickers,
 ) -> SettingsPart {
     // -------------------------------------------------------------------------
     // 4F. Settings & Subscriptions View (Ctrl+6 / Ctrl+,)
@@ -86,17 +88,17 @@ pub(super) fn build_settings_view(
     let set_hdr_titles = ui.column(set_hdr, Style::new().w(Len::Fill(1.0)).gap(2.0));
     ui.text(
         set_hdr_titles,
-        Label::new("Hearth Settings & Subscriptions", f.sans_semi, 15.0, p.ink),
+        Label::new("Hearth Settings & Subscriptions", f.sans_semi, TEXT_TITLE, p.ink),
         Style::new(),
     );
     let set_config_path_label = ui.text(
         set_hdr_titles,
-        Label::new("Config: ~/.hearth/config.json", f.tab, 11.0, p.muted).ellipsis(Ellipsis::Middle),
+        Label::new("Config: ~/.hearth/config.json", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let btn_set_probe = ui.button(
         set_hdr,
-        btn("Probe Subscriptions", f.sans_med, 12.0, p.body, p.surface_hover),
+        btn("Probe Subscriptions", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(11.0, 0.0, 11.0, 0.0)
@@ -106,7 +108,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_reset = ui.button(
         set_hdr,
-        btn("Reset Defaults", f.sans_med, 12.0, p.muted, p.surface_hover),
+        btn("Reset Defaults", f.sans_med, TEXT_UI, p.muted, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(11.0, 0.0, 11.0, 0.0)
@@ -116,7 +118,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_save = ui.button(
         set_hdr,
-        btn("Save Settings", f.sans_semi, 12.0, p.on_accent, p.accent_hover),
+        btn("Save Settings", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(14.0, 0.0, 14.0, 0.0)
@@ -135,12 +137,12 @@ pub(super) fn build_settings_view(
             .w(Len::Fill(1.0))
             .pad(20.0, 7.0, 20.0, 7.0)
             .cross(Align::Center)
-            .fill(Color::hex(0x2B191B))
-            .border(1.0, Color::hex(0x5B2B2E)),
+            .fill(p.red_bg)
+            .border(1.0, p.red.alpha(90)),
     );
     let set_config_error_text = ui.text(
         set_config_error_banner,
-        Label::new("", f.sans_med, 11.5, Color::hex(0xE56F72)).ellipsis(Ellipsis::End),
+        Label::new("", f.sans_med, TEXT_UI, p.red).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
     ui.set_visible(set_config_error_banner, false);
@@ -159,13 +161,13 @@ pub(super) fn build_settings_view(
 
     let make_set_field = |ui: &mut Ui, parent: Id, title: &str, ph: &str, w: Len| {
         let col = ui.column(parent, Style::new().w(w).gap(4.0));
-        ui.text(col, Label::new(title, f.sans_med, 11.0, p.muted), Style::new());
+        ui.text(col, Label::new(title, f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
         ui.field(
             col,
-            Field::new("", f.tab, 12.0, p.ink).placeholder(ph, p.muted),
+            Field::new("", f.tab, TEXT_UI, p.ink).placeholder(ph, p.muted),
             Style::new()
                 .w(Len::Fill(1.0))
-                .h(Len::Px(30.0))
+                .h(Len::Px(CONTROL_H))
                 .pad(8.0, 0.0, 8.0, 0.0)
                 .radius(RADII.control)
                 .fill(p.bg)
@@ -182,7 +184,7 @@ pub(super) fn build_settings_view(
         );
         ui.text(
             row,
-            Label::new(title, f.sans_med, 12.0, p.body),
+            Label::new(title, f.sans_med, TEXT_UI, p.body),
             Style::new().w(Len::Fill(1.0)),
         );
         ui.toggle(
@@ -199,7 +201,7 @@ pub(super) fn build_settings_view(
     // Section 1 — SUBSCRIPTIONS (Two side-by-side provider cards)
     ui.text(
         settings_scroll,
-        Label::new("SUBSCRIPTIONS & PROVIDER CLIS", f.sans_semi, 10.5, p.muted),
+        Label::new("SUBSCRIPTIONS & PROVIDER CLIS", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
     );
     let subs_row = ui.row(
@@ -237,12 +239,12 @@ pub(super) fn build_settings_view(
     );
     ui.text(
         card_g_hdr,
-        Label::new("GOOGLE · ANTIGRAVITY", f.sans_semi, 12.5, p.google),
+        Label::new("GOOGLE · ANTIGRAVITY", f.sans_semi, TEXT_HEADER, p.google),
         Style::new().w(Len::Fill(1.0)),
     );
     let set_g_mcp_badge = ui.text(
         card_g_hdr,
-        Label::new("MCP: --", f.tab_med, 10.0, p.muted),
+        Label::new("MCP: --", f.tab_med, TEXT_HEADER, p.muted),
         Style::new()
             .pad(6.0, 2.0, 6.0, 2.0)
             .radius(RADII.control)
@@ -250,7 +252,7 @@ pub(super) fn build_settings_view(
     );
     let set_g_status_badge = ui.text(
         card_g_hdr,
-        Label::new("PROBING…", f.sans_semi, 10.0, p.amber),
+        Label::new("PROBING…", f.sans_semi, TEXT_HEADER, p.amber),
         Style::new()
             .pad(6.0, 2.0, 6.0, 2.0)
             .radius(RADII.control)
@@ -268,12 +270,12 @@ pub(super) fn build_settings_view(
     );
     let set_g_bin_info = ui.text(
         card_g_diag,
-        Label::new("Binary: probing…", f.tab, 11.0, p.body).ellipsis(Ellipsis::Middle),
+        Label::new("Binary: probing…", f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let set_g_dir_info = ui.text(
         card_g_diag,
-        Label::new("Brain dir: -", f.tab, 10.5, p.muted).ellipsis(Ellipsis::Middle),
+        Label::new("Brain dir: -", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let set_g_enabled = make_set_toggle(ui, card_g_body, "Enable Google (Antigravity)", p.google);
@@ -290,18 +292,8 @@ pub(super) fn build_settings_view(
         Len::Fill(1.0),
     );
     let g_eff_col = ui.column(g_model_row, Style::new().w(Len::Px(112.0)).gap(4.0));
-    ui.text(g_eff_col, Label::new("Default Effort", f.sans_med, 11.0, p.muted), Style::new());
-    let set_g_effort = ui.choice(
-        g_eff_col,
-        Choice::new(EFFORT_LEVELS, 2, f.tab, 12.0, p.ink),
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(30.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.bg)
-            .border(1.0, p.line),
-    );
+    ui.text(g_eff_col, Label::new("Default Effort", f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
+    let set_g_effort = pickers.add(ui, g_eff_col, effort_pick_items(), 2, Len::Fill(1.0), "Default Effort");
     let set_g_skip_perms = make_set_toggle(
         ui,
         card_g_body,
@@ -314,7 +306,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_g_test = ui.button(
         g_actions,
-        btn("Test & Refresh Quota", f.sans_med, 11.5, p.google, p.google_hover),
+        btn("Test & Refresh Quota", f.sans_med, TEXT_UI, p.google, p.google_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -324,7 +316,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_g_mcp = ui.button(
         g_actions,
-        btn("Connect hearth-mcp", f.sans_med, 11.5, p.ember_bright, p.surface_hover),
+        btn("Connect hearth-mcp", f.sans_med, TEXT_UI, p.ember_bright, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -334,7 +326,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_g_login = ui.button(
         g_actions,
-        btn("Login in Terminal", f.sans_med, 11.5, p.body, p.surface_hover),
+        btn("Login in Terminal", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -373,12 +365,12 @@ pub(super) fn build_settings_view(
     );
     ui.text(
         card_a_hdr,
-        Label::new("ANTHROPIC · CLAUDE", f.sans_semi, 12.5, p.anthropic),
+        Label::new("ANTHROPIC · CLAUDE", f.sans_semi, TEXT_HEADER, p.anthropic),
         Style::new().w(Len::Fill(1.0)),
     );
     let set_a_status_badge = ui.text(
         card_a_hdr,
-        Label::new("PROBING…", f.sans_semi, 10.0, p.amber),
+        Label::new("PROBING…", f.sans_semi, TEXT_HEADER, p.amber),
         Style::new()
             .pad(6.0, 2.0, 6.0, 2.0)
             .radius(RADII.control)
@@ -396,12 +388,12 @@ pub(super) fn build_settings_view(
     );
     let set_a_bin_info = ui.text(
         card_a_diag,
-        Label::new("Binary: probing…", f.tab, 11.0, p.body).ellipsis(Ellipsis::Middle),
+        Label::new("Binary: probing…", f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let set_a_dir_info = ui.text(
         card_a_diag,
-        Label::new("Projects dir: -", f.tab, 10.5, p.muted).ellipsis(Ellipsis::Middle),
+        Label::new("Projects dir: -", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let set_a_enabled = make_set_toggle(ui, card_a_body, "Enable Anthropic (Claude)", p.anthropic);
@@ -418,18 +410,8 @@ pub(super) fn build_settings_view(
         Len::Fill(1.0),
     );
     let a_eff_col = ui.column(a_model_row, Style::new().w(Len::Px(112.0)).gap(4.0));
-    ui.text(a_eff_col, Label::new("Default Effort", f.sans_med, 11.0, p.muted), Style::new());
-    let set_a_effort = ui.choice(
-        a_eff_col,
-        Choice::new(EFFORT_LEVELS, 2, f.tab, 12.0, p.ink),
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(30.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.bg)
-            .border(1.0, p.line),
-    );
+    ui.text(a_eff_col, Label::new("Default Effort", f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
+    let set_a_effort = pickers.add(ui, a_eff_col, effort_pick_items(), 2, Len::Fill(1.0), "Default Effort");
     let set_a_skip_perms = make_set_toggle(
         ui,
         card_a_body,
@@ -442,7 +424,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_a_verify = ui.button(
         a_actions,
-        btn("Verify CLI", f.sans_med, 11.5, p.anthropic, p.anthropic_hover),
+        btn("Verify CLI", f.sans_med, TEXT_UI, p.anthropic, p.anthropic_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(11.0, 0.0, 11.0, 0.0)
@@ -452,7 +434,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_a_login = ui.button(
         a_actions,
-        btn("Login in Terminal", f.sans_med, 11.5, p.body, p.surface_hover),
+        btn("Login in Terminal", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -487,7 +469,7 @@ pub(super) fn build_settings_view(
     );
     ui.text(
         card_ws_body,
-        Label::new("WORKSPACE & LIVE POLLING", f.sans_semi, 12.0, p.ember_bright),
+        Label::new("WORKSPACE & LIVE POLLING", f.sans_semi, TEXT_HEADER, p.ember_bright),
         Style::new(),
     );
     let set_code_roots = make_set_field(
@@ -501,41 +483,51 @@ pub(super) fn build_settings_view(
         card_ws_body,
         Style::new().w(Len::Fill(1.0)).gap(12.0).cross(Align::End),
     );
-    let make_set_choice = |ui: &mut Ui, parent: Id, title: &str, opts: &[&str], sel: usize| {
+    let mut make_set_choice = |ui: &mut Ui, parent: Id, title: &str, opts: Vec<PickItem>, sel: usize| {
         let col = ui.column(parent, Style::new().w(Len::Fill(1.0)).gap(4.0));
-        ui.text(col, Label::new(title, f.sans_med, 11.0, p.muted), Style::new());
-        ui.choice(
-            col,
-            Choice::new(opts, sel, f.sans, 12.0, p.ink),
-            Style::new()
-                .w(Len::Fill(1.0))
-                .h(Len::Px(30.0))
-                .pad(8.0, 0.0, 8.0, 0.0)
-                .radius(RADII.control)
-                .fill(p.bg)
-                .border(1.0, p.line),
-        )
+        ui.text(col, Label::new(title, f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
+        pickers.add(ui, col, opts, sel, Len::Fill(1.0), title)
     };
     let set_poll_choice = make_set_choice(
         ui,
         ws_choices,
         "Auto-Refresh Interval",
-        POLL_INTERVAL_LABELS,
+        POLL_INTERVAL_LABELS
+            .iter()
+            .zip(POLL_INTERVAL_DETAILS)
+            .map(|(l, d)| if d.is_empty() { PickItem::new(*l) } else { PickItem::new(*l).detail(*d) })
+            .collect(),
         1,
     );
     let set_default_view_choice = make_set_choice(
         ui,
         ws_choices,
         "Default Startup View",
-        &["Focus", "Fleet"],
+        vec![
+            PickItem::new("Workspace").detail("Thread and Inspector"),
+            PickItem::new("Board").detail("Side-by-side provider lanes"),
+        ],
         0,
     );
     let set_max_sessions_choice = make_set_choice(
         ui,
         ws_choices,
         "Max Sessions / Provider",
-        MAX_SESSIONS_LABELS,
+        PickItem::plain(MAX_SESSIONS_LABELS),
         1,
+    );
+    let set_ui_zoom = make_set_choice(
+        ui,
+        ws_choices,
+        "Interface Zoom",
+        crate::theme::ZOOM_LEVELS
+            .iter()
+            .map(|&z| {
+                let item = PickItem::new(crate::theme::zoom_label(z));
+                if z == 1.0 { item.detail("Default · Ctrl+0") } else { item }
+            })
+            .collect(),
+        crate::theme::zoom_index(crate::theme::zoom()),
     );
     let ws_toggles = ui.row(
         card_ws_body,
@@ -575,7 +567,7 @@ pub(super) fn build_settings_view(
     );
     ui.text(
         card_sys_body,
-        Label::new("TERMINAL & SYSTEM GUARDRAILS", f.sans_semi, 12.0, p.body),
+        Label::new("TERMINAL & SYSTEM GUARDRAILS", f.sans_semi, TEXT_HEADER, p.body),
         Style::new(),
     );
     let sys_term_row = ui.row(
@@ -583,18 +575,9 @@ pub(super) fn build_settings_view(
         Style::new().w(Len::Fill(1.0)).gap(12.0).cross(Align::End),
     );
     let term_col = ui.column(sys_term_row, Style::new().w(Len::Px(220.0)).gap(4.0));
-    ui.text(term_col, Label::new("Terminal Launcher", f.sans_med, 11.0, p.muted), Style::new());
-    let set_terminal_choice = ui.choice(
-        term_col,
-        Choice::new(TerminalPreference::labels(), 0, f.sans, 12.0, p.ink),
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(30.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.bg)
-            .border(1.0, p.line),
-    );
+    ui.text(term_col, Label::new("Terminal Launcher", f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
+    let set_terminal_choice =
+        pickers.add(ui, term_col, PickItem::plain(TerminalPreference::labels()), 0, Len::Fill(1.0), "Terminal Launcher");
     let set_wezterm_path = make_set_field(
         ui,
         sys_term_row,
@@ -604,10 +587,10 @@ pub(super) fn build_settings_view(
     );
     let set_wezterm_badge = ui.text(
         sys_term_row,
-        Label::new("NOT FOUND", f.sans_semi, 10.5, p.amber),
+        Label::new("NOT FOUND", f.sans_semi, TEXT_HEADER, p.amber),
         Style::new()
-            .h(Len::Px(30.0))
-            .pad(10.0, 7.0, 10.0, 0.0)
+            .h(Len::Px(CONTROL_H))
+            .pad(10.0, 6.0, 10.0, 0.0)
             .radius(RADII.control)
             .fill(p.amber_bg),
     );
@@ -624,12 +607,12 @@ pub(super) fn build_settings_view(
     );
     let set_state_dir_label = ui.text(
         state_dir_row,
-        Label::new("State Directory: ~/.hearth", f.tab, 11.0, p.body).ellipsis(Ellipsis::Middle),
+        Label::new("State Directory: ~/.hearth", f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let btn_set_open_state_dir = ui.button(
         state_dir_row,
-        btn("Open ~/.hearth Folder", f.sans_med, 11.5, p.ink, p.surface_hover),
+        btn("Open ~/.hearth Folder", f.sans_med, TEXT_UI, p.ink, p.surface_hover),
         Style::new()
             .h(Len::Px(26.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -654,19 +637,19 @@ pub(super) fn build_settings_view(
     );
     ui.text(
         card_machine_body,
-        Label::new("THIS MACHINE", f.sans_semi, 12.0, p.body),
+        Label::new("THIS MACHINE", f.sans_semi, TEXT_HEADER, p.body),
         Style::new(),
     );
     for line in hearth_core::machine::card_lines(config) {
         ui.text(
             card_machine_body,
-            Label::new(&line, f.tab, 11.0, p.body).ellipsis(Ellipsis::Middle),
+            Label::new(&line, f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
             Style::new().w(Len::Fill(1.0)),
         );
     }
     ui.text(
         card_machine_body,
-        Label::new("Edit with `hearth env project add|rm` and `hearth env name`.", f.sans, 11.0, p.muted),
+        Label::new("Edit with `hearth env project add|rm` and `hearth env name`.", f.sans, TEXT_SECONDARY, p.muted),
         Style::new(),
     );
 
@@ -704,6 +687,7 @@ pub(super) fn build_settings_view(
         set_poll_choice,
         set_default_view_choice,
         set_max_sessions_choice,
+        set_ui_zoom,
         set_auto_quota,
         set_show_aux_default,
         set_terminal_choice,

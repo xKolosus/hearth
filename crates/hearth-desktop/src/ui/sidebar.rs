@@ -365,7 +365,7 @@ impl RelayUiState {
             );
             let prov = s.provider;
             if is_sub {
-                ui.text(top, Label::new("↳", f.sans, 10.5, p.muted), Style::new());
+                ui.text(top, Label::new("↳", f.sans, TEXT_SECONDARY, p.muted), Style::new());
             }
             ui.custom(
                 top,
@@ -378,7 +378,7 @@ impl RelayUiState {
                 let (prov_ink, prov_soft, _) = provider_colors(prov, p);
                 ui.text(
                     top,
-                    Label::new(prov.short_tag(), f.tab_bold, 8.0, prov_ink),
+                    Label::new(prov.short_tag(), f.tab_bold, TEXT_HEADER, prov_ink),
                     Style::new()
                         .pad(4.0, 1.0, 4.0, 1.0)
                         .radius(2.0)
@@ -388,7 +388,7 @@ impl RelayUiState {
             if is_sub {
                 ui.text(
                     top,
-                    Label::new("SUB", f.tab_bold, 8.0, p.muted),
+                    Label::new("SUB", f.tab_bold, TEXT_HEADER, p.muted),
                     Style::new()
                         .pad(3.5, 1.0, 3.5, 1.0)
                         .radius(RADII.badge)
@@ -420,7 +420,7 @@ impl RelayUiState {
                 Label::new(
                     &title,
                     if selected { f.sans_semi } else { f.sans_med },
-                    12.0,
+                    TEXT_UI,
                     if selected { p.ink } else { p.body },
                 )
                 .ellipsis(Ellipsis::End),
@@ -429,7 +429,7 @@ impl RelayUiState {
             if let Some(active_run) = run {
                 ui.text(
                     top,
-                    Label::new(active_run.badge(), f.tab_bold, 8.5, p.green),
+                    Label::new(active_run.badge(), f.tab_bold, TEXT_HEADER, p.green),
                     Style::new()
                         .pad(4.0, 1.0, 4.0, 1.0)
                         .radius(2.0)
@@ -442,7 +442,7 @@ impl RelayUiState {
             if s.pinned {
                 ui.text(
                     top,
-                    Label::new("PIN", f.tab_bold, 8.5, p.accent),
+                    Label::new("PIN", f.tab_bold, TEXT_HEADER, p.accent),
                     Style::new()
                         .pad(4.0, 1.0, 4.0, 1.0)
                         .radius(2.0)
@@ -451,7 +451,7 @@ impl RelayUiState {
             } else if s.lifecycle(now) == SessionLifecycle::Archived {
                 ui.text(
                     top,
-                    Label::new("ARCH", f.tab_med, 8.5, p.muted),
+                    Label::new("ARCH", f.tab_med, TEXT_HEADER, p.muted),
                     Style::new()
                         .pad(4.0, 1.0, 4.0, 1.0)
                         .radius(2.0)
@@ -477,10 +477,10 @@ impl RelayUiState {
             let meta_color = if live { p.body } else { p.muted };
             ui.text(
                 content,
-                Label::new(&meta_line, f.tab, 10.0, meta_color).ellipsis(Ellipsis::End),
+                Label::new(&meta_line, f.tab, TEXT_SECONDARY, meta_color).ellipsis(Ellipsis::End),
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(14.0))
+                    .h(Len::Px(16.0))
                     .pad(19.0, 0.0, 0.0, 0.0),
             );
 
@@ -519,14 +519,14 @@ impl RelayUiState {
                     Label::new(
                         "All Workspaces",
                         if all_selected { f.sans_semi } else { f.sans_med },
-                        11.5,
+                        TEXT_UI,
                         if all_selected { p.ink } else { p.body },
                     ),
                     Style::new().w(Len::Fill(1.0)),
                 );
                 ui.text(
                     all_row,
-                    Label::new(&sidebar_sessions.len().to_string(), f.tab, 10.5, p.muted)
+                    Label::new(&sidebar_sessions.len().to_string(), f.tab, TEXT_SECONDARY, p.muted)
                         .align(Align::End),
                     Style::new(),
                 );
@@ -535,7 +535,7 @@ impl RelayUiState {
                 if sidebar_sessions.is_empty() && !self.show_other_repos {
                     ui.text(
                         ids.sidebar_threads_list,
-                        Label::new("No matching sessions.", f.sans, 11.5, p.muted),
+                        Label::new("No matching sessions.", f.sans, TEXT_SECONDARY, p.muted),
                         Style::new().pad(10.0, 10.0, 10.0, 10.0),
                     );
                     set_list_scroll(ui, ids.sidebar_threads_list, prev_scroll);
@@ -593,7 +593,7 @@ impl RelayUiState {
                     );
                     let chevron_btn = ui.button(
                         hdr_row,
-                        ghost_btn(if expanded { "▾" } else { "▸" }, f.sans, 11.0, p.muted, p),
+                        ghost_btn(if expanded { "▾" } else { "▸" }, f.sans, TEXT_UI, p.muted, p),
                         Style::new().size(18.0, 22.0).radius(4.0),
                     );
                     ui.set_name(
@@ -625,7 +625,7 @@ impl RelayUiState {
                         Label::new(
                             repo_name,
                             if selected { f.sans_semi } else { f.sans_med },
-                            12.0,
+                            TEXT_UI,
                             if selected { p.ink } else { p.body },
                         )
                         .ellipsis(Ellipsis::End),
@@ -633,13 +633,13 @@ impl RelayUiState {
                     );
                     ui.text(
                         repo_select_btn,
-                        Label::new(&sessions.len().to_string(), f.tab, 10.5, p.muted)
+                        Label::new(&sessions.len().to_string(), f.tab, TEXT_SECONDARY, p.muted)
                             .align(Align::End),
                         Style::new(),
                     );
                     let plus_btn = ui.button(
                         hdr_row,
-                        ghost_btn("+", f.sans_med, 13.0, p.muted, p),
+                        ghost_btn("+", f.sans_med, TEXT_UI, p.muted, p),
                         Style::new().size(22.0, 22.0).radius(5.0),
                     );
                     ui.set_name(plus_btn, &format!("New session in {repo_name}"));
@@ -693,7 +693,7 @@ impl RelayUiState {
                 if self.show_other_repos && !other_order.is_empty() {
                     ui.text(
                         list_id,
-                        Label::new("SCRATCH / OTHER", f.sans_semi, 9.5, p.muted),
+                        Label::new("SCRATCH / OTHER", f.sans_semi, TEXT_HEADER, p.muted),
                         Style::new().pad(8.0, 8.0, 8.0, 2.0),
                     );
                     for repo_name in &other_order {
@@ -705,7 +705,7 @@ impl RelayUiState {
                 if filtered.is_empty() {
                     ui.text(
                         ids.sidebar_threads_list,
-                        Label::new("No matching sessions.", f.sans, 11.5, p.muted),
+                        Label::new("No matching sessions.", f.sans, TEXT_SECONDARY, p.muted),
                         Style::new().pad(10.0, 10.0, 10.0, 10.0),
                     );
                     set_list_scroll(ui, ids.sidebar_threads_list, prev_scroll);
@@ -742,7 +742,7 @@ impl RelayUiState {
                     }
                     ui.text(
                         ids.sidebar_threads_list,
-                        Label::new(label, f.sans_semi, 9.5, hdr_color),
+                        Label::new(label, f.sans_semi, TEXT_HEADER, hdr_color),
                         Style::new().pad(8.0, 6.0, 8.0, 2.0),
                     );
                     for s in items {

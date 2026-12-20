@@ -54,7 +54,7 @@ impl RelayUiState {
         if filtered_claims.is_empty() {
             ui.text(
                 ids.claims_list,
-                Label::new("No active area claims.", f.sans, 12.5, p.muted),
+                Label::new("No active area claims.", f.sans, TEXT_UI, p.muted),
                 Style::new().pad(8.0, 10.0, 8.0, 10.0),
             );
         } else {
@@ -79,23 +79,23 @@ impl RelayUiState {
                 );
                 ui.text(
                     row,
-                    Label::new(&c.id, f.tab, 11.5, p.muted).ellipsis(Ellipsis::End),
+                    Label::new(&c.id, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Px(96.0)),
                 );
                 ui.text(
                     row,
-                    Label::new(&c.repo, f.sans_semi, 12.5, p.ink).ellipsis(Ellipsis::End),
+                    Label::new(&c.repo, f.sans_semi, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Px(120.0)),
                 );
                 ui.text(
                     row,
-                    Label::new(&c.area, f.sans_med, 12.5, p.ink).ellipsis(Ellipsis::Middle),
+                    Label::new(&c.area, f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::Middle),
                     Style::new().w(Len::Fill(1.2)),
                 );
                 let prov_wrap = ui.row(row, Style::new().w(Len::Px(92.0)).cross(Align::Center));
                 ui.text(
                     prov_wrap,
-                    Label::new(c.provider.short(), f.sans_semi, 10.5, prov_ink),
+                    Label::new(c.provider.short(), f.sans_semi, TEXT_SECONDARY, prov_ink),
                     Style::new()
                         .pad(6.0, 2.0, 6.0, 2.0)
                         .radius(RADII.control)
@@ -103,18 +103,18 @@ impl RelayUiState {
                 );
                 ui.text(
                     row,
-                    Label::new(&c.purpose, f.sans, 12.0, p.body).ellipsis(Ellipsis::End),
+                    Label::new(&c.purpose, f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.4)),
                 );
                 ui.text(
                     row,
-                    Label::new(&format_ago(Some(c.created_at), now), f.tab, 11.5, p.muted)
+                    Label::new(&format_ago(Some(c.created_at), now), f.tab, TEXT_SECONDARY, p.muted)
                         .align(Align::End),
                     Style::new().w(Len::Px(72.0)),
                 );
                 let rel = ui.button(
                     row,
-                    btn("Release", f.sans_med, 11.5, p.red, p.surface_hover),
+                    btn("Release", f.sans_med, TEXT_UI, p.red, p.surface_hover),
                     Style::new()
                         .w(Len::Px(76.0))
                         .h(Len::Px(26.0))

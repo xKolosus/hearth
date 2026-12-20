@@ -176,6 +176,7 @@ impl RelayUiState {
     }
 
     pub fn switch_view(&mut self, ui: &mut Ui, ids: &mut Ids, view: ViewMode) {
+        self.pickers.close(ui);
         if self.artifact_preview.open {
             self.close_artifact_preview(ui, ids);
         }
@@ -225,7 +226,7 @@ impl RelayUiState {
         if self.view != ViewMode::Focus || self.lightbox_open {
             return;
         }
-        let w = ui.nodes[ids.insp_messages_list].rect.w;
+        let w = unzoom(ui.nodes[ids.insp_messages_list].rect.w);
         if w > 60.0 && (w - self.last_feed_w).abs() > 2.0 {
             let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
             self.refresh_inspector(ui, ids);

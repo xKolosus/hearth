@@ -194,7 +194,7 @@ fn render_tool_group_pill(
         (0.0, 28.0)
     } else {
         let child_n = 1 + details.len() + usize::from(earlier > 0);
-        let h = 14.0 + 16.0 + details.len() as f32 * 15.0 + if earlier > 0 { 14.0 } else { 0.0 } + 3.0 * child_n.saturating_sub(1) as f32;
+        let h = 14.0 + 16.0 + details.len() as f32 * 16.0 + if earlier > 0 { 16.0 } else { 0.0 } + 3.0 * child_n.saturating_sub(1) as f32;
         (7.0, h)
     };
     let card = ui.column(
@@ -204,13 +204,13 @@ fn render_tool_group_pill(
     let header_h = if details.is_empty() { 28.0 } else { 16.0 };
     let header = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(header_h)).gap(8.0).cross(Align::Center));
     ui.column(header, Style::new().size(5.0, 5.0).radius(2.5).fill(p.amber.alpha(180)));
-    ui.text(header, Label::new(&summary, f.tab, 11.0, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-    ui.text(header, Label::new(&format_ago(latest_ts, now), f.tab, 10.0, p.muted.alpha(185)).align(Align::End), Style::new());
+    ui.text(header, Label::new(&summary, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    ui.text(header, Label::new(&format_ago(latest_ts, now), f.tab, TEXT_SECONDARY, p.muted.alpha(185)).align(Align::End), Style::new());
     for line in &details {
-        ui.text(card, Label::new(line, f.tab, 10.5, p.body.alpha(190)).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(15.0)).pad(13.0, 0.0, 0.0, 0.0));
+        ui.text(card, Label::new(line, f.tab, TEXT_SECONDARY, p.body.alpha(190)).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).pad(13.0, 0.0, 0.0, 0.0));
     }
     if earlier > 0 {
-        ui.text(card, Label::new(&format!("+{earlier} earlier actions"), f.tab, 10.0, p.muted.alpha(165)), Style::new().w(Len::Fill(1.0)).h(Len::Px(14.0)).pad(13.0, 0.0, 0.0, 0.0));
+        ui.text(card, Label::new(&format!("+{earlier} earlier actions"), f.tab, TEXT_SECONDARY, p.muted.alpha(165)), Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).pad(13.0, 0.0, 0.0, 0.0));
     }
     card
 }
@@ -237,16 +237,16 @@ fn render_single_message(
             // lines never exceed the computed paragraph height and overflow the Thinking card border.
             let para_w = (feed_inner_w - 38.0).max(160.0);
             let thought = truncate_clean(item.text, 480);
-            let para = Paragraph::new(&thought, f.sans, 11.5, p.muted).leading(1.42);
-            let ph = (para.height_at(para_w).ceil() + 4.0).max(18.0);
+            let para = Paragraph::new(&thought, f.sans, TEXT_SECONDARY, p.muted).leading(leading(f.sans, LINE_PROSE));
+            let ph = (para_height(&para, para_w).ceil() + 4.0).max(18.0);
             let card = ui.column(
                 parent,
                 Style::new().w(Len::Fill(1.0)).pad(12.0, 9.0, 12.0, 9.0).gap(5.0).radius(RADII.control).fill(p.surface.alpha(145)).border(1.0, p.line.alpha(160)),
             );
-            let head = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).gap(6.0).cross(Align::Center));
+            let head = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(18.0)).gap(6.0).cross(Align::Center));
             ui.column(head, Style::new().size(5.0, 5.0).radius(2.5).fill(Color::hex(0x9B8AFB)));
-            ui.text(head, Label::new("Thinking", f.sans_semi, 10.5, p.muted), Style::new().w(Len::Fill(1.0)));
-            ui.text(head, Label::new(&format_ago(item.timestamp, now), f.tab, 10.0, p.muted.alpha(180)).align(Align::End), Style::new());
+            ui.text(head, Label::new("Thinking", f.sans_semi, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
+            ui.text(head, Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted.alpha(180)).align(Align::End), Style::new());
             ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
             ids.set_context_target(
                 card,
@@ -293,27 +293,27 @@ fn render_single_message(
                 bubble,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(18.0))
+                    .h(Len::Px(20.0))
                     .cross(Align::Center)
                     .gap(6.0),
             );
             ui.text(
                 mhead,
-                Label::new("You", f.sans_semi, 11.5, p.ink),
+                Label::new("You", f.sans_semi, TEXT_UI, p.ink),
                 Style::new().w(Len::Fill(1.0)),
             );
             let b_copy = ui.button(
                 mhead,
-                ghost_btn("Copy", f.sans_med, 10.0, p.muted, p),
+                ghost_btn("Copy", f.sans_med, TEXT_SECONDARY, p.muted, p),
                 Style::new()
-                    .h(Len::Px(18.0))
+                    .h(Len::Px(20.0))
                     .pad(6.0, 0.0, 6.0, 0.0)
                     .radius(RADII.badge),
             );
             ids.message_copy_buttons.push((b_copy, item.text.to_string()));
             ui.text(
                 mhead,
-                Label::new(&format_ago(item.timestamp, now), f.tab, 10.5, p.muted).align(Align::End),
+                Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
                 Style::new(),
             );
             let (blocks_h, blocks_n) =
@@ -360,7 +360,7 @@ fn render_single_message(
                 block,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(20.0))
+                    .h(Len::Px(22.0))
                     .cross(Align::Center)
                     .gap(8.0),
             );
@@ -373,21 +373,21 @@ fn render_single_message(
             );
             ui.text(
                 mhead,
-                Label::new(model_short, f.sans_semi, 12.5, p.ink),
+                Label::new(model_short, f.sans_semi, TEXT_UI, p.ink),
                 Style::new().w(Len::Fill(1.0)),
             );
             let b_copy = ui.button(
                 mhead,
-                ghost_btn("Copy", f.sans_med, 10.0, p.muted, p),
+                ghost_btn("Copy", f.sans_med, TEXT_SECONDARY, p.muted, p),
                 Style::new()
-                    .h(Len::Px(18.0))
+                    .h(Len::Px(20.0))
                     .pad(6.0, 0.0, 6.0, 0.0)
                     .radius(RADII.badge),
             );
             ids.message_copy_buttons.push((b_copy, item.text.to_string()));
             ui.text(
                 mhead,
-                Label::new(&format_ago(item.timestamp, now), f.tab, 10.5, p.muted).align(Align::End),
+                Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
                 Style::new(),
             );
             let (blocks_h, blocks_n) =
@@ -446,7 +446,7 @@ fn render_rich_blocks(
                 let hh = 24.0f32;
                 ui.text(
                     parent,
-                    Label::new(h, f.sans_semi, 14.0, p.ink).ellipsis(Ellipsis::End),
+                    Label::new(h, f.sans_semi, TEXT_TITLE, p.ink).ellipsis(Ellipsis::End),
                     Style::new()
                         .w(Len::Fill(1.0))
                         .h(Len::Px(hh))
@@ -456,8 +456,8 @@ fn render_rich_blocks(
                 count += 1;
             }
             ContentBlock::Paragraph(t) => {
-                let para = Paragraph::new(t, f.sans, 13.5, body_ink).leading(1.52);
-                let ph = (para.height_at(para_w).ceil() + 4.0).max(20.0);
+                let para = Paragraph::new(t, f.sans, TEXT_PROSE, body_ink).leading(leading(f.sans, LINE_PROSE));
+                let ph = (para_height(&para, para_w).ceil() + 4.0).max(20.0);
                 ui.paragraph(
                     parent,
                     para,
@@ -468,8 +468,8 @@ fn render_rich_blocks(
             }
             ContentBlock::Code { lang, code } => {
                 let code_w = (para_w - 38.0).max(120.0);
-                let code_para = Paragraph::new(code, f.tab, 12.0, p.ink).leading(1.45);
-                let code_h = (code_para.height_at(code_w).ceil() + 4.0).max(18.0);
+                let code_para = Paragraph::new(code, f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
+                let code_h = (para_height(&code_para, code_w).ceil() + 4.0).max(18.0);
                 let lang_h = if lang.is_empty() { 0.0 } else { 15.0 + 4.0 };
                 let card_h = 20.0 + lang_h + code_h + 4.0;
                 let card = ui.column(
@@ -486,7 +486,7 @@ fn render_rich_blocks(
                 if !lang.is_empty() {
                     ui.text(
                         card,
-                        Label::new(&lang.to_ascii_uppercase(), f.tab_med, 9.5, p.muted),
+                        Label::new(&lang.to_ascii_uppercase(), f.tab_med, TEXT_HEADER, p.muted),
                         Style::new().w(Len::Fill(1.0)).h(Len::Px(15.0)),
                     );
                 }
@@ -533,7 +533,7 @@ fn render_message_links_and_images(
                     ghost_btn(
                         &format!("↗ {}", truncate_clean(&link.label, 28)),
                         f.tab_med,
-                        10.5,
+                        TEXT_SECONDARY,
                         p.google,
                         p,
                     ),
@@ -600,7 +600,7 @@ fn render_message_links_and_images(
                                 );
                             }
                             Some(None) => {
-                                let run = text::shape(fonts_copy.sans, 10.0, "No preview");
+                                let run = text::shape(fonts_copy.sans, TEXT_HEADER, "No preview");
                                 c.draw_text(
                                     &run,
                                     r.x + (r.w - run.width) / 2.0,
@@ -609,7 +609,7 @@ fn render_message_links_and_images(
                                 );
                             }
                             None => {
-                                let run = text::shape(fonts_copy.sans, 10.0, "Loading…");
+                                let run = text::shape(fonts_copy.sans, TEXT_HEADER, "Loading…");
                                 c.draw_text(
                                     &run,
                                     r.x + (r.w - run.width) / 2.0,
@@ -627,7 +627,7 @@ fn render_message_links_and_images(
                     .push((tile, related.clone(), idx));
                 ui.text(
                     tile,
-                    Label::new(&truncate_clean(&fname, 20), f.tab, 10.0, p.muted),
+                    Label::new(&truncate_clean(&fname, 20), f.tab, TEXT_SECONDARY, p.muted),
                     Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)),
                 );
             }

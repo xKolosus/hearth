@@ -118,15 +118,53 @@ Additional layout discipline:
 
 ---
 
-## 4. Typography & Tabular Numerals
+## 4. Typography, Type Scale & Zoom
 
-Hearth bundles two Figtree cuts in `crates/hearth-desktop/src/theme.rs`, falling back to `Segoe UI` on Windows if registration fails:
+Hearth bundles two Figtree cuts in `crates/hearth-desktop/src/theme.rs`, falling back to `Segoe UI` on Windows if registration fails. Every text size is a named token in `theme.rs`; no builder writes a literal size, and nothing is drawn below **11px** at 100% zoom (`TEXT_MIN`, checked by `ui/tests_type_scale.rs` over every view).
 
-| Role | Font Family | Weights | Size | Rules |
-|---|---|---|---|---|
-| **UI Copy & Prose** | `Figtree` | Regular, Medium, SemiBold | `12px–14px` | Navigation, repo names, conversation messages, composer input, tooltips |
-| **Section Headers** | `Figtree` | SemiBold | `10.5px–12px` | **UPPERCASE**, tracked letter-spacing (`+0.08em`–`+0.12em`), `muted` (`#787E8F`) or semantic accent ink |
-| **Numeric Telemetry** | `FigtreeTab` | Regular, Medium, Bold | `11px–20px` | **Mandatory** for timers, turn durations, token counts, costs, percentages, and table numbers so live ticks never jitter horizontally |
+| Token | Size | Line height | Used for |
+|---|---|---|---|
+| `TEXT_PROSE` | `15px` | `1.4` (`LINE_PROSE`) | Transcript prose, the composer input, Markdown body in the artifact preview |
+| `TEXT_TITLE` | `15px` SemiBold | single line | View and card titles, Markdown headings (weight, not size, sets them above prose) |
+| `TEXT_DISPLAY` | `18px` SemiBold | single line | A document's first-level heading in the artifact preview — the only text above 15px |
+| `TEXT_UI` | `13px` | `1.25–1.3` (`LINE_UI`) | Sidebar rows, buttons, pickers, tabs, menu items, row titles |
+| `TEXT_SECONDARY` | `12px` | `1.25–1.3` | Metadata, timestamps, Inspector values, badges, chart labels, code and diffs |
+| `TEXT_HEADER` | `11px` | single line | Section headers: **UPPERCASE**, SemiBold, `muted` or a semantic accent; the floor for everything else |
+
+- **Numeric telemetry** (timers, turn durations, token counts, costs, percentages, table numbers) keeps **`FigtreeTab`** at whichever token the row uses, so live ticks never jitter horizontally.
+- Wrapped text sets its line height with `theme::leading(font, LINE_PROSE | LINE_UI)`, which turns a target line height into Hyperpane's `Paragraph::leading` (a multiple of the font's own line height).
+- Section headers are not letter-spaced yet: Hyperpane's `Label` has no tracking. Uppercase + SemiBold carries them until it does.
+
+### Interface Zoom
+
+- `Ctrl+=` (or `Ctrl++`) zooms in, `Ctrl+-` out, `Ctrl+0` back to 100%; Settings → Workspace has the same control as a picker.
+- Steps of **10%**, from **80%** to **150%** (`ZOOM_MIN`, `ZOOM_MAX`, `ZOOM_STEP`, `ZOOM_LEVELS`), always on whole percents.
+- One factor scales text, spacing, radii and control heights together: text through Hyperpane's text scale (system text size × zoom), geometry through `zoom::ZoomPass`, which rescales fixed sizes, paddings, gaps, radii and virtual-list rows once per node after every callback. At 100% the pass returns immediately. Hairlines (1px borders) stay 1px.
+- Builders keep writing 100% values. A builder that turns a measured on-screen width into a fixed size divides it back with `theme::unzoom`, and a fixed-height paragraph takes its height from `theme::para_height`.
+- The level is saved as `ui_zoom` in `config.json` through `save_config_guarded`, which refuses to write over a broken file; the status line says "Zoom 110%" for about two seconds (and that it was not saved, when the file is broken).
+- The tray popup is a separate Win32 process with its own metrics: it follows the Windows DPI and text size, not the desktop zoom.
+- Not yet scaled: text and offsets drawn directly on chart canvases use the text scale for glyphs but fixed offsets.
+
+### Spacing & Heights
+
+The type grew; the layout did not get roomier. Density matches dense desktop tools (VS Code, Linear, Slack).
+
+| Token / rule | Value | Used for |
+|---|---|---|
+| `ROW_H`, `MENU_ROW_H` | `30px` | Picker and context-menu rows; list rows stay at about 28–30px |
+| `CONTROL_H` | `28px` | Buttons, fields and picker triggers in forms and Settings |
+| `CONTROL_H_SM` | `24px` | Inline controls: the composer's model/effort/plan row, chips with a 13px label |
+| Card padding | `12px` | Cards and Inspector sections; `16px` only on the composer and modals |
+| Section gaps | unchanged | Grown only where the bigger type made a row cramped |
+| Dense views | as before | Team list, Anvil queue, tables and Inspector fields keep their row pitch; only single-line rows whose text no longer fit grew by 2px |
+
+### Pickers
+
+Every dropdown — the composer's model and effort, every Settings select, the claim provider — is the one shared picker in `pickers.rs`:
+- **Trigger**: a `CONTROL_H` (or `CONTROL_H_SM`) button, `RADII.control`, `surface` fill, `1px` `line` border, `surface_hover` on hover, label and chevron.
+- **List**: a popover in the Calm Charcoal context-menu style (`POPOVER_BG`, `POPOVER_BORDER`, `RADII.card`, shadow, 5px inset), at least as wide as its trigger. Rows are `MENU_ROW_H` (44px with a one-line description), `RADII.badge` hover, an ember check on the current value; optional uppercase section headers when the list has more than one section.
+- **Keys**: Up/Down move, Home/End jump, Enter picks, Esc closes, typing jumps to the first match (1s window); Down, Up or F4 on a focused trigger opens it. The list closes on an outside click, a view switch and `Ctrl+K`.
+- **Model names**: display names, never ids ("Claude Opus 5.5", "Gemini 4 Neon (High)"); aliases fold into one row per family; the id is still what is sent. A model the session runs that is not in the list is added and selected.
 
 ---
 
@@ -181,6 +219,7 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 | Toggle Diff panel | `d` (plain key when no field has keyboard focus) | — |
 | Send prompt from composer | `Ctrl+Enter` | `i` to compose, `Enter` to send |
 | Refresh sessions & live quota | `F5` | `r` (or `/usage`) |
+| Zoom in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | — |
 | Stop active run / New worktree | `Ctrl+Shift+X` / `Ctrl+Shift+N` | — |
 | Navigate sessions / repos | Click / Arrow keys | `j` / `k` (`↑`/`↓`) sessions · `[` / `]` (`←`/`→`) repos |
 

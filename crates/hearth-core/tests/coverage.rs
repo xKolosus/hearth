@@ -939,6 +939,13 @@ fn engine_snapshot_aggregates_providers_repos_claims_lock_quota_gallery_and_stat
         ),
     )
     .unwrap();
+    // The reply was written when it was stamped: a turn ends when its last step is written (the file's mtime).
+    fs::File::options()
+        .write(true)
+        .open(agy_logs.join("transcript.jsonl"))
+        .unwrap()
+        .set_modified((now - Duration::seconds(5)).into())
+        .unwrap();
 
     // Claude active session in parrots (fresh tool_use)
     let claude_proj = root.join("claude").join("D--code-parrots");

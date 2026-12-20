@@ -3,6 +3,7 @@
 //! sidebar's change check sees them the way it sees the RUN badge; [`PrWatch`](crate::pr_watch::PrWatch) fills
 //! them in.
 
+use crate::theme::{TEXT_SECONDARY, TEXT_HEADER};
 use crate::theme::{fonts, Palette};
 use hearth_core::git::{BranchPr, ChecksState, PrState};
 use hearth_core::SessionRecord;
@@ -120,7 +121,7 @@ pub fn build_header(ui: &mut Ui, parent: Id, p: &Palette) -> PrHeader {
         Style::new().pad(7.0, 2.0, 7.0, 2.0).gap(5.0).radius(2.0).cross(Align::Center).fill(p.idle_bg),
     );
     let dot = ui.column(pill, Style::new().size(6.0, 6.0).radius(3.0).fill(p.muted));
-    let text = ui.text(pill, Label::new("", f.tab_med, 10.5, p.muted), Style::new());
+    let text = ui.text(pill, Label::new("", f.tab_med, TEXT_SECONDARY, p.muted), Style::new());
     ui.set_visible(pill, false);
     PrHeader { pill, dot, text }
 }
@@ -155,7 +156,7 @@ pub fn add_chip(ui: &mut Ui, parent: Id, badge: &PrBadge, p: &Palette) -> Id {
     if let Some(dot) = checks_color(badge.checks, p) {
         ui.column(chip, Style::new().size(5.0, 5.0).radius(2.5).fill(dot));
     }
-    ui.text(chip, Label::new(&badge.chip_text(), f.tab_bold, 8.5, ink), Style::new());
+    ui.text(chip, Label::new(&badge.chip_text(), f.tab_bold, TEXT_HEADER, ink), Style::new());
     ui.set_name(chip, &badge.describe());
     chip
 }

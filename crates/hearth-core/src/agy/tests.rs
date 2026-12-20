@@ -182,3 +182,60 @@ fn overlays_conversation_summaries_titles_agent_name_and_parent_id() {
     assert_eq!(cached.iter().find(|s| s.id == "conv-main-001").unwrap().title, "Refactor World Generator");
     assert_eq!(cached.iter().find(|s| s.id == "conv-sub-002").unwrap().title, "Core Multi-Provider Engineer");
 }
+
+/// Writes a one-conversation brain and parses it fresh (no cache hit from another test).
+fn parse_turn_fixture(name: &str, lines: &[&str], written: Option<std::time::SystemTime>) -> crate::model::SessionRecord {
+    let dir = std::env::temp_dir().join(format!("hearth_agy_turn_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let conv = dir.join(name);
+    let logs = conv.join(".system_generated").join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let transcript = logs.join("transcript.jsonl");
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+    if let Some(t) = written {
+        std::fs::File::options().write(true).open(&transcript).unwrap().set_modified(t).unwrap();
+    }
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-12T12:00:00Z").unwrap().with_timezone(&Utc);
+    let rec = parse_agy_transcript(name, &conv, &transcript, &[], now).expect("parsed");
+    let _ = std::fs::remove_dir_all(&dir);
+    rec
+}
+
+#[test]
+fn a_turn_runs_until_its_last_step_not_its_first_reply() {
+    // Claude on agy says a line first, then works: the turn took 45 s, not the 2 s to its first words.
+    let rec = parse_turn_fixture(
+        "turn45",
+        &[
+            r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:00:00Z","content":"<USER_REQUEST>\nFix the build\n</USER_REQUEST>"}"#,
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:02Z","model":"claude-opus-5-5-high","content":"Looking at the build first."}"#,
+            r#"{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:10Z","model":"claude-opus-5-5-high","tool_calls":[{"name":"run_command","args":{"command":"cargo build"}}]}"#,
+            r#"{"step_index":3,"type":"RUN_COMMAND","status":"DONE","created_at":"2026-12-12T10:00:20Z","content":"ok"}"#,
+            r#"{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:45Z","model":"claude-opus-5-5-high","content":"Fixed."}"#,
+        ],
+        None,
+    );
+    assert_eq!(rec.model, "Claude Opus 5.5");
+    assert_eq!(rec.last_turn_secs, Some(45.0));
+    assert_eq!(rec.active_secs, 45.0);
+    assert_eq!(rec.turn_count, 1);
+}
+
+#[test]
+fn turns_add_up_and_the_last_ends_when_its_reply_was_written() {
+    // The reply line is stamped when the step began (10:05:02) but written when it was done (10:05:40).
+    let written = chrono::DateTime::parse_from_rfc3339("2026-12-12T10:05:40Z").unwrap();
+    let rec = parse_turn_fixture(
+        "turns",
+        &[
+            r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:00:00Z","content":"<USER_REQUEST>\nOne\n</USER_REQUEST>"}"#,
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:30Z","model":"claude-opus-5-5-high","content":"Done one."}"#,
+            r#"{"step_index":2,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:05:00Z","content":"<USER_REQUEST>\nTwo\n</USER_REQUEST>"}"#,
+            r#"{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:05:02Z","model":"claude-opus-5-5-high","content":"Done two."}"#,
+        ],
+        Some(std::time::SystemTime::from(written)),
+    );
+    assert_eq!(rec.turn_count, 2);
+    assert_eq!(rec.last_turn_secs, Some(40.0));
+    assert_eq!(rec.active_secs, 70.0, "30 s, then 40 s; the 4.5 minutes between turns are not active");
+}

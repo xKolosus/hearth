@@ -35,6 +35,128 @@ pub const RADII: Radii = Radii {
     badge: 6.0,
 };
 
+// ── Type scale (logical px at 100% zoom; the UI zoom scales them with everything else) ──────────────────────
+
+/// Transcript prose and the composer input.
+pub const TEXT_PROSE: f32 = 15.0;
+/// A document's first-level heading in the artifact preview (the only text above the prose size).
+pub const TEXT_DISPLAY: f32 = 18.0;
+/// View and card titles, markdown headings (semibold, so they read above prose of the same size).
+pub const TEXT_TITLE: f32 = TEXT_PROSE;
+/// UI text: sidebar rows, buttons, pickers, tabs, menu items, card titles.
+pub const TEXT_UI: f32 = 13.0;
+/// Secondary text: metadata, timestamps, Inspector values, badges, chart labels.
+pub const TEXT_SECONDARY: f32 = 12.0;
+/// Section headers (UPPERCASE, tracked) and the smallest text anywhere.
+pub const TEXT_HEADER: f32 = 11.0;
+/// Nothing is drawn smaller than this at 100% zoom.
+pub const TEXT_MIN: f32 = TEXT_HEADER;
+/// Every size of the scale, largest first.
+pub const TEXT_SCALE: [f32; 4] = [TEXT_PROSE, TEXT_UI, TEXT_SECONDARY, TEXT_HEADER];
+
+/// Line height of prose (transcript, previews), as a multiple of the text size.
+pub const LINE_PROSE: f32 = 1.4;
+/// Line height of single-line UI rows and dense wrapped UI copy, as a multiple of the text size.
+pub const LINE_UI: f32 = 1.28;
+
+/// [`hyperpane::widgets::Paragraph::leading`] (a multiple of the font's own line height) giving a line height of
+/// `line` times the text size.
+pub fn leading(font: Font, line: f32) -> f32 {
+    let size = 100.0;
+    let own = font.line_height(size) / (size * hyperpane::text::text_scale());
+    if own > 0.0 {
+        line / own
+    } else {
+        1.0
+    }
+}
+
+// ── Heights (logical px at 100% zoom, on the 4 px grid where the text allows) ───────────────────────────────
+
+/// Buttons, inputs, pickers and segmented tracks: room for 13 px text.
+pub const CONTROL_H: f32 = 28.0;
+/// Compact controls inside dense rows and the composer's toolbar.
+pub const CONTROL_H_SM: f32 = 24.0;
+/// Sidebar and list rows.
+pub const ROW_H: f32 = 30.0;
+/// Menu and picker rows.
+pub const MENU_ROW_H: f32 = 30.0;
+
+// ── Popovers (context menus and pickers share them) ──────────────────────────────────────────────────────────
+
+/// Fill of context menus and picker lists.
+pub const POPOVER_BG: Color = Color::hex(0x1B1C21);
+/// Their 1 px edge: a touch stronger than `line` so the floating surface reads against the canvas.
+pub const POPOVER_BORDER: Color = Color::hex(0x323741);
+
+// ── UI zoom ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// Smallest, largest and step of the UI zoom (Ctrl+- / Ctrl+= / Ctrl+0).
+pub const ZOOM_MIN: f32 = 0.8;
+pub const ZOOM_MAX: f32 = 1.5;
+pub const ZOOM_STEP: f32 = 0.1;
+
+thread_local! {
+    static ZOOM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// The UI zoom in force on this thread (1.0 = 100%).
+pub fn zoom() -> f32 {
+    ZOOM.with(|z| z.get())
+}
+
+/// Sets the zoom the next layout pass applies (see `zoom.rs`).
+pub fn set_zoom(z: f32) {
+    ZOOM.with(|c| c.set(clamp_zoom(z)));
+}
+
+/// `z` kept in range and snapped to whole percent, so steps never drift (1.1 + 0.1 is 1.2, not 1.2000001).
+pub fn clamp_zoom(z: f32) -> f32 {
+    if !z.is_finite() {
+        return 1.0;
+    }
+    (z.clamp(ZOOM_MIN, ZOOM_MAX) * 100.0).round() / 100.0
+}
+
+/// The zoom levels the Settings row offers: the same 10% grid the keys step on.
+pub const ZOOM_LEVELS: [f32; 8] = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5];
+
+/// The Settings row's index for zoom `z` (the nearest level).
+pub fn zoom_index(z: f32) -> usize {
+    let z = clamp_zoom(z);
+    ZOOM_LEVELS
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - z).abs().total_cmp(&(b.1 - z).abs()))
+        .map_or(2, |(i, _)| i)
+}
+
+/// One zoom step in (`+1`) or out (`-1`) from `z`, on the 10% grid; `0` resets to 100%.
+pub fn zoom_step(z: f32, dir: i32) -> f32 {
+    if dir == 0 {
+        return 1.0;
+    }
+    let steps = ((clamp_zoom(z) - 1.0) / ZOOM_STEP).round() as i32 + dir.signum();
+    clamp_zoom(1.0 + steps as f32 * ZOOM_STEP)
+}
+
+/// "110%".
+pub fn zoom_label(z: f32) -> String {
+    format!("{}%", (clamp_zoom(z) * 100.0).round() as i32)
+}
+
+/// A paragraph's height at `base_w` (100% units), in 100% units: what a builder gives a fixed-height paragraph so
+/// the zoom pass scales it once.
+pub fn para_height(p: &hyperpane::widgets::Paragraph, base_w: f32) -> f32 {
+    p.height_at(base_w * zoom()) / zoom()
+}
+
+/// A width measured on screen (zoomed px) turned back into the 100% units the builders use, so the zoom pass
+/// does not scale it twice.
+pub fn unzoom(px: f32) -> f32 {
+    px / zoom()
+}
+
 #[derive(Clone, Copy)]
 pub struct Fonts {
     pub sans: Font,
@@ -237,7 +359,7 @@ pub fn ghost_btn(text: &str, font: Font, size: f32, ink: Color, p: &Palette) -> 
 
 pub fn caption_btn(icon: Icon, font: Font, p: &Palette) -> Button {
     Button {
-        label: Label::new("", font, 12.0, p.body),
+        label: Label::new("", font, TEXT_SECONDARY, p.body),
         icon: Some(icon),
         hover_fill: p.surface_hover,
         press_fill: p.selection,
@@ -267,5 +389,52 @@ pub fn status_colors(status: &SessionStatus, p: &Palette) -> (Color, Color) {
         SessionStatus::Waiting => (p.ember_bright, p.ember_soft),
         SessionStatus::Idle => (p.muted, p.idle_bg),
         SessionStatus::Error(_) => (p.red, p.red_bg),
+    }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::*;
+
+    #[test]
+    fn the_zoom_steps_by_ten_percent_and_stays_between_80_and_150() {
+        assert_eq!(zoom_step(1.0, 1), 1.1);
+        assert_eq!(zoom_step(1.1, 1), 1.2);
+        assert_eq!(zoom_step(1.0, -1), 0.9);
+        assert_eq!(zoom_step(0.8, -1), 0.8, "never below 80%");
+        assert_eq!(zoom_step(1.5, 1), 1.5, "never above 150%");
+        assert_eq!(zoom_step(1.37, 0), 1.0, "Ctrl+0 resets");
+        // Ten presses each way land on the ends, and back again on the same grid.
+        let mut z = 1.0;
+        for _ in 0..10 {
+            z = zoom_step(z, 1);
+        }
+        assert_eq!(z, ZOOM_MAX);
+        for _ in 0..20 {
+            z = zoom_step(z, -1);
+        }
+        assert_eq!(z, ZOOM_MIN);
+        assert_eq!(clamp_zoom(3.0), 1.5);
+        assert_eq!(clamp_zoom(0.1), 0.8);
+        assert_eq!(clamp_zoom(f32::NAN), 1.0, "a hand-edited config.json cannot break the window");
+    }
+
+    #[test]
+    fn the_zoom_reads_as_a_whole_percent_and_maps_to_the_settings_row() {
+        assert_eq!(zoom_label(1.0), "100%");
+        assert_eq!(zoom_label(1.1), "110%");
+        assert_eq!(zoom_label(0.8), "80%");
+        assert_eq!(zoom_index(1.0), 2);
+        assert_eq!(zoom_index(1.5), ZOOM_LEVELS.len() - 1);
+        assert_eq!(zoom_index(1.14), 3, "the nearest level");
+        assert!(ZOOM_LEVELS.iter().all(|&z| zoom_step(z, 0) == 1.0 && clamp_zoom(z) == z));
+    }
+
+    #[test]
+    fn unzoom_turns_screen_pixels_back_into_100_percent_units() {
+        set_zoom(1.2);
+        assert!((unzoom(120.0) - 100.0).abs() < 1e-4);
+        set_zoom(1.0);
+        assert_eq!(unzoom(120.0), 120.0);
     }
 }

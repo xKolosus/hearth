@@ -72,14 +72,14 @@ fn section_head(
         Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_chevron(c, r, open.get() & bit != 0, ink)),
         Style::new().size(13.0, 13.0),
     );
-    ui.text(header, Label::new(kind.title(), f.sans_semi, 10.5, p.muted), Style::new());
+    ui.text(header, Label::new(kind.title(), f.sans_semi, TEXT_SECONDARY, p.muted), Style::new());
     SectionHead { card, header, chevron }
 }
 
 fn section_summary(ui: &mut Ui, head: &SectionHead, p: &Palette, f: &crate::theme::Fonts, kind: AuxSection, after: Option<Id>) -> (Id, AuxSectionIds) {
     let summary = ui.text(
         head.header,
-        Label::new("", f.sans, 11.5, p.muted.alpha(190)).align(Align::End).ellipsis(Ellipsis::End),
+        Label::new("", f.sans, TEXT_SECONDARY, p.muted.alpha(190)).align(Align::End).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
     (summary, AuxSectionIds { kind, card: head.card, header: head.header, chevron: head.chevron, summary, after })
@@ -153,7 +153,7 @@ pub(super) fn build_aux_pane(
     );
     let btn_aux_view_gallery = ui.button(
         aux_card_art,
-        ghost_btn("View all in Gallery", f.sans_med, 11.5, p.body, &p),
+        ghost_btn("View all in Gallery", f.sans_med, TEXT_UI, p.body, &p),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(28.0))
@@ -168,7 +168,7 @@ pub(super) fn build_aux_pane(
     let aux_card_tel = tel_head.card;
     let aux_lifecycle_badge = ui.text(
         tel_head.header,
-        Label::new("STALE", f.sans_semi, 9.5, p.amber),
+        Label::new("STALE", f.sans_semi, TEXT_HEADER, p.amber),
         Style::new()
             .pad(6.0, 2.0, 6.0, 2.0)
             .radius(RADII.badge)
@@ -177,7 +177,7 @@ pub(super) fn build_aux_pane(
     ui.set_visible(aux_lifecycle_badge, false);
     let aux_status_badge = ui.text(
         tel_head.header,
-        Label::new("", f.sans_med, 10.0, p.body),
+        Label::new("", f.sans_med, TEXT_SECONDARY, p.body),
         Style::new()
             .pad(7.0, 2.0, 7.0, 2.0)
             .radius(RADII.badge)
@@ -187,8 +187,8 @@ pub(super) fn build_aux_pane(
     sections.push(section_summary(ui, &tel_head, &p, &f, AuxSection::Session, None).1);
     let make_kv = |ui: &mut Ui, parent: Id, k: &str, v: &str| {
         let col = ui.column(parent, Style::new().w(Len::Fill(1.0)).gap(2.0));
-        ui.text(col, Label::new(k, f.sans, 10.5, p.muted), Style::new());
-        ui.text(col, Label::new(v, f.tab_med, 12.5, p.ink), Style::new())
+        ui.text(col, Label::new(k, f.sans, TEXT_SECONDARY, p.muted), Style::new());
+        ui.text(col, Label::new(v, f.tab_med, TEXT_SECONDARY, p.ink), Style::new())
     };
     let tel_r1 = ui.row(aux_card_tel, Style::new().w(Len::Fill(1.0)).gap(8.0));
     let aux_turn_val = make_kv(ui, tel_r1, "Last turn", "-");
@@ -206,12 +206,12 @@ pub(super) fn build_aux_pane(
     );
     let aux_id_val = ui.text(
         aux_id_row,
-        Label::new("id: -", f.tab, 10.5, p.muted).ellipsis(Ellipsis::Middle),
+        Label::new("id: -", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let btn_copy_session_id = ui.button(
         aux_id_row,
-        ghost_btn("Copy ID", f.tab_med, 10.0, p.body, &p),
+        ghost_btn("Copy ID", f.tab_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(22.0))
             .pad(8.0, 0.0, 8.0, 0.0)
@@ -220,7 +220,7 @@ pub(super) fn build_aux_pane(
     );
     let btn_copy_markdown = ui.button(
         aux_id_row,
-        ghost_btn("Copy MD", f.tab_med, 10.0, p.body, &p),
+        ghost_btn("Copy MD", f.tab_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(22.0))
             .pad(8.0, 0.0, 8.0, 0.0)
@@ -237,7 +237,7 @@ pub(super) fn build_aux_pane(
     );
     let btn_pin_session = ui.button(
         aux_life_row,
-        ghost_btn("Pin", f.tab_med, 10.5, p.body, &p),
+        ghost_btn("Pin", f.tab_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(26.0))
@@ -246,7 +246,7 @@ pub(super) fn build_aux_pane(
     );
     let btn_archive_session = ui.button(
         aux_life_row,
-        ghost_btn("Archive", f.tab_med, 10.5, p.muted, &p),
+        ghost_btn("Archive", f.tab_med, TEXT_SECONDARY, p.muted, &p),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(26.0))
@@ -263,7 +263,7 @@ pub(super) fn build_aux_pane(
     );
     let aux_title_field = ui.field(
         aux_title_row,
-        Field::new("", f.sans, 11.0, p.ink).placeholder("Custom session title…", p.muted),
+        Field::new("", f.sans, TEXT_UI, p.ink).placeholder("Custom session title…", p.muted),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(28.0))
@@ -275,7 +275,7 @@ pub(super) fn build_aux_pane(
     ui.set_name(aux_title_field, "Custom session title");
     let btn_save_title = ui.button(
         aux_title_row,
-        ghost_btn("Rename", f.tab_med, 10.0, p.ink, &p),
+        ghost_btn("Rename", f.tab_med, TEXT_SECONDARY, p.ink, &p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(9.0, 0.0, 9.0, 0.0)
@@ -292,7 +292,7 @@ pub(super) fn build_aux_pane(
     sections.push(section_summary(ui, &notes_head, &p, &f, AuxSection::Notes, None).1);
     let aux_notes_field = ui.field(
         aux_card_notes,
-        Field::new("", f.sans, 11.0, p.ink)
+        Field::new("", f.sans, TEXT_UI, p.ink)
             .multiline()
             .placeholder("Notes for this session (included in Handoffs)…", p.muted),
         Style::new()
@@ -305,7 +305,7 @@ pub(super) fn build_aux_pane(
     );
     let btn_save_notes = ui.button(
         aux_card_notes,
-        ghost_btn("Save Note", f.tab_med, 10.0, p.accent, &p),
+        ghost_btn("Save Note", f.tab_med, TEXT_SECONDARY, p.accent, &p),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(24.0))
@@ -340,7 +340,7 @@ pub(super) fn build_aux_pane(
                 .cross(Align::Center),
         );
         ui.column(r, Style::new().size(6.0, 6.0).radius(3.0).fill(dot_color));
-        ui.text(r, Label::new(label, f.tab, 11.0, p.body), Style::new())
+        ui.text(r, Label::new(label, f.tab, TEXT_SECONDARY, p.body), Style::new())
     };
     let tok_r1 = ui.row(aux_card_tok, Style::new().w(Len::Fill(1.0)).gap(8.0));
     let aux_tok_in = make_tok_item(ui, tok_r1, p.google, "In 0");
@@ -362,7 +362,7 @@ pub(super) fn build_aux_pane(
     );
     let btn_clean_worktree = ui.button(
         aux_card_coord,
-        ghost_btn("Clean Worktree", f.sans_med, 11.5, p.amber, &p),
+        ghost_btn("Clean Worktree", f.sans_med, TEXT_UI, p.amber, &p),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(28.0))
@@ -373,7 +373,7 @@ pub(super) fn build_aux_pane(
     ui.set_visible(btn_clean_worktree, false);
     let btn_aux_open_claims = ui.button(
         aux_card_coord,
-        ghost_btn("Open Claims & Lock", f.sans_med, 11.5, p.body, &p),
+        ghost_btn("Open Claims & Lock", f.sans_med, TEXT_UI, p.body, &p),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(28.0))

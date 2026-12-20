@@ -1,6 +1,29 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// A session's last turn and active time for the Inspector. The transcript gives them, but when Hearth ran the last
+/// turn itself its run ledger has the wall-clock time the user waited (the CLI starting, signing in and writing
+/// out included), which the transcript cannot see: that wins when it is longer.
+pub(super) fn session_times(sel: &SessionRecord, ledger_runs: &[hearth_core::LedgerRun]) -> (Option<f64>, f64) {
+    let transcript_turn = sel.last_turn_secs;
+    let latest_run = ledger_runs
+        .iter()
+        .filter(|r| r.session_id == sel.id && r.duration_secs > 0.0)
+        .max_by_key(|r| r.timestamp);
+    // The run covers the last turn when it ended no earlier than the transcript's last step (a little slack for
+    // clocks and the CLI's last write).
+    let covers_last_turn = |r: &&hearth_core::LedgerRun| {
+        sel.updated_at.is_none_or(|u| r.timestamp >= u - chrono::Duration::seconds(5))
+    };
+    match latest_run.filter(covers_last_turn) {
+        Some(run) if run.duration_secs > transcript_turn.unwrap_or(0.0) => {
+            let extra = run.duration_secs - transcript_turn.unwrap_or(0.0);
+            (Some(run.duration_secs), sel.active_secs + extra)
+        }
+        _ => (transcript_turn, sel.active_secs),
+    }
+}
+
 impl RelayUiState {
     pub fn refresh_aux_pane(&mut self, ui: &mut Ui, ids: &mut Ids) {
         let p = self.palette;
@@ -58,12 +81,10 @@ impl RelayUiState {
                 }
             }
 
-            let turn_str = sel
-                .last_turn_secs
-                .map(format_duration)
-                .unwrap_or_else(|| "-".to_string());
+            let (last_turn, active) = session_times(sel, &self.snapshot.ledger_runs);
+            let turn_str = last_turn.map(format_duration).unwrap_or_else(|| "-".to_string());
             ui.set_text(ids.aux_turn_val, &turn_str);
-            ui.set_text(ids.aux_active_val, &format_duration(sel.active_secs));
+            ui.set_text(ids.aux_active_val, &format_duration(active));
             ui.set_text(ids.aux_turns_val, &sel.turn_count.to_string());
             ui.set_text(ids.aux_updated_val, &format_ago(sel.updated_at, now));
             ui.set_text(ids.aux_id_val, &format!("id: {}", sel.id));
@@ -204,7 +225,7 @@ impl RelayUiState {
         if artifact_paths.is_empty() && files.is_empty() {
             ui.text(
                 ids.aux_artifacts_grid,
-                Label::new("No artifacts in this session", f.sans, 11.5, p.muted),
+                Label::new("No artifacts in this session", f.sans, TEXT_SECONDARY, p.muted),
                 Style::new(),
             );
         } else if !artifact_paths.is_empty() {
@@ -264,7 +285,7 @@ impl RelayUiState {
                                     c.draw_image(&img, dest);
                                 }
                                 Some(None) => {
-                                    let run = text::shape(f.sans, 10.0, "No preview");
+                                    let run = text::shape(f.sans, TEXT_HEADER, "No preview");
                                     c.draw_text(
                                         &run,
                                         r.x + (r.w - run.width) / 2.0,
@@ -273,7 +294,7 @@ impl RelayUiState {
                                     );
                                 }
                                 None => {
-                                    let run = text::shape(f.sans, 10.0, "Loading…");
+                                    let run = text::shape(f.sans, TEXT_HEADER, "Loading…");
                                     c.draw_text(
                                         &run,
                                         r.x + (r.w - run.width) / 2.0,
@@ -290,7 +311,7 @@ impl RelayUiState {
                     ids.aux_thumb_canvases.push((canvas, path.clone()));
                     ui.text(
                         tile,
-                        Label::new(&truncate_clean(name, 18), f.tab, 10.0, p.muted),
+                        Label::new(&truncate_clean(name, 18), f.tab, TEXT_SECONDARY, p.muted),
                         Style::new().w(Len::Fill(1.0)),
                     );
                 }
@@ -316,7 +337,7 @@ impl RelayUiState {
                         truncate_clean(&lock.command, 20)
                     ),
                     f.tab_med,
-                    11.0,
+                    TEXT_SECONDARY,
                     p.red,
                 )
                 .ellipsis(Ellipsis::End),
@@ -331,7 +352,7 @@ impl RelayUiState {
             ui.set_color(ids.aux_lock_badge, p.green);
             ui.text(
                 ids.aux_coord_body,
-                Label::new("Build lock: FREE", f.tab, 11.0, p.green).ellipsis(Ellipsis::End),
+                Label::new("Build lock: FREE", f.tab, TEXT_SECONDARY, p.green).ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
         }
@@ -356,7 +377,7 @@ impl RelayUiState {
                         if repo_overlaps.len() == 1 { "" } else { "s" }
                     ),
                     f.sans_semi,
-                    11.0,
+                    TEXT_SECONDARY,
                     p.red,
                 )
                 .ellipsis(Ellipsis::End),
@@ -386,7 +407,7 @@ impl RelayUiState {
             };
             ui.text(
                 ids.aux_coord_body,
-                Label::new(&msg, f.sans, 11.5, p.muted),
+                Label::new(&msg, f.sans, TEXT_SECONDARY, p.muted),
                 Style::new().w(Len::Fill(1.0)),
             );
         } else {
@@ -404,7 +425,7 @@ impl RelayUiState {
                 );
                 ui.text(
                     crow,
-                    Label::new(c.provider.short(), f.sans_semi, 9.5, prov_ink),
+                    Label::new(c.provider.short(), f.sans_semi, TEXT_HEADER, prov_ink),
                     Style::new()
                         .pad(4.0, 1.5, 4.0, 1.5)
                         .radius(RADII.badge)
@@ -412,7 +433,7 @@ impl RelayUiState {
                 );
                 ui.text(
                     crow,
-                    Label::new(&c.area, f.tab, 11.0, p.body).ellipsis(Ellipsis::Middle),
+                    Label::new(&c.area, f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
                     Style::new().w(Len::Fill(1.0)),
                 );
             }
@@ -490,7 +511,7 @@ impl RelayUiState {
             ui.set_name(row, &name);
             ui.text(
                 row,
-                Label::new(&file.badge, f.sans_semi, 9.0, badge_ink),
+                Label::new(&file.badge, f.sans_semi, TEXT_HEADER, badge_ink),
                 Style::new()
                     .pad(4.0, 1.5, 4.0, 1.5)
                     .radius(RADII.badge)
@@ -499,10 +520,10 @@ impl RelayUiState {
             let title_ink = if file.openable { p.ink } else { p.body };
             ui.text(
                 row,
-                Label::new(&file.label, f.sans_med, 11.0, title_ink).ellipsis(Ellipsis::End),
+                Label::new(&file.label, f.sans_med, TEXT_SECONDARY, title_ink).ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
-            ui.text(row, Label::new(&file.meta, f.tab, 9.5, p.muted), Style::new());
+            ui.text(row, Label::new(&file.meta, f.tab, TEXT_HEADER, p.muted), Style::new());
             if file.openable {
                 ids.aux_artifact_open_buttons.push((row, file.path.clone()));
             }
@@ -520,7 +541,7 @@ impl RelayUiState {
                 Label::new(
                     &format!("+{} more", total - shown),
                     f.tab,
-                    10.0,
+                    TEXT_SECONDARY,
                     p.muted,
                 ),
                 Style::new().pad(7.0, 0.0, 7.0, 0.0),

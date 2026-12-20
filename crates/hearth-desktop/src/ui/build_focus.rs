@@ -87,7 +87,7 @@ pub(super) fn build_focus(
     );
     let btn_back_to_parent = ui.button(
         hdr_row,
-        ghost_btn("← Parent", f.sans_med, 11.0, p.accent, &p),
+        ghost_btn("← Parent", f.sans_med, TEXT_UI, p.accent, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(8.0, 0.0, 8.0, 0.0)
@@ -108,12 +108,12 @@ pub(super) fn build_focus(
     ui.set_name(insp_brand_icon, "Focus header brand icon");
     let insp_model = ui.text(
         hdr_row,
-        Label::new("Select a session", f.sans_semi, 14.5, p.ink).ellipsis(Ellipsis::End),
+        Label::new("Select a session", f.sans_semi, TEXT_TITLE, p.ink).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
     let btn_show_diff = ui.button(
         hdr_row,
-        ghost_btn(&crate::diff_key::button_label(), f.sans_med, 10.5, p.body, &p),
+        ghost_btn(&crate::diff_key::button_label(), f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
             .pad(6.0, 0.0, 6.0, 0.0)
@@ -122,7 +122,7 @@ pub(super) fn build_focus(
     ui.set_name(btn_show_diff, "Show this session's changes");
     let btn_new_worktree = ui.button(
         hdr_row,
-        ghost_btn("Worktree", f.sans_med, 10.5, p.body, &p),
+        ghost_btn("Worktree", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
             .pad(6.0, 0.0, 6.0, 0.0)
@@ -131,7 +131,7 @@ pub(super) fn build_focus(
     ui.set_name(btn_new_worktree, "Start a new git worktree session");
     let btn_open_terminal = ui.button(
         hdr_row,
-        ghost_btn("Terminal", f.sans_med, 10.5, p.body, &p),
+        ghost_btn("Terminal", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
             .pad(6.0, 0.0, 6.0, 0.0)
@@ -139,7 +139,7 @@ pub(super) fn build_focus(
     );
     let btn_header_new_google = ui.button(
         hdr_row,
-        btn("+ Gemini", f.sans_med, 10.5, p.google, p.google_hover),
+        btn("+ Gemini", f.sans_med, TEXT_SECONDARY, p.google, p.google_hover),
         Style::new()
             .h(Len::Px(26.0))
             .pad(7.0, 0.0, 7.0, 0.0)
@@ -148,7 +148,7 @@ pub(super) fn build_focus(
     );
     let btn_header_new_anthropic = ui.button(
         hdr_row,
-        btn("+ Claude", f.sans_med, 10.5, p.anthropic, p.anthropic_hover),
+        btn("+ Claude", f.sans_med, TEXT_SECONDARY, p.anthropic, p.anthropic_hover),
         Style::new()
             .h(Len::Px(26.0))
             .pad(7.0, 0.0, 7.0, 0.0)
@@ -162,7 +162,7 @@ pub(super) fn build_focus(
     );
     let insp_repo_badge = ui.text(
         hdr_meta_row,
-        Label::new("no repo", f.sans_med, 11.0, p.body).ellipsis(Ellipsis::End),
+        Label::new("no repo", f.sans_med, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
         Style::new()
             .pad(7.0, 2.0, 7.0, 2.0)
             .radius(RADII.badge)
@@ -170,7 +170,7 @@ pub(super) fn build_focus(
     );
     let insp_status_badge = ui.text(
         hdr_meta_row,
-        Label::new("", f.sans_med, 10.5, p.body).ellipsis(Ellipsis::End),
+        Label::new("", f.sans_med, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
         Style::new()
             .pad(7.0, 2.0, 7.0, 2.0)
             .radius(RADII.badge)
@@ -183,7 +183,7 @@ pub(super) fn build_focus(
         Label::new(
             "Start a new session or pick one from the sidebar",
             f.tab,
-            11.0,
+            TEXT_SECONDARY,
             p.muted,
         )
         .ellipsis(Ellipsis::End),
@@ -242,12 +242,12 @@ pub(super) fn build_focus(
     ui.set_name(live_run_dots, "Hearth waiting ember dots");
     let live_run_label = ui.text(
         live_run_top,
-        Label::new("Forging reply…", f.sans_med, 11.5, p.ink).ellipsis(Ellipsis::End),
+        Label::new("Forging reply…", f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
     let btn_stop_run = ui.button(
         live_run_top,
-        btn(&crate::stop_key::stop_button_label(), f.sans_semi, 11.0, p.red, p.surface_hover),
+        btn(&crate::stop_key::stop_button_label(), f.sans_semi, TEXT_UI, p.red, p.surface_hover),
         Style::new()
             .h(Len::Px(24.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -257,7 +257,7 @@ pub(super) fn build_focus(
     ui.set_name(btn_stop_run, "Stop this session's run");
     let live_run_preview = ui.text(
         live_run_strip,
-        Label::new("", f.tab, 11.0, p.muted).ellipsis(Ellipsis::End),
+        Label::new("", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
     ui.set_visible(live_run_preview, false);
@@ -277,13 +277,13 @@ pub(super) fn build_focus(
     );
     let permission_label = ui.text(
         permission_bar,
-        Label::new("Agent is waiting for permission to continue.", f.sans_med, 11.5, p.ink)
+        Label::new("Agent is waiting for permission to continue.", f.sans_med, TEXT_UI, p.ink)
             .ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
     let btn_perm_approve = ui.button(
         permission_bar,
-        btn("Approve & Continue", f.sans_semi, 11.0, p.green, p.surface_hover),
+        btn("Approve & Continue", f.sans_semi, TEXT_UI, p.green, p.surface_hover),
         Style::new()
             .h(Len::Px(26.0))
             .pad(11.0, 0.0, 11.0, 0.0)
@@ -292,7 +292,7 @@ pub(super) fn build_focus(
     );
     let btn_perm_deny = ui.button(
         permission_bar,
-        btn("Deny", f.sans_med, 11.0, p.red, p.surface_hover),
+        btn("Deny", f.sans_med, TEXT_UI, p.red, p.surface_hover),
         Style::new()
             .h(Len::Px(26.0))
             .pad(11.0, 0.0, 11.0, 0.0)
@@ -358,7 +358,7 @@ pub(super) fn build_focus(
         composer_card,
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(20.0))
+            .h(Len::Px(CONTROL_H_SM))
             .gap(6.0)
             .cross(Align::Center),
     );
@@ -374,7 +374,7 @@ pub(super) fn build_focus(
     ui.set_name(insp_target_icon, "Composer target brand icon");
     let insp_target_label = ui.text(
         insp_target_pill,
-        Label::new("Starting new session", f.sans_med, 11.5, p.muted).ellipsis(Ellipsis::End),
+        Label::new("Starting new session", f.sans_med, TEXT_UI, p.muted).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
     // Model, effort and plan mode for the target session: run_picker.rs fills this row.
@@ -390,7 +390,7 @@ pub(super) fn build_focus(
     );
     ui.set_visible(composer_attachments_row, false);
 
-    let mut composer_field = Field::new("", f.sans, 13.0, p.ink)
+    let mut composer_field = Field::new("", f.sans, TEXT_PROSE, p.ink)
         .multiline()
         .placeholder(
             "Message this session, attach files, or queue a follow-up… (Enter to send)",
@@ -402,7 +402,8 @@ pub(super) fn build_focus(
         composer_field,
         Style::new()
             .w(Len::Fill(1.0))
-            .h(Len::Px(56.0))
+            // Three lines of 15 px prose (the font's own 1.2 line height) and the 2 px inset.
+            .h(Len::Px(60.0))
             .pad(2.0, 2.0, 2.0, 2.0),
     );
     ui.set_name(composer, "Prompt composer");
@@ -414,7 +415,7 @@ pub(super) fn build_focus(
     );
     let btn_new_google = ui.button(
         composer_quick_row,
-        ghost_btn("+ Gemini", f.sans_med, 10.5, p.google, &p),
+        ghost_btn("+ Gemini", f.sans_med, TEXT_SECONDARY, p.google, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(5.0, 0.0, 5.0, 0.0)
@@ -422,7 +423,7 @@ pub(super) fn build_focus(
     );
     let btn_new_anthropic = ui.button(
         composer_quick_row,
-        ghost_btn("+ Claude", f.sans_med, 10.5, p.anthropic, &p),
+        ghost_btn("+ Claude", f.sans_med, TEXT_SECONDARY, p.anthropic, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(5.0, 0.0, 5.0, 0.0)
@@ -430,7 +431,7 @@ pub(super) fn build_focus(
     );
     let btn_new_api_provider = ui.button(
         composer_quick_row,
-        ghost_btn("+ OC ▾", f.sans_med, 10.5, p.opencode, &p),
+        ghost_btn("+ OC ▾", f.sans_med, TEXT_HEADER, p.opencode, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(5.0, 0.0, 5.0, 0.0)
@@ -443,7 +444,7 @@ pub(super) fn build_focus(
     ui.column(composer_quick_row, Style::new().w(Len::Fill(1.0)));
     let btn_race_both = ui.button(
         composer_quick_row,
-        ghost_btn("Race Both", f.sans_med, 10.5, p.body, &p),
+        ghost_btn("Race Both", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(5.0, 0.0, 5.0, 0.0)
@@ -452,7 +453,7 @@ pub(super) fn build_focus(
     ui.set_name(btn_race_both, "Send this prompt to both Gemini and Claude in parallel");
     let btn_handoff = ui.button(
         composer_quick_row,
-        ghost_btn("Hand off →", f.sans_med, 10.5, p.body, &p),
+        ghost_btn("Hand off →", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(6.0, 0.0, 6.0, 0.0)
@@ -466,7 +467,7 @@ pub(super) fn build_focus(
     );
     let btn_attach = ui.button(
         composer_actions,
-        ghost_btn("+ Attach", f.sans_med, 11.0, p.body, &p),
+        ghost_btn("+ Attach", f.sans_med, TEXT_UI, p.body, &p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(8.0, 0.0, 8.0, 0.0)
@@ -474,7 +475,7 @@ pub(super) fn build_focus(
     );
     let btn_perm_mode = ui.button(
         composer_actions,
-        ghost_btn("Ask", f.tab_med, 10.5, p.muted, &p),
+        ghost_btn("Ask", f.tab_med, TEXT_SECONDARY, p.muted, &p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(8.0, 0.0, 8.0, 0.0)
@@ -483,7 +484,7 @@ pub(super) fn build_focus(
     ui.column(composer_actions, Style::new().w(Len::Fill(1.0)));
     let btn_queue = ui.button(
         composer_actions,
-        ghost_btn("Queue", f.sans_med, 11.0, p.body, &p),
+        ghost_btn("Queue", f.sans_med, TEXT_UI, p.body, &p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -491,7 +492,7 @@ pub(super) fn build_focus(
     );
     let btn_send = ui.button(
         composer_actions,
-        btn("Send ↵", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
+        btn("Send ↵", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(13.0, 0.0, 13.0, 0.0)

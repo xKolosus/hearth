@@ -4,6 +4,7 @@
 //! rejecting sensitive/excluded and UNC/remote paths). Ready to mount as a sibling of
 //! `workspace_body` alongside the image lightbox in `ui/mod.rs`.
 
+use crate::theme::{leading, para_height, unzoom, LINE_PROSE, LINE_UI, TEXT_DISPLAY, TEXT_PROSE, TEXT_TITLE, TEXT_UI, TEXT_SECONDARY, TEXT_HEADER};
 use crate::format::is_safe_local_path;
 use crate::theme::{btn, ghost_btn, Fonts, Palette, RADII};
 use hearth_core::{bundle_html_str, fmt_bytes, is_excluded_artifact_path, ArtifactKind};
@@ -374,7 +375,7 @@ pub fn build_artifact_preview_modal(
     );
     let badge = ui.text(
         header,
-        Label::new("FILE", f.sans_semi, 10.0, p.body),
+        Label::new("FILE", f.sans_semi, TEXT_HEADER, p.body),
         Style::new()
             .pad(7.0, 2.5, 7.0, 2.5)
             .radius(RADII.badge)
@@ -382,17 +383,17 @@ pub fn build_artifact_preview_modal(
     );
     let title = ui.text(
         header,
-        Label::new("Artifact Preview", f.sans_semi, 14.0, p.ink).ellipsis(Ellipsis::Middle),
+        Label::new("Artifact Preview", f.sans_semi, TEXT_TITLE, p.ink).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let meta = ui.text(
         header,
-        Label::new("", f.tab, 11.0, p.muted).align(Align::End),
+        Label::new("", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
         Style::new(),
     );
     let btn_close = ui.button(
         header,
-        btn("Close · Esc", f.sans_med, 11.5, p.ink, p.surface_hover),
+        btn("Close · Esc", f.sans_med, TEXT_UI, p.ink, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(11.0, 0.0, 11.0, 0.0)
@@ -431,7 +432,7 @@ pub fn build_artifact_preview_modal(
     );
     let btn_copy = ui.button(
         footer,
-        ghost_btn("Copy Content", f.sans_med, 11.5, p.body, p),
+        ghost_btn("Copy Content", f.sans_med, TEXT_UI, p.body, p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -441,7 +442,7 @@ pub fn build_artifact_preview_modal(
     );
     let btn_copy_path = ui.button(
         footer,
-        ghost_btn("Copy Path", f.sans_med, 11.5, p.body, p),
+        ghost_btn("Copy Path", f.sans_med, TEXT_UI, p.body, p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -451,7 +452,7 @@ pub fn build_artifact_preview_modal(
     );
     let btn_reveal = ui.button(
         footer,
-        ghost_btn("Reveal", f.sans_med, 11.5, p.body, p),
+        ghost_btn("Reveal", f.sans_med, TEXT_UI, p.body, p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -461,7 +462,7 @@ pub fn build_artifact_preview_modal(
     );
     let btn_attach = ui.button(
         footer,
-        ghost_btn("Attach to Composer", f.sans_med, 11.5, p.body, p),
+        ghost_btn("Attach to Composer", f.sans_med, TEXT_UI, p.body, p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -472,7 +473,7 @@ pub fn build_artifact_preview_modal(
     ui.row(footer, Style::new().w(Len::Fill(1.0)));
     let btn_open_ext = ui.button(
         footer,
-        btn("Open External", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
+        btn("Open External", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(12.0, 0.0, 12.0, 0.0)
@@ -545,7 +546,7 @@ pub fn refresh_artifact_preview_modal(
     }
 
     ui.clear(ids.body_scroll);
-    let list_w = ui.nodes[ids.body_scroll].rect.w;
+    let list_w = unzoom(ui.nodes[ids.body_scroll].rect.w);
     let wrap_w = if list_w > 120.0 {
         (list_w - 56.0).max(240.0)
     } else {
@@ -553,8 +554,8 @@ pub fn refresh_artifact_preview_modal(
     };
 
     if let Some(err) = &state.error {
-        let para = Paragraph::new(err, f.sans_med, 12.5, p.red).leading(1.45);
-        let ph = (para.height_at((wrap_w - 28.0).max(160.0)).ceil() + 4.0).max(20.0);
+        let para = Paragraph::new(err, f.sans_med, TEXT_UI, p.red).leading(leading(f.sans_med, LINE_UI));
+        let ph = (para_height(&para, (wrap_w - 28.0).max(160.0)).ceil() + 4.0).max(20.0);
         let card = ui.column(
             ids.body_scroll,
             Style::new()
@@ -571,8 +572,8 @@ pub fn refresh_artifact_preview_modal(
 
     if state.is_html {
         let msg = "Interactive HTML artifact — click \"Open Interactive HTML in Browser\" below to render layout, styles, and scripts safely.";
-        let para = Paragraph::new(msg, f.sans_med, 12.5, p.ember_bright).leading(1.45);
-        let ph = (para.height_at((wrap_w - 28.0).max(160.0)).ceil() + 4.0).max(20.0);
+        let para = Paragraph::new(msg, f.sans_med, TEXT_UI, p.ember_bright).leading(leading(f.sans_med, LINE_UI));
+        let ph = (para_height(&para, (wrap_w - 28.0).max(160.0)).ceil() + 4.0).max(20.0);
         let banner = ui.column(
             ids.body_scroll,
             Style::new()
@@ -596,9 +597,9 @@ pub fn refresh_artifact_preview_modal(
         match line {
             PreviewLine::Heading { level, text } => {
                 let (size, h) = match level {
-                    1 => (18.0, 28.0),
-                    2 => (15.0, 24.0),
-                    _ => (13.5, 22.0),
+                    1 => (TEXT_DISPLAY, 30.0),
+                    2 => (TEXT_TITLE, 26.0),
+                    _ => (TEXT_PROSE, 24.0),
                 };
                 ui.text(
                     ids.body_scroll,
@@ -610,8 +611,8 @@ pub fn refresh_artifact_preview_modal(
                 );
             }
             PreviewLine::Bullet(text) => {
-                let para = Paragraph::new(text, f.sans, 12.8, p.body).leading(1.48);
-                let ph = (para.height_at((wrap_w - 20.0).max(160.0)).ceil() + 4.0).max(19.0);
+                let para = Paragraph::new(text, f.sans, TEXT_PROSE, p.body).leading(leading(f.sans, LINE_PROSE));
+                let ph = (para_height(&para, (wrap_w - 20.0).max(160.0)).ceil() + 4.0).max(19.0);
                 let row = ui.row(
                     ids.body_scroll,
                     Style::new()
@@ -635,8 +636,8 @@ pub fn refresh_artifact_preview_modal(
                 ui.paragraph(row, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
             }
             PreviewLine::Prose(text) => {
-                let para = Paragraph::new(text, f.sans, 13.0, p.body).leading(1.52);
-                let ph = (para.height_at(wrap_w).ceil() + 4.0).max(20.0);
+                let para = Paragraph::new(text, f.sans, TEXT_PROSE, p.body).leading(leading(f.sans, LINE_PROSE));
+                let ph = (para_height(&para, wrap_w).ceil() + 4.0).max(20.0);
                 ui.paragraph(
                     ids.body_scroll,
                     para,
@@ -653,8 +654,8 @@ pub fn refresh_artifact_preview_modal(
 
     if state.truncated {
         let notice = "Preview truncated at 128 KB — click Open External to inspect the full file.";
-        let para = Paragraph::new(notice, f.tab, 11.5, p.amber).leading(1.4);
-        let ph = (para.height_at((wrap_w - 24.0).max(160.0)).ceil() + 4.0).max(18.0);
+        let para = Paragraph::new(notice, f.tab, TEXT_SECONDARY, p.amber).leading(leading(f.tab, LINE_UI));
+        let ph = (para_height(&para, (wrap_w - 24.0).max(160.0)).ceil() + 4.0).max(18.0);
         let card = ui.column(
             ids.body_scroll,
             Style::new()
@@ -682,8 +683,8 @@ fn flush_code_batch(
     }
     let joined = batch.join("\n");
     batch.clear();
-    let para = Paragraph::new(&joined, f.tab, 11.5, p.ink).leading(1.45);
-    let ph = (para.height_at((wrap_w - 26.0).max(160.0)).ceil() + 4.0).max(18.0);
+    let para = Paragraph::new(&joined, f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
+    let ph = (para_height(&para, (wrap_w - 26.0).max(160.0)).ceil() + 4.0).max(18.0);
     let card = ui.column(
         parent,
         Style::new()

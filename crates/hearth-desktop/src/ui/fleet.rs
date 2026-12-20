@@ -115,7 +115,7 @@ impl RelayUiState {
             if sessions.is_empty() {
                 ui.text(
                     list_id,
-                    Label::new("No sessions for current filter.", f.sans, 12.5, p.muted),
+                    Label::new("No sessions for current filter.", f.sans, TEXT_UI, p.muted),
                     Style::new().pad(14.0, 12.0, 14.0, 12.0),
                 );
                 return;
@@ -147,7 +147,7 @@ impl RelayUiState {
                 // Calm full-width borderless hairline row (2 lines idle, 3 lines when active/selected)
                 // Explicit pixel heights skip Hyperpane's `measure()` during scrolling -> O(1) layout!
                 let has_preview = s.status.is_active() || selected;
-                let card_h = if has_preview { 90.0 } else { 69.0 };
+                let card_h = if has_preview { 92.0 } else { 69.0 };
                 let card = ui.column(
                     list_id,
                     Style::new()
@@ -181,7 +181,7 @@ impl RelayUiState {
                     content,
                     Style::new()
                         .w(Len::Fill(1.0))
-                        .h(Len::Px(18.0))
+                        .h(Len::Px(20.0))
                         .cross(Align::Center)
                         .gap(8.0),
                 );
@@ -197,7 +197,7 @@ impl RelayUiState {
                     let (_, prov_soft, _) = provider_colors(prov, p);
                     ui.text(
                         r1,
-                        Label::new(prov.short_tag(), f.tab_bold, 9.0, prov_accent),
+                        Label::new(prov.short_tag(), f.tab_bold, TEXT_HEADER, prov_accent),
                         Style::new()
                             .pad(5.0, 1.5, 5.0, 1.5)
                             .radius(RADII.badge)
@@ -207,13 +207,13 @@ impl RelayUiState {
                 let title = s.display_title();
                 ui.text(
                     r1,
-                    Label::new(&title, f.sans_semi, 13.0, p.ink).ellipsis(Ellipsis::End),
+                    Label::new(&title, f.sans_semi, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
                 if s.pinned {
                     ui.text(
                         r1,
-                        Label::new("PIN", f.tab_bold, 9.5, p.accent),
+                        Label::new("PIN", f.tab_bold, TEXT_HEADER, p.accent),
                         Style::new()
                             .pad(5.0, 2.0, 5.0, 2.0)
                             .radius(RADII.control)
@@ -224,7 +224,7 @@ impl RelayUiState {
                     SessionLifecycle::Archived => {
                         ui.text(
                             r1,
-                            Label::new("ARCHIVED", f.tab_med, 9.5, p.muted),
+                            Label::new("ARCHIVED", f.tab_med, TEXT_HEADER, p.muted),
                             Style::new()
                                 .pad(5.0, 2.0, 5.0, 2.0)
                                 .radius(RADII.control)
@@ -234,7 +234,7 @@ impl RelayUiState {
                     SessionLifecycle::Stale => {
                         ui.text(
                             r1,
-                            Label::new("STALE", f.tab_med, 9.5, p.amber),
+                            Label::new("STALE", f.tab_med, TEXT_HEADER, p.amber),
                             Style::new()
                                 .pad(5.0, 2.0, 5.0, 2.0)
                                 .radius(RADII.control)
@@ -249,7 +249,7 @@ impl RelayUiState {
                     if !st_label.is_empty() {
                         ui.text(
                             r1,
-                            Label::new(&st_label, f.sans_med, 10.0, st_ink),
+                            Label::new(&st_label, f.sans_med, TEXT_SECONDARY, st_ink),
                             Style::new()
                                 .pad(7.0, 2.0, 7.0, 2.0)
                                 .radius(RADII.badge)
@@ -263,7 +263,7 @@ impl RelayUiState {
                     content,
                     Style::new()
                         .w(Len::Fill(1.0))
-                        .h(Len::Px(16.0))
+                        .h(Len::Px(18.0))
                         .pad(22.0, 0.0, 0.0, 0.0)
                         .cross(Align::Center)
                         .gap(10.0),
@@ -272,10 +272,10 @@ impl RelayUiState {
                     Some(br) => format!("{} · {br}", s.repo),
                     None => s.repo.clone(),
                 };
-                let left_meta = format!("{repo_branch} · {}", truncate_clean(&s.model, 28));
+                let left_meta = format!("{repo_branch} · {}", truncate_clean(&crate::run_menus::model_display_name(&s.model), 28));
                 ui.text(
                     r2,
-                    Label::new(&left_meta, f.sans, 11.0, p.muted).ellipsis(Ellipsis::End),
+                    Label::new(&left_meta, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
                 let turn_str = s
@@ -294,7 +294,7 @@ impl RelayUiState {
                 };
                 ui.text(
                     r2,
-                    Label::new(&right_meta, f.tab, 11.0, p.muted).align(Align::End),
+                    Label::new(&right_meta, f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
                     Style::new(),
                 );
 
@@ -307,10 +307,10 @@ impl RelayUiState {
                     };
                     ui.text(
                         content,
-                        Label::new(&preview, f.sans, 11.5, p.body).ellipsis(Ellipsis::End),
+                        Label::new(&preview, f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
                         Style::new()
                             .w(Len::Fill(1.0))
-                            .h(Len::Px(16.0))
+                            .h(Len::Px(18.0))
                             .pad(22.0, 0.0, 0.0, 0.0),
                     );
                 }

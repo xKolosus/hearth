@@ -14,6 +14,7 @@ mod palette_key;
 mod palette_view;
 mod patch_lines;
 mod picker;
+mod pickers;
 mod platform_os;
 mod pr_badge;
 mod pr_jobs;
@@ -28,11 +29,13 @@ mod stop_key;
 mod syntax;
 mod theme;
 mod ui;
+mod zoom;
 
 use crate::command_dispatch::{confirm_prompt, Typed};
 use crate::controller::{HearthApp, TICK_MS, TIMER_REMOTE, TIMER_THUMBS, TIMER_TICK};
 use crate::diff_key::ACTION_SHOW_DIFF;
 use crate::palette::Outcome;
+use crate::pickers::PickerOutcome;
 use crate::palette_key::ACTION_PALETTE;
 use crate::platform_os::{
     copy_to_clipboard, open_file_in_explorer, open_folder_in_explorer, quick_initial_diagnostics,
@@ -50,7 +53,7 @@ use hearth_core::keymap;
 use hearth_core::{
     launch_provider_login, HearthConfig, HearthDb, HearthPaths, Ledger, Provider,
 };
-use hyperpane::platform::{self, App, Ctx, FrameStats, Options, TitleBar};
+use hyperpane::platform::{self, App, Ctx, FrameStats, Options, SystemSettings, TitleBar};
 use hyperpane::widgets::{Key, Mods, Ui, UiEvent};
 use std::sync::mpsc;
 
@@ -68,6 +71,7 @@ impl HearthApp {
             self.state.close_lightbox(ui, &self.ids);
         }
         self.context_menus.close(ui);
+        self.state.pickers.close(ui);
         if self.palette.is_open(ui) {
             self.palette.close(ui);
         }
@@ -84,8 +88,8 @@ impl HearthApp {
     }
 }
 
-impl App for HearthApp {
-    fn key(&mut self, ui: &mut Ui, key: Key, mods: Mods, ctx: &Ctx) -> bool {
+impl HearthApp {
+    fn on_key(&mut self, ui: &mut Ui, key: Key, mods: Mods, ctx: &Ctx) -> bool {
         // Typed text never comes here, so any key here cancels a half-done press-twice key.
         self.typed_keys.cancel();
         match self.palette.key(ui, key, mods) {
@@ -104,6 +108,9 @@ impl App for HearthApp {
             // Esc and the field's own keys are Hyperpane's while the palette is open.
             Outcome::Ignored if self.palette.is_open(ui) => return false,
             Outcome::Ignored => {}
+        }
+        if mods == Mods::NONE && (self.state.pickers.key(ui, key) || self.diff_panel.picker_key(ui, key)) {
+            return true;
         }
         if self.state.artifact_preview.open && key == Key::Escape {
             self.state.close_artifact_preview(ui, &self.ids);
@@ -170,9 +177,13 @@ impl App for HearthApp {
         false
     }
 
-    fn text(&mut self, ui: &mut Ui, text: &str, ctx: &Ctx) {
+    fn on_text(&mut self, ui: &mut Ui, text: &str, ctx: &Ctx) {
         // Text the palette's search missed (its list had the keyboard) still goes to the search.
         if self.palette.typed(ui, text) != Outcome::Ignored {
+            return;
+        }
+        // Type-ahead in an open picker list.
+        if self.state.pickers.typed(ui, text) || self.diff_panel.picker_typed(ui, text) {
             return;
         }
         // Hyperpane sends typed text here only when no field has the keyboard, so the keymap's plain keys ("d",
@@ -191,7 +202,7 @@ impl App for HearthApp {
         self.sync_thumb_timer(ctx);
     }
 
-    fn presented(&mut self, ui: &mut Ui, _frame: &FrameStats, ctx: &Ctx) {
+    fn on_presented(&mut self, ui: &mut Ui, _frame: &FrameStats, ctx: &Ctx) {
         if !self.timers_started {
             self.timers_started = true;
             ctx.set_timer(TIMER_TICK, TICK_MS);
@@ -212,7 +223,7 @@ impl App for HearthApp {
         self.sync_thumb_timer(ctx);
     }
 
-    fn timer(&mut self, ui: &mut Ui, id: usize, ctx: &Ctx) {
+    fn on_timer(&mut self, ui: &mut Ui, id: usize, ctx: &Ctx) {
         if id == TIMER_THUMBS {
             self.fast_tick_counter = self.fast_tick_counter.wrapping_add(1);
             self.drain_picker(ui);
@@ -236,6 +247,7 @@ impl App for HearthApp {
         }
         self.drain_background(ui);
         self.diff_panel.poll(ui);
+        self.expire_zoom_toast(ui);
         // Idle-friendly PR checks: poll whenever a batch is busy, otherwise tick once every 15 s.
         if self.pr_watch.is_busy() || self.tick_counter.is_multiple_of(15) {
             self.watch_prs(ui);
@@ -260,7 +272,7 @@ impl App for HearthApp {
         }
     }
 
-    fn event(&mut self, ui: &mut Ui, ev: UiEvent, ctx: &Ctx) {
+    fn on_event(&mut self, ui: &mut Ui, ev: UiEvent, ctx: &Ctx) {
         match self.palette.handle(ui, ev) {
             Outcome::Run(command) => {
                 self.run_command(ui, command);
@@ -276,6 +288,22 @@ impl App for HearthApp {
             }
             self.sync_thumb_timer(ctx);
             return;
+        }
+        match self.state.pickers.handle(ui, &ev) {
+            PickerOutcome::Changed(trigger) if trigger == self.ids.set_ui_zoom => {
+                let level = self.state.pickers.selected(trigger);
+                self.set_ui_zoom(ui, crate::theme::ZOOM_LEVELS.get(level).copied().unwrap_or(1.0));
+                return;
+            }
+            PickerOutcome::Changed(trigger) => {
+                if let Some(choice) = self.run_picker.picked(&self.state.pickers, trigger) {
+                    self.on_run_choice_edited(ui, choice);
+                }
+                self.sync_thumb_timer(ctx);
+                return;
+            }
+            PickerOutcome::Consumed => return,
+            PickerOutcome::Ignored => {}
         }
         if let Some(choice) = self.run_picker.handle(ui, ev) {
             self.on_run_choice_edited(ui, choice);
@@ -721,6 +749,42 @@ impl App for HearthApp {
     }
 }
 
+/// Every callback ends with the zoom pass, so whatever a callback built is brought to the zoom before layout.
+impl App for HearthApp {
+    fn key(&mut self, ui: &mut Ui, key: Key, mods: Mods, ctx: &Ctx) -> bool {
+        let handled = self.zoom_key(ui, key, mods) || self.on_key(ui, key, mods, ctx);
+        self.zoom_pass.sync(ui);
+        handled
+    }
+
+    fn text(&mut self, ui: &mut Ui, text: &str, ctx: &Ctx) {
+        self.on_text(ui, text, ctx);
+        self.zoom_pass.sync(ui);
+    }
+
+    fn presented(&mut self, ui: &mut Ui, frame: &FrameStats, ctx: &Ctx) {
+        self.on_presented(ui, frame, ctx);
+        self.zoom_pass.sync(ui);
+    }
+
+    fn timer(&mut self, ui: &mut Ui, id: usize, ctx: &Ctx) {
+        self.on_timer(ui, id, ctx);
+        self.zoom_pass.sync(ui);
+    }
+
+    fn event(&mut self, ui: &mut Ui, ev: UiEvent, ctx: &Ctx) {
+        self.on_event(ui, ev, ctx);
+        self.zoom_pass.sync(ui);
+    }
+
+    /// The window reset the text scale to the system's text size: put the zoom back on top of it.
+    fn system_changed(&mut self, ui: &mut Ui, settings: &SystemSettings, _ctx: &Ctx) {
+        self.system_text_scale = settings.text_scale;
+        zoom::apply_text_scale(ui, self.system_text_scale);
+        self.zoom_pass.sync(ui);
+    }
+}
+
 fn main() {
     let base_paths = HearthPaths::discover();
     let (config, config_parse_error) = match HearthConfig::load_strict(&base_paths) {
@@ -775,6 +839,8 @@ fn main() {
     let startup_quota_pending = config.auto_refresh_quota_on_startup && !google_quota_fresh;
 
     let initial_diag = quick_initial_diagnostics(&config, &paths);
+    // The saved zoom, before anything is built; the window applies it with the system's text size.
+    crate::theme::set_zoom(config.ui_zoom);
     let (mut ui, mut ids, mut state) =
         build_with_config(initial, config.clone(), initial_diag, false);
     if config_parse_error.is_some() {

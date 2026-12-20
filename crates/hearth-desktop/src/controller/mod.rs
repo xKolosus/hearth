@@ -14,6 +14,7 @@ use crate::platform_os::copy_to_clipboard;
 use crate::pr_schedule::checkouts_to_watch;
 use crate::pr_watch::PrWatch;
 use crate::run_choices::{PickerTarget, RunChoices};
+use crate::run_menus::session_model_id;
 use crate::run_picker::RunPicker;
 use crate::serve_follow::ServeEvent;
 use crate::ui::{ContextMenuState, Ids, RelayUiState, ViewMode};
@@ -32,6 +33,8 @@ use std::time::Instant;
 
 pub(crate) const TIMER_TICK: usize = 100;
 pub(crate) const TICK_MS: u32 = 1000;
+/// How long the zoom level stays in the status line.
+const ZOOM_TOAST_FOR: std::time::Duration = std::time::Duration::from_millis(1800);
 pub(crate) const TIMER_THUMBS: usize = 101;
 pub(crate) const THUMBS_TICK_MS: u32 = 50;
 /// Posted by the tray after it wrote a desktop request (hearth-core `desktop_request`).
@@ -93,6 +96,12 @@ pub(crate) struct HearthApp {
     pub(crate) pr_watch: PrWatch,
     /// Calm Charcoal right-click context menu & destructive-action confirmation state.
     pub(crate) context_menus: ContextMenuState,
+    /// Scales the tree's fixed geometry to the UI zoom after every callback (free at 100%).
+    pub(crate) zoom_pass: crate::zoom::ZoomPass,
+    /// The system's text size (Windows: Accessibility, Text size); the zoom multiplies it.
+    pub(crate) system_text_scale: f32,
+    /// The zoom message in the status line, and when the next tick takes it away.
+    pub(crate) zoom_toast: Option<(String, std::time::Instant)>,
 }
 
 /// Loads `config.json` strictly from disk, applies `apply`, and writes the result back.
@@ -176,6 +185,9 @@ impl HearthApp {
             typed_keys: TypedKeys::default(),
             pr_watch: PrWatch::default(),
             context_menus: ContextMenuState::default(),
+            zoom_pass: crate::zoom::ZoomPass::default(),
+            system_text_scale: 1.0,
+            zoom_toast: None,
         }
     }
 
@@ -185,7 +197,12 @@ impl HearthApp {
     pub(crate) fn run_command(&mut self, ui: &mut Ui, command: keymap::Command) {
         use hearth_core::keymap::Command as C;
         match command {
-            C::Palette => self.palette.open(ui),
+            C::Palette => {
+                // Ctrl+K takes over: no picker list stays open under the palette.
+                self.state.pickers.close(ui);
+                self.context_menus.close(ui);
+                self.palette.open(ui)
+            }
             C::Compose => {
                 if self.state.view != ViewMode::Focus {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
@@ -363,18 +380,23 @@ impl HearthApp {
 
     /// Shows the selected session's choice in the run picker (or the next new session's), when that changed.
     pub(crate) fn sync_run_picker(&mut self, ui: &mut Ui) {
-        let target = PickerTarget::for_composer(
-            self.state.selected_session(),
-            self.state.active_composer_provider(),
-        );
-        if target.provider() == Provider::Google {
+        let selected = self.state.selected_session();
+        let provider = self.state.active_composer_provider();
+        let shown_provider = selected.map_or(provider, |s| s.provider);
+        if shown_provider == Provider::Google {
             self.agy_models.request();
         }
-        if self.run_picker.shows(&target) {
+        // Runs after every frame: the usual case (nothing changed) must not allocate.
+        if self.run_picker.shows_composer(selected, provider) {
             return;
         }
-        let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target);
-        self.run_picker.show(ui, target, choice, &self.agy_models.models());
+        let target = PickerTarget::for_composer(selected, provider);
+        let agy = self.agy_models.models();
+        // The model the session's transcript says it runs, for a session with no saved choice.
+        let session_model = selected.and_then(|s| session_model_id(s.provider, &agy, &s.model));
+        let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target, session_model);
+        let defaults = RunChoices::defaults(&self.config, target.provider());
+        self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &agy);
     }
 
     pub(crate) fn on_run_choice_edited(&mut self, ui: &mut Ui, choice: RunChoice) {
@@ -736,6 +758,71 @@ impl HearthApp {
     }
 }
 
+impl HearthApp {
+    /// Ctrl+= (or Ctrl++), Ctrl+- and Ctrl+0: zoom in, out, and back to 100%.
+    pub(crate) fn zoom_key(&mut self, ui: &mut Ui, key: hyperpane::widgets::Key, mods: hyperpane::widgets::Mods) -> bool {
+        let Some(dir) = zoom_key_step(key, mods) else {
+            return false;
+        };
+        self.set_ui_zoom(ui, crate::theme::zoom_step(crate::theme::zoom(), dir));
+        true
+    }
+
+    /// Applies zoom `z` (text now, geometry in the zoom pass at the end of the callback), saves it to
+    /// config.json unless that file is broken, and says so in the status line.
+    pub(crate) fn set_ui_zoom(&mut self, ui: &mut Ui, z: f32) {
+        let z = crate::theme::clamp_zoom(z);
+        crate::theme::set_zoom(z);
+        crate::zoom::apply_text_scale(ui, self.system_text_scale);
+        self.state.pickers.set_selected(ui, self.ids.set_ui_zoom, crate::theme::zoom_index(z));
+        let label = crate::theme::zoom_label(z);
+        let message = match save_config_guarded(&self.base_paths, |cfg| cfg.ui_zoom = z) {
+            Ok((saved, _)) => {
+                self.config.ui_zoom = saved.ui_zoom;
+                self.state.config.ui_zoom = saved.ui_zoom;
+                format!("Zoom {label}")
+            }
+            Err(err) => {
+                self.state.set_config_parse_error(ui, &self.ids, Some(err));
+                format!("Zoom {label} (not saved: config.json has a parse error)")
+            }
+        };
+        self.state.toast = Some(message.clone());
+        self.zoom_toast = Some((message, std::time::Instant::now() + ZOOM_TOAST_FOR));
+        self.state.refresh_banner(ui, &self.ids);
+        ui.damage_all();
+    }
+
+    /// On the 1 s tick: takes the zoom message away once it has been read, unless something replaced it.
+    pub(crate) fn expire_zoom_toast(&mut self, ui: &mut Ui) {
+        let Some((message, until)) = &self.zoom_toast else {
+            return;
+        };
+        if std::time::Instant::now() < *until {
+            return;
+        }
+        if self.state.toast.as_deref() == Some(message.as_str()) {
+            self.state.toast = None;
+            self.state.refresh_banner(ui, &self.ids);
+        }
+        self.zoom_toast = None;
+    }
+}
+
+/// The zoom step a key asks for: `+1`, `-1`, `0` (reset), or `None` for any other key.
+pub(crate) fn zoom_key_step(key: hyperpane::widgets::Key, mods: hyperpane::widgets::Mods) -> Option<i32> {
+    use hyperpane::widgets::Key;
+    if !mods.ctrl || mods.alt {
+        return None;
+    }
+    match key {
+        Key::Punct('=') => Some(1),
+        Key::Punct('-') if !mods.shift => Some(-1),
+        Key::Digit(0) if !mods.shift => Some(0),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,6 +856,40 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.paths.hearth_state_dir);
         }
+    }
+
+    #[test]
+    fn the_zoom_is_saved_to_config_json_and_read_back_and_never_over_a_broken_file() {
+        let tmp = TempStateDir::new("zoom");
+        HearthConfig::default().save(&tmp.paths).expect("seed config");
+        let (saved, _) = save_config_guarded(&tmp.paths, |cfg| cfg.ui_zoom = 1.2).expect("save zoom");
+        assert_eq!(saved.ui_zoom, 1.2);
+        assert_eq!(HearthConfig::load_strict(&tmp.paths).expect("reload").ui_zoom, 1.2);
+
+        // A config.json from before the zoom existed reads as 100%.
+        let cfg_path = HearthConfig::config_path(&tmp.paths);
+        let mut raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().remove("ui_zoom");
+        fs::write(&cfg_path, raw.to_string()).unwrap();
+        assert_eq!(HearthConfig::load_strict(&tmp.paths).expect("old config").ui_zoom, 1.0);
+
+        fs::write(&cfg_path, b"{ broken").unwrap();
+        assert!(save_config_guarded(&tmp.paths, |cfg| cfg.ui_zoom = 1.3).is_err());
+        assert_eq!(fs::read(&cfg_path).unwrap(), b"{ broken", "a broken config.json is left as it was");
+    }
+
+    #[test]
+    fn ctrl_equals_minus_and_zero_step_the_zoom() {
+        use hyperpane::widgets::{Key, Mods};
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        let ctrl_shift = Mods { ctrl: true, shift: true, ..Mods::NONE };
+        assert_eq!(zoom_key_step(Key::Punct('='), ctrl), Some(1));
+        assert_eq!(zoom_key_step(Key::Punct('='), ctrl_shift), Some(1), "Ctrl++ is Ctrl+Shift+=");
+        assert_eq!(zoom_key_step(Key::Punct('-'), ctrl), Some(-1));
+        assert_eq!(zoom_key_step(Key::Digit(0), ctrl), Some(0));
+        assert_eq!(zoom_key_step(Key::Punct('='), Mods::NONE), None);
+        assert_eq!(zoom_key_step(Key::Punct('='), Mods { ctrl: true, alt: true, ..Mods::NONE }), None, "AltGr typing");
+        assert_eq!(zoom_key_step(Key::Digit(1), ctrl), None);
     }
 
     #[test]

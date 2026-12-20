@@ -297,3 +297,80 @@ fn team_fixture_screenshot() {
     let (_ms, pixmap) = render_offscreen(&mut ui, 1420, 860, 1.0);
     crate::platform_os::write_png(std::path::Path::new(&dest), pixmap.width(), pixmap.height(), pixmap.data()).unwrap();
 }
+
+fn ledger_run(session: &str, model: &str, ended: chrono::DateTime<chrono::Utc>, secs: f64) -> hearth_core::LedgerRun {
+    hearth_core::LedgerRun {
+        run_id: format!("run-{session}-{secs}"),
+        timestamp: ended,
+        provider: Provider::Google,
+        session_id: session.into(),
+        repo: "hearth".into(),
+        tag: None,
+        model: model.into(),
+        prompt: "go".into(),
+        response_preview: String::new(),
+        status: "ok".into(),
+        duration_secs: secs,
+        tokens: hearth_core::TokenUsage::default(),
+        images: Vec::new(),
+        handoff_from: None,
+    }
+}
+
+#[test]
+fn a_team_row_names_the_route_and_the_model_it_runs() {
+    let (mut snap, links) = team_snapshot();
+    let now = chrono::Utc::now();
+    // agy's transcript has not named its model yet: the row used to say only "Antigravity".
+    snap.all_sessions.iter_mut().find(|s| s.id == "neon").unwrap().model = "Antigravity".into();
+    snap.ledger_runs.push(ledger_run("neon", "claude-opus-5-5-high", now, 40.0));
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1420.0, 860.0);
+    state.team.delegations = links;
+    state.selected_session_id = Some("lead".into());
+    redraw(&mut ui, &mut ids, &mut state);
+    let row = |name: &str| all_texts(&ui, node_named(&ui, name).unwrap());
+    assert!(row("Team row Neon QA").contains(&"Antigravity · Claude Opus 5.5".to_string()), "{:?}", row("Team row Neon QA"));
+    assert!(row("Team row task h-run").contains(&"Antigravity · Helium".to_string()), "{:?}", row("Team row task h-run"));
+    assert!(row("Team row task sonnet").contains(&"Claude · Helium".to_string()));
+    // The label is one ellipsized cell, so a long model name never pushes the row.
+    let cell = (0..ui.nodes.len())
+        .find(|&id| shown(&ui, id) && ui.nodes[id].text() == "Antigravity · Claude Opus 5.5")
+        .expect("route cell");
+    match &ui.nodes[cell].kind {
+        Kind::Text(l) => assert_eq!(l.ellipsis, Ellipsis::End),
+        _ => panic!("the route cell is a label"),
+    }
+}
+
+#[test]
+fn route_label_names_provider_then_model_and_falls_back_to_the_provider() {
+    let now = chrono::Utc::now();
+    let mut s = make_session("x", Provider::Google, "hearth", "claude-opus-5-5-high", "t", "m", SessionStatus::Idle, 5);
+    assert_eq!(super::subagents::route_label(&s, &[]), "Antigravity · Claude Opus 5.5");
+    s.model = "unknown".into();
+    assert_eq!(super::subagents::route_label(&s, &[]), "Antigravity");
+    let runs = [ledger_run("x", "Gemini 4 Neon (High)", now - chrono::Duration::hours(1), 3.0), ledger_run("x", "Claude Opus 5.5", now, 9.0)];
+    assert_eq!(super::subagents::route_label(&s, &runs), "Antigravity · Claude Opus 5.5", "the latest run's model wins");
+    let other = [ledger_run("y", "Claude Opus 5.5", now, 9.0)];
+    assert_eq!(super::subagents::route_label(&s, &other), "Antigravity", "another session's runs never count");
+}
+
+#[test]
+fn the_inspector_times_a_turn_by_hearths_run_when_the_transcript_saw_less_of_it() {
+    let now = chrono::Utc::now();
+    let mut s = make_session("t", Provider::Google, "hearth", "Claude Opus 5.5", "t", "m", SessionStatus::Idle, 0);
+    s.updated_at = Some(now - chrono::Duration::seconds(3));
+    s.last_turn_secs = Some(2.0);
+    s.active_secs = 2.0;
+    // The transcript stamped the first reply 2 s in; Hearth's run took 45 s and ended after the last step.
+    let run = ledger_run("t", "Claude Opus 5.5", now, 45.0);
+    assert_eq!(super::inspector::session_times(&s, std::slice::from_ref(&run)), (Some(45.0), 45.0));
+    // A run that ended before the transcript's last step is an older turn: the transcript's own times stand.
+    let old = ledger_run("t", "Claude Opus 5.5", now - chrono::Duration::minutes(10), 45.0);
+    assert_eq!(super::inspector::session_times(&s, &[old]), (Some(2.0), 2.0));
+    // A transcript that saw the whole turn keeps its own figure.
+    s.last_turn_secs = Some(50.0);
+    s.active_secs = 80.0;
+    assert_eq!(super::inspector::session_times(&s, &[run]), (Some(50.0), 80.0));
+}

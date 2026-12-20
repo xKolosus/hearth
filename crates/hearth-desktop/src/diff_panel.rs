@@ -5,7 +5,9 @@
 //! polls it, and drains [`DiffPanel::take_action`]. Its widgets are made the first time it opens, so a window that
 //! never shows a diff pays nothing for it.
 
+use crate::theme::{TEXT_TITLE, TEXT_UI, TEXT_SECONDARY};
 use crate::diff_jobs::{run, Answer, DiffWorker, Job, Request};
+use crate::pickers::{PickItem, PickerOutcome, Pickers};
 use crate::diff_view::{CommitFilter, Counts, DiffTarget, DiffView, Files, Patch};
 use crate::patch_lines::{LineKind, PatchLine};
 use crate::syntax::{detect_language, highlight_line, token_color, SyntaxLang};
@@ -14,7 +16,7 @@ use hearth_core::git::FileChange;
 use hyperpane::canvas::{Canvas, Color, Rect};
 use hyperpane::text::{register_font, shape, Font, TextRun};
 use hyperpane::widgets::{
-    Align, Choice, Ellipsis, Field, Id, Label, Len, Overlay, Paragraph, RowBind, RowMake, Style, Ui, UiEvent,
+    Align, Ellipsis, Field, Id, Label, Len, Overlay, Paragraph, RowBind, RowMake, Style, Ui, UiEvent,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -30,7 +32,8 @@ const FILES_W: f32 = 300.0;
 const FILTER_W: f32 = 380.0;
 const FILE_ROW_H: f32 = 26.0;
 const LINE_ROW_H: f32 = 18.0;
-const PATCH_SIZE: f32 = 11.5;
+/// Diff lines: code at the secondary size keeps long patches dense.
+const PATCH_SIZE: f32 = TEXT_SECONDARY;
 const REVIEW_CONTEXT_LINES: usize = 30;
 const REVIEW_BEFORE_SELECTED: usize = 10;
 
@@ -88,6 +91,8 @@ pub struct DiffPanel {
     active_lang: Rc<RefCell<SyntaxLang>>,
     selected_line: Rc<RefCell<Option<usize>>>,
     pending_action: Option<DiffAction>,
+    /// The turn filter's list (the app's shared picker, over the dialog).
+    pickers: Pickers,
 }
 
 impl DiffPanel {
@@ -107,7 +112,18 @@ impl DiffPanel {
             active_lang: Rc::new(RefCell::new(SyntaxLang::Fallback)),
             selected_line: Rc::new(RefCell::new(None)),
             pending_action: None,
+            pickers: Pickers::new(palette),
         }
+    }
+
+    /// A key for the turn filter's open list (Up, Down, Enter, Home, End). True when it took the key.
+    pub fn picker_key(&mut self, ui: &mut Ui, key: hyperpane::widgets::Key) -> bool {
+        self.pickers.key(ui, key)
+    }
+
+    /// Type-ahead in the turn filter's open list.
+    pub fn picker_typed(&mut self, ui: &mut Ui, text: &str) -> bool {
+        self.pickers.typed(ui, text)
     }
 
     #[cfg(test)]
@@ -170,6 +186,18 @@ impl DiffPanel {
             (w.root, w.close, w.show_all, w.file_list, w.patch_list, w.filter);
         let (review_field, send_review, copy_path, revert_file) =
             (w.review_field, w.send_review, w.copy_path, w.revert_file);
+        match self.pickers.handle(ui, &ev) {
+            PickerOutcome::Changed(id) if Some(id) == filter => {
+                let request = self.view.choose_filter(self.pickers.selected(id));
+                if request.is_some() {
+                    *self.selected_line.borrow_mut() = None;
+                }
+                self.start(ui, request);
+                return true;
+            }
+            PickerOutcome::Changed(_) | PickerOutcome::Consumed => return true,
+            PickerOutcome::Ignored => {}
+        }
         match ev {
             UiEvent::Closed(id) if id == root => self.closed(ui),
             UiEvent::Clicked(id) if id == close => self.close(ui),
@@ -201,13 +229,6 @@ impl DiffPanel {
             }
             UiEvent::Changed(id) if id == patch_list => {
                 self.set_selected_line(ui, ui.virtual_selected(patch_list));
-            }
-            UiEvent::Changed(id) if Some(id) == filter => {
-                let request = self.view.choose_filter(ui.choice_selected(id));
-                if request.is_some() {
-                    *self.selected_line.borrow_mut() = None;
-                }
-                self.start(ui, request);
             }
             UiEvent::Changed(id) if id == review_field => {}
             UiEvent::Submit(id) if id == patch_list || id == file_list => {}
@@ -244,6 +265,7 @@ impl DiffPanel {
 
     /// The panel was closed: forget what it showed and stop waiting for git.
     fn closed(&mut self, ui: &mut Ui) {
+        self.pickers.close(ui);
         self.view.close();
         self.worker.cancel();
         self.files.borrow_mut().clear();
@@ -276,16 +298,15 @@ impl DiffPanel {
 
     /// Shows the view as it stands.
     fn render(&mut self, ui: &mut Ui) {
-        let p = self.palette;
         let Some(w) = self.widgets.as_mut() else { return };
         ui.set_text(w.subtitle, &self.view.subtitle());
 
         let labels: Vec<String> = self.view.filters().iter().map(CommitFilter::label).collect();
         if labels != w.filter_labels || w.filter.is_none() {
-            rebuild_filter(ui, w, labels, &p);
+            rebuild_filter(ui, w, &mut self.pickers, labels);
         }
-        if let Some(choice) = w.filter {
-            ui.set_choice_selected(choice, self.view.filter());
+        if let Some(filter) = w.filter {
+            self.pickers.set_selected(ui, filter, self.view.filter());
         }
 
         let notice = self.view.notice();
@@ -375,33 +396,23 @@ fn build_review_prompt(file: &Path, lines: &[PatchLine], selected: Option<usize>
 
 /// Makes the dialog as large as the window allows (the window may have been resized since it last opened).
 fn size_to_window(ui: &mut Ui, root: Id) {
-    let (width, height) = ui.size;
+    let (width, height) = (crate::theme::unzoom(ui.size.0), crate::theme::unzoom(ui.size.1));
     let style = &mut ui.nodes[root].style;
     style.w = Len::Px((width - 2.0 * MARGIN).max(MIN_W));
     style.h = Len::Px((height - 2.0 * MARGIN).max(MIN_H));
     ui.mark_dirty(root);
 }
 
-fn rebuild_filter(ui: &mut Ui, w: &mut Widgets, labels: Vec<String>, p: &Palette) {
-    ui.clear(w.filter_slot);
-    let options: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let mut choice = Choice::new(&options, 0, fonts().sans, 12.0, p.body);
-    choice.hover_fill = Some(p.surface_hover);
-    choice.popup_fill = Some(p.surface);
-    choice.popup_border = Some(p.line);
-    let id = ui.choice(
-        w.filter_slot,
-        choice,
-        Style::new()
-            .w(Len::Px(FILTER_W))
-            .h(Len::Px(26.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.bg)
-            .border(1.0, p.line),
-    );
-    ui.set_name(id, "Which turn's changes to show");
-    w.filter = Some(id);
+/// The turn filter: one trigger, made the first time, whose rows follow the session's commits.
+fn rebuild_filter(ui: &mut Ui, w: &mut Widgets, pickers: &mut Pickers, labels: Vec<String>) {
+    let items: Vec<PickItem> = labels.iter().map(PickItem::new).collect();
+    match w.filter {
+        Some(filter) => pickers.set_items(ui, filter, items, 0),
+        None => {
+            let id = pickers.add(ui, w.filter_slot, items, 0, Len::Px(FILTER_W), "Which turn's changes to show");
+            w.filter = Some(id);
+        }
+    }
     w.filter_labels = labels;
 }
 
@@ -426,15 +437,15 @@ fn build(
         root,
         Style::new().w(Len::Fill(1.0)).h(Len::Px(46.0)).pad(16.0, 0.0, 12.0, 0.0).gap(10.0).cross(Align::Center),
     );
-    ui.text(header, Label::new("Changes", f.sans_semi, 14.0, p.ink), Style::new());
+    ui.text(header, Label::new("Changes", f.sans_semi, TEXT_TITLE, p.ink), Style::new());
     let subtitle = ui.text(
         header,
-        Label::new("", f.tab, 11.5, p.muted).ellipsis(Ellipsis::Middle),
+        Label::new("", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let close = ui.button(
         header,
-        btn("Close \u{b7} Esc", f.sans_med, 11.5, p.body, p.surface_hover),
+        btn("Close \u{b7} Esc", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new().h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).border(1.0, p.line),
     );
     ui.set_name(close, "Close the changes");
@@ -444,13 +455,13 @@ fn build(
         root,
         Style::new().w(Len::Fill(1.0)).h(Len::Px(42.0)).pad(16.0, 0.0, 16.0, 0.0).gap(8.0).cross(Align::Center),
     );
-    ui.text(filter_row, Label::new("Turn", f.sans_med, 11.5, p.muted), Style::new());
+    ui.text(filter_row, Label::new("Turn", f.sans_med, TEXT_UI, p.muted), Style::new());
     let filter_slot = ui.row(filter_row, Style::new().cross(Align::Center));
     divider(ui, root, p);
 
     let notice = ui.paragraph(
         root,
-        Paragraph::new("", f.sans, 12.5, p.body),
+        Paragraph::new("", f.sans, TEXT_UI, p.body),
         Style::new().w(Len::Fill(1.0)).pad(16.0, 16.0, 16.0, 16.0),
     );
 
@@ -468,7 +479,7 @@ fn build(
     let patch_col = ui.column(body, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg));
     let patch_notice = ui.text(
         patch_col,
-        Label::new("", f.sans, 12.0, p.muted),
+        Label::new("", f.sans, TEXT_SECONDARY, p.muted),
         Style::new().w(Len::Fill(1.0)).pad(14.0, 10.0, 14.0, 10.0),
     );
     let row_store: RowStore = Rc::new(RefCell::new(HashMap::new()));
@@ -491,10 +502,10 @@ fn build(
             .cross(Align::Center)
             .fill(p.surface_alt),
     );
-    let cut_text = ui.text(cut_bar, Label::new("", f.sans, 11.5, p.body), Style::new().w(Len::Fill(1.0)));
+    let cut_text = ui.text(cut_bar, Label::new("", f.sans, TEXT_SECONDARY, p.body), Style::new().w(Len::Fill(1.0)));
     let show_all = ui.button(
         cut_bar,
-        btn("Show all", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
+        btn("Show all", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
         Style::new().h(Len::Px(24.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.accent),
     );
     ui.set_name(show_all, "Show every line of the patch");
@@ -507,17 +518,17 @@ fn build(
     let review_top = ui.row(review_bar, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
     let review_hint = ui.text(
         review_top,
-        Label::new("Click any line to pin review context", f.sans, 11.0, p.muted).ellipsis(Ellipsis::Middle),
+        Label::new("Click any line to pin review context", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let ghost_style = Style::new().h(Len::Px(24.0)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.control);
-    let copy_path = ui.button(review_top, ghost_btn("Copy Path", f.sans_med, 11.0, p.body, p), ghost_style.clone());
+    let copy_path = ui.button(review_top, ghost_btn("Copy Path", f.sans_med, TEXT_UI, p.body, p), ghost_style.clone());
     ui.set_name(copy_path, "Copy the full path of this file");
-    let revert_file = ui.button(review_top, ghost_btn("Revert File", f.sans_med, 11.0, p.red, p), ghost_style);
+    let revert_file = ui.button(review_top, ghost_btn("Revert File", f.sans_med, TEXT_UI, p.red, p), ghost_style);
     ui.set_name(revert_file, "Revert changes to this file");
 
     let review_row = ui.row(review_bar, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
-    let mut field = Field::new("", f.sans, 12.0, p.ink)
+    let mut field = Field::new("", f.sans, TEXT_UI, p.ink)
         .placeholder("Review this diff or selected line to send back to the session\u{2026}", p.muted);
     field.focus_ring = false;
     let review_field = ui.field(
@@ -528,7 +539,7 @@ fn build(
     ui.set_name(review_field, "Diff review comment");
     let send_review = ui.button(
         review_row,
-        btn("Send to Session", f.sans_semi, 11.5, p.on_accent, p.accent_hover),
+        btn("Send to Session", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
         Style::new().h(Len::Px(32.0)).pad(12.0, 0.0, 12.0, 0.0).radius(RADII.control).fill(p.accent),
     );
     ui.set_name(send_review, "Send diff review back to the session");
@@ -554,9 +565,9 @@ fn make_file_row(p: Palette) -> RowMake {
             row,
             Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(14.0, 0.0, 12.0, 0.0).gap(8.0).cross(Align::Center),
         );
-        ui.text(inner, Label::new("", f.sans, 12.0, p.body).ellipsis(Ellipsis::Middle), Style::new().w(Len::Fill(1.0)));
-        ui.text(inner, Label::new("", f.tab_med, 11.0, p.green), Style::new());
-        ui.text(inner, Label::new("", f.tab_med, 11.0, p.red), Style::new());
+        ui.text(inner, Label::new("", f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle), Style::new().w(Len::Fill(1.0)));
+        ui.text(inner, Label::new("", f.tab_med, TEXT_SECONDARY, p.green), Style::new());
+        ui.text(inner, Label::new("", f.tab_med, TEXT_SECONDARY, p.red), Style::new());
     })
 }
 

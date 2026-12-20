@@ -175,7 +175,7 @@ fn selecting_session_updates_inspector_target_and_handoff_label() {
     assert!(ui.nodes[ids.btn_handoff].text().contains("Hand off → Gemini"));
     let target_a = ui.nodes[ids.insp_target_label].text().to_string();
     assert!(target_a.contains("parrots"), "got {target_a}");
-    assert!(target_a.contains("claude-opus-4-6"), "got {target_a}");
+    assert!(target_a.contains("Claude Opus 4.6"), "the model's name, not its id: got {target_a}");
 
     // Clear selection -> fallback target & handoff label
     state.selected_session_id = None;

@@ -584,7 +584,7 @@ impl HearthApp {
         ui.set_invalid(self.ids.claim_repo_field, false);
         ui.set_invalid(self.ids.claim_area_field, false);
         let provider = Provider::ALL
-            .get(ui.choice_selected(self.ids.claim_provider_choice))
+            .get(self.state.pickers.selected(self.ids.claim_provider_choice))
             .copied()
             .unwrap_or(Provider::Google);
         let sid = self.state.selected_session_id.clone();

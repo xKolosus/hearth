@@ -94,7 +94,7 @@ impl RelayUiState {
                 Label::new(
                     prov.short_tag(),
                     if active { f.sans_semi } else { f.sans_med },
-                    10.5,
+                    TEXT_SECONDARY,
                     if active { ink } else { p.body },
                 ),
                 Style::new(),
@@ -177,14 +177,14 @@ impl RelayUiState {
                     if sel.pending_questions.len() == 1 { "" } else { "S" }
                 ),
                 f.sans_semi,
-                10.5,
+                TEXT_HEADER,
                 p.accent,
             ),
             Style::new().w(Len::Fill(1.0)),
         );
         let submit_btn = ui.button(
             hdr,
-            btn("Send Answers ↵", f.sans_semi, 11.0, p.on_accent, p.accent_hover),
+            btn("Send Answers ↵", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
             Style::new()
                 .h(Len::Px(24.0))
                 .pad(10.0, 0.0, 10.0, 0.0)
@@ -200,7 +200,7 @@ impl RelayUiState {
                 Label::new(
                     &format!("{}. {}{mode_tag}", q_idx + 1, q.question),
                     f.sans_med,
-                    12.0,
+                    TEXT_UI,
                     p.ink,
                 ),
                 Style::new().w(Len::Fill(1.0)),
@@ -225,7 +225,7 @@ impl RelayUiState {
                         label: Label::new(
                             &format!("{marker} {opt}"),
                             if selected { f.sans_semi } else { f.sans },
-                            11.5,
+                            TEXT_UI,
                             if selected { p.ink } else { p.body },
                         )
                         .align(Align::Start),
@@ -358,7 +358,7 @@ impl RelayUiState {
                 btn(
                     &format!("{tag} {} ×", truncate_clean(name, 24)),
                     f.tab_med,
-                    10.5,
+                    TEXT_SECONDARY,
                     p.ink,
                     p.red_bg,
                 ),
@@ -535,7 +535,7 @@ impl RelayUiState {
                     scoped.len()
                 ),
                 f.sans_semi,
-                10.0,
+                TEXT_SECONDARY,
                 p.muted,
             ),
             Style::new().w(Len::Fill(1.0)),
@@ -573,12 +573,12 @@ impl RelayUiState {
             );
             ui.text(
                 row,
-                Label::new(&summary, f.sans, 11.5, p.ink).ellipsis(Ellipsis::End),
+                Label::new(&summary, f.sans, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
             let b_edit = ui.button(
                 row,
-                btn("Edit", f.sans_med, 10.5, p.body, p.surface_hover),
+                btn("Edit", f.sans_med, TEXT_SECONDARY, p.body, p.surface_hover),
                 Style::new()
                     .h(Len::Px(22.0))
                     .pad(7.0, 0.0, 7.0, 0.0)
@@ -588,7 +588,7 @@ impl RelayUiState {
             );
             let b_now = ui.button(
                 row,
-                btn("Send Now", f.sans_semi, 10.5, p.accent, p.surface_hover),
+                btn("Send Now", f.sans_semi, TEXT_SECONDARY, p.accent, p.surface_hover),
                 Style::new()
                     .h(Len::Px(22.0))
                     .pad(7.0, 0.0, 7.0, 0.0)
@@ -598,7 +598,7 @@ impl RelayUiState {
             );
             let b_del = ui.button(
                 row,
-                btn("×", f.sans_semi, 12.0, p.muted, p.red_bg),
+                btn("×", f.sans_semi, TEXT_UI, p.muted, p.red_bg),
                 Style::new()
                     .size(22.0, 22.0)
                     .radius(RADII.control)
