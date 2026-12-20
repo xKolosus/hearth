@@ -237,6 +237,28 @@ pub(crate) fn write_png(dest: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), 
 }
 
 
+/// The composer's run picker as the live app shows it for the selected session (agy's built-in model list).
+fn show_run_picker(
+    ui: &mut hyperpane::Ui,
+    ids: &crate::ui::Ids,
+    state: &mut crate::ui::RelayUiState,
+    config: &HearthConfig,
+    paths: &HearthPaths,
+) {
+    use crate::run_choices::{PickerTarget, RunChoices};
+    let selected = state.selected_session().cloned();
+    let provider = state.active_composer_provider();
+    let agy = crate::agy_models::AgyModelList::default().models();
+    let target = PickerTarget::for_composer(selected.as_ref(), provider);
+    let session_model =
+        selected.as_ref().and_then(|s| crate::run_menus::session_model_id(s.provider, &agy, &s.model));
+    let db = HearthDb::open_read_only(paths).ok();
+    let choice = RunChoices::default().shown_for(db.as_ref(), config, &target, session_model);
+    let defaults = RunChoices::defaults(config, target.provider());
+    let mut picker = crate::run_picker::RunPicker::new(ids.run_picker_slot, state.palette);
+    picker.show(ui, &mut state.pickers, target, choice, &defaults, &agy);
+}
+
 pub(crate) fn render_screenshots(
     out_dir: &Path,
     paths: &HearthPaths,
@@ -267,6 +289,9 @@ pub(crate) fn render_screenshots(
         state.switch_view(&mut ui, &mut ids, mode);
         if mode == ViewMode::Focus {
             state.preload_history_sync(&mut ui, &mut ids);
+            // The live app fills the composer's model and effort pickers after its first frame; do it here too so
+            // the screenshot shows them.
+            show_run_picker(&mut ui, &ids, &mut state, config, paths);
         }
         state.preload_thumbnails_sync(&mut ui, &ids);
         let (_ms, pixmap) = hyperpane::skia::render_offscreen(&mut ui, 1420, 860, 1.0);

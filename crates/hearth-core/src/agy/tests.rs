@@ -239,3 +239,43 @@ fn turns_add_up_and_the_last_ends_when_its_reply_was_written() {
     assert_eq!(rec.last_turn_secs, Some(40.0));
     assert_eq!(rec.active_secs, 70.0, "30 s, then 40 s; the 4.5 minutes between turns are not active");
 }
+
+#[test]
+fn a_cached_record_from_another_parser_version_is_parsed_again() {
+    use crate::db::DbCachedSession;
+    use std::collections::HashMap;
+    let record = parse_turn_fixture(
+        "seed",
+        &[r#"{"index":0,"type":"USER_INPUT","status":"DONE","createdAt":"2026-12-12T10:00:00Z","content":"hi"}"#],
+        None,
+    );
+    let row = |name: &str, meta: &str| {
+        let path = PathBuf::from(format!("Z:/hearth-test-agy-seed/{name}/transcript.jsonl"));
+        agy_cache().lock().unwrap().remove(&path);
+        let entry = DbCachedSession {
+            source_path: path.clone(),
+            file_len: 10,
+            mtime_ns: 1,
+            record: record.clone(),
+            last_meta_json: meta.to_string(),
+        };
+        (path, entry)
+    };
+    // Written before parser versions existed: no field, so version 0.
+    let (old, old_entry) = row("old", r#"{"last_step_type":"","last_step_status":"","last_planner_had_tools":false}"#);
+    let current = format!(
+        r#"{{"parser_version":{AGY_PARSER_VERSION},"last_step_type":"","last_step_status":"","last_planner_had_tools":false}}"#
+    );
+    let (new, new_entry) = row("new", &current);
+    let entries: HashMap<_, _> = [(old.clone(), old_entry), (new.clone(), new_entry)].into_iter().collect();
+    seed_agy_cache(&entries);
+    {
+        let cache = agy_cache().lock().unwrap();
+        assert!(!cache.contains_key(&old), "an old parser's numbers must not be kept");
+        assert!(cache.contains_key(&new));
+    }
+    // What is persisted again carries the current version.
+    let meta = export_agy_sync_meta().remove(&new).unwrap();
+    assert!(meta.last_meta_json.contains(&format!("\"parser_version\":{AGY_PARSER_VERSION}")), "{}", meta.last_meta_json);
+    agy_cache().lock().unwrap().remove(&new);
+}

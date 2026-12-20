@@ -22,8 +22,15 @@ use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 use workspace::{load_agy_history_workspaces, load_agy_summaries, AgySummaryMeta};
 
+/// Bumped whenever the parser reads a transcript differently (2: turn times run to the last step). Cached
+/// records from another version are parsed again on the next scan instead of keeping their old numbers.
+pub(crate) const AGY_PARSER_VERSION: u32 = 2;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct AgyStatusMeta {
+    /// The parser version that produced the cached record; 0 for records written before versions existed.
+    #[serde(default)]
+    parser_version: u32,
     last_step_type: String,
     last_step_status: String,
     last_planner_had_tools: bool,
@@ -63,6 +70,10 @@ pub(crate) fn seed_agy_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
         }
         let meta: AgyStatusMeta =
             serde_json::from_str(&entry.last_meta_json).unwrap_or_default();
+        if meta.parser_version != AGY_PARSER_VERSION {
+            // Parsed by another parser version: leave it out so the scan reads the transcript again.
+            continue;
+        }
         guard.insert(
             path.clone(),
             CachedAgy {
@@ -88,6 +99,7 @@ pub(crate) fn export_agy_sync_meta() -> HashMap<PathBuf, SessionSyncMeta> {
         .iter()
         .map(|(path, hit)| {
             let meta = AgyStatusMeta {
+                parser_version: AGY_PARSER_VERSION,
                 last_step_type: hit.last_step_type.clone(),
                 last_step_status: hit.last_step_status.clone(),
                 last_planner_had_tools: hit.last_planner_had_tools,
