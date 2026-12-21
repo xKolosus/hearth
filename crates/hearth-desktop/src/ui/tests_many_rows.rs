@@ -5,6 +5,7 @@ use super::sidebar::{more_key, MORE_KEY};
 use super::tests_fixtures::*;
 use super::titlebar::build_running_popover;
 use super::*;
+use hearth_core::RepoGroup;
 use std::time::Instant;
 
 /// `n` idle sessions over `projects` projects, the newest first.

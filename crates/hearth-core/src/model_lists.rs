@@ -247,6 +247,7 @@ mod tests {
         let newest = |name: &str, effort| newest_model(&agy(), name, effort);
         assert_eq!(newest("Claude Opus", None).as_deref(), Some("claude-opus-5-6-high"));
         assert_eq!(newest("opus", Some("low")).as_deref(), Some("claude-opus-5-6-low"));
+        assert_eq!(newest("Claude Opus Low", None).as_deref(), Some("claude-opus-5-6-low"), "the tier may be in the name");
         assert_eq!(newest("Helium", None).as_deref(), Some("gemini-helium-high"));
         assert_eq!(newest("Claude Sonnet", None).as_deref(), Some("claude-sonnet-5-5-medium"), "the only tier it has");
         assert_eq!(newest("claude-opus-5-5-high", None).as_deref(), Some("claude-opus-5-5-high"), "an exact id stays");

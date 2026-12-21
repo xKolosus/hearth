@@ -53,6 +53,9 @@ impl RouteSources for Fake {
     fn model_known(&self, _: Route, m: &str) -> bool {
         !self.unknown_models.iter().any(|u| u == m)
     }
+    fn model_id(&self, _: Route, m: &str, _: Option<&str>) -> Option<String> {
+        self.ids.get(m).cloned()
+    }
     fn claude_reading(&self) -> Option<PlanReading> {
         self.plan.clone()
     }
@@ -83,6 +86,18 @@ fn first_entry_wins_when_everything_is_fine() {
     assert!(out.skipped.is_empty());
     // claude's login was reported, so nothing to note.
     assert!(out.notes.is_empty(), "{:?}", out.notes);
+}
+
+#[test]
+fn a_family_name_is_picked_as_the_model_it_is_today() {
+    let mut c = cfg();
+    c.roles = vec![list("docs", vec![RoleEntry::new("Claude Opus Medium", Route::Agy, None)])];
+    let mut f = healthy();
+    f.ids.insert("Claude Opus Medium".into(), "claude-opus-9-medium".into());
+    let out = pick(&c, &f, "docs", None).unwrap();
+    let p = out.pick.unwrap();
+    assert_eq!((p.model.as_str(), p.unverified), ("claude-opus-9-medium", false));
+    assert!(out.notes.iter().any(|n| n == "Claude Opus Medium on agy is claude-opus-9-medium today"), "{:?}", out.notes);
 }
 
 #[test]

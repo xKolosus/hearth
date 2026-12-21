@@ -1107,7 +1107,7 @@ mod tests {
         pickers.open(&mut ui, trigger);
         ui.layout();
         let (search, list, _) = pickers.long_parts().unwrap();
-        let mut click = |ui: &mut Ui, pickers: &mut Pickers, r: Rect| {
+        let click = |ui: &mut Ui, pickers: &mut Pickers, r: Rect| {
             ui.mouse_down(r.x + 40.0, r.y + r.h / 2.0, false, false);
             let mut events = ui.take_events();
             events.extend(ui.mouse_up(r.x + 40.0, r.y + r.h / 2.0));
