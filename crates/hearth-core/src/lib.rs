@@ -126,7 +126,8 @@ pub use run_control::{RunControl, RunOutcome};
 pub use run_mode::RunMode;
 pub use runner::{
     build_handoff_prompt, classify_run_error, execute_run, execute_run_with_control,
-    format_prompt_with_attachments, launch_interactive_terminal, RunEvent, RunRequest, RunResult,
+    format_prompt_with_attachments, launch_interactive_terminal, sample_ask, Ask, AskKind, AskQuestion, AskReply, RunEvent,
+    RunRequest, RunResult,
 };
 pub use session_prefs::RunChoice;
 pub use snapshot::{build_snapshot, load_fast_snapshot};

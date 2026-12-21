@@ -403,3 +403,66 @@ mod guard {
         assert!(!follow_up.join().unwrap(), "the follow-up was not refused by our own claim");
     }
 }
+
+#[test]
+fn a_claude_turn_that_asks_takes_its_prompt_on_its_input() {
+    let mut req = request(Provider::Anthropic, RunMode::Default, false);
+    let a = asking_cli_args(&req);
+    assert_eq!(a[..3], ["-p", "--output-format", "stream-json"], "{a:?}");
+    assert!(!a.iter().any(|x| x == "hello" || x.is_empty()), "{a:?}");
+    assert!(has_pair(&a, "--input-format", "stream-json") && has_pair(&a, "--permission-prompt-tool", "stdio"), "{a:?}");
+    assert!(has_pair(&a, "--resume", "sid-1") && has_pair(&a, "--model", "opus"), "{a:?}");
+    req.prompt = "x".repeat(STDIN_PROMPT_THRESHOLD + 1);
+    assert_eq!(asking_cli_args(&req), a, "a long prompt changes nothing");
+    assert!(!RunControl::new().can_answer() && RunControl::answering().clone().can_answer());
+}
+
+/// Against the real CLI, in an empty folder: `cargo test -p hearth-core --lib live_claude -- --ignored`. It spends a
+/// little of the Claude plan, so it is run by hand when Claude Code or this protocol changes.
+#[test]
+#[ignore = "starts Claude Code"]
+fn live_claude_asks_and_takes_the_answers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = HearthPaths {
+        agy_brain_dir: tmp.path().join("agy"),
+        claude_projects_dir: tmp.path().join("claude"),
+        hearth_state_dir: tmp.path().join("state"),
+        code_roots: vec![],
+    };
+    let cwd = tmp.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let req = RunRequest {
+        session_id: None,
+        cwd: Some(cwd.clone()),
+        model: Some("claude-haiku-5-5".into()),
+        effort: None,
+        prompt: "Ask me one question with AskUserQuestion: which word, with the options alpha and beta. Then use the Write tool to \
+                 create word.txt with exactly my answer, and say done."
+            .into(),
+        ..request(Provider::Anthropic, RunMode::Default, false)
+    };
+    let control = RunControl::answering();
+    let (tx, rx) = channel();
+    let answering = control.clone();
+    let person = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for event in rx {
+            if let RunEvent::Asked(ask) = event {
+                let reply = match &ask.kind {
+                    AskKind::Questions(q) => AskReply::Answers(vec!["gamma".into(); q.len()]),
+                    _ => AskReply::Allow,
+                };
+                seen.push(ask.wants.clone());
+                assert!(answering.answer(&ask, &reply));
+            }
+        }
+        seen
+    });
+    let done = execute_run_with_control(req, &Ledger::new(paths), Some(tx), &control).unwrap();
+    let seen = person.join().unwrap();
+    assert_eq!(done.outcome, RunOutcome::Completed, "{}", done.reply);
+    assert_eq!(seen.first().map(String::as_str), Some("ask you something"), "{seen:?}");
+    assert!(seen.iter().any(|w| w == "write word.txt"), "{seen:?}");
+    assert_eq!(std::fs::read_to_string(cwd.join("word.txt")).unwrap().trim(), "gamma");
+    println!("session {} · {:?} · {:.1}s", done.run.session_id, seen, done.run.duration_secs);
+}

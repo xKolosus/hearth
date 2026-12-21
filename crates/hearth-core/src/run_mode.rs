@@ -6,7 +6,8 @@ use crate::model::Provider;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RunMode {
     /// Whatever the CLI does by default: no mode flag.
-    /// A run has nobody to ask, so what would need an answer is refused.
+    /// A Claude turn the desktop app started asks its person (`runner::ask`); any other run has nobody to ask, so what
+    /// would need an answer is refused.
     #[default]
     Default,
     /// Claude Code's `--permission-mode auto`, agy's `--mode auto`: allowed or refused by the CLI's check, not asked.

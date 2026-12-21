@@ -36,7 +36,8 @@ pub(crate) const TICK_MS: u32 = 1000;
 /// How long the zoom level stays in the status line.
 const ZOOM_TOAST_FOR: std::time::Duration = std::time::Duration::from_millis(1800);
 pub(crate) const TIMER_THUMBS: usize = 101;
-pub(crate) const THUMBS_TICK_MS: u32 = 50;
+/// Two of Windows' own timer steps, about 32 a second: enough for the live strip's dots to look smooth.
+pub(crate) const THUMBS_TICK_MS: u32 = 30;
 /// Posted by the tray after it wrote a desktop request (hearth-core `desktop_request`).
 pub(crate) const TIMER_REMOTE: usize = hearth_core::desktop_request::TIMER_ID;
 
@@ -787,8 +788,10 @@ impl HearthApp {
         if any_ended {
             self.spawn_snapshot_refresh();
         }
-        if any_ended || drained.rekeyed {
+        if any_ended || drained.rekeyed || drained.asks_changed {
             self.refresh_run_views(ui);
+            self.state.refresh_question_panel(ui, &mut self.ids);
+            self.state.refresh_permission_bar(ui, &self.ids);
         }
         if run_changed || !self.state.runs.is_empty() {
             self.state.refresh_banner(ui, &self.ids);

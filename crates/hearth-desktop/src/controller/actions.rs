@@ -6,8 +6,9 @@ use super::HearthApp;
 use crate::diff_view::DiffTarget;
 use crate::picker;
 use crate::runs::{ActiveRun, Admission, Ended, Ending, RunKind, StopRequest};
-use crate::ui::{format_prompt_with_attachments, QueuedMessage, ViewMode};
+use crate::ui::{format_prompt_with_attachments, AskButton, QueuedMessage, ViewMode};
 use hearth_core::{
+    AskReply,
     build_handoff_prompt, execute_run_with_control, launch_interactive_terminal, Provider,
     RunChoice, RunControl, RunOutcome, RunRequest,
 };
@@ -39,7 +40,8 @@ impl HearthApp {
             return;
         }
         self.state.toast = None;
-        let control = RunControl::new();
+        // Someone sits at this window, so a Claude turn asks here instead of being refused.
+        let control = RunControl::answering();
         let (tx, rx) = mpsc::channel();
         let run = ActiveRun::with_model(
             req.provider,
@@ -198,6 +200,11 @@ impl HearthApp {
         if raw_prompt.is_empty() && attachments.is_empty() {
             self.state.toast = Some("Type a prompt or attach a file first.".into());
             self.state.refresh_banner(ui, &self.ids);
+            return;
+        }
+        // While a run waits on a question, what is written is the answer to it.
+        if attachments.is_empty() && self.state.live_ask().is_some() && !self.state.open_questions().is_empty() {
+            self.handle_submit_questions(ui);
             return;
         }
         let Some(sel) = self.state.selected_session().cloned() else {
@@ -372,8 +379,42 @@ impl HearthApp {
         );
     }
 
+    /// A click on Allow, Allow for this turn or Deny. A refusal takes what is written in the composer along.
+    pub(crate) fn handle_ask_click(&mut self, ui: &mut Ui, button: AskButton) {
+        let reply = match button {
+            AskButton::Allow => AskReply::Allow,
+            AskButton::AllowForTurn => AskReply::AllowForTurn,
+            AskButton::Deny => {
+                let note = ui.field_text(self.ids.composer).trim().to_string();
+                ui.set_field_text(self.ids.composer, "");
+                AskReply::Deny(note)
+            }
+        };
+        self.send_reply(ui, &reply);
+    }
+
+    fn send_reply(&mut self, ui: &mut Ui, reply: &AskReply) {
+        if !self.state.answer_live_ask(ui, &mut self.ids, reply) {
+            self.state.toast = Some("That turn has ended, so the answer was not needed.".into());
+        }
+        self.refresh_run_views(ui);
+    }
+
     pub(crate) fn handle_submit_questions(&mut self, ui: &mut Ui) {
         let extra = ui.field_text(self.ids.composer).trim().to_string();
+        if self.state.live_ask().is_some() {
+            match self.state.live_answers(&extra) {
+                Some(answers) => {
+                    ui.set_field_text(self.ids.composer, "");
+                    self.send_reply(ui, &AskReply::Answers(answers));
+                }
+                None => {
+                    self.state.toast = Some("Choose an answer for each question, or write one below.".into());
+                    self.state.refresh_banner(ui, &self.ids);
+                }
+            }
+            return;
+        }
         let Some(answer) = self.state.build_question_answer_prompt(&extra) else {
             self.state.toast = Some("Select at least one option (or type a note) first.".into());
             self.state.refresh_banner(ui, &self.ids);

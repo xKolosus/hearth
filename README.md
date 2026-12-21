@@ -62,6 +62,13 @@ that keeps a list of steps shows it as a card, with the step it is on. Claude's 
 
 ![A session's plan, and the line that says what it does now](docs/images/plan.png)
 
+### When it needs you
+
+A Claude turn started from the desktop app asks on a card: leave to run a command, a plan to approve, or a question. You see
+the whole command before you allow it, and the turn goes on with your answer.
+
+![Claude asks two questions, with choices to pick from](docs/images/ask.png)
+
 ### Your quota
 
 The titlebar always shows what is left. Click it for every limit and when each one resets.

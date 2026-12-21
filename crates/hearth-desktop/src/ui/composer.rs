@@ -119,190 +119,24 @@ impl RelayUiState {
     pub fn refresh_permission_bar(&self, ui: &mut Ui, ids: &Ids) {
         let show = self.selected_session().is_some_and(|s| {
             matches!(s.status, SessionStatus::Waiting) && s.pending_questions.is_empty()
-        });
+        }) && self.shown_run().is_none();
         ui.set_visible(ids.permission_bar, show);
+        let elsewhere = self.asked_elsewhere();
         if show {
             if let Some(sel) = self.selected_session() {
                 ui.set_text(
                     ids.permission_label,
                     &format!(
-                        "{} ({}) is waiting for approval to proceed.",
-                        sel.provider.short(),
-                        sel.repo
+                        "{} ({}) is waiting for approval{}.",
+                        super::ask_card::agent_name(sel.provider),
+                        sel.repo,
+                        if elsewhere { " in the app it is open in" } else { "" }
                     ),
                 );
+                ui.set_visible(ids.btn_perm_approve, !elsewhere);
+                ui.set_visible(ids.btn_perm_deny, !elsewhere);
             }
         }
-    }
-
-    // -------------------------------------------------------------------------
-    // Interactive Multi-Question Panel (`ask_question` / `AskUserQuestion`)
-    // -------------------------------------------------------------------------
-    pub fn refresh_question_panel(&mut self, ui: &mut Ui, ids: &mut Ids) {
-        let p = self.palette;
-        let f = fonts();
-        ui.clear(ids.question_panel);
-        ids.question_option_buttons.clear();
-        ids.btn_question_submit = None;
-
-        let Some(sel) = self.selected_session().cloned() else {
-            ui.set_visible(ids.question_panel, false);
-            return;
-        };
-        if sel.pending_questions.is_empty() {
-            ui.set_visible(ids.question_panel, false);
-            return;
-        }
-        if self.question_session_id.as_deref() != Some(sel.id.as_str()) {
-            self.question_session_id = Some(sel.id.clone());
-            self.question_selections.clear();
-        }
-        ui.set_visible(ids.question_panel, true);
-
-        let hdr = ui.row(
-            ids.question_panel,
-            Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center),
-        );
-        ui.text(
-            hdr,
-            Label::new(
-                &format!(
-                    "{} IS ASKING ({} QUESTION{})",
-                    sel.provider.short().to_ascii_uppercase(),
-                    sel.pending_questions.len(),
-                    if sel.pending_questions.len() == 1 { "" } else { "S" }
-                ),
-                f.sans_semi,
-                TEXT_HEADER,
-                p.accent,
-            ),
-            Style::new().w(Len::Fill(1.0)),
-        );
-        let submit_btn = ui.button(
-            hdr,
-            btn("Send Answers ↵", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
-            Style::new()
-                .h(Len::Px(24.0))
-                .pad(10.0, 0.0, 10.0, 0.0)
-                .radius(RADII.control)
-                .fill(p.accent),
-        );
-        ids.btn_question_submit = Some(submit_btn);
-
-        for (q_idx, q) in sel.pending_questions.iter().enumerate() {
-            let mode_tag = if q.is_multi_select { " (multi-select)" } else { "" };
-            ui.text(
-                ids.question_panel,
-                Label::new(
-                    &format!("{}. {}{mode_tag}", q_idx + 1, q.question),
-                    f.sans_med,
-                    TEXT_UI,
-                    p.ink,
-                ),
-                Style::new().w(Len::Fill(1.0)),
-            );
-            let chosen = self.question_selections.get(&q_idx);
-            let opts_col = ui.column(
-                ids.question_panel,
-                Style::new().w(Len::Fill(1.0)).gap(4.0),
-            );
-            for (o_idx, opt) in q.options.iter().enumerate() {
-                let selected = chosen.is_some_and(|v| v.contains(&o_idx));
-                let marker = if q.is_multi_select {
-                    if selected { "[x]" } else { "[ ]" }
-                } else if selected {
-                    "(●)"
-                } else {
-                    "( )"
-                };
-                let b = ui.button(
-                    opts_col,
-                    Button {
-                        label: Label::new(
-                            &format!("{marker} {opt}"),
-                            if selected { f.sans_semi } else { f.sans },
-                            TEXT_UI,
-                            if selected { p.ink } else { p.body },
-                        )
-                        .align(Align::Start),
-                        icon: None,
-                        hover_fill: p.surface_hover,
-                        press_fill: p.selection,
-                        hover_ink: Some(p.ink),
-                        focusable: true,
-                    },
-                    Style::new()
-                        .w(Len::Fill(1.0))
-                        .h(Len::Px(26.0))
-                        .pad(10.0, 0.0, 10.0, 0.0)
-                        .radius(RADII.control)
-                        .fill(if selected { p.ember_soft } else { p.bg })
-                        .border(
-                            1.0,
-                            if selected { p.accent.alpha(175) } else { p.line },
-                        ),
-                );
-                ids.question_option_buttons.push((b, q_idx, o_idx));
-            }
-        }
-    }
-
-    pub fn toggle_question_option(
-        &mut self,
-        ui: &mut Ui,
-        ids: &mut Ids,
-        q_idx: usize,
-        o_idx: usize,
-    ) {
-        let is_multi = self
-            .selected_session()
-            .and_then(|s| s.pending_questions.get(q_idx))
-            .is_some_and(|q| q.is_multi_select);
-        let entry = self.question_selections.entry(q_idx).or_default();
-        if is_multi {
-            if let Some(pos) = entry.iter().position(|&x| x == o_idx) {
-                entry.remove(pos);
-            } else {
-                entry.push(o_idx);
-                entry.sort_unstable();
-            }
-        } else {
-            entry.clear();
-            entry.push(o_idx);
-        }
-        self.refresh_question_panel(ui, ids);
-        ui.damage_all();
-    }
-
-    pub fn build_question_answer_prompt(&self, extra_note: &str) -> Option<String> {
-        let sel = self.selected_session()?;
-        if sel.pending_questions.is_empty() {
-            return None;
-        }
-        let mut lines = Vec::new();
-        for (q_idx, q) in sel.pending_questions.iter().enumerate() {
-            let chosen = self
-                .question_selections
-                .get(&q_idx)
-                .map(|idxs| {
-                    idxs.iter()
-                        .filter_map(|&i| q.options.get(i))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            if !chosen.is_empty() {
-                lines.push(format!("{}. {} -> {}", q_idx + 1, q.question, chosen.join(", ")));
-            }
-        }
-        let extra = extra_note.trim();
-        if lines.is_empty() && extra.is_empty() {
-            return None;
-        }
-        if !extra.is_empty() {
-            lines.push(format!("Additional note: {extra}"));
-        }
-        Some(lines.join("\n"))
     }
 
     // -------------------------------------------------------------------------

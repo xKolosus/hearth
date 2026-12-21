@@ -89,8 +89,8 @@ agy mcp add hearth "$bin\hearth-mcp.exe"
 Start `hearth-desktop.exe`. Then tell them, in a few lines:
 - what you installed and where, and which files you changed, with their backups;
 - that `hearth doctor` checks everything again at any time;
-- that *Mode* in the composer starts as *Default*, where a background run is refused what it would have to ask about, and
-  that *Auto* lets the agent's own safety check decide;
+- that *Mode* in the composer starts as *Default*: a Claude turn asks on a card, an Antigravity turn is refused what it
+  would have to ask about, and *Auto* lets the agent's own safety check decide;
 - how to undo it all: restore the backups, `claude mcp remove hearth`, `agy mcp remove hearth`, delete the program folder
   and `~/.hearth`.
 

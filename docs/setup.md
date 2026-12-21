@@ -80,8 +80,8 @@ They can then show you the steps of their work, see each other, claim files, wai
 
 - Pick a session and write to it. If it is open in another app, your message waits for its next turn; **Continue here**
   ends it there and runs it from Hearth.
-- **Mode** in the composer decides what a run may do. Nobody can answer a permission prompt in the background, so in
-  *Default* what would need one is refused. *Auto* lets the agent's own safety check decide. *Plan* only looks and proposes.
+- **Mode** in the composer decides what a run may do. In *Default* a Claude turn stops and
+  asks you on a card; an Antigravity turn cannot ask, so there it is refused. *Auto* lets the agent's own safety check decide. *Plan* only looks and proposes.
 - Run heavy commands through the queue so two agents never build at once: `hearth run -- cargo test`.
 - `hearth status`, `hearth usage` and `hearth anvil` show the same things in a terminal.
 

@@ -476,7 +476,7 @@ pub(super) fn is_image_ext(path: &Path) -> bool {
 /// Renders structured message blocks with pre-computed exact pixel heights (warming each
 /// `Paragraph`'s wrap cache once and giving every node `Len::Px(h)` so scrolling skips
 /// Hyperpane's uncached `measure()` pass completely).
-fn render_rich_blocks(
+pub(super) fn render_rich_blocks(
     ui: &mut Ui,
     parent: Id,
     p: &Palette,

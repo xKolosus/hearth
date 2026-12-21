@@ -2,7 +2,7 @@
 //! run, and a second send in a session that is already running is queued behind it.
 
 use hearth_core::{
-    format_duration, LedgerRun, Provider, RunControl, RunEvent, RunOutcome, SessionStatus,
+    format_duration, Ask, AskReply, LedgerRun, Provider, RunControl, RunEvent, RunOutcome, SessionStatus,
 };
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -55,6 +55,8 @@ pub struct ActiveRun {
     pub started_at: Instant,
     pub stream_text: String,
     pub last_tool: Option<String>,
+    /// What it waits for its person to answer, oldest first.
+    pub asks: Vec<Ask>,
     pub control: RunControl,
 }
 
@@ -89,6 +91,7 @@ impl ActiveRun {
             started_at: Instant::now(),
             stream_text: String::new(),
             last_tool: None,
+            asks: Vec::new(),
             control,
         }
     }
@@ -109,6 +112,8 @@ impl ActiveRun {
             }
             RunEvent::Tool(name) => self.last_tool = Some(name.clone()),
             RunEvent::Delta(chunk) => self.push_text(chunk),
+            RunEvent::Asked(ask) => self.asks.push((**ask).clone()),
+            RunEvent::AskWithdrawn(id) => self.asks.retain(|a| a.id != *id),
             RunEvent::Finished { .. } | RunEvent::Failed(_) => {}
         }
     }
@@ -149,6 +154,9 @@ impl ActiveRun {
         if self.is_stopping() {
             return format!("Stopping {actor} ({})…", self.repo);
         }
+        if !self.asks.is_empty() {
+            return format!("{actor} ({}) waits for your answer", self.repo);
+        }
         let tool_part = self.last_tool.as_deref().map(|t| format!(" · tool:{t}")).unwrap_or_default();
         format!(
             "Running {actor} ({}) · {}{tool_part}",
@@ -174,6 +182,8 @@ impl ActiveRun {
     pub fn badge(&self) -> &'static str {
         if self.is_stopping() {
             "Stopping"
+        } else if !self.asks.is_empty() {
+            "Needs you"
         } else {
             "Running"
         }
@@ -212,6 +222,8 @@ impl Ended {
 pub struct Drained {
     /// Some run reported progress.
     pub progressed: bool,
+    /// Some run asked for something, or no longer waits for it.
+    pub asks_changed: bool,
     /// A new session's run learned its session, so it now shows under that session.
     pub rekeyed: bool,
     /// New sessions' runs that learned their session id: the fresh key each started under, and the id. Listed even
@@ -279,10 +291,17 @@ impl Runs {
             .map(|(_, run)| run)
     }
 
-    /// The run the status bar names: the shown one, else the newest of any.
+    /// Answers `ask`; false when its run is gone. Either way it is off the card.
+    pub fn answer(&mut self, ask: &Ask, reply: &AskReply) -> bool {
+        let Some(live) = self.live.values_mut().find(|l| l.run.asks.iter().any(|a| a.id == ask.id)) else { return false };
+        live.run.asks.retain(|a| a.id != ask.id);
+        live.run.control.answer(ask, reply)
+    }
+
+    /// The run the status bar names: the shown one, else one that waits for an answer, else the newest of any.
     pub fn banner_run(&self, selected: Option<&str>) -> Option<&ActiveRun> {
         self.shown_for(selected)
-            .or_else(|| self.live.values().map(|live| &live.run).max_by_key(|run| run.started_at))
+            .or_else(|| self.live.values().map(|live| &live.run).max_by_key(|run| (!run.asks.is_empty(), run.started_at)))
     }
 
     /// The status bar's line: the named run, and how many others are going.
@@ -322,6 +341,7 @@ impl Runs {
                         if let RunEvent::SessionKnown(sid) = &event {
                             learned_session = Some(sid.clone());
                         }
+                        drained.asks_changed |= matches!(event, RunEvent::Asked(_) | RunEvent::AskWithdrawn(_));
                         live.run.apply(&event);
                         drained.progressed = true;
                     }

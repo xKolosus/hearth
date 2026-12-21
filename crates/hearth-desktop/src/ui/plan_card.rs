@@ -9,6 +9,8 @@ use hearth_core::work::{StepState, Work};
 
 const HEADER_H: f32 = 28.0;
 const STEP_H: f32 = 26.0;
+/// One pulse of the live strip's dots.
+const PULSE_MS: i64 = 1_400;
 
 /// The card's one-line summary: the current step while there is one.
 fn summary(work: &Work) -> String {
@@ -109,12 +111,14 @@ impl RelayUiState {
         let doing = work.and_then(|w| w.doing.as_deref());
         let label = match run {
             Some(run) if run.is_stopping() => run.strip_text(),
+            Some(run) if !run.asks.is_empty() => "Waiting for your answer".to_string(),
             Some(run) => doing.map(str::to_string).unwrap_or_else(|| run.strip_text()),
             None => doing.unwrap_or("Thinking").to_string(),
         };
         ui.set_text(ids.live_run_label, &label);
         // A run's own text says its time, so the clock stands only beside a step.
-        let clock = if run.is_some() && doing.is_none() { String::new() } else { elapsed(work.and_then(|w| w.since), Utc::now()) };
+        let waits = run.is_some_and(|r| r.is_stopping() || !r.asks.is_empty());
+        let clock = if waits || (run.is_some() && doing.is_none()) { String::new() } else { elapsed(work.and_then(|w| w.since), Utc::now()) };
         ui.set_text(ids.live_run_time, &clock);
         ui.set_visible(ids.btn_stop_run, run.is_some());
         if let Some(run) = run {
@@ -129,15 +133,24 @@ impl RelayUiState {
         if let Some(below) = below {
             ui.set_text(ids.live_run_preview, &below);
         }
-        ui.mark_dirty(ids.live_run_dots);
     }
 
     pub fn tick_live_animation(&self, ui: &mut Ui, ids: &Ids) {
         let working = self.shown_run().is_some() || self.working_elsewhere().is_some();
         if working && self.view == ViewMode::Focus && !self.lightbox_open {
-            let next = (self.live_anim_phase.get() + 0.34) % (std::f32::consts::TAU * 4.0);
-            self.live_anim_phase.set(next);
             self.refresh_live_strip(ui, ids);
+        }
+    }
+
+    /// Moves the dots on. Their place comes from the clock, so a late tick changes how smooth they are, never how fast.
+    /// They rest while the run waits for an answer: nothing is going on.
+    pub fn tick_live_dots(&self, ui: &mut Ui, ids: &Ids) {
+        let run = self.shown_run();
+        let going = run.map_or_else(|| self.working_elsewhere().is_some(), |r| r.asks.is_empty());
+        if going && self.view == ViewMode::Focus && !self.lightbox_open {
+            let at = Utc::now().timestamp_millis().rem_euclid(PULSE_MS) as f32 / PULSE_MS as f32;
+            self.live_anim_phase.set(at * std::f32::consts::TAU);
+            ui.mark_dirty(ids.live_run_dots);
         }
     }
 }

@@ -1,3 +1,4 @@
+mod ask;
 mod boxed;
 mod stream;
 
@@ -25,6 +26,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 use stream::StreamAccumulator;
 
+pub use ask::{sample as sample_ask, Ask, AskKind, AskQuestion, AskReply};
 pub use boxed::{execute_boxed_agy_run, BoxedRunResult};
 
 #[derive(Debug, Clone)]
@@ -102,6 +104,15 @@ pub(crate) fn cli_args(req: &RunRequest) -> Vec<String> {
     args
 }
 
+/// [`cli_args`] for a Claude turn that asks its person: the prompt goes in on its input, and so do the answers.
+pub(crate) fn asking_cli_args(req: &RunRequest) -> Vec<String> {
+    let mut args = cli_args(&RunRequest { prompt: String::new(), ..req.clone() });
+    // The empty prompt after `-p`.
+    args.remove(1);
+    args.extend(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"].map(String::from));
+    args
+}
+
 #[derive(Debug, Clone)]
 pub enum RunEvent {
     Started {
@@ -115,6 +126,10 @@ pub enum RunEvent {
     Model(String),
     Delta(String),
     Tool(String),
+    /// The turn waits for an answer ([`RunControl::answer`]).
+    Asked(Box<Ask>),
+    /// It no longer waits for the request with this id.
+    AskWithdrawn(String),
     /// The run ended: completed, failed with an exit code, or stopped by the user.
     Finished {
         run: LedgerRun,
@@ -453,7 +468,8 @@ fn run_cli(
     let bin = crate::config::resolve_binary(name)
         .unwrap_or_else(|| if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
     let mut cmd = Command::new(bin);
-    cmd.args(cli_args(&req));
+    let asks = control.can_answer() && req.provider == Provider::Anthropic;
+    cmd.args(if asks { asking_cli_args(&req) } else { cli_args(&req) });
     cmd.args(&extras.args);
 
     if let Some(dir) = &req.cwd {
@@ -462,7 +478,7 @@ fn run_cli(
         }
     }
     let via_stdin = req.prompt.len() > STDIN_PROMPT_THRESHOLD;
-    cmd.stdin(if via_stdin { Stdio::piped() } else { Stdio::null() })
+    cmd.stdin(if via_stdin || asks { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     hide_console_window(&mut cmd);
@@ -470,7 +486,11 @@ fn run_cli(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to launch {}: {e}", req.provider.cli_name()))?;
-    if via_stdin {
+    if asks {
+        if let Some(pipe) = child.stdin.take() {
+            control.open_input(pipe, ask::opening(&req.prompt));
+        }
+    } else if via_stdin {
         if let Some(mut stdin_pipe) = child.stdin.take() {
             let prompt_bytes = req.prompt.as_bytes().to_vec();
             std::thread::spawn(move || {
@@ -500,6 +520,15 @@ fn run_cli(
     let mut stopped_for_mode = false;
     for line in reader.lines().map_while(Result::ok) {
         acc.ingest_line(&line, events);
+        match asks.then(|| ask::event(&line)).flatten() {
+            Some(ask::AskEvent::Asked(ask)) => send(events, RunEvent::Asked(Box::new(ask))),
+            Some(ask::AskEvent::Withdrawn(id)) => send(events, RunEvent::AskWithdrawn(id)),
+            Some(ask::AskEvent::Unknown(reply)) => {
+                control.write_input(&format!("{reply}\n"));
+            }
+            Some(ask::AskEvent::TurnOver) => control.close_input(),
+            None => {}
+        }
         if !stopped_for_mode && permission_mode_breaks(extras.require_permission_mode, acc.permission_mode.as_deref()) {
             // The run is not in the mode it must be: end it before it uses a tool.
             stopped_for_mode = true;
@@ -511,6 +540,7 @@ fn run_cli(
         }
     }
     acc.surface_error();
+    control.close_input();
 
     let exit = control.wait().map_err(|e| format!("wait failed: {e}"))?;
     let duration_secs = started.elapsed().as_secs_f64();

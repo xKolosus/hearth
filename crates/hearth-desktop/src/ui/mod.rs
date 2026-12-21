@@ -6,6 +6,7 @@
 //! - Async Workers: `history`, `media`
 
 mod artifact_preview;
+mod ask_card;
 mod build_aux;
 mod build_focus;
 mod build_lightbox;
@@ -48,6 +49,8 @@ mod tests_interactions;
 #[cfg(test)]
 mod tests_render;
 #[cfg(test)]
+mod tests_ask;
+#[cfg(test)]
 mod tests_plan;
 #[cfg(test)]
 mod tests_team;
@@ -60,6 +63,7 @@ pub use artifact_preview::{
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, previewable_in_app,
     refresh_artifact_preview_modal, ArtifactPreviewIds, ArtifactPreviewState, PreviewAction,
 };
+pub use ask_card::AskButton;
 #[allow(unused_imports)]
 pub use charts::format_quota_compact;
 pub use composer::format_prompt_with_attachments;
@@ -369,6 +373,8 @@ fn build_with_config_inner(
         question_panel: focus.question_panel,
         question_option_buttons: Vec::new(),
         btn_question_submit: None,
+        question_scroll: None,
+        ask_buttons: Vec::new(),
         queue_tray: focus.queue_tray,
         queue_edit_buttons: Vec::new(),
         queue_send_now_buttons: Vec::new(),

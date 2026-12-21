@@ -9,6 +9,7 @@ mod svg_path;
 use self::svg_path::{build_path_from_segs, parse_svg_segments, SvgSeg};
 use crate::theme::Palette;
 use hearth_core::Provider;
+use hyperpane::anim::mix;
 use hyperpane::canvas::{Canvas, Color, Fill, Path, Rect};
 use std::sync::OnceLock;
 
@@ -348,20 +349,19 @@ pub fn draw_hearth_pulse_dots(c: &mut dyn Canvas, r: Rect, phase: f32, p: &Palet
         let wave = ((phase - i as f32 * 0.85).sin() * 0.5 + 0.5).powf(1.4);
         let rad = 2.0 + wave * 1.45;
         let cx = cx0 + i as f32 * spacing;
-        let col = if wave > 0.72 {
-            Color::hex(0xFFD08A)
-        } else if wave > 0.35 {
-            p.accent
+        // Slate, ember, then hot, each running into the next.
+        let col = if wave < 0.5 {
+            mix(Color::hex(0x4A5364), p.accent, wave * 2.0)
         } else {
-            Color::hex(0x4A5364)
+            mix(p.accent, Color::hex(0xFFD08A), wave * 2.0 - 1.0)
         };
         let alpha = (110.0 + wave * 145.0).round().clamp(0.0, 255.0) as u8;
-        if wave > 0.45 {
+        if wave > 0.3 {
             let glow = rad + 2.2;
             c.fill_round_rect(
                 Rect::new(cx - glow, cy - glow, glow * 2.0, glow * 2.0),
                 glow,
-                p.accent.alpha((wave * 70.0) as u8),
+                p.accent.alpha(((wave - 0.3) * 100.0) as u8),
             );
         }
         c.fill_round_rect(

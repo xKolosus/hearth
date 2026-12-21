@@ -259,6 +259,10 @@ pub struct Ids {
     pub question_panel: Id,
     pub question_option_buttons: Vec<(Id, usize, usize)>,
     pub btn_question_submit: Option<Id>,
+    /// The box a long set of questions scrolls in.
+    pub question_scroll: Option<Id>,
+    /// The answers to what a run asks leave for.
+    pub ask_buttons: Vec<(Id, super::AskButton)>,
     pub queue_tray: Id,
     pub queue_edit_buttons: Vec<(Id, i64)>,
     pub queue_send_now_buttons: Vec<(Id, i64)>,

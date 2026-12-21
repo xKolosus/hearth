@@ -236,7 +236,8 @@ impl HearthApp {
             self.state.drain_bg_tasks(ui, &mut self.ids);
             self.state.drain_lightbox(ui, &self.ids);
             self.diff_panel.poll(ui);
-            if self.fast_tick_counter.is_multiple_of(4) {
+            self.state.tick_live_dots(ui, &self.ids);
+            if self.fast_tick_counter.is_multiple_of(7) {
                 self.state.tick_live_animation(ui, &self.ids);
             }
             self.sync_thumb_timer(ctx);
@@ -578,6 +579,8 @@ impl HearthApp {
                             self.state.refresh_banner(ui, &self.ids);
                         }
                     }
+                } else if let Some((_, button)) = self.ids.ask_buttons.iter().find(|(bid, _)| *bid == id).copied() {
+                    self.handle_ask_click(ui, button);
                 } else if self.ids.btn_question_submit == Some(id) {
                     self.handle_submit_questions(ui);
                 } else if id == self.ids.btn_handoff {

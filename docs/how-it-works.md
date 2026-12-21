@@ -22,8 +22,11 @@ over each other, so Hearth checks first. **Continue here** waits for a turn that
 
 ![Where a message goes](images/message.png)
 
-Turns that Hearth runs have nobody to answer a permission prompt. In *Default* mode what would need one is refused; in *Auto*
-the agent's own safety check decides; *Plan* changes nothing.
+A Claude turn that the desktop app started can stop and ask: leave to run a command or change a file, a plan to approve, or a
+question. The turn waits, and goes on with your answer. *Allow for this turn* ends with the turn and is saved nowhere. A question
+in a session that another app runs is shown, but only that app can take the answer. Antigravity's turns, and those an agent or
+the terminal starts, have nobody to ask: in *Default* mode what would need leave is refused. In *Auto* the agent's own safety
+check decides, and *Plan* changes nothing.
 
 ## The build queue (Anvil)
 

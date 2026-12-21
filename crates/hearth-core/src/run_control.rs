@@ -3,8 +3,9 @@
 //! MCP servers, not just the top process.
 
 use crate::os::JobMeter;
-use std::io;
-use std::process::{Child, ExitStatus};
+use crate::runner::{Ask, AskReply};
+use std::io::{self, Write};
+use std::process::{Child, ChildStdin, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -68,6 +69,10 @@ pub struct RunControl {
 struct Shared {
     stop_requested: AtomicBool,
     tree: Mutex<Option<ProcessTree>>,
+    /// Someone is there to answer what the run asks.
+    answers: bool,
+    /// The run's input while its turn is open.
+    input: Mutex<Option<ChildStdin>>,
 }
 
 /// The run's top process and the job that holds everything it starts.
@@ -96,6 +101,40 @@ impl std::fmt::Debug for RunControl {
 impl RunControl {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// For a run that a person watches and can answer: Claude then asks instead of being refused.
+    pub fn answering() -> Self {
+        RunControl { shared: Arc::new(Shared { answers: true, ..Shared::default() }) }
+    }
+
+    pub(crate) fn can_answer(&self) -> bool {
+        self.shared.answers
+    }
+
+    /// Keeps the run's input open and writes `first` to it, on its own thread: a prompt can be longer than the pipe.
+    pub(crate) fn open_input(&self, stdin: ChildStdin, first: String) {
+        *self.input() = Some(stdin);
+        let control = self.clone();
+        std::thread::spawn(move || control.write_input(&first));
+    }
+
+    /// The turn is over: the CLI ends once its input does.
+    pub(crate) fn close_input(&self) {
+        self.input().take();
+    }
+
+    /// Answers a request; false when the run is no longer there to hear it.
+    pub fn answer(&self, ask: &Ask, reply: &AskReply) -> bool {
+        self.write_input(&format!("{}\n", ask.response(reply)))
+    }
+
+    pub(crate) fn write_input(&self, text: &str) -> bool {
+        self.input().as_mut().is_some_and(|pipe| pipe.write_all(text.as_bytes()).and_then(|()| pipe.flush()).is_ok())
+    }
+
+    fn input(&self) -> MutexGuard<'_, Option<ChildStdin>> {
+        self.shared.input.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Asks the run to stop and ends its whole process tree now. A stop before the process started ends it as
