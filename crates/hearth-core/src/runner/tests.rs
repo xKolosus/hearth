@@ -403,3 +403,15 @@ mod guard {
         assert!(!follow_up.join().unwrap(), "the follow-up was not refused by our own claim");
     }
 }
+
+#[test]
+fn an_agy_reply_cut_to_a_one_line_preview_is_taken_whole_from_its_stream() {
+    let streamed = "- **Arrival order sets priority:** Jobs wait in order.\n- **The front job starts if it fits:** It starts.\n\nThe model is Claude Opus 5.5.\n";
+    let preview = "- **Arrival order sets priority:** Jobs wait in order. - **The front job starts …";
+    assert_eq!(stream::uncut_reply(preview, streamed).as_deref(), Some(streamed.trim()));
+    // A reply that really ends in "…", or one the stream does not continue, is left as agy gave it.
+    assert_eq!(stream::uncut_reply("Wait for it…", "Wait for it…"), None);
+    assert_eq!(stream::uncut_reply("Something else …", streamed), None);
+    assert_eq!(stream::uncut_reply("A whole reply.", streamed), None);
+    assert_eq!(stream::uncut_reply("…", streamed), None);
+}

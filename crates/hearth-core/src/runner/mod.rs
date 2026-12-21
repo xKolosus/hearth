@@ -485,7 +485,9 @@ fn run_to_end(
         }
     }
 
-    let full_text = if !acc.final_response.is_empty() {
+    let full_text = if let Some(whole) = stream::uncut_reply(&acc.final_response, &acc.streamed_text) {
+        whole
+    } else if !acc.final_response.is_empty() {
         acc.final_response
     } else {
         acc.streamed_text

@@ -220,6 +220,17 @@ impl StreamAccumulator {
     }
 }
 
+/// agy's `result.response` can be a one-line preview of the reply: newlines folded into spaces and cut with "…"
+/// (seen 20 Dec 2026, 400 of 1257 characters), while its `text_delta`s carried the whole reply. When the response
+/// ends in "…" and, whitespace aside, is the start of the streamed text, the streamed text is the reply.
+pub(super) fn uncut_reply(response: &str, streamed: &str) -> Option<String> {
+    let head = response.trim_end().strip_suffix('…')?;
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (head, whole) = (words(head), words(streamed));
+    (!head.is_empty() && whole.starts_with(&head) && whole != words(response))
+        .then(|| streamed.trim().to_string())
+}
+
 /// agy's `stream-json` wraps each record in an envelope named by its `event`: `{"event":"init","conversation_id":..,
 /// "init":{..}}`, `{"event":"step_update","step_update":{"conversation_id":..,"text_delta":..,"usage":{..}}}` and,
 /// last, `{"event":"result","result":{"conversation_id":..,"status":"SUCCESS","response":..,"usage":{..}}}`. The
