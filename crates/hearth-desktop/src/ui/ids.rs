@@ -324,6 +324,8 @@ pub struct Ids {
     pub bg_tasks_header_label: Id,
     pub bg_tasks_list: Id,
     pub bg_task_open_buttons: Vec<(Id, PathBuf)>,
+    /// Each build queue card, its job, and the list it stands in.
+    pub job_cards: Vec<(Id, u64, Id)>,
     pub aux_lock_badge: Id,
     pub aux_coord_body: Id,
     pub btn_clean_worktree: Id,
@@ -356,6 +358,7 @@ pub struct Ids {
     pub claim_release_buttons: Vec<(Id, String)>,
     pub lock_status_badge: Id,
     pub lock_detail_text: Id,
+    pub lock_jobs_list: Id,
     pub lock_repo_field: Id,
     pub lock_cmd_field: Id,
     pub btn_acquire_lock: Id,
@@ -484,6 +487,8 @@ pub struct RelayUiState {
     pub subagents_expanded: Option<bool>,
     /// Whether the person opened or folded the plan; `None` leaves it to whether the session works.
     pub plan_open: Option<bool>,
+    /// The build queue's jobs whose details are shown.
+    pub open_jobs: HashSet<u64>,
     pub subagents_show_all: bool,
     pub bg_tasks_expanded: Option<bool>,
     /// The app's data paths for the background-tasks scan; `None` (tests, screenshots) scans nothing.

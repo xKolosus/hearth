@@ -145,7 +145,8 @@ pub fn overlay_anvil_status(snap: &mut WorkspaceSnapshot, status: &StatusView) {
     if let Some(running) = status
         .slots
         .iter()
-        .find(|sv| sv.slot.state == SlotState::Running)
+        // Only a job that takes the whole machine locks it; the others share it.
+        .find(|sv| sv.slot.state == SlotState::Running && sv.slot.weight.exclusive)
     {
         let s = &running.slot;
         snap.build_lock = Some(BuildLock {
@@ -186,7 +187,7 @@ mod tests {
             night_only: false,
             night_skip: false,
         };
-        let status = StatusView {
+        let mut status = StatusView {
             summary: BudgetSummary {
                 budget: Budget { cores: 4, ram_mb: 13_312 },
                 in_use: Load { cores: 2, ram_mb: 2048, disk_heavy: 0, exclusive: false, running: 1 },
@@ -202,6 +203,9 @@ mod tests {
             unread: Vec::new(),
             holds: Vec::new(),
         };
+        overlay_anvil_status(&mut snap, &status);
+        assert!(snap.build_lock.is_none(), "a job that shares the machine locks nothing");
+        status.slots[0].slot.weight = Weight::exclusive();
         overlay_anvil_status(&mut snap, &status);
         let lock = snap.build_lock.expect("running Anvil slot surfaced as build lock");
         assert_eq!(lock.repo, "hearth");

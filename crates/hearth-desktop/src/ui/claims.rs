@@ -1,4 +1,5 @@
 #[allow(unused_imports)]
+use super::jobs::{is_old_claim, lock_owner, plain_command};
 use super::*;
 
 impl RelayUiState {
@@ -17,14 +18,12 @@ impl RelayUiState {
                 .iter()
                 .map(|o| {
                     format!(
-                        "• [{}] {} ({} {}) overlaps {} ({} {})",
+                        "{}: {} ({}) and {} ({})",
                         o.repo,
                         o.area_a,
-                        o.provider_a.short(),
-                        o.claim_a,
+                        super::ask_card::agent_name(o.provider_a),
                         o.area_b,
-                        o.provider_b.short(),
-                        o.claim_b
+                        super::ask_card::agent_name(o.provider_b)
                     )
                 })
                 .collect();
@@ -35,7 +34,7 @@ impl RelayUiState {
         ids.prune_context_targets(ui);
         ids.claim_release_buttons.clear();
 
-        let filtered_claims: Vec<_> = self
+        let mut filtered_claims: Vec<_> = self
             .snapshot
             .claims
             .iter()
@@ -46,10 +45,14 @@ impl RelayUiState {
             })
             .collect();
 
-        ui.set_text(
-            ids.claims_count,
-            &format!("{} active", filtered_claims.len()),
-        );
+        filtered_claims.sort_by_key(|c| std::cmp::Reverse(c.created_at));
+        let old = filtered_claims.iter().filter(|c| is_old_claim(c, now)).count();
+        let count = match (filtered_claims.len(), old) {
+            (n, 0) => format!("{n} active"),
+            (n, old) if n == old => format!("{n}, over a day old"),
+            (n, old) => format!("{} active · {old} over a day old", n - old),
+        };
+        ui.set_text(ids.claims_count, &count);
 
         if filtered_claims.is_empty() {
             ui.text(
@@ -64,6 +67,8 @@ impl RelayUiState {
                     .overlaps
                     .iter()
                     .any(|o| o.claim_a == c.id || o.claim_b == c.id);
+                // A claim from an earlier day is likely forgotten, so it stands back.
+                let ink = if is_old_claim(c, now) { p.muted } else { p.ink };
                 let row = ui.row(
                     ids.claims_list,
                     Style::new()
@@ -83,12 +88,12 @@ impl RelayUiState {
                 );
                 ui.text(
                     row,
-                    Label::new(&c.repo, f.sans_semi, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
+                    Label::new(&c.repo, f.sans_semi, TEXT_UI, ink).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Px(120.0)),
                 );
                 ui.text(
                     row,
-                    Label::new(&c.area, f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::Middle),
+                    Label::new(&c.area, f.sans_med, TEXT_UI, ink).ellipsis(Ellipsis::Middle),
                     Style::new().w(Len::Fill(1.2)),
                 );
                 // The provider's mark and name: its hue stays in the mark.
@@ -101,7 +106,7 @@ impl RelayUiState {
                 );
                 ui.text(
                     prov_wrap,
-                    Label::new(c.provider.label(), f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
+                    Label::new(super::ask_card::agent_name(c.provider), f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
                 ui.text(
@@ -139,7 +144,7 @@ impl RelayUiState {
 
         let anvil_line = self.anvil_status.as_ref().map(|st| {
             format!(
-                "Anvil: {}/{} cores · {:.1}/{:.1} GB · {} running · {} queued",
+                "Build queue: {}/{} cores · {:.1}/{:.1} GB · {} running · {} queued",
                 st.summary.in_use.cores,
                 st.summary.budget.cores,
                 st.summary.in_use.ram_mb as f64 / 1024.0,
@@ -149,29 +154,34 @@ impl RelayUiState {
             )
         });
         if let Some(lock) = &self.snapshot.build_lock {
-            set_pill(ui, ids.lock_status_badge, Tone::Red, "Locked", p);
-            let prov = lock.provider.map(|pr| pr.short()).unwrap_or("MACHINE");
+            set_pill(ui, ids.lock_status_badge, Tone::Amber, "Locked", p);
             let age = format_ago(Some(lock.acquired_at), now);
-            let extra = anvil_line
-                .as_deref()
-                .map(|a| format!("  ·  {a}"))
-                .unwrap_or_default();
+            let what = plain_command(&lock.command);
+            let extra = anvil_line.as_deref().map(|a| format!("  ·  {a}")).unwrap_or_default();
             ui.set_text(
                 ids.lock_detail_text,
-                &format!(
-                    "Holder: {} ({})  ·  Repo: {}  ·  Command: {}  ·  Acquired {}{extra}",
-                    lock.holder, prov, lock.repo, lock.command, age
-                ),
+                &format!("Held by {}, taken {age}  ·  {what}{extra}", lock_owner(lock)),
             );
             ui.set_color(ids.lock_detail_text, p.ink);
         } else {
             set_pill(ui, ids.lock_status_badge, Tone::Green, "Free", p);
             let detail = match anvil_line {
-                Some(a) => format!("Machine build lock free  ·  {a}"),
-                None => "No build lock held — safe to run cargo / maven / builds (prefer `hearth run`).".to_string(),
+                Some(a) => format!("The build lock is free  ·  {a}"),
+                None => "The build lock is free.".to_string(),
             };
             ui.set_text(ids.lock_detail_text, &detail);
             ui.set_color(ids.lock_detail_text, p.body);
+        }
+
+        let list = ids.lock_jobs_list;
+        ui.clear(list);
+        ids.prune_context_targets(ui);
+        ids.job_cards.retain(|c| c.2 != list);
+        let jobs = self.live_jobs();
+        ui.set_visible(list, !jobs.is_empty());
+        let wide = unzoom(ui.nodes[list].rect.w);
+        for view in jobs.iter().take(6) {
+            self.render_job(ui, ids, list, view, if wide > 200.0 { wide } else { 900.0 }, now);
         }
     }
 

@@ -11,7 +11,7 @@ use hearth_core::{bundle_html_str, fmt_bytes, is_excluded_artifact_path, Artifac
 use hyperpane::canvas::Color;
 use hyperpane::widgets::{Align, Ellipsis, Id, Label, Len, Paragraph, Style, Ui};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// Maximum bytes read from disk for an in-app preview (128 KB).
@@ -38,6 +38,16 @@ pub fn is_text_previewable(path: &Path) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("rst")),
         Some(ArtifactKind::Image) | None => false,
     }
+}
+
+/// A task's log that can open in Hearth. What matters in a log is its end, so the preview reads it from there.
+pub fn is_previewable_log(path: &Path) -> bool {
+    is_log(path) && is_safe_local_path(path) && !is_excluded_artifact_path(path)
+}
+
+fn is_log(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    ext.eq_ignore_ascii_case("log") || ext.eq_ignore_ascii_case("output")
 }
 
 fn is_svg(path: &Path) -> bool {
@@ -145,6 +155,14 @@ impl ArtifactPreviewState {
                 return;
             }
         };
+        let skipped = if is_log(path) { self.size_bytes.saturating_sub(MAX_PREVIEW_BYTES as u64) } else { 0 };
+        if skipped > 0 {
+            if let Err(e) = file.seek(SeekFrom::Start(skipped)) {
+                self.error = Some(format!("Unable to read file: {e}"));
+                return;
+            }
+            self.truncated = true;
+        }
         let mut buf = Vec::new();
         if let Err(e) = file
             .by_ref()
@@ -653,7 +671,11 @@ pub fn refresh_artifact_preview_modal(
     flush_code_batch(ui, ids.body_scroll, &mut code_batch, wrap_w, p, f);
 
     if state.truncated {
-        let notice = "Preview truncated at 128 KB — click Open External to inspect the full file.";
+        let notice = if state.path.as_deref().is_some_and(is_log) {
+            "These are the last 128 KB. Open External shows the whole log."
+        } else {
+            "Preview truncated at 128 KB — click Open External to inspect the full file."
+        };
         let para = Paragraph::new(notice, f.tab, TEXT_SECONDARY, p.amber).leading(leading(f.tab, LINE_UI));
         let ph = (para_height(&para, (wrap_w - 24.0).max(160.0)).ceil() + 4.0).max(18.0);
         let card = ui.column(
@@ -788,6 +810,20 @@ mod tests {
         assert_eq!(state.kind_badge, "MD");
         assert!(!state.is_html);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_log_shows_its_end() {
+        let dir = temp_dir("log");
+        let file = dir.join("run.log");
+        fs::write(&file, format!("first line\n{}\nlast line\n", "x".repeat(MAX_PREVIEW_BYTES))).expect("write log");
+        assert!(is_previewable_log(&file) && !is_previewable_log(&dir.join("run.md")));
+        let mut state = ArtifactPreviewState::default();
+        state.open_path(&file);
+        assert!(state.truncated && state.error.is_none());
+        assert_eq!(state.content_lines.last(), Some(&PreviewLine::Code("last line".into())));
+        assert_ne!(state.content_lines.first(), Some(&PreviewLine::Code("first line".into())));
         let _ = fs::remove_dir_all(&dir);
     }
 

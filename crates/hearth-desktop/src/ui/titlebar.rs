@@ -119,6 +119,7 @@ pub(crate) struct PlanSlot {
 pub enum TitlebarPopKind {
     Plans,
     Running,
+    Mail,
 }
 
 /// What a popover row does.
@@ -588,7 +589,76 @@ pub(crate) fn build_running_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, ses
     (overlay, actions)
 }
 
+/// Unread mail one session has: its title, its id and provider when Hearth lists it, and how many.
+pub(crate) struct UnreadMail {
+    pub title: String,
+    pub session: Option<(String, Provider)>,
+    pub count: u32,
+}
+
+/// The mail popover: each session with unread mail from other agents. A click opens the session.
+pub(crate) fn build_mail_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, mail: &[UnreadMail], p: &Palette) -> (Id, Vec<(Id, PopAction)>) {
+    let f = fonts();
+    let overlay = pop_overlay(ui, at, RUNNING_POP_W, "Unread agent mail");
+    let total: u32 = mail.iter().map(|m| m.count).sum();
+    pop_header(ui, overlay, "MAIL BETWEEN AGENTS", &format!("{total} unread"), p);
+    pop_sep(ui, overlay, p);
+    let fixed = POP_PAD + POP_PAD_BOTTOM + 2.0 + HDR_H + SEP_H;
+    let (body, _) = pop_body(ui, overlay, mail.len().max(1) as f32 * (MENU_ROW_H + 1.0), max_h - fixed);
+    ui.nodes[body].style.gap = 1.0;
+    ui.set_name(body, "Sessions with unread mail");
+    let mut actions = Vec::with_capacity(mail.len());
+    for m in mail {
+        let style = Style::new().w(Len::Fill(1.0)).h(Len::Px(MENU_ROW_H)).radius(RADII.badge).main(Align::Center);
+        let holder = match &m.session {
+            Some((sid, _)) => {
+                let b = ui.button(
+                    body,
+                    Button {
+                        label: Label::new("", f.sans, TEXT_UI, p.ink),
+                        icon: None,
+                        hover_fill: p.surface_hover,
+                        press_fill: p.selection,
+                        hover_ink: None,
+                        focusable: true,
+                    },
+                    style,
+                );
+                ui.set_name(b, &format!("{}, {} unread", m.title, m.count));
+                actions.push((b, PopAction::OpenSession(sid.clone())));
+                b
+            }
+            None => ui.column(body, style),
+        };
+        let row = ui.row(holder, Style::new().w(Len::Fill(1.0)).h(Len::Px(MENU_ROW_H)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0).gap(8.0).cross(Align::Center));
+        let prov = m.session.as_ref().map(|s| s.1);
+        let mark = move |c: &mut dyn Canvas, r: Rect| {
+            if let Some(prov) = prov {
+                draw_provider_logo(c, r, prov);
+            }
+        };
+        ui.custom(row, Rc::new(mark), Style::new().size(MARK, MARK));
+        let ink = if prov.is_some() { p.ink } else { p.muted };
+        ui.text(row, Label::new(&m.title, f.sans, TEXT_UI, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        ui.text(row, Label::new(&m.count.to_string(), f.tab, TEXT_SECONDARY, p.body), Style::new());
+    }
+    (overlay, actions)
+}
+
 impl RelayUiState {
+    /// Who has unread mail, most first; sessions Hearth no longer lists come last.
+    pub(super) fn unread_mail(&self) -> Vec<UnreadMail> {
+        let waiting = self.anvil_status.iter().flat_map(|s| &s.unread).filter(|(_, n)| *n > 0);
+        let mut mail: Vec<UnreadMail> = waiting
+            .map(|(to, count)| match self.snapshot.all_sessions.iter().find(|s| s.id.eq_ignore_ascii_case(to)) {
+                Some(s) => UnreadMail { title: s.display_title(), session: Some((s.id.clone(), s.provider)), count: *count },
+                None => UnreadMail { title: format!("{} (not in the list)", truncate_clean(to, 13)), session: None, count: *count },
+            })
+            .collect();
+        mail.sort_by_key(|m| (m.session.is_none(), std::cmp::Reverse(m.count)));
+        mail
+    }
+
     /// Sessions the running chip counts: working or failed, subagents only when they are shown.
     pub(super) fn running_sessions(&self) -> Vec<&SessionRecord> {
         let urgency = |st: &SessionStatus| match st {
@@ -635,6 +705,7 @@ impl RelayUiState {
         let open = t.open.as_ref().map(|o| o.kind);
         ui.set_fill(t.running_chip, (open == Some(TitlebarPopKind::Running)).then_some(p.selection));
         ui.set_fill(t.plans_chip, (open == Some(TitlebarPopKind::Plans)).then_some(p.selection));
+        ui.set_fill(t.mail_chip, (open == Some(TitlebarPopKind::Mail)).then_some(p.selection));
     }
 
     /// The Anvil and lock chip, the mail chip and the plans chip.
@@ -655,8 +726,7 @@ impl RelayUiState {
         let overlap_text = format!("{overlaps} overlap{}", if overlaps == 1 { "" } else { "s" });
         let (lock_text, lock_ink) = match &self.snapshot.build_lock {
             Some(lock) => {
-                let who = if lock.holder.trim().is_empty() { &lock.repo } else { &lock.holder };
-                let who = truncate_clean(who, 20);
+                let who = truncate_clean(super::jobs::lock_owner(lock), 20);
                 if overlaps > 0 {
                     (format!("{who} · {overlap_text}"), p.red)
                 } else {
@@ -710,12 +780,13 @@ impl RelayUiState {
         let chip = match kind {
             TitlebarPopKind::Plans => ids.titlebar.plans_chip,
             TitlebarPopKind::Running => ids.titlebar.running_chip,
+            TitlebarPopKind::Mail => ids.titlebar.mail_chip,
         };
         let z = crate::theme::zoom();
         let cr = ui.nodes[chip].rect;
         let w = match kind {
             TitlebarPopKind::Plans => PLANS_POP_W,
-            TitlebarPopKind::Running => RUNNING_POP_W,
+            TitlebarPopKind::Running | TitlebarPopKind::Mail => RUNNING_POP_W,
         };
         // Right-aligned to its chip, 4 px below it, and never past the window's left edge.
         let top = cr.bottom() + 4.0 * z;
@@ -731,6 +802,7 @@ impl RelayUiState {
                 let sessions = self.running_sessions();
                 build_running_popover(ui, (left, top), max_h, &sessions, &p)
             }
+            TitlebarPopKind::Mail => build_mail_popover(ui, (left, top), max_h, &self.unread_mail(), &p),
         };
         ui.open(overlay);
         if let Some((first, _)) = actions.first() {
@@ -788,7 +860,9 @@ impl RelayUiState {
                     self.toggle_titlebar_popover(ui, ids, TitlebarPopKind::Plans);
                 } else if id == t.running_chip {
                     self.toggle_titlebar_popover(ui, ids, TitlebarPopKind::Running);
-                } else if id == t.anvil_chip || id == t.mail_chip {
+                } else if id == t.mail_chip {
+                    self.toggle_titlebar_popover(ui, ids, TitlebarPopKind::Mail);
+                } else if id == t.anvil_chip {
                     self.close_titlebar_popover(ui, ids);
                     self.switch_view(ui, ids, ViewMode::Claims);
                 } else {

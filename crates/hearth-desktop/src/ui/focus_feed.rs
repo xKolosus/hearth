@@ -606,7 +606,7 @@ impl RelayUiState {
         st.slots
             .iter()
             .filter(|v| {
-                if !v.slot.state.is_live() {
+                if !super::jobs::is_live_job(&v.slot) {
                     return false;
                 }
                 let h = v.slot.holder.as_str();
@@ -656,6 +656,8 @@ impl RelayUiState {
         ui.clear(ids.bg_tasks_list);
         ids.prune_context_targets(ui);
         ids.bg_task_open_buttons.clear();
+        let list = ids.bg_tasks_list;
+        ids.job_cards.retain(|c| c.2 != list);
 
         if tasks.is_empty() && anvil_slots.is_empty() {
             ui.set_visible(ids.bg_tasks_divider, false);
@@ -699,87 +701,9 @@ impl RelayUiState {
             return;
         }
 
-        for slot_view in anvil_slots.iter().take(4) {
-            let slot = &slot_view.slot;
-            let is_running = slot.state == hearth_core::anvil::SlotState::Running;
-            let accent = if is_running { p.green } else { p.amber };
-            let badge_bg = if is_running { p.green_bg } else { p.amber_bg };
-            let card = ui.column(
-                ids.bg_tasks_list,
-                Style::new()
-                    .w(Len::Fill(1.0))
-                    .radius(RADII.control)
-                    .fill(p.surface)
-                    .border(1.0, accent.alpha(65))
-                    .pad(8.0, 6.0, 8.0, 6.0)
-                    .gap(3.0),
-            );
-            let top = ui.row(
-                card,
-                Style::new()
-                    .w(Len::Fill(1.0))
-                    .cross(Align::Center)
-                    .gap(6.0),
-            );
-            ui.column(
-                top,
-                Style::new().size(5.0, 5.0).radius(2.5).fill(accent),
-            );
-            ui.text(
-                top,
-                Label::new("ANVIL", f.sans_semi, TEXT_HEADER, accent),
-                Style::new()
-                    .pad(4.0, 1.0, 4.0, 1.0)
-                    .radius(RADII.badge)
-                    .fill(badge_bg),
-            );
-            ui.text(
-                top,
-                Label::new(&format!("#{}", slot.id), f.tab_med, TEXT_SECONDARY, p.ink),
-                Style::new().w(Len::Fill(1.0)),
-            );
-            let state_label = if is_running {
-                let held = self
-                    .anvil_status
-                    .as_ref()
-                    .and_then(|st| st.hold_of(slot.id))
-                    .map(|h| h.held_secs)
-                    .unwrap_or_else(|| slot.age_secs(now));
-                format!("RUNNING · {}", format_duration(held.max(0) as f64))
-            } else {
-                match slot_view.position {
-                    Some(pos) => format!("QUEUED #{pos}"),
-                    None => "QUEUED".to_string(),
-                }
-            };
-            ui.text(
-                top,
-                Label::new(&state_label, f.tab_med, TEXT_HEADER, accent),
-                Style::new(),
-            );
-            let cmd = slot.command.trim();
-            if !cmd.is_empty() {
-                ui.text(
-                    card,
-                    Label::new(&truncate_clean(cmd, 56), f.tab, TEXT_HEADER, p.muted)
-                        .ellipsis(Ellipsis::End),
-                    Style::new().w(Len::Fill(1.0)),
-                );
-            }
-            let is_foreign = self
-                .selected_session()
-                .is_none_or(|s| !slot.holder.eq_ignore_ascii_case(&s.id));
-            ids.set_context_target(
-                card,
-                ContextMenuTarget::InspectorTask {
-                    name: format!("Anvil slot #{}", slot.id),
-                    path: None,
-                    command: (!cmd.is_empty()).then(|| cmd.to_string()),
-                    anvil_slot_id: Some(slot.id),
-                    is_foreign_holder: is_foreign,
-                    holder: slot.holder.clone(),
-                },
-            );
+        let wide = unzoom(ui.nodes[list].rect.w);
+        for view in anvil_slots.iter().take(4) {
+            self.render_job(ui, ids, list, view, if wide > 200.0 { wide } else { 250.0 }, now);
         }
 
         for task in tasks.iter().take(6) {
@@ -796,8 +720,14 @@ impl RelayUiState {
                     .fill(p.surface)
                     .border(1.0, row_border)
                     .pad(8.0, 6.0, 8.0, 6.0)
-                    .gap(3.0),
+                    .gap(3.0)
+                    .clickable(),
             );
+            let open_log = if task.log_path.is_some() { ": open its log" } else { "" };
+            ui.set_name(card, &format!("{}{open_log}", task.label));
+            if let Some(log) = &task.log_path {
+                ids.bg_task_open_buttons.push((card, log.clone()));
+            }
             let top = ui.row(
                 card,
                 Style::new()
@@ -816,18 +746,8 @@ impl RelayUiState {
                     .ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
-            if let Some(ref log_path) = task.log_path {
-                let btn = ui.button(
-                    top,
-                    ghost_btn("Log", f.tab_med, TEXT_SECONDARY, p.body, &p),
-                    Style::new()
-                        .h(Len::Px(20.0))
-                        .pad(6.0, 0.0, 6.0, 0.0)
-                        .radius(RADII.badge)
-                        .fill(p.surface_alt),
-                );
-                ui.set_name(btn, &format!("Open log for {}", task.label));
-                ids.bg_task_open_buttons.push((btn, log_path.clone()));
+            if task.log_path.is_some() {
+                ui.text(top, Label::new("Open log", f.sans, TEXT_SECONDARY, p.muted), Style::new());
             }
 
             let mut meta_parts = vec![fmt_bytes(task.size_bytes)];

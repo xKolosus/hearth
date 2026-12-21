@@ -661,6 +661,16 @@ impl HearthApp {
                     self.handle_release_claim(ui, &cid);
                 } else if self.state.handle_aux_artifact_click(ui, &self.ids, id) {
                     // An Inspector ARTIFACTS thumbnail or file row: opened in-app.
+                } else if let Some((_, job, _)) = self.ids.job_cards.iter().find(|c| c.0 == id).copied() {
+                    self.state.toggle_job(ui, &mut self.ids, job);
+                } else if let Some((_, log)) = self
+                    .ids
+                    .bg_task_open_buttons
+                    .iter()
+                    .find(|(bid, log)| *bid == id && ui::is_previewable_log(log))
+                    .cloned()
+                {
+                    self.state.open_artifact_preview(ui, &self.ids, &log);
                 } else if let Some((_, path)) = self
                     .ids
                     .bg_task_open_buttons

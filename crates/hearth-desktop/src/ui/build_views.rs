@@ -28,6 +28,7 @@ pub(super) struct ViewsPart {
     pub claims_list: Id,
     pub lock_status_badge: Id,
     pub lock_detail_text: Id,
+    pub lock_jobs_list: Id,
     pub lock_repo_field: Id,
     pub lock_cmd_field: Id,
     pub btn_acquire_lock: Id,
@@ -209,7 +210,7 @@ pub(super) fn build_secondary_views(
     );
     ui.text(
         claims_overlap_banner,
-        Label::new("OVERLAP WARNING — Conflicting area claims detected!", f.sans_semi, TEXT_UI, p.red),
+        Label::new("Two claims cover the same files", f.sans_semi, TEXT_UI, p.red),
         Style::new(),
     );
     let claims_overlap_text = ui.paragraph(
@@ -286,7 +287,7 @@ pub(super) fn build_secondary_views(
     let claims_hdr = ui.row(claims_card, Style::new().w(Len::Fill(1.0)).cross(Align::Center));
     ui.text(
         claims_hdr,
-        Label::new("Active Area Claims", f.sans_semi, TEXT_UI, p.ink),
+        Label::new("Claimed areas", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let claims_count = ui.text(
@@ -332,7 +333,7 @@ pub(super) fn build_secondary_views(
     let lock_hdr = ui.row(lock_card, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(10.0));
     ui.text(
         lock_hdr,
-        Label::new("Global Build Lock (CPU / RAM guard)", f.sans_semi, TEXT_UI, p.ink),
+        Label::new("Build queue and lock", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let lock_status_badge = pill(ui, lock_hdr, Tone::Green, "Free", &p);
@@ -341,6 +342,9 @@ pub(super) fn build_secondary_views(
         Label::new("No build lock held — builds can proceed.", f.sans, TEXT_UI, p.body),
         Style::new().w(Len::Fill(1.0)),
     );
+    let lock_jobs_list = ui.column(lock_card, Style::new().w(Len::Fill(1.0)).gap(5.0));
+    ui.set_name(lock_jobs_list, "Jobs that run or wait");
+    ui.set_visible(lock_jobs_list, false);
     let lock_controls = ui.row(
         lock_card,
         Style::new().w(Len::Fill(1.0)).gap(10.0).cross(Align::Center),
@@ -587,6 +591,7 @@ pub(super) fn build_secondary_views(
         claims_list,
         lock_status_badge,
         lock_detail_text,
+        lock_jobs_list,
         lock_repo_field,
         lock_cmd_field,
         btn_acquire_lock,

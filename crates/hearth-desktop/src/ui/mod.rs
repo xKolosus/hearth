@@ -27,6 +27,7 @@ mod gallery;
 mod history;
 mod ids;
 mod inspector;
+mod jobs;
 mod media;
 mod message_render;
 pub(crate) mod nav_icons;
@@ -57,9 +58,12 @@ mod tests_team;
 #[cfg(test)]
 mod tests_titlebar;
 #[cfg(test)]
+mod tests_jobs;
+#[cfg(test)]
 mod tests_type_scale;
 
 pub use artifact_preview::{
+    is_previewable_log,
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, previewable_in_app,
     refresh_artifact_preview_modal, ArtifactPreviewIds, ArtifactPreviewState, PreviewAction,
 };
@@ -432,6 +436,7 @@ fn build_with_config_inner(
         bg_tasks_header_label: aux.bg_tasks_header_label,
         bg_tasks_list: aux.bg_tasks_list,
         bg_task_open_buttons: Vec::new(),
+        job_cards: Vec::new(),
         aux_lock_badge: aux.aux_lock_badge,
         aux_coord_body: aux.aux_coord_body,
         btn_clean_worktree: aux.btn_clean_worktree,
@@ -465,6 +470,7 @@ fn build_with_config_inner(
         claim_release_buttons: Vec::new(),
         lock_status_badge: views.lock_status_badge,
         lock_detail_text: views.lock_detail_text,
+        lock_jobs_list: views.lock_jobs_list,
         lock_repo_field: views.lock_repo_field,
         lock_cmd_field: views.lock_cmd_field,
         btn_acquire_lock: views.btn_acquire_lock,
@@ -568,6 +574,7 @@ fn build_with_config_inner(
         show_subagents: false,
         subagents_expanded: None,
         plan_open: None,
+        open_jobs: HashSet::new(),
         subagents_show_all: false,
         bg_tasks_expanded: None,
         team,
