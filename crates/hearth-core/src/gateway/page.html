@@ -94,7 +94,7 @@ function draw() {
   const gone = (Date.now() - at) / 1000, jobs = last.jobs || [];
   const of = f => jobs.filter(f), run = of(j => j.state === 'running'), wait = of(j => j.state === 'queued');
   $('sum').textContent = last.running || last.queued ? `${last.running} running, ${last.queued} waiting` : 'Nothing is running';
-  $('room').textContent = `${last.free_cores} cores and ${(last.free_ram_mb / 1024).toFixed(1)} GB free for jobs`;
+  $('room').textContent = `${last.free_cores} core${last.free_cores === 1 ? '' : 's'} and ${(last.free_ram_mb / 1024).toFixed(1)} GB free for jobs`;
   const box = document.createDocumentFragment();
   const part = (title, list) => { if (!list.length) return; const ol = el('ol'); list.forEach(j => ol.append(row(j, gone))); box.append(el('h2', '', title), ol); };
   part('Running', run); part('Waiting', wait);
