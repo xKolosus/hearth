@@ -6,6 +6,8 @@ pub(super) struct ShellPart {
     pub max: Id,
     pub close: Id,
     pub workspace_body: Id,
+    pub side: Id,
+    pub side_edge: Id,
     pub main_stage: Id,
     pub topbar_breadcrumb: Id,
     pub nav_focus: Id,
@@ -213,7 +215,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let side = ui.column(
         body,
         Style::new()
-            .w(Len::Px(248.0))
+            .w(Len::Px(crate::controller::panels::SIDEBAR.default))
             .h(Len::Fill(1.0))
             .fill(p.rail),
     );
@@ -451,8 +453,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(38.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .gap(6.0)
+            .pad(8.0, 0.0, 8.0, 0.0)
             .cross(Align::Center)
             .fill(p.bar),
     );
@@ -460,7 +461,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         aside_footer,
         Style::new()
             .h(Len::Px(26.0))
-            .pad(4.0, 0.0, 6.0, 0.0)
+            .pad(4.0, 0.0, 4.0, 0.0)
             .gap(6.0)
             .cross(Align::Center)
             .radius(RADII.control)
@@ -516,11 +517,12 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         },
         Style::new()
             .h(Len::Px(26.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
+            .pad(6.0, 0.0, 6.0, 0.0)
             .radius(RADII.control),
     );
 
-    ui.column(body, Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line));
+    let side_edge = ui.splitter(body, Split::Vertical, p.line);
+    ui.set_name(side_edge, "Resize the sessions sidebar");
 
     let main_stage = ui.column(
         body,
@@ -535,6 +537,8 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         max,
         close,
         workspace_body: body,
+        side,
+        side_edge,
         main_stage,
         topbar_breadcrumb,
         nav_focus,

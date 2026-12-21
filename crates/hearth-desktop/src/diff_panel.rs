@@ -16,8 +16,9 @@ use hearth_core::git::FileChange;
 use hyperpane::canvas::{Canvas, Color, Rect};
 use hyperpane::text::{register_font, shape, Font, TextRun};
 use hyperpane::widgets::{
-    Align, Ellipsis, Field, Id, Label, Len, Overlay, Paragraph, RowBind, RowMake, Style, Ui, UiEvent,
+    Align, Ellipsis, Field, Id, Label, Len, Overlay, Paragraph, RowBind, RowMake, Split, Style, Ui, UiEvent,
 };
+use crate::controller::panels::DIFF_FILES;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,8 @@ use std::sync::OnceLock;
 const MARGIN: f32 = 48.0;
 const MIN_W: f32 = 760.0;
 const MIN_H: f32 = 460.0;
-const FILES_W: f32 = 300.0;
+/// What the changes keep beside the file list, however wide that is dragged.
+const PATCH_MIN: f32 = 360.0;
 const FILTER_W: f32 = 380.0;
 const FILE_ROW_H: f32 = 26.0;
 const LINE_ROW_H: f32 = 18.0;
@@ -38,8 +40,10 @@ const REVIEW_CONTEXT_LINES: usize = 30;
 const REVIEW_BEFORE_SELECTED: usize = 10;
 
 /// Actions raised by the diff panel's review bar for the host window to execute.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DiffAction {
+    /// The file list was dragged to this width.
+    SaveFilesWidth(f32),
     SendReview { prompt: String },
     CopyPath(PathBuf),
     RevertFile { checkout: PathBuf, file: PathBuf },
@@ -66,6 +70,7 @@ struct Widgets {
     notice: Id,
     body: Id,
     file_list: Id,
+    files_edge: Id,
     patch_notice: Id,
     patch_list: Id,
     cut_bar: Id,
@@ -80,6 +85,10 @@ struct Widgets {
 
 pub struct DiffPanel {
     palette: Palette,
+    /// The file list's chosen width, the one on screen, and the one a drag began at.
+    files_w: f32,
+    files_shown: f32,
+    files_from: Option<f32>,
     view: DiffView,
     worker: DiffWorker,
     /// Runs a job with git; tests pass their own.
@@ -96,13 +105,16 @@ pub struct DiffPanel {
 }
 
 impl DiffPanel {
-    pub fn new(palette: Palette) -> DiffPanel {
-        DiffPanel::with_runner(palette, run)
+    pub fn new(palette: Palette, files_w: f32) -> DiffPanel {
+        DiffPanel { files_w: DIFF_FILES.clamp(files_w), ..DiffPanel::with_runner(palette, run) }
     }
 
     fn with_runner(palette: Palette, runner: fn(Job) -> Answer) -> DiffPanel {
         DiffPanel {
             palette,
+            files_w: DIFF_FILES.default,
+            files_shown: DIFF_FILES.default,
+            files_from: None,
             view: DiffView::default(),
             worker: DiffWorker::default(),
             runner,
@@ -155,6 +167,7 @@ impl DiffPanel {
     pub fn open(&mut self, ui: &mut Ui, target: DiffTarget) {
         let root = self.ensure_widgets(ui);
         size_to_window(ui, root);
+        self.set_files_width(ui, self.files_w);
         *self.selected_line.borrow_mut() = None;
         let request = self.view.open(target);
         self.start(ui, Some(request));
@@ -189,8 +202,39 @@ impl DiffPanel {
         true
     }
 
+    /// Makes the file list `w` wide, as far as its limits and the changes beside it allow.
+    fn set_files_width(&mut self, ui: &mut Ui, w: f32) {
+        let Some(widgets) = &self.widgets else { return };
+        let dialog = (crate::theme::unzoom(ui.size.0) - 2.0 * MARGIN).max(MIN_W);
+        let w = DIFF_FILES.clamp(w).min(dialog - PATCH_MIN);
+        ui.nodes[widgets.file_list].style.w = Len::Px(w);
+        ui.mark_dirty(widgets.file_list);
+        self.files_shown = w;
+    }
+
+    /// The file list's edge: true when the event was its.
+    fn drag_files(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
+        let edge = self.widgets.as_ref().map(|w| w.files_edge);
+        match ev {
+            UiEvent::Dragged { id, by } if Some(id) == edge => {
+                let from = *self.files_from.get_or_insert(self.files_shown);
+                self.set_files_width(ui, (from + crate::theme::unzoom(by)).max(DIFF_FILES.min));
+                return true;
+            }
+            UiEvent::DragEnded(id) if Some(id) == edge => self.files_from = None,
+            UiEvent::Clicked(id) if Some(id) == edge => self.set_files_width(ui, DIFF_FILES.default),
+            _ => return false,
+        }
+        self.files_w = self.files_shown;
+        self.pending_action = Some(DiffAction::SaveFilesWidth(self.files_w));
+        true
+    }
+
     /// Takes in an event if it is the panel's. True when it was.
     pub fn handle(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
+        if self.drag_files(ui, ev) {
+            return true;
+        }
         let Some(w) = &self.widgets else { return false };
         let (root, close, show_all, file_list, patch_list, filter) =
             (w.root, w.close, w.show_all, w.file_list, w.patch_list, w.filter);
@@ -482,10 +526,11 @@ fn build(
         FILE_ROW_H,
         make_file_row(*p),
         bind_file_row(files, *p),
-        Style::new().w(Len::Px(FILES_W)).h(Len::Fill(1.0)).fill(p.bg),
+        Style::new().w(Len::Px(DIFF_FILES.default)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(file_list, "Changed files");
-    ui.column(body, Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line));
+    let files_edge = ui.splitter(body, Split::Vertical, p.line);
+    ui.set_name(files_edge, "Resize the file list");
     let patch_col = ui.column(body, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg));
     let patch_notice = ui.text(
         patch_col,
@@ -558,7 +603,7 @@ fn build(
     ui.set_visible(patch_notice, false);
     ui.set_visible(cut_bar, false);
     Widgets {
-        root, subtitle, close, filter_slot, filter: None, filter_labels: Vec::new(), notice, body, file_list,
+        root, subtitle, close, filter_slot, filter: None, filter_labels: Vec::new(), notice, body, file_list, files_edge,
         patch_notice, patch_list, cut_bar, cut_text, show_all, review_hint, review_field, send_review, copy_path, revert_file,
     }
 }

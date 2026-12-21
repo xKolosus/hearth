@@ -207,7 +207,7 @@ fn notes_summary(sel: Option<&SessionRecord>) -> String {
     if notes.is_empty() {
         "empty".to_string()
     } else {
-        truncate_clean(notes, 22)
+        truncate_clean(notes, 48)
     }
 }
 
@@ -223,7 +223,7 @@ fn needs_you_line(ui: &mut Ui, body: Id, p: &Palette, f: &crate::theme::Fonts, t
     ui.set_name(row, "Team needs you");
     let pal = *p;
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, RowStatus::Needs, &pal)), Style::new().size(15.0, 15.0));
-    let text = format!("{} needs you · {}", asking.len(), truncate_clean(&first.display_title(), 34));
+    let text = format!("{} needs you · {}", asking.len(), truncate_clean(&first.display_title(), 80));
     ui.text(row, Label::new(&text, f.sans, TEXT_SECONDARY, p.red).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
 }
 

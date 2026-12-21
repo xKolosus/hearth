@@ -52,6 +52,9 @@ You need Windows 10 or 11, [Rust](https://rustup.rs), and Claude Code or Antigra
 | **Claims** | Who is working on which part of a project |
 | **Usage** | Tokens per project and what is left of each plan |
 
+Drag the edge of a side panel to resize it. A double click on the edge puts its width back, and Hearth remembers the
+widths.
+
 ![The board: one column per provider](docs/images/board.png)
 
 ### What a session is doing

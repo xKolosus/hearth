@@ -285,7 +285,7 @@ impl RelayUiState {
                     ids.aux_thumb_canvases.push((canvas, path.clone()));
                     ui.text(
                         tile,
-                        Label::new(&truncate_clean(name, 18), f.tab, TEXT_SECONDARY, p.muted),
+                        Label::new(&truncate_clean(name, 60), f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
                         Style::new().w(Len::Fill(1.0)),
                     );
                 }

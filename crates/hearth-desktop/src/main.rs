@@ -91,6 +91,11 @@ impl HearthApp {
 
 impl HearthApp {
     fn on_key(&mut self, ui: &mut Ui, key: Key, mods: Mods, ctx: &Ctx) -> bool {
+        // While a panel's edge is held, Esc puts the panel back, and a focused edge moves with the arrow keys.
+        let on_edge = ui.focused.is_some_and(|f| matches!(ui.nodes[f].kind, hyperpane::widgets::Kind::Splitter(_)));
+        if ui.dragging().is_some() || (on_edge && mods.ctrl == mods.alt && matches!(key, Key::Left | Key::Right | Key::Enter)) {
+            return false;
+        }
         // Typed text never comes here, so any key here cancels a half-done press-twice key.
         self.typed_keys.cancel();
         match self.palette.key(ui, key, mods) {
@@ -219,6 +224,7 @@ impl HearthApp {
         }
         // A resize may let a capped zoom grow back, or need it capped (cheap compare otherwise).
         self.apply_zoom(ui);
+        self.fit_panels(ui);
         // Re-wrap pre-sized message paragraphs ONLY if the feed width changed (e.g. window resize).
         self.state.sync_feed_width_if_resized(ui, &mut self.ids);
         // After every frame, so the picker follows the selection whichever way it changed.
@@ -292,6 +298,9 @@ impl HearthApp {
                 self.handle_diff_action(ui, action);
             }
             self.sync_thumb_timer(ctx);
+            return;
+        }
+        if self.on_panel_event(ui, ev) {
             return;
         }
         match self.state.pickers.handle(ui, &ev) {

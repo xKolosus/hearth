@@ -274,6 +274,7 @@ impl HearthApp {
     /// Executes retroactive actions returned by the syntax-colored Diff Panel.
     pub(crate) fn handle_diff_action(&mut self, ui: &mut Ui, action: DiffAction) {
         match action {
+            DiffAction::SaveFilesWidth(w) => self.save_diff_files_width(ui, w),
             DiffAction::SendReview { prompt } => {
                 ui.set_field_text(self.ids.composer, &prompt);
                 if self.state.selected_session_id.is_some() {

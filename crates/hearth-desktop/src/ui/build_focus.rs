@@ -395,7 +395,7 @@ pub(super) fn build_focus(
     let mut composer_field = Field::new("", f.sans, TEXT_PROSE, p.ink)
         .multiline()
         .placeholder(
-            "Message this session, attach files, or queue a follow-up… (Enter to send)",
+            "Message this session… (Enter to send)",
             p.muted,
         );
     composer_field.focus_ring = false;

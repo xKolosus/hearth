@@ -201,6 +201,9 @@ pub struct Ids {
 
     // Main view roots & full-detail image lightbox
     pub workspace_body: Id,
+    pub side: Id,
+    /// The sidebar's right edge, dragged to resize it (the Inspector's is `aux_divider`).
+    pub side_edge: Id,
     pub lightbox_view: Id,
     pub lightbox_title: Id,
     pub lightbox_counter: Id,

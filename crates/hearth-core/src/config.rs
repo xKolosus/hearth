@@ -94,6 +94,11 @@ pub struct HearthConfig {
     pub show_aux_pane_by_default: bool,
     /// The desktop's UI zoom (1.0 = 100%; Ctrl+= / Ctrl+- / Ctrl+0), kept between 0.8 and 1.5 by the desktop.
     pub ui_zoom: f32,
+    /// The desktop's panel widths, dragged by their edge, in pixels at 100% zoom: the sessions sidebar, the Inspector
+    /// and the changes dialog's file list. The desktop keeps them within its limits.
+    pub ui_sidebar_w: f32,
+    pub ui_inspector_w: f32,
+    pub ui_diff_files_w: f32,
     /// Anvil's night window, "HH:MM-HH:MM" in local time (may wrap past midnight): long exclusive jobs wait for it.
     pub anvil_night_window: String,
     /// An exclusive job expected to run longer than this many minutes waits for the night window.
@@ -191,6 +196,9 @@ impl Default for HearthConfig {
             auto_refresh_quota_on_startup: true,
             show_aux_pane_by_default: true,
             ui_zoom: 1.0,
+            ui_sidebar_w: 248.0,
+            ui_inspector_w: 276.0,
+            ui_diff_files_w: 300.0,
             anvil_night_window: crate::anvil::DEFAULT_NIGHT_WINDOW.to_string(),
             anvil_long_exclusive_minutes: crate::anvil::DEFAULT_LONG_EXCLUSIVE_MINUTES,
             machine: crate::machine::MachineConfig::default(),

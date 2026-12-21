@@ -4,6 +4,7 @@
 
 mod actions;
 mod context_menu_dispatch;
+pub mod panels;
 mod workspace_ops;
 
 use crate::agy_models::AgyModelList;
@@ -105,6 +106,8 @@ pub(crate) struct HearthApp {
     pub(crate) chosen_zoom: f32,
     /// The zoom message in the status line, and when the next tick takes it away.
     pub(crate) zoom_toast: Option<(String, std::time::Instant)>,
+    /// The side panels' widths.
+    pub(crate) panels: panels::Panels,
 }
 
 /// The model a known session runs, when known exactly: the raw id at the end of its transcript, else its
@@ -153,7 +156,8 @@ impl HearthApp {
         let ledger = Ledger::new(paths.clone());
         let fallback_poll_ticks = config.poll_interval_secs.clamp(5, 60) as u32;
         let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
-        let diff_panel = DiffPanel::new(state.palette);
+        let diff_panel = DiffPanel::new(state.palette, config.ui_diff_files_w);
+        let panels = panels::Panels::new(config.ui_sidebar_w, config.ui_inspector_w);
         let palette = CommandPalette::new(state.palette);
         Self {
             base_paths,
@@ -200,6 +204,7 @@ impl HearthApp {
             system_text_scale: 1.0,
             chosen_zoom,
             zoom_toast: None,
+            panels,
         }
     }
 
@@ -875,6 +880,7 @@ impl HearthApp {
         self.state.close_titlebar_popover(ui, &mut self.ids);
         crate::theme::set_zoom(z);
         crate::zoom::apply_text_scale(ui, self.system_text_scale);
+        self.fit_panels(ui);
         // Lay out at the new zoom first, so the rebuild measures the feed's new width: built once, at the right
         // width, and the resize check after the frame (`sync_feed_width_if_resized`) has nothing left to do.
         self.zoom_pass.sync(ui);
@@ -1033,6 +1039,180 @@ mod tests {
             quota_tx, quota_rx, false, diag_tx, diag_rx, mcp_tx, mcp_rx,
         );
         (ui, app)
+    }
+
+    /// Drags the edge `id` by `dx` window pixels in `steps` moves, as the window does it, and lets go.
+    fn drag(ui: &mut Ui, app: &mut HearthApp, id: hyperpane::widgets::Id, dx: f32, steps: usize) {
+        let r = ui.nodes[id].rect;
+        let (x, y) = (r.x, r.y + r.h / 2.0);
+        ui.mouse_down(x, y, false, false);
+        for i in 1..=steps {
+            ui.mouse_move(x + dx * i as f32 / steps as f32, y);
+            panel_events(ui, app);
+        }
+        if let Some(ev) = ui.mouse_up(x + dx, y) {
+            assert!(app.on_panel_event(ui, ev));
+        }
+        app.zoom_pass.sync(ui);
+        ui.layout();
+    }
+
+    fn panel_events(ui: &mut Ui, app: &mut HearthApp) {
+        for ev in ui.take_events() {
+            assert!(app.on_panel_event(ui, ev), "{ev:?}");
+        }
+        app.zoom_pass.sync(ui);
+        ui.layout();
+    }
+
+    /// The sidebar's, the Inspector's and the centre's widths on screen, in 100% units.
+    fn widths(ui: &Ui, app: &HearthApp) -> [f32; 3] {
+        [app.ids.side, app.ids.aux_pane, app.ids.insp_messages_list].map(|id| (crate::theme::unzoom(ui.nodes[id].rect.w) * 4.0).round() / 4.0)
+    }
+
+    fn panels_app(tmp: &TempStateDir, messages: usize, w: f32, h: f32) -> (Ui, HearthApp) {
+        use crate::ui::tests_fixtures::{make_session, sample_snapshot};
+        let mut snap = sample_snapshot(tmp.paths.hearth_state_dir.join("x.png"));
+        let title = "Make the side panels follow the pointer and keep their widths";
+        let mut long = make_session("long", Provider::Anthropic, "hearth", "Claude Opus 5.5", title, "last", hearth_core::SessionStatus::Idle, 30);
+        long.recent_messages = (0..messages)
+            .map(|i| hearth_core::MessagePreview {
+                role: if i % 2 == 0 { "user".into() } else { "assistant".into() },
+                text: format!("Message {i}: {}", "a fairly long line of prose that wraps across the feed ".repeat(6)),
+                timestamp: None,
+                tool_name: None,
+            })
+            .collect();
+        snap.all_sessions.push(long);
+        let (mut ui, mut app) = test_app(tmp, snap, w, h);
+        app.state.open_session_in_focus(&mut ui, &mut app.ids, "long".into());
+        ui.layout();
+        app.fit_panels(&mut ui);
+        app.state.sync_feed_width_if_resized(&mut ui, &mut app.ids);
+        app.zoom_pass.sync(&mut ui);
+        ui.layout();
+        (ui, app)
+    }
+
+    /// Adds to `found` what is visible in `panel` and reaches past its sides.
+    fn outside(ui: &Ui, panel: hyperpane::widgets::Id, what: &str, found: &mut Vec<String>) {
+        let outer = ui.nodes[panel].rect;
+        let mut stack = vec![panel];
+        while let Some(id) = stack.pop() {
+            let n = &ui.nodes[id];
+            if !n.visible || n.rect.w <= 0.0 {
+                continue;
+            }
+            if n.rect.x < outer.x - 0.6 || n.rect.right() > outer.right() + 0.6 {
+                let parent = n.parent.map(|p| ui.nodes[p].text().to_string()).unwrap_or_default();
+                found.push(format!("{what}: {:?} {:?} leaves {outer:?} ({parent})", ui.nodes[id].text(), n.rect));
+                continue;
+            }
+            stack.extend(&n.children);
+        }
+    }
+
+    #[test]
+    fn a_dragged_panel_edge_resizes_hides_resets_and_is_saved() {
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("panels");
+        let (mut ui, mut app) = panels_app(&tmp, 30, 1420.0, 860.0);
+        assert_eq!(widths(&ui, &app)[..2], [248.0, 276.0]);
+        let (side, aux) = (app.ids.side_edge, app.ids.aux_divider);
+        drag(&mut ui, &mut app, side, 52.0, 4);
+        drag(&mut ui, &mut app, aux, -64.0, 4);
+        assert_eq!(widths(&ui, &app)[..2], [300.0, 340.0]);
+        let saved = HearthConfig::load_strict(&tmp.paths).unwrap();
+        assert_eq!([saved.ui_sidebar_w, saved.ui_inspector_w], [300.0, 340.0]);
+        // A wide drag stops where the centre has its room, a narrow one at the minimum.
+        drag(&mut ui, &mut app, side, 900.0, 3);
+        assert_eq!(widths(&ui, &app)[0], 420.0);
+        drag(&mut ui, &mut app, aux, -900.0, 3);
+        let [_, inspector, centre] = widths(&ui, &app);
+        assert!(centre >= 480.0 && inspector > 440.0, "{inspector} {centre}");
+        drag(&mut ui, &mut app, side, -270.0, 3);
+        assert_eq!(widths(&ui, &app)[0], 220.0);
+        // Pulled far past it, the panel closes; its button brings it back as it was.
+        drag(&mut ui, &mut app, side, -210.0, 3);
+        assert!(app.state.sidebar_hidden_manual && !ui.nodes[app.ids.side].visible);
+        app.state.toggle_sidebar_drawer(&mut ui, &app.ids);
+        app.fit_panels(&mut ui);
+        ui.layout();
+        assert_eq!(widths(&ui, &app)[0], 220.0);
+        // A double click puts the default back.
+        for edge in [side, aux] {
+            let r = ui.nodes[edge].rect;
+            ui.mouse_down(r.x, 400.0, false, true);
+            panel_events(&mut ui, &mut app);
+        }
+        assert_eq!(widths(&ui, &app)[..2], [248.0, 276.0]);
+        assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().ui_sidebar_w, 248.0);
+        // A smaller window squeezes the Inspector and gives the width back when it grows.
+        drag(&mut ui, &mut app, aux, -124.0, 2);
+        for (w, inspector) in [(1100.0, 321.0), (1020.0, 241.0), (1420.0, 400.0)] {
+            ui.size = (w, 860.0);
+            app.fit_panels(&mut ui);
+            assert_eq!(widths(&ui, &app)[1], inspector, "at {w}");
+        }
+    }
+
+    #[test]
+    fn panels_hold_their_content_at_every_width_and_zoom() {
+        let tmp = TempStateDir::new("panels-fit");
+        let mut found = Vec::new();
+        for (w, h, zoom) in [(1020.0, 640.0, 1.0), (1420.0, 860.0, 1.0), (1530.0, 960.0, 1.5), (2100.0, 1200.0, 1.5)] {
+            crate::theme::set_zoom(1.0);
+            let (mut ui, mut app) = panels_app(&tmp, 6, w, h);
+            app.set_ui_zoom(&mut ui, zoom);
+            assert_eq!(crate::theme::zoom(), zoom);
+            for (name, [side, aux]) in [("narrow", [-60.0, 60.0]), ("wide", [700.0, -700.0]), ("default", [0.0, 0.0])] {
+                for (edge, dx) in [(app.ids.side_edge, side * zoom), (app.ids.aux_divider, aux * zoom)] {
+                    if name == "default" {
+                        let r = ui.nodes[edge].rect;
+                        ui.mouse_down(r.x, r.y + 100.0, false, true);
+                        panel_events(&mut ui, &mut app);
+                    } else {
+                        drag(&mut ui, &mut app, edge, dx, 3);
+                    }
+                }
+                let at = format!("{name} at {w}x{h}, {zoom}");
+                let [s, i, centre] = widths(&ui, &app);
+                assert!((220.0..=420.5).contains(&s) && (240.0..=520.5).contains(&i) && centre >= 479.0, "{at}: {s} {i} {centre}");
+                outside(&ui, app.ids.side, &at, &mut found);
+                outside(&ui, app.ids.aux_pane, &at, &mut found);
+                // To look at them: set HEARTH_PANEL_PICTURES to a folder.
+                if let Some(dir) = std::env::var_os("HEARTH_PANEL_PICTURES") {
+                    let (_, pic) = hyperpane::skia::render_offscreen(&mut ui, w as u32, h as u32, 1.0);
+                    let file = std::path::Path::new(&dir).join(format!("{}-{zoom}-{name}.png", w as u32));
+                    crate::platform_os::write_png(&file, pic.width(), pic.height(), pic.data()).unwrap();
+                }
+            }
+        }
+        crate::theme::set_zoom(1.0);
+        hyperpane::text::set_text_scale(1.0);
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
+    /// `cargo test --release -p hearth-desktop drag_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement: what one step of a panel's drag costs with a long conversation"]
+    fn drag_cost_in_a_long_conversation() {
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("panels-cost");
+        let (mut ui, mut app) = panels_app(&tmp, 400, 1280.0, 860.0);
+        let edge = app.ids.side_edge;
+        let r = ui.nodes[edge].rect;
+        ui.mouse_down(r.x, 400.0, false, false);
+        let mut ms: Vec<f32> = (0..120)
+            .map(|i| {
+                let t = std::time::Instant::now();
+                ui.mouse_move(r.x + (i % 60) as f32 + 1.0, 400.0);
+                panel_events(&mut ui, &mut app);
+                t.elapsed().as_secs_f32() * 1000.0
+            })
+            .collect();
+        ms.sort_by(f32::total_cmp);
+        println!("one drag step: median {:.1} ms, 95th {:.1}, most {:.1}", ms[60], ms[114], ms[119]);
     }
 
     #[test]

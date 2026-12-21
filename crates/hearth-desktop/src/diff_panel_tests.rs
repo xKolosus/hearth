@@ -228,3 +228,33 @@ fn copy_path_and_revert_file_queue_expected_actions() {
         Some(DiffAction::RevertFile { checkout: PathBuf::from("D:/code/demo"), file: PathBuf::from("src/a.rs") })
     );
 }
+
+#[test]
+fn the_file_lists_edge_resizes_it_and_the_width_is_kept_for_next_time() {
+    let (mut ui, mut panel) = panel();
+    ui.size = (1420.0, 860.0);
+    panel.open(&mut ui, target("D:/code/demo"));
+    settle(&mut ui, &mut panel);
+    ui.layout();
+    let (edge, list) = panel.widgets.as_ref().map(|w| (w.files_edge, w.file_list)).unwrap();
+    let drag = |ui: &mut Ui, panel: &mut DiffPanel, dx: f32| {
+        let r = ui.nodes[edge].rect;
+        let y = r.y + r.h / 2.0;
+        ui.mouse_down(r.x, y, false, false);
+        ui.mouse_move(r.x + dx, y);
+        let mut events = ui.take_events();
+        events.extend(ui.mouse_up(r.x + dx, y));
+        for ev in events {
+            assert!(panel.handle(ui, ev), "{ev:?}");
+        }
+        ui.layout();
+        ui.nodes[list].rect.w
+    };
+    assert_eq!(drag(&mut ui, &mut panel, 60.0), 360.0);
+    assert_eq!(panel.take_action(), Some(DiffAction::SaveFilesWidth(360.0)));
+    assert_eq!(drag(&mut ui, &mut panel, -600.0), 200.0);
+    assert!(drag(&mut ui, &mut panel, 300.0) <= 480.0);
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(edge)));
+    ui.layout();
+    assert_eq!(ui.nodes[list].rect.w, 300.0);
+}

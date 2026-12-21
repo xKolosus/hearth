@@ -93,15 +93,13 @@ pub(super) fn build_aux_pane(
     aux_token_state: &Rc<RefCell<TokenUsage>>,
     aux_open: &Rc<Cell<u8>>,
 ) -> AuxPanePart {
-    // Collapsible Right Auxiliary Inspector (276px on p.rail — borderless stacked architectural sections)
-    let aux_divider = ui.column(
-        view_focus,
-        Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line),
-    );
+    // Collapsible Right Auxiliary Inspector (on p.rail — borderless stacked architectural sections)
+    let aux_divider = ui.splitter(view_focus, Split::Vertical, p.line);
+    ui.set_name(aux_divider, "Resize the Inspector");
     let aux_pane = ui.list(
         view_focus,
         Style::new()
-            .w(Len::Px(276.0))
+            .w(Len::Px(crate::controller::panels::INSPECTOR.default))
             .h(Len::Fill(1.0))
             .pad(0.0, 4.0, 0.0, 12.0)
             .gap(0.0)

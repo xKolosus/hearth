@@ -50,12 +50,8 @@ impl RelayUiState {
             (win_w - 265.0 - aux_w).max(320.0)
         };
         self.last_feed_w = feed_list_w;
-        // Centered Claude/T3/Codex reading measure (~780px max on wide screens, 24px min on narrow)
-        let measure_pad_x = ((feed_list_w - 780.0) * 0.5).clamp(24.0, 220.0);
-        ui.nodes[ids.insp_messages_list].style.pad = [measure_pad_x, 18.0, measure_pad_x, 18.0];
-        ui.nodes[ids.composer_wrap].style.pad = [measure_pad_x, 6.0, measure_pad_x, 16.0];
-        ui.mark_dirty(ids.composer_wrap);
-        let feed_inner_w = (feed_list_w - measure_pad_x * 2.0).max(200.0);
+        let (margin, feed_inner_w) = feed_measure(feed_list_w);
+        set_feed_margins(ui, ids, margin);
 
         ui.clear(ids.insp_messages_list);
         ids.prune_context_targets(ui);
@@ -742,7 +738,7 @@ impl RelayUiState {
             );
             ui.text(
                 top,
-                Label::new(&truncate_clean(&task.label, 28), f.sans_med, TEXT_SECONDARY, p.ink)
+                Label::new(&truncate_clean(&task.label, 90), f.sans_med, TEXT_SECONDARY, p.ink)
                     .ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
@@ -767,7 +763,7 @@ impl RelayUiState {
             if !tail.is_empty() {
                 ui.text(
                     card,
-                    Label::new(&truncate_clean(tail, 56), f.tab, TEXT_HEADER, p.muted)
+                    Label::new(&truncate_clean(tail, 120), f.tab, TEXT_HEADER, p.muted)
                         .ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
@@ -786,6 +782,20 @@ impl RelayUiState {
         }
     }
 
+}
+
+/// The margins beside the conversation and its text's width, in a feed `w` wide: a centred reading measure of about
+/// 780 px, with 24 px kept at each side of a narrow one.
+pub(super) fn feed_measure(w: f32) -> (f32, f32) {
+    let margin = ((w - 780.0) * 0.5).clamp(24.0, 220.0);
+    (margin, (w - margin * 2.0).max(200.0))
+}
+
+pub(super) fn set_feed_margins(ui: &mut Ui, ids: &Ids, margin: f32) {
+    ui.nodes[ids.insp_messages_list].style.pad = [margin, 18.0, margin, 18.0];
+    ui.nodes[ids.composer_wrap].style.pad = [margin, 6.0, margin, 16.0];
+    ui.mark_dirty(ids.insp_messages_list);
+    ui.mark_dirty(ids.composer_wrap);
 }
 
 pub(super) fn calm_status_colors(status: &SessionStatus, p: &Palette) -> (Color, Color) {

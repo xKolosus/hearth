@@ -131,7 +131,7 @@ use hyperpane::chart;
 use hyperpane::platform::TitleBar;
 use hyperpane::text;
 use hyperpane::widgets::{
-    Align, Button, Ellipsis, Field, Icon, Id, Kind, Label, Len, Paragraph, ShortcutTarget,
+    Align, Button, Ellipsis, Field, Icon, Id, Kind, Label, Len, Paragraph, ShortcutTarget, Split,
     Style, Toggle, Ui,
 };
 use std::cell::{Cell, RefCell};
@@ -323,6 +323,8 @@ fn build_with_config_inner(
         aside_claude_pip: shell.aside_claude_pip,
         btn_aside_settings: shell.btn_aside_settings,
         workspace_body: shell.workspace_body,
+        side: shell.side,
+        side_edge: shell.side_edge,
         lightbox_view: lb.lightbox_view,
         lightbox_title: lb.lightbox_title,
         lightbox_counter: lb.lightbox_counter,

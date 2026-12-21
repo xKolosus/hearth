@@ -1,0 +1,235 @@
+//! The side panels' widths: dragged by their edge, kept to what the window has room for, and saved. All widths are in
+//! 100% units, so they follow the zoom.
+
+use super::{feed_place, restore_feed_place, save_config_guarded, HearthApp};
+use crate::theme::unzoom;
+use hyperpane::widgets::{Len, Ui, UiEvent};
+
+/// How narrow and how wide a panel can be, and its width when nothing was chosen.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+}
+
+pub const SIDEBAR: Limits = Limits { min: 220.0, default: 248.0, max: 420.0 };
+pub const INSPECTOR: Limits = Limits { min: 240.0, default: 276.0, max: 520.0 };
+pub const DIFF_FILES: Limits = Limits { min: 200.0, default: 300.0, max: 480.0 };
+/// The conversation always keeps this much.
+pub const CENTRE_MIN: f32 = 480.0;
+/// The icon rail and its line.
+const RAIL: f32 = 49.0;
+
+impl Limits {
+    /// `w` within the limits, in whole units; the default for a width that is none (a config edited by hand).
+    pub fn clamp(self, w: f32) -> f32 {
+        if w.is_finite() && w > 0.0 { w.round().clamp(self.min, self.max) } else { self.default }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Panel {
+    Sidebar,
+    Inspector,
+}
+
+impl Panel {
+    fn limits(self) -> Limits {
+        match self {
+            Panel::Sidebar => SIDEBAR,
+            Panel::Inspector => INSPECTOR,
+        }
+    }
+}
+
+/// A drag in progress: the width it began at, and the chosen one to go back to.
+#[derive(Clone, Copy, Debug)]
+struct Grab {
+    panel: Panel,
+    from: f32,
+    chosen: f32,
+}
+
+/// The sidebar's and the Inspector's widths, in that order.
+#[derive(Debug)]
+pub(crate) struct Panels {
+    /// What the person chose.
+    chosen: [f32; 2],
+    /// What is on screen: less when the window has no room.
+    shown: [f32; 2],
+    grab: Option<Grab>,
+}
+
+impl Panels {
+    pub(crate) fn new(sidebar: f32, inspector: f32) -> Panels {
+        Panels { chosen: [SIDEBAR.clamp(sidebar), INSPECTOR.clamp(inspector)], shown: [SIDEBAR.default, INSPECTOR.default], grab: None }
+    }
+}
+
+/// The room both panels may take together in a window `window_w` wide with these ones open.
+fn room(open: [bool; 2], window_w: f32) -> f32 {
+    let lines = open.iter().filter(|&&o| o).count() as f32;
+    window_w - RAIL - lines - CENTRE_MIN
+}
+
+/// The widths the window has room for: the Inspector gives way first, then the sidebar, down to their minimums.
+fn fit(chosen: [f32; 2], open: [bool; 2], window_w: f32) -> [f32; 2] {
+    let [mut side, mut inspector] = chosen;
+    if window_w <= 1.0 {
+        return chosen;
+    }
+    let room = room(open, window_w);
+    let used = |side: f32, inspector: f32| (if open[0] { side } else { 0.0 }) + (if open[1] { inspector } else { 0.0 });
+    if open[1] {
+        inspector -= (used(side, inspector) - room).max(0.0);
+        inspector = inspector.floor().max(INSPECTOR.min);
+    }
+    if open[0] {
+        side -= (used(side, inspector) - room).max(0.0);
+        side = side.floor().max(SIDEBAR.min);
+    }
+    [side, inspector]
+}
+
+impl HearthApp {
+    /// Takes in what a panel's edge sends. True when the event was one.
+    pub(crate) fn on_panel_event(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
+        let (UiEvent::Dragged { id, .. } | UiEvent::DragEnded(id) | UiEvent::Clicked(id)) = ev else { return false };
+        let panel = match id {
+            _ if id == self.ids.side_edge => Panel::Sidebar,
+            _ if id == self.ids.aux_divider => Panel::Inspector,
+            _ => return false,
+        };
+        match ev {
+            UiEvent::Dragged { by, .. } => self.drag_panel(ui, panel, by),
+            UiEvent::DragEnded(_) => {
+                self.panels.grab = None;
+                self.save_panels(ui);
+            }
+            _ => {
+                self.panels.chosen[panel as usize] = panel.limits().default;
+                self.fit_panels(ui);
+                self.save_panels(ui);
+            }
+        }
+        true
+    }
+
+    fn panels_open(&self) -> [bool; 2] {
+        [!self.state.sidebar_hidden_manual, self.state.show_aux_pane]
+    }
+
+    fn drag_panel(&mut self, ui: &mut Ui, panel: Panel, by: f32) {
+        let (i, limits) = (panel as usize, panel.limits());
+        let fresh = Grab { panel, from: self.panels.shown[i], chosen: self.panels.chosen[i] };
+        let grab = self.panels.grab.filter(|g| g.panel == panel).unwrap_or(fresh);
+        self.panels.grab = Some(grab);
+        // The Inspector's edge is its left one: it grows as the edge moves left.
+        let by = unzoom(if panel == Panel::Sidebar { by } else { -by });
+        let to = grab.from + by;
+        // Pulled well past its minimum, the panel closes; it comes back at the width it had.
+        let hide = to < limits.min / 2.0;
+        let mut open = self.panels_open();
+        open[i] = true;
+        let other = if open[1 - i] { self.panels.shown[1 - i] } else { 0.0 };
+        let most = (room(open, unzoom(ui.size.0)) - other).floor().clamp(limits.min, limits.max);
+        self.panels.chosen[i] = if hide || by == 0.0 { grab.chosen } else { to.round().clamp(limits.min, most) };
+        if hide == self.panels_open()[i] {
+            match panel {
+                Panel::Sidebar => self.state.toggle_sidebar_drawer(ui, &self.ids),
+                Panel::Inspector => self.state.toggle_aux_pane(ui, &self.ids),
+            }
+            self.rewrap(ui);
+        }
+        self.fit_panels(ui);
+    }
+
+    /// Gives the panels their widths for this window. A comparison and nothing more while they have them.
+    pub(crate) fn fit_panels(&mut self, ui: &mut Ui) {
+        let want = fit(self.panels.chosen, self.panels_open(), unzoom(ui.size.0));
+        let old = std::mem::replace(&mut self.panels.shown, want);
+        if want == old {
+            return;
+        }
+        for (id, w) in [(self.ids.side, want[0]), (self.ids.aux_pane, want[1])] {
+            ui.nodes[id].style.w = Len::Px(w);
+            ui.mark_dirty(id);
+        }
+        if want[1] != old[1] && self.state.show_aux_pane {
+            self.zoom_pass.sync(ui);
+            ui.layout();
+            self.state.refresh_aux_pane(ui, &mut self.ids);
+        }
+        self.rewrap(ui);
+    }
+
+    /// Lays the window out and wraps the conversation at its new width, with the reader kept where they were.
+    fn rewrap(&mut self, ui: &mut Ui) {
+        let list = self.ids.insp_messages_list;
+        let place = feed_place(ui, list);
+        self.zoom_pass.sync(ui);
+        ui.layout();
+        if self.state.sync_feed_width_if_resized(ui, &mut self.ids) {
+            self.zoom_pass.sync(ui);
+            ui.layout();
+            restore_feed_place(ui, list, place);
+        }
+        ui.damage_all();
+    }
+
+    fn save_panels(&mut self, ui: &mut Ui) {
+        let [side, inspector] = self.panels.chosen;
+        if [self.config.ui_sidebar_w, self.config.ui_inspector_w] == [side, inspector] {
+            return;
+        }
+        let saved = save_config_guarded(&self.base_paths, |cfg| {
+            cfg.ui_sidebar_w = side;
+            cfg.ui_inspector_w = inspector;
+        });
+        match saved {
+            Ok(_) => {
+                for cfg in [&mut self.config, &mut self.state.config] {
+                    cfg.ui_sidebar_w = side;
+                    cfg.ui_inspector_w = inspector;
+                }
+            }
+            Err(err) => self.state.set_config_parse_error(ui, &self.ids, Some(err)),
+        }
+    }
+
+    pub(crate) fn save_diff_files_width(&mut self, ui: &mut Ui, w: f32) {
+        match save_config_guarded(&self.base_paths, |cfg| cfg.ui_diff_files_w = w) {
+            Ok(_) => {
+                self.config.ui_diff_files_w = w;
+                self.state.config.ui_diff_files_w = w;
+            }
+            Err(err) => self.state.set_config_parse_error(ui, &self.ids, Some(err)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_inspector_gives_way_first_and_the_centre_keeps_its_room() {
+        let both = [true, true];
+        assert_eq!(fit([248.0, 276.0], both, 1420.0), [248.0, 276.0]);
+        // The smallest window: the default sidebar, and the Inspector at its minimum.
+        assert_eq!(fit([248.0, 276.0], both, 1020.0), [248.0, 241.0]);
+        assert_eq!(fit([420.0, 520.0], both, 1020.0), [249.0, 240.0]);
+        assert_eq!(fit([420.0, 520.0], [true, false], 1020.0), [420.0, 520.0]);
+        for w in (1020..2200).step_by(7) {
+            let w = w as f32;
+            for chosen in [[220.0, 240.0], [420.0, 520.0], [300.0, 520.0], [420.0, 240.0]] {
+                let [s, i] = fit(chosen, both, w);
+                assert!(w - RAIL - 2.0 - s - i >= CENTRE_MIN, "{w}: {s} {i}");
+                assert!(s >= SIDEBAR.min && i >= INSPECTOR.min && s <= chosen[0] && i <= chosen[1]);
+            }
+        }
+        assert_eq!(SIDEBAR.clamp(f32::NAN), 248.0);
+        assert_eq!(INSPECTOR.clamp(9000.0), 520.0);
+    }
+}

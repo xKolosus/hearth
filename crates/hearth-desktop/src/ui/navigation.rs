@@ -1,5 +1,6 @@
 use super::ids::SidebarGrouping;
 #[allow(unused_imports)]
+use super::focus_feed::{feed_measure, set_feed_margins};
 use super::*;
 
 impl RelayUiState {
@@ -222,18 +223,28 @@ impl RelayUiState {
     }
 
     /// Re-wraps pre-sized conversation paragraphs ONCE whenever the Focus feed's width changes
-    /// (e.g. window resize or toggling the right Auxiliary Inspector). Zero work during scrolling.
-    pub fn sync_feed_width_if_resized(&mut self, ui: &mut Ui, ids: &mut Ids) {
+    /// (e.g. window resize or toggling the right Auxiliary Inspector). Zero work during scrolling. True when the
+    /// feed changed.
+    pub fn sync_feed_width_if_resized(&mut self, ui: &mut Ui, ids: &mut Ids) -> bool {
         if self.view != ViewMode::Focus || self.lightbox_open {
-            return;
+            return false;
         }
         let w = unzoom(ui.nodes[ids.insp_messages_list].rect.w);
-        if w > 60.0 && (w - self.last_feed_w).abs() > 2.0 {
+        if w <= 60.0 || (w - self.last_feed_w).abs() <= 0.5 {
+            return false;
+        }
+        let (pad, inner) = feed_measure(w);
+        if self.last_feed_w > 60.0 && feed_measure(self.last_feed_w).1 == inner {
+            // The text column is as wide as before (its widest): only the room beside it changed.
+            self.last_feed_w = w;
+            set_feed_margins(ui, ids, pad);
+        } else {
             let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
             self.refresh_inspector(ui, ids);
             set_list_scroll(ui, ids.insp_messages_list, prev_scroll);
-            ui.damage_all();
         }
+        ui.damage_all();
+        true
     }
 
     pub(super) fn sync_aux_pane_visibility(&self, ui: &mut Ui, ids: &Ids) {
@@ -267,24 +278,8 @@ impl RelayUiState {
         let p = &self.palette;
         let in_session_view = matches!(self.view, ViewMode::Focus | ViewMode::Fleet);
         let show_sidebar = in_session_view && !self.sidebar_hidden_manual;
-        let mut cur = ids.sidebar_threads_list;
-        let mut side_and_div = None;
-        while let Some(parent) = ui.nodes[cur].parent {
-            if parent == ids.workspace_body {
-                let children = &ui.nodes[parent].children;
-                if let Some(pos) = children.iter().position(|&c| c == cur) {
-                    if pos + 1 < children.len() {
-                        side_and_div = Some((cur, children[pos + 1]));
-                    }
-                }
-                break;
-            }
-            cur = parent;
-        }
-        if let Some((side_id, div_id)) = side_and_div {
-            ui.set_visible(side_id, show_sidebar);
-            ui.set_visible(div_id, show_sidebar);
-        }
+        ui.set_visible(ids.side, show_sidebar);
+        ui.set_visible(ids.side_edge, show_sidebar);
         ui.set_visible(ids.btn_toggle_sidebar, in_session_view);
         ui.set_fill(ids.btn_toggle_sidebar, show_sidebar.then_some(p.surface_alt));
         if ui.nodes[ids.btn_toggle_sidebar].children.len() == 2 {
@@ -747,7 +742,7 @@ impl RelayUiState {
             .filter(|s| (self.show_subagents || !s.is_subagent) && s.status.is_active())
             .count();
         let label = if active_total > 0 {
-            format!("Active ({active_total})")
+            format!("Active {active_total}")
         } else {
             "Active".to_string()
         };
