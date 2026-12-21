@@ -1,5 +1,5 @@
 use crate::agy::extract_user_request;
-use crate::claude::{extract_claude_content_text, queued_prompt, strip_system_tags};
+use crate::claude::{extract_claude_content_text, is_harness_note, queued_prompt, strip_system_tags};
 use crate::model::{truncate_clean, Provider};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -397,7 +397,7 @@ fn parse_claude_history_value(
             let is_tool_result = content.and_then(Value::as_array).is_some_and(|arr| {
                 arr.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
             });
-            if is_tool_result { return out; }
+            if is_tool_result || is_harness_note(v) { return out; }
             let clean_user = strip_system_tags(&extract_claude_content_text(content));
             if !clean_user.is_empty() && !is_claude_harness_user_injection(&clean_user) {
                 push_msg(&mut out, span, "user", truncate_readable(&clean_user, MAX_MSG_CHARS), ts, None);
@@ -559,6 +559,18 @@ mod tests {
         let with_image = read(line("human", r#"[{"type":"text","text":"see this"},{"type":"image"}]"#));
         assert_eq!(with_image[0].text, "see this");
         assert!(read(line("task-notification", r#""done""#)).is_empty());
+    }
+
+    #[test]
+    fn a_note_claude_code_writes_for_itself_is_hidden_and_another_agents_message_is_not() {
+        let read = |extra: &str, text: &str| {
+            let l = format!(r#"{{"type":"user",{extra}"message":{{"role":"user","content":[{{"type":"text","text":"{text}"}}]}}}}"#);
+            parse_history_line(Provider::Anthropic, &l, 0, l.len() as u64, true)
+        };
+        let size = "[Image: original 1280x7484, displayed at 441x2576.]";
+        assert!(read(r#""isMeta":true,"#, size).is_empty());
+        assert_eq!(read("", size).len(), 1, "typed by a person, it stays");
+        assert_eq!(read(r#""isMeta":true,"origin":{"kind":"peer"},"#, "Please check").len(), 1);
     }
 
     #[test]

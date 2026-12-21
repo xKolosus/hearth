@@ -53,6 +53,13 @@ impl RelayUiState {
         }
     }
 
+    pub fn set_started(&mut self, links: std::collections::HashMap<String, String>) {
+        if links != self.team.started {
+            self.team.started = links;
+            self.threads_sig = 0;
+        }
+    }
+
     /// Shows or hides the TEAM section and fills it: provider rollups, who needs you, and clickable active/completed rows.
     pub(super) fn refresh_team_section(&self, ui: &mut Ui, ids: &mut Ids) {
         let p = self.palette;

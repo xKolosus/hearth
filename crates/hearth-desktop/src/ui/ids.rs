@@ -243,6 +243,8 @@ pub struct Ids {
     pub btn_hist_toggle_tools: Option<Id>,
     pub message_link_buttons: Vec<(Id, PathBuf)>,
     pub message_copy_buttons: Vec<(Id, String)>,
+    /// The "Sign in" buttons under Claude Code's expired-login notices; a click opens a terminal on `claude auth login`.
+    pub login_buttons: Vec<Id>,
     pub btn_feed_back_to_parent: Option<(Id, String)>,
     pub subagent_open_buttons: Vec<(Id, String)>,
     pub btn_toggle_subagents: Option<Id>,
@@ -368,6 +370,9 @@ pub struct Ids {
     pub btn_release_lock: Id,
 
     // Gallery view
+    pub gallery_repo_choice: Id,
+    /// The projects its picker lists, after "All workspaces".
+    pub gallery_repos: Vec<String>,
     pub gallery_count: Id,
     pub gallery_list: Id,
     pub gallery_open_buttons: Vec<(Id, PathBuf)>,
@@ -375,6 +380,7 @@ pub struct Ids {
     pub feed_thumb_canvases: Vec<(Id, PathBuf)>,
     pub aux_thumb_canvases: Vec<(Id, PathBuf)>,
     pub gallery_thumb_canvases: Vec<(Id, PathBuf)>,
+    pub composer_thumb_canvases: Vec<(Id, PathBuf)>,
 
     // Charts view
     pub chart_tokens_by_repo: Id,
@@ -480,6 +486,8 @@ pub struct RelayUiState {
     pub provider_picker_open: bool,
     pub sidebar_grouping: SidebarGrouping,
     pub expanded_repos: HashSet<String>,
+    /// Which repo folders are no projects, looked up once each.
+    pub(super) other_paths: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, bool>>,
     pub collapsed_repos: HashSet<String>,
     pub selected_repo: Option<String>,
     pub selected_session_id: Option<String>,
@@ -634,6 +642,8 @@ pub enum TeamClick {
 pub struct TeamUiState {
     /// Child session id to the lead that handed it work: read from hearth.db once per snapshot refresh.
     pub delegations: HashMap<String, String>,
+    /// Those of them an agent started itself, which the sidebar lists under their starter.
+    pub started: HashMap<String, String>,
     /// Sessions whose branch is folded.
     pub folded: HashSet<String>,
     /// Parents whose finished children are shown instead of one summary row.
@@ -647,6 +657,7 @@ impl TeamUiState {
         let open = AuxSection::ALL.iter().filter(|s| s.default_open()).fold(0, |acc, s| acc | s.bit());
         TeamUiState {
             delegations: HashMap::new(),
+            started: HashMap::new(),
             folded: HashSet::new(),
             finished_open: HashSet::new(),
             aux_open: Rc::new(Cell::new(open)),

@@ -1,5 +1,10 @@
 use std::path::PathBuf;
 
+/// Where a picture pasted into a message is kept, for the agent to open.
+pub fn pasted_dir() -> PathBuf {
+    HearthPaths::discover().hearth_state_dir.join("pasted")
+}
+
 #[derive(Debug, Clone)]
 pub struct HearthPaths {
     pub agy_brain_dir: PathBuf,

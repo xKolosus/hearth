@@ -458,6 +458,43 @@ impl HearthApp {
         });
     }
 
+    /// Attaches the clipboard's files or picture. `false` when it holds text, which the field pastes itself.
+    pub(crate) fn paste_into_composer(&mut self, ui: &mut Ui) -> bool {
+        use crate::paste::{read_clipboard, save, Pasted};
+        match read_clipboard() {
+            None => return false,
+            Some(Pasted::Files(paths)) => self.state.add_attachments(ui, &mut self.ids, paths),
+            Some(Pasted::Picture(picture)) => {
+                let (tx, rx) = mpsc::channel();
+                self.paste_rx.push(rx);
+                thread::spawn(move || {
+                    let _ = tx.send(save(&picture, &hearth_core::pasted_dir()));
+                });
+            }
+        }
+        true
+    }
+
+    pub(crate) fn drain_pasted(&mut self, ui: &mut Ui) {
+        let mut done = Vec::new();
+        self.paste_rx.retain(|rx| match rx.try_recv() {
+            Ok(saved) => {
+                done.push(saved);
+                false
+            }
+            Err(e) => e == mpsc::TryRecvError::Empty,
+        });
+        for saved in done {
+            match saved {
+                Ok(path) => self.state.add_attachments(ui, &mut self.ids, vec![path]),
+                Err(e) => {
+                    self.state.toast = Some(format!("The picture was not pasted: {e}."));
+                    self.state.refresh_banner(ui, &self.ids);
+                }
+            }
+        }
+    }
+
     pub(crate) fn drain_picker(&mut self, ui: &mut Ui) {
         let mut received = None;
         if let Some(rx) = &self.picker_rx {

@@ -97,6 +97,7 @@ pub(crate) fn cli_args(req: &RunRequest) -> Vec<String> {
     flag(resume_flag, &req.session_id);
     flag("--model", &req.model);
     flag("--effort", &req.effort);
+    args.extend(pasted_args(req));
     args.extend(req.mode.cli_args(req.provider).iter().map(|a| a.to_string()));
     if req.skip_permissions && req.mode.allows_skip_permissions() {
         args.push("--dangerously-skip-permissions".into());
@@ -104,11 +105,22 @@ pub(crate) fn cli_args(req: &RunRequest) -> Vec<String> {
     args
 }
 
+/// Lets Claude open a picture pasted into this message: it lies outside the project, so Claude would ask first.
+fn pasted_args(req: &RunRequest) -> Vec<String> {
+    let dir = crate::pasted_dir().display().to_string();
+    if req.provider == Provider::Anthropic && req.prompt.contains(&dir) {
+        vec!["--add-dir".into(), dir]
+    } else {
+        Vec::new()
+    }
+}
+
 /// [`cli_args`] for a Claude turn that asks its person: the prompt goes in on its input, and so do the answers.
 pub(crate) fn asking_cli_args(req: &RunRequest) -> Vec<String> {
     let mut args = cli_args(&RunRequest { prompt: String::new(), ..req.clone() });
     // The empty prompt after `-p`.
     args.remove(1);
+    args.extend(pasted_args(req));
     args.extend(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"].map(String::from));
     args
 }

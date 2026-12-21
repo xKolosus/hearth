@@ -8,7 +8,7 @@ mod quota;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use content::{extract_claude_content_text, queued_prompt, strip_system_tags};
+pub(crate) use content::{extract_claude_content_text, is_harness_note, queued_prompt, strip_system_tags};
 pub use parser::parse_claude_jsonl;
 pub use limits::{claude_limit_events, claude_limit_events_cached, LimitHit};
 pub use plan_report::{
@@ -54,6 +54,17 @@ struct ClaudeStatusMeta {
 /// Bump to make cold starts re-parse every Claude transcript once instead of trusting persisted rows. That costs a long
 /// session its totals, since only the ends of a transcript over 2 MB are read again: prefer a field like `plan_read`.
 const TITLE_EVENTS_VERSION: u8 = 1;
+
+/// Longest text still read as Claude Code's own login notice; a longer answer that mentions the command is the model's.
+const LOGIN_ERROR_MAX_BYTES: usize = 600;
+
+/// Whether an assistant turn is Claude Code saying its login expired rather than an answer from the model, so the
+/// feed can show it as a notice with a way to sign in.
+pub fn is_login_error(text: &str) -> bool {
+    let t = text.trim();
+    t.len() < LOGIN_ERROR_MAX_BYTES
+        && (t.starts_with("Failed to authenticate") || t.contains("claude auth login"))
+}
 
 #[derive(Clone)]
 pub(super) struct CachedClaude {

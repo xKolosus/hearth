@@ -34,23 +34,30 @@ fn strip_sub_prefix(title: &str) -> &str {
         .unwrap_or(title)
 }
 
-/// Orders sessions within a repo group so subagents with a visible parent in the same repo
-/// appear directly beneath their parent (newest `updated_at` first among siblings).
+fn list_parent<'a>(s: &'a SessionRecord, started: &'a HashMap<String, String>) -> Option<&'a str> {
+    if is_subagent_session(s) {
+        s.parent_session_id.as_deref()
+    } else {
+        started.get(&s.id).map(String::as_str)
+    }
+}
+
+/// Orders sessions within a repo group so subagents, and sessions in `started` (child to the session that started it),
+/// with a visible parent in the same repo appear directly beneath their parent (newest `updated_at` first among siblings).
 /// Orphan subagents remain in their normal order.
 fn order_repo_sessions_with_subagents<'a>(
     sessions: &[&'a SessionRecord],
+    started: &HashMap<String, String>,
 ) -> Vec<&'a SessionRecord> {
     let present_ids: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
     let mut children_by_parent: HashMap<&str, Vec<&'a SessionRecord>> = HashMap::new();
     let mut attached_ids: HashSet<&str> = HashSet::new();
 
     for s in sessions {
-        if is_subagent_session(s) {
-            if let Some(pid) = s.parent_session_id.as_deref() {
-                if pid != s.id && present_ids.contains(pid) {
-                    children_by_parent.entry(pid).or_default().push(*s);
-                    attached_ids.insert(s.id.as_str());
-                }
+        if let Some(pid) = list_parent(s, started) {
+            if pid != s.id && present_ids.contains(pid) {
+                children_by_parent.entry(pid).or_default().push(*s);
+                attached_ids.insert(s.id.as_str());
             }
         }
     }
@@ -98,7 +105,7 @@ impl RelayUiState {
             .snapshot
             .repos
             .iter()
-            .partition(|r| !is_other_repo(&r.name));
+            .partition(|r| !self.is_other(&r.name));
 
         let repo_count_label = if other.is_empty() {
             format!("{}", primary.len())
@@ -129,6 +136,15 @@ impl RelayUiState {
         }
     }
 
+    /// Whether a group is not a project: a known scratch name, a folder under the system's temp or app data, or one that
+    /// is there but is no git repository.
+    pub(super) fn is_other(&self, name: &str) -> bool {
+        is_other_repo(name)
+            || self.snapshot.repos.iter().find(|r| r.name == name).and_then(|r| r.path.as_deref()).is_some_and(|path| {
+                *self.other_paths.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| is_other_path(path))
+            })
+    }
+
     /// Sessions the by-repo tree lists: every filter but the repo filter, so other repos stay one click away.
     fn repo_tree_sessions(&self) -> Vec<&SessionRecord> {
         self.snapshot
@@ -148,7 +164,7 @@ impl RelayUiState {
         let mut groups: HashMap<String, Vec<&'a SessionRecord>> = HashMap::new();
         for s in sessions {
             if !groups.contains_key(&s.repo) {
-                if is_other_repo(&s.repo) {
+                if self.is_other(&s.repo) {
                     other_order.push(s.repo.clone());
                 } else {
                     primary_order.push(s.repo.clone());
@@ -159,7 +175,7 @@ impl RelayUiState {
         if include_empty_repos {
             for r in &self.snapshot.repos {
                 if !groups.contains_key(&r.name) {
-                    if is_other_repo(&r.name) {
+                    if self.is_other(&r.name) {
                         other_order.push(r.name.clone());
                     } else {
                         primary_order.push(r.name.clone());
@@ -192,7 +208,7 @@ impl RelayUiState {
                 .as_deref()
                 .and_then(|id| self.snapshot.find_session(id))
                 .is_some_and(|s| s.repo == repo_name)
-            || is_other_repo(repo_name)
+            || self.is_other(repo_name)
         {
             return true;
         }
@@ -283,6 +299,12 @@ impl RelayUiState {
             return;
         }
 
+        // Finished runs of one turn, folded unless the person looks for something or has one open.
+        let folds = query.is_empty() && !self.active_only && !self.show_archived;
+        let one_off = |s: &SessionRecord| {
+            folds && self.selected_session_id.as_deref() != Some(s.id.as_str()) && self.runs.for_session(&s.id).is_none() && s.is_one_off(now)
+        };
+
         let prev_scroll = get_list_scroll(ui, ids.sidebar_threads_list);
         ui.clear(ids.sidebar_threads_list);
         ids.prune_context_targets(ui);
@@ -309,7 +331,9 @@ impl RelayUiState {
             let run = self.runs.for_session(&s.id);
             let live = s.status.is_active() || run.is_some();
             let is_sub = is_subagent_session(s);
-            let effective_indent = if is_sub { indent_left + 14.0 } else { indent_left };
+            // Under the session that started it, in the tree only: the inbox has no parents to sit under.
+            let nested = !show_repo_prefix && self.team.started.contains_key(&s.id);
+            let effective_indent = if is_sub || nested { indent_left + 14.0 } else { indent_left };
             let card = ui.column(
                 list_id,
                 Style::new()
@@ -364,7 +388,7 @@ impl RelayUiState {
                     .gap(6.0),
             );
             let prov = s.provider;
-            if is_sub {
+            if is_sub || nested {
                 ui.text(top, Label::new("↳", f.sans, TEXT_SECONDARY, p.muted), Style::new());
             }
             ui.custom(
@@ -513,9 +537,10 @@ impl RelayUiState {
 
                 let list_id = ids.sidebar_threads_list;
                 let mut render_repo_group = |ui: &mut Ui, repo_name: &str, default_open: bool| {
-                    let Some(sessions) = groups.get(repo_name) else {
+                    let Some(all) = groups.get(repo_name) else {
                         return;
                     };
+                    let (runs, sessions): (Vec<&SessionRecord>, Vec<&SessionRecord>) = all.iter().copied().partition(|s| one_off(s));
                     let selected = self.selected_repo.as_deref() == Some(repo_name);
                     let any_active = sessions.iter().any(|s| is_session_live(s, &self.runs));
                     let contains_selected = selected_session_repo == Some(repo_name);
@@ -618,11 +643,7 @@ impl RelayUiState {
                     );
 
                     if expanded {
-                        let ordered_sessions = if self.show_subagents {
-                            order_repo_sessions_with_subagents(sessions)
-                        } else {
-                            sessions.clone()
-                        };
+                        let ordered_sessions = order_repo_sessions_with_subagents(&sessions, &self.team.started);
                         for s in ordered_sessions {
                             if rendered >= MAX_SIDEBAR_THREADS {
                                 break;
@@ -638,11 +659,38 @@ impl RelayUiState {
                             );
                             rendered += 1;
                         }
+                        if !runs.is_empty() {
+                            let key = one_off_key(repo_name);
+                            let open = self.expanded_repos.contains(&key);
+                            let label = if runs.len() == 1 { "1 one-off run".to_string() } else { format!("{} one-off runs", runs.len()) };
+                            let row = fold_row(ui, list_id, &label, open, p);
+                            ids.repo_chevron_buttons.push((row, key));
+                            for s in runs.iter().filter(|_| open) {
+                                if rendered >= MAX_SIDEBAR_THREADS {
+                                    break;
+                                }
+                                render_thread_row(ui, list_id, &mut ids.thread_rows, &mut ids.context_targets, s, 14.0, false);
+                                rendered += 1;
+                            }
+                        }
                     }
                 };
 
-                for (idx, repo_name) in primary_order.iter().enumerate() {
+                // A project with nothing to show folds with the others like it, unless it is the one chosen.
+                let (quiet, busy): (Vec<&String>, Vec<&String>) = primary_order
+                    .iter()
+                    .partition(|n| groups.get(*n).is_none_or(|ss| ss.is_empty()) && self.selected_repo.as_deref() != Some(n.as_str()));
+                for (idx, repo_name) in busy.iter().enumerate() {
                     render_repo_group(ui, repo_name, idx < 4);
+                }
+                let quiet_open = self.expanded_repos.contains(QUIET_KEY);
+                let mut quiet_row = None;
+                for repo_name in quiet.iter().filter(|_| quiet_open) {
+                    render_repo_group(ui, repo_name, false);
+                }
+                if !quiet.is_empty() {
+                    let label = if quiet.len() == 1 { "1 project without recent sessions".to_string() } else { format!("{} projects without recent sessions", quiet.len()) };
+                    quiet_row = Some(fold_row(ui, list_id, &label, quiet_open, p));
                 }
 
                 if self.show_other_repos && !other_order.is_empty() {
@@ -655,6 +703,7 @@ impl RelayUiState {
                         render_repo_group(ui, repo_name, true);
                     }
                 }
+                ids.repo_chevron_buttons.extend(quiet_row.map(|row| (row, QUIET_KEY.to_string())));
             }
             SidebarGrouping::Inbox => {
                 if filtered.is_empty() {
@@ -722,6 +771,30 @@ impl RelayUiState {
         set_list_scroll(ui, ids.sidebar_threads_list, prev_scroll);
         self.threads_sig = sig;
     }
+}
+
+/// The fold rows open and close like a project does; no project's name can hold this character.
+const QUIET_KEY: &str = "\u{1f}quiet";
+
+pub(super) fn one_off_key(repo: &str) -> String {
+    format!("{repo}\u{1f}one-off")
+}
+
+/// A muted line that stands for rows not shown, and opens them.
+fn fold_row(ui: &mut Ui, list: Id, label: &str, open: bool, p: &crate::theme::Palette) -> Id {
+    let text = format!("{} {label}", if open { "\u{25be}" } else { "\u{25b8}" });
+    let row = ui.button(
+        list,
+        ghost_btn(&text, fonts().sans, TEXT_SECONDARY, p.muted, p),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(28.0)).pad(22.0, 0.0, 8.0, 0.0).main(Align::Start).radius(RADII.control),
+    );
+    ui.set_name(row, &format!("{} {label}", if open { "Hide" } else { "Show" }));
+    row
+}
+
+fn is_other_path(path: &std::path::Path) -> bool {
+    let scratch = path.components().any(|c| c.as_os_str().eq_ignore_ascii_case("AppData")) || path.starts_with(std::env::temp_dir());
+    scratch || (path.is_dir() && !path.join(".git").exists())
 }
 
 pub fn is_other_repo(name: &str) -> bool {

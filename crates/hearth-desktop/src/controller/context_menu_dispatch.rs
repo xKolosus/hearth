@@ -246,6 +246,28 @@ impl HearthApp {
             .update_session_prefs_local(ui, &mut self.ids, &sel.id, None, Some(next), None);
     }
 
+    /// Archives a project's idle sessions in Hearth's own list; the providers' files stay as they are.
+    fn archive_old_sessions(&mut self, ui: &mut Ui, repo: &str) {
+        let ids: Vec<String> = crate::ui::old_sessions_of(repo, &self.state).iter().map(|s| s.id.clone()).collect();
+        let mut done = 0;
+        let mut failed = None;
+        for id in &ids {
+            match self.db.as_ref().map_or(Ok(()), |db| db.set_session_archived(id, true)) {
+                Ok(()) => {
+                    done += 1;
+                    self.state.update_session_prefs_local(ui, &mut self.ids, id, None, Some(true), None);
+                }
+                Err(e) => failed = Some(e),
+            }
+        }
+        self.state.toast = Some(match failed {
+            Some(e) => format!("Archived {done} of {} sessions in {repo}: {e}", ids.len()),
+            None => format!("Archived {done} sessions in {repo}. Toggle Archived to see them."),
+        });
+        self.state.refresh_banner(ui, &self.ids);
+        ui.damage_all();
+    }
+
     fn stop_run_for_session(&mut self, ui: &mut Ui, session_id: &str) {
         let message = match self.state.runs.for_session(session_id) {
             None => "Nothing is running in this session.".to_string(),
@@ -469,6 +491,7 @@ impl HearthApp {
                 };
                 self.state.set_repo_filter(ui, &mut self.ids, next);
             }
+            "repo_archive_old" => self.archive_old_sessions(ui, repo),
             "repo_expand_all" => expand_all_repos(&mut self.state, ui, &mut self.ids),
             "repo_collapse_all" => collapse_all_repos(&mut self.state, ui, &mut self.ids),
             _ => {}
@@ -822,6 +845,9 @@ impl HearthApp {
         action_id: &str,
         node_id: hyperpane::widgets::Id,
     ) {
+        if action_id == "field_paste" && node_id == self.ids.composer && self.paste_into_composer(ui) {
+            return;
+        }
         let mut clip = WinClipboard;
         if apply_text_field_action(ui, node_id, action_id, &mut clip) {
             ui.damage_all();
@@ -866,6 +892,20 @@ impl HearthApp {
             _ => {}
         }
     }
+}
+
+/// A terminal running Claude Code's own sign-in: a fixed command, nothing from the conversation in it.
+pub(super) fn open_login_terminal(claude: &str) -> Result<(), String> {
+    let command = format!("& '{}' auth login", claude.replace('\'', "''"));
+    let mut cmd = Command::new("powershell.exe");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        cmd.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    cmd.args(["-NoProfile", "-NoExit", "-Command", &command]);
+    cmd.spawn().map(|_| ()).map_err(|e| format!("Failed to launch terminal: {e}"))
 }
 
 fn open_terminal_in_dir(dir: &Path) -> Result<(), String> {

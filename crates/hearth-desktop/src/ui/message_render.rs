@@ -456,19 +456,27 @@ fn render_single_message(
                 Style::new(),
             );
             clocks::keep_ago(age, item.timestamp, now);
-            let (blocks_h, blocks_n) =
-                render_rich_blocks(ui, block, p, f, &parsed.blocks, p.body, para_w);
-            let (extras_h, extras_n) = render_message_links_and_images(
-                ui,
-                block,
-                ids,
-                p,
-                f,
-                &parsed.links,
-                &parsed.images,
-                thumbs_ref,
-                needed_thumbs,
-            );
+            let (blocks_h, blocks_n, extras_h, extras_n) = if prov == Provider::Anthropic
+                && hearth_core::claude::is_login_error(item.text)
+            {
+                let (h, n) = render_login_notice(ui, block, ids, p, f, para_w);
+                (h, n, 0.0, 0)
+            } else {
+                let (blocks_h, blocks_n) =
+                    render_rich_blocks(ui, block, p, f, &parsed.blocks, p.body, para_w);
+                let (extras_h, extras_n) = render_message_links_and_images(
+                    ui,
+                    block,
+                    ids,
+                    p,
+                    f,
+                    &parsed.links,
+                    &parsed.images,
+                    thumbs_ref,
+                    needed_thumbs,
+                );
+                (blocks_h, blocks_n, extras_h, extras_n)
+            };
             let child_n = 1 + blocks_n + extras_n;
             // Padding 6 + 10, the 22 px head row, the blocks and the 8 px gaps between children.
             let block_h =
@@ -487,6 +495,33 @@ fn render_single_message(
             );
         }
     }
+}
+
+const LOGIN_NOTICE: &str = "Claude Code's login on this PC has expired. Sign in again, then send your message once more.";
+
+/// Draws Claude Code's expired-login reply as a notice and a "Sign in" button, so it does not read as the model's
+/// answer. Returns the exact height and child count the caller sums, like [`render_rich_blocks`].
+fn render_login_notice(
+    ui: &mut Ui,
+    parent: Id,
+    ids: &mut Ids,
+    p: &Palette,
+    f: &crate::theme::Fonts,
+    para_w: f32,
+) -> (f32, usize) {
+    let para = Paragraph::new(LOGIN_NOTICE, f.sans, TEXT_UI, p.amber).leading(leading(f.sans, LINE_PROSE));
+    let ph = (para_height(&para, para_w).ceil() + 4.0).max(18.0);
+    let text = ui.paragraph(parent, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+    ui.set_selectable(text);
+    // A row so the button keeps its own width, as the file chips do.
+    let row = ui.row(parent, Style::new().w(Len::Fill(1.0)).h(Len::Px(24.0)).gap(6.0).cross(Align::Center));
+    let button = ui.button(
+        row,
+        ghost_btn("Sign in", f.tab_med, TEXT_SECONDARY, p.google, p),
+        Style::new().h(Len::Px(24.0)).pad(9.0, 0.0, 9.0, 0.0).radius(RADII.badge).fill(p.surface),
+    );
+    ids.login_buttons.push(button);
+    (ph + 24.0, 2)
 }
 
 pub(super) fn is_image_ext(path: &Path) -> bool {

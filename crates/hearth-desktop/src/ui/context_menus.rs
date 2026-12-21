@@ -394,6 +394,24 @@ fn build_session_row(session_id: &str, state: &RelayUiState) -> Vec<MenuEntry> {
     ]
 }
 
+/// The sessions "Archive Old Sessions" takes: idle for a day, not pinned, and asking nothing.
+pub fn old_sessions_of<'a>(repo: &str, state: &'a RelayUiState) -> Vec<&'a hearth_core::SessionRecord> {
+    let now = chrono::Utc::now();
+    let idle = |s: &hearth_core::SessionRecord| s.updated_at.is_none_or(|t| (now - t).num_hours() >= 24);
+    let all = state.snapshot.all_sessions.iter();
+    all.filter(|s| {
+        s.repo == repo && !s.is_archived_or_old(now) && !s.pinned && !s.status.is_active() && s.pending_questions.is_empty() && idle(s)
+    })
+    .collect()
+}
+
+fn archive_old_item(repo: &str, state: &RelayUiState) -> MenuItem {
+    match old_sessions_of(repo, state).len() {
+        0 => MenuItem::new("repo_archive_old", "Archive Old Sessions").disabled("None has been idle for a day"),
+        n => MenuItem::new("repo_archive_old", format!("Archive Old Sessions ({n})")),
+    }
+}
+
 fn build_repo_header(repo: &str, path: Option<&PathBuf>, state: &RelayUiState) -> Vec<MenuEntry> {
     let has_path = path.is_some();
     let mut copy_path = MenuItem::new("repo_copy_path", "Copy Repo Path");
@@ -418,6 +436,7 @@ fn build_repo_header(repo: &str, path: Option<&PathBuf>, state: &RelayUiState) -
         MenuEntry::Separator,
         MenuEntry::Item(open_exp),
         MenuEntry::Item(open_term),
+        MenuEntry::Item(archive_old_item(repo, state)),
         MenuEntry::Item(MenuItem::new("repo_filter", filter_label)),
         MenuEntry::Item(MenuItem::new("repo_expand_all", "Expand All")),
         MenuEntry::Item(MenuItem::new("repo_collapse_all", "Collapse All")),

@@ -84,6 +84,8 @@ pub(crate) struct HearthApp {
     pub(crate) lore_in_flight: bool,
 
     pub(crate) picker_rx: Option<Receiver<Vec<std::path::PathBuf>>>,
+    /// Pasted pictures still being saved.
+    pub(crate) paste_rx: Vec<Receiver<Result<std::path::PathBuf, String>>>,
 
     /// Model, effort and plan mode beside the composer, and where each send's choice comes from.
     pub(crate) run_picker: RunPicker,
@@ -201,6 +203,7 @@ impl HearthApp {
             lore_rx,
             lore_in_flight: false,
             picker_rx: None,
+            paste_rx: Vec::new(),
             run_picker,
             run_choices: RunChoices::default(),
             agy_models: AgyModelList::default(),
@@ -323,7 +326,7 @@ impl HearthApp {
     pub(crate) fn open_link(&mut self, ui: &mut Ui, link: &str) {
         let opened = match self.link_target(link) {
             Some(Target::Web(url)) => crate::platform_os::open_in_browser(&url),
-            Some(Target::File(path, _)) => self.open_file(ui, &path),
+            Some(Target::File(path, line)) => self.open_file(ui, &path, line),
             None => Err(format!("Hearth cannot open {link}")),
         };
         if let Err(e) = opened {
@@ -332,8 +335,8 @@ impl HearthApp {
         }
     }
 
-    /// Shows a file in Hearth when it can be shown there, and in Explorer when not.
-    pub(crate) fn open_file(&mut self, ui: &mut Ui, path: &Path) -> Result<(), String> {
+    /// Shows a file in Hearth when it can be shown there (at `line`, when it is a code file), and in Explorer when not.
+    pub(crate) fn open_file(&mut self, ui: &mut Ui, path: &Path, line: Option<u32>) -> Result<(), String> {
         if !crate::format::is_safe_local_path(path) {
             return Err("Refused to open non-local or UNC path.".into());
         }
@@ -341,15 +344,22 @@ impl HearthApp {
             return Err(format!("Not found: {}", path.display()));
         }
         if path.is_file() && crate::ui::previewable_in_app(path) {
-            self.state.open_artifact_preview(ui, &self.ids, path);
+            self.state.open_artifact_preview_at(ui, &self.ids, path, line);
             return Ok(());
         }
         crate::platform_os::open_file_in_explorer(path)
     }
 
+    /// The "Sign in" button under an expired-login notice.
+    pub(crate) fn open_claude_login(&self) -> Result<(), String> {
+        let spec = &self.state.config.provider(Provider::Anthropic).binary_path;
+        let claude = hearth_core::config::resolve_binary(spec).ok_or("Claude Code was not found on this PC.")?;
+        context_menu_dispatch::open_login_terminal(&claude)
+    }
+
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
         // The diff panel's git answer is polled on this quick timer only while one is awaited.
-        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.diff_panel.is_waiting();
+        let need = self.state.has_pending_async() || self.picker_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting();
         if need && !self.thumb_timer_active {
             ctx.set_timer(TIMER_THUMBS, THUMBS_TICK_MS);
             self.thumb_timer_active = true;
@@ -757,6 +767,7 @@ impl HearthApp {
             // Who handed work to whom lives in hearth.db: read it once per refresh, not per frame.
             let links = self.db.as_ref().and_then(|d| d.open_delegations().ok()).unwrap_or_default();
             self.state.set_delegations(links);
+            self.state.set_started(self.db.as_ref().and_then(|d| d.started_sessions().ok()).unwrap_or_default());
             self.sync_sent_mail();
             self.state.apply_snapshot(ui, &mut self.ids, snap);
         }
@@ -863,6 +874,7 @@ impl HearthApp {
             }
         }
         self.drain_picker(ui);
+        self.drain_pasted(ui);
         self.state.drain_thumbnails(ui, &self.ids);
         self.state.drain_history(ui, &mut self.ids);
         self.state.drain_bg_tasks(ui, &mut self.ids);

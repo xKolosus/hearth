@@ -124,6 +124,19 @@ impl HearthDb {
         Ok(map)
     }
 
+    /// The sessions an agent started through Hearth, each with the session that started it. Unlike mail between two
+    /// sessions of their own, these belong under their starter in a list.
+    pub fn started_sessions(&self) -> Result<HashMap<String, String>, String> {
+        let read = || -> rusqlite::Result<HashMap<String, String>> {
+            let mut stmt = self.conn.prepare(
+                "SELECT child_id, parent_id FROM delegations WHERE ended_at IS NULL AND source = ?1 ORDER BY created_at",
+            )?;
+            let rows = stmt.query_map([DelegationSource::Run.db_text()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        };
+        read().map_err(|e| format!("started sessions: {e}"))
+    }
+
     /// Every open link as `child -> [(parent, created_at)]`.
     fn open_edges(&self) -> Result<HashMap<String, Vec<(String, String)>>, String> {
         let mut stmt = self
@@ -153,6 +166,16 @@ mod tests {
 
     fn open(dir: &TempDir) -> HearthDb {
         HearthDb::open_path(&dir.path().join("hearth.db")).unwrap()
+    }
+
+    #[test]
+    fn only_a_run_counts_as_started_by_its_parent() {
+        let dir = TempDir::new().unwrap();
+        let db = open(&dir);
+        db.record_delegation("mailed", "lead", DelegationSource::Mail, t(0)).unwrap();
+        db.record_delegation("run", "lead", DelegationSource::Run, t(1)).unwrap();
+        let started = db.started_sessions().unwrap();
+        assert_eq!(started, HashMap::from([("run".to_string(), "lead".to_string())]));
     }
 
     #[test]

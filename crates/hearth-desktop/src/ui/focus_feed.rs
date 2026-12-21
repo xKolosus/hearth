@@ -74,6 +74,7 @@ impl RelayUiState {
         ids.btn_hist_latest = None;
         ids.btn_hist_toggle_tools = None;
         ids.message_link_buttons.clear();
+        ids.login_buttons.clear();
         ids.message_copy_buttons.clear();
         ids.btn_feed_back_to_parent = None;
         ids.subagent_open_buttons.clear();

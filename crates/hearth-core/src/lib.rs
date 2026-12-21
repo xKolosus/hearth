@@ -117,7 +117,7 @@ pub use model_catalog::{
     builtin_models, fetch_agy_models, is_model_id, parse_agy_models, transcript_model_id, Effort, ModelOption,
 };
 pub use openai_compat::preset_for;
-pub use paths::HearthPaths;
+pub use paths::{pasted_dir, HearthPaths};
 pub use quota_policy::{
     format_quota_summary, is_estimated_bucket, provider_floor_percent, summarize_provider_quota, tightest_window,
     window_name, ProviderQuotaSummary,

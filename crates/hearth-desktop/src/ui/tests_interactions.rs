@@ -1284,3 +1284,109 @@ fn focus_view_composer_send_and_queue_fit_within_1020px_min_width() {
         "btn_queue overflows 1020px min-width: {queue_rect:?}"
     );
 }
+
+#[test]
+fn one_off_runs_fold_into_one_line_and_open_on_click() {
+    let mut snap = multi_repo_snapshot();
+    let old = chrono::Utc::now() - chrono::Duration::hours(3);
+    for id in ["run-a", "run-b"] {
+        let mut s = snap.all_sessions.iter().find(|s| s.id == "agy-lore-0002").unwrap().clone();
+        s.id = id.into();
+        s.turn_count = 1;
+        s.updated_at = Some(old);
+        snap.all_sessions.push(s);
+    }
+    let (mut ui, mut ids, mut state) = build(snap);
+    let shown = |ids: &Ids, id: &str| ids.thread_rows.iter().any(|(_, _, s)| s == id);
+    assert!(!shown(&ids, "run-a") && !shown(&ids, "run-b"));
+    let key = super::sidebar::one_off_key("lore");
+    let (row, _) = ids.repo_chevron_buttons.iter().find(|(_, k)| *k == key).cloned().expect("a fold line");
+    assert!(ui.nodes[row].text().contains("2 one-off runs"), "{}", ui.nodes[row].text());
+    state.toggle_repo_collapsed(&mut ui, &mut ids, &key);
+    assert!(shown(&ids, "run-a") && shown(&ids, "run-b"));
+    state.toggle_repo_collapsed(&mut ui, &mut ids, &key);
+    assert!(!shown(&ids, "run-a"));
+}
+
+#[test]
+fn a_folder_that_is_no_git_repository_is_not_a_project() {
+    // Under the system's temp folder, so it counts as scratch whether it exists or not.
+    let tmp = std::env::temp_dir().join("hearth-not-a-project");
+    let mut snap = multi_repo_snapshot();
+    snap.repos.iter_mut().find(|r| r.name == "lore").unwrap().path = Some(tmp);
+    let (_ui, _ids, state) = build(snap);
+    assert!(state.is_other("lore"));
+    assert!(!state.is_other("parrots"));
+}
+
+#[test]
+fn archive_old_takes_idle_sessions_of_that_project_only() {
+    let mut snap = multi_repo_snapshot();
+    let base = snap.all_sessions.iter().find(|s| s.id == "agy-lore-0002").unwrap().clone();
+    let mut add = |id: &str, hours: i64, pinned: bool| {
+        let mut s = base.clone();
+        s.id = id.into();
+        s.pinned = pinned;
+        s.updated_at = Some(chrono::Utc::now() - chrono::Duration::hours(hours));
+        snap.all_sessions.push(s);
+    };
+    add("old", 30, false);
+    add("old-pinned", 30, true);
+    add("recent", 20, false);
+    let (_ui, _ids, state) = build(snap);
+    let ids: Vec<&str> = super::old_sessions_of("lore", &state).iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["old"]);
+    assert!(super::old_sessions_of("parrots", &state).is_empty());
+}
+
+#[test]
+fn the_gallery_picks_its_workspace_and_follows_the_sidebar() {
+    let mut snap = sample_snapshot(std::env::temp_dir().join("hearth_desktop_test_gallery_pick.png"));
+    let mut other = snap.gallery[0].clone();
+    other.repo = "zeta".into();
+    other.path = std::env::temp_dir().join("hearth_desktop_test_gallery_other.png");
+    snap.gallery.push(other);
+    let first = snap.gallery[0].repo.clone();
+    let (mut ui, mut ids, mut state) = build(snap);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Gallery);
+    assert!(ids.gallery_repos.contains(&first) && ids.gallery_repos.contains(&"zeta".to_string()));
+    let shown = |state: &RelayUiState, ids: &Ids| state.pickers.selected_label(ids.gallery_repo_choice).unwrap().to_string();
+    assert_eq!(shown(&state, &ids), "All workspaces");
+    state.set_repo_filter(&mut ui, &mut ids, Some("zeta".into()));
+    assert_eq!(shown(&state, &ids), "zeta");
+    assert!(ui.nodes[ids.gallery_count].text().starts_with("1 image"));
+    state.set_repo_filter(&mut ui, &mut ids, Some("empty".into()));
+    assert_eq!(shown(&state, &ids), "empty", "a project without pictures still shows as chosen");
+}
+
+#[test]
+fn a_pasted_picture_shows_as_a_chip_that_a_click_removes() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    state.add_attachments(&mut ui, &mut ids, vec!["C:/p/paste-1.png".into(), "C:/p/notes.txt".into()]);
+    assert_eq!(ids.composer_thumb_canvases.len(), 1);
+    assert_eq!(ids.attachment_remove_buttons.len(), 2);
+    state.remove_attachment(&mut ui, &mut ids, 0);
+    assert!(ids.composer_thumb_canvases.is_empty());
+    assert_eq!(state.pending_attachments, [PathBuf::from("C:/p/notes.txt")]);
+}
+
+#[test]
+fn a_session_an_agent_started_sits_right_under_its_starter() {
+    let mut snap = multi_repo_snapshot();
+    let base = snap.all_sessions.iter().find(|s| s.id == "claude-parrots-0003").unwrap().clone();
+    for id in ["between", "started"] {
+        let mut s = base.clone();
+        s.id = id.into();
+        snap.all_sessions.push(s);
+    }
+    let (mut ui, mut ids, mut state) = build(snap);
+    let order = |ids: &Ids| ids.thread_rows.iter().map(|(_, _, s)| s.clone()).collect::<Vec<_>>();
+    let place = |rows: &[String], id: &str| rows.iter().position(|r| r == id).unwrap();
+    let before = order(&ids);
+    assert!(place(&before, "started") > place(&before, "claude-parrots-0003") + 1, "{before:?}");
+    state.set_started(HashMap::from([("started".to_string(), "claude-parrots-0003".to_string())]));
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    let after = order(&ids);
+    assert_eq!(place(&after, "started"), place(&after, "claude-parrots-0003") + 1, "{after:?}");
+    assert_eq!(after.len(), before.len());
+}

@@ -33,6 +33,7 @@ pub(super) struct ViewsPart {
     pub lock_cmd_field: Id,
     pub btn_acquire_lock: Id,
     pub btn_release_lock: Id,
+    pub gallery_repo_choice: Id,
     pub gallery_count: Id,
     pub gallery_list: Id,
     pub chart_tokens_by_repo: Id,
@@ -404,12 +405,14 @@ pub(super) fn build_secondary_views(
     );
     ui.set_visible(view_gallery, false);
 
-    let gal_hdr = ui.row(view_gallery, Style::new().w(Len::Fill(1.0)).cross(Align::Center));
+    let gal_hdr = ui.row(view_gallery, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(12.0));
     ui.text(
         gal_hdr,
         Label::new("Nano Banana & Generated Images Gallery", f.sans_semi, TEXT_TITLE, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
+    let every = PickItem::plain(&["All workspaces"]);
+    let gallery_repo_choice = pickers.add(ui, gal_hdr, every, 0, Len::Px(220.0), "Gallery workspace");
     let gallery_count = ui.text(
         gal_hdr,
         Label::new("0 images", f.tab, TEXT_SECONDARY, p.muted),
@@ -596,6 +599,7 @@ pub(super) fn build_secondary_views(
         lock_cmd_field,
         btn_acquire_lock,
         btn_release_lock,
+        gallery_repo_choice,
         gallery_count,
         gallery_list,
         chart_tokens_by_repo,

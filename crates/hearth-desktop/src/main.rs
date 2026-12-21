@@ -18,6 +18,7 @@ mod palette_key;
 mod palette_view;
 mod patch_lines;
 mod picker;
+mod paste;
 mod pickers;
 mod platform_os;
 mod pr_badge;
@@ -128,6 +129,10 @@ impl HearthApp {
             // Esc and the field's own keys are Hyperpane's while the palette is open.
             Outcome::Ignored if self.palette.is_open(ui) => return false,
             Outcome::Ignored => {}
+        }
+        if key == Key::V && mods == Mods::CTRL && ui.focused == Some(self.ids.composer) && self.paste_into_composer(ui) {
+            self.sync_thumb_timer(ctx);
+            return true;
         }
         if mods == Mods::NONE && (self.state.pickers.key(ui, key) || self.diff_panel.picker_key(ui, key)) {
             return true;
@@ -258,6 +263,7 @@ impl HearthApp {
         if id == TIMER_THUMBS {
             self.fast_tick_counter = self.fast_tick_counter.wrapping_add(1);
             self.drain_picker(ui);
+            self.drain_pasted(ui);
             self.state.drain_thumbnails(ui, &self.ids);
             self.state.drain_history(ui, &mut self.ids);
             self.state.drain_bg_tasks(ui, &mut self.ids);
@@ -353,6 +359,13 @@ impl HearthApp {
             PickerOutcome::Changed(trigger) if trigger == self.ids.set_ui_zoom => {
                 let level = self.state.pickers.selected(trigger);
                 self.set_ui_zoom(ui, crate::theme::ZOOM_LEVELS.get(level).copied().unwrap_or(1.0));
+                return;
+            }
+            PickerOutcome::Changed(trigger) if trigger == self.ids.gallery_repo_choice => {
+                let i = self.state.pickers.selected(trigger);
+                let repo = i.checked_sub(1).and_then(|i| self.ids.gallery_repos.get(i).cloned());
+                self.state.set_repo_filter(ui, &mut self.ids, repo);
+                self.sync_thumb_timer(ctx);
                 return;
             }
             PickerOutcome::Changed(trigger) => {
@@ -767,7 +780,12 @@ impl HearthApp {
                     .find(|(bid, _)| *bid == id)
                     .cloned()
                 {
-                    if let Err(e) = self.open_file(ui, &path) {
+                    if let Err(e) = self.open_file(ui, &path, None) {
+                        self.state.toast = Some(e);
+                        self.state.refresh_banner(ui, &self.ids);
+                    }
+                } else if self.ids.login_buttons.contains(&id) {
+                    if let Err(e) = self.open_claude_login() {
                         self.state.toast = Some(e);
                         self.state.refresh_banner(ui, &self.ids);
                     }

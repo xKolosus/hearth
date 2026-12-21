@@ -558,3 +558,15 @@ fn a_long_sessions_saved_row_gains_its_plan_and_keeps_its_totals() {
     assert_eq!((step(&r), r.tokens.input, r.turn_count), (Some(2), 900_007, 263));
     assert_eq!(step(&read()), Some(2), "an unchanged file is not applied twice");
 }
+
+#[test]
+fn login_error_is_a_short_notice_not_an_answer_about_the_command() {
+    let notice = "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` for a long-lived token.";
+    assert!(is_login_error(notice));
+    assert!(is_login_error("Please run claude auth login."));
+    assert!(is_login_error("Failed to authenticate"));
+    assert!(!is_login_error("Here is the fix for the shader."));
+    let essay = format!("To sign in, run `claude auth login`. {}", "It opens a browser and stores a token. ".repeat(20));
+    assert!(essay.len() >= 600);
+    assert!(!is_login_error(&essay), "a long answer discussing the command is the model's");
+}

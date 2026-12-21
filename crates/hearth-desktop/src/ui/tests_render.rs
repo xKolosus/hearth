@@ -946,3 +946,21 @@ fn a_session_open_elsewhere_offers_continue_here_and_asks_before_it_ends_it_ther
     ui.layout();
     assert!(!ui.nodes[ui.nodes[row.go].parent.unwrap()].visible, "gone once Hearth has it");
 }
+
+#[test]
+fn an_expired_claude_login_shows_as_a_notice_with_one_sign_in_button() {
+    let show = |text: &str| {
+        let mut snap = multi_repo_snapshot();
+        let mut s = make_session("login", Provider::Anthropic, "hearth", "Claude Opus 4.6", "Login", "ok", SessionStatus::Idle, 5);
+        let message = |role: &str, text: &str| hearth_core::MessagePreview { role: role.into(), text: text.into(), timestamp: Some(Utc::now()), tool_name: None };
+        s.recent_messages = vec![message("user", "hello"), message("assistant", text)];
+        snap.all_sessions.insert(0, s);
+        let (mut ui, mut ids, mut state) = build(snap);
+        ui.size = (1420.0, 860.0);
+        state.open_session_in_focus(&mut ui, &mut ids, "login".into());
+        ui.layout();
+        ids.login_buttons.len()
+    };
+    assert_eq!(show("Failed to authenticate: this login reached its time limit. Run `claude auth login` to sign in again."), 1);
+    assert_eq!(show("The shader is fixed."), 0);
+}

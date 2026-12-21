@@ -86,6 +86,13 @@ pub(crate) fn extract_claude_assistant_blocks(content: Option<&Value>) -> (Strin
     (text_parts.join("\n").trim().to_string(), tools)
 }
 
+/// A line Claude Code wrote for the model in the user's place (a picture's size, a skill's text), which nobody typed.
+/// Another agent's message is marked the same way, but it is part of the conversation.
+pub(crate) fn is_harness_note(line: &Value) -> bool {
+    line.get("isMeta").and_then(Value::as_bool) == Some(true)
+        && line.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str) != Some("peer")
+}
+
 pub(crate) fn strip_system_tags(s: &str) -> String {
     let mut cur = s.trim();
     loop {

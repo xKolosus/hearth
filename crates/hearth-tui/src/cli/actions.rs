@@ -37,6 +37,8 @@ pub(super) fn cmd_send(
         model,
         prompt,
         handoff_from: None,
+        // Claude Code tells the commands it runs which session they belong to.
+        started_by: std::env::var("CLAUDE_CODE_SESSION_ID").ok().filter(|id| !id.trim().is_empty()),
         boxed,
     };
     let o = engine.send(&req).map_err(|e| e.to_string())?;

@@ -61,7 +61,7 @@ fn sqlite_sync_preserves_user_prefs_persists_queue_and_loads_fast_snapshot() {
     assert_eq!(db.schema_version(), SCHEMA_VERSION);
 
     let fresh = sample_rec("sess-fresh-001", 0);
-    let stale = sample_rec("sess-stale-002", 12);
+    let stale = sample_rec("sess-stale-002", 5);
     let old = sample_rec("sess-old-003", 45);
     let now = Utc::now();
     assert_eq!(fresh.lifecycle(now), SessionLifecycle::Fresh);
@@ -312,4 +312,47 @@ fn live_states_are_kept_apart_from_scans_written_only_on_change_and_cleared() {
     assert!(db.load_fast_snapshot(&paths).unwrap().unwrap().find_session("idle-2").unwrap().live.is_some());
     // A live session hearth.db has no row for yet changes nothing.
     assert_eq!(db.set_live_sessions(&[("unknown".to_string(), state(LiveStatus::Busy))]).unwrap(), 1, "idle-2 cleared");
+}
+
+#[test]
+fn age_archives_a_session_after_a_week_but_never_one_that_waits_for_an_answer() {
+    let now = Utc::now();
+    assert_eq!(sample_rec("six", 6).lifecycle(now), SessionLifecycle::Stale);
+    let mut week = sample_rec("week", 7);
+    assert_eq!(week.lifecycle(now), SessionLifecycle::Archived);
+    week.pending_questions = vec![a_question()];
+    assert_eq!(week.lifecycle(now), SessionLifecycle::Stale);
+    week.pending_questions.clear();
+    week.status = SessionStatus::Answering;
+    assert_eq!(week.lifecycle(now), SessionLifecycle::Live);
+}
+
+#[test]
+fn a_one_off_run_is_a_finished_single_turn_nobody_marked() {
+    let now = Utc::now();
+    let run = || {
+        let mut s = sample_rec("run", 1);
+        s.turn_count = 1;
+        s
+    };
+    assert!(run().is_one_off(now));
+    type Change = fn(&mut SessionRecord);
+    let kept: [Change; 7] = [
+        |s| s.turn_count = 2,
+        |s| s.pinned = true,
+        |s| s.custom_title = Some("Keep".into()),
+        |s| s.notes = "why".into(),
+        |s| s.status = SessionStatus::Answering,
+        |s| s.pending_questions = vec![a_question()],
+        |s| s.updated_at = Some(Utc::now() - chrono::Duration::minutes(5)),
+    ];
+    for (i, change) in kept.iter().enumerate() {
+        let mut s = run();
+        change(&mut s);
+        assert!(!s.is_one_off(now), "case {i}");
+    }
+}
+
+fn a_question() -> crate::model::QuestionPrompt {
+    crate::model::QuestionPrompt { question: "Which one?".into(), options: vec!["A".into()], is_multi_select: false }
 }

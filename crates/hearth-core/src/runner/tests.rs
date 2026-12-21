@@ -415,6 +415,10 @@ fn a_claude_turn_that_asks_takes_its_prompt_on_its_input() {
     req.prompt = "x".repeat(STDIN_PROMPT_THRESHOLD + 1);
     assert_eq!(asking_cli_args(&req), a, "a long prompt changes nothing");
     assert!(!RunControl::new().can_answer() && RunControl::answering().clone().can_answer());
+    let pasted = crate::pasted_dir().display().to_string();
+    assert!(!a.contains(&"--add-dir".to_string()));
+    req.prompt = format!("[Attached files]\n- {pasted}\\paste-1.png\n\nlook");
+    assert!(has_pair(&asking_cli_args(&req), "--add-dir", &pasted) && has_pair(&cli_args(&req), "--add-dir", &pasted));
 }
 
 /// Against the real CLI, in an empty folder: `cargo test -p hearth-core --lib live_claude -- --ignored`. It spends a

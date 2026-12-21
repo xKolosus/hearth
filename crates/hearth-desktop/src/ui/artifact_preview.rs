@@ -6,6 +6,7 @@
 
 use crate::theme::{leading, para_height, unzoom, LINE_PROSE, LINE_UI, TEXT_DISPLAY, TEXT_PROSE, TEXT_TITLE, TEXT_UI, TEXT_SECONDARY, TEXT_HEADER};
 use crate::format::is_safe_local_path;
+use super::set_list_scroll;
 use crate::theme::{btn, ghost_btn, Fonts, Palette, RADII};
 use hearth_core::{bundle_html_str, fmt_bytes, is_excluded_artifact_path, ArtifactKind};
 use hyperpane::canvas::Color;
@@ -79,6 +80,8 @@ pub struct ArtifactPreviewState {
     pub is_html: bool,
     pub size_bytes: u64,
     pub error: Option<String>,
+    /// The 1-based line a link named; only a file shown row per line (see [`Self::focus_row`]) honours it.
+    pub line: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +128,7 @@ impl ArtifactPreviewState {
         self.truncated = false;
         self.size_bytes = 0;
         self.error = None;
+        self.line = None;
 
         if !is_safe_local_path(path) || is_excluded_artifact_path(path) {
             self.error = Some("Refused to preview sensitive, hidden, or remote path.".to_string());
@@ -199,6 +203,20 @@ impl ArtifactPreviewState {
                 .map(|line| PreviewLine::Code(line.to_string()))
                 .collect();
         }
+    }
+
+    /// The code row to bring into view for `line`, and whether to mark it. Only when every row is a source line:
+    /// not Markdown, HTML, or a log whose start was skipped. A line past the end gives the last row, unmarked.
+    pub fn focus_row(&self) -> Option<(usize, bool)> {
+        let line = self.line.filter(|&n| n >= 1)? as usize;
+        let is_md = self.path.as_deref().and_then(ArtifactKind::from_path) == Some(ArtifactKind::Markdown);
+        let skipped_log = self.truncated && self.path.as_deref().is_some_and(is_log);
+        let rows = self.content_lines.len();
+        let all_code = self.content_lines.iter().all(|l| matches!(l, PreviewLine::Code(_)));
+        if rows == 0 || self.error.is_some() || self.is_html || is_md || skipped_log || !all_code {
+            return None;
+        }
+        Some(if line <= rows { (line - 1, true) } else { (rows - 1, false) })
     }
 
     /// Closes the modal without destroying the previously loaded path metadata.
@@ -564,6 +582,7 @@ pub fn refresh_artifact_preview_modal(
     }
 
     ui.clear(ids.body_scroll);
+    set_list_scroll(ui, ids.body_scroll, 0.0);
     let list_w = unzoom(ui.nodes[ids.body_scroll].rect.w);
     let wrap_w = if list_w > 120.0 {
         (list_w - 56.0).max(240.0)
@@ -611,7 +630,7 @@ pub fn refresh_artifact_preview_modal(
             code_batch.push(c.as_str());
             continue;
         }
-        flush_code_batch(ui, ids.body_scroll, &mut code_batch, wrap_w, p, f);
+        flush_code_batch(ui, ids.body_scroll, &mut code_batch, wrap_w, p, f, None);
         match line {
             PreviewLine::Heading { level, text } => {
                 let (size, h) = match level {
@@ -668,7 +687,11 @@ pub fn refresh_artifact_preview_modal(
             PreviewLine::Code(_) => unreachable!(),
         }
     }
-    flush_code_batch(ui, ids.body_scroll, &mut code_batch, wrap_w, p, f);
+    if let Some((row_top, content_h)) =
+        flush_code_batch(ui, ids.body_scroll, &mut code_batch, wrap_w, p, f, state.focus_row())
+    {
+        scroll_row_into_view(ui, ids.body_scroll, row_top, content_h);
+    }
 
     if state.truncated {
         let notice = if state.path.as_deref().is_some_and(is_log) {
@@ -692,6 +715,26 @@ pub fn refresh_artifact_preview_modal(
     }
 }
 
+/// Where a row sits when scrolled to: about a third down the view, never past the end of the content, and at the
+/// top of the view when its height is not known yet (before the first layout). All in logical pixels.
+fn row_scroll(row_top: f32, view_h: f32, content_h: f32) -> f32 {
+    if view_h <= 0.0 {
+        return row_top.max(0.0);
+    }
+    (row_top - view_h / 3.0).min(content_h - view_h).max(0.0)
+}
+
+/// Scrolls the preview body so the row `row_top` (logical px from the top of the content) shows per [`row_scroll`].
+fn scroll_row_into_view(ui: &mut Ui, list: Id, row_top: f32, content_h: f32) {
+    let rect_h = ui.nodes[list].rect.h;
+    let view_h = unzoom(rect_h);
+    let scale = if view_h > 0.0 { rect_h / view_h } else { 1.0 };
+    set_list_scroll(ui, list, row_scroll(row_top, view_h, content_h) * scale);
+}
+
+/// Code rows as one card. With `focus` = (row, mark), the card is cut into the rows before, the row and the rows
+/// after, so the row can get its own full-width `surface_alt` background when `mark` is set. Returns the row's
+/// distance from the top of the content and the content's height, in logical pixels.
 fn flush_code_batch(
     ui: &mut Ui,
     parent: Id,
@@ -699,9 +742,14 @@ fn flush_code_batch(
     wrap_w: f32,
     p: &Palette,
     f: &Fonts,
-) {
+    focus: Option<(usize, bool)>,
+) -> Option<(f32, f32)> {
     if batch.is_empty() {
-        return;
+        return None;
+    }
+    if let Some((row, mark)) = focus.filter(|&(row, _)| row < batch.len()) {
+        let rows = std::mem::take(batch);
+        return Some(code_card_at(ui, parent, &rows, row, mark, wrap_w, p, f));
     }
     let joined = batch.join("\n");
     batch.clear();
@@ -718,6 +766,55 @@ fn flush_code_batch(
             .border(1.0, p.line),
     );
     ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+    None
+}
+
+/// The code card cut at `row`; see [`flush_code_batch`]. Returns the row's top and the content's height.
+fn code_card_at(
+    ui: &mut Ui,
+    parent: Id,
+    rows: &[&str],
+    row: usize,
+    mark: bool,
+    wrap_w: f32,
+    p: &Palette,
+    f: &Fonts,
+) -> (f32, f32) {
+    const PAD_Y: f32 = 10.0;
+    const BORDER: f32 = 1.0;
+    let segs = [&rows[..row], &rows[row..=row], &rows[row + 1..]];
+    let text_w = (wrap_w - 26.0).max(160.0);
+    let heights: Vec<f32> = segs
+        .iter()
+        .map(|s| {
+            let para = Paragraph::new(&s.join("\n"), f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
+            if s.is_empty() { 0.0 } else { para_height(&para, text_w).ceil().max(18.0) }
+        })
+        .collect();
+    let total: f32 = heights.iter().sum();
+    let card = ui.column(
+        parent,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(total + PAD_Y * 2.0 + 4.0))
+            .pad(0.0, PAD_Y, 0.0, PAD_Y)
+            .radius(RADII.card)
+            .fill(p.code_bg)
+            .border(BORDER, p.line),
+    );
+    for (i, (seg, h)) in segs.iter().zip(&heights).enumerate() {
+        if seg.is_empty() {
+            continue;
+        }
+        let mut style = Style::new().w(Len::Fill(1.0)).h(Len::Px(*h)).pad(13.0, 0.0, 13.0, 0.0);
+        if i == 1 && mark {
+            style = style.fill(p.surface_alt);
+        }
+        let band = ui.column(card, style);
+        let para = Paragraph::new(&seg.join("\n"), f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
+        ui.paragraph(band, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(*h)));
+    }
+    (BORDER + PAD_Y + heights[0], total + PAD_Y * 2.0 + BORDER * 2.0 + 4.0)
 }
 
 fn badge_colors(badge: &str, p: &Palette) -> (Color, Color) {
@@ -910,5 +1007,35 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_with_a_line_marks_that_row_and_only_in_a_code_file() {
+        let dir = temp_dir("line");
+        let code = dir.join("a.rs");
+        fs::write(&code, (1..=50).map(|n| format!("let x{n} = {n};")).collect::<Vec<_>>().join("\n")).unwrap();
+        let notes = dir.join("a.md");
+        fs::write(&notes, "# Title\n\ntext\n").unwrap();
+        let mut st = ArtifactPreviewState::default();
+        st.open_path(&code);
+        assert_eq!(st.focus_row(), None, "no line, no row");
+        st.line = Some(20);
+        assert_eq!(st.focus_row(), Some((19, true)));
+        st.line = Some(900);
+        assert_eq!(st.focus_row(), Some((49, false)), "past the end: the last row, unmarked");
+        st.open_path(&code);
+        assert_eq!(st.focus_row(), None, "a new open forgets the line");
+        st.open_path(&notes);
+        st.line = Some(2);
+        assert_eq!(st.focus_row(), None, "Markdown has no rows to count");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_row_scrolls_to_a_third_down_the_view_and_never_past_the_end() {
+        assert_eq!(row_scroll(1000.0, 300.0, 5000.0), 900.0);
+        assert_eq!(row_scroll(50.0, 300.0, 5000.0), 0.0);
+        assert_eq!(row_scroll(4950.0, 300.0, 5000.0), 4700.0);
+        assert_eq!(row_scroll(1000.0, 0.0, 5000.0), 1000.0, "the view's height is not known yet");
     }
 }

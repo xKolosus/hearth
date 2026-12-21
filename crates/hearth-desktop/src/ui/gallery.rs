@@ -2,6 +2,27 @@
 use super::*;
 
 impl RelayUiState {
+    /// The workspace picker lists the projects that have pictures, and the chosen one even without any.
+    fn sync_gallery_repos(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        let mut repos: Vec<String> = Vec::new();
+        for name in self.snapshot.gallery.iter().map(|g| &g.repo).chain(self.selected_repo.as_ref()) {
+            if !repos.iter().any(|r| r.eq_ignore_ascii_case(name)) {
+                repos.push(name.clone());
+            }
+        }
+        repos.sort_by_key(|r| (self.is_other(r), r.to_ascii_lowercase()));
+        let chosen = self.selected_repo.as_ref().and_then(|s| repos.iter().position(|r| r.eq_ignore_ascii_case(s)));
+        let at = chosen.map_or(0, |i| i + 1);
+        // Setting the rows closes an open list, so only when they changed.
+        if repos == ids.gallery_repos {
+            self.pickers.set_selected(ui, ids.gallery_repo_choice, at);
+            return;
+        }
+        let items = std::iter::once("All workspaces").chain(repos.iter().map(String::as_str)).map(PickItem::new).collect();
+        self.pickers.set_items(ui, ids.gallery_repo_choice, items, at);
+        ids.gallery_repos = repos;
+    }
+
     pub fn refresh_gallery_view(&mut self, ui: &mut Ui, ids: &mut Ids) {
         let p = self.palette;
         let f = fonts();
@@ -13,6 +34,7 @@ impl RelayUiState {
         ids.gallery_thumb_canvases.clear();
         ids.image_preview_buttons.clear();
 
+        self.sync_gallery_repos(ui, ids);
         let filtered: Vec<GalleryImage> = self
             .snapshot
             .gallery

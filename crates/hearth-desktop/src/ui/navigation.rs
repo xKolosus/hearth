@@ -431,7 +431,7 @@ impl RelayUiState {
             self.expanded_repos.insert(target.repo.clone());
 
             let mut repo_sidebar_dirty = false;
-            if is_other_repo(&target.repo) && !self.show_other_repos {
+            if self.is_other(&target.repo) && !self.show_other_repos {
                 self.show_other_repos = true;
                 repo_sidebar_dirty = true;
             }

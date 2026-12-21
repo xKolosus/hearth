@@ -77,6 +77,7 @@ impl RelayUiState {
             .iter()
             .chain(ids.aux_thumb_canvases.iter())
             .chain(ids.gallery_thumb_canvases.iter())
+            .chain(ids.composer_thumb_canvases.iter())
         {
             if dirty_paths.contains(path) {
                 ui.mark_dirty(*canvas_id);
@@ -98,6 +99,7 @@ impl RelayUiState {
             .iter()
             .chain(ids.aux_thumb_canvases.iter())
             .chain(ids.gallery_thumb_canvases.iter())
+            .chain(ids.composer_thumb_canvases.iter())
         {
             ui.mark_dirty(*canvas_id);
         }

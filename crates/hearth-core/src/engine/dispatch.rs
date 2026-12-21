@@ -4,9 +4,11 @@ use crate::model::{Provider, TokenUsage};
 use crate::agy_box::{self, BoxMode, BoxedRun};
 use crate::run_control::RunControl;
 use crate::runner::{
-    build_handoff_prompt, execute_boxed_agy_run, execute_run_with_control, launch_interactive_terminal, RunRequest,
+    build_handoff_prompt, execute_boxed_agy_run, execute_run_with_control, launch_interactive_terminal, RunEvent, RunRequest,
 };
+use crate::db::{DelegationSource, HearthDb};
 use std::path::PathBuf;
+use std::sync::mpsc::{channel, Sender};
 
 #[derive(Debug, Clone)]
 pub struct SendRequest {
@@ -17,6 +19,8 @@ pub struct SendRequest {
     pub model: Option<String>,
     pub prompt: String,
     pub handoff_from: Option<String>,
+    /// The session whose agent asks for this run, so lists can show the new session under it.
+    pub started_by: Option<String>,
     /// Run an agy send boxed (`agy_box`): no shell, in a fresh worktree of the checkout `cwd` (or the repo) names,
     /// checked afterwards. Every agy run Hearth starts to delegate work sets it; `None` is a person's own chat.
     pub boxed: Option<BoxMode>,
@@ -72,7 +76,7 @@ impl HearthEngine {
             skip_permissions: false,
             handoff_from: req.handoff_from.clone(),
         };
-        let done = execute_run_with_control(run_req, &self.ledger(), None, &RunControl::new())?;
+        let done = execute_run_with_control(run_req, &self.ledger(), self.starter_link(req), &RunControl::new())?;
         let run = done.run;
         Ok(SendOutcome {
             error: run_error(&run.status, &run.response_preview),
@@ -83,6 +87,23 @@ impl HearthEngine {
             response: done.reply,
             boxed: None,
         })
+    }
+
+    /// Listens to a run for its new session's id and hangs that session under the one that asked for the run, while it
+    /// still works. A resumed session keeps its place. A link that cannot be written costs the run nothing.
+    fn starter_link(&self, req: &SendRequest) -> Option<Sender<RunEvent>> {
+        let parent = req.started_by.clone().filter(|_| req.resume_session_id.is_none())?;
+        let paths = self.paths.raw.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for event in rx {
+                if let RunEvent::SessionKnown(child) = event {
+                    let _ = HearthDb::open(&paths)
+                        .and_then(|db| db.record_delegation(&child, &parent, DelegationSource::Run, chrono::Utc::now()));
+                }
+            }
+        });
+        Some(tx)
     }
 
     /// A boxed agy send: a fresh worktree of the source checkout, a run confined to it, the check after it. A resumed
@@ -110,7 +131,7 @@ impl HearthEngine {
             skip_permissions: false,
             handoff_from: req.handoff_from.clone(),
         };
-        let done = execute_boxed_agy_run(run_req, &job, &self.ledger(), None, &RunControl::new())?;
+        let done = execute_boxed_agy_run(run_req, &job, &self.ledger(), self.starter_link(req), &RunControl::new())?;
         let run = &done.run;
         Ok(SendOutcome {
             provider: run.provider,
@@ -141,6 +162,7 @@ impl HearthEngine {
             model: req.target_model.clone(),
             prompt,
             handoff_from: Some(req.source.id.clone()),
+            started_by: None,
             boxed: req.boxed,
         };
         self.send(&send_req)
@@ -181,6 +203,7 @@ mod tests {
             model: None,
             prompt: "look".into(),
             handoff_from: None,
+            started_by: None,
             boxed,
         }
     }

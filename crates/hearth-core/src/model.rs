@@ -419,6 +419,9 @@ pub fn hide_console_window(cmd: &mut std::process::Command) {
     }
 }
 
+/// How long a session may lie idle before lists treat it as archived. Its files are never touched.
+pub const ARCHIVE_AFTER_DAYS: i64 = 7;
+
 impl SessionRecord {
     pub fn short_id(&self) -> &str {
         // Eight characters, not bytes: an id with non-ASCII text must not slice inside one.
@@ -441,7 +444,9 @@ impl SessionRecord {
     /// Classifies a session's lifecycle state across all providers:
     /// - Explicitly archived (`archived == true`) -> `Archived`
     /// - Currently active -> `Live`
-    /// - Idle < 24h -> `Fresh`, < 7d -> `Warm`, 7–30d -> `Stale`, >= 30d -> `Archived`
+    /// - Idle < 24h -> `Fresh`, < 3d -> `Warm`, < [`ARCHIVE_AFTER_DAYS`] -> `Stale`, then `Archived`
+    ///
+    /// A session that still waits for an answer is never archived by its age.
     pub fn lifecycle(&self, now: DateTime<Utc>) -> SessionLifecycle {
         if self.archived {
             return SessionLifecycle::Archived;
@@ -455,13 +460,26 @@ impl SessionRecord {
         let age_hours = (now - upd).num_hours().max(0);
         if age_hours < 24 {
             SessionLifecycle::Fresh
-        } else if age_hours < 24 * 7 {
+        } else if age_hours < 24 * 3 {
             SessionLifecycle::Warm
-        } else if age_hours < 24 * 30 {
+        } else if age_hours < 24 * ARCHIVE_AFTER_DAYS || !self.pending_questions.is_empty() {
             SessionLifecycle::Stale
         } else {
             SessionLifecycle::Archived
         }
+    }
+
+    /// A finished run of a single turn: a review, a test, a job one agent gave another. Nobody comes back to these, so
+    /// lists fold them. Not one that was pinned, renamed or noted, that asks something, or that ended within the hour.
+    pub fn is_one_off(&self, now: DateTime<Utc>) -> bool {
+        !self.is_subagent
+            && self.turn_count <= 1
+            && !self.status.is_active()
+            && !self.pinned
+            && self.custom_title.is_none()
+            && self.notes.is_empty()
+            && self.pending_questions.is_empty()
+            && self.updated_at.is_none_or(|t| (now - t).num_minutes() >= 60)
     }
 
     pub fn is_stale(&self, now: DateTime<Utc>) -> bool {

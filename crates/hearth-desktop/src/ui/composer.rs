@@ -165,12 +165,17 @@ impl RelayUiState {
         self.refresh_attachments_row(ui, ids);
     }
 
-    pub fn refresh_attachments_row(&self, ui: &mut Ui, ids: &mut Ids) {
-        let p = &self.palette;
+    pub fn refresh_attachments_row(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        let p = self.palette;
+        let p = &p;
         let f = fonts();
         ui.clear(ids.composer_attachments_row);
         ids.prune_context_targets(ui);
         ids.attachment_remove_buttons.clear();
+        ids.composer_thumb_canvases.clear();
+        for path in self.pending_attachments.clone().iter().filter(|a| is_image_ext(a)) {
+            self.request_thumbnail(path);
+        }
 
         if self.pending_attachments.is_empty() {
             ui.set_visible(ids.composer_attachments_row, false);
@@ -182,23 +187,35 @@ impl RelayUiState {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("file");
-            let tag = if is_image_ext(path) { "IMG" } else { "FILE" };
-            let chip = ui.button(
-                ids.composer_attachments_row,
-                btn(
-                    &format!("{tag} {} ×", truncate_clean(name, 24)),
-                    f.tab_med,
-                    TEXT_SECONDARY,
-                    p.ink,
-                    p.red_bg,
-                ),
-                Style::new()
-                    .h(Len::Px(22.0))
-                    .pad(7.0, 0.0, 7.0, 0.0)
-                    .radius(RADII.control)
-                    .fill(p.bg)
-                    .border(1.0, p.accent.alpha(120)),
-            );
+            let look = Style::new().radius(RADII.control).fill(p.bg).border(1.0, p.accent.alpha(120));
+            let chip = if is_image_ext(path) {
+                let chip = ui.row(
+                    ids.composer_attachments_row,
+                    look.h(Len::Px(36.0)).pad(4.0, 0.0, 8.0, 0.0).gap(7.0).cross(Align::Center).clickable(),
+                );
+                let (thumbs, key, back) = (Rc::clone(&self.thumbs_shared), path.clone(), p.surface_alt);
+                let thumb = ui.custom(
+                    chip,
+                    Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                        c.fill_round_rect(r, RADII.badge, back);
+                        if let Some(Some(img)) = thumbs.borrow().get(&key) {
+                            let s = (r.w / img.width.max(1) as f32).min(r.h / img.height.max(1) as f32);
+                            let (w, h) = (img.width as f32 * s, img.height as f32 * s);
+                            c.draw_image(img, Rect::new(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h));
+                        }
+                    }),
+                    Style::new().size(40.0, 28.0),
+                );
+                ids.composer_thumb_canvases.push((thumb, path.clone()));
+                let label = format!("{} ×", truncate_clean(name, 24));
+                ui.text(chip, Label::new(&label, f.tab_med, TEXT_SECONDARY, p.ink), Style::new());
+                ui.set_name(chip, &format!("Remove {name}"));
+                chip
+            } else {
+                let text = format!("FILE {} ×", truncate_clean(name, 24));
+                let label = btn(&text, f.tab_med, TEXT_SECONDARY, p.ink, p.red_bg);
+                ui.button(ids.composer_attachments_row, label, look.h(Len::Px(22.0)).pad(7.0, 0.0, 7.0, 0.0))
+            };
             ids.attachment_remove_buttons.push((chip, idx));
             ids.set_context_target(
                 chip,

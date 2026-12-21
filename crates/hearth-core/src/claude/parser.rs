@@ -1,6 +1,6 @@
 use super::content::{
     extract_claude_ask_questions, extract_claude_assistant_blocks, extract_claude_content_text, queued_prompt,
-    infer_claude_status, push_recent, strip_system_tags,
+    infer_claude_status, is_harness_note, push_recent, strip_system_tags,
 };
 use super::{claude_cache, CachedClaude};
 use crate::db::system_time_to_ns;
@@ -408,7 +408,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
 
             if !is_tool_result {
                 let clean_user = strip_system_tags(&text);
-                if !clean_user.is_empty() {
+                if !clean_user.is_empty() && !is_harness_note(&v) {
                     if st.first_user_text.is_none() {
                         st.first_user_text = Some(clean_user.clone());
                     }

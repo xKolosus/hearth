@@ -73,7 +73,7 @@ pub use ask_card::AskButton;
 pub use charts::format_quota_compact;
 pub use composer::format_prompt_with_attachments;
 pub use context_menus::{
-    handoff_provider_for_action, ContextMenuState, ContextMenuTarget, MenuEventOutcome,
+    handoff_provider_for_action, old_sessions_of, ContextMenuState, ContextMenuTarget, MenuEventOutcome,
 };
 #[cfg(test)]
 pub use context_menus::{build_entries, calm_charcoal_style};
@@ -93,6 +93,7 @@ pub use ids::{
     RelayUiState, SessionHistoryState, SidebarGrouping, ViewMode,
 };
 #[allow(unused_imports)]
+#[cfg(test)]
 pub use sidebar::is_other_repo;
 
 use ids::{AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
@@ -361,6 +362,7 @@ fn build_with_config_inner(
         btn_hist_latest: None,
         btn_hist_toggle_tools: None,
         message_link_buttons: Vec::new(),
+        login_buttons: Vec::new(),
         message_copy_buttons: Vec::new(),
         btn_feed_back_to_parent: None,
         subagent_open_buttons: Vec::new(),
@@ -479,12 +481,15 @@ fn build_with_config_inner(
         lock_cmd_field: views.lock_cmd_field,
         btn_acquire_lock: views.btn_acquire_lock,
         btn_release_lock: views.btn_release_lock,
+        gallery_repo_choice: views.gallery_repo_choice,
+        gallery_repos: Vec::new(),
         gallery_count: views.gallery_count,
         gallery_list: views.gallery_list,
         gallery_open_buttons: Vec::new(),
         feed_thumb_canvases: Vec::new(),
         aux_thumb_canvases: Vec::new(),
         gallery_thumb_canvases: Vec::new(),
+        composer_thumb_canvases: Vec::new(),
         chart_tokens_by_repo: views.chart_tokens_by_repo,
         chart_sessions_by_provider: views.chart_sessions_by_provider,
         quota_gauges_canvas: views.quota_gauges_canvas,
@@ -569,6 +574,7 @@ fn build_with_config_inner(
         provider_picker_open: false,
         sidebar_grouping: SidebarGrouping::ByRepo,
         expanded_repos: HashSet::new(),
+        other_paths: Default::default(),
         collapsed_repos: HashSet::new(),
         selected_repo: None,
         selected_session_id: initial_selected,
@@ -692,6 +698,11 @@ impl RelayUiState {
     /// Opens the Calm Charcoal in-app Artifact Preview modal for a local document/code/HTML file. A PNG or JPEG
     /// opens in the image lightbox instead (the text preview would show its bytes).
     pub fn open_artifact_preview(&mut self, ui: &mut Ui, ids: &Ids, path: &Path) {
+        self.open_artifact_preview_at(ui, ids, path, None);
+    }
+
+    /// Like [`Self::open_artifact_preview`], but a code file opens with `line` (1-based) marked and in view.
+    pub fn open_artifact_preview_at(&mut self, ui: &mut Ui, ids: &Ids, path: &Path, line: Option<u32>) {
         if is_lightbox_image(path) {
             if self.artifact_preview.open {
                 self.close_artifact_preview(ui, ids);
@@ -703,6 +714,7 @@ impl RelayUiState {
             self.close_lightbox(ui, ids);
         }
         self.artifact_preview.open_path(path);
+        self.artifact_preview.line = line;
         ui.set_visible(ids.workspace_body, false);
         let f = fonts();
         refresh_artifact_preview_modal(ui, &ids.artifact_preview, &self.artifact_preview, &self.palette, &f);
