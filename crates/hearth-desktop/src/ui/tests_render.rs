@@ -641,6 +641,7 @@ fn settings_view_builds_and_renders_offscreen() {
             data_dir_exists: true,
             data_dir: PathBuf::from(r"C:\Users\dev\.gemini\antigravity\brain"),
             mcp_registered: Some(true),
+            login: None,
         },
         anthropic: hearth_core::ProviderHealth {
             provider_name: "Anthropic (Claude Code)".into(),
@@ -650,6 +651,7 @@ fn settings_view_builds_and_renders_offscreen() {
             data_dir_exists: true,
             data_dir: PathBuf::from(r"C:\Users\dev\.claude\projects"),
             mcp_registered: None,
+            login: None,
         },
         opencode: hearth_core::ProviderHealth {
             provider_name: "OpenCode".into(),

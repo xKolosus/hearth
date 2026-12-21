@@ -302,6 +302,73 @@ pub struct ProviderHealth {
     pub data_dir_exists: bool,
     pub data_dir: PathBuf,
     pub mcp_registered: Option<bool>,
+    /// What the CLI says of its own sign-in; `None` when it cannot say.
+    pub login: Option<CliLogin>,
+}
+
+/// A CLI's sign-in: Claude Code's ends after about 30 days and is not renewed, so the date matters as much.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliLogin {
+    pub signed_in: bool,
+    pub expires: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// How long before a sign-in ends that Hearth starts warning.
+pub const LOGIN_WARN_DAYS: i64 = 3;
+
+impl CliLogin {
+    /// What to tell the person, if anything: signed out, ended, or ending soon.
+    pub fn problem(&self, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
+        match self.expires {
+            _ if !self.signed_in => Some("not signed in".into()),
+            Some(at) if at <= now => Some("sign-in has ended".into()),
+            Some(at) if at - now < chrono::Duration::days(LOGIN_WARN_DAYS) => {
+                Some(format!("sign-in ends in {}", crate::model::format_until(Some(at), now)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Claude Code's own answer to `claude auth status` (JSON, under a second). Only `loggedIn` and `loginExpiresAt` are
+/// read: the rest names the account and is left alone.
+pub fn probe_claude_login(bin: &str) -> Option<CliLogin> {
+    let mut cmd = Command::new(bin);
+    cmd.args(["auth", "status"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    hide_console_window(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::Read::take(&mut out, 64 * 1024), &mut s);
+        s
+    });
+    crate::os::wait_capped(&mut child, None, Some(std::time::Duration::from_secs(8))).ok()?;
+    parse_claude_login(&reader.join().ok()?)
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+
+    #[test]
+    fn claude_says_whether_it_is_signed_in_and_until_when() {
+        let now = chrono::Utc::now();
+        let json = |t: chrono::DateTime<chrono::Utc>| format!(r#"{{"loggedIn": true, "email": "x", "loginExpiresAt": "{}"}}"#, t.to_rfc3339());
+        let ok = parse_claude_login(&json(now + chrono::Duration::days(20))).unwrap();
+        assert_eq!(ok.problem(now), None);
+        assert!(parse_claude_login(&json(now + chrono::Duration::days(2))).unwrap().problem(now).unwrap().starts_with("sign-in ends in"));
+        assert_eq!(parse_claude_login(&json(now - chrono::Duration::hours(1))).unwrap().problem(now).as_deref(), Some("sign-in has ended"));
+        assert_eq!(parse_claude_login(r#"{"loggedIn": false}"#).unwrap().problem(now).as_deref(), Some("not signed in"));
+        assert_eq!(parse_claude_login("Not logged in. Run claude auth login."), None);
+    }
+}
+
+fn parse_claude_login(json: &str) -> Option<CliLogin> {
+    let v: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
+    let signed_in = v.get("loggedIn")?.as_bool()?;
+    let expires = v.get("loginExpiresAt").and_then(|e| e.as_str()).and_then(|e| chrono::DateTime::parse_from_rfc3339(e).ok()).map(|t| t.to_utc());
+    Some(CliLogin { signed_in, expires })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -326,6 +393,7 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
 
     let google_ver = google_bin.as_deref().and_then(|b| quick_version(b, &["--version"]));
     let claude_ver = claude_bin.as_deref().and_then(|b| quick_version(b, &["--version"]));
+    let claude_login = claude_bin.as_deref().and_then(probe_claude_login);
     let opencode_ver = opencode_bin.as_ref().and_then(|_| crate::opencode::probe_opencode_version());
     let google_mcp = google_bin
         .as_deref()
@@ -357,6 +425,7 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
             data_dir_exists: paths.agy_brain_dir.is_dir(),
             data_dir: paths.agy_brain_dir.clone(),
             mcp_registered: google_mcp,
+            login: None,
         },
         anthropic: ProviderHealth {
             provider_name: "Anthropic (Claude Code)".to_string(),
@@ -366,6 +435,7 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
             data_dir_exists: paths.claude_projects_dir.is_dir(),
             data_dir: paths.claude_projects_dir.clone(),
             mcp_registered: None,
+            login: claude_login,
         },
         opencode: ProviderHealth {
             provider_name: "OpenCode".to_string(),
@@ -375,6 +445,7 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
             data_dir_exists: opencode_sessions_dir.is_dir(),
             data_dir: opencode_sessions_dir,
             mcp_registered: None,
+            login: None,
         },
         key_statuses,
         lore_status,

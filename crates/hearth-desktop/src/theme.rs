@@ -464,17 +464,23 @@ pub fn set_pill(ui: &mut Ui, id: Id, tone: Tone, text: &str, p: &Palette) {
     ui.set_fill(id, Some(fill));
 }
 
-/// A quota gauge's colour: `green` above 40% left, `amber` above 15%, `red` below; `muted` for an estimate.
+/// A quota gauge's colour, the same wherever one is drawn: `green` until half is used, `amber` until 85%, then `red`;
+/// `muted` for an estimate.
 pub fn quota_tone_color(fraction: f64, is_estimate: bool, p: &Palette) -> Color {
     if is_estimate {
         p.muted
-    } else if fraction > 0.40 {
+    } else if fraction > 0.50 {
         p.green
     } else if fraction > 0.15 {
         p.amber
     } else {
         p.red
     }
+}
+
+/// A quota gauge's track: red once nothing is left, as there is no bar to carry the colour then.
+pub fn quota_track_color(fraction: f64, is_estimate: bool, p: &Palette) -> Color {
+    if fraction <= 0.0 && !is_estimate { p.red } else { p.surface_alt }
 }
 
 /// A gauge filling `r`: a `surface_alt` track and a bar of `fraction` of its width, both with the height's half as

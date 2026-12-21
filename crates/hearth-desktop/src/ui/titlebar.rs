@@ -531,7 +531,7 @@ pub(crate) fn build_plans_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, plans
         for w in &plan.windows {
             let row = ui.row(body, Style::new().w(Len::Fill(1.0)).h(Len::Px(WIN_ROW_H)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0).gap(WIN_GAP).cross(Align::Center));
             ui.text(row, Label::new(&w.label, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_LABEL_W)));
-            let (frac, bar, track) = (w.fraction as f32, quota_tone_color(w.fraction, w.estimate, p), p.surface_alt);
+            let (frac, bar, track) = (w.fraction as f32, quota_tone_color(w.fraction, w.estimate, p), crate::theme::quota_track_color(w.fraction, w.estimate, p));
             ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_gauge(c, r, frac, bar, track)), Style::new().w(Len::Fill(1.0)).h(Len::Px(GAUGE_H)));
             let pct = (w.fraction * 100.0).round() as u32;
             let (pct_text, pct_ink) = if w.estimate { (format!("~{pct}%"), p.muted) } else { (format!("{pct}% left"), p.body) };

@@ -119,6 +119,11 @@ impl RelayUiState {
     }
 
     pub fn apply_diagnostics(&mut self, ui: &mut Ui, ids: &Ids, diagnostics: SystemDiagnostics) {
+        // Said once per check, in the bottom bar too, so it is seen before a send fails.
+        if let Some(problem) = diagnostics.anthropic.login.as_ref().and_then(|l| l.problem(chrono::Utc::now())) {
+            self.toast = Some(format!("Claude Code: {problem}. Settings \u{2192} Claude \u{2192} Sign In."));
+            self.refresh_banner(ui, ids);
+        }
         self.diagnostics = diagnostics;
         self.diagnostics_loaded = true;
         self.refresh_settings_diagnostics(ui, ids);
@@ -193,6 +198,11 @@ impl RelayUiState {
         if !self.diagnostics_loaded {
             ui.set_fill(ids.aside_claude_pip, Some(p.amber));
             set_pill(ui, ids.set_a_status_badge, Tone::Amber, "Probing…", p);
+        } else if let Some(problem) = d.anthropic.login.as_ref().and_then(|l| l.problem(chrono::Utc::now())) {
+            // The CLI is there but cannot work for long, or at all: Sign In fixes it.
+            let ended = !problem.starts_with("sign-in ends");
+            ui.set_fill(ids.aside_claude_pip, Some(if ended { p.red } else { p.amber }));
+            set_pill(ui, ids.set_a_status_badge, if ended { Tone::Red } else { Tone::Amber }, if ended { "Signed out" } else { "Sign-in ending" }, p);
         } else if d.anthropic.binary_found {
             ui.set_fill(ids.aside_claude_pip, Some(p.green));
             set_pill(ui, ids.set_a_status_badge, Tone::Green, "Connected", p);
@@ -204,9 +214,14 @@ impl RelayUiState {
         let a_bin_txt = if !self.diagnostics_loaded {
             format!("Binary: probing {}…", self.config.anthropic.binary_path)
         } else if let Some(bin) = &d.anthropic.resolved_binary {
+            let login = match &d.anthropic.login {
+                Some(l) if !l.signed_in => "  \u{b7}  not signed in: use Sign In".to_string(),
+                Some(hearth_core::CliLogin { expires: Some(at), .. }) => format!("  \u{b7}  signed in until {}", at.with_timezone(&chrono::Local).format("%-d %b")),
+                _ => String::new(),
+            };
             match &d.anthropic.version_line {
-                Some(ver) => format!("Binary: {bin}  ·  {ver}"),
-                None => format!("Binary: {bin}"),
+                Some(ver) => format!("Binary: {bin}  \u{b7}  {ver}{login}"),
+                None => format!("Binary: {bin}{login}"),
             }
         } else {
             format!(

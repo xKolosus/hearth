@@ -777,7 +777,14 @@ impl HearthApp {
                     self.state.refresh_open_plans_popover(ui, &mut self.ids);
                 }
                 Err(e) => {
-                    self.state.toast = Some(format!("Quota fetch failed: {e}"));
+                    // agy has no status command: a refused quota read is where a lost sign-in shows.
+                    let lower = e.to_lowercase();
+                    let signed_out = ["not signed in", "sign in", "not logged in", "login", "unauthenticated", "401"].iter().any(|w| lower.contains(w));
+                    self.state.toast = Some(if signed_out {
+                        format!("agy is not signed in: Settings \u{2192} Antigravity \u{2192} Sign In. ({e})")
+                    } else {
+                        format!("Quota fetch failed: {e}")
+                    });
                     self.state.refresh_banner(ui, &self.ids);
                 }
             }

@@ -21,12 +21,27 @@ fn provider_display_short(provider: Provider) -> &'static str {
     }
 }
 
-fn quota_status_color(frac: f32, p: &Palette) -> Color {
-    match frac {
-        f if f >= 0.50 => p.green,
-        f if f >= 0.20 => p.amber,
-        _ => p.red,
+/// Whether a longer limit of the same plan is used up, so what this window has left can't be used.
+fn waits_for_weekly(b: &QuotaBucket, all: &[QuotaBucket]) -> bool {
+    b.window != "weekly" && all.iter().any(|w| w.window == "weekly" && (w.provider, &w.group) == (b.provider, &b.group) && w.remaining_fraction <= 0.0)
+}
+
+/// What a window has left in words: with its reset, and the same without the note on where the number is from.
+fn quota_texts(b: &QuotaBucket, waits: bool, now: DateTime<Utc>) -> [String; 2] {
+    if waits {
+        return ["Waits for the weekly limit", "Waiting"].map(String::from);
     }
+    let left = b.remaining_fraction.clamp(0.0, 1.0);
+    let state = if left <= 0.0 { "Used up".to_string() } else { format!("{}% left", (left * 100.0).round()) };
+    let reset = match b.reset_time {
+        Some(at) if at <= now => " \u{b7} reset since".to_string(),
+        Some(at) => format!(" \u{b7} resets in {}", format_until(Some(at), now)),
+        None => String::new(),
+    };
+    // agy's sentences only repeat the numbers, and so does "92% used, " before the source.
+    let note = b.description.as_deref().filter(|_| b.provider != Provider::Google).map(|d| d.split_once("% used, ").map_or(d, |(_, rest)| rest));
+    let full = note.filter(|n| !n.is_empty()).map_or_else(|| format!("{state}{reset}"), |note| format!("{state} \u{b7} {note}{reset}"));
+    [full, format!("{state}{reset}")]
 }
 
 fn dominant_repo_color(google: u64, anthropic: u64, other: u64, p: &Palette) -> Color {
@@ -598,7 +613,7 @@ fn draw_quota_column(
         (false, false, Some(_)) => (prov_ink, prov_soft),
         (false, false, None) => (p.muted, p.idle_bg),
     };
-    let pill_run = text::shape(f.tab_bold, TEXT_HEADER, if prov_buckets.is_empty() { "--" } else { summary.label.trim_end_matches(" left") });
+    let pill_run = text::shape(f.tab_bold, TEXT_HEADER, if prov_buckets.is_empty() { "--" } else { summary.label.as_str() });
     let (pill_w, pill_x) = (pill_run.width + 12.0 * z, col.right() - (pill_run.width + 12.0 * z));
     if pill_x > col.x + 21.0 * z + title_run.width + 8.0 * z {
         c.fill_round_rect(Rect::new(pill_x, col.y + 2.0 * z, pill_w, 17.0 * z), 8.5 * z, pill_bg);
@@ -624,21 +639,13 @@ fn draw_quota_column(
             break;
         }
         let frac = b.remaining_fraction.clamp(0.0, 1.0) as f32;
-        let (pct, reset) = ((frac * 100.0).round() as u32, format_until(b.reset_time, now));
+        let waits = waits_for_weekly(b, all_buckets);
         let label_run = truncate_to_width(&format_bucket_label(b), f.sans_med, TEXT_SECONDARY, (col.w * 0.56).max(80.0 * z));
         let text_y = if row_h >= 34.0 * z { y + 13.0 * z } else { y + 11.0 * z };
         c.draw_text(&label_run, col.x, text_y, p.ink);
 
         let avail_right_w = (col.w - label_run.width - 14.0 * z).max(48.0 * z);
-        let compact_right = match b.reset_time {
-            Some(_) => format!("{pct}% · {reset}"),
-            None => format!("{pct}%"),
-        };
-        let full_right = match (&b.description, b.reset_time) {
-            (Some(desc), Some(_)) if !desc.is_empty() => format!("{pct}% · {desc} · {reset}"),
-            (Some(desc), None) if !desc.is_empty() => format!("{pct}% · {desc}"),
-            _ => compact_right.clone(),
-        };
+        let [full_right, compact_right] = quota_texts(b, waits, now);
         let mut right_run = text::shape(f.tab_med, TEXT_SECONDARY, &full_right);
         if right_run.width > avail_right_w {
             right_run = truncate_to_width(&compact_right, f.tab_med, TEXT_SECONDARY, avail_right_w);
@@ -646,8 +653,10 @@ fn draw_quota_column(
         c.draw_text(&right_run, (col.right() - right_run.width).max(col.x + label_run.width + 10.0 * z), text_y, p.body);
 
         let (bar_y, bar_h) = if row_h >= 34.0 * z { (y + 19.0 * z, 10.0 * z) } else { (y + 15.0 * z, (row_h - 17.0 * z).clamp(7.0 * z, 10.0 * z)) };
-        let fill_w = if frac > 0.0 { (col.w * frac).max(6.0 * z) } else { 0.0 };
-        draw_pill_bar(c, Rect::new(col.x, bar_y, col.w, bar_h), fill_w, quota_status_color(frac, p), p);
+        // Used up is a whole red bar: an empty one would look like nothing used. A window that waits has no colour.
+        let fill_w = if waits { 0.0 } else if frac > 0.0 { (col.w * frac).max(6.0 * z) } else { col.w };
+        let color = crate::theme::quota_tone_color(b.remaining_fraction, false, p);
+        draw_pill_bar(c, Rect::new(col.x, bar_y, col.w, bar_h), fill_w, color, p);
     }
 }
 
@@ -682,5 +691,41 @@ pub(super) fn draw_quota_gauges(
         c.line(r.x, div_y, r.right(), div_y, p.line, 1.0);
         draw_quota_column(c, Rect::new(r.x, r.y, r.w, top_h), Provider::Google, "Google Antigravity", g_hint, buckets, &google, now, p);
         draw_quota_column(c, Rect::new(r.x, r.y + top_h + 14.0 * z, r.w, (avail_h - top_h).max(1.0)), Provider::Anthropic, "Anthropic Claude", c_hint, buckets, &claude, now, p);
+    }
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+    use crate::theme::{quota_tone_color, DARK};
+
+    #[test]
+    fn a_quota_says_what_is_left_and_turns_amber_then_red() {
+        let now = Utc::now();
+        let bucket = |provider, window: &str, left, note: Option<&str>, hours| QuotaBucket {
+            provider,
+            group: "Plan".into(),
+            id: window.into(),
+            name: window.into(),
+            window: window.into(),
+            remaining_fraction: left,
+            reset_time: Some(now + chrono::Duration::hours(hours)),
+            description: note.map(str::to_string),
+        };
+        let weekly = bucket(Provider::Anthropic, "weekly", 0.08, Some("92% used, reported by hub"), 5);
+        assert!(quota_texts(&weekly, false, now)[0].starts_with("8% left \u{b7} reported by hub \u{b7} resets in "));
+        let old = bucket(Provider::Anthropic, "5h", 0.98, None, -1);
+        assert_eq!(quota_texts(&old, false, now)[0], "98% left \u{b7} reset since");
+
+        let spent = bucket(Provider::Google, "weekly", 0.0, Some("You have hit your weekly limit."), 5);
+        let five = bucket(Provider::Google, "5h", 1.0, None, 5);
+        assert!(quota_texts(&spent, false, now)[0].starts_with("Used up \u{b7} resets in "));
+        assert!(waits_for_weekly(&five, std::slice::from_ref(&spent)), "100% that can't be used");
+        assert!(!waits_for_weekly(&five, &[weekly]), "another plan's week");
+
+        let p = DARK;
+        for (left, color) in [(1.0, p.green), (0.51, p.green), (0.45, p.amber), (0.2, p.amber), (0.1, p.red), (0.0, p.red)] {
+            assert_eq!(quota_tone_color(left, false, &p), color, "{left}");
+        }
     }
 }
