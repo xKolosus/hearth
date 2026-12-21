@@ -11,6 +11,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const MARK: &str = "HearthDesktop";
+/// `WM_CLOSE`'s wParam for "close now": without it a window with an agent answering hides until the answer is in.
+pub const CLOSE_NOW: usize = 0x4845;
 const LOCK_NAME: &str = "desktop.lock";
 /// How long a second start waits for the first one's window before opening its own after all.
 const HAND_OVER_WAIT: Duration = Duration::from_secs(5);
@@ -66,7 +68,7 @@ pub fn set_mark(hwnd: *mut c_void, runs: usize) {
     sys::set_prop(hwnd, &mark(), runs + 1);
 }
 
-/// Asks Hearth's window to close, as its own close button does; true once none is left within `within`.
+/// Has Hearth's window close now, with any run in it; true once none is left within `within`.
 pub fn close_all(within: Duration) -> bool {
     let until = Instant::now() + within;
     let mut asked: Vec<*mut c_void> = Vec::new();
@@ -129,6 +131,7 @@ mod sys {
 
     const WM_CLOSE: u32 = 0x0010;
     const WM_TIMER: u32 = 0x0113;
+    const SW_SHOW: i32 = 5;
     const SW_RESTORE: i32 = 9;
 
     #[link(name = "user32")]
@@ -136,6 +139,7 @@ mod sys {
         fn FindWindowExW(parent: *mut c_void, after: *mut c_void, class: *const u16, title: *const u16) -> *mut c_void;
         fn GetPropW(hwnd: *mut c_void, name: *const u16) -> *mut c_void;
         fn SetPropW(hwnd: *mut c_void, name: *const u16, data: *mut c_void) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
         fn IsIconic(hwnd: *mut c_void) -> i32;
         fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
         fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
@@ -169,10 +173,13 @@ mod sys {
         unsafe { SetPropW(hwnd, name.as_ptr(), value as *mut c_void) };
     }
 
-    /// Brings `hwnd` forward, restored if minimized. The click or start that led here gives the right to.
+    /// Brings `hwnd` forward, shown if hidden and restored if minimized. The click or start that led here gives the right to.
     pub fn focus(hwnd: *mut c_void) {
         // SAFETY: a stale handle makes these calls fail quietly.
         unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                ShowWindow(hwnd, SW_SHOW);
+            }
             if IsIconic(hwnd) != 0 {
                 ShowWindow(hwnd, SW_RESTORE);
             }
@@ -188,7 +195,7 @@ mod sys {
 
     pub fn post_close(hwnd: *mut c_void) {
         // SAFETY: as above.
-        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+        unsafe { PostMessageW(hwnd, WM_CLOSE, super::CLOSE_NOW, 0) };
     }
 }
 

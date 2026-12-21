@@ -322,6 +322,11 @@ impl Runs {
         self.live.len()
     }
 
+    /// Questions of any run that wait for an answer.
+    pub fn waiting_asks(&self) -> usize {
+        self.live.values().map(|live| live.run.asks.len()).sum()
+    }
+
     /// Takes in every event the runs sent since the last call. Ended runs leave the registry and are returned;
     /// a run whose thread went away without its last word ends as failed, so it never shows as running for ever.
     pub fn drain(&mut self) -> Drained {

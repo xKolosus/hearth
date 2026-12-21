@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod agy_models;
+mod close_guard;
 mod command_dispatch;
 mod controller;
 mod diff_jobs;
@@ -63,6 +64,7 @@ impl HearthApp {
     /// Marks the window as Hearth's, with how many agents answer in it (they end with it).
     fn mark_window(&mut self, ctx: &Ctx) {
         let runs = self.state.runs.len();
+        close_guard::set_running(runs, self.state.runs.waiting_asks());
         if self.marked_runs != Some(runs) {
             desktop_window::set_mark(ctx.hwnd(), runs);
             self.marked_runs = Some(runs);
@@ -221,6 +223,7 @@ impl HearthApp {
     fn on_presented(&mut self, ui: &mut Ui, _frame: &FrameStats, ctx: &Ctx) {
         if !self.timers_started {
             self.timers_started = true;
+            close_guard::install(ctx.hwnd());
             ctx.set_timer(TIMER_TICK, TICK_MS);
             // A tray click that came while this window was still starting.
             self.take_desktop_request(ui);
@@ -274,6 +277,11 @@ impl HearthApp {
         }
         self.drain_background(ui);
         self.mark_window(ctx);
+        close_guard::tick(ctx.hwnd());
+        if close_guard::take_refused() {
+            self.state.toast = Some("Hearth stays open: an agent waits for your answer. Quit Hearth in the tray stops it.".into());
+            self.state.refresh_banner(ui, &self.ids);
+        }
         self.diff_panel.poll(ui);
         self.expire_zoom_toast(ui);
         // Idle-friendly PR checks: poll whenever a batch is busy, otherwise tick once every 15 s.
