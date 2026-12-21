@@ -278,8 +278,9 @@ impl RelayUiState {
                     Label::new(&left_meta, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
-                let turn_str = s
-                    .last_turn_secs
+                // The Inspector's rule: Hearth's own run of the last turn counts when the transcript saw less.
+                let turn_str = super::inspector::session_times(s, &self.snapshot.ledger_runs)
+                    .0
                     .map(format_duration)
                     .unwrap_or_else(|| "-".to_string());
                 let ago_str = format_ago(s.updated_at, now);

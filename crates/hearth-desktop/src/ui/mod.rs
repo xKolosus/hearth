@@ -38,7 +38,7 @@ mod team_tree;
 #[cfg(test)]
 mod tests_context_menus;
 #[cfg(test)]
-mod tests_fixtures;
+pub(crate) mod tests_fixtures;
 #[cfg(test)]
 mod tests_interactions;
 #[cfg(test)]

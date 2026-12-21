@@ -130,6 +130,37 @@ pub fn fetch_agy_models() -> Result<Vec<ModelOption>, String> {
     Ok(models)
 }
 
+/// How much of a transcript's end [`transcript_model_id`] reads: enough for the last few turns of any provider.
+const MODEL_TAIL_BYTES: u64 = 256 * 1024;
+
+/// The raw model id the transcript at `path` last names, exactly as the agent wrote it (agy steps' `model`, Claude
+/// Code's `message.model`): the id a follow-up may be sent with. Reads only the file's end; `None` when the tail
+/// names no model (or only a placeholder such as Claude Code's `<synthetic>`).
+pub fn transcript_model_id(path: &std::path::Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(MODEL_TAIL_BYTES))).ok()?;
+    let mut buf = Vec::new();
+    file.take(MODEL_TAIL_BYTES).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    // The first line may be cut by the tail: it then fails to parse and is skipped.
+    text.lines().rev().filter(|line| line.contains("\"model\"")).find_map(|line| {
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        let m = v.get("model").or_else(|| v.get("message").and_then(|m| m.get("model")))?.as_str()?.trim();
+        is_model_id(m).then(|| m.to_string())
+    })
+}
+
+/// Whether `s` looks like a model id a CLI accepts: one token, not a placeholder.
+pub fn is_model_id(s: &str) -> bool {
+    let s = s.trim();
+    !s.is_empty()
+        && !s.starts_with('<')
+        && !s.chars().any(char::is_whitespace)
+        && !["unknown", "claude", "antigravity", "gemini"].contains(&s.to_ascii_lowercase().as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +209,40 @@ mod tests {
         let texts = |p| Effort::accepted_by(p).iter().map(|e| e.cli_text()).collect::<Vec<_>>();
         assert_eq!(texts(Provider::Anthropic), ["low", "medium", "high", "xhigh", "max"]);
         assert_eq!(texts(Provider::Google), ["none", "low", "medium", "high", "xhigh", "max"]);
+    }
+
+    #[test]
+    fn a_transcripts_last_named_model_id_is_read_raw_from_its_tail() {
+        let dir = std::env::temp_dir().join(format!("hearth-model-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let agy = dir.join("agy.jsonl");
+        std::fs::write(
+            &agy,
+            concat!(
+                "{\"type\":\"USER_INPUT\",\"content\":\"hi\"}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-high\"}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-medium\"}\n",
+                "{\"type\":\"GENERIC\",\"content\":\"no model\"}\n",
+            ),
+        )
+        .unwrap();
+        assert_eq!(transcript_model_id(&agy).as_deref(), Some("gemini-4-neon-medium"), "the tier is kept");
+        let claude = dir.join("claude.jsonl");
+        std::fs::write(
+            &claude,
+            concat!(
+                "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-4-6\"}}\n",
+                "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\"}}\n",
+            ),
+        )
+        .unwrap();
+        assert_eq!(transcript_model_id(&claude).as_deref(), Some("claude-opus-4-6"), "placeholders are skipped");
+        let none = dir.join("none.jsonl");
+        std::fs::write(&none, "{\"type\":\"user\"}\n").unwrap();
+        assert_eq!(transcript_model_id(&none), None);
+        assert_eq!(transcript_model_id(&dir.join("missing.jsonl")), None);
+        assert!(!is_model_id("Claude") && !is_model_id("Claude Code") && !is_model_id("") && !is_model_id("unknown"));
+        assert!(is_model_id("claude-opus-5-5-high"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

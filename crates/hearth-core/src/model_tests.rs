@@ -92,3 +92,12 @@ fn status_human_label_and_clean_title_work() {
     odd.id = "\u{e9}\u{e9}".into();
     assert_eq!(odd.short_id(), "\u{e9}\u{e9}");
 }
+
+#[test]
+fn every_claude_family_reads_as_a_display_name() {
+    assert_eq!(normalize_model_name("claude-opus-5-5-high"), "Claude Opus 5.5");
+    assert_eq!(normalize_model_name("claude-sonnet-5-5"), "Claude Sonnet 5.5");
+    assert_eq!(normalize_model_name("claude-haiku-4-5"), "Claude Haiku 4.5");
+    assert_eq!(normalize_model_name("claude-fable-5"), "Claude Fable 5");
+    assert_eq!(normalize_model_name("claude-fable"), "Claude Fable");
+}

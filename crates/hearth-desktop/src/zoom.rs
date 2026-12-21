@@ -37,6 +37,23 @@ impl Geo {
         Geo { w: s.w, h: s.h, pad: s.pad, gap: s.gap, radius: s.radius, border: s.border.map_or(0.0, |b| b.0), row_h }
     }
 
+    /// The 100% geometry now: each field the pass last wrote keeps its base; a field that differs was set since
+    /// (a builder restyled it in place, or Hyperpane reused the node) and is a fresh 100% value. Field by field, so
+    /// restyling one never rescales the others.
+    fn merge(base: Geo, written: Geo, cur: Geo) -> Geo {
+        let pick = |b: f32, w: f32, c: f32| if w == c { b } else { c };
+        let pick_len = |b: Len, w: Len, c: Len| if w == c { b } else { c };
+        Geo {
+            w: pick_len(base.w, written.w, cur.w),
+            h: pick_len(base.h, written.h, cur.h),
+            pad: [0, 1, 2, 3].map(|i| pick(base.pad[i], written.pad[i], cur.pad[i])),
+            gap: pick(base.gap, written.gap, cur.gap),
+            radius: pick(base.radius, written.radius, cur.radius),
+            border: pick(base.border, written.border, cur.border),
+            row_h: pick(base.row_h, written.row_h, cur.row_h),
+        }
+    }
+
     fn scaled(self, z: f32) -> Geo {
         let px = |v: f32| scale_px(v, z);
         let len = |l: Len| match l {
@@ -96,8 +113,10 @@ fn scale_px(v: f32, z: f32) -> f32 {
 pub struct ZoomPass {
     /// The zoom the tree is at.
     applied: Option<f32>,
-    /// Per node id: its 100% geometry and the geometry the pass wrote.
+    /// Per node id: its 100% geometry and the geometry the pass wrote, field by field.
     table: Vec<Option<(Geo, Geo)>>,
+    /// Scratch: which nodes lie in an overlay that sizes itself from shaped text (reused, never shrunk).
+    skip: Vec<bool>,
 }
 
 impl ZoomPass {
@@ -109,14 +128,20 @@ impl ZoomPass {
             return;
         }
         let changed = (z - at).abs() > f32::EPSILON;
-        if self.table.len() < ui.nodes.len() {
-            self.table.resize(ui.nodes.len(), None);
+        let n = ui.nodes.len();
+        if self.table.len() < n {
+            self.table.resize(n, None);
         }
-        for id in 0..ui.nodes.len() {
+        self.mark_text_sized_overlays(ui);
+        for id in 0..n {
+            if self.skip[id] {
+                self.table[id] = None;
+                continue;
+            }
             let cur = Geo::of(ui, id);
             let base = match self.table[id] {
-                Some((base, written)) if written == cur => base,
-                _ => cur,
+                Some((base, written)) => Geo::merge(base, written, cur),
+                None => cur,
             };
             let new = base.scaled(z);
             if new != cur {
@@ -129,6 +154,32 @@ impl ZoomPass {
             ui.damage_all();
         }
     }
+
+    /// Hyperpane's context menus and submenus measure their width from text already shaped at the zoom, so
+    /// scaling them again would double it: they are left alone and drawn from a pre-zoomed style instead
+    /// (`ui::context_menus::calm_charcoal_style`). They are told apart by the root Hyperpane builds for them.
+    fn mark_text_sized_overlays(&mut self, ui: &Ui) {
+        let n = ui.nodes.len();
+        self.skip.clear();
+        self.skip.resize(n, false);
+        for root in 0..n {
+            // A freed slot keeps its old style but loses its name: only a live, named menu root counts.
+            let live_menu = ui.nodes[root].parent.is_none() && ui.name(root).is_some() && is_menu_root(&ui.nodes[root].style);
+            if root != ui.root && live_menu {
+                let mut stack = vec![root];
+                while let Some(id) = stack.pop() {
+                    self.skip[id] = true;
+                    stack.extend_from_slice(&ui.nodes[id].children);
+                }
+            }
+        }
+    }
+}
+
+/// The root of a Hyperpane context menu (or submenu) drawn in Hearth's menu colours: `ui.open_context_menu` gives
+/// it a 2 px gap, which no Hearth overlay uses.
+fn is_menu_root(s: &Style) -> bool {
+    s.fill == Some(theme::POPOVER_BG) && s.border.map(|b| b.1) == Some(theme::POPOVER_BORDER) && s.gap == 2.0
 }
 
 /// The text scale Hyperpane should use: the system's text size times the zoom.
@@ -200,6 +251,62 @@ mod tests {
         pass.sync(&mut ui);
         assert_eq!(ui.nodes[reused].style.h, Len::Px(28.75 + MARK), "24 px at 120%, not left at 24");
         set_zoom(1.0);
+    }
+
+    #[test]
+    fn restyling_one_field_in_place_never_rescales_the_others() {
+        let (mut ui, row, _) = tree();
+        let mut pass = ZoomPass::default();
+        set_zoom(1.2);
+        pass.sync(&mut ui);
+        // What refresh_inspector does on every resize: rewrite the padding, leave the rest.
+        for _ in 0..10 {
+            ui.nodes[row].style.pad = [12.0, 4.0, 12.0, 4.0];
+            pass.sync(&mut ui);
+            let s = &ui.nodes[row].style;
+            assert_eq!(s.h, Len::Px(33.5 + MARK), "the height does not compound");
+            assert_eq!(s.gap, 9.5 + MARK);
+            assert_eq!(s.pad, [14.5, 4.75, 14.5, 4.75].map(|v| v + MARK));
+        }
+        // A border toggled on and off (set_border) leaves the size alone too.
+        ui.nodes[row].style.border = None;
+        pass.sync(&mut ui);
+        assert_eq!(ui.nodes[row].style.h, Len::Px(33.5 + MARK));
+        set_zoom(1.0);
+        pass.sync(&mut ui);
+        let s = &ui.nodes[row].style;
+        assert_eq!((s.h, s.pad, s.gap, s.radius), (Len::Px(28.0), [12.0, 4.0, 12.0, 4.0], 8.0, 7.0), "100% is exact");
+    }
+
+    #[test]
+    fn context_menus_fit_their_longest_label_at_80_and_150_percent() {
+        use hyperpane::menu::{MenuEntry, MenuItem};
+        let f = crate::theme::fonts();
+        let long = "Copy the session's working directory path";
+        for z in [0.8_f32, 1.5] {
+            set_zoom(z);
+            hyperpane::text::set_text_scale(z);
+            let mut ui = Ui::new(theme_for(&DARK));
+            ui.size = (1600.0, 1000.0);
+            let mut pass = ZoomPass::default();
+            // An ordinary node, to show the pass did run.
+            let plain = ui.row(ui.root, Style::new().h(Len::Px(20.0)));
+            let entries = vec![MenuEntry::Item(MenuItem::new("open", "Open")), MenuEntry::Item(MenuItem::new("copy", long))];
+            let style = crate::ui::calm_charcoal_style(&DARK, &f);
+            let menu = ui.open_context_menu(100.0, 100.0, &entries, style).root;
+            let before = ui.nodes[menu].style.w;
+            pass.sync(&mut ui);
+            ui.layout();
+            assert_ne!(ui.nodes[plain].style.h, Len::Px(20.0), "{z}: the pass ran");
+            assert_eq!(ui.nodes[menu].style.w, before, "{z}: a menu's width is never scaled a second time");
+            let label_w = hyperpane::text::shape(f.sans, crate::theme::TEXT_UI, long).width;
+            let w = ui.nodes[menu].rect.w;
+            assert!(w >= label_w + 2.0 * style.padding + 20.0, "{z}: {w} holds the {label_w} px label");
+            assert!(w <= label_w + 2.0 * style.padding + 20.0 + 2.0, "{z}: {w} is not padded twice");
+            assert!((style.row_height - 30.0 * z).abs() < 0.01, "{z}: rows follow the zoom");
+        }
+        set_zoom(1.0);
+        hyperpane::text::set_text_scale(1.0);
     }
 
     #[test]

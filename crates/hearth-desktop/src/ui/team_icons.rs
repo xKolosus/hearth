@@ -132,7 +132,7 @@ pub(super) fn draw_chevron(c: &mut dyn Canvas, r: Rect, open: bool, ink: Color) 
 
 /// A thin quota gauge: a track and a filled share of it.
 pub(super) fn draw_gauge(c: &mut dyn Canvas, r: Rect, fraction: f32, fill: Color, track: Color) {
-    let h = r.h.min(4.0);
+    let h = r.h.min(4.0 * crate::theme::zoom());
     let bar = Rect::new(r.x, r.y + (r.h - h) * 0.5, r.w, h);
     c.fill_round_rect(bar, h * 0.5, track);
     let w = (bar.w * fraction.clamp(0.0, 1.0)).max(if fraction > 0.0 { h } else { 0.0 });

@@ -115,7 +115,7 @@ impl RelayUiState {
                                 c.draw_text(
                                     &run,
                                     r.x + (r.w - run.width) / 2.0,
-                                    r.y + r.h / 2.0 + 4.0,
+                                    r.y + r.h / 2.0 + 4.0 * crate::theme::zoom(),
                                     p.muted,
                                 );
                             }
@@ -124,7 +124,7 @@ impl RelayUiState {
                                 c.draw_text(
                                     &run,
                                     r.x + (r.w - run.width) / 2.0,
-                                    r.y + r.h / 2.0 + 4.0,
+                                    r.y + r.h / 2.0 + 4.0 * crate::theme::zoom(),
                                     p.muted.alpha(165),
                                 );
                             }

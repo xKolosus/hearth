@@ -1,28 +1,8 @@
 #[allow(unused_imports)]
 use super::*;
 
-/// A session's last turn and active time for the Inspector. The transcript gives them, but when Hearth ran the last
-/// turn itself its run ledger has the wall-clock time the user waited (the CLI starting, signing in and writing
-/// out included), which the transcript cannot see: that wins when it is longer.
-pub(super) fn session_times(sel: &SessionRecord, ledger_runs: &[hearth_core::LedgerRun]) -> (Option<f64>, f64) {
-    let transcript_turn = sel.last_turn_secs;
-    let latest_run = ledger_runs
-        .iter()
-        .filter(|r| r.session_id == sel.id && r.duration_secs > 0.0)
-        .max_by_key(|r| r.timestamp);
-    // The run covers the last turn when it ended no earlier than the transcript's last step (a little slack for
-    // clocks and the CLI's last write).
-    let covers_last_turn = |r: &&hearth_core::LedgerRun| {
-        sel.updated_at.is_none_or(|u| r.timestamp >= u - chrono::Duration::seconds(5))
-    };
-    match latest_run.filter(covers_last_turn) {
-        Some(run) if run.duration_secs > transcript_turn.unwrap_or(0.0) => {
-            let extra = run.duration_secs - transcript_turn.unwrap_or(0.0);
-            (Some(run.duration_secs), sel.active_secs + extra)
-        }
-        _ => (transcript_turn, sel.active_secs),
-    }
-}
+/// One rule for a session's last turn and active time, shared by the Inspector and the Board.
+pub(super) use hearth_core::session_times;
 
 impl RelayUiState {
     pub fn refresh_aux_pane(&mut self, ui: &mut Ui, ids: &mut Ids) {
@@ -289,7 +269,7 @@ impl RelayUiState {
                                     c.draw_text(
                                         &run,
                                         r.x + (r.w - run.width) / 2.0,
-                                        r.y + r.h / 2.0 + 3.0,
+                                        r.y + r.h / 2.0 + 3.0 * crate::theme::zoom(),
                                         p.muted,
                                     );
                                 }
@@ -298,7 +278,7 @@ impl RelayUiState {
                                     c.draw_text(
                                         &run,
                                         r.x + (r.w - run.width) / 2.0,
-                                        r.y + r.h / 2.0 + 3.0,
+                                        r.y + r.h / 2.0 + 3.0 * crate::theme::zoom(),
                                         p.muted.alpha(165),
                                     );
                                 }

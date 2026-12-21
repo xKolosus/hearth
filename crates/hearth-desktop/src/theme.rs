@@ -49,9 +49,11 @@ pub const TEXT_UI: f32 = 13.0;
 pub const TEXT_SECONDARY: f32 = 12.0;
 /// Section headers (UPPERCASE, tracked) and the smallest text anywhere.
 pub const TEXT_HEADER: f32 = 11.0;
-/// Nothing is drawn smaller than this at 100% zoom.
+/// Nothing is drawn smaller than this at 100% zoom (the type-scale tests hold every text to it).
+#[cfg(test)]
 pub const TEXT_MIN: f32 = TEXT_HEADER;
 /// Every size of the scale, largest first.
+#[cfg(test)]
 pub const TEXT_SCALE: [f32; 4] = [TEXT_PROSE, TEXT_UI, TEXT_SECONDARY, TEXT_HEADER];
 
 /// Line height of prose (transcript, previews), as a multiple of the text size.
@@ -78,6 +80,7 @@ pub const CONTROL_H: f32 = 28.0;
 /// Compact controls inside dense rows and the composer's toolbar.
 pub const CONTROL_H_SM: f32 = 24.0;
 /// Sidebar and list rows.
+#[cfg(test)]
 pub const ROW_H: f32 = 30.0;
 /// Menu and picker rows.
 pub const MENU_ROW_H: f32 = 30.0;
@@ -116,6 +119,22 @@ pub fn clamp_zoom(z: f32) -> f32 {
         return 1.0;
     }
     (z.clamp(ZOOM_MIN, ZOOM_MAX) * 100.0).round() / 100.0
+}
+
+/// The smallest window the layout is designed for (also the window's minimum size), in 100% units.
+pub const LAYOUT_MIN: (f32, f32) = (1020.0, 640.0);
+
+/// The zoom in force for a `chosen` zoom in a window of `size` (logical px): above 100% it is capped, on the 10%
+/// grid, so the window still holds the layout's minimum ([`LAYOUT_MIN`]) in 100% units. Zooming out is never
+/// capped. The window's own minimum stays 1020×640 (Hyperpane cannot change it while running).
+pub fn fit_zoom(chosen: f32, size: (f32, f32)) -> f32 {
+    let chosen = clamp_zoom(chosen);
+    if chosen <= 1.0 || size.0 <= 1.0 || size.1 <= 1.0 {
+        return chosen;
+    }
+    let fit = (size.0 / LAYOUT_MIN.0).min(size.1 / LAYOUT_MIN.1);
+    let grid = ((fit + 1e-4) / ZOOM_STEP).floor() * ZOOM_STEP;
+    clamp_zoom(chosen.min(grid).max(1.0))
 }
 
 /// The zoom levels the Settings row offers: the same 10% grid the keys step on.
@@ -428,6 +447,23 @@ mod zoom_tests {
         assert_eq!(zoom_index(1.5), ZOOM_LEVELS.len() - 1);
         assert_eq!(zoom_index(1.14), 3, "the nearest level");
         assert!(ZOOM_LEVELS.iter().all(|&z| zoom_step(z, 0) == 1.0 && clamp_zoom(z) == z));
+    }
+
+    #[test]
+    fn zoom_above_100_is_capped_so_the_window_still_holds_the_minimum_layout() {
+        assert_eq!(fit_zoom(1.5, (1020.0, 640.0)), 1.0, "the smallest window cannot zoom in");
+        assert_eq!(fit_zoom(1.5, (1420.0, 860.0)), 1.3, "860 / 640 is 1.34: 130%");
+        assert_eq!(fit_zoom(1.2, (1420.0, 860.0)), 1.2, "the chosen zoom fits");
+        assert_eq!(fit_zoom(1.5, (2560.0, 1400.0)), 1.5);
+        assert_eq!(fit_zoom(0.8, (1020.0, 640.0)), 0.8, "zooming out is never capped");
+        assert_eq!(fit_zoom(1.4, (0.0, 0.0)), 1.4, "before the window has a size");
+        // In 100% units the window never drops below the layout's minimum.
+        for w in [1020.0, 1100.0, 1300.0, 1531.0, 1900.0] {
+            for h in [640.0, 700.0, 900.0, 961.0] {
+                let z = fit_zoom(1.5, (w, h));
+                assert!(w / z >= LAYOUT_MIN.0 - 0.01 && h / z >= LAYOUT_MIN.1 - 0.01, "{w}x{h} at {z}");
+            }
+        }
     }
 
     #[test]

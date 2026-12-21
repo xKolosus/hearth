@@ -6,7 +6,7 @@
 //! with `--model` stays the id; a current value that is not listed is added, selected.
 
 use crate::pickers::PickItem;
-use hearth_core::{builtin_models, normalize_model_name, Effort, ModelOption, Provider};
+use hearth_core::{builtin_models, is_model_id, normalize_model_name, Effort, ModelOption, Provider};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
@@ -49,6 +49,7 @@ impl Menu {
         Menu { items, selected }
     }
 
+    #[cfg(test)]
     pub fn labels(&self) -> Vec<&str> {
         self.items.iter().map(|item| item.label.as_str()).collect()
     }
@@ -57,6 +58,7 @@ impl Menu {
         self.selected
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -101,7 +103,7 @@ fn cli_name(provider: Provider) -> &'static str {
 pub fn model_display_name(id: &str) -> String {
     match id.trim() {
         "" => String::new(),
-        "default" => "Account default".to_string(),
+        "default" => "Default".to_string(),
         other => normalize_model_name(other),
     }
 }
@@ -154,7 +156,10 @@ pub fn model_menu(provider: Provider, agy_models: &[ModelOption], current: Optio
 /// "Claude Opus 5.5" and "Opus" never both appear), else the family alias.
 fn claude_items(current: Option<&str>, default: Option<&str>) -> Vec<MenuItem> {
     let known: Vec<&str> = [current, default].into_iter().flatten().filter(|id| claude_family(id).is_some()).collect();
-    let mut items = Vec::new();
+    // Claude Code's own default (the account's model) is one row; the CLI resolves it.
+    let mut default_row = MenuItem::new(Some("default".to_string()), "Default");
+    default_row.detail = Some("Your account's model".to_string());
+    let mut items = vec![default_row];
     for (alias, name) in CLAUDE_FAMILIES {
         let mut full: Vec<&str> = known.iter().copied().filter(|id| claude_family(id) == Some(alias)).collect();
         full.dedup();
@@ -196,45 +201,33 @@ fn listed_items(options: &[ModelOption], sections: bool) -> Vec<MenuItem> {
     items
 }
 
-/// The model id a session really ran with, from the display name its transcript gives (`SessionRecord::model`),
-/// matched against what the provider offers. `None` when the transcript names no model.
-pub fn session_model_id(provider: Provider, agy_models: &[ModelOption], shown: &str) -> Option<String> {
-    let shown = shown.split(" + ").next().unwrap_or("").trim();
-    let placeholder = shown.is_empty()
-        || shown.eq_ignore_ascii_case("unknown")
-        || shown.eq_ignore_ascii_case("antigravity")
-        || shown.eq_ignore_ascii_case("nano banana")
-        || shown.eq_ignore_ascii_case(cli_name(provider));
-    if placeholder {
+/// The model a session's follow-ups are shown and sent with, when the session's own model is known exactly: the
+/// raw id its transcript names (`raw`, see `hearth_core::transcript_model_id`), else a display name (`shown`, the
+/// `SessionRecord::model`) that is exactly a row of the provider's list. Anything else (a placeholder such as
+/// "Claude", "Claude Code" or "Antigravity", a name that lost its tier, an unknown name) is `None`: the caller
+/// shows and sends the Settings default. Ids are never made up from names.
+pub fn session_model_id(provider: Provider, agy_models: &[ModelOption], raw: Option<&str>, shown: &str) -> Option<String> {
+    if let Some(id) = raw.map(str::trim).filter(|id| is_model_id(id)) {
+        return Some(id.to_string());
+    }
+    let shown = shown.trim();
+    if is_placeholder(provider, shown) {
         return None;
     }
-    let options = match provider {
-        Provider::Google => agy_models.to_vec(),
-        other => builtin_models(other),
-    };
-    let found = options.iter().find(|o| o.id == shown).or_else(|| {
-        options.iter().find(|o| {
-            o.label == shown || normalize_model_name(&o.id) == shown || o.label.strip_prefix(shown).is_some_and(|r| r.starts_with(" ("))
-        })
-    });
-    if let Some(o) = found {
-        return Some(o.id.clone());
+    let listed = |o: &&ModelOption| o.label == shown || o.id == shown;
+    match provider {
+        Provider::Google => agy_models.iter().find(listed).map(|o| o.id.clone()),
+        other => builtin_models(other).iter().find(listed).map(|o| o.id.clone()),
     }
-    // A raw id passes as it is; a display name becomes the id it was made from ("Claude Opus 5.5" is
-    // "claude-opus-5-5").
-    if !shown.contains(' ') {
-        return Some(shown.to_string());
-    }
-    let slug: String = shown
-        .to_ascii_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    (!slug.is_empty()).then_some(slug)
+}
+
+/// A model name that says nothing about which model ran: no flag may be built from it.
+fn is_placeholder(provider: Provider, shown: &str) -> bool {
+    let s = shown.to_ascii_lowercase();
+    s.is_empty()
+        || s == cli_name(provider).to_ascii_lowercase()
+        || ["unknown", "claude", "claude code", "antigravity", "nano banana", "gemini"].contains(&s.as_str())
+        || s.contains(" + ")
 }
 
 fn effort_label(cli: &str) -> String {
@@ -311,10 +304,11 @@ mod tests {
     fn claude_shows_display_names_once_per_model() {
         // The settings default is a full id: it takes the Opus row instead of the "opus" alias.
         let menu = model_menu(Provider::Anthropic, &agy(), Some("claude-opus-5-5"), Some("claude-opus-5-5"));
-        assert_eq!(menu.labels(), ["Claude Opus 5.5", "Claude Sonnet", "Claude Haiku", "Claude Fable"]);
-        assert_eq!(menu.selected(), 0);
-        assert_eq!(menu.value_at(0), Some(&Some("claude-opus-5-5".to_string())));
-        assert_eq!(menu.value_at(1), Some(&Some("sonnet".to_string())), "the id sent is still the alias");
+        assert_eq!(menu.labels(), ["Default", "Claude Opus 5.5", "Claude Sonnet", "Claude Haiku", "Claude Fable"]);
+        assert_eq!(menu.selected(), 1);
+        assert_eq!(menu.value_at(0), Some(&Some("default".to_string())), "Default is one row, sent as `default`");
+        assert_eq!(menu.value_at(1), Some(&Some("claude-opus-5-5".to_string())));
+        assert_eq!(menu.value_at(2), Some(&Some("sonnet".to_string())), "the id sent is still the alias");
         assert!(menu.labels().iter().all(|l| !l.contains('-')), "no raw ids: {:?}", menu.labels());
         has_no_duplicates(&menu);
     }
@@ -322,9 +316,12 @@ mod tests {
     #[test]
     fn claude_aliases_keep_their_rows_when_no_full_id_is_known() {
         let menu = model_menu(Provider::Anthropic, &agy(), Some("sonnet"), None);
-        assert_eq!(menu.labels(), ["Claude Opus", "Claude Sonnet", "Claude Haiku", "Claude Fable"]);
-        assert_eq!(menu.selected(), 1);
-        assert_eq!(menu.items()[1].detail.as_deref(), Some("Latest Sonnet"));
+        assert_eq!(menu.labels(), ["Default", "Claude Opus", "Claude Sonnet", "Claude Haiku", "Claude Fable"]);
+        assert_eq!(menu.selected(), 2);
+        assert_eq!(menu.items()[2].detail.as_deref(), Some("Latest Sonnet"));
+        let menu = model_menu(Provider::Anthropic, &agy(), Some("default"), Some("default"));
+        assert_eq!(menu.selected(), 0, "the account default is its own single row");
+        has_no_duplicates(&menu);
     }
 
     #[test]
@@ -358,14 +355,35 @@ mod tests {
     }
 
     #[test]
-    fn a_sessions_model_name_maps_back_to_its_id() {
-        // The agy session that ran Claude: its transcript says "Claude Opus 5.5".
-        assert_eq!(session_model_id(Provider::Google, &agy(), "Claude Opus 5.5").as_deref(), Some("claude-opus-5-5-medium"));
-        assert_eq!(session_model_id(Provider::Google, &agy(), "Gemini 4 Neon (High)").as_deref(), Some("gemini-4-neon-high"));
-        assert_eq!(session_model_id(Provider::Google, &[], "Claude Opus 5.5").as_deref(), Some("claude-opus-5-5"));
-        assert_eq!(session_model_id(Provider::Anthropic, &[], "Claude Opus 5.5").as_deref(), Some("claude-opus-5-5"));
-        assert_eq!(session_model_id(Provider::Google, &agy(), "Antigravity"), None, "a placeholder is no model");
-        assert_eq!(session_model_id(Provider::Google, &agy(), ""), None);
+    fn a_session_model_is_used_only_when_it_is_known_exactly() {
+        // The transcript's raw id wins and keeps its tier.
+        assert_eq!(
+            session_model_id(Provider::Google, &agy(), Some("gemini-4-neon-medium"), "Gemini 4 Neon").as_deref(),
+            Some("gemini-4-neon-medium")
+        );
+        assert_eq!(
+            session_model_id(Provider::Google, &agy(), Some("claude-opus-5-5-medium"), "Claude Opus 5.5").as_deref(),
+            Some("claude-opus-5-5-medium"),
+            "the agy session running Claude sends agy's Claude id"
+        );
+        // Without one, only an exact row of the list counts.
+        assert_eq!(session_model_id(Provider::Google, &agy(), None, "Gemini 4 Neon (High)").as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(session_model_id(Provider::Google, &agy(), None, "Gemini 4 Neon"), None, "a name without its tier");
+        assert_eq!(session_model_id(Provider::Google, &agy(), None, "Claude Opus 5.5"), None, "no prefix guessing");
+        assert_eq!(session_model_id(Provider::Anthropic, &[], None, "Claude Opus 5.5"), None, "never a slug");
+        assert_eq!(session_model_id(Provider::Anthropic, &[], None, "Opus").as_deref(), Some("opus"));
+    }
+
+    #[test]
+    fn a_placeholder_model_is_never_sent() {
+        for shown in ["Claude", "Claude Code", "", "unknown", "Unknown", "Antigravity", "Nano Banana", "Gemini 4 Neon + Nano Banana"] {
+            for provider in [Provider::Anthropic, Provider::Google] {
+                assert_eq!(session_model_id(provider, &agy(), None, shown), None, "{provider:?} {shown:?}");
+            }
+        }
+        // A placeholder written where the raw id goes is no id either.
+        assert_eq!(session_model_id(Provider::Anthropic, &[], Some("Claude"), "Claude"), None);
+        assert_eq!(session_model_id(Provider::Anthropic, &[], Some("<synthetic>"), "Claude"), None);
     }
 
     #[test]

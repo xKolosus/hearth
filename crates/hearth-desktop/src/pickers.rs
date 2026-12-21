@@ -18,7 +18,7 @@ use crate::theme::{
 };
 use hyperpane::canvas::{Canvas, Color, Path, Rect};
 use hyperpane::text::shape;
-use hyperpane::widgets::{Align, Button, Ellipsis, Id, Key, Label, Len, Overlay, Style, Ui, UiEvent};
+use hyperpane::widgets::{Align, Button, Ellipsis, Id, Key, Kind, Label, Len, Overlay, Style, Ui, UiEvent};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -56,6 +56,7 @@ impl PickItem {
         self
     }
 
+    #[cfg(test)]
     pub fn section(mut self, section: impl Into<String>) -> PickItem {
         self.section = Some(section.into());
         self
@@ -189,10 +190,12 @@ impl Pickers {
     }
 
     /// The shown text of a picker.
+    #[cfg(test)]
     pub fn selected_label(&self, trigger: Id) -> Option<&str> {
         self.entries.get(&trigger).and_then(|e| e.items.get(e.selected)).map(|i| i.label.as_str())
     }
 
+    #[cfg(test)]
     pub fn items(&self, trigger: Id) -> &[PickItem] {
         self.entries.get(&trigger).map_or(&[], |e| e.items.as_slice())
     }
@@ -209,6 +212,7 @@ impl Pickers {
     }
 
     /// Whether `id` is a picker's trigger.
+    #[cfg(test)]
     pub fn is_trigger(&self, id: Id) -> bool {
         self.entries.contains_key(&id)
     }
@@ -222,11 +226,13 @@ impl Pickers {
     }
 
     /// The trigger whose list is open, if one is.
+    #[cfg(test)]
     pub fn open_trigger(&self) -> Option<Id> {
         self.open.as_ref().map(|o| o.trigger)
     }
 
     /// The open list's row buttons, in item order.
+    #[cfg(test)]
     pub fn open_rows(&self) -> &[Id] {
         self.open.as_ref().map_or(&[], |o| o.rows.as_slice())
     }
@@ -286,8 +292,13 @@ impl Pickers {
         );
         let mut rows = Vec::with_capacity(entry.items.len());
         let mut last_section: Option<&str> = None;
+        // Where the current row starts in the list (100% units), so the list opens scrolled to it: the rows have
+        // no rects until the next layout, so `scroll_into_view` alone would leave a long list at its top.
+        let mut selected_top = 0.0;
+        let mut y = 0.0;
         for (i, item) in entry.items.iter().enumerate() {
             if has_sections && item.section.as_deref() != last_section {
+                y += SECTION_H + 1.0;
                 last_section = item.section.as_deref();
                 let head = last_section.unwrap_or("Other").to_uppercase();
                 ui.text(
@@ -296,14 +307,35 @@ impl Pickers {
                     Style::new().w(Len::Fill(1.0)).h(Len::Px(SECTION_H)).pad(ROW_PAD_X, 8.0, ROW_PAD_X, 2.0),
                 );
             }
+            if i == entry.selected {
+                selected_top = y;
+            }
+            y += if item.detail.is_some() { DETAIL_ROW_H } else { MENU_ROW_H } + 1.0;
             rows.push(add_row(ui, list, item, i == entry.selected, &p));
         }
         ui.open(overlay);
         if let Some(&row) = rows.get(entry.selected) {
             ui.focus(Some(row), false);
-            ui.scroll_into_view(row);
+        }
+        // Last: opening and focusing scroll by the rows' stale (unlaid) rects.
+        let row_h = entry.items.get(entry.selected).map_or(MENU_ROW_H, |i| if i.detail.is_some() { DETAIL_ROW_H } else { MENU_ROW_H });
+        let scroll = if scrolls { open_scroll(selected_top, row_h, list_h, content_h) } else { 0.0 };
+        if let Kind::List { scroll: s, .. } = &mut ui.nodes[list].kind {
+            *s = scroll * crate::theme::zoom();
         }
         self.open = Some(OpenList { trigger, overlay, rows, typed: String::new(), typed_at: None });
+    }
+
+    /// Closes the open list when another overlay (the palette, a menu, a dialog, another picker's list) opened
+    /// above it. True when it closed one.
+    pub fn close_if_covered(&mut self, ui: &mut Ui) -> bool {
+        match self.open_overlay() {
+            Some(o) if !ui.is_open(o) || ui.top_overlay() != Some(o) => {
+                self.close(ui);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Closes the open list, if any, and frees its nodes.
@@ -345,7 +377,16 @@ impl Pickers {
 
     /// Keys the list or a focused trigger takes; true when taken.
     pub fn key(&mut self, ui: &mut Ui, key: Key) -> bool {
+        self.key_at(ui, key, Instant::now())
+    }
+
+    fn key_at(&mut self, ui: &mut Ui, key: Key, now: Instant) -> bool {
         if let Some(open) = &self.open {
+            // Space is part of a search under way ("claude o…"); with nothing typed it picks the focused row.
+            if key == Key::Space {
+                let typing = !open.typed.is_empty() && open.typed_at.is_some_and(|t| now.duration_since(t) <= TYPE_AHEAD);
+                return typing && self.typed_at(ui, " ", now);
+            }
             let target = match key {
                 Key::Home => open.rows.first().copied(),
                 Key::End => open.rows.last().copied(),
@@ -395,6 +436,15 @@ impl Pickers {
         }
         true
     }
+}
+
+/// The scroll (100% units) that opens a list of `content_h` in a `list_h` view with the row at `top` (`row_h`
+/// tall) in sight: unscrolled when it already shows, else the row centred, never past either end.
+fn open_scroll(top: f32, row_h: f32, list_h: f32, content_h: f32) -> f32 {
+    if top + row_h <= list_h {
+        return 0.0;
+    }
+    (top - (list_h - row_h) * 0.5).clamp(0.0, (content_h - list_h).max(0.0)).round()
 }
 
 fn add_row(ui: &mut Ui, list: Id, item: &PickItem, current: bool, p: &Palette) -> Id {
@@ -609,6 +659,60 @@ mod tests {
         let list = ui.nodes[overlay].children[0];
         assert_eq!(ui.nodes[list].style.h, Len::Px(LIST_MAX_H));
         assert_eq!(ui.nodes[list].style.pad[2], SCROLL_CLEARANCE);
+    }
+
+    #[test]
+    fn a_long_list_opens_scrolled_to_the_current_value() {
+        let items: Vec<PickItem> = (0..30).map(|i| PickItem::new(format!("Model {i:02}"))).collect();
+        let (mut ui, mut pickers, trigger) = setup(items, 25);
+        pickers.open(&mut ui, trigger);
+        ui.layout();
+        let overlay = pickers.open_overlay().unwrap();
+        let list = ui.nodes[overlay].children[0];
+        let (view, row) = (ui.nodes[list].rect, ui.nodes[pickers.open_rows()[25]].rect);
+        assert!(row.y >= view.y - 0.5 && row.bottom() <= view.bottom() + 0.5, "row 25 {row:?} shows in {view:?}");
+        // A current value near the top leaves the list unscrolled.
+        pickers.close(&mut ui);
+        pickers.set_selected(&mut ui, trigger, 1);
+        pickers.open(&mut ui, trigger);
+        let list = ui.nodes[pickers.open_overlay().unwrap()].children[0];
+        assert!(matches!(ui.nodes[list].kind, Kind::List { scroll, .. } if scroll == 0.0));
+        assert_eq!(open_scroll(0.0, 30.0, 300.0, 900.0), 0.0);
+        assert_eq!(open_scroll(850.0, 30.0, 300.0, 900.0), 600.0, "never past the end");
+        assert_eq!(open_scroll(400.0, 30.0, 300.0, 900.0), 265.0, "centred");
+    }
+
+    #[test]
+    fn a_list_closes_when_any_overlay_opens_above_it() {
+        let (mut ui, mut pickers, trigger) = setup(models(), 0);
+        let mut other = Pickers::new(DARK);
+        let parent = ui.row(ui.root, Style::new());
+        let other_trigger = other.add(&mut ui, parent, models(), 0, Len::Px(120.0), "Filter");
+        ui.layout();
+        pickers.open(&mut ui, trigger);
+        assert!(!pickers.close_if_covered(&mut ui), "on top: stays");
+        // Another panel's list (or the palette, a menu, a dialog) opens above.
+        other.open(&mut ui, other_trigger);
+        assert!(pickers.close_if_covered(&mut ui));
+        assert!(pickers.open_trigger().is_none());
+        assert!(!other.close_if_covered(&mut ui), "the newest stays");
+        let dialog = ui.overlay(Overlay::dialog(), Style::new().size(200.0, 100.0));
+        ui.open(dialog);
+        assert!(other.close_if_covered(&mut ui));
+    }
+
+    #[test]
+    fn space_types_while_a_search_is_under_way_and_picks_otherwise() {
+        let items = vec![PickItem::new("Claude Opus"), PickItem::new("Claude Sonnet"), PickItem::new("Claude Opus Fast")];
+        let (mut ui, mut pickers, trigger) = setup(items, 0);
+        pickers.open(&mut ui, trigger);
+        let t0 = Instant::now();
+        assert!(!pickers.key_at(&mut ui, Key::Space, t0), "nothing typed: Space is left to pick the focused row");
+        assert!(pickers.typed_at(&mut ui, "claude", t0));
+        assert!(pickers.key_at(&mut ui, Key::Space, t0 + Duration::from_millis(100)), "Space joins the search");
+        assert!(pickers.typed_at(&mut ui, "s", t0 + Duration::from_millis(200)));
+        assert_eq!(ui.focused, Some(pickers.open_rows()[1]), "\"claude s\" finds Sonnet");
+        assert!(!pickers.key_at(&mut ui, Key::Space, t0 + Duration::from_secs(5)), "a stale search: Space picks");
     }
 
     #[test]

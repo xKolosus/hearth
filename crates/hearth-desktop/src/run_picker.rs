@@ -37,11 +37,20 @@ pub struct RunPicker {
     slot: Id,
     palette: Palette,
     shown: Option<Shown>,
+    /// The model and effort pickers' widths now and the widths their longest labels want (100% units).
+    model_w: (f32, f32),
+    effort_w: (f32, f32),
 }
+
+/// What the composer's "Sending to …" label keeps beside the pickers before the model picker gives way.
+pub const LABEL_KEEP_W: f32 = 100.0;
+/// The narrowest the model and effort pickers get to leave the label room (their labels ellipsize).
+const MODEL_FLOOR_W: f32 = 84.0;
+const EFFORT_FLOOR_W: f32 = 60.0;
 
 impl RunPicker {
     pub fn new(slot: Id, palette: Palette) -> RunPicker {
-        RunPicker { slot, palette, shown: None }
+        RunPicker { slot, palette, shown: None, model_w: (0.0, 0.0), effort_w: (0.0, 0.0) }
     }
 
     /// Whether the picker already shows the composer's target (no allocation: it runs after every frame).
@@ -50,6 +59,7 @@ impl RunPicker {
     }
 
     /// Whether the picker already shows `target`.
+    #[cfg(test)]
     pub fn shows(&self, target: &PickerTarget) -> bool {
         self.shown.as_ref().is_some_and(|s| !s.stale && s.target == *target)
     }
@@ -95,9 +105,12 @@ impl RunPicker {
         let w = Pickers::fit_width(&items, MODEL_MIN_W, MODEL_MAX_W);
         let model =
             pickers.add_sized(ui, self.slot, items, models.selected(), Len::Px(w), CONTROL_H_SM, "Model for this session");
+        self.model_w = (w, w);
+        self.effort_w = (0.0, 0.0);
         let effort = (has_effort(provider) || choice.effort.is_some()).then(|| {
             let items = efforts.pick_items();
             let w = Pickers::fit_width(&items, EFFORT_MIN_W, EFFORT_MAX_W);
+            self.effort_w = (w, w);
             pickers.add_sized(ui, self.slot, items, efforts.selected(), Len::Px(w), CONTROL_H_SM, "Reasoning effort for this session")
         });
         let p = &self.palette;
@@ -114,6 +127,52 @@ impl RunPicker {
         ui.set_name(plan, "Plan mode for this session");
         paint_plan(ui, plan, choice.mode, p);
         self.shown = Some(Shown { target, choice, models, efforts, widgets: Widgets { model, effort, plan }, stale: false });
+    }
+
+    /// After a layout: narrows the model picker (down to a floor) so the row it sits in keeps
+    /// [`LABEL_KEEP_W`] for the "Sending to …" label and nothing runs past the composer's edge, and widens it back
+    /// as room returns. True when it changed a width (the caller lays out again).
+    pub fn fit_row(&mut self, ui: &mut Ui) -> bool {
+        let Some(shown) = self.shown.as_ref() else { return false };
+        let Some(row) = ui.nodes[self.slot].parent else { return false };
+        let z = crate::theme::zoom();
+        let rs = &ui.nodes[row].style;
+        let inner = ui.nodes[row].rect.w - rs.pad[0] - rs.pad[2];
+        if inner <= 1.0 {
+            return false;
+        }
+        let siblings = &ui.nodes[row].children;
+        let gaps = rs.gap * siblings.len().saturating_sub(1) as f32;
+        // Everything in the row but the label (the one child that fills) and the slot, in screen px.
+        let fixed: f32 = siblings
+            .iter()
+            .filter(|&&c| c != self.slot && ui.nodes[c].visible && !matches!(ui.nodes[c].style.w, Len::Fill(_)))
+            .map(|&c| ui.nodes[c].rect.w)
+            .sum();
+        let (model, effort) = (shown.widgets.model, shown.widgets.effort);
+        let effort_now = effort.map_or(0.0, |e| ui.nodes[e].rect.w);
+        // The plan switch and the slot's own gaps.
+        let slot_rest = ui.nodes[self.slot].rect.w - ui.nodes[model].rect.w - effort_now;
+        // What the model and effort pickers may share, in 100% units. The model gives way first, then the effort.
+        let budget = ((inner - gaps - fixed - slot_rest) / z - LABEL_KEEP_W).floor();
+        let model_w = (budget - self.effort_w.1).clamp(MODEL_FLOOR_W, self.model_w.1);
+        let effort_w = if effort.is_some() { (budget - model_w).clamp(EFFORT_FLOOR_W, self.effort_w.1) } else { 0.0 };
+        if (model_w - self.model_w.0).abs() < 1.0 && (effort_w - self.effort_w.0).abs() < 1.0 {
+            return false;
+        }
+        self.model_w.0 = model_w;
+        ui.nodes[model].style.w = Len::Px(model_w);
+        if let Some(e) = effort {
+            self.effort_w.0 = effort_w;
+            ui.nodes[e].style.w = Len::Px(effort_w);
+        }
+        ui.mark_dirty(row);
+        true
+    }
+
+    #[cfg(test)]
+    pub fn model_trigger(&self) -> Option<Id> {
+        self.shown.as_ref().map(|s| s.widgets.model)
     }
 
     /// A picker changed: returns the choice as it now stands if it was the model or effort picker.
@@ -204,7 +263,7 @@ mod tests {
         let effort = effort.expect("Claude takes an effort");
         assert_eq!(pickers.selected_label(model), Some("Claude Opus"));
 
-        assert_eq!(pick(&mut ui, &mut pickers, model, 1), PickerOutcome::Changed(model));
+        assert_eq!(pick(&mut ui, &mut pickers, model, 2), PickerOutcome::Changed(model), "row 0 is Default, 1 Opus");
         assert_eq!(picker.picked(&pickers, model).unwrap().model.as_deref(), Some("sonnet"));
         assert_eq!(pick(&mut ui, &mut pickers, effort, 4), PickerOutcome::Changed(effort));
         assert_eq!(picker.picked(&pickers, effort).unwrap().effort.as_deref(), Some("max"));
@@ -248,7 +307,8 @@ mod tests {
         let target = PickerTarget::Session { provider: Provider::Google, session_id: "agy-1".into() };
         let agy = hearth_core::builtin_models(Provider::Google);
         // What run_choices gives for an agy session whose transcript says "Claude Opus 5.5".
-        let id = crate::run_menus::session_model_id(Provider::Google, &agy, "Claude Opus 5.5");
+        // The transcript names agy's raw id; its display name alone ("Claude Opus 5.5") would not be enough.
+        let id = crate::run_menus::session_model_id(Provider::Google, &agy, Some("claude-opus-5-5-high"), "Claude Opus 5.5");
         let choice = RunChoice { model: id, effort: Some("high".into()), mode: RunMode::Default };
         let defaults = RunChoice { model: Some("gemini-4-neon-high".into()), effort: Some("high".into()), mode: RunMode::Default };
         picker.show(&mut ui, &mut pickers, target, choice, &defaults, &agy);

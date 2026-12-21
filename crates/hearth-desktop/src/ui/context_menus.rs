@@ -100,8 +100,10 @@ pub struct ContextMenuState {
     pub confirm_cancel_btn: Option<Id>,
 }
 
-/// Returns the approved Calm Charcoal [`ContextMenuStyle`] for Hearth Desktop.
+/// Returns the approved Calm Charcoal [`ContextMenuStyle`] for Hearth Desktop, at the UI zoom: Hyperpane sizes a
+/// menu from its shaped (already zoomed) text, so the zoom pass leaves menus alone and their spacing is zoomed here.
 pub fn calm_charcoal_style(p: &Palette, f: &Fonts) -> ContextMenuStyle {
+    let z = crate::theme::zoom();
     ContextMenuStyle {
         bg: MENU_BG,
         border: MENU_BORDER,
@@ -114,14 +116,14 @@ pub fn calm_charcoal_style(p: &Palette, f: &Fonts) -> ContextMenuStyle {
         tooltip_bg: p.code_bg,
         tooltip_border: Color::hex(0x3A404B),
         tooltip_ink: p.ink,
-        radius: MENU_RADIUS,
+        radius: MENU_RADIUS * z,
         font: f.sans,
         font_size: crate::theme::TEXT_UI,
         shortcut_font: f.tab,
         shortcut_size: crate::theme::TEXT_SECONDARY,
-        min_width: 212.0,
-        row_height: MENU_ROW_HEIGHT,
-        padding: 5.0,
+        min_width: 212.0 * z,
+        row_height: MENU_ROW_HEIGHT * z,
+        padding: 5.0 * z,
     }
 }
 

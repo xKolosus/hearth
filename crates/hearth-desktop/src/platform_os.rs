@@ -251,7 +251,7 @@ fn show_run_picker(
     let agy = crate::agy_models::AgyModelList::default().models();
     let target = PickerTarget::for_composer(selected.as_ref(), provider);
     let session_model =
-        selected.as_ref().and_then(|s| crate::run_menus::session_model_id(s.provider, &agy, &s.model));
+        selected.as_ref().and_then(|s| crate::controller::session_model_for(s, &agy));
     let db = HearthDb::open_read_only(paths).ok();
     let choice = RunChoices::default().shown_for(db.as_ref(), config, &target, session_model);
     let defaults = RunChoices::defaults(config, target.provider());

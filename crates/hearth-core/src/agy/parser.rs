@@ -67,7 +67,7 @@ fn refresh_cached_agy(hit: &CachedAgy, now: DateTime<Utc>) -> SessionRecord {
         if let Some(start) = hit.open_turn_start {
             // `active_secs` holds the closed turns plus the open one: swap the open one's time for the new one.
             let closed = (rec.active_secs - rec.last_turn_secs.unwrap_or(0.0)).max(0.0);
-            let secs = secs_between(start, now);
+            let secs = turn_secs(start, now);
             rec.last_turn_secs = Some(secs);
             rec.active_secs = closed + secs;
         }
@@ -77,6 +77,22 @@ fn refresh_cached_agy(hit: &CachedAgy, now: DateTime<Utc>) -> SessionRecord {
 
 fn secs_between(start: DateTime<Utc>, end: DateTime<Utc>) -> f64 {
     (end - start).num_milliseconds().max(0) as f64 / 1000.0
+}
+
+/// No turn counts for more than an hour: a turn agy left open (a crash, a lost connection, a session left
+/// "running" overnight) would otherwise fill the active time with hours nobody worked.
+const TURN_CAP_SECS: f64 = 3600.0;
+
+/// A turn's length, capped at [`TURN_CAP_SECS`].
+fn turn_secs(start: DateTime<Utc>, end: DateTime<Utc>) -> f64 {
+    secs_between(start, end).min(TURN_CAP_SECS)
+}
+
+/// Whether a step is the agent's own work and so moves its turn's end: replies and plans, and tool steps. The
+/// user's input opens a turn; agy's system messages (a subagent's report, a reminder, a checkpoint) arrive on
+/// their own clock and never stretch the turn before them.
+fn extends_turn(step_type: &str) -> bool {
+    !matches!(step_type, "" | "USER_INPUT" | "SYSTEM_MESSAGE" | "GENERIC" | "CHECKPOINT")
 }
 
 /// When a turn that is no longer running ended. agy writes each step's line when the step is done but stamps it
@@ -223,9 +239,9 @@ pub(super) fn parse_agy_transcript_with_meta(
 
         let step_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
         let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("");
-        // Every step of a turn moves its end; the turn runs until the next user input.
+        // The agent's steps move the turn's end; the turn runs until the next user input.
         if let (Some(t), Some(_)) = (ts, st.turn_start) {
-            if step_type != "USER_INPUT" {
+            if extends_turn(step_type) {
                 st.turn_last = Some(t);
             }
         }
@@ -281,8 +297,10 @@ pub(super) fn parse_agy_transcript_with_meta(
                     );
                 }
                 // The previous turn is over: it ran from its input to its last step.
+                // (Its last step's own length is not in the transcript: agy stamps steps when they begin, and only
+                // the file's last write tells when the newest one ended. So a closed turn ends at its last stamp.)
                 if let (Some(start), Some(end)) = (st.turn_start, st.turn_last) {
-                    st.active_secs += secs_between(start, end);
+                    st.active_secs += turn_secs(start, end);
                 }
                 st.turn_start = ts;
                 st.turn_last = ts;
@@ -412,7 +430,7 @@ pub(super) fn parse_agy_transcript_with_meta(
     let mut active_secs = st.active_secs;
     if let Some(start) = st.turn_start {
         let end = if status.is_active() { now } else { turn_end(st.turn_last.unwrap_or(start), file_mtime) };
-        let secs = secs_between(start, end);
+        let secs = turn_secs(start, end);
         st.last_turn_secs = Some(secs);
         active_secs += secs;
     }

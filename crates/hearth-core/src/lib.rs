@@ -110,7 +110,9 @@ pub use ledger::{areas_overlap, detect_overlaps, Ledger};
 pub use lore::{lore_handoff_hint, probe_lore_status, LoreStatus};
 pub use mailbox::{AgentMessage, MailError, NeedsAction, NewMessage};
 pub use model::*;
-pub use model_catalog::{builtin_models, fetch_agy_models, parse_agy_models, Effort, ModelOption};
+pub use model_catalog::{
+    builtin_models, fetch_agy_models, is_model_id, parse_agy_models, transcript_model_id, Effort, ModelOption,
+};
 pub use openai_compat::preset_for;
 pub use paths::HearthPaths;
 pub use quota_policy::{

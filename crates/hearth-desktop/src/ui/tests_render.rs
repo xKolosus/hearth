@@ -740,3 +740,151 @@ fn settings_view_builds_and_renders_offscreen() {
     assert_eq!((pm.width(), pm.height()), (1420, 860));
     assert!(pm.data().iter().any(|&b| b != 0));
 }
+
+/// The quota gauges' painter places its rows from literal offsets: at 150% (text 150% too) they must sit 1.5×
+/// as far down, or the zoomed text runs into the bars.
+#[test]
+fn quota_gauges_place_their_rows_at_the_zoom() {
+    let now = Utc::now();
+    let mk = |id: &str, window: &str, frac: f64| QuotaBucket {
+        provider: Provider::Google,
+        group: "Gemini Models".into(),
+        id: id.into(),
+        name: format!("{window} limit"),
+        window: window.into(),
+        remaining_fraction: frac,
+        reset_time: Some(now + Duration::hours(3)),
+        description: None,
+    };
+    let buckets = vec![mk("a", "5h", 0.8), mk("b", "weekly", 0.6), mk("c", "5h", 0.4), mk("d", "weekly", 0.2)];
+    let (p, bg) = (DARK, DARK.surface);
+    // The lowest painted row in the Google column.
+    let lowest = |z: f32| -> f32 {
+        crate::theme::set_zoom(z);
+        hyperpane::text::set_text_scale(z);
+        let mut th = theme_for(&p);
+        th.bg = bg;
+        let mut ui = Ui::new(th);
+        let (w, h) = ((900.0 * z).round(), (210.0 * z).round());
+        let b = buckets.clone();
+        ui.custom(ui.root, Rc::new(move |c, r| draw_quota_gauges(c, r, &b, now, &p)), Style::new().size(w, h));
+        let (_ms, pm) = render_offscreen(&mut ui, w as u32, h as u32, 1.0);
+        let (pw, ph, d) = (pm.width(), pm.height(), pm.data());
+        let painted = |y: u32| (0..pw / 2 - 20).any(|x| {
+            let i = ((y * pw + x) * 4) as usize;
+            d[i] != bg.r || d[i + 1] != bg.g || d[i + 2] != bg.b
+        });
+        (0..ph).rev().find(|&y| painted(y)).unwrap_or(0) as f32
+    };
+    let at_100 = lowest(1.0);
+    let at_150 = lowest(1.5);
+    crate::theme::set_zoom(1.0);
+    hyperpane::text::set_text_scale(1.0);
+    assert!(at_100 > 150.0, "four rows reach down the gauge: {at_100}");
+    assert!((at_150 - at_100 * 1.5).abs() <= 3.0, "the rows scale with the zoom: {at_150} vs {}", at_100 * 1.5);
+}
+
+/// Cosmin: "my prompt looks smaller than the answer". The same sentence as a prompt (in the bubble) and as a
+/// reply must come out the same height, width and ink weight on screen.
+#[test]
+fn a_prompt_reads_at_the_same_size_and_weight_as_a_reply() {
+    const SENT: &str = "Hearth keeps every session in one calm window";
+    let now = Utc::now();
+    let mut snap = multi_repo_snapshot();
+    let mut s = make_session("bubble", Provider::Anthropic, "hearth", "Claude Opus 4.6", "Bubble", SENT, SessionStatus::Idle, 5);
+    s.recent_messages = ["user", "assistant"]
+        .into_iter()
+        .map(|role| hearth_core::MessagePreview { role: role.into(), text: SENT.into(), timestamp: Some(now), tool_name: None })
+        .collect();
+    snap.all_sessions.insert(0, s);
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1420.0, 860.0);
+    state.open_session_in_focus(&mut ui, &mut ids, "bubble".into());
+    ui.layout();
+    let (_ms, pm) = render_offscreen(&mut ui, 1420, 860, 1.0);
+    let (pw, d) = (pm.width(), pm.data());
+    let paras: Vec<Rect> = (0..ui.nodes.len())
+        .filter(|&id| ui.nodes[id].visible && matches!(&ui.nodes[id].kind, Kind::Paragraph(p) if p.text() == SENT))
+        .map(|id| ui.nodes[id].rect)
+        .collect();
+    assert_eq!(paras.len(), 2, "one prompt and one reply paragraph");
+    // (ink height, ink width, ink weight) of the text in `r`, against its own background.
+    let measure = |r: Rect| -> (u32, u32, f32) {
+        let lum = |x: u32, y: u32| {
+            let i = ((y * pw + x) * 4) as usize;
+            0.2126 * d[i] as f32 + 0.7152 * d[i + 1] as f32 + 0.0722 * d[i + 2] as f32
+        };
+        let (x0, y0, x1, y1) = (r.x.ceil() as u32, r.y.ceil() as u32, r.right().floor() as u32, r.bottom().floor() as u32);
+        let bg = lum(x1 - 1, y0);
+        let (mut top, mut bot, mut left, mut right, mut weight) = (u32::MAX, 0, u32::MAX, 0, 0.0);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let dl = (lum(x, y) - bg).abs();
+                weight += dl;
+                if dl > 40.0 {
+                    (top, bot, left, right) = (top.min(y), bot.max(y), left.min(x), right.max(x));
+                }
+            }
+        }
+        (bot.saturating_sub(top) + 1, right.saturating_sub(left) + 1, weight)
+    };
+    // Node ids are reused, so tell them apart by place: the prompt sits inset in its bubble.
+    let (prompt, reply) = if paras[0].x > paras[1].x { (paras[0], paras[1]) } else { (paras[1], paras[0]) };
+    let (a, b) = (measure(prompt), measure(reply));
+    assert!(a.0.abs_diff(b.0) <= 1, "same text height: prompt {a:?} vs reply {b:?}");
+    assert!(a.1.abs_diff(b.1) <= 2, "same text width: {a:?} vs {b:?}");
+    assert!((a.2 / b.2 - 1.0).abs() < 0.12, "same ink weight: {a:?} vs {b:?}");
+}
+
+/// A reply's block is sized from its parts: its last child must end exactly at the block's bottom padding
+/// (the head row is 22 px; sizing it as 20 cut 2 px off every reply).
+#[test]
+fn a_reply_block_is_exactly_as_tall_as_its_contents() {
+    const SENT: &str = "One reply paragraph that wraps onto a second line when the feed is narrow enough to need it";
+    let mut snap = multi_repo_snapshot();
+    let s = make_session("reply", Provider::Anthropic, "hearth", "Claude Opus 4.6", "Reply", SENT, SessionStatus::Idle, 5);
+    snap.all_sessions.insert(0, s);
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1020.0, 640.0);
+    state.open_session_in_focus(&mut ui, &mut ids, "reply".into());
+    ui.layout();
+    let para = (0..ui.nodes.len())
+        .find(|&id| matches!(&ui.nodes[id].kind, Kind::Paragraph(p) if p.text() == SENT))
+        .expect("the reply paragraph");
+    let block = ui.nodes[para].parent.expect("its block");
+    let last = *ui.nodes[block].children.last().unwrap();
+    let want = ui.nodes[last].rect.bottom() + ui.nodes[block].style.pad[3];
+    assert!((ui.nodes[block].rect.bottom() - want).abs() < 0.5, "{} vs {want}", ui.nodes[block].rect.bottom());
+}
+
+/// A Claude transcript's harness notice (a `<task-notification>` user turn) shows as one quiet line, its whole
+/// text kept for Copy; the person's own prompt beside it stays a prompt.
+#[test]
+fn a_harness_notice_in_a_user_turn_renders_as_one_line_not_a_bubble_of_xml() {
+    const NOTE: &str = "<task-notification>\n<task-id>bq1x</task-id>\n<status>completed</status>\n<summary>Claude-plan quota report and pick rule</summary>\n<usage>total_tokens: 41230\nduration_ms: 81234</usage>\n<output-file>C:\\Temp\\bq1x.output</output-file>\n</task-notification>";
+    const PROMPT: &str = "Now pick the cheaper plan";
+    let now = Utc::now();
+    let mut snap = multi_repo_snapshot();
+    let mut s = make_session("notes", Provider::Anthropic, "hearth", "Claude Opus 4.6", "Notes", "ok", SessionStatus::Idle, 5);
+    s.recent_messages = [("user", NOTE), ("user", PROMPT), ("assistant", "Done.")]
+        .into_iter()
+        .map(|(role, text)| hearth_core::MessagePreview { role: role.into(), text: text.into(), timestamp: Some(now), tool_name: None })
+        .collect();
+    snap.all_sessions.insert(0, s);
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1420.0, 860.0);
+    state.open_session_in_focus(&mut ui, &mut ids, "notes".into());
+    ui.layout();
+    let notice = (0..ui.nodes.len()).find(|&id| ui.nodes[id].visible && ui.name(id) == Some("Harness notice")).expect("the notice line");
+    let texts: Vec<&str> = ui.nodes[notice].children.iter().map(|&c| ui.nodes[c].text()).collect();
+    assert!(texts.contains(&"Task finished: Claude-plan quota report and pick rule · completed"), "{texts:?}");
+    assert!(ui.nodes[notice].rect.h <= 28.5, "one line, not a bubble");
+    let xml_shown = (0..ui.nodes.len()).any(|id| match &ui.nodes[id].kind {
+        Kind::Paragraph(p) => p.text().contains("<status>"),
+        _ => ui.nodes[id].text().contains("<status>"),
+    });
+    assert!(!xml_shown, "no raw XML on screen");
+    assert!(ids.message_copy_buttons.iter().any(|(_, t)| t == NOTE), "Copy keeps the whole notice");
+    let prompt = (0..ui.nodes.len()).any(|id| matches!(&ui.nodes[id].kind, Kind::Paragraph(p) if p.text() == PROMPT));
+    assert!(prompt, "the person's own prompt is still a prompt");
+}

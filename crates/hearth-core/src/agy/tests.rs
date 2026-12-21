@@ -279,3 +279,37 @@ fn a_cached_record_from_another_parser_version_is_parsed_again() {
     assert!(meta.last_meta_json.contains(&format!("\"parser_version\":{AGY_PARSER_VERSION}")), "{}", meta.last_meta_json);
     agy_cache().lock().unwrap().remove(&new);
 }
+
+#[test]
+fn a_system_message_after_the_reply_does_not_stretch_the_turn_and_a_turn_is_capped_at_an_hour() {
+    // A subagent's report lands 20 minutes after the reply: the turn still took 30 s.
+    let rec = parse_turn_fixture(
+        "sysmsg",
+        &[
+            r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:00:00Z","content":"<USER_REQUEST>\nOne\n</USER_REQUEST>"}"#,
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:30Z","model":"claude-opus-5-5-high","content":"Done."}"#,
+            r#"{"step_index":2,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-12T10:20:30Z","content":"Subagent finished."}"#,
+            r#"{"step_index":3,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:30:00Z","content":"<USER_REQUEST>\nTwo\n</USER_REQUEST>"}"#,
+            r#"{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:30:10Z","model":"claude-opus-5-5-high","content":"Done two."}"#,
+            r#"{"step_index":5,"type":"RUN_COMMAND","status":"DONE","created_at":"2026-12-12T10:30:25Z","content":"ok"}"#,
+            r#"{"step_index":6,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-12T10:59:00Z","content":"Reminder."}"#,
+        ],
+        None,
+    );
+    assert_eq!(rec.turn_count, 2);
+    assert_eq!(rec.last_turn_secs, Some(25.0), "the tool step at 10:30:25 ends it; the reminder does not");
+    assert_eq!(rec.active_secs, 55.0, "30 s and 25 s");
+
+    // A turn whose steps run on for three hours counts one.
+    let rec = parse_turn_fixture(
+        "capped",
+        &[
+            r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T06:00:00Z","content":"<USER_REQUEST>\nLong\n</USER_REQUEST>"}"#,
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T09:00:00Z","model":"claude-opus-5-5-high","content":"Still here."}"#,
+            r#"{"step_index":2,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T09:10:00Z","content":"<USER_REQUEST>\nShort\n</USER_REQUEST>"}"#,
+            r#"{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T09:10:05Z","model":"claude-opus-5-5-high","content":"Ok."}"#,
+        ],
+        None,
+    );
+    assert_eq!(rec.active_secs, 3600.0 + 5.0);
+}

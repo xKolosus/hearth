@@ -30,6 +30,8 @@ const TOKENS_W: f32 = 46.0;
 const AGO_W: f32 = 52.0;
 const RIGHT_GAP: f32 = 16.0;
 const STATUS_W: f32 = 26.0;
+/// What the title's width estimate leaves unused, for a scrollbar or rounding.
+const BODY_SLACK: f32 = 16.0;
 const LOGO_W: f32 = 28.0;
 
 /// Returns whether the Team block should render expanded: open when something is working, unless overridden.
@@ -91,6 +93,8 @@ pub(super) fn route_label(s: &SessionRecord, ledger: &[hearth_core::LedgerRun]) 
             .map(|r| hearth_core::normalize_model_name(&r.model))
     };
     match model {
+        // Claude running Claude says it once; Antigravity running Claude keeps both.
+        Some(m) if m.to_lowercase().starts_with(&provider.to_lowercase()) => m,
         Some(m) => format!("{provider} · {m}"),
         None => provider.to_string(),
     }
@@ -229,10 +233,11 @@ fn fixed_text(ui: &mut Ui, parent: Id, label: Label, w: f32) {
 
 fn right_metrics(card_w: f32) -> (f32, f32, f32, f32, f32) {
     if card_w < 460.0 {
-        let right_w = (card_w * 0.40).clamp(132.0, 210.0);
-        let gap = 8.0;
-        let tokens_w = 40.0;
-        let ago_w = 38.0;
+        // A narrow feed (1020 px with the Inspector open): the model keeps room for "Claude Opus 5.5".
+        let right_w = (card_w * 0.46).clamp(150.0, 230.0);
+        let gap = 6.0;
+        let tokens_w = 44.0;
+        let ago_w = 34.0;
         let model_w = (right_w - gap * 3.0 - tokens_w - ago_w).max(30.0);
         (right_w, gap, model_w, tokens_w, ago_w)
     } else {
@@ -281,19 +286,21 @@ fn render_row(
 
     let status = r.status;
     let pal = *p;
-    let icon = ui.custom(row, Rc::new(move |c: &mut dyn Canvas, rc: Rect| draw_status_icon(c, Rect::new(rc.x, rc.y, 18.0, rc.h), status, &pal)), Style::new().size(STATUS_W, 18.0));
+    let icon = ui.custom(row, Rc::new(move |c: &mut dyn Canvas, rc: Rect| draw_status_icon(c, Rect::new(rc.x, rc.y, 18.0 * crate::theme::zoom(), rc.h), status, &pal)), Style::new().size(STATUS_W, 18.0));
     ui.set_name(icon, &format!("Status {status:?}"));
     let prov = s.provider;
-    let logo = ui.custom(row, Rc::new(move |c: &mut dyn Canvas, rc: Rect| draw_provider_logo(c, Rect::new(rc.x, rc.y, 18.0, rc.h), prov)), Style::new().size(LOGO_W, 18.0));
+    let logo = ui.custom(row, Rc::new(move |c: &mut dyn Canvas, rc: Rect| draw_provider_logo(c, Rect::new(rc.x, rc.y, 18.0 * crate::theme::zoom(), rc.h), prov)), Style::new().size(LOGO_W, 18.0));
     ui.set_name(logo, &format!("{} agent logo", prov.short_tag()));
 
     let (right_w, _, _, _, _) = right_metrics(card_w);
-    let body_w = (card_w - (INDENT_PER_DEPTH * r.depth as f32 + INDENT_BASE) - STATUS_W - LOGO_W - right_w - 10.0).max(80.0);
-    let body = ui.column(row, Style::new().w(Len::Px(body_w)).gap(1.0));
+    // The body takes what the fixed cells leave, so the row ends at the card's edge whatever the feed's real
+    // width (its scrollbar, the zoom); the estimate only sizes the title inside it, with room to spare.
+    let indent = INDENT_PER_DEPTH * segs.len() as f32 + INDENT_BASE;
+    let body_w = (card_w - indent - STATUS_W - LOGO_W - right_w - 10.0 - BODY_SLACK).max(40.0);
+    let body = ui.column(row, Style::new().w(Len::Fill(1.0)).gap(1.0));
     render_title_line(ui, ids, body, p, f, r, &title, body_w);
     let ink = if r.status == RowStatus::Needs { p.red } else { p.muted };
     ui.text(body, Label::new(&r.activity, f.sans, TEXT_SECONDARY, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-    ui.column(row, Style::new().w(Len::Fill(1.0)));
 
     right_cells(ui, row, p, f, card_w, route, &tokens_cell(s.tokens.total()), &compact_ago(s.updated_at, now));
 }
@@ -333,7 +340,7 @@ fn render_finished(ui: &mut Ui, ids: &mut Ids, card: Id, p: &Palette, f: &crate:
     ids.team_clicks.push((row, TeamClick::Finished(fin.parent.clone())));
     guide_canvas(ui, row, p, segs, ROW_H);
     let (open, ink) = (fin.open, p.muted);
-    ui.custom(row, Rc::new(move |c: &mut dyn Canvas, rc: Rect| draw_chevron(c, Rect::new(rc.x, rc.y, 18.0, rc.h), open, ink)), Style::new().size(STATUS_W + LOGO_W, 18.0));
+    ui.custom(row, Rc::new(move |c: &mut dyn Canvas, rc: Rect| draw_chevron(c, Rect::new(rc.x, rc.y, 18.0 * crate::theme::zoom(), rc.h), open, ink)), Style::new().size(STATUS_W + LOGO_W, 18.0));
     ui.text(row, Label::new(&label, f.sans, TEXT_UI, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
     right_cells(ui, row, p, f, card_w, "", &tokens_cell(fin.tokens), &compact_ago(fin.newest, now));
 }

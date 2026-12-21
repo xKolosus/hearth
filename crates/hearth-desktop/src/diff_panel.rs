@@ -121,6 +121,16 @@ impl DiffPanel {
         self.pickers.key(ui, key)
     }
 
+    /// Closes the turn filter's list if it is open.
+    pub fn close_picker(&mut self, ui: &mut Ui) {
+        self.pickers.close(ui);
+    }
+
+    /// Closes the turn filter's list when another overlay opened above it.
+    pub fn close_picker_if_covered(&mut self, ui: &mut Ui) -> bool {
+        self.pickers.close_if_covered(ui)
+    }
+
     /// Type-ahead in the turn filter's open list.
     pub fn picker_typed(&mut self, ui: &mut Ui, text: &str) -> bool {
         self.pickers.typed(ui, text)
@@ -617,11 +627,11 @@ fn make_line_row(p: Palette, store: RowStore) -> RowMake {
             }
             if state.selected {
                 c.fill_rect(r, p.selection.alpha(150));
-                c.fill_rect(Rect::new(r.x, r.y, 3.0, r.h), p.accent);
+                c.fill_rect(Rect::new(r.x, r.y, 3.0 * crate::theme::zoom(), r.h), p.accent);
             }
             let font = patch_font();
             let baseline = r.y + (r.h - font.line_height(PATCH_SIZE)) * 0.5 + font.ascent(PATCH_SIZE);
-            let mut x = r.x + 12.0;
+            let mut x = r.x + 12.0 * crate::theme::zoom();
             if let Some((ref run, color)) = state.prefix {
                 c.draw_text(run, x, baseline, color);
                 x += run.width;

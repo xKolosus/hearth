@@ -145,6 +145,7 @@ pub(super) fn build_provider_rows(snapshot: &WorkspaceSnapshot) -> Vec<ProviderU
 }
 
 fn draw_pill_bar(c: &mut dyn Canvas, track: Rect, fill_w: f32, fill_color: Color, p: &Palette) {
+    let z = crate::theme::zoom();
     if track.is_empty() {
         return;
     }
@@ -155,9 +156,9 @@ fn draw_pill_bar(c: &mut dyn Canvas, track: Rect, fill_w: f32, fill_color: Color
         let fill_r = Rect::new(track.x, track.y, clamped, track.h);
         let fill_rad = radius.min(clamped * 0.5);
         c.fill_round_rect(fill_r, fill_rad, fill_color);
-        if clamped > 4.0 {
+        if clamped > 4.0 * z {
             c.save();
-            c.clip_rect(Rect::new(fill_r.x, fill_r.y, fill_r.w, 2.5));
+            c.clip_rect(Rect::new(fill_r.x, fill_r.y, fill_r.w, 2.5 * z));
             c.fill_round_rect(fill_r, fill_rad, Color::WHITE.alpha(35));
             c.restore();
         }
@@ -347,6 +348,7 @@ pub(super) fn draw_mini_quota_bar(
     provider: Provider,
     p: &Palette,
 ) {
+    let z = crate::theme::zoom();
     if r.is_empty() {
         return;
     }
@@ -355,11 +357,11 @@ pub(super) fn draw_mini_quota_bar(
     let bw = find_bucket(&prov, "weekly").map(|b| b.remaining_fraction.clamp(0.0, 1.0) as f32);
     match (b5, bw) {
         (Some(f5), Some(fw)) => {
-            let seg_w = ((r.w - 4.0) * 0.5).max(1.0);
+            let seg_w = ((r.w - 4.0 * z) * 0.5).max(1.0);
             for (i, frac) in [f5, fw].into_iter().enumerate() {
-                let x = r.x + i as f32 * (seg_w + 4.0);
+                let x = r.x + i as f32 * (seg_w + 4.0 * z);
                 c.fill_rect(Rect::new(x, r.y, seg_w, r.h), p.bg);
-                let fill_w = (seg_w * frac).max(if frac > 0.0 { 2.0 } else { 0.0 });
+                let fill_w = (seg_w * frac).max(if frac > 0.0 { 2.0 * z } else { 0.0 });
                 if fill_w > 0.0 {
                     c.fill_rect(Rect::new(x, r.y, fill_w, r.h), quota_status_color(frac, p));
                 }
@@ -367,7 +369,7 @@ pub(super) fn draw_mini_quota_bar(
         }
         (Some(f), None) | (None, Some(f)) => {
             c.fill_rect(r, p.bg);
-            let fill_w = (r.w * f).max(if f > 0.0 { 2.0 } else { 0.0 });
+            let fill_w = (r.w * f).max(if f > 0.0 { 2.0 * z } else { 0.0 });
             if fill_w > 0.0 {
                 c.fill_rect(Rect::new(r.x, r.y, fill_w, r.h), quota_status_color(f, p));
             }
@@ -376,7 +378,7 @@ pub(super) fn draw_mini_quota_bar(
             c.fill_rect(r, p.bg);
             if let Some(first) = prov.first() {
                 let f = first.remaining_fraction.clamp(0.0, 1.0) as f32;
-                let fill_w = (r.w * f).max(if f > 0.0 { 2.0 } else { 0.0 });
+                let fill_w = (r.w * f).max(if f > 0.0 { 2.0 * z } else { 0.0 });
                 if fill_w > 0.0 {
                     c.fill_rect(Rect::new(r.x, r.y, fill_w, r.h), quota_status_color(f, p));
                 }
@@ -436,7 +438,8 @@ pub(super) fn draw_colored_bar_chart(
     axis_label: fn(f64) -> String,
     th: &hyperpane::Theme,
 ) {
-    if values.is_empty() || r.w <= 0.0 || r.h <= 46.0 {
+    let z = crate::theme::zoom();
+    if values.is_empty() || r.w <= 0.0 || r.h <= 46.0 * z {
         return;
     }
     let max = values.iter().copied().fold(f64::MIN, f64::max).max(1e-9);
@@ -457,8 +460,8 @@ pub(super) fn draw_colored_bar_chart(
         })
         .collect();
     let max_tick_w = tick_runs.iter().map(|(_, run)| run.width).fold(0.0_f32, f32::max);
-    let pad_l = (max_tick_w + 14.0).max(52.0);
-    let plot = Rect::new(r.x + pad_l, r.y + 22.0, r.w - pad_l - 6.0, r.h - 46.0);
+    let pad_l = (max_tick_w + 14.0 * z).max(52.0 * z);
+    let plot = Rect::new(r.x + pad_l, r.y + 22.0 * z, r.w - pad_l - 6.0 * z, r.h - 46.0 * z);
     if plot.is_empty() {
         return;
     }
@@ -471,12 +474,12 @@ pub(super) fn draw_colored_bar_chart(
         if t > 0 {
             c.line(plot.x, y, plot.right(), y, grid_color, 1.0);
         }
-        c.draw_text(&label, plot.x - 8.0 - label.width, y + 4.0, th.muted);
+        c.draw_text(&label, plot.x - 8.0 * z - label.width, y + 4.0 * z, th.muted);
     }
 
     let slot = plot.w / values.len() as f32;
-    let bw = (slot * 0.54).min(54.0).max(6.0);
-    let rad = 4.0_f32.min(bw * 0.5);
+    let bw = (slot * 0.54).min(54.0 * z).max(6.0 * z);
+    let rad = (4.0 * z).min(bw * 0.5);
     for (i, &v) in values.iter().enumerate() {
         let x = plot.x + slot * i as f32 + (slot - bw) * 0.5;
         let y = y_of(v.max(0.0));
@@ -484,22 +487,22 @@ pub(super) fn draw_colored_bar_chart(
         let bar_color = colors.get(i).copied().unwrap_or(th.accent);
         if bar_h > 0.5 {
             c.save();
-            c.clip_rect(Rect::new(x - 1.0, r.y, bw + 2.0, plot.bottom() - r.y));
+            c.clip_rect(Rect::new(x - 1.0, r.y, bw + 2.0 * z, plot.bottom() - r.y));
             let bar_r = Rect::new(x, y, bw, bar_h + rad);
             c.fill_round_rect(bar_r, rad, bar_color);
-            if bw > 4.0 && bar_h > 3.0 {
-                c.clip_rect(Rect::new(x, y, bw, 2.5));
+            if bw > 4.0 * z && bar_h > 3.0 * z {
+                c.clip_rect(Rect::new(x, y, bw, 2.5 * z));
                 c.fill_round_rect(bar_r, rad, Color::WHITE.alpha(35));
             }
             c.restore();
         }
         if let Some(l) = value_labels.get(i) {
             let value = text::shape(th.font_numeric_strong, TEXT_HEADER, l);
-            c.draw_text(&value, x + (bw - value.width) * 0.5, (y - 6.0).max(r.y + 11.0), th.ink);
+            c.draw_text(&value, x + (bw - value.width) * 0.5, (y - 6.0 * z).max(r.y + 11.0 * z), th.ink);
         }
         if let Some(l) = labels.get(i) {
-            let label = truncate_to_width(l, th.font, TEXT_SECONDARY, (slot - 4.0).max(20.0));
-            c.draw_text(&label, x + (bw - label.width) * 0.5, plot.bottom() + 17.0, th.muted);
+            let label = truncate_to_width(l, th.font, TEXT_SECONDARY, (slot - 4.0 * z).max(20.0 * z));
+            c.draw_text(&label, x + (bw - label.width) * 0.5, plot.bottom() + 17.0 * z, th.muted);
         }
     }
     let axis_y = plot.bottom().round() + 0.5;
@@ -508,12 +511,13 @@ pub(super) fn draw_colored_bar_chart(
 
 /// Horizontal all-7-providers activity & token breakdown with official logos and mode pills.
 pub(super) fn draw_provider_breakdown(c: &mut dyn Canvas, r: Rect, rows: &[ProviderUsageRow], p: &Palette) {
+    let z = crate::theme::zoom();
     let f = fonts();
     if r.is_empty() {
         return;
     }
     if rows.is_empty() {
-        c.draw_text(&text::shape(f.sans, TEXT_SECONDARY, "No provider usage recorded yet."), r.x + 4.0, r.y + 22.0, p.muted);
+        c.draw_text(&text::shape(f.sans, TEXT_SECONDARY, "No provider usage recorded yet."), r.x + 4.0 * z, r.y + 22.0 * z, p.muted);
         return;
     }
     let (mut primary, mut idle_api) = (Vec::new(), Vec::new());
@@ -523,36 +527,36 @@ pub(super) fn draw_provider_breakdown(c: &mut dyn Canvas, r: Rect, rows: &[Provi
             false => idle_api.push(row),
         }
     }
-    let footer_h = if !idle_api.is_empty() && r.h >= 62.0 { 26.0 } else { 0.0 };
+    let footer_h = if !idle_api.is_empty() && r.h >= 62.0 * z { 26.0 * z } else { 0.0 };
     let body_h = (r.h - footer_h).max(0.0);
     let max_tok = primary.iter().map(|row| row.tokens.total()).max().unwrap_or(0).max(1);
-    let row_h = (body_h / primary.len().max(1) as f32).min(52.0).max(36.0);
+    let row_h = (body_h / primary.len().max(1) as f32).min(52.0 * z).max(36.0 * z);
 
     for (i, row) in primary.iter().enumerate() {
         let y = r.y + i as f32 * row_h;
-        if y + 32.0 > r.y + body_h + 2.0 {
+        if y + 32.0 * z > r.y + body_h + 2.0 * z {
             break;
         }
         let (prov_ink, prov_soft, _) = provider_colors(row.provider, p);
-        crate::logos::draw_provider_logo(c, Rect::new(r.x, y + 3.0, 14.0, 14.0), row.provider);
+        crate::logos::draw_provider_logo(c, Rect::new(r.x, y + 3.0 * z, 14.0 * z, 14.0 * z), row.provider);
 
-        let name_x = r.x + 20.0;
+        let name_x = r.x + 20.0 * z;
         let name_run = text::shape(f.sans_med, TEXT_SECONDARY, provider_display_short(row.provider));
-        c.draw_text(&name_run, name_x, y + 14.0, p.ink);
+        c.draw_text(&name_run, name_x, y + 14.0 * z, p.ink);
 
         let tag_run = text::shape(f.tab_bold, TEXT_HEADER, row.mode_tag);
-        let (pill_w, pill_x) = (tag_run.width + 8.0, name_x + name_run.width + 6.0);
+        let (pill_w, pill_x) = (tag_run.width + 8.0 * z, name_x + name_run.width + 6.0 * z);
         let tok_total = row.tokens.total();
         let tok_run = text::shape(f.tab_bold, TEXT_SECONDARY, &format_tokens(tok_total));
         let tok_x = r.right() - tok_run.width;
-        if pill_x + pill_w + 8.0 < tok_x {
-            c.fill_round_rect(Rect::new(pill_x, y + 3.5, pill_w, 13.0), 3.5, prov_soft);
-            c.draw_text(&tag_run, pill_x + 4.0, y + 12.8, prov_ink);
+        if pill_x + pill_w + 8.0 * z < tok_x {
+            c.fill_round_rect(Rect::new(pill_x, y + 3.5 * z, pill_w, 13.0 * z), 3.5 * z, prov_soft);
+            c.draw_text(&tag_run, pill_x + 4.0 * z, y + 12.8 * z, prov_ink);
         }
 
-        let (sess_x, sess_avail) = (pill_x + pill_w + 8.0, tok_x - (pill_x + pill_w + 8.0) - 10.0);
-        if sess_avail >= 42.0 {
-            let dot_pad = if row.active > 0 { 9.0 } else { 0.0 };
+        let (sess_x, sess_avail) = (pill_x + pill_w + 8.0 * z, tok_x - (pill_x + pill_w + 8.0 * z) - 10.0 * z);
+        if sess_avail >= 42.0 * z {
+            let dot_pad = if row.active > 0 { 9.0 * z } else { 0.0 };
             let full_sess = match row.active > 0 {
                 true => format!("{} sess · {} live", row.sessions, row.active),
                 false => format!("{} sess", row.sessions),
@@ -563,17 +567,17 @@ pub(super) fn draw_provider_breakdown(c: &mut dyn Canvas, r: Rect, rows: &[Provi
             }
             if sess_run.width + dot_pad <= sess_avail {
                 if row.active > 0 {
-                    c.fill_round_rect(Rect::new(sess_x, y + 7.5, 5.0, 5.0), 2.5, p.green);
+                    c.fill_round_rect(Rect::new(sess_x, y + 7.5 * z, 5.0 * z, 5.0 * z), 2.5 * z, p.green);
                 }
-                c.draw_text(&sess_run, sess_x + dot_pad, y + 13.5, p.muted);
+                c.draw_text(&sess_run, sess_x + dot_pad, y + 13.5 * z, p.muted);
             }
         }
-        c.draw_text(&tok_run, tok_x.max(name_x + name_run.width + 6.0), y + 14.0, if tok_total > 0 { p.ink } else { p.muted });
+        c.draw_text(&tok_run, tok_x.max(name_x + name_run.width + 6.0 * z), y + 14.0 * z, if tok_total > 0 { p.ink } else { p.muted });
 
-        let track = Rect::new(r.x, y + 21.0, r.w, 9.0);
+        let track = Rect::new(r.x, y + 21.0 * z, r.w, 9.0 * z);
         let frac = if tok_total > 0 { (tok_total as f32 / max_tok as f32).clamp(0.0, 1.0) } else { 0.0 };
         let fill_w = match (tok_total > 0, row.sessions > 0) {
-            (true, _) | (_, true) => (track.w * frac).max(6.0),
+            (true, _) | (_, true) => (track.w * frac).max(6.0 * z),
             (false, false) => 0.0,
         };
         draw_pill_bar(c, track, fill_w, prov_ink, p);
@@ -584,23 +588,23 @@ pub(super) fn draw_provider_breakdown(c: &mut dyn Canvas, r: Rect, rows: &[Provi
         c.line(r.x, div_y, r.right(), div_y, p.line, 1.0);
         let total_w: f32 = idle_api
             .iter()
-            .map(|row| 14.0 + text::shape(f.sans, TEXT_HEADER, &format!("{} · ready", provider_display_short(row.provider))).width + 14.0)
+            .map(|row| 14.0 * z + text::shape(f.sans, TEXT_HEADER, &format!("{} · ready", provider_display_short(row.provider))).width + 14.0 * z)
             .sum();
-        let use_compact = total_w > r.w + 10.0;
-        let (mut x, fy) = (r.x, div_y + 16.5);
+        let use_compact = total_w > r.w + 10.0 * z;
+        let (mut x, fy) = (r.x, div_y + 16.5 * z);
         for row in idle_api {
             let label = match use_compact {
                 true => provider_display_short(row.provider).to_string(),
                 false => format!("{} · ready", provider_display_short(row.provider)),
             };
             let run = text::shape(f.sans, TEXT_HEADER, &label);
-            let chip_w = 14.0 + run.width;
-            if x + chip_w > r.right() + 2.0 {
+            let chip_w = 14.0 * z + run.width;
+            if x + chip_w > r.right() + 2.0 * z {
                 break;
             }
-            crate::logos::draw_provider_logo(c, Rect::new(x, fy - 8.5, 10.0, 10.0), row.provider);
-            c.draw_text(&run, x + 14.0, fy, p.muted);
-            x += chip_w + 14.0;
+            crate::logos::draw_provider_logo(c, Rect::new(x, fy - 8.5 * z, 10.0 * z, 10.0 * z), row.provider);
+            c.draw_text(&run, x + 14.0 * z, fy, p.muted);
+            x += chip_w + 14.0 * z;
         }
     }
 }
@@ -617,14 +621,15 @@ fn draw_quota_column(
     now: DateTime<Utc>,
     p: &Palette,
 ) {
+    let z = crate::theme::zoom();
     let f = fonts();
     if col.is_empty() {
         return;
     }
     let (prov_ink, prov_soft, _) = provider_colors(provider, p);
-    crate::logos::draw_provider_logo(c, Rect::new(col.x, col.y + 3.0, 15.0, 15.0), provider);
+    crate::logos::draw_provider_logo(c, Rect::new(col.x, col.y + 3.0 * z, 15.0 * z, 15.0 * z), provider);
     let title_run = text::shape(f.sans_semi, TEXT_SECONDARY, title);
-    c.draw_text(&title_run, col.x + 21.0, col.y + 14.5, prov_ink);
+    c.draw_text(&title_run, col.x + 21.0 * z, col.y + 14.5 * z, prov_ink);
 
     let summary = summarize_provider_quota(all_buckets, provider);
     let (pill_ink, pill_bg) = match (summary.is_blocked, summary.is_estimate, summary.remaining_fraction) {
@@ -634,37 +639,37 @@ fn draw_quota_column(
         (false, false, None) => (p.muted, p.idle_bg),
     };
     let pill_run = text::shape(f.tab_bold, TEXT_HEADER, if prov_buckets.is_empty() { "--" } else { &summary.label });
-    let (pill_w, pill_x) = (pill_run.width + 12.0, col.right() - (pill_run.width + 12.0));
-    if pill_x > col.x + 21.0 + title_run.width + 8.0 {
-        c.fill_round_rect(Rect::new(pill_x, col.y + 2.0, pill_w, 17.0), 8.5, pill_bg);
-        c.draw_text(&pill_run, pill_x + 6.0, col.y + 14.0, pill_ink);
+    let (pill_w, pill_x) = (pill_run.width + 12.0 * z, col.right() - (pill_run.width + 12.0 * z));
+    if pill_x > col.x + 21.0 * z + title_run.width + 8.0 * z {
+        c.fill_round_rect(Rect::new(pill_x, col.y + 2.0 * z, pill_w, 17.0 * z), 8.5 * z, pill_bg);
+        c.draw_text(&pill_run, pill_x + 6.0 * z, col.y + 14.0 * z, pill_ink);
     }
 
-    let (list_y, list_h) = (col.y + 28.0, (col.bottom() - col.y - 28.0).max(0.0));
+    let (list_y, list_h) = (col.y + 28.0 * z, (col.bottom() - col.y - 28.0 * z).max(0.0));
     if prov_buckets.is_empty() {
         let one_line = text::shape(f.sans, TEXT_SECONDARY, &format!("{} {}", empty_hint.0, empty_hint.1));
         if one_line.width <= col.w {
-            c.draw_text(&one_line, col.x + 2.0, list_y + 18.0, p.muted);
+            c.draw_text(&one_line, col.x + 2.0 * z, list_y + 18.0 * z, p.muted);
         } else {
-            c.draw_text(&truncate_to_width(empty_hint.0, f.sans, TEXT_SECONDARY, col.w - 4.0), col.x + 2.0, list_y + 16.0, p.muted);
-            c.draw_text(&truncate_to_width(empty_hint.1, f.sans, TEXT_SECONDARY, col.w - 4.0), col.x + 2.0, list_y + 32.0, p.muted);
+            c.draw_text(&truncate_to_width(empty_hint.0, f.sans, TEXT_SECONDARY, col.w - 4.0 * z), col.x + 2.0 * z, list_y + 16.0 * z, p.muted);
+            c.draw_text(&truncate_to_width(empty_hint.1, f.sans, TEXT_SECONDARY, col.w - 4.0 * z), col.x + 2.0 * z, list_y + 32.0 * z, p.muted);
         }
         return;
     }
 
-    let row_h = (list_h / prov_buckets.len() as f32).min(42.0).max(22.0);
+    let row_h = (list_h / prov_buckets.len() as f32).min(42.0 * z).max(22.0 * z);
     for (i, b) in prov_buckets.iter().enumerate() {
         let y = list_y + i as f32 * row_h;
-        if y + 18.0 > col.bottom() + 2.0 {
+        if y + 18.0 * z > col.bottom() + 2.0 * z {
             break;
         }
         let frac = b.remaining_fraction.clamp(0.0, 1.0) as f32;
         let (pct, reset) = ((frac * 100.0).round() as u32, format_until(b.reset_time, now));
-        let label_run = truncate_to_width(&format_bucket_label(b), f.sans_med, TEXT_SECONDARY, (col.w * 0.56).max(80.0));
-        let text_y = if row_h >= 34.0 { y + 13.0 } else { y + 11.0 };
+        let label_run = truncate_to_width(&format_bucket_label(b), f.sans_med, TEXT_SECONDARY, (col.w * 0.56).max(80.0 * z));
+        let text_y = if row_h >= 34.0 * z { y + 13.0 * z } else { y + 11.0 * z };
         c.draw_text(&label_run, col.x, text_y, p.ink);
 
-        let avail_right_w = (col.w - label_run.width - 14.0).max(48.0);
+        let avail_right_w = (col.w - label_run.width - 14.0 * z).max(48.0 * z);
         let compact_right = match b.reset_time {
             Some(_) => format!("{pct}% · {reset}"),
             None => format!("{pct}%"),
@@ -678,10 +683,10 @@ fn draw_quota_column(
         if right_run.width > avail_right_w {
             right_run = truncate_to_width(&compact_right, f.tab_med, TEXT_SECONDARY, avail_right_w);
         }
-        c.draw_text(&right_run, (col.right() - right_run.width).max(col.x + label_run.width + 10.0), text_y, p.body);
+        c.draw_text(&right_run, (col.right() - right_run.width).max(col.x + label_run.width + 10.0 * z), text_y, p.body);
 
-        let (bar_y, bar_h) = if row_h >= 34.0 { (y + 19.0, 10.0) } else { (y + 15.0, (row_h - 17.0).clamp(7.0, 10.0)) };
-        let fill_w = if frac > 0.0 { (col.w * frac).max(6.0) } else { 0.0 };
+        let (bar_y, bar_h) = if row_h >= 34.0 * z { (y + 19.0 * z, 10.0 * z) } else { (y + 15.0 * z, (row_h - 17.0 * z).clamp(7.0 * z, 10.0 * z)) };
+        let fill_w = if frac > 0.0 { (col.w * frac).max(6.0 * z) } else { 0.0 };
         draw_pill_bar(c, Rect::new(col.x, bar_y, col.w, bar_h), fill_w, quota_status_color(frac, p), p);
     }
 }
@@ -694,6 +699,7 @@ pub(super) fn draw_quota_gauges(
     now: DateTime<Utc>,
     p: &Palette,
 ) {
+    let z = crate::theme::zoom();
     if r.is_empty() {
         return;
     }
@@ -702,19 +708,19 @@ pub(super) fn draw_quota_gauges(
     let g_hint = ("No cached Google quota yet —", "click Quota in the title bar to fetch live agy usage.");
     let c_hint = ("No Claude sessions yet —", "local 5h/7d estimate appears automatically");
 
-    if r.w >= 680.0 {
-        let col_w = ((r.w - 26.0) * 0.5).max(1.0);
-        let mid_x = (r.x + col_w + 13.0).round() + 0.5;
-        c.line(mid_x, r.y + 4.0, mid_x, r.bottom() - 4.0, p.line, 1.0);
+    if r.w >= 680.0 * z {
+        let col_w = ((r.w - 26.0 * z) * 0.5).max(1.0);
+        let mid_x = (r.x + col_w + 13.0 * z).round() + 0.5;
+        c.line(mid_x, r.y + 4.0 * z, mid_x, r.bottom() - 4.0 * z, p.line, 1.0);
         draw_quota_column(c, Rect::new(r.x, r.y, col_w, r.h), Provider::Google, "Google Antigravity", g_hint, buckets, &google, now, p);
-        draw_quota_column(c, Rect::new(r.x + col_w + 26.0, r.y, col_w, r.h), Provider::Anthropic, "Anthropic Claude", c_hint, buckets, &claude, now, p);
+        draw_quota_column(c, Rect::new(r.x + col_w + 26.0 * z, r.y, col_w, r.h), Provider::Anthropic, "Anthropic Claude", c_hint, buckets, &claude, now, p);
     } else {
         let (gw, cw) = (google.len().max(1) as f32 + 0.8, claude.len().max(1) as f32 + 0.8);
-        let avail_h = (r.h - 14.0).max(2.0);
+        let avail_h = (r.h - 14.0 * z).max(2.0 * z);
         let top_h = avail_h * (gw / (gw + cw));
-        let div_y = (r.y + top_h + 7.0).round() + 0.5;
+        let div_y = (r.y + top_h + 7.0 * z).round() + 0.5;
         c.line(r.x, div_y, r.right(), div_y, p.line, 1.0);
         draw_quota_column(c, Rect::new(r.x, r.y, r.w, top_h), Provider::Google, "Google Antigravity", g_hint, buckets, &google, now, p);
-        draw_quota_column(c, Rect::new(r.x, r.y + top_h + 14.0, r.w, (avail_h - top_h).max(1.0)), Provider::Anthropic, "Anthropic Claude", c_hint, buckets, &claude, now, p);
+        draw_quota_column(c, Rect::new(r.x, r.y + top_h + 14.0 * z, r.w, (avail_h - top_h).max(1.0)), Provider::Anthropic, "Anthropic Claude", c_hint, buckets, &claude, now, p);
     }
 }

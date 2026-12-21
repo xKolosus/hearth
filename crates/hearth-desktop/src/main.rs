@@ -71,7 +71,7 @@ impl HearthApp {
             self.state.close_lightbox(ui, &self.ids);
         }
         self.context_menus.close(ui);
-        self.state.pickers.close(ui);
+        self.close_all_pickers(ui);
         if self.palette.is_open(ui) {
             self.palette.close(ui);
         }
@@ -216,10 +216,16 @@ impl HearthApp {
                 self.spawn_quota_refresh(ui);
             }
         }
+        // A resize may let a capped zoom grow back, or need it capped (cheap compare otherwise).
+        self.apply_zoom(ui);
         // Re-wrap pre-sized message paragraphs ONLY if the feed width changed (e.g. window resize).
         self.state.sync_feed_width_if_resized(ui, &mut self.ids);
         // After every frame, so the picker follows the selection whichever way it changed.
         self.sync_run_picker(ui);
+        if self.run_picker.fit_row(ui) {
+            ui.layout();
+            ui.damage_all();
+        }
         self.sync_thumb_timer(ctx);
     }
 
@@ -749,32 +755,41 @@ impl HearthApp {
     }
 }
 
-/// Every callback ends with the zoom pass, so whatever a callback built is brought to the zoom before layout.
+impl HearthApp {
+    /// The end of every callback: a picker list under a newer overlay (Ctrl+K's palette, a context menu, a dialog,
+    /// the other panel's list) is closed, then the zoom pass brings whatever the callback built to the zoom.
+    fn settle(&mut self, ui: &mut Ui) {
+        self.close_covered_pickers(ui);
+        self.zoom_pass.sync(ui);
+    }
+}
+
+/// Every callback ends with [`HearthApp::settle`]: covered picker lists closed, then the zoom pass.
 impl App for HearthApp {
     fn key(&mut self, ui: &mut Ui, key: Key, mods: Mods, ctx: &Ctx) -> bool {
         let handled = self.zoom_key(ui, key, mods) || self.on_key(ui, key, mods, ctx);
-        self.zoom_pass.sync(ui);
+        self.settle(ui);
         handled
     }
 
     fn text(&mut self, ui: &mut Ui, text: &str, ctx: &Ctx) {
         self.on_text(ui, text, ctx);
-        self.zoom_pass.sync(ui);
+        self.settle(ui);
     }
 
     fn presented(&mut self, ui: &mut Ui, frame: &FrameStats, ctx: &Ctx) {
         self.on_presented(ui, frame, ctx);
-        self.zoom_pass.sync(ui);
+        self.settle(ui);
     }
 
     fn timer(&mut self, ui: &mut Ui, id: usize, ctx: &Ctx) {
         self.on_timer(ui, id, ctx);
-        self.zoom_pass.sync(ui);
+        self.settle(ui);
     }
 
     fn event(&mut self, ui: &mut Ui, ev: UiEvent, ctx: &Ctx) {
         self.on_event(ui, ev, ctx);
-        self.zoom_pass.sync(ui);
+        self.settle(ui);
     }
 
     /// The window reset the text scale to the system's text size: put the zoom back on top of it.
@@ -840,7 +855,8 @@ fn main() {
 
     let initial_diag = quick_initial_diagnostics(&config, &paths);
     // The saved zoom, before anything is built; the window applies it with the system's text size.
-    crate::theme::set_zoom(config.ui_zoom);
+    // The window opens at 1420×860: the saved zoom, capped to fit it (see `theme::fit_zoom`).
+    crate::theme::set_zoom(crate::theme::fit_zoom(config.ui_zoom, (1420.0, 860.0)));
     let (mut ui, mut ids, mut state) =
         build_with_config(initial, config.clone(), initial_diag, false);
     if config_parse_error.is_some() {

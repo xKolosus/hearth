@@ -274,6 +274,43 @@ fn render_single_message(
                 },
             );
         }
+        "user" if crate::format::harness_notice(item.text).is_some() => {
+            // The harness's own notices (a background task ended, a reminder) come as user turns: one quiet line
+            // in the tool cards' style, the whole text kept for Copy and the context menu.
+            let line = crate::format::harness_notice(item.text).unwrap_or_default();
+            let card = ui.row(
+                parent,
+                Style::new()
+                    .w(Len::Fill(1.0))
+                    .h(Len::Px(28.0))
+                    .pad(11.0, 0.0, 6.0, 0.0)
+                    .gap(8.0)
+                    .cross(Align::Center)
+                    .radius(RADII.control)
+                    .fill(p.surface.alpha(165)),
+            );
+            ui.set_name(card, "Harness notice");
+            ui.column(card, Style::new().size(5.0, 5.0).radius(2.5).fill(p.muted.alpha(180)));
+            ui.text(card, Label::new(&line, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+            let b_copy = ui.button(
+                card,
+                ghost_btn("Copy", f.sans_med, TEXT_SECONDARY, p.muted, p),
+                Style::new().h(Len::Px(20.0)).pad(6.0, 0.0, 6.0, 0.0).radius(RADII.badge),
+            );
+            ids.message_copy_buttons.push((b_copy, item.text.to_string()));
+            ui.text(card, Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted.alpha(185)).align(Align::End), Style::new());
+            ids.set_context_target(
+                card,
+                ContextMenuTarget::FeedMessage {
+                    message_idx,
+                    text: item.text.to_string(),
+                    markdown: item.text.to_string(),
+                    code: None,
+                    command: None,
+                    target_path: None,
+                },
+            );
+        }
         "user" => {
             let parsed = parse_rich_message(item.text);
             // Soft elevated rounded user bubble (Claude Desktop / T3 Code style)
@@ -316,8 +353,10 @@ fn render_single_message(
                 Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
                 Style::new(),
             );
+            // The prompt's words in the replies' ink: the bubble already sets it apart, and brighter ink on the
+            // raised fill read as a different (smaller, harder) face beside the replies.
             let (blocks_h, blocks_n) =
-                render_rich_blocks(ui, bubble, p, f, &parsed.blocks, p.ink, para_w);
+                render_rich_blocks(ui, bubble, p, f, &parsed.blocks, p.body, para_w);
             let (extras_h, extras_n) = render_message_links_and_images(
                 ui,
                 bubble,
@@ -404,8 +443,9 @@ fn render_single_message(
                 needed_thumbs,
             );
             let child_n = 1 + blocks_n + extras_n;
+            // Padding 6 + 10, the 22 px head row, the blocks and the 8 px gaps between children.
             let block_h =
-                16.0 + 20.0 + blocks_h + extras_h + 8.0 * child_n.saturating_sub(1) as f32;
+                16.0 + 22.0 + blocks_h + extras_h + 8.0 * child_n.saturating_sub(1) as f32;
             ui.nodes[block].style.h = Len::Px(block_h);
             ids.set_context_target(
                 block,
@@ -604,7 +644,7 @@ fn render_message_links_and_images(
                                 c.draw_text(
                                     &run,
                                     r.x + (r.w - run.width) / 2.0,
-                                    r.y + r.h / 2.0 + 3.0,
+                                    r.y + r.h / 2.0 + 3.0 * crate::theme::zoom(),
                                     pal.muted,
                                 );
                             }
@@ -613,7 +653,7 @@ fn render_message_links_and_images(
                                 c.draw_text(
                                     &run,
                                     r.x + (r.w - run.width) / 2.0,
-                                    r.y + r.h / 2.0 + 3.0,
+                                    r.y + r.h / 2.0 + 3.0 * crate::theme::zoom(),
                                     pal.muted.alpha(165),
                                 );
                             }

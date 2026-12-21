@@ -100,8 +100,17 @@ pub(crate) struct HearthApp {
     pub(crate) zoom_pass: crate::zoom::ZoomPass,
     /// The system's text size (Windows: Accessibility, Text size); the zoom multiplies it.
     pub(crate) system_text_scale: f32,
+    /// The zoom the user chose (Ctrl+= / Ctrl+- / Settings); the one in force may be lower to fit the window.
+    pub(crate) chosen_zoom: f32,
     /// The zoom message in the status line, and when the next tick takes it away.
     pub(crate) zoom_toast: Option<(String, std::time::Instant)>,
+}
+
+/// The model a known session runs, when known exactly: the raw id at the end of its transcript, else its
+/// display name only if it is a row of the provider's list (see [`session_model_id`]).
+pub(crate) fn session_model_for(s: &hearth_core::SessionRecord, agy: &[hearth_core::ModelOption]) -> Option<String> {
+    let raw = s.source_path.as_deref().and_then(hearth_core::transcript_model_id);
+    session_model_id(s.provider, agy, raw.as_deref(), &s.model)
 }
 
 /// Loads `config.json` strictly from disk, applies `apply`, and writes the result back.
@@ -137,6 +146,7 @@ impl HearthApp {
         mcp_tx: Sender<Result<String, String>>,
         mcp_rx: Receiver<Result<String, String>>,
     ) -> Self {
+        let chosen_zoom = crate::theme::clamp_zoom(config.ui_zoom);
         state.tasks_paths = Some(paths.clone());
         let (lore_tx, lore_rx) = mpsc::channel();
         let ledger = Ledger::new(paths.clone());
@@ -187,6 +197,7 @@ impl HearthApp {
             context_menus: ContextMenuState::default(),
             zoom_pass: crate::zoom::ZoomPass::default(),
             system_text_scale: 1.0,
+            chosen_zoom,
             zoom_toast: None,
         }
     }
@@ -199,7 +210,7 @@ impl HearthApp {
         match command {
             C::Palette => {
                 // Ctrl+K takes over: no picker list stays open under the palette.
-                self.state.pickers.close(ui);
+                self.close_all_pickers(ui);
                 self.context_menus.close(ui);
                 self.palette.open(ui)
             }
@@ -368,11 +379,21 @@ impl HearthApp {
     /// The model, effort and mode a send to `session_id` (`None`: a new session) runs with, and whether it may
     /// skip permission prompts.
     pub(crate) fn run_settings(&self, provider: Provider, session_id: Option<&str>) -> (RunChoice, bool) {
+        // Only read for a session the picker is not showing (a queued send while another is selected).
+        let shown = matches!(self.run_picker.current(), Some((PickerTarget::Session { session_id: sid, .. }, _)) if Some(sid.as_str()) == session_id);
+        let session_model = if shown {
+            None
+        } else {
+            session_id
+                .and_then(|sid| self.state.snapshot.all_sessions.iter().find(|s| s.id == sid))
+                .and_then(|s| session_model_for(s, &self.agy_models.models()))
+        };
         let choice = self.run_choices.choice_for(
             self.db.as_ref(),
             &self.config,
             provider,
             session_id,
+            session_model,
             self.run_picker.current(),
         );
         (choice, self.config.provider(provider).skip_permissions_headless)
@@ -393,7 +414,7 @@ impl HearthApp {
         let target = PickerTarget::for_composer(selected, provider);
         let agy = self.agy_models.models();
         // The model the session's transcript says it runs, for a session with no saved choice.
-        let session_model = selected.and_then(|s| session_model_id(s.provider, &agy, &s.model));
+        let session_model = selected.and_then(|s| session_model_for(s, &agy));
         let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target, session_model);
         let defaults = RunChoices::defaults(&self.config, target.provider());
         self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &agy);
@@ -764,7 +785,7 @@ impl HearthApp {
         let Some(dir) = zoom_key_step(key, mods) else {
             return false;
         };
-        self.set_ui_zoom(ui, crate::theme::zoom_step(crate::theme::zoom(), dir));
+        self.set_ui_zoom(ui, crate::theme::zoom_step(self.chosen_zoom, dir));
         true
     }
 
@@ -772,15 +793,20 @@ impl HearthApp {
     /// config.json unless that file is broken, and says so in the status line.
     pub(crate) fn set_ui_zoom(&mut self, ui: &mut Ui, z: f32) {
         let z = crate::theme::clamp_zoom(z);
-        crate::theme::set_zoom(z);
-        crate::zoom::apply_text_scale(ui, self.system_text_scale);
+        self.chosen_zoom = z;
+        self.apply_zoom(ui);
         self.state.pickers.set_selected(ui, self.ids.set_ui_zoom, crate::theme::zoom_index(z));
         let label = crate::theme::zoom_label(z);
+        let in_force = crate::theme::zoom();
         let message = match save_config_guarded(&self.base_paths, |cfg| cfg.ui_zoom = z) {
             Ok((saved, _)) => {
                 self.config.ui_zoom = saved.ui_zoom;
                 self.state.config.ui_zoom = saved.ui_zoom;
-                format!("Zoom {label}")
+                if in_force < z {
+                    format!("Zoom {label} ({} fits this window)", crate::theme::zoom_label(in_force))
+                } else {
+                    format!("Zoom {label}")
+                }
             }
             Err(err) => {
                 self.state.set_config_parse_error(ui, &self.ids, Some(err));
@@ -790,6 +816,37 @@ impl HearthApp {
         self.state.toast = Some(message.clone());
         self.zoom_toast = Some((message, std::time::Instant::now() + ZOOM_TOAST_FOR));
         self.state.refresh_banner(ui, &self.ids);
+        ui.damage_all();
+    }
+
+    /// Closes every picker list, the composer's, Settings' and the diff panel's.
+    pub(crate) fn close_all_pickers(&mut self, ui: &mut Ui) {
+        self.state.pickers.close(ui);
+        self.diff_panel.close_picker(ui);
+    }
+
+    /// Closes any picker list another overlay has opened above (see `HearthApp::settle`).
+    pub(crate) fn close_covered_pickers(&mut self, ui: &mut Ui) {
+        self.state.pickers.close_if_covered(ui);
+        self.diff_panel.close_picker_if_covered(ui);
+    }
+
+    /// Puts the zoom that fits the window in force (after a zoom change, and after every frame for a resize): text
+    /// now, geometry through the zoom pass, and the feed rebuilt so its pre-measured paragraphs wrap again, keeping
+    /// the reader where they were. Does nothing (and allocates nothing) while the zoom in force stays the same.
+    pub(crate) fn apply_zoom(&mut self, ui: &mut Ui) {
+        let z = crate::theme::fit_zoom(self.chosen_zoom, ui.size);
+        if z == crate::theme::zoom() {
+            return;
+        }
+        let list = self.ids.insp_messages_list;
+        let place = feed_place(ui, list);
+        crate::theme::set_zoom(z);
+        crate::zoom::apply_text_scale(ui, self.system_text_scale);
+        self.state.refresh_inspector(ui, &mut self.ids);
+        self.zoom_pass.sync(ui);
+        ui.layout();
+        restore_feed_place(ui, list, place);
         ui.damage_all();
     }
 
@@ -807,6 +864,27 @@ impl HearthApp {
         }
         self.zoom_toast = None;
     }
+}
+
+/// Where the feed is scrolled to, as a share of how far it can scroll (`None`: at the bottom, following).
+fn feed_place(ui: &Ui, list: hyperpane::widgets::Id) -> Option<f32> {
+    match ui.nodes[list].kind {
+        hyperpane::widgets::Kind::List { scroll, content, .. } => {
+            let max = (content - ui.nodes[list].rect.h).max(0.0);
+            (max > 0.0 && scroll + 48.0 < max).then(|| scroll / max)
+        }
+        _ => None,
+    }
+}
+
+/// Scrolls the feed back to `place` (see [`feed_place`]) once it has been laid out at the new zoom.
+fn restore_feed_place(ui: &mut Ui, list: hyperpane::widgets::Id, place: Option<f32>) {
+    let view_h = ui.nodes[list].rect.h;
+    if let hyperpane::widgets::Kind::List { scroll, content, .. } = &mut ui.nodes[list].kind {
+        let max = (*content - view_h).max(0.0);
+        *scroll = place.map_or(max, |share| (share * max).round());
+    }
+    ui.mark_dirty(list);
 }
 
 /// The zoom step a key asks for: `+1`, `-1`, `0` (reset), or `None` for any other key.
@@ -876,6 +954,158 @@ mod tests {
         fs::write(&cfg_path, b"{ broken").unwrap();
         assert!(save_config_guarded(&tmp.paths, |cfg| cfg.ui_zoom = 1.3).is_err());
         assert_eq!(fs::read(&cfg_path).unwrap(), b"{ broken", "a broken config.json is left as it was");
+    }
+
+    #[test]
+    fn a_sessions_model_comes_from_its_transcript_raw_id_or_not_at_all() {
+        let tmp = TempStateDir::new("model-id");
+        let transcript = tmp.paths.hearth_state_dir.join("transcript.jsonl");
+        fs::write(&transcript, "{\"type\":\"PLANNER_RESPONSE\",\"model\":\"claude-opus-5-5-high\"}\n").unwrap();
+        let agy = hearth_core::builtin_models(Provider::Google);
+        let mut s: hearth_core::SessionRecord = serde_json::from_value(serde_json::json!({
+            "id": "agy-1", "provider": "google", "model": "Claude Opus 5.5", "title": "t", "repo": "r", "cwd": null,
+            "branch": null, "status": {"kind": "idle"}, "last_role": "assistant", "last_message": "", "recent_messages": [],
+            "started_at": null, "updated_at": null, "last_turn_secs": null, "active_secs": 0.0, "turn_count": 1,
+            "tokens": {"input": 0, "output": 0, "thinking": 0, "cache_read": 0, "cache_creation": 0},
+            "images": [], "source_path": transcript,
+        }))
+        .expect("a session record");
+        assert_eq!(session_model_for(&s, &agy).as_deref(), Some("claude-opus-5-5-high"), "agy's own Claude id");
+        // No transcript: the display name alone is not exact, so the defaults are shown and sent.
+        s.source_path = None;
+        assert_eq!(session_model_for(&s, &agy), None);
+        // Claude Code's placeholder name is never sent as `--model Claude`.
+        s.provider = Provider::Anthropic;
+        s.model = "Claude".into();
+        assert_eq!(session_model_for(&s, &[]), None);
+    }
+
+    /// A whole app over `snapshot`, its config.json in `tmp`, laid out in a `w`×`h` window.
+    fn test_app(tmp: &TempStateDir, snapshot: WorkspaceSnapshot, w: f32, h: f32) -> (Ui, HearthApp) {
+        let config = HearthConfig::default();
+        config.save(&tmp.paths).expect("seed config");
+        let diag = SystemDiagnostics::default();
+        let (mut ui, ids, state) = crate::ui::build_with_config(snapshot, config.clone(), diag, false);
+        ui.size = (w, h);
+        let (_serve_tx, serve_rx) = mpsc::channel();
+        let (snapshot_tx, snapshot_rx) = mpsc::channel();
+        let (quota_tx, quota_rx) = mpsc::channel();
+        let (diag_tx, diag_rx) = mpsc::channel();
+        let (mcp_tx, mcp_rx) = mpsc::channel();
+        let app = HearthApp::new(
+            tmp.paths.clone(), tmp.paths.clone(), config, None, ids, state, serve_rx, snapshot_tx, snapshot_rx,
+            quota_tx, quota_rx, false, diag_tx, diag_rx, mcp_tx, mcp_rx,
+        );
+        (ui, app)
+    }
+
+    #[test]
+    fn the_composer_target_row_fits_at_1020_with_the_inspector_open_and_an_agy_target() {
+        use crate::ui::tests_fixtures::{make_session, sample_snapshot};
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("target-row");
+        let mut snap = sample_snapshot(tmp.paths.hearth_state_dir.join("x.png"));
+        let agy = make_session(
+            "agy-wide", Provider::Google, "hearth", "Claude Opus 5.5", "A wide agy target", "ok", hearth_core::SessionStatus::Idle, 30,
+        );
+        snap.all_sessions.insert(0, agy);
+        let (mut ui, mut app) = test_app(&tmp, snap, 1020.0, 640.0);
+        // agy's list, with the longest labels it gives, and no agy run.
+        app.agy_models.request_with(|| {
+            Ok(vec![
+                hearth_core::ModelOption::new("claude-opus-5-5-high", "Claude Opus 5.5 (Thinking, High)"),
+                hearth_core::ModelOption::new("gemini-4-neon-medium", "Gemini 4 Neon (Medium, Extended)"),
+            ])
+        });
+        for _ in 0..200 {
+            if app.agy_models.poll() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.state.show_aux_pane, "the Inspector is open");
+        app.state.open_session_in_focus(&mut ui, &mut app.ids, "agy-wide".into());
+        app.sync_run_picker(&mut ui);
+        ui.layout();
+        let model = app.run_picker.model_trigger().expect("the run picker is filled");
+        let before = ui.nodes[model].rect.w;
+        while app.run_picker.fit_row(&mut ui) {
+            ui.layout();
+        }
+        let slot = app.ids.run_picker_slot;
+        let row = ui.nodes[slot].parent.unwrap();
+        let (row_r, slot_r, label_r) = (ui.nodes[row].rect, ui.nodes[slot].rect, ui.nodes[app.ids.insp_target_label].rect);
+        assert!(slot_r.right() <= row_r.right() + 0.5, "the pickers end inside the composer: {slot_r:?} in {row_r:?}");
+        let widths: Vec<f32> = ui.nodes[slot].children.iter().map(|&c| ui.nodes[c].rect.w).collect();
+        assert!(label_r.w >= crate::run_picker::LABEL_KEEP_W - 1.0, "\"Sending to\" keeps room: {label_r:?}, row {row_r:?}, slot {widths:?}");
+        assert!(ui.nodes[model].rect.w <= before, "the model picker gave way, not the label");
+        for &c in &ui.nodes[slot].children {
+            assert!(ui.nodes[c].rect.right() <= row_r.right() + 0.5, "child {c} ends inside the row");
+        }
+        // A wide window gives the model picker its full width back.
+        ui.size = (1600.0, 900.0);
+        ui.layout();
+        while app.run_picker.fit_row(&mut ui) {
+            ui.layout();
+        }
+        assert!(ui.nodes[model].rect.w >= before - 0.5, "{} vs {before}", ui.nodes[model].rect.w);
+    }
+
+    #[test]
+    fn changing_the_zoom_rewraps_the_feed_and_keeps_the_reader_where_they_were() {
+        use crate::ui::tests_fixtures::{make_session, sample_snapshot};
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("zoom-feed");
+        let mut snap = sample_snapshot(tmp.paths.hearth_state_dir.join("x.png"));
+        let mut long = make_session(
+            "long", Provider::Anthropic, "hearth", "Claude Opus 4.6", "Long thread", "last", hearth_core::SessionStatus::Idle, 30,
+        );
+        long.recent_messages = (0..40)
+            .map(|i| hearth_core::MessagePreview {
+                role: if i % 2 == 0 { "user".into() } else { "assistant".into() },
+                text: format!("Message {i}: {}", "a fairly long line of prose that wraps across the feed ".repeat(4)),
+                timestamp: None,
+                tool_name: None,
+            })
+            .collect();
+        snap.all_sessions.push(long);
+        let (mut ui, mut app) = test_app(&tmp, snap, 1600.0, 1000.0);
+        app.state.open_session_in_focus(&mut ui, &mut app.ids, "long".into());
+        ui.layout();
+        let list = app.ids.insp_messages_list;
+        let (max, view) = match ui.nodes[list].kind {
+            hyperpane::widgets::Kind::List { content, .. } => (content - ui.nodes[list].rect.h, ui.nodes[list].rect.h),
+            _ => unreachable!(),
+        };
+        assert!(max > view, "the fixture scrolls");
+        if let hyperpane::widgets::Kind::List { scroll, .. } = &mut ui.nodes[list].kind {
+            *scroll = (max * 0.4).round();
+        }
+        let first_para = |ui: &Ui| ui.nodes[list].children.first().copied();
+        let before = first_para(&ui);
+
+        app.set_ui_zoom(&mut ui, 1.2);
+        assert_eq!(crate::theme::zoom(), 1.2);
+        assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().ui_zoom, 1.2, "saved");
+        assert!(app.state.toast.as_deref().is_some_and(|t| t.starts_with("Zoom 120%")));
+        assert!(before.is_some() && first_para(&ui).is_some(), "the feed was rebuilt");
+        let (scroll, max) = match ui.nodes[list].kind {
+            hyperpane::widgets::Kind::List { scroll, content, .. } => (scroll, content - ui.nodes[list].rect.h),
+            _ => unreachable!(),
+        };
+        assert!((scroll / max - 0.4).abs() < 0.02, "the reader stays 40% down: {scroll} of {max}");
+
+        // The window is too small for 150%: the zoom in force is capped, the choice is kept.
+        ui.size = (1100.0, 700.0);
+        app.set_ui_zoom(&mut ui, 1.5);
+        assert_eq!(app.chosen_zoom, 1.5);
+        assert_eq!(crate::theme::zoom(), 1.0, "1100x700 holds the 1020x640 layout only at 100%");
+        assert!(app.state.toast.as_deref().is_some_and(|t| t.contains("100% fits this window")), "{:?}", app.state.toast);
+        ui.size = (1600.0, 1000.0);
+        app.apply_zoom(&mut ui);
+        assert_eq!(crate::theme::zoom(), 1.5, "a bigger window lets it grow back");
+        crate::theme::set_zoom(1.0);
+        hyperpane::text::set_text_scale(1.0);
     }
 
     #[test]

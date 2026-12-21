@@ -488,7 +488,7 @@ pub(super) fn build_secondary_views(
             let d = cd1.borrow();
             if d.repo_tokens.is_empty() {
                 let run = text::shape(th1.font, TEXT_UI, "No repository token usage recorded yet.");
-                c.draw_text(&run, r.x + 12.0, r.y + 28.0, th1.muted);
+                c.draw_text(&run, r.x + 12.0 * crate::theme::zoom(), r.y + 28.0 * crate::theme::zoom(), th1.muted);
                 return;
             }
             draw_colored_bar_chart(

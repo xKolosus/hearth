@@ -354,6 +354,56 @@ fn route_label_names_provider_then_model_and_falls_back_to_the_provider() {
     assert_eq!(super::subagents::route_label(&s, &runs), "Antigravity · Claude Opus 5.5", "the latest run's model wins");
     let other = [ledger_run("y", "Claude Opus 5.5", now, 9.0)];
     assert_eq!(super::subagents::route_label(&s, &other), "Antigravity", "another session's runs never count");
+    // Claude running Claude names the model once.
+    let mut c = make_session("c", Provider::Anthropic, "hearth", "claude-opus-5-5", "t", "m", SessionStatus::Idle, 5);
+    assert_eq!(super::subagents::route_label(&c, &[]), "Claude Opus 5.5");
+    c.model = "Helium".into();
+    assert_eq!(super::subagents::route_label(&c, &[]), "Claude · Helium", "another family keeps the provider");
+}
+
+/// At 1020 px with the Inspector open the feed is narrow: every Team row, its route, tokens and age cells
+/// included, must end inside the card.
+#[test]
+fn the_team_card_fits_its_columns_at_1020_with_the_inspector_open() {
+    let (mut snap, links) = team_snapshot();
+    for s in snap.all_sessions.iter_mut() {
+        s.tokens.input = 13_100_000;
+        if s.id == "sonnet" {
+            s.model = "claude-opus-5-5".into();
+        }
+    }
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1020.0, 640.0);
+    assert!(state.show_aux_pane, "the Inspector is open");
+    state.team.delegations = links;
+    state.selected_session_id = Some("lead".into());
+    state.selected_sig = 0;
+    state.refresh_inspector(&mut ui, &mut ids);
+    ui.layout();
+    // The first pass measured a feed that had not been laid out yet; the resize path measures it again.
+    state.selected_sig = 0;
+    state.refresh_inspector(&mut ui, &mut ids);
+    ui.layout();
+    let card = node_named(&ui, "Team panel").expect("the Team card");
+    let edge = ui.nodes[card].rect.right() - ui.nodes[card].style.pad[2];
+    let mut rows = 0;
+    for id in 0..ui.nodes.len() {
+        let is_row = ui.name(id).is_some_and(|n| n.starts_with("Team row"));
+        if !is_row || !shown(&ui, id) {
+            continue;
+        }
+        rows += 1;
+        let mut stack = vec![id];
+        while let Some(n) = stack.pop() {
+            let r = ui.nodes[n].rect;
+            assert!(r.right() <= edge + 0.5, "{:?} ends at {} past the card's {edge}", ui.nodes[n].text(), r.right());
+            stack.extend_from_slice(&ui.nodes[n].children);
+        }
+    }
+    assert!(rows >= 3, "the card shows its rows: {rows}");
+    let texts = all_texts(&ui, card);
+    assert!(texts.iter().any(|t| t == "Claude Opus 5.5"), "Claude on Claude names the model once: {texts:?}");
+    assert!(!texts.iter().any(|t| t.starts_with("Claude · Claude")));
 }
 
 #[test]
@@ -373,4 +423,25 @@ fn the_inspector_times_a_turn_by_hearths_run_when_the_transcript_saw_less_of_it(
     s.last_turn_secs = Some(50.0);
     s.active_secs = 80.0;
     assert_eq!(super::inspector::session_times(&s, &[run]), (Some(50.0), 80.0));
+}
+
+#[test]
+fn the_board_times_a_turn_by_the_same_rule_as_the_inspector() {
+    let now = chrono::Utc::now();
+    let mut snap = multi_repo_snapshot();
+    let mut s = make_session("board-t", Provider::Google, "hearth", "Claude Opus 5.5", "Timed", "m", SessionStatus::Idle, 0);
+    s.updated_at = Some(now - chrono::Duration::seconds(3));
+    s.last_turn_secs = Some(2.0);
+    snap.all_sessions.insert(0, s);
+    snap.ledger_runs.push(ledger_run("board-t", "Claude Opus 5.5", now, 45.0));
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1420.0, 860.0);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    let want = format!("{} · ", hearth_core::format_duration(45.0));
+    let texts: Vec<String> = (0..ui.nodes.len())
+        .filter(|&id| ui.nodes[id].visible)
+        .map(|id| ui.nodes[id].text().to_string())
+        .collect();
+    assert!(texts.iter().any(|t| t.starts_with(&want)), "the Board shows Hearth's 45 s run, as the Inspector does");
+    assert!(!texts.iter().any(|t| t.starts_with(&format!("{} · ", hearth_core::format_duration(2.0)))));
 }

@@ -141,6 +141,11 @@ Hearth bundles two Figtree cuts in `crates/hearth-desktop/src/theme.rs`, falling
 - Steps of **10%**, from **80%** to **150%** (`ZOOM_MIN`, `ZOOM_MAX`, `ZOOM_STEP`, `ZOOM_LEVELS`), always on whole percents.
 - One factor scales text, spacing, radii and control heights together: text through Hyperpane's text scale (system text size × zoom), geometry through `zoom::ZoomPass`, which rescales fixed sizes, paddings, gaps, radii and virtual-list rows once per node after every callback. At 100% the pass returns immediately. Hairlines (1px borders) stay 1px.
 - Builders keep writing 100% values. A builder that turns a measured on-screen width into a fixed size divides it back with `theme::unzoom`, and a fixed-height paragraph takes its height from `theme::para_height`.
+- The pass tracks each field on its own: a field the pass wrote keeps its 100% base; a field a builder set since (an in-place restyle, a reused node) is a fresh 100% value. Restyling one field never rescales the others.
+- Hyperpane's context menus size themselves from shaped (already zoomed) text, so the pass leaves them alone and `calm_charcoal_style` zooms their rows, padding and radius instead.
+- A `ui.custom` painter that places things by literal offsets multiplies them by `theme::zoom()` (the charts, the quota gauges, the diff lines); a painter that only fills its rect needs nothing.
+- Zoom above 100% is capped so the window still holds the 1020×640 layout in 100% units (`theme::fit_zoom`): the chosen level is kept and comes back when the window grows; the status line says which level fits. Zooming out is never capped.
+- A zoom change rebuilds the feed (its paragraphs are measured at the zoom) and keeps the reader at the same share of the scroll.
 - The level is saved as `ui_zoom` in `config.json` through `save_config_guarded`, which refuses to write over a broken file; the status line says "Zoom 110%" for about two seconds (and that it was not saved, when the file is broken).
 - The tray popup is a separate Win32 process with its own metrics: it follows the Windows DPI and text size, not the desktop zoom.
 - Not yet scaled: text and offsets drawn directly on chart canvases use the text scale for glyphs but fixed offsets.
