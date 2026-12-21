@@ -1,0 +1,100 @@
+# Setting up Hearth
+
+About ten minutes, on Windows. An agent can do it for you: see [setup-agent.md](setup-agent.md).
+
+## What you need
+
+- [Rust](https://rustup.rs) (stable) and Git.
+- At least one of [Claude Code](https://code.claude.com/docs) (`claude`) or Google Antigravity (`agy`), signed in.
+
+## 1. Build it
+
+Hearth expects its UI library in a folder beside it:
+
+```powershell
+git clone https://github.com/xKolosus/hyperpane
+git clone https://github.com/xKolosus/hearth
+cd hearth
+cargo build --release --workspace
+```
+
+This makes `hearth`, `hearth-desktop`, `hearth-tray` and `hearth-mcp` in `target\release`. Put them together in a folder
+that stays, for example `%LOCALAPPDATA%\Programs\Hearth`, and add it to your `PATH`.
+
+## 2. Check it
+
+```powershell
+hearth doctor
+```
+
+It says which agents it found and what is missing. It costs no tokens and changes nothing. If your projects are not found,
+name the folders they are in:
+
+```powershell
+setx HEARTH_CODE_ROOTS "C:\code"
+```
+
+## 3. Open it
+
+Start `hearth-desktop`. Your sessions are on the left, the conversation is in the middle, and the Inspector on the right
+shows the session's team, tokens and files. Start `hearth-tray` too if you want the build queue and quota one click away.
+
+## 4. Let your agents hear from Hearth (recommended)
+
+A session that is open in another app reads messages from Hearth through a hook. Add these to `~/.claude/settings.json`,
+beside any hooks you already have:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "hearth inbox --hook=context", "timeout": 10 }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "hearth inbox --hook=tool", "timeout": 10 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "hearth inbox --hook=stop", "timeout": 10 }] }]
+  }
+}
+```
+
+For Antigravity, in `~/.gemini/config/hooks.json`:
+
+```json
+{
+  "hearth-inbox": {
+    "PreInvocation": [{ "type": "command", "command": "hearth inbox --hook=agy-pre", "timeout": 5 }],
+    "Stop": [{ "type": "command", "command": "hearth inbox --hook=agy-stop", "timeout": 5 }]
+  }
+}
+```
+
+Open sessions pick the change up when they are started again.
+
+## 5. Give your agents Hearth's tools (optional)
+
+```powershell
+claude mcp add --scope user hearth -- hearth-mcp
+agy mcp add hearth hearth-mcp
+```
+
+They can then see each other, claim files, wait for a build slot and send mail.
+
+## Your first ten minutes
+
+- Pick a session and write to it. If it is open in another app, your message waits for its next turn; **Continue here**
+  ends it there and runs it from Hearth.
+- **Mode** in the composer decides what a run may do. Nobody can answer a permission prompt in the background, so in
+  *Default* what would need one is refused. *Auto* lets the agent's own safety check decide. *Plan* only looks and proposes.
+- Run heavy commands through the queue so two agents never build at once: `hearth run -- cargo test`.
+- `hearth status`, `hearth usage` and `hearth anvil` show the same things in a terminal.
+
+## When something is off
+
+| You see | Try |
+|---|---|
+| No sessions | `hearth doctor`; start one with `claude` or `agy` first |
+| A session listed under the wrong project | set `HEARTH_CODE_ROOTS` to the folders your projects are in |
+| "Rate / quota limit reached" | the plan is used up; the popover in the titlebar says when it is back |
+| Claude's quota shown with a "~" | an estimate from your own use; see `hearth quota --help` for a real reading |
+
+## Removing it
+
+Take the hooks and the MCP entries out again (`claude mcp remove hearth`, `agy mcp remove hearth`), then delete the program
+folder and `~/.hearth`. Your agents' own conversations are not touched.

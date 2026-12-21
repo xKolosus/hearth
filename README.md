@@ -1,71 +1,70 @@
+<p align="center">
+  <img src="docs/brand/hearth-banner.svg" alt="Hearth" width="100%">
+</p>
+
 # Hearth
 
-**One calm, lightweight camp for Anthropic (Claude Code) and Google (Antigravity `agy`).**
+**One calm place for your coding agents.** Hearth shows every Claude Code and Google Antigravity session on your machine in
+one light native window, lets you write to them, and keeps several of them from getting in each other's way.
 
-Hearth is a native Rust dual-provider control deck built with **strict Hexagonal Architecture + Domain-Driven Design**, a **boxed Hyperpane desktop UI** (a few MB of RAM, instant first frame, zero Electron), an **OpenCode-style TUI/CLI**.
+> Early days: Hearth is used daily on one Windows machine by the person who builds it. Expect rough edges, and tell us
+> about them.
 
-- **0 tokens to observe**: reads local Anthropic and Google transcripts strictly read-only, tracks live answering/tool states, turn timings, tokens, quota bars, and Nano Banana renders.
-- **Work together without overlapping**: territory area claims (`hearth claim`) keep parallel sessions from editing the same files; the build lock (`hearth lock`) and Anvil's slot queue (`hearth run -- <cmd>`, `hearth wait`, `hearth anvil`) keep heavy `cargo`/`mvn` jobs from colliding. Agents leave each other notes with `hearth msg` and `hearth inbox` instead of resuming a live session.
-- **Cross-provider handoff**: pass any session's latest output + generated image artifacts straight between Claude and `agy` from one composer.
-- **Cross-platform by design**: `hearth-core` and `hearth-tui` compile cleanly on Windows, macOS, and Linux (`hearth-desktop` uses Hyperpane's Win32 backend today and follows Hyperpane onto macOS/Linux automatically).
+## What it does
 
-## Workspace layout (Hexagonal + DDD)
+- **See everything.** Every session, live: who is working, on what, for how long, with how many tokens. Reading costs no
+  tokens: Hearth reads the files the agents already write.
+- **Write to any of them.** Start and continue sessions from Hearth. A session open in another app gets your message in its
+  inbox, or press **Continue here** to run it from Hearth.
+- **Know what you have left.** Each plan's 5-hour and weekly quota, and a route picker that says which model on which
+  account should do a job now.
+- **Run several agents safely.** One queue for heavy builds and tests (Anvil), claims on parts of a repository, a worktree
+  per task, and mail between agents.
+- **Delegate with limits.** Reviews and fixes handed to Antigravity run boxed: no shell, files only in their own
+  throwaway worktree, checked afterwards. See [what the box does and does not do](docs/agy-boxed-runs.md).
 
-```text
-hearth/
-├── crates/
-│   ├── hearth-core/          # Strict Hexagonal + DDD core (architecture_guard tested)
-│   │   ├── domain/           # Pure entities, value objects, errors, inbound/outbound ports
-│   │   ├── application/      # Use cases (SnapshotService, DispatchService, CoordinationService)
-│   │   └── adapters/         # Outbound OS/FS/CLI adapters (Claude, Agy, FS Ledger)
-│   ├── hearth-desktop/       # Native Hyperpane desktop (theme, state, components, screens/, controller, storyboard)
-│   └── hearth-tui/           # Cross-platform Ratatui TUI + CLI (state, view, app, cli)
-└── docs/
-    └── storyboard/           # Offscreen-rendered UI frames + live workstation capture
-```
+It comes as a desktop app, a tray icon, a terminal UI and CLI (`hearth`), and an MCP server agents can use (`hearth-mcp`).
 
-## Quick start
+## Get started
 
-Using the local Rust toolchain (`D:\tools`):
+- **For people:** [docs/setup.md](docs/setup.md), about ten minutes.
+- **For an agent to do it for you:** give it [docs/setup-agent.md](docs/setup-agent.md). It asks before it changes any settings.
 
-```powershell
-$env:RUSTUP_HOME = 'D:\tools\rustup'
-$env:CARGO_HOME  = 'D:\tools\cargo'
-$env:PATH        = "D:\tools\cargo\bin;$env:PATH"
+## Platforms
 
-cargo test --release --workspace
-cargo build --release --workspace
-```
+| | Windows 10 and 11 | macOS, Linux |
+|---|---|---|
+| `hearth` (CLI and terminal UI), `hearth-mcp` | used daily | meant to build, not tested regularly |
+| `hearth-desktop`, `hearth-tray` | used daily | not yet |
 
-### Desktop app (Hyperpane)
+The desktop app is built on [Hyperpane](https://github.com/xKolosus/hyperpane), a UI library expected in a folder beside
+this one.
 
-```powershell
-# Live workstation view (reads local Claude + agy sessions)
-.\target\release\hearth-desktop.exe
+## Providers
 
-# Populated showcase mode / daylight theme / offscreen storyboard render
-.\target\release\hearth-desktop.exe --demo
-.\target\release\hearth-desktop.exe --light
-.\target\release\hearth-desktop.exe --screenshot docs\storyboard --live
-```
+| | Sees sessions | Sends | Quota |
+|---|---|---|---|
+| Claude Code | yes | yes | from its status line, or reported by a session |
+| Antigravity (`agy`) | yes | yes | yes |
+| OpenCode | yes | yes | no |
+| OpenRouter, Mistral, Groq, Google AI Studio | those started in Hearth | yes, with your API key | no |
 
-### TUI & CLI (`hearth`)
+## Privacy
 
-```powershell
-.\target\release\hearth.exe                         # Interactive TUI (WezTerm)
-.\target\release\hearth.exe status --quota          # Live dual-provider overview + Google quota
-.\target\release\hearth.exe usage                   # Quota + per-repo token/time breakdown
-.\target\release\hearth.exe gallery --repo parrots  # Nano Banana / generated image gallery
-.\target\release\hearth.exe claim parrots assets/lookdev --provider google -m "Lookdev pass"
-.\target\release\hearth.exe lock acquire hyperpane-engine --provider anthropic "cargo test"
-.\target\release\hearth.exe handoff --from <id> --to anthropic "Review these renders"
-```
+Everything stays on your machine. Hearth has no account, no server and no telemetry. It reads your agents' transcripts,
+keeps its own data in `~/.hearth`, and talks to the network only through the agents' own programs and the API providers
+you set up. It never reads or copies their sign-in tokens.
 
 ## Docs
 
-- [docs/design-system.md](docs/design-system.md) — The desktop app's design system
-- [docs/remote-mobile.md](docs/remote-mobile.md) — Remote access and mobile: what is planned
+- [How it works](docs/how-it-works.md), with diagrams
+- [Boxed Antigravity runs](docs/agy-boxed-runs.md)
+- [Design system](docs/design-system.md)
+- [Remote access and mobile](docs/remote-mobile.md): what is planned
 
 ## Licence
 
-Dual-licensed under Apache-2.0 or MIT.
+MIT or Apache-2.0, whichever you prefer.
+
+Hearth is an independent project. It is not affiliated with Anthropic, Google or any other provider; their names and marks
+belong to them.
