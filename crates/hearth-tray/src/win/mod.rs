@@ -12,20 +12,25 @@ mod tray_icons;
 
 use crate::feed::Feed;
 use crate::follow;
-use crate::menu_model::MenuAction;
+use crate::menu_model::{self, MenuAction};
 use crate::notices::{self, Balloon, NoticeTracker};
 use crate::trace;
 use crate::tray_state::IconState;
 use crate::view::TrayView;
+use hearth_core::desktop_window::{self, DesktopWindow};
 use hearth_core::serve::Client;
 use hearth_core::HearthPaths;
 use hearth_popup::HearthPopup;
 use launcher::{Launcher, Opened};
 use std::sync::mpsc;
+use std::time::Duration;
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tray_icons::TrayIcons;
 
-/// Runs the tray until "Quit tray".
+/// How long Hearth's window gets to close when quitting.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// Runs the tray until "Quit Hearth".
 pub fn run(paths: HearthPaths) -> Result<(), String> {
     ffi::set_dpi_aware();
     let icons = TrayIcons::new(ffi::small_icon_size())?;
@@ -69,6 +74,7 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
         ui_thread,
         serve_tx,
         starting_serve: false,
+        asking_to_quit: false,
     };
     while ffi::pump() {
         for action in popup_rx.try_iter() {
@@ -116,6 +122,8 @@ struct App {
     serve_tx: mpsc::Sender<Result<(), String>>,
     /// A start is under way, so a second click does not start another.
     starting_serve: bool,
+    /// The popup asks whether to quit; news waits so it does not replace the question.
+    asking_to_quit: bool,
 }
 
 impl App {
@@ -132,7 +140,9 @@ impl App {
         if view.tooltip != self.tooltip && self.tray.set_tooltip(Some(view.tooltip.as_str())).is_ok() {
             self.tooltip = view.tooltip;
         }
-        self.popup.set_entries(&view.menu);
+        if !self.asking_to_quit {
+            self.popup.set_entries(&view.menu);
+        }
         if let Some(b) = notices::balloon(&told) {
             self.notify(&b);
         }
@@ -141,7 +151,20 @@ impl App {
     fn on_action(&mut self, action: MenuAction) -> Flow {
         trace::log(|| format!("click: popup {action:?}"));
         match action {
-            MenuAction::Quit => Flow::Quit,
+            MenuAction::Quit => match DesktopWindow::find().map_or(0, |w| w.runs) {
+                0 => self.quit(),
+                runs => {
+                    self.asking_to_quit = true;
+                    self.popup.set_entries(&menu_model::quit_menu(runs));
+                    self.popup.show_again();
+                    Flow::Continue
+                }
+            },
+            MenuAction::QuitAnyway => self.quit(),
+            MenuAction::KeepOpen => {
+                self.show_menu();
+                Flow::Continue
+            }
             MenuAction::OpenHearth => {
                 self.open(None);
                 Flow::Continue
@@ -176,11 +199,27 @@ impl App {
                 self.notify(&Balloon { title: "Start with Windows was not changed".into(), body: why });
             }
         }
+        self.show_menu();
+    }
+
+    /// Puts the usual menu in the popup.
+    fn show_menu(&mut self) {
+        self.asking_to_quit = false;
         let view = match &self.feed {
             Some(feed) => TrayView::of_with_startup(feed, self.startup_enabled),
             None => TrayView::starting(self.startup_enabled),
         };
         self.popup.set_entries(&view.menu);
+    }
+
+    /// Closes Hearth's window, then the tray. `hearth serve` stays: agents and builds in other apps use its queue.
+    fn quit(&mut self) -> Flow {
+        if desktop_window::close_all(CLOSE_WAIT) {
+            return Flow::Quit;
+        }
+        self.show_menu();
+        self.notify(&Balloon { title: "Hearth is still open".into(), body: "Its window did not close.".into() });
+        Flow::Continue
     }
 
     /// Starts serve on its own thread: connecting waits for serve to answer, and the popup must not freeze meanwhile.
@@ -217,6 +256,10 @@ impl App {
                 position,
                 ..
             } => {
+                // A question left unanswered is dropped: the icon always opens the usual menu.
+                if self.asking_to_quit {
+                    self.show_menu();
+                }
                 self.popup.toggle_at(position.x as i32, position.y as i32);
             }
             _ => {}

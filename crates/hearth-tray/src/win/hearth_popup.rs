@@ -2,6 +2,7 @@
 //! Pure Win32 FFI (`user32`, `gdi32`, `dwmapi`, `kernel32`) with double-buffered GDI painting, Win11 rounded
 //! corners, DPI scaling, hover/keyboard navigation, and strict GDI handle cleanup.
 
+use crate::icon_art;
 use crate::menu_model::{MenuAction, MenuEntry};
 use crate::popup_layout::{
     self, dot_rgb, palette, quota_bar_rgb, scale_px, PopupLayout, RowKind, WorkRect,
@@ -192,6 +193,17 @@ const DT_END_ELLIPSIS: u32 = 0x0000_8000;
 /// Suppresses immediate reopen when clicking the tray icon first fires `WM_ACTIVATE(WA_INACTIVE)`.
 const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(160);
 
+/// `BITMAPINFOHEADER`; `rest` (compression, sizes, colours) stays zero for plain 32-bit pixels.
+#[repr(C)]
+struct BitmapInfoHeader {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bits: u16,
+    rest: [u32; 6],
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn RegisterClassExW(wc: *const WndClassExW) -> u16;
@@ -255,6 +267,20 @@ extern "system" {
         x1: i32,
         y1: i32,
         rop: u32,
+    ) -> i32;
+    fn SetDIBitsToDevice(
+        hdc: Hdc,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        src_x: i32,
+        src_y: i32,
+        first_row: u32,
+        rows: u32,
+        bits: *const c_void,
+        info: *const BitmapInfoHeader,
+        usage: u32,
     ) -> i32;
     fn CreateSolidBrush(color: u32) -> Hbrush;
     fn CreatePen(style: i32, width: i32, color: u32) -> Hpen;
@@ -528,6 +554,14 @@ impl HearthPopup {
         if is_visible {
             hide_window(self.hwnd, &self.state, false);
         } else if !just_deactivated {
+            self.show_at(x, y);
+        }
+    }
+
+    /// Shows the popup again where it was last opened.
+    pub fn show_again(&mut self) {
+        let anchor = self.state.inner.borrow().anchor;
+        if let Some((x, y)) = anchor {
             self.show_at(x, y);
         }
     }
@@ -982,6 +1016,17 @@ unsafe fn paint_into_dc(hdc_target: Hdc, w: i32, h: i32, state: &PopupState) {
     }
 }
 
+/// Draws the emblem about `wanted` pixels wide, centred in a strip `strip_h` high; returns its width.
+fn draw_emblem(hdc: Hdc, x: i32, strip_h: i32, wanted: i32, bg: u32) -> i32 {
+    let (size, px) = icon_art::emblem_over(wanted.max(0) as u32, bg);
+    let n = size as i32;
+    // A negative height: rows run from the top.
+    let info = BitmapInfoHeader { size: 40, width: n, height: -n, planes: 1, bits: 32, rest: [0; 6] };
+    // SAFETY: `px` holds `size` x `size` 32-bit pixels, as `info` says.
+    unsafe { SetDIBitsToDevice(hdc, x, (strip_h - n) / 2, size, size, 0, 0, 0, size, px.as_ptr().cast(), &info, 0) };
+    n
+}
+
 fn draw_popup(hdc: Hdc, w: i32, h: i32, layout: &PopupLayout, fonts: &Fonts, hovered: Option<usize>) {
     let dpi = layout.dpi;
     let margin_x = scale_px(ROW_MARGIN_X_LOGICAL, dpi);
@@ -995,29 +1040,9 @@ fn draw_popup(hdc: Hdc, w: i32, h: i32, layout: &PopupLayout, fonts: &Fonts, hov
     fill_rect(hdc, Rect { left: 0, top: 0, right: w, bottom: hdr_h }, palette::BG_HEADER);
     draw_line(hdc, 0, hdr_h - 1, w, hdr_h - 1, palette::SEPARATOR);
 
-    // Hearth [H] accent badge.
-    let badge_s = scale_px(18, dpi);
+    // Hearth's emblem, as on the taskbar and in the window.
     let badge_x = scale_px(12, dpi);
-    let badge_y = (hdr_h - badge_s) / 2;
-    let badge_r = scale_px(4, dpi);
-    draw_round_rect(
-        hdc,
-        badge_x,
-        badge_y,
-        badge_x + badge_s,
-        badge_y + badge_s,
-        badge_r,
-        palette::BADGE_BG,
-        Some(palette::ACCENT_EMBER),
-    );
-    draw_text(
-        hdc,
-        "H",
-        Rect { left: badge_x, top: badge_y, right: badge_x + badge_s, bottom: badge_y + badge_s },
-        fonts.badge,
-        palette::ACCENT_EMBER,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-    );
+    let badge_s = draw_emblem(hdc, badge_x, hdr_h, scale_px(20, dpi), palette::BG_HEADER);
 
     // Right-aligned compact status badge (dot + text).
     let status_pad_r = scale_px(12, dpi);
@@ -1116,7 +1141,7 @@ fn draw_popup(hdc: Hdc, w: i32, h: i32, layout: &PopupLayout, fonts: &Fonts, hov
                 );
             }
             RowKind::Item => {
-                let is_quit = matches!(row.action, Some(MenuAction::Quit));
+                let is_quit = matches!(row.action, Some(MenuAction::Quit | MenuAction::QuitAnyway));
                 let is_hovered = hovered == Some(idx);
                 if is_hovered {
                     let fill = if is_quit { palette::DANGER_HOVER } else { palette::HOVER_ROW };

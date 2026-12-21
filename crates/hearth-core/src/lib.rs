@@ -25,6 +25,7 @@ pub mod config;
 pub mod db;
 pub mod delegation;
 pub mod desktop_request;
+pub mod desktop_window;
 pub mod engine;
 pub mod gallery;
 pub mod gateway;

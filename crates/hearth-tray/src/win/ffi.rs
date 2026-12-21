@@ -2,7 +2,7 @@
 //! the message loop, waking it from the follow thread, DPI and icon size, and bringing a window forward.
 
 use std::ffi::c_void;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 
 pub type Hwnd = *mut c_void;
 
@@ -22,10 +22,8 @@ struct Msg {
 /// The message `wake` posts: it carries nothing, it only makes the loop look at its channels.
 const WM_APP: u32 = 0x8000;
 const WM_QUIT: u32 = 0x0012;
-const WM_TIMER: u32 = 0x0113;
 const PM_REMOVE: u32 = 0x0001;
 const SM_CXSMICON: i32 = 49;
-const SW_RESTORE: i32 = 9;
 const MB_OK_ICONERROR: u32 = 0x0000_0010;
 
 #[link(name = "user32")]
@@ -35,14 +33,8 @@ extern "system" {
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
     fn PostThreadMessageW(thread: u32, msg: u32, wparam: usize, lparam: isize) -> i32;
-    fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
     fn SetProcessDPIAware() -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
-    fn FindWindowExW(parent: Hwnd, after: Hwnd, class: *const u16, title: *const u16) -> Hwnd;
-    fn GetPropW(hwnd: Hwnd, name: *const u16) -> *mut c_void;
-    fn IsIconic(hwnd: Hwnd) -> i32;
-    fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
-    fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
 }
 
@@ -119,41 +111,6 @@ pub fn small_icon_size() -> u32 {
     } else {
         16
     }
-}
-
-/// The top-level window that carries the property `mark`, if there is one: the front one of several.
-pub fn find_marked_window(mark: &str) -> Option<Hwnd> {
-    let mark = wide(mark);
-    let mut hwnd = null_mut();
-    loop {
-        // SAFETY: NUL-terminated names; a handle that went stale ends the walk.
-        hwnd = unsafe { FindWindowExW(null_mut(), hwnd, null(), null()) };
-        if hwnd.is_null() {
-            return None;
-        }
-        if !unsafe { GetPropW(hwnd, mark.as_ptr()) }.is_null() {
-            return Some(hwnd);
-        }
-    }
-}
-
-/// Brings `hwnd` forward, restoring it if minimized.
-pub fn focus_window(hwnd: Hwnd) {
-    // SAFETY: a stale handle makes these calls fail quietly.
-    unsafe {
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
-        }
-        // The tray's menu click gives this process the right to hand the foreground on.
-        SetForegroundWindow(hwnd);
-    }
-}
-
-/// Posts `hwnd` a `WM_TIMER` with timer id `id` and no callback, so its window procedure handles it as one of its
-/// own timers. False if it could not be posted.
-pub fn post_timer(hwnd: Hwnd, id: usize) -> bool {
-    // SAFETY: posting a plain message; a stale handle only fails.
-    unsafe { PostMessageW(hwnd, WM_TIMER, id, 0) != 0 }
 }
 
 pub fn error_box(caption: &str, text: &str) {

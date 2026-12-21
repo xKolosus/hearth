@@ -30,6 +30,22 @@ pub fn emblem(wanted: u32) -> (u32, &'static [u8]) {
     EMBLEMS.iter().find(|(size, _)| *size >= wanted).copied().unwrap_or(EMBLEMS[EMBLEMS.len() - 1])
 }
 
+/// The emblem nearest `wanted` pixels, over the opaque colour `bg` (`0xRRGGBB`): rows of blue, green, red, 0 from the
+/// top, as GDI draws them one to one.
+pub fn emblem_over(wanted: u32, bg: u32) -> (u32, Vec<u8>) {
+    let (size, rgba) = EMBLEMS.iter().min_by_key(|(size, _)| size.abs_diff(wanted)).copied().unwrap_or(EMBLEMS[0]);
+    let under = [bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF];
+    let mut out = Vec::with_capacity(rgba.len());
+    for px in rgba.chunks_exact(4) {
+        let a = u32::from(px[3]);
+        for (over, under) in [px[2], px[1], px[0]].into_iter().zip(under) {
+            out.push(((u32::from(over) * a + under * (255 - a) + 127) / 255) as u8);
+        }
+        out.push(0);
+    }
+    (size, out)
+}
+
 fn badge_color(state: IconState) -> Option<[u8; 3]> {
     match state {
         IconState::Normal => None,
@@ -142,6 +158,16 @@ mod tests {
     fn pixel(px: &[u8], size: u32, x: usize, y: usize) -> [u8; 4] {
         let i = (y * size as usize + x) * 4;
         [px[i], px[i + 1], px[i + 2], px[i + 3]]
+    }
+
+    #[test]
+    fn the_popups_emblem_sits_on_the_headers_colour() {
+        let (size, px) = emblem_over(20, 0x10_1114);
+        assert_eq!((size, px.len()), (20, 20 * 20 * 4));
+        assert_eq!(px[..4], [0x14, 0x11, 0x10, 0], "a clear corner shows the header");
+        let ember = px.chunks_exact(4).any(|p| p[2] > 0xC0 && p[0] < 0x60);
+        assert!(ember, "the orange bar is there, red and blue not swapped");
+        assert_eq!([25, 30, 60].map(|n| emblem_over(n, 0).0), [24, 32, 48], "the nearest size, never stretched");
     }
 
     #[test]

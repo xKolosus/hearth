@@ -16,8 +16,6 @@ pub mod palette {
     pub const TEXT_PRIMARY: u32 = 0xE6_E7EC;
     pub const TEXT_SECONDARY: u32 = 0xB4_B8C5;
     pub const TEXT_HEADING: u32 = 0x78_7E8F;
-    pub const ACCENT_EMBER: u32 = 0xE2_7D3E;
-    pub const BADGE_BG: u32 = 0x28_1D17;
     pub const DOT_GREEN: u32 = 0x4C_C88E;
     pub const DOT_EMBER: u32 = 0xE5_B45B;
     pub const DOT_STEEL: u32 = 0x78_7E8F;
@@ -679,7 +677,7 @@ mod tests {
                 dot: None,
             },
             MenuEntry::Item {
-                label: "Quit tray".into(),
+                label: "Quit Hearth".into(),
                 action: MenuAction::Quit,
                 dot: None,
             },
@@ -793,7 +791,7 @@ mod tests {
             dot: None,
         });
         entries.push(MenuEntry::Item {
-            label: "Quit tray".into(),
+            label: "Quit Hearth".into(),
             action: MenuAction::Quit,
             dot: None,
         });
@@ -808,7 +806,7 @@ mod tests {
         assert!(texts.contains(&"Open Hearth"));
         assert!(texts.contains(&"New Session..."));
         assert!(texts.contains(&"Start with Windows"));
-        assert!(texts.contains(&"Quit tray"));
+        assert!(texts.contains(&"Quit Hearth"));
         assert!(texts.contains(&"AGY quota: 5h 95% (now) · Wk 29%"));
         assert!(texts.contains(&"Anvil: 2 running"));
 
@@ -881,7 +879,7 @@ mod tests {
             MenuEntry::Note("Anvil: idle".into()),
             MenuEntry::Separator,
             MenuEntry::Item { label: "Open Hearth".into(), action: MenuAction::OpenHearth, dot: None },
-            MenuEntry::Item { label: "Quit tray".into(), action: MenuAction::Quit, dot: None },
+            MenuEntry::Item { label: "Quit Hearth".into(), action: MenuAction::Quit, dot: None },
         ];
         // Full height: 34 + 24 + 60 + 24 + 90 + 9 + 22 + 9 + 60 + 8 = 340.
         // Force trimming inside Idle while preserving both Needs you rows and both actions.
@@ -900,7 +898,7 @@ mod tests {
             .sum();
         assert_eq!(visible_sessions + more_total, 9);
         assert!(layout.rows.iter().any(|r| r.text == "Open Hearth"));
-        assert!(layout.rows.iter().any(|r| r.text == "Quit tray"));
+        assert!(layout.rows.iter().any(|r| r.text == "Quit Hearth"));
     }
 
     #[test]

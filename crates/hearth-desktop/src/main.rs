@@ -50,6 +50,7 @@ use crate::ui::{
     ACTION_VIEW_GALLERY, ACTION_VIEW_SETTINGS,
 };
 use hearth_core::desktop_request::{self, DesktopRequest};
+use hearth_core::desktop_window;
 use hearth_core::keymap;
 use hearth_core::{
     launch_provider_login, HearthConfig, HearthDb, HearthPaths, Ledger, Provider,
@@ -59,6 +60,15 @@ use hyperpane::widgets::{Key, Mods, Ui, UiEvent};
 use std::sync::mpsc;
 
 impl HearthApp {
+    /// Marks the window as Hearth's, with how many agents answer in it (they end with it).
+    fn mark_window(&mut self, ctx: &Ctx) {
+        let runs = self.state.runs.len();
+        if self.marked_runs != Some(runs) {
+            desktop_window::set_mark(ctx.hwnd(), runs);
+            self.marked_runs = Some(runs);
+        }
+    }
+
     /// Carries out what the tray asked for (`hearth_core::desktop_request`): a session to show, or the composer.
     fn take_desktop_request(&mut self, ui: &mut Ui) {
         let state_dir = &self.base_paths.hearth_state_dir;
@@ -211,7 +221,6 @@ impl HearthApp {
     fn on_presented(&mut self, ui: &mut Ui, _frame: &FrameStats, ctx: &Ctx) {
         if !self.timers_started {
             self.timers_started = true;
-            crate::platform_os::mark_desktop_window(ctx.hwnd());
             ctx.set_timer(TIMER_TICK, TICK_MS);
             // A tray click that came while this window was still starting.
             self.take_desktop_request(ui);
@@ -231,6 +240,7 @@ impl HearthApp {
         // After every frame, so the picker follows the selection whichever way it changed.
         let rebuilt = self.sync_run_picker(ui);
         self.fit_run_picker(ui, rebuilt);
+        self.mark_window(ctx);
         let title = self.state.window_title();
         if title != self.window_title {
             crate::platform_os::set_window_title(ctx.hwnd(), &title);
@@ -263,6 +273,7 @@ impl HearthApp {
             return;
         }
         self.drain_background(ui);
+        self.mark_window(ctx);
         self.diff_panel.poll(ui);
         self.expire_zoom_toast(ui);
         // Idle-friendly PR checks: poll whenever a batch is busy, otherwise tick once every 15 s.
@@ -870,6 +881,17 @@ fn main() {
         return;
     }
     spawn_hearth_tray_silently();
+
+    let session = args.iter().position(|a| a == "--session").and_then(|i| args.get(i + 1)).filter(|s| !s.is_empty());
+    let request = match session {
+        Some(sid) => Some(DesktopRequest::OpenSession(sid.clone())),
+        None => args.iter().any(|a| a == "--compose").then_some(DesktopRequest::Compose),
+    };
+    // One window: a second start brings the open one forward. The lock lasts as long as this process.
+    let _one_window = match desktop_window::start(&base_paths.hearth_state_dir, request.as_ref()) {
+        desktop_window::Start::Open(lock) => lock,
+        desktop_window::Start::HandedOver => return,
+    };
 
     // Instant cold startup (< 20 ms, P1): open hearth.db ONCE and read the last indexed snapshot
     // + persisted queue straight out of SQLite WAL without spawning a redundant full disk scan.

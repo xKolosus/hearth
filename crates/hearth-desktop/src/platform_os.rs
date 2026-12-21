@@ -340,18 +340,6 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Marks Hearth's window for the tray, which finds it by this and not by its title (that says what is open).
-#[cfg(windows)]
-pub(crate) fn mark_desktop_window(hwnd: *mut core::ffi::c_void) {
-    #[link(name = "user32")]
-    extern "system" {
-        fn SetPropW(hwnd: *mut core::ffi::c_void, name: *const u16, data: *mut core::ffi::c_void) -> i32;
-    }
-    let name = wide(hearth_core::desktop_request::WINDOW_MARK);
-    // SAFETY: this process's own window and a NUL-terminated name; the value is a plain number.
-    unsafe { SetPropW(hwnd, name.as_ptr(), 1 as *mut core::ffi::c_void) };
-}
-
 #[cfg(windows)]
 pub(crate) fn set_window_title(hwnd: *mut core::ffi::c_void, title: &str) {
     #[link(name = "user32")]

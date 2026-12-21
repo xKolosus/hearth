@@ -37,7 +37,9 @@ setx HEARTH_CODE_ROOTS "C:\code"
 ## 3. Open it
 
 Start `hearth-desktop`. Your sessions are on the left, the conversation is in the middle, and the Inspector on the right
-shows the session's team, tokens and files. Start `hearth-tray` too if you want the build queue and quota one click away.
+shows the session's team, tokens and files. The tray icon starts with it and keeps the build queue and quota one click
+away. Close the window and the icon stays; **Quit Hearth** in its menu (right-click) closes both. The build queue keeps
+going either way.
 
 ## 4. Let your agents hear from Hearth (recommended)
 

@@ -2,9 +2,9 @@
 //! posted `WM_TIMER`, see `hearth_core::desktop_request`) and brought forward; otherwise `hearth-desktop.exe` beside
 //! the tray is started with arguments saying it.
 
-use super::ffi;
 use chrono::Utc;
-use hearth_core::desktop_request::{self, DesktopRequest, TIMER_ID};
+use hearth_core::desktop_request::{self, DesktopRequest};
+use hearth_core::desktop_window::DesktopWindow;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -50,14 +50,8 @@ impl Launcher {
     /// A running window gets `request` and comes forward; one starting takes `request` on its first frame; else a
     /// new one starts with `args`.
     fn open_with(&mut self, request: Option<DesktopRequest>, args: &[&str]) -> Result<Opened, String> {
-        if let Some(hwnd) = ffi::find_marked_window(desktop_request::WINDOW_MARK) {
-            if let Some(req) = &request {
-                desktop_request::write(&self.state_dir, req, Utc::now())?;
-                if !ffi::post_timer(hwnd, TIMER_ID) {
-                    return Err("could not reach Hearth's window".into());
-                }
-            }
-            ffi::focus_window(hwnd);
+        if let Some(window) = DesktopWindow::find() {
+            window.show(&self.state_dir, request.as_ref())?;
             return Ok(Opened::Focused);
         }
         if self.started_at.is_some_and(|t| t.elapsed() < START_GUARD) {

@@ -318,6 +318,10 @@ impl Runs {
         self.live.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.live.len()
+    }
+
     /// Takes in every event the runs sent since the last call. Ended runs leave the registry and are returned;
     /// a run whose thread went away without its last word ends as failed, so it never shows as running for ever.
     pub fn drain(&mut self) -> Drained {

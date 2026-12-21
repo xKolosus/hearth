@@ -27,7 +27,11 @@ pub enum MenuAction {
     StartServe,
     /// Turn starting the tray at Windows sign-in on or off.
     ToggleStartup,
+    /// Close Hearth's window and the tray. Anvil's queue keeps going (`hearth serve` is left alone).
     Quit,
+    /// The two answers to `quit_menu`.
+    QuitAnyway,
+    KeepOpen,
 }
 
 /// The status dot drawn beside a session row (`icon_art::dot`).
@@ -140,12 +144,28 @@ pub fn offline_menu(why: &str, startup_enabled: bool) -> Vec<MenuEntry> {
     out
 }
 
+/// Asked in the popup before a quit that would cut off agents answering in Hearth's window.
+pub fn quit_menu(runs: usize) -> Vec<MenuEntry> {
+    let (who, stop) = match runs {
+        1 => ("1 agent is still answering".to_string(), "Quit and stop it"),
+        n => (format!("{n} agents are still answering"), "Quit and stop them"),
+    };
+    vec![
+        MenuEntry::heading("Quit Hearth?"),
+        MenuEntry::note(&who),
+        MenuEntry::note("Jobs in the queue keep going"),
+        MenuEntry::Separator,
+        MenuEntry::item("Keep Hearth open", MenuAction::KeepOpen),
+        MenuEntry::item(stop, MenuAction::QuitAnyway),
+    ]
+}
+
 fn push_actions(out: &mut Vec<MenuEntry>, startup_enabled: bool) {
     out.push(MenuEntry::item("Open Hearth", MenuAction::OpenHearth));
     out.push(MenuEntry::item("New Session...", MenuAction::NewSession));
     let startup = if startup_enabled { "Start with Windows (On)" } else { "Start with Windows" };
     out.push(MenuEntry::item(startup, MenuAction::ToggleStartup));
-    out.push(MenuEntry::item("Quit tray", MenuAction::Quit));
+    out.push(MenuEntry::item("Quit Hearth", MenuAction::Quit));
 }
 
 fn newest_first(obs: &Observation, keep: impl Fn(&SessionView) -> bool) -> Vec<&SessionView> {
@@ -237,7 +257,7 @@ mod tests {
                 "Open Hearth",
                 "New Session...",
                 "Start with Windows",
-                "Quit tray",
+                "Quit Hearth",
             ]
         );
         assert_eq!(menu[1].action(), Some(&MenuAction::OpenSession("n".into())));
@@ -251,6 +271,22 @@ mod tests {
     }
 
     #[test]
+    fn quitting_asks_first_when_it_would_cut_an_agent_off() {
+        let one = quit_menu(1);
+        assert_eq!(labels(&one), vec![
+            "Quit Hearth?",
+            "1 agent is still answering",
+            "Jobs in the queue keep going",
+            "---",
+            "Keep Hearth open",
+            "Quit and stop it",
+        ]);
+        assert_eq!(one[4].action(), Some(&MenuAction::KeepOpen));
+        assert_eq!(one[5].action(), Some(&MenuAction::QuitAnyway));
+        assert_eq!(labels(&quit_menu(3))[1], "3 agents are still answering");
+    }
+
+    #[test]
     fn a_quiet_machine_says_so() {
         let menu = live_menu(&obs(vec![view("i", Activity::Idle)]), false);
         assert_eq!(labels(&menu)[0], "No session is open");
@@ -261,7 +297,7 @@ mod tests {
             "Open Hearth",
             "New Session...",
             "Start with Windows",
-            "Quit tray",
+            "Quit Hearth",
         ]);
     }
 
