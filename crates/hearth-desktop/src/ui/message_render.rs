@@ -13,6 +13,8 @@ pub(super) struct FeedItem<'a> {
     pub text: &'a str,
     pub timestamp: Option<DateTime<Utc>>,
     pub tool_name: Option<&'a str>,
+    /// Said beside "You": how a message sent from Hearth reached its session.
+    pub note: Option<&'a str>,
 }
 
 /// Formats a compact human summary for a contiguous run of tool-call messages
@@ -337,6 +339,11 @@ fn render_single_message(
             ui.text(
                 mhead,
                 Label::new("You", f.sans_semi, TEXT_UI, p.ink),
+                Style::new(),
+            );
+            ui.text(
+                mhead,
+                Label::new(item.note.unwrap_or_default(), f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
             let b_copy = ui.button(
@@ -482,28 +489,28 @@ fn render_rich_blocks(
     let mut count = 0usize;
     for blk in blocks {
         match blk {
-            ContentBlock::Heading(h) => {
-                let hh = 24.0f32;
-                ui.text(
-                    parent,
-                    Label::new(h, f.sans_semi, TEXT_TITLE, p.ink).ellipsis(Ellipsis::End),
-                    Style::new()
-                        .w(Len::Fill(1.0))
-                        .h(Len::Px(hh))
-                        .pad(0.0, 4.0, 0.0, 0.0),
-                );
-                total_h += hh;
+            ContentBlock::Heading(level, t) => {
+                total_h += rich_text::heading(ui, parent, *level, t, p, f, para_w);
                 count += 1;
             }
             ContentBlock::Paragraph(t) => {
-                let para = Paragraph::new(t, f.sans, TEXT_PROSE, body_ink).leading(leading(f.sans, LINE_PROSE));
-                let ph = (para_height(&para, para_w).ceil() + 4.0).max(20.0);
-                ui.paragraph(
-                    parent,
-                    para,
-                    Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)),
-                );
-                total_h += ph;
+                total_h += rich_text::paragraph(ui, parent, t, p, f, body_ink, para_w);
+                count += 1;
+            }
+            ContentBlock::List(items) => {
+                total_h += rich_text::list(ui, parent, items, p, f, body_ink, para_w);
+                count += 1;
+            }
+            ContentBlock::Table { align, rows } => {
+                total_h += rich_text::table(ui, parent, align, rows, p, f, para_w);
+                count += 1;
+            }
+            ContentBlock::Quote(t) => {
+                total_h += rich_text::quote(ui, parent, t, p, f, para_w);
+                count += 1;
+            }
+            ContentBlock::Rule => {
+                total_h += rich_text::rule(ui, parent, p);
                 count += 1;
             }
             ContentBlock::Code { lang, code } => {
@@ -685,9 +692,9 @@ mod tests {
     #[test]
     fn tool_group_summary_collapses_duplicate_and_distinct_tools() {
         let items = vec![
-            FeedItem { role: "tool", text: "Tool: read_file", timestamp: None, tool_name: Some("read_file") },
-            FeedItem { role: "tool", text: "cargo test", timestamp: None, tool_name: Some("run_command") },
-            FeedItem { role: "tool", text: "cargo build", timestamp: None, tool_name: Some("run_command") },
+            FeedItem { role: "tool", text: "Tool: read_file", timestamp: None, tool_name: Some("read_file"), note: None },
+            FeedItem { role: "tool", text: "cargo test", timestamp: None, tool_name: Some("run_command"), note: None },
+            FeedItem { role: "tool", text: "cargo build", timestamp: None, tool_name: Some("run_command"), note: None },
         ];
         assert_eq!(
             summarize_tool_group(&items),
@@ -701,7 +708,7 @@ mod tests {
             role: "tool",
             text: "Tool: run_command",
             timestamp: None,
-            tool_name: Some("run_command"),
+            tool_name: Some("run_command"), note: None,
         }];
         assert_eq!(summarize_tool_group(&items), "run_command");
     }
@@ -711,7 +718,7 @@ mod tests {
         let names = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
         let items: Vec<FeedItem<'_>> = names
             .iter()
-            .map(|n| FeedItem { role: "tool", text: n, timestamp: None, tool_name: Some(n) })
+            .map(|n| FeedItem { role: "tool", text: n, timestamp: None, tool_name: Some(n), note: None })
             .collect();
         assert_eq!(
             summarize_tool_group(&items),
@@ -722,12 +729,12 @@ mod tests {
     #[test]
     fn tool_group_recent_details_strips_name_prefix_and_keeps_latest_four() {
         let items = vec![
-            FeedItem { role: "tool", text: "read_file · a.rs", timestamp: None, tool_name: Some("read_file") },
-            FeedItem { role: "tool", text: "Tool: grep", timestamp: None, tool_name: Some("grep") },
-            FeedItem { role: "tool", text: "read_file · b.rs", timestamp: None, tool_name: Some("read_file") },
-            FeedItem { role: "tool", text: "edit_file · c.rs", timestamp: None, tool_name: Some("edit_file") },
-            FeedItem { role: "tool", text: "run_command · Check git status", timestamp: None, tool_name: Some("run_command") },
-            FeedItem { role: "tool", text: "read_file · charts.rs", timestamp: None, tool_name: Some("read_file") },
+            FeedItem { role: "tool", text: "read_file · a.rs", timestamp: None, tool_name: Some("read_file"), note: None },
+            FeedItem { role: "tool", text: "Tool: grep", timestamp: None, tool_name: Some("grep"), note: None },
+            FeedItem { role: "tool", text: "read_file · b.rs", timestamp: None, tool_name: Some("read_file"), note: None },
+            FeedItem { role: "tool", text: "edit_file · c.rs", timestamp: None, tool_name: Some("edit_file"), note: None },
+            FeedItem { role: "tool", text: "run_command · Check git status", timestamp: None, tool_name: Some("run_command"), note: None },
+            FeedItem { role: "tool", text: "read_file · charts.rs", timestamp: None, tool_name: Some("read_file"), note: None },
         ];
         assert_eq!(
             tool_group_recent_details(&items, 4),

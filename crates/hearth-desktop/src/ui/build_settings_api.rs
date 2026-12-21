@@ -66,7 +66,7 @@ pub(super) fn build_api_section(
     let set_keys_dir = ui.field(
         keys_col,
         Field::new("", f.tab, TEXT_UI, p.ink)
-            .placeholder(r"D:\tools\keys (auto-detected)", p.muted),
+            .placeholder("a folder with your .env key files", p.muted),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(crate::theme::CONTROL_H))

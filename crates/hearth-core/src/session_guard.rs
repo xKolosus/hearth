@@ -63,6 +63,9 @@ pub enum Holder {
     Unchecked(String),
 }
 
+/// What becomes of a prompt for a session open in another app.
+pub const WAITS: &str = "your message waits in its inbox, and it reads it at its next turn";
+
 /// A session someone else holds open, or one that could not be checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Busy {
@@ -74,7 +77,7 @@ pub struct Busy {
 impl Busy {
     /// "<name> is open in another process (pid N)", then what became of the message.
     pub fn message(&self, queued: bool) -> String {
-        let fate = if queued { "message queued in its inbox" } else { NOT_SENT };
+        let fate = if queued { WAITS } else { NOT_SENT };
         self.said(fate)
     }
 
@@ -646,7 +649,7 @@ mod tests {
         registry(&p, 4242, ID);
         let busy = claim_on(&p, Provider::Anthropic, all_run, &[]).unwrap_err();
         assert_eq!(busy, Busy { name: "Demo".into(), holder: Holder::Claude { pid: 4242 } });
-        assert_eq!(busy.message(true), "Demo is open in another process (pid 4242); message queued in its inbox");
+        assert_eq!(busy.message(true), "Demo is open in another process (pid 4242); your message waits in its inbox, and it reads it at its next turn");
         assert_eq!(busy.message(false), "Demo is open in another process (pid 4242); not sent");
         assert_eq!(busy.not_opened(), "Demo is open in another process (pid 4242); not opened");
         assert!(!held_by_hearth(&p.hearth_state_dir, ID), "a refused claim keeps no lock");
@@ -757,7 +760,7 @@ mod tests {
         // The presence lock, held: open for a person's send and for mail, by that pid.
         let held = Fake { holders: Some(Ok(vec![777])), ..fake(all_run, &[]) };
         let busy = resume(&held).unwrap_err();
-        assert_eq!(busy.message(true), "5747cee4 is open in another process (agy, pid 777); message queued in its inbox");
+        assert_eq!(busy.message(true), "5747cee4 is open in another process (agy, pid 777); your message waits in its inbox, and it reads it at its next turn");
         assert!(matches!(mail(&held), Openness::Open(Busy { holder: Holder::Agy { pid: Some(777) }, .. })));
         // The real machine: a process holding the lock file open (this test) is found.
         std::fs::create_dir_all(lock.parent().unwrap()).unwrap();

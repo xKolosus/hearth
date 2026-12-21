@@ -888,3 +888,59 @@ fn a_harness_notice_in_a_user_turn_renders_as_one_line_not_a_bubble_of_xml() {
     let prompt = (0..ui.nodes.len()).any(|id| matches!(&ui.nodes[id].kind, Kind::Paragraph(p) if p.text() == PROMPT));
     assert!(prompt, "the person's own prompt is still a prompt");
 }
+
+#[test]
+fn a_message_sent_from_hearth_shows_in_its_conversation_waiting_and_then_read() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    ui.size = (1420.0, 860.0);
+    ui.layout();
+    let sid = state.selected_session_id.clone().expect("a session is selected");
+    let mail = |to: &str, read: bool| hearth_core::AgentMessage {
+        id: 7,
+        from_provider: None,
+        from_session_id: None,
+        to_provider: None,
+        to_session_id: to.into(),
+        repo: None,
+        body: "please look at **this**".into(),
+        created_at: Utc::now(),
+        read_at: read.then(Utc::now),
+        needs_action: Default::default(),
+        depth: 0,
+        sender: Default::default(),
+    };
+    let shown = |ui: &Ui, what: &str| (0..ui.nodes.len()).any(|id| ui.nodes[id].text().contains(what));
+    state.set_sent_mail(vec![mail("another-session", false)]);
+    state.refresh_inspector(&mut ui, &mut ids);
+    assert!(!shown(&ui, "sent from Hearth"), "only in its own conversation");
+    state.set_sent_mail(vec![mail(&sid, false)]);
+    state.refresh_inspector(&mut ui, &mut ids);
+    assert!(shown(&ui, "sent from Hearth, waits for its next turn"));
+    state.set_sent_mail(vec![mail(&sid, true)]);
+    state.refresh_inspector(&mut ui, &mut ids);
+    assert!(shown(&ui, "sent from Hearth, read at "));
+}
+
+#[test]
+fn a_session_open_elsewhere_offers_continue_here_and_asks_before_it_ends_it_there() {
+    let mut snap = multi_repo_snapshot();
+    let mut s = make_session("else", Provider::Anthropic, "hearth", "Claude Opus 4.6", "Else", "hi", SessionStatus::Idle, 5);
+    s.live = Some(hearth_core::model::LiveState { status: hearth_core::model::LiveStatus::Idle, since: None, name: None });
+    snap.all_sessions.insert(0, s);
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1020.0, 640.0);
+    state.open_session_in_focus(&mut ui, &mut ids, "else".into());
+    ui.layout();
+    let row = ids.elsewhere;
+    let card = ui.nodes[ui.nodes[row.go].parent.unwrap()].rect;
+    assert!(card.h > 20.0 && ui.nodes[row.go].rect.right() <= card.right() + 0.5, "{card:?}");
+    assert_eq!(ui.nodes[row.go].text(), "Continue here");
+    assert_eq!(state.handle_elsewhere(&mut ui, &ids, row.go), None, "asks first");
+    assert_eq!(ui.nodes[row.go].text(), "End it there");
+    assert_eq!(state.handle_elsewhere(&mut ui, &ids, row.cancel), None);
+    assert_eq!(state.handle_elsewhere(&mut ui, &ids, row.go), None);
+    assert_eq!(state.handle_elsewhere(&mut ui, &ids, row.go).as_deref(), Some("else"));
+    state.ended_elsewhere(&mut ui, &ids, "else");
+    ui.layout();
+    assert!(!ui.nodes[ui.nodes[row.go].parent.unwrap()].visible, "gone once Hearth has it");
+}

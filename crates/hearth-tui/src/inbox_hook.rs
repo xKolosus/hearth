@@ -149,10 +149,22 @@ pub fn stop_may_block(stop_hook_active: bool, unread: &[AgentMessage], last_deli
     }
 }
 
-/// The one JSON line the hook prints (Claude Code's hook output or `agy`'s strict protojson contract).
-pub fn hook_output(kind: HookArg, digest: &Digest) -> String {
+/// What the person sent from Hearth among the mail handed over, for the agent's app to show them (Claude Code prints a
+/// hook's `systemMessage`): the message reaches the agent as added context, which its window does not show.
+pub fn person_note(unread: &[AgentMessage], listed: &[i64]) -> Option<String> {
+    let sent: Vec<&str> = unread
+        .iter()
+        .filter(|m| m.from_session_id.is_none() && listed.contains(&m.id))
+        .map(|m| m.body.trim())
+        .collect();
+    (!sent.is_empty()).then(|| format!("Sent from Hearth: {}", sent.join("\n\n")))
+}
+
+/// The one JSON line the hook prints (Claude Code's hook output or `agy`'s strict protojson contract). `note` is shown
+/// to the person where the agent's app can.
+pub fn hook_output(kind: HookArg, digest: &Digest, note: Option<&str>) -> String {
     let text = digest.text.trim_end();
-    let line = match kind {
+    let mut line = match kind {
         HookArg::Stop => json!({ "decision": "block", "reason": text }),
         HookArg::Context => json!({
             "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": text }
@@ -166,6 +178,9 @@ pub fn hook_output(kind: HookArg, digest: &Digest) -> String {
         }),
         HookArg::Text => return text.to_string(),
     };
+    if let (false, Some(note)) = (kind.is_agy(), note) {
+        line["systemMessage"] = note.into();
+    }
     line.to_string()
 }
 
@@ -225,7 +240,7 @@ fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl
         Response::Error { message } => return Err(message),
         other => return Err(format!("unexpected reply: {other:?}")),
     }
-    writeln!(out, "{}", hook_output(kind, &digest)).map_err(|e| e.to_string())
+    writeln!(out, "{}", hook_output(kind, &digest, person_note(&unread, &digest.listed).as_deref())).map_err(|e| e.to_string())
 }
 
 /// A subagent's hook leaves its parent's mail unread; its records say so. Written straight to hearth.db (no serve
@@ -318,13 +333,28 @@ mod tests {
     #[test]
     fn stop_prints_a_block_decision_and_context_prints_added_context() {
         let d = Digest { text: "Hearth mail: 1 new message.\n#1 from neon-1: hi\n".into(), listed: vec![1], more: 0 };
-        let stop: Value = serde_json::from_str(&hook_output(HookArg::Stop, &d)).unwrap();
+        let stop: Value = serde_json::from_str(&hook_output(HookArg::Stop, &d, None)).unwrap();
         assert_eq!(stop["decision"], "block");
         assert_eq!(stop["reason"], "Hearth mail: 1 new message.\n#1 from neon-1: hi");
-        let ctx: Value = serde_json::from_str(&hook_output(HookArg::Context, &d)).unwrap();
+        let ctx: Value = serde_json::from_str(&hook_output(HookArg::Context, &d, None)).unwrap();
         assert_eq!(ctx["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
         assert!(ctx["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("#1 from neon-1"));
-        assert!(!hook_output(HookArg::Stop, &d).contains('\n'), "one line");
+        assert!(!hook_output(HookArg::Stop, &d, None).contains('\n'), "one line");
+    }
+
+    #[test]
+    fn what_the_person_sent_from_hearth_is_shown_to_them_and_another_agents_mail_is_not() {
+        let mut typed = msg(1, 0);
+        typed.from_session_id = None;
+        typed.body = "build it now".into();
+        let unread = [typed, msg(2, 1)];
+        assert_eq!(person_note(&unread, &[1, 2]).as_deref(), Some("Sent from Hearth: build it now"));
+        assert_eq!(person_note(&unread, &[2]), None, "only what this hook hands over");
+        let d = Digest { text: "mail".into(), listed: vec![1], more: 0 };
+        for kind in [HookArg::Context, HookArg::Stop, HookArg::Tool] {
+            let v: Value = serde_json::from_str(&hook_output(kind, &d, Some("Sent from Hearth: x"))).unwrap();
+            assert_eq!(v["systemMessage"], "Sent from Hearth: x");
+        }
     }
 
     #[test]
@@ -368,11 +398,11 @@ mod tests {
     #[test]
     fn tool_adds_context_after_the_tools_result_and_text_is_the_bare_digest() {
         let d = Digest { text: "Hearth mail: 1 new message.\n#1 from neon-1: hi\n".into(), listed: vec![1], more: 0 };
-        let tool: Value = serde_json::from_str(&hook_output(HookArg::Tool, &d)).unwrap();
+        let tool: Value = serde_json::from_str(&hook_output(HookArg::Tool, &d, None)).unwrap();
         assert_eq!(tool["hookSpecificOutput"]["hookEventName"], "PostToolUse");
         assert!(tool["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("#1 from neon-1"));
         assert!(tool.get("decision").is_none(), "never blocks or cuts the turn");
-        assert_eq!(hook_output(HookArg::Text, &d), "Hearth mail: 1 new message.\n#1 from neon-1: hi");
+        assert_eq!(hook_output(HookArg::Text, &d, None), "Hearth mail: 1 new message.\n#1 from neon-1: hi");
     }
 
     #[test]
@@ -463,7 +493,7 @@ mod tests {
     #[test]
     fn agy_hook_outputs_match_strict_protojson_contract() {
         let d = Digest { text: "Hearth mail: 1 new message.\n#1 from neon-1: hi\n".into(), listed: vec![1], more: 0 };
-        let pre_raw = hook_output(HookArg::AgyPre, &d);
+        let pre_raw = hook_output(HookArg::AgyPre, &d, Some("kept out"));
         assert!(!pre_raw.contains('\n'), "one line");
         let pre: Value = serde_json::from_str(&pre_raw).unwrap();
         assert_eq!(pre.as_object().unwrap().len(), 1, "no unrecognized top-level keys");
@@ -474,7 +504,7 @@ mod tests {
             })
         );
 
-        let stop_raw = hook_output(HookArg::AgyStop, &d);
+        let stop_raw = hook_output(HookArg::AgyStop, &d, Some("kept out"));
         assert!(!stop_raw.contains('\n'), "one line");
         let stop: Value = serde_json::from_str(&stop_raw).unwrap();
         assert_eq!(stop.as_object().unwrap().len(), 2, "only decision and reason");

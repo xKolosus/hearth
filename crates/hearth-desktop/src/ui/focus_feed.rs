@@ -5,7 +5,23 @@ use hearth_core::delegation::{lead_tree, DEFAULT_MAX_DEPTH};
 /// How long a background-tasks scan stays fresh before the next inspector refresh asks for another.
 const BG_TASKS_RESCAN: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// What became of a message sent from Hearth to a session open in another app.
+fn sent_note(m: &hearth_core::mailbox::AgentMessage) -> String {
+    match m.read_at {
+        Some(at) => format!("sent from Hearth, read at {}", at.with_timezone(&chrono::Local).format("%H:%M")),
+        None => "sent from Hearth, waits for its next turn".to_string(),
+    }
+}
+
 impl RelayUiState {
+    /// Keeps the messages the person sent from Hearth; the feed is drawn again when one was added or read.
+    pub fn set_sent_mail(&mut self, mail: Vec<hearth_core::mailbox::AgentMessage>) {
+        if mail != self.sent_mail {
+            self.sent_mail = mail;
+            self.selected_sig = 0;
+        }
+    }
+
     pub fn refresh_inspector(&mut self, ui: &mut Ui, ids: &mut Ids) {
         let p = self.palette;
         let f = fonts();
@@ -109,6 +125,7 @@ impl RelayUiState {
             };
             ui.set_text(ids.insp_target_label, &target_line);
             ui.set_color(ids.insp_target_label, p.ink);
+            self.refresh_elsewhere(ui, ids);
 
             let target = sel.provider.other();
             let handoff_name = match target {
@@ -251,7 +268,7 @@ impl RelayUiState {
             let mut needed_thumbs: Vec<PathBuf> = Vec::new();
             let thumbs_ref = Rc::clone(&self.thumbs_shared);
 
-            let items: Vec<FeedItem<'_>> = if use_paged {
+            let mut items: Vec<FeedItem<'_>> = if use_paged {
                 self.active_history
                     .as_ref()
                     .unwrap()
@@ -262,6 +279,7 @@ impl RelayUiState {
                         text: &msg.text,
                         timestamp: msg.timestamp,
                         tool_name: msg.tool_name.as_deref(),
+                        note: None,
                     })
                     .collect()
             } else {
@@ -274,9 +292,29 @@ impl RelayUiState {
                         text: &msg.text,
                         timestamp: msg.timestamp,
                         tool_name: msg.tool_name.as_deref(),
+                        note: None,
                     })
                     .collect()
             };
+            // A message sent from Hearth reaches an open session as added context, which its transcript does not hold as a
+            // message: it takes its place here by time. On an older or newer page only what falls inside it is shown.
+            let page = hist_for_sel.filter(|_| use_paged);
+            let first = page.filter(|h| h.has_older).and_then(|_| items.iter().find_map(|i| i.timestamp));
+            let last = page.filter(|h| h.has_newer).and_then(|_| items.iter().rev().find_map(|i| i.timestamp));
+            let sent: Vec<(&hearth_core::mailbox::AgentMessage, String)> = self
+                .sent_mail
+                .iter()
+                .filter(|m| m.to_session_id == sel.id)
+                .filter(|m| first.is_none_or(|t| m.created_at >= t) && last.is_none_or(|t| m.created_at <= t))
+                .map(|m| (m, sent_note(m)))
+                .collect();
+            for (m, note) in &sent {
+                let at = items.iter().rposition(|i| i.timestamp.is_some_and(|t| t <= m.created_at)).map_or(0, |k| k + 1);
+                items.insert(
+                    at,
+                    FeedItem { role: "user", text: &m.body, timestamp: Some(m.created_at), tool_name: None, note: Some(note) },
+                );
+            }
             let rendered_count = items.len();
             render_feed_items(
                 ui,
@@ -407,6 +445,7 @@ impl RelayUiState {
                 ),
             );
             ui.set_color(ids.insp_target_label, p.muted);
+            self.refresh_elsewhere(ui, ids);
             ui.set_text(ids.insp_model, "No session selected");
             ui.set_text(ids.insp_repo_badge, &target_repo);
             ui.set_color(ids.insp_repo_badge, p.body);

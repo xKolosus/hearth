@@ -447,7 +447,7 @@ pub(super) fn build_settings_view(
         ui,
         card_ws_body,
         "Code Roots (; separated)",
-        r"D:\code; D:\projects",
+        r"C:\code; C:\projects",
         Len::Fill(1.0),
     );
     let ws_choices = ui.row(

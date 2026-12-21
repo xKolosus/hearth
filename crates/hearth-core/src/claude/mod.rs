@@ -8,7 +8,7 @@ mod quota;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use content::{extract_claude_content_text, strip_system_tags};
+pub(crate) use content::{extract_claude_content_text, queued_prompt, strip_system_tags};
 pub use parser::parse_claude_jsonl;
 pub use limits::{claude_limit_events, claude_limit_events_cached, LimitHit};
 pub use plan_report::{

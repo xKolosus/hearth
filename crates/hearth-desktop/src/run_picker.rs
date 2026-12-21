@@ -207,7 +207,7 @@ impl RunPicker {
         let shown = self.shown.as_mut()?;
         match ev {
             UiEvent::Clicked(id) if id == shown.widgets.plan => {
-                shown.choice.mode = shown.choice.mode.toggled();
+                shown.choice.mode = shown.choice.mode.next_for(shown.target.provider());
                 paint_plan(ui, id, shown.choice.mode, &self.palette);
             }
             _ => return None,
@@ -222,21 +222,19 @@ impl RunPicker {
     }
 }
 
-/// The plan switch lit while plan mode is on, so it is plain the session only plans.
+/// The mode switch, lit while the session does not run in its CLI's default mode.
 fn paint_plan(ui: &mut Ui, plan: Id, mode: RunMode, p: &Palette) {
-    match mode {
-        RunMode::Plan => {
-            ui.set_text(plan, "Plan: On");
-            ui.set_color(plan, p.ember_bright);
-            ui.set_fill(plan, Some(p.ember_soft));
-            ui.set_border(plan, Some((1.0, p.accent.alpha(140))));
-        }
-        RunMode::Default => {
-            ui.set_text(plan, "Plan: Off");
-            ui.set_color(plan, p.muted);
-            ui.set_fill(plan, Some(p.surface));
-            ui.set_border(plan, Some((1.0, p.line)));
-        }
+    // "Mode" until one is picked: the row has no room for "Mode: Default" in the smallest window.
+    ui.set_text(plan, if mode == RunMode::Default { "Mode" } else { mode.label() });
+    ui.set_name(plan, &format!("Mode: {}", mode.label()));
+    if mode == RunMode::Default {
+        ui.set_color(plan, p.muted);
+        ui.set_fill(plan, Some(p.surface));
+        ui.set_border(plan, Some((1.0, p.line)));
+    } else {
+        ui.set_color(plan, p.ember_bright);
+        ui.set_fill(plan, Some(p.ember_soft));
+        ui.set_border(plan, Some((1.0, p.accent.alpha(140))));
     }
 }
 
@@ -279,8 +277,10 @@ mod tests {
         assert_eq!(pick(&mut ui, &mut pickers, effort, 4), PickerOutcome::Changed(effort));
         assert_eq!(picker.picked(&pickers, effort).unwrap().effort.as_deref(), Some("max"));
         assert_eq!(pickers.selected_label(effort), Some("Max"));
+        assert_eq!(picker.handle(&mut ui, UiEvent::Clicked(plan)).unwrap().mode, RunMode::Auto);
+        assert_eq!(ui.nodes[plan].text(), "Auto");
         assert_eq!(picker.handle(&mut ui, UiEvent::Clicked(plan)).unwrap().mode, RunMode::Plan);
-        assert_eq!(ui.nodes[plan].text(), "Plan: On");
+        assert_eq!(ui.nodes[plan].text(), "Plan");
         assert_eq!(picker.current().unwrap().1.mode, RunMode::Plan);
         assert!(picker.picked(&pickers, plan).is_none(), "the plan switch is no picker");
     }

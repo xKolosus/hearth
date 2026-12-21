@@ -13,9 +13,15 @@ pub struct ExtractedLink {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentBlock {
-    Heading(String),
+    /// Its level (1 to 6) and text. This text, a paragraph's, a quote's and a cell's keep their inline marks.
+    Heading(u8, String),
     Paragraph(String),
     Code { lang: String, code: String },
+    List(Vec<crate::markdown::ListItem>),
+    /// `rows[0]` is the header; every row has a cell per column.
+    Table { align: Vec<crate::markdown::ColumnAlign>, rows: Vec<Vec<String>> },
+    Quote(String),
+    Rule,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -35,81 +41,30 @@ pub fn parse_rich_message(raw: &str) -> ParsedMessage {
         }
     }
 
-    // 2. Walk lines to split fenced code blocks, headings, and paragraphs while cleaning
-    // markdown `[label](file:///...)` links into crisp prose + clickable chips.
+    // 2. Split off fenced code; the lines between, with their `[label](file:///...)` links turned into labels and
+    // clickable chips, are read as markdown (`markdown::blocks`).
     let mut in_code = false;
     let mut code_lang = String::new();
-    let mut code_buf = String::new();
-    let mut para_buf = String::new();
-
-    let flush_para = |buf: &mut String, blocks: &mut Vec<ContentBlock>| {
-        let trimmed = buf.trim();
-        if !trimmed.is_empty() {
-            blocks.push(ContentBlock::Paragraph(trimmed.to_string()));
-        }
-        buf.clear();
-    };
-
+    let mut code_buf: Vec<&str> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
     for raw_line in raw.lines() {
-        let trimmed_start = raw_line.trim_start();
-        if let Some(rest) = trimmed_start.strip_prefix("```") {
+        if let Some(rest) = raw_line.trim_start().strip_prefix("```") {
             if in_code {
-                in_code = false;
-                let code = code_buf.trim_end().to_string();
-                if !code.is_empty() {
-                    out.blocks.push(ContentBlock::Code {
-                        lang: std::mem::take(&mut code_lang),
-                        code,
-                    });
-                }
-                code_buf.clear();
+                push_code(&mut out.blocks, std::mem::take(&mut code_lang), &mut code_buf);
             } else {
-                flush_para(&mut para_buf, &mut out.blocks);
-                in_code = true;
+                out.blocks.extend(crate::markdown::blocks(&std::mem::take(&mut lines)));
                 code_lang = rest.trim().to_string();
-                code_buf.clear();
             }
-            continue;
+            in_code = !in_code;
+        } else if in_code {
+            code_buf.push(raw_line);
+        } else {
+            lines.push(extract_links_and_clean(raw_line.trim_end(), &mut out.links, &mut out.images));
         }
-
-        if in_code {
-            if !code_buf.is_empty() {
-                code_buf.push('\n');
-            }
-            code_buf.push_str(raw_line);
-            continue;
-        }
-
-        if trimmed_start.is_empty() {
-            flush_para(&mut para_buf, &mut out.blocks);
-            continue;
-        }
-
-        // Markdown headings (`# `, `## `, `### `)
-        if let Some(h) = strip_heading_prefix(trimmed_start) {
-            flush_para(&mut para_buf, &mut out.blocks);
-            let cleaned = extract_links_and_clean(h, &mut out.links, &mut out.images);
-            if !cleaned.is_empty() {
-                out.blocks.push(ContentBlock::Heading(cleaned));
-            }
-            continue;
-        }
-
-        let cleaned_line = extract_links_and_clean(raw_line.trim_end(), &mut out.links, &mut out.images);
-        if !para_buf.is_empty() {
-            para_buf.push('\n');
-        }
-        para_buf.push_str(&cleaned_line);
     }
-
-    if in_code && !code_buf.trim().is_empty() {
-        out.blocks.push(ContentBlock::Code {
-            lang: code_lang,
-            code: code_buf.trim_end().to_string(),
-        });
-    } else {
-        flush_para(&mut para_buf, &mut out.blocks);
-    }
+    // A fence still open is a reply still being written.
+    push_code(&mut out.blocks, code_lang, &mut code_buf);
+    out.blocks.extend(crate::markdown::blocks(&lines));
 
     if out.blocks.is_empty() && !raw.trim().is_empty() {
         out.blocks.push(ContentBlock::Paragraph(raw.trim().to_string()));
@@ -118,15 +73,12 @@ pub fn parse_rich_message(raw: &str) -> ParsedMessage {
     out
 }
 
-fn strip_heading_prefix(s: &str) -> Option<&str> {
-    let hashes = s.bytes().take_while(|&b| b == b'#').count();
-    if (1..=4).contains(&hashes) {
-        let rest = &s[hashes..];
-        if let Some(after) = rest.strip_prefix(' ') {
-            return Some(after.trim());
-        }
+fn push_code(blocks: &mut Vec<ContentBlock>, lang: String, lines: &mut Vec<&str>) {
+    let code = lines.join("\n").trim_end().to_string();
+    lines.clear();
+    if !code.trim().is_empty() {
+        blocks.push(ContentBlock::Code { lang, code });
     }
-    None
 }
 
 /// Replaces markdown `[label](file:///...)` links and bare `file:///...` URIs with clean readable
@@ -195,9 +147,7 @@ fn extract_links_and_clean(
         rem = &after[end..];
     }
     final_out.push_str(rem);
-
-    // 3. Light inline markdown cleanup: strip `**` bold markers so prose reads cleanly
-    final_out.replace("**", "")
+    final_out
 }
 
 fn record_link_or_image(
@@ -432,7 +382,7 @@ mod tests {
         );
         let parsed = parse_rich_message(raw);
         assert_eq!(parsed.blocks.len(), 4);
-        assert_eq!(parsed.blocks[0], ContentBlock::Heading("Summary".into()));
+        assert_eq!(parsed.blocks[0], ContentBlock::Heading(3, "Summary".into()));
         match &parsed.blocks[1] {
             ContentBlock::Paragraph(p) => {
                 assert!(p.contains("Updated ui.rs and rendered hearth-focus.png."));

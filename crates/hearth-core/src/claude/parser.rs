@@ -1,5 +1,5 @@
 use super::content::{
-    extract_claude_ask_questions, extract_claude_assistant_blocks, extract_claude_content_text,
+    extract_claude_ask_questions, extract_claude_assistant_blocks, extract_claude_content_text, queued_prompt,
     infer_claude_status, push_recent, strip_system_tags,
 };
 use super::{claude_cache, CachedClaude};
@@ -257,6 +257,10 @@ pub(super) fn parse_claude_jsonl_with_meta(
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+        // Typed while a turn runs: a message of the person's, but not a new turn.
+        let queued = queued_prompt(&v);
+        let mid_turn = queued.is_some();
+        let v = queued.unwrap_or(v);
 
         if let Some(sid) = v.get("sessionId").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
             st.session_id = sid.to_string();
@@ -358,10 +362,12 @@ pub(super) fn parse_claude_jsonl_with_meta(
                         },
                     );
                 }
-                st.turn_start = ts;
-                st.turn_count += 1;
-                st.last_stop_reason = None;
-                st.last_tool_name = None;
+                if !mid_turn {
+                    st.turn_start = ts;
+                    st.turn_count += 1;
+                    st.last_stop_reason = None;
+                    st.last_tool_name = None;
+                }
             }
         } else {
             if let Some(m) = msg.and_then(|m| m.get("model")).and_then(|x| x.as_str()) {

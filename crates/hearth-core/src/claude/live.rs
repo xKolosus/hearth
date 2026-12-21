@@ -71,6 +71,35 @@ fn number_of(v: Option<&Value>) -> Option<u64> {
     }
 }
 
+/// Ends the Claude process that has `session` open in another app, so that this one can go on with it. Refused while a
+/// turn runs there. Only a process the registry names, started when it says, is ended, with what it started; the
+/// conversation itself is on disk. `Ok` when nothing holds it (any more).
+pub fn end_elsewhere(dir: &Path, session: &str) -> Result<(), String> {
+    end_elsewhere_with(session, || read_live(dir, Some(session)), crate::os::end_process_tree)
+}
+
+fn end_elsewhere_with(
+    session: &str,
+    read: impl Fn() -> Result<Vec<LiveSession>, String>,
+    end: impl Fn(u32) -> Result<(), String>,
+) -> Result<(), String> {
+    let holders = || -> Result<Vec<LiveSession>, String> {
+        Ok(read()?.into_iter().filter(|l| same_session(&l.session_id, session)).collect())
+    };
+    let open = holders()?;
+    if open.iter().any(|l| l.status == LiveStatus::Busy) {
+        return Err("It is working there now. Wait for its turn to end, then continue here.".into());
+    }
+    for l in &open {
+        end(l.pid)?;
+    }
+    if holders()?.is_empty() {
+        Ok(())
+    } else {
+        Err("It is still open in the other app. Close it there, then send from here.".into())
+    }
+}
+
 /// Whether two session ids name the same session (Claude writes lower-case UUIDs; nothing else is trusted to).
 pub fn same_session(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
@@ -301,6 +330,32 @@ mod tests {
 
     /// A real registry entry (from Claude Code 2.1.345), its peer and socket fields kept, the names neutral.
     const REAL: &str = r#"{"pid":14916,"sessionId":"5747cee4-ef4c-4285-b84d-27dcefa0b650","cwd":"D:\\code\\demo","startedAt":1797663447202,"procStart":"134421370458845081","version":"2.1.345","peerProtocol":1,"peerFeatures":["notify_idle","artifact_yield"],"kind":"interactive","entrypoint":"claude-desktop","hostSessionId":"local_8c0b","pidDomain":"win32:desktop","asksForConvertedSkills":null,"messagingSocketPath":"\\\\.\\pipe\\LOCAL\\cc-msg-5","name":"Demo: open-world game","nameSince":1797663447202,"updatedAt":1797673428151,"status":"idle","statusUpdatedAt":1797673428151,"bridgeSessionId":"session_01"}"#;
+
+    #[test]
+    fn a_session_is_ended_elsewhere_only_while_idle_and_only_its_own_process() {
+        use std::cell::RefCell;
+        let live = |id: &str, pid: u32, status| LiveSession {
+            session_id: id.into(),
+            pid,
+            status,
+            status_at: None,
+            name: None,
+            cwd: None,
+        };
+        let open = RefCell::new(vec![live("s-1", 10, LiveStatus::Busy), live("s-2", 20, LiveStatus::Idle)]);
+        let read = || Ok(open.borrow().clone());
+        let end = |pid: u32| {
+            open.borrow_mut().retain(|l| l.pid != pid);
+            Ok(())
+        };
+        assert!(end_elsewhere_with("s-1", read, end).unwrap_err().contains("working there now"));
+        assert_eq!(open.borrow().len(), 2, "a running turn is never cut off");
+        end_elsewhere_with("s-2", read, end).unwrap();
+        assert_eq!(open.borrow().iter().map(|l| l.pid).collect::<Vec<_>>(), [10]);
+        end_elsewhere_with("s-3", read, |_| panic!("nothing to end")).unwrap();
+        open.borrow_mut()[0].status = LiveStatus::Idle;
+        assert!(end_elsewhere_with("s-1", read, |_| Ok(())).unwrap_err().contains("still open"));
+    }
 
     #[test]
     fn a_real_entry_is_read_and_its_other_keys_ignored() {

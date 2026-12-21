@@ -254,7 +254,7 @@ pub(super) fn build_secondary_views(
                 .border(1.0, p.line),
         )
     };
-    let claim_repo_field = make_form_field(ui, cf_row, "Repo", "e.g. parrots", Len::Px(140.0));
+    let claim_repo_field = make_form_field(ui, cf_row, "Repo", "e.g. my-app", Len::Px(140.0));
     let claim_area_field = make_form_field(ui, cf_row, "Area / Path", "e.g. crates/world/src", Len::Fill(1.2));
     let prov_col = ui.column(cf_row, Style::new().w(Len::Px(170.0)).gap(4.0));
     ui.text(prov_col, Label::new("Provider", f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
@@ -347,7 +347,7 @@ pub(super) fn build_secondary_views(
     );
     let lock_repo_field = ui.field(
         lock_controls,
-        Field::new("", f.sans, TEXT_UI, p.ink).placeholder("repo (e.g. parrots)", p.muted),
+        Field::new("", f.sans, TEXT_UI, p.ink).placeholder("repo (e.g. my-app)", p.muted),
         Style::new()
             .w(Len::Px(160.0))
             .h(Len::Px(CONTROL_H))

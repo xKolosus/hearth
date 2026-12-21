@@ -1,0 +1,479 @@
+//! Markdown as agents write it: a message's lines into blocks, and a line's inline marks into styled spans. Pure; the
+//! drawing is `ui/rich_text.rs`. A reply is parsed while it is still being written, so anything unfinished (a table with
+//! only its header, an unclosed `**`) reads as the text it is so far.
+
+use crate::format::ContentBlock;
+
+/// How a run of text is set. `link` is a label whose target is shown by its underline only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Marks {
+    pub bold: bool,
+    pub italic: bool,
+    pub code: bool,
+    pub link: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    pub text: String,
+    pub marks: Marks,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColumnAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Marker {
+    Bullet,
+    /// As written: "3." or "3)".
+    Number(String),
+    Task(bool),
+}
+
+/// One list item; `text` keeps its inline marks, and its own line breaks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListItem {
+    pub depth: usize,
+    pub marker: Marker,
+    pub text: String,
+}
+
+/// A message's lines outside code fences as blocks.
+pub fn blocks(lines: &[String]) -> Vec<ContentBlock> {
+    let mut out = Vec::new();
+    let mut para: Vec<&str> = Vec::new();
+    let flush = |para: &mut Vec<&str>, out: &mut Vec<ContentBlock>| {
+        let text = para.join("\n");
+        if !text.trim().is_empty() {
+            out.push(ContentBlock::Paragraph(text.trim().to_string()));
+        }
+        para.clear();
+    };
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i].as_str();
+        let t = line.trim();
+        if t.is_empty() {
+            flush(&mut para, &mut out);
+            i += 1;
+        } else if let Some((level, text)) = heading(t) {
+            flush(&mut para, &mut out);
+            if !text.is_empty() {
+                out.push(ContentBlock::Heading(level, text.to_string()));
+            }
+            i += 1;
+        } else if is_rule(t) {
+            flush(&mut para, &mut out);
+            out.push(ContentBlock::Rule);
+            i += 1;
+        } else if t.starts_with('>') {
+            flush(&mut para, &mut out);
+            let end = run_of(lines, i, |l| l.trim_start().starts_with('>'));
+            let quoted: Vec<&str> = lines[i..end]
+                .iter()
+                .map(|l| l.trim_start().trim_start_matches('>'))
+                .map(|l| l.strip_prefix(' ').unwrap_or(l))
+                .collect();
+            out.push(ContentBlock::Quote(quoted.join("\n").trim().to_string()));
+            i = end;
+        } else if let Some((table, end)) = table(lines, i) {
+            flush(&mut para, &mut out);
+            out.push(table);
+            i = end;
+        } else if list_item(line).is_some_and(|(_, m, _)| para.is_empty() || may_interrupt(&m)) {
+            flush(&mut para, &mut out);
+            let (items, end) = list(lines, i);
+            out.push(ContentBlock::List(items));
+            i = end;
+        } else {
+            para.push(line.trim_end());
+            i += 1;
+        }
+    }
+    flush(&mut para, &mut out);
+    out
+}
+
+fn run_of(lines: &[String], from: usize, wanted: impl Fn(&str) -> bool) -> usize {
+    from + lines[from..].iter().take_while(|l| wanted(l)).count()
+}
+
+fn heading(t: &str) -> Option<(u8, &str)> {
+    let hashes = t.bytes().take_while(|&b| b == b'#').count();
+    let rest = t.get(hashes..).filter(|_| (1..=6).contains(&hashes))?;
+    rest.strip_prefix(' ').map(|text| (hashes as u8, text.trim().trim_end_matches('#').trim_end()))
+}
+
+/// `---`, `***`, `___`, spaces allowed between.
+fn is_rule(t: &str) -> bool {
+    let mut marks = t.chars().filter(|c| *c != ' ');
+    let Some(first) = marks.next().filter(|c| matches!(c, '-' | '*' | '_')) else { return false };
+    let more: Vec<char> = marks.collect();
+    more.len() >= 2 && more.iter().all(|c| *c == first)
+}
+
+/// A line's indent in columns, its marker and its text, when it starts a list item.
+fn list_item(line: &str) -> Option<(usize, Marker, &str)> {
+    let indent = line.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 4 } else { 1 }).sum();
+    let t = line.trim_start();
+    if let Some(rest) = ["- ", "* ", "+ ", "\u{2022} "].iter().find_map(|m| t.strip_prefix(m)) {
+        let rest = rest.trim();
+        for (mark, done) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] {
+            if let Some(task) = rest.strip_prefix(mark) {
+                return Some((indent, Marker::Task(done), task));
+            }
+        }
+        return Some((indent, Marker::Bullet, rest));
+    }
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    if !(1..=4).contains(&digits) || !matches!(t.as_bytes().get(digits), Some(b'.' | b')')) {
+        return None;
+    }
+    let rest = t[digits + 1..].strip_prefix(' ')?;
+    Some((indent, Marker::Number(t[..=digits].to_string()), rest.trim()))
+}
+
+/// Whether an item may start right under a paragraph. A line that merely begins with a number ("2026. A year") may not.
+fn may_interrupt(marker: &Marker) -> bool {
+    !matches!(marker, Marker::Number(n) if !n.starts_with('1') || n.len() != 2)
+}
+
+fn list(lines: &[String], from: usize) -> (Vec<ListItem>, usize) {
+    let mut items: Vec<ListItem> = Vec::new();
+    // The indents of the levels open now; an item deeper than the last one opens a level.
+    let mut levels: Vec<usize> = Vec::new();
+    let mut i = from;
+    while i < lines.len() {
+        let line = lines[i].as_str();
+        if line.trim().is_empty() {
+            // A gap between items, or before an item's own indented text, does not end the list.
+            let next = lines[i..].iter().find(|l| !l.trim().is_empty());
+            if !next.is_some_and(|l| list_item(l).is_some() || l.starts_with("  ")) {
+                break;
+            }
+        } else if is_rule(line.trim()) || heading(line.trim()).is_some() || table(lines, i).is_some() {
+            break;
+        } else if let Some((indent, marker, text)) = list_item(line) {
+            while levels.last().is_some_and(|l| indent < *l) {
+                levels.pop();
+            }
+            if levels.last().is_none_or(|l| indent >= l + 2) {
+                levels.push(indent);
+            }
+            items.push(ListItem { depth: levels.len() - 1, marker, text: text.to_string() });
+        } else if let Some(item) = items.last_mut() {
+            // Its next line: indented under it, or simply run on.
+            if !item.text.is_empty() {
+                item.text.push('\n');
+            }
+            item.text.push_str(line.trim());
+        }
+        i += 1;
+    }
+    (items, i)
+}
+
+/// The table starting at `from`: a row, the `|---|` line under it, and the rows after. Every row gets as many cells
+/// as the widest of the first two lines.
+fn table(lines: &[String], from: usize) -> Option<(ContentBlock, usize)> {
+    let header = lines.get(from).filter(|l| l.contains('|'))?;
+    let mut align = delimiter(lines.get(from + 1)?)?;
+    let head = cells(header);
+    align.resize(align.len().max(head.len()), ColumnAlign::Start);
+    let end = run_of(lines, from + 2, |l| l.contains('|') && !l.trim().is_empty());
+    let mut rows = vec![head];
+    rows.extend(lines[from + 2..end].iter().map(|l| cells(l)));
+    for row in &mut rows {
+        row.resize(align.len(), String::new());
+    }
+    Some((ContentBlock::Table { align, rows }, end))
+}
+
+fn delimiter(line: &str) -> Option<Vec<ColumnAlign>> {
+    if !line.contains('|') {
+        return None;
+    }
+    cells(line)
+        .iter()
+        .map(|cell| {
+            let dashes = cell.trim_start_matches(':').trim_end_matches(':');
+            if dashes.is_empty() || dashes.chars().any(|c| c != '-') {
+                return None;
+            }
+            Some(match (cell.starts_with(':'), cell.ends_with(':')) {
+                (true, true) => ColumnAlign::Center,
+                (false, true) => ColumnAlign::End,
+                _ => ColumnAlign::Start,
+            })
+        })
+        .collect()
+}
+
+/// A row's cells. A `|` that is escaped or inside `code` belongs to its cell.
+fn cells(line: &str) -> Vec<String> {
+    let t = line.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let mut out = vec![String::new()];
+    let mut in_code = false;
+    let mut chars = t.chars().peekable();
+    while let Some(c) = chars.next() {
+        let cell = out.last_mut().expect("a row has a cell");
+        match c {
+            '\\' if chars.peek() == Some(&'|') => cell.push(chars.next().unwrap_or('|')),
+            '|' if !in_code => out.push(String::new()),
+            _ => {
+                in_code ^= c == '`';
+                cell.push(c);
+            }
+        }
+    }
+    if out.len() > 1 && out.last().is_some_and(|c| c.trim().is_empty()) {
+        out.pop();
+    }
+    out.iter().map(|c| c.trim().to_string()).collect()
+}
+
+/// A text's inline marks as spans: `**bold**`, `__bold__`, `*italic*`, `_italic_`, `` `code` `` and `[label](url)`. A mark
+/// that never closes, one inside a word (`snake_case`) or beside a space (`2 * 3`) is plain text.
+pub fn inline(text: &str) -> Vec<Span> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    spans_into(&chars, Marks::default(), &mut out);
+    out
+}
+
+pub fn is_plain(spans: &[Span]) -> bool {
+    spans.iter().all(|s| s.marks == Marks::default())
+}
+
+pub fn plain(spans: &[Span]) -> String {
+    spans.iter().map(|s| s.text.as_str()).collect()
+}
+
+fn push(out: &mut Vec<Span>, marks: Marks, c: char) {
+    match out.last_mut() {
+        Some(last) if last.marks == marks => last.text.push(c),
+        _ => out.push(Span { text: c.to_string(), marks }),
+    }
+}
+
+fn run_len(chars: &[char], at: usize) -> usize {
+    chars[at..].iter().take_while(|c| **c == chars[at]).count()
+}
+
+fn spans_into(chars: &[char], marks: Marks, out: &mut Vec<Span>) {
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        // Only the marks themselves are escaped, so a Windows path keeps its backslashes.
+        if c == '\\' && chars.get(i + 1).is_some_and(|n| matches!(n, '*' | '_' | '`' | '[' | ']' | '|')) {
+            push(out, marks, chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        let taken = match c {
+            '`' => code_at(chars, i, marks, out),
+            '*' | '_' => emphasis_at(chars, i, marks, out),
+            '[' if !marks.link => link_at(chars, i, marks, out),
+            _ => None,
+        };
+        match taken {
+            Some(next) => i = next,
+            None if matches!(c, '`' | '*' | '_') => {
+                let n = run_len(chars, i);
+                (0..n).for_each(|_| push(out, marks, c));
+                i += n;
+            }
+            None => {
+                push(out, marks, c);
+                i += 1;
+            }
+        }
+    }
+}
+
+fn code_at(chars: &[char], at: usize, marks: Marks, out: &mut Vec<Span>) -> Option<usize> {
+    let n = run_len(chars, at);
+    let mut j = at + n;
+    while j < chars.len() {
+        if chars[j] != '`' {
+            j += 1;
+            continue;
+        }
+        let m = run_len(chars, j);
+        if m == n {
+            let code: String = chars[at + n..j].iter().collect();
+            let code = if code.trim().is_empty() { code } else { code.trim().to_string() };
+            out.push(Span { text: code, marks: Marks { code: true, ..marks } });
+            return Some(j + m);
+        }
+        j += m;
+    }
+    None
+}
+
+fn emphasis_at(chars: &[char], at: usize, marks: Marks, out: &mut Vec<Span>) -> Option<usize> {
+    let mark = chars[at];
+    let n = run_len(chars, at);
+    let word = |k: Option<&char>| k.is_some_and(|c| c.is_alphanumeric());
+    // `**` may sit inside a word; `_`, `__` and a single `*` may not, nor run into one past a dot (`__init__.py`).
+    let strict = mark == '_' || n == 1;
+    let before = at.checked_sub(1).and_then(|k| chars.get(k));
+    if n > 3 || chars.get(at + n).is_none_or(|c| c.is_whitespace()) || (strict && word(before)) {
+        return None;
+    }
+    let mut j = at + n;
+    while j < chars.len() {
+        match chars[j] {
+            '\\' => j += 2,
+            '`' => {
+                // Marks inside code are not marks.
+                let m = run_len(chars, j);
+                let mut k = j + m;
+                while k < chars.len() && !(chars[k] == '`' && run_len(chars, k) == m) {
+                    k += 1;
+                }
+                j = if k < chars.len() { k + m } else { j + m };
+            }
+            c if c == mark => {
+                let m = run_len(chars, j);
+                let closes = m >= n && !chars[j - 1].is_whitespace() && !(strict && (word(chars.get(j + n)) || (chars.get(j + n) == Some(&'.') && word(chars.get(j + n + 1)))));
+                if closes && (m == n || m == 3 || n == 3) {
+                    let inner = Marks { bold: marks.bold || n >= 2, italic: marks.italic || n != 2, ..marks };
+                    // "**a *b***": the inner mark closes first, so the outer one takes the run's last marks.
+                    let end = j + m - n;
+                    spans_into(&chars[at + n..end], inner, out);
+                    return Some(end + n);
+                }
+                j += m;
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+fn link_at(chars: &[char], at: usize, marks: Marks, out: &mut Vec<Span>) -> Option<usize> {
+    let close = (at + 1..chars.len()).find(|&k| chars[k] == ']' && chars.get(k + 1) == Some(&'('))?;
+    let end = (close + 2..chars.len()).find(|&k| chars[k] == ')')?;
+    let label = &chars[at + 1..close];
+    let target = &chars[close + 2..end];
+    if label.is_empty() || target.is_empty() || target.iter().any(|c| c.is_whitespace()) || label.contains(&'\n') {
+        return None;
+    }
+    spans_into(label, Marks { link: true, ..marks }, out);
+    Some(end + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Spans as `text` with a prefix per mark: b, i, c, l.
+    fn shown(text: &str) -> Vec<String> {
+        inline(text)
+            .into_iter()
+            .map(|s| {
+                let m = s.marks;
+                let tags: String =
+                    [(m.bold, 'b'), (m.italic, 'i'), (m.code, 'c'), (m.link, 'l')].iter().filter(|t| t.0).map(|t| t.1).collect();
+                if tags.is_empty() { s.text } else { format!("{tags}:{}", s.text) }
+            })
+            .collect()
+    }
+
+    fn of(text: &str) -> Vec<ContentBlock> {
+        blocks(&text.lines().map(str::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn inline_marks_become_styles() {
+        assert_eq!(shown("a **bold** and *it* or __b__ _i_"), ["a ", "b:bold", " and ", "i:it", " or ", "b:b", " ", "i:i"]);
+        assert_eq!(shown("run `cargo **x**` now"), ["run ", "c:cargo **x**", " now"]);
+        assert_eq!(shown("**see [the *doc*](https://x.y/z)**!"), ["b:see ", "bl:the ", "bil:doc", "!"]);
+        assert_eq!(shown("***both*** and **a *b***"), ["bi:both", " and ", "b:a ", "bi:b"]);
+        assert_eq!(shown("**Order:** then"), ["b:Order:", " then"]);
+        assert_eq!(shown("``a ` b``"), ["c:a ` b"]);
+    }
+
+    #[test]
+    fn what_is_not_a_mark_stays_as_typed() {
+        for same in [
+            "snake_case_name and __init__.py",
+            "2 * 3 * 4",
+            "**never closed",
+            "a ` tick",
+            r"D:\code\hearth\.claude",
+            "src/*.rs and *.toml",
+            "[not a link] (x)",
+            "[x] done",
+            "****",
+        ] {
+            assert_eq!(shown(same), [same], "{same}");
+        }
+        assert_eq!(shown(r"\*not\* \`so\`"), ["*not* `so`"]);
+    }
+
+    #[test]
+    fn a_table_keeps_its_alignment_and_every_row_its_width() {
+        let got = of("Before\n| Own tests | Plain | Lead |\n|:---|:--:|--:|\n| T5, role | 1/2 |\n| a \\| b | `x|y` | 2 | extra |\nAfter");
+        let ContentBlock::Table { align, rows } = &got[1] else { panic!("{got:?}") };
+        assert_eq!(align, &[ColumnAlign::Start, ColumnAlign::Center, ColumnAlign::End]);
+        assert_eq!(rows[0], ["Own tests", "Plain", "Lead"]);
+        assert_eq!(rows[1], ["T5, role", "1/2", ""], "a short row is filled");
+        assert_eq!(rows[2], ["a | b", "`x|y`", "2"], "a long one is cut");
+        assert_eq!(got[0], ContentBlock::Paragraph("Before".into()));
+        assert_eq!(got[2], ContentBlock::Paragraph("After".into()));
+        let bare = of("a | b\n--|--\n1 | 2");
+        assert!(matches!(&bare[0], ContentBlock::Table { rows, .. } if rows.len() == 2), "no outer pipes: {bare:?}");
+    }
+
+    #[test]
+    fn a_table_still_being_written_is_text_until_its_second_line() {
+        assert_eq!(of("| a | b |"), [ContentBlock::Paragraph("| a | b |".into())]);
+        assert_eq!(of("| a | b |\n|--"), [ContentBlock::Table { align: vec![ColumnAlign::Start; 2], rows: vec![vec!["a".into(), "b".into()]] }]);
+        assert!(matches!(&of("| a | b |\n|---|---|")[0], ContentBlock::Table { rows, .. } if rows.len() == 1));
+        assert_eq!(of("yes | no"), [ContentBlock::Paragraph("yes | no".into())], "a pipe is no table");
+    }
+
+    #[test]
+    fn lists_nest_continue_and_follow_a_paragraph() {
+        let got = of("Three:\n- one\n  more\n    - deep\n- [x] two\n\n- [ ] three\n\nEnd");
+        assert_eq!(got[0], ContentBlock::Paragraph("Three:".into()));
+        let ContentBlock::List(items) = &got[1] else { panic!("{got:?}") };
+        let flat: Vec<(usize, &Marker, &str)> = items.iter().map(|i| (i.depth, &i.marker, i.text.as_str())).collect();
+        assert_eq!(
+            flat,
+            [
+                (0, &Marker::Bullet, "one\nmore"),
+                (1, &Marker::Bullet, "deep"),
+                (0, &Marker::Task(true), "two"),
+                (0, &Marker::Task(false), "three"),
+            ]
+        );
+        assert_eq!(got[2], ContentBlock::Paragraph("End".into()));
+        let ContentBlock::List(steps) = &of("1. a\n   - b\n2. c")[0] else { panic!() };
+        assert_eq!(steps.iter().map(|i| i.depth).collect::<Vec<_>>(), [0, 1, 0]);
+        assert_eq!(steps[2].marker, Marker::Number("2.".into()));
+        assert_eq!(of("In\n2026. A year"), [ContentBlock::Paragraph("In\n2026. A year".into())]);
+    }
+
+    #[test]
+    fn headings_quotes_and_rules() {
+        assert_eq!(
+            of("# Top\n> a\n> b\n---\n#### Low ##\n#hashtag"),
+            [
+                ContentBlock::Heading(1, "Top".into()),
+                ContentBlock::Quote("a\nb".into()),
+                ContentBlock::Rule,
+                ContentBlock::Heading(4, "Low".into()),
+                ContentBlock::Paragraph("#hashtag".into()),
+            ]
+        );
+    }
+}

@@ -352,7 +352,7 @@ mod guard {
         let _held = try_lock(&p.hearth_state_dir, sid, (777, None)).unwrap();
         let (tx, rx) = channel();
         let err = guarded(resume(Some(sid)), &p, Some(tx), WhenOpen::Queue, never_runs).unwrap_err();
-        assert_eq!(err, "sid-busy is open in another process (pid 777); message queued in its inbox");
+        assert_eq!(err, "sid-busy is open in another process (pid 777); your message waits in its inbox, and it reads it at its next turn");
         assert!(matches!(rx.try_recv(), Ok(RunEvent::Failed(m)) if m == err), "the front end is told");
         let err = guarded(resume(Some(sid)), &p, None, WhenOpen::Mail { transcript: None }, never_runs).unwrap_err();
         assert_eq!(err, "sid-busy is open in another process (pid 777); not sent");

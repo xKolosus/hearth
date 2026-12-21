@@ -1,0 +1,553 @@
+//! Draws markdown blocks (`crate::markdown`): text with bold, `code` and links in one paragraph, lists, tables, quotes.
+//! Hyperpane's `Paragraph` has one style, so a styled one is wrapped here: words are shaped once when the block is
+//! built, and the painter only draws the stored runs. Every block is one node with an exact height, as the feed's
+//! virtual scrolling needs.
+//!
+//! Units: text is measured in screen px (its shaping includes the zoom), node sizes are in 100% units (the zoom pass
+//! scales them), so a width goes in times the zoom and a height comes out divided by it.
+
+use super::*;
+use crate::markdown::{inline, is_plain, plain, ColumnAlign, ListItem, Marker, Marks, Span};
+use crate::theme::{zoom, Fonts, TEXT_DISPLAY};
+use hyperpane::text::{shape, Font, TextRun};
+
+const INDENT: f32 = 18.0;
+const ITEM_GAP: f32 = 4.0;
+const CELL_PAD: (f32, f32) = (10.0, 6.0);
+const MIN_COL: f32 = 64.0;
+const CODE_PAD: f32 = 3.0;
+
+/// How one paragraph of rich text is set.
+#[derive(Clone, Copy)]
+struct Look {
+    font: Font,
+    bold: Font,
+    code: Font,
+    size: f32,
+    code_size: f32,
+    line: f32,
+    ink: Color,
+    strong: Color,
+    code_fill: Color,
+    underline: Color,
+}
+
+impl Look {
+    fn new(f: &Fonts, p: &Palette, size: f32, ink: Color) -> Self {
+        let code_size = if size > TEXT_UI { TEXT_UI } else { TEXT_SECONDARY };
+        Look {
+            font: f.sans,
+            bold: f.sans_semi,
+            code: f.tab,
+            size,
+            code_size,
+            line: if size > TEXT_UI { LINE_PROSE } else { LINE_UI },
+            ink,
+            strong: p.ink,
+            code_fill: p.surface_alt,
+            underline: p.muted,
+        }
+    }
+
+    fn shape(&self, marks: Marks, text: &str) -> TextRun {
+        let (font, size) = match marks {
+            Marks { code: true, .. } => (self.code, self.code_size),
+            Marks { bold: true, .. } => (self.bold, self.size),
+            _ => (self.font, self.size),
+        };
+        shape(font, size, text)
+    }
+
+    fn color(&self, marks: Marks) -> Color {
+        if marks == Marks::default() {
+            self.ink
+        } else {
+            self.strong
+        }
+    }
+
+    /// The same line height a plain `Paragraph` of this size gets.
+    fn line_px(&self) -> f32 {
+        (self.font.line_height(self.size) * leading(self.font, self.line)).round()
+    }
+}
+
+struct Piece {
+    x: f32,
+    run: TextRun,
+    marks: Marks,
+}
+
+struct RichLine {
+    pieces: Vec<Piece>,
+    width: f32,
+}
+
+/// Wrapped rich text, in screen px.
+struct RichText {
+    lines: Vec<RichLine>,
+    line_px: f32,
+    ascent: f32,
+    pad: f32,
+    look: Look,
+}
+
+/// Text that stays together when lines break: a word, a run of spaces, or a short piece of `code`.
+struct Atom {
+    text: String,
+    marks: Marks,
+    space: bool,
+}
+
+fn atoms(text: &str, marks: Marks) -> Vec<Atom> {
+    let mut out: Vec<Atom> = Vec::new();
+    for c in text.chars() {
+        match out.last_mut() {
+            Some(a) if a.space == (c == ' ') => a.text.push(c),
+            _ => out.push(Atom { text: c.to_string(), marks, space: c == ' ' }),
+        }
+    }
+    out
+}
+
+impl RichText {
+    fn new(spans: &[Span], look: Look, width: f32) -> Self {
+        let mut t = RichText {
+            lines: Vec::new(),
+            line_px: look.line_px(),
+            ascent: look.font.ascent(look.size),
+            pad: ((look.line_px() - look.font.line_height(look.size)) / 2.0).max(0.0),
+            look,
+        };
+        // A text line at a time: "\n" is kept, as in a plain paragraph.
+        let mut line: Vec<Span> = Vec::new();
+        for s in spans {
+            for (k, part) in s.text.split('\n').enumerate() {
+                if k > 0 {
+                    t.wrap(&line, width);
+                    line.clear();
+                }
+                if !part.is_empty() {
+                    line.push(Span { text: part.to_string(), marks: s.marks });
+                }
+            }
+        }
+        t.wrap(&line, width);
+        t
+    }
+
+    fn code_pad(&self, marks: Marks) -> f32 {
+        if marks.code {
+            2.0 * CODE_PAD * zoom()
+        } else {
+            0.0
+        }
+    }
+
+    fn width_of(&self, marks: Marks, text: &str) -> f32 {
+        self.look.shape(marks, text).width + self.code_pad(marks)
+    }
+
+    fn wrap(&mut self, spans: &[Span], width: f32) {
+        let mut all: Vec<Atom> = Vec::new();
+        for s in spans {
+            if s.marks.code && self.width_of(s.marks, &s.text) <= width {
+                all.push(Atom { text: s.text.clone(), marks: s.marks, space: false });
+            } else {
+                all.extend(atoms(&s.text, s.marks));
+            }
+        }
+        let mut line: Vec<(Marks, String)> = Vec::new();
+        let (mut x, mut i) = (0.0f32, 0);
+        while i < all.len() {
+            if all[i].space {
+                x += self.width_of(all[i].marks, &all[i].text);
+                line.push((all[i].marks, all[i].text.clone()));
+                i += 1;
+                continue;
+            }
+            // Pieces with no space between them ("**bold**,") move to the next line together.
+            let end = i + all[i..].iter().take_while(|a| !a.space).count();
+            let word: Vec<(Marks, &str)> = all[i..end].iter().map(|a| (a.marks, a.text.as_str())).collect();
+            let w: f32 = word.iter().map(|(m, t)| self.width_of(*m, t)).sum();
+            if x + w > width + 0.01 && line.iter().any(|(_, t)| !t.trim().is_empty()) {
+                self.end_line(&mut line, width);
+                x = 0.0;
+            }
+            if x + w <= width + 0.01 {
+                x += w;
+                line.extend(word.into_iter().map(|(m, t)| (m, t.to_string())));
+            } else {
+                x = self.break_word(&word, &mut line, x, width);
+            }
+            i = end;
+        }
+        self.end_line(&mut line, width);
+    }
+
+    /// A word longer than a line, broken where it no longer fits (a path, a hash).
+    fn break_word(&mut self, word: &[(Marks, &str)], line: &mut Vec<(Marks, String)>, mut x: f32, width: f32) -> f32 {
+        for (marks, text) in word {
+            let chars: Vec<char> = text.chars().collect();
+            let mut from = 0;
+            while from < chars.len() {
+                let fits = |n: usize| self.width_of(*marks, &chars[from..from + n].iter().collect::<String>()) <= width - x;
+                let (mut lo, mut hi) = (0, chars.len() - from);
+                while lo < hi {
+                    let mid = (lo + hi).div_ceil(2);
+                    if fits(mid) {
+                        lo = mid;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                // At least one character on an empty line, however narrow it is.
+                let n = if lo == 0 && line.is_empty() { 1 } else { lo };
+                if n > 0 {
+                    let part: String = chars[from..from + n].iter().collect();
+                    x += self.width_of(*marks, &part);
+                    line.push((*marks, part));
+                    from += n;
+                }
+                if from < chars.len() {
+                    self.end_line(line, width);
+                    x = 0.0;
+                }
+            }
+        }
+        x
+    }
+
+    fn end_line(&mut self, line: &mut Vec<(Marks, String)>, width: f32) {
+        while line.last().is_some_and(|(_, t)| t.trim().is_empty()) {
+            line.pop();
+        }
+        let parts = std::mem::take(line);
+        // Neighbours in one style are shaped again as one run: fewer things to draw, and even spacing. Shaped together
+        // they can come out a little wider than their words did, so a line that was just full keeps its words apart.
+        let mut merged: Vec<(Marks, String)> = Vec::new();
+        for (marks, text) in &parts {
+            match merged.last_mut() {
+                Some((m, t)) if m == marks => t.push_str(text),
+                _ => merged.push((*marks, text.clone())),
+            }
+        }
+        let whole = self.placed(merged);
+        self.lines.push(if whole.width > width { self.placed(parts) } else { whole });
+    }
+
+    fn placed(&self, parts: Vec<(Marks, String)>) -> RichLine {
+        let mut x = 0.0;
+        let pieces = parts
+            .into_iter()
+            .map(|(marks, text)| {
+                let run = self.look.shape(marks, &text);
+                let pad = self.code_pad(marks);
+                let piece = Piece { x: x + pad / 2.0, marks, run };
+                x += piece.run.width + pad;
+                piece
+            })
+            .collect();
+        RichLine { pieces, width: x }
+    }
+
+    fn width(&self) -> f32 {
+        self.lines.iter().map(|l| l.width).fold(0.0, f32::max)
+    }
+
+    fn height(&self) -> f32 {
+        self.lines.len() as f32 * self.line_px
+    }
+
+    /// Draws at (`x`, `y`) in a column `w` wide, leaving out lines outside what is being painted.
+    fn paint(&self, c: &mut dyn Canvas, x: f32, y: f32, w: f32, align: ColumnAlign) {
+        let z = zoom();
+        let seen = c.visible();
+        for (i, line) in self.lines.iter().enumerate() {
+            let top = y + i as f32 * self.line_px;
+            if seen.is_some_and(|v| top > v.bottom() || top + self.line_px < v.y) {
+                continue;
+            }
+            let left = x + match align {
+                ColumnAlign::Start => 0.0,
+                ColumnAlign::Center => (w - line.width) / 2.0,
+                ColumnAlign::End => w - line.width,
+            };
+            let baseline = top + self.pad + self.ascent;
+            for p in &line.pieces {
+                let at = left + p.x;
+                if p.marks.code {
+                    let h = p.run.font.line_height(p.run.size / hyperpane::text::text_scale()) + 2.0 * z;
+                    let r = Rect::new(at - CODE_PAD * z, top + (self.line_px - h) / 2.0, p.run.width + 2.0 * CODE_PAD * z, h);
+                    c.fill_round_rect(r, 4.0 * z, self.look.code_fill);
+                }
+                c.draw_text(&p.run, at, baseline, self.look.color(p.marks));
+                if p.marks.link {
+                    c.fill_rect(Rect::new(at, baseline + 2.0 * z, p.run.width, 1.0), self.look.underline);
+                }
+            }
+        }
+    }
+}
+
+/// Adds `text` as a paragraph filling its parent, wrapped at `width`, and returns its height, both in 100% units: the
+/// text's own and `below` it, `at_least` in all. Text with no marks is a plain Hyperpane paragraph.
+fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below: f32, at_least: f32) -> f32 {
+    let spans = inline(text);
+    if is_plain(&spans) {
+        let para = Paragraph::new(&plain(&spans), look.font, look.size, look.ink).leading(leading(look.font, look.line));
+        let h = (para_height(&para, width).ceil() + below).max(at_least);
+        ui.paragraph(parent, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
+        return h;
+    }
+    let rich = RichText::new(&spans, look, width * zoom());
+    let h = ((rich.height() / zoom()).ceil() + below).max(at_least);
+    let id = ui.custom(
+        parent,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| rich.paint(c, r.x, r.y, r.w, ColumnAlign::Start)),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(h)),
+    );
+    ui.set_name(id, &plain(&spans));
+    h
+}
+
+/// A prose paragraph; returns its height.
+pub(super) fn paragraph(ui: &mut Ui, parent: Id, text: &str, p: &Palette, f: &Fonts, ink: Color, width: f32) -> f32 {
+    text_node(ui, parent, text, Look::new(f, p, TEXT_PROSE, ink), width, 4.0, 20.0)
+}
+
+pub(super) fn heading(ui: &mut Ui, parent: Id, level: u8, text: &str, p: &Palette, f: &Fonts, width: f32) -> f32 {
+    let size = if level == 1 { TEXT_DISPLAY } else { TEXT_TITLE };
+    let look = Look { font: f.sans_semi, ..Look::new(f, p, size, p.ink) };
+    let col = ui.column(parent, Style::new().w(Len::Fill(1.0)).pad(0.0, 4.0, 0.0, 0.0));
+    let h = text_node(ui, col, text, look, width, 0.0, 0.0) + 4.0;
+    ui.nodes[col].style.h = Len::Px(h);
+    h
+}
+
+pub(super) fn quote(ui: &mut Ui, parent: Id, text: &str, p: &Palette, f: &Fonts, width: f32) -> f32 {
+    let row = ui.row(parent, Style::new().w(Len::Fill(1.0)).gap(10.0));
+    ui.column(row, Style::new().w(Len::Px(2.0)).h(Len::Fill(1.0)).radius(1.0).fill(p.line));
+    let h = text_node(ui, row, text, Look::new(f, p, TEXT_PROSE, p.muted), width - 12.0, 0.0, 0.0);
+    ui.nodes[row].style.h = Len::Px(h);
+    h
+}
+
+pub(super) fn rule(ui: &mut Ui, parent: Id, p: &Palette) -> f32 {
+    let box_ = ui.column(parent, Style::new().w(Len::Fill(1.0)).h(Len::Px(17.0)).pad(0.0, 8.0, 0.0, 8.0));
+    ui.column(box_, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+    17.0
+}
+
+/// A list as one column; returns its height. Wrapped lines line up with their item's text.
+pub(super) fn list(ui: &mut Ui, parent: Id, items: &[ListItem], p: &Palette, f: &Fonts, ink: Color, width: f32) -> f32 {
+    let look = Look::new(f, p, TEXT_PROSE, ink);
+    let line_h = look.line_px() / zoom();
+    // Numbers share a column as wide as the widest, so "9." and "10." have their text on one line.
+    let widest = items
+        .iter()
+        .filter_map(|i| if let Marker::Number(n) = &i.marker { Some(unzoom(shape(f.tab, TEXT_PROSE, n).width)) } else { None })
+        .fold(0.0, f32::max);
+    let marker_w = |m: &Marker| if matches!(m, Marker::Number(_)) { widest.max(10.0) + 8.0 } else { INDENT };
+    let col = ui.column(parent, Style::new().w(Len::Fill(1.0)).gap(ITEM_GAP));
+    let mut total = ITEM_GAP * items.len().saturating_sub(1) as f32;
+    for item in items {
+        let depth = item.depth.min(6);
+        let (indent, mark_w) = (depth as f32 * INDENT, marker_w(&item.marker));
+        let row = ui.row(col, Style::new().w(Len::Fill(1.0)).pad(indent, 0.0, 0.0, 0.0));
+        let marker = item.marker.clone();
+        let (muted, on, tab) = (p.muted, p.ink, f.tab);
+        let number = if let Marker::Number(n) = &marker { Some(shape(tab, TEXT_PROSE, n)) } else { None };
+        let (pad, ascent) = (((look.line_px() - look.font.line_height(TEXT_PROSE)) / 2.0).max(0.0), look.font.ascent(TEXT_PROSE));
+        let name = match &marker {
+            Marker::Number(n) => n.clone(),
+            Marker::Task(true) => "done".into(),
+            Marker::Task(false) => "to do".into(),
+            Marker::Bullet => "bullet".into(),
+        };
+        let id = ui.custom(
+            row,
+            Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                let (z, mid) = (zoom(), r.y + r.h / 2.0);
+                match &marker {
+                    Marker::Number(_) => {
+                        if let Some(run) = &number {
+                            c.draw_text(run, r.right() - 8.0 * z - run.width, r.y + pad + ascent, muted);
+                        }
+                    }
+                    Marker::Bullet if depth % 2 == 0 => {
+                        c.fill_round_rect(Rect::new(r.x + 4.0 * z, mid - 2.0 * z, 4.0 * z, 4.0 * z), 2.0 * z, muted)
+                    }
+                    Marker::Bullet => {
+                        c.stroke_round_rect(Rect::new(r.x + 3.5 * z, mid - 2.5 * z, 5.0 * z, 5.0 * z), 2.5 * z, muted, z)
+                    }
+                    Marker::Task(done) => {
+                        let b = Rect::new(r.x, mid - 6.0 * z, 12.0 * z, 12.0 * z);
+                        c.stroke_round_rect(b, 3.0 * z, muted, z);
+                        if *done {
+                            c.line(b.x + 3.0 * z, mid, b.x + 5.2 * z, mid + 2.4 * z, on, 1.5 * z);
+                            c.line(b.x + 5.2 * z, mid + 2.4 * z, b.x + 9.0 * z, mid - 2.6 * z, on, 1.5 * z);
+                        }
+                    }
+                }
+            }),
+            Style::new().w(Len::Px(mark_w)).h(Len::Px(line_h)),
+        );
+        ui.set_name(id, &name);
+        let h = text_node(ui, row, &item.text, look, (width - indent - mark_w).max(40.0), 0.0, line_h);
+        ui.nodes[row].style.h = Len::Px(h);
+        total += h;
+    }
+    ui.nodes[col].style.h = Len::Px(total);
+    total
+}
+
+/// Column widths that fit `room`: the natural ones when they do, else the widest give way first, down to `floor`.
+fn fit_columns(natural: &[f32], room: f32, floor: f32) -> Vec<f32> {
+    let total: f32 = natural.iter().sum();
+    if total <= room {
+        return natural.to_vec();
+    }
+    let floor = floor.min(room / natural.len().max(1) as f32);
+    // The cap every wider column is cut to: raised column by column from the narrowest.
+    let mut sorted = natural.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let mut left = room;
+    let mut cap = floor;
+    for (i, w) in sorted.iter().enumerate() {
+        cap = left / (sorted.len() - i) as f32;
+        if *w > cap {
+            break;
+        }
+        left -= w;
+    }
+    natural.iter().map(|w| w.min(cap.max(floor))).collect()
+}
+
+/// A table as one node, only as wide as it needs; returns its height. `rows[0]` is the header.
+pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<String>], p: &Palette, f: &Fonts, width: f32) -> f32 {
+    let z = zoom();
+    let (px, py) = (CELL_PAD.0 * z, CELL_PAD.1 * z);
+    let body = Look::new(f, p, TEXT_UI, p.body);
+    let head = Look { font: f.sans_semi, ink: p.ink, ..body };
+    let look = |row: usize| if row == 0 { head } else { body };
+    let spans: Vec<Vec<Vec<Span>>> = rows.iter().map(|r| r.iter().map(|c| inline(c)).collect()).collect();
+    let mut natural = vec![0.0f32; align.len()];
+    for (r, row) in spans.iter().enumerate() {
+        for (w, cell) in natural.iter_mut().zip(row) {
+            *w = w.max(RichText::new(cell, look(r), f32::MAX).width().ceil() + 2.0 * px);
+        }
+    }
+    let widths = fit_columns(&natural, width * z, MIN_COL * z);
+    let mut placed: Vec<(f32, Vec<RichText>)> = Vec::new();
+    let mut y = 0.0;
+    for (r, row) in spans.iter().enumerate() {
+        let cells: Vec<RichText> =
+            row.iter().zip(&widths).map(|(cell, w)| RichText::new(cell, look(r), (w - 2.0 * px).max(1.0))).collect();
+        let h = cells.iter().map(RichText::height).fold(0.0, f32::max) + 2.0 * py;
+        placed.push((y, cells));
+        y += h;
+    }
+    let (total_w, total_h): (f32, f32) = (widths.iter().sum(), y);
+    let (align, line) = (align.to_vec(), p.line);
+    let id = ui.custom(
+        parent,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            for (top, cells) in &placed {
+                if *top > 0.0 {
+                    c.fill_rect(Rect::new(r.x, (r.y + top).round(), r.w, 1.0), line);
+                }
+                let mut x = r.x;
+                for ((cell, w), a) in cells.iter().zip(&widths).zip(&align) {
+                    cell.paint(c, x + px, r.y + top + py, w - 2.0 * px, *a);
+                    x += w;
+                }
+            }
+        }),
+        Style::new().w(Len::Px(total_w / z)).h(Len::Px(total_h / z)),
+    );
+    let said: Vec<String> = spans.iter().map(|r| r.iter().map(|c| plain(c)).collect::<Vec<_>>().join(", ")).collect();
+    ui.set_name(id, &format!("Table: {}", said.join("; ")));
+    total_h / z
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{fonts, set_zoom};
+
+    fn look() -> Look {
+        Look::new(&fonts(), &DARK, TEXT_PROSE, DARK.body)
+    }
+
+    fn at_zoom(z: f32, check: impl Fn()) {
+        set_zoom(z);
+        hyperpane::text::set_text_scale(z);
+        check();
+        set_zoom(1.0);
+        hyperpane::text::set_text_scale(1.0);
+    }
+
+    const LONG: &str = "The **install did finish**, at `02:18`, but my *script* hung afterwards and never relaunched `hearth-desktop.exe --screenshot out`, so [the desktop](https://x.y) was down.";
+
+    #[test]
+    fn rich_text_wraps_inside_its_width_at_every_zoom_and_loses_nothing() {
+        for z in [0.8, 1.0, 1.5] {
+            at_zoom(z, || {
+                for w in [120.0, 300.0, 640.0] {
+                    let t = RichText::new(&inline(LONG), look(), w * z);
+                    assert!(t.width() <= w * z + 1.0, "{} > {} at {z}", t.width(), w * z);
+                    assert_eq!(t.height(), t.lines.len() as f32 * t.line_px);
+                    let got: String = t.lines.iter().flat_map(|l| l.pieces.iter().map(|p| p.run.text.clone())).collect();
+                    let bare = |s: &str| s.replace(' ', "");
+                    assert_eq!(bare(&got), bare(&plain(&inline(LONG))));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_word_longer_than_the_line_is_broken_and_a_mark_keeps_its_comma() {
+        let t = RichText::new(&inline(&format!("**{}** end", "x".repeat(60))), look(), 100.0);
+        assert!(t.lines.len() > 3 && t.width() <= 101.0, "{} lines, {}", t.lines.len(), t.width());
+        let narrow = RichText::new(&inline("aaaa bbbb **cccc**, dddd"), look(), 90.0);
+        for l in &narrow.lines {
+            assert_ne!(l.pieces.first().map(|p| p.run.text.trim()), Some(","), "a comma never starts a line");
+        }
+    }
+
+    #[test]
+    fn a_styled_line_is_as_tall_as_a_plain_one() {
+        for z in [0.8, 1.0, 1.5] {
+            at_zoom(z, || {
+                let para = Paragraph::new("one line", fonts().sans, TEXT_PROSE, DARK.body).leading(leading(fonts().sans, LINE_PROSE));
+                let rich = RichText::new(&inline("one **line**"), look(), 1000.0);
+                assert_eq!(rich.height(), para.height_at(1000.0), "at {z}");
+            });
+        }
+    }
+
+    #[test]
+    fn columns_keep_their_width_or_the_widest_give_way_first() {
+        assert_eq!(fit_columns(&[50.0, 80.0], 200.0, 64.0), [50.0, 80.0]);
+        assert_eq!(fit_columns(&[50.0, 400.0, 90.0], 300.0, 64.0), [50.0, 160.0, 90.0]);
+        assert_eq!(fit_columns(&[300.0, 300.0], 200.0, 64.0), [100.0, 100.0]);
+        let many = fit_columns(&[200.0; 8], 300.0, 64.0);
+        assert!(many.iter().sum::<f32>() <= 300.5, "eight columns still fit: {many:?}");
+    }
+
+    #[test]
+    fn a_wide_table_stays_inside_its_room_at_every_zoom() {
+        let row = |s: &str| (0..5).map(|k| format!("{s} **{k}** and some more words")).collect::<Vec<_>>();
+        for z in [0.8, 1.0, 1.5] {
+            at_zoom(z, || {
+                let mut ui = Ui::new(theme_for(&DARK));
+                let root = ui.root;
+                let h = table(&mut ui, root, &[ColumnAlign::Start; 5], &[row("Head"), row("cell")], &DARK, &fonts(), 300.0);
+                let id = ui.nodes[root].children[0];
+                let Len::Px(w) = ui.nodes[id].style.w else { panic!("fixed width") };
+                assert!(w <= 300.5 && h > 60.0, "{w} x {h} at {z}");
+            });
+        }
+    }
+}

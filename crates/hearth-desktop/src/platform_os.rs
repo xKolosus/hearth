@@ -272,11 +272,18 @@ pub(crate) fn render_screenshots(
             snap.quota = q;
         }
     }
+    // Which sessions are open in an agent's own app: serve adds this to the live app's snapshots.
+    let live = hearth_core::claude::live::scan_live(&paths.claude_sessions_dir());
+    for s in snap.all_sessions.iter_mut() {
+        s.live = live.iter().find(|l| hearth_core::claude::live::same_session(&l.session_id, &s.id)).map(|l| l.state());
+    }
     let diag = probe_diagnostics(config, paths);
     let (mut ui, mut ids, mut state) = build_with_config(snap, config.clone(), diag, true);
     state.show_aux_pane = true;
     state.team.delegations =
         HearthDb::open(paths).ok().and_then(|d| d.open_delegations().ok()).unwrap_or_default();
+    let since = chrono::Utc::now() - chrono::Duration::days(7);
+    state.set_sent_mail(HearthDb::open(paths).ok().and_then(|d| d.person_messages(since).ok()).unwrap_or_default());
     let views = [
         (ViewMode::Focus, "hearth-focus.png"),
         (ViewMode::Fleet, "hearth-fleet.png"),
@@ -292,6 +299,10 @@ pub(crate) fn render_screenshots(
             // The live app fills the composer's model and effort pickers after its first frame; do it here too so
             // the screenshot shows them.
             show_run_picker(&mut ui, &ids, &mut state, config, paths);
+            // The conversation is built before its width is known, and again once it is, as after a live first frame.
+            ui.size = (1420.0, 860.0);
+            ui.layout();
+            state.sync_feed_width_if_resized(&mut ui, &mut ids);
         }
         state.preload_thumbnails_sync(&mut ui, &ids);
         let (_ms, pixmap) = hyperpane::skia::render_offscreen(&mut ui, 1420, 860, 1.0);

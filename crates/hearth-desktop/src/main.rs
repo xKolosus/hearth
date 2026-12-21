@@ -9,6 +9,7 @@ mod diff_panel;
 mod diff_view;
 mod format;
 mod logos;
+mod markdown;
 mod palette;
 mod palette_key;
 mod palette_view;
@@ -318,6 +319,11 @@ impl HearthApp {
             return;
         }
         // The titlebar's chips and their popovers.
+        if let UiEvent::Clicked(id) = ev {
+            if let Some(sid) = self.state.handle_elsewhere(ui, &self.ids, id) {
+                self.continue_here(ui, &sid);
+            }
+        }
         match self.state.handle_titlebar_event(ui, &mut self.ids, &ev) {
             crate::ui::TitlebarOutcome::Ignored => {}
             crate::ui::TitlebarOutcome::Consumed => {
@@ -871,6 +877,7 @@ fn main() {
     if !persisted_queue.is_empty() {
         state.load_persisted_queue(&mut ui, &mut ids, persisted_queue);
     }
+    ui.hand_cursor = true;
     let bar = TitleBar {
         height: ids.bar.height,
         min: ids.bar.min,

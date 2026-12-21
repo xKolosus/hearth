@@ -63,6 +63,20 @@ impl HearthApp {
         });
     }
 
+    /// "Continue here": ends the session's process in the other app, then the composer sends to it as to any session.
+    pub(crate) fn continue_here(&mut self, ui: &mut Ui, sid: &str) {
+        let ended = hearth_core::claude::live::end_elsewhere(&self.base_paths.claude_sessions_dir(), sid);
+        self.state.toast = Some(match &ended {
+            Ok(()) => "This session now runs from Hearth. If you write to it in the other app again, close it there first.".into(),
+            Err(e) => e.clone(),
+        });
+        if ended.is_ok() {
+            self.state.ended_elsewhere(ui, &self.ids, sid);
+            ui.focus(Some(self.ids.composer), false);
+        }
+        self.state.refresh_banner(ui, &self.ids);
+    }
+
     /// Redraws everything that shows which sessions are running: the status bar, the live strip and the
     /// sidebar's run badges.
     pub(crate) fn refresh_run_views(&mut self, ui: &mut Ui) {
@@ -128,8 +142,14 @@ impl HearthApp {
                     hearth_core::format_tokens(ledger.tokens.total())
                 )
             }
+            // Not a failure: the session is open in another app, and the message is on its way there.
+            Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS) => err.clone(),
             Ending::Failed(err) => format!("Run failed: {err}"),
         });
+        if matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS)) {
+            self.sync_sent_mail();
+            self.state.refresh_inspector(ui, &mut self.ids);
+        }
         // A reply leaves the selection alone (several sessions may be running); a new session is shown once
         // it exists, since nothing else would lead to it.
         if ended.run.kind == RunKind::NewSession {

@@ -583,6 +583,13 @@ impl HearthApp {
         self.state.refresh_banner(ui, &self.ids);
     }
 
+    /// Reads what the person sent from Hearth in the last week, for the feed.
+    pub(crate) fn sync_sent_mail(&mut self) {
+        let since = chrono::Utc::now() - chrono::Duration::days(7);
+        let sent = self.db.as_ref().and_then(|d| d.person_messages(since).ok()).unwrap_or_default();
+        self.state.set_sent_mail(sent);
+    }
+
     pub(crate) fn handle_copy_markdown(&mut self, ui: &mut Ui) {
         let Some(sel) = self.state.selected_session().cloned() else {
             return;
@@ -697,6 +704,7 @@ impl HearthApp {
             // Who handed work to whom lives in hearth.db: read it once per refresh, not per frame.
             let links = self.db.as_ref().and_then(|d| d.open_delegations().ok()).unwrap_or_default();
             self.state.set_delegations(links);
+            self.sync_sent_mail();
             self.state.apply_snapshot(ui, &mut self.ids, snap);
         }
 

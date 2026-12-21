@@ -19,6 +19,7 @@ mod claims;
 mod composer;
 mod context_menus;
 mod context_menus_actions;
+mod elsewhere;
 mod fleet;
 mod focus_feed;
 mod gallery;
@@ -29,6 +30,7 @@ mod media;
 mod message_render;
 pub(crate) mod nav_icons;
 mod navigation;
+mod rich_text;
 mod settings;
 mod sidebar;
 mod subagents;
@@ -372,6 +374,7 @@ fn build_with_config_inner(
         attachment_remove_buttons: Vec::new(),
         insp_target_icon: focus.insp_target_icon,
         insp_target_label: focus.insp_target_label,
+        elsewhere: focus.elsewhere,
         run_picker_slot: focus.run_picker_slot,
         composer: focus.composer,
         btn_attach: focus.btn_attach,
@@ -582,6 +585,8 @@ fn build_with_config_inner(
         live_anim_phase,
         pending_attachments: Vec::new(),
         message_queue: VecDeque::new(),
+        takeover_asked: None,
+        sent_mail: Vec::new(),
         queue_seq: 0,
         title_loaded_session_id: None,
         notes_loaded_session_id: None,

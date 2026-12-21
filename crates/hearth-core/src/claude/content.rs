@@ -21,6 +21,20 @@ pub(super) fn infer_claude_status(
     SessionStatus::Idle
 }
 
+/// A message the person typed while Claude was working, as the `user` record it would otherwise be: Claude Code keeps
+/// it as an `attachment` of type `queued_command`. One another agent queued (its `origin` is not a human) is not theirs.
+pub(crate) fn queued_prompt(v: &Value) -> Option<Value> {
+    let a = v.get("attachment").filter(|_| v.get("type").and_then(Value::as_str) == Some("attachment"))?;
+    let is = |at: &str, want: &str| a.pointer(at).and_then(Value::as_str) == Some(want);
+    if !is("/type", "queued_command") || !is("/origin/kind", "human") {
+        return None;
+    }
+    let mut user = v.clone();
+    user["type"] = "user".into();
+    user["message"] = serde_json::json!({ "role": "user", "content": a.get("prompt")? });
+    Some(user)
+}
+
 pub(crate) fn extract_claude_content_text(content: Option<&Value>) -> String {
     let Some(c) = content else {
         return String::new();

@@ -267,6 +267,7 @@ pub struct Ids {
     pub attachment_remove_buttons: Vec<(Id, usize)>,
     pub insp_target_icon: Id,
     pub insp_target_label: Id,
+    pub elsewhere: super::elsewhere::ElsewhereRow,
     pub run_picker_slot: Id,
     pub composer: Id,
     pub btn_attach: Id,
@@ -507,6 +508,10 @@ pub struct RelayUiState {
     pub live_anim_phase: Rc<Cell<f32>>,
     pub pending_attachments: Vec<PathBuf>,
     pub message_queue: VecDeque<QueuedMessage>,
+    /// What the person sent from Hearth to sessions open in another app (`HearthDb::person_messages`).
+    /// The session whose "Continue here" was pressed once and waits for a yes.
+    pub(super) takeover_asked: Option<String>,
+    pub(super) sent_mail: Vec<hearth_core::mailbox::AgentMessage>,
     pub(super) queue_seq: i64,
     pub(super) title_loaded_session_id: Option<String>,
     pub(super) notes_loaded_session_id: Option<String>,

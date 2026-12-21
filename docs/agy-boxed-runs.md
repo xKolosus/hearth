@@ -65,7 +65,7 @@ workspace.
 
 ## Not covered
 
-- **Cosmin's own chat with agy** in the desktop app and the TUI is not boxed.
+- **A person's own chat with agy** in the desktop app and the TUI is not boxed.
 - **The mail waker** is off, and is not boxed.
 - **The system temp folder.** agy lets a run read and write there without asking, box or not.
 - **Writes elsewhere on disk.** agy denied every one tried (below), but Hearth's own check covers only the worktree

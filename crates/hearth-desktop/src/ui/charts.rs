@@ -314,6 +314,8 @@ pub(super) fn selected_session_signature(snap: &WorkspaceSnapshot, selected_id: 
         sel.pinned.hash(&mut h);
         sel.archived.hash(&mut h);
         sel.notes.hash(&mut h);
+        // Opened or closed in another app: the composer says so (`refresh_elsewhere`).
+        sel.live.as_ref().map(|l| l.status == hearth_core::model::LiveStatus::Busy).hash(&mut h);
         if let Some(p) = &sel.source_path {
             std::fs::metadata(p).map(|m| m.len()).unwrap_or(0).hash(&mut h);
         }

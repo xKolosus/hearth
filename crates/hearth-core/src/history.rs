@@ -1,5 +1,5 @@
 use crate::agy::extract_user_request;
-use crate::claude::{extract_claude_content_text, strip_system_tags};
+use crate::claude::{extract_claude_content_text, queued_prompt, strip_system_tags};
 use crate::model::{truncate_clean, Provider};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -382,6 +382,8 @@ fn parse_claude_history_value(
 ) -> Vec<HistoryMessage> {
     let mut out = Vec::new();
     let span = (byte_start, byte_end);
+    let queued = queued_prompt(v);
+    let v = queued.as_ref().unwrap_or(v);
     let etype = v.get("type").and_then(Value::as_str).unwrap_or("");
     let ts = v.get("timestamp").and_then(Value::as_str)
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|dt| dt.with_timezone(&Utc));
@@ -539,6 +541,22 @@ mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_message_typed_while_claude_works_is_shown_and_one_another_agent_queued_is_not() {
+        let line = |kind: &str, text: &str| {
+            format!(
+                r#"{{"type":"attachment","timestamp":"2026-12-21T11:46:57Z","attachment":{{"type":"queued_command","prompt":{text},"commandMode":"prompt","origin":{{"kind":"{kind}"}}}}}}"#
+            )
+        };
+        let read = |l: String| parse_history_line(Provider::Anthropic, &l, 0, l.len() as u64, true);
+        let typed = read(line("human", r#""also one minor thing""#));
+        assert_eq!((typed[0].role.as_str(), typed[0].text.as_str()), ("user", "also one minor thing"));
+        assert!(typed[0].timestamp.is_some());
+        let with_image = read(line("human", r#"[{"type":"text","text":"see this"},{"type":"image"}]"#));
+        assert_eq!(with_image[0].text, "see this");
+        assert!(read(line("task-notification", r#""done""#)).is_empty());
+    }
 
     #[test]
     fn pages_backwards_and_forwards_across_multi_chunk_agy_transcript_without_gaps_or_dups() {

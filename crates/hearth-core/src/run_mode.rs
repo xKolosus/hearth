@@ -1,13 +1,16 @@
-//! How a run may act: the CLI's default mode, or plan mode (look and propose, change nothing). Each CLI spells
-//! plan mode with its own flag, so the runner asks here instead of hard-coding them.
+//! How a run may act: the CLI's default mode, auto mode (the CLI's own safety check decides what to allow), or plan mode
+//! (look and propose, change nothing). Each CLI spells them with its own flag, so the runner asks here.
 
 use crate::model::Provider;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RunMode {
     /// Whatever the CLI does by default: no mode flag.
+    /// A run has nobody to ask, so what would need an answer is refused.
     #[default]
     Default,
+    /// Claude Code's `--permission-mode auto`, agy's `--mode auto`: allowed or refused by the CLI's check, not asked.
+    Auto,
     /// Plan first: Claude Code's `--permission-mode plan`, agy's `--mode plan`.
     Plan,
 }
@@ -19,8 +22,10 @@ impl RunMode {
             (RunMode::Default, _) => &[],
             (RunMode::Plan, Provider::Anthropic) => &["--permission-mode", "plan"],
             (RunMode::Plan, Provider::Google) => &["--mode", "plan"],
+            (RunMode::Auto, Provider::Anthropic) => &["--permission-mode", "auto"],
+            (RunMode::Auto, Provider::Google) => &["--mode", "auto"],
             (
-                RunMode::Plan,
+                RunMode::Plan | RunMode::Auto,
                 Provider::OpenCode
                 | Provider::OpenRouter
                 | Provider::Mistral
@@ -36,9 +41,12 @@ impl RunMode {
         matches!(self, RunMode::Default)
     }
 
-    pub fn toggled(self) -> RunMode {
+    /// The mode the composer's switch goes to next. Auto is only offered where the CLI has it.
+    pub fn next_for(self, provider: Provider) -> RunMode {
+        let has_auto = matches!(provider, Provider::Anthropic | Provider::Google);
         match self {
-            RunMode::Default => RunMode::Plan,
+            RunMode::Default if has_auto => RunMode::Auto,
+            RunMode::Default | RunMode::Auto => RunMode::Plan,
             RunMode::Plan => RunMode::Default,
         }
     }
@@ -46,6 +54,7 @@ impl RunMode {
     pub fn label(self) -> &'static str {
         match self {
             RunMode::Default => "Default",
+            RunMode::Auto => "Auto",
             RunMode::Plan => "Plan",
         }
     }
@@ -54,13 +63,14 @@ impl RunMode {
     pub fn db_text(self) -> &'static str {
         match self {
             RunMode::Default => "default",
+            RunMode::Auto => "auto",
             RunMode::Plan => "plan",
         }
     }
 
     /// The inverse of [`RunMode::db_text`]; `None` for anything else.
     pub fn from_db_text(s: &str) -> Option<RunMode> {
-        [RunMode::Default, RunMode::Plan].into_iter().find(|m| m.db_text() == s.trim())
+        [RunMode::Default, RunMode::Auto, RunMode::Plan].into_iter().find(|m| m.db_text() == s.trim())
     }
 }
 
@@ -75,7 +85,10 @@ mod tests {
     }
 
     #[test]
-    fn the_default_mode_adds_no_flag() {
+    fn the_default_mode_adds_no_flag_and_auto_is_each_clis_own() {
+        assert_eq!(RunMode::Auto.cli_args(Provider::Anthropic), &["--permission-mode", "auto"]);
+        assert_eq!(RunMode::Auto.cli_args(Provider::Google), &["--mode", "auto"]);
+        assert!(RunMode::Auto.cli_args(Provider::Groq).is_empty() && !RunMode::Auto.allows_skip_permissions());
         assert!(RunMode::Default.cli_args(Provider::Anthropic).is_empty());
         assert!(RunMode::Default.cli_args(Provider::Google).is_empty());
     }
@@ -88,11 +101,12 @@ mod tests {
 
     #[test]
     fn modes_round_trip_through_their_db_text() {
-        for mode in [RunMode::Default, RunMode::Plan] {
+        for mode in [RunMode::Default, RunMode::Auto, RunMode::Plan] {
             assert_eq!(RunMode::from_db_text(mode.db_text()), Some(mode));
         }
         assert_eq!(RunMode::from_db_text("bypassPermissions"), None);
-        assert_eq!(RunMode::Default.toggled(), RunMode::Plan);
-        assert_eq!(RunMode::Plan.toggled(), RunMode::Default);
+        let cycle = |p| [RunMode::Default, RunMode::Auto, RunMode::Plan].map(|m| m.next_for(p));
+        assert_eq!(cycle(Provider::Anthropic), [RunMode::Auto, RunMode::Plan, RunMode::Default]);
+        assert_eq!(RunMode::Default.next_for(Provider::Groq), RunMode::Plan, "no auto mode to offer");
     }
 }

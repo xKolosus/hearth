@@ -12,6 +12,31 @@ impl ProcessProbe for SystemProbe {
     }
 }
 
+/// Ends process `pid` and everything it started, and waits up to 5 s for it to be gone.
+pub fn end_process_tree(pid: u32) -> Result<(), String> {
+    if pid == 0 || pid == std::process::id() {
+        return Err("not a process Hearth may end".into());
+    }
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("taskkill");
+        c.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        c
+    } else {
+        let mut c = std::process::Command::new("kill");
+        c.arg(pid.to_string());
+        c
+    };
+    crate::model::hide_console_window(&mut cmd);
+    cmd.output().map_err(|e| format!("could not end process {pid}: {e}"))?;
+    for _ in 0..50 {
+        if pid_state(pid) == Some(false) || !is_pid_alive(pid) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(format!("process {pid} did not end"))
+}
+
 /// Whether process `pid` runs; a pid that cannot be asked about reads as not running. See [`pid_state`].
 pub fn is_pid_alive(pid: u32) -> bool {
     pid_state(pid) == Some(true)

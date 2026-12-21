@@ -320,3 +320,29 @@ fn a_view_switch_closes_the_open_popover() {
     assert!(!ui.is_open(overlay));
     assert_eq!(ids.titlebar.open_kind(), None);
 }
+
+#[test]
+fn a_real_click_on_the_plans_chip_opens_the_popover_and_a_second_one_closes_it() {
+    let mut snap = multi_repo_snapshot();
+    snap.quota = six_provider_quota();
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1420.0, 860.0);
+    ui.layout();
+    let chip = ids.titlebar.plans_chip;
+    let r = ui.nodes[chip].rect;
+    // The mark, the middle and the arrow at the end: all of it is the button, and none of it drags the window.
+    for x in [r.x + 4.0, r.x + r.w / 2.0, r.right() - 4.0] {
+        assert_eq!(ui.interactive_at(x, r.y + r.h / 2.0), Some(chip));
+        for open in [true, false] {
+            let (cx, cy) = (x, r.y + r.h / 2.0);
+            ui.mouse_down(cx, cy, false, false);
+            let up = ui.mouse_up(cx, cy);
+            let events: Vec<UiEvent> = ui.take_events().into_iter().chain(up).collect();
+            for ev in events {
+                state.handle_titlebar_event(&mut ui, &mut ids, &ev);
+            }
+            ui.layout();
+            assert_eq!(ids.titlebar.open_kind().is_some(), open, "x {x}");
+        }
+    }
+}

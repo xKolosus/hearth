@@ -150,6 +150,15 @@ impl HearthDb {
         Ok(msgs)
     }
 
+    /// What the person sent from Hearth since `since`, oldest first: mail with no sending session, which is how a prompt
+    /// for a session open elsewhere is left (`session_guard::deliver_to_inbox`).
+    pub fn person_messages(&self, since: DateTime<Utc>) -> Result<Vec<AgentMessage>, String> {
+        let sql = format!("SELECT {COLUMNS} FROM agent_messages WHERE from_session_id IS NULL AND created_at >= ?1 ORDER BY id");
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| format!("read sent mail: {e}"))?;
+        let rows = stmt.query_map(params![since.to_rfc3339()], row_to_message).map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
     /// One message by id, whoever it was for (`hearth inbox --id N`); marked read at `now` with `mark_read`.
     pub fn agent_message(&self, id: i64, mark_read: bool, now: DateTime<Utc>) -> Result<Option<AgentMessage>, String> {
         let sql = format!("SELECT {COLUMNS} FROM agent_messages WHERE id = ?1");
