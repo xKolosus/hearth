@@ -320,6 +320,7 @@ pub(super) fn activity_line(s: &SessionRecord, status: RowStatus, slot: Option<&
             Some(pos) => format!("Waiting for Anvil · {} in line", ordinal(pos + 1)),
             None => "Waiting for Anvil".to_string(),
         },
+        RowStatus::Running if s.work.doing.is_some() => s.work.doing.clone().unwrap_or_default(),
         RowStatus::Running => {
             let label = s.status.human_label();
             join(if label.is_empty() { "Working".to_string() } else { label })

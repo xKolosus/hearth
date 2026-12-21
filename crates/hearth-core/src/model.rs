@@ -381,6 +381,9 @@ pub struct SessionRecord {
     /// `~/.claude/sessions`); `None` when no live process is known. Kept fresh by `hearth serve`.
     #[serde(default)]
     pub live: Option<LiveState>,
+    /// Its plan and what it is doing now.
+    #[serde(default)]
+    pub work: crate::work::Work,
 }
 
 /// Whether a session's live process is in a turn or waiting for its next prompt.

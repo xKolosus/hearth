@@ -45,13 +45,14 @@ const SESSION_REFRESH: &[(&str, &str)] = &[
     ("parent_session_id", "COALESCE(excluded.parent_session_id, sessions.parent_session_id)"),
     ("last_meta_json", "CASE WHEN excluded.last_meta_json != '{}' THEN excluded.last_meta_json ELSE sessions.last_meta_json END"),
     ("pending_questions_json", "excluded.pending_questions_json"),
+    ("work_json", "excluded.work_json"),
 ];
 
 fn session_upsert_sql() -> String {
     let set: Vec<String> = SESSION_REFRESH.iter().map(|(c, e)| format!("{c} = {e}")).collect();
     let changed: Vec<String> = SESSION_REFRESH.iter().map(|(c, e)| format!("sessions.{c} IS NOT ({e})")).collect();
     format!(
-        "INSERT INTO sessions ( id, provider, model, title, repo_name, cwd, branch, status_json, last_role, last_message, recent_messages_json, started_at, updated_at, last_turn_secs, active_secs, turn_count, tokens_json, images_json, source_path, source_len, source_mtime_ns, is_subagent, parent_session_id, last_meta_json, archived, pinned, notes, pending_questions_json, custom_title ) VALUES ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29 ) ON CONFLICT(id) DO UPDATE SET {} WHERE {}",
+        "INSERT INTO sessions ( id, provider, model, title, repo_name, cwd, branch, status_json, last_role, last_message, recent_messages_json, started_at, updated_at, last_turn_secs, active_secs, turn_count, tokens_json, images_json, source_path, source_len, source_mtime_ns, is_subagent, parent_session_id, last_meta_json, archived, pinned, notes, pending_questions_json, custom_title, work_json ) VALUES ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30 ) ON CONFLICT(id) DO UPDATE SET {} WHERE {}",
         set.join(", "),
         changed.join(" OR ")
     )
@@ -66,7 +67,7 @@ impl HearthDb {
                     last_role, last_message, recent_messages_json, started_at, updated_at,
                     last_turn_secs, active_secs, turn_count, tokens_json, images_json,
                     source_path, source_len, source_mtime_ns, is_subagent, parent_session_id,
-                    last_meta_json, archived, pinned, notes, pending_questions_json, custom_title
+                    last_meta_json, archived, pinned, notes, pending_questions_json, custom_title, work_json
              FROM sessions
              WHERE source_path IS NOT NULL AND source_len > 0",
         ) else {
@@ -308,6 +309,7 @@ impl HearthDb {
                         s.notes,
                         pq_json,
                         s.custom_title.as_deref().unwrap_or(""),
+                        serde_json::to_string(&s.work).unwrap_or_else(|_| "{}".into()),
                     ])
                     .map_err(|e| format!("upsert session {}: {e}", s.id))?;
             }
@@ -409,7 +411,7 @@ impl HearthDb {
                             last_turn_secs, active_secs, turn_count, tokens_json, images_json,
                             source_path, source_len, source_mtime_ns, is_subagent, parent_session_id,
                             last_meta_json, archived, pinned, notes, pending_questions_json, custom_title,
-                            live_json
+                            live_json, work_json
                      FROM sessions
                      ORDER BY pinned DESC, (live_json IS NOT NULL) DESC, updated_at DESC
                      LIMIT 200",

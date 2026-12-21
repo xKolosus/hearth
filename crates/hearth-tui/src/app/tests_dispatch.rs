@@ -133,6 +133,7 @@ fn build_handoff_request_targets_other_provider_and_instructions() {
         source_path: None,
         is_subagent: false,
         pending_questions: Vec::new(),
+        work: Default::default(),
         archived: false,
         pinned: false,
         notes: String::new(),

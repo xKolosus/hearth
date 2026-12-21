@@ -286,7 +286,7 @@ fn push_msg(
     out.push(HistoryMessage { byte_start, byte_end, role: role.into(), text, timestamp, tool_name });
 }
 
-fn unquote_arg(v: &Value) -> Option<String> {
+pub(crate) fn unquote_arg(v: &Value) -> Option<String> {
     let s = v.as_str()?.trim();
     if s.is_empty() { return None; }
     let raw = if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
@@ -300,7 +300,7 @@ fn unquote_arg(v: &Value) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
-fn basename_of(path: &str) -> &str {
+pub(crate) fn basename_of(path: &str) -> &str {
     path.rsplit(['/', '\\']).find(|seg| !seg.is_empty()).unwrap_or(path)
 }
 
@@ -354,6 +354,9 @@ fn parse_agy_history_value(
                 if let Some(arr) = v.get("tool_calls").and_then(Value::as_array) {
                     for tc in arr {
                         let Some(name) = tc.get("name").and_then(Value::as_str) else { continue };
+                        if crate::work::Work::default().plan_call(name, tc.get("args")) {
+                            continue;
+                        }
                         push_msg(&mut out, span, "tool", format_tool_target(name, tc.get("args")), ts, Some(name.into()));
                     }
                 }
@@ -457,7 +460,7 @@ fn parse_claude_history_value(
                             }
                         }
                         "tool_use" if include_tools => {
-                            if let Some(name) = block.get("name").and_then(Value::as_str) {
+                            if let Some(name) = block.get("name").and_then(Value::as_str).filter(|n| !crate::work::is_plan_tool(n)) {
                                 flush_thinking(&mut pending_thinking, &mut out);
                                 flush_text(&mut pending_text, &mut out);
                                 push_msg(

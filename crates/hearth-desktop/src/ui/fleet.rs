@@ -252,7 +252,9 @@ impl RelayUiState {
 
                 // Line 3: Latest message preview ONLY for active or selected rows
                 if has_preview {
-                    let preview = if s.last_message.is_empty() {
+                    let preview = if let Some(doing) = s.work.doing.as_ref().filter(|_| self.is_working(s)) {
+                        doing.clone()
+                    } else if s.last_message.is_empty() {
                         "(no messages yet)".to_string()
                     } else {
                         format!("{}: {}", s.last_role, truncate_clean(&s.last_message, 120))

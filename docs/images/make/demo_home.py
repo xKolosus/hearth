@@ -123,15 +123,24 @@ What changed:
 
 Shall I add the alert too?"""
 
+# The call the Claude app keeps a session's plan with.
+PLAN = "mcp__ccd_turn__update_plan"
+
 claude("checkout", "tidepool", "fix/slow-checkout", "Make checkout fast again", [
     ("user", "Checkout takes two seconds for some people. Find out why and fix it."),
     ("assistant", ("Bash", {"command": "cargo test checkout", "description": "Run the checkout tests"})),
     ("assistant", ("Read", {"file_path": "orders/checkout.rs"})),
     ("assistant", "The slow part is the receipt: checkout sends the email itself, and waits for the mail server before it answers."),
     ("user", "Then don't wait for it, but no receipt may get lost."),
+    ("assistant", (PLAN, {"items": [
+        {"content": "Put the receipt on a queue", "status": "in_progress"}, {"content": "Try again when the mail server is down", "status": "pending"},
+        {"content": "Measure before and after", "status": "pending"}, {"content": "Alert when failed_mail grows", "status": "pending"}]})),
     ("assistant", ("Edit", {"file_path": "orders/checkout.rs"})),
     ("assistant", ("Bash", {"command": "cargo test", "description": "Run every test"})),
     ("assistant", REPLY),
+    ("user", "Yes, please."),
+    ("assistant", (PLAN, {"done": [1, 2, 3], "start": 4})),
+    ("assistant", ("Bash", {"command": "cargo test alerts", "description": "Run the tests for the new alert"})),
 ], 2_400_000, 6, agents=[("Review the queue for lost receipts", 9), ("Load test before and after", 260), ("Find every place that sends mail", 900)])
 claude("login", "tidepool", "feat/passkeys", "Sign in with a passkey", [
     ("user", "Add passkeys beside the password login."),

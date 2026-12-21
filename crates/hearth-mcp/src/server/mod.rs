@@ -128,6 +128,9 @@ pub(crate) fn tool_result(text: impl Into<String>, is_error: bool) -> Value {
     })
 }
 
+/// Clients show this to the agent when it connects: a tool nobody knows of is never called.
+const INSTRUCTIONS: &str = "For work of three steps or more, show the person your plan with hearth_plan, unless you already keep one with a plan or todo tool of your own.";
+
 fn handle_initialize(params: &Value) -> Value {
     let requested = params
         .get("protocolVersion")
@@ -148,7 +151,8 @@ fn handle_initialize(params: &Value) -> Value {
         "serverInfo": {
             "name": SERVER_NAME,
             "version": SERVER_VERSION
-        }
+        },
+        "instructions": INSTRUCTIONS
     })
 }
 
@@ -200,6 +204,7 @@ fn handle_tools_call(paths: &HearthPaths, id: Value, params: &Value) -> Value {
         other => match crate::anvil_tools::call(paths, other, args)
             .or_else(|| crate::read_tools::call(paths, other, args))
             .or_else(|| crate::quota_report::call(paths, other, args))
+            .or_else(|| crate::plan_tool::call(other, args))
         {
             Some(result) => result,
             None => tool_result(format!("Unknown tool: {other}"), true),

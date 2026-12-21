@@ -311,6 +311,7 @@ pub(super) fn selected_session_signature(snap: &WorkspaceSnapshot, selected_id: 
         sel.last_message.hash(&mut h);
         sel.images.len().hash(&mut h);
         sel.pending_questions.len().hash(&mut h);
+        sel.work.plan.hash(&mut h);
         sel.pinned.hash(&mut h);
         sel.archived.hash(&mut h);
         sel.notes.hash(&mut h);

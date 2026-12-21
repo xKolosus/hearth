@@ -490,6 +490,8 @@ impl HearthApp {
                     self.state.toggle_sidebar_drawer(ui, &self.ids);
                 } else if id == self.ids.btn_toggle_aux {
                     self.state.toggle_aux_pane(ui, &self.ids);
+                } else if self.ids.btn_toggle_plan == Some(id) {
+                    self.state.toggle_plan(ui, &mut self.ids);
                 } else if self.ids.btn_toggle_subagents == Some(id) {
                     self.state.toggle_subagents_expanded(ui, &mut self.ids);
                 } else if self.ids.btn_subagents_show_all == Some(id) {

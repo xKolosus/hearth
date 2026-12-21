@@ -347,6 +347,7 @@ pub fn parse_hearth_native_jsonl(
         source_path: Some(path.to_path_buf()),
         is_subagent: false,
         pending_questions: Vec::new(),
+        work: Default::default(),
         archived: false,
         pinned: false,
         notes: String::new(),

@@ -29,6 +29,7 @@ fn initialize_ping_and_notifications_follow_mcp_protocol() {
     assert_eq!(init["result"]["serverInfo"]["name"], "hearth-mcp");
     assert_eq!(init["result"]["serverInfo"]["version"], "0.1.0");
     assert!(init["result"]["capabilities"]["tools"].is_object());
+    assert!(init["result"]["instructions"].as_str().unwrap().contains("hearth_plan"));
 
     // Notification produces no response
     let notif = handle_request(
@@ -92,7 +93,7 @@ fn tools_list_exposes_every_tool_by_name_and_count() {
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 25);
 }
 
 #[test]
@@ -330,7 +331,7 @@ fn process_stream_handles_multi_message_stdio_roundtrip_and_framing() {
 
     // 2. tools/list (notifications/initialized produced no line)
     assert_eq!(resps[1]["id"], 2);
-    assert_eq!(resps[1]["result"]["tools"].as_array().unwrap().len(), 24, "11 hearth tools, 5 Anvil tools, 7 read views and the quota report");
+    assert_eq!(resps[1]["result"]["tools"].as_array().unwrap().len(), 25, "11 hearth tools, 5 Anvil tools, 7 read views, the quota report and the plan");
 
     // 3. tools/call -> hearth_lock_status
     assert_eq!(resps[2]["id"], 3);

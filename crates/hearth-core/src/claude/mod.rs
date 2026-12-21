@@ -46,9 +46,13 @@ struct ClaudeStatusMeta {
     /// [`TITLE_EVENTS_VERSION`] once the three title events above were recorded; rows from older builds lack them.
     #[serde(default)]
     title_events_v: u8,
+    /// Whether the row's plan was read from its transcript; rows from older builds have none.
+    #[serde(default)]
+    plan_read: bool,
 }
 
-/// Bump to make cold starts re-parse every Claude transcript once instead of trusting persisted rows.
+/// Bump to make cold starts re-parse every Claude transcript once instead of trusting persisted rows. That costs a long
+/// session its totals, since only the ends of a transcript over 2 MB are read again: prefer a field like `plan_read`.
 const TITLE_EVENTS_VERSION: u8 = 1;
 
 #[derive(Clone)]
@@ -63,6 +67,8 @@ pub(super) struct CachedClaude {
     pub(super) custom_title_event: Option<String>,
     pub(super) agent_name_event: Option<String>,
     pub(super) summary_event: Option<String>,
+    /// `false`: the record is good but for its plan, which the next parse looks up without counting anything again.
+    pub(super) plan_read: bool,
 }
 
 pub(super) fn claude_cache() -> &'static Mutex<HashMap<PathBuf, CachedClaude>> {
@@ -93,12 +99,16 @@ pub(crate) fn seed_claude_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
         if meta.title_events_v < TITLE_EVENTS_VERSION {
             continue;
         }
+        let mut record = entry.record.clone();
+        if !meta.plan_read {
+            record.work = Default::default();
+        }
         guard.insert(
             path.clone(),
             CachedClaude {
                 len: entry.file_len,
                 mtime: ns_to_system_time(entry.mtime_ns),
-                record: entry.record.clone(),
+                record,
                 last_entry_type: meta.last_entry_type,
                 last_stop_reason: meta.last_stop_reason,
                 last_tool_name: meta.last_tool_name,
@@ -106,6 +116,7 @@ pub(crate) fn seed_claude_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
                 custom_title_event: meta.custom_title_event,
                 agent_name_event: meta.agent_name_event,
                 summary_event: meta.summary_event,
+                plan_read: meta.plan_read,
             },
         );
     }
@@ -128,6 +139,7 @@ pub(crate) fn export_claude_sync_meta() -> HashMap<PathBuf, SessionSyncMeta> {
                 agent_name_event: hit.agent_name_event.clone(),
                 summary_event: hit.summary_event.clone(),
                 title_events_v: TITLE_EVENTS_VERSION,
+                plan_read: hit.plan_read,
             };
             (
                 path.clone(),

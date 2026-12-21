@@ -54,7 +54,15 @@ You need Windows 10 or 11, [Rust](https://rustup.rs), and Claude Code or Antigra
 
 ![The board: one column per provider](docs/images/board.png)
 
-### Your plans
+### What a session is doing
+
+While a session works, the line above the composer says what it does now and for how long, whichever app runs it. An agent
+that keeps a list of steps shows it as a card, with the step it is on. Claude's apps and OpenCode keep one themselves;
+`hearth-mcp` gives other agents a tool for it. A boxed run has no such tools, so it shows no list.
+
+![A session's plan, and the line that says what it does now](docs/images/plan.png)
+
+### Your quota
 
 The titlebar always shows what is left. Click it for every limit and when each one resets.
 
@@ -111,7 +119,8 @@ It is a set of limits, not a sandbox: the system's temp folder stays open, for e
 - **`hearth-tray`** keeps the build queue and your quota one click away.
 - **`hearth`** is a terminal UI, and a command for everything above. Try `hearth status`, `hearth usage`, `hearth anvil`
   and `hearth doctor`.
-- **`hearth-mcp`** gives agents the same things as tools: see each other, claim, queue, pick a route, send mail.
+- **`hearth-mcp`** gives agents the same things as tools: show their plan, see each other, claim,
+  queue, pick a route, send mail.
 
 ## What works where
 

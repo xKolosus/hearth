@@ -35,6 +35,7 @@ impl RelayUiState {
         if session_switched {
             self.subagents_expanded = None;
             self.subagents_show_all = false;
+            self.plan_open = None;
             self.bg_tasks_expanded = None;
         }
         let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
@@ -69,6 +70,7 @@ impl RelayUiState {
         ids.subagent_open_buttons.clear();
         ids.team_clicks.clear();
         ids.btn_toggle_subagents = None;
+        ids.btn_toggle_plan = None;
         ids.btn_subagents_show_all = None;
         ids.feed_thumb_canvases.clear();
         ids.image_preview_buttons.clear();
@@ -344,6 +346,7 @@ impl RelayUiState {
                 );
             }
 
+            self.render_plan(ui, ids, &sel);
             let tree = lead_tree(
                 &self.snapshot.all_sessions,
                 &self.team.delegations,
@@ -860,48 +863,6 @@ impl RelayUiState {
                     holder: String::new(),
                 },
             );
-        }
-    }
-
-
-    // -------------------------------------------------------------------------
-    // Modern Hearth Live Ember Pulse (updates in-place — ZERO message list rebuild!)
-    // -------------------------------------------------------------------------
-    pub fn refresh_live_strip(&self, ui: &mut Ui, ids: &Ids) {
-        if let Some(run) = self.shown_run() {
-            ui.set_visible(ids.live_run_strip, true);
-            ui.set_text(ids.live_run_label, &run.strip_text());
-            if run.is_stopping() {
-                ui.set_text(ids.btn_stop_run, "Stopping…");
-            } else {
-                ui.set_text(ids.btn_stop_run, &crate::stop_key::stop_button_label());
-            }
-
-            let trimmed = run.stream_text.trim();
-            if trimmed.is_empty() {
-                ui.set_visible(ids.live_run_preview, false);
-            } else {
-                let tail_line = trimmed
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or(trimmed);
-                ui.set_text(ids.live_run_preview, &truncate_clean(tail_line, 128));
-                ui.set_visible(ids.live_run_preview, true);
-            }
-            ui.mark_dirty(ids.live_run_dots);
-        } else {
-            ui.set_visible(ids.live_run_strip, false);
-            ui.set_visible(ids.live_run_preview, false);
-        }
-    }
-
-    pub fn tick_live_animation(&self, ui: &mut Ui, ids: &Ids) {
-        if self.shown_run().is_some() && self.view == ViewMode::Focus && !self.lightbox_open {
-            let next = (self.live_anim_phase.get() + 0.34) % (std::f32::consts::TAU * 4.0);
-            self.live_anim_phase.set(next);
-            ui.mark_dirty(ids.live_run_dots);
-            self.refresh_live_strip(ui, ids);
         }
     }
 

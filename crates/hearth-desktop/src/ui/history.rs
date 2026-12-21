@@ -12,6 +12,8 @@ impl RelayUiState {
             || self.lightbox.borrow().loading
             || self.bg_tasks.pending
             || !self.runs.is_empty()
+            // The strip's dots and clock run for a session at work in another app too.
+            || (self.view == ViewMode::Focus && self.working_elsewhere().is_some())
     }
 
     fn ensure_history_worker(&mut self) {

@@ -347,3 +347,28 @@ fn only_the_models_own_steps_extend_a_turn() {
     assert!(!super::parser::extends_turn("SYSTEM_MESSAGE", "MODEL"));
     assert!(!super::parser::extends_turn("USER_INPUT", "USER"));
 }
+
+#[test]
+fn an_agy_transcript_gives_the_plan_and_what_the_session_does_now() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let brain = tmp.path().join("brain");
+    let logs = brain.join("conv-work-1").join(".system_generated").join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let plan = r#"{\"steps\":[{\"text\":\"Look\",\"status\":\"in_progress\"},{\"text\":\"Fix\"}]}"#;
+    let mut text = [
+        r#"{"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:00:00Z","content":"go"}"#.to_string(),
+        format!(r#"{{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:01Z","tool_calls":[{{"name":"call_mcp_tool","args":{{"ServerName":"\"hearth\"","ToolName":"\"hearth_plan\"","Arguments":"{plan}"}}}}]}}"#),
+        r#"{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:02Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"cargo test\"","toolSummary":"\"Run the tests\""}}]}"#.to_string(),
+    ]
+    .join("\n")
+        + "\n";
+    let file = logs.join("transcript.jsonl");
+    std::fs::write(&file, &text).unwrap();
+    let read = || scan_agy_sessions(&brain, &[], Utc::now()).remove(0).work;
+    let w = read();
+    assert_eq!((w.plan.len(), w.current_step().unwrap().1.text.as_str(), w.doing.as_deref()), (2, "Look", Some("Run the tests")));
+    text += r#"{"type":"RUN_COMMAND","status":"DONE","created_at":"2026-12-12T10:00:09Z","content":"ok"}"#;
+    std::fs::write(&file, text + "\n").unwrap();
+    let w = read();
+    assert_eq!((w.plan.len(), w.doing), (2, None));
+}

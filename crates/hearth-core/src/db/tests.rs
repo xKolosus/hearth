@@ -37,6 +37,7 @@ fn sample_rec(id: &str, age_days: i64) -> SessionRecord {
         source_path: Some(PathBuf::from(format!(r"D:\tmp\{id}.jsonl"))),
         is_subagent: false,
         pending_questions: Vec::new(),
+        work: Default::default(),
         archived: false,
         pinned: false,
         notes: String::new(),

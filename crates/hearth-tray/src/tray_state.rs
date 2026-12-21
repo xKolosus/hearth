@@ -229,6 +229,7 @@ pub(crate) mod tests {
             source_path: None,
             is_subagent: false,
             pending_questions: Vec::new(),
+            work: Default::default(),
             archived: false,
             pinned: false,
             notes: String::new(),

@@ -20,6 +20,7 @@ pub(super) struct FocusPart {
     pub live_run_strip: Id,
     pub live_run_dots: Id,
     pub live_run_label: Id,
+    pub live_run_time: Id,
     pub live_run_preview: Id,
     pub btn_stop_run: Id,
     pub permission_bar: Id,
@@ -244,6 +245,7 @@ pub(super) fn build_focus(
         Label::new("Forging reply…", f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
+    let live_run_time = ui.text(live_run_top, Label::new("", f.tab, TEXT_SECONDARY, p.muted), Style::new());
     let btn_stop_run = ui.button(
         live_run_top,
         btn(&crate::stop_key::stop_button_label(), f.sans_semi, TEXT_UI, p.red, p.surface_hover),
@@ -519,6 +521,7 @@ pub(super) fn build_focus(
         live_run_strip,
         live_run_dots,
         live_run_label,
+        live_run_time,
         live_run_preview,
         btn_stop_run,
         permission_bar,

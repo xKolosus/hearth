@@ -74,7 +74,7 @@ claude mcp add --scope user hearth -- hearth-mcp
 agy mcp add hearth hearth-mcp
 ```
 
-They can then see each other, claim files, wait for a build slot and send mail.
+They can then show you the steps of their work, see each other, claim files, wait for a build slot and send mail.
 
 ## Your first ten minutes
 

@@ -9,6 +9,7 @@ use crate::model::{
     QuestionPrompt, SessionRecord, SessionStatus, TokenUsage,
 };
 use crate::repo::{resolve_repo_name, KnownRepo};
+use crate::work::Work;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::fs::File;
@@ -49,12 +50,56 @@ fn refresh_cached_claude(hit: &CachedClaude, now: DateTime<Utc>) -> SessionRecor
     rec
 }
 
+/// Marks a line whose plan calls count though the rest of it is skipped.
+const PLAN_MARK: &str = "__HEARTH_PLAN__";
+/// How far before a long transcript's tail its plan calls are looked for.
+const PLAN_LOOKBACK: u64 = 6 * 1024 * 1024;
+
+/// The plan calls just before `end`, where the rest of a transcript is read from: a plan is often written once and then
+/// only advanced. `finish_line`: the reader drops the line `end` falls in, so it is read here.
+/// Only for a transcript written in the last day; an older one's plan is over.
+fn earlier_plan_calls(file: &mut File, end: u64, finish_line: bool) -> Vec<String> {
+    let recent = file
+        .metadata()
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().map_or(true, |age| age.as_secs() < 24 * 3600));
+    let start = end.saturating_sub(PLAN_LOOKBACK);
+    if !recent || file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut part = Vec::new();
+    let _ = Read::by_ref(file).take(end - start).read_to_end(&mut part);
+    if finish_line {
+        let _ = BufReader::new(file).read_until(b'\n', &mut part);
+    }
+    String::from_utf8_lossy(&part)
+        .lines()
+        .skip(usize::from(start > 0))
+        .filter(|l| l.contains("\"tool_use\"") && PLAN_NAMES.iter().any(|n| l.contains(n)))
+        .map(|l| format!("{PLAN_MARK}{l}"))
+        .collect()
+}
+
+const PLAN_NAMES: [&str; 6] = ["update_plan\"", "wrap_up\"", "TodoWrite\"", "TaskCreate\"", "TaskUpdate\"", "hearth_plan\""];
+
+/// Each tool call of a message: its name, input and id.
+fn tool_uses(content: Option<&Value>) -> Vec<(&str, Option<&Value>, Option<&str>)> {
+    content
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+        .filter_map(|b| Some((b.get("name")?.as_str()?, b.get("input"), b.get("id").and_then(Value::as_str))))
+        .collect()
+}
+
 fn read_jsonl_lines(
     file: &mut File,
     file_len: u64,
     incremental_base: &mut Option<CachedClaude>,
 ) -> (u64, Vec<String>) {
     if let Some(ref base) = incremental_base {
+        let mut lines = if base.plan_read { Vec::new() } else { earlier_plan_calls(file, base.len, false) };
         if file.seek(SeekFrom::Start(base.len)).is_ok() {
             let mut delta = Vec::new();
             let _ = file.read_to_end(&mut delta);
@@ -64,10 +109,7 @@ fn read_jsonl_lines(
                 .map(|i| i + 1)
                 .unwrap_or(0);
             let parsed_len = base.len + complete_end as u64;
-            let lines = String::from_utf8_lossy(&delta[..complete_end])
-                .lines()
-                .map(str::to_string)
-                .collect();
+            lines.extend(String::from_utf8_lossy(&delta[..complete_end]).lines().map(str::to_string));
             return (parsed_len, lines);
         }
         *incremental_base = None;
@@ -87,6 +129,7 @@ fn read_jsonl_lines(
             combined.push(l.to_string());
         }
         combined.push("__HEARTH_GAP__".to_string());
+        combined.extend(earlier_plan_calls(file, file_len - tail_len, true));
         for l in String::from_utf8_lossy(&tail).lines().skip(1) {
             combined.push(l.to_string());
         }
@@ -126,6 +169,7 @@ struct ClaudeParseState {
     last_tool_name: Option<String>,
     saw_any_message: bool,
     pending_questions: Vec<QuestionPrompt>,
+    work: Work,
     prev_repo: Option<String>,
 }
 
@@ -164,6 +208,7 @@ impl ClaudeParseState {
                 last_tool_name: base.last_tool_name,
                 saw_any_message: true,
                 pending_questions: r.pending_questions,
+                work: r.work,
                 prev_repo: Some(r.repo),
             }
         } else {
@@ -193,6 +238,7 @@ impl ClaudeParseState {
                 last_tool_name: None,
                 saw_any_message: false,
                 pending_questions: Vec::new(),
+                work: Work::default(),
                 prev_repo: None,
             }
         }
@@ -232,10 +278,11 @@ pub(super) fn parse_claude_jsonl_with_meta(
     let mut incremental_base: Option<CachedClaude> = None;
     if let Ok(guard) = claude_cache().lock() {
         if let Some(hit) = guard.get(path) {
-            if hit.len == file_len && system_time_to_ns(hit.mtime) == system_time_to_ns(raw_mtime) {
+            let unchanged = hit.len == file_len && system_time_to_ns(hit.mtime) == system_time_to_ns(raw_mtime);
+            if unchanged && hit.plan_read {
                 return Some(refresh_cached_claude(hit, now));
             }
-            if hit.len > 0 && file_len > hit.len && !hit.record.id.is_empty() {
+            if hit.len > 0 && (unchanged || file_len > hit.len) && !hit.record.id.is_empty() {
                 incremental_base = Some(hit.clone());
             }
         }
@@ -252,6 +299,16 @@ pub(super) fn parse_claude_jsonl_with_meta(
         }
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(earlier) = trimmed.strip_prefix(PLAN_MARK) {
+            // From the part of a long transcript that is skipped: only its plan calls count. The app also keeps copies
+            // of a message in rows of another type (`api-request-blob`); counting those would advance a plan twice.
+            if let Some(v) = serde_json::from_str::<Value>(earlier).ok().filter(|v| v["type"] == "assistant") {
+                for (name, input, _) in tool_uses(v.pointer("/message/content")) {
+                    st.work.plan_call(name, input);
+                }
+            }
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
@@ -322,6 +379,11 @@ pub(super) fn parse_claude_jsonl_with_meta(
         let msg = v.get("message");
         if etype == "user" {
             st.pending_questions.clear();
+            for b in msg.and_then(|m| m.get("content")).and_then(Value::as_array).into_iter().flatten() {
+                if b.get("type").and_then(Value::as_str) == Some("tool_result") {
+                    st.work.tool_result(b.get("tool_use_id").and_then(Value::as_str), ts);
+                }
+            }
             let is_tool_result = msg
                 .and_then(|m| m.get("content"))
                 .and_then(|c| c.as_array())
@@ -363,6 +425,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
                     );
                 }
                 if !mid_turn {
+                    st.work.idle(ts);
                     st.turn_start = ts;
                     st.turn_count += 1;
                     st.last_stop_reason = None;
@@ -412,6 +475,14 @@ pub(super) fn parse_claude_jsonl_with_meta(
                     hint_buf.push(' ');
                     hint_buf.push_str(safe_prefix(&text, 400));
                 }
+            }
+
+            let tools = tool_uses(msg.and_then(|m| m.get("content")));
+            for (name, input, id) in &tools {
+                st.work.tool_call(name, *input, *id, ts);
+            }
+            if tools.is_empty() && (!text.is_empty() || stop_reason.as_deref() == Some("end_turn")) {
+                st.work.idle(ts);
             }
 
             let handback = handback_report(msg.and_then(|m| m.get("content")));
@@ -547,6 +618,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
         source_path: Some(path.to_path_buf()),
         is_subagent,
         pending_questions: st.pending_questions,
+        work: st.work,
         archived: false,
         pinned: false,
         notes: String::new(),
@@ -577,6 +649,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
                 custom_title_event: st.custom_title_event,
                 agent_name_event: st.agent_name_event,
                 summary_event: st.summary_event,
+                plan_read: true,
             },
         );
     }

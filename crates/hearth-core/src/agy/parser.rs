@@ -287,6 +287,7 @@ pub(super) fn parse_agy_transcript_with_meta(
             "USER_INPUT" => {
                 st.saw_user_input = true;
                 st.pending_questions.clear();
+                st.work.idle(ts);
                 let req = extract_user_request(content);
                 if !req.is_empty() {
                     if st.first_user_text.is_none() {
@@ -327,6 +328,7 @@ pub(super) fn parse_agy_transcript_with_meta(
                         let Some(name) = tc.get("name").and_then(|x| x.as_str()) else {
                             continue;
                         };
+                        st.work.tool_call(name, tc.get("args"), None, ts);
                         tool_names.push(name.to_string());
                         tool_details.push(format_tool_target(name, tc.get("args")));
                         if name == "ask_question" {
@@ -376,6 +378,7 @@ pub(super) fn parse_agy_transcript_with_meta(
                 } else {
                     st.last_planner_had_tools = false;
                     st.last_tool_name = None;
+                    st.work.idle(ts);
                 }
 
                 if !content.is_empty() {
@@ -417,6 +420,10 @@ pub(super) fn parse_agy_transcript_with_meta(
             }
             _ => {
                 st.pending_questions.clear();
+                // A tool's own step: it is still at work until the step says it is done.
+                if !matches!(status.to_ascii_uppercase().as_str(), "RUNNING" | "IN_PROGRESS" | "PENDING") {
+                    st.work.tool_result(None, ts);
+                }
                 st.last_planner_had_tools = false;
             }
         }
@@ -511,6 +518,7 @@ pub(super) fn parse_agy_transcript_with_meta(
         source_path: Some(transcript_path.to_path_buf()),
         is_subagent,
         pending_questions: st.pending_questions,
+        work: st.work,
         archived: false,
         pinned: false,
         notes: String::new(),

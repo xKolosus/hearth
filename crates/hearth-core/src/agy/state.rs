@@ -19,6 +19,7 @@ pub(super) struct AgyParseState {
     pub(super) tokens: TokenUsage,
     pub(super) images: Vec<PathBuf>,
     pub(super) pending_questions: Vec<QuestionPrompt>,
+    pub(super) work: crate::work::Work,
     pub(super) parent_session_id: Option<String>,
     pub(super) turn_start: Option<DateTime<Utc>>,
     /// The last step of the open turn.
@@ -59,6 +60,7 @@ impl AgyParseState {
                 tokens: r.tokens,
                 images: r.images,
                 pending_questions: r.pending_questions,
+                work: r.work,
                 parent_session_id: r.parent_session_id,
                 turn_start: base.open_turn_start,
                 turn_last: base.open_turn_start.and(base.open_turn_last.or(r.updated_at)),
@@ -94,6 +96,7 @@ impl AgyParseState {
                 tokens: TokenUsage::default(),
                 images: Vec::new(),
                 pending_questions: Vec::new(),
+                work: Default::default(),
                 parent_session_id: None,
                 turn_start: None,
                 turn_last: None,

@@ -134,6 +134,7 @@ pub(super) fn tool_definitions() -> Value {
         tools.extend(crate::anvil_tools::tool_defs());
         tools.extend(crate::read_tools::tool_defs());
         tools.push(crate::quota_report::tool_def());
+        tools.push(crate::plan_tool::tool_def());
     }
     list
 }

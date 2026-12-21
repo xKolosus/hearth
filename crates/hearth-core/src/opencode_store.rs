@@ -21,6 +21,7 @@ use crate::config::HearthConfig;
 use crate::model::{clean_session_title, truncate_clean, MessagePreview, Provider, SessionRecord, SessionStatus, TokenUsage};
 use crate::paths::HearthPaths;
 use crate::repo::{resolve_repo_name, KnownRepo};
+use crate::work::{PlanStep, Work};
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{params, Connection, ErrorCode, OpenFlags, Params};
 use std::collections::{HashMap, HashSet};
@@ -161,8 +162,8 @@ impl Reader {
     }
 
     fn read_schema(&mut self) -> Result<(), ReadError> {
-        // Only the three tables this reader uses are ever inspected.
-        for table in ["session", "message", "part"] {
+        // Only the tables this reader uses are ever inspected.
+        for table in ["session", "message", "part", "todo"] {
             let exists = !self
                 .rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", params![table], |_| Ok(()))?
                 .is_empty();
@@ -341,7 +342,10 @@ fn read_session_rows(reader: &Reader, known_repos: &[KnownRepo]) -> Result<Vec<(
         let cwd = row.directory.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from);
         let recent = recent_texts(reader, &row.id)?;
         let turn_count = user_turns(reader, &row.id)?;
-        out.push((to_record(row, cwd.clone(), recent, turn_count, known_repos), cwd));
+        let plan = todos(reader, &row.id)?;
+        let mut record = to_record(row, cwd.clone(), recent, turn_count, known_repos);
+        record.work.plan = plan;
+        out.push((record, cwd));
     }
     Ok(out)
 }
@@ -428,6 +432,7 @@ fn to_record(
         source_path: None,
         is_subagent: parent.is_some(),
         pending_questions: Vec::new(),
+        work: Default::default(),
         archived: row.archived.is_some_and(|t| t > 0),
         pinned: false,
         notes: String::new(),
@@ -440,6 +445,22 @@ fn to_record(
 /// `CASE` keeps `json_extract` from ever seeing malformed JSON (which would abort the whole query).
 fn json_field(col: &str, path: &str) -> String {
     format!("(CASE WHEN json_valid({col}) THEN json_extract({col}, '{path}') END)")
+}
+
+/// The session's todo list, in OpenCode's own order.
+fn todos(reader: &Reader, session_id: &str) -> Result<Vec<PlanStep>, ReadError> {
+    if !reader.has("todo", &["session_id", "content", "status", "position"]) {
+        return Ok(Vec::new());
+    }
+    let sql = "SELECT \"content\", \"status\" FROM \"todo\" WHERE \"session_id\" = ?1 ORDER BY \"position\" LIMIT 40";
+    let rows = reader.rows(sql, [session_id], |r| Ok((text(r, 0), text(r, 1))))?;
+    let list: Vec<_> = rows
+        .into_iter()
+        .filter_map(|(content, status)| Some(serde_json::json!({ "content": content?, "status": status.unwrap_or_default() })))
+        .collect();
+    let mut work = Work::default();
+    work.preview_plan(&serde_json::json!({ "todos": list }));
+    Ok(work.plan)
 }
 
 /// The session's last text parts, oldest first, with the role of the message each belongs to.
@@ -578,6 +599,8 @@ pub(crate) mod fixture {
           `time_updated` integer NOT NULL, `data` text NOT NULL);
         CREATE TABLE `part` (`id` text PRIMARY KEY, `message_id` text NOT NULL, `session_id` text NOT NULL,
           `time_created` integer NOT NULL, `time_updated` integer NOT NULL, `data` text NOT NULL);
+        CREATE TABLE `todo` (`session_id` text NOT NULL, `content` text NOT NULL, `status` text NOT NULL, `priority` text NOT NULL,
+          `position` integer NOT NULL, `time_created` integer NOT NULL, `time_updated` integer NOT NULL);
         CREATE TABLE `credential` (`id` text PRIMARY KEY, `value` text NOT NULL);
     "#;
 
@@ -589,6 +612,7 @@ pub(crate) mod fixture {
         }
         conn.execute_batch(SCHEMA).unwrap();
         conn.execute("INSERT INTO credential VALUES ('c1', 'never-read')", []).unwrap();
+        conn.execute_batch("INSERT INTO todo VALUES ('ses_a', 'Write it', 'in_progress', 'high', 1, 0, 0), ('ses_a', 'Outline', 'completed', 'high', 0, 0, 0);").unwrap();
         let dir = root.to_string_lossy().to_string();
         conn.execute(
             "INSERT INTO session VALUES ('ses_a', 'p1', NULL, 'a', ?1, 'Write the plan', '1.19.0',
@@ -824,5 +848,17 @@ mod tests {
         assert_eq!(model_name(Some(r#"{"id":"m"}"#)), "m");
         assert_eq!(model_name(Some("plain-model")), "plain-model");
         assert_eq!(model_name(None), "opencode");
+    }
+
+    #[test]
+    fn a_sessions_todo_list_is_its_plan_in_order() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = tmp.path().join("opencode.db");
+        fixture::write(&db, tmp.path(), true);
+        let recs = read_sessions(&db, &[], Utc::now()).unwrap();
+        let plan = &recs.iter().find(|r| r.id == "ses_a").unwrap().work.plan;
+        assert_eq!(plan.iter().map(|s| (s.text.as_str(), s.state)).collect::<Vec<_>>(),
+            [("Outline", crate::work::StepState::Done), ("Write it", crate::work::StepState::Active)]);
+        assert!(recs.iter().find(|r| r.id == "ses_b").unwrap().work.plan.is_empty());
     }
 }

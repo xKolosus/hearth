@@ -261,6 +261,8 @@ impl HearthDb {
             .execute("ALTER TABLE sessions ADD COLUMN custom_title TEXT NOT NULL DEFAULT ''", []);
         // The live registry's view of each session (JSON of `LiveState`), written by serve; NULL when none runs.
         let _ = self.conn.execute("ALTER TABLE sessions ADD COLUMN live_json TEXT", []);
+        // The session's plan and current step (JSON of `Work`).
+        let _ = self.conn.execute("ALTER TABLE sessions ADD COLUMN work_json TEXT NOT NULL DEFAULT '{}'", []);
         // v2: additive only, every statement idempotent.
         crate::anvil::store::migrate_v2(&self.conn)?;
         crate::mailbox::migrate_v2(&self.conn)?;
@@ -389,6 +391,8 @@ pub(super) fn row_to_session_record(row: &rusqlite::Row<'_>) -> rusqlite::Result
         pending_questions,
         custom_title,
         live,
+        // Absent from the queries that do not need it.
+        work: row.get::<_, String>("work_json").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
     })
 }
 

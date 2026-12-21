@@ -243,11 +243,13 @@ pub struct Ids {
     pub btn_feed_back_to_parent: Option<(Id, String)>,
     pub subagent_open_buttons: Vec<(Id, String)>,
     pub btn_toggle_subagents: Option<Id>,
+    pub btn_toggle_plan: Option<Id>,
     pub btn_subagents_show_all: Option<Id>,
     pub image_preview_buttons: Vec<(Id, Vec<PathBuf>, usize)>,
     pub live_run_strip: Id,
     pub live_run_dots: Id,
     pub live_run_label: Id,
+    pub live_run_time: Id,
     pub live_run_preview: Id,
     pub btn_stop_run: Id,
     pub permission_bar: Id,
@@ -476,6 +478,8 @@ pub struct RelayUiState {
     pub active_only: bool,
     pub show_subagents: bool,
     pub subagents_expanded: Option<bool>,
+    /// Whether the person opened or folded the plan; `None` leaves it to whether the session works.
+    pub plan_open: Option<bool>,
     pub subagents_show_all: bool,
     pub bg_tasks_expanded: Option<bool>,
     /// The app's data paths for the background-tasks scan; `None` (tests, screenshots) scans nothing.

@@ -65,6 +65,7 @@ fn computes_claude_quota_from_file_or_local_sessions() {
         source_path: None,
         is_subagent: false,
         pending_questions: Vec::new(),
+        work: Default::default(),
         archived: false,
         pinned: false,
         notes: String::new(),
@@ -422,6 +423,7 @@ fn discards_expired_five_hour_snapshot_only_with_captured_at_and_newer_activity(
         source_path: None,
         is_subagent: false,
         pending_questions: Vec::new(),
+        work: Default::default(),
         archived: false,
         pinned: false,
         notes: String::new(),
@@ -460,4 +462,99 @@ fn a_reported_plan_reading_is_shown_until_each_windows_reset_and_never_as_an_est
     // Three hours later the 5-hour window has reset: its old figure is gone, the weekly one stays.
     let later = compute_claude_usage_buckets(&[], now + Duration::hours(3), tmp.path());
     assert_eq!(later.iter().map(|b| b.window.as_str()).collect::<Vec<_>>(), vec!["weekly"]);
+}
+
+#[test]
+fn a_transcript_gives_the_plan_and_what_the_session_does_now() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("work-1.jsonl");
+    let line = |kind: &str, secs: u32, content: &str| {
+        format!(r#"{{"type":"{kind}","sessionId":"work-1","timestamp":"2026-12-12T10:00:{secs:02}Z","message":{{"role":"{kind}","content":{content}}}}}"#) + "\n"
+    };
+    let tool = |id: &str, name: &str, input: &str| format!(r#"[{{"type":"tool_use","id":"{id}","name":"{name}","input":{input}}}]"#);
+    let plan = r#"{"items":[{"content":"Look","status":"in_progress"},{"content":"Fix","status":"pending"}]}"#;
+    let mut text = line("user", 1, r#""go""#)
+        + &line("assistant", 2, &tool("p1", "mcp__ccd_turn__update_plan", plan))
+        + &line("assistant", 3, &tool("b1", "Bash", r#"{"command":"ls","description":"List the files"}"#))
+        + &line("user", 4, r#"[{"type":"tool_result","tool_use_id":"p1","content":"ok"}]"#);
+    std::fs::write(&path, &text).unwrap();
+    let read = || parse_claude_jsonl("work-1", &path, None, &[], Utc::now()).expect("parse").work;
+    let w = read();
+    assert_eq!((w.plan.len(), w.current_step().unwrap().1.text.as_str()), (2, "Look"));
+    assert_eq!(w.doing.as_deref(), Some("List the files"), "the plan's own result does not end the command");
+
+    // The rest of the file is read on its own, on top of what is known.
+    text += &line("user", 5, r#"[{"type":"tool_result","tool_use_id":"b1","content":"ok"}]"#);
+    text += &line("assistant", 6, &tool("p2", "mcp__ccd_turn__update_plan", r#"{"advance":true}"#));
+    std::fs::write(&path, &text).unwrap();
+    let w = read();
+    assert_eq!((w.current_step().unwrap().0, w.done_count(), w.doing), (2, 1, None));
+}
+
+#[test]
+fn a_long_transcript_keeps_a_plan_written_before_its_tail() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("long-1.jsonl");
+    let call = |input: &str| {
+        format!(r#"{{"type":"assistant","sessionId":"long-1","timestamp":"2026-12-12T10:00:02Z","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"p","name":"mcp__ccd_turn__update_plan","input":{input}}}],"usage":{{"input_tokens":7}}}}}}"#) + "\n"
+    };
+    let filler = |n: usize| {
+        let l = format!(r#"{{"type":"user","sessionId":"long-1","message":{{"role":"user","content":[{{"type":"tool_result","content":"{}"}}]}}}}"#, "x".repeat(2000)) + "\n";
+        l.repeat(n)
+    };
+    let text = filler(600)
+        + &call(r#"{"items":[{"content":"One","status":"in_progress"},{"content":"Two","status":"pending"},{"content":"Three","status":"pending"}]}"#)
+        + &filler(200)
+        + &call(r#"{"advance":true}"#)
+        // The app's copy of the same message.
+        + &call(r#"{"advance":true}"#).replacen(r#""type":"assistant""#, r#""type":"api-request-blob""#, 1)
+        + &filler(500)
+        + &call(r#"{"advance":true}"#);
+    assert!(text.len() > 2 * 1024 * 1024);
+    std::fs::write(&path, &text).unwrap();
+    let rec = parse_claude_jsonl("long-1", &path, None, &[], Utc::now()).expect("parse");
+    assert_eq!((rec.work.current_step().map(|(n, _)| n), rec.work.plan.len()), (Some(3), 3));
+    assert_eq!(rec.tokens.input, 7, "the skipped part counts for its plan only");
+}
+
+#[test]
+fn a_long_sessions_saved_row_gains_its_plan_and_keeps_its_totals() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("kept-1.jsonl");
+    let call = |input: &str| {
+        format!(r#"{{"type":"assistant","sessionId":"kept-1","timestamp":"2026-12-12T10:00:02Z","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"p","name":"mcp__ccd_turn__update_plan","input":{input}}}],"usage":{{"input_tokens":7}}}}}}"#) + "\n"
+    };
+    let filler = (r#"{"type":"progress","data":""#.to_string() + &"x".repeat(2000) + "\"}\n").repeat(1200);
+    let mut text = filler.clone()
+        + &call(r#"{"items":[{"content":"One","status":"in_progress"},{"content":"Two","status":"pending"},{"content":"Three","status":"pending"}]}"#)
+        + &filler
+        + r#"{"type":"user","sessionId":"kept-1","timestamp":"2026-12-12T10:00:03Z","message":{"role":"user","content":"go on"}}"#
+        + "\n";
+    std::fs::write(&path, &text).unwrap();
+
+    // As the build before plans saved it, with totals that only the whole transcript gives.
+    let mut record = parse_claude_jsonl("kept-1", &path, None, &[], Utc::now()).unwrap();
+    record.tokens.input = 900_000;
+    record.turn_count = 263;
+    record.work = Default::default();
+    claude_cache().lock().unwrap().remove(&path);
+    let fs_meta = std::fs::metadata(&path).unwrap();
+    let entry = DbCachedSession {
+        source_path: path.clone(),
+        file_len: fs_meta.len(),
+        mtime_ns: system_time_to_ns(fs_meta.modified().unwrap()),
+        record,
+        last_meta_json: r#"{"last_entry_type":"assistant","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null,"title_events_v":1}"#.into(),
+    };
+    seed_claude_cache(&[(path.clone(), entry)].into_iter().collect());
+
+    let read = || parse_claude_jsonl("kept-1", &path, None, &[], Utc::now()).unwrap();
+    let step = |r: &SessionRecord| r.work.current_step().map(|(n, _)| n);
+    let r = read();
+    assert_eq!((step(&r), r.tokens.input, r.turn_count), (Some(1), 900_000, 263), "the plan is found, nothing else is counted again");
+    text += &call(r#"{"advance":true}"#);
+    std::fs::write(&path, &text).unwrap();
+    let r = read();
+    assert_eq!((step(&r), r.tokens.input, r.turn_count), (Some(2), 900_007, 263));
+    assert_eq!(step(&read()), Some(2), "an unchanged file is not applied twice");
 }

@@ -226,6 +226,8 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 3. **Collapsible `248px` Sessions Drawer**: houses search, provider filter, repository index, and thread list. Auto-hides on utility pages (**Usage**, **Claims**, **Gallery**, **Settings**) to yield **`+216px` net canvas width**.
 4. **Collapsible Right Inspector Rail**: toggled via `Alt+I` (or panel controls with `Ctrl+B`), showing session status, token breakdown, diffs, and artifacts behind a `1px` `WHITE.alpha(16)` hairline.
 5. **Board cards**: neutral titles; a **2px status stripe on running cards only** (green answering, amber running a tool, ember waiting); provider marks, no provider tags.
+   - **Plan card** (Conversation, the last thing in the feed before Team): `surface`, hairline, `RADII.card`, `6px` inset. A `28px` header (chevron, "Plan", "Step 2 of 4" or "1 of 3 done") and one `26px` row per step with the Team card's status icons: running with `ink` text, done `muted`, pending `body`. Open while the session works, one line when it is quiet, gone when it is finished.
+   - **Live strip** (above the composer): the dots, what the session does now in words ("Run every test", "Thinking") and for how long, then the step it is on. It also shows for a session at work in another app, without a Stop button. A session that waits for an answer shows none.
 
 ### Hearth vs. Hyperpane Ownership
 - **`hyperpane::platform::TitleBar`** owns **OS hit-testing, Windows Snap Layouts, and caption button clicks only**.

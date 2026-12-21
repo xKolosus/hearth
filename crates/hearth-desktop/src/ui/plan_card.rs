@@ -1,0 +1,143 @@
+//! What the selected session is working on: its plan as a card at the end of the feed, and the step it is on in the
+//! strip above the composer, whether Hearth runs the session or another app does (`hearth_core::work`).
+
+use super::team_icons::{draw_chevron, draw_status_icon};
+use super::team_tree::RowStatus;
+use super::*;
+use hearth_core::model::{format_duration, LiveStatus};
+use hearth_core::work::{StepState, Work};
+
+const HEADER_H: f32 = 28.0;
+const STEP_H: f32 = 26.0;
+
+/// The card's one-line summary: the current step while there is one.
+fn summary(work: &Work) -> String {
+    let total = work.plan.len();
+    match work.current_step() {
+        Some((n, _)) => format!("Step {n} of {total}"),
+        None => format!("{} of {total} done", work.done_count()),
+    }
+}
+
+/// Seconds as a clock that does not jitter while it runs: whole seconds, never tenths.
+fn elapsed(since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    since.map(|t| format_duration((now - t).num_seconds().max(0) as f64)).map_or(String::new(), |s| s.replace(".0s", "s"))
+}
+
+impl RelayUiState {
+    /// Whether the session is in a turn, in Hearth or in another app. One that waits for an answer is not.
+    pub(super) fn is_working(&self, s: &SessionRecord) -> bool {
+        if !s.pending_questions.is_empty() || matches!(s.status, SessionStatus::Waiting) {
+            return false;
+        }
+        let busy = s.live.as_ref().is_some_and(|l| l.status == LiveStatus::Busy);
+        busy || matches!(s.status, SessionStatus::Answering | SessionStatus::ToolUse(_)) || self.runs.shown_for(Some(&s.id)).is_some()
+    }
+
+    /// The selected session while another app runs its turn.
+    pub fn working_elsewhere(&self) -> Option<&SessionRecord> {
+        self.selected_session().filter(|s| self.shown_run().is_none() && self.is_working(s))
+    }
+
+    fn plan_expanded(&self, s: &SessionRecord) -> bool {
+        self.plan_open.unwrap_or_else(|| self.is_working(s))
+    }
+
+    /// Draws the plan at the end of the feed. A finished plan stays only while its turn runs.
+    pub(super) fn render_plan(&self, ui: &mut Ui, ids: &mut Ids, s: &SessionRecord) {
+        ids.btn_toggle_plan = None;
+        let work = &s.work;
+        if work.plan.is_empty() || (work.is_plan_finished() && !self.is_working(s)) {
+            return;
+        }
+        let (p, f) = (self.palette, fonts());
+        let open = self.plan_expanded(s);
+        let card = ui.column(
+            ids.insp_messages_list,
+            Style::new().w(Len::Fill(1.0)).radius(RADII.card).fill(p.surface).border(1.0, p.line).pad(6.0, 6.0, 6.0, 6.0),
+        );
+        ui.set_name(card, "Plan");
+        let hdr = ui.row(
+            card,
+            Style::new().w(Len::Fill(1.0)).h(Len::Px(HEADER_H)).pad(10.0, 0.0, 10.0, 0.0).cross(Align::Center).gap(10.0).clickable(),
+        );
+        ui.set_name(hdr, if open { "Collapse plan" } else { "Expand plan" });
+        let ink = p.muted;
+        ui.custom(hdr, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_chevron(c, r, open, ink)), Style::new().size(14.0, 14.0));
+        ui.text(hdr, Label::new("Plan", f.sans_semi, TEXT_UI, p.ink), Style::new());
+        ui.text(hdr, Label::new(&summary(work), f.tab, TEXT_SECONDARY, p.muted), Style::new());
+        let current = work.current_step().filter(|_| !open).map(|(_, s)| s.text.as_str()).unwrap_or_default();
+        ui.text(hdr, Label::new(current, f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        ids.btn_toggle_plan = Some(hdr);
+        if !open {
+            return;
+        }
+        for step in &work.plan {
+            let (mark, ink, face) = match step.state {
+                StepState::Done => (RowStatus::Done, p.muted, f.sans),
+                StepState::Active => (RowStatus::Running, p.ink, f.sans_med),
+                StepState::Pending => (RowStatus::Queued, p.body, f.sans),
+            };
+            let row = ui.row(
+                card,
+                Style::new().w(Len::Fill(1.0)).h(Len::Px(STEP_H)).pad(9.0, 0.0, 10.0, 0.0).cross(Align::Center).gap(10.0),
+            );
+            ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, mark, &p)), Style::new().size(16.0, 16.0));
+            ui.text(row, Label::new(&step.text, face, TEXT_UI, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        }
+    }
+
+    pub fn toggle_plan(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        let Some(open) = self.selected_session().map(|s| self.plan_expanded(s)) else { return };
+        let prev_scroll = get_list_scroll(ui, ids.insp_messages_list);
+        self.plan_open = Some(!open);
+        self.selected_sig = 0;
+        self.refresh_inspector(ui, ids);
+        set_list_scroll(ui, ids.insp_messages_list, prev_scroll);
+        ui.damage_all();
+    }
+
+    /// The strip above the composer: what the session does now, for how long, and the step of its plan that is for.
+    pub fn refresh_live_strip(&self, ui: &mut Ui, ids: &Ids) {
+        let run = self.shown_run();
+        let elsewhere = self.working_elsewhere();
+        ui.set_visible(ids.live_run_strip, run.is_some() || elsewhere.is_some());
+        if run.is_none() && elsewhere.is_none() {
+            return;
+        }
+        let work = self.selected_session().map(|s| &s.work);
+        let doing = work.and_then(|w| w.doing.as_deref());
+        let label = match run {
+            Some(run) if run.is_stopping() => run.strip_text(),
+            Some(run) => doing.map(str::to_string).unwrap_or_else(|| run.strip_text()),
+            None => doing.unwrap_or("Thinking").to_string(),
+        };
+        ui.set_text(ids.live_run_label, &label);
+        // A run's own text says its time, so the clock stands only beside a step.
+        let clock = if run.is_some() && doing.is_none() { String::new() } else { elapsed(work.and_then(|w| w.since), Utc::now()) };
+        ui.set_text(ids.live_run_time, &clock);
+        ui.set_visible(ids.btn_stop_run, run.is_some());
+        if let Some(run) = run {
+            let stop = if run.is_stopping() { "Stopping…".to_string() } else { crate::stop_key::stop_button_label() };
+            ui.set_text(ids.btn_stop_run, &stop);
+        }
+
+        let streamed = run.and_then(|r| r.stream_text.lines().rev().map(str::trim).find(|l| !l.is_empty()));
+        let step = work.and_then(Work::current_step).map(|(n, s)| format!("Step {n} of {} · {}", work.map_or(0, |w| w.plan.len()), s.text));
+        let below = streamed.map(|l| truncate_clean(l, 128)).or(step);
+        ui.set_visible(ids.live_run_preview, below.is_some());
+        if let Some(below) = below {
+            ui.set_text(ids.live_run_preview, &below);
+        }
+        ui.mark_dirty(ids.live_run_dots);
+    }
+
+    pub fn tick_live_animation(&self, ui: &mut Ui, ids: &Ids) {
+        let working = self.shown_run().is_some() || self.working_elsewhere().is_some();
+        if working && self.view == ViewMode::Focus && !self.lightbox_open {
+            let next = (self.live_anim_phase.get() + 0.34) % (std::f32::consts::TAU * 4.0);
+            self.live_anim_phase.set(next);
+            self.refresh_live_strip(ui, ids);
+        }
+    }
+}

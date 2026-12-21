@@ -30,6 +30,7 @@ mod media;
 mod message_render;
 pub(crate) mod nav_icons;
 mod navigation;
+mod plan_card;
 mod rich_text;
 mod settings;
 mod sidebar;
@@ -46,6 +47,8 @@ pub(crate) mod tests_fixtures;
 mod tests_interactions;
 #[cfg(test)]
 mod tests_render;
+#[cfg(test)]
+mod tests_plan;
 #[cfg(test)]
 mod tests_team;
 #[cfg(test)]
@@ -350,12 +353,14 @@ fn build_with_config_inner(
         btn_feed_back_to_parent: None,
         subagent_open_buttons: Vec::new(),
         btn_toggle_subagents: None,
+        btn_toggle_plan: None,
         btn_subagents_show_all: None,
         image_preview_buttons: Vec::new(),
         live_run_strip: focus.live_run_strip,
         live_run_dots: focus.live_run_dots,
         live_run_label: focus.live_run_label,
         live_run_preview: focus.live_run_preview,
+        live_run_time: focus.live_run_time,
         btn_stop_run: focus.btn_stop_run,
         permission_bar: focus.permission_bar,
         permission_label: focus.permission_label,
@@ -556,6 +561,7 @@ fn build_with_config_inner(
         active_only: false,
         show_subagents: false,
         subagents_expanded: None,
+        plan_open: None,
         subagents_show_all: false,
         bg_tasks_expanded: None,
         team,
