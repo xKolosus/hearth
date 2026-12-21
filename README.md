@@ -149,8 +149,15 @@ It is a set of limits, not a sandbox: the system's temp folder stays open, for e
 ## Privacy
 
 Hearth has no account, no server of its own and no telemetry. It reads your agents' transcripts and never writes to them.
-Its own data stays in `~/.hearth`. It reaches the network only through the agents' own programs and the API providers you
-set up, and it never reads or copies their sign-in tokens.
+Its own data stays in `~/.hearth`, and it never reads or copies your agents' sign-in tokens.
+
+It reaches the network only for these:
+
+- **The agents' own programs** (`claude`, `agy`, `opencode`): your messages, what is left of a plan, and which models there are.
+- **The API providers you set up:** the conversations you have with them, and their list of models.
+- **GitHub**, through your own `gh`: the pull request of a session's branch and its checks.
+- **[Lore](https://lore.kolosus.dev)**, if you have set it up: whether its server answers.
+- **Your other PCs running Hearth**, if you pair them. This is off until you turn it on.
 
 ## Working on Hearth
 
