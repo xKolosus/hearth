@@ -438,6 +438,7 @@ fn build_repo_header(repo: &str, path: Option<&PathBuf>, state: &RelayUiState) -
         MenuEntry::Item(open_term),
         MenuEntry::Item(archive_old_item(repo, state)),
         MenuEntry::Item(MenuItem::new("repo_filter", filter_label)),
+        MenuEntry::Item(MenuItem::new("repo_hide", "Hide Project")),
         MenuEntry::Item(MenuItem::new("repo_expand_all", "Expand All")),
         MenuEntry::Item(MenuItem::new("repo_collapse_all", "Collapse All")),
     ]

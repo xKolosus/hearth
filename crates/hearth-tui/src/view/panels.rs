@@ -8,7 +8,7 @@ use hearth_core::{
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Gauge, Paragraph, Row, Table, Tabs, Wrap};
+use ratatui::widgets::{Block, Borders, Cell, Gauge, Paragraph, Row, Table, TableState, Tabs, Wrap};
 use ratatui::Frame;
 
 pub(super) fn draw_left_rail(f: &mut Frame, area: Rect, st: &TuiState) {
@@ -61,7 +61,8 @@ pub(super) fn draw_left_rail(f: &mut Frame, area: Rect, st: &TuiState) {
         .title(" Repos [/] ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(BORDER));
-    f.render_widget(Paragraph::new(lines).block(repo_block), parts[0]);
+    let top = scroll_to(st.repo_idx, 1, parts[0].height);
+    f.render_widget(Paragraph::new(lines).block(repo_block).scroll((top, 0)), parts[0]);
 
     let qblock = Block::default()
         .title(" Google Mana ")
@@ -148,7 +149,7 @@ pub(super) fn draw_center(f: &mut Frame, area: Rect, st: &TuiState) {
             )
             .block(
                 Block::default()
-                    .title(" Loot Gallery (Nano Banana) ")
+                    .title(count_title("Loot Gallery (Nano Banana)", st.snap.gallery.len(), parts[1].height))
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(BORDER)),
             );
@@ -184,7 +185,7 @@ pub(super) fn draw_center(f: &mut Frame, area: Rect, st: &TuiState) {
             )
             .block(
                 Block::default()
-                    .title(" Active Territory Claims ")
+                    .title(count_title("Active Territory Claims", st.snap.claims.len(), parts[1].height))
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(BORDER)),
             );
@@ -248,7 +249,9 @@ pub(super) fn draw_center(f: &mut Frame, area: Rect, st: &TuiState) {
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(border_col)),
             );
-            f.render_widget(tbl, parts[1]);
+            // Scrolled so the chosen session shows.
+            let mut at = TableState::default().with_selected(Some(st.session_idx).filter(|&i| i < vis.len()));
+            f.render_stateful_widget(tbl, parts[1], &mut at);
         }
     }
 }
@@ -310,7 +313,24 @@ pub(super) fn draw_focus_switcher(f: &mut Frame, area: Rect, st: &TuiState) {
         .title(title)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(border_col));
-    f.render_widget(Paragraph::new(lines).block(block), area);
+    let top = scroll_to(st.session_idx, 2, area.height);
+    f.render_widget(Paragraph::new(lines).block(block).scroll((top, 0)), area);
+}
+
+/// The first line to draw so that row `at`, `lines` tall, shows in a framed box `height` tall.
+fn scroll_to(at: usize, lines: usize, height: u16) -> u16 {
+    let view = usize::from(height.saturating_sub(2));
+    ((at + 1) * lines).saturating_sub(view).try_into().unwrap_or(u16::MAX)
+}
+
+/// A table's title; it says so when the box (its frame and header take three lines) cannot hold every row.
+fn count_title(name: &str, rows: usize, height: u16) -> String {
+    let view = usize::from(height.saturating_sub(3));
+    if rows > view {
+        format!(" {name} · first {view} of {rows} ")
+    } else {
+        format!(" {name} ")
+    }
 }
 
 pub(super) fn draw_right(f: &mut Frame, area: Rect, st: &TuiState) {

@@ -25,52 +25,18 @@ pub struct EnginePaths {
 impl EnginePaths {
     pub fn discover() -> Self {
         let raw = HearthPaths::discover();
-        let agy_bin = find_bin(
-            if cfg!(windows) { "agy.exe" } else { "agy" },
-            &[r"D:\tools\agy\bin\agy.exe"],
-        );
-        let home = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from);
-        let mut claude_extra = Vec::new();
-        if let Some(h) = home {
-            claude_extra.push(
-                h.join(".local")
-                    .join("bin")
-                    .join("claude.exe")
-                    .to_string_lossy()
-                    .to_string(),
-            );
-        }
-        let extra_refs: Vec<&str> = claude_extra.iter().map(|s| s.as_str()).collect();
-        let claude_bin = find_bin(
-            if cfg!(windows) { "claude.exe" } else { "claude" },
-            &extra_refs,
-        );
+        let config = crate::config::HearthConfig::load(&raw);
+        let find = |set: &str, name: &str| {
+            crate::config::resolve_binary(set).or_else(|| crate::config::resolve_binary(name)).map(PathBuf::from)
+        };
+        let agy_bin = find(&config.google.binary_path, "agy");
+        let claude_bin = find(&config.anthropic.binary_path, "claude");
         Self {
             raw,
             agy_bin,
             claude_bin,
         }
     }
-}
-
-fn find_bin(name: &str, fallbacks: &[&str]) -> Option<PathBuf> {
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    for f in fallbacks {
-        let p = PathBuf::from(f);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
 }
 
 #[derive(Debug, Clone)]

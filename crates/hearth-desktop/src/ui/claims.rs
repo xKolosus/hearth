@@ -61,7 +61,8 @@ impl RelayUiState {
                 Style::new().pad(8.0, 10.0, 8.0, 10.0),
             );
         } else {
-            for c in filtered_claims {
+            let left = filtered_claims.len().saturating_sub(MAX_CLAIM_ROWS);
+            for c in filtered_claims.into_iter().take(MAX_CLAIM_ROWS) {
                 let is_overlapping = self
                     .snapshot
                     .overlaps
@@ -139,6 +140,13 @@ impl RelayUiState {
                         area: c.area.clone(),
                         repo: c.repo.clone(),
                     },
+                );
+            }
+            if left > 0 {
+                ui.text(
+                    ids.claims_list,
+                    Label::new(&format!("{left} older claims. Choose a project to see its own."), f.sans, TEXT_SECONDARY, p.muted),
+                    Style::new().pad(8.0, 8.0, 8.0, 10.0),
                 );
             }
         }

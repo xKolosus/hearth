@@ -27,7 +27,7 @@ impl RelayUiState {
         if let Some(sel) = self.selected_session() {
             return (sel.repo.clone(), sel.cwd.clone());
         }
-        if let Some(first) = self.snapshot.repos.first() {
+        if let Some(first) = self.snapshot.repos.iter().find(|r| !self.is_hidden_project(&r.name)) {
             return (first.name.clone(), first.path.clone());
         }
         ("general".to_string(), None)
@@ -40,7 +40,7 @@ impl RelayUiState {
         include_subagent_gate: bool,
         include_repo: bool,
     ) -> bool {
-        if include_subagent_gate && !self.show_subagents && s.is_subagent {
+        if (include_subagent_gate && !self.show_subagents && s.is_subagent) || self.is_hidden_project(&s.repo) {
             return false;
         }
         if !self.show_archived
@@ -114,7 +114,7 @@ impl RelayUiState {
                 .snapshot
                 .all_sessions
                 .iter()
-                .find(|s| self.show_subagents || !s.is_subagent)
+                .find(|s| (self.show_subagents || !s.is_subagent) && !self.is_hidden_project(&s.repo))
                 .or_else(|| self.snapshot.all_sessions.first())
                 .map(|s| s.id.clone());
         }
@@ -305,6 +305,30 @@ impl RelayUiState {
         ui.damage_all();
     }
 
+    /// Whether the person hid this project from the lists.
+    pub fn is_hidden_project(&self, name: &str) -> bool {
+        !self.hidden_projects.is_empty() && self.hidden_projects.contains(&name.to_lowercase())
+    }
+
+    /// Hides these projects (lowercase names) from every list and shows all others.
+    pub fn set_hidden_projects(&mut self, ui: &mut Ui, ids: &mut Ids, hidden: HashSet<String>) {
+        self.hidden_projects = hidden;
+        if self.selected_repo.as_deref().is_some_and(|r| self.is_hidden_project(r)) {
+            self.selected_repo = None;
+        }
+        self.threads_sig = 0;
+        self.refresh_repo_sidebar(ui, ids);
+        self.refresh_sidebar_threads(ui, ids);
+        match self.view {
+            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
+            ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
+            _ => {}
+        }
+        self.refresh_topbar_breadcrumb(ui, ids);
+        self.refresh_banner(ui, ids);
+        ui.damage_all();
+    }
+
     pub fn set_sidebar_grouping(&mut self, ui: &mut Ui, ids: &mut Ids, grouping: SidebarGrouping) {
         self.sidebar_grouping = grouping;
         self.sync_grouping_buttons(ui, ids);
@@ -333,6 +357,7 @@ impl RelayUiState {
 
     pub fn set_repo_filter(&mut self, ui: &mut Ui, ids: &mut Ids, repo: Option<String>) {
         self.selected_repo = repo.clone();
+        self.gallery_shown = MAX_GALLERY_ITEMS;
         if let Some(r) = &repo {
             self.collapsed_repos.remove(r);
             self.expanded_repos.insert(r.clone());
@@ -542,6 +567,8 @@ impl RelayUiState {
 
     pub fn set_search_query(&mut self, ui: &mut Ui, ids: &mut Ids, query: String) {
         self.search_query = query;
+        // Another search starts with its first page again.
+        self.expanded_repos.remove(super::sidebar::MORE_KEY);
         if ui.field_text(ids.search_input) != self.search_query {
             ui.set_field_text(ids.search_input, &self.search_query);
         }

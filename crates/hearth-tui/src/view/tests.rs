@@ -311,6 +311,29 @@ fn renders_compact_layout_80x24_without_panicking() {
 }
 
 #[test]
+fn the_chosen_row_shows_however_long_the_list_is() {
+    let mut snap = rich_dual_provider_snapshot();
+    let (session, repo, asset) = (snap.sessions[0].clone(), snap.repos[0].clone(), snap.gallery[0].clone());
+    snap.sessions = (0..200).map(|i| Session { id: format!("s-{i}"), title: format!("row-{i:03}"), ..session.clone() }).collect();
+    snap.repos = (0..90).map(|i| RepoSummary { name: format!("camp-{i:02}"), ..repo.clone() }).collect();
+    snap.gallery = (0..200).map(|i| Artifact { name: format!("pic-{i:03}.png"), ..asset.clone() }).collect();
+    let mut st = TuiState::new(snap);
+    for at in [0, 60, 199] {
+        st.session_idx = at;
+        for focus in [false, true] {
+            st.focus_mode = focus;
+            let screen = render_to_string(&st, 160, 40);
+            assert!(screen.contains(&format!("row-{at:03}")), "row {at}, focus {focus}:\n{screen}");
+        }
+    }
+    st.focus_mode = false;
+    st.repo_idx = 90;
+    assert!(render_to_string(&st, 160, 40).contains("▸ ●● camp-89"));
+    st.tab = Tab::Loot;
+    assert!(render_to_string(&st, 160, 40).contains("of 200"), "the table says it is cut");
+}
+
+#[test]
 fn renders_claims_tab_and_loot_gallery_tab() {
     let mut st = TuiState::new(rich_dual_provider_snapshot());
 
@@ -373,7 +396,7 @@ fn renders_active_composer_all_targets_and_draft_text() {
     let expected_titles = [
         (0, "Composer [Reply Selected] [i/t/h]"),
         (1, "Composer [Anthropic · Claude] [i/t/h]"),
-        (2, "Composer [Google · Neon] [i/t/h]"),
+        (2, "Composer [Google · Antigravity] [i/t/h]"),
         (3, "Composer [Google · Nano Banana] [i/t/h]"),
     ];
     for (target, title) in expected_titles {

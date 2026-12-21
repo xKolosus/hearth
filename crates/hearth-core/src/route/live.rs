@@ -9,13 +9,11 @@ use super::{
 use crate::claude::{claude_limit_events_cached, LimitHit};
 use crate::config::{resolve_binary, HearthConfig};
 use crate::model::{Provider, QuotaBucket};
+use crate::model_catalog::ModelOption;
 use crate::paths::HearthPaths;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::path::Path;
-
-/// Exact ids Hearth knows on the Claude plan, besides the model catalog's aliases.
-const KNOWN_CLAUDE_IDS: &[&str] = &["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"];
 
 struct AgyReading {
     age_minutes: i64,
@@ -37,6 +35,10 @@ pub struct LiveSources {
     claude_without_reading: ClaudeWithoutReading,
     agy: Option<AgyReading>,
     projects: Vec<(String, bool)>,
+    /// What Claude Code and agy last listed, and the families of the first.
+    claude_models: Vec<ModelOption>,
+    agy_models: Vec<ModelOption>,
+    families: Vec<String>,
 }
 
 fn parse_time(v: &Value) -> Option<DateTime<Utc>> {
@@ -166,21 +168,43 @@ fn reset_text(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     super::clock(at, now)
 }
 
-const FAMILIES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
+/// Whether an id has the form of the Claude plan's exact ids, `claude-<family>-<major>-<minor>`. Checked by form and
+/// not against a list, so a model that came out after the last list is known too.
+fn is_claude_id(id: &str) -> bool {
+    let mut parts = id.split('-');
+    let number = |p: Option<&str>| p.is_some_and(|n| (1..=2).contains(&n.len()) && n.chars().all(|c| c.is_ascii_digit()));
+    parts.next() == Some("claude")
+        && parts.next().is_some_and(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_lowercase()))
+        && number(parts.next())
+        && number(parts.next())
+        && parts.next().is_none()
+}
 
-fn family_in(s: &str) -> Option<&'static str> {
+/// The families of Claude's models ("opus"), from the exact ids Claude Code last listed.
+fn families_of(models: &[ModelOption]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in models.iter().map(|m| m.resolved.as_deref().unwrap_or(&m.id)) {
+        let family = id.strip_prefix("claude-").and_then(|r| r.split('-').next()).unwrap_or_default();
+        if family.len() > 1 && family.chars().all(|c| c.is_ascii_lowercase()) && !out.iter().any(|f| f == family) {
+            out.push(family.to_string());
+        }
+    }
+    out
+}
+
+fn family_in<'a>(s: &str, families: &'a [String]) -> Option<&'a str> {
     let s = s.to_ascii_lowercase();
-    FAMILIES.iter().copied().find(|f| s.contains(f))
+    families.iter().map(String::as_str).find(|f| s.contains(f))
 }
 
 /// Whether a limit window bears on `model`. 5h and weekly are plan-wide. Any other window applies unless both it
 /// and the model name a family and the families differ: an unknown window type, or a model with no recognisable
 /// family (`best`, `default`), fails closed.
-fn hit_applies(window: &str, model: &str) -> bool {
+fn hit_applies(window: &str, model: &str, families: &[String]) -> bool {
     if window == "5h" || window == "weekly" {
         return true;
     }
-    match (family_in(window), family_in(model)) {
+    match (family_in(window, families), family_in(model, families)) {
         (Some(w), Some(m)) => w == m,
         _ => true,
     }
@@ -215,7 +239,7 @@ impl LiveSources {
     fn hits_for(&self, model: &str) -> Vec<&LimitHit> {
         self.hits
             .iter()
-            .filter(|h| h.resets_at > self.now && hit_applies(&h.window, model) && !self.superseded(h))
+            .filter(|h| h.resets_at > self.now && hit_applies(&h.window, model, &self.families) && !self.superseded(h))
             .collect()
     }
 
@@ -227,7 +251,7 @@ impl LiveSources {
         } else {
             live.iter()
                 .map(|h| {
-                    let scope = match family_in(&h.window) {
+                    let scope = match family_in(&h.window, &self.families) {
                         Some(f) if h.window != "5h" && h.window != "weekly" => format!(" ({f} models; every model if its family is unknown)"),
                         _ => String::new(),
                     };
@@ -274,6 +298,7 @@ impl LiveSources {
     /// `now` is a parameter so tests can age the readings.
     pub fn load_at(paths: &HearthPaths, config: &HearthConfig, now: DateTime<Utc>) -> Self {
         let keys = crate::key_store::scan_key_statuses(config.effective_keys_dir().as_deref());
+        let claude_models = crate::model_lists::saved_models(&paths.hearth_state_dir, Provider::Anthropic);
         Self {
             now,
             statuses: Route::ALL.iter().filter_map(|r| status_of(*r, config, paths, &keys).map(|s| (*r, s))).collect(),
@@ -285,6 +310,9 @@ impl LiveSources {
             routes: config.routes.clone(),
             claude_without_reading: config.routes.claude_without_reading,
             agy: read_agy(paths, now),
+            families: families_of(&claude_models),
+            claude_models,
+            agy_models: crate::model_lists::saved_models(&paths.hearth_state_dir, Provider::Google),
             projects: config.machine.projects.iter().map(|p| (p.display_name(), p.private)).collect(),
         }
     }
@@ -314,7 +342,7 @@ impl RouteSources for LiveSources {
             Route::Agy => {
                 let Some(a) = &self.agy else { return none() };
                 // The entry's own model group: Gemini's quota says nothing about Claude on agy.
-                let fam = family(model);
+                let fam = family(&self.model_id(route, model, None).unwrap_or_else(|| model.to_string()));
                 let in_group: Vec<&QuotaBucket> =
                     a.buckets.iter().filter(|b| !fam.is_empty() && b.group.to_ascii_lowercase().contains(&fam)).collect();
                 if in_group.is_empty() {
@@ -351,12 +379,17 @@ impl RouteSources for LiveSources {
         self.claude.clone()
     }
 
+    fn model_id(&self, route: Route, model: &str, effort: Option<&str>) -> Option<String> {
+        // Claude Code resolves its own aliases.
+        (route == Route::Agy).then(|| crate::model_lists::newest_model(&self.agy_models, model, effort)).flatten()
+    }
+
     fn model_known(&self, route: Route, model: &str) -> bool {
-        use crate::model_catalog::builtin_models;
-        let in_catalog = |p: Provider| builtin_models(p).iter().any(|m| m.id == model);
+        let listed = |models: &[ModelOption]| models.iter().any(|m| m.id == model);
         match route {
-            Route::ClaudePlan => KNOWN_CLAUDE_IDS.contains(&model) || in_catalog(Provider::Anthropic),
-            Route::Agy => in_catalog(Provider::Google),
+            // Before Claude Code's first list there is nothing to check an alias against.
+            Route::ClaudePlan => is_claude_id(model) || self.claude_models.is_empty() || listed(&self.claude_models),
+            Route::Agy => listed(&self.agy_models),
             // No catalog for the other routes, so nothing to check against.
             _ => true,
         }
@@ -423,6 +456,13 @@ mod tests {
         };
         std::fs::create_dir_all(&paths.hearth_state_dir).unwrap();
         std::fs::create_dir_all(root.join("keys")).unwrap();
+        let claude: Vec<ModelOption> = ["opus", "sonnet", "haiku", "fable"]
+            .iter()
+            .map(|a| ModelOption { resolved: Some(format!("claude-{a}-5-5")), ..ModelOption::new(a, a) })
+            .collect();
+        crate::model_lists::save_models(&paths.hearth_state_dir, Provider::Anthropic, &claude, Utc::now()).unwrap();
+        let agy = [ModelOption::new("gemini-4-neon-high", "Gemini Neon (High)")];
+        crate::model_lists::save_models(&paths.hearth_state_dir, Provider::Google, &agy, Utc::now()).unwrap();
         let bin = root.join("fake-claude");
         std::fs::write(&bin, b"").unwrap();
         let mut c = HearthConfig::default();
@@ -610,8 +650,14 @@ mod tests {
         let s = LiveSources::load_at(&f.paths, &f.config, Utc::now());
         assert!(s.model_known(Route::ClaudePlan, "claude-fable-5-2"));
         assert!(s.model_known(Route::ClaudePlan, "opus"));
-        assert!(!s.model_known(Route::ClaudePlan, "claude-made-up-9"));
+        assert!(s.model_known(Route::ClaudePlan, "claude-opus-5-6"));
+        assert!(s.model_known(Route::ClaudePlan, "claude-sonnet-7-0"), "a later release needs no change");
+        for wrong in ["claude-made-up-9", "claude-opus", "claude-opus-5", "claude-opus-5-5-high", "claude-opus-x-5", "opus-5-5"] {
+            assert!(!s.model_known(Route::ClaudePlan, wrong), "{wrong}");
+        }
         assert!(s.model_known(Route::Agy, "gemini-4-neon-high"));
+        assert_eq!(s.model_id(Route::Agy, "Gemini Neon", None).as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(s.model_id(Route::ClaudePlan, "opus", None), None, "Claude Code resolves its own aliases");
         assert!(!s.model_known(Route::Agy, "Gemini Pro"));
         assert!(!s.model_known(Route::Agy, "Helium"));
     }

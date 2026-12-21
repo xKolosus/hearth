@@ -13,7 +13,7 @@ fn preset_for_covers_all_api_providers() {
         let preset = preset_for(p).expect("preset");
         assert_eq!(preset.provider, p);
         assert!(preset.base_url.starts_with("https://"));
-        assert!(!preset.models.is_empty());
+        assert!(preset.models_url().starts_with("https://") && preset.models_url().ends_with("/models"));
     }
     assert!(preset_for(Provider::Google).is_none());
     assert!(preset_for(Provider::Anthropic).is_none());

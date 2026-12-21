@@ -350,7 +350,7 @@ impl RelayUiState {
             let model_str = self.config.provider(prov).default_model.as_str();
             ui.set_text(
                 model_id,
-                if model_str.is_empty() { "default" } else { model_str },
+                if model_str.is_empty() { "chosen per session" } else { model_str },
             );
             if let Some(ks) = d.key_statuses.iter().find(|k| k.provider == prov) {
                 ui.set_text(env_file_id, &ks.env_file);

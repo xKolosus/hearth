@@ -188,6 +188,13 @@ pub struct Ids {
     pub repo_new_buttons: Vec<(Id, String)>,
     pub repo_chevron_buttons: Vec<(Id, String)>,
     pub btn_toggle_other_repos: Id,
+    /// A hidden project's session asks something: the line above the list, its two texts.
+    pub hidden_ask: Id,
+    pub hidden_ask_title: Id,
+    pub hidden_ask_text: Id,
+    /// "3 projects hidden", under the list; opens the project picker.
+    pub btn_hidden_projects: Id,
+    pub hidden_projects_text: Id,
     pub sidebar_threads_divider: Id,
     pub sidebar_threads_section: Id,
     pub sidebar_threads_count: Id,
@@ -373,6 +380,8 @@ pub struct Ids {
     pub gallery_repo_choice: Id,
     /// The projects its picker lists, after "All workspaces".
     pub gallery_repos: Vec<String>,
+    /// "Show more" under the pictures, while there are more.
+    pub btn_gallery_more: Option<Id>,
     pub gallery_count: Id,
     pub gallery_list: Id,
     pub gallery_open_buttons: Vec<(Id, PathBuf)>,
@@ -394,6 +403,7 @@ pub struct Ids {
     pub set_config_error_banner: Id,
     pub set_config_error_text: Id,
     pub btn_set_probe: Id,
+    pub btn_set_projects: Id,
     pub btn_set_reset: Id,
     pub btn_set_save: Id,
     pub set_g_status_badge: Id,
@@ -487,12 +497,16 @@ pub struct RelayUiState {
     pub sidebar_grouping: SidebarGrouping,
     pub expanded_repos: HashSet<String>,
     /// Which repo folders are no projects, looked up once each.
+    /// Projects the lists leave out, in lowercase (`HearthConfig::hidden_projects`).
+    pub hidden_projects: std::collections::HashSet<String>,
     pub(super) other_paths: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, bool>>,
     pub collapsed_repos: HashSet<String>,
     pub selected_repo: Option<String>,
     pub selected_session_id: Option<String>,
     pub composing_new_session: bool,
     pub search_query: String,
+    /// How many pictures the Gallery shows now.
+    pub(super) gallery_shown: usize,
     pub active_only: bool,
     pub show_subagents: bool,
     pub subagents_expanded: Option<bool>,

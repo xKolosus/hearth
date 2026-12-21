@@ -596,11 +596,9 @@ impl HearthApp {
         self.state.refresh_sidebar_threads(ui, &mut self.ids);
         self.run_picker.forget();
         self.sync_run_picker(ui);
-        self.state.toast = Some(format!(
-            "Ready for a new {} session ({}).",
-            provider.label(),
-            self.config.provider(provider).default_model,
-        ));
+        let model = self.config.provider(provider).default_model.trim();
+        let model = if model.is_empty() { String::new() } else { format!(" ({})", crate::run_menus::model_display_name(model)) };
+        self.state.toast = Some(format!("Ready for a new {} session{model}.", provider.label()));
         self.state.refresh_banner(ui, &self.ids);
         ui.focus(Some(self.ids.composer), false);
         ui.damage_all();

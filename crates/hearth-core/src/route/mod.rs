@@ -248,6 +248,10 @@ pub trait RouteSources {
     fn project_names(&self) -> Vec<String>;
     /// Whether Hearth knows `model` as an id on `route`. Unknown ids are marked "unverified", not refused.
     fn model_known(&self, route: Route, model: &str) -> bool;
+    /// The id `model` stands for on `route` today, when the entry names a family ("Claude Opus" on agy).
+    fn model_id(&self, _route: Route, _model: &str, _effort: Option<&str>) -> Option<String> {
+        None
+    }
     /// The newest Claude plan reading (statusline or reported), for the uncertainty rule. `None`: no reading.
     fn claude_reading(&self) -> Option<PlanReading> {
         None
@@ -458,11 +462,15 @@ pub fn pick(
         .flatten();
     let outcome = |e: &RoleEntry, mut notes: Vec<String>, skipped: Vec<Skipped>| {
         let route = Route::parse(&e.route).expect("a qualifying entry has a valid route");
-        let unverified = !src.model_known(route, &e.model);
+        let model = src.model_id(route, &e.model, e.effort.as_deref()).unwrap_or_else(|| e.model.clone());
+        if model != e.model {
+            notes.push(format!("{} on {} is {model} today", e.model, route.name()));
+        }
+        let unverified = !src.model_known(route, &model);
         if unverified {
             notes.push(format!("{} is not a model id Hearth knows on {}: unverified", e.model, route.name()));
         }
-        let pick = Picked { model: e.model.clone(), route: e.route.clone(), effort: e.effort.clone(), unverified };
+        let pick = Picked { model, route: e.route.clone(), effort: e.effort.clone(), unverified };
         PickOutcome { role: role.to_string(), pick: Some(pick), skipped, notes, reading: reading.clone() }
     };
     let mut skipped = Vec::new();

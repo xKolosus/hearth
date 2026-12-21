@@ -1,6 +1,5 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
-mod agy_models;
 mod close_guard;
 mod command_dispatch;
 mod controller;
@@ -12,6 +11,7 @@ mod format;
 mod links;
 mod logos;
 mod markdown;
+mod model_lists;
 mod open_with;
 mod palette;
 mod palette_key;
@@ -25,6 +25,7 @@ mod pr_badge;
 mod pr_jobs;
 mod pr_schedule;
 mod pr_watch;
+mod project_picker;
 mod run_choices;
 mod run_menus;
 mod run_picker;
@@ -92,6 +93,7 @@ impl HearthApp {
             self.palette.close(ui);
         }
         self.diff_panel.close(ui);
+        self.leave_projects(ui);
         match req {
             DesktopRequest::OpenSession(sid) => self.state.open_session_in_focus(ui, &mut self.ids, sid),
             DesktopRequest::Compose => {
@@ -113,6 +115,11 @@ impl HearthApp {
         }
         // Typed text never comes here, so any key here cancels a half-done press-twice key.
         self.typed_keys.cancel();
+        if self.projects.is_open(ui) {
+            // Esc, Tab and Space are Hyperpane's; no other key reaches the window behind.
+            let outcome = self.projects.key(ui, key, mods);
+            return self.finish_projects(ui, outcome);
+        }
         match self.palette.key(ui, key, mods) {
             Outcome::Run(command) => {
                 if self.state.artifact_preview.open {
@@ -203,6 +210,9 @@ impl HearthApp {
     }
 
     fn on_text(&mut self, ui: &mut Ui, text: &str, ctx: &Ctx) {
+        if self.projects.typed(ui, text) != project_picker::Outcome::Ignored {
+            return;
+        }
         // Text the palette's search missed (its list had the keyboard) still goes to the search.
         if self.palette.typed(ui, text) != Outcome::Ignored {
             return;
@@ -297,11 +307,9 @@ impl HearthApp {
         if self.pr_watch.is_busy() || self.tick_counter.is_multiple_of(15) {
             self.watch_prs(ui);
         }
-        if self.agy_models.is_loading()
-            && self.agy_models.poll()
-            && self.run_picker.target().is_some_and(|t| t.provider() == Provider::Google)
-        {
-            // agy's own model list arrived: offer it in place of the built-in one.
+        let listed = self.model_lists.poll();
+        if self.run_picker.target().is_some_and(|t| listed.contains(&t.provider())) {
+            // The provider's own list arrived: offer it in place of the last one.
             self.run_picker.forget();
             self.sync_run_picker(ui);
         }
@@ -326,6 +334,9 @@ impl HearthApp {
             }
             Outcome::Handled => return,
             Outcome::Ignored => {}
+        }
+        if self.on_projects_event(ui, ev) {
+            return;
         }
         if self.diff_panel.handle(ui, ev) {
             self.follow_drag(ui, ctx);
@@ -524,6 +535,13 @@ impl HearthApp {
                 } else if id == self.ids.btn_set_probe || id == self.ids.btn_set_a_verify {
                     let cfg = self.state.read_settings_form(ui, &self.ids);
                     self.spawn_diagnostics_probe(ui, cfg, true);
+                } else if id == self.ids.btn_set_projects || id == self.ids.btn_hidden_projects {
+                    self.open_projects(ui);
+                } else if id == self.ids.hidden_ask {
+                    let asking = self.state.hidden_asking().first().map(|s| s.id.clone());
+                    if let Some(sid) = asking {
+                        self.state.open_session_in_focus(ui, &mut self.ids, sid);
+                    }
                 } else if id == self.ids.btn_set_g_test {
                     let cfg = self.state.read_settings_form(ui, &self.ids);
                     self.spawn_diagnostics_probe(ui, cfg, false);
@@ -568,6 +586,8 @@ impl HearthApp {
                     self.state.toggle_plan(ui, &mut self.ids);
                 } else if self.ids.btn_toggle_subagents == Some(id) {
                     self.state.toggle_subagents_expanded(ui, &mut self.ids);
+                } else if self.ids.btn_gallery_more == Some(id) {
+                    self.state.show_more_gallery(ui, &mut self.ids);
                 } else if self.ids.btn_subagents_show_all == Some(id) {
                     self.state.toggle_subagents_show_all(ui, &mut self.ids);
                 } else if id == self.ids.btn_toggle_bg_tasks {
@@ -1019,7 +1039,9 @@ fn main() {
     let (diag_tx, diag_rx) = mpsc::channel();
     let (mcp_tx, mcp_rx) = mpsc::channel();
 
-    let app = HearthApp::new(
+    // No settings file: nobody has used this Hearth yet.
+    let first_start = !HearthConfig::config_path(&base_paths).exists() && request.is_none();
+    let mut app = HearthApp::new(
         base_paths,
         paths,
         config,
@@ -1037,6 +1059,9 @@ fn main() {
         mcp_tx,
         mcp_rx,
     );
+    if first_start {
+        app.open_first_projects(&mut ui);
+    }
     let opts = Options {
         title: "Hearth".into(),
         width: 1420.0,

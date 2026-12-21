@@ -1,0 +1,143 @@
+//! The project picker's side of the window: what it lists, when it opens, and where the choice is kept.
+
+use super::{save_config_guarded, HearthApp};
+use crate::project_picker::{Outcome, Place, Project};
+use crate::ui::ViewMode;
+use hearth_core::config::resolve_binary;
+use hyperpane::widgets::{Ui, UiEvent};
+use std::collections::HashSet;
+
+impl HearthApp {
+    /// Every project with a session. Counted in the index, as the lists hold only recent sessions; without an index,
+    /// from what the lists hold.
+    pub(crate) fn project_list(&self) -> Vec<Project> {
+        if let Some(rows) = self.db.as_ref().and_then(|db| db.project_rows().ok()) {
+            let other = |name: &str| self.state.is_other(name);
+            return rows.into_iter().map(|r| Project { other: other(&r.name), name: r.name, sessions: r.sessions, last: r.last }).collect();
+        }
+        let mut list: Vec<Project> = Vec::new();
+        for s in self.state.snapshot.all_sessions.iter().filter(|s| !s.is_subagent) {
+            match list.iter_mut().find(|q| q.name == s.repo) {
+                Some(q) => {
+                    q.sessions += 1;
+                    q.last = q.last.max(s.updated_at);
+                }
+                None => list.push(Project { other: self.state.is_other(&s.repo), name: s.repo.clone(), sessions: 1, last: s.updated_at }),
+            }
+        }
+        list.sort_by_key(|q| std::cmp::Reverse(q.last));
+        list
+    }
+
+    /// Where sessions are read from, for the screen that found none.
+    fn session_places(&self) -> Vec<Place> {
+        let short = |path: &std::path::Path| {
+            let home = self.base_paths.claude_projects_dir.parent().and_then(|p| p.parent());
+            match home.and_then(|h| path.strip_prefix(h).ok()) {
+                Some(rest) => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
+                None => path.to_string_lossy().into_owned(),
+            }
+        };
+        let agy = self.base_paths.agy_brain_dir.parent().unwrap_or(&self.base_paths.agy_brain_dir);
+        let opencode = self.base_paths.opencode_db_path();
+        let has = |binary: &str| resolve_binary(binary).is_some();
+        vec![
+            Place { tool: "Claude Code", folder: short(&self.base_paths.claude_projects_dir), installed: has(&self.config.anthropic.binary_path) },
+            Place { tool: "Antigravity", folder: short(agy), installed: has(&self.config.google.binary_path) },
+            Place { tool: "OpenCode", folder: short(opencode.parent().unwrap_or(&opencode)), installed: has(&self.config.opencode.binary_path) },
+        ]
+    }
+
+    /// The first start: the picker in place of the workspace, until the person opens Hearth.
+    pub(crate) fn open_first_projects(&mut self, ui: &mut Ui) {
+        ui.set_visible(self.ids.workspace_body, false);
+        let places = self.session_places();
+        let host = ui.root;
+        self.projects.open_first(ui, host, places);
+        let known = self.project_list();
+        if !known.is_empty() {
+            self.projects.found(ui, known);
+        }
+    }
+
+    pub(crate) fn open_projects(&mut self, ui: &mut Ui) {
+        let list = self.project_list();
+        self.projects.open_edit(ui, list, &self.state.hidden_projects);
+    }
+
+    /// Fresh lists arrived: the first start's screen counts again.
+    pub(crate) fn refresh_first_projects(&mut self, ui: &mut Ui) {
+        if self.projects.is_first(ui) {
+            let list = self.project_list();
+            self.projects.found(ui, list);
+        }
+    }
+
+    /// Leaves the first start's screen with every project shown (a notification opened a session, say).
+    pub(crate) fn leave_projects(&mut self, ui: &mut Ui) {
+        if self.projects.is_first(ui) {
+            self.projects.close(ui);
+            self.finish_projects(ui, Outcome::Done(Vec::new()));
+        } else if self.projects.is_open(ui) {
+            self.projects.close(ui);
+        }
+    }
+
+    /// Takes an event if it is the picker's.
+    pub(crate) fn on_projects_event(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
+        let outcome = self.projects.handle(ui, ev);
+        self.finish_projects(ui, outcome)
+    }
+
+    /// Carries out what the picker decided; false when the key or event was not its own.
+    pub(crate) fn finish_projects(&mut self, ui: &mut Ui, outcome: Outcome) -> bool {
+        match outcome {
+            Outcome::Ignored => return false,
+            Outcome::Handled => {}
+            Outcome::LookAgain => self.spawn_snapshot_refresh(),
+            Outcome::Done(hidden) => {
+                ui.set_visible(self.ids.workspace_body, true);
+                self.save_hidden_projects(ui, hidden);
+            }
+            Outcome::StartSession => {
+                ui.set_visible(self.ids.workspace_body, true);
+                self.save_hidden_projects(ui, Vec::new());
+                self.state.composing_new_session = true;
+                self.state.selected_session_id = None;
+                self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
+                ui.focus(Some(self.ids.composer), false);
+            }
+        }
+        true
+    }
+
+    /// Hides one project, from its menu in the sidebar.
+    pub(crate) fn hide_project(&mut self, ui: &mut Ui, name: &str) {
+        let mut hidden: Vec<String> = self.state.hidden_projects.iter().cloned().collect();
+        hidden.push(name.to_lowercase());
+        if self.save_hidden_projects(ui, hidden) {
+            self.state.toast = Some(format!("{name} is hidden. Choose, at the bottom of the sidebar, brings it back."));
+            self.state.refresh_banner(ui, &self.ids);
+        }
+    }
+
+    /// Saves the choice and shows it. A config file Hearth cannot read is never written over: then nothing changes.
+    fn save_hidden_projects(&mut self, ui: &mut Ui, mut hidden: Vec<String>) -> bool {
+        hidden.sort_unstable();
+        hidden.dedup();
+        match save_config_guarded(&self.base_paths, |cfg| cfg.hidden_projects = hidden.clone()) {
+            Ok(_) => {
+                self.config.hidden_projects = hidden.clone();
+                self.state.config.hidden_projects = hidden.clone();
+                let hidden: HashSet<String> = hidden.into_iter().collect();
+                self.state.set_hidden_projects(ui, &mut self.ids, hidden);
+                true
+            }
+            Err(e) => {
+                self.state.toast = Some(format!("Could not save which projects to show: {e}"));
+                self.state.refresh_banner(ui, &self.ids);
+                false
+            }
+        }
+    }
+}

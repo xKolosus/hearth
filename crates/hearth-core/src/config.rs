@@ -84,11 +84,15 @@ pub struct HearthConfig {
     pub groq: ProviderConfig,
     pub google_api: ProviderConfig,
     pub keys_dir: Option<String>,
+    /// The folders the projects are in; none set: found from the sessions (`HearthPaths::discover`).
     pub code_roots: Vec<String>,
+    /// Projects left out of the desktop's lists, in lowercase. Only a filter: their sessions stay indexed.
+    pub hidden_projects: Vec<String>,
     pub poll_interval_secs: u64,
     pub max_sessions_per_provider: usize,
     pub default_view: DefaultView,
     pub terminal: TerminalPreference,
+    /// Blank: found by itself (see [`HearthConfig::wezterm`]).
     pub wezterm_path: String,
     pub auto_refresh_quota_on_startup: bool,
     pub show_aux_pane_by_default: bool,
@@ -113,17 +117,6 @@ pub struct HearthConfig {
 
 impl Default for HearthConfig {
     fn default() -> Self {
-        let mut default_roots = Vec::new();
-        if Path::new(r"D:\code").exists() {
-            default_roots.push(r"D:\code".to_string());
-        } else if let Ok(cwd) = std::env::current_dir() {
-            if let Some(parent) = cwd.parent() {
-                default_roots.push(parent.to_string_lossy().to_string());
-            } else {
-                default_roots.push(cwd.to_string_lossy().to_string());
-            }
-        }
-
         Self {
             google: ProviderConfig {
                 enabled: true,
@@ -132,7 +125,8 @@ impl Default for HearthConfig {
                 } else {
                     "agy".to_string()
                 },
-                default_model: "gemini-4-neon-high".to_string(),
+                // Blank: agy's own default.
+                default_model: String::new(),
                 default_effort: "high".to_string(),
                 skip_permissions_headless: false,
             },
@@ -143,7 +137,8 @@ impl Default for HearthConfig {
                 } else {
                     "claude".to_string()
                 },
-                default_model: "claude-opus-5-5".to_string(),
+                // Claude Code's own word for the account's model.
+                default_model: "default".to_string(),
                 default_effort: "high".to_string(),
                 skip_permissions_headless: false,
             },
@@ -154,45 +149,46 @@ impl Default for HearthConfig {
                 } else {
                     "opencode".to_string()
                 },
-                default_model: "big-pickle".to_string(),
+                default_model: String::new(),
                 default_effort: String::new(),
                 skip_permissions_headless: false,
             },
             openrouter: ProviderConfig {
                 enabled: true,
                 binary_path: String::new(),
-                default_model: "anthropic/claude-sonnet-5.5".to_string(),
+                default_model: String::new(),
                 default_effort: String::new(),
                 skip_permissions_headless: false,
             },
             mistral: ProviderConfig {
                 enabled: true,
                 binary_path: String::new(),
-                default_model: "mistral-large-latest".to_string(),
+                default_model: String::new(),
                 default_effort: String::new(),
                 skip_permissions_headless: false,
             },
             groq: ProviderConfig {
                 enabled: true,
                 binary_path: String::new(),
-                default_model: "openai/gpt-oss-120b".to_string(),
+                default_model: String::new(),
                 default_effort: String::new(),
                 skip_permissions_headless: false,
             },
             google_api: ProviderConfig {
                 enabled: true,
                 binary_path: String::new(),
-                default_model: "gemini-3.5-flash-lite".to_string(),
+                default_model: String::new(),
                 default_effort: String::new(),
                 skip_permissions_headless: false,
             },
             keys_dir: None,
-            code_roots: default_roots,
+            code_roots: Vec::new(),
+            hidden_projects: Vec::new(),
             poll_interval_secs: 3,
             max_sessions_per_provider: 80,
             default_view: DefaultView::Focus,
             terminal: TerminalPreference::Auto,
-            wezterm_path: r"D:\tools\wezterm\wezterm-gui.exe".to_string(),
+            wezterm_path: String::new(),
             auto_refresh_quota_on_startup: true,
             show_aux_pane_by_default: true,
             ui_zoom: 1.0,
@@ -257,6 +253,15 @@ impl HearthConfig {
             Provider::Groq => &self.groq,
             Provider::GoogleApi => &self.google_api,
         }
+    }
+
+    /// WezTerm's program: the one set, else the one on PATH or where its installer puts it.
+    pub fn wezterm(&self) -> Option<PathBuf> {
+        let set = Some(self.wezterm_path.trim()).filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.is_file());
+        set.or_else(|| resolve_binary("wezterm-gui").map(PathBuf::from)).or_else(|| {
+            let installed = PathBuf::from(std::env::var_os("ProgramFiles")?).join("WezTerm").join("wezterm-gui.exe");
+            installed.is_file().then_some(installed)
+        })
     }
 
     pub fn effective_keys_dir(&self) -> Option<PathBuf> {
@@ -449,7 +454,7 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
         },
         key_statuses,
         lore_status,
-        wezterm_found: Path::new(&cfg.wezterm_path).is_file(),
+        wezterm_found: cfg.wezterm().is_some(),
         hearth_mcp_bin,
         config_exists: config_path.is_file(),
         config_path,
@@ -499,12 +504,11 @@ pub fn launch_provider_login(provider: Provider, cfg: &HearthConfig) -> Result<(
     };
     #[cfg(windows)]
     {
-        let use_wez = matches!(
-            cfg.terminal,
-            TerminalPreference::Auto | TerminalPreference::WezTerm
-        ) && Path::new(&cfg.wezterm_path).is_file();
-        let mut cmd = if use_wez {
-            let mut c = Command::new(&cfg.wezterm_path);
+        let wezterm = matches!(cfg.terminal, TerminalPreference::Auto | TerminalPreference::WezTerm)
+            .then(|| cfg.wezterm())
+            .flatten();
+        let mut cmd = if let Some(wezterm) = wezterm {
+            let mut c = Command::new(wezterm);
             c.args(["start", "--", bin, "login"]);
             c
         } else {

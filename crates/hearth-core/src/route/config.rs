@@ -148,41 +148,43 @@ impl RouteConfig {
     }
 }
 
-/// The lists a fresh config starts with. Defaults only: Cosmin edits them, and the selection reads the config.
-/// Antigravity ids Hearth does not know (Gemini Pro, Helium) keep their display names and show as unverified.
+/// The lists a fresh config starts with. Defaults only: the person edits them, and the selection reads the config.
+/// They name families, never a version, so a new release needs no change here: the Claude plan's entries are Claude
+/// Code's own aliases, and an Antigravity one is the newest model with those words on agy's list
+/// ([`crate::model_lists::newest_model`]); one agy does not list shows as unverified.
 pub fn seed_roles() -> Vec<RoleList> {
     use Route::{Agy, ClaudePlan};
     let list = |role: &str, entries: Vec<RoleEntry>| RoleList { role: role.into(), entries };
     vec![
         list(
             "lead",
-            vec![RoleEntry::new("claude-opus-5-5", ClaudePlan, Some("high")), RoleEntry::new("gemini-4-neon-high", Agy, None)],
+            vec![RoleEntry::new("opus", ClaudePlan, Some("high")), RoleEntry::new("Gemini Neon", Agy, None)],
         ),
         list(
             "deep",
             vec![
-                RoleEntry::new("claude-fable-5-2", ClaudePlan, Some("high")),
-                RoleEntry::new("claude-opus-5-5", ClaudePlan, Some("high")),
-                RoleEntry::new("claude-opus-5-5-high", Agy, None),
+                RoleEntry::new("fable", ClaudePlan, Some("high")),
+                RoleEntry::new("opus", ClaudePlan, Some("high")),
+                RoleEntry::new("Claude Opus", Agy, None),
             ],
         ),
         list(
             "implementer-hard",
             vec![
-                RoleEntry::new("claude-opus-5-5", ClaudePlan, None),
+                RoleEntry::new("opus", ClaudePlan, None),
                 RoleEntry::new("Gemini Pro", Agy, None),
-                RoleEntry::new("claude-opus-5-5-high", Agy, None),
+                RoleEntry::new("Claude Opus", Agy, None),
             ],
         ),
         list(
             "implementer-easy",
             vec![
-                RoleEntry::new("claude-sonnet-5-5", ClaudePlan, None),
-                RoleEntry::new("Helium", Agy, None),
-                RoleEntry::new("claude-sonnet-5-5-medium", Agy, None),
+                RoleEntry::new("sonnet", ClaudePlan, None),
+                RoleEntry::new("Gemini Helium", Agy, None),
+                RoleEntry::new("Claude Sonnet", Agy, None),
             ],
         ),
-        list("docs", vec![RoleEntry::new("Helium", Agy, None), RoleEntry::new("claude-sonnet-5-5", ClaudePlan, None)]),
-        list("chores", vec![RoleEntry::new("claude-haiku-5-5", ClaudePlan, None), RoleEntry::new("Helium", Agy, None)]),
+        list("docs", vec![RoleEntry::new("Gemini Helium", Agy, None), RoleEntry::new("sonnet", ClaudePlan, None)]),
+        list("chores", vec![RoleEntry::new("haiku", ClaudePlan, None), RoleEntry::new("Gemini Helium", Agy, None)]),
     ]
 }

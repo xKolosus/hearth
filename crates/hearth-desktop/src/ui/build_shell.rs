@@ -39,6 +39,11 @@ pub(super) struct ShellPart {
     pub sidebar_repos_count: Id,
     pub repo_list: Id,
     pub btn_toggle_other_repos: Id,
+    pub hidden_ask: Id,
+    pub hidden_ask_title: Id,
+    pub hidden_ask_text: Id,
+    pub btn_hidden_projects: Id,
+    pub hidden_projects_text: Id,
     pub sidebar_threads_divider: Id,
     pub sidebar_threads_section: Id,
     pub sidebar_threads_count: Id,
@@ -420,6 +425,16 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         Label::new("0", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
         Style::new(),
     );
+    // A question from a hidden project: nobody would see it otherwise.
+    let hidden_ask = ui.button(
+        sidebar_threads_section,
+        ghost_btn("", f.sans, TEXT_UI, p.amber, &p),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(46.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.amber_bg),
+    );
+    let ask_col = ui.column(hidden_ask, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).gap(2.0).main(Align::Center));
+    let hidden_ask_title = ui.text(ask_col, Label::new("", f.sans_med, TEXT_UI, p.amber).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    let hidden_ask_text = ui.text(ask_col, Label::new("", f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    ui.set_visible(hidden_ask, false);
     let sidebar_threads_list = ui.list(
         sidebar_threads_section,
         Style::new()
@@ -445,6 +460,15 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
             .radius(RADII.control),
     );
     ui.set_visible(btn_toggle_other_repos, false);
+    let btn_hidden_projects = ui.button(
+        sidebar_threads_section,
+        ghost_btn("", f.sans, TEXT_SECONDARY, p.muted, &p),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(24.0)).pad(8.0, 0.0, 10.0, 0.0).radius(RADII.control),
+    );
+    let hidden_row = ui.row(btn_hidden_projects, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
+    let hidden_projects_text = ui.text(hidden_row, Label::new("", f.sans_med, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    ui.text(hidden_row, Label::new("Choose\u{2026}", f.sans_med, TEXT_SECONDARY, p.body), Style::new());
+    ui.set_visible(btn_hidden_projects, false);
 
     // 3F. Pinned Aside Footer Bar (fixed at bottom of aside rail)
     ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
@@ -570,6 +594,11 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         sidebar_repos_count,
         repo_list,
         btn_toggle_other_repos,
+        hidden_ask,
+        hidden_ask_title,
+        hidden_ask_text,
+        btn_hidden_projects,
+        hidden_projects_text,
         sidebar_threads_divider,
         sidebar_threads_section,
         sidebar_threads_count,

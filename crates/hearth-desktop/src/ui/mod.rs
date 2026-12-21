@@ -59,6 +59,8 @@ mod tests_team;
 #[cfg(test)]
 mod tests_titlebar;
 #[cfg(test)]
+mod tests_many_rows;
+#[cfg(test)]
 mod tests_jobs;
 #[cfg(test)]
 mod tests_type_scale;
@@ -68,7 +70,7 @@ pub use artifact_preview::{
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, is_text_previewable, previewable_in_app,
     refresh_artifact_preview_modal, ArtifactPreviewIds, ArtifactPreviewState, PreviewAction,
 };
-pub use ask_card::AskButton;
+pub use ask_card::{draw_tick_box, AskButton};
 #[allow(unused_imports)]
 pub use charts::format_quota_compact;
 pub use composer::format_prompt_with_attachments;
@@ -163,8 +165,15 @@ pub const ACTION_VIEW_SETTINGS: u32 = 10;
 pub const ACTION_NEW_WORKTREE: u32 = 14;
 
 const MAX_SESSION_CARDS_PER_COL: usize = 60;
+/// Sessions the sidebar's one list (by time, or a search) shows before a line that opens the rest.
 const MAX_SIDEBAR_THREADS: usize = 50;
+/// Sessions a project shows in the sidebar before a line that opens its older ones.
+const PROJECT_ROWS: usize = 12;
+/// Pictures the Gallery adds at a time, and the most it shows: they must all fit the thumbnail cache.
 const MAX_GALLERY_ITEMS: usize = 36;
+const GALLERY_MOST: usize = 108;
+/// Claims listed; the rest are a line.
+const MAX_CLAIM_ROWS: usize = 60;
 const MAX_THUMB_CACHE: usize = 128;
 const MAX_IMAGE_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 40_000_000;
@@ -316,6 +325,11 @@ fn build_with_config_inner(
         repo_new_buttons: Vec::new(),
         repo_chevron_buttons: Vec::new(),
         btn_toggle_other_repos: shell.btn_toggle_other_repos,
+        hidden_ask: shell.hidden_ask,
+        hidden_ask_title: shell.hidden_ask_title,
+        hidden_ask_text: shell.hidden_ask_text,
+        btn_hidden_projects: shell.btn_hidden_projects,
+        hidden_projects_text: shell.hidden_projects_text,
         sidebar_threads_divider: shell.sidebar_threads_divider,
         sidebar_threads_section: shell.sidebar_threads_section,
         sidebar_threads_count: shell.sidebar_threads_count,
@@ -483,6 +497,7 @@ fn build_with_config_inner(
         btn_release_lock: views.btn_release_lock,
         gallery_repo_choice: views.gallery_repo_choice,
         gallery_repos: Vec::new(),
+        btn_gallery_more: None,
         gallery_count: views.gallery_count,
         gallery_list: views.gallery_list,
         gallery_open_buttons: Vec::new(),
@@ -499,6 +514,7 @@ fn build_with_config_inner(
         set_config_error_banner: settings.set_config_error_banner,
         set_config_error_text: settings.set_config_error_text,
         btn_set_probe: settings.btn_set_probe,
+        btn_set_projects: settings.btn_set_projects,
         btn_set_reset: settings.btn_set_reset,
         btn_set_save: settings.btn_set_save,
         set_g_status_badge: settings.set_g_status_badge,
@@ -562,6 +578,7 @@ fn build_with_config_inner(
         palette: p,
         pickers,
         snapshot,
+        hidden_projects: config.hidden_projects.iter().map(|n| n.to_lowercase()).collect(),
         config,
         config_parse_error: None,
         diagnostics,
@@ -580,6 +597,7 @@ fn build_with_config_inner(
         selected_session_id: initial_selected,
         composing_new_session: false,
         search_query: String::new(),
+        gallery_shown: MAX_GALLERY_ITEMS,
         active_only: false,
         show_subagents: false,
         subagents_expanded: None,

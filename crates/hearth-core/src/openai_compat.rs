@@ -23,52 +23,23 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-const OPENROUTER_MODELS: &[(&str, &str)] = &[
-    ("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5 (OR)"),
-    ("google/gemini-4-neon", "Gemini 4 Neon (OR)"),
-    ("google/gemini-3.8-flash", "Gemini 3.8 Flash (OR)"),
-    ("openai/gpt-6.3-astra", "GPT-6.3 Astra (OR)"),
-    ("deepseek/deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash (OR)"),
-    ("prime-intellect/intellect-4:free", "Intellect 4 Free (OR)"),
-];
-
 const OPENROUTER_HEADERS: &[(&str, &str)] = &[
     ("HTTP-Referer", "https://hearth.local"),
     ("X-Title", "Hearth"),
-];
-
-const MISTRAL_MODELS: &[(&str, &str)] = &[
-    ("mistral-large-latest", "Mistral Large"),
-    ("mistral-5-flash", "Mistral 5 Flash"),
-    ("mistral-small-latest", "Mistral Small"),
-    ("ministral-14b-latest", "Ministral 14B"),
-];
-
-const GROQ_MODELS: &[(&str, &str)] = &[
-    ("openai/gpt-oss-120b", "GPT-OSS 120B (Groq)"),
-    ("openai/gpt-oss-20b", "GPT-OSS 20B (Groq)"),
-    ("qwen/qwen3.8-27b", "Qwen 3.8 27B (Groq)"),
-];
-
-const GOOGLE_API_MODELS: &[(&str, &str)] = &[
-    ("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"),
-    ("gemini-3.5-flash", "Gemini 3.5 Flash"),
-    ("gemini-3.8-flash", "Gemini 3.8 Flash"),
-];
-
-const OPENCODE_ZEN_MODELS: &[(&str, &str)] = &[
-    ("big-pickle", "Big Pickle (Zen)"),
-    ("deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free"),
-    ("flint-v1.1-free", "Flint V1.1 Free"),
 ];
 
 #[derive(Debug, Clone, Copy)]
 pub struct ApiProviderPreset {
     pub provider: Provider,
     pub base_url: &'static str,
-    pub default_model: &'static str,
-    pub models: &'static [(&'static str, &'static str)],
     pub extra_headers: &'static [(&'static str, &'static str)],
+}
+
+impl ApiProviderPreset {
+    /// Where the provider lists its models: beside its chat address.
+    pub fn models_url(&self) -> String {
+        format!("{}/models", self.base_url.trim_end_matches("/chat/completions"))
+    }
 }
 
 pub fn preset_for(provider: Provider) -> Option<ApiProviderPreset> {
@@ -76,36 +47,26 @@ pub fn preset_for(provider: Provider) -> Option<ApiProviderPreset> {
         Provider::OpenRouter => Some(ApiProviderPreset {
             provider,
             base_url: "https://openrouter.ai/api/v1/chat/completions",
-            default_model: "anthropic/claude-sonnet-5.5",
-            models: OPENROUTER_MODELS,
             extra_headers: OPENROUTER_HEADERS,
         }),
         Provider::Mistral => Some(ApiProviderPreset {
             provider,
             base_url: "https://api.mistral.ai/v1/chat/completions",
-            default_model: "mistral-large-latest",
-            models: MISTRAL_MODELS,
             extra_headers: &[],
         }),
         Provider::Groq => Some(ApiProviderPreset {
             provider,
             base_url: "https://api.groq.com/openai/v1/chat/completions",
-            default_model: "openai/gpt-oss-120b",
-            models: GROQ_MODELS,
             extra_headers: &[],
         }),
         Provider::GoogleApi => Some(ApiProviderPreset {
             provider,
             base_url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-            default_model: "gemini-3.5-flash-lite",
-            models: GOOGLE_API_MODELS,
             extra_headers: &[],
         }),
         Provider::OpenCode => Some(ApiProviderPreset {
             provider,
             base_url: "https://opencode.ai/zen/v1/chat/completions",
-            default_model: "big-pickle",
-            models: OPENCODE_ZEN_MODELS,
             extra_headers: &[],
         }),
         Provider::Google | Provider::Anthropic => None,
@@ -317,9 +278,7 @@ pub fn parse_hearth_native_jsonl(
         .filter(|r| r != "global")
         .unwrap_or_else(|| resolve_repo_name(cwd.as_deref(), Some(&title), known_repos));
     if model.is_empty() {
-        model = preset_for(provider)
-            .map(|p| p.default_model.to_string())
-            .unwrap_or_else(|| provider.cli_name().to_string());
+        model = provider.cli_name().to_string();
     }
     if title.is_empty() {
         title = "Untitled session".to_string();
@@ -493,11 +452,11 @@ pub fn execute_openai_compat_run(
         }
         None => new_native_session_id(req.provider),
     };
-    let model = req
-        .model
-        .as_deref()
-        .filter(|m| !m.trim().is_empty())
-        .unwrap_or(preset.default_model)
+    let model = [req.model.as_deref().unwrap_or_default(), &cfg.provider(req.provider).default_model]
+        .into_iter()
+        .map(str::trim)
+        .find(|m| !m.is_empty())
+        .ok_or_else(|| format!("Choose a model for {} first", req.provider.label()))?
         .to_string();
 
     emit(&tx, RunEvent::Started { provider: req.provider, repo: req.repo.clone() });

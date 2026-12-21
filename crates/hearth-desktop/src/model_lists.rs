@@ -1,0 +1,140 @@
+//! The providers' own model lists for the run picker. What each last listed is read from disk at once; a list missing
+//! or a day old is asked for again on its own thread, when its provider is first shown.
+
+use hearth_core::{fetch_models, models_are_old, save_models, saved_models, HearthConfig, ModelOption, Provider};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+type Answer = Result<Vec<ModelOption>, String>;
+type Ask = fn(Provider, &HearthConfig) -> Answer;
+
+/// How often a provider on screen is checked for a list gone old.
+const LOOK_EVERY: Duration = Duration::from_secs(3600);
+
+struct List {
+    models: Vec<ModelOption>,
+    asking: Option<Receiver<Answer>>,
+    looked: Instant,
+}
+
+pub struct ModelLists {
+    state_dir: PathBuf,
+    ask: Ask,
+    lists: HashMap<Provider, List>,
+}
+
+impl ModelLists {
+    pub fn new(state_dir: &Path) -> ModelLists {
+        // A test never starts a provider's CLI.
+        let ask: Ask = if cfg!(test) { |_, _| Err("not asked in tests".into()) } else { fetch_models };
+        ModelLists { state_dir: state_dir.to_path_buf(), ask, lists: HashMap::new() }
+    }
+
+    /// Reads `provider`'s list, and asks for a new one when it is missing or old. Cheap after the first call.
+    pub fn want(&mut self, provider: Provider, config: &HearthConfig) {
+        if self.lists.get(&provider).is_some_and(|l| l.asking.is_some() || l.looked.elapsed() < LOOK_EVERY) {
+            return;
+        }
+        let asking = models_are_old(&self.state_dir, provider, chrono::Utc::now()).then(|| {
+            let (tx, rx) = mpsc::channel();
+            let (ask, config, dir) = (self.ask, config.clone(), self.state_dir.clone());
+            std::thread::spawn(move || {
+                let answer = ask(provider, &config);
+                if let Ok(models) = &answer {
+                    // Kept only for the next start: this one has the answer already.
+                    let _ = save_models(&dir, provider, models, chrono::Utc::now());
+                }
+                let _ = tx.send(answer);
+            });
+            rx
+        });
+        let models = saved_models(&self.state_dir, provider);
+        self.lists.insert(provider, List { models, asking, looked: Instant::now() });
+    }
+
+    /// Takes in the answers that have come: the providers whose models changed.
+    pub fn poll(&mut self) -> Vec<Provider> {
+        let mut changed = Vec::new();
+        for (provider, list) in &mut self.lists {
+            let Some(rx) = &list.asking else { continue };
+            let answer = match rx.try_recv() {
+                Err(TryRecvError::Empty) => continue,
+                Ok(answer) => answer,
+                Err(TryRecvError::Disconnected) => Err("no answer".into()),
+            };
+            list.asking = None;
+            // A provider that does not answer keeps the list it last gave.
+            if let Ok(models) = answer {
+                if models != list.models {
+                    list.models = models;
+                    changed.push(*provider);
+                }
+            }
+        }
+        changed
+    }
+
+    /// The models to offer now; empty until `provider` has listed any.
+    pub fn models(&self, provider: Provider) -> &[ModelOption] {
+        self.lists.get(&provider).map_or(&[], |l| &l.models)
+    }
+
+    #[cfg(test)]
+    pub fn set(&mut self, provider: Provider, models: Vec<ModelOption>) {
+        self.lists.insert(provider, List { models, asking: None, looked: Instant::now() });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lists(name: &str, ask: Ask) -> ModelLists {
+        let dir = std::env::temp_dir().join(format!("hearth-lists-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ModelLists { ask, ..ModelLists::new(&dir) }
+    }
+
+    fn wait(lists: &mut ModelLists) -> Vec<Provider> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let changed = lists.poll();
+            if !changed.is_empty() || lists.lists.values().all(|l| l.asking.is_none()) {
+                return changed;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no answer in 5 s");
+    }
+
+    #[test]
+    fn a_list_is_asked_once_and_kept_for_the_next_start() {
+        let config = HearthConfig::default();
+        let mut first = lists("kept", |p, _| Ok(vec![ModelOption::new("m-1", p.cli_name())]));
+        assert!(first.models(Provider::Google).is_empty(), "nothing is made up before the answer");
+        first.want(Provider::Google, &config);
+        assert_eq!(wait(&mut first), [Provider::Google]);
+        assert_eq!(first.models(Provider::Google)[0].id, "m-1");
+        assert!(first.models(Provider::Anthropic).is_empty());
+        first.want(Provider::Google, &config);
+        assert!(first.lists[&Provider::Google].asking.is_none(), "not asked twice");
+
+        let mut next = ModelLists { ask: |_, _| panic!("asked though the list is new"), ..ModelLists::new(&first.state_dir) };
+        next.want(Provider::Google, &config);
+        assert_eq!(next.models(Provider::Google), first.models(Provider::Google));
+        std::fs::remove_dir_all(&first.state_dir).unwrap();
+    }
+
+    #[test]
+    fn a_provider_that_does_not_answer_keeps_its_last_list() {
+        let mut l = lists("failed", |_, _| Err("not signed in".into()));
+        let old = chrono::Utc::now() - chrono::Duration::days(3);
+        save_models(&l.state_dir, Provider::Google, &[ModelOption::new("m-1", "M 1")], old).unwrap();
+        l.want(Provider::Google, &HearthConfig::default());
+        assert!(wait(&mut l).is_empty());
+        assert_eq!(l.models(Provider::Google).len(), 1);
+        std::fs::remove_dir_all(&l.state_dir).unwrap();
+    }
+}

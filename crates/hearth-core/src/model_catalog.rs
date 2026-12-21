@@ -1,41 +1,30 @@
-//! Which models and effort levels each CLI accepts, for the pickers beside the composer. Claude Code takes a few
-//! family aliases; agy lists its own with `agy models`, which asks its server and so is slow: callers run it once in
-//! the background and offer a short built-in list until it answers, or if it fails.
+//! What a picker offers beside the composer: one model, the effort levels each CLI's `--effort` flag takes, and how the
+//! CLIs print their model lists. The lists themselves come from the providers (see [`crate::model_lists`]).
 
-use crate::model::{hide_console_window, Provider};
-use std::process::Command;
+use crate::model::{normalize_model_name, Provider};
+use serde::{Deserialize, Serialize};
 
 /// One model a picker offers: the id passed to `--model`, and what the picker shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOption {
     pub id: String,
     pub label: String,
+    /// The exact model an alias stands for today ("opus" is `claude-opus-…`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+    /// The effort levels this model takes, when its provider says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
+    /// A model its provider keeps for those who still want it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub older: bool,
 }
 
 impl ModelOption {
     pub fn new(id: &str, label: &str) -> ModelOption {
-        ModelOption { id: id.to_string(), label: label.to_string() }
+        ModelOption { id: id.to_string(), label: label.to_string(), resolved: None, efforts: None, older: false }
     }
 }
-
-/// Claude Code's `--model` aliases, each meaning the latest model of its family ("default" is the account's
-/// recommended model).
-const CLAUDE_MODELS: &[(&str, &str)] = &[
-    ("default", "Default"),
-    ("opus", "Opus"),
-    ("sonnet", "Sonnet"),
-    ("haiku", "Haiku"),
-    ("fable", "Fable"),
-];
-
-/// What the picker offers for agy before `agy models` answers, or when it cannot be run.
-const AGY_FALLBACK_MODELS: &[(&str, &str)] = &[
-    ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
-    ("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
-    ("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
-    ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
-    ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
-];
 
 /// A reasoning effort level, as the CLIs spell it for `--effort`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -49,6 +38,13 @@ pub enum Effort {
 }
 
 impl Effort {
+    const ALL: [Effort; 6] = [Effort::None, Effort::Low, Effort::Medium, Effort::High, Effort::XHigh, Effort::Max];
+
+    /// Whether `word` names a level.
+    pub fn is_level(word: &str) -> bool {
+        Self::ALL.iter().any(|e| e.cli_text() == word)
+    }
+
     pub fn cli_text(self) -> &'static str {
         match self {
             Effort::None => "none",
@@ -75,18 +71,6 @@ impl Effort {
     }
 }
 
-/// The models a provider's picker offers when nothing better is known.
-pub fn builtin_models(provider: Provider) -> Vec<ModelOption> {
-    let table = match provider {
-        Provider::Anthropic => CLAUDE_MODELS,
-        Provider::Google => AGY_FALLBACK_MODELS,
-        other => crate::openai_compat::preset_for(other)
-            .map(|p| p.models)
-            .unwrap_or(&[]),
-    };
-    table.iter().map(|(id, label)| ModelOption::new(id, label)).collect()
-}
-
 /// Reads what `agy models` prints on stdout: one model per line, its id, a tab, then its name. Anything that is
 /// not a model id (a status line, a blank) is skipped, and so are repeats.
 pub fn parse_agy_models(stdout: &str) -> Vec<ModelOption> {
@@ -111,23 +95,18 @@ fn looks_like_model_id(s: &str) -> bool {
     s.contains('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Runs `agy models` and reads its list. Slow (agy asks its server): call it off the UI thread.
-pub fn fetch_agy_models() -> Result<Vec<ModelOption>, String> {
-    let bin = crate::config::resolve_binary("agy")
-        .unwrap_or_else(|| if cfg!(windows) { "agy.exe".into() } else { "agy".into() });
-    let mut cmd = Command::new(bin);
-    cmd.arg("models");
-    hide_console_window(&mut cmd);
-    let output = cmd.output().map_err(|e| format!("failed to run agy models: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("agy models exited {}: {}", output.status, stderr.trim()));
+/// Reads what `opencode models` prints: `<provider>/<model>` on each line.
+pub fn parse_opencode_models(stdout: &str) -> Vec<ModelOption> {
+    let mut models: Vec<ModelOption> = Vec::new();
+    for id in stdout.lines().map(str::trim) {
+        let Some((from, model)) = id.split_once('/') else { continue };
+        if id.contains(char::is_whitespace) || model.is_empty() || models.iter().any(|m| m.id == id) {
+            continue;
+        }
+        let name = normalize_model_name(model);
+        models.push(ModelOption::new(id, &if from == "opencode" { name } else { format!("{name} ({from})") }));
     }
-    let models = parse_agy_models(&String::from_utf8_lossy(&output.stdout));
-    if models.is_empty() {
-        return Err("agy models listed no models".into());
-    }
-    Ok(models)
+    models
 }
 
 /// How much of a transcript's end [`transcript_model_id`] reads: enough for the last few turns of any provider.
@@ -197,11 +176,15 @@ mod tests {
     }
 
     #[test]
-    fn each_provider_has_a_builtin_list() {
-        let claude: Vec<String> = builtin_models(Provider::Anthropic).into_iter().map(|m| m.id).collect();
-        assert_eq!(claude, ["default", "opus", "sonnet", "haiku", "fable"]);
-        assert!(!builtin_models(Provider::Google).is_empty());
-        assert!(builtin_models(Provider::Google).iter().all(|m| looks_like_model_id(&m.id)));
+    fn reads_opencodes_models_each_with_its_provider() {
+        let out = "opencode/big-pickle\nopencode/claude-opus-5-5\r\n\nsome notice here\nlocal/claude-opus-5-5\n";
+        let got: Vec<(String, String)> = parse_opencode_models(out).into_iter().map(|m| (m.id, m.label)).collect();
+        let want = [
+            ("opencode/big-pickle", "big-pickle"),
+            ("opencode/claude-opus-5-5", "Claude Opus 5.5"),
+            ("local/claude-opus-5-5", "Claude Opus 5.5 (local)"),
+        ];
+        assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())));
     }
 
     #[test]

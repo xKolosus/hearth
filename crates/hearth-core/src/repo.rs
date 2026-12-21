@@ -139,34 +139,6 @@ pub fn resolve_repo_name(
         if let Some((name, _)) = best {
             return name.to_string();
         }
-        // Parrots-specific lookdev asset prefixes (e.g. p1_tree, k3_alley, v1_parked, f1_hatch, e3_roofs)
-        if lower.contains("moncada")
-            || lower.contains("panot")
-            || lower.contains("chelva")
-            || lower.contains("p1_tree")
-            || lower.contains("p2_street")
-            || lower.contains("p3_facade")
-            || lower.contains("v1_parked")
-            || lower.contains("k1b_street")
-            || lower.contains("k3_alley")
-            || lower.contains("k3b_alley")
-            || lower.contains("k5_evening")
-            || lower.contains("u1_title")
-            || lower.contains("c2-cloth")
-            || lower.contains("f1_hatch")
-            || lower.contains("f2_saloon")
-            || lower.contains("f3_crossover")
-            || lower.contains("f4_van")
-            || lower.contains("e3_roofs")
-            || lower.contains("e5_chelva")
-            || lower.contains("t1_plane")
-            || lower.contains("x1_plaster")
-            || lower.contains("x2_plinth")
-        {
-            if known.iter().any(|r| r.name == "parrots") {
-                return "parrots".to_string();
-            }
-        }
         // Historical codename `relay` -> `hearth`
         if (lower.contains("/code/relay") || lower.contains("crates/relay"))
             && known.iter().any(|r| r.name == "hearth")

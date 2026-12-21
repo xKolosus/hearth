@@ -746,6 +746,11 @@ pub fn clean_session_title(raw: &str) -> String {
     }
 }
 
+fn title_case(word: &str) -> String {
+    let mut c = word.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
 pub fn normalize_model_name(raw: &str) -> String {
     let t = raw.trim();
     if t.is_empty() {
@@ -755,31 +760,24 @@ pub fn normalize_model_name(raw: &str) -> String {
     if lower.contains("nano-banana") || lower.contains("image-generator") {
         return "Nano Banana".to_string();
     }
-    if lower.contains("gemini-4-neon-high") {
-        return "Gemini 4 Neon (High)".to_string();
-    }
-    if lower.contains("gemini-4-neon") {
-        return "Gemini 4 Neon".to_string();
-    }
-    if lower.contains("gemini-4-carbon") {
-        return "Gemini 4 Carbon".to_string();
-    }
-    if lower.contains("gemini-4-hydrogen") {
-        return "Gemini 4 Hydrogen".to_string();
-    }
-    if lower.contains("gemini-4-argon") {
-        return "Gemini 4 Argon".to_string();
+    if let Some(at) = lower.find("gemini-") {
+        // "gemini-4-neon-high" is "Gemini 4 Neon (High)": what follows the tier or a build number is left out.
+        let mut name = Vec::new();
+        for w in lower[at..].split('-') {
+            if name.len() > 1 && crate::model_catalog::Effort::is_level(w) {
+                return format!("{} ({})", name.join(" "), title_case(w));
+            }
+            if w.len() > 2 && w.chars().all(|c| c.is_ascii_digit()) {
+                break;
+            }
+            name.push(title_case(w));
+        }
+        return name.join(" ");
     }
     if let Some(rest) = lower.strip_prefix("claude-") {
         let parts: Vec<&str> = rest.split('-').collect();
         if let Some(&family) = parts.first() {
-            let fam = match family {
-                "opus" => "Opus",
-                "sonnet" => "Sonnet",
-                "haiku" => "Haiku",
-                "fable" => "Fable",
-                _ => family,
-            };
+            let fam = title_case(family);
             let ver: Vec<&str> = parts[1..]
                 .iter()
                 .copied()

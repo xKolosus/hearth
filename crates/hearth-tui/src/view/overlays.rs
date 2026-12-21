@@ -122,7 +122,7 @@ pub(super) fn draw_help_overlay(f: &mut Frame, area: Rect) {
 pub(super) fn draw_composer(f: &mut Frame, area: Rect, st: &TuiState) {
     let target_name = match st.target {
         1 => "Anthropic · Claude",
-        2 => "Google · Neon",
+        2 => "Google · Antigravity",
         3 => "Google · Nano Banana",
         _ => "Reply Selected",
     };

@@ -7,12 +7,13 @@ struct Fake {
     quota: HashMap<Route, QuotaReading>,
     projects: HashMap<String, bool>,
     unknown_models: Vec<String>,
+    ids: HashMap<String, String>,
     plan: Option<PlanReading>,
 }
 
 impl Fake {
     fn none() -> Self {
-        Fake { providers: HashMap::new(), quota: HashMap::new(), projects: HashMap::new(), unknown_models: vec![], plan: None }
+        Fake { providers: HashMap::new(), quota: HashMap::new(), projects: HashMap::new(), unknown_models: vec![], ids: HashMap::new(), plan: None }
     }
     fn ready(routes: &[Route]) -> Self {
         let mut f = Fake::none();
@@ -77,7 +78,7 @@ fn first_entry_wins_when_everything_is_fine() {
     let p = out.pick.unwrap();
     assert_eq!(
         (p.model.as_str(), p.route.as_str(), p.effort.as_deref()),
-        ("claude-fable-5-2", "claude-plan", Some("high"))
+        ("fable", "claude-plan", Some("high"))
     );
     assert!(out.skipped.is_empty());
     // claude's login was reported, so nothing to note.
@@ -320,7 +321,7 @@ fn a_project_override_wins_for_its_role_only() {
     assert_eq!(pick(&c, &f, "lead", Some("hearth")).unwrap().pick.unwrap().route, "agy");
     assert_eq!(pick(&c, &f, "lead", None).unwrap().pick.unwrap().route, "claude-plan");
     // Roles the project does not override fall back to the global list.
-    assert_eq!(pick(&c, &f, "deep", Some("hearth")).unwrap().pick.unwrap().model, "claude-fable-5-2");
+    assert_eq!(pick(&c, &f, "deep", Some("hearth")).unwrap().pick.unwrap().model, "fable");
 }
 
 #[test]
@@ -358,7 +359,7 @@ fn the_seed_lists_follow_the_brief() {
     assert_eq!(names, ["lead", "deep", "implementer-hard", "implementer-easy", "docs", "chores"]);
     let counts: Vec<_> = c.roles.iter().map(|r| r.entries.len()).collect();
     assert_eq!(counts, [2, 3, 3, 3, 2, 2]);
-    assert_eq!(c.roles[5].entries[0].model, "claude-haiku-5-5");
+    assert_eq!(c.roles[5].entries[0].model, "haiku");
 }
 
 #[test]
@@ -382,8 +383,8 @@ fn route_names_map_to_e0_providers() {
 fn list_shows_quota_and_its_age_beside_each_route() {
     let f = healthy().with_quota(Route::ClaudePlan, 7, &[("5h", 0.8), ("weekly", 0.12)]);
     let text = format_list(&cfg(), &f, Some("lead"), None).unwrap();
-    assert!(text.contains("1. claude-opus-5-5 @ claude-plan (high)  5h 80%, weekly 12% (floor 15%, read 7 min ago)"), "{text}");
-    assert!(text.contains("2. gemini-4-neon-high @ agy  Gemini 5h 90% (floor 15%, read 5 min ago)"), "{text}");
+    assert!(text.contains("1. opus @ claude-plan (high)  5h 80%, weekly 12% (floor 15%, read 7 min ago)"), "{text}");
+    assert!(text.contains("2. Gemini Neon @ agy  Gemini 5h 90% (floor 15%, read 5 min ago)"), "{text}");
     let all = format_list(&cfg(), &Fake::none(), None, None).unwrap();
     assert!(all.contains("chores") && all.contains("no quota reading"), "{all}");
     assert!(format_list(&cfg(), &f, Some("nope"), None).is_err());
@@ -394,11 +395,11 @@ fn json_shape_matches_the_brief() {
     let f = healthy().with_quota(Route::ClaudePlan, 5, &[("weekly", 0.12)]);
     let j = pick(&cfg(), &f, "lead", None).unwrap().to_json();
     assert_eq!(j["role"], "lead");
-    assert_eq!(j["pick"]["model"], "gemini-4-neon-high");
+    assert_eq!(j["pick"]["model"], "Gemini Neon");
     assert_eq!(j["pick"]["route"], "agy");
     assert!(j["pick"]["effort"].is_null());
     assert_eq!(j["pick"]["unverified"], false);
-    assert_eq!(j["skipped"][0]["model"], "claude-opus-5-5");
+    assert_eq!(j["skipped"][0]["model"], "opus");
     assert_eq!(j["skipped"][0]["route"], "claude-plan");
     assert_eq!(j["skipped"][0]["reason"], "claude-plan: weekly 12% < floor 15%");
 }
@@ -407,9 +408,9 @@ fn json_shape_matches_the_brief() {
 fn text_output_has_one_line_per_skipped_entry() {
     let f = healthy().with_quota(Route::ClaudePlan, 5, &[("weekly", 0.12)]);
     let t = pick(&cfg(), &f, "lead", None).unwrap().format_text();
-    assert!(t.starts_with("lead: gemini-4-neon-high on agy"), "{t}");
+    assert!(t.starts_with("lead: Gemini Neon on agy"), "{t}");
     assert_eq!(t.lines().filter(|l| l.contains("skipped")).count(), 1);
-    assert!(t.contains("skipped claude-opus-5-5: claude-plan: weekly 12% < floor 15%"));
+    assert!(t.contains("skipped opus: claude-plan: weekly 12% < floor 15%"));
 }
 
 // ---- a reported Claude plan reading and the uncertainty rule ----
@@ -466,7 +467,7 @@ fn a_fresh_report_over_the_threshold_prefers_agy() {
     let j = out.to_json();
     assert!(j["claude_plan_reading"].as_str().unwrap().contains("reported by hub"), "{j}");
     let t = out.format_text();
-    assert!(t.starts_with("lead: gemini-4-neon-high on agy"), "{t}");
+    assert!(t.starts_with("lead: Gemini Neon on agy"), "{t}");
     assert!(t.contains("  reading: Claude plan (reported by hub, 37 min ago)"), "{t}");
 }
 
@@ -484,8 +485,8 @@ fn an_uncertain_plan_is_still_picked_when_nothing_else_qualifies_with_a_note() {
     let mut f = reported(37, 84.0, 43, 40.0);
     f.providers.insert(Route::Agy, ProviderStatus::Disabled);
     let out = pick(&cfg(), &f, "deep", None).unwrap();
-    assert_eq!(out.pick.unwrap().model, "claude-fable-5-2");
-    assert_eq!(out.skipped.iter().map(|k| k.model.as_str()).collect::<Vec<_>>(), ["claude-opus-5-5", "claude-opus-5-5-high"]);
+    assert_eq!(out.pick.unwrap().model, "fable");
+    assert_eq!(out.skipped.iter().map(|k| k.model.as_str()).collect::<Vec<_>>(), ["opus", "Claude Opus"]);
 }
 
 #[test]
@@ -566,7 +567,7 @@ fn the_five_hour_threshold_is_the_configs_and_is_validated() {
 #[test]
 fn list_shows_the_report_its_source_and_whether_it_is_uncertain() {
     let text = format_list(&cfg(), &reported(37, 84.0, 43, 40.0), Some("lead"), None).unwrap();
-    assert!(text.contains("1. claude-opus-5-5 @ claude-plan (high)  5h 16%, weekly 60% (floor 15%, read 37 min ago, reported by hub) [uncertain: 5h 84% used at "), "{text}");
+    assert!(text.contains("1. opus @ claude-plan (high)  5h 16%, weekly 60% (floor 15%, read 37 min ago, reported by hub) [uncertain: 5h 84% used at "), "{text}");
     let text = format_list(&cfg(), &reported(5, 20.0, 43, 40.0), Some("lead"), None).unwrap();
     assert!(text.contains("5h 80%, weekly 60% (floor 15%, read 5 min ago, reported by hub)\n"), "{text}");
 }

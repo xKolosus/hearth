@@ -70,8 +70,8 @@ impl RelayUiState {
                 ids.status_banner,
                 &format!(
                     "{} sessions · {} repos · last change {}",
-                    self.snapshot.all_sessions.len(),
-                    self.snapshot.repos.len(),
+                    self.snapshot.all_sessions.iter().filter(|s| !self.is_hidden_project(&s.repo)).count(),
+                    self.snapshot.repos.iter().filter(|r| !self.is_hidden_project(&r.name)).count(),
                     ago
                 ),
             );

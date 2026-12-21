@@ -77,10 +77,6 @@ pub fn default_keys_dir() -> Option<PathBuf> {
             return Some(PathBuf::from(trimmed));
         }
     }
-    let d_keys = PathBuf::from(r"D:\tools\keys");
-    if d_keys.is_dir() {
-        return Some(d_keys);
-    }
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         let home_keys = PathBuf::from(home).join(".hearth").join("keys");
         if home_keys.is_dir() {

@@ -164,14 +164,10 @@ fn multi_repo_discovery_skips_worktrees_and_maps_cwds_to_canonical_repos() {
         resolve_repo_name(Some(&lore), None, &repos),
         "lore"
     );
-    // Hint text resolution (explicit path & parrots lookdev asset prefix)
+    // Hint text resolution (explicit path)
     assert_eq!(
         resolve_repo_name(None, Some("Inspect D:\\code\\lore\\server\\pom.xml"), &repos),
         "lore"
-    );
-    assert_eq!(
-        resolve_repo_name(None, Some("Generate k3_alley lookdev pass for Moncada"), &repos),
-        "parrots"
     );
     // Unrecognized session with no cwd or matching hint
     assert_eq!(

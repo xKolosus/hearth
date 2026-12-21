@@ -7,6 +7,7 @@ pub(super) struct SettingsPart {
     pub set_config_error_banner: Id,
     pub set_config_error_text: Id,
     pub btn_set_probe: Id,
+    pub btn_set_projects: Id,
     pub btn_set_reset: Id,
     pub btn_set_save: Id,
     pub set_g_status_badge: Id,
@@ -271,7 +272,7 @@ pub(super) fn build_settings_view(
         ui,
         g_model_row,
         "Default Model",
-        "gemini-4-neon-high",
+        "Antigravity's own default",
         Len::Fill(1.0),
     );
     let g_eff_col = ui.column(g_model_row, Style::new().w(Len::Px(112.0)).gap(4.0));
@@ -378,7 +379,7 @@ pub(super) fn build_settings_view(
         ui,
         a_model_row,
         "Default Model",
-        "claude-opus-5-5",
+        "opus, sonnet or an exact id",
         Len::Fill(1.0),
     );
     let a_eff_col = ui.column(a_model_row, Style::new().w(Len::Px(112.0)).gap(4.0));
@@ -447,8 +448,21 @@ pub(super) fn build_settings_view(
         ui,
         card_ws_body,
         "Code Roots (; separated)",
-        r"C:\code; C:\projects",
+        "Found from your sessions",
         Len::Fill(1.0),
+    );
+    let projects_row = ui.row(card_ws_body, Style::new().w(Len::Fill(1.0)).gap(12.0).cross(Align::Center));
+    let projects_col = ui.column(projects_row, Style::new().w(Len::Fill(1.0)).gap(2.0));
+    ui.text(projects_col, Label::new("Projects in your lists", f.sans_med, TEXT_UI, p.ink), Style::new());
+    ui.text(
+        projects_col,
+        Label::new("Hide the ones you don't want to see. Nothing is moved or deleted.", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let btn_set_projects = ui.button(
+        projects_row,
+        btn("Choose Projects\u{2026}", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        Style::new().h(Len::Px(28.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.surface_alt).border(1.0, p.line),
     );
     let ws_choices = ui.row(
         card_ws_body,
@@ -552,7 +566,7 @@ pub(super) fn build_settings_view(
         ui,
         sys_term_row,
         "WezTerm Executable",
-        r"D:\tools\wezterm\wezterm-gui.exe",
+        "Found by itself",
         Len::Fill(1.0),
     );
     let set_wezterm_badge = pill(ui, sys_term_row, Tone::Amber, "Not found", &p);
@@ -620,6 +634,7 @@ pub(super) fn build_settings_view(
         set_config_error_banner,
         set_config_error_text,
         btn_set_probe,
+        btn_set_projects,
         btn_set_reset,
         btn_set_save,
         set_g_status_badge,

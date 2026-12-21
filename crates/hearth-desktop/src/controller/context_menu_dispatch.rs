@@ -491,6 +491,7 @@ impl HearthApp {
                 };
                 self.state.set_repo_filter(ui, &mut self.ids, next);
             }
+            "repo_hide" => self.hide_project(ui, repo),
             "repo_archive_old" => self.archive_old_sessions(ui, repo),
             "repo_expand_all" => expand_all_repos(&mut self.state, ui, &mut self.ids),
             "repo_collapse_all" => collapse_all_repos(&mut self.state, ui, &mut self.ids),

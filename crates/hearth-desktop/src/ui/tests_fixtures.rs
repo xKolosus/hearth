@@ -265,7 +265,7 @@ pub(crate) fn make_session(
     }
 }
 
-pub(super) fn multi_repo_snapshot() -> WorkspaceSnapshot {
+pub(crate) fn multi_repo_snapshot() -> WorkspaceSnapshot {
     let now = Utc::now();
     let g1 = make_session(
         "agy-parrots-0001",

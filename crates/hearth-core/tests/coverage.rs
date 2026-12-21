@@ -403,32 +403,8 @@ fn resolve_repo_name_hint_paths_parrots_assets_and_unassigned_fallback() {
         "(unassigned)"
     );
 
-    // Parrots asset hints resolve to `parrots` when `parrots` is a known repo
-    for hint in [
-        "Seamless panot pavement texture",
-        "Street corner in Moncada",
-        "k3_alley evening lookdev",
-        "Chelva valley fog",
-        "p1_tree bark normals",
-        "p2_street curb detail",
-        "v1_parked sedan scale",
-        "k5_evening sky light",
-        "u1_title screen layout",
-        "c2-cloth banner sway",
-    ] {
-        assert_eq!(
-            resolve_repo_name(None, Some(hint), &known),
-            "parrots",
-            "expected parrots for hint: {hint}"
-        );
-    }
-
-    // Without `parrots` in `known`, parrots hints fall back to `(unassigned)`
-    let known_no_parrots = vec![known_repo("lore", r"D:\code\lore")];
-    assert_eq!(
-        resolve_repo_name(None, Some("Render panot in Moncada for k3_alley"), &known_no_parrots),
-        "(unassigned)"
-    );
+    // A word from one project's files says nothing about which project a session is in
+    assert_eq!(resolve_repo_name(None, Some("Street corner in Moncada"), &known), "(unassigned)");
 
     // Completely unrelated / missing inputs
     assert_eq!(resolve_repo_name(None, None, &known), "(unassigned)");

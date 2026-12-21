@@ -14,6 +14,7 @@
 
 mod artifacts;
 mod delegations;
+mod projects;
 mod queue;
 mod sessions;
 mod worktrees;
@@ -24,6 +25,7 @@ pub use artifacts::{
     MISSING_KEEP_SECS,
 };
 pub use delegations::DelegationSource;
+pub use projects::ProjectRow;
 pub use worktrees::{TrackedWorktree, WorktreeStatus};
 
 #[cfg(test)]

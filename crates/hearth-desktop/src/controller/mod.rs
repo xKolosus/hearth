@@ -5,12 +5,14 @@
 mod actions;
 mod context_menu_dispatch;
 pub mod panels;
+mod projects;
 mod workspace_ops;
 
-use crate::agy_models::AgyModelList;
+use crate::model_lists::ModelLists;
 use crate::command_dispatch::TypedKeys;
 use crate::diff_panel::DiffPanel;
 use crate::palette::CommandPalette;
+use crate::project_picker::ProjectPicker;
 use crate::links::Target;
 use crate::platform_os::copy_to_clipboard;
 use crate::pr_schedule::checkouts_to_watch;
@@ -90,11 +92,12 @@ pub(crate) struct HearthApp {
     /// Model, effort and plan mode beside the composer, and where each send's choice comes from.
     pub(crate) run_picker: RunPicker,
     pub(crate) run_choices: RunChoices,
-    pub(crate) agy_models: AgyModelList,
+    pub(crate) model_lists: ModelLists,
     /// What the selected session changed, over the window while open.
     pub(crate) diff_panel: DiffPanel,
     /// Ctrl+K: every keymap command the desktop can run, searchable.
     pub(crate) palette: CommandPalette,
+    pub(crate) projects: ProjectPicker,
     /// The keymap's plain keys, typed while no field has the keyboard.
     pub(crate) typed_keys: TypedKeys,
     /// The pull requests of the sessions on screen, read through `gh` in the background.
@@ -123,9 +126,9 @@ pub(crate) struct HearthApp {
 
 /// The model a known session runs, when known exactly: the raw id at the end of its transcript, else its
 /// display name only if it is a row of the provider's list (see [`session_model_id`]).
-pub(crate) fn session_model_for(s: &hearth_core::SessionRecord, agy: &[hearth_core::ModelOption]) -> Option<String> {
+pub(crate) fn session_model_for(s: &hearth_core::SessionRecord, models: &[hearth_core::ModelOption]) -> Option<String> {
     let raw = s.source_path.as_deref().and_then(hearth_core::transcript_model_id);
-    session_model_id(s.provider, agy, raw.as_deref(), &s.model)
+    session_model_id(s.provider, models, raw.as_deref(), &s.model)
 }
 
 /// Loads `config.json` strictly from disk, applies `apply`, and writes the result back.
@@ -170,6 +173,12 @@ impl HearthApp {
         let diff_panel = DiffPanel::new(state.palette, config.ui_diff_files_w);
         let panels = panels::Panels::new(config.ui_sidebar_w, config.ui_inspector_w);
         let palette = CommandPalette::new(state.palette);
+        let projects = ProjectPicker::new(state.palette);
+        let mut model_lists = ModelLists::new(&base_paths.hearth_state_dir);
+        // The two whose models roles name (`hearth route pick`): kept new from the start, whatever is on screen.
+        for p in [Provider::Google, Provider::Anthropic].into_iter().filter(|p| config.provider(*p).enabled) {
+            model_lists.want(p, &config);
+        }
         Self {
             base_paths,
             paths,
@@ -206,9 +215,10 @@ impl HearthApp {
             paste_rx: Vec::new(),
             run_picker,
             run_choices: RunChoices::default(),
-            agy_models: AgyModelList::default(),
+            model_lists,
             diff_panel,
             palette,
+            projects,
             typed_keys: TypedKeys::default(),
             pr_watch: PrWatch::default(),
             context_menus: ContextMenuState::default(),
@@ -449,7 +459,7 @@ impl HearthApp {
         } else {
             session_id
                 .and_then(|sid| self.state.snapshot.all_sessions.iter().find(|s| s.id == sid))
-                .and_then(|s| session_model_for(s, &self.agy_models.models()))
+                .and_then(|s| session_model_for(s, self.model_lists.models(s.provider)))
         };
         let choice = self.run_choices.choice_for(
             self.db.as_ref(),
@@ -468,20 +478,18 @@ impl HearthApp {
         let selected = self.state.selected_session();
         let provider = self.state.active_composer_provider();
         let shown_provider = selected.map_or(provider, |s| s.provider);
-        if shown_provider == Provider::Google {
-            self.agy_models.request();
-        }
+        self.model_lists.want(shown_provider, &self.config);
         // Runs after every frame: the usual case (nothing changed) must not allocate.
         if self.run_picker.shows_composer(selected, provider) {
             return false;
         }
         let target = PickerTarget::for_composer(selected, provider);
-        let agy = self.agy_models.models();
+        let listed = self.model_lists.models(target.provider()).to_vec();
         // The model the session's transcript says it runs, for a session with no saved choice.
-        let session_model = selected.and_then(|s| session_model_for(s, &agy));
+        let session_model = selected.and_then(|s| session_model_for(s, &listed));
         let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target, session_model);
         let defaults = RunChoices::defaults(&self.config, target.provider());
-        self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &agy);
+        self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &listed);
         true
     }
 
@@ -504,6 +512,10 @@ impl HearthApp {
         if let Err(e) = self.run_choices.edited(self.db.as_ref(), &target, choice) {
             self.state.toast = Some(format!("Could not keep this session's model choice: {e}"));
             self.state.refresh_banner(ui, &self.ids);
+        }
+        // Another model may take other effort levels: the next frame shows its own.
+        if self.run_picker.has_other_levels(self.model_lists.models(target.provider())) {
+            self.run_picker.forget();
         }
     }
 
@@ -770,6 +782,7 @@ impl HearthApp {
             self.state.set_started(self.db.as_ref().and_then(|d| d.started_sessions().ok()).unwrap_or_default());
             self.sync_sent_mail();
             self.state.apply_snapshot(ui, &mut self.ids, snap);
+            self.refresh_first_projects(ui);
         }
 
         while let Ok(res) = self.quota_rx.try_recv() {
@@ -1072,7 +1085,7 @@ mod tests {
         let tmp = TempStateDir::new("model-id");
         let transcript = tmp.paths.hearth_state_dir.join("transcript.jsonl");
         fs::write(&transcript, "{\"type\":\"PLANNER_RESPONSE\",\"model\":\"claude-opus-5-5-high\"}\n").unwrap();
-        let agy = hearth_core::builtin_models(Provider::Google);
+        let agy = [hearth_core::ModelOption::new("claude-opus-5-5-high", "Claude Opus 5.5 (High)")];
         let mut s: hearth_core::SessionRecord = serde_json::from_value(serde_json::json!({
             "id": "agy-1", "provider": "google", "model": "Claude Opus 5.5", "title": "t", "repo": "r", "cwd": null,
             "branch": null, "status": {"kind": "idle"}, "last_role": "assistant", "last_message": "", "recent_messages": [],
@@ -1130,6 +1143,85 @@ mod tests {
         app.drain_background(&mut ui);
         let shown: Vec<_> = app.state.snapshot.quota.iter().map(|b| (b.id.as_str(), b.remaining_fraction)).collect();
         assert_eq!(shown, [("agy", 0.5), ("claude", 0.08)]);
+    }
+
+    #[test]
+    fn a_first_start_shows_the_projects_and_keeps_the_choice() {
+        let tmp = TempStateDir::new("first-projects");
+        let snap = crate::ui::tests_fixtures::multi_repo_snapshot();
+        let (mut ui, mut app) = test_app(&tmp, snap, 1400.0, 900.0);
+        app.open_first_projects(&mut ui);
+        assert!(app.projects.is_first(&ui) && !ui.nodes[app.ids.workspace_body].visible);
+        app.finish_projects(&mut ui, crate::project_picker::Outcome::Done(vec!["parrots".into()]));
+        assert!(ui.nodes[app.ids.workspace_body].visible);
+        assert!(app.state.is_hidden_project("Parrots"));
+        assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().hidden_projects, ["parrots"]);
+        // Saving the settings page keeps it, and so does resetting its form.
+        app.handle_reset_settings(&mut ui);
+        app.handle_save_settings(&mut ui);
+        assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().hidden_projects, ["parrots"]);
+        app.hide_project(&mut ui, "Lore");
+        assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().hidden_projects, ["lore", "parrots"]);
+    }
+
+    #[test]
+    #[ignore = "writes pictures of the project picker, on made-up projects, when HEARTH_PICKER_SHOTS is set"]
+    fn project_picker_pictures() {
+        use crate::ui::tests_fixtures::make_session;
+        let Some(dir) = std::env::var_os("HEARTH_PICKER_SHOTS").map(PathBuf::from) else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = ["orchard", "lantern-api", "tidepool", "paper-kite", "night-market", "field-notes", "scratch"];
+        let snapshot = |count: usize| {
+            let mut snap = crate::ui::tests_fixtures::multi_repo_snapshot();
+            snap.repos.clear();
+            snap.all_sessions.clear();
+            for i in 0..count {
+                let name = names.get(i).map_or_else(|| format!("project-{i:02}"), |n| n.to_string());
+                for k in 0..(1 + 40 / (i + 1)) {
+                    let idle = (i * i * 5_000 + k * 9_000 + 120) as i64;
+                    let id = format!("{name}-{k}");
+                    snap.all_sessions.push(make_session(&id, Provider::Anthropic, &name, "Claude Opus 5.6", "Fix the search order", "Done", hearth_core::SessionStatus::Idle, idle));
+                }
+            }
+            snap
+        };
+        let draw = |ui: &mut Ui, app: &mut HearthApp, file: &str, zoom: f32| {
+            crate::theme::set_zoom(zoom);
+            app.zoom_pass.sync(ui);
+            ui.layout();
+            let (_, pixmap) = hyperpane::skia::render_offscreen(ui, 1420, 860, 1.0);
+            crate::platform_os::write_png(&dir.join(file), pixmap.width(), pixmap.height(), pixmap.data()).unwrap();
+            crate::theme::set_zoom(1.0);
+        };
+        for (file, count, zoom) in [("first.png", 7, 1.0), ("many.png", 55, 1.0), ("none.png", 0, 1.0), ("many-zoomed.png", 55, 1.3)] {
+            let tmp = TempStateDir::new(&format!("shots-{count}-{zoom}"));
+            let (mut ui, mut app) = test_app(&tmp, snapshot(count), 1420.0, 860.0);
+            app.open_first_projects(&mut ui);
+            app.projects.found(&mut ui, app.project_list());
+            draw(&mut ui, &mut app, file, zoom);
+        }
+        let tmp = TempStateDir::new("shots-dialog");
+        let mut snap = snapshot(12);
+        snap.all_sessions.iter_mut().find(|s| s.repo == "paper-kite").unwrap().pending_questions =
+            vec![hearth_core::QuestionPrompt { question: "Which port should it use?".into(), options: Vec::new(), is_multi_select: false }];
+        let (mut ui, mut app) = test_app(&tmp, snap, 1420.0, 860.0);
+        app.finish_projects(&mut ui, crate::project_picker::Outcome::Done(vec!["paper-kite".into(), "night-market".into()]));
+        draw(&mut ui, &mut app, "hidden-asks.png", 1.0);
+        app.open_projects(&mut ui);
+        draw(&mut ui, &mut app, "dialog.png", 1.0);
+        app.projects.close(&mut ui);
+        app.open_settings(&mut ui);
+        draw(&mut ui, &mut app, "settings.png", 1.0);
+    }
+
+    #[test]
+    fn a_broken_settings_file_keeps_the_projects_as_they_were() {
+        let tmp = TempStateDir::new("projects-broken-config");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        std::fs::write(HearthConfig::config_path(&tmp.paths), "{ not json").unwrap();
+        app.hide_project(&mut ui, "parrots");
+        assert!(!app.state.is_hidden_project("parrots"));
+        assert_eq!(std::fs::read_to_string(HearthConfig::config_path(&tmp.paths)).unwrap(), "{ not json");
     }
 
     /// Drags the edge `id` by `dx` window pixels in `steps` moves, as the window does it, and lets go.
@@ -1451,18 +1543,13 @@ mod tests {
         snap.all_sessions.insert(0, agy);
         let (mut ui, mut app) = test_app(&tmp, snap, 1020.0, 640.0);
         // agy's list, with the longest labels it gives, and no agy run.
-        app.agy_models.request_with(|| {
-            Ok(vec![
+        app.model_lists.set(
+            Provider::Google,
+            vec![
                 hearth_core::ModelOption::new("claude-opus-5-5-high", "Claude Opus 5.5 (Thinking, High)"),
                 hearth_core::ModelOption::new("gemini-4-neon-medium", "Gemini 4 Neon (Medium, Extended)"),
-            ])
-        });
-        for _ in 0..200 {
-            if app.agy_models.poll() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+            ],
+        );
         assert!(app.state.show_aux_pane, "the Inspector is open");
         app.state.open_session_in_focus(&mut ui, &mut app.ids, "agy-wide".into());
         ui.layout();

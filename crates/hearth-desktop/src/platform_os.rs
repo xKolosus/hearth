@@ -234,7 +234,7 @@ pub(crate) fn quick_initial_diagnostics(cfg: &HearthConfig, paths: &HearthPaths)
         },
         key_statuses: Vec::new(),
         lore_status: Default::default(),
-        wezterm_found: Path::new(&cfg.wezterm_path).is_file(),
+        wezterm_found: cfg.wezterm().is_some(),
         hearth_mcp_bin: None,
         config_exists: config_path.is_file(),
         config_path,
@@ -255,7 +255,7 @@ pub(crate) fn write_png(dest: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), 
 }
 
 
-/// The composer's run picker as the live app shows it for the selected session (agy's built-in model list).
+/// The composer's run picker as the live app shows it for the selected session (the model list its provider last gave).
 fn show_run_picker(
     ui: &mut hyperpane::Ui,
     ids: &crate::ui::Ids,
@@ -266,15 +266,15 @@ fn show_run_picker(
     use crate::run_choices::{PickerTarget, RunChoices};
     let selected = state.selected_session().cloned();
     let provider = state.active_composer_provider();
-    let agy = crate::agy_models::AgyModelList::default().models();
     let target = PickerTarget::for_composer(selected.as_ref(), provider);
+    let listed = hearth_core::saved_models(&paths.hearth_state_dir, target.provider());
     let session_model =
-        selected.as_ref().and_then(|s| crate::controller::session_model_for(s, &agy));
+        selected.as_ref().and_then(|s| crate::controller::session_model_for(s, &listed));
     let db = HearthDb::open_read_only(paths).ok();
     let choice = RunChoices::default().shown_for(db.as_ref(), config, &target, session_model);
     let defaults = RunChoices::defaults(config, target.provider());
     let mut picker = crate::run_picker::RunPicker::new(ids.run_picker_slot, state.palette);
-    picker.show(ui, &mut state.pickers, target, choice, &defaults, &agy);
+    picker.show(ui, &mut state.pickers, target, choice, &defaults, &listed);
 }
 
 pub(crate) fn render_screenshots(

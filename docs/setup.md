@@ -36,7 +36,8 @@ setx HEARTH_CODE_ROOTS "C:\code"
 
 ## 3. Open it
 
-Start `hearth-desktop`. Your sessions are on the left, the conversation is in the middle, and the Inspector on the right
+Start `hearth-desktop`. The first time, it lists the projects it found, all ticked: untick any you don't want to see, then
+**Open Hearth**. It only hides them, and **Settings** or a right click on a project changes it later. Your sessions are on the left, the conversation is in the middle, and the Inspector on the right
 shows the session's team, tokens and files. The tray icon starts with it and keeps the build queue and quota one click
 away. Close the window and the icon stays; **Quit Hearth** in its menu (right-click) closes both. The build queue keeps
 going either way.
@@ -92,6 +93,7 @@ They can then show you the steps of their work, see each other, claim files, wai
 | You see | Try |
 |---|---|
 | No sessions | `hearth doctor`; start one with `claude` or `agy` first |
+| A project missing from the lists | **Settings**, *Choose Projects…*: it may be unticked |
 | A session listed under the wrong project | set `HEARTH_CODE_ROOTS` to the folders your projects are in |
 | "Rate / quota limit reached" | the plan is used up; the popover in the titlebar says when it is back |
 | Claude's quota shown with a "~" | an estimate from your own use; see `hearth quota --help` for a real reading |

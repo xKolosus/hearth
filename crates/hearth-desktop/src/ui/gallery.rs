@@ -6,7 +6,7 @@ impl RelayUiState {
     fn sync_gallery_repos(&mut self, ui: &mut Ui, ids: &mut Ids) {
         let mut repos: Vec<String> = Vec::new();
         for name in self.snapshot.gallery.iter().map(|g| &g.repo).chain(self.selected_repo.as_ref()) {
-            if !repos.iter().any(|r| r.eq_ignore_ascii_case(name)) {
+            if !self.is_hidden_project(name) && !repos.iter().any(|r| r.eq_ignore_ascii_case(name)) {
                 repos.push(name.clone());
             }
         }
@@ -31,6 +31,7 @@ impl RelayUiState {
         ui.clear(ids.gallery_list);
         ids.prune_context_targets(ui);
         ids.gallery_open_buttons.clear();
+        ids.btn_gallery_more = None;
         ids.gallery_thumb_canvases.clear();
         ids.image_preview_buttons.clear();
 
@@ -50,19 +51,19 @@ impl RelayUiState {
                     ProviderFilter::Anthropic => g.provider == Provider::Anthropic,
                     ProviderFilter::Other => !g.provider.is_subscription(),
                 };
-                repo_ok && prov_ok
+                repo_ok && prov_ok && !self.is_hidden_project(&g.repo)
             })
             .cloned()
             .collect();
-        let items: Vec<GalleryImage> = deduplicate_gallery(filtered)
-            .into_iter()
-            .take(MAX_GALLERY_ITEMS)
-            .collect();
-
-        ui.set_text(
-            ids.gallery_count,
-            &format!("{} image{}", items.len(), if items.len() == 1 { "" } else { "s" }),
-        );
+        let mut items = deduplicate_gallery(filtered);
+        let total = items.len();
+        items.truncate(self.gallery_shown);
+        let count = match (items.len(), total) {
+            (_, 1) => "1 image".to_string(),
+            (shown, all) if shown < all => format!("Newest {shown} of {all} images"),
+            (_, all) => format!("{all} images"),
+        };
+        ui.set_text(ids.gallery_count, &count);
 
         if items.is_empty() {
             ui.text(
@@ -234,8 +235,29 @@ impl RelayUiState {
                 ui.column(row, Style::new().w(Len::Fill(1.0)));
             }
         }
+        let left = total - items.len();
+        if left > 0 && items.len() < GALLERY_MOST {
+            let more = ui.button(
+                ids.gallery_list,
+                ghost_btn(&format!("Show {} more", left.min(MAX_GALLERY_ITEMS)), f.sans_med, TEXT_UI, p.body, &p),
+                Style::new().w(Len::Fill(1.0)).h(Len::Px(32.0)).radius(RADII.control).border(1.0, p.line),
+            );
+            ids.btn_gallery_more = Some(more);
+        } else if left > 0 {
+            ui.text(
+                ids.gallery_list,
+                Label::new(&format!("{left} older images are not shown. Choose a workspace above to see its own."), f.sans, TEXT_SECONDARY, p.muted),
+                Style::new().pad(6.0, 4.0, 6.0, 12.0),
+            );
+        }
     }
 
+    /// The next page of pictures, under the ones that show.
+    pub fn show_more_gallery(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        self.gallery_shown = (self.gallery_shown + MAX_GALLERY_ITEMS).min(GALLERY_MOST);
+        self.refresh_gallery_view(ui, ids);
+        ui.damage_all();
+    }
 }
 
 pub fn canonical_gallery_stem(path: &Path) -> String {

@@ -39,13 +39,31 @@ fn answer_button(ui: &mut Ui, row: Id, text: &str, main: bool, p: &Palette) -> I
 }
 
 /// A round mark for one choice, a square one for several.
+/// A tick box, on or off.
+pub fn draw_tick_box(c: &mut dyn Canvas, r: Rect, on: bool, p: &Palette) {
+    let radius = r.w * 0.25;
+    if !on {
+        c.stroke_round_rect(r, radius, p.muted, 1.5);
+        return;
+    }
+    c.fill_round_rect(r, radius, p.accent);
+    let at = |x: f32, y: f32| (r.x + r.w * x, r.y + r.h * y);
+    let ((x0, y0), (x1, y1), (x2, y2)) = (at(0.27, 0.53), at(0.44, 0.69), at(0.74, 0.34));
+    let w = r.w * 0.12;
+    c.line(x0, y0, x1, y1, p.on_accent, w);
+    c.line(x1, y1, x2, y2, p.on_accent, w);
+}
+
 fn draw_choice(c: &mut dyn Canvas, r: Rect, multi: bool, on: bool, p: &Palette) {
-    let radius = if multi { r.w * 0.22 } else { r.w * 0.5 };
+    if multi {
+        return draw_tick_box(c, r, on, p);
+    }
+    let radius = r.w * 0.5;
     if on {
         c.fill_round_rect(r, radius, p.accent);
-        let i = r.w * if multi { 0.28 } else { 0.32 };
+        let i = r.w * 0.32;
         let dot = Rect { x: r.x + i, y: r.y + i, w: r.w - 2.0 * i, h: r.h - 2.0 * i };
-        c.fill_round_rect(dot, if multi { 1.0 } else { dot.w * 0.5 }, p.on_accent);
+        c.fill_round_rect(dot, dot.w * 0.5, p.on_accent);
     } else {
         c.stroke_round_rect(r, radius, p.muted, 1.5);
     }

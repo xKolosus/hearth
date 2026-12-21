@@ -55,7 +55,7 @@ pub struct TuiState {
     pub session_idx: usize,
     pub composing: bool,
     pub composer: String,
-    pub target: usize, // 0=Reply, 1=Claude, 2=Neon, 3=Nano Banana
+    pub target: usize, // 0=Reply, 1=Claude, 2=Antigravity, 3=Nano Banana
     pub status_line: String,
     pub busy: bool,
     /// Focus mode hides the left Repos rail to give Dossier + Composer generous reading width.

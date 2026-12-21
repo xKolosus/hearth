@@ -520,7 +520,7 @@ fn interactive_multi_question_selection_and_lightbox_navigation_work() {
 #[test]
 fn archived_stale_pin_and_session_notes_lifecycle_works() {
     let mut snap = multi_repo_snapshot();
-    // Add a stale session (14 days old) and an archived session (45 days old)
+    // Add a stale session (5 days old) and one idle past the week, which counts as archived
     let stale = make_session(
         "agy-stale-0005",
         Provider::Google,
@@ -529,7 +529,7 @@ fn archived_stale_pin_and_session_notes_lifecycle_works() {
         "Old lookdev experiment",
         "Paused",
         SessionStatus::Idle,
-        14 * 86_400,
+        5 * 86_400,
     );
     let old_arch = make_session(
         "claude-old-0006",
@@ -539,18 +539,18 @@ fn archived_stale_pin_and_session_notes_lifecycle_works() {
         "Legacy migration",
         "Complete",
         SessionStatus::Idle,
-        45 * 86_400,
+        8 * 86_400,
     );
     snap.all_sessions.push(stale);
     snap.all_sessions.push(old_arch);
 
     let (mut ui, mut ids, mut state) = build(snap);
     assert!(!state.show_archived);
-    // 3 primary fresh + 1 stale visible (scratch-tmp folded by default); 1 archived (>30d) hidden
+    // 3 primary fresh + 1 stale visible (scratch-tmp folded by default); 1 archived (idle past a week) hidden
     assert_eq!(ids.thread_rows.len(), 4);
     assert_eq!(ui.nodes[ids.btn_show_archived].text(), "Archived (1)");
 
-    // Toggle show_archived reveals the 45d-old session
+    // Toggle show_archived reveals it
     state.set_show_archived(&mut ui, &mut ids, true);
     assert_eq!(ids.thread_rows.len(), 5);
 
@@ -1389,4 +1389,44 @@ fn a_session_an_agent_started_sits_right_under_its_starter() {
     let after = order(&ids);
     assert_eq!(place(&after, "started"), place(&after, "claude-parrots-0003") + 1, "{after:?}");
     assert_eq!(after.len(), before.len());
+}
+
+#[test]
+fn a_hidden_project_leaves_every_list_and_comes_back() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let all = state.filtered_sessions().len();
+    let sidebar_has = |ids: &Ids| ids.repo_buttons.iter().any(|(_, r)| r.as_deref() == Some("parrots"));
+    assert!(sidebar_has(&ids) && !ui.nodes[ids.btn_hidden_projects].visible);
+    state.set_repo_filter(&mut ui, &mut ids, Some("parrots".into()));
+    state.set_hidden_projects(&mut ui, &mut ids, ["parrots".to_string()].into());
+    assert_eq!(state.selected_repo, None, "nothing stays filtered to a project that is not listed");
+    assert!(!sidebar_has(&ids));
+    assert!(state.filtered_sessions().iter().all(|s| s.repo != "parrots"));
+    assert!(state.filtered_sessions().len() < all);
+    assert!(ui.nodes[ids.btn_hidden_projects].visible);
+    assert_eq!(ui.nodes[ids.hidden_projects_text].text(), "1 project hidden");
+    state.set_hidden_projects(&mut ui, &mut ids, Default::default());
+    assert!(sidebar_has(&ids) && !ui.nodes[ids.btn_hidden_projects].visible);
+    assert_eq!(state.filtered_sessions().len(), all);
+}
+
+#[test]
+fn a_question_from_a_hidden_project_shows_one_line_until_it_is_answered() {
+    let mut snap = multi_repo_snapshot();
+    let question = hearth_core::QuestionPrompt { question: "Which port should it use?".into(), options: Vec::new(), is_multi_select: false };
+    let ask = |snap: &mut WorkspaceSnapshot, on: bool| {
+        let s = snap.all_sessions.iter_mut().find(|s| s.repo == "parrots").unwrap();
+        s.pending_questions = if on { vec![question.clone()] } else { Vec::new() };
+    };
+    ask(&mut snap, true);
+    let (mut ui, mut ids, mut state) = build(snap.clone());
+    assert!(!ui.nodes[ids.hidden_ask].visible, "a listed project asks in its own row");
+    state.set_hidden_projects(&mut ui, &mut ids, ["parrots".to_string()].into());
+    assert!(ui.nodes[ids.hidden_ask].visible);
+    assert_eq!(ui.nodes[ids.hidden_ask_title].text(), "A hidden project needs your answer");
+    assert!(ui.nodes[ids.hidden_ask_text].text().starts_with("parrots: "));
+    assert_eq!(state.hidden_asking()[0].repo, "parrots");
+    ask(&mut snap, false);
+    state.apply_snapshot(&mut ui, &mut ids, snap);
+    assert!(!ui.nodes[ids.hidden_ask].visible);
 }

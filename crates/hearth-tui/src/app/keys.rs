@@ -328,14 +328,8 @@ pub(super) fn build_send_request(st: &mut TuiState) -> Option<SendRequest> {
 
     let (provider, resume, model, repo_name, cwd) = match st.target {
         1 => (Provider::Anthropic, None, None, def_repo, def_cwd),
-        2 => (
-            Provider::Google,
-            None,
-            Some("Gemini 4 Neon (High)".into()),
-            def_repo,
-            def_cwd,
-        ),
-        3 => (Provider::Google, None, None, def_repo, def_cwd),
+        // Whichever model agy or Settings has as its default.
+        2 | 3 => (Provider::Google, None, None, def_repo, def_cwd),
         _ => match sel {
             Some(s) => (
                 s.provider,

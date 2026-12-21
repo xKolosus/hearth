@@ -2,11 +2,13 @@
 //! description and section. Kept apart from the widgets so these rules are tested without a window.
 //!
 //! Rules: rows show display names ("Claude Opus 5.5", "Gemini 4 Neon (High)"), never raw ids; each model appears
-//! once (Claude Code's family aliases give way to the full id when one of that family is known); the value sent
-//! with `--model` stays the id; a current value that is not listed is added, selected.
+//! once (a Claude Code alias gives way to the full id it stands for when a session runs that id); the value sent
+//! with `--model` stays the id; a current value that is not listed is added, selected. The models are the providers'
+//! own lists: none is named here.
 
 use crate::pickers::PickItem;
-use hearth_core::{builtin_models, is_model_id, normalize_model_name, Effort, ModelOption, Provider};
+use hearth_core::{is_model_id, normalize_model_name, Effort, ModelOption, Provider};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
@@ -122,66 +124,85 @@ fn section_of(label: &str) -> &'static str {
     }
 }
 
-/// Claude Code's family aliases, each standing for the latest model of its family.
-const CLAUDE_FAMILIES: &[(&str, &str)] = &[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", "Fable")];
-
-/// The family of a full Claude id ("claude-opus-5-5" is "opus").
-fn claude_family(id: &str) -> Option<&'static str> {
-    let rest = id.trim().to_ascii_lowercase();
-    let rest = rest.strip_prefix("claude-")?;
-    CLAUDE_FAMILIES.iter().map(|(f, _)| *f).find(|f| rest.starts_with(&format!("{f}-")))
+/// How a Claude model is called in full: "opus" and "Opus 5.5" are Claude's.
+fn claude_name(name: &str) -> String {
+    let name = model_display_name(name);
+    let mut c = name.chars();
+    let name = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    if name.starts_with("Claude") || name == "Default" { name } else { format!("Claude {name}") }
 }
 
-/// The model list for `provider`. agy's rows are `agy_models` (its own list, or the built-in one); Claude's are
-/// one row per family; other providers offer their built-in lists. `current` is selected (added when unlisted);
+/// The model list for `provider`: `models` is what it last listed. `current` is selected (added when unlisted);
 /// `default` (the settings default) is marked.
-pub fn model_menu(provider: Provider, agy_models: &[ModelOption], current: Option<&str>, default: Option<&str>) -> Menu {
+pub fn model_menu(provider: Provider, models: &[ModelOption], current: Option<&str>, default: Option<&str>) -> Menu {
     let mut items = match provider {
-        Provider::Anthropic => claude_items(current, default),
-        Provider::Google => listed_items(agy_models, true),
-        other => listed_items(&builtin_models(other), false),
+        Provider::Anthropic => claude_items(models, current, default),
+        Provider::Google => listed_items(models, true),
+        _ => listed_items(models, false),
     };
     if let Some(d) = default.filter(|d| !d.trim().is_empty()) {
-        if let Some(item) = items.iter_mut().find(|i| i.value.as_deref() == Some(d)) {
+        // An alias may have given way to its full id.
+        let full = models.iter().find(|m| m.id == d).and_then(|m| m.resolved.as_deref()).filter(|_| d != "default");
+        let at = items.iter().position(|i| i.value.as_deref() == Some(d)).or_else(|| items.iter().position(|i| full.is_some() && i.value.as_deref() == full));
+        if let Some(item) = at.map(|i| &mut items[i]) {
             item.detail = Some("Default for new sessions".to_string());
         }
     }
     Menu::with_current(items, current, |c| match c {
+        Some(id) if provider == Provider::Anthropic => claude_name(id),
         Some(id) => model_display_name(id),
+        None if provider.is_api_key() => "Choose a model".to_string(),
         None => cli_default_label(provider),
     })
 }
 
-/// One row per Claude family: the full id when the current or default model is one of that family (so
-/// "Claude Opus 5.5" and "Opus" never both appear), else the family alias.
-fn claude_items(current: Option<&str>, default: Option<&str>) -> Vec<MenuItem> {
-    let known: Vec<&str> = [current, default].into_iter().flatten().filter(|id| claude_family(id).is_some()).collect();
-    // Claude Code's own default (the account's model) is one row; the CLI resolves it.
+/// Claude Code's own list: the account's default, the newest of each family by its alias, then the older ones. An
+/// alias whose exact model is the current or default one is that id's row, so no model is listed twice.
+fn claude_items(models: &[ModelOption], current: Option<&str>, default: Option<&str>) -> Vec<MenuItem> {
+    let known = |id: &str| [current, default].into_iter().flatten().any(|k| k == id);
     let mut default_row = MenuItem::new(Some("default".to_string()), "Default");
     default_row.detail = Some("Your account's model".to_string());
     let mut items = vec![default_row];
-    for (alias, name) in CLAUDE_FAMILIES {
-        let mut full: Vec<&str> = known.iter().copied().filter(|id| claude_family(id) == Some(alias)).collect();
-        full.dedup();
-        if full.is_empty() {
-            let mut item = MenuItem::new(Some(alias.to_string()), format!("Claude {name}"));
-            item.detail = Some(format!("Latest {name}"));
-            items.push(item);
+    for m in models {
+        if m.id == "default" {
+            if let Some(full) = &m.resolved {
+                items[0].detail = Some(format!("Your account's model: {}", claude_name(full)));
+            }
+            continue;
+        }
+        let full = m.resolved.as_deref().filter(|full| known(full));
+        let mut item = MenuItem::new(Some(full.unwrap_or(&m.id).to_string()), claude_name(&m.label));
+        if m.older {
+            item.section = Some("Older");
         } else {
-            items.extend(full.into_iter().map(|id| MenuItem::new(Some(id.to_string()), model_display_name(id))));
+            let family = m.label.split(' ').next().unwrap_or_default();
+            item.detail = Some(format!("Newest {family}"));
+        }
+        if !items.iter().any(|i| i.value == item.value) {
+            items.push(item);
         }
     }
     items
 }
 
+/// The effort levels the chosen model takes, when its provider says so.
+pub fn model_efforts<'a>(models: &'a [ModelOption], chosen: Option<&str>) -> Option<&'a [String]> {
+    let id = chosen.unwrap_or("default");
+    models.iter().find(|m| m.id == id).or_else(|| models.iter().find(|m| m.resolved.as_deref() == Some(id)))?.efforts.as_deref()
+}
+
 /// A provider's listed models, once each (by id, then by name), grouped by family when asked.
 fn listed_items(options: &[ModelOption], sections: bool) -> Vec<MenuItem> {
     let mut items: Vec<MenuItem> = Vec::with_capacity(options.len());
+    // Some providers list hundreds.
+    let (mut ids, mut labels) = (HashSet::new(), HashSet::new());
     for o in options {
         let label = if o.label.trim().is_empty() || o.label == o.id { model_display_name(&o.id) } else { o.label.clone() };
-        if items.iter().any(|i| i.value.as_deref() == Some(o.id.as_str()) || i.label == label) {
+        if ids.contains(o.id.as_str()) || labels.contains(&label) {
             continue;
         }
+        ids.insert(o.id.as_str());
+        labels.insert(label.clone());
         let mut item = MenuItem::new(Some(o.id.clone()), label);
         if sections {
             item.section = Some(section_of(&item.label));
@@ -206,7 +227,7 @@ fn listed_items(options: &[ModelOption], sections: bool) -> Vec<MenuItem> {
 /// `SessionRecord::model`) that is exactly a row of the provider's list. Anything else (a placeholder such as
 /// "Claude", "Claude Code" or "Antigravity", a name that lost its tier, an unknown name) is `None`: the caller
 /// shows and sends the Settings default. Ids are never made up from names.
-pub fn session_model_id(provider: Provider, agy_models: &[ModelOption], raw: Option<&str>, shown: &str) -> Option<String> {
+pub fn session_model_id(provider: Provider, models: &[ModelOption], raw: Option<&str>, shown: &str) -> Option<String> {
     if let Some(id) = raw.map(str::trim).filter(|id| is_model_id(id)) {
         return Some(id.to_string());
     }
@@ -214,11 +235,7 @@ pub fn session_model_id(provider: Provider, agy_models: &[ModelOption], raw: Opt
     if is_placeholder(provider, shown) {
         return None;
     }
-    let listed = |o: &&ModelOption| o.label == shown || o.id == shown;
-    match provider {
-        Provider::Google => agy_models.iter().find(listed).map(|o| o.id.clone()),
-        other => builtin_models(other).iter().find(listed).map(|o| o.id.clone()),
-    }
+    models.iter().find(|o| o.label == shown || o.id == shown).map(|o| o.id.clone())
 }
 
 /// A model name that says nothing about which model ran: no flag may be built from it.
@@ -245,12 +262,14 @@ fn effort_label(cli: &str) -> String {
     }
 }
 
-/// The effort list for `provider`: the levels its CLI accepts, by name ("Extra high"), sending the CLI's word.
-pub fn effort_menu(provider: Provider, current: Option<&str>, default: Option<&str>) -> Menu {
-    let mut items: Vec<MenuItem> = Effort::accepted_by(provider)
-        .iter()
-        .map(|e| MenuItem::new(Some(e.cli_text().to_string()), effort_label(e.cli_text())))
-        .collect();
+/// The effort list for `provider`: the levels the chosen model takes (`levels`) or else its CLI, by name ("Extra
+/// high"), sending the CLI's word.
+pub fn effort_menu(provider: Provider, levels: Option<&[String]>, current: Option<&str>, default: Option<&str>) -> Menu {
+    let words: Vec<String> = match levels {
+        Some(levels) => levels.to_vec(),
+        None => Effort::accepted_by(provider).iter().map(|e| e.cli_text().to_string()).collect(),
+    };
+    let mut items: Vec<MenuItem> = words.into_iter().map(|w| (effort_label(&w), w)).map(|(label, w)| MenuItem::new(Some(w), label)).collect();
     if let Some(d) = default {
         if let Some(item) = items.iter_mut().find(|i| i.value.as_deref() == Some(d)) {
             item.detail = Some("Default for new sessions".to_string());
@@ -262,9 +281,10 @@ pub fn effort_menu(provider: Provider, current: Option<&str>, default: Option<&s
     })
 }
 
-/// Whether `provider`'s CLI takes an effort at all (OpenCode and the API providers do not).
-pub fn has_effort(provider: Provider) -> bool {
-    !Effort::accepted_by(provider).is_empty()
+/// Whether an effort can be chosen: `levels` are the chosen model's own when known, else `provider`'s CLI says (OpenCode
+/// and the API providers take none).
+pub fn has_effort(provider: Provider, levels: Option<&[String]>) -> bool {
+    levels.map_or_else(|| !Effort::accepted_by(provider).is_empty(), |l| !l.is_empty())
 }
 
 #[cfg(test)]
@@ -300,28 +320,67 @@ mod tests {
         has_no_duplicates(&menu);
     }
 
+    /// What Claude Code answers, shortened.
+    fn claude() -> Vec<ModelOption> {
+        let model = |id: &str, label: &str, full: &str, efforts: &[&str]| ModelOption {
+            resolved: Some(full.to_string()),
+            efforts: Some(efforts.iter().map(|e| e.to_string()).collect()),
+            ..ModelOption::new(id, label)
+        };
+        let mut old = model("claude-haiku-8", "Haiku 8", "claude-haiku-8", &[]);
+        old.older = true;
+        vec![
+            model("default", "Default (recommended)", "claude-opus-9-1", &["low", "high", "max"]),
+            model("opus", "Opus 9.1", "claude-opus-9-1", &["low", "high", "max"]),
+            model("sonnet", "Sonnet 9", "claude-sonnet-9", &["low", "high"]),
+            old,
+        ]
+    }
+
     #[test]
-    fn claude_shows_display_names_once_per_model() {
-        // The settings default is a full id: it takes the Opus row instead of the "opus" alias.
-        let menu = model_menu(Provider::Anthropic, &agy(), Some("claude-opus-5-5"), Some("claude-opus-5-5"));
-        assert_eq!(menu.labels(), ["Default", "Claude Opus 5.5", "Claude Sonnet", "Claude Haiku", "Claude Fable"]);
-        assert_eq!(menu.selected(), 1);
-        assert_eq!(menu.value_at(0), Some(&Some("default".to_string())), "Default is one row, sent as `default`");
-        assert_eq!(menu.value_at(1), Some(&Some("claude-opus-5-5".to_string())));
-        assert_eq!(menu.value_at(2), Some(&Some("sonnet".to_string())), "the id sent is still the alias");
-        assert!(menu.labels().iter().all(|l| !l.contains('-')), "no raw ids: {:?}", menu.labels());
+    fn claudes_own_list_is_shown_newest_first_then_the_older_ones() {
+        let menu = model_menu(Provider::Anthropic, &claude(), Some("sonnet"), Some("opus"));
+        assert_eq!(menu.labels(), ["Default", "Claude Opus 9.1", "Claude Sonnet 9", "Claude Haiku 8"]);
+        assert_eq!(menu.selected(), 2);
+        let details: Vec<_> = menu.items().iter().map(|i| i.detail.as_deref()).collect();
+        assert_eq!(details, [Some("Your account's model: Claude Opus 9.1"), Some("Default for new sessions"), Some("Newest Sonnet"), None]);
+        assert_eq!(menu.items()[3].section, Some("Older"));
+        assert_eq!(menu.value_at(2), Some(&Some("sonnet".to_string())), "the alias is what is sent");
         has_no_duplicates(&menu);
     }
 
     #[test]
-    fn claude_aliases_keep_their_rows_when_no_full_id_is_known() {
-        let menu = model_menu(Provider::Anthropic, &agy(), Some("sonnet"), None);
-        assert_eq!(menu.labels(), ["Default", "Claude Opus", "Claude Sonnet", "Claude Haiku", "Claude Fable"]);
-        assert_eq!(menu.selected(), 2);
-        assert_eq!(menu.items()[2].detail.as_deref(), Some("Latest Sonnet"));
-        let menu = model_menu(Provider::Anthropic, &agy(), Some("default"), Some("default"));
-        assert_eq!(menu.selected(), 0, "the account default is its own single row");
+    fn a_session_on_the_exact_model_takes_its_aliass_row() {
+        let menu = model_menu(Provider::Anthropic, &claude(), Some("claude-opus-9-1"), Some("opus"));
+        assert_eq!(menu.labels(), ["Default", "Claude Opus 9.1", "Claude Sonnet 9", "Claude Haiku 8"]);
+        assert_eq!((menu.selected(), menu.value_at(1)), (1, Some(&Some("claude-opus-9-1".to_string()))));
+        assert_eq!(menu.items()[1].detail.as_deref(), Some("Default for new sessions"), "still marked");
         has_no_duplicates(&menu);
+    }
+
+    #[test]
+    fn before_claude_code_has_listed_any_the_chosen_model_still_shows() {
+        let menu = model_menu(Provider::Anthropic, &[], Some("opus"), Some("opus"));
+        assert_eq!(menu.labels(), ["Claude Opus", "Default"]);
+        assert_eq!(menu.selected(), 0);
+        let menu = model_menu(Provider::Anthropic, &[], Some("default"), Some("default"));
+        assert_eq!((menu.labels(), menu.selected()), (vec!["Default"], 0));
+        let menu = model_menu(Provider::Mistral, &[], None, None);
+        assert_eq!(menu.labels(), ["Choose a model"]);
+    }
+
+    #[test]
+    fn the_efforts_are_the_chosen_models_own() {
+        let list = claude();
+        let labels = |chosen: Option<&str>| {
+            effort_menu(Provider::Anthropic, model_efforts(&list, chosen), Some("low"), None).labels().join(" ")
+        };
+        assert_eq!(labels(Some("sonnet")), "Low High");
+        assert_eq!(labels(Some("claude-opus-9-1")), "Low High Max", "by its exact id too");
+        assert_eq!(labels(None), "Low High Max", "no model: the account's");
+        assert_eq!(labels(Some("claude-x-1")), "Low Medium High Extra high Max", "unknown: all the CLI takes");
+        assert!(!has_effort(Provider::Anthropic, model_efforts(&list, Some("claude-haiku-8"))));
+        assert!(has_effort(Provider::Anthropic, None));
     }
 
     #[test]
@@ -371,7 +430,7 @@ mod tests {
         assert_eq!(session_model_id(Provider::Google, &agy(), None, "Gemini 4 Neon"), None, "a name without its tier");
         assert_eq!(session_model_id(Provider::Google, &agy(), None, "Claude Opus 5.5"), None, "no prefix guessing");
         assert_eq!(session_model_id(Provider::Anthropic, &[], None, "Claude Opus 5.5"), None, "never a slug");
-        assert_eq!(session_model_id(Provider::Anthropic, &[], None, "Opus").as_deref(), Some("opus"));
+        assert_eq!(session_model_id(Provider::Anthropic, &claude(), None, "Opus 9.1").as_deref(), Some("opus"));
     }
 
     #[test]
@@ -388,14 +447,14 @@ mod tests {
 
     #[test]
     fn effort_rows_are_named_and_send_the_cli_word() {
-        let claude = effort_menu(Provider::Anthropic, Some("high"), Some("high"));
+        let claude = effort_menu(Provider::Anthropic, None, Some("high"), Some("high"));
         assert_eq!(claude.labels(), ["Low", "Medium", "High", "Extra high", "Max"]);
         assert_eq!(claude.selected(), 2);
         assert_eq!(claude.value_at(3), Some(&Some("xhigh".to_string())));
         assert_eq!(claude.items()[2].detail.as_deref(), Some("Default for new sessions"));
-        let agy = effort_menu(Provider::Google, Some("none"), None);
+        let agy = effort_menu(Provider::Google, None, Some("none"), None);
         assert_eq!(agy.labels()[0], "None");
         assert_eq!(agy.selected(), 0);
-        assert!(!has_effort(Provider::OpenCode));
+        assert!(!has_effort(Provider::OpenCode, None));
     }
 }

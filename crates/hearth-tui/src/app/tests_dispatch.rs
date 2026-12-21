@@ -49,12 +49,12 @@ fn build_send_request_covers_all_targets_and_guards() {
     assert!(req1.model.is_none());
     st.busy = false;
 
-    // Target 2 (Google · Neon): pins Gemini 4 Neon (High)
+    // Target 2 (Google · Antigravity): the default model
     st.target = 2;
     st.composer = "Draft plan".into();
     let req2 = build_send_request(&mut st).expect("neon send req");
     assert_eq!(req2.provider, Provider::Google);
-    assert_eq!(req2.model.as_deref(), Some("Gemini 4 Neon (High)"));
+    assert!(req2.model.is_none(), "no model name is typed in the app");
     st.busy = false;
 
     // Target 3 (Google · Nano Banana): wraps prompt for image-generator subagent

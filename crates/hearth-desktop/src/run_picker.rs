@@ -4,7 +4,7 @@
 
 use crate::pickers::Pickers;
 use crate::run_choices::PickerTarget;
-use crate::run_menus::{effort_menu, has_effort, model_menu, Menu};
+use crate::run_menus::{effort_menu, has_effort, model_efforts, model_menu, Menu};
 use crate::theme::{btn, fonts, Palette, CONTROL_H_SM, RADII, TEXT_SECONDARY};
 use hearth_core::{ModelOption, RunChoice, RunMode};
 use hyperpane::widgets::{Id, Len, Style, Ui, UiEvent};
@@ -28,6 +28,8 @@ struct Shown {
     choice: RunChoice,
     models: Menu,
     efforts: Menu,
+    /// The chosen model's own effort levels, when its provider names them.
+    levels: Option<Vec<String>>,
     widgets: Widgets,
     /// Set by [`RunPicker::forget`]: the next sync rebuilds even for the same target.
     stale: bool,
@@ -73,11 +75,16 @@ impl RunPicker {
         self.shown.as_ref().map(|s| (&s.target, &s.choice))
     }
 
-    /// Makes the next sync rebuild the picker (the defaults or agy's model list changed).
+    /// Makes the next sync rebuild the picker (the defaults or the provider's model list changed).
     pub fn forget(&mut self) {
         if let Some(s) = self.shown.as_mut() {
             s.stale = true;
         }
+    }
+
+    /// Whether the model now chosen takes other effort levels than the ones shown.
+    pub fn has_other_levels(&self, listed: &[ModelOption]) -> bool {
+        self.shown.as_ref().is_some_and(|s| model_efforts(listed, s.choice.model.as_deref()) != s.levels.as_deref())
     }
 
     /// Shows `choice` for `target`, rebuilding the widgets. `defaults` are the provider's settings defaults, which
@@ -89,7 +96,7 @@ impl RunPicker {
         target: PickerTarget,
         choice: RunChoice,
         defaults: &RunChoice,
-        agy_models: &[ModelOption],
+        listed: &[ModelOption],
     ) {
         if let Some(old) = self.shown.take() {
             pickers.forget(ui, old.widgets.model);
@@ -99,15 +106,16 @@ impl RunPicker {
         }
         ui.clear(self.slot);
         let provider = target.provider();
-        let models = model_menu(provider, agy_models, choice.model.as_deref(), defaults.model.as_deref());
-        let efforts = effort_menu(provider, choice.effort.as_deref(), defaults.effort.as_deref());
+        let models = model_menu(provider, listed, choice.model.as_deref(), defaults.model.as_deref());
+        let levels = model_efforts(listed, choice.model.as_deref());
+        let efforts = effort_menu(provider, levels, choice.effort.as_deref(), defaults.effort.as_deref());
         let items = models.pick_items();
         let w = Pickers::fit_width(&items, MODEL_MIN_W, MODEL_MAX_W);
         let model =
             pickers.add_sized(ui, self.slot, items, models.selected(), Len::Px(w), CONTROL_H_SM, "Model for this session");
         self.model_w = (w, w);
         self.effort_w = (0.0, 0.0);
-        let effort = (has_effort(provider) || choice.effort.is_some()).then(|| {
+        let effort = (has_effort(provider, levels) || (levels.is_none() && choice.effort.is_some())).then(|| {
             let items = efforts.pick_items();
             let w = Pickers::fit_width(&items, EFFORT_MIN_W, EFFORT_MAX_W);
             self.effort_w = (w, w);
@@ -126,7 +134,7 @@ impl RunPicker {
         );
         ui.set_name(plan, "Plan mode for this session");
         paint_plan(ui, plan, choice.mode, p);
-        self.shown = Some(Shown { target, choice, models, efforts, widgets: Widgets { model, effort, plan }, stale: false });
+        self.shown = Some(Shown { target, choice, models, efforts, levels: levels.map(<[String]>::to_vec), widgets: Widgets { model, effort, plan }, stale: false });
     }
 
     /// After a layout: narrows the model picker (down to a floor) so the row it sits in keeps
@@ -266,11 +274,12 @@ mod tests {
     fn picking_a_model_effort_or_plan_changes_the_choice() {
         let (mut ui, mut pickers, mut picker) = picker();
         let start = RunChoice { model: Some("opus".into()), effort: Some("high".into()), mode: RunMode::Default };
-        picker.show(&mut ui, &mut pickers, claude_session(), start, &RunChoice::default(), &[]);
+        let listed = [ModelOption::new("opus", "Opus 9"), ModelOption::new("sonnet", "Sonnet 9")];
+        picker.show(&mut ui, &mut pickers, claude_session(), start, &RunChoice::default(), &listed);
         ui.layout();
         let (model, effort, plan) = picker.triggers();
         let effort = effort.expect("Claude takes an effort");
-        assert_eq!(pickers.selected_label(model), Some("Claude Opus"));
+        assert_eq!(pickers.selected_label(model), Some("Claude Opus 9"));
 
         assert_eq!(pick(&mut ui, &mut pickers, model, 2), PickerOutcome::Changed(model), "row 0 is Default, 1 Opus");
         assert_eq!(picker.picked(&pickers, model).unwrap().model.as_deref(), Some("sonnet"));
@@ -336,7 +345,7 @@ mod tests {
     fn an_agy_session_running_claude_shows_claude_opus_selected() {
         let (mut ui, mut pickers, mut picker) = picker();
         let target = PickerTarget::Session { provider: Provider::Google, session_id: "agy-1".into() };
-        let agy = hearth_core::builtin_models(Provider::Google);
+        let agy = [ModelOption::new("gemini-4-neon-high", "Gemini Neon (High)"), ModelOption::new("claude-opus-5-5-high", "Claude Opus 5.5 (High)")];
         // What run_choices gives for an agy session whose transcript says "Claude Opus 5.5".
         // The transcript names agy's raw id; its display name alone ("Claude Opus 5.5") would not be enough.
         let id = crate::run_menus::session_model_id(Provider::Google, &agy, Some("claude-opus-5-5-high"), "Claude Opus 5.5");

@@ -606,6 +606,10 @@ pub(super) fn render_rich_blocks(
     (total_h, count)
 }
 
+/// The file shortcuts and the pictures one message shows under its text.
+const MAX_MESSAGE_LINKS: usize = 16;
+const MAX_MESSAGE_IMAGES: usize = 12;
+
 #[allow(clippy::too_many_arguments)]
 fn render_message_links_and_images(
     ui: &mut Ui,
@@ -620,6 +624,10 @@ fn render_message_links_and_images(
 ) -> (f32, usize) {
     let mut total_h = 0.0f32;
     let mut count = 0usize;
+    // The text names every file and picture; the shortcuts under it stay few.
+    let (all_links, all_images) = (file_links.len(), images.len());
+    let file_links = &file_links[..all_links.min(MAX_MESSAGE_LINKS)];
+    let images = &images[..all_images.min(MAX_MESSAGE_IMAGES)];
     if !file_links.is_empty() {
         for chunk in file_links.chunks(4) {
             let row = ui.row(
@@ -738,6 +746,17 @@ fn render_message_links_and_images(
             total_h += 106.0;
             count += 1;
         }
+    }
+    let left = [(all_links - file_links.len(), "file"), (all_images - images.len(), "image")];
+    let left: Vec<String> = left.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} more {what}{}", if *n == 1 { "" } else { "s" })).collect();
+    if !left.is_empty() {
+        ui.text(
+            parent,
+            Label::new(&left.join(" · "), f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
+            Style::new().w(Len::Fill(1.0)).h(Len::Px(18.0)),
+        );
+        total_h += 18.0;
+        count += 1;
     }
     (total_h, count)
 }

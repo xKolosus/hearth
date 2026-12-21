@@ -1,12 +1,16 @@
 //! Who is asking the mailbox, and what that lets them do. Serve, not the sender, decides who a message is from:
 //! an agent's MCP server registers its session once and shows that session's key afterwards; a request with no key
-//! comes from a token holder's shell (Cosmin's `hearth msg`, `hearth inbox`, the inbox hook). Pure.
+//! comes from a token holder's shell (the person's own `hearth msg`, `hearth inbox`, the inbox hook). Pure.
 
 use super::message::MailError;
 use serde::{Deserialize, Serialize};
 
-/// Who a message says it is from when nobody says: Cosmin's own shell.
-pub const SHELL_SENDER: &str = "cosmin";
+/// Who a message says it is from when nobody says: the person at this computer, by their account's name.
+pub fn shell_sender() -> String {
+    let name = ["USERNAME", "USER"].iter().find_map(|k| std::env::var(k).ok()).unwrap_or_default();
+    let name = name.trim().to_lowercase();
+    if name.is_empty() { "me".to_string() } else { name }
+}
 
 /// The caller behind a mailbox request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +62,7 @@ impl SenderCheck {
 pub fn sender_for(caller: &Caller, stated_from: Option<&str>) -> Result<(String, SenderCheck), MailError> {
     let stated = stated_from.map(str::trim).filter(|s| !s.is_empty());
     match caller {
-        Caller::Shell => Ok((stated.unwrap_or(SHELL_SENDER).to_string(), SenderCheck::Unchecked)),
+        Caller::Shell => Ok((stated.map_or_else(shell_sender, str::to_string), SenderCheck::Unchecked)),
         Caller::Session(me) => match stated {
             Some(other) if other != me => {
                 Err(MailError::SenderMismatch { registered: me.clone(), stated: other.to_string() })
@@ -95,8 +99,8 @@ mod tests {
     #[test]
     fn a_shell_sends_as_the_session_it_names_or_as_cosmin_unchecked() {
         assert_eq!(sender_for(&Caller::Shell, Some(" neon-1 ")), Ok(("neon-1".to_string(), SenderCheck::Unchecked)));
-        assert_eq!(sender_for(&Caller::Shell, None), Ok(("cosmin".to_string(), SenderCheck::Unchecked)));
-        assert_eq!(sender_for(&Caller::Shell, Some("  ")), Ok(("cosmin".to_string(), SenderCheck::Unchecked)));
+        assert_eq!(sender_for(&Caller::Shell, None), Ok((shell_sender(), SenderCheck::Unchecked)));
+        assert_eq!(sender_for(&Caller::Shell, Some("  ")), Ok((shell_sender(), SenderCheck::Unchecked)));
     }
 
     #[test]

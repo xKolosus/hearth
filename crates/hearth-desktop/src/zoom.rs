@@ -117,6 +117,8 @@ pub struct ZoomPass {
     table: Vec<Option<(Geo, Geo)>>,
     /// Scratch: which nodes lie in an overlay that sizes itself from shaped text (reused, never shrunk).
     skip: Vec<bool>,
+    /// Scratch: the pooled rows of virtual lists, with their list.
+    pooled: Vec<(usize, usize)>,
 }
 
 impl ZoomPass {
@@ -138,20 +140,44 @@ impl ZoomPass {
                 self.table[id] = None;
                 continue;
             }
+            // A pooled row is as tall as its list says, set below: Hyperpane makes it at the list's height, which is
+            // already zoomed by then.
+            let own_h = ui.nodes[id].parent.is_none_or(|p| !is_virtual(ui, p));
             let cur = Geo::of(ui, id);
             let base = match self.table[id] {
                 Some((base, written)) => Geo::merge(base, written, cur),
                 None => cur,
             };
-            let new = base.scaled(z);
+            let new = Geo { h: if own_h { base.scaled(z).h } else { cur.h }, ..base.scaled(z) };
             if new != cur {
                 new.write(ui, id);
             }
             self.table[id] = Some((base, new));
         }
+        self.size_pooled_rows(ui);
         if changed {
             self.applied = Some(z);
             ui.damage_all();
+        }
+    }
+
+    /// Gives every pooled row of a virtual list the height the list counts with.
+    fn size_pooled_rows(&mut self, ui: &mut Ui) {
+        self.pooled.clear();
+        for (id, n) in ui.nodes.iter().enumerate() {
+            if is_virtual(ui, id) {
+                self.pooled.extend(n.children.iter().map(|&row| (row, id)));
+            }
+        }
+        for &(row, list) in &self.pooled {
+            let h = Len::Px(Geo::of(ui, list).row_h);
+            if ui.nodes[row].style.h != h {
+                ui.nodes[row].style.h = h;
+                ui.mark_dirty(row);
+            }
+            if let Some((_, written)) = &mut self.table[row] {
+                written.h = h;
+            }
         }
     }
 
@@ -174,6 +200,10 @@ impl ZoomPass {
             }
         }
     }
+}
+
+fn is_virtual(ui: &Ui, id: usize) -> bool {
+    matches!(&ui.nodes[id].kind, Kind::List { virt: Some(_), .. })
 }
 
 /// The root of a Hyperpane context menu (or submenu) drawn in Hearth's menu colours: `ui.open_context_menu` gives
@@ -276,6 +306,36 @@ mod tests {
         pass.sync(&mut ui);
         let s = &ui.nodes[row].style;
         assert_eq!((s.h, s.pad, s.gap, s.radius), (Len::Px(28.0), [12.0, 4.0, 12.0, 4.0], 8.0, 7.0), "100% is exact");
+    }
+
+    #[test]
+    fn the_pooled_rows_of_a_virtual_list_are_scaled_once() {
+        use std::rc::Rc;
+        let mut ui = Ui::new(theme_for(&DARK));
+        ui.size = (400.0, 900.0);
+        let mut pass = ZoomPass::default();
+        set_zoom(1.2);
+        let make = Rc::new(|ui: &mut Ui, row| {
+            ui.row(row, Style::new().w(Len::Fill(1.0)).h(Len::Px(20.0)));
+        });
+        let list = ui.virtual_list(ui.root, 50, 30.0, make, Rc::new(|_, _, _| {}), Style::new().w(Len::Fill(1.0)).h(Len::Px(300.0)));
+        // Hyperpane makes the rows while it lays out, after the pass has scaled the list.
+        for _ in 0..3 {
+            pass.sync(&mut ui);
+            ui.layout();
+        }
+        let shown: Vec<_> = ui.virtual_rows(list).into_iter().filter(|r| r.1.is_some()).collect();
+        assert!(shown.len() > 9);
+        for w in shown.windows(2) {
+            let (a, b) = (ui.nodes[w[0].0].rect, ui.nodes[w[1].0].rect);
+            assert!((a.h - 36.0).abs() < 0.1 && (b.y - a.bottom()).abs() < 0.1, "{a:?} then {b:?}");
+        }
+        assert_eq!(ui.nodes[ui.nodes[shown[0].0].children[0]].style.h, Len::Px(24.0 + MARK));
+        set_zoom(1.0);
+        pass.sync(&mut ui);
+        ui.layout();
+        assert_eq!(ui.nodes[shown[0].0].rect.h, 30.0);
+        assert_eq!(ui.nodes[ui.nodes[shown[0].0].children[0]].style.h, Len::Px(20.0));
     }
 
     #[test]

@@ -665,13 +665,7 @@ pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String
     #[cfg(windows)]
     {
         let cfg = crate::config::HearthConfig::load(&crate::paths::HearthPaths::discover());
-        let wez = PathBuf::from(&cfg.wezterm_path);
-        let wez = if wez.is_file() {
-            wez
-        } else {
-            PathBuf::from(r"D:\tools\wezterm\wezterm-gui.exe")
-        };
-        let mut cmd = if wez.is_file() {
+        let mut cmd = if let Some(wez) = cfg.wezterm() {
             let mut c = Command::new(wez);
             c.arg("start");
             if let Some(dir) = &session.cwd {

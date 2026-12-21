@@ -395,3 +395,25 @@ fn empty_snapshot() -> WorkspaceSnapshot {
         gallery: Vec::new(),
     }
 }
+
+#[test]
+fn project_rows_count_every_conversation_newest_project_first() {
+    let tmp = TempDir::new().unwrap();
+    let paths = HearthPaths {
+        agy_brain_dir: tmp.path().join("agy"),
+        claude_projects_dir: tmp.path().join("claude"),
+        hearth_state_dir: tmp.path().join("hearth"),
+        code_roots: Vec::new(),
+    };
+    let mut db = HearthDb::open(&paths).expect("open sqlite");
+    assert_eq!(db.project_rows().unwrap(), []);
+    let rec = |id: &str, repo: &str, days: i64| SessionRecord { repo: repo.into(), ..sample_rec(id, days) };
+    let mut all: Vec<SessionRecord> = (0..240).map(|i| rec(&format!("o-{i}"), "orchard", 40)).collect();
+    all.push(rec("t-1", "tidepool", 3));
+    all.push(SessionRecord { is_subagent: true, ..rec("t-2", "tidepool", 1) });
+    db.sync_snapshot(&WorkspaceSnapshot { all_sessions: all, ..empty_snapshot() }, &HashMap::new()).expect("sync");
+    let rows = db.project_rows().unwrap();
+    let short: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.sessions)).collect();
+    assert_eq!(short, [("tidepool", 1), ("orchard", 240)], "past the lists' limit, without subagents");
+    assert!(rows[0].last > rows[1].last);
+}

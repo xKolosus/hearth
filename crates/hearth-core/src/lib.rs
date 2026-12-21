@@ -39,6 +39,7 @@ pub mod machine;
 pub mod mailbox;
 pub mod model;
 pub mod model_catalog;
+pub mod model_lists;
 pub mod openai_compat;
 pub mod opencode;
 pub mod opencode_store;
@@ -100,7 +101,7 @@ pub use config::{
     launch_provider_login, probe_diagnostics, register_hearth_mcp_in_agy, DefaultView,
     CliLogin, HearthConfig, ProviderConfig, ProviderHealth, SystemDiagnostics, TerminalPreference,
 };
-pub use db::{ArtifactQuery, DelegationSource, HearthDb, IndexedArtifact, SessionFiles, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};
+pub use db::{ArtifactQuery, DelegationSource, HearthDb, IndexedArtifact, ProjectRow, SessionFiles, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};
 pub use engine::{
     fmt_bytes, fmt_duration, fmt_relative, fmt_tokens, fmt_turn_secs, ActiveBuildLock, ActiveClaim,
     Artifact, EnginePaths, HandoffRequest, HearthEngine, QuotaEntry, QuotaInfo, RepoSummary,
@@ -114,8 +115,9 @@ pub use lore::{lore_handoff_hint, probe_lore_status, LoreStatus};
 pub use mailbox::{AgentMessage, MailError, NeedsAction, NewMessage};
 pub use model::*;
 pub use model_catalog::{
-    builtin_models, fetch_agy_models, is_model_id, parse_agy_models, transcript_model_id, Effort, ModelOption,
+    is_model_id, parse_agy_models, transcript_model_id, Effort, ModelOption,
 };
+pub use model_lists::{fetch_models, models_are_old, newest_model, save_models, saved_models};
 pub use openai_compat::preset_for;
 pub use paths::{pasted_dir, HearthPaths};
 pub use quota_policy::{

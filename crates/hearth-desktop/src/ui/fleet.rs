@@ -280,6 +280,13 @@ impl RelayUiState {
                     },
                 );
             }
+            if let Some(left) = sessions.len().checked_sub(MAX_SESSION_CARDS_PER_COL).filter(|&n| n > 0) {
+                ui.text(
+                    list_id,
+                    Label::new(&format!("{left} more. Search or choose a project to see them."), f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
+                    Style::new().w(Len::Fill(1.0)).pad(14.0, 12.0, 14.0, 12.0),
+                );
+            }
         };
 
         build_col(ui, ids.list_google, &google_sessions, &mut ids.session_cards, &mut ids.context_targets);

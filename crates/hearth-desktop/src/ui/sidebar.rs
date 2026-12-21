@@ -105,6 +105,7 @@ impl RelayUiState {
             .snapshot
             .repos
             .iter()
+            .filter(|r| !self.is_hidden_project(&r.name))
             .partition(|r| !self.is_other(&r.name));
 
         let repo_count_label = if other.is_empty() {
@@ -138,7 +139,7 @@ impl RelayUiState {
 
     /// Whether a group is not a project: a known scratch name, a folder under the system's temp or app data, or one that
     /// is there but is no git repository.
-    pub(super) fn is_other(&self, name: &str) -> bool {
+    pub(crate) fn is_other(&self, name: &str) -> bool {
         is_other_repo(name)
             || self.snapshot.repos.iter().find(|r| r.name == name).and_then(|r| r.path.as_deref()).is_some_and(|path| {
                 *self.other_paths.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| is_other_path(path))
@@ -174,7 +175,7 @@ impl RelayUiState {
         }
         if include_empty_repos {
             for r in &self.snapshot.repos {
-                if !groups.contains_key(&r.name) {
+                if !groups.contains_key(&r.name) && !self.is_hidden_project(&r.name) {
                     if self.is_other(&r.name) {
                         other_order.push(r.name.clone());
                     } else {
@@ -194,6 +195,10 @@ impl RelayUiState {
     }
 
     pub(super) fn repo_is_expanded_now(&self, repo_name: &str) -> bool {
+        // A fold line is open only because a click opened it.
+        if repo_name.contains(FOLD) {
+            return self.expanded_repos.contains(repo_name);
+        }
         let query = self.search_query.trim().to_ascii_lowercase();
         if !query.is_empty() {
             return true;
@@ -221,7 +226,48 @@ impl RelayUiState {
             || primary_order.iter().take(4).any(|n| n == repo_name)
     }
 
+    /// Sessions of hidden projects that wait for an answer, the newest first.
+    pub fn hidden_asking(&self) -> Vec<&SessionRecord> {
+        if self.hidden_projects.is_empty() {
+            return Vec::new();
+        }
+        let now = Utc::now();
+        let asks = |s: &SessionRecord| {
+            let live = self.runs.for_session(&s.id).is_some_and(|run| !run.asks.is_empty());
+            live || (!s.pending_questions.is_empty() && !s.is_archived_or_old(now))
+        };
+        let mut found: Vec<&SessionRecord> =
+            self.snapshot.all_sessions.iter().filter(|s| self.is_hidden_project(&s.repo) && asks(s)).collect();
+        found.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        found
+    }
+
+    /// The two lines about hidden projects: a question from one above the list, how many there are under it.
+    fn sync_hidden_lines(&self, ui: &mut Ui, ids: &Ids) {
+        let asking = self.hidden_asking();
+        ui.set_visible(ids.hidden_ask, !asking.is_empty());
+        if let Some(first) = asking.first() {
+            let title = match asking.len() {
+                1 => "A hidden project needs your answer".to_string(),
+                n => format!("{n} hidden sessions need your answer"),
+            };
+            let question = first.pending_questions.first().map(|q| truncate_clean(&q.question, 120)).unwrap_or_else(|| first.display_title());
+            let text = format!("{}: {question}", first.repo);
+            ui.set_text(ids.hidden_ask_title, &title);
+            ui.set_text(ids.hidden_ask_text, &text);
+            ui.set_name(ids.hidden_ask, &format!("{title}. {text}"));
+        }
+        let hidden = self.hidden_projects.len();
+        ui.set_visible(ids.btn_hidden_projects, hidden > 0);
+        if hidden > 0 {
+            let label = format!("{} hidden", crate::project_picker::plural(hidden, "project"));
+            ui.set_text(ids.hidden_projects_text, &label);
+            ui.set_name(ids.btn_hidden_projects, &format!("{label}, choose"));
+        }
+    }
+
     pub fn refresh_sidebar_threads(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        self.sync_hidden_lines(ui, ids);
         let p = &self.palette;
         let f = fonts();
         let now = Utc::now();
@@ -279,7 +325,7 @@ impl RelayUiState {
         self.show_archived.hash(&mut h);
         filtered.len().hash(&mut h);
         sidebar_sessions.len().hash(&mut h);
-        for s in sidebar_sessions.iter().take(MAX_SIDEBAR_THREADS) {
+        for s in &sidebar_sessions {
             s.id.hash(&mut h);
             s.title.hash(&mut h);
             s.repo.hash(&mut h);
@@ -472,7 +518,12 @@ impl RelayUiState {
             );
         };
 
+        // A search and the list by time stop here; the project tree has a line per project instead.
+        let more_open = self.expanded_repos.contains(MORE_KEY);
+        let one_list = !folds || self.sidebar_grouping == SidebarGrouping::Inbox;
+        let limit = if one_list && !more_open { MAX_SIDEBAR_THREADS } else { usize::MAX };
         let mut rendered = 0usize;
+        let mut left_out = 0usize;
         match self.sidebar_grouping {
             SidebarGrouping::ByRepo => {
                 // 1. Subtle "All Workspaces" pill row
@@ -540,6 +591,10 @@ impl RelayUiState {
                     let Some(all) = groups.get(repo_name) else {
                         return;
                     };
+                    if rendered >= limit && !all.is_empty() {
+                        left_out += all.len();
+                        return;
+                    }
                     let (runs, sessions): (Vec<&SessionRecord>, Vec<&SessionRecord>) = all.iter().copied().partition(|s| one_off(s));
                     let selected = self.selected_repo.as_deref() == Some(repo_name);
                     let any_active = sessions.iter().any(|s| is_session_live(s, &self.runs));
@@ -644,20 +699,29 @@ impl RelayUiState {
 
                     if expanded {
                         let ordered_sessions = order_repo_sessions_with_subagents(&sessions, &self.team.started);
-                        for s in ordered_sessions {
-                            if rendered >= MAX_SIDEBAR_THREADS {
-                                break;
+                        // The newest, down to the last one that runs or is open: those never hide behind a line.
+                        let key = more_key(repo_name);
+                        let must = |s: &&SessionRecord| is_session_live(s, &self.runs) || self.selected_session_id.as_deref() == Some(s.id.as_str());
+                        let first = PROJECT_ROWS.max(ordered_sessions.iter().rposition(must).map_or(0, |i| i + 1));
+                        // A line in place of one or two rows would save nothing.
+                        let first = if folds && first + 2 < ordered_sessions.len() { first } else { ordered_sessions.len() };
+                        let (newest, older) = ordered_sessions.split_at(first);
+                        for s in newest {
+                            if rendered >= limit {
+                                left_out += 1;
+                                continue;
                             }
-                            render_thread_row(
-                                ui,
-                                list_id,
-                                &mut ids.thread_rows,
-                                &mut ids.context_targets,
-                                s,
-                                14.0,
-                                false,
-                            );
+                            render_thread_row(ui, list_id, &mut ids.thread_rows, &mut ids.context_targets, s, 14.0, false);
                             rendered += 1;
+                        }
+                        if !older.is_empty() {
+                            let open = self.expanded_repos.contains(&key);
+                            let row = fold_row(ui, list_id, &format!("{} older sessions", older.len()), open, p);
+                            ids.repo_chevron_buttons.push((row, key));
+                            for s in older.iter().filter(|_| open) {
+                                render_thread_row(ui, list_id, &mut ids.thread_rows, &mut ids.context_targets, s, 14.0, false);
+                                rendered += 1;
+                            }
                         }
                         if !runs.is_empty() {
                             let key = one_off_key(repo_name);
@@ -666,9 +730,6 @@ impl RelayUiState {
                             let row = fold_row(ui, list_id, &label, open, p);
                             ids.repo_chevron_buttons.push((row, key));
                             for s in runs.iter().filter(|_| open) {
-                                if rendered >= MAX_SIDEBAR_THREADS {
-                                    break;
-                                }
                                 render_thread_row(ui, list_id, &mut ids.thread_rows, &mut ids.context_targets, s, 14.0, false);
                                 rendered += 1;
                             }
@@ -741,7 +802,8 @@ impl RelayUiState {
                     ("EARLIER", p.muted, earlier),
                 ];
                 for (label, hdr_color, items) in sections {
-                    if items.is_empty() || rendered >= MAX_SIDEBAR_THREADS {
+                    if items.is_empty() || rendered >= limit {
+                        left_out += items.len();
                         continue;
                     }
                     ui.text(
@@ -750,8 +812,9 @@ impl RelayUiState {
                         Style::new().pad(8.0, 6.0, 8.0, 2.0),
                     );
                     for s in items {
-                        if rendered >= MAX_SIDEBAR_THREADS {
-                            break;
+                        if rendered >= limit {
+                            left_out += 1;
+                            continue;
                         }
                         render_thread_row(
                             ui,
@@ -768,16 +831,29 @@ impl RelayUiState {
             }
         }
 
+        if left_out > 0 || (one_list && more_open && rendered > MAX_SIDEBAR_THREADS) {
+            let label = if more_open { format!("all {rendered} sessions") } else { format!("{left_out} more") };
+            let row = fold_row(ui, ids.sidebar_threads_list, &label, more_open, p);
+            ids.repo_chevron_buttons.push((row, MORE_KEY.to_string()));
+        }
+
         set_list_scroll(ui, ids.sidebar_threads_list, prev_scroll);
         self.threads_sig = sig;
     }
 }
 
 /// The fold rows open and close like a project does; no project's name can hold this character.
+const FOLD: char = '\u{1f}';
 const QUIET_KEY: &str = "\u{1f}quiet";
+/// The rest of a list that is not grouped by project.
+pub(super) const MORE_KEY: &str = "\u{1f}more";
 
 pub(super) fn one_off_key(repo: &str) -> String {
-    format!("{repo}\u{1f}one-off")
+    format!("{repo}{FOLD}one-off")
+}
+
+pub(super) fn more_key(repo: &str) -> String {
+    format!("{repo}{FOLD}older")
 }
 
 /// A muted line that stands for rows not shown, and opens them.
