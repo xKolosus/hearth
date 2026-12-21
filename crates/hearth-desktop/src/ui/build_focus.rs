@@ -202,6 +202,7 @@ pub(super) fn build_focus(
             .fill(p.bg),
     );
     ui.set_name(insp_messages_list, "Conversation feed");
+    ui.select_area(insp_messages_list);
 
     // Floating Rounded Composer Dock + Persistent Live Ember Pulse + Questions + Permissions + Queue
     let composer_wrap = ui.column(

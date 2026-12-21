@@ -9,6 +9,7 @@
 use super::*;
 use crate::markdown::{inline, is_plain, plain, ColumnAlign, ListItem, Marker, Marks, Span};
 use crate::theme::{zoom, Fonts, TEXT_DISPLAY};
+use hyperpane::select::SelectText;
 use hyperpane::text::{shape, Font, TextRun};
 
 const INDENT: f32 = 18.0;
@@ -251,6 +252,38 @@ impl RichText {
         RichLine { pieces, width: x }
     }
 
+    /// Where a line begins in a column `w` wide.
+    fn left(&self, line: &RichLine, w: f32, align: ColumnAlign) -> f32 {
+        match align {
+            ColumnAlign::Start => 0.0,
+            ColumnAlign::Center => (w - line.width) / 2.0,
+            ColumnAlign::End => w - line.width,
+        }
+    }
+
+    /// Where each line and each of its pieces begins in `text`, which these lines were wrapped from: wrapping only
+    /// leaves out the spaces and newlines where a line ends.
+    fn offsets(&self, text: &str) -> Vec<(usize, Vec<usize>)> {
+        let mut at = 0;
+        let mut out = Vec::with_capacity(self.lines.len());
+        for (i, line) in self.lines.iter().enumerate() {
+            if line.pieces.is_empty() && i > 0 {
+                at += text[at..].find('\n').map_or(0, |n| n + 1);
+            }
+            let mut starts = Vec::with_capacity(line.pieces.len());
+            for p in &line.pieces {
+                while !text[at..].starts_with(p.run.text.as_str()) {
+                    let Some(c) = text[at..].chars().next().filter(|c| c.is_whitespace()) else { break };
+                    at += c.len_utf8();
+                }
+                starts.push(at);
+                at = (at + p.run.text.len()).min(text.len());
+            }
+            out.push((starts.first().copied().unwrap_or(at), starts));
+        }
+        out
+    }
+
     fn width(&self) -> f32 {
         self.lines.iter().map(|l| l.width).fold(0.0, f32::max)
     }
@@ -268,11 +301,7 @@ impl RichText {
             if seen.is_some_and(|v| top > v.bottom() || top + self.line_px < v.y) {
                 continue;
             }
-            let left = x + match align {
-                ColumnAlign::Start => 0.0,
-                ColumnAlign::Center => (w - line.width) / 2.0,
-                ColumnAlign::End => w - line.width,
-            };
+            let left = x + self.left(line, w, align);
             let baseline = top + self.pad + self.ascent;
             for p in &line.pieces {
                 let at = left + p.x;
@@ -290,37 +319,124 @@ impl RichText {
     }
 }
 
+/// One wrapped text of a node: where it is drawn from the node's corner, in screen px, and where its text begins in the
+/// node's.
+struct Part {
+    rich: Rc<RichText>,
+    at: Rect,
+    align: ColumnAlign,
+    from: usize,
+    len: usize,
+    /// Worked out when text is first selected.
+    offsets: std::cell::OnceCell<Vec<(usize, Vec<usize>)>>,
+}
+
+/// What a node of rich text tells Hyperpane so its text can be selected: one part, or one for each cell of a table.
+struct Selectable {
+    text: String,
+    parts: Vec<Part>,
+}
+
+impl Selectable {
+    fn offsets<'a>(&self, p: &'a Part) -> &'a [(usize, Vec<usize>)] {
+        p.offsets.get_or_init(|| p.rich.offsets(&self.text[p.from..p.from + p.len]))
+    }
+}
+
+impl SelectText for Selectable {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn byte_at(&self, r: Rect, x: f32, y: f32) -> usize {
+        let away = |lo: f32, hi: f32, v: f32| (lo - v).max(v - hi).max(0.0);
+        let (x, y) = (x - r.x, y - r.y);
+        let far = |p: &Part| (away(p.at.y, p.at.bottom(), y), away(p.at.x, p.at.right(), x));
+        let near = self.parts.iter().min_by(|a, b| {
+            let (a, b) = (far(a), far(b));
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        });
+        let Some(p) = near else { return 0 };
+        let i = (((y - p.at.y) / p.rich.line_px).floor().max(0.0) as usize).min(p.rich.lines.len().saturating_sub(1));
+        let Some(line) = p.rich.lines.get(i) else { return p.from };
+        let (start, starts) = &self.offsets(p)[i];
+        let x = x - p.at.x - p.rich.left(line, p.at.w, p.align);
+        let piece = line.pieces.iter().zip(starts).min_by(|(a, _), (b, _)| {
+            away(a.x, a.x + a.run.width, x).total_cmp(&away(b.x, b.x + b.run.width, x))
+        });
+        p.from + piece.map_or(*start, |(piece, at)| at + piece.run.byte_at(x - piece.x))
+    }
+
+    fn rects(&self, r: Rect, from: usize, to: usize) -> Vec<Rect> {
+        let mut out = Vec::new();
+        for p in &self.parts {
+            if from >= p.from + p.len || to <= p.from {
+                continue;
+            }
+            let (from, to) = (from.saturating_sub(p.from), to - p.from);
+            for (i, (line, (_, starts))) in p.rich.lines.iter().zip(self.offsets(p)).enumerate() {
+                let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+                for (piece, &at) in line.pieces.iter().zip(starts) {
+                    let (a, b) = (from.max(at), to.min(at + piece.run.text.len()));
+                    if a < b {
+                        lo = lo.min(piece.x + piece.run.x_of(a - at));
+                        hi = hi.max(piece.x + piece.run.x_of(b - at));
+                    }
+                }
+                if lo < hi {
+                    let x = r.x + p.at.x + p.rich.left(line, p.at.w, p.align) + lo;
+                    out.push(Rect::new(x, r.y + p.at.y + i as f32 * p.rich.line_px, hi - lo, p.rich.line_px));
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Adds `text` as a paragraph filling its parent, wrapped at `width`, and returns its height, both in 100% units: the
-/// text's own and `below` it, `at_least` in all. Text with no marks is a plain Hyperpane paragraph.
-fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below: f32, at_least: f32) -> f32 {
+/// text's own and `below` it, `at_least` in all. `lead` goes before it when it is copied as an item of a list. Text with no marks is a plain Hyperpane paragraph.
+#[allow(clippy::too_many_arguments)]
+fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below: f32, at_least: f32, lead: &str) -> f32 {
     let spans = inline(text);
     if is_plain(&spans) {
         let para = Paragraph::new(&plain(&spans), look.font, look.size, look.ink).leading(leading(look.font, look.line));
         let h = (para_height(&para, width).ceil() + below).max(at_least);
-        ui.paragraph(parent, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
+        let id = ui.paragraph(parent, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
+        ui.set_selectable(id);
+        if !lead.is_empty() {
+            ui.set_copied_as(id, lead, "\n");
+        }
         return h;
     }
-    let rich = RichText::new(&spans, look, width * zoom());
+    let rich = Rc::new(RichText::new(&spans, look, width * zoom()));
     let h = ((rich.height() / zoom()).ceil() + below).max(at_least);
+    let shown = Rc::clone(&rich);
     let id = ui.custom(
         parent,
-        Rc::new(move |c: &mut dyn Canvas, r: Rect| rich.paint(c, r.x, r.y, r.w, ColumnAlign::Start)),
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| shown.paint(c, r.x, r.y, r.w, ColumnAlign::Start)),
         Style::new().w(Len::Fill(1.0)).h(Len::Px(h)),
     );
-    ui.set_name(id, &plain(&spans));
+    let said = plain(&spans);
+    ui.set_name(id, &said);
+    let at = Rect::new(0.0, 0.0, width * zoom(), rich.height());
+    let part = Part { rich, at, align: ColumnAlign::Start, from: 0, len: said.len(), offsets: Default::default() };
+    ui.set_selectable_text(id, Rc::new(Selectable { text: said, parts: vec![part] }));
+    if !lead.is_empty() {
+        ui.set_copied_as(id, lead, "\n");
+    }
     h
 }
 
 /// A prose paragraph; returns its height.
 pub(super) fn paragraph(ui: &mut Ui, parent: Id, text: &str, p: &Palette, f: &Fonts, ink: Color, width: f32) -> f32 {
-    text_node(ui, parent, text, Look::new(f, p, TEXT_PROSE, ink), width, 4.0, 20.0)
+    text_node(ui, parent, text, Look::new(f, p, TEXT_PROSE, ink), width, 4.0, 20.0, "")
 }
 
 pub(super) fn heading(ui: &mut Ui, parent: Id, level: u8, text: &str, p: &Palette, f: &Fonts, width: f32) -> f32 {
     let size = if level == 1 { TEXT_DISPLAY } else { TEXT_TITLE };
     let look = Look { font: f.sans_semi, ..Look::new(f, p, size, p.ink) };
     let col = ui.column(parent, Style::new().w(Len::Fill(1.0)).pad(0.0, 4.0, 0.0, 0.0));
-    let h = text_node(ui, col, text, look, width, 0.0, 0.0) + 4.0;
+    let h = text_node(ui, col, text, look, width, 0.0, 0.0, "") + 4.0;
     ui.nodes[col].style.h = Len::Px(h);
     h
 }
@@ -328,7 +444,7 @@ pub(super) fn heading(ui: &mut Ui, parent: Id, level: u8, text: &str, p: &Palett
 pub(super) fn quote(ui: &mut Ui, parent: Id, text: &str, p: &Palette, f: &Fonts, width: f32) -> f32 {
     let row = ui.row(parent, Style::new().w(Len::Fill(1.0)).gap(10.0));
     ui.column(row, Style::new().w(Len::Px(2.0)).h(Len::Fill(1.0)).radius(1.0).fill(p.line));
-    let h = text_node(ui, row, text, Look::new(f, p, TEXT_PROSE, p.muted), width - 12.0, 0.0, 0.0);
+    let h = text_node(ui, row, text, Look::new(f, p, TEXT_PROSE, p.muted), width - 12.0, 0.0, 0.0, "");
     ui.nodes[row].style.h = Len::Px(h);
     h
 }
@@ -394,7 +510,14 @@ pub(super) fn list(ui: &mut Ui, parent: Id, items: &[ListItem], p: &Palette, f: 
             Style::new().w(Len::Px(mark_w)).h(Len::Px(line_h)),
         );
         ui.set_name(id, &name);
-        let h = text_node(ui, row, &item.text, look, (width - indent - mark_w).max(40.0), 0.0, line_h);
+        let mark = match &item.marker {
+            Marker::Number(n) => format!("{n} "),
+            Marker::Task(true) => "- [x] ".into(),
+            Marker::Task(false) => "- [ ] ".into(),
+            Marker::Bullet => "- ".into(),
+        };
+        let lead = format!("{}{mark}", "  ".repeat(depth));
+        let h = text_node(ui, row, &item.text, look, (width - indent - mark_w).max(40.0), 0.0, line_h, &lead);
         ui.nodes[row].style.h = Len::Px(h);
         total += h;
     }
@@ -439,12 +562,29 @@ pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<
         }
     }
     let widths = fit_columns(&natural, width * z, MIN_COL * z);
-    let mut placed: Vec<(f32, Vec<RichText>)> = Vec::new();
+    let mut placed: Vec<(f32, Vec<Rc<RichText>>)> = Vec::new();
+    // Copied with a tab between cells and a line for each row, as a spreadsheet takes it.
+    let mut text = String::new();
+    let mut parts: Vec<Part> = Vec::new();
     let mut y = 0.0;
     for (r, row) in spans.iter().enumerate() {
-        let cells: Vec<RichText> =
-            row.iter().zip(&widths).map(|(cell, w)| RichText::new(cell, look(r), (w - 2.0 * px).max(1.0))).collect();
-        let h = cells.iter().map(RichText::height).fold(0.0, f32::max) + 2.0 * py;
+        let cells: Vec<Rc<RichText>> =
+            row.iter().zip(&widths).map(|(cell, w)| Rc::new(RichText::new(cell, look(r), (w - 2.0 * px).max(1.0)))).collect();
+        let h = cells.iter().map(|c| c.height()).fold(0.0, f32::max) + 2.0 * py;
+        let mut x = 0.0;
+        if r > 0 {
+            text.push('\n');
+        }
+        for (i, (((rich, w), a), cell)) in cells.iter().zip(&widths).zip(align).zip(row).enumerate() {
+            if i > 0 {
+                text.push('\t');
+            }
+            let said = plain(cell);
+            let at = Rect::new(x + px, y + py, w - 2.0 * px, rich.height());
+            parts.push(Part { rich: Rc::clone(rich), at, align: *a, from: text.len(), len: said.len(), offsets: Default::default() });
+            text.push_str(&said);
+            x += w;
+        }
         placed.push((y, cells));
         y += h;
     }
@@ -468,6 +608,7 @@ pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<
     );
     let said: Vec<String> = spans.iter().map(|r| r.iter().map(|c| plain(c)).collect::<Vec<_>>().join(", ")).collect();
     ui.set_name(id, &format!("Table: {}", said.join("; ")));
+    ui.set_selectable_text(id, Rc::new(Selectable { text, parts }));
     total_h / z
 }
 
@@ -504,6 +645,59 @@ mod tests {
                 }
             });
         }
+    }
+
+    fn selectable(rich: RichText, text: String, w: f32) -> Selectable {
+        let at = Rect::new(0.0, 0.0, w, rich.height());
+        let part = Part { rich: Rc::new(rich), at, align: ColumnAlign::Start, from: 0, len: text.len(), offsets: Default::default() };
+        Selectable { text, parts: vec![part] }
+    }
+
+    #[test]
+    fn every_place_in_wrapped_rich_text_is_found_again_from_where_it_is_drawn() {
+        let texts = [LONG.to_string(), "first **bold**\n\n  indented `code`  \nlast ñandú".into(), format!("a {} b", "x".repeat(90))];
+        for z in [0.8, 1.0, 1.5] {
+            at_zoom(z, || {
+                for text in &texts {
+                    let said = plain(&inline(text));
+                    let s = selectable(RichText::new(&inline(text), look(), 260.0 * z), said.clone(), 260.0 * z);
+                    let r = Rect::new(40.0, 700.0, 260.0 * z, s.parts[0].rich.height());
+                    for (i, c) in said.char_indices().filter(|(_, c)| !c.is_whitespace()) {
+                        let boxes = s.rects(r, i, i + c.len_utf8());
+                        assert_eq!(boxes.len(), 1, "{c} at {i} of {said:?}");
+                        let b = boxes[0];
+                        assert_eq!(s.byte_at(r, b.x + 0.1 * b.w, b.y + b.h / 2.0), i, "{c} at {i} of {said:?}, zoom {z}");
+                    }
+                    assert_eq!(s.rects(r, 0, said.len()).len(), s.parts[0].rich.lines.iter().filter(|l| !l.pieces.is_empty()).count());
+                    assert!(s.rects(r, 3, 3).is_empty());
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn lists_tables_and_code_are_copied_as_they_read() {
+        let md = "Some *intro* here.\n\n- one **bold**\n  - inner\n- two\n\n1. first\n2. second\n\n| Name | Size |\n|---|--:|\n| `a.rs` | 12 |\n| b | 7 |\n\n```rust\nlet a = 1;\n\nlet b = 2;\n```\n\nEnd.";
+        let mut ui = Ui::new(crate::theme::theme_for(&DARK));
+        let list = ui.list(ui.root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+        ui.select_area(list);
+        let blocks = crate::format::parse_rich_message(md).blocks;
+        super::super::message_render::render_rich_blocks(&mut ui, list, &DARK, &fonts(), &blocks, DARK.body, 600.0);
+        ui.size = (640.0, 900.0);
+        ui.layout();
+        ui.mouse_down(0.5, 1.0, false, false);
+        ui.mouse_move(630.0, 890.0);
+        ui.mouse_up(630.0, 890.0);
+        assert_eq!(
+            ui.selected_text().unwrap(),
+            "Some intro here.\n\n- one bold\n  - inner\n- two\n1. first\n2. second\n\nName\tSize\na.rs\t12\nb\t7\n\nlet a = 1;\n\nlet b = 2;\n\nEnd."
+        );
+        // One cell alone, by a double click on it.
+        let table = ui.selectable_in(list).into_iter().find(|&n| ui.selectable_text(n).starts_with("Name")).unwrap();
+        let r = ui.nodes[table].rect;
+        ui.mouse_down(r.x + 14.0, r.bottom() - 10.0, false, true);
+        ui.mouse_up(r.x + 14.0, r.bottom() - 10.0);
+        assert_eq!(ui.selected_text().as_deref(), Some("b"));
     }
 
     #[test]

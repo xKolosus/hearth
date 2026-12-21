@@ -486,6 +486,11 @@ impl HearthApp {
             return;
         }
         match action_id {
+            "msg_copy_selection" => {
+                if let Some(selected) = ui.selected_text() {
+                    self.copy_text_with_toast(ui, &selected, "Copied selection.".into());
+                }
+            }
             "msg_copy" => self.copy_text_with_toast(ui, text, "Copied message.".into()),
             "msg_copy_md" => {
                 self.copy_text_with_toast(ui, markdown, "Copied message as Markdown.".into());

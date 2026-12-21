@@ -543,6 +543,10 @@ pub struct RelayUiState {
     pub(crate) last_feed_w: f32,
     /// The conversation's messages as nodes, in order (a run of tool calls is one).
     pub(super) feed_items: Vec<Id>,
+    /// The text selected in the feed, from where to where, while the feed is built again.
+    pub(crate) feed_selection: Option<(FeedText, FeedText)>,
+    /// The session the feed was last built for.
+    pub(super) feed_session: Option<String>,
     /// Which of them stand in for a message outside the view, not wrapped at the feed's width.
     pub(super) feed_unwrapped: Vec<bool>,
     /// Build only the messages near the view (while a panel is dragged).

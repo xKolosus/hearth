@@ -273,7 +273,7 @@ pub fn build_entries(
             command,
             target_path,
             ..
-        } => build_feed_message(code.is_some(), command.is_some(), target_path.is_some()),
+        } => build_feed_message(ui.selected_text().is_some(), code.is_some(), command.is_some(), target_path.is_some()),
         ContextMenuTarget::TeamRow {
             parent_id,
             has_children,
@@ -424,11 +424,13 @@ fn build_repo_header(repo: &str, path: Option<&PathBuf>, state: &RelayUiState) -
     ]
 }
 
-fn build_feed_message(has_code: bool, has_command: bool, has_target_path: bool) -> Vec<MenuEntry> {
-    let mut entries = vec![
-        MenuEntry::Item(MenuItem::new("msg_copy", "Copy Message").shortcut("Ctrl+C")),
-        MenuEntry::Item(MenuItem::new("msg_copy_md", "Copy as Markdown")),
-    ];
+fn build_feed_message(has_selection: bool, has_code: bool, has_command: bool, has_target_path: bool) -> Vec<MenuEntry> {
+    let mut entries = Vec::new();
+    if has_selection {
+        entries.push(MenuEntry::Item(MenuItem::new("msg_copy_selection", "Copy Selection").shortcut("Ctrl+C")));
+    }
+    entries.push(MenuEntry::Item(MenuItem::new("msg_copy", "Copy Message")));
+    entries.push(MenuEntry::Item(MenuItem::new("msg_copy_md", "Copy as Markdown")));
     if has_code {
         entries.push(MenuEntry::Item(MenuItem::new("msg_copy_code", "Copy Code")));
     }

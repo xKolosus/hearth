@@ -1,9 +1,18 @@
 #[allow(unused_imports)]
 use super::*;
 use hearth_core::delegation::{lead_tree, DEFAULT_MAX_DEPTH};
+use hyperpane::select::TextPos;
 
 /// How long a background-tasks scan stays fresh before the next inspector refresh asks for another.
 const BG_TASKS_RESCAN: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A place in the feed's text that outlives its nodes: the message, which of its texts, and the byte in it.
+pub(crate) struct FeedText {
+    item: usize,
+    nth: usize,
+    byte: usize,
+    text: String,
+}
 
 /// What became of a message sent from Hearth to a session open in another app.
 fn sent_note(m: &hearth_core::mailbox::AgentMessage) -> String {
@@ -54,6 +63,7 @@ impl RelayUiState {
         set_feed_margins(ui, ids, margin);
 
         let away = if self.wrap_seen_only { self.items_out_of_view(ui, ids) } else { Vec::new() };
+        self.keep_feed_selection(ui);
         self.feed_items.clear();
         self.feed_unwrapped.clear();
         ui.clear(ids.insp_messages_list);
@@ -332,6 +342,7 @@ impl RelayUiState {
                 &away,
             );
             self.feed_unwrapped = if away.len() == self.feed_items.len() { away.iter().map(Option::is_some).collect() } else { Vec::new() };
+            self.restore_feed_selection(ui, ids);
             for path in needed_thumbs {
                 self.request_thumbnail(&path);
             }
@@ -492,6 +503,36 @@ impl RelayUiState {
             (r.h > 0.0 && (r.bottom() < view.y - near || r.y > view.bottom() + near)).then(|| unzoom(r.h))
         };
         self.feed_items.iter().map(item).collect()
+    }
+
+    /// Remembers the text selected in the feed by message, as the feed is about to be built again: a line arrives in a
+    /// running answer, or the ages on the messages change.
+    fn keep_feed_selection(&mut self, ui: &Ui) {
+        let switched = self.feed_session != self.selected_session_id;
+        self.feed_session.clone_from(&self.selected_session_id);
+        let place = |p: TextPos| {
+            self.feed_items.iter().enumerate().find_map(|(item, &id)| {
+                let nth = ui.selectable_in(id).iter().position(|&n| n == p.node)?;
+                Some(FeedText { item, nth, byte: p.byte, text: ui.selectable_text(p.node).to_string() })
+            })
+        };
+        let now = ui.text_selection().and_then(|(a, b)| Some((place(a)?, place(b)?)));
+        // One in a message that a drag of a panel left unwrapped waits until the message is back.
+        let waits = !switched && self.feed_unwrapped.contains(&true);
+        self.feed_selection = now.filter(|_| !switched).or_else(|| self.feed_selection.take().filter(|_| waits));
+    }
+
+    /// Selects the same text again, unless it is gone or no longer says the same.
+    fn restore_feed_selection(&mut self, ui: &mut Ui, ids: &Ids) {
+        let Some((a, b)) = &self.feed_selection else { return };
+        let find = |t: &FeedText| {
+            let at = |id: Id| ui.selectable_in(id).get(t.nth).copied().filter(|&n| ui.selectable_text(n).starts_with(&t.text));
+            let node = self.feed_items.get(t.item).and_then(|&id| at(id)).or_else(|| self.feed_items.iter().find_map(|&id| at(id)))?;
+            Some(TextPos { node, byte: t.byte })
+        };
+        if let (Some(a), Some(b)) = (find(a), find(b)) {
+            ui.select_text(ids.insp_messages_list, a, b);
+        }
     }
 
     #[cfg(test)]

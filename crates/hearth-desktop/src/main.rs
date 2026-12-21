@@ -330,6 +330,11 @@ impl HearthApp {
             self.follow_drag(ui, ctx);
             return;
         }
+        if let UiEvent::Selection(_) = ev {
+            self.state.feed_selection = None;
+            self.follow_drag(ui, ctx);
+            return;
+        }
         match self.state.pickers.handle(ui, &ev) {
             PickerOutcome::Changed(trigger) if trigger == self.ids.set_ui_zoom => {
                 let level = self.state.pickers.selected(trigger);
@@ -815,9 +820,9 @@ impl HearthApp {
         self.zoom_pass.sync(ui);
     }
 
-    /// Runs the frame clock while a panel's edge is held.
+    /// Runs the frame clock while a panel's edge or a selection of text is held.
     fn follow_drag(&mut self, ui: &Ui, ctx: &Ctx) {
-        let held = ui.dragging().is_some();
+        let held = ui.dragging().is_some() || ui.selecting_text();
         if held != self.following_drag {
             self.following_drag = held;
             ctx.animate(held);
@@ -843,8 +848,10 @@ impl App for HearthApp {
         self.settle(ui);
     }
 
-    /// Once per display frame, only while a panel's edge is held.
-    fn frame(&mut self, ui: &mut Ui, _t: f64, _dt: f64, ctx: &Ctx) {
+    /// Once per display frame, only while a panel's edge or a selection of text is held.
+    fn frame(&mut self, ui: &mut Ui, _t: f64, dt: f64, ctx: &Ctx) {
+        // At most a tenth of a second at once: after a pause the text would jump.
+        ui.scroll_selection(dt.min(0.1) as f32);
         self.step_panels(ui);
         self.diff_panel.step_drag(ui);
         self.follow_drag(ui, ctx);
@@ -957,6 +964,7 @@ fn main() {
         state.load_persisted_queue(&mut ui, &mut ids, persisted_queue);
     }
     ui.hand_cursor = true;
+    ui.set_text_selection_color(theme::TEXT_SELECTION);
     let bar = TitleBar {
         height: ids.bar.height,
         min: ids.bar.min,

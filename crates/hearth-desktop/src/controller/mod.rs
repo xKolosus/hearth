@@ -1408,6 +1408,53 @@ mod tests {
     }
 
     #[test]
+    fn text_selected_in_the_feed_stays_selected_when_the_feed_is_built_again() {
+        use crate::ui::tests_fixtures::{make_session, sample_snapshot};
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("select-feed");
+        let mut snap = sample_snapshot(tmp.paths.hearth_state_dir.join("x.png"));
+        for id in ["read", "other"] {
+            let mut s = make_session(id, Provider::Anthropic, "hearth", "Claude Opus 4.6", id, "last", hearth_core::SessionStatus::Idle, 30);
+            s.recent_messages = ["A question here", "An **answer** with words", "Thanks"]
+                .iter()
+                .enumerate()
+                .map(|(i, t)| hearth_core::MessagePreview {
+                    role: if i % 2 == 0 { "user".into() } else { "assistant".into() },
+                    text: t.to_string(),
+                    timestamp: None,
+                    tool_name: None,
+                })
+                .collect();
+            snap.all_sessions.push(s);
+        }
+        let (mut ui, mut app) = test_app(&tmp, snap, 1420.0, 860.0);
+        app.state.open_session_in_focus(&mut ui, &mut app.ids, "read".into());
+        app.settle(&mut ui);
+        ui.layout();
+        let list = app.ids.insp_messages_list;
+        let texts = ui.selectable_in(list);
+        let answer = texts.iter().copied().find(|&n| ui.selectable_text(n) == "An answer with words").expect("the answer can be selected");
+        let r = ui.nodes[answer].rect;
+        ui.mouse_down(r.x + 40.0, r.y + 8.0, false, true);
+        assert_eq!(ui.selected_text().as_deref(), Some("answer"));
+        // Built again while the button is still held, as when a running answer grows.
+        app.state.refresh_inspector(&mut ui, &mut app.ids);
+        app.settle(&mut ui);
+        ui.layout();
+        assert_eq!(ui.selected_text().as_deref(), Some("answer"));
+        assert!(!ui.selectable_in(list).contains(&answer) || ui.text_selection().is_some());
+        ui.mouse_up(r.x + 40.0, r.y + 8.0);
+        app.set_ui_zoom(&mut ui, 1.2);
+        app.settle(&mut ui);
+        ui.layout();
+        assert_eq!(ui.selected_text().as_deref(), Some("answer"), "also at another zoom");
+        app.state.open_session_in_focus(&mut ui, &mut app.ids, "other".into());
+        assert_eq!(ui.selected_text(), None, "another session starts with nothing selected");
+        crate::theme::set_zoom(1.0);
+        hyperpane::text::set_text_scale(1.0);
+    }
+
+    #[test]
     fn changing_the_zoom_rewraps_the_feed_and_keeps_the_reader_where_they_were() {
         use crate::ui::tests_fixtures::{make_session, sample_snapshot};
         crate::theme::set_zoom(1.0);

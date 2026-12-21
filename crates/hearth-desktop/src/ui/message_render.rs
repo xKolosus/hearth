@@ -263,7 +263,8 @@ fn render_single_message(
             ui.column(head, Style::new().size(5.0, 5.0).radius(2.5).fill(Color::hex(0x9B8AFB)));
             ui.text(head, Label::new("Thinking", f.sans_semi, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
             ui.text(head, Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted.alpha(180)).align(Align::End), Style::new());
-            ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+            let text = ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+            ui.set_selectable(text);
             ids.set_context_target(
                 card,
                 ContextMenuTarget::FeedMessage {
@@ -551,11 +552,12 @@ pub(super) fn render_rich_blocks(
                         Style::new().w(Len::Fill(1.0)).h(Len::Px(15.0)),
                     );
                 }
-                ui.paragraph(
+                let text = ui.paragraph(
                     card,
                     code_para,
                     Style::new().w(Len::Fill(1.0)).h(Len::Px(code_h)),
                 );
+                ui.set_selectable(text);
                 total_h += card_h;
                 count += 1;
             }

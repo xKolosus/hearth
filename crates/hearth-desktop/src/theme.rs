@@ -92,6 +92,9 @@ pub const POPOVER_BG: Color = Color::hex(0x1B1C21);
 /// Their 1 px edge: a touch stronger than `line` so the floating surface reads against the canvas.
 pub const POPOVER_BORDER: Color = Color::hex(0x323741);
 
+/// Laid over selected text in the conversation, see-through: the text stays under it.
+pub const TEXT_SELECTION: Color = Color::hex(0x6F9CF0).alpha(84);
+
 // ── UI zoom ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// Smallest, largest and step of the UI zoom (Ctrl+- / Ctrl+= / Ctrl+0).
