@@ -1,7 +1,7 @@
 //! The providers' own model lists for the run picker. What each last listed is read from disk at once; a list missing
 //! or a day old is asked for again on its own thread, when its provider is first shown.
 
-use hearth_core::{fetch_models, models_are_old, save_models, saved_models, HearthConfig, ModelOption, Provider};
+use hearth_core::{fetch_models, models_are_old, normalize_model_name, save_models, saved_models, HearthConfig, ModelOption, Provider, SessionRecord};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -81,6 +81,21 @@ impl ModelLists {
         self.lists.get(&provider).map_or(&[], |l| &l.models)
     }
 
+    /// Gives agy's sessions the model names agy shows: a transcript has the id, and its version is not always in the
+    /// name ("gemini-4-neon-high" is "Gemini Neon (High)"). True when a name changed.
+    pub fn name_sessions(&self, sessions: &mut [SessionRecord]) -> bool {
+        let models = self.models(Provider::Google);
+        let names: HashMap<String, &str> = models.iter().map(|m| (normalize_model_name(&m.id), m.label.as_str())).collect();
+        let mut changed = false;
+        for s in sessions.iter_mut().filter(|s| s.provider == Provider::Google) {
+            if let Some(name) = names.get(&s.model).filter(|n| **n != s.model) {
+                s.model = name.to_string();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     #[cfg(test)]
     pub fn set(&mut self, provider: Provider, models: Vec<ModelOption>) {
         self.lists.insert(provider, List { models, asking: None, looked: Instant::now() });
@@ -125,6 +140,21 @@ mod tests {
         next.want(Provider::Google, &config);
         assert_eq!(next.models(Provider::Google), first.models(Provider::Google));
         std::fs::remove_dir_all(&first.state_dir).unwrap();
+    }
+
+    #[test]
+    fn agys_sessions_carry_the_names_agy_shows() {
+        let mut l = lists("names", |_, _| Err("unused".into()));
+        let mut sessions = crate::ui::tests_fixtures::multi_repo_snapshot().all_sessions;
+        let at = sessions.iter().position(|s| s.provider == Provider::Google).unwrap();
+        let claude: Vec<String> = sessions.iter().filter(|s| s.provider == Provider::Anthropic).map(|s| s.model.clone()).collect();
+        sessions[at].model = normalize_model_name("gemini-4-neon-high");
+        assert!(!l.name_sessions(&mut sessions), "no list yet: the names stay");
+        l.set(Provider::Google, vec![ModelOption::new("gemini-4-neon-high", "Gemini Neon (High)")]);
+        assert!(l.name_sessions(&mut sessions));
+        assert_eq!(sessions[at].model, "Gemini Neon (High)");
+        assert!(!l.name_sessions(&mut sessions), "once");
+        assert!(sessions.iter().filter(|s| s.provider == Provider::Anthropic).map(|s| &s.model).eq(claude.iter()));
     }
 
     #[test]

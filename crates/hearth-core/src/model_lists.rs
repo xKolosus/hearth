@@ -20,8 +20,8 @@ use std::time::Duration;
 const FILE: &str = "models.json";
 /// How long a list counts as new.
 pub const MODELS_FRESH_HOURS: i64 = 24;
-/// How long a provider gets to answer.
-const ASK_CAP: Duration = Duration::from_secs(20);
+/// How long a provider gets to answer. A second or less as a rule, but `agy models` took 11 s on a PC busy building.
+const ASK_CAP: Duration = Duration::from_secs(45);
 /// The reasoning tier meant when a role names none: what Settings starts with too.
 const USUAL_TIER: &str = "high";
 
@@ -247,7 +247,7 @@ mod tests {
         let newest = |name: &str, effort| newest_model(&agy(), name, effort);
         assert_eq!(newest("Claude Opus", None).as_deref(), Some("claude-opus-5-6-high"));
         assert_eq!(newest("opus", Some("low")).as_deref(), Some("claude-opus-5-6-low"));
-        assert_eq!(newest("Claude Opus Low", None).as_deref(), Some("claude-opus-5-6-low"), "the tier may be in the name");
+        assert_eq!(newest("Claude Opus (Low)", None).as_deref(), Some("claude-opus-5-6-low"), "as agy writes it, less the version");
         assert_eq!(newest("Helium", None).as_deref(), Some("gemini-helium-high"));
         assert_eq!(newest("Claude Sonnet", None).as_deref(), Some("claude-sonnet-5-5-medium"), "the only tier it has");
         assert_eq!(newest("claude-opus-5-5-high", None).as_deref(), Some("claude-opus-5-5-high"), "an exact id stays");

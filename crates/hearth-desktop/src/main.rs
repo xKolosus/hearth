@@ -308,6 +308,12 @@ impl HearthApp {
             self.watch_prs(ui);
         }
         let listed = self.model_lists.poll();
+        if listed.contains(&Provider::Google) {
+            let mut snap = self.state.snapshot.clone();
+            if self.model_lists.name_sessions(&mut snap.all_sessions) {
+                self.state.apply_snapshot(ui, &mut self.ids, snap);
+            }
+        }
         if self.run_picker.target().is_some_and(|t| listed.contains(&t.provider())) {
             // The provider's own list arrived: offer it in place of the last one.
             self.run_picker.forget();
