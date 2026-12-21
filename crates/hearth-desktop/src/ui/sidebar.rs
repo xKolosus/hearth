@@ -420,23 +420,16 @@ impl RelayUiState {
                 pill(ui, top, Tone::Idle, "Archived", p);
             }
 
-            let mut meta_parts: Vec<String> = Vec::new();
-            if show_repo_prefix {
-                meta_parts.push(s.repo.clone());
-            }
-            if let Some(br) = format_branch_label(s.branch.as_deref()) {
-                meta_parts.push(br);
-            }
-            meta_parts.push(compact_ago(s.updated_at, now));
-            if live {
-                let verb = s.status.human_label();
-                if !verb.is_empty() {
-                    meta_parts.push(verb);
-                }
-            }
-            let meta_line = meta_parts.join(" · ");
+            let repo = show_repo_prefix.then(|| s.repo.clone());
+            let verb = Some(s.status.human_label()).filter(|v| live && !v.is_empty());
+            let (branch, updated) = (format_branch_label(s.branch.as_deref()), s.updated_at);
+            let meta = move |now: DateTime<Utc>| {
+                let parts = [repo.clone(), branch.clone(), Some(compact_ago(updated, now)), verb.clone()];
+                parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+            };
+            let meta_line = meta(now);
             let meta_color = if live { p.body } else { p.muted };
-            ui.text(
+            let meta_label = ui.text(
                 content,
                 Label::new(&meta_line, f.tab, TEXT_SECONDARY, meta_color).ellipsis(Ellipsis::End),
                 Style::new()
@@ -444,6 +437,7 @@ impl RelayUiState {
                     .h(Len::Px(16.0))
                     .pad(19.0, 0.0, 0.0, 0.0),
             );
+            clocks::keep(meta_label, now, meta);
 
             thread_rows.push((card, stripe, s.id.clone()));
             context_targets.insert(

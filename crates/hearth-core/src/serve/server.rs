@@ -70,7 +70,7 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
         }
     }
 
-    ticker::start(Arc::clone(&service), Arc::clone(&bell));
+    ticker::start(Arc::clone(&service), Arc::clone(&bell), Arc::clone(&board));
     super::quota_refresh::start(paths.clone(), Arc::clone(&service));
     super::artifact_refresh::start(paths.clone(), Arc::clone(&service));
 
@@ -108,14 +108,18 @@ fn serve_connection(stream: TcpStream, token: &str, service: &Mutex<Service>, bo
         let (resp, stop) = match serde_json::from_str::<Envelope>(line.trim()) {
             Err(e) => (Response::error(format!("bad request: {e}")), false),
             Ok(env) if !same_secret(&env.token, token) => (Response::error("bad token"), false),
-            Ok(Envelope { request: Request::Snapshot { after, wait_secs }, .. }) => {
-                let published = board.wait_past(after, Duration::from_secs(u64::from(wait_secs)));
+            Ok(Envelope { request: Request::Snapshot { after, wait_secs, queue }, .. }) => {
+                let published = board.wait_past(after, queue, Duration::from_secs(u64::from(wait_secs)));
                 (Response::Snapshot { published }, false)
             }
             Ok(env) => {
                 let stop = env.request == Request::Shutdown;
                 let resp = match service.lock() {
-                    Ok(mut s) => s.handle(env.request, Utc::now()),
+                    Ok(mut s) => {
+                        let resp = s.handle(env.request, Utc::now());
+                        board.publish_queue(s.queue_stamp());
+                        resp
+                    }
                     Err(_) => Response::error("serve is in a bad state; restart it"),
                 };
                 bell.ring();

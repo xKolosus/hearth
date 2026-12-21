@@ -71,15 +71,19 @@ fn follow<F: FnMut(Feed) -> bool>(paths: &HearthPaths, mut deliver: F) {
 }
 
 fn follow_connection(paths: &HearthPaths, mut client: Client, send: &mut impl FnMut(Feed) -> bool) -> Ended {
-    let mut after = 0u64;
+    let (mut after, mut queue) = (0u64, 0u64);
     let mut stored: Option<Stored> = None;
     let mut status: Option<(StatusView, Instant)> = None;
     let mut answered = false;
     // One hearth.db connection for the whole connection to serve, opened when first needed.
     let mut db: Option<HearthDb> = None;
     loop {
-        let generation = match client.call(Request::Snapshot { after, wait_secs: POLL_SECS }) {
-            Ok(Response::Snapshot { published }) => published.generation,
+        let seen = queue;
+        let generation = match client.call(Request::Snapshot { after, wait_secs: POLL_SECS, queue: Some(queue) }) {
+            Ok(Response::Snapshot { published }) => {
+                queue = published.queue;
+                published.generation
+            }
             _ => return Ended::Broke { answered },
         };
         let rose = generation > after;
@@ -97,8 +101,8 @@ fn follow_connection(paths: &HearthPaths, mut client: Client, send: &mut impl Fn
         }
         // Generation 0: serve has not finished its first scan, and hearth.db may still hold an old run's states.
         let Some(current) = &stored else { continue };
-        // Anvil and mail are asked again when the scan moved on, or at the long poll's pace otherwise.
-        if rose || status.as_ref().is_none_or(|(_, at)| at.elapsed() >= Duration::from_secs(u64::from(POLL_SECS))) {
+        // Anvil and mail are asked again when the scan or they moved on, or at the long poll's pace otherwise.
+        if rose || queue != seen || status.as_ref().is_none_or(|(_, at)| at.elapsed() >= Duration::from_secs(u64::from(POLL_SECS))) {
             match client.call(Request::Status) {
                 Ok(Response::Status { status: s }) => status = Some((s, Instant::now())),
                 _ => return Ended::Broke { answered },

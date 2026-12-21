@@ -133,8 +133,14 @@ pub enum Request {
     /// What `session` sent, newest first, with read times.
     Outbox { session: String, limit: u32 },
     /// Answers once serve's shared scan is past generation `after`, or after `wait_secs` (at most 25): front ends
-    /// then read the stored snapshot from hearth.db instead of walking the transcript folders themselves.
-    Snapshot { after: u64, wait_secs: u32 },
+    /// then read the stored snapshot from hearth.db instead of walking the transcript folders themselves. With `queue`
+    /// (the last answer's), a change of the build queue or the mail is answered at once too.
+    Snapshot {
+        after: u64,
+        wait_secs: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue: Option<u64>,
+    },
     Shutdown,
 }
 

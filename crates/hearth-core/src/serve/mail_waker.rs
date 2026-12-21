@@ -55,7 +55,7 @@ pub fn start(paths: HearthPaths, board: Arc<ScanBoard>, lock: Option<Box<dyn Loc
         let mut seen = 0u64;
         loop {
             let asked = Instant::now();
-            let published = board.wait_past(seen, MAX_WAIT);
+            let published = board.wait_past(seen, None, MAX_WAIT);
             let fresh = published.generation > seen;
             seen = seen.max(published.generation);
             let now = Utc::now();

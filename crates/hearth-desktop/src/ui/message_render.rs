@@ -221,7 +221,8 @@ fn render_tool_group_pill(
     let header = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(header_h)).gap(8.0).cross(Align::Center));
     ui.column(header, Style::new().size(5.0, 5.0).radius(2.5).fill(p.amber.alpha(180)));
     ui.text(header, Label::new(&summary, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-    ui.text(header, Label::new(&format_ago(latest_ts, now), f.tab, TEXT_SECONDARY, p.muted.alpha(185)).align(Align::End), Style::new());
+    let age = ui.text(header, Label::new(&format_ago(latest_ts, now), f.tab, TEXT_SECONDARY, p.muted.alpha(185)).align(Align::End), Style::new());
+    clocks::keep_ago(age, latest_ts, now);
     for line in &details {
         ui.text(card, Label::new(line, f.tab, TEXT_SECONDARY, p.body.alpha(190)).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).pad(13.0, 0.0, 0.0, 0.0));
     }
@@ -262,7 +263,8 @@ fn render_single_message(
             let head = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(18.0)).gap(6.0).cross(Align::Center));
             ui.column(head, Style::new().size(5.0, 5.0).radius(2.5).fill(Color::hex(0x9B8AFB)));
             ui.text(head, Label::new("Thinking", f.sans_semi, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
-            ui.text(head, Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted.alpha(180)).align(Align::End), Style::new());
+            let age = ui.text(head, Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted.alpha(180)).align(Align::End), Style::new());
+            clocks::keep_ago(age, item.timestamp, now);
             let text = ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
             ui.set_selectable(text);
             ids.set_context_target(
@@ -315,7 +317,8 @@ fn render_single_message(
                 Style::new().h(Len::Px(20.0)).pad(6.0, 0.0, 6.0, 0.0).radius(RADII.badge),
             );
             ids.message_copy_buttons.push((b_copy, item.text.to_string()));
-            ui.text(card, Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted.alpha(185)).align(Align::End), Style::new());
+            let age = ui.text(card, Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted.alpha(185)).align(Align::End), Style::new());
+            clocks::keep_ago(age, item.timestamp, now);
             ids.set_context_target(
                 card,
                 ContextMenuTarget::FeedMessage {
@@ -370,11 +373,12 @@ fn render_single_message(
                     .radius(RADII.badge),
             );
             ids.message_copy_buttons.push((b_copy, item.text.to_string()));
-            ui.text(
+            let age = ui.text(
                 mhead,
                 Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
                 Style::new(),
             );
+            clocks::keep_ago(age, item.timestamp, now);
             // The prompt's words in the replies' ink: the bubble already sets it apart, and brighter ink on the
             // raised fill read as a different (smaller, harder) face beside the replies.
             let (blocks_h, blocks_n) =
@@ -446,11 +450,12 @@ fn render_single_message(
                     .radius(RADII.badge),
             );
             ids.message_copy_buttons.push((b_copy, item.text.to_string()));
-            ui.text(
+            let age = ui.text(
                 mhead,
                 Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
                 Style::new(),
             );
+            clocks::keep_ago(age, item.timestamp, now);
             let (blocks_h, blocks_n) =
                 render_rich_blocks(ui, block, p, f, &parsed.blocks, p.body, para_w);
             let (extras_h, extras_n) = render_message_links_and_images(

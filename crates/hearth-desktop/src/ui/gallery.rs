@@ -164,10 +164,12 @@ impl RelayUiState {
                     Label::new(g.provider.label(), f.sans_med, TEXT_SECONDARY, p.body),
                     Style::new(),
                 );
-                ui.text(
+                let (repo, modified) = (g.repo.clone(), g.modified_at);
+                let line = move |now: DateTime<Utc>| format!("{repo}  ·  {}", format_ago(modified, now));
+                let made = ui.text(
                     card,
                     Label::new(
-                        &format!("{}  ·  {}", g.repo, format_ago(g.modified_at, now)),
+                        &line(now),
                         f.tab,
                         TEXT_SECONDARY,
                         p.muted,
@@ -175,6 +177,7 @@ impl RelayUiState {
                     .ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.0)),
                 );
+                clocks::keep(made, now, line);
                 let caption = if g.prompt.trim().is_empty() {
                     g.path.to_string_lossy().to_string()
                 } else {

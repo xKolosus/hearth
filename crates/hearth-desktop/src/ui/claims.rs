@@ -114,12 +114,13 @@ impl RelayUiState {
                     Label::new(&c.purpose, f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
                     Style::new().w(Len::Fill(1.4)),
                 );
-                ui.text(
+                let age = ui.text(
                     row,
                     Label::new(&format_ago(Some(c.created_at), now), f.tab, TEXT_SECONDARY, p.muted)
                         .align(Align::End),
                     Style::new().w(Len::Px(72.0)),
                 );
+                clocks::keep_ago(age, Some(c.created_at), now);
                 let rel = ui.button(
                     row,
                     btn("Release", f.sans_med, TEXT_UI, p.red, p.surface_hover),
@@ -155,13 +156,12 @@ impl RelayUiState {
         });
         if let Some(lock) = &self.snapshot.build_lock {
             set_pill(ui, ids.lock_status_badge, Tone::Amber, "Locked", p);
-            let age = format_ago(Some(lock.acquired_at), now);
             let what = plain_command(&lock.command);
             let extra = anvil_line.as_deref().map(|a| format!("  ·  {a}")).unwrap_or_default();
-            ui.set_text(
-                ids.lock_detail_text,
-                &format!("Held by {}, taken {age}  ·  {what}{extra}", lock_owner(lock)),
-            );
+            let (who, taken) = (lock_owner(lock).to_string(), Some(lock.acquired_at));
+            let line = move |now: DateTime<Utc>| format!("Held by {who}, taken {}  ·  {what}{extra}", format_ago(taken, now));
+            ui.set_text(ids.lock_detail_text, &line(now));
+            clocks::keep(ids.lock_detail_text, now, line);
             ui.set_color(ids.lock_detail_text, p.ink);
         } else {
             set_pill(ui, ids.lock_status_badge, Tone::Green, "Free", p);

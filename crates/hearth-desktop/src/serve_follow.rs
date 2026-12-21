@@ -1,5 +1,5 @@
 //! Phase B shared-scan follower for `hearth-desktop`: subscribes to `hearth serve`'s
-//! `Request::Snapshot { after, wait_secs }` long-poll on a single background thread so an
+//! `Request::Snapshot` long-poll on a single background thread so an
 //! idle desktop does ZERO directory scans, ZERO SQLite writes, and ~0% CPU.
 //!
 //! Whenever `serve`'s scan generation rises, reads the pre-indexed snapshot from `hearth.db`
@@ -63,6 +63,14 @@ fn follow_loop(paths: HearthPaths, tx: Sender<ServeEvent>) {
     }
 }
 
+/// What of the queue and the mail shows in the window: each job with its state and place in line, and the unread mail.
+type AnvilSig = (Vec<(u64, SlotState, Option<usize>)>, Vec<(String, u32)>);
+
+fn anvil_sig(status: &StatusView) -> AnvilSig {
+    let jobs = status.slots.iter().map(|v| (v.slot.id, v.slot.state, v.position)).collect();
+    (jobs, status.unread.clone())
+}
+
 /// Follows one connection until it drops (returns `true` to reconnect) or the UI closes (`false`).
 fn follow_connection(
     paths: &HearthPaths,
@@ -70,15 +78,16 @@ fn follow_connection(
     client: &mut Client,
     tx: &Sender<ServeEvent>,
 ) -> bool {
-    let mut after = 0u64;
-    let mut last_anvil_sig: Option<(usize, usize, usize, Option<u64>)> = None;
+    let (mut after, mut queue) = (0u64, 0u64);
+    let mut last_anvil: Option<AnvilSig> = None;
 
     loop {
-        let generation = match client.call(Request::Snapshot {
-            after,
-            wait_secs: POLL_SECS,
-        }) {
-            Ok(Response::Snapshot { published }) => published.generation,
+        let request = Request::Snapshot { after, wait_secs: POLL_SECS, queue: Some(queue) };
+        let generation = match client.call(request) {
+            Ok(Response::Snapshot { published }) => {
+                queue = published.queue;
+                published.generation
+            }
             _ => return true,
         };
 
@@ -87,23 +96,9 @@ fn follow_connection(
             _ => None,
         };
 
-        let anvil_sig = anvil.as_ref().map(|s| {
-            let active_id = s
-                .slots
-                .iter()
-                .find(|sv| sv.slot.state == SlotState::Running)
-                .map(|sv| sv.slot.id);
-            (
-                s.summary.in_use.running as usize,
-                s.summary.queued as usize,
-                s.unread.iter().map(|(_, n)| *n as usize).sum(),
-                active_id,
-            )
-        });
-        let anvil_changed = anvil_sig != last_anvil_sig;
-        if anvil_changed {
-            last_anvil_sig = anvil_sig;
-        }
+        let sig = anvil.as_ref().map(anvil_sig);
+        let anvil_changed = sig != last_anvil;
+        last_anvil = sig;
 
         let snap = if generation > after {
             after = generation;

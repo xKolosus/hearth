@@ -61,6 +61,7 @@ impl RelayUiState {
             ui.set_text(ids.aux_active_val, &format_duration(active));
             ui.set_text(ids.aux_turns_val, &sel.turn_count.to_string());
             ui.set_text(ids.aux_updated_val, &format_ago(sel.updated_at, now));
+            clocks::keep_ago(ids.aux_updated_val, sel.updated_at, now);
             ui.set_text(ids.aux_id_val, &format!("id: {}", sel.id));
 
             if sel.pinned {
@@ -382,7 +383,8 @@ impl RelayUiState {
                 Label::new(&file.label, f.sans_med, TEXT_SECONDARY, title_ink).ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
-            ui.text(row, Label::new(&file.meta, f.tab, TEXT_HEADER, p.muted), Style::new());
+            let age = ui.text(row, Label::new(&file.meta, f.tab, TEXT_HEADER, p.muted), Style::new());
+            clocks::keep_ago(age, file.when, Utc::now());
             if file.openable {
                 ids.aux_artifact_open_buttons.push((row, file.path.clone()));
             }

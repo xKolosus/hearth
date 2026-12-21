@@ -67,7 +67,7 @@ fn next_generation(engine: &HearthEngine, after: u64) -> Option<u64> {
 }
 
 fn generation(client: &mut Client, after: u64, wait_secs: u32) -> Option<u64> {
-    match client.call(Request::Snapshot { after, wait_secs }).ok()? {
+    match client.call(Request::Snapshot { after, wait_secs, queue: None }).ok()? {
         Response::Snapshot { published } => Some(published.generation),
         _ => None,
     }

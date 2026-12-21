@@ -286,8 +286,19 @@ pub(super) fn build_titlebar_chips(ui: &mut Ui, bar: Id, p: Palette) -> Titlebar
 }
 
 /// One quota window, as the popover shows it.
+/// When a window starts over, as its row says it.
+fn until_reset(at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    match format_until(at, now).as_str() {
+        "-" => String::new(),
+        "now" => "now".to_string(),
+        t => format!("in {t}"),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WindowRow {
+    /// `None` for an estimate, which has no such time.
+    pub resets_at: Option<DateTime<Utc>>,
     /// "5h", "Week", "Gemini · 5h".
     pub label: String,
     pub fraction: f64,
@@ -361,16 +372,9 @@ pub(crate) fn plan_views(buckets: &[QuotaBucket], routes: &hearth_core::route::R
                     } else {
                         capitalized(&win)
                     };
-                    let reset = if estimate {
-                        "estimate".to_string()
-                    } else {
-                        match format_until(b.reset_time, now).as_str() {
-                            "-" => String::new(),
-                            "now" => "now".to_string(),
-                            t => format!("in {t}"),
-                        }
-                    };
-                    WindowRow { label, fraction: b.remaining_fraction.clamp(0.0, 1.0), estimate, reset }
+                    let reset = if estimate { "estimate".to_string() } else { until_reset(b.reset_time, now) };
+                    let resets_at = b.reset_time.filter(|_| !estimate);
+                    WindowRow { label, fraction: b.remaining_fraction.clamp(0.0, 1.0), estimate, reset, resets_at }
                 })
                 .collect();
             Some(PlanView {
@@ -532,7 +536,11 @@ pub(crate) fn build_plans_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, plans
             let pct = (w.fraction * 100.0).round() as u32;
             let (pct_text, pct_ink) = if w.estimate { (format!("~{pct}%"), p.muted) } else { (format!("{pct}% left"), p.body) };
             ui.text(row, Label::new(&pct_text, f.tab, TEXT_SECONDARY, pct_ink).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_PCT_W)));
-            ui.text(row, Label::new(&w.reset, f.tab, TEXT_SECONDARY, p.muted).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_RESET_W)));
+            let reset = ui.text(row, Label::new(&w.reset, f.tab, TEXT_SECONDARY, p.muted).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_RESET_W)));
+            if w.resets_at.is_some() {
+                let at = w.resets_at;
+                clocks::keep(reset, Utc::now(), move |now| until_reset(at, now));
+            }
         }
     }
 

@@ -104,7 +104,7 @@ fn a_job_opens_to_say_who_runs_it_and_the_whole_command() {
     state.toggle_job(&mut ui, &mut ids, 7);
     state.toggle_job(&mut ui, &mut ids, 8);
     let open = texts(&ui, list);
-    for want in ["Started by | Fix the borders", "about 1", "4 cores, 6.0 GB", COMMAND, "someone-else", "number 1 in line"] {
+    for want in ["Started by | Fix the borders", "Usually takes | about 3m 20s", "about 2m left", "4 cores, 6.0 GB", COMMAND, "someone-else", "number 1 in line"] {
         assert!(open.contains(want), "{want} is missing: {open}");
     }
     picture(&mut ui, "tasks");
@@ -112,6 +112,41 @@ fn a_job_opens_to_say_who_runs_it_and_the_whole_command() {
     state.toggle_job(&mut ui, &mut ids, 7);
     state.toggle_job(&mut ui, &mut ids, 8);
     assert_eq!(texts(&ui, list).matches("Started by").count(), 0);
+}
+
+#[test]
+fn times_on_screen_move_on_without_anything_new() {
+    let (mut ui, mut ids, mut state) = start();
+    let list = ids.bg_tasks_list;
+    ui.layout();
+    let now = Utc::now();
+    assert!(texts(&ui, list).contains("1m 20s") && texts(&ui, list).contains("about 2m left"), "{}", texts(&ui, list));
+    clocks::tick(&mut ui, now + Duration::seconds(90));
+    let later = texts(&ui, list);
+    assert!(later.contains("2m 50s") && later.contains("under a minute left"), "{later}");
+    clocks::tick(&mut ui, now + Duration::seconds(270));
+    assert!(texts(&ui, list).contains("2m longer than usual"), "{}", texts(&ui, list));
+    // A closed section waits until it is opened.
+    assert!(texts(&ui, ids.aux_coord_body).contains("Build lock | hearth-lead · 2m ago"));
+    let head = ids.aux_sections.iter().find(|s| s.kind == AuxSection::Coordination).unwrap().header;
+    assert!(state.handle_team_click(&mut ui, &mut ids, head));
+    ui.layout();
+    clocks::tick(&mut ui, now + Duration::seconds(270));
+    let coordination = texts(&ui, ids.aux_coord_body);
+    assert!(coordination.contains("Build lock | hearth-lead · 6m ago"), "{coordination}");
+
+    // A label that is not shown waits; one that says something else now is left alone, as its number is used again.
+    ui.set_visible(list, false);
+    clocks::tick(&mut ui, now + Duration::seconds(900));
+    assert!(texts(&ui, list).contains("2m longer than usual"));
+    ui.set_visible(list, true);
+    let before = clocks::count();
+    ui.clear(list);
+    let other = ui.text(list, Label::new("a name", fonts().sans, 12.0, state.palette.ink), Style::new());
+    ui.layout();
+    clocks::tick(&mut ui, now + Duration::seconds(1800));
+    assert_eq!(ui.nodes[other].text(), "a name");
+    assert!(clocks::count() < before, "the clocks of cleared labels are gone");
 }
 
 #[test]

@@ -276,6 +276,7 @@ impl HearthApp {
             return;
         }
         self.drain_background(ui);
+        self.state.tick_clocks(ui, &self.ids);
         self.mark_window(ctx);
         close_guard::tick(ctx.hwnd());
         if close_guard::take_refused() {

@@ -241,7 +241,7 @@ const STALE_MINUTES: i64 = 60;
 fn snapshot(paths: &HearthPaths) -> WorkspaceSnapshot {
     let scanned = Client::connect(paths)
         .ok()
-        .and_then(|mut c| match c.call(Request::Snapshot { after: 0, wait_secs: 0 }) {
+        .and_then(|mut c| match c.call(Request::Snapshot { after: 0, wait_secs: 0, queue: None }) {
             Ok(Response::Snapshot { published }) => Some(published.generation),
             _ => None,
         })

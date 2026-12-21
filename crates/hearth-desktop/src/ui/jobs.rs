@@ -67,26 +67,39 @@ fn job_name(slot: &Slot) -> &'static str {
     }
 }
 
+/// How far a job is, by how long jobs like it took: the part done (over 1 once it takes longer) and it in words.
+/// Whole minutes: it is an estimate, and it should not look like more.
+fn progress(started: DateTime<Utc>, expected_secs: u32, now: DateTime<Utc>) -> (f32, String) {
+    let run = (now - started).num_seconds().max(0);
+    let expected = i64::from(expected_secs.max(1));
+    let minutes = |secs: i64| if secs < 3600 { format!("{}m", secs / 60) } else { format_duration(secs as f64) };
+    let words = match expected - run {
+        left if left > 60 => format!("about {} left", minutes(left + 59)),
+        left if left > 0 => "under a minute left".to_string(),
+        over if over > -60 => "a bit longer than usual".to_string(),
+        over => format!("{} longer than usual", minutes(-over)),
+    };
+    (run as f32 / expected as f32, words)
+}
+
 /// What an open card says, as (label, value).
-fn job_facts(view: &SlotView, holder: &str, now: DateTime<Utc>) -> Vec<(&'static str, String)> {
+fn job_facts(view: &SlotView, holder: &str) -> Vec<(&'static str, String)> {
     let slot = &view.slot;
     let running = slot.state == SlotState::Running;
     let mut facts = vec![("Started by", holder.to_string())];
     if !slot.repo.is_empty() {
         facts.push(("Repo", slot.repo.clone()));
     }
-    let end = slot.started_at.zip(slot.expected_secs).map(|(t, secs)| t + chrono::Duration::seconds(secs as i64));
-    let when = match (running, end) {
-        (true, Some(end)) if end > now => format!("about {} left", format_duration((end - now).num_seconds() as f64)),
-        (true, Some(end)) => format!("{} longer than expected", format_duration((now - end).num_seconds() as f64)),
-        (true, None) => "no estimate yet".to_string(),
+    let when = match (running, slot.expected_secs) {
+        (true, Some(secs)) => format!("about {}", format_duration(secs as f64)),
+        (true, None) => "not known yet".to_string(),
         _ => match (&view.deferred, view.position) {
             (Some(d), _) => format!("waits for the night, from {}", d.opens_at),
             (None, Some(n)) => format!("number {n} in line"),
             _ => "in line".to_string(),
         },
     };
-    facts.push((if running { "Time" } else { "Queue" }, when));
+    facts.push((if running { "Usually takes" } else { "Queue" }, when));
     let w = slot.weight;
     let takes = if w.exclusive {
         "the whole machine".to_string()
@@ -139,21 +152,28 @@ impl RelayUiState {
             Style::new().w(Len::Fill(1.0)),
         );
         let since = slot.started_at.unwrap_or(slot.created_at);
-        let held = (now - since).num_seconds().max(0);
-        ui.text(top, Label::new(&format_duration(held as f64), f.tab, TEXT_SECONDARY, p.muted), Style::new());
+        let held = move |now| super::plan_card::elapsed(Some(since), now);
+        let clock = ui.text(top, Label::new(&held(now), f.tab, TEXT_SECONDARY, p.muted), Style::new());
+        clocks::keep(clock, now, held);
         ui.custom(
             top,
             Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_chevron(c, r, open, p.muted)),
             Style::new().size(12.0, 12.0),
         );
 
+        if let (SlotState::Running, Some(started), Some(expected)) = (slot.state, slot.started_at, slot.expected_secs) {
+            job_progress(ui, card, started, expected, now, &p);
+        }
+
         let command = slot.command.trim();
         if open {
             let session = self.snapshot.all_sessions.iter().find(|s| slot.holder.eq_ignore_ascii_case(&s.id));
             let holder = session.map_or_else(|| slot.holder.clone(), |s| s.display_title());
-            let facts = job_facts(view, &holder, now);
+            let facts = job_facts(view, &holder);
             if text_w < 500.0 {
-                facts.iter().for_each(|(label, value)| fact_row(ui, card, label, value, p.body, &p));
+                for (label, value) in &facts {
+                    fact_row(ui, card, label, value, p.body, &p);
+                }
             } else {
                 let line = facts.iter().map(|(label, value)| format!("{label}: {value}")).collect::<Vec<_>>().join("  ·  ");
                 ui.text(
@@ -218,8 +238,10 @@ impl RelayUiState {
                 let who = lock_owner(lock);
                 ui.set_text(ids.aux_lock_badge, &format!("locked · {}", truncate_clean(who, 16)));
                 ui.set_color(ids.aux_lock_badge, p.amber);
-                let held = format!("{who} · {}", format_ago(Some(lock.acquired_at), now));
-                fact_row(ui, body, "Build lock", &held, p.amber, &p);
+                let (who, taken) = (who.to_string(), Some(lock.acquired_at));
+                let held = move |now| format!("{who} · {}", format_ago(taken, now));
+                let value = fact_row(ui, body, "Build lock", &held(now), p.amber, &p);
+                clocks::keep(value, now, held);
                 let what = plain_command(&lock.command);
                 if !what.is_empty() {
                     ui.text(
@@ -239,7 +261,7 @@ impl RelayUiState {
             match self.unread_here() {
                 0 => fact_row(ui, body, "Mail for this session", "none waiting", p.muted, &p),
                 n => fact_row(ui, body, "Mail for this session", &format!("{n} unread"), p.ink, &p),
-            }
+            };
         }
 
         let here = |r: &str| repo.is_none_or(|want| r.eq_ignore_ascii_case(want));
@@ -299,8 +321,28 @@ pub(super) fn is_old_claim(c: &hearth_core::Claim, now: DateTime<Utc>) -> bool {
     now - c.created_at > chrono::Duration::days(1)
 }
 
-/// A muted label with its value at the right edge.
-fn fact_row(ui: &mut Ui, parent: Id, label: &str, value: &str, ink: Color, p: &Palette) {
+/// The bar of a running job and what it stands for. It is full once the job takes longer than usual, and amber.
+fn job_progress(ui: &mut Ui, card: Id, started: DateTime<Utc>, expected: u32, now: DateTime<Utc>, p: &Palette) {
+    let f = fonts();
+    let row = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).cross(Align::Center).gap(10.0));
+    let (bar, late, track) = (p.green, p.amber, p.surface_alt);
+    let gauge = ui.custom(
+        row,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            let part = progress(started, expected, Utc::now()).0;
+            super::team_icons::draw_gauge(c, r, part.min(1.0), if part > 1.0 { late } else { bar }, track);
+        }),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(4.0)),
+    );
+    // A step of a 300th is about a pixel: nothing is painted for less.
+    clocks::repaint(gauge, now, move |now| ((progress(started, expected, now).0.min(1.01) * 300.0) as u32).to_string());
+    let words = move |now| progress(started, expected, now).1;
+    let label = ui.text(row, Label::new(&words(now), f.sans, TEXT_SECONDARY, p.muted), Style::new());
+    clocks::keep(label, now, words);
+}
+
+/// A muted label with its value at the right edge; returns the value.
+fn fact_row(ui: &mut Ui, parent: Id, label: &str, value: &str, ink: Color, p: &Palette) -> Id {
     let f = fonts();
     let row = ui.row(parent, Style::new().w(Len::Fill(1.0)).gap(10.0).cross(Align::Center));
     ui.text(row, Label::new(label, f.sans, TEXT_SECONDARY, p.muted), Style::new());
@@ -308,7 +350,7 @@ fn fact_row(ui: &mut Ui, parent: Id, label: &str, value: &str, ink: Color, p: &P
         row,
         Label::new(value, f.sans_med, TEXT_SECONDARY, ink).align(Align::End).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
-    );
+    )
 }
 
 #[cfg(test)]

@@ -234,21 +234,15 @@ impl RelayUiState {
                     .0
                     .map(format_duration)
                     .unwrap_or_else(|| "-".to_string());
-                let ago_str = format_ago(s.updated_at, now);
-                let right_meta = if s.images.is_empty() {
-                    format!("{turn_str} · {} tok · {ago_str}", format_tokens(s.tokens.total()))
-                } else {
-                    format!(
-                        "{turn_str} · {} tok · {} img · {ago_str}",
-                        format_tokens(s.tokens.total()),
-                        s.images.len()
-                    )
-                };
-                ui.text(
+                let (tokens, updated) = (format_tokens(s.tokens.total()), s.updated_at);
+                let images = if s.images.is_empty() { String::new() } else { format!(" · {} img", s.images.len()) };
+                let meta = move |now: DateTime<Utc>| format!("{turn_str} · {tokens} tok{images} · {}", format_ago(updated, now));
+                let right_meta = ui.text(
                     r2,
-                    Label::new(&right_meta, f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
+                    Label::new(&meta(now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
                     Style::new(),
                 );
+                clocks::keep(right_meta, now, meta);
 
                 // Line 3: Latest message preview ONLY for active or selected rows
                 if has_preview {

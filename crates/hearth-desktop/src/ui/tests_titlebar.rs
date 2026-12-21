@@ -48,12 +48,14 @@ fn six_plans() -> Vec<PlanView> {
                 floor: 15,
                 windows: vec![
                     WindowRow {
+                        resets_at: None,
                         label: "Gemini Pro and Flash · five-hour rolling window".into(),
                         fraction: f,
                         estimate: i == 1,
                         reset: "in 4h 59m".into(),
                     },
                     WindowRow {
+                        resets_at: None,
                         label: "Week".into(),
                         fraction: 1.0 - f,
                         estimate: false,

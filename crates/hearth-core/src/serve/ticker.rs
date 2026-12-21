@@ -5,6 +5,7 @@
 //! A gap well over a second between two ticks means the PC slept or serve stalled, and no holder could heartbeat
 //! meanwhile: leases are moved past it before anything is reaped. A gap after an idle sleep is only idleness.
 
+use super::scan::ScanBoard;
 use super::service::Service;
 use crate::os::{watch_folder, FolderChange};
 use chrono::Utc;
@@ -85,7 +86,7 @@ impl Bell {
 }
 
 /// Runs the ticker on its own thread for as long as serve runs.
-pub fn start(service: Arc<Mutex<Service>>, bell: Arc<Bell>) {
+pub fn start(service: Arc<Mutex<Service>>, bell: Arc<Bell>, board: Arc<ScanBoard>) {
     std::thread::spawn(move || {
         let mut last = Utc::now();
         loop {
@@ -100,6 +101,7 @@ pub fn start(service: Arc<Mutex<Service>>, bell: Arc<Bell>) {
                     s.forgive_pause(lost);
                 }
                 s.tick(now);
+                board.publish_queue(s.queue_stamp());
             }
             last = now;
         }

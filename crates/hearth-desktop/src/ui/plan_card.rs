@@ -22,7 +22,7 @@ fn summary(work: &Work) -> String {
 }
 
 /// Seconds as a clock that does not jitter while it runs: whole seconds, never tenths.
-fn elapsed(since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+pub(super) fn elapsed(since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     since.map(|t| format_duration((now - t).num_seconds().max(0) as f64)).map_or(String::new(), |s| s.replace(".0s", "s"))
 }
 
@@ -139,6 +139,17 @@ impl RelayUiState {
         let working = self.shown_run().is_some() || self.working_elsewhere().is_some();
         if working && self.view == ViewMode::Focus && !self.lightbox_open {
             self.refresh_live_strip(ui, ids);
+        }
+    }
+
+    /// Once a second: every time on screen moves on, and the charts when a minute has passed.
+    pub fn tick_clocks(&self, ui: &mut Ui, ids: &Ids) {
+        let now = Utc::now();
+        clocks::tick(ui, now);
+        self.refresh_banner(ui, ids);
+        let drawn = self.chart_data.borrow().now;
+        if self.view == ViewMode::Charts && now.timestamp() / 60 != drawn.timestamp() / 60 {
+            self.refresh_charts_view(ui, ids);
         }
     }
 

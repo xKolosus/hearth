@@ -845,18 +845,19 @@ impl RelayUiState {
                 ui.text(top, Label::new("Open log", f.sans, TEXT_SECONDARY, p.muted), Style::new());
             }
 
-            let mut meta_parts = vec![fmt_bytes(task.size_bytes)];
-            if let Some(ts) = task.updated_at {
-                meta_parts.push(format_ago(Some(ts), now));
-            } else if !task.status.is_empty() {
-                meta_parts.push(task.status.clone());
-            }
-            ui.text(
+            let (size, updated, status) = (fmt_bytes(task.size_bytes), task.updated_at, task.status.clone());
+            let meta = move |now: DateTime<Utc>| match updated {
+                Some(_) => format!("{size} · {}", format_ago(updated, now)),
+                None if status.is_empty() => size.clone(),
+                None => format!("{size} · {status}"),
+            };
+            let meta_label = ui.text(
                 card,
-                Label::new(&meta_parts.join(" · "), f.tab, TEXT_HEADER, p.muted)
+                Label::new(&meta(now), f.tab, TEXT_HEADER, p.muted)
                     .ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
+            clocks::keep(meta_label, now, meta);
 
             let tail = task.last_line.trim();
             if !tail.is_empty() {

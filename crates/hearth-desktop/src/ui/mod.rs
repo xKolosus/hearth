@@ -17,6 +17,7 @@ mod build_views;
 mod charts;
 mod chrome;
 mod claims;
+pub(crate) mod clocks;
 mod composer;
 mod context_menus;
 mod context_menus_actions;

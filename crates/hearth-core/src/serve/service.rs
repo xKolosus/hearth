@@ -17,7 +17,9 @@ use crate::mailbox::SenderRegistry;
 use crate::os::random_token;
 use chrono::{DateTime, Duration, Utc};
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// How long finished slots stay in memory (they stay in hearth.db).
@@ -65,6 +67,8 @@ pub struct Service {
     /// Slots that started by backfill, live or recently finished, for `hearth anvil`: loaded once at start from
     /// hearth.db, then kept here, so a status never reads the table.
     backfilled: HashSet<SlotId>,
+    /// Rises when mail was sent or read.
+    mail_moves: u64,
 }
 
 impl Service {
@@ -103,6 +107,7 @@ impl Service {
             lock_handoff: Duration::zero(),
             saved_lease: RefCell::new(HashMap::new()),
             pruned_at: None,
+            mail_moves: 0,
             backfilled,
             ender: TreeEnder::new(Arc::new(SystemJobTrees), EndOn::HelperThread),
             senders: SenderRegistry::default(),
@@ -291,11 +296,13 @@ impl Service {
                 self.follow_outside_lock(now);
                 self.status(now)
             }
+            req @ (Request::Send { .. } | Request::MarkRead { .. }) => {
+                self.mail_moves += 1;
+                mail_desk::handle(&self.db, &mut self.senders, self.probe.as_ref(), req, now)
+            }
             req @ (Request::Register { .. }
-            | Request::Send { .. }
             | Request::Inbox { .. }
             | Request::Message { .. }
-            | Request::MarkRead { .. }
             | Request::Outbox { .. }) => mail_desk::handle(&self.db, &mut self.senders, self.probe.as_ref(), req, now),
             // Token-only by design: only Cosmin's own CLI holds the token (`hearth serve --stop`).
             Request::Ping | Request::Shutdown => Response::Ok,
@@ -509,6 +516,16 @@ impl Service {
             Response::Status { status } => Some(status),
             _ => None,
         }
+    }
+
+    /// Another number whenever a job joined, started, moved in line or ended, or mail was sent or read.
+    pub fn queue_stamp(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.mail_moves.hash(&mut h);
+        for slot in self.sched.live() {
+            (slot.id, slot.state, self.sched.position(slot.id)).hash(&mut h);
+        }
+        h.finish()
     }
 
     fn status(&self, now: DateTime<Utc>) -> Response {

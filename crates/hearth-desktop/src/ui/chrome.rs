@@ -58,11 +58,14 @@ impl RelayUiState {
             ui.set_text(ids.status_banner, msg);
             ui.set_color(ids.status_banner, p.amber);
         } else {
-            let ago = format_ago(Some(self.snapshot.generated_at), Utc::now());
+            // Nothing is read again while nothing changes, so this counts from the last change, in whole minutes.
+            let now = Utc::now();
+            let recent = (now - self.snapshot.generated_at).num_seconds() < 60;
+            let ago = if recent { "just now".to_string() } else { format_ago(Some(self.snapshot.generated_at), now) };
             ui.set_text(
                 ids.status_banner,
                 &format!(
-                    "{} sessions · {} repos · synced {}",
+                    "{} sessions · {} repos · last change {}",
                     self.snapshot.all_sessions.len(),
                     self.snapshot.repos.len(),
                     ago
