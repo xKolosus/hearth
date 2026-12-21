@@ -6,12 +6,11 @@ use super::subagents::row_title;
 use super::team_icons::{draw_gauge, draw_status_icon};
 use super::team_tree::{compact_ago, is_live_status, own_queued_slot, row_status, team_counts, tokens_cell, RowStatus};
 use super::{
-    draw_provider_logo, format_duration, format_tokens, get_list_scroll, provider_colors, set_list_scroll,
+    draw_provider_logo, format_duration, format_tokens, get_list_scroll, set_list_scroll,
     summarize_provider_quota, truncate_clean, Align, AuxSection, Canvas, DateTime, Ellipsis, Id, Ids, Label, Len,
     Palette, Provider, QuotaBucket, Rc, Rect, RelayUiState, SessionRecord, Style, TeamClick, Ui, Utc, RADII,
 };
 use hearth_core::delegation::{lead_tree, LeadTree, DEFAULT_MAX_DEPTH};
-use hearth_core::quota_policy::is_estimated_bucket;
 
 const MAX_INSPECTOR_COMPLETED: usize = 6;
 
@@ -19,26 +18,23 @@ const MAX_INSPECTOR_COMPLETED: usize = 6;
 pub(super) struct QuotaView {
     pub fraction: f32,
     pub label: String,
+    /// What is left (0..1) and whether it is a guess: the gauge's tone (provider hue stays in marks).
+    pub left: f64,
+    pub estimate: bool,
 }
 
-/// Claude shows the weekly share used; the others show what the governing window has left. `None` means the
-/// provider has no quota to show (a local model): the UI says "free" and draws no gauge.
-pub(super) fn team_quota(buckets: &[QuotaBucket], provider: Provider) -> Option<QuotaView> {
-    if provider == Provider::Anthropic {
-        let weekly = buckets.iter().find(|b| {
-            b.provider == provider
-                && (b.window.eq_ignore_ascii_case("weekly")
-                    || b.id.to_ascii_lowercase().contains("weekly")
-                    || b.name.to_ascii_lowercase().contains("weekly"))
-        });
-        if let Some(w) = weekly {
-            let used = (1.0 - w.remaining_fraction).clamp(0.0, 1.0);
-            let mark = if is_estimated_bucket(w) { "~" } else { "" };
-            return Some(QuotaView { fraction: used as f32, label: format!("{mark}wk {}%", (used * 100.0).round() as u32) });
-        }
+impl QuotaView {
+    pub fn ink(&self, p: &Palette) -> hyperpane::canvas::Color {
+        crate::theme::quota_tone_color(self.left, self.estimate, p)
     }
+}
+
+/// What the provider's governing window has left, as the titlebar says it: "Wk 10%", with "~" for a guess. `None`
+/// means the provider has no quota to show (a local model): the UI says "free" and draws no gauge.
+pub(super) fn team_quota(buckets: &[QuotaBucket], provider: Provider) -> Option<QuotaView> {
     let s = summarize_provider_quota(buckets, provider);
-    s.remaining_fraction.map(|f| QuotaView { fraction: f as f32, label: s.label })
+    let label = s.label.trim_end_matches(" left").to_string();
+    s.remaining_fraction.map(|f| QuotaView { fraction: f as f32, label, left: f, estimate: s.is_estimate })
 }
 
 impl RelayUiState {
@@ -89,7 +85,7 @@ impl RelayUiState {
             ui.column(row, Style::new().w(Len::Fill(1.0)));
             let quota = team_quota(&self.snapshot.quota, prov);
             if let Some(q) = &quota {
-                let (frac, fill, track) = (q.fraction, provider_colors(prov, &p).0, p.surface_alt);
+                let (frac, fill, track) = (q.fraction, q.ink(&p), p.surface_alt);
                 ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_gauge(c, r, frac, fill, track)), Style::new().size(56.0, 4.0));
             }
             let label = quota.map_or_else(|| "free".to_string(), |q| q.label);

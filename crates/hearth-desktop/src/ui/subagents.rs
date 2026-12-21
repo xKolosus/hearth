@@ -188,7 +188,7 @@ fn render_header(
         ui.text(stat, Label::new(&format_tokens(tot.tokens), f.tab, TEXT_SECONDARY, p.muted), Style::new());
         match team_quota(t.quota, prov) {
             Some(q) => {
-                let (frac, fill, track) = (q.fraction, super::provider_colors(prov, p).0, p.surface_alt);
+                let (frac, fill, track) = (q.fraction, q.ink(p), p.surface_alt);
                 let g = ui.custom(stat, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_gauge(c, r, frac, fill, track)), Style::new().size(34.0, 4.0));
                 ui.set_name(g, &format!("{} quota {}", prov.short_tag(), q.label));
             }

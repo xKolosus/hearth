@@ -68,7 +68,6 @@ impl RelayUiState {
             );
             for (sub_idx, g) in chunk.iter().enumerate() {
                 let img_idx = chunk_idx * 3 + sub_idx;
-                let (prov_ink, prov_bg, _) = provider_colors(g.provider, &p);
                 let thumbs_ref = Rc::clone(&self.thumbs_shared);
                 let path_key = g.path.clone();
                 let card = ui.column(
@@ -145,11 +144,12 @@ impl RelayUiState {
                 let prov_pill = ui.row(
                     meta,
                     Style::new()
-                        .pad(5.0, 2.0, 5.0, 2.0)
+                        .h(Len::Px(crate::theme::PILL_H))
+                        .pad(6.0, 0.0, 7.0, 0.0)
                         .gap(4.0)
                         .cross(Align::Center)
-                        .radius(RADII.card)
-                        .fill(prov_bg),
+                        .radius(RADII.badge)
+                        .fill(p.surface_alt),
                 );
                 let prov = g.provider;
                 ui.custom(
@@ -161,7 +161,7 @@ impl RelayUiState {
                 );
                 ui.text(
                     prov_pill,
-                    Label::new(g.provider.short(), f.sans_semi, TEXT_SECONDARY, prov_ink),
+                    Label::new(g.provider.label(), f.sans_med, TEXT_SECONDARY, p.body),
                     Style::new(),
                 );
                 ui.text(

@@ -60,8 +60,6 @@ pub(super) fn build_secondary_views(
 
     // Google column (100% vertical height!)
     let col_google = ui.column(view_fleet, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
-    // Top 2px forged provider accent stripe
-    ui.column(col_google, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.google));
     let col_g_head = ui.row(
         col_google,
         Style::new()
@@ -80,15 +78,12 @@ pub(super) fn build_secondary_views(
         Style::new().size(16.0, 16.0),
     );
     ui.set_name(col_g_logo, "Google Antigravity logo");
-    ui.text(
-        col_g_head,
-        Label::new("ANTIGRAVITY  ·  GOOGLE", f.sans_semi, TEXT_HEADER, p.google),
-        Style::new().w(Len::Fill(1.0)),
-    );
+    // Neutral lane title: the provider's hue stays in its mark.
+    ui.text(col_g_head, Label::new("Antigravity", f.sans_semi, TEXT_UI, p.ink), Style::new());
     let col_google_count = ui.text(
         col_g_head,
-        Label::new("0 sessions", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
-        Style::new(),
+        Label::new("0", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
     );
     ui.column(col_google, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
     let list_google = ui.list(
@@ -108,8 +103,6 @@ pub(super) fn build_secondary_views(
 
     // Anthropic column (100% vertical height!)
     let col_anthropic = ui.column(view_fleet, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
-    // Top 2px forged provider accent stripe
-    ui.column(col_anthropic, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.anthropic));
     let col_a_head = ui.row(
         col_anthropic,
         Style::new()
@@ -128,15 +121,12 @@ pub(super) fn build_secondary_views(
         Style::new().size(16.0, 16.0),
     );
     ui.set_name(col_a_burst, "Claude logo");
-    ui.text(
-        col_a_head,
-        Label::new("CLAUDE  ·  ANTHROPIC", f.sans_semi, TEXT_HEADER, p.anthropic),
-        Style::new().w(Len::Fill(1.0)),
-    );
+    // Neutral lane title: the provider's hue stays in its mark.
+    ui.text(col_a_head, Label::new("Claude", f.sans_semi, TEXT_UI, p.ink), Style::new());
     let col_anthropic_count = ui.text(
         col_a_head,
-        Label::new("0 sessions", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
-        Style::new(),
+        Label::new("0", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
     );
     ui.column(col_anthropic, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
     let list_anthropic = ui.list(
@@ -158,7 +148,6 @@ pub(super) fn build_secondary_views(
     // Third column: OpenCode & API-key providers (shown automatically when sessions exist or API filter active)
     let col_other = ui.column(view_fleet, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
     ui.set_visible(col_other, false);
-    ui.column(col_other, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.opencode));
     let col_o_head = ui.row(
         col_other,
         Style::new()
@@ -177,15 +166,12 @@ pub(super) fn build_secondary_views(
         Style::new().size(16.0, 16.0),
     );
     ui.set_name(col_o_logo, "OpenCode and API logo");
-    ui.text(
-        col_o_head,
-        Label::new("OPENCODE  ·  API", f.sans_semi, TEXT_HEADER, p.opencode),
-        Style::new().w(Len::Fill(1.0)),
-    );
+    // Neutral lane title: the provider's hue stays in its mark.
+    ui.text(col_o_head, Label::new("OpenCode and API", f.sans_semi, TEXT_UI, p.ink), Style::new());
     let col_other_count = ui.text(
         col_o_head,
-        Label::new("0 sessions", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
-        Style::new(),
+        Label::new("0", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
     );
     ui.column(col_other, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
     let list_other = ui.list(
@@ -349,14 +335,7 @@ pub(super) fn build_secondary_views(
         Label::new("Global Build Lock (CPU / RAM guard)", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
-    let lock_status_badge = ui.text(
-        lock_hdr,
-        Label::new("FREE", f.sans_semi, TEXT_HEADER, p.green),
-        Style::new()
-            .pad(8.0, 3.0, 8.0, 3.0)
-            .radius(RADII.control)
-            .fill(p.green_bg),
-    );
+    let lock_status_badge = pill(ui, lock_hdr, Tone::Green, "Free", &p);
     let lock_detail_text = ui.text(
         lock_card,
         Label::new("No build lock held — builds can proceed.", f.sans, TEXT_UI, p.body),

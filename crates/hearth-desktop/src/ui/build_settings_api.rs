@@ -48,13 +48,6 @@ pub(super) fn build_api_section(
             .fill(p.surface)
             .border(1.0, p.line),
     );
-    ui.column(
-        card,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(2.0))
-            .fill(p.opencode),
-    );
     let body = ui.column(
         card,
         Style::new()
@@ -85,7 +78,7 @@ pub(super) fn build_api_section(
     let set_keys_dir_info = ui.text(
         keys_col,
         Label::new(
-            "Only filenames and KEY FOUND / MISSING status are probed — secret values are never displayed.",
+            "Only filenames and whether a key is found are probed — secret values are never displayed.",
             f.tab,
             TEXT_SECONDARY,
             p.muted,
@@ -119,19 +112,9 @@ pub(super) fn build_api_section(
         }),
         Style::new().size(14.0, 14.0),
     );
-    ui.text(
-        oc_hdr,
-        Label::new("OPENCODE CLI", f.sans_semi, TEXT_HEADER, p.opencode),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let set_opencode_status_badge = ui.text(
-        oc_hdr,
-        Label::new("PROBING…", f.sans_semi, TEXT_HEADER, p.amber),
-        Style::new()
-            .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(RADII.badge)
-            .fill(p.amber_bg),
-    );
+    ui.text(oc_hdr, Label::new("OpenCode", f.sans_semi, TEXT_UI, p.ink), Style::new());
+    ui.text(oc_hdr, Label::new("CLI", f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
+    let set_opencode_status_badge = pill(ui, oc_hdr, Tone::Amber, "Probing…", &p);
     let set_opencode_bin_info = ui.text(
         oc_box,
         Label::new("Binary: probing…", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
@@ -177,7 +160,6 @@ pub(super) fn build_api_section(
 
     let mut set_api_provider_rows = Vec::with_capacity(API_PROVIDERS.len());
     for &prov in API_PROVIDERS {
-        let (ink, _, _) = provider_colors(prov, &p);
         let row = ui.row(
             body,
             Style::new()
@@ -196,10 +178,6 @@ pub(super) fn build_api_section(
                 .w(Len::Px(176.0))
                 .gap(7.0)
                 .cross(Align::Center),
-        );
-        ui.column(
-            name_wrap,
-            Style::new().size(6.0, 6.0).radius(3.0).fill(ink),
         );
         ui.custom(
             name_wrap,
@@ -231,14 +209,7 @@ pub(super) fn build_api_section(
                 .main(Align::End)
                 .cross(Align::Center),
         );
-        let status_pill = ui.text(
-            status_wrap,
-            Label::new("MISSING", f.tab_bold, TEXT_HEADER, p.muted),
-            Style::new()
-                .pad(7.0, 2.0, 7.0, 2.0)
-                .radius(RADII.badge)
-                .fill(p.idle_bg),
-        );
+        let status_pill = pill(ui, status_wrap, Tone::Idle, "Missing", &p);
         set_api_provider_rows.push((prov, model_id, env_file_id, status_pill));
     }
 
@@ -271,13 +242,6 @@ pub(super) fn build_knowledge_and_integrations_section(
             .fill(p.surface)
             .border(1.0, p.line),
     );
-    ui.column(
-        card,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(2.0))
-            .fill(p.accent),
-    );
     let body = ui.column(
         card,
         Style::new()
@@ -306,23 +270,8 @@ pub(super) fn build_knowledge_and_integrations_section(
             .gap(7.0)
             .cross(Align::Center),
     );
-    ui.column(
-        lore_hdr,
-        Style::new().size(7.0, 7.0).radius(3.5).fill(p.accent),
-    );
-    ui.text(
-        lore_hdr,
-        Label::new("LORE MEMORY", f.sans_semi, TEXT_HEADER, p.ember_bright),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let set_lore_status_badge = ui.text(
-        lore_hdr,
-        Label::new("LORE: --", f.sans_semi, TEXT_HEADER, p.muted),
-        Style::new()
-            .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(RADII.badge)
-            .fill(p.idle_bg),
-    );
+    ui.text(lore_hdr, Label::new("Lore memory", f.sans_semi, TEXT_UI, p.ink), Style::new().w(Len::Fill(1.0)));
+    let set_lore_status_badge = pill(ui, lore_hdr, Tone::Idle, "Unknown", &p);
     let set_lore_detail_info = ui.text(
         lore_box,
         Label::new("MCP links & skills: probing…", f.tab, TEXT_SECONDARY, p.muted)
@@ -359,23 +308,8 @@ pub(super) fn build_knowledge_and_integrations_section(
             .gap(7.0)
             .cross(Align::Center),
     );
-    ui.column(
-        hooks_hdr,
-        Style::new().size(7.0, 7.0).radius(3.5).fill(p.google_api),
-    );
-    ui.text(
-        hooks_hdr,
-        Label::new("AGENT INBOX HOOKS", f.sans_semi, TEXT_HEADER, p.google_api),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let set_hooks_status_badge = ui.text(
-        hooks_hdr,
-        Label::new("NOT SET", f.sans_semi, TEXT_HEADER, p.muted),
-        Style::new()
-            .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(RADII.badge)
-            .fill(p.idle_bg),
-    );
+    ui.text(hooks_hdr, Label::new("Agent inbox hooks", f.sans_semi, TEXT_UI, p.ink), Style::new().w(Len::Fill(1.0)));
+    let set_hooks_status_badge = pill(ui, hooks_hdr, Tone::Idle, "Not set", &p);
     let set_hooks_detail_info = ui.text(
         hooks_box,
         Label::new(

@@ -9,9 +9,9 @@
 //! - Clear corner-radius hierarchy (`RADII`) from `14px` floating composer down to `6px` chips.
 
 use hearth_core::{Provider, SessionStatus};
-use hyperpane::canvas::Color;
+use hyperpane::canvas::{Canvas, Color, Rect};
 use hyperpane::text::{register_font, Font};
-use hyperpane::widgets::{Align, Button, Icon, Label};
+use hyperpane::widgets::{Align, Button, Icon, Id, Label, Len, Style, Ui};
 use hyperpane::Theme;
 use std::sync::OnceLock;
 
@@ -400,14 +400,92 @@ pub fn provider_colors(provider: Provider, p: &Palette) -> (Color, Color, Color)
     }
 }
 
-/// Returns `(ink, pill_bg)` for a session status badge.
-pub fn status_colors(status: &SessionStatus, p: &Palette) -> (Color, Color) {
-    match status {
-        SessionStatus::Answering => (p.green, p.green_bg),
-        SessionStatus::ToolUse(_) => (p.amber, p.amber_bg),
-        SessionStatus::Waiting => (p.ember_bright, p.ember_soft),
-        SessionStatus::Idle => (p.muted, p.idle_bg),
-        SessionStatus::Error(_) => (p.red, p.red_bg),
+// ── Pills, chips and gauges ──────────────────────────────────────────────────────────────────────────────────
+
+/// Status pills: 20 px tall, `RADII.badge`, `TEXT_SECONDARY` Medium, sentence case ("Connected", "Running command").
+pub const PILL_H: f32 = 20.0;
+/// The titlebar's quiet chips (running, Anvil and lock, mail, plans).
+pub const CHIP_H: f32 = 24.0;
+
+/// What a pill says about its subject: each tone is a `*_BG` fill with its own ink. Provider hue is never a tone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Green,
+    Amber,
+    Red,
+    Ember,
+    Idle,
+    Neutral,
+}
+
+impl Tone {
+    /// `(ink, fill)`.
+    pub fn colors(self, p: &Palette) -> (Color, Color) {
+        match self {
+            Tone::Green => (p.green, p.green_bg),
+            Tone::Amber => (p.amber, p.amber_bg),
+            Tone::Red => (p.red, p.red_bg),
+            Tone::Ember => (p.ember_bright, p.ember_soft),
+            Tone::Idle => (p.muted, p.idle_bg),
+            Tone::Neutral => (p.body, p.surface_alt),
+        }
+    }
+
+    /// The tone of a session status.
+    pub fn of_status(status: &SessionStatus) -> Tone {
+        match status {
+            SessionStatus::Answering => Tone::Green,
+            SessionStatus::ToolUse(_) => Tone::Amber,
+            SessionStatus::Waiting => Tone::Ember,
+            SessionStatus::Idle => Tone::Idle,
+            SessionStatus::Error(_) => Tone::Red,
+        }
+    }
+}
+
+/// Adds a status pill to `parent` (see [`PILL_H`]). Text is sentence case; only section headers are uppercase.
+pub fn pill(ui: &mut Ui, parent: Id, tone: Tone, text: &str, p: &Palette) -> Id {
+    let (ink, fill) = tone.colors(p);
+    ui.text(
+        parent,
+        Label::new(text, fonts().sans_med, TEXT_SECONDARY, ink),
+        Style::new().h(Len::Px(PILL_H)).pad(7.0, 0.0, 7.0, 0.0).radius(RADII.badge).fill(fill),
+    )
+}
+
+/// Restyles a pill built by [`pill`] in place.
+pub fn set_pill(ui: &mut Ui, id: Id, tone: Tone, text: &str, p: &Palette) {
+    let (ink, fill) = tone.colors(p);
+    ui.set_text(id, text);
+    ui.set_color(id, ink);
+    ui.set_fill(id, Some(fill));
+}
+
+/// A quota gauge's colour: `green` above 40% left, `amber` above 15%, `red` below; `muted` for an estimate.
+pub fn quota_tone_color(fraction: f64, is_estimate: bool, p: &Palette) -> Color {
+    if is_estimate {
+        p.muted
+    } else if fraction > 0.40 {
+        p.green
+    } else if fraction > 0.15 {
+        p.amber
+    } else {
+        p.red
+    }
+}
+
+/// A gauge filling `r`: a `surface_alt` track and a bar of `fraction` of its width, both with the height's half as
+/// radius (2 px at a 4 px gauge). A non-empty fraction is at least one radius wide, so 1% still shows.
+pub fn draw_gauge(c: &mut dyn Canvas, r: Rect, fraction: f32, bar: Color, track: Color) {
+    if r.is_empty() {
+        return;
+    }
+    let radius = r.h * 0.5;
+    c.fill_round_rect(r, radius, track);
+    let f = fraction.clamp(0.0, 1.0);
+    if f > 0.0 {
+        let w = (r.w * f).max(r.h).min(r.w);
+        c.fill_round_rect(Rect::new(r.x, r.y, w, r.h), radius, bar);
     }
 }
 

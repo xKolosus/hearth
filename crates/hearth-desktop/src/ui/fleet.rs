@@ -78,21 +78,20 @@ impl RelayUiState {
                 })
                 .count()
         };
-        let g_hdr = if g_hidden_subs > 0 {
-            format!("{g_active} active / {} (+{g_hidden_subs} sub)", google_sessions.len())
-        } else {
-            format!("{g_active} active / {} total", google_sessions.len())
+        // "38 · 1 running", "+2 sub" when subagents are hidden.
+        let lane_count = |total: usize, active: usize, hidden: usize| {
+            let mut t = total.to_string();
+            if active > 0 {
+                t.push_str(&format!(" · {active} running"));
+            }
+            if hidden > 0 {
+                t.push_str(&format!(" · +{hidden} sub"));
+            }
+            t
         };
-        let a_hdr = if a_hidden_subs > 0 {
-            format!("{a_active} active / {} (+{a_hidden_subs} sub)", anthropic_sessions.len())
-        } else {
-            format!("{a_active} active / {} total", anthropic_sessions.len())
-        };
-        let o_hdr = if o_hidden_subs > 0 {
-            format!("{o_active} active / {} (+{o_hidden_subs} sub)", other_sessions.len())
-        } else {
-            format!("{o_active} active / {} total", other_sessions.len())
-        };
+        let g_hdr = lane_count(google_sessions.len(), g_active, g_hidden_subs);
+        let a_hdr = lane_count(anthropic_sessions.len(), a_active, a_hidden_subs);
+        let o_hdr = lane_count(other_sessions.len(), o_active, o_hidden_subs);
         ui.set_text(ids.col_google_count, &g_hdr);
         ui.set_text(ids.col_anthropic_count, &a_hdr);
         ui.set_text(ids.col_other_count, &o_hdr);
@@ -122,8 +121,7 @@ impl RelayUiState {
             }
             for s in sessions.iter().take(MAX_SESSION_CARDS_PER_COL) {
                 let selected = self.selected_session_id.as_deref() == Some(s.id.as_str());
-                let (prov_accent, _, _) = provider_colors(s.provider, p);
-                let (st_ink, st_bg) = status_colors(&s.status, p);
+                let st_tone = Tone::of_status(&s.status);
 
                 let row_fill = if selected {
                     p.selection
@@ -133,16 +131,8 @@ impl RelayUiState {
                     Color::TRANSPARENT
                 };
 
-                let stripe_color = if selected {
-                    prov_accent
-                } else if s.status.is_active() {
-                    match s.status {
-                        SessionStatus::Answering | SessionStatus::ToolUse(_) => p.green,
-                        _ => prov_accent,
-                    }
-                } else {
-                    Color::TRANSPARENT
-                };
+                // A 2 px status stripe on running cards only; provider hue stays in the mark.
+                let stripe_color = if s.status.is_active() { st_tone.colors(p).0 } else { Color::TRANSPARENT };
 
                 // Calm full-width borderless hairline row (2 lines idle, 3 lines when active/selected)
                 // Explicit pixel heights skip Hyperpane's `measure()` during scrolling -> O(1) layout!
@@ -193,17 +183,6 @@ impl RelayUiState {
                     }),
                     Style::new().size(14.0, 14.0),
                 );
-                if !prov.is_subscription() {
-                    let (_, prov_soft, _) = provider_colors(prov, p);
-                    ui.text(
-                        r1,
-                        Label::new(prov.short_tag(), f.tab_bold, TEXT_HEADER, prov_accent),
-                        Style::new()
-                            .pad(5.0, 1.5, 5.0, 1.5)
-                            .radius(RADII.badge)
-                            .fill(prov_soft),
-                    );
-                }
                 let title = s.display_title();
                 ui.text(
                     r1,
@@ -211,35 +190,14 @@ impl RelayUiState {
                     Style::new().w(Len::Fill(1.0)),
                 );
                 if s.pinned {
-                    ui.text(
-                        r1,
-                        Label::new("PIN", f.tab_bold, TEXT_HEADER, p.accent),
-                        Style::new()
-                            .pad(5.0, 2.0, 5.0, 2.0)
-                            .radius(RADII.control)
-                            .fill(p.ember_soft),
-                    );
+                    pill(ui, r1, Tone::Neutral, "Pinned", p);
                 }
                 match s.lifecycle(now) {
                     SessionLifecycle::Archived => {
-                        ui.text(
-                            r1,
-                            Label::new("ARCHIVED", f.tab_med, TEXT_HEADER, p.muted),
-                            Style::new()
-                                .pad(5.0, 2.0, 5.0, 2.0)
-                                .radius(RADII.control)
-                                .fill(p.idle_bg),
-                        );
+                        pill(ui, r1, Tone::Idle, "Archived", p);
                     }
                     SessionLifecycle::Stale => {
-                        ui.text(
-                            r1,
-                            Label::new("STALE", f.tab_med, TEXT_HEADER, p.amber),
-                            Style::new()
-                                .pad(5.0, 2.0, 5.0, 2.0)
-                                .radius(RADII.control)
-                                .fill(p.amber_bg),
-                        );
+                        pill(ui, r1, Tone::Amber, "Stale", p);
                     }
                     _ => {}
                 }
@@ -247,14 +205,7 @@ impl RelayUiState {
                 if !matches!(s.status, SessionStatus::Idle) {
                     let st_label = s.status.human_label();
                     if !st_label.is_empty() {
-                        ui.text(
-                            r1,
-                            Label::new(&st_label, f.sans_med, TEXT_SECONDARY, st_ink),
-                            Style::new()
-                                .pad(7.0, 2.0, 7.0, 2.0)
-                                .radius(RADII.badge)
-                                .fill(st_bg),
-                        );
+                        pill(ui, r1, st_tone, &st_label, p);
                     }
                 }
 

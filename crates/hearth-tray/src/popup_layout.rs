@@ -125,12 +125,12 @@ pub const fn quota_bar_rgb(pct: u8) -> u32 {
     }
 }
 
-/// Extracts a percentage (`0..=100`) from a quota note line such as `"CLAUDE quota: 5h 40% (2h) · Wk 70%"`.
+/// Extracts a percentage (`0..=100`) from a quota note line such as `"CLAUDE quota: 5h 40% left (2h) · Wk 70% left"`.
 ///
 /// Mirrors Desktop's `summarize_provider_quota` semantics: when both a `5h` and `Wk` bucket are present
-/// (case-insensitive, allowing leading `~` estimates), returns the weekly percentage if it is critically
-/// exhausted (`<= 1%`), otherwise returns the primary `5h` percentage. When only one percentage exists
-/// on the line, returns it directly (clamped to `0..=100`).
+/// (case-insensitive, allowing leading `~` estimates), returns the tightest of the two, so a window below its
+/// route floor is never hidden behind a roomier one. When only one percentage exists on the line, returns it
+/// directly (clamped to `0..=100`).
 pub fn parse_quota_percent(text: &str) -> Option<u8> {
     if !text.contains('%') {
         return None;
@@ -153,7 +153,7 @@ pub fn parse_quota_percent(text: &str) -> Option<u8> {
             }
         }
         return match (five_h, weekly) {
-            (Some(h5), Some(wk)) => Some(if wk <= 1 { wk } else { h5 }),
+            (Some(h5), Some(wk)) => Some(h5.min(wk)),
             (Some(h5), None) => Some(h5),
             (None, Some(wk)) => Some(wk),
             (None, None) => first_percent(text),
@@ -730,10 +730,11 @@ mod tests {
     fn parse_quota_percent_handles_single_and_multi_buckets() {
         assert_eq!(parse_quota_percent("AGY quota: Wk 25%"), Some(25));
         assert_eq!(parse_quota_percent("CLAUDE quota: 5h 40% (2h) · Wk 70%"), Some(40));
-        // Desktop parity: 5h is primary unless weekly is critically exhausted (<= 1%).
-        assert_eq!(parse_quota_percent("CLAUDE quota: 5h 85% (2h) · Wk 12%"), Some(85));
-        assert_eq!(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 29%"), Some(95));
-        assert_eq!(quota_bar_rgb(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 29%").unwrap()), palette::QUOTA_GREEN);
+        assert_eq!(parse_quota_percent("CLAUDE quota: 5h 40% left (2h) · Wk 70% left"), Some(40));
+        // Desktop parity: the tightest window, so a weekly window below the floor is never hidden.
+        assert_eq!(parse_quota_percent("CLAUDE quota: 5h 85% (2h) · Wk 12%"), Some(12));
+        assert_eq!(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 29%"), Some(29));
+        assert_eq!(quota_bar_rgb(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 29%").unwrap()), palette::QUOTA_AMBER);
         assert_eq!(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 0%"), Some(0));
         assert_eq!(quota_bar_rgb(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 0%").unwrap()), palette::QUOTA_RED);
         assert_eq!(parse_quota_percent("AGY quota: 5h 95% (now) · Wk 1%"), Some(1));

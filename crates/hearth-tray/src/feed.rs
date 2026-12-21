@@ -8,7 +8,7 @@ pub struct Observation {
     pub sessions: Vec<SessionView>,
     pub anvil: AnvilLine,
     pub unread_mail: u32,
-    /// One line per provider with quota buckets in the stored snapshot ("CLAUDE quota: 5h 40% (2h) · Wk 70%").
+    /// One line per provider with quota buckets in the stored snapshot ("CLAUDE quota: 5h 40% left (2h) · Wk 70% left").
     pub quota: Vec<String>,
 }
 

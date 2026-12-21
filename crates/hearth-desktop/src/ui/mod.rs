@@ -35,6 +35,7 @@ mod subagents;
 mod team_icons;
 mod team_inspector;
 mod team_tree;
+mod titlebar;
 #[cfg(test)]
 mod tests_context_menus;
 #[cfg(test)]
@@ -45,6 +46,8 @@ mod tests_interactions;
 mod tests_render;
 #[cfg(test)]
 mod tests_team;
+#[cfg(test)]
+mod tests_titlebar;
 #[cfg(test)]
 mod tests_type_scale;
 
@@ -70,6 +73,7 @@ pub use context_menus_actions::{
 };
 #[allow(unused_imports)]
 pub use gallery::{canonical_gallery_stem, deduplicate_gallery};
+pub use titlebar::{TitlebarOutcome, TitlebarPopKind};
 pub use ids::{
     AuxSection, ChartData, Ids, LightboxData, ProviderFilter, ProviderUsageRow, QueuedMessage,
     RelayUiState, SessionHistoryState, SidebarGrouping, ViewMode,
@@ -79,7 +83,7 @@ pub use sidebar::is_other_repo;
 
 use ids::{AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
 use charts::{
-    draw_colored_bar_chart, draw_mini_quota_bar, draw_provider_breakdown, draw_quota_gauges,
+    draw_colored_bar_chart, draw_provider_breakdown, draw_quota_gauges,
     draw_token_stacked_bar, selected_session_signature, snapshot_signature,
 };
 use focus_feed::{calm_status_colors, get_list_scroll, is_list_near_bottom, set_list_scroll};
@@ -99,7 +103,7 @@ use crate::logos::{
 };
 use crate::pickers::{PickItem, Pickers};
 use crate::theme::{
-    btn, caption_btn, fonts, ghost_btn, provider_colors, status_colors, theme_for, Palette, DARK, RADII, TEXT_PROSE, TEXT_TITLE, TEXT_UI, TEXT_SECONDARY, TEXT_HEADER, CONTROL_H, CONTROL_H_SM, LINE_PROSE, LINE_UI, leading, para_height, unzoom,
+    btn, caption_btn, fonts, ghost_btn, pill, provider_colors, set_pill, theme_for, Palette, Tone, DARK, RADII, TEXT_PROSE, TEXT_TITLE, TEXT_UI, TEXT_SECONDARY, TEXT_HEADER, CONTROL_H, CONTROL_H_SM, LINE_PROSE, LINE_UI, leading, para_height, unzoom,
 };
 use chrono::{DateTime, Utc};
 use hearth_core::{
@@ -237,7 +241,7 @@ fn build_with_config_inner(
     let lightbox: Rc<RefCell<LightboxData>> = Rc::new(RefCell::new(LightboxData::default()));
 
 
-    let shell = build_shell::build_shell(&mut ui, root, p, f, &chart_data);
+    let shell = build_shell::build_shell(&mut ui, root, p, f);
     let focus = build_focus::build_focus(
         &mut ui,
         shell.main_stage,
@@ -263,8 +267,6 @@ fn build_with_config_inner(
     let mut ids = Ids {
         bar: TitleBar { height: 36.0, min: shell.min, max: shell.max, close: shell.close },
         status_banner: lb.status_banner,
-        btn_refresh: shell.btn_refresh,
-        btn_quota_refresh: shell.btn_quota_refresh,
         topbar_breadcrumb: shell.topbar_breadcrumb,
         nav_focus: shell.nav_focus,
         nav_fleet: shell.nav_fleet,
@@ -279,15 +281,7 @@ fn build_with_config_inner(
         nav_ind_charts: shell.nav_ind_charts,
         nav_ind_settings: shell.nav_ind_settings,
         btn_toggle_sidebar: shell.btn_toggle_sidebar,
-        pill_google: shell.pill_google,
-        kpi_google_text: shell.kpi_google_text,
-        kpi_google_quota_bar: shell.kpi_google_quota_bar,
-        pill_anthropic: shell.pill_anthropic,
-        kpi_anthropic_text: shell.kpi_anthropic_text,
-        kpi_anthropic_quota_bar: shell.kpi_anthropic_quota_bar,
-        pill_coord: shell.pill_coord,
-        pill_coord_dot: shell.pill_coord_dot,
-        kpi_coord_text: shell.kpi_coord_text,
+        titlebar: shell.titlebar,
         btn_toggle_aux: shell.btn_toggle_aux,
         search_input: shell.search_input,
         btn_search_clear: shell.btn_search_clear,
@@ -315,11 +309,6 @@ fn build_with_config_inner(
         aside_agy_pip: shell.aside_agy_pip,
         aside_claude_pip: shell.aside_claude_pip,
         btn_aside_settings: shell.btn_aside_settings,
-        triage_strip: shell.triage_strip,
-        triage_divider: shell.triage_divider,
-        triage_dot: shell.triage_dot,
-        triage_text: shell.triage_text,
-        btn_jump_active: shell.btn_jump_active,
         workspace_body: shell.workspace_body,
         lightbox_view: lb.lightbox_view,
         lightbox_title: lb.lightbox_title,

@@ -111,7 +111,6 @@ impl RelayUiState {
             ui.set_color(ids.insp_target_label, p.ink);
 
             let target = sel.provider.other();
-            let (handoff_ink, handoff_soft, _) = provider_colors(target, &p);
             let handoff_name = match target {
                 Provider::Google => "Gemini",
                 Provider::Anthropic => "Claude",
@@ -122,9 +121,10 @@ impl RelayUiState {
                 Provider::GoogleApi => "AI Studio",
             };
             ui.set_text(ids.btn_handoff, &format!("Hand off → {handoff_name}"));
-            ui.set_color(ids.btn_handoff, handoff_ink);
-            ui.set_fill(ids.btn_handoff, Some(handoff_soft));
-            ui.set_border(ids.btn_handoff, None);
+            // A neutral button: the provider's hue stays in marks.
+            ui.set_color(ids.btn_handoff, p.body);
+            ui.set_fill(ids.btn_handoff, Some(p.surface_alt));
+            ui.set_border(ids.btn_handoff, Some((1.0, p.line)));
 
             // Compact clickable breadcrumb back to parent session when viewing a subagent
             if let Some(pid) = sel.parent_session_id.as_deref().filter(|p| *p != sel.id) {

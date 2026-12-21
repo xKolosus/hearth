@@ -1,0 +1,322 @@
+//! The titlebar's chips and popovers: the plans popover holds its content at every zoom, and the running chip
+//! replaces the old triage strip.
+
+use super::tests_fixtures::*;
+use super::titlebar::{build_plans_popover, plan_views, PlanView, PopAction, WindowRow, PLANS_POP_W};
+use super::*;
+use crate::theme::{set_zoom, zoom};
+use crate::zoom::ZoomPass;
+use chrono::Duration;
+use hearth_core::ProviderQuotaSummary;
+use hyperpane::widgets::UiEvent;
+
+/// Six plans, two windows each, with names far longer than any provider's.
+fn six_plans() -> Vec<PlanView> {
+    let names = [
+        "Antigravity · a.very.long.work.account.name@example-company.com",
+        "Claude Max 20x · personal-account-with-a-long-name",
+        "OpenCode Go · team subscription with an unusually long title",
+        "OpenRouter · pay-as-you-go credits for the research group",
+        "Mistral · La Plateforme production workspace key",
+        "Groq · developer tier, shared with the evaluation bench",
+    ];
+    let provs = [
+        Provider::Google,
+        Provider::Anthropic,
+        Provider::OpenCode,
+        Provider::OpenRouter,
+        Provider::Mistral,
+        Provider::Groq,
+    ];
+    provs
+        .iter()
+        .zip(names)
+        .enumerate()
+        .map(|(i, (&provider, name))| {
+            let f = 0.05 + 0.17 * i as f64;
+            PlanView {
+                provider,
+                name: name.to_string(),
+                vendor: Some("A vendor whose name also runs long".to_string()),
+                summary: ProviderQuotaSummary {
+                    label: format!("5h {}% left", (f * 100.0).round()),
+                    is_blocked: false,
+                    is_estimate: i == 1,
+                    remaining_fraction: Some(f),
+                    window: Some("5h".into()),
+                },
+                floor: 15,
+                windows: vec![
+                    WindowRow {
+                        label: "Gemini Pro and Flash · five-hour rolling window".into(),
+                        fraction: f,
+                        estimate: i == 1,
+                        reset: "in 4h 59m".into(),
+                    },
+                    WindowRow {
+                        label: "Week".into(),
+                        fraction: 1.0 - f,
+                        estimate: false,
+                        reset: "in 6d 23h 59m".into(),
+                    },
+                ],
+            }
+        })
+        .collect()
+}
+
+fn descendants(ui: &Ui, id: Id, out: &mut Vec<Id>) {
+    for &c in &ui.nodes[id].children {
+        if ui.nodes[c].visible {
+            out.push(c);
+            descendants(ui, c, out);
+        }
+    }
+}
+
+fn inside(inner: Rect, outer: Rect, horizontal_only: bool) -> bool {
+    const SLACK: f32 = 0.75;
+    let h = inner.x >= outer.x - SLACK && inner.right() <= outer.right() + SLACK;
+    let v = inner.y >= outer.y - SLACK && inner.bottom() <= outer.bottom() + SLACK;
+    h && (horizontal_only || v)
+}
+
+/// Lays out the plans popover in a `w` × `h` window (100% units) at zoom `z`, under a titlebar chip at the
+/// window's right edge, as `toggle_titlebar_popover` places it. Returns the ui, the overlay and its body.
+fn lay_out_plans(z: f32, w: f32, h: f32, plans: &[PlanView]) -> (Ui, Id, Id) {
+    set_zoom(z);
+    hyperpane::text::set_text_scale(z);
+    let mut ui = Ui::new(theme_for(&DARK));
+    ui.size = (w * z, h * z);
+    let mut pass = ZoomPass::default();
+    // The plans chip's right edge sits 180 px (100% units) left of the window's, its bottom on the 36 px bar's.
+    let (chip_right, chip_bottom) = ((w - 180.0) * z, 30.0 * z);
+    let top = chip_bottom + 4.0 * z;
+    let left = (chip_right - PLANS_POP_W * z).max(4.0 * z);
+    let max_h = (ui.size.1 - top) / z - 8.0;
+    let (overlay, _) = build_plans_popover(&mut ui, (left, top), max_h, plans, &DARK);
+    ui.open(overlay);
+    pass.sync(&mut ui);
+    ui.layout();
+    let body = ui.nodes[overlay].children.iter().copied().find(|&c| ui.name(c) == Some("Plans")).expect("body");
+    (ui, overlay, body)
+}
+
+fn reset_zoom() {
+    set_zoom(1.0);
+    hyperpane::text::set_text_scale(1.0);
+}
+
+#[test]
+fn the_plans_popover_holds_six_long_plans_at_every_zoom() {
+    let plans = six_plans();
+    for z in [0.8, 1.0, 1.5] {
+        // The minimum width at that zoom (fit_zoom keeps 1020 × 640 in 100% units), tall enough to show all.
+        let (ui, overlay, _) = lay_out_plans(z, 1020.0, 900.0, &plans);
+        let pop = ui.nodes[overlay].rect;
+        let win = Rect::new(0.0, 0.0, ui.size.0, ui.size.1);
+        assert!(inside(pop, win, false), "{z}: popover {pop:?} leaves the window {win:?}");
+        assert!((pop.w - PLANS_POP_W * zoom()).abs() < 1.0, "{z}: popover is {} wide", pop.w);
+        let mut all = Vec::new();
+        descendants(&ui, overlay, &mut all);
+        assert!(all.len() > 6 * 12, "{z}: the six plans were built ({} nodes)", all.len());
+        for id in all {
+            let r = ui.nodes[id].rect;
+            assert!(
+                inside(r, pop, false),
+                "{z}: {:?} ({:?}) at {r:?} reaches outside the popover {pop:?}",
+                ui.name(id),
+                ui.nodes[id].text(),
+            );
+        }
+    }
+    reset_zoom();
+}
+
+#[test]
+fn a_short_window_scrolls_the_plans_inside_the_popover() {
+    let plans = six_plans();
+    for z in [0.8, 1.0, 1.5] {
+        let (ui, overlay, body) = lay_out_plans(z, 1020.0, 640.0, &plans);
+        let pop = ui.nodes[overlay].rect;
+        let win = Rect::new(0.0, 0.0, ui.size.0, ui.size.1);
+        assert!(inside(pop, win, false), "{z}: popover {pop:?} leaves the window {win:?}");
+        let list = ui.nodes[body].rect;
+        assert!(inside(list, pop, false), "{z}: the plans list {list:?} leaves the popover {pop:?}");
+        let mut all = Vec::new();
+        descendants(&ui, overlay, &mut all);
+        for id in all {
+            let r = ui.nodes[id].rect;
+            // Rows scrolled out of the list are clipped by it: they only have to stay inside sideways.
+            assert!(
+                inside(r, pop, true),
+                "{z}: {:?} ({:?}) at {r:?} reaches outside the popover {pop:?}",
+                ui.name(id),
+                ui.nodes[id].text(),
+            );
+        }
+    }
+    reset_zoom();
+}
+
+/// Quota readings for six providers, as agy and the API probes report them.
+fn six_provider_quota() -> Vec<QuotaBucket> {
+    let now = Utc::now();
+    let mut out = Vec::new();
+    for (i, prov) in [
+        Provider::Google,
+        Provider::Anthropic,
+        Provider::OpenCode,
+        Provider::OpenRouter,
+        Provider::Mistral,
+        Provider::Groq,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (w, frac) in [("5h", 0.9 - 0.15 * i as f64), ("weekly", 0.95 - 0.1 * i as f64)] {
+            out.push(QuotaBucket {
+                provider: prov,
+                group: String::new(),
+                id: format!("{}-{w}", prov.short_tag()),
+                name: format!("{w} limit"),
+                window: w.into(),
+                remaining_fraction: frac,
+                reset_time: Some(now + Duration::minutes(90 + 60 * i as i64)),
+                description: None,
+            });
+        }
+    }
+    out
+}
+
+#[test]
+fn the_plans_chip_shows_the_three_tightest_and_opens_the_plans() {
+    let mut snap = multi_repo_snapshot();
+    snap.quota = six_provider_quota();
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1020.0, 640.0);
+    ui.layout();
+
+    // The tightest window of each plan, tightest plan first: Groq's 5h at 15%.
+    let texts: Vec<String> = ids.titlebar.slots.iter().map(|s| ui.nodes[s.text].text().to_string()).collect();
+    assert_eq!(texts, ["15%", "30%", "45%"]);
+    assert!(ui.nodes[ids.titlebar.plans_more].visible);
+    assert_eq!(ui.nodes[ids.titlebar.plans_more].text(), "+3");
+    assert!(!ui.nodes[ids.titlebar.plans_empty].visible);
+
+    let plans = plan_views(&state.snapshot.quota, &state.config.routes, Utc::now());
+    assert_eq!(plans.len(), 6);
+    assert_eq!(plans[0].provider, Provider::Groq);
+    assert_eq!(plans[0].windows[0].label, "5h");
+    assert_eq!(plans[0].windows[1].label, "Week");
+    assert_eq!(plans[0].state().0, "Reported");
+
+    let chip = ids.titlebar.plans_chip;
+    assert_eq!(state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(chip)), TitlebarOutcome::Consumed);
+    assert_eq!(ids.titlebar.open_kind(), Some(TitlebarPopKind::Plans));
+    let overlay = ids.titlebar.open_overlay().unwrap();
+    assert!(ui.is_open(overlay));
+    ui.layout();
+    let pop = ui.nodes[overlay].rect;
+    assert!(inside(pop, Rect::new(0.0, 0.0, 1020.0, 640.0), false), "{pop:?}");
+
+    // Refresh keeps it open and asks the app for a probe; Usage closes it and opens the view.
+    let actions = ids.titlebar.open_actions();
+    let refresh = actions.iter().find(|(_, a)| *a == PopAction::RefreshQuota).unwrap().0;
+    assert_eq!(state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(refresh)), TitlebarOutcome::RefreshQuota);
+    assert_eq!(ids.titlebar.open_kind(), Some(TitlebarPopKind::Plans));
+    let usage = actions.iter().find(|(_, a)| *a == PopAction::OpenUsage).unwrap().0;
+    state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(usage));
+    assert_eq!(ids.titlebar.open_kind(), None);
+    assert!(!ui.is_open(overlay));
+    assert_eq!(state.view, ViewMode::Charts);
+
+    // The chip again opens it, and a second click (or Escape's Closed) closes it.
+    state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(chip));
+    let overlay = ids.titlebar.open_overlay().unwrap();
+    state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Closed(overlay));
+    assert_eq!(ids.titlebar.open_kind(), None);
+}
+
+#[test]
+fn a_plan_below_its_route_floor_reads_red_and_says_so() {
+    let mut buckets = six_provider_quota();
+    for b in &mut buckets {
+        if b.provider == Provider::Google && b.window == "weekly" {
+            b.remaining_fraction = 0.04;
+        }
+    }
+    let plans = plan_views(&buckets, &hearth_core::route::RouteConfig::default(), Utc::now());
+    let agy = plans.iter().find(|p| p.provider == Provider::Google).unwrap();
+    assert_eq!(agy.summary.short_label(), "4%");
+    assert_eq!(agy.state().0, "Below floor");
+    assert_eq!(plans[0].provider, Provider::Google, "the tightest plan leads");
+}
+
+#[test]
+fn with_no_quota_the_plans_chip_says_quota_and_the_popover_says_why() {
+    let mut snap = multi_repo_snapshot();
+    snap.quota.clear();
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1020.0, 640.0);
+    ui.layout();
+    assert!(ids.titlebar.slots.iter().all(|s| !ui.nodes[s.row].visible));
+    assert!(ui.nodes[ids.titlebar.plans_empty].visible);
+    assert!(!ui.nodes[ids.titlebar.plans_more].visible);
+    let chip = ids.titlebar.plans_chip;
+    state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(chip));
+    let overlay = ids.titlebar.open_overlay().unwrap();
+    ui.layout();
+    let mut all = Vec::new();
+    descendants(&ui, overlay, &mut all);
+    assert!(all.iter().any(|&id| ui.nodes[id].text() == "No quota reading yet."));
+}
+
+#[test]
+fn the_running_chip_counts_live_sessions_and_opens_them() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    ui.size = (1420.0, 860.0);
+    ui.layout();
+    let chip = ids.titlebar.running_chip;
+    assert!(ui.nodes[chip].visible);
+    assert_eq!(ui.nodes[ids.titlebar.running_text].text(), "2 running");
+
+    state.set_repo_filter(&mut ui, &mut ids, Some("lore".into()));
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(chip));
+    assert_eq!(ids.titlebar.open_kind(), Some(TitlebarPopKind::Running));
+    let rows = ids.titlebar.open_actions();
+    assert_eq!(rows.len(), 2);
+    let row = rows
+        .iter()
+        .find(|(_, a)| *a == PopAction::OpenSession("claude-parrots-0003".into()))
+        .expect("the live Claude session is listed")
+        .0;
+    state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(row));
+    assert_eq!(ids.titlebar.open_kind(), None);
+    assert_eq!(state.selected_session_id.as_deref(), Some("claude-parrots-0003"));
+    assert_eq!(state.view, ViewMode::Focus);
+    assert!(state.selected_repo.is_none(), "opening a session leaves the repo filter");
+
+    // Nothing running: the chip goes away.
+    let mut calm = multi_repo_snapshot();
+    for s in &mut calm.all_sessions {
+        s.status = SessionStatus::Idle;
+    }
+    state.apply_snapshot(&mut ui, &mut ids, calm);
+    assert!(!ui.nodes[chip].visible);
+}
+
+#[test]
+fn a_view_switch_closes_the_open_popover() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    ui.size = (1420.0, 860.0);
+    ui.layout();
+    let chip = ids.titlebar.running_chip;
+    state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(chip));
+    let overlay = ids.titlebar.open_overlay().unwrap();
+    state.switch_view(&mut ui, &mut ids, ViewMode::Claims);
+    assert!(!ui.is_open(overlay));
+    assert_eq!(ids.titlebar.open_kind(), None);
+}

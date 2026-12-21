@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::{SessionStatus, TokenUsage};
-use chrono::Utc;
+use chrono::{DateTime, Duration, Utc};
 use tempfile::TempDir;
 
 #[test]
@@ -440,4 +440,24 @@ fn discards_expired_five_hour_snapshot_only_with_captured_at_and_newer_activity(
     let fallback = compute_claude_usage_buckets(&[newer_session], now, tmp.path());
     assert_eq!(fallback.len(), 2);
     assert_eq!(fallback[0].name, "Claude 5h Est.");
+}
+
+#[test]
+fn a_reported_plan_reading_is_shown_until_each_windows_reset_and_never_as_an_estimate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = Utc::now();
+    let report = |used: f64, at: DateTime<Utc>| {
+        let r = PlanReport::new(used, 88.0, at + Duration::hours(2), at + Duration::days(3), "hub", at).unwrap();
+        write_plan_reading(tmp.path(), &r, at).unwrap();
+    };
+    report(22.0, now);
+    let shown = compute_claude_usage_buckets(&[], now, tmp.path());
+    let left: Vec<(String, i64)> =
+        shown.iter().map(|b| (b.window.clone(), (b.remaining_fraction * 100.0).round() as i64)).collect();
+    assert_eq!(left, vec![("5h".to_string(), 78), ("weekly".to_string(), 12)]);
+    assert_eq!(shown[1].description.as_deref(), Some("88% used, reported by hub"));
+    assert!(shown.iter().all(|b| !crate::quota_policy::is_estimated_bucket(b)));
+    // Three hours later the 5-hour window has reset: its old figure is gone, the weekly one stays.
+    let later = compute_claude_usage_buckets(&[], now + Duration::hours(3), tmp.path());
+    assert_eq!(later.iter().map(|b| b.window.as_str()).collect::<Vec<_>>(), vec!["weekly"]);
 }

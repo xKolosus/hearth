@@ -218,7 +218,6 @@ pub(super) fn build_settings_view(
             .fill(p.surface)
             .border(1.0, p.line),
     );
-    ui.column(card_g, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.google));
     let card_g_body = ui.column(
         card_g,
         Style::new()
@@ -237,27 +236,11 @@ pub(super) fn build_settings_view(
         }),
         Style::new().size(18.0, 18.0),
     );
-    ui.text(
-        card_g_hdr,
-        Label::new("GOOGLE · ANTIGRAVITY", f.sans_semi, TEXT_HEADER, p.google),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let set_g_mcp_badge = ui.text(
-        card_g_hdr,
-        Label::new("MCP: --", f.tab_med, TEXT_HEADER, p.muted),
-        Style::new()
-            .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(RADII.control)
-            .fill(p.idle_bg),
-    );
-    let set_g_status_badge = ui.text(
-        card_g_hdr,
-        Label::new("PROBING…", f.sans_semi, TEXT_HEADER, p.amber),
-        Style::new()
-            .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(RADII.control)
-            .fill(p.amber_bg),
-    );
+    // Provider hue lives only in the mark: the title is ink, the vendor muted.
+    ui.text(card_g_hdr, Label::new("Antigravity", f.sans_semi, TEXT_UI, p.ink), Style::new());
+    ui.text(card_g_hdr, Label::new("Google", f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
+    let set_g_mcp_badge = pill(ui, card_g_hdr, Tone::Idle, "MCP unknown", &p);
+    let set_g_status_badge = pill(ui, card_g_hdr, Tone::Amber, "Probing…", &p);
     let card_g_diag = ui.column(
         card_g_body,
         Style::new()
@@ -278,7 +261,7 @@ pub(super) fn build_settings_view(
         Label::new("Brain dir: -", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
-    let set_g_enabled = make_set_toggle(ui, card_g_body, "Enable Google (Antigravity)", p.google);
+    let set_g_enabled = make_set_toggle(ui, card_g_body, "Enable Google (Antigravity)", p.accent);
     let set_g_binary = make_set_field(ui, card_g_body, "CLI Binary", "agy.exe", Len::Fill(1.0));
     let g_model_row = ui.row(
         card_g_body,
@@ -298,7 +281,7 @@ pub(super) fn build_settings_view(
         ui,
         card_g_body,
         "Auto-approve headless runs (--dangerously-skip-permissions)",
-        p.amber,
+        p.accent,
     );
     let g_actions = ui.row(
         card_g_body,
@@ -306,23 +289,23 @@ pub(super) fn build_settings_view(
     );
     let btn_set_g_test = ui.button(
         g_actions,
-        btn("Test & Refresh Quota", f.sans_med, TEXT_UI, p.google, p.google_hover),
+        btn("Test & Refresh Quota", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
             .radius(RADII.control)
-            .fill(p.google_soft)
-            .border(1.0, p.google.alpha(105)),
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
     );
     let btn_set_g_mcp = ui.button(
         g_actions,
-        btn("Connect hearth-mcp", f.sans_med, TEXT_UI, p.ember_bright, p.surface_hover),
+        btn("Connect hearth-mcp", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
             .radius(RADII.control)
-            .fill(p.ember_soft)
-            .border(1.0, p.accent.alpha(120)),
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
     );
     let btn_set_g_login = ui.button(
         g_actions,
@@ -344,7 +327,6 @@ pub(super) fn build_settings_view(
             .fill(p.surface)
             .border(1.0, p.line),
     );
-    ui.column(card_a, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.anthropic));
     let card_a_body = ui.column(
         card_a,
         Style::new()
@@ -363,19 +345,9 @@ pub(super) fn build_settings_view(
         }),
         Style::new().size(18.0, 18.0),
     );
-    ui.text(
-        card_a_hdr,
-        Label::new("ANTHROPIC · CLAUDE", f.sans_semi, TEXT_HEADER, p.anthropic),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let set_a_status_badge = ui.text(
-        card_a_hdr,
-        Label::new("PROBING…", f.sans_semi, TEXT_HEADER, p.amber),
-        Style::new()
-            .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(RADII.control)
-            .fill(p.amber_bg),
-    );
+    ui.text(card_a_hdr, Label::new("Claude", f.sans_semi, TEXT_UI, p.ink), Style::new());
+    ui.text(card_a_hdr, Label::new("Anthropic", f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
+    let set_a_status_badge = pill(ui, card_a_hdr, Tone::Amber, "Probing…", &p);
     let card_a_diag = ui.column(
         card_a_body,
         Style::new()
@@ -396,7 +368,7 @@ pub(super) fn build_settings_view(
         Label::new("Projects dir: -", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
-    let set_a_enabled = make_set_toggle(ui, card_a_body, "Enable Anthropic (Claude)", p.anthropic);
+    let set_a_enabled = make_set_toggle(ui, card_a_body, "Enable Anthropic (Claude)", p.accent);
     let set_a_binary = make_set_field(ui, card_a_body, "CLI Binary", "claude.exe", Len::Fill(1.0));
     let a_model_row = ui.row(
         card_a_body,
@@ -416,7 +388,7 @@ pub(super) fn build_settings_view(
         ui,
         card_a_body,
         "Auto-approve headless runs (--dangerously-skip-permissions)",
-        p.amber,
+        p.accent,
     );
     let a_actions = ui.row(
         card_a_body,
@@ -424,13 +396,13 @@ pub(super) fn build_settings_view(
     );
     let btn_set_a_verify = ui.button(
         a_actions,
-        btn("Verify CLI", f.sans_med, TEXT_UI, p.anthropic, p.anthropic_hover),
+        btn("Verify CLI", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
-            .pad(11.0, 0.0, 11.0, 0.0)
+            .pad(10.0, 0.0, 10.0, 0.0)
             .radius(RADII.control)
-            .fill(p.anthropic_soft)
-            .border(1.0, p.anthropic.alpha(105)),
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
     );
     let btn_set_a_login = ui.button(
         a_actions,
@@ -459,7 +431,6 @@ pub(super) fn build_settings_view(
             .fill(p.surface)
             .border(1.0, p.line),
     );
-    ui.column(card_ws, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.accent));
     let card_ws_body = ui.column(
         card_ws,
         Style::new()
@@ -469,7 +440,7 @@ pub(super) fn build_settings_view(
     );
     ui.text(
         card_ws_body,
-        Label::new("WORKSPACE & LIVE POLLING", f.sans_semi, TEXT_HEADER, p.ember_bright),
+        Label::new("WORKSPACE & LIVE POLLING", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
     );
     let set_code_roots = make_set_field(
@@ -557,7 +528,6 @@ pub(super) fn build_settings_view(
             .fill(p.surface)
             .border(1.0, p.line),
     );
-    ui.column(card_sys, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.muted));
     let card_sys_body = ui.column(
         card_sys,
         Style::new()
@@ -567,7 +537,7 @@ pub(super) fn build_settings_view(
     );
     ui.text(
         card_sys_body,
-        Label::new("TERMINAL & SYSTEM GUARDRAILS", f.sans_semi, TEXT_HEADER, p.body),
+        Label::new("TERMINAL & SYSTEM GUARDRAILS", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
     );
     let sys_term_row = ui.row(
@@ -585,15 +555,7 @@ pub(super) fn build_settings_view(
         r"D:\tools\wezterm\wezterm-gui.exe",
         Len::Fill(1.0),
     );
-    let set_wezterm_badge = ui.text(
-        sys_term_row,
-        Label::new("NOT FOUND", f.sans_semi, TEXT_HEADER, p.amber),
-        Style::new()
-            .h(Len::Px(CONTROL_H))
-            .pad(10.0, 6.0, 10.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.amber_bg),
-    );
+    let set_wezterm_badge = pill(ui, sys_term_row, Tone::Amber, "Not found", &p);
     let state_dir_row = ui.row(
         card_sys_body,
         Style::new()
@@ -630,14 +592,13 @@ pub(super) fn build_settings_view(
             .fill(p.surface)
             .border(1.0, p.line),
     );
-    ui.column(card_machine, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)).fill(p.accent));
     let card_machine_body = ui.column(
         card_machine,
         Style::new().w(Len::Fill(1.0)).pad(16.0, 12.0, 16.0, 14.0).gap(6.0),
     );
     ui.text(
         card_machine_body,
-        Label::new("THIS MACHINE", f.sans_semi, TEXT_HEADER, p.body),
+        Label::new("THIS MACHINE", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
     );
     for line in hearth_core::machine::card_lines(config) {

@@ -173,9 +173,9 @@ impl ActiveRun {
     /// The sidebar's badge for a session with this run.
     pub fn badge(&self) -> &'static str {
         if self.is_stopping() {
-            "STOPPING"
+            "Stopping"
         } else {
-            "RUN"
+            "Running"
         }
     }
 }
@@ -464,7 +464,7 @@ mod tests {
         let (_k, tx) = start(&mut runs, Some("A"));
         assert_eq!(runs.for_session("A").unwrap().request_stop(), StopRequest::Sent);
         assert_eq!(runs.for_session("A").unwrap().request_stop(), StopRequest::AlreadyStopping);
-        assert_eq!(runs.for_session("A").unwrap().badge(), "STOPPING");
+        assert_eq!(runs.for_session("A").unwrap().badge(), "Stopping");
         tx.send(RunEvent::Finished { run: ledger_run("A"), outcome: RunOutcome::StoppedByUser }).unwrap();
         let drained = runs.drain();
         assert!(matches!(

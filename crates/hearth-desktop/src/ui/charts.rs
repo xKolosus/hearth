@@ -255,7 +255,10 @@ impl RelayUiState {
                 .map(DateTime::<Utc>::from)
         };
         let agy_mtime = file_mtime(&paths.quota_cache_path());
-        let claude_mtime = file_mtime(&paths.hearth_state_dir.join("claude-quota.json"));
+        let claude_mtime = [hearth_core::claude::STATUSLINE_READING_FILE, hearth_core::claude::PLAN_READING_FILE]
+            .into_iter()
+            .filter_map(|name| file_mtime(&paths.hearth_state_dir.join(name)))
+            .max();
         let claude_is_estimated = claude_mtime.is_none()
             || self.snapshot.quota.iter().any(|b| {
                 b.provider == Provider::Anthropic
@@ -339,52 +342,6 @@ pub fn format_quota_compact(buckets: &[QuotaBucket]) -> String {
         }
     }
     parts.join(" · ")
-}
-
-pub(super) fn draw_mini_quota_bar(
-    c: &mut dyn Canvas,
-    r: Rect,
-    buckets: &[QuotaBucket],
-    provider: Provider,
-    p: &Palette,
-) {
-    let z = crate::theme::zoom();
-    if r.is_empty() {
-        return;
-    }
-    let prov: Vec<QuotaBucket> = buckets.iter().filter(|b| b.provider == provider).cloned().collect();
-    let b5 = find_bucket(&prov, "5h").map(|b| b.remaining_fraction.clamp(0.0, 1.0) as f32);
-    let bw = find_bucket(&prov, "weekly").map(|b| b.remaining_fraction.clamp(0.0, 1.0) as f32);
-    match (b5, bw) {
-        (Some(f5), Some(fw)) => {
-            let seg_w = ((r.w - 4.0 * z) * 0.5).max(1.0);
-            for (i, frac) in [f5, fw].into_iter().enumerate() {
-                let x = r.x + i as f32 * (seg_w + 4.0 * z);
-                c.fill_rect(Rect::new(x, r.y, seg_w, r.h), p.bg);
-                let fill_w = (seg_w * frac).max(if frac > 0.0 { 2.0 * z } else { 0.0 });
-                if fill_w > 0.0 {
-                    c.fill_rect(Rect::new(x, r.y, fill_w, r.h), quota_status_color(frac, p));
-                }
-            }
-        }
-        (Some(f), None) | (None, Some(f)) => {
-            c.fill_rect(r, p.bg);
-            let fill_w = (r.w * f).max(if f > 0.0 { 2.0 * z } else { 0.0 });
-            if fill_w > 0.0 {
-                c.fill_rect(Rect::new(r.x, r.y, fill_w, r.h), quota_status_color(f, p));
-            }
-        }
-        (None, None) => {
-            c.fill_rect(r, p.bg);
-            if let Some(first) = prov.first() {
-                let f = first.remaining_fraction.clamp(0.0, 1.0) as f32;
-                let fill_w = (r.w * f).max(if f > 0.0 { 2.0 * z } else { 0.0 });
-                if fill_w > 0.0 {
-                    c.fill_rect(Rect::new(r.x, r.y, fill_w, r.h), quota_status_color(f, p));
-                }
-            }
-        }
-    }
 }
 
 /// Crisp rectangular stacked token breakdown bar (`in` blue, `out` emerald, `think` violet, `cache` amber).
@@ -638,7 +595,7 @@ fn draw_quota_column(
         (false, false, Some(_)) => (prov_ink, prov_soft),
         (false, false, None) => (p.muted, p.idle_bg),
     };
-    let pill_run = text::shape(f.tab_bold, TEXT_HEADER, if prov_buckets.is_empty() { "--" } else { &summary.label });
+    let pill_run = text::shape(f.tab_bold, TEXT_HEADER, if prov_buckets.is_empty() { "--" } else { summary.label.trim_end_matches(" left") });
     let (pill_w, pill_x) = (pill_run.width + 12.0 * z, col.right() - (pill_run.width + 12.0 * z));
     if pill_x > col.x + 21.0 * z + title_run.width + 8.0 * z {
         c.fill_round_rect(Rect::new(pill_x, col.y + 2.0 * z, pill_w, 17.0 * z), 8.5 * z, pill_bg);

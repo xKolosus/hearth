@@ -117,7 +117,8 @@ pub use model_catalog::{
 pub use openai_compat::preset_for;
 pub use paths::HearthPaths;
 pub use quota_policy::{
-    format_quota_summary, is_estimated_bucket, summarize_provider_quota, ProviderQuotaSummary,
+    format_quota_summary, is_estimated_bucket, provider_floor_percent, summarize_provider_quota, tightest_window,
+    window_name, ProviderQuotaSummary,
 };
 pub use repo::{discover_repos, resolve_repo_name, KnownRepo};
 pub use run_control::{RunControl, RunOutcome};

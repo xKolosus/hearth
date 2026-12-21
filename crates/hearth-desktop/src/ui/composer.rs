@@ -22,13 +22,12 @@ impl RelayUiState {
                 .find(|pr| !pr.is_subscription() && self.config.provider(*pr).enabled)
                 .unwrap_or(Provider::OpenCode)
         };
-        let (ink, _, _) = provider_colors(btn_prov, p);
         let arrow = if self.provider_picker_open { "▴" } else { "▾" };
         ui.set_text(
             ids.btn_new_api_provider,
             &format!("+ {} {arrow}", btn_prov.short_tag()),
         );
-        ui.set_color(ids.btn_new_api_provider, ink);
+        ui.set_color(ids.btn_new_api_provider, p.body);
         if self.selected_session().is_none() {
             self.insp_provider_state.set(Some(self.draft_provider));
             let (target_repo, _) = self.active_repo_for_new_session();
@@ -65,7 +64,6 @@ impl RelayUiState {
         };
         for &prov in providers {
             let active = self.draft_provider == prov;
-            let (ink, soft, _) = provider_colors(prov, p);
             let pill = ui.row(
                 ids.provider_picker_bar,
                 Style::new()
@@ -74,11 +72,9 @@ impl RelayUiState {
                     .gap(5.0)
                     .cross(Align::Center)
                     .radius(RADII.control)
-                    .fill(if active { soft } else { p.bg })
-                    .border(
-                        1.0,
-                        if active { ink.alpha(180) } else { p.line },
-                    )
+                    // The picked provider is the neutral selection; its hue stays in the mark.
+                    .fill(if active { p.selection } else { p.bg })
+                    .border(1.0, if active { p.hairline_strong } else { p.line })
                     .clickable(),
             );
             ui.set_name(pill, &format!("Select {} provider", prov.label()));
@@ -95,7 +91,7 @@ impl RelayUiState {
                     prov.short_tag(),
                     if active { f.sans_semi } else { f.sans_med },
                     TEXT_SECONDARY,
-                    if active { ink } else { p.body },
+                    if active { p.ink } else { p.body },
                 ),
                 Style::new(),
             );

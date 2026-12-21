@@ -317,6 +317,18 @@ impl HearthApp {
             self.sync_thumb_timer(ctx);
             return;
         }
+        // The titlebar's chips and their popovers.
+        match self.state.handle_titlebar_event(ui, &mut self.ids, &ev) {
+            crate::ui::TitlebarOutcome::Ignored => {}
+            crate::ui::TitlebarOutcome::Consumed => {
+                self.sync_thumb_timer(ctx);
+                return;
+            }
+            crate::ui::TitlebarOutcome::RefreshQuota => {
+                self.spawn_quota_refresh(ui);
+                return;
+            }
+        }
         match ev {
             UiEvent::Action(ACTION_REFRESH) => {
                 self.state.toast = None;
@@ -410,27 +422,15 @@ impl HearthApp {
                     self.sync_thumb_timer(ctx);
                     return;
                 }
-                if id == self.ids.btn_refresh {
-                    self.state.toast = None;
-                    self.spawn_snapshot_refresh();
-                    self.state.refresh_banner(ui, &self.ids);
-                } else if id == self.ids.btn_quota_refresh {
-                    self.spawn_quota_refresh(ui);
-                } else if id == self.ids.nav_focus {
+                if id == self.ids.nav_focus {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
                 } else if id == self.ids.nav_fleet {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Fleet);
                 } else if id == self.ids.nav_gallery || id == self.ids.btn_aux_view_gallery {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Gallery);
-                } else if id == self.ids.nav_claims
-                    || id == self.ids.pill_coord
-                    || id == self.ids.btn_aux_open_claims
-                {
+                } else if id == self.ids.nav_claims || id == self.ids.btn_aux_open_claims {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Claims);
-                } else if id == self.ids.nav_charts
-                    || id == self.ids.pill_google
-                    || id == self.ids.pill_anthropic
-                {
+                } else if id == self.ids.nav_charts {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Charts);
                 } else if id == self.ids.nav_settings
                     || id == self.ids.btn_aside_settings
@@ -529,8 +529,6 @@ impl HearthApp {
                 } else if id == self.ids.btn_group_inbox {
                     self.state
                         .set_sidebar_grouping(ui, &mut self.ids, SidebarGrouping::Inbox);
-                } else if id == self.ids.btn_jump_active {
-                    self.state.jump_to_most_urgent(ui, &mut self.ids);
                 } else if id == self.ids.btn_toggle_other_repos {
                     self.state.toggle_show_other_repos(ui, &mut self.ids);
                 } else if id == self.ids.filter_both {

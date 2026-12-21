@@ -166,20 +166,14 @@ pub(super) fn build_aux_pane(
     // Section 3: Session (telemetry)
     let tel_head = section_head(ui, aux_pane, &p, &f, AuxSection::Session, aux_open);
     let aux_card_tel = tel_head.card;
-    let aux_lifecycle_badge = ui.text(
-        tel_head.header,
-        Label::new("STALE", f.sans_semi, TEXT_HEADER, p.amber),
-        Style::new()
-            .pad(6.0, 2.0, 6.0, 2.0)
-            .radius(RADII.badge)
-            .fill(p.amber_bg),
-    );
+    let aux_lifecycle_badge = pill(ui, tel_head.header, Tone::Amber, "Stale", &p);
     ui.set_visible(aux_lifecycle_badge, false);
     let aux_status_badge = ui.text(
         tel_head.header,
         Label::new("", f.sans_med, TEXT_SECONDARY, p.body),
         Style::new()
-            .pad(7.0, 2.0, 7.0, 2.0)
+            .h(Len::Px(crate::theme::PILL_H))
+            .pad(7.0, 0.0, 7.0, 0.0)
             .radius(RADII.badge)
             .fill(p.surface_alt),
     );

@@ -149,8 +149,6 @@ pub struct SessionHistoryState {
 pub struct Ids {
     pub bar: TitleBar,
     pub status_banner: Id,
-    pub btn_refresh: Id,
-    pub btn_quota_refresh: Id,
 
     // Unified 36px Top Bar (Brand + Context Breadcrumb + Quiet Telemetry + Caption Controls)
     pub topbar_breadcrumb: Id,
@@ -167,15 +165,8 @@ pub struct Ids {
     pub nav_ind_charts: Id,
     pub nav_ind_settings: Id,
     pub btn_toggle_sidebar: Id,
-    pub pill_google: Id,
-    pub kpi_google_text: Id,
-    pub kpi_google_quota_bar: Id,
-    pub pill_anthropic: Id,
-    pub kpi_anthropic_text: Id,
-    pub kpi_anthropic_quota_bar: Id,
-    pub pill_coord: Id,
-    pub pill_coord_dot: Id,
-    pub kpi_coord_text: Id,
+    /// The quiet chips (running, Anvil and lock, mail, plans) and their popovers.
+    pub titlebar: super::titlebar::TitlebarIds,
     pub btn_toggle_aux: Id,
 
     // Left Forged Aside Rail (264px)
@@ -207,12 +198,6 @@ pub struct Ids {
     pub aside_claude_pip: Id,
     pub btn_aside_settings: Id,
 
-    // Shared Needs-Attention Triage Strip (Focus + Fleet)
-    pub triage_strip: Id,
-    pub triage_divider: Id,
-    pub triage_dot: Id,
-    pub triage_text: Id,
-    pub btn_jump_active: Id,
 
     // Main view roots & full-detail image lightbox
     pub workspace_body: Id,

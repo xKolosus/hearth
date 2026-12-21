@@ -144,36 +144,24 @@ impl RelayUiState {
         // Google diagnostics + pinned aside pip
         if !self.diagnostics_loaded {
             ui.set_fill(ids.aside_agy_pip, Some(p.amber));
-            ui.set_text(ids.set_g_status_badge, "PROBING…");
-            ui.set_color(ids.set_g_status_badge, p.amber);
-            ui.set_fill(ids.set_g_status_badge, Some(p.amber_bg));
+            set_pill(ui, ids.set_g_status_badge, Tone::Amber, "Probing…", p);
         } else if d.google.binary_found {
             ui.set_fill(ids.aside_agy_pip, Some(p.green));
-            ui.set_text(ids.set_g_status_badge, "CONNECTED");
-            ui.set_color(ids.set_g_status_badge, p.green);
-            ui.set_fill(ids.set_g_status_badge, Some(p.green_bg));
+            set_pill(ui, ids.set_g_status_badge, Tone::Green, "Connected", p);
         } else {
             ui.set_fill(ids.aside_agy_pip, Some(p.red));
-            ui.set_text(ids.set_g_status_badge, "NOT FOUND");
-            ui.set_color(ids.set_g_status_badge, p.red);
-            ui.set_fill(ids.set_g_status_badge, Some(p.red_bg));
+            set_pill(ui, ids.set_g_status_badge, Tone::Red, "Not found", p);
         }
 
         match d.google.mcp_registered {
             Some(true) => {
-                ui.set_text(ids.set_g_mcp_badge, "MCP: LINKED");
-                ui.set_color(ids.set_g_mcp_badge, p.green);
-                ui.set_fill(ids.set_g_mcp_badge, Some(p.green_bg));
+                set_pill(ui, ids.set_g_mcp_badge, Tone::Green, "MCP linked", p);
             }
             Some(false) => {
-                ui.set_text(ids.set_g_mcp_badge, "MCP: NOT LINKED");
-                ui.set_color(ids.set_g_mcp_badge, p.amber);
-                ui.set_fill(ids.set_g_mcp_badge, Some(p.amber_bg));
+                set_pill(ui, ids.set_g_mcp_badge, Tone::Amber, "MCP not linked", p);
             }
             None => {
-                ui.set_text(ids.set_g_mcp_badge, "MCP: --");
-                ui.set_color(ids.set_g_mcp_badge, p.muted);
-                ui.set_fill(ids.set_g_mcp_badge, Some(p.idle_bg));
+                set_pill(ui, ids.set_g_mcp_badge, Tone::Idle, "MCP unknown", p);
             }
         }
 
@@ -204,19 +192,13 @@ impl RelayUiState {
         // Anthropic diagnostics + pinned aside pip
         if !self.diagnostics_loaded {
             ui.set_fill(ids.aside_claude_pip, Some(p.amber));
-            ui.set_text(ids.set_a_status_badge, "PROBING…");
-            ui.set_color(ids.set_a_status_badge, p.amber);
-            ui.set_fill(ids.set_a_status_badge, Some(p.amber_bg));
+            set_pill(ui, ids.set_a_status_badge, Tone::Amber, "Probing…", p);
         } else if d.anthropic.binary_found {
             ui.set_fill(ids.aside_claude_pip, Some(p.green));
-            ui.set_text(ids.set_a_status_badge, "CONNECTED");
-            ui.set_color(ids.set_a_status_badge, p.green);
-            ui.set_fill(ids.set_a_status_badge, Some(p.green_bg));
+            set_pill(ui, ids.set_a_status_badge, Tone::Green, "Connected", p);
         } else {
             ui.set_fill(ids.aside_claude_pip, Some(p.red));
-            ui.set_text(ids.set_a_status_badge, "NOT FOUND");
-            ui.set_color(ids.set_a_status_badge, p.red);
-            ui.set_fill(ids.set_a_status_badge, Some(p.red_bg));
+            set_pill(ui, ids.set_a_status_badge, Tone::Red, "Not found", p);
         }
 
         let a_bin_txt = if !self.diagnostics_loaded {
@@ -250,13 +232,9 @@ impl RelayUiState {
 
         // Terminal & state dir diagnostics
         if d.wezterm_found {
-            ui.set_text(ids.set_wezterm_badge, "FOUND");
-            ui.set_color(ids.set_wezterm_badge, p.green);
-            ui.set_fill(ids.set_wezterm_badge, Some(p.green_bg));
+            set_pill(ui, ids.set_wezterm_badge, Tone::Green, "Found", p);
         } else {
-            ui.set_text(ids.set_wezterm_badge, "NOT FOUND");
-            ui.set_color(ids.set_wezterm_badge, p.amber);
-            ui.set_fill(ids.set_wezterm_badge, Some(p.amber_bg));
+            set_pill(ui, ids.set_wezterm_badge, Tone::Amber, "Not found", p);
         }
 
         let state_dir_str = d
@@ -290,23 +268,17 @@ impl RelayUiState {
         ui.set_text(
             ids.set_keys_dir_info,
             &format!(
-                "Resolved keys folder: {effective_dir}  ·  filenames & KEY FOUND / MISSING only"
+                "Resolved keys folder: {effective_dir}  ·  filenames and found or missing only"
             ),
         );
 
         // OpenCode CLI health badge
         if !self.diagnostics_loaded {
-            ui.set_text(ids.set_opencode_status_badge, "PROBING…");
-            ui.set_color(ids.set_opencode_status_badge, p.amber);
-            ui.set_fill(ids.set_opencode_status_badge, Some(p.amber_bg));
+            set_pill(ui, ids.set_opencode_status_badge, Tone::Amber, "Probing…", p);
         } else if d.opencode.binary_found {
-            ui.set_text(ids.set_opencode_status_badge, "FOUND");
-            ui.set_color(ids.set_opencode_status_badge, p.green);
-            ui.set_fill(ids.set_opencode_status_badge, Some(p.green_bg));
+            set_pill(ui, ids.set_opencode_status_badge, Tone::Green, "Found", p);
         } else {
-            ui.set_text(ids.set_opencode_status_badge, "NOT FOUND");
-            ui.set_color(ids.set_opencode_status_badge, p.muted);
-            ui.set_fill(ids.set_opencode_status_badge, Some(p.idle_bg));
+            set_pill(ui, ids.set_opencode_status_badge, Tone::Idle, "Not found", p);
         }
         let oc_bin_txt = if !self.diagnostics_loaded {
             format!("Binary: probing {}…", self.config.opencode.binary_path)
@@ -325,16 +297,14 @@ impl RelayUiState {
 
         // Lore memory status badge (truthful live reachability + MCP config)
         let lore = &d.lore_status;
-        let lore_badge = lore.summary_badge();
-        ui.set_text(ids.set_lore_status_badge, &lore_badge);
+        let lore_badge = sentence_case(&lore.summary_badge());
         let lore_linked = lore.claude_mcp_linked || lore.agy_mcp_linked;
-        let (lore_ink, lore_bg) = match (lore.is_connected(), lore_linked) {
-            (true, true) => (p.green, p.green_bg),
-            (false, false) if lore.binary_path.is_none() => (p.muted, p.idle_bg),
-            _ => (p.amber, p.amber_bg),
+        let lore_tone = match (lore.is_connected(), lore_linked) {
+            (true, true) => Tone::Green,
+            (false, false) if lore.binary_path.is_none() => Tone::Idle,
+            _ => Tone::Amber,
         };
-        ui.set_color(ids.set_lore_status_badge, lore_ink);
-        ui.set_fill(ids.set_lore_status_badge, Some(lore_bg));
+        set_pill(ui, ids.set_lore_status_badge, lore_tone, &lore_badge, p);
         let mut lore_parts: Vec<String> = Vec::new();
         if lore.claude_mcp_linked {
             lore_parts.push("Claude MCP".to_string());
@@ -360,7 +330,7 @@ impl RelayUiState {
 
         self.refresh_hooks_diagnostics(ui, ids);
 
-        // Compact provider rows: ONLY default model, .env filename, and KEY FOUND / MISSING pill!
+        // Compact provider rows: ONLY default model, .env filename, and a Key found / Missing pill!
         for &(prov, model_id, env_file_id, pill_id) in &ids.set_api_provider_rows {
             let model_str = self.config.provider(prov).default_model.as_str();
             ui.set_text(
@@ -370,19 +340,13 @@ impl RelayUiState {
             if let Some(ks) = d.key_statuses.iter().find(|k| k.provider == prov) {
                 ui.set_text(env_file_id, &ks.env_file);
                 if ks.found {
-                    ui.set_text(pill_id, "KEY FOUND");
-                    ui.set_color(pill_id, p.green);
-                    ui.set_fill(pill_id, Some(p.green_bg));
+                    set_pill(ui, pill_id, Tone::Green, "Key found", p);
                 } else {
-                    ui.set_text(pill_id, "MISSING");
-                    ui.set_color(pill_id, p.muted);
-                    ui.set_fill(pill_id, Some(p.idle_bg));
+                    set_pill(ui, pill_id, Tone::Idle, "Missing", p);
                 }
             } else {
                 ui.set_text(env_file_id, "—");
-                ui.set_text(pill_id, "MISSING");
-                ui.set_color(pill_id, p.muted);
-                ui.set_fill(pill_id, Some(p.idle_bg));
+                set_pill(ui, pill_id, Tone::Idle, "Missing", p);
             }
         }
     }
@@ -393,21 +357,12 @@ impl RelayUiState {
     pub fn refresh_hooks_diagnostics(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
         let (badge, detail, tone) = detect_agent_hooks();
-        ui.set_text(ids.set_hooks_status_badge, badge);
-        match tone {
-            HookTone::Active => {
-                ui.set_color(ids.set_hooks_status_badge, p.green);
-                ui.set_fill(ids.set_hooks_status_badge, Some(p.green_bg));
-            }
-            HookTone::Partial => {
-                ui.set_color(ids.set_hooks_status_badge, p.amber);
-                ui.set_fill(ids.set_hooks_status_badge, Some(p.amber_bg));
-            }
-            HookTone::Missing => {
-                ui.set_color(ids.set_hooks_status_badge, p.muted);
-                ui.set_fill(ids.set_hooks_status_badge, Some(p.idle_bg));
-            }
-        }
+        let tone = match tone {
+            HookTone::Active => Tone::Green,
+            HookTone::Partial => Tone::Amber,
+            HookTone::Missing => Tone::Idle,
+        };
+        set_pill(ui, ids.set_hooks_status_badge, tone, badge, p);
         ui.set_text(ids.set_hooks_detail_info, &detail);
     }
 }
@@ -442,7 +397,7 @@ fn detect_agent_hooks() -> (&'static str, String, HookTone) {
         .map(PathBuf::from)
     else {
         return (
-            "NOT SET",
+            "Not set",
             "AGY hooks.json: home dir unset · Claude settings.json: home dir unset".to_string(),
             HookTone::Missing,
         );
@@ -454,11 +409,18 @@ fn detect_agent_hooks() -> (&'static str, String, HookTone) {
     let (claude_linked, claude_label) = probe_hook_file(&claude_path);
 
     let (badge, tone) = match (agy_linked, claude_linked) {
-        (true, true) => ("HOOKS: ACTIVE", HookTone::Active),
-        (true, false) => ("AGY ONLY", HookTone::Partial),
-        (false, true) => ("CLAUDE ONLY", HookTone::Partial),
-        (false, false) => ("NOT SET", HookTone::Missing),
+        (true, true) => ("Hooks active", HookTone::Active),
+        (true, false) => ("Only agy", HookTone::Partial),
+        (false, true) => ("Only Claude", HookTone::Partial),
+        (false, false) => ("Not set", HookTone::Missing),
     };
     let detail = format!("AGY hooks.json: {agy_label} · Claude settings.json: {claude_label}");
     (badge, detail, tone)
+}
+
+/// "LORE: ONLINE (UNLINKED)" → "Lore online (unlinked)": pills are sentence case (see docs/design-system.md).
+fn sentence_case(s: &str) -> String {
+    let lower = s.replace(": ", " ").to_lowercase();
+    let mut c = lower.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }

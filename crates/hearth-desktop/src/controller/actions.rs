@@ -689,7 +689,7 @@ impl HearthApp {
         }
         self.state.refresh_banner(ui, &self.ids);
         self.state.refresh_kpis(ui, &self.ids);
-        self.state.refresh_triage_strip(ui, &self.ids);
+        self.state.refresh_running_chip(ui, &self.ids);
         match self.state.view {
             ViewMode::Claims => self.state.refresh_claims_view(ui, &mut self.ids),
             ViewMode::Focus => self.state.refresh_aux_pane(ui, &mut self.ids),

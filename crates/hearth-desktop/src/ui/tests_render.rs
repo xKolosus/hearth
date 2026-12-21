@@ -485,13 +485,13 @@ fn format_quota_summary_and_compact_variants() {
     };
 
     let s5 = format_quota_summary(std::slice::from_ref(&b5), now);
-    assert!(s5.starts_with("5h 72% ("), "got {s5}");
+    assert!(s5.starts_with("5h 72% left ("), "got {s5}");
 
     let sw = format_quota_summary(std::slice::from_ref(&bw), now);
-    assert_eq!(sw, "Wk 88%");
+    assert_eq!(sw, "Wk 88% left");
 
     let both = format_quota_summary(&[b5.clone(), bw.clone()], now);
-    assert!(both.contains("5h 72% (") && both.contains(" · Wk 88%"), "got {both}");
+    assert!(both.contains("5h 72% left (") && both.contains(" · Wk 88% left"), "got {both}");
 
     assert_eq!(format_quota_compact(&[b5, bw]), "5h 72% · Wk 88%");
 }
@@ -558,18 +558,18 @@ fn theme_provider_and_status_colors_all_variants() {
         }
     }
 
-    assert_eq!(status_colors(&SessionStatus::Answering, &p), (p.green, p.green_bg));
+    assert_eq!(calm_status_colors(&SessionStatus::Answering, &p), (p.green, p.green_bg));
     assert_eq!(
-        status_colors(&SessionStatus::ToolUse("Bash".into()), &p),
-        (p.amber, p.amber_bg)
+        calm_status_colors(&SessionStatus::ToolUse("Bash".into()), &p),
+        (p.body, p.surface_alt)
     );
     assert_eq!(
-        status_colors(&SessionStatus::Waiting, &p),
+        calm_status_colors(&SessionStatus::Waiting, &p),
         (p.ember_bright, p.ember_soft)
     );
-    assert_eq!(status_colors(&SessionStatus::Idle, &p), (p.muted, p.idle_bg));
+    assert_eq!(calm_status_colors(&SessionStatus::Idle, &p), (p.muted, p.idle_bg));
     assert_eq!(
-        status_colors(&SessionStatus::Error("boom".into()), &p),
+        calm_status_colors(&SessionStatus::Error("boom".into()), &p),
         (p.red, p.red_bg)
     );
 }
@@ -697,17 +697,17 @@ fn settings_view_builds_and_renders_offscreen() {
     assert!(ui.nodes[ids.sidebar_threads_section].visible);
 
     // Verify diagnostics badges and form roundtrip
-    assert_eq!(ui.nodes[ids.set_g_status_badge].text(), "CONNECTED");
-    assert_eq!(ui.nodes[ids.set_g_mcp_badge].text(), "MCP: LINKED");
-    assert_eq!(ui.nodes[ids.set_a_status_badge].text(), "CONNECTED");
-    assert_eq!(ui.nodes[ids.set_wezterm_badge].text(), "FOUND");
-    assert_eq!(ui.nodes[ids.set_opencode_status_badge].text(), "FOUND");
-    assert_eq!(ui.nodes[ids.set_lore_status_badge].text(), "LORE: LINKED");
+    assert_eq!(ui.nodes[ids.set_g_status_badge].text(), "Connected");
+    assert_eq!(ui.nodes[ids.set_g_mcp_badge].text(), "MCP linked");
+    assert_eq!(ui.nodes[ids.set_a_status_badge].text(), "Connected");
+    assert_eq!(ui.nodes[ids.set_wezterm_badge].text(), "Found");
+    assert_eq!(ui.nodes[ids.set_opencode_status_badge].text(), "Found");
+    assert_eq!(ui.nodes[ids.set_lore_status_badge].text(), "Lore linked");
     assert!(ui.nodes[ids.set_lore_detail_info].text().contains("Claude MCP"));
     assert!(ui.nodes[ids.set_lore_detail_info].text().contains("3 skill(s)"));
     let hooks_badge = ui.nodes[ids.set_hooks_status_badge].text();
     assert!(
-        matches!(hooks_badge, "HOOKS: ACTIVE" | "AGY ONLY" | "CLAUDE ONLY" | "NOT SET"),
+        matches!(hooks_badge, "Hooks active" | "Only agy" | "Only Claude" | "Not set"),
         "unexpected hooks badge: {hooks_badge}"
     );
     let hooks_detail = ui.nodes[ids.set_hooks_detail_info].text();
@@ -718,13 +718,13 @@ fn settings_view_builds_and_renders_offscreen() {
         .find(|(pr, _, _, _)| *pr == Provider::OpenRouter)
         .expect("OpenRouter row");
     assert_eq!(ui.nodes[or_row.2].text(), "openrouter.env");
-    assert_eq!(ui.nodes[or_row.3].text(), "KEY FOUND");
+    assert_eq!(ui.nodes[or_row.3].text(), "Key found");
     let groq_row = ids
         .set_api_provider_rows
         .iter()
         .find(|(pr, _, _, _)| *pr == Provider::Groq)
         .expect("Groq row");
-    assert_eq!(ui.nodes[groq_row.3].text(), "MISSING");
+    assert_eq!(ui.nodes[groq_row.3].text(), "Missing");
 
     let parsed = state.read_settings_form(&ui, &ids);
     assert_eq!(parsed.google.default_model, "gemini-4-neon-high");

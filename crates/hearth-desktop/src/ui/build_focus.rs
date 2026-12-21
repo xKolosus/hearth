@@ -139,21 +139,19 @@ pub(super) fn build_focus(
     );
     let btn_header_new_google = ui.button(
         hdr_row,
-        btn("+ Gemini", f.sans_med, TEXT_SECONDARY, p.google, p.google_hover),
+        ghost_btn("+ Gemini", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
             .pad(7.0, 0.0, 7.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.google_soft),
+            .radius(RADII.control),
     );
     let btn_header_new_anthropic = ui.button(
         hdr_row,
-        btn("+ Claude", f.sans_med, TEXT_SECONDARY, p.anthropic, p.anthropic_hover),
+        ghost_btn("+ Claude", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
             .pad(7.0, 0.0, 7.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.anthropic_soft),
+            .radius(RADII.control),
     );
 
     let hdr_meta_row = ui.row(
@@ -415,7 +413,7 @@ pub(super) fn build_focus(
     );
     let btn_new_google = ui.button(
         composer_quick_row,
-        ghost_btn("+ Gemini", f.sans_med, TEXT_SECONDARY, p.google, &p),
+        ghost_btn("+ Gemini", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(5.0, 0.0, 5.0, 0.0)
@@ -423,7 +421,7 @@ pub(super) fn build_focus(
     );
     let btn_new_anthropic = ui.button(
         composer_quick_row,
-        ghost_btn("+ Claude", f.sans_med, TEXT_SECONDARY, p.anthropic, &p),
+        ghost_btn("+ Claude", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(5.0, 0.0, 5.0, 0.0)
@@ -431,7 +429,7 @@ pub(super) fn build_focus(
     );
     let btn_new_api_provider = ui.button(
         composer_quick_row,
-        ghost_btn("+ OC ▾", f.sans_med, TEXT_HEADER, p.opencode, &p),
+        ghost_btn("+ OC ▾", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(5.0, 0.0, 5.0, 0.0)

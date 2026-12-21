@@ -298,5 +298,28 @@ pub(crate) fn render_screenshots(
         let dest = out_dir.join(file_name);
         write_png(&dest, pixmap.width(), pixmap.height(), pixmap.data())?;
     }
+
+    // The titlebar's plans popover, open over Focus: at 100% (1420 × 860) and at 150% (the same window in 100%
+    // units, 2130 × 1290 pixels), each laid out and placed as the live app does.
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    let mut pass = crate::zoom::ZoomPass::default();
+    for (z, file_name) in [(1.0_f32, "hearth-plans-100.png"), (1.5, "hearth-plans-150.png")] {
+        crate::theme::set_zoom(z);
+        crate::zoom::apply_text_scale(&mut ui, 1.0);
+        let (w, h) = ((1420.0 * z).round() as u32, (860.0 * z).round() as u32);
+        ui.size = (w as f32, h as f32);
+        pass.sync(&mut ui);
+        ui.layout();
+        state.refresh_inspector(&mut ui, &mut ids);
+        state.toggle_titlebar_popover(&mut ui, &mut ids, crate::ui::TitlebarPopKind::Plans);
+        pass.sync(&mut ui);
+        ui.layout();
+        let (_ms, pixmap) = hyperpane::skia::render_offscreen(&mut ui, w, h, 1.0);
+        write_png(&out_dir.join(file_name), pixmap.width(), pixmap.height(), pixmap.data())?;
+        state.close_titlebar_popover(&mut ui, &mut ids);
+    }
+    crate::theme::set_zoom(1.0);
+    crate::zoom::apply_text_scale(&mut ui, 1.0);
+    pass.sync(&mut ui);
     Ok(())
 }

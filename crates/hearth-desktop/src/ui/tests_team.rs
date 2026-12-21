@@ -446,3 +446,21 @@ fn the_board_times_a_turn_by_the_same_rule_as_the_inspector() {
     assert!(texts.iter().any(|t| t.starts_with(&want)), "the Board shows Hearth's 45 s run, as the Inspector does");
     assert!(!texts.iter().any(|t| t.starts_with(&format!("{} · ", hearth_core::format_duration(2.0)))));
 }
+
+#[test]
+fn every_team_gauge_says_what_is_left_as_the_titlebar_does() {
+    let bucket = |provider, window: &str, left: f64| hearth_core::QuotaBucket {
+        provider,
+        group: "g".into(),
+        id: format!("q-{window}"),
+        name: format!("{window} limit"),
+        window: window.into(),
+        remaining_fraction: left,
+        reset_time: None,
+        description: None,
+    };
+    for provider in [Provider::Anthropic, Provider::Google] {
+        let q = super::team_inspector::team_quota(&[bucket(provider, "5h", 0.62), bucket(provider, "weekly", 0.10)], provider).unwrap();
+        assert_eq!((q.label.as_str(), q.left), ("Wk 10%", 0.10), "the tightest window, left and not used");
+    }
+}

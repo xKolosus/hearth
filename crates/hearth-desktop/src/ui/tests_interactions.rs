@@ -187,10 +187,9 @@ fn selecting_session_updates_inspector_target_and_handoff_label() {
 }
 
 #[test]
-fn triage_strip_visibility_and_jump_to_active() {
+fn jump_to_most_urgent_opens_the_live_session_and_leaves_the_repo_filter() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
-    assert!(ui.nodes[ids.triage_strip].visible);
-    assert!(ui.nodes[ids.triage_text].text().contains("2 active"));
+    assert_eq!(ui.nodes[ids.titlebar.running_text].text(), "2 running");
 
     state.set_repo_filter(&mut ui, &mut ids, Some("lore".into()));
     let jumped = state.jump_to_most_urgent(&mut ui, &mut ids);
@@ -205,8 +204,7 @@ fn triage_strip_visibility_and_jump_to_active() {
     }
     calm.overlaps.clear();
     state.apply_snapshot(&mut ui, &mut ids, calm);
-    assert!(!ui.nodes[ids.triage_strip].visible);
-    assert!(!ui.nodes[ids.triage_divider].visible);
+    assert!(!ui.nodes[ids.titlebar.running_chip].visible);
 }
 
 #[test]
@@ -292,7 +290,7 @@ fn unified_sidebar_switches_between_by_repo_and_inbox_without_duplicates() {
 }
 
 #[test]
-fn focus_triage_hides_when_already_viewing_sole_active_session() {
+fn the_running_chip_keeps_counting_the_session_in_view() {
     let mut snap = multi_repo_snapshot();
     // Make only agy-parrots-0001 active
     for s in &mut snap.all_sessions {
@@ -302,14 +300,11 @@ fn focus_triage_hides_when_already_viewing_sole_active_session() {
     }
     let (mut ui, mut ids, mut state) = build(snap);
     assert_eq!(state.selected_session_id.as_deref(), Some("agy-parrots-0001"));
-    assert!(
-        !ui.nodes[ids.triage_strip].visible,
-        "triage strip should stay hidden when viewing the only active session in Focus"
-    );
-
-    // Switching to an idle session reveals triage strip so user can jump back
+    // Unlike the old triage strip, the chip is telemetry: it stays while its only session is in view.
+    assert!(ui.nodes[ids.titlebar.running_chip].visible);
+    assert_eq!(ui.nodes[ids.titlebar.running_text].text(), "1 running");
     state.select_session(&mut ui, &mut ids, "agy-lore-0002".into());
-    assert!(ui.nodes[ids.triage_strip].visible);
+    assert!(ui.nodes[ids.titlebar.running_chip].visible);
 }
 
 #[test]
@@ -563,7 +558,7 @@ fn archived_stale_pin_and_session_notes_lifecycle_works() {
     state.select_session(&mut ui, &mut ids, "agy-stale-0005".into());
     assert_eq!(ui.nodes[ids.aux_id_val].text(), "id: agy-stale-0005");
     assert!(ui.nodes[ids.aux_lifecycle_badge].visible);
-    assert_eq!(ui.nodes[ids.aux_lifecycle_badge].text(), "STALE");
+    assert_eq!(ui.nodes[ids.aux_lifecycle_badge].text(), "Stale");
 
     state.update_session_prefs_local(
         &mut ui,
@@ -574,7 +569,7 @@ fn archived_stale_pin_and_session_notes_lifecycle_works() {
         Some("Carry over warm palette notes".into()),
     );
     assert_eq!(state.snapshot.all_sessions[0].id, "agy-stale-0005");
-    assert_eq!(ui.nodes[ids.aux_lifecycle_badge].text(), "PINNED");
+    assert_eq!(ui.nodes[ids.aux_lifecycle_badge].text(), "Pinned");
     assert_eq!(ui.nodes[ids.btn_pin_session].text(), "Pinned");
 
     // Search finds session by its saved notes

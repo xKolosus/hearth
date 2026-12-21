@@ -40,21 +40,15 @@ impl RelayUiState {
             match (sel.pinned, sel.lifecycle(now)) {
                 (true, _) => {
                     ui.set_visible(ids.aux_lifecycle_badge, true);
-                    ui.set_text(ids.aux_lifecycle_badge, "PINNED");
-                    ui.set_color(ids.aux_lifecycle_badge, p.accent);
-                    ui.set_fill(ids.aux_lifecycle_badge, Some(p.ember_soft));
+                    set_pill(ui, ids.aux_lifecycle_badge, Tone::Ember, "Pinned", &p);
                 }
                 (false, SessionLifecycle::Archived) => {
                     ui.set_visible(ids.aux_lifecycle_badge, true);
-                    ui.set_text(ids.aux_lifecycle_badge, "ARCHIVED");
-                    ui.set_color(ids.aux_lifecycle_badge, p.muted);
-                    ui.set_fill(ids.aux_lifecycle_badge, Some(p.idle_bg));
+                    set_pill(ui, ids.aux_lifecycle_badge, Tone::Idle, "Archived", &p);
                 }
                 (false, SessionLifecycle::Stale) => {
                     ui.set_visible(ids.aux_lifecycle_badge, true);
-                    ui.set_text(ids.aux_lifecycle_badge, "STALE");
-                    ui.set_color(ids.aux_lifecycle_badge, p.amber);
-                    ui.set_fill(ids.aux_lifecycle_badge, Some(p.amber_bg));
+                    set_pill(ui, ids.aux_lifecycle_badge, Tone::Amber, "Stale", &p);
                 }
                 _ => {
                     ui.set_visible(ids.aux_lifecycle_badge, false);
@@ -392,7 +386,6 @@ impl RelayUiState {
             );
         } else {
             for c in repo_claims.iter().take(4) {
-                let (prov_ink, prov_bg, _) = provider_colors(c.provider, &p);
                 let crow = ui.row(
                     ids.aux_coord_body,
                     Style::new()
@@ -403,14 +396,14 @@ impl RelayUiState {
                         .radius(RADII.badge)
                         .fill(p.surface),
                 );
-                ui.text(
+                // The provider is its mark; its hue stays in the mark.
+                let prov = c.provider;
+                ui.custom(
                     crow,
-                    Label::new(c.provider.short(), f.sans_semi, TEXT_HEADER, prov_ink),
-                    Style::new()
-                        .pad(4.0, 1.5, 4.0, 1.5)
-                        .radius(RADII.badge)
-                        .fill(prov_bg),
+                    Rc::new(move |cv: &mut dyn Canvas, r: Rect| draw_provider_logo(cv, r, prov)),
+                    Style::new().size(13.0, 13.0),
                 );
+                ui.set_name(crow, c.provider.label());
                 ui.text(
                     crow,
                     Label::new(&c.area, f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
@@ -641,12 +634,7 @@ pub(super) fn aux_artifacts_summary(n_images: usize, n_files: usize) -> String {
     }
 }
 
-fn aux_badge_colors(badge: &str, p: &Palette) -> (Color, Color) {
-    match badge {
-        "MD" | "PLAN" => (p.google, p.google_soft),
-        "HTML" => (p.accent, p.ember_soft),
-        "JSON" | "DATA" => (p.amber, p.amber_bg),
-        "CODE" | "DIAGRAM" => (p.opencode, p.opencode_soft),
-        _ => (p.body, p.surface_alt),
-    }
+/// A file kind's tag: neutral, as provider and ember hues are kept for marks and the primary action.
+fn aux_badge_colors(_badge: &str, p: &Palette) -> (Color, Color) {
+    (p.body, p.surface_alt)
 }

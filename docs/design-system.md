@@ -72,7 +72,7 @@ Canonical desktop tokens live in `crates/hearth-desktop/src/theme.rs` (`Palette`
 
 ### Provider Tokens (All 7 Providers)
 
-Every provider is identified by **both its authentic W3C SVG logo and its Calm Charcoal color triplet** `(primary, soft, hover)` from `provider_colors()` in `theme.rs` — never by color alone.
+Every provider is identified by **its authentic W3C SVG mark**. Its hue lives **only in that mark** (and in the Usage charts' series, which are a legend): lane and card titles are `ink`, toggles are `accent`, buttons are neutral (`surface_alt`, `line` border, `body` ink), a picked provider filter is the neutral segmented-track selection, a selected row's stripe is `accent`, and quota gauges take the quota tone (below), not the provider's colour. The triplets below are kept for the marks, the charts and the tray.
 
 | Provider | Token Base | Primary | Soft Bg | Hover Bg | Authentic Logo Rule |
 |---|---|---|---|---|---|
@@ -86,7 +86,7 @@ Every provider is identified by **both its authentic W3C SVG logo and its Calm C
 
 ### Status Tokens
 
-Desaturated for calm legibility on charcoal (`status_colors()` in `theme.rs`):
+Desaturated for calm legibility on charcoal (`status_colors()` and `Tone` in `theme.rs`). Status colour stays wherever it says something: pills, dots, the running card's stripe, quota gauges.
 
 | State | Ink Token | Ink Hex | Surface Token | Surface Hex |
 |---|---|---|---|---|
@@ -96,6 +96,18 @@ Desaturated for calm legibility on charcoal (`status_colors()` in `theme.rs`):
 | **Idle** | `muted` | `#787E8F` | `idle_bg` | `#1F2128` |
 | **Error** | `red` | `#E56F72` | `red_bg` | `#2B191B` |
 | **Destructive Action** | `danger` / `danger_hover` | `#C42B1C` / `#D93B2B` | — | — |
+
+### Pills (`theme::pill`, `theme::set_pill`)
+
+A pill says one thing about its subject: **sentence case** ("Running command", "Connected", "MCP linked", "Key found", "Pinned", "Stale", "Free"), `PILL_H` (**20px**) tall, `7px` side padding, `RADII.badge`, Figtree Medium `TEXT_SECONDARY` (12px) in its `Tone`'s ink on its `*_bg` fill: `Green`, `Amber`, `Red`, `Ember` (waiting for input), `Idle` (`muted` on `idle_bg`) or `Neutral` (`body` on `surface_alt`). Provider hue is never a tone, and a provider is never a pill: its mark says it.
+
+### Quota tone (`theme::quota_tone_color`)
+
+A quota number and its gauge take one colour from what is left: **green** above 40%, **amber** above 15%, **red** at or below 15%, and **muted** for an estimate (a guess is never coloured as a reading). A plan below its route's floor (`RouteConfig.floors`, default 15%) is red. Gauges are `4px` tall, `surface_alt` track, round caps (`theme::draw_gauge`).
+
+### The tightest window
+
+A plan's one number is its **tightest window**: the reported window with the least left; an estimate only when the plan has no reported window (`quota_policy::tightest_window`). A window below its route's floor is never hidden behind a roomier one. Labels say what is **left**: "5h 27% left", "Wk 1% left", "~5h 82% left" (estimate).
 
 ---
 
@@ -108,7 +120,7 @@ All corner radii come from `RADII` in `crates/hearth-desktop/src/theme.rs`:
 | `composer` | `14px` | Floating composer dock and modal surfaces |
 | `card` | `10px` | User message bubbles, cards, and code blocks |
 | `control` | `7px` | Primary buttons, search inputs, segmented tracks, and sidebar rows |
-| `badge` | `6px` | Compact inline badges, file chips, status tags, and tray popup rows |
+| `badge` | `6px` | Pills, titlebar chips, file chips, popover rows, and tray popup rows |
 
 Additional layout discipline:
 - **Translucent Alpha Hairlines**: separate regions with `1px` `line` (`WHITE.alpha(16)`) or `hairline_strong` (`WHITE.alpha(28)`) rather than heavy opaque borders or drop shadows.
@@ -129,7 +141,7 @@ Hearth bundles two Figtree cuts in `crates/hearth-desktop/src/theme.rs`, falling
 | `TEXT_DISPLAY` | `18px` SemiBold | single line | A document's first-level heading in the artifact preview — the only text above 15px |
 | `TEXT_UI` | `13px` | `1.25–1.3` (`LINE_UI`) | Sidebar rows, buttons, pickers, tabs, menu items, row titles |
 | `TEXT_SECONDARY` | `12px` | `1.25–1.3` | Metadata, timestamps, Inspector values, badges, chart labels, code and diffs |
-| `TEXT_HEADER` | `11px` | single line | Section headers: **UPPERCASE**, SemiBold, `muted` or a semantic accent; the floor for everything else |
+| `TEXT_HEADER` | `11px` | single line | Section headers: **UPPERCASE**, SemiBold, `muted`; the floor for everything else. Section headers are the only uppercase text: titles, pills and labels are sentence case |
 
 - **Numeric telemetry** (timers, turn durations, token counts, costs, percentages, table numbers) keeps **`FigtreeTab`** at whichever token the row uses, so live ticks never jitter horizontally.
 - Wrapped text sets its line height with `theme::leading(font, LINE_PROSE | LINE_UI)`, which turns a target line height into Hyperpane's `Paragraph::leading` (a multiple of the font's own line height).
@@ -199,12 +211,20 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 ```
 
 ### Shell Structure & Guarantees
-1. **Minimal `36px` Titlebar (`#101114`)**: pure window drag area, contextual breadcrumb, compact live telemetry (quota + lock state), and native OS window captions — no primary nav tabs competing for width.
+1. **Minimal `36px` Titlebar (`#101114`)**: pure window drag area, contextual breadcrumb, quiet telemetry chips, the Inspector toggle and native OS window captions — no primary nav tabs competing for width.
+   - **Chips** (`ui/titlebar.rs`): `CHIP_H` (**24px**), `RADII.badge`, `8px` side padding, `6px` gap, 12px `body` text with `FigtreeTab` numbers, no fill until hovered; the chip whose popover is open takes `selection`. Each is a focusable button (Tab reaches it, Enter opens it). Left to right:
+     - **Running** — a green dot (red when one failed) and "3 running" (" · 1 error"); hidden when nothing runs. Opens the running list: the live sessions, most urgent first, each opening in Focus. It replaces the old ember "needs attention" strip: the titlebar says what is running, and each screen keeps a single ember primary action.
+     - **Anvil and lock** — a chip glyph and "2 run · 3 queued" (when Anvil answers), a `1×12` `hairline_strong` rule, then a lock glyph with the holder in `amber`, "lock free" in `muted`, or overlaps in `red`. Opens Claims.
+     - **Mail** — unread agent mail; hidden at 0. Opens Claims.
+     - **Plans** — per plan with a reading, its mark, a `22×4` gauge and its tightest window ("15%", "~5%"), in the quota tone; the three tightest plans, then "+N", then a chevron; "Quota" when nothing has been read. Opens the plans popover.
+   - **Plans popover**: `400px` wide, right-aligned to its chip `4px` below it, in the picker list's style (`POPOVER_BG`, `POPOVER_BORDER`, `RADII.card`, `5px` inset, `8px` at the bottom). A `30px` header ("PLANS AND QUOTA", "6 plans"); per plan a `30px` row (mark, name `TEXT_UI` SemiBold `ink`, vendor `muted`, state dot and text: "Reported" green, "Estimated" muted, "Below floor" red) and one `24px` row per window (label `118px` `muted` ellipsised, gauge filling the rest, "62% left" `60px` right-aligned, reset "in 4h 59m" `76px` right-aligned `muted`); then "Refresh quota" and "Usage and limits…" (`Ctrl+5`). Every width is fixed or a share of the popover's and every text is ellipsised, so nothing reaches outside it at 80–150%; a body taller than the window scrolls inside it with the 14px clearance (`ui/tests_titlebar.rs` lays out six plans with long names at 80, 100 and 150%). It closes on Esc, an outside click, a view switch and a zoom change.
+   - The Inspector toggle is a `28×28` icon button (`selection` when the pane is open). F5 refreshes the snapshot; the plans popover's "Refresh quota" probes agy.
 2. **Far-Left `48px` Calm Charcoal Icon Rail (`#101114`)**:
    - Primary destinations (top): **Workspace**, **Board**, **Gallery**, **Claims**, **Usage** — active item signaled by a **`2px` `#E27D3E` ember bar**.
    - Utility controls (bottom): **Toggle Drawer** (`Ctrl+B`) and **Settings** (`Ctrl+,`).
 3. **Collapsible `248px` Sessions Drawer**: houses search, provider filter, repository index, and thread list. Auto-hides on utility pages (**Usage**, **Claims**, **Gallery**, **Settings**) to yield **`+216px` net canvas width**.
 4. **Collapsible Right Inspector Rail**: toggled via `Alt+I` (or panel controls with `Ctrl+B`), showing session status, token breakdown, diffs, and artifacts behind a `1px` `WHITE.alpha(16)` hairline.
+5. **Board cards**: neutral titles; a **2px status stripe on running cards only** (green answering, amber running a tool, ember waiting); provider marks, no provider tags.
 
 ### Hearth vs. Hyperpane Ownership
 - **`hyperpane::platform::TitleBar`** owns **OS hit-testing, Windows Snap Layouts, and caption button clicks only**.

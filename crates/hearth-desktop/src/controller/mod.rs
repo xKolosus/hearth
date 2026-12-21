@@ -709,6 +709,8 @@ impl HearthApp {
                     self.state.refresh_kpis(ui, &self.ids);
                     self.state.refresh_charts_view(ui, &self.ids);
                     self.state.refresh_banner(ui, &self.ids);
+                    // An open plans popover shows the new readings.
+                    self.state.refresh_open_plans_popover(ui, &mut self.ids);
                 }
                 Err(e) => {
                     self.state.toast = Some(format!("Quota fetch failed: {e}"));
@@ -839,6 +841,7 @@ impl HearthApp {
     pub(crate) fn close_all_pickers(&mut self, ui: &mut Ui) {
         self.state.pickers.close(ui);
         self.diff_panel.close_picker(ui);
+        self.state.close_titlebar_popover(ui, &mut self.ids);
     }
 
     /// Closes any picker list another overlay has opened above (see `HearthApp::settle`).
@@ -857,6 +860,8 @@ impl HearthApp {
         }
         let list = self.ids.insp_messages_list;
         let place = feed_place(ui, list);
+        // A titlebar popover is placed in window pixels for one zoom: close it rather than leave it adrift.
+        self.state.close_titlebar_popover(ui, &mut self.ids);
         crate::theme::set_zoom(z);
         crate::zoom::apply_text_scale(ui, self.system_text_scale);
         // Lay out at the new zoom first, so the rebuild measures the feed's new width: built once, at the right

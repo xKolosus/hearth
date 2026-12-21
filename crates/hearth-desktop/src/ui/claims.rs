@@ -64,7 +64,6 @@ impl RelayUiState {
                     .overlaps
                     .iter()
                     .any(|o| o.claim_a == c.id || o.claim_b == c.id);
-                let (prov_ink, prov_bg, _) = provider_colors(c.provider, p);
                 let row = ui.row(
                     ids.claims_list,
                     Style::new()
@@ -92,14 +91,18 @@ impl RelayUiState {
                     Label::new(&c.area, f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::Middle),
                     Style::new().w(Len::Fill(1.2)),
                 );
-                let prov_wrap = ui.row(row, Style::new().w(Len::Px(92.0)).cross(Align::Center));
+                // The provider's mark and name: its hue stays in the mark.
+                let prov_wrap = ui.row(row, Style::new().w(Len::Px(92.0)).gap(5.0).cross(Align::Center));
+                let prov = c.provider;
+                ui.custom(
+                    prov_wrap,
+                    Rc::new(move |cv: &mut dyn Canvas, r: Rect| draw_provider_logo(cv, r, prov)),
+                    Style::new().size(13.0, 13.0),
+                );
                 ui.text(
                     prov_wrap,
-                    Label::new(c.provider.short(), f.sans_semi, TEXT_SECONDARY, prov_ink),
-                    Style::new()
-                        .pad(6.0, 2.0, 6.0, 2.0)
-                        .radius(RADII.control)
-                        .fill(prov_bg),
+                    Label::new(c.provider.label(), f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
+                    Style::new().w(Len::Fill(1.0)),
                 );
                 ui.text(
                     row,
@@ -146,9 +149,7 @@ impl RelayUiState {
             )
         });
         if let Some(lock) = &self.snapshot.build_lock {
-            ui.set_text(ids.lock_status_badge, "LOCKED");
-            ui.set_color(ids.lock_status_badge, p.red);
-            ui.set_fill(ids.lock_status_badge, Some(p.red_bg));
+            set_pill(ui, ids.lock_status_badge, Tone::Red, "Locked", p);
             let prov = lock.provider.map(|pr| pr.short()).unwrap_or("MACHINE");
             let age = format_ago(Some(lock.acquired_at), now);
             let extra = anvil_line
@@ -164,11 +165,9 @@ impl RelayUiState {
             );
             ui.set_color(ids.lock_detail_text, p.ink);
         } else {
-            ui.set_text(ids.lock_status_badge, "FREE");
-            ui.set_color(ids.lock_status_badge, p.green);
-            ui.set_fill(ids.lock_status_badge, Some(p.green_bg));
+            set_pill(ui, ids.lock_status_badge, Tone::Green, "Free", p);
             let detail = match anvil_line {
-                Some(a) => format!("Machine build lock FREE  ·  {a}"),
+                Some(a) => format!("Machine build lock free  ·  {a}"),
                 None => "No build lock held — safe to run cargo / maven / builds (prefer `hearth run`).".to_string(),
             };
             ui.set_text(ids.lock_detail_text, &detail);

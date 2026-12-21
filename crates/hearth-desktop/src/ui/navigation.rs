@@ -153,7 +153,7 @@ impl RelayUiState {
         self.sync_active_only_button(ui, ids);
         self.sync_subagents_button(ui, ids);
         self.sync_archived_button(ui, ids);
-        self.refresh_triage_strip(ui, ids);
+        self.refresh_running_chip(ui, ids);
         self.refresh_repo_sidebar(ui, ids);
         self.refresh_sidebar_threads(ui, ids);
 
@@ -177,6 +177,7 @@ impl RelayUiState {
 
     pub fn switch_view(&mut self, ui: &mut Ui, ids: &mut Ids, view: ViewMode) {
         self.pickers.close(ui);
+        self.close_titlebar_popover(ui, ids);
         if self.artifact_preview.open {
             self.close_artifact_preview(ui, ids);
         }
@@ -187,7 +188,7 @@ impl RelayUiState {
         self.sync_nav(ui, ids);
         self.sync_aux_pane_visibility(ui, ids);
         self.sync_sidebar_visibility(ui, ids);
-        self.refresh_triage_strip(ui, ids);
+        self.refresh_running_chip(ui, ids);
 
         let is_focus = view == ViewMode::Focus;
         ui.set_visible(ids.sidebar_threads_divider, false);
@@ -242,12 +243,14 @@ impl RelayUiState {
         ui.set_visible(ids.aux_divider, self.show_aux_pane);
         ui.set_visible(ids.aux_pane, self.show_aux_pane);
         ui.set_border(ids.btn_toggle_aux, None);
-        if self.show_aux_pane {
-            ui.set_fill(ids.btn_toggle_aux, Some(p.surface_alt));
-            ui.set_color(ids.btn_toggle_aux, p.ink);
-        } else {
-            ui.set_fill(ids.btn_toggle_aux, None);
-            ui.set_color(ids.btn_toggle_aux, p.muted);
+        // The icon button holds one row with the ink icon and the muted one: the open pane shows the ink one on a
+        // `selection` fill.
+        ui.set_fill(ids.btn_toggle_aux, self.show_aux_pane.then_some(p.selection));
+        if let Some(&row) = ui.nodes[ids.btn_toggle_aux].children.first() {
+            if let [on, off] = ui.nodes[row].children[..] {
+                ui.set_visible(on, self.show_aux_pane);
+                ui.set_visible(off, !self.show_aux_pane);
+            }
         }
     }
 
@@ -388,13 +391,8 @@ impl RelayUiState {
                     continue;
                 }
                 if is_new {
-                    let prov_accent = self
-                        .snapshot
-                        .find_session(sid)
-                        .map(|s| provider_colors(s.provider, p).0)
-                        .unwrap_or(p.accent);
                     ui.set_fill(*card_id, Some(p.selection));
-                    ui.set_fill(*stripe_id, Some(prov_accent));
+                    ui.set_fill(*stripe_id, Some(p.accent));
                 } else {
                     let is_active = self
                         .snapshot
@@ -416,7 +414,7 @@ impl RelayUiState {
             self.refresh_sidebar_threads(ui, ids);
         }
         self.refresh_topbar_breadcrumb(ui, ids);
-        self.refresh_triage_strip(ui, ids);
+        self.refresh_running_chip(ui, ids);
         self.refresh_inspector(ui, ids);
         self.refresh_aux_pane(ui, ids);
         ui.damage_all();
@@ -574,7 +572,7 @@ impl RelayUiState {
         self.sync_archived_button(ui, ids);
         self.refresh_repo_sidebar(ui, ids);
         self.refresh_sidebar_threads(ui, ids);
-        self.refresh_triage_strip(ui, ids);
+        self.refresh_running_chip(ui, ids);
         if self.view == ViewMode::Fleet {
             self.refresh_fleet_view(ui, ids);
         }

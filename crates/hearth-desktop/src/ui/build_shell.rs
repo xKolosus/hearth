@@ -7,8 +7,6 @@ pub(super) struct ShellPart {
     pub close: Id,
     pub workspace_body: Id,
     pub main_stage: Id,
-    pub btn_refresh: Id,
-    pub btn_quota_refresh: Id,
     pub topbar_breadcrumb: Id,
     pub nav_focus: Id,
     pub nav_fleet: Id,
@@ -23,15 +21,7 @@ pub(super) struct ShellPart {
     pub nav_ind_charts: Id,
     pub nav_ind_settings: Id,
     pub btn_toggle_sidebar: Id,
-    pub pill_google: Id,
-    pub kpi_google_text: Id,
-    pub kpi_google_quota_bar: Id,
-    pub pill_anthropic: Id,
-    pub kpi_anthropic_text: Id,
-    pub kpi_anthropic_quota_bar: Id,
-    pub pill_coord: Id,
-    pub pill_coord_dot: Id,
-    pub kpi_coord_text: Id,
+    pub titlebar: super::titlebar::TitlebarIds,
     pub btn_toggle_aux: Id,
     pub search_input: Id,
     pub btn_search_clear: Id,
@@ -55,14 +45,9 @@ pub(super) struct ShellPart {
     pub aside_agy_pip: Id,
     pub aside_claude_pip: Id,
     pub btn_aside_settings: Id,
-    pub triage_strip: Id,
-    pub triage_divider: Id,
-    pub triage_dot: Id,
-    pub triage_text: Id,
-    pub btn_jump_active: Id,
 }
 
-pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fonts, chart_data: &Rc<RefCell<ChartData>>) -> ShellPart {
+pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fonts) -> ShellPart {
     // -------------------------------------------------------------------------
     // 1. Slim 36px Minimal Top Header Bar (Brand + Drag Spacer + Quiet Telemetry)
     // -------------------------------------------------------------------------
@@ -109,139 +94,30 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     ui.set_name(topbar_breadcrumb, "Titlebar context breadcrumb");
 
-    // Right: Quiet flat inline telemetry separated by faint 1px hairlines
-    // 1A. Antigravity inline telemetry (clickable -> Usage)
-    let pill_google = ui.row(
-        bar,
-        Style::new()
-            .h(Len::Px(26.0))
-            .pad(9.0, 2.0, 9.0, 2.0)
-            .gap(6.0)
-            .cross(Align::Center)
-            .radius(RADII.control)
-            .clickable(),
-    );
-    let pill_g_logo = ui.custom(
-        pill_google,
-        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-            draw_antigravity_logo(c, r);
-        }),
-        Style::new().size(15.0, 15.0),
-    );
-    ui.set_name(pill_g_logo, "Antigravity logo");
-    let pill_g_col = ui.column(pill_google, Style::new().gap(2.0));
-    let kpi_google_text = ui.text(
-        pill_g_col,
-        Label::new("0/0 · Quota --", f.tab_med, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
-        Style::new(),
-    );
-    let cd_kpi_q = chart_data.clone();
-    let kpi_google_quota_bar = ui.custom(
-        pill_g_col,
-        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-            let d = cd_kpi_q.borrow();
-            draw_mini_quota_bar(c, r, &d.quota, Provider::Google, &p);
-        }),
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)),
-    );
-    ui.set_name(kpi_google_quota_bar, "Google quota mini bar");
-
-    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
-
-    // 1B. Claude inline telemetry (mirroring Antigravity with 5h/7d bar, clickable -> Usage)
-    let pill_anthropic = ui.row(
-        bar,
-        Style::new()
-            .h(Len::Px(26.0))
-            .pad(9.0, 2.0, 9.0, 2.0)
-            .gap(6.0)
-            .cross(Align::Center)
-            .radius(RADII.control)
-            .clickable(),
-    );
-    let pill_a_logo = ui.custom(
-        pill_anthropic,
-        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-            draw_claude_logo(c, r);
-        }),
-        Style::new().size(15.0, 15.0),
-    );
-    ui.set_name(pill_a_logo, "Claude logo");
-    let pill_a_col = ui.column(pill_anthropic, Style::new().gap(2.0));
-    let kpi_anthropic_text = ui.text(
-        pill_a_col,
-        Label::new("0/0 · 5h --", f.tab_med, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
-        Style::new(),
-    );
-    let cd_kpi_a = chart_data.clone();
-    let kpi_anthropic_quota_bar = ui.custom(
-        pill_a_col,
-        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-            let d = cd_kpi_a.borrow();
-            draw_mini_quota_bar(c, r, &d.quota, Provider::Anthropic, &p);
-        }),
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)),
-    );
-    ui.set_name(kpi_anthropic_quota_bar, "Claude quota mini bar");
-
-    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
-
-    // 1C. Lock & Claims inline status (clickable -> Claims)
-    let pill_coord = ui.row(
-        bar,
-        Style::new()
-            .h(Len::Px(26.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .gap(6.0)
-            .cross(Align::Center)
-            .radius(RADII.control)
-            .clickable(),
-    );
-    let pill_coord_dot = ui.column(
-        pill_coord,
-        Style::new().size(6.0, 6.0).radius(3.0).fill(p.green),
-    );
-    let kpi_coord_text = ui.text(
-        pill_coord,
-        Label::new("LOCK: FREE", f.tab_med, TEXT_HEADER, p.muted).ellipsis(Ellipsis::End),
-        Style::new(),
-    );
-
-    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
-
-    // 1D. Compact flat utility micro-buttons (Inspector, Refresh, Quota)
-    let util_row = ui.row(
-        bar,
-        Style::new()
-            .pad(5.0, 0.0, 6.0, 0.0)
-            .gap(2.0)
-            .cross(Align::Center),
-    );
+    // Right: the quiet chips (running, Anvil and lock, mail, plans), then the Inspector toggle.
+    let titlebar = super::titlebar::build_titlebar_chips(ui, bar, p);
     let btn_toggle_aux = ui.button(
-        util_row,
-        ghost_btn("Inspector", f.sans_med, TEXT_UI, p.body, &p),
-        Style::new()
-            .h(Len::Px(24.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.surface),
+        bar,
+        Button {
+            label: Label::new("", f.sans, TEXT_SECONDARY, p.body),
+            icon: None,
+            hover_fill: p.surface_hover,
+            press_fill: p.selection,
+            hover_ink: None,
+            focusable: true,
+        },
+        Style::new().size(CONTROL_H, CONTROL_H).radius(RADII.control).main(Align::Center),
     );
-    let btn_refresh = ui.button(
-        util_row,
-        ghost_btn("↻", f.sans_semi, TEXT_UI, p.muted, &p),
-        Style::new()
-            .size(24.0, 24.0)
-            .radius(RADII.control),
-    );
-    ui.set_name(btn_refresh, "Refresh");
-    let btn_quota_refresh = ui.button(
-        util_row,
-        ghost_btn("Quota", f.sans_med, TEXT_UI, p.muted, &p),
-        Style::new()
-            .h(Len::Px(24.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(RADII.control),
-    );
+    ui.set_name(btn_toggle_aux, "Inspector (Alt+I)");
+    let aux_icon_row = ui.row(btn_toggle_aux, Style::new().size(CONTROL_H, CONTROL_H).main(Align::Center).cross(Align::Center));
+    for ink in [p.ink, p.muted] {
+        ui.custom(
+            aux_icon_row,
+            Rc::new(move |c: &mut dyn Canvas, r: Rect| super::titlebar::draw_glyph(c, r, super::titlebar::Glyph::Inspector, ink)),
+            Style::new().size(16.0, 16.0),
+        );
+    }
+    ui.column(bar, Style::new().w(Len::Px(8.0)));
 
     // Win32 caption buttons (44x36)
     let min = ui.button(bar, caption_btn(Icon::Minimize, f.sans, &p), Style::new().size(44.0, 36.0));
@@ -604,7 +480,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     ui.text(
         aside_sub_strip,
-        Label::new("AGY", f.tab_med, TEXT_HEADER, p.body),
+        Label::new("agy", f.sans, TEXT_SECONDARY, p.body),
         Style::new(),
     );
     ui.column(
@@ -624,7 +500,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     ui.text(
         aside_sub_strip,
-        Label::new("CLAUDE", f.tab_med, TEXT_HEADER, p.body),
+        Label::new("Claude", f.sans, TEXT_SECONDARY, p.body),
         Style::new(),
     );
     ui.column(aside_footer, Style::new().w(Len::Fill(1.0)));
@@ -654,50 +530,12 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
             .fill(p.bg),
     );
 
-    // Shared Needs-Attention Triage Strip (32px, visible in Focus & Fleet only when urgent/overlap)
-    let triage_strip = ui.row(
-        main_stage,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(32.0))
-            .pad(14.0, 0.0, 14.0, 0.0)
-            .gap(8.0)
-            .cross(Align::Center)
-            .fill(p.ember_soft),
-    );
-    let triage_dot = ui.column(
-        triage_strip,
-        Style::new().size(7.0, 7.0).radius(1.0).fill(p.ember_bright),
-    );
-    let triage_text = ui.text(
-        triage_strip,
-        Label::new("0 active · Jump to session", f.sans_med, TEXT_UI, p.ink),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let btn_jump_active = ui.button(
-        triage_strip,
-        btn("Jump to Active", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
-        Style::new()
-            .h(Len::Px(22.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.accent),
-    );
-    let triage_divider = ui.column(
-        main_stage,
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line),
-    );
-    ui.set_visible(triage_strip, false);
-    ui.set_visible(triage_divider, false);
-
     ShellPart {
         min,
         max,
         close,
         workspace_body: body,
         main_stage,
-        btn_refresh,
-        btn_quota_refresh,
         topbar_breadcrumb,
         nav_focus,
         nav_fleet,
@@ -712,15 +550,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         nav_ind_charts,
         nav_ind_settings,
         btn_toggle_sidebar,
-        pill_google,
-        kpi_google_text,
-        kpi_google_quota_bar,
-        pill_anthropic,
-        kpi_anthropic_text,
-        kpi_anthropic_quota_bar,
-        pill_coord,
-        pill_coord_dot,
-        kpi_coord_text,
+        titlebar,
         btn_toggle_aux,
         search_input,
         btn_search_clear,
@@ -744,10 +574,5 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         aside_agy_pip,
         aside_claude_pip,
         btn_aside_settings,
-        triage_strip,
-        triage_divider,
-        triage_dot,
-        triage_text,
-        btn_jump_active,
     }
 }

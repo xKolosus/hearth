@@ -162,7 +162,7 @@ mod tests {
     fn quota_is_one_line_per_provider_that_has_any() {
         let now = Utc::now();
         let buckets = vec![bucket(Provider::Anthropic, "weekly", 0.7), bucket(Provider::Google, "weekly", 0.25)];
-        assert_eq!(quota_lines(&buckets, now), vec!["AGY quota: Wk 25%", "CLAUDE quota: Wk 70%"]);
+        assert_eq!(quota_lines(&buckets, now), vec!["AGY quota: Wk 25% left", "CLAUDE quota: Wk 70% left"]);
         assert!(quota_lines(&[], now).is_empty());
     }
 }

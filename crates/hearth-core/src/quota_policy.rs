@@ -2,10 +2,14 @@
 //!
 //! Keeps UI/TUI/CLI presentation layers free of ad-hoc string matching and guarantees
 //! consistent, truthful quota summaries across every front-end:
-//! - A live weekly cap at `0%` overrides a nominal `5h 100%` window (`is_blocked = true`).
+//! - The summary shows a plan's **tightest** window: the one with the least left. A window below its route floor
+//!   is therefore never hidden behind a roomier one (a 5h window at 100% never covers a weekly one at 0.6%).
+//! - A window the provider reported beats one Hearth estimated: estimates are only the summary when nothing was
+//!   reported, so a guess never hides a reported window below the floor.
 //! - Local fallback telemetry (when no exact rate-limit file exists) is explicitly marked
 //!   as an estimate (`is_estimate = true`) so zero recent local activity is never mistaken
 //!   for live server quota.
+//! - Labels say what the number is: "5h 27% left".
 
 use crate::model::{format_until, Provider, QuotaBucket};
 use chrono::{DateTime, Utc};
@@ -13,14 +17,37 @@ use chrono::{DateTime, Utc};
 /// Compact, truthful quota summary for a single provider pill or status line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderQuotaSummary {
-    /// Short display label (e.g. `"5h 27%"`, `"Wk 0%"`, `"~est"`, `"~5h 82%"`, `"--"`).
+    /// Short display label (e.g. `"5h 27% left"`, `"Wk 0% left"`, `"~est"`, `"~5h 82% left"`, `"--"`).
     pub label: String,
-    /// True when a hard server cap (`0%` weekly or `0%` 5h) is currently blocking usage.
+    /// True when a hard server cap (any reported window at `0%`) is currently blocking usage.
     pub is_blocked: bool,
     /// True when computed from local session telemetry rather than a live server quota report.
     pub is_estimate: bool,
-    /// Governing remaining fraction (`0.0..=1.0`) for gauge rendering, if available.
+    /// The tightest window's remaining fraction (`0.0..=1.0`) for gauge rendering, if available.
     pub remaining_fraction: Option<f64>,
+    /// The tightest window's own name as the source gives it (`"5h"`, `"weekly"`), if any.
+    pub window: Option<String>,
+}
+
+impl ProviderQuotaSummary {
+    /// The number alone, for a chip with no room for the window: `"27%"`, `"~82%"`, `"--"`.
+    pub fn short_label(&self) -> String {
+        match self.remaining_fraction {
+            Some(f) => format!("{}{}%", if self.is_estimate { "~" } else { "" }, percent(f)),
+            None => "--".to_string(),
+        }
+    }
+
+    /// Whether the shown (tightest) window is below `floor_percent`: the floor a route on this plan is skipped at.
+    /// An estimate is never below a floor: routes check reported windows only.
+    pub fn below_floor(&self, floor_percent: u32) -> bool {
+        !self.is_estimate && self.remaining_fraction.is_some_and(|f| f < f64::from(floor_percent) / 100.0)
+    }
+}
+
+/// Whole percent of a remaining fraction, clamped to `0..=100`.
+fn percent(fraction: f64) -> u32 {
+    (fraction.clamp(0.0, 1.0) * 100.0).round() as u32
 }
 
 /// Returns `true` when `bucket` was synthesized from local session telemetry rather than
@@ -35,7 +62,45 @@ pub fn is_estimated_bucket(bucket: &QuotaBucket) -> bool {
     name_l.contains("est.") || name_l.contains("(est)") || desc_l.contains("(est.)")
 }
 
-/// Evaluates the governing quota state for `provider` across all scanned `buckets`.
+/// The window with the least left among `buckets`: reported windows first, estimates only when nothing was
+/// reported. Ties keep the first in source order.
+pub fn tightest_window<'a>(buckets: &[&'a QuotaBucket]) -> Option<&'a QuotaBucket> {
+    let reported: Vec<&QuotaBucket> = buckets.iter().copied().filter(|b| !is_estimated_bucket(b)).collect();
+    let pool = if reported.is_empty() { buckets.to_vec() } else { reported };
+    pool.into_iter().fold(None, |best: Option<&QuotaBucket>, b| match best {
+        Some(cur) if cur.remaining_fraction <= b.remaining_fraction => Some(cur),
+        _ => Some(b),
+    })
+}
+
+/// The quota floor (percent) of the route that runs on `provider`: `routes.floors` for it, else the default.
+pub fn provider_floor_percent(routes: &crate::route::RouteConfig, provider: Provider) -> u32 {
+    use crate::route::Route;
+    let route = match provider {
+        Provider::Anthropic => Route::ClaudePlan,
+        Provider::Google => Route::Agy,
+        Provider::GoogleApi => Route::GoogleApi,
+        Provider::OpenRouter => Route::OpenRouter,
+        Provider::Groq => Route::Groq,
+        Provider::Mistral => Route::Mistral,
+        Provider::OpenCode => Route::OpenCode,
+    };
+    u32::try_from(routes.floor_percent(route).clamp(0, 100)).unwrap_or(0)
+}
+
+/// A window's name for people: `"5h"`, `"week"`, `"7 days"` as the source says, never the raw `"weekly"`.
+pub fn window_name(bucket: &QuotaBucket) -> String {
+    let w = bucket.window.trim();
+    if w.eq_ignore_ascii_case("weekly") || w.eq_ignore_ascii_case("week") || w.eq_ignore_ascii_case("7d") {
+        "week".to_string()
+    } else if w.is_empty() {
+        bucket.name.clone()
+    } else {
+        w.to_string()
+    }
+}
+
+/// Evaluates the governing quota state for `provider` across all scanned `buckets`: its tightest window.
 pub fn summarize_provider_quota(
     buckets: &[QuotaBucket],
     provider: Provider,
@@ -44,89 +109,42 @@ pub fn summarize_provider_quota(
         .iter()
         .filter(|b| b.provider == provider)
         .collect();
-    if prov.is_empty() {
+    let Some(tight) = tightest_window(&prov) else {
         return ProviderQuotaSummary {
             label: "--".to_string(),
             is_blocked: false,
             is_estimate: false,
             remaining_fraction: None,
+            window: None,
         };
-    }
-
-    let find_window = |needle: &str| {
-        prov.iter().copied().find(|b| {
-            b.window.eq_ignore_ascii_case(needle)
-                || b.id.to_ascii_lowercase().contains(needle)
-                || b.name.to_ascii_lowercase().contains(needle)
-        })
     };
-
-    let b5 = find_window("5h");
-    let bw = find_window("weekly");
-
-    // 1. Live weekly exhaustion always takes precedence over a nominal 5h window.
-    if let Some(w) = bw {
-        if !is_estimated_bucket(w) && w.remaining_fraction <= 0.005 {
-            return ProviderQuotaSummary {
-                label: "Wk 0%".to_string(),
-                is_blocked: true,
-                is_estimate: false,
-                remaining_fraction: Some(0.0),
-            };
-        }
-    }
-
-    // 2. Governing 5h bucket (live vs local estimate).
-    if let Some(h5) = b5 {
-        let frac = h5.remaining_fraction.clamp(0.0, 1.0);
-        let pct = (frac * 100.0).round() as u32;
-        let est = is_estimated_bucket(h5);
-        if est {
-            let label = if pct >= 100 {
-                "~est".to_string()
-            } else {
-                format!("~5h {pct}%")
-            };
-            return ProviderQuotaSummary {
-                label,
-                is_blocked: false,
-                is_estimate: true,
-                remaining_fraction: Some(frac),
-            };
-        }
-        return ProviderQuotaSummary {
-            label: format!("5h {pct}%"),
-            is_blocked: frac <= 0.005,
-            is_estimate: false,
-            remaining_fraction: Some(frac),
-        };
-    }
-
-    // 3. Fallback to weekly or first available bucket.
-    let chosen = bw.unwrap_or(prov[0]);
-    let frac = chosen.remaining_fraction.clamp(0.0, 1.0);
-    let pct = (frac * 100.0).round() as u32;
-    let est = is_estimated_bucket(chosen);
-    let win = if chosen.window.eq_ignore_ascii_case("weekly") {
-        "Wk"
+    let frac = tight.remaining_fraction.clamp(0.0, 1.0);
+    let pct = percent(frac);
+    let est = is_estimated_bucket(tight);
+    let win = if tight.window.eq_ignore_ascii_case("weekly") {
+        "Wk".to_string()
     } else {
-        chosen.window.as_str()
+        tight.window.clone()
     };
-    let label = if est {
-        format!("~{win} {pct}%")
+    let label = if est && pct >= 100 {
+        // Nothing reported and no local spend: never a "100%" that reads as the provider's own number.
+        "~est".to_string()
+    } else if est {
+        format!("~{win} {pct}% left")
     } else {
-        format!("{win} {pct}%")
+        format!("{win} {pct}% left")
     };
     ProviderQuotaSummary {
         label,
         is_blocked: !est && frac <= 0.005,
         is_estimate: est,
         remaining_fraction: Some(frac),
+        window: Some(tight.window.clone()),
     }
 }
 
-/// One line for every front end: the 5h window with its reset, then the weekly one (`"5h 40% (2h) · Wk 70%"`).
-/// A window estimated from local sessions rather than reported by the provider starts with `~` (`"~5h 82% (3h)"`).
+/// One line for every front end: the 5h window with its reset, then the weekly one (`"5h 40% left (2h) · Wk 70% left"`).
+/// A window estimated from local sessions rather than reported by the provider starts with `~` (`"~5h 82% left (3h)"`).
 pub fn format_quota_summary(buckets: &[QuotaBucket], now: DateTime<Utc>) -> String {
     if buckets.is_empty() {
         return "Quota: click Quota to refresh".to_string();
@@ -142,16 +160,16 @@ pub fn format_quota_summary(buckets: &[QuotaBucket], now: DateTime<Utc>) -> Stri
     if let Some(b5) = find("5h") {
         let pct = (b5.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
         let reset = format_until(b5.reset_time, now);
-        parts.push(format!("{}5h {pct}% ({reset})", est_mark(b5)));
+        parts.push(format!("{}5h {pct}% left ({reset})", est_mark(b5)));
     }
     if let Some(bw) = find("weekly") {
         let pct = (bw.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-        parts.push(format!("{}Wk {pct}%", est_mark(bw)));
+        parts.push(format!("{}Wk {pct}% left", est_mark(bw)));
     }
     if parts.is_empty() {
         if let Some(first) = buckets.first() {
             let pct = (first.remaining_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
-            return format!("{}{} {pct}%", est_mark(first), first.window);
+            return format!("{}{} {pct}% left", est_mark(first), first.window);
         }
     }
     parts.join(" · ")
@@ -197,10 +215,60 @@ mod tests {
             bucket(Provider::Google, "3p-5h", "Five Hour Limit Remaining", "5h", 1.0, None),
         ];
         let s = summarize_provider_quota(&buckets, Provider::Google);
-        assert_eq!(s.label, "Wk 0%");
+        assert_eq!(s.label, "Wk 0% left");
         assert!(s.is_blocked);
         assert!(!s.is_estimate);
         assert_eq!(s.remaining_fraction, Some(0.0));
+        assert_eq!(s.short_label(), "0%");
+    }
+
+    #[test]
+    fn the_tightest_window_is_shown_even_far_above_the_old_half_percent_rule() {
+        // Tonight's reading: Gemini's 5h window full, its weekly one at 0.6%. The old rule showed "5h 100%".
+        let buckets = vec![
+            bucket(Provider::Google, "gemini-5h", "Five Hour", "5h", 1.0, None),
+            bucket(Provider::Google, "gemini-weekly", "Weekly", "weekly", 0.006, None),
+            bucket(Provider::Google, "3p-5h", "Five Hour", "5h", 0.94, None),
+        ];
+        let s = summarize_provider_quota(&buckets, Provider::Google);
+        assert_eq!(s.label, "Wk 1% left");
+        assert_eq!(s.window.as_deref(), Some("weekly"));
+        assert!(!s.is_blocked, "0.6% is not a block");
+        assert_eq!(s.short_label(), "1%");
+    }
+
+    #[test]
+    fn a_window_below_its_route_floor_is_never_hidden() {
+        let floor = crate::route::RouteConfig::default().default_floor_percent;
+        let cases: [&[(&str, f64)]; 4] = [
+            &[("5h", 1.0), ("weekly", 0.10)],
+            &[("weekly", 0.9), ("5h", 0.12), ("monthly", 0.5)],
+            &[("5h", 0.14), ("weekly", 0.149)],
+            &[("weekly", 0.02), ("5h", 0.02)],
+        ];
+        for windows in cases {
+            let buckets: Vec<QuotaBucket> =
+                windows.iter().map(|(w, f)| bucket(Provider::Google, w, w, w, *f, None)).collect();
+            let s = summarize_provider_quota(&buckets, Provider::Google);
+            let shown = s.remaining_fraction.unwrap();
+            for b in buckets.iter().filter(|b| b.remaining_fraction < f64::from(floor) / 100.0) {
+                assert!(shown <= b.remaining_fraction, "{windows:?}: {} is hidden behind {}", b.window, s.label);
+            }
+            assert!(s.below_floor(floor), "{windows:?}: {}", s.label);
+            assert!(s.label.ends_with("% left"), "{}", s.label);
+        }
+    }
+
+    #[test]
+    fn a_reported_window_beats_a_tighter_estimate() {
+        let buckets = vec![
+            bucket(Provider::Anthropic, "claude-5h", "Claude 5h Est.", "5h", 0.05, Some("(est.)")),
+            bucket(Provider::Anthropic, "claude-weekly", "Weekly", "weekly", 0.12, None),
+        ];
+        let s = summarize_provider_quota(&buckets, Provider::Anthropic);
+        assert_eq!(s.label, "Wk 12% left", "the reported window below the floor shows, not the guess");
+        assert!(s.below_floor(15));
+        assert!(!s.is_estimate);
     }
 
     #[test]
@@ -219,7 +287,7 @@ mod tests {
                 "claude-weekly",
                 "Claude 7d Est.",
                 "weekly",
-                0.9,
+                1.0,
                 Some("1M tok · 2 sess (est.)"),
             ),
         ];
@@ -227,6 +295,13 @@ mod tests {
         assert_eq!(s.label, "~est");
         assert!(s.is_estimate);
         assert!(!s.is_blocked);
+        assert_eq!(s.short_label(), "~100%");
+        assert!(!s.below_floor(15), "an estimate is never below a floor");
+
+        let mut tighter = buckets.clone();
+        tighter[1].remaining_fraction = 0.9;
+        let s = summarize_provider_quota(&tighter, Provider::Anthropic);
+        assert_eq!(s.label, "~Wk 90% left", "the tighter estimate, still marked");
     }
 
     #[test]
@@ -240,9 +315,10 @@ mod tests {
             Some("4M tok · 1 sess (est.)"),
         )];
         let s = summarize_provider_quota(&buckets, Provider::Anthropic);
-        assert_eq!(s.label, "~5h 82%");
+        assert_eq!(s.label, "~5h 82% left");
         assert!(s.is_estimate);
         assert!(!s.is_blocked);
+        assert_eq!(s.short_label(), "~82%");
     }
 
     #[test]
@@ -252,9 +328,21 @@ mod tests {
             bucket(Provider::Google, "gemini-5h", "Five Hour Limit Remaining", "5h", 0.269, None),
         ];
         let s = summarize_provider_quota(&buckets, Provider::Google);
-        assert_eq!(s.label, "5h 27%");
+        assert_eq!(s.label, "5h 27% left");
         assert!(!s.is_estimate);
         assert!(!s.is_blocked);
+        assert_eq!(summarize_provider_quota(&buckets, Provider::Groq).label, "--");
+    }
+
+    #[test]
+    fn floors_follow_the_route_config_and_window_names_read_as_words() {
+        let mut routes = crate::route::RouteConfig::default();
+        assert_eq!(provider_floor_percent(&routes, Provider::Google), routes.default_floor_percent);
+        routes.floors.insert("claude-plan".into(), 30);
+        assert_eq!(provider_floor_percent(&routes, Provider::Anthropic), 30);
+        let b = bucket(Provider::Google, "w", "Weekly", "weekly", 0.5, None);
+        assert_eq!(window_name(&b), "week");
+        assert_eq!(window_name(&bucket(Provider::Google, "h", "Five", "5h", 0.5, None)), "5h");
     }
 
     #[test]
@@ -263,13 +351,13 @@ mod tests {
         let est5 = bucket(Provider::Anthropic, "claude-5h", "5h (est.)", "5h", 0.82, None);
         let live_wk = bucket(Provider::Anthropic, "claude-weekly", "Weekly", "weekly", 0.7, None);
         let line = format_quota_summary(&[est5.clone(), live_wk.clone()], now);
-        assert!(line.starts_with("~5h 82% ("), "got {line}");
-        assert!(line.ends_with(" · Wk 70%"), "got {line}");
+        assert!(line.starts_with("~5h 82% left ("), "got {line}");
+        assert!(line.ends_with(" · Wk 70% left"), "got {line}");
 
         let est_wk = bucket(Provider::Anthropic, "claude-weekly", "Weekly", "weekly", 0.4, Some("local activity (est.)"));
-        assert_eq!(format_quota_summary(&[est_wk], now), "~Wk 40%");
+        assert_eq!(format_quota_summary(&[est_wk], now), "~Wk 40% left");
 
         let other = bucket(Provider::Anthropic, "x", "Daily (est)", "daily", 0.5, None);
-        assert_eq!(format_quota_summary(&[other], now), "~daily 50%");
+        assert_eq!(format_quota_summary(&[other], now), "~daily 50% left");
     }
 }

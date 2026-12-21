@@ -131,8 +131,37 @@ mod write_tests {
     }
 }
 
+/// The buckets of a reported reading, when it is newer than the statusline's. A window whose reset has passed is left
+/// out: what was used then says nothing about now, and an old "93% used" must not hold anything back.
+fn reported_buckets(now: DateTime<Utc>, state_dir: &Path) -> Option<Vec<QuotaBucket>> {
+    let reading = crate::route::live::read_claude(state_dir, now).filter(|r| r.source.is_some())?;
+    let origin = reading.origin();
+    let windows = [
+        (&reading.five_hour, "claude-5h", "Claude 5-Hour Limit Remaining", "5h"),
+        (&reading.weekly, "claude-weekly", "Claude 7-Day Limit Remaining", "weekly"),
+    ];
+    let buckets: Vec<QuotaBucket> = windows
+        .into_iter()
+        .filter_map(|(w, id, name, window)| {
+            let w = w.as_ref().filter(|w| !w.reset_passed)?;
+            Some(QuotaBucket {
+                provider: Provider::Anthropic,
+                group: "Claude Models".to_string(),
+                id: id.to_string(),
+                name: name.to_string(),
+                window: window.to_string(),
+                remaining_fraction: ((100.0 - w.used_percent) / 100.0).clamp(0.0, 1.0),
+                reset_time: w.resets_at,
+                description: Some(format!("{:.0}% used, {origin}", w.used_percent.clamp(0.0, 100.0))),
+            })
+        })
+        .collect();
+    (!buckets.is_empty()).then_some(buckets)
+}
+
 /// Build Anthropic Claude usage buckets (`5h` & `weekly`) matching Antigravity's `QuotaBucket`
-/// model. Uses an optional `<hearth_state_dir>/claude-quota.json` snapshot when present and fresh,
+/// model. A reading a session reported (`hearth quota report claude-plan`) is used when it is the newest one, then an
+/// optional `<hearth_state_dir>/claude-quota.json` snapshot when present and fresh,
 /// otherwise computes accurate local rolling 5-hour and 7-day activity/token telemetry from the
 /// scanned Claude JSONL sessions.
 pub fn compute_claude_usage_buckets(
@@ -140,6 +169,9 @@ pub fn compute_claude_usage_buckets(
     now: DateTime<Utc>,
     hearth_state_dir: &Path,
 ) -> Vec<QuotaBucket> {
+    if let Some(reported) = reported_buckets(now, hearth_state_dir) {
+        return reported;
+    }
     // 1. Optional exact rate-limit snapshot mirrored to ~/.hearth/claude-quota.json
     let quota_file = hearth_state_dir.join("claude-quota.json");
     if let Ok(raw) = std::fs::read_to_string(&quota_file) {

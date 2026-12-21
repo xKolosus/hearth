@@ -310,7 +310,6 @@ impl RelayUiState {
             let live = s.status.is_active() || run.is_some();
             let is_sub = is_subagent_session(s);
             let effective_indent = if is_sub { indent_left + 14.0 } else { indent_left };
-            let (prov_accent, _, _) = provider_colors(s.provider, p);
             let card = ui.column(
                 list_id,
                 Style::new()
@@ -339,7 +338,7 @@ impl RelayUiState {
                     .h(Len::Px(16.0))
                     .radius(1.5)
                     .fill(if selected {
-                        prov_accent
+                        p.accent
                     } else if live {
                         p.green
                     } else {
@@ -351,15 +350,16 @@ impl RelayUiState {
                 Style::new()
                     .w(Len::Fill(1.0))
                     .h(Len::Px(46.0))
-                    .pad(7.0, 6.0, 8.0, 6.0)
+                    .pad(7.0, 4.0, 8.0, 4.0)
                     .gap(2.0),
             );
 
+            // 20 px: a pill's height (4 + 20 + 2 + 16 + 4 = 46).
             let top = ui.row(
                 content,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(18.0))
+                    .h(Len::Px(crate::theme::PILL_H))
                     .cross(Align::Center)
                     .gap(6.0),
             );
@@ -374,26 +374,8 @@ impl RelayUiState {
                 }),
                 Style::new().size(13.0, 13.0),
             );
-            if !prov.is_subscription() {
-                let (prov_ink, prov_soft, _) = provider_colors(prov, p);
-                ui.text(
-                    top,
-                    Label::new(prov.short_tag(), f.tab_bold, TEXT_HEADER, prov_ink),
-                    Style::new()
-                        .pad(4.0, 1.0, 4.0, 1.0)
-                        .radius(2.0)
-                        .fill(prov_soft),
-                );
-            }
             if is_sub {
-                ui.text(
-                    top,
-                    Label::new("SUB", f.tab_bold, TEXT_HEADER, p.muted),
-                    Style::new()
-                        .pad(3.5, 1.0, 3.5, 1.0)
-                        .radius(RADII.badge)
-                        .fill(p.surface_alt),
-                );
+                pill(ui, top, Tone::Neutral, "Sub", p);
             }
             let dot_color = if run.is_some() {
                 Some(p.green)
@@ -427,36 +409,15 @@ impl RelayUiState {
                 Style::new().w(Len::Fill(1.0)),
             );
             if let Some(active_run) = run {
-                ui.text(
-                    top,
-                    Label::new(active_run.badge(), f.tab_bold, TEXT_HEADER, p.green),
-                    Style::new()
-                        .pad(4.0, 1.0, 4.0, 1.0)
-                        .radius(2.0)
-                        .fill(p.green_bg),
-                );
+                pill(ui, top, Tone::Green, active_run.badge(), p);
             }
             if let Some(pr) = self.pr_badges.for_session(s) {
                 crate::pr_badge::add_chip(ui, top, pr, p);
             }
             if s.pinned {
-                ui.text(
-                    top,
-                    Label::new("PIN", f.tab_bold, TEXT_HEADER, p.accent),
-                    Style::new()
-                        .pad(4.0, 1.0, 4.0, 1.0)
-                        .radius(2.0)
-                        .fill(p.ember_soft),
-                );
+                pill(ui, top, Tone::Neutral, "Pinned", p);
             } else if s.lifecycle(now) == SessionLifecycle::Archived {
-                ui.text(
-                    top,
-                    Label::new("ARCH", f.tab_med, TEXT_HEADER, p.muted),
-                    Style::new()
-                        .pad(4.0, 1.0, 4.0, 1.0)
-                        .radius(2.0)
-                        .fill(p.idle_bg),
-                );
+                pill(ui, top, Tone::Idle, "Archived", p);
             }
 
             let mut meta_parts: Vec<String> = Vec::new();
