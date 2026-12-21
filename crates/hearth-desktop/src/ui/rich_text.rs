@@ -7,7 +7,7 @@
 //! scales them), so a width goes in times the zoom and a height comes out divided by it.
 
 use super::*;
-use crate::markdown::{inline, is_plain, plain, ColumnAlign, ListItem, Marker, Marks, Span};
+use crate::markdown::{inline, is_plain, plain, ColumnAlign, Inline, Link, ListItem, Marker, Marks, Span};
 use crate::theme::{zoom, Fonts, TEXT_DISPLAY};
 use hyperpane::select::SelectText;
 use hyperpane::text::{shape, Font, TextRun};
@@ -335,6 +335,7 @@ struct Part {
 struct Selectable {
     text: String,
     parts: Vec<Part>,
+    links: Vec<Link>,
 }
 
 impl Selectable {
@@ -391,13 +392,18 @@ impl SelectText for Selectable {
         }
         out
     }
+
+    fn link_at(&self, r: Rect, x: f32, y: f32) -> Option<String> {
+        let on = |l: &&Link| self.rects(r, l.from, l.to).iter().any(|b| b.contains(x, y));
+        self.links.iter().find(on).map(|l| l.target.clone())
+    }
 }
 
 /// Adds `text` as a paragraph filling its parent, wrapped at `width`, and returns its height, both in 100% units: the
 /// text's own and `below` it, `at_least` in all. `lead` goes before it when it is copied as an item of a list. Text with no marks is a plain Hyperpane paragraph.
 #[allow(clippy::too_many_arguments)]
 fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below: f32, at_least: f32, lead: &str) -> f32 {
-    let spans = inline(text);
+    let Inline { spans, links, .. } = inline(text);
     if is_plain(&spans) {
         let para = Paragraph::new(&plain(&spans), look.font, look.size, look.ink).leading(leading(look.font, look.line));
         let h = (para_height(&para, width).ceil() + below).max(at_least);
@@ -420,7 +426,7 @@ fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below:
     ui.set_name(id, &said);
     let at = Rect::new(0.0, 0.0, width * zoom(), rich.height());
     let part = Part { rich, at, align: ColumnAlign::Start, from: 0, len: said.len(), offsets: Default::default() };
-    ui.set_selectable_text(id, Rc::new(Selectable { text: said, parts: vec![part] }));
+    ui.set_selectable_text(id, Rc::new(Selectable { text: said, parts: vec![part], links }));
     if !lead.is_empty() {
         ui.set_copied_as(id, lead, "\n");
     }
@@ -554,11 +560,11 @@ pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<
     let body = Look::new(f, p, TEXT_UI, p.body);
     let head = Look { font: f.sans_semi, ink: p.ink, ..body };
     let look = |row: usize| if row == 0 { head } else { body };
-    let spans: Vec<Vec<Vec<Span>>> = rows.iter().map(|r| r.iter().map(|c| inline(c)).collect()).collect();
+    let read: Vec<Vec<Inline>> = rows.iter().map(|r| r.iter().map(|c| inline(c)).collect()).collect();
     let mut natural = vec![0.0f32; align.len()];
-    for (r, row) in spans.iter().enumerate() {
+    for (r, row) in read.iter().enumerate() {
         for (w, cell) in natural.iter_mut().zip(row) {
-            *w = w.max(RichText::new(cell, look(r), f32::MAX).width().ceil() + 2.0 * px);
+            *w = w.max(RichText::new(&cell.spans, look(r), f32::MAX).width().ceil() + 2.0 * px);
         }
     }
     let widths = fit_columns(&natural, width * z, MIN_COL * z);
@@ -566,10 +572,11 @@ pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<
     // Copied with a tab between cells and a line for each row, as a spreadsheet takes it.
     let mut text = String::new();
     let mut parts: Vec<Part> = Vec::new();
+    let mut links: Vec<Link> = Vec::new();
     let mut y = 0.0;
-    for (r, row) in spans.iter().enumerate() {
+    for (r, row) in read.iter().enumerate() {
         let cells: Vec<Rc<RichText>> =
-            row.iter().zip(&widths).map(|(cell, w)| Rc::new(RichText::new(cell, look(r), (w - 2.0 * px).max(1.0)))).collect();
+            row.iter().zip(&widths).map(|(cell, w)| Rc::new(RichText::new(&cell.spans, look(r), (w - 2.0 * px).max(1.0)))).collect();
         let h = cells.iter().map(|c| c.height()).fold(0.0, f32::max) + 2.0 * py;
         let mut x = 0.0;
         if r > 0 {
@@ -579,7 +586,8 @@ pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<
             if i > 0 {
                 text.push('\t');
             }
-            let said = plain(cell);
+            let said = plain(&cell.spans);
+            links.extend(cell.links.iter().map(|l| Link { from: l.from + text.len(), to: l.to + text.len(), target: l.target.clone() }));
             let at = Rect::new(x + px, y + py, w - 2.0 * px, rich.height());
             parts.push(Part { rich: Rc::clone(rich), at, align: *a, from: text.len(), len: said.len(), offsets: Default::default() });
             text.push_str(&said);
@@ -606,9 +614,9 @@ pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<
         }),
         Style::new().w(Len::Px(total_w / z)).h(Len::Px(total_h / z)),
     );
-    let said: Vec<String> = spans.iter().map(|r| r.iter().map(|c| plain(c)).collect::<Vec<_>>().join(", ")).collect();
+    let said: Vec<String> = read.iter().map(|r| r.iter().map(|c| plain(&c.spans)).collect::<Vec<_>>().join(", ")).collect();
     ui.set_name(id, &format!("Table: {}", said.join("; ")));
-    ui.set_selectable_text(id, Rc::new(Selectable { text, parts }));
+    ui.set_selectable_text(id, Rc::new(Selectable { text, parts, links }));
     total_h / z
 }
 
@@ -636,12 +644,12 @@ mod tests {
         for z in [0.8, 1.0, 1.5] {
             at_zoom(z, || {
                 for w in [120.0, 300.0, 640.0] {
-                    let t = RichText::new(&inline(LONG), look(), w * z);
+                    let t = RichText::new(&inline(LONG).spans, look(), w * z);
                     assert!(t.width() <= w * z + 1.0, "{} > {} at {z}", t.width(), w * z);
                     assert_eq!(t.height(), t.lines.len() as f32 * t.line_px);
                     let got: String = t.lines.iter().flat_map(|l| l.pieces.iter().map(|p| p.run.text.clone())).collect();
                     let bare = |s: &str| s.replace(' ', "");
-                    assert_eq!(bare(&got), bare(&plain(&inline(LONG))));
+                    assert_eq!(bare(&got), bare(&plain(&inline(LONG).spans)));
                 }
             });
         }
@@ -650,7 +658,7 @@ mod tests {
     fn selectable(rich: RichText, text: String, w: f32) -> Selectable {
         let at = Rect::new(0.0, 0.0, w, rich.height());
         let part = Part { rich: Rc::new(rich), at, align: ColumnAlign::Start, from: 0, len: text.len(), offsets: Default::default() };
-        Selectable { text, parts: vec![part] }
+        Selectable { text, parts: vec![part], links: Vec::new() }
     }
 
     #[test]
@@ -659,8 +667,8 @@ mod tests {
         for z in [0.8, 1.0, 1.5] {
             at_zoom(z, || {
                 for text in &texts {
-                    let said = plain(&inline(text));
-                    let s = selectable(RichText::new(&inline(text), look(), 260.0 * z), said.clone(), 260.0 * z);
+                    let said = plain(&inline(text).spans);
+                    let s = selectable(RichText::new(&inline(text).spans, look(), 260.0 * z), said.clone(), 260.0 * z);
                     let r = Rect::new(40.0, 700.0, 260.0 * z, s.parts[0].rich.height());
                     for (i, c) in said.char_indices().filter(|(_, c)| !c.is_whitespace()) {
                         let boxes = s.rects(r, i, i + c.len_utf8());
@@ -701,10 +709,33 @@ mod tests {
     }
 
     #[test]
+    fn a_link_is_found_where_it_is_drawn_in_text_and_in_a_table() {
+        let md = "Read [the docs](https://a.b/docs) first.\n\n| Name | Where |\n|---|--:|\n| x | https://c.d |";
+        let mut ui = Ui::new(crate::theme::theme_for(&DARK));
+        let list = ui.list(ui.root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+        ui.select_area(list);
+        let blocks = crate::format::parse_rich_message(md).blocks;
+        super::super::message_render::render_rich_blocks(&mut ui, list, &DARK, &fonts(), &blocks, DARK.body, 600.0);
+        ui.size = (640.0, 400.0);
+        ui.layout();
+        let mut seen = Vec::new();
+        for y in 0..200 {
+            for x in 0..160 {
+                ui.mouse_move(x as f32 * 4.0, y as f32 * 2.0);
+                let link = ui.hovered_link().map(str::to_string);
+                if seen.last() != Some(&link) && !seen.contains(&link) {
+                    seen.push(link);
+                }
+            }
+        }
+        assert_eq!(seen, [None, Some("https://a.b/docs".to_string()), Some("https://c.d".to_string())]);
+    }
+
+    #[test]
     fn a_word_longer_than_the_line_is_broken_and_a_mark_keeps_its_comma() {
-        let t = RichText::new(&inline(&format!("**{}** end", "x".repeat(60))), look(), 100.0);
+        let t = RichText::new(&inline(&format!("**{}** end", "x".repeat(60))).spans, look(), 100.0);
         assert!(t.lines.len() > 3 && t.width() <= 101.0, "{} lines, {}", t.lines.len(), t.width());
-        let narrow = RichText::new(&inline("aaaa bbbb **cccc**, dddd"), look(), 90.0);
+        let narrow = RichText::new(&inline("aaaa bbbb **cccc**, dddd").spans, look(), 90.0);
         for l in &narrow.lines {
             assert_ne!(l.pieces.first().map(|p| p.run.text.trim()), Some(","), "a comma never starts a line");
         }
@@ -715,7 +746,7 @@ mod tests {
         for z in [0.8, 1.0, 1.5] {
             at_zoom(z, || {
                 let para = Paragraph::new("one line", fonts().sans, TEXT_PROSE, DARK.body).leading(leading(fonts().sans, LINE_PROSE));
-                let rich = RichText::new(&inline("one **line**"), look(), 1000.0);
+                let rich = RichText::new(&inline("one **line**").spans, look(), 1000.0);
                 assert_eq!(rich.height(), para.height_at(1000.0), "at {z}");
             });
         }

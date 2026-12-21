@@ -612,6 +612,7 @@ fn render_message_links_and_images(
                         .fill(p.surface),
                 );
                 ids.message_link_buttons.push((chip, link.path.clone()));
+                ids.set_context_target(chip, ContextMenuTarget::InspectorArtifact { path: link.path.clone(), line: link.line });
             }
             total_h += 24.0;
             count += 1;

@@ -109,7 +109,7 @@ fn all_nine_surfaces_build_valid_menus_honoring_all_six_rules() {
         ),
         (
             "InspectorArtifact",
-            ContextMenuTarget::InspectorArtifact { path: png.clone() },
+            ContextMenuTarget::InspectorArtifact { path: png.clone(), line: None },
         ),
         (
             "InspectorTaskForeign",

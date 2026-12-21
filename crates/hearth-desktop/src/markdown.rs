@@ -3,8 +3,9 @@
 //! only its header, an unclosed `**`) reads as the text it is so far.
 
 use crate::format::ContentBlock;
+use crate::links::{leading_address, opens, web_address};
 
-/// How a run of text is set. `link` is a label whose target is shown by its underline only.
+/// How a run of text is set. `link` is a label whose target is in [`Inline::links`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Marks {
     pub bold: bool,
@@ -240,11 +241,44 @@ fn cells(line: &str) -> Vec<String> {
 
 /// A text's inline marks as spans: `**bold**`, `__bold__`, `*italic*`, `_italic_`, `` `code` `` and `[label](url)`. A mark
 /// that never closes, one inside a word (`snake_case`) or beside a space (`2 * 3`) is plain text.
-pub fn inline(text: &str) -> Vec<Span> {
+pub fn inline(text: &str) -> Inline {
     let chars: Vec<char> = text.chars().collect();
-    let mut out = Vec::new();
+    let mut out = Inline::default();
     spans_into(&chars, Marks::default(), &mut out);
     out
+}
+
+/// A line of text with its marks read.
+#[derive(Debug, Clone, Default)]
+pub struct Inline {
+    pub spans: Vec<Span>,
+    pub links: Vec<Link>,
+    /// Bytes in `spans`.
+    len: usize,
+}
+
+/// The bytes `from..to` of [`plain`] text lead to `target`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub from: usize,
+    pub to: usize,
+    pub target: String,
+}
+
+impl Inline {
+    fn push(&mut self, marks: Marks, c: char) {
+        self.len += c.len_utf8();
+        match self.spans.last_mut() {
+            Some(last) if last.marks == marks => last.text.push(c),
+            _ => self.spans.push(Span { text: c.to_string(), marks }),
+        }
+    }
+
+    fn link(&mut self, target: String, write: impl FnOnce(&mut Self)) {
+        let from = self.len;
+        write(self);
+        self.links.push(Link { from, to: self.len, target });
+    }
 }
 
 pub fn is_plain(spans: &[Span]) -> bool {
@@ -255,24 +289,17 @@ pub fn plain(spans: &[Span]) -> String {
     spans.iter().map(|s| s.text.as_str()).collect()
 }
 
-fn push(out: &mut Vec<Span>, marks: Marks, c: char) {
-    match out.last_mut() {
-        Some(last) if last.marks == marks => last.text.push(c),
-        _ => out.push(Span { text: c.to_string(), marks }),
-    }
-}
-
 fn run_len(chars: &[char], at: usize) -> usize {
     chars[at..].iter().take_while(|c| **c == chars[at]).count()
 }
 
-fn spans_into(chars: &[char], marks: Marks, out: &mut Vec<Span>) {
+fn spans_into(chars: &[char], marks: Marks, out: &mut Inline) {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         // Only the marks themselves are escaped, so a Windows path keeps its backslashes.
         if c == '\\' && chars.get(i + 1).is_some_and(|n| matches!(n, '*' | '_' | '`' | '[' | ']' | '|')) {
-            push(out, marks, chars[i + 1]);
+            out.push(marks, chars[i + 1]);
             i += 2;
             continue;
         }
@@ -280,24 +307,25 @@ fn spans_into(chars: &[char], marks: Marks, out: &mut Vec<Span>) {
             '`' => code_at(chars, i, marks, out),
             '*' | '_' => emphasis_at(chars, i, marks, out),
             '[' if !marks.link => link_at(chars, i, marks, out),
+            'h' | 'H' | '<' if !marks.link => address_at(chars, i, marks, out),
             _ => None,
         };
         match taken {
             Some(next) => i = next,
             None if matches!(c, '`' | '*' | '_') => {
                 let n = run_len(chars, i);
-                (0..n).for_each(|_| push(out, marks, c));
+                (0..n).for_each(|_| out.push(marks, c));
                 i += n;
             }
             None => {
-                push(out, marks, c);
+                out.push(marks, c);
                 i += 1;
             }
         }
     }
 }
 
-fn code_at(chars: &[char], at: usize, marks: Marks, out: &mut Vec<Span>) -> Option<usize> {
+fn code_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Option<usize> {
     let n = run_len(chars, at);
     let mut j = at + n;
     while j < chars.len() {
@@ -309,7 +337,16 @@ fn code_at(chars: &[char], at: usize, marks: Marks, out: &mut Vec<Span>) -> Opti
         if m == n {
             let code: String = chars[at + n..j].iter().collect();
             let code = if code.trim().is_empty() { code } else { code.trim().to_string() };
-            out.push(Span { text: code, marks: Marks { code: true, ..marks } });
+            let address = web_address(&code).filter(|_| !marks.link).map(str::to_string);
+            let marks = Marks { code: true, link: marks.link || address.is_some(), ..marks };
+            let write = |out: &mut Inline| {
+                out.len += code.len();
+                out.spans.push(Span { text: code, marks });
+            };
+            match address {
+                Some(target) => out.link(target, write),
+                None => write(out),
+            }
             return Some(j + m);
         }
         j += m;
@@ -317,7 +354,7 @@ fn code_at(chars: &[char], at: usize, marks: Marks, out: &mut Vec<Span>) -> Opti
     None
 }
 
-fn emphasis_at(chars: &[char], at: usize, marks: Marks, out: &mut Vec<Span>) -> Option<usize> {
+fn emphasis_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Option<usize> {
     let mark = chars[at];
     let n = run_len(chars, at);
     let word = |k: Option<&char>| k.is_some_and(|c| c.is_alphanumeric());
@@ -358,16 +395,51 @@ fn emphasis_at(chars: &[char], at: usize, marks: Marks, out: &mut Vec<Span>) -> 
     None
 }
 
-fn link_at(chars: &[char], at: usize, marks: Marks, out: &mut Vec<Span>) -> Option<usize> {
+fn link_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Option<usize> {
     let close = (at + 1..chars.len()).find(|&k| chars[k] == ']' && chars.get(k + 1) == Some(&'('))?;
-    let end = (close + 2..chars.len()).find(|&k| chars[k] == ')')?;
+    // An address may hold brackets of its own.
+    let mut depth = 0;
+    let end = (close + 2..chars.len()).find(|&k| {
+        depth += match chars[k] {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        depth < 0
+    })?;
     let label = &chars[at + 1..close];
     let target = &chars[close + 2..end];
     if label.is_empty() || target.is_empty() || target.iter().any(|c| c.is_whitespace()) || label.contains(&'\n') {
         return None;
     }
-    spans_into(label, Marks { link: true, ..marks }, out);
+    let target: String = target.iter().collect();
+    if opens(&target) {
+        out.link(target, |out| spans_into(label, Marks { link: true, ..marks }, out));
+    } else {
+        // What cannot be opened does not look as if it could.
+        spans_into(label, marks, out);
+    }
     Some(end + 1)
+}
+
+/// A web address as it stands in the text, or in angle brackets, which are left out.
+fn address_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Option<usize> {
+    let angled = chars[at] == '<';
+    if !angled && at > 0 && chars[at - 1].is_alphanumeric() {
+        return None;
+    }
+    let from = at + usize::from(angled);
+    if !matches!(chars.get(from..from + 4), Some(['h' | 'H', 't' | 'T', 't' | 'T', 'p' | 'P'])) {
+        return None;
+    }
+    let rest: String = chars[from..].iter().collect();
+    let url = leading_address(&rest)?;
+    let end = from + url.chars().count();
+    if angled && chars.get(end) != Some(&'>') {
+        return None;
+    }
+    out.link(url.to_string(), |out| url.chars().for_each(|c| out.push(Marks { link: true, ..marks }, c)));
+    Some(end + usize::from(angled))
 }
 
 #[cfg(test)]
@@ -377,6 +449,7 @@ mod tests {
     /// Spans as `text` with a prefix per mark: b, i, c, l.
     fn shown(text: &str) -> Vec<String> {
         inline(text)
+            .spans
             .into_iter()
             .map(|s| {
                 let m = s.marks;
@@ -399,6 +472,24 @@ mod tests {
         assert_eq!(shown("***both*** and **a *b***"), ["bi:both", " and ", "b:a ", "bi:b"]);
         assert_eq!(shown("**Order:** then"), ["b:Order:", " then"]);
         assert_eq!(shown("``a ` b``"), ["c:a ` b"]);
+    }
+
+    #[test]
+    fn links_know_their_words_and_where_they_lead() {
+        let links = |text: &str| {
+            let read = inline(text);
+            let said = plain(&read.spans);
+            read.links.iter().map(|l| format!("{} -> {}", &said[l.from..l.to], l.target)).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            links("ñ **see [the *doc*](https://x.y/z_(a))**, https://a.b/c_d_e. Or `http://localhost:3000` and <https://e.f>!"),
+            ["the doc -> https://x.y/z_(a)", "https://a.b/c_d_e -> https://a.b/c_d_e", "http://localhost:3000 -> http://localhost:3000", "https://e.f -> https://e.f"]
+        );
+        assert_eq!(links("[main.rs](src/main.rs:42)"), ["main.rs -> src/main.rs:42"]);
+        assert_eq!(links("[https://good.com](https://bad.com)"), ["https://good.com -> https://bad.com"], "one link, and its real target");
+        assert_eq!(shown("(https://a.b/x), xhttps://no"), ["(", "l:https://a.b/x", "), xhttps://no"]);
+        assert_eq!(shown("[run](javascript:x) and `curl https://a.b`"), ["run and ", "c:curl https://a.b"]);
+        assert!(links("[mail](mailto:a@b.c) https:// http <b>").is_empty());
     }
 
     #[test]

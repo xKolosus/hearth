@@ -65,7 +65,7 @@ mod tests_type_scale;
 
 pub use artifact_preview::{
     is_previewable_log,
-    build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, previewable_in_app,
+    build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, is_text_previewable, previewable_in_app,
     refresh_artifact_preview_modal, ArtifactPreviewIds, ArtifactPreviewState, PreviewAction,
 };
 pub use ask_card::AskButton;

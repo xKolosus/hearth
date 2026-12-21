@@ -55,7 +55,7 @@ pub enum ContextMenuTarget {
         last_output: String,
     },
     /// 5A. Inspector — artifact document or image tile.
-    InspectorArtifact { path: PathBuf },
+    InspectorArtifact { path: PathBuf, line: Option<u32> },
     /// 5B. Inspector — background task or Anvil slot card.
     InspectorTask {
         name: String,
@@ -273,7 +273,7 @@ pub fn build_entries(
             command,
             target_path,
             ..
-        } => build_feed_message(ui.selected_text().is_some(), code.is_some(), command.is_some(), target_path.is_some()),
+        } => build_feed_message(ui.hovered_link().is_some(), ui.selected_text().is_some(), code.is_some(), command.is_some(), target_path.is_some()),
         ContextMenuTarget::TeamRow {
             parent_id,
             has_children,
@@ -282,7 +282,7 @@ pub fn build_entries(
             last_output,
             ..
         } => build_team_row(parent_id.is_some(), *has_children, *is_folded, *is_running, last_output),
-        ContextMenuTarget::InspectorArtifact { path } => build_inspector_artifact(path),
+        ContextMenuTarget::InspectorArtifact { path, .. } => build_inspector_artifact(path),
         ContextMenuTarget::InspectorTask {
             path,
             command,
@@ -424,8 +424,13 @@ fn build_repo_header(repo: &str, path: Option<&PathBuf>, state: &RelayUiState) -
     ]
 }
 
-fn build_feed_message(has_selection: bool, has_code: bool, has_command: bool, has_target_path: bool) -> Vec<MenuEntry> {
+fn build_feed_message(on_link: bool, has_selection: bool, has_code: bool, has_command: bool, has_target_path: bool) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
+    if on_link {
+        entries.push(MenuEntry::Item(MenuItem::new("msg_open_link", "Open Link")));
+        entries.push(MenuEntry::Item(MenuItem::new("msg_copy_link", "Copy Link")));
+        entries.push(MenuEntry::Separator);
+    }
     if has_selection {
         entries.push(MenuEntry::Item(MenuItem::new("msg_copy_selection", "Copy Selection").shortcut("Ctrl+C")));
     }
@@ -485,18 +490,24 @@ fn build_team_row(
     entries
 }
 
+/// A file's menu, wherever the file is named: a link or chip in a message, or the Inspector.
 fn build_inspector_artifact(path: &std::path::Path) -> Vec<MenuEntry> {
     let mut open = MenuItem::new("artifact_open", "Open File");
     if !super::previewable_in_app(path) {
         open = open.disabled("No in-app preview for this file type");
     }
-    vec![
-        MenuEntry::Item(open),
+    let mut entries = vec![MenuEntry::Item(open), MenuEntry::Item(MenuItem::new("artifact_diff", "Show Changes"))];
+    if let Some(app) = crate::open_with::app_for(path) {
+        entries.push(MenuEntry::Item(MenuItem::new("artifact_open_app", format!("Open in {}", app.name))));
+    }
+    entries.extend([
+        MenuEntry::Item(MenuItem::new("artifact_open_with", "Open With\u{2026}")),
         MenuEntry::Item(MenuItem::new("artifact_reveal", "Reveal in Explorer")),
         MenuEntry::Item(MenuItem::new("artifact_copy_path", "Copy Path")),
         MenuEntry::Separator,
         MenuEntry::Item(MenuItem::new("artifact_attach", "Attach to Composer")),
-    ]
+    ]);
+    entries
 }
 
 fn build_inspector_task(

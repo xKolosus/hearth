@@ -4,7 +4,7 @@
 use crate::diff_jobs::{Answer, Job, Loaded, Problem, Request, Scope};
 use crate::patch_lines::PatchView;
 use hearth_core::git::{Commit, FileChange};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const ALL_LABEL: &str = "All changes";
 /// Enough of a sha to tell commits apart, for a commit with no subject.
@@ -87,6 +87,8 @@ pub enum Patch {
     Loading,
     Ready(PatchView),
     Failed(String),
+    /// The file the panel was opened for, by name, has no changes.
+    Unchanged(String),
 }
 
 pub struct DiffView {
@@ -101,6 +103,8 @@ pub struct DiffView {
     /// What a refresh chooses again once its answers come: the commit filter's sha and the file's path.
     keep_commit: Option<String>,
     keep_file: Option<PathBuf>,
+    /// The file the panel was opened for, as a full path, until the files are known.
+    wanted: Option<PathBuf>,
     /// The last request's number, and the one whose answer is awaited.
     seq: u64,
     waiting: Option<u64>,
@@ -118,6 +122,7 @@ impl Default for DiffView {
             patch: Patch::None,
             keep_commit: None,
             keep_file: None,
+            wanted: None,
             seq: 0,
             waiting: None,
         }
@@ -168,6 +173,11 @@ impl DiffView {
         let checkout = target.checkout.clone();
         self.target = Some(target);
         self.request(Job::Changes { checkout })
+    }
+
+    /// Opens on the file at `path` once the changes are read.
+    pub fn show_file(&mut self, path: &Path) {
+        self.wanted = Some(path.to_path_buf());
     }
 
     /// Closes the panel and forgets what it showed; answers still on their way are dropped.
@@ -294,6 +304,7 @@ impl DiffView {
         match &self.patch {
             Patch::None => None,
             Patch::Loading => Some("Reading the patch\u{2026}".into()),
+            Patch::Unchanged(name) => Some(format!("{name} has no changes. The files on the left do.")),
             Patch::Failed(e) => Some(format!("git could not read the patch: {e}")),
             Patch::Ready(view) if view.is_empty() => Some("No lines to show (only the file's mode changed).".into()),
             Patch::Ready(_) => None,
@@ -337,6 +348,17 @@ impl DiffView {
 
     /// The filter's files are known: choose the kept file, else the first, and ask for its patch.
     fn files_arrived(&mut self, files: Vec<FileChange>) -> Option<Request> {
+        if let Some(wanted) = self.wanted.take().filter(|_| !files.is_empty()) {
+            // git names files from the repository's root, which may be above the session's folder.
+            let named = files.iter().filter(|f| wanted.ends_with(&f.path)).max_by_key(|f| f.path.components().count());
+            let Some(named) = named.map(|f| f.path.clone()) else {
+                self.clear_files(Files::Ready(files));
+                let name = wanted.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                self.patch = Patch::Unchanged(name);
+                return None;
+            };
+            self.keep_file = Some(named);
+        }
         let keep = self.keep_file.take();
         let chosen = keep
             .and_then(|path| files.iter().position(|f| f.path == path))
@@ -446,6 +468,22 @@ mod tests {
         let Patch::Ready(patch) = view.patch() else { panic!("the patch is shown") };
         assert_eq!(patch.total(), 3);
         assert!(!view.is_waiting());
+    }
+
+    #[test]
+    fn opened_for_a_file_it_shows_that_file_or_says_it_has_no_changes() {
+        let open_for = |path: &str| {
+            let mut view = DiffView::default();
+            view.open(DiffTarget { session_id: "s".into(), checkout: "D:/code/demo/src".into() });
+            view.show_file(Path::new(path));
+            view.files_arrived(vec![file("main.rs", Some(1), None), file("src/main.rs", Some(1), None)]);
+            view
+        };
+        assert_eq!(open_for("D:\\code\\demo\\src\\main.rs").file(), Some(1), "the longest name that fits");
+        assert_eq!(open_for("D:/code/demo/main.rs").file(), Some(0));
+        let none = open_for("D:/code/demo/src/lib.rs");
+        assert_eq!(none.file(), None);
+        assert!(none.patch_notice().unwrap().starts_with("lib.rs has no changes"));
     }
 
     #[test]

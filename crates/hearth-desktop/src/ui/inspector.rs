@@ -236,7 +236,7 @@ impl RelayUiState {
                     }
                     ids.set_context_target(
                         tile,
-                        ContextMenuTarget::InspectorArtifact { path: path.clone() },
+                        ContextMenuTarget::InspectorArtifact { path: path.clone(), line: None },
                     );
                     let canvas = ui.custom(
                         tile,
@@ -392,6 +392,7 @@ impl RelayUiState {
                 row,
                 ContextMenuTarget::InspectorArtifact {
                     path: file.path.clone(),
+                    line: None,
                 },
             );
         }

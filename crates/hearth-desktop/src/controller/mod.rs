@@ -11,6 +11,7 @@ use crate::agy_models::AgyModelList;
 use crate::command_dispatch::TypedKeys;
 use crate::diff_panel::DiffPanel;
 use crate::palette::CommandPalette;
+use crate::links::Target;
 use crate::platform_os::copy_to_clipboard;
 use crate::pr_schedule::checkouts_to_watch;
 use crate::pr_watch::PrWatch;
@@ -27,7 +28,7 @@ use hearth_core::{
 };
 use hyperpane::platform::Ctx;
 use hyperpane::widgets::Ui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
@@ -98,6 +99,8 @@ pub(crate) struct HearthApp {
     pub(crate) pr_watch: PrWatch,
     /// Calm Charcoal right-click context menu & destructive-action confirmation state.
     pub(crate) context_menus: ContextMenuState,
+    /// The link the open menu is about.
+    pub(crate) menu_link: Option<String>,
     /// Scales the tree's fixed geometry to the UI zoom after every callback (free at 100%).
     pub(crate) zoom_pass: crate::zoom::ZoomPass,
     /// The system's text size (Windows: Accessibility, Text size); the zoom multiplies it.
@@ -206,6 +209,7 @@ impl HearthApp {
             typed_keys: TypedKeys::default(),
             pr_watch: PrWatch::default(),
             context_menus: ContextMenuState::default(),
+            menu_link: None,
             zoom_pass: crate::zoom::ZoomPass::default(),
             system_text_scale: 1.0,
             chosen_zoom,
@@ -307,6 +311,40 @@ impl HearthApp {
             .filter(|(card, _, _)| in_focus && !ui.nodes[*card].vis.is_empty())
             .filter_map(|(_, _, sid)| self.state.snapshot.find_session(sid));
         checkouts_to_watch(self.state.selected_session().into_iter().chain(on_screen))
+    }
+
+    /// What a link leads to; a relative path is one of the shown session's folder.
+    pub(crate) fn link_target(&self, link: &str) -> Option<Target> {
+        let folder = self.state.selected_session().and_then(|s| s.cwd.as_deref());
+        crate::links::resolve(link, folder)
+    }
+
+    /// Opens what a link in the conversation leads to: the browser for a web address, Hearth's own preview for a file.
+    pub(crate) fn open_link(&mut self, ui: &mut Ui, link: &str) {
+        let opened = match self.link_target(link) {
+            Some(Target::Web(url)) => crate::platform_os::open_in_browser(&url),
+            Some(Target::File(path, _)) => self.open_file(ui, &path),
+            None => Err(format!("Hearth cannot open {link}")),
+        };
+        if let Err(e) = opened {
+            self.state.toast = Some(e);
+            self.state.refresh_banner(ui, &self.ids);
+        }
+    }
+
+    /// Shows a file in Hearth when it can be shown there, and in Explorer when not.
+    pub(crate) fn open_file(&mut self, ui: &mut Ui, path: &Path) -> Result<(), String> {
+        if !crate::format::is_safe_local_path(path) {
+            return Err("Refused to open non-local or UNC path.".into());
+        }
+        if !path.exists() {
+            return Err(format!("Not found: {}", path.display()));
+        }
+        if path.is_file() && crate::ui::previewable_in_app(path) {
+            self.state.open_artifact_preview(ui, &self.ids, path);
+            return Ok(());
+        }
+        crate::platform_os::open_file_in_explorer(path)
     }
 
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
@@ -727,7 +765,10 @@ impl HearthApp {
             self.quota_in_flight = false;
             match res {
                 Ok(buckets) => {
-                    self.state.snapshot.quota = buckets;
+                    // agy answers for its own plan only: every other provider's reading stays.
+                    let quota = &mut self.state.snapshot.quota;
+                    quota.retain(|b| b.provider != Provider::Google);
+                    quota.splice(0..0, buckets);
                     self.state.toast = None;
                     self.state.refresh_kpis(ui, &self.ids);
                     self.state.refresh_charts_view(ui, &self.ids);
@@ -1048,6 +1089,28 @@ mod tests {
             quota_tx, quota_rx, false, diag_tx, diag_rx, mcp_tx, mcp_rx,
         );
         (ui, app)
+    }
+
+    #[test]
+    fn refreshing_agys_quota_keeps_claudes_on_screen() {
+        let tmp = TempStateDir::new("hearth-quota-refresh");
+        let bucket = |provider, id: &str, left| QuotaBucket {
+            provider,
+            group: "Plan".into(),
+            id: id.into(),
+            name: id.into(),
+            window: "weekly".into(),
+            remaining_fraction: left,
+            reset_time: None,
+            description: None,
+        };
+        let mut snap = crate::ui::tests_fixtures::sample_snapshot(tmp.paths.hearth_state_dir.join("x.png"));
+        snap.quota = vec![bucket(Provider::Google, "agy", 0.9), bucket(Provider::Anthropic, "claude", 0.08)];
+        let (mut ui, mut app) = test_app(&tmp, snap, 1400.0, 900.0);
+        app.quota_tx.send(Ok(vec![bucket(Provider::Google, "agy", 0.5)])).unwrap();
+        app.drain_background(&mut ui);
+        let shown: Vec<_> = app.state.snapshot.quota.iter().map(|b| (b.id.as_str(), b.remaining_fraction)).collect();
+        assert_eq!(shown, [("agy", 0.5), ("claude", 0.08)]);
     }
 
     /// Drags the edge `id` by `dx` window pixels in `steps` moves, as the window does it, and lets go.

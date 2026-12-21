@@ -5,6 +5,7 @@
 
 use super::HearthApp;
 use crate::diff_view::DiffTarget;
+use crate::links::Target;
 use crate::platform_os::{
     copy_to_clipboard, open_file_in_explorer, open_folder_in_explorer, WinClipboard,
 };
@@ -47,6 +48,13 @@ impl HearthApp {
 
         if let UiEvent::ContextMenu { target, x, y, .. } = *ev {
             if let Some(resolved) = ContextMenuState::resolve_target(ui, &self.ids, target) {
+                self.menu_link = ui.hovered_link().map(str::to_string);
+                // On a link to a file the menu is the file's.
+                let file = self.menu_link.as_deref().and_then(|l| self.link_target(l));
+                let resolved = match file {
+                    Some(Target::File(path, line)) => ContextMenuTarget::InspectorArtifact { path, line },
+                    _ => resolved,
+                };
                 self.context_menus
                     .open(ui, resolved, x, y, &self.state, &fonts());
                 ui.damage_all();
@@ -101,8 +109,8 @@ impl HearthApp {
                     last_output,
                 );
             }
-            ContextMenuTarget::InspectorArtifact { path } => {
-                self.exec_artifact_action(ui, action_id, path);
+            ContextMenuTarget::InspectorArtifact { path, line } => {
+                self.exec_artifact_action(ui, action_id, path, *line);
             }
             ContextMenuTarget::InspectorTask {
                 path, command, ..
@@ -486,6 +494,16 @@ impl HearthApp {
             return;
         }
         match action_id {
+            "msg_open_link" => {
+                if let Some(link) = self.menu_link.take() {
+                    self.open_link(ui, &link);
+                }
+            }
+            "msg_copy_link" => {
+                if let Some(link) = self.menu_link.take() {
+                    self.copy_text_with_toast(ui, &link, "Copied link.".into());
+                }
+            }
             "msg_copy_selection" => {
                 if let Some(selected) = ui.selected_text() {
                     self.copy_text_with_toast(ui, &selected, "Copied selection.".into());
@@ -582,10 +600,25 @@ impl HearthApp {
         }
     }
 
-    fn exec_artifact_action(&mut self, ui: &mut Ui, action_id: &str, path: &Path) {
+    fn exec_artifact_action(&mut self, ui: &mut Ui, action_id: &str, path: &Path, line: Option<u32>) {
         match action_id {
             "artifact_open" => self.state.open_aux_artifact(ui, &self.ids, path),
             "artifact_reveal" => self.open_file_with_toast(ui, path),
+            "artifact_diff" => {
+                self.open_diff_panel(ui);
+                self.diff_panel.show_file(path);
+            }
+            "artifact_open_app" | "artifact_open_with" => {
+                let app = crate::open_with::app_for(path).filter(|_| action_id == "artifact_open_app");
+                let opened = match app {
+                    Some(app) => app.open(path, line),
+                    None => crate::open_with::choose_app(path),
+                };
+                if let Err(e) = opened {
+                    self.state.toast = Some(e);
+                    self.state.refresh_banner(ui, &self.ids);
+                }
+            }
             "artifact_copy_path" => {
                 let s = path.display().to_string();
                 self.copy_text_with_toast(ui, &s, format!("Copied path: {s}"));

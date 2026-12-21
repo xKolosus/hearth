@@ -153,6 +153,24 @@ pub(crate) fn open_file_in_explorer(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Opens a web address in the default browser. `url` comes from a conversation: anything else is refused.
+pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
+    let url = crate::links::web_address(url).ok_or("Refused to open what is not a web address.")?;
+    #[cfg(windows)]
+    {
+        // Not Explorer, which opens a folder for some addresses, and no shell, which would read `&` and `%`.
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()
+            .map_err(|e| format!("The browser did not open: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        Err("Open Link is only wired for Windows".into())
+    }
+}
 
 pub(crate) fn open_folder_in_explorer(dir: &Path) -> Result<(), String> {
     let _ = std::fs::create_dir_all(dir);

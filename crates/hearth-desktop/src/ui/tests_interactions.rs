@@ -1040,7 +1040,7 @@ fn unsupported_indexed_kinds_get_no_click_and_only_reveal_or_copy_path() {
 
     // Their context menu keeps Reveal / Copy Path, with Open disabled.
     for path in [&flow, &report] {
-        let target = ContextMenuTarget::InspectorArtifact { path: path.clone() };
+        let target = ContextMenuTarget::InspectorArtifact { path: path.clone(), line: None };
         assert_eq!(ids.context_targets.get(&rows[if path == &flow { 0 } else { 1 }]), Some(&target));
         let entries = build_entries(&target, &ui, &state);
         let item = |id: &str| {

@@ -51,7 +51,11 @@ impl RelayUiState {
 
     pub fn refresh_banner(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
-        if let Some(line) = self.runs.banner_text(self.selected_session_id.as_deref()) {
+        if let Some(link) = ui.hovered_link().map(str::to_string) {
+            // Where it really leads, as a browser shows it: its words may say another address.
+            ui.set_text(ids.status_banner, &link);
+            ui.set_color(ids.status_banner, p.ink);
+        } else if let Some(line) = self.runs.banner_text(self.selected_session_id.as_deref()) {
             ui.set_text(ids.status_banner, &line);
             ui.set_color(ids.status_banner, p.green);
         } else if let Some(msg) = &self.toast {

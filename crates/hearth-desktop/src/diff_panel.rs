@@ -181,6 +181,11 @@ impl DiffPanel {
         }
     }
 
+    /// Has the panel that was just opened show `path`, or say that it has no changes.
+    pub fn show_file(&mut self, path: &Path) {
+        self.view.show_file(path);
+    }
+
     /// Closes the panel (its Close button; Esc and a press outside close it through [`DiffPanel::handle`]).
     pub fn close(&mut self, ui: &mut Ui) {
         if let Some(w) = &self.widgets {
@@ -396,7 +401,7 @@ impl DiffPanel {
 
         let (lines, cut_note) = match self.view.patch() {
             Patch::Ready(view) => (view.shown().to_vec(), view.cut_note()),
-            Patch::None | Patch::Loading | Patch::Failed(_) => (Vec::new(), None),
+            Patch::None | Patch::Loading | Patch::Failed(_) | Patch::Unchanged(_) => (Vec::new(), None),
         };
         let patch_notice = self.view.patch_notice();
         ui.set_text(w.patch_notice, patch_notice.as_deref().unwrap_or(""));

@@ -9,8 +9,10 @@ mod diff_key;
 mod diff_panel;
 mod diff_view;
 mod format;
+mod links;
 mod logos;
 mod markdown;
+mod open_with;
 mod palette;
 mod palette_key;
 mod palette_view;
@@ -331,6 +333,17 @@ impl HearthApp {
             self.follow_drag(ui, ctx);
             return;
         }
+        if let UiEvent::LinkHovered = ev {
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        }
+        if let UiEvent::LinkClicked = ev {
+            if let Some(link) = ui.hovered_link().map(str::to_string) {
+                self.open_link(ui, &link);
+                self.sync_thumb_timer(ctx);
+            }
+            return;
+        }
         if let UiEvent::Selection(_) = ev {
             self.state.feed_selection = None;
             self.follow_drag(ui, ctx);
@@ -450,10 +463,15 @@ impl HearthApp {
                                 self.state.refresh_banner(ui, &self.ids);
                             }
                         }
-                        crate::ui::PreviewAction::OpenExternal
-                        | crate::ui::PreviewAction::RevealInExplorer => {
+                        action @ (crate::ui::PreviewAction::OpenExternal
+                        | crate::ui::PreviewAction::RevealInExplorer) => {
                             if let Some(p) = self.state.artifact_preview.path.clone() {
-                                if let Err(e) = open_file_in_explorer(&p) {
+                                let reveal = action == crate::ui::PreviewAction::RevealInExplorer;
+                                let opened = match open_with::app_for(&p).filter(|_| !reveal) {
+                                    Some(app) => app.open(&p, None),
+                                    None => open_file_in_explorer(&p),
+                                };
+                                if let Err(e) = opened {
                                     self.state.toast = Some(e);
                                     self.state.refresh_banner(ui, &self.ids);
                                 }
@@ -749,7 +767,7 @@ impl HearthApp {
                     .find(|(bid, _)| *bid == id)
                     .cloned()
                 {
-                    if let Err(e) = open_file_in_explorer(&path) {
+                    if let Err(e) = self.open_file(ui, &path) {
                         self.state.toast = Some(e);
                         self.state.refresh_banner(ui, &self.ids);
                     }
