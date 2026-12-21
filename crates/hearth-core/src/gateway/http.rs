@@ -1,7 +1,7 @@
 //! The read-only LAN gateway: a small hand-written HTTP/1.1 handler on `std::net`. One request per connection,
 //! one 5 s deadline for reading the request and writing the answer, 8 KB request cap, JSON answers. Read scope
 //! only: `GET /env`, `/sessions`, `/anvil`, each behind a device token, and `POST /pair` (code in the JSON body) to
-//! trade a one-time code for that token. `GET /` is the phone's page: fixed text with no data in it, so it needs none. Nothing here can change state on the machine other than the pairing rows
+//! trade a one-time code for that token. Nothing here can change state on the machine other than the pairing rows
 //! in hearth.db.
 
 use super::store::Store;
@@ -189,23 +189,6 @@ impl Request {
     }
 }
 
-/// The phone's page: the build queue, read from `/anvil` with the token its own pairing gave it.
-const PAGE: &str = include_str!("page.html");
-/// The page loads nothing from elsewhere, talks to this PC only, and cannot be put inside another page.
-const PAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-
-fn send_page(stream: &mut TcpStream, deadline: Instant) {
-    let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else { return };
-    let _ = stream.set_write_timeout(Some(left));
-    let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nContent-Security-Policy: {PAGE_POLICY}\r\n\
-         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-        PAGE.len()
-    );
-    let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(PAGE.as_bytes()));
-    let _ = stream.flush();
-}
-
 fn reason(code: u16) -> &'static str {
     match code {
         200 => "OK",
@@ -288,7 +271,6 @@ fn handle(gw: &Gateway, mut stream: TcpStream) {
     let deadline = Instant::now() + DEADLINE;
     let Ok(peer) = stream.peer_addr() else { return };
     match read_request(&mut stream, deadline) {
-        Ok(req) if req.method == "GET" && req.path == "/" => send_page(&mut stream, deadline),
         Ok(req) => {
             let (code, body) = gw.respond(peer.ip(), &req);
             send(&mut stream, code, &body, deadline);

@@ -547,22 +547,6 @@ fn measured_pairing_and_latency() {
 }
 
 #[test]
-fn the_phones_page_opens_without_a_token_and_holds_no_data() {
-    let tmp = TempDir::new().unwrap();
-    let (addr, _) = up(&tmp);
-    let mut s = TcpStream::connect(addr).unwrap();
-    s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
-    let mut text = String::new();
-    s.read_to_string(&mut text).unwrap();
-    let (head, page) = text.split_once("\r\n\r\n").unwrap();
-    assert!(head.starts_with("HTTP/1.1 200") && head.contains("Content-Type: text/html"), "{head}");
-    assert!(head.contains("default-src 'none'") && head.contains("frame-ancestors 'none'") && head.contains("no-store"), "{head}");
-    assert!(page.contains("<title>Hearth") && page.trim_end().ends_with("</html>"), "whole");
-    assert!(!page.contains("test-box") && !page.contains("http://") && !page.contains("https://"), "it names and loads nothing");
-    assert_eq!(raw(addr, b"POST / HTTP/1.1\r\nHost: x\r\n\r\n").0, 404, "only GET");
-}
-
-#[test]
 fn the_queue_names_jobs_but_never_their_commands_or_folders() {
     use crate::anvil::{BudgetSummary, JobKind, Slot, SlotState, Weight};
     use crate::serve::{SlotView, StatusView};
