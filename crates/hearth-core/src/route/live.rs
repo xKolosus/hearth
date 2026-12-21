@@ -375,9 +375,26 @@ pub fn list_live(paths: &HearthPaths, role: Option<&str>, project: Option<&str>)
     let config = HearthConfig::load_strict(paths)?;
     let sources = LiveSources::load(paths, &config);
     let mut out = super::format_list(&config.routes, &sources, role, project)?;
+    if lists_agy(&config.routes, role, project) {
+        out.push_str(crate::agy_box::AGY_BOX_NOTE);
+        out.push('\n');
+    }
     out.push('\n');
     out.push_str(&sources.claude_source_summary());
     Ok(out)
+}
+
+/// Whether the roles listed (one, or all) name an agy route.
+fn lists_agy(routes: &super::RouteConfig, role: Option<&str>, project: Option<&str>) -> bool {
+    let names = match role {
+        Some(r) => vec![r.to_string()],
+        None => routes.role_names(project),
+    };
+    names
+        .iter()
+        .filter_map(|n| routes.entries_for(n, project))
+        .flatten()
+        .any(|e| Route::parse(&e.route) == Some(Route::Agy))
 }
 
 #[cfg(test)]
@@ -656,6 +673,21 @@ mod tests {
         assert!(pick_live(&f.paths, "lead", None).unwrap_err().contains("unknown route 'claude'"));
         std::fs::remove_file(HearthConfig::config_path(&f.paths)).unwrap();
         assert!(HearthConfig::load_strict(&f.paths).is_ok());
+    }
+
+    #[test]
+    fn the_list_says_how_agy_runs_are_boxed_only_under_roles_that_route_to_agy() {
+        let mut f = fix();
+        f.config.routes.roles = vec![
+            crate::route::RoleList { role: "lead".into(), entries: vec![RoleEntry::new("claude-opus-5-5", Route::ClaudePlan, None)] },
+            crate::route::RoleList { role: "chores".into(), entries: vec![RoleEntry::new("Helium", Route::Agy, None)] },
+        ];
+        f.config.save(&f.paths).unwrap();
+        let note = crate::agy_box::AGY_BOX_NOTE;
+        assert!(!list_live(&f.paths, Some("lead"), None).unwrap().contains(note));
+        let chores = list_live(&f.paths, Some("chores"), None).unwrap();
+        assert!(chores.contains("Helium @ agy") && chores.contains(note), "{chores}");
+        assert_eq!(list_live(&f.paths, None, None).unwrap().matches(note).count(), 1, "one line");
     }
 
     fn write_transcript(f: &Fix, rel: &str, lines: &[String]) -> std::path::PathBuf {

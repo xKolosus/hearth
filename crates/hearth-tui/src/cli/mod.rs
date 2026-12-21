@@ -2,6 +2,7 @@ mod actions;
 mod artifacts;
 mod env;
 mod gateway;
+mod jobs;
 mod quota;
 mod route;
 mod providers;
@@ -14,6 +15,7 @@ mod tests_exec;
 use crate::anvil_cmd;
 use crate::app;
 use clap::{Parser, Subcommand, ValueEnum};
+use hearth_core::agy_box::BoxMode;
 use hearth_core::{HearthEngine, Provider};
 use std::io::Write;
 use std::path::PathBuf;
@@ -78,6 +80,34 @@ impl From<CliProvider> for Provider {
     }
 }
 
+/// What a delegated agy run may do. Every agy run `send` and `handoff` start is boxed: no shell, in a fresh
+/// worktree of the source checkout, checked for writes afterwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum BoxModeArg {
+    /// Reads only: any file change fails the job (the default).
+    Review,
+    /// Writes in its own worktree, kept for the lead to diff; a change to the source checkout fails the job.
+    Fix,
+}
+
+impl From<BoxModeArg> for BoxMode {
+    fn from(v: BoxModeArg) -> Self {
+        match v {
+            BoxModeArg::Review => BoxMode::Review,
+            BoxModeArg::Fix => BoxMode::Fix,
+        }
+    }
+}
+
+/// The box an agy run gets: `mode`, else review. Other providers take no `--mode`.
+pub(crate) fn box_for(provider: CliProvider, mode: Option<BoxModeArg>) -> Result<Option<BoxMode>, String> {
+    match (Provider::from(provider), mode) {
+        (Provider::Google, mode) => Ok(Some(mode.unwrap_or(BoxModeArg::Review).into())),
+        (_, None) => Ok(None),
+        (p, Some(_)) => Err(format!("--mode applies to agy runs only, not {}", p.label())),
+    }
+}
+
 /// Parses a CLI provider string via `hearth_core::Provider::parse_cli`.
 #[allow(dead_code)]
 pub fn parse_cli_provider(raw: &str) -> Option<Provider> {
@@ -109,6 +139,10 @@ pub enum Cmd {
         session: Option<String>,
         #[arg(short, long)]
         model: Option<String>,
+        /// agy only: `review` (default, reads only) or `fix` (writes in its own worktree). agy runs with no shell,
+        /// in a fresh worktree of --cwd (or the repo); -r is refused.
+        #[arg(long, value_enum)]
+        mode: Option<BoxModeArg>,
         prompt: String,
     },
     /// Relay the latest output and artifacts from one provider's session to another provider.
@@ -119,6 +153,9 @@ pub enum Cmd {
         to: CliProvider,
         #[arg(long)]
         model: Option<String>,
+        /// To agy only: `review` (default) or `fix`, run boxed as `send` runs them.
+        #[arg(long, value_enum)]
+        mode: Option<BoxModeArg>,
         instruction: String,
     },
     /// Reopen any saved CLI session (Anthropic, Google, or OpenCode) interactively in its native CLI.
@@ -233,6 +270,11 @@ pub enum Cmd {
         #[arg(long)]
         done: bool,
     },
+    /// The worktrees of boxed agy fix jobs: `list`, and `clean` (also run at the start of every boxed agy run).
+    Jobs {
+        #[command(subcommand)]
+        action: JobsCmd,
+    },
     /// A checkout and branch per session (`hearth/<slug>`), outside the repository.
     #[command(subcommand)]
     Worktree(WorktreeCmd),
@@ -332,6 +374,19 @@ pub enum Cmd {
         /// Wrapped statusline command and arguments (pass after `--`).
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum JobsCmd {
+    /// The kept fix worktrees Hearth recorded: path, source, age.
+    List,
+    /// Remove the recorded fix worktrees whose diff is in their source checkout already, or that are older than
+    /// --older-than-hours (default 48), saving each diff as a patch under ~/.hearth/agy-jobs/patches first. Only
+    /// worktrees Hearth made and recorded are touched.
+    Clean {
+        #[arg(long, default_value_t = hearth_core::agy_box::jobs::FIX_MAX_AGE_HOURS)]
+        older_than_hours: i64,
     },
 }
 
@@ -532,6 +587,7 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         Cmd::Wait { id, done } => anvil_cmd::cmd_wait(&engine.paths.raw, id, done, out),
         Cmd::Anvil { json } => anvil_cmd::cmd_anvil(&engine.paths.raw, json, out),
         Cmd::Worktree(cmd) => actions::cmd_worktree(&engine, cmd, out),
+        Cmd::Jobs { action } => jobs::cmd_jobs(&engine.paths.raw, action, chrono::Utc::now(), out),
         Cmd::Inbox { session, all, peek, wait, timeout, json, id, hook } => {
             if let Some(kind) = hook {
                 return crate::inbox_hook::cmd_inbox_hook(
@@ -583,11 +639,13 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         Cmd::Status { quota, json, repo } => {
             status::cmd_status(&engine, cli.demo, quota, json, repo.as_deref(), out)
         }
-        Cmd::Send { provider, repo, cwd, session, model, prompt } => {
-            actions::cmd_send(&engine, provider, repo, cwd, session, model, prompt, out)
+        Cmd::Send { provider, repo, cwd, session, model, mode, prompt } => {
+            let boxed = box_for(provider, mode)?;
+            actions::cmd_send(&engine, provider, repo, cwd, session, model, boxed, prompt, out)
         }
-        Cmd::Handoff { from, to, model, instruction } => {
-            actions::cmd_handoff(&engine, &from, to, model, instruction, out)
+        Cmd::Handoff { from, to, model, mode, instruction } => {
+            let boxed = box_for(to, mode)?;
+            actions::cmd_handoff(&engine, &from, to, model, boxed, instruction, out)
         }
         Cmd::Open { id } => actions::cmd_open(&engine, &id),
         Cmd::Claim { repo, area, provider, purpose, release } => {

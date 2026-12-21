@@ -9,8 +9,9 @@ use hearth_core::git::{
 use hearth_core::config::resolve_binary;
 use hearth_core::{
     discover_repos, fmt_relative, fmt_tokens, HandoffRequest, HearthConfig, HearthDb, HearthEngine,
-    Provider, SendRequest, TrackedWorktree, WorktreeStatus,
+    Provider, SendOutcome, SendRequest, TrackedWorktree, WorktreeStatus,
 };
+use hearth_core::agy_box::BoxMode;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ pub(super) fn cmd_send(
     cwd: Option<PathBuf>,
     session: Option<String>,
     model: Option<String>,
+    boxed: Option<BoxMode>,
     prompt: String,
     out: &mut impl Write,
 ) -> Result<(), String> {
@@ -35,6 +37,7 @@ pub(super) fn cmd_send(
         model,
         prompt,
         handoff_from: None,
+        boxed,
     };
     let o = engine.send(&req).map_err(|e| e.to_string())?;
     writeln!(
@@ -47,9 +50,18 @@ pub(super) fn cmd_send(
     )
     .map_err(|e| e.to_string())?;
     writeln!(out, "{}", o.response).map_err(|e| e.to_string())?;
+    write_box_summary(&o, out)?;
     // A run that reported an error is not a quiet success: the command fails.
     match o.error {
         Some(e) => Err(format!("{} run failed: {e}", o.provider.short_tag())),
+        None => Ok(()),
+    }
+}
+
+/// A boxed run's worktree, verdict, changed paths and how to take a fix's changes, under its reply.
+fn write_box_summary(o: &SendOutcome, out: &mut impl Write) -> Result<(), String> {
+    match &o.boxed {
+        Some(b) => write!(out, "{}", b.summary()).map_err(|e| e.to_string()),
         None => Ok(()),
     }
 }
@@ -59,6 +71,7 @@ pub(super) fn cmd_handoff(
     from: &str,
     to: CliProvider,
     model: Option<String>,
+    boxed: Option<BoxMode>,
     instruction: String,
     out: &mut impl Write,
 ) -> Result<(), String> {
@@ -75,6 +88,7 @@ pub(super) fn cmd_handoff(
         target_model: model,
         instruction,
         attach_artifacts: true,
+        boxed,
     };
     let o = engine.handoff(&req).map_err(|e| e.to_string())?;
     writeln!(
@@ -86,7 +100,12 @@ pub(super) fn cmd_handoff(
         fmt_tokens(o.tokens.effective_total())
     )
     .map_err(|e| e.to_string())?;
-    writeln!(out, "{}", o.response).map_err(|e| e.to_string())
+    writeln!(out, "{}", o.response).map_err(|e| e.to_string())?;
+    write_box_summary(&o, out)?;
+    match (&o.boxed, o.error) {
+        (Some(_), Some(e)) => Err(format!("{} run failed: {e}", o.provider.short_tag())),
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn cmd_open(engine: &HearthEngine, prefix: &str) -> Result<(), String> {

@@ -81,6 +81,7 @@ fn quota_reports_the_cache_age_flags_reset_windows_and_gives_the_repo_breakdown_
     assert!(t.starts_with("Quota cache read ") && !t.contains("STALE"), "{t}");
     assert!(t.contains("[Gemini Models]") && t.contains("5h") && t.contains("72% remaining"), "{t}");
     assert!(t.contains("claude-plan quota source:") && t.contains("claude-plan limits:"), "{t}");
+    assert!(t.contains(hearth_core::agy_box::AGY_BOX_NOTE), "how agy runs are boxed: {t}");
     assert!(!t.contains("Tokens by repo"), "off by default: {t}");
     let (t, err) = call_tool(&fix.paths, "hearth_quota", json!({"by_repo": true, "limit": 5}));
     assert!(!err && t.contains("Tokens by repo") && t.contains("parrots"), "{t}");
@@ -122,6 +123,7 @@ fn route_list_is_the_cli_text_and_validates_role_and_project_like_pick() {
     assert!(t.starts_with("lead\n") && t.contains("claude-plan quota source:"), "{t}");
     let (t, err) = call_tool(&fix.paths, "hearth_route_list", json!({}));
     assert!(!err && t.contains("lead\n") && t.contains("chores\n"), "every role: {t}");
+    assert!(t.contains(hearth_core::agy_box::AGY_BOX_NOTE), "chores routes to agy: {t}");
     let (t, err) = call_tool(&fix.paths, "hearth_route_list", json!({"role": "wizard"}));
     assert!(err && t.contains("wizard"), "{t}");
     let (t, err) = call_tool(&fix.paths, "hearth_route_list", json!({"role": "  "}));

@@ -653,6 +653,7 @@ fn png_extraction_from_all_sources_deduplicates_and_orders_gallery_newest_first(
             tokens: TokenUsage::default(),
             images: vec![oldest_png.clone(), missing_png.clone()],
             handoff_from: None,
+            boxed: None,
         })
         .unwrap();
 
@@ -959,6 +960,7 @@ fn ledger_run_roundtrip_and_cached_quota_persistence() {
         },
         images: vec![PathBuf::from(r"D:\code\parrots\alley.png")],
         handoff_from: None,
+        boxed: None,
     };
 
     let run_new = LedgerRun {
@@ -982,6 +984,7 @@ fn ledger_run_roundtrip_and_cached_quota_persistence() {
         },
         images: Vec::new(),
         handoff_from: Some("conv-aaa".into()),
+        boxed: None,
     };
 
     // Append older first, newer second; also inject a blank & malformed JSONL line to verify resilience

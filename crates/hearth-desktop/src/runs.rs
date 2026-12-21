@@ -411,6 +411,7 @@ mod tests {
             tokens: TokenUsage::default(),
             images: Vec::new(),
             handoff_from: None,
+            boxed: None,
         }
     }
 

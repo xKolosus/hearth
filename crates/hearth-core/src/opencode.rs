@@ -392,12 +392,13 @@ pub fn execute_opencode_run(
         tokens,
         images,
         handoff_from: req.handoff_from.clone(),
+        boxed: None,
     };
 
     let ledger = Ledger::new(paths.clone());
     let _ = ledger.append_run(&run);
     emit(&tx, RunEvent::Finished { run: run.clone(), outcome });
-    Ok(RunResult { run, outcome })
+    Ok(RunResult { run, outcome, reply: full_text })
 }
 
 fn emit(tx: &Option<Sender<RunEvent>>, ev: RunEvent) {

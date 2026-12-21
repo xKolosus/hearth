@@ -15,6 +15,7 @@
 
 pub mod acp;
 pub mod agy;
+pub mod agy_box;
 pub mod anvil;
 pub mod artifact_bundle;
 pub mod artifact_index;

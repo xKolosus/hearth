@@ -314,6 +314,7 @@ fn ledger_run(session: &str, model: &str, ended: chrono::DateTime<chrono::Utc>, 
         tokens: hearth_core::TokenUsage::default(),
         images: Vec::new(),
         handoff_from: None,
+        boxed: None,
     }
 }
 

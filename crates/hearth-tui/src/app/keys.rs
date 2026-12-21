@@ -361,6 +361,8 @@ pub(super) fn build_send_request(st: &mut TuiState) -> Option<SendRequest> {
         model,
         prompt,
         handoff_from: None,
+        // A person's own chat from the TUI, not a delegated job: not boxed.
+        boxed: None,
     })
 }
 
@@ -398,6 +400,8 @@ pub(super) fn build_new_session_request(
         model: None,
         prompt,
         handoff_from: None,
+        // A person's own chat from the TUI, not a delegated job: not boxed.
+        boxed: None,
     })
 }
 
@@ -521,6 +525,7 @@ pub(super) fn build_handoff_request(st: &mut TuiState) -> Option<HandoffRequest>
         target_model: None,
         instruction,
         attach_artifacts: true,
+        boxed: None,
     })
 }
 

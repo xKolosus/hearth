@@ -128,8 +128,10 @@ fn cli_parses_status_send_handoff_and_open() {
             cwd,
             session,
             model,
+            mode,
             prompt,
         } => {
+            assert_eq!(mode, None);
             assert_eq!(provider, CliProvider::Claude);
             assert_eq!(repo, "lore");
             assert_eq!(cwd, Some(PathBuf::from("/tmp/lore")));
@@ -157,8 +159,10 @@ fn cli_parses_status_send_handoff_and_open() {
             from,
             to,
             model,
+            mode,
             instruction,
         } => {
+            assert_eq!(mode, None);
             assert_eq!(from, "conv-1111");
             assert_eq!(to, CliProvider::Agy);
             assert_eq!(model.as_deref(), Some("neon"));
@@ -169,6 +173,42 @@ fn cli_parses_status_send_handoff_and_open() {
 
     let open = Cli::try_parse_from(["hearth", "open", "conv-1111"]).unwrap();
     assert!(matches!(open.command, Some(Cmd::Open { id }) if id == "conv-1111"));
+}
+
+#[test]
+fn agy_sends_and_handoffs_are_boxed_as_a_review_unless_fix_is_asked() {
+    use super::{box_for, BoxModeArg};
+    use hearth_core::agy_box::BoxMode;
+    let mode_of = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command.unwrap() {
+        Cmd::Send { provider, mode, .. } | Cmd::Handoff { to: provider, mode, .. } => box_for(provider, mode),
+        other => panic!("unexpected cmd: {other:?}"),
+    };
+    assert_eq!(mode_of(&["hearth", "send", "-p", "agy", "hi"]), Ok(Some(BoxMode::Review)));
+    assert_eq!(mode_of(&["hearth", "send", "-p", "google", "--mode", "review", "hi"]), Ok(Some(BoxMode::Review)));
+    assert_eq!(mode_of(&["hearth", "send", "-p", "agy", "--mode", "fix", "hi"]), Ok(Some(BoxMode::Fix)));
+    assert_eq!(mode_of(&["hearth", "handoff", "--from", "c", "--to", "agy", "x"]), Ok(Some(BoxMode::Review)));
+    assert_eq!(mode_of(&["hearth", "handoff", "--from", "c", "--to", "agy", "--mode", "fix", "x"]), Ok(Some(BoxMode::Fix)));
+    assert_eq!(mode_of(&["hearth", "send", "-p", "claude", "hi"]), Ok(None), "other providers are not boxed");
+    assert!(mode_of(&["hearth", "send", "-p", "claude", "--mode", "fix", "hi"]).unwrap_err().contains("agy runs only"));
+    assert!(Cli::try_parse_from(["hearth", "send", "-p", "agy", "--mode", "write", "hi"]).is_err());
+    assert_eq!(BoxMode::from(BoxModeArg::Fix), BoxMode::Fix);
+}
+
+#[test]
+fn a_boxed_send_refuses_a_resume_or_a_mode_on_another_provider_without_running_anything() {
+    let tmp = TempDir::new().unwrap();
+    let engine = test_engine(&tmp);
+    let err = run_cli(&engine, &["hearth", "send", "-p", "agy", "-r", "conv-1", "--cwd", ".", "hi"]).unwrap_err();
+    assert!(err.contains("never resumes a conversation (-r)"), "{err}");
+    let err = run_cli(&engine, &["hearth", "send", "-p", "claude", "--mode", "review", "hi"]).unwrap_err();
+    assert!(err.contains("agy runs only"), "{err}");
+    // A source that is not a git checkout is refused before agy is started.
+    let plain = tmp.path().join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    let err = run_cli(&engine, &["hearth", "send", "-p", "agy", "--cwd", plain.to_str().unwrap(), "hi"]).unwrap_err();
+    assert!(err.contains("not a git checkout"), "{err}");
+    assert!(!engine.paths.raw.hearth_state_dir.join("worktrees").exists(), "no worktree was made");
+    assert!(!engine.paths.raw.runs_ledger_path().exists(), "and nothing ran");
 }
 
 #[test]

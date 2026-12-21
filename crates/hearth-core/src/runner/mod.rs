@@ -1,7 +1,10 @@
+mod boxed;
 mod stream;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_boxed;
 
 use crate::ledger::Ledger;
 use crate::model::{
@@ -21,6 +24,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 use stream::StreamAccumulator;
+
+pub use boxed::{execute_boxed_agy_run, BoxedRunResult};
 
 #[derive(Debug, Clone)]
 pub struct RunRequest {
@@ -124,6 +129,8 @@ pub enum RunEvent {
 pub struct RunResult {
     pub run: LedgerRun,
     pub outcome: RunOutcome,
+    /// The whole reply (`run.response_preview` is its first 400 characters on one line).
+    pub reply: String,
 }
 
 /// Format a user prompt with optional attached files (images, code, logs, PDFs, etc.)
@@ -390,25 +397,64 @@ fn run_to_end(
         }
         Provider::Google | Provider::Anthropic => {}
     }
+    let cli = run_cli(req, &CliExtras::default(), &events, control)?;
+    let _ = ledger.append_run(&cli.run);
+    send(&events, RunEvent::Finished { run: cli.run.clone(), outcome: cli.outcome });
+    Ok(RunResult { run: cli.run, outcome: cli.outcome, reply: cli.reply })
+}
 
+/// What a run adds to its CLI's usual arguments, and the permission mode its stream must report.
+#[derive(Debug, Default)]
+pub(crate) struct CliExtras {
+    pub(crate) args: Vec<String>,
+    /// When set, a stream that reports another permission mode is stopped at once.
+    pub(crate) require_permission_mode: Option<&'static str>,
+}
+
+/// An agy or Claude CLI run that has ended, before its ledger entry is written.
+#[derive(Debug, Clone)]
+pub(crate) struct CliRun {
+    pub(crate) run: LedgerRun,
+    pub(crate) outcome: RunOutcome,
+    /// The whole reply (`run.response_preview` is its first 400 characters on one line).
+    pub(crate) reply: String,
+    pub(crate) stderr: String,
+    /// The permission mode the stream reported (agy's init record).
+    pub(crate) permission_mode: Option<String>,
+    /// The run was stopped because it left its box: another permission mode, or a refused tool that ran.
+    pub(crate) stopped_for_mode: bool,
+    /// The tools the box refuses that agy's stream says ran; the first one stops a boxed run.
+    pub(crate) refused_tools: Vec<String>,
+    /// agy ended with a whole answer (`StreamAccumulator::agy_finished`).
+    pub(crate) agy_finished: bool,
+}
+
+/// Runs the provider's CLI to its end and builds the run's ledger entry, which the caller writes.
+fn run_cli(
+    req: RunRequest,
+    extras: &CliExtras,
+    events: &Option<Sender<RunEvent>>,
+    control: &RunControl,
+) -> Result<CliRun, String> {
     let started = Instant::now();
     if let Some(sid) = req.session_id.as_deref().filter(|s| !s.is_empty()) {
         validate_session_id(sid)?;
     }
     send(
-        &events,
+        events,
         RunEvent::Started {
             provider: req.provider,
             repo: req.repo.clone(),
         },
     );
-    send(&events, RunEvent::Status(SessionStatus::Answering));
+    send(events, RunEvent::Status(SessionStatus::Answering));
 
     let name = req.provider.cli_name();
     let bin = crate::config::resolve_binary(name)
         .unwrap_or_else(|| if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
     let mut cmd = Command::new(bin);
     cmd.args(cli_args(&req));
+    cmd.args(&extras.args);
 
     if let Some(dir) = &req.cwd {
         if dir.is_dir() {
@@ -451,8 +497,18 @@ fn run_to_end(
         req.session_id.clone().unwrap_or_default(),
         req.model.clone().unwrap_or_default(),
     );
+    let mut stopped_for_mode = false;
     for line in reader.lines().map_while(Result::ok) {
-        acc.ingest_line(&line, &events);
+        acc.ingest_line(&line, events);
+        if !stopped_for_mode && permission_mode_breaks(extras.require_permission_mode, acc.permission_mode.as_deref()) {
+            // The run is not in the mode it must be: end it before it uses a tool.
+            stopped_for_mode = true;
+            control.stop();
+        }
+        if !stopped_for_mode && extras.require_permission_mode.is_some() && !acc.refused_tools.is_empty() {
+            stopped_for_mode = true;
+            control.stop();
+        }
     }
     acc.surface_error();
 
@@ -485,13 +541,7 @@ fn run_to_end(
         }
     }
 
-    let full_text = if let Some(whole) = stream::uncut_reply(&acc.final_response, &acc.streamed_text) {
-        whole
-    } else if !acc.final_response.is_empty() {
-        acc.final_response
-    } else {
-        acc.streamed_text
-    };
+    let full_text = reply_text(&acc.final_response, &acc.streamed_text);
     for p in extract_png_paths(&full_text) {
         if !acc.images.contains(&p) {
             acc.images.push(p);
@@ -519,17 +569,24 @@ fn run_to_end(
         tokens: acc.tokens,
         images: acc.images,
         handoff_from: req.handoff_from,
+        boxed: None,
     };
+    Ok(CliRun { run, outcome, reply: full_text, stderr, permission_mode: acc.permission_mode, stopped_for_mode, refused_tools: acc.refused_tools, agy_finished: acc.agy_finished })
+}
 
-    let _ = ledger.append_run(&run);
-    send(
-        &events,
-        RunEvent::Finished {
-            run: run.clone(),
-            outcome,
-        },
-    );
-    Ok(RunResult { run, outcome })
+/// A run's reply: the final response, or the streamed text when that is empty (a tool the box denied blanks it).
+pub(crate) fn reply_text(final_response: &str, streamed: &str) -> String {
+    if !final_response.is_empty() {
+        final_response.to_string()
+    } else {
+        streamed.to_string()
+    }
+}
+
+/// Whether a stream's reported permission mode breaks the one required (none required, or none reported yet, is
+/// no break).
+fn permission_mode_breaks(required: Option<&str>, reported: Option<&str>) -> bool {
+    matches!((required, reported), (Some(want), Some(got)) if want != got)
 }
 
 /// Open an interactive terminal session for a given provider & session ID (Windows PowerShell / WezTerm).

@@ -39,7 +39,7 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "hearth_quota",
-            "description": "Provider quota as Hearth last read it: agy (Google) groups with their weekly and 5-hour windows and resets, with the age of that reading (marked stale past 60 minutes), plus the Claude plan's reading (statusline, or reported with hearth_quota_report: its age, its source and whether route picking treats the plan as uncertain) and the plan-limit hits in force. Use it to decide where work can still run. Optional by_repo adds the token and active-time breakdown per repo (big, off by default).",
+            "description": "Provider quota as Hearth last read it: agy (Google) groups with their weekly and 5-hour windows and resets, with the age of that reading (marked stale past 60 minutes), plus the Claude plan's reading (statusline, or reported with hearth_quota_report: its age, its source and whether route picking treats the plan as uncertain) and the plan-limit hits in force, and how agy runs Hearth starts are boxed. Use it to decide where work can still run. Optional by_repo adds the token and active-time breakdown per repo (big, off by default).",
             "inputSchema": { "type": "object", "properties": {
                 "by_repo": { "type": "boolean", "description": "Also list tokens, sessions and active time per repo (default false)." },
                 "limit": { "type": "integer", "description": "Max repos in that breakdown (default 20, at most 200)." }
@@ -297,6 +297,8 @@ fn quota(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, Strin
             );
         }
     }
+    // How agy runs Hearth starts are boxed, under the agy readings (as `hearth route list` says under its agy routes).
+    let _ = writeln!(out, "  {}", hearth_core::agy_box::AGY_BOX_NOTE);
     // The Claude plan's own source line and the limit hits in force: the same text `hearth route list` ends with.
     let config = HearthConfig::load(paths);
     out.push_str(&LiveSources::load(paths, &config).claude_source_summary());

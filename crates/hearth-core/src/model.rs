@@ -530,6 +530,10 @@ pub struct LedgerRun {
     pub tokens: TokenUsage,
     pub images: Vec<PathBuf>,
     pub handoff_from: Option<String>,
+    /// A boxed agy run's mode, worktree and the check after it (`agy_box`); absent on every other run, and on
+    /// records written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boxed: Option<crate::agy_box::BoxedRun>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

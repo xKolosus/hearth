@@ -16,6 +16,12 @@ pub(super) struct StreamAccumulator {
     pub(super) images: Vec<PathBuf>,
     /// An error agy reported in its stream (`{"event":"error",..}`, or a record's own `error`).
     pub(super) error: Option<String>,
+    /// The permission mode agy's stream reported (its init record's `permission_mode`).
+    pub(super) permission_mode: Option<String>,
+    /// Tools a boxed run is refused that an agy step reports as done.
+    pub(super) refused_tools: Vec<String>,
+    /// agy's last record said SUCCESS and held a reply: its answer is whole. A denied tool leaves that reply empty.
+    pub(super) agy_finished: bool,
     saw_partial_delta: bool,
 }
 
@@ -30,6 +36,9 @@ impl StreamAccumulator {
             status_label: String::from("SUCCESS"),
             images: Vec::new(),
             error: None,
+            permission_mode: None,
+            refused_tools: Vec::new(),
+            agy_finished: false,
             saw_partial_delta: false,
         }
     }
@@ -48,6 +57,12 @@ impl StreamAccumulator {
         let (v, agy_kind) = unwrap_agy_envelope(v);
         if let Some(e) = agy_kind.as_deref().and_then(|kind| agy_error(kind, &v)) {
             self.error.get_or_insert(e);
+        }
+        if let Some(mode) = agy_kind.as_ref().and_then(|_| v.get("permission_mode")).and_then(Value::as_str) {
+            // A mode other than the box's, once reported, sticks: a later record never hides it.
+            if matches!(self.permission_mode.as_deref(), None | Some(crate::agy_box::BOX_PERMISSION)) {
+                self.permission_mode = Some(mode.to_string());
+            }
         }
 
         // Capture session/conversation id
@@ -148,11 +163,20 @@ impl StreamAccumulator {
             .or_else(|| v.pointer("/tool_call/name"))
             .and_then(|x| x.as_str())
         {
+            let done = v.get("state").and_then(Value::as_str) == Some("DONE");
+            if done && crate::agy_box::hooks::never(tool) && !self.refused_tools.iter().any(|t| t == tool) {
+                self.refused_tools.push(tool.to_string());
+            }
             send(events, RunEvent::Tool(tool.to_string()));
             send(
                 events,
                 RunEvent::Status(SessionStatus::ToolUse(tool.to_string())),
             );
+        }
+
+        if agy_kind.as_deref() == Some("result") {
+            let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or("");
+            self.agy_finished = text("status") == "SUCCESS" && !text("response").trim().is_empty();
         }
 
         // Final envelope response text
@@ -218,17 +242,6 @@ impl StreamAccumulator {
             };
         }
     }
-}
-
-/// agy's `result.response` can be a one-line preview of the reply: newlines folded into spaces and cut with "…"
-/// (seen 20 Dec 2026, 400 of 1257 characters), while its `text_delta`s carried the whole reply. When the response
-/// ends in "…" and, whitespace aside, is the start of the streamed text, the streamed text is the reply.
-pub(super) fn uncut_reply(response: &str, streamed: &str) -> Option<String> {
-    let head = response.trim_end().strip_suffix('…')?;
-    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (head, whole) = (words(head), words(streamed));
-    (!head.is_empty() && whole.starts_with(&head) && whole != words(response))
-        .then(|| streamed.trim().to_string())
 }
 
 /// agy's `stream-json` wraps each record in an envelope named by its `event`: `{"event":"init","conversation_id":..,
