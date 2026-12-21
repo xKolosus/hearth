@@ -55,7 +55,7 @@ code{font:14px Consolas,Menlo,monospace;background:#0F1014;padding:2px 6px;borde
 <script>
 (() => {
 const $ = id => document.getElementById(id), EVERY = 5000, KEY = 'hearth-token', NAME = 'hearth-machine';
-let token = null, last = null, at = 0, timer = 0, busy = false, failed = 0;
+let token = null, last = null, at = 0, shown = 0, timer = 0, busy = false, failed = 0;
 try { token = localStorage.getItem(KEY); } catch {}
 const keep = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
 const machine = () => { try { return localStorage.getItem(NAME) || 'your PC'; } catch { return 'your PC'; } };
@@ -91,7 +91,8 @@ function row(j, gone) {
 
 function draw() {
   if (!last) return;
-  const gone = (Date.now() - at) / 1000, jobs = last.jobs || [];
+  // Out of reach: the times stop where they were, as nobody knows how it went on.
+  const gone = failed > 1 ? shown : (shown = (Date.now() - at) / 1000), jobs = last.jobs || [];
   const of = f => jobs.filter(f), run = of(j => j.state === 'running'), wait = of(j => j.state === 'queued');
   $('sum').textContent = last.running || last.queued ? `${last.running} running, ${last.queued} waiting` : 'Nothing is running';
   $('room').textContent = `${last.free_cores} core${last.free_cores === 1 ? '' : 's'} and ${(last.free_ram_mb / 1024).toFixed(1)} GB free for jobs`;
@@ -122,7 +123,7 @@ async function poll() {
     const [status, body] = await ask('/anvil', { headers: { Authorization: 'Bearer ' + token } });
     if (status === 401) { token = null; keep(KEY, null); show(false); say('Not connected', true); $('msg').textContent = 'This phone was removed on the PC, or was unused for a month.'; return; }
     if (status !== 200 || body.error) throw 0;
-    last = body; at = Date.now(); failed = 0;
+    last = body; at = Date.now(); shown = 0; failed = 0;
     say('Live from ' + machine());
   } catch {
     failed++;
