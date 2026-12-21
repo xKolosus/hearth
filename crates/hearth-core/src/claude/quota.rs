@@ -76,7 +76,12 @@ pub fn write_claude_quota_snapshot(
 /// The statusline tee's Claude plan reading, in `<hearth_state_dir>`.
 pub const STATUSLINE_READING_FILE: &str = "claude-quota.json";
 
-/// Writes `value` to `<dir>/<name>` atomically: a temp file beside it, then a rename over the old one.
+/// Renames tried before giving up, and the pause between them (a reader holding the file open on Windows).
+const RENAME_TRIES: u32 = 3;
+const RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Writes `value` to `<dir>/<name>` atomically: a temp file beside it, then a rename over the old one. The old file
+/// is never deleted first: a rename that keeps failing leaves it intact, removes the temp file and returns the error.
 pub(crate) fn write_state_json(dir: &Path, name: &str, value: &Value) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("create hearth state dir: {e}"))?;
     let bytes = serde_json::to_vec(value).map_err(|e| format!("serialize {name}: {e}"))?;
@@ -85,14 +90,45 @@ pub(crate) fn write_state_json(dir: &Path, name: &str, value: &Value) -> Result<
     let tmp = dir.join(format!("{name}.tmp.{}", std::process::id()));
     std::fs::write(&tmp, bytes).map_err(|e| format!("write temp {name}: {e}"))?;
 
-    if let Err(first_err) = std::fs::rename(&tmp, &dest) {
-        let _ = std::fs::remove_file(&dest);
-        if let Err(second_err) = std::fs::rename(&tmp, &dest) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("replace {name} failed ({first_err}; retry: {second_err})"));
+    let mut last = None;
+    for attempt in 0..RENAME_TRIES {
+        if attempt > 0 {
+            std::thread::sleep(RENAME_PAUSE);
+        }
+        match std::fs::rename(&tmp, &dest) {
+            Ok(()) => return Ok(dest),
+            Err(e) => last = Some(e),
         }
     }
-    Ok(dest)
+    let _ = std::fs::remove_file(&tmp);
+    Err(format!(
+        "replace {name} failed after {RENAME_TRIES} tries: {}",
+        last.map(|e| e.to_string()).unwrap_or_default()
+    ))
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+
+    #[test]
+    fn a_rename_that_keeps_failing_leaves_the_old_target_and_no_temp_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        // A non-empty folder in the target's place: no rename can replace it.
+        let blocked = tmp.path().join("reading.json");
+        std::fs::create_dir_all(blocked.join("keep")).unwrap();
+        let err = write_state_json(tmp.path(), "reading.json", &serde_json::json!({"a": 1})).unwrap_err();
+        assert!(err.contains("replace reading.json failed after 3 tries"), "{err}");
+        assert!(blocked.join("keep").is_dir(), "the old target is left as it was");
+        let names: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["reading.json"], "no temp file is left");
+        // A plain old file is replaced.
+        let dir = tmp.path().join("ok");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("reading.json"), "old").unwrap();
+        write_state_json(&dir, "reading.json", &serde_json::json!({"a": 2})).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("reading.json")).unwrap(), r#"{"a":2}"#);
+    }
 }
 
 /// Build Anthropic Claude usage buckets (`5h` & `weekly`) matching Antigravity's `QuotaBucket`

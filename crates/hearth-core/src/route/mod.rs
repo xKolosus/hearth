@@ -206,19 +206,27 @@ pub(crate) fn clock(at: DateTime<Utc>, near: DateTime<Utc>) -> String {
 }
 
 /// Why a Claude plan reading leaves the plan uncertain, or `None`. Uncertain: the reading is older than
-/// `claude_uncertain_after_minutes`, unless its 5-hour window has reset since and the weekly is at or above
-/// `weekly_floor` percent left (or has reset too); or the 5-hour window was used above
-/// `claude_uncertain_five_hour_used_percent` at the reading and has not reset since.
-pub fn plan_uncertainty(cfg: &RouteConfig, r: &PlanReading, weekly_floor: i64) -> Option<String> {
+/// `claude_uncertain_after_minutes`, unless its 5-hour window has reset since and the weekly is at or above the
+/// floor (or has reset too, or the reading has no weekly window); or the 5-hour window was used above the threshold
+/// at the reading and has not reset since. The threshold is `claude_uncertain_five_hour_used_percent`, raised to
+/// `100 - floor` for an entry with its own `floor_percent` (a floor set on purpose is not overridden). `entry`
+/// `None`: the claude-plan route's own floor and the config's threshold.
+pub fn plan_uncertainty(cfg: &RouteConfig, r: &PlanReading, entry: Option<&RoleEntry>) -> Option<String> {
+    let floor = match entry {
+        Some(e) => cfg.entry_floor_percent(e, Route::ClaudePlan),
+        None => cfg.floor_percent(Route::ClaudePlan),
+    };
     let now = r.captured + chrono::Duration::minutes(r.age_minutes);
     let at = clock(r.captured, now);
     let five_reset = r.five_hour.as_ref().is_some_and(|w| w.reset_passed);
-    let weekly_ok = r.weekly.as_ref().is_some_and(|w| w.reset_passed || 100.0 - w.used_percent >= weekly_floor as f64);
+    // No weekly window in the reading is no reason to stay uncertain once the 5-hour window has reset.
+    let weekly_ok = r.weekly.as_ref().is_none_or(|w| w.reset_passed || 100.0 - w.used_percent >= floor as f64);
     let max = i64::from(cfg.claude_uncertain_after_minutes);
     if r.age_minutes > max && !(five_reset && weekly_ok) {
         return Some(format!("reading {} min old ({} at {at}), over {max} min", r.age_minutes, r.origin()));
     }
-    let limit = f64::from(cfg.claude_uncertain_five_hour_used_percent);
+    let own = entry.and_then(|e| e.floor_percent).map_or(0, |f| 100u32.saturating_sub(f));
+    let limit = f64::from(cfg.claude_uncertain_five_hour_used_percent.max(own));
     match &r.five_hour {
         Some(w) if !w.reset_passed && w.used_percent > limit => {
             let reset = match w.resets_at {
@@ -328,7 +336,8 @@ enum Verdict {
     Skip(String),
     /// claude-plan with an uncertain reading: skipped while anything else in the list qualifies.
     Uncertain { reason: String, notes: Vec<String> },
-    Ok { notes: Vec<String> },
+    /// `checked`: the route's quota was read and is above its floor (not an API key with no quota source).
+    Ok { notes: Vec<String>, checked: bool },
 }
 
 fn evaluate(cfg: &RouteConfig, src: &dyn RouteSources, entry: &RoleEntry, private: Option<(bool, &str)>) -> Verdict {
@@ -362,6 +371,7 @@ fn evaluate(cfg: &RouteConfig, src: &dyn RouteSources, entry: &RoleEntry, privat
         ProviderStatus::Present { logged_in: None } => notes.push(format!("{name}: login not verified")),
         ProviderStatus::Present { logged_in: Some(true) } => {}
     }
+    let mut checked = false;
     match src.quota(route, &entry.model) {
         QuotaReading::NoSource => notes.push(format!("{name}: no quota source (API key), so the floor cannot be checked")),
         QuotaReading::PassNoted(note) => notes.push(note),
@@ -389,22 +399,26 @@ fn evaluate(cfg: &RouteConfig, src: &dyn RouteSources, entry: &RoleEntry, privat
             } else if !stale {
                 notes.push(format!("{name}: every quota window has reset since the reading"));
             }
-            if stale && cfg.claude_without_reading == ClaudeWithoutReading::Skip {
+            if cfg.claude_without_reading == ClaudeWithoutReading::Skip && (stale || old_report) {
+                // Skip mode: a reading past its age counts as no reading, reported or not.
+                let max = if stale { max } else { i64::from(cfg.claude_uncertain_after_minutes) };
                 return Verdict::Skip(format!("{name}: no quota reading newer than {max} min"));
-            }
-            if let Some(why) = plan.as_ref().and_then(|p| plan_uncertainty(cfg, p, floor)) {
-                return Verdict::Uncertain { reason: format!("{name}: uncertain: {why}"), notes };
             }
             if stale {
                 notes.push(CLAUDE_PASS_NOTE.to_string());
-            } else if let (true, Some(who)) = (old_report, reported) {
+            }
+            if let Some(why) = plan.as_ref().and_then(|p| plan_uncertainty(cfg, p, Some(entry))) {
+                return Verdict::Uncertain { reason: format!("{name}: uncertain: {why}"), notes };
+            }
+            checked = true;
+            if let (true, Some(who)) = (old_report, reported) {
                 notes.push(format!(
                     "{name}: reading {age_minutes} min old (reported by {who}); its 5h window has reset since and the weekly was above the floor"
                 ));
             }
         }
     }
-    Verdict::Ok { notes }
+    Verdict::Ok { notes, checked }
 }
 
 /// Picks the entry for `role`: the first one that qualifies, in list order. `Err` is a request that cannot be
@@ -454,6 +468,8 @@ pub fn pick(
     let mut skipped = Vec::new();
     // The first uncertain entry: its place in `skipped`, the entry, its notes and the reason.
     let mut uncertain: Option<(usize, &RoleEntry, Vec<String>, String)> = None;
+    // Later entries that qualify but whose quota cannot be checked (API keys): they do not beat an uncertain plan.
+    let mut unchecked: Vec<&RoleEntry> = Vec::new();
     for e in entries {
         match evaluate(cfg, src, e, private) {
             Verdict::Skip(reason) => skipped.push(Skipped { model: e.model.clone(), route: e.route.clone(), reason }),
@@ -463,13 +479,21 @@ pub fn pick(
                 }
                 skipped.push(Skipped { model: e.model.clone(), route: e.route.clone(), reason });
             }
-            Verdict::Ok { notes } => return Ok(outcome(e, notes, skipped)),
+            // An uncertain plan gives way only to an entry whose quota was read and is above its floor.
+            Verdict::Ok { notes, checked } if uncertain.is_none() || checked => return Ok(outcome(e, notes, skipped)),
+            Verdict::Ok { .. } => unchecked.push(e),
         }
     }
-    // Second pass: nothing else qualifies, so the uncertain claude-plan entry is allowed, with a note.
+    // Second pass: nothing with a checked quota qualifies, so the uncertain claude-plan entry is allowed, with a note.
     if let Some((at, e, mut notes, reason)) = uncertain {
         skipped.remove(at);
-        notes.insert(0, format!("{reason}; picked anyway: nothing else in the role's list qualifies"));
+        let why = if unchecked.is_empty() {
+            "nothing else in the role's list qualifies".to_string()
+        } else {
+            let others: Vec<String> = unchecked.iter().map(|u| format!("{} @ {}", u.model, u.route)).collect();
+            format!("the other qualifying entries have no quota to check ({})", others.join(", "))
+        };
+        notes.insert(0, format!("{reason}; picked anyway: {why}"));
         return Ok(outcome(e, notes, skipped));
     }
     Ok(PickOutcome { role: role.to_string(), pick: None, skipped, notes: Vec::new(), reading })
@@ -509,7 +533,7 @@ pub fn format_list(
                             Some(who) => format!(", reported by {who}"),
                             None => String::new(),
                         };
-                        let uncertain = match plan.as_ref().and_then(|p| plan_uncertainty(cfg, p, floor)) {
+                        let uncertain = match plan.as_ref().and_then(|p| plan_uncertainty(cfg, p, Some(e))) {
                             Some(why) => format!(" [uncertain: {why}]"),
                             None => String::new(),
                         };

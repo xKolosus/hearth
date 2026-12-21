@@ -11,7 +11,9 @@ use serde_json::{json, Value};
 fn the_tool_is_listed_with_a_strict_schema() {
     let resp = handle_request(&setup_fixture().paths, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
     let t = resp["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "hearth_quota_report").unwrap().clone();
-    assert_eq!(t["inputSchema"]["required"], json!(["route", "five_hour_used", "weekly_used"]));
+    assert_eq!(t["inputSchema"]["required"], json!(["route", "five_hour_used", "weekly_used", "five_hour_resets", "weekly_resets"]));
+    // The thresholds are the config's: the description gives them as defaults, not as fixed numbers.
+    assert!(t["description"].as_str().unwrap().contains("defaults 120 min and 80%"));
     assert_eq!(t["inputSchema"]["additionalProperties"], false);
     assert_eq!(t["inputSchema"]["properties"]["route"]["enum"], json!(["claude-plan"]));
 }
@@ -41,7 +43,11 @@ fn a_good_report_is_stored_and_read_back_by_route_picking() {
     assert!(!err && t.contains("Claude plan (reported by hub, 0 min ago): 5h 84% used, resets "), "{t}");
     assert!(t.contains("claude-plan for route pick: uncertain (5h 84% used at "), "{t}");
     // Without a source it is the MCP server's.
-    let (text, is_err) = call_tool(&fix.paths, "hearth_quota_report", json!({"route": "claude-plan", "five_hour_used": 0, "weekly_used": 100}));
+    let (text, is_err) = call_tool(
+        &fix.paths,
+        "hearth_quota_report",
+        json!({"route": "claude-plan", "five_hour_used": 0, "weekly_used": 100, "five_hour_resets": five, "weekly_resets": "Fri 10:00"}),
+    );
     assert!(!is_err, "{text}");
     assert_eq!(read_claude(state, chrono::Utc::now()).unwrap().source.as_deref(), Some("mcp"));
 }
@@ -49,7 +55,8 @@ fn a_good_report_is_stored_and_read_back_by_route_picking() {
 #[test]
 fn bad_input_is_refused_and_nothing_is_written() {
     let fix = setup_fixture();
-    let ok = json!({"route": "claude-plan", "five_hour_used": 50, "weekly_used": 20});
+    let five = (chrono::Utc::now() + chrono::Duration::minutes(43)).to_rfc3339();
+    let ok = json!({"route": "claude-plan", "five_hour_used": 50, "weekly_used": 20, "five_hour_resets": five, "weekly_resets": "Fri 10:00"});
     let with = |k: &str, v: Value| {
         let mut a = ok.clone();
         a[k] = v;
@@ -75,6 +82,9 @@ fn bad_input_is_refused_and_nothing_is_written() {
         (with("weekly_resets", json!(12)), "must be a string"),
         (with("source", json!("")), "must not be empty"),
         (with("source", json!("x".repeat(41))), "at most 40"),
+        (with("source", json!("hub\u{202E}evil")), "bidi"),
+        (without("five_hour_resets"), "'five_hour_resets'"),
+        (without("weekly_resets"), "'weekly_resets'"),
         (with("five_hour_remaining", json!(7)), "Unknown argument 'five_hour_remaining'"),
     ] {
         let (text, is_err) = call_tool(&fix.paths, "hearth_quota_report", args.clone());

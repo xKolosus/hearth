@@ -397,8 +397,9 @@ pub enum RouteCmd {
 pub enum QuotaCmd {
     /// Store a reading of the Claude plan's usage, as a session read it (desktop sessions don't run the statusline).
     /// Route picking uses it like a statusline reading: a window below its floor skips, a passed reset counts as
-    /// reset, and a reading over `routes.claude_uncertain_after_minutes` old (default 120) or with the 5-hour
-    /// window used above `routes.claude_uncertain_five_hour_used_percent` (default 80) makes agy routes preferred.
+    /// reset, and a reading older than the configured age or with the 5-hour window used above the configured
+    /// threshold (`routes.claude_uncertain_after_minutes` and `routes.claude_uncertain_five_hour_used_percent`,
+    /// defaults 120 min and 80%) makes agy routes preferred. Both reset times are required.
     Report {
         /// The route read: only `claude-plan`.
         #[arg(value_enum)]
@@ -411,10 +412,10 @@ pub enum QuotaCmd {
         weekly_used: f64,
         /// When the 5-hour window resets, local time: HH:MM, 'Fri 10:00', '2026-12-24 10:00' or RFC 3339.
         #[arg(long)]
-        five_hour_resets: Option<String>,
+        five_hour_resets: String,
         /// When the weekly window resets, in the same forms.
         #[arg(long)]
-        weekly_resets: Option<String>,
+        weekly_resets: String,
         /// Who read it, shown as "reported by <source>" (default `cli`).
         #[arg(long)]
         source: Option<String>,

@@ -137,7 +137,12 @@ mod tests {
     fn pick_and_list_show_a_reported_reading_its_age_and_source() {
         let tmp = TempDir::new().unwrap();
         let engine = fixture(&tmp, 20.0);
-        let report = ["quota", "report", "claude-plan", "--five-hour-used", "84", "--weekly-used", "30", "--source", "hub"];
+        let now = chrono::Utc::now();
+        let (five, week) = ((now + chrono::Duration::hours(2)).to_rfc3339(), (now + chrono::Duration::days(3)).to_rfc3339());
+        let report = [
+            "quota", "report", "claude-plan", "--five-hour-used", "84", "--weekly-used", "30", "--five-hour-resets", &five,
+            "--weekly-resets", &week, "--source", "hub",
+        ];
         run(&engine, &report).0.unwrap();
         // agy is disabled in the fixture, so the uncertain plan is still picked, with a note.
         let (r, out) = run(&engine, &["route", "pick", "--role", "lead"]);

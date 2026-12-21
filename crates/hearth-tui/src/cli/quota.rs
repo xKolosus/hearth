@@ -29,11 +29,9 @@ pub(super) fn cmd_quota(
             write!(out, "{}", LiveSources::load_at(paths, &config, now).claude_source_summary()).map_err(w)
         }
         Some(QuotaCmd::Report { route: _, five_hour_used, weekly_used, five_hour_resets, weekly_resets, source }) => {
-            let reset = |flag: &str, v: Option<String>| -> Result<Option<DateTime<Utc>>, String> {
-                v.map(|t| parse_reset_time(&t, now).map_err(|e| format!("--{flag}: {e}"))).transpose()
-            };
-            let five = reset("five-hour-resets", five_hour_resets)?;
-            let weekly = reset("weekly-resets", weekly_resets)?;
+            let reset = |flag: &str, t: &str| parse_reset_time(t, now).map_err(|e| format!("--{flag}: {e}"));
+            let five = reset("five-hour-resets", &five_hour_resets)?;
+            let weekly = reset("weekly-resets", &weekly_resets)?;
             let report = PlanReport::new(five_hour_used, weekly_used, five, weekly, source.as_deref().unwrap_or("cli"), now)?;
             let (path, stored) = write_plan_reading(&paths.hearth_state_dir, &report, now)?;
             writeln!(out, "Stored in {}:", path.display()).map_err(w)?;
@@ -70,24 +68,30 @@ mod tests {
         Cli::try_parse_from(argv).unwrap_err().to_string()
     }
 
+    /// Reset times in RFC 3339, so the tests do not depend on the local clock: 43 min and 3 days ahead.
+    fn resets() -> (String, String) {
+        let now = chrono::Utc::now();
+        ((now + chrono::Duration::minutes(43)).to_rfc3339(), (now + chrono::Duration::days(3)).to_rfc3339())
+    }
+
     #[test]
     fn report_stores_the_reading_and_prints_it() {
         let tmp = TempDir::new().unwrap();
         let engine = test_engine(&tmp);
         let state = engine.paths.raw.hearth_state_dir.clone();
         assert!(state.starts_with(tmp.path()), "tests never touch the real ~/.hearth");
+        let (five, week) = resets();
         let (r, out) = run(
             &engine,
-            &["quota", "report", "claude-plan", "--five-hour-used", "93", "--weekly-used", "40.5%", "--weekly-resets", "2099-01-01T00:00:00Z", "--source", "hub"],
+            &["quota", "report", "claude-plan", "--five-hour-used", "93", "--weekly-used", "40.5%", "--five-hour-resets", &five, "--weekly-resets", "2099-01-01T00:00:00Z", "--source", "hub"],
         );
         // A weekly reset decades ahead is refused, and nothing is written.
         assert!(r.unwrap_err().contains("more than"), "{out}");
         assert!(!state.join(PLAN_READING_FILE).exists());
 
-        let five = (chrono::Utc::now() + chrono::Duration::minutes(43)).to_rfc3339();
         let (r, out) = run(
             &engine,
-            &["quota", "report", "claude-plan", "--five-hour-used", "93", "--weekly-used", "40.5%", "--five-hour-resets", &five, "--source", "hub"],
+            &["quota", "report", "claude-plan", "--five-hour-used", "93", "--weekly-used", "40.5%", "--five-hour-resets", &five, "--weekly-resets", &week, "--source", "hub"],
         );
         r.unwrap();
         let file = state.join(PLAN_READING_FILE);
@@ -97,7 +101,7 @@ mod tests {
         assert_eq!(stored["five_hour"]["used_percentage"], 93.0);
         assert_eq!(stored["seven_day"]["used_percentage"], 40.5);
         assert_eq!(stored["source"], "hub");
-        assert!(stored["seven_day"].get("resets_at").is_none());
+        assert!(stored["five_hour"]["resets_at"].is_string() && stored["seven_day"]["resets_at"].is_string());
 
         // `hearth quota` and `hearth usage` show it.
         let (r, out) = run(&engine, &["quota"]);
@@ -107,9 +111,12 @@ mod tests {
         assert!(out.contains("Claude plan (reported by hub, 0 min ago)"), "{out}");
         assert!(out.contains("claude-plan for route pick: uncertain (5h 93% used at "), "{out}");
         // Without --source it is the CLI's.
-        let (r, _) = run(&engine, &["quota", "report", "claude-plan", "--five-hour-used", "10", "--weekly-used", "20"]);
+        let (r, _) = run(
+            &engine,
+            &["quota", "report", "claude-plan", "--five-hour-used", "10", "--weekly-used", "20", "--five-hour-resets", &five, "--weekly-resets", &week],
+        );
         r.unwrap();
-        assert!(run(&engine, &["quota"]).1.contains("Claude plan (reported by cli, 0 min ago): 5h 10% used, reset time unknown"));
+        assert!(run(&engine, &["quota"]).1.contains("Claude plan (reported by cli, 0 min ago): 5h 10% used, resets "));
     }
 
     #[test]
@@ -123,27 +130,38 @@ mod tests {
 
     #[test]
     fn bad_values_are_refused_before_anything_is_written() {
+        let r = ["--five-hour-resets", "23:00", "--weekly-resets", "Fri 10:00"];
+        let with = |a: &[&'static str]| -> Vec<&'static str> { a.iter().chain(r.iter()).copied().collect() };
         for (args, want) in [
-            (vec!["quota", "report", "claude-plan", "--five-hour-used", "101", "--weekly-used", "2"], "from 0 to 100"),
-            (vec!["quota", "report", "claude-plan", "--five-hour-used", "x", "--weekly-used", "2"], "is not a percent"),
-            (vec!["quota", "report", "claude-plan", "--five-hour-used", "5"], "--weekly-used"),
-            (vec!["quota", "report", "agy", "--five-hour-used", "5", "--weekly-used", "2"], "claude-plan"),
+            (with(&["quota", "report", "claude-plan", "--five-hour-used", "101", "--weekly-used", "2"]), "from 0 to 100"),
+            (with(&["quota", "report", "claude-plan", "--five-hour-used", "x", "--weekly-used", "2"]), "is not a percent"),
+            (with(&["quota", "report", "claude-plan", "--five-hour-used", "5"]), "--weekly-used"),
+            (with(&["quota", "report", "agy", "--five-hour-used", "5", "--weekly-used", "2"]), "claude-plan"),
+            // Both reset times are required.
+            (vec!["quota", "report", "claude-plan", "--five-hour-used", "5", "--weekly-used", "2", "--weekly-resets", "Fri 10:00"], "--five-hour-resets"),
+            (vec!["quota", "report", "claude-plan", "--five-hour-used", "5", "--weekly-used", "2", "--five-hour-resets", "23:00"], "--weekly-resets"),
         ] {
             let err = parse_err(&args);
             assert!(err.contains(want), "{args:?}: {err}");
         }
         let tmp = TempDir::new().unwrap();
         let engine = test_engine(&tmp);
+        let (five, week) = resets();
         let base = ["quota", "report", "claude-plan", "--five-hour-used", "5", "--weekly-used", "2"];
         for (extra, want) in [
-            (["--five-hour-resets", "soon"], "--five-hour-resets: 'soon' is not a reset time"),
-            (["--weekly-resets", "2001-01-01T00:00:00Z"], "already passed"),
-            (["--source", "  "], "source must not be empty"),
+            (["--five-hour-resets", "soon", "--weekly-resets", week.as_str()], "--five-hour-resets: 'soon' is not a reset time"),
+            (["--five-hour-resets", five.as_str(), "--weekly-resets", "2001-01-01T00:00:00Z"], "already passed"),
         ] {
             let mut args = base.to_vec();
             args.extend_from_slice(&extra);
             let (r, _) = run(&engine, &args);
             assert!(r.unwrap_err().contains(want), "{extra:?}");
+        }
+        for (source, want) in [("  ", "source must not be empty"), ("hub\u{202E}evil", "bidi")] {
+            let mut args = base.to_vec();
+            args.extend_from_slice(&["--five-hour-resets", five.as_str(), "--weekly-resets", week.as_str(), "--source", source]);
+            let (r, _) = run(&engine, &args);
+            assert!(r.unwrap_err().contains(want), "{source:?}");
         }
         assert!(!engine.paths.raw.hearth_state_dir.join(PLAN_READING_FILE).exists());
     }

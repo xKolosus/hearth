@@ -580,3 +580,91 @@ fn no_reading_keeps_todays_behaviour() {
     assert_eq!(out.notes, [CLAUDE_PASS_NOTE]);
     assert!(out.reading.is_none());
 }
+
+// ---- review fixes ----
+
+#[test]
+fn a_reading_without_a_weekly_window_is_not_stuck_uncertain_once_its_5h_window_reset() {
+    let mut p = plan(200, 50.0, -5, 0.0, Some("hub"));
+    p.weekly = None;
+    let out = pick(&cfg(), &healthy().with_plan(p), "lead", None).unwrap();
+    assert_eq!(out.pick.unwrap().route, "claude-plan", "{:?}", out.skipped);
+    // Without a weekly window and with the 5h window not reset, a stale reading is still uncertain.
+    let mut p = plan(200, 50.0, 30, 0.0, Some("hub"));
+    p.weekly = None;
+    assert_eq!(pick(&cfg(), &healthy().with_plan(p), "lead", None).unwrap().pick.unwrap().route, "agy");
+}
+
+#[test]
+fn skip_mode_counts_a_report_past_its_age_as_no_reading() {
+    let mut c = cfg();
+    c.claude_without_reading = ClaudeWithoutReading::Skip;
+    let mut f = reported(130, 20.0, 60, 40.0);
+    f.providers.insert(Route::Agy, ProviderStatus::Disabled);
+    let out = pick(&c, &f, "lead", None).unwrap();
+    assert!(out.pick.is_none(), "never a second-pass pick in skip mode: {out:?}");
+    assert_eq!(out.skipped[0].reason, "claude-plan: no quota reading newer than 120 min");
+    // Even when its 5h window has reset since (which pass mode accepts).
+    let mut f = reported(130, 20.0, -5, 40.0);
+    f.providers.insert(Route::Agy, ProviderStatus::Disabled);
+    assert_eq!(pick(&c, &f, "lead", None).unwrap().skipped[0].reason, "claude-plan: no quota reading newer than 120 min");
+    assert_eq!(pick(&cfg(), &f, "lead", None).unwrap().pick.unwrap().route, "claude-plan");
+}
+
+#[test]
+fn an_uncertain_plan_gives_way_only_to_a_route_whose_quota_was_checked() {
+    let mut c = cfg();
+    c.roles = vec![list(
+        "easy",
+        vec![RoleEntry::new("claude-sonnet-5-5", Route::ClaudePlan, None), RoleEntry::new("x", Route::OpenRouter, None)],
+    )];
+    let mut f = reported(30, 84.0, 60, 40.0);
+    f.providers.insert(Route::OpenRouter, ProviderStatus::Present { logged_in: Some(true) });
+    f.projects.insert("open".into(), false);
+    let out = pick(&c, &f, "easy", Some("open")).unwrap();
+    assert_eq!(out.pick.unwrap().route, "claude-plan", "an API key with no quota source does not beat it");
+    assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+    assert!(
+        out.notes[0].ends_with("; picked anyway: the other qualifying entries have no quota to check (x @ openrouter)"),
+        "{:?}",
+        out.notes
+    );
+    // With agy (a read quota above its floor) after the key route, agy wins.
+    c.roles[0].entries.push(RoleEntry::new("gemini-4-neon-high", Route::Agy, None));
+    let out = pick(&c, &f, "easy", Some("open")).unwrap();
+    assert_eq!(out.pick.unwrap().route, "agy");
+    assert_eq!(out.skipped.len(), 1, "{:?}", out.skipped);
+}
+
+#[test]
+fn an_entry_floor_set_on_purpose_raises_the_5h_threshold() {
+    let mut c = cfg();
+    c.roles = vec![list(
+        "lead",
+        vec![RoleEntry::new("claude-opus-5-5", Route::ClaudePlan, None).with_floor(5), RoleEntry::new("gemini-4-neon-high", Route::Agy, None)],
+    )];
+    // Floor 5: the threshold is 95, so 90% used is fine and the plan is used down to its floor.
+    let out = pick(&c, &reported(10, 90.0, 60, 40.0), "lead", None).unwrap();
+    assert_eq!(out.pick.unwrap().route, "claude-plan");
+    // 95% used is 5% left: at the floor, not above the threshold.
+    assert_eq!(pick(&c, &reported(10, 95.0, 60, 40.0), "lead", None).unwrap().pick.unwrap().route, "claude-plan");
+    // The threshold is the larger of the config's and 100 - the entry floor.
+    c.roles[0].entries[0].floor_percent = Some(30);
+    c.claude_uncertain_five_hour_used_percent = 60;
+    let out = pick(&c, &reported(10, 65.0, 60, 40.0), "lead", None).unwrap();
+    assert_eq!(out.pick.unwrap().route, "claude-plan", "threshold max(60, 70) = 70");
+    // The list uses the entry's threshold too.
+    c.roles[0].entries[0].floor_percent = Some(5);
+    let text = format_list(&c, &reported(10, 90.0, 60, 40.0), Some("lead"), None).unwrap();
+    assert!(!text.contains("uncertain"), "{text}");
+}
+
+#[test]
+fn a_stale_statusline_picked_in_the_second_pass_keeps_the_pass_note() {
+    let mut f = healthy().with_plan(plan(130, 20.0, 60, 10.0, None));
+    f.providers.insert(Route::Agy, ProviderStatus::Disabled);
+    let out = pick(&cfg(), &f, "lead", None).unwrap();
+    assert_eq!(out.pick.unwrap().route, "claude-plan");
+    assert!(out.notes[0].contains("uncertain: reading 130 min old (statusline at "), "{:?}", out.notes);
+    assert!(out.notes.iter().any(|n| n == CLAUDE_PASS_NOTE), "{:?}", out.notes);
+}

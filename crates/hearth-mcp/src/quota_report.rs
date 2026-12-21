@@ -17,10 +17,10 @@ const ARGS: &[&str] = &["route", "five_hour_used", "weekly_used", "five_hour_res
 pub fn tool_def() -> Value {
     json!({
         "name": NAME,
-        "description": "Report the Claude plan's usage as you read it, so Hearth's route picking has a percentage (desktop sessions don't run the statusline). Stores a timestamped reading in ~/.hearth/claude-plan-reading.json, the same as `hearth quota report claude-plan`, and returns what it stored. Route picking applies it like a statusline reading: a window below its floor skips claude-plan, a passed reset counts as reset; a reading over 120 minutes old (unless its 5-hour window has reset since and the weekly is above the floor), or with the 5-hour window above 80% used, makes the plan uncertain and agy routes are preferred. Report again on every check and whenever you read usage.",
+        "description": "Report the Claude plan's usage as you read it, so Hearth's route picking has a percentage (desktop sessions don't run the statusline). Stores a timestamped reading in ~/.hearth/claude-plan-reading.json, the same as `hearth quota report claude-plan`, and returns what it stored. Route picking applies it like a statusline reading: a window below its floor skips claude-plan, a passed reset counts as reset; a reading older than the configured age (unless its 5-hour window has reset since and the weekly is above the floor), or with the 5-hour window used above the configured threshold (defaults 120 min and 80%), makes the plan uncertain and routes with a checked quota (agy) are preferred. Both reset times are required. Report again on every check and whenever you read usage.",
         "inputSchema": {
             "type": "object",
-            "required": ["route", "five_hour_used", "weekly_used"],
+            "required": ["route", "five_hour_used", "weekly_used", "five_hour_resets", "weekly_resets"],
             "additionalProperties": false,
             "properties": {
                 "route": { "type": "string", "enum": ["claude-plan"], "description": "The route read: only claude-plan." },
@@ -73,8 +73,9 @@ fn report(paths: &HearthPaths, args: &Map<String, Value>, now: DateTime<Utc>) ->
     }
     let five_used = number(args, "five_hour_used")?;
     let weekly_used = number(args, "weekly_used")?;
-    let reset = |key: &str| -> Result<Option<DateTime<Utc>>, String> {
-        text(args, key)?.map(|t| parse_reset_time(t, now).map_err(|e| format!("{key}: {e}"))).transpose()
+    let reset = |key: &str| -> Result<DateTime<Utc>, String> {
+        let t = text(args, key)?.ok_or_else(|| format!("Missing required string argument '{key}' (when the window resets)."))?;
+        parse_reset_time(t, now).map_err(|e| format!("{key}: {e}"))
     };
     let five_resets = reset("five_hour_resets")?;
     let weekly_resets = reset("weekly_resets")?;

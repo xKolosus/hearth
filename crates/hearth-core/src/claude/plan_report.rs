@@ -12,15 +12,28 @@ use std::path::{Path, PathBuf};
 /// The reported reading, in `<hearth_state_dir>`.
 pub const PLAN_READING_FILE: &str = "claude-plan-reading.json";
 
-const MAX_SOURCE_CHARS: usize = 40;
+/// The longest `source` shown.
+pub const MAX_SOURCE_CHARS: usize = 40;
 
-/// A validated reading: percents used, 0 to 100, and reset times still ahead of the reading.
+/// Whether `source` can be shown as is: printable characters only, no bidi controls (U+202A to U+202E, U+2066 to
+/// U+2069, and the marks U+200E, U+200F, U+061C) and no line or paragraph separators (U+2028, U+2029), so a source
+/// cannot reorder or break the line it is shown in.
+pub fn source_is_displayable(source: &str) -> bool {
+    source.chars().all(|c| {
+        !c.is_control()
+            && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
+            && !matches!(c, '\u{2028}' | '\u{2029}')
+    })
+}
+
+/// A validated reading: percents used, 0 to 100, and reset times still ahead of the reading. Both reset times are
+/// required: without them a reading could not tell when it stops counting.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanReport {
     pub five_hour_used: f64,
     pub weekly_used: f64,
-    pub five_hour_resets: Option<DateTime<Utc>>,
-    pub weekly_resets: Option<DateTime<Utc>>,
+    pub five_hour_resets: DateTime<Utc>,
+    pub weekly_resets: DateTime<Utc>,
     pub source: String,
 }
 
@@ -98,8 +111,7 @@ pub(crate) fn parse_reset_time_in<Tz: TimeZone>(text: &str, now: DateTime<Utc>, 
     Err(bad())
 }
 
-fn check_reset(name: &str, at: Option<DateTime<Utc>>, now: DateTime<Utc>, longest: Duration) -> Result<(), String> {
-    let Some(at) = at else { return Ok(()) };
+fn check_reset(name: &str, at: DateTime<Utc>, now: DateTime<Utc>, longest: Duration) -> Result<(), String> {
     if at <= now {
         return Err(format!("{name} {} has already passed", at.to_rfc3339()));
     }
@@ -118,8 +130,8 @@ impl PlanReport {
     pub fn new(
         five_hour_used: f64,
         weekly_used: f64,
-        five_hour_resets: Option<DateTime<Utc>>,
-        weekly_resets: Option<DateTime<Utc>>,
+        five_hour_resets: DateTime<Utc>,
+        weekly_resets: DateTime<Utc>,
         source: &str,
         now: DateTime<Utc>,
     ) -> Result<Self, String> {
@@ -132,21 +144,17 @@ impl PlanReport {
         if source.is_empty() {
             return Err("source must not be empty".to_string());
         }
-        if source.chars().count() > MAX_SOURCE_CHARS || source.chars().any(char::is_control) {
-            return Err(format!("source must be at most {MAX_SOURCE_CHARS} characters, without control characters"));
+        if source.chars().count() > MAX_SOURCE_CHARS || !source_is_displayable(source) {
+            return Err(format!(
+                "source must be at most {MAX_SOURCE_CHARS} printable characters, without control or bidi characters"
+            ));
         }
         Ok(Self { five_hour_used, weekly_used, five_hour_resets, weekly_resets, source: source.to_string() })
     }
 
     /// The statusline snapshot's shape, plus `source`.
     pub fn to_json(&self, captured: DateTime<Utc>) -> Value {
-        let window = |used: f64, resets: Option<DateTime<Utc>>| {
-            let mut w = json!({ "used_percentage": used });
-            if let Some(r) = resets {
-                w["resets_at"] = json!(r.to_rfc3339());
-            }
-            w
-        };
+        let window = |used: f64, resets: DateTime<Utc>| json!({ "used_percentage": used, "resets_at": resets.to_rfc3339() });
         json!({
             "captured_at": captured.to_rfc3339(),
             "five_hour": window(self.five_hour_used, self.five_hour_resets),
@@ -208,19 +216,32 @@ mod tests {
     #[test]
     fn a_report_is_validated_against_its_reading_time() {
         let now = at("2026-12-21T21:37:00Z");
-        let ok = PlanReport::new(93.0, 40.0, Some(now + Duration::minutes(43)), Some(now + Duration::days(3)), " hub ", now).unwrap();
+        let (five, week) = (now + Duration::minutes(43), now + Duration::days(3));
+        let ok = PlanReport::new(93.0, 40.0, five, week, " hub ", now).unwrap();
         assert_eq!(ok.source, "hub");
-        assert!(PlanReport::new(93.0, 40.0, None, None, "hub", now).is_ok());
         let err = |r: Result<PlanReport, String>| r.unwrap_err();
-        assert!(err(PlanReport::new(101.0, 40.0, None, None, "hub", now)).contains("five_hour_used"));
-        assert!(err(PlanReport::new(50.0, -2.0, None, None, "hub", now)).contains("weekly_used"));
-        assert!(err(PlanReport::new(f64::NAN, 2.0, None, None, "hub", now)).contains("five_hour_used"));
-        assert!(err(PlanReport::new(50.0, 2.0, Some(now - Duration::minutes(1)), None, "hub", now)).contains("already passed"));
-        assert!(err(PlanReport::new(50.0, 2.0, Some(now + Duration::hours(6)), None, "hub", now)).contains("more than 5 h ahead"));
-        assert!(err(PlanReport::new(50.0, 2.0, None, Some(now + Duration::days(8)), "hub", now)).contains("weekly_resets"));
-        assert!(err(PlanReport::new(50.0, 2.0, None, None, "  ", now)).contains("source"));
-        assert!(err(PlanReport::new(50.0, 2.0, None, None, "a\u{7}b", now)).contains("control"));
-        assert!(err(PlanReport::new(50.0, 2.0, None, None, &"x".repeat(41), now)).contains("at most 40"));
+        assert!(err(PlanReport::new(101.0, 40.0, five, week, "hub", now)).contains("five_hour_used"));
+        assert!(err(PlanReport::new(50.0, -2.0, five, week, "hub", now)).contains("weekly_used"));
+        assert!(err(PlanReport::new(f64::NAN, 2.0, five, week, "hub", now)).contains("five_hour_used"));
+        assert!(err(PlanReport::new(50.0, 2.0, now - Duration::minutes(1), week, "hub", now)).contains("already passed"));
+        assert!(err(PlanReport::new(50.0, 2.0, now + Duration::hours(6), week, "hub", now)).contains("more than 5 h ahead"));
+        assert!(err(PlanReport::new(50.0, 2.0, five, now + Duration::days(8), "hub", now)).contains("weekly_resets"));
+        assert!(err(PlanReport::new(50.0, 2.0, five, week, "  ", now)).contains("source"));
+        assert!(err(PlanReport::new(50.0, 2.0, five, week, "a\u{7}b", now)).contains("control"));
+        assert!(err(PlanReport::new(50.0, 2.0, five, week, &"x".repeat(41), now)).contains("at most 40"));
+    }
+
+    #[test]
+    fn a_source_cannot_reorder_or_break_the_line_it_is_shown_in() {
+        for ok in ["hub", "hub-session 7", "Cosmin's hub", "h\u{e9}arth"] {
+            assert!(source_is_displayable(ok), "{ok}");
+        }
+        for bad in ["a\u{202E}b", "a\u{202A}b", "a\u{2066}b", "a\u{2069}b", "a\u{2028}b", "a\u{2029}b", "a\u{200F}b", "a\nb", "a\u{1b}[31mb"] {
+            assert!(!source_is_displayable(bad), "{bad:?}");
+        }
+        let now = Utc::now();
+        let r = PlanReport::new(1.0, 1.0, now + Duration::hours(1), now + Duration::days(1), "evil\u{202E}buh", now);
+        assert!(r.unwrap_err().contains("bidi"));
     }
 
     #[test]
@@ -230,7 +251,7 @@ mod tests {
         let now = Utc::now();
         let five = now + Duration::minutes(43);
         let week = now + Duration::days(3);
-        let r = PlanReport::new(93.0, 40.5, Some(five), Some(week), "hub", now).unwrap();
+        let r = PlanReport::new(93.0, 40.5, five, week, "hub", now).unwrap();
         let (path, stored) = write_plan_reading(&state, &r, now).unwrap();
         assert_eq!(path, state.join(PLAN_READING_FILE));
         let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -251,9 +272,40 @@ mod tests {
         assert_eq!(ww.resets_at.unwrap().timestamp(), week.timestamp());
 
         // A second report replaces the first.
-        let r2 = PlanReport::new(10.0, 41.0, None, None, "hub", now).unwrap();
+        let r2 = PlanReport::new(10.0, 41.0, five, week, "hub", now).unwrap();
         write_plan_reading(&state, &r2, now + Duration::minutes(1)).unwrap();
         let read = crate::route::live::read_claude(&state, now + Duration::minutes(1)).unwrap();
         assert_eq!(read.five_hour.unwrap().used_percent, 10.0);
+    }
+
+    #[test]
+    fn a_hand_written_file_with_a_bad_source_shows_as_unknown_and_no_resets_expire() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let now = Utc::now();
+        let file = tmp.path().join(PLAN_READING_FILE);
+        let write = |source: &str, age_min: i64| {
+            let v = json!({
+                "captured_at": (now - Duration::minutes(age_min)).to_rfc3339(),
+                "five_hour": {"used_percentage": 90.0},
+                "seven_day": {"used_percentage": 50.0},
+                "source": source,
+            });
+            std::fs::write(&file, v.to_string()).unwrap();
+        };
+        write("evil\u{202E}buh", 10);
+        assert_eq!(crate::route::live::read_claude(tmp.path(), now).unwrap().source.as_deref(), Some("unknown"));
+        write(&"y".repeat(60), 10);
+        let long = crate::route::live::read_claude(tmp.path(), now).unwrap().source.unwrap();
+        assert!(long.chars().all(|c| c == 'y') && long.chars().count() == MAX_SOURCE_CHARS);
+        // No resets_at: the 5-hour window counts as reset 5 h after the reading, the weekly 7 days after.
+        write("hub", 299);
+        let r = crate::route::live::read_claude(tmp.path(), now).unwrap();
+        assert!(!r.five_hour.unwrap().reset_passed && !r.weekly.unwrap().reset_passed);
+        write("hub", 301);
+        let r = crate::route::live::read_claude(tmp.path(), now).unwrap();
+        assert!(r.five_hour.unwrap().reset_passed && !r.weekly.unwrap().reset_passed);
+        write("hub", 7 * 24 * 60 + 1);
+        let r = crate::route::live::read_claude(tmp.path(), now).unwrap();
+        assert!(r.weekly.unwrap().reset_passed);
     }
 }

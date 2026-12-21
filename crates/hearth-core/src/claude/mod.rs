@@ -12,7 +12,8 @@ pub(crate) use content::{extract_claude_content_text, strip_system_tags};
 pub use parser::parse_claude_jsonl;
 pub use limits::{claude_limit_events, claude_limit_events_cached, LimitHit};
 pub use plan_report::{
-    parse_reset_time, parse_used_percent, write_plan_reading, PlanReport, PLAN_READING_FILE,
+    parse_reset_time, parse_used_percent, source_is_displayable, write_plan_reading, PlanReport,
+    MAX_SOURCE_CHARS, PLAN_READING_FILE,
 };
 pub use quota::{
     compute_claude_usage_buckets, extract_claude_rate_limits, write_claude_quota_snapshot,
