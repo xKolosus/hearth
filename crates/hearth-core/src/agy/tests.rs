@@ -210,7 +210,7 @@ fn a_turn_runs_until_its_last_step_not_its_first_reply() {
             r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:00:00Z","content":"<USER_REQUEST>\nFix the build\n</USER_REQUEST>"}"#,
             r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:02Z","model":"claude-opus-5-5-high","content":"Looking at the build first."}"#,
             r#"{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:10Z","model":"claude-opus-5-5-high","tool_calls":[{"name":"run_command","args":{"command":"cargo build"}}]}"#,
-            r#"{"step_index":3,"type":"RUN_COMMAND","status":"DONE","created_at":"2026-12-12T10:00:20Z","content":"ok"}"#,
+            r#"{"step_index":3,"type":"GENERIC","source":"MODEL","status":"DONE","created_at":"2026-12-12T10:00:20Z","content":"ok"}"#,
             r#"{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:45Z","model":"claude-opus-5-5-high","content":"Fixed."}"#,
         ],
         None,
@@ -290,14 +290,15 @@ fn a_system_message_after_the_reply_does_not_stretch_the_turn_and_a_turn_is_capp
             r#"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:00:30Z","model":"claude-opus-5-5-high","content":"Done."}"#,
             r#"{"step_index":2,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-12T10:20:30Z","content":"Subagent finished."}"#,
             r#"{"step_index":3,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:30:00Z","content":"<USER_REQUEST>\nTwo\n</USER_REQUEST>"}"#,
-            r#"{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-12T10:30:10Z","model":"claude-opus-5-5-high","content":"Done two."}"#,
-            r#"{"step_index":5,"type":"RUN_COMMAND","status":"DONE","created_at":"2026-12-12T10:30:25Z","content":"ok"}"#,
-            r#"{"step_index":6,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-12T10:59:00Z","content":"Reminder."}"#,
+            r#"{"step_index":4,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-12-12T10:30:10Z","model":"claude-opus-5-5-high","tool_calls":[{"name":"run_command","args":{"command":"cargo test"}}]}"#,
+            r#"{"step_index":5,"type":"GENERIC","source":"MODEL","status":"DONE","created_at":"2026-12-12T10:30:25Z","content":"ok"}"#,
+            r#"{"step_index":6,"type":"GENERIC","source":"SYSTEM_SDK","status":"DONE","created_at":"2026-12-12T10:40:00Z","content":"checkpoint"}"#,
+            r#"{"step_index":7,"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","created_at":"2026-12-12T10:59:00Z","content":"Reminder."}"#,
         ],
         None,
     );
     assert_eq!(rec.turn_count, 2);
-    assert_eq!(rec.last_turn_secs, Some(25.0), "the tool step at 10:30:25 ends it; the reminder does not");
+    assert_eq!(rec.last_turn_secs, Some(25.0), "the model's tool step at 10:30:25 ends it; the SDK checkpoint and the reminder do not");
     assert_eq!(rec.active_secs, 55.0, "30 s and 25 s");
 
     // A turn whose steps run on for three hours counts one.
@@ -312,4 +313,37 @@ fn a_system_message_after_the_reply_does_not_stretch_the_turn_and_a_turn_is_capp
         None,
     );
     assert_eq!(rec.active_secs, 3600.0 + 5.0);
+}
+
+#[test]
+fn a_system_report_after_the_reply_does_not_stretch_the_last_turn_to_the_files_last_write() {
+    // The file was last written by the report at 10:10:00, not by the reply: the turn took 30 s.
+    let written = chrono::DateTime::parse_from_rfc3339("2026-12-12T10:10:01Z").unwrap();
+    let lines = [
+        r#"{"step_index":0,"type":"USER_INPUT","source":"USER","status":"DONE","created_at":"2026-12-12T10:00:00Z","content":"<USER_REQUEST>\nOne\n</USER_REQUEST>"}"#,
+        r#"{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-12-12T10:00:30Z","model":"claude-opus-5-5-high","content":"Done."}"#,
+        r#"{"step_index":2,"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","created_at":"2026-12-12T10:10:00Z","content":"Subagent report."}"#,
+    ];
+    let rec = parse_turn_fixture("sysreport", &lines, Some(std::time::SystemTime::from(written)));
+    assert_eq!(rec.last_turn_secs, Some(30.0));
+    assert_eq!(rec.active_secs, 30.0);
+    // When the model's own tool step is the newest, the file's last write still ends the turn.
+    let rec = parse_turn_fixture("toolnewest", &lines[..2].iter().copied().chain([
+        r#"{"step_index":2,"type":"GENERIC","source":"MODEL","status":"DONE","created_at":"2026-12-12T10:00:40Z","content":"ok"}"#,
+    ]).collect::<Vec<_>>(), Some(std::time::SystemTime::from(chrono::DateTime::parse_from_rfc3339("2026-12-12T10:01:10Z").unwrap())));
+    assert_eq!(rec.last_turn_secs, Some(70.0));
+}
+
+#[test]
+fn only_the_models_own_steps_extend_a_turn() {
+    assert!(super::parser::extends_turn("PLANNER_RESPONSE", "MODEL"));
+    assert!(super::parser::extends_turn("PLANNER_RESPONSE", ""), "older transcripts name no source");
+    assert!(super::parser::extends_turn("GENERIC", "MODEL"));
+    assert!(super::parser::extends_turn("ERROR_MESSAGE", "MODEL"));
+    for source in ["SYSTEM", "SYSTEM_SDK", "USER", ""] {
+        assert!(!super::parser::extends_turn("GENERIC", source), "GENERIC from {source:?}");
+        assert!(!super::parser::extends_turn("ERROR_MESSAGE", source));
+    }
+    assert!(!super::parser::extends_turn("SYSTEM_MESSAGE", "MODEL"));
+    assert!(!super::parser::extends_turn("USER_INPUT", "USER"));
 }

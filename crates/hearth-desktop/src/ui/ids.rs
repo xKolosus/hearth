@@ -535,6 +535,9 @@ pub struct RelayUiState {
     pub(super) selected_sig: u64,
     pub(super) threads_sig: u64,
     pub(super) last_feed_w: f32,
+    /// How many times the feed was built (tests count rebuilds).
+    #[cfg(test)]
+    pub(crate) feed_builds: u32,
     /// Delegation links, the Team block's folds and the inspector sections' open state.
     pub team: TeamUiState,
     /// Multi-selected session IDs for bulk context-menu actions.

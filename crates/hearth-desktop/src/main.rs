@@ -221,11 +221,8 @@ impl HearthApp {
         // Re-wrap pre-sized message paragraphs ONLY if the feed width changed (e.g. window resize).
         self.state.sync_feed_width_if_resized(ui, &mut self.ids);
         // After every frame, so the picker follows the selection whichever way it changed.
-        self.sync_run_picker(ui);
-        if self.run_picker.fit_row(ui) {
-            ui.layout();
-            ui.damage_all();
-        }
+        let rebuilt = self.sync_run_picker(ui);
+        self.fit_run_picker(ui, rebuilt);
         self.sync_thumb_timer(ctx);
     }
 

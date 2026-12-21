@@ -29,6 +29,8 @@ pub(super) struct AgyParseState {
     pub(super) turn_count: usize,
     pub(super) last_step_type: String,
     pub(super) last_step_status: String,
+    /// Whether the newest step was the agent's own (it moved the turn's end).
+    pub(super) last_step_extends: bool,
     pub(super) last_tool_name: Option<String>,
     pub(super) last_planner_had_tools: bool,
     pub(super) saw_image_gen: bool,
@@ -59,7 +61,7 @@ impl AgyParseState {
                 pending_questions: r.pending_questions,
                 parent_session_id: r.parent_session_id,
                 turn_start: base.open_turn_start,
-                turn_last: base.open_turn_start.and(r.updated_at),
+                turn_last: base.open_turn_start.and(base.open_turn_last.or(r.updated_at)),
                 active_secs: if base.open_turn_start.is_some() {
                     (r.active_secs - r.last_turn_secs.unwrap_or(0.0)).max(0.0)
                 } else {
@@ -69,6 +71,7 @@ impl AgyParseState {
                 turn_count: r.turn_count,
                 last_step_type: base.last_step_type,
                 last_step_status: base.last_step_status,
+                last_step_extends: base.last_step_extends,
                 last_tool_name: base.last_tool_name,
                 last_planner_had_tools: base.last_planner_had_tools,
                 saw_image_gen: had_nb,
@@ -99,6 +102,7 @@ impl AgyParseState {
                 turn_count: 0,
                 last_step_type: String::new(),
                 last_step_status: String::new(),
+                last_step_extends: false,
                 last_tool_name: None,
                 last_planner_had_tools: false,
                 saw_image_gen: false,

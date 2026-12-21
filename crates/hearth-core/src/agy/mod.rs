@@ -36,6 +36,11 @@ struct AgyStatusMeta {
     last_planner_had_tools: bool,
     last_tool_name: Option<String>,
     open_turn_start: Option<DateTime<Utc>>,
+    /// The open turn's last step by the agent, and whether the newest step was one (see `parser::extends_turn`).
+    #[serde(default)]
+    open_turn_last: Option<DateTime<Utc>>,
+    #[serde(default)]
+    last_step_extends: bool,
 }
 
 #[derive(Clone)]
@@ -48,6 +53,8 @@ pub(super) struct CachedAgy {
     pub(super) last_planner_had_tools: bool,
     pub(super) last_tool_name: Option<String>,
     pub(super) open_turn_start: Option<DateTime<Utc>>,
+    pub(super) open_turn_last: Option<DateTime<Utc>>,
+    pub(super) last_step_extends: bool,
 }
 
 pub(super) fn agy_cache() -> &'static Mutex<HashMap<PathBuf, CachedAgy>> {
@@ -85,6 +92,8 @@ pub(crate) fn seed_agy_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
                 last_planner_had_tools: meta.last_planner_had_tools,
                 last_tool_name: meta.last_tool_name,
                 open_turn_start: meta.open_turn_start,
+                open_turn_last: meta.open_turn_last,
+                last_step_extends: meta.last_step_extends,
             },
         );
     }
@@ -105,6 +114,8 @@ pub(crate) fn export_agy_sync_meta() -> HashMap<PathBuf, SessionSyncMeta> {
                 last_planner_had_tools: hit.last_planner_had_tools,
                 last_tool_name: hit.last_tool_name.clone(),
                 open_turn_start: hit.open_turn_start,
+                open_turn_last: hit.open_turn_last,
+                last_step_extends: hit.last_step_extends,
             };
             (
                 path.clone(),

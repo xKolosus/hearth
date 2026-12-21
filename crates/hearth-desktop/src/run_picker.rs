@@ -135,6 +135,10 @@ impl RunPicker {
     pub fn fit_row(&mut self, ui: &mut Ui) -> bool {
         let Some(shown) = self.shown.as_ref() else { return false };
         let Some(row) = ui.nodes[self.slot].parent else { return false };
+        // Widgets built since the last layout have empty rects: fitting by them would shrink nothing right.
+        if ui.nodes[self.slot].children.iter().any(|&c| ui.nodes[c].rect.w <= 0.0) {
+            return false;
+        }
         let z = crate::theme::zoom();
         let rs = &ui.nodes[row].style;
         let inner = ui.nodes[row].rect.w - rs.pad[0] - rs.pad[2];
@@ -174,6 +178,13 @@ impl RunPicker {
     pub fn model_trigger(&self) -> Option<Id> {
         self.shown.as_ref().map(|s| s.widgets.model)
     }
+
+    /// The width the model picker's longest label wants (100% units).
+    #[cfg(test)]
+    pub fn model_fit_w(&self) -> f32 {
+        self.model_w.1
+    }
+
 
     /// A picker changed: returns the choice as it now stands if it was the model or effort picker.
     pub fn picked(&mut self, pickers: &Pickers, trigger: Id) -> Option<RunChoice> {
@@ -272,6 +283,26 @@ mod tests {
         assert_eq!(ui.nodes[plan].text(), "Plan: On");
         assert_eq!(picker.current().unwrap().1.mode, RunMode::Plan);
         assert!(picker.picked(&pickers, plan).is_none(), "the plan switch is no picker");
+    }
+
+    #[test]
+    fn a_picker_built_since_the_last_layout_is_never_fitted_by_its_empty_rects() {
+        // A narrow composer row (label, then the slot), so a fit would shrink the model picker.
+        let mut ui = Ui::new(theme_for(&DARK));
+        ui.size = (1020.0, 640.0);
+        let row = ui.row(ui.root, Style::new().w(Len::Px(300.0)).gap(6.0));
+        ui.text(row, hyperpane::widgets::Label::new("Sending to", crate::theme::fonts().sans, 13.0, DARK.ink), Style::new().w(Len::Fill(1.0)));
+        let slot = ui.row(row, Style::new().gap(6.0));
+        let (mut pickers, mut picker) = (Pickers::new(DARK), RunPicker::new(slot, DARK));
+        ui.layout();
+        picker.show(&mut ui, &mut pickers, claude_session(), RunChoice::default(), &RunChoice::default(), &[]);
+        let (model, _, _) = picker.triggers();
+        let fit = picker.model_fit_w();
+        assert!(!picker.fit_row(&mut ui), "fresh widgets, no layout yet: no fit");
+        assert_eq!(ui.nodes[model].style.w, Len::Px(fit));
+        ui.layout();
+        assert!(picker.fit_row(&mut ui), "laid out: the row is too narrow, so it fits");
+        assert!(matches!(ui.nodes[model].style.w, Len::Px(w) if w < fit));
     }
 
     #[test]

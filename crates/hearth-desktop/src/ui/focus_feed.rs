@@ -11,6 +11,10 @@ impl RelayUiState {
         let f = fonts();
         let now = Utc::now();
 
+        #[cfg(test)]
+        {
+            self.feed_builds += 1;
+        }
         let session_switched = self.ensure_history_loaded_or_queued();
         if session_switched {
             self.subagents_expanded = None;

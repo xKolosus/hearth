@@ -88,11 +88,17 @@ fn turn_secs(start: DateTime<Utc>, end: DateTime<Utc>) -> f64 {
     secs_between(start, end).min(TURN_CAP_SECS)
 }
 
-/// Whether a step is the agent's own work and so moves its turn's end: replies and plans, and tool steps. The
-/// user's input opens a turn; agy's system messages (a subagent's report, a reminder, a checkpoint) arrive on
-/// their own clock and never stretch the turn before them.
-fn extends_turn(step_type: &str) -> bool {
-    !matches!(step_type, "" | "USER_INPUT" | "SYSTEM_MESSAGE" | "GENERIC" | "CHECKPOINT")
+/// Whether a step is the agent's own work and so moves its turn's end: its replies and plans (PLANNER_RESPONSE),
+/// and its tool steps and errors, which agy writes as GENERIC or ERROR_MESSAGE with `source: "MODEL"`. The user's
+/// input opens a turn; whatever the system or the user writes (`source` SYSTEM, SYSTEM_SDK or USER: a subagent's
+/// report, a reminder, a checkpoint) arrives on its own clock and never stretches the turn before it.
+pub(super) fn extends_turn(step_type: &str, source: &str) -> bool {
+    match step_type {
+        "" | "USER_INPUT" | "SYSTEM_MESSAGE" | "CHECKPOINT" => false,
+        // Older transcripts name no source on the planner's steps.
+        "PLANNER_RESPONSE" => source.is_empty() || source == "MODEL",
+        _ => source == "MODEL",
+    }
 }
 
 /// When a turn that is no longer running ended. agy writes each step's line when the step is done but stamps it
@@ -239,9 +245,11 @@ pub(super) fn parse_agy_transcript_with_meta(
 
         let step_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
         let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("");
+        let source = v.get("source").and_then(|x| x.as_str()).unwrap_or("");
         // The agent's steps move the turn's end; the turn runs until the next user input.
+        st.last_step_extends = extends_turn(step_type, source);
         if let (Some(t), Some(_)) = (ts, st.turn_start) {
-            if extends_turn(step_type) {
+            if st.last_step_extends {
                 st.turn_last = Some(t);
             }
         }
@@ -429,7 +437,14 @@ pub(super) fn parse_agy_transcript_with_meta(
     // The last turn stays open (a follow-up may still come): `active_secs` is the closed turns plus this one.
     let mut active_secs = st.active_secs;
     if let Some(start) = st.turn_start {
-        let end = if status.is_active() { now } else { turn_end(st.turn_last.unwrap_or(start), file_mtime) };
+        let last = st.turn_last.unwrap_or(start);
+        // The file's last write ends the turn only when the newest step was the agent's: a system report or a
+        // reminder written later would otherwise stretch the turn to its own time.
+        let end = match (status.is_active(), st.last_step_extends) {
+            (true, _) => now,
+            (false, true) => turn_end(last, file_mtime),
+            (false, false) => last,
+        };
         let secs = turn_secs(start, end);
         st.last_turn_secs = Some(secs);
         active_secs += secs;
@@ -524,6 +539,8 @@ pub(super) fn parse_agy_transcript_with_meta(
                 last_planner_had_tools: st.last_planner_had_tools,
                 last_tool_name: st.last_tool_name,
                 open_turn_start: st.turn_start,
+                open_turn_last: st.turn_last,
+                last_step_extends: st.last_step_extends,
             },
         );
     }

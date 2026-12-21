@@ -400,7 +400,8 @@ impl HearthApp {
     }
 
     /// Shows the selected session's choice in the run picker (or the next new session's), when that changed.
-    pub(crate) fn sync_run_picker(&mut self, ui: &mut Ui) {
+    /// True when it rebuilt the picker (its new widgets have no rects until the next layout).
+    pub(crate) fn sync_run_picker(&mut self, ui: &mut Ui) -> bool {
         let selected = self.state.selected_session();
         let provider = self.state.active_composer_provider();
         let shown_provider = selected.map_or(provider, |s| s.provider);
@@ -409,7 +410,7 @@ impl HearthApp {
         }
         // Runs after every frame: the usual case (nothing changed) must not allocate.
         if self.run_picker.shows_composer(selected, provider) {
-            return;
+            return false;
         }
         let target = PickerTarget::for_composer(selected, provider);
         let agy = self.agy_models.models();
@@ -418,6 +419,21 @@ impl HearthApp {
         let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target, session_model);
         let defaults = RunChoices::defaults(&self.config, target.provider());
         self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &agy);
+        true
+    }
+
+    /// After a frame: lets the run picker give the "Sending to" label room (`RunPicker::fit_row`). A picker just
+    /// rebuilt is laid out first, at the zoom, so the fit reads real widths and not empty rects.
+    pub(crate) fn fit_run_picker(&mut self, ui: &mut Ui, rebuilt: bool) {
+        if rebuilt {
+            self.zoom_pass.sync(ui);
+            ui.layout();
+        }
+        if self.run_picker.fit_row(ui) {
+            self.zoom_pass.sync(ui);
+            ui.layout();
+            ui.damage_all();
+        }
     }
 
     pub(crate) fn on_run_choice_edited(&mut self, ui: &mut Ui, choice: RunChoice) {
@@ -843,6 +859,10 @@ impl HearthApp {
         let place = feed_place(ui, list);
         crate::theme::set_zoom(z);
         crate::zoom::apply_text_scale(ui, self.system_text_scale);
+        // Lay out at the new zoom first, so the rebuild measures the feed's new width: built once, at the right
+        // width, and the resize check after the frame (`sync_feed_width_if_resized`) has nothing left to do.
+        self.zoom_pass.sync(ui);
+        ui.layout();
         self.state.refresh_inspector(ui, &mut self.ids);
         self.zoom_pass.sync(ui);
         ui.layout();
@@ -1025,30 +1045,28 @@ mod tests {
         }
         assert!(app.state.show_aux_pane, "the Inspector is open");
         app.state.open_session_in_focus(&mut ui, &mut app.ids, "agy-wide".into());
-        app.sync_run_picker(&mut ui);
         ui.layout();
+        // What every frame does, with no layout of the test's own between: rebuild, then fit.
+        let rebuilt = app.sync_run_picker(&mut ui);
+        assert!(rebuilt, "the agy target's picker was built");
+        app.fit_run_picker(&mut ui, rebuilt);
         let model = app.run_picker.model_trigger().expect("the run picker is filled");
-        let before = ui.nodes[model].rect.w;
-        while app.run_picker.fit_row(&mut ui) {
-            ui.layout();
-        }
+        let before = app.run_picker.model_fit_w();
         let slot = app.ids.run_picker_slot;
         let row = ui.nodes[slot].parent.unwrap();
         let (row_r, slot_r, label_r) = (ui.nodes[row].rect, ui.nodes[slot].rect, ui.nodes[app.ids.insp_target_label].rect);
         assert!(slot_r.right() <= row_r.right() + 0.5, "the pickers end inside the composer: {slot_r:?} in {row_r:?}");
         let widths: Vec<f32> = ui.nodes[slot].children.iter().map(|&c| ui.nodes[c].rect.w).collect();
         assert!(label_r.w >= crate::run_picker::LABEL_KEEP_W - 1.0, "\"Sending to\" keeps room: {label_r:?}, row {row_r:?}, slot {widths:?}");
-        assert!(ui.nodes[model].rect.w <= before, "the model picker gave way, not the label");
+        assert!(ui.nodes[model].rect.w < before - 1.0, "the model picker gave way, not the label");
         for &c in &ui.nodes[slot].children {
             assert!(ui.nodes[c].rect.right() <= row_r.right() + 0.5, "child {c} ends inside the row");
         }
         // A wide window gives the model picker its full width back.
         ui.size = (1600.0, 900.0);
         ui.layout();
-        while app.run_picker.fit_row(&mut ui) {
-            ui.layout();
-        }
-        assert!(ui.nodes[model].rect.w >= before - 0.5, "{} vs {before}", ui.nodes[model].rect.w);
+        app.fit_run_picker(&mut ui, false);
+        assert!((ui.nodes[model].rect.w - before).abs() < 0.5, "{} vs {before}", ui.nodes[model].rect.w);
     }
 
     #[test]
@@ -1069,31 +1087,48 @@ mod tests {
             })
             .collect();
         snap.all_sessions.push(long);
-        let (mut ui, mut app) = test_app(&tmp, snap, 1600.0, 1000.0);
+        let (mut ui, mut app) = test_app(&tmp, snap, 1420.0, 860.0);
+        assert!(app.state.show_aux_pane, "the Inspector is open");
         app.state.open_session_in_focus(&mut ui, &mut app.ids, "long".into());
         ui.layout();
+        // As after the first frame: the feed settles at its laid-out width.
+        app.state.sync_feed_width_if_resized(&mut ui, &mut app.ids);
+        ui.layout();
         let list = app.ids.insp_messages_list;
-        let (max, view) = match ui.nodes[list].kind {
-            hyperpane::widgets::Kind::List { content, .. } => (content - ui.nodes[list].rect.h, ui.nodes[list].rect.h),
+        let span = |ui: &Ui| match ui.nodes[list].kind {
+            hyperpane::widgets::Kind::List { scroll, content, .. } => (scroll, (content - ui.nodes[list].rect.h).max(0.0)),
             _ => unreachable!(),
         };
-        assert!(max > view, "the fixture scrolls");
+        let (_, max) = span(&ui);
+        assert!(max > ui.nodes[list].rect.h, "the fixture scrolls");
         if let hyperpane::widgets::Kind::List { scroll, .. } = &mut ui.nodes[list].kind {
             *scroll = (max * 0.4).round();
         }
-        let first_para = |ui: &Ui| ui.nodes[list].children.first().copied();
-        let before = first_para(&ui);
-
-        app.set_ui_zoom(&mut ui, 1.2);
+        // One zoom step, then what follows every frame (the resize check): one build, the reader stays put.
+        let zoom_step = |ui: &mut Ui, app: &mut HearthApp, z: f32| -> u32 {
+            let builds = app.state.feed_builds;
+            app.set_ui_zoom(ui, z);
+            app.state.sync_feed_width_if_resized(ui, &mut app.ids);
+            app.zoom_pass.sync(ui);
+            ui.layout();
+            app.state.feed_builds - builds
+        };
+        assert_eq!(zoom_step(&mut ui, &mut app, 1.2), 1, "built once, at the new width");
         assert_eq!(crate::theme::zoom(), 1.2);
         assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().ui_zoom, 1.2, "saved");
         assert!(app.state.toast.as_deref().is_some_and(|t| t.starts_with("Zoom 120%")));
-        assert!(before.is_some() && first_para(&ui).is_some(), "the feed was rebuilt");
-        let (scroll, max) = match ui.nodes[list].kind {
-            hyperpane::widgets::Kind::List { scroll, content, .. } => (scroll, content - ui.nodes[list].rect.h),
-            _ => unreachable!(),
-        };
+        let (scroll, max) = span(&ui);
         assert!((scroll / max - 0.4).abs() < 0.02, "the reader stays 40% down: {scroll} of {max}");
+
+        // A reader following the bottom stays at the bottom.
+        assert_eq!(zoom_step(&mut ui, &mut app, 1.0), 1);
+        let (_, max) = span(&ui);
+        if let hyperpane::widgets::Kind::List { scroll, .. } = &mut ui.nodes[list].kind {
+            *scroll = max;
+        }
+        assert_eq!(zoom_step(&mut ui, &mut app, 1.2), 1);
+        let (scroll, max) = span(&ui);
+        assert!(scroll >= max - 1.0, "still at the bottom: {scroll} of {max}");
 
         // The window is too small for 150%: the zoom in force is capped, the choice is kept.
         ui.size = (1100.0, 700.0);

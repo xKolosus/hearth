@@ -606,6 +606,8 @@ fn build_with_config_inner(
         selected_sig: 0,
         threads_sig: 0,
         last_feed_w: 0.0,
+        #[cfg(test)]
+        feed_builds: 0,
         selected_session_ids: HashSet::new(),
         selected_gallery_paths: HashSet::new(),
         artifact_preview: ArtifactPreviewState::default(),
