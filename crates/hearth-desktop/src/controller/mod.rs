@@ -781,7 +781,6 @@ impl HearthApp {
             self.state.set_delegations(links);
             self.state.set_started(self.db.as_ref().and_then(|d| d.started_sessions().ok()).unwrap_or_default());
             self.sync_sent_mail();
-            let mut snap = snap;
             self.model_lists.name_sessions(&mut snap.all_sessions);
             self.state.apply_snapshot(ui, &mut self.ids, snap);
             self.refresh_first_projects(ui);
