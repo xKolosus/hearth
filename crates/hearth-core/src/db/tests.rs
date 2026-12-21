@@ -356,3 +356,42 @@ fn a_one_off_run_is_a_finished_single_turn_nobody_marked() {
 fn a_question() -> crate::model::QuestionPrompt {
     crate::model::QuestionPrompt { question: "Which one?".into(), options: vec!["A".into()], is_multi_select: false }
 }
+
+#[test]
+fn a_busy_day_of_subagents_does_not_push_a_conversation_out_of_the_list() {
+    let tmp = TempDir::new().unwrap();
+    let paths = HearthPaths {
+        agy_brain_dir: tmp.path().join("agy"),
+        claude_projects_dir: tmp.path().join("claude"),
+        hearth_state_dir: tmp.path().join("hearth"),
+        code_roots: Vec::new(),
+    };
+    let mut db = HearthDb::open(&paths).expect("open sqlite");
+    let mut all: Vec<SessionRecord> = (0..230)
+        .map(|i| SessionRecord { is_subagent: true, ..sample_rec(&format!("sub-{i:03}"), 0) })
+        .collect();
+    all.push(sample_rec("talk", 5));
+    all.push(sample_rec("old-talk", 20));
+    all.push(SessionRecord { turn_count: 1, ..sample_rec("run", 5) });
+    let snap = WorkspaceSnapshot { all_sessions: all, ..empty_snapshot() };
+    db.sync_snapshot(&snap, &HashMap::new()).expect("sync");
+    let shown = db.load_fast_snapshot(&paths).unwrap().expect("a snapshot").all_sessions;
+    let has = |id: &str| shown.iter().any(|s| s.id == id);
+    assert!(has("talk"), "a conversation of this week stays");
+    assert!(!has("old-talk") && !has("run"), "older ones and single runs still make room");
+    assert_eq!(shown.len(), 201);
+}
+
+fn empty_snapshot() -> WorkspaceSnapshot {
+    WorkspaceSnapshot {
+        generated_at: Utc::now(),
+        repos: Vec::new(),
+        all_sessions: Vec::new(),
+        quota: Vec::new(),
+        claims: Vec::new(),
+        overlaps: Vec::new(),
+        build_lock: None,
+        ledger_runs: Vec::new(),
+        gallery: Vec::new(),
+    }
+}

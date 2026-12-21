@@ -402,6 +402,9 @@ impl HearthDb {
         let now = Utc::now();
         let live_fresh = self.live_checked_at().is_some_and(|t| (now - t).num_seconds() < LIVE_FRESH_SECS);
         let mut all_sessions: Vec<SessionRecord> = Vec::new();
+        // The newest rows of any kind, and besides them every conversation of the last days: a busy day of subagents
+        // and one-off runs would otherwise push those out of the list.
+        let recent = (now - chrono::Duration::days(crate::model::ARCHIVE_AFTER_DAYS)).to_rfc3339();
         {
             let mut stmt = self
                 .conn
@@ -413,12 +416,16 @@ impl HearthDb {
                             last_meta_json, archived, pinned, notes, pending_questions_json, custom_title,
                             live_json, work_json
                      FROM sessions
-                     ORDER BY pinned DESC, (live_json IS NOT NULL) DESC, updated_at DESC
-                     LIMIT 200",
+                     WHERE id IN (SELECT id FROM sessions
+                                  ORDER BY pinned DESC, (live_json IS NOT NULL) DESC, updated_at DESC LIMIT 200)
+                        OR id IN (SELECT id FROM sessions
+                                  WHERE is_subagent = 0 AND turn_count > 1 AND updated_at >= ?1
+                                  ORDER BY updated_at DESC LIMIT 300)
+                     ORDER BY pinned DESC, (live_json IS NOT NULL) DESC, updated_at DESC",
                 )
                 .map_err(|e| format!("query sessions: {e}"))?;
             let rows = stmt
-                .query_map([], row_to_session_record)
+                .query_map([&recent], row_to_session_record)
                 .map_err(|e| format!("map sessions: {e}"))?;
             for mut s in rows.flatten() {
                 if !live_fresh {
