@@ -134,6 +134,25 @@ mod tests {
     }
 
     #[test]
+    fn pick_and_list_show_a_reported_reading_its_age_and_source() {
+        let tmp = TempDir::new().unwrap();
+        let engine = fixture(&tmp, 20.0);
+        let report = ["quota", "report", "claude-plan", "--five-hour-used", "84", "--weekly-used", "30", "--source", "hub"];
+        run(&engine, &report).0.unwrap();
+        // agy is disabled in the fixture, so the uncertain plan is still picked, with a note.
+        let (r, out) = run(&engine, &["route", "pick", "--role", "lead"]);
+        r.unwrap();
+        assert!(out.starts_with("lead: claude-opus-5-5 on claude-plan (effort high)"), "{out}");
+        assert!(out.contains("note: claude-plan: uncertain: 5h 84% used at "), "{out}");
+        assert!(out.contains("picked anyway: nothing else in the role's list qualifies"), "{out}");
+        assert!(out.contains("reading: Claude plan (reported by hub, 0 min ago): 5h 84% used"), "{out}");
+        let (r, out) = run(&engine, &["route", "list", "--role", "lead"]);
+        r.unwrap();
+        assert!(out.contains("5h 16%, weekly 70% (floor 15%, read 0 min ago, reported by hub) [uncertain: 5h 84% used at "), "{out}");
+        assert!(out.contains("claude-plan quota source: reading reported by hub (0 min ago) plus transcript hits"), "{out}");
+    }
+
+    #[test]
     fn list_shows_each_role_with_quota_state() {
         let tmp = TempDir::new().unwrap();
         let engine = fixture(&tmp, 20.0);

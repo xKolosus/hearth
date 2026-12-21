@@ -127,6 +127,14 @@ pub(super) fn cmd_status(
     Ok(())
 }
 
+/// "Claude plan (reported by hub, 37 min ago): 5h 93% used, resets 23:20; ...": the reading route picking uses.
+pub(super) fn claude_plan_line(paths: &hearth_core::HearthPaths, now: DateTime<Utc>) -> String {
+    match hearth_core::route::live::read_claude(&paths.hearth_state_dir, now) {
+        Some(r) => r.headline(),
+        None => "Claude plan: no reading (a session reports one with `hearth quota report claude-plan`)".to_string(),
+    }
+}
+
 pub(super) fn cmd_usage_inner(
     engine: &HearthEngine,
     fetch_quota: bool,
@@ -155,6 +163,8 @@ pub(super) fn cmd_usage_inner(
             .map_err(|e| e.to_string())?;
         }
     }
+    writeln!(out, "\n=== Claude Plan ===\n  {}", claude_plan_line(&engine.paths.raw, Utc::now()))
+        .map_err(|e| e.to_string())?;
     writeln!(
         out,
         "\n=== Token & Active Time Breakdown by Repo (0 tokens observed) ==="

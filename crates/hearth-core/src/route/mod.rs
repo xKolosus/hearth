@@ -17,6 +17,7 @@ mod tests;
 pub use config::{ClaudeWithoutReading, RoleEntry, RoleList, RouteConfig};
 pub use live::{pick_live, LiveSources};
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -135,6 +136,101 @@ pub enum QuotaReading {
     Read { age_minutes: i64, windows: Vec<QuotaWindow> },
 }
 
+/// One window of a Claude plan reading, as it was at the reading.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanWindow {
+    /// Percent used at the reading, 0 to 100.
+    pub used_percent: f64,
+    pub resets_at: Option<DateTime<Utc>>,
+    /// The reset time has passed since the reading: the window counts as reset.
+    pub reset_passed: bool,
+}
+
+/// A Claude plan percentage reading: the statusline's (`claude-quota.json`) or one a session reported
+/// (`hearth quota report claude-plan`, `claude-plan-reading.json`). The newest of the two is the reading.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanReading {
+    pub captured: DateTime<Utc>,
+    pub age_minutes: i64,
+    /// `None`: the statusline wrote it. `Some(who)`: a session reported it.
+    pub source: Option<String>,
+    pub five_hour: Option<PlanWindow>,
+    pub weekly: Option<PlanWindow>,
+}
+
+impl PlanReading {
+    /// The windows still ahead of their reset, as remaining fractions: what the floor is checked against.
+    pub fn windows(&self) -> Vec<QuotaWindow> {
+        [("5h", &self.five_hour), ("weekly", &self.weekly)]
+            .into_iter()
+            .filter_map(|(label, w)| w.as_ref().filter(|w| !w.reset_passed).map(|w| (label, w)))
+            .map(|(label, w)| QuotaWindow::new(label, ((100.0 - w.used_percent) / 100.0).clamp(0.0, 1.0)))
+            .collect()
+    }
+
+    /// "reported by hub" or "statusline".
+    pub fn origin(&self) -> String {
+        match &self.source {
+            Some(who) => format!("reported by {who}"),
+            None => "statusline".to_string(),
+        }
+    }
+
+    /// "Claude plan (reported by hub, 37 min ago): 5h 93% used, resets 23:20; weekly 40% used, resets Fri 10:00".
+    pub fn headline(&self) -> String {
+        let now = self.captured + chrono::Duration::minutes(self.age_minutes);
+        let window = |label: &str, w: &Option<PlanWindow>| {
+            w.as_ref().map(|w| {
+                let reset = match (w.reset_passed, w.resets_at) {
+                    (true, _) => "reset since".to_string(),
+                    (false, Some(at)) => format!("resets {}", clock(at, now)),
+                    (false, None) => "reset time unknown".to_string(),
+                };
+                format!("{label} {} used, {reset}", pct(w.used_percent / 100.0))
+            })
+        };
+        let parts: Vec<String> =
+            [window("5h", &self.five_hour), window("weekly", &self.weekly)].into_iter().flatten().collect();
+        format!("Claude plan ({}, {} min ago): {}", self.origin(), self.age_minutes, parts.join("; "))
+    }
+}
+
+/// "18:00" in local time; with the weekday when it is more than a day from `near`.
+pub(crate) fn clock(at: DateTime<Utc>, near: DateTime<Utc>) -> String {
+    let local = at.with_timezone(&chrono::Local);
+    if (at - near).num_hours().abs() >= 24 {
+        local.format("%a %H:%M").to_string()
+    } else {
+        local.format("%H:%M").to_string()
+    }
+}
+
+/// Why a Claude plan reading leaves the plan uncertain, or `None`. Uncertain: the reading is older than
+/// `claude_uncertain_after_minutes`, unless its 5-hour window has reset since and the weekly is at or above
+/// `weekly_floor` percent left (or has reset too); or the 5-hour window was used above
+/// `claude_uncertain_five_hour_used_percent` at the reading and has not reset since.
+pub fn plan_uncertainty(cfg: &RouteConfig, r: &PlanReading, weekly_floor: i64) -> Option<String> {
+    let now = r.captured + chrono::Duration::minutes(r.age_minutes);
+    let at = clock(r.captured, now);
+    let five_reset = r.five_hour.as_ref().is_some_and(|w| w.reset_passed);
+    let weekly_ok = r.weekly.as_ref().is_some_and(|w| w.reset_passed || 100.0 - w.used_percent >= weekly_floor as f64);
+    let max = i64::from(cfg.claude_uncertain_after_minutes);
+    if r.age_minutes > max && !(five_reset && weekly_ok) {
+        return Some(format!("reading {} min old ({} at {at}), over {max} min", r.age_minutes, r.origin()));
+    }
+    let limit = f64::from(cfg.claude_uncertain_five_hour_used_percent);
+    match &r.five_hour {
+        Some(w) if !w.reset_passed && w.used_percent > limit => {
+            let reset = match w.resets_at {
+                Some(t) => format!("resets {}", clock(t, now)),
+                None => "reset time unknown".to_string(),
+            };
+            Some(format!("5h {} used at {at}, {reset}", pct(w.used_percent / 100.0)))
+        }
+        _ => None,
+    }
+}
+
 /// Where the selection gets its facts. Tests implement it; [`live::LiveSources`] reads the machine.
 pub trait RouteSources {
     fn provider(&self, route: Route) -> ProviderStatus;
@@ -144,6 +240,10 @@ pub trait RouteSources {
     fn project_names(&self) -> Vec<String>;
     /// Whether Hearth knows `model` as an id on `route`. Unknown ids are marked "unverified", not refused.
     fn model_known(&self, route: Route, model: &str) -> bool;
+    /// The newest Claude plan reading (statusline or reported), for the uncertainty rule. `None`: no reading.
+    fn claude_reading(&self) -> Option<PlanReading> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -168,6 +268,8 @@ pub struct PickOutcome {
     pub skipped: Vec<Skipped>,
     /// Things worth saying about the pick itself (no quota source, login not verified, unverified model).
     pub notes: Vec<String>,
+    /// The Claude plan reading the pick used ([`PlanReading::headline`]), when the list has a claude-plan entry.
+    pub reading: Option<String>,
 }
 
 impl PickOutcome {
@@ -178,6 +280,7 @@ impl PickOutcome {
             "pick": self.pick,
             "skipped": self.skipped,
             "notes": self.notes,
+            "claude_plan_reading": self.reading,
         })
     }
 
@@ -196,6 +299,9 @@ impl PickOutcome {
         }
         for n in &self.notes {
             let _ = writeln!(s, "  note: {n}");
+        }
+        if let Some(r) = &self.reading {
+            let _ = writeln!(s, "  reading: {r}");
         }
         for k in &self.skipped {
             let _ = writeln!(s, "  skipped {}: {}", k.model, k.reason);
@@ -220,6 +326,8 @@ fn windows_text(w: &[QuotaWindow]) -> String {
 
 enum Verdict {
     Skip(String),
+    /// claude-plan with an uncertain reading: skipped while anything else in the list qualifies.
+    Uncertain { reason: String, notes: Vec<String> },
     Ok { notes: Vec<String> },
 }
 
@@ -260,27 +368,39 @@ fn evaluate(cfg: &RouteConfig, src: &dyn RouteSources, entry: &RoleEntry, privat
         QuotaReading::Unavailable(why) => return Verdict::Skip(format!("{name}: {why}")),
         QuotaReading::Read { age_minutes, windows } => {
             let max = i64::from(cfg.quota_max_age_minutes);
-            let stale = age_minutes > max;
+            let plan = if route == Route::ClaudePlan { src.claude_reading() } else { None };
+            // A reported reading ages through the uncertainty rule (it may be up to two hours old by design), never
+            // through `quota_max_age_minutes` and the claude_without_reading switch.
+            let reported = plan.as_ref().and_then(|p| p.source.as_deref());
+            let old_report = reported.is_some() && age_minutes > i64::from(cfg.claude_uncertain_after_minutes);
+            let stale = reported.is_none() && age_minutes > max;
             if stale && route != Route::ClaudePlan {
                 return Verdict::Skip(format!("{name}: no quota reading newer than {max} min"));
             }
+            let floor = cfg.entry_floor_percent(entry, route);
             // A stale claude-plan reading still counts for the windows that have not reset: one below the floor
             // skips. Only a stale reading with every window at or above the floor falls to the config switch.
             if let Some(worst) = windows.iter().min_by(|a, b| a.remaining.total_cmp(&b.remaining)) {
-                let floor = cfg.entry_floor_percent(entry, route);
                 // Fractions, not rounded percents: 14.5% fails a 15% floor.
                 if worst.remaining < floor as f64 / 100.0 {
-                    let old = if stale { format!(" (reading {age_minutes} min old)") } else { String::new() };
+                    let old = if stale || old_report { format!(" (reading {age_minutes} min old)") } else { String::new() };
                     return Verdict::Skip(format!("{name}: {} {} < floor {floor}%{old}", worst.label, pct(worst.remaining)));
                 }
             } else if !stale {
                 notes.push(format!("{name}: every quota window has reset since the reading"));
             }
+            if stale && cfg.claude_without_reading == ClaudeWithoutReading::Skip {
+                return Verdict::Skip(format!("{name}: no quota reading newer than {max} min"));
+            }
+            if let Some(why) = plan.as_ref().and_then(|p| plan_uncertainty(cfg, p, floor)) {
+                return Verdict::Uncertain { reason: format!("{name}: uncertain: {why}"), notes };
+            }
             if stale {
-                match cfg.claude_without_reading {
-                    ClaudeWithoutReading::Pass => notes.push(CLAUDE_PASS_NOTE.to_string()),
-                    ClaudeWithoutReading::Skip => return Verdict::Skip(format!("{name}: no quota reading newer than {max} min")),
-                }
+                notes.push(CLAUDE_PASS_NOTE.to_string());
+            } else if let (true, Some(who)) = (old_report, reported) {
+                notes.push(format!(
+                    "{name}: reading {age_minutes} min old (reported by {who}); its 5h window has reset since and the weekly was above the floor"
+                ));
             }
         }
     }
@@ -317,22 +437,42 @@ pub fn pick(
             p,
         )),
     };
+    let reading = entries
+        .iter()
+        .any(|e| Route::parse(&e.route) == Some(Route::ClaudePlan))
+        .then(|| src.claude_reading().map(|r| r.headline()))
+        .flatten();
+    let outcome = |e: &RoleEntry, mut notes: Vec<String>, skipped: Vec<Skipped>| {
+        let route = Route::parse(&e.route).expect("a qualifying entry has a valid route");
+        let unverified = !src.model_known(route, &e.model);
+        if unverified {
+            notes.push(format!("{} is not a model id Hearth knows on {}: unverified", e.model, route.name()));
+        }
+        let pick = Picked { model: e.model.clone(), route: e.route.clone(), effort: e.effort.clone(), unverified };
+        PickOutcome { role: role.to_string(), pick: Some(pick), skipped, notes, reading: reading.clone() }
+    };
     let mut skipped = Vec::new();
+    // The first uncertain entry: its place in `skipped`, the entry, its notes and the reason.
+    let mut uncertain: Option<(usize, &RoleEntry, Vec<String>, String)> = None;
     for e in entries {
         match evaluate(cfg, src, e, private) {
             Verdict::Skip(reason) => skipped.push(Skipped { model: e.model.clone(), route: e.route.clone(), reason }),
-            Verdict::Ok { mut notes } => {
-                let route = Route::parse(&e.route).expect("a qualifying entry has a valid route");
-                let unverified = !src.model_known(route, &e.model);
-                if unverified {
-                    notes.push(format!("{} is not a model id Hearth knows on {}: unverified", e.model, route.name()));
+            Verdict::Uncertain { reason, notes } => {
+                if uncertain.is_none() {
+                    uncertain = Some((skipped.len(), e, notes, reason.clone()));
                 }
-                let pick = Picked { model: e.model.clone(), route: e.route.clone(), effort: e.effort.clone(), unverified };
-                return Ok(PickOutcome { role: role.to_string(), pick: Some(pick), skipped, notes });
+                skipped.push(Skipped { model: e.model.clone(), route: e.route.clone(), reason });
             }
+            Verdict::Ok { notes } => return Ok(outcome(e, notes, skipped)),
         }
     }
-    Ok(PickOutcome { role: role.to_string(), pick: None, skipped, notes: Vec::new() })
+    // Second pass: nothing else qualifies, so the uncertain claude-plan entry is allowed, with a note.
+    if let Some((at, e, mut notes, reason)) = uncertain {
+        skipped.remove(at);
+        notes.insert(0, format!("{reason}; picked anyway: nothing else in the role's list qualifies"));
+        return Ok(outcome(e, notes, skipped));
+    }
+    Ok(PickOutcome { role: role.to_string(), pick: None, skipped, notes: Vec::new(), reading })
 }
 
 /// `hearth route list`: each role's list with the live quota beside each route.
@@ -363,7 +503,17 @@ pub fn format_list(
                     QuotaReading::Unavailable(why) => why,
                     QuotaReading::Read { age_minutes, windows } => {
                         let w = if windows.is_empty() { "all windows reset".to_string() } else { windows_text(&windows) };
-                        format!("{w} (floor {}%, read {age_minutes} min ago)", cfg.entry_floor_percent(e, r))
+                        let floor = cfg.entry_floor_percent(e, r);
+                        let plan = if r == Route::ClaudePlan { src.claude_reading() } else { None };
+                        let who = match plan.as_ref().and_then(|p| p.source.as_deref()) {
+                            Some(who) => format!(", reported by {who}"),
+                            None => String::new(),
+                        };
+                        let uncertain = match plan.as_ref().and_then(|p| plan_uncertainty(cfg, p, floor)) {
+                            Some(why) => format!(" [uncertain: {why}]"),
+                            None => String::new(),
+                        };
+                        format!("{w} (floor {floor}%, read {age_minutes} min ago{who}){uncertain}")
                     }
                 },
             };

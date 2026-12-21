@@ -7,11 +7,12 @@ struct Fake {
     quota: HashMap<Route, QuotaReading>,
     projects: HashMap<String, bool>,
     unknown_models: Vec<String>,
+    plan: Option<PlanReading>,
 }
 
 impl Fake {
     fn none() -> Self {
-        Fake { providers: HashMap::new(), quota: HashMap::new(), projects: HashMap::new(), unknown_models: vec![] }
+        Fake { providers: HashMap::new(), quota: HashMap::new(), projects: HashMap::new(), unknown_models: vec![], plan: None }
     }
     fn ready(routes: &[Route]) -> Self {
         let mut f = Fake::none();
@@ -50,6 +51,9 @@ impl RouteSources for Fake {
     }
     fn model_known(&self, _: Route, m: &str) -> bool {
         !self.unknown_models.iter().any(|u| u == m)
+    }
+    fn claude_reading(&self) -> Option<PlanReading> {
+        self.plan.clone()
     }
 }
 
@@ -406,4 +410,173 @@ fn text_output_has_one_line_per_skipped_entry() {
     assert!(t.starts_with("lead: gemini-4-neon-high on agy"), "{t}");
     assert_eq!(t.lines().filter(|l| l.contains("skipped")).count(), 1);
     assert!(t.contains("skipped claude-opus-5-5: claude-plan: weekly 12% < floor 15%"));
+}
+
+// ---- a reported Claude plan reading and the uncertainty rule ----
+
+use chrono::{Duration, Utc};
+
+/// A reading `age` minutes old, the 5h window `five_used`% used resetting `five_in` minutes after now (negative:
+/// already reset), the weekly `week_used`% used three days out. `source` None is the statusline.
+fn plan(age: i64, five_used: f64, five_in: i64, week_used: f64, source: Option<&str>) -> PlanReading {
+    let now = Utc::now();
+    let five_at = now + Duration::minutes(five_in);
+    PlanReading {
+        captured: now - Duration::minutes(age),
+        age_minutes: age,
+        source: source.map(Into::into),
+        five_hour: Some(PlanWindow { used_percent: five_used, resets_at: Some(five_at), reset_passed: five_at <= now }),
+        weekly: Some(PlanWindow { used_percent: week_used, resets_at: Some(now + Duration::days(3)), reset_passed: false }),
+    }
+}
+
+impl Fake {
+    /// The reading as `LiveSources` gives it: the windows through `quota`, the facts through `claude_reading`.
+    fn with_plan(mut self, p: PlanReading) -> Self {
+        self.quota.insert(Route::ClaudePlan, QuotaReading::Read { age_minutes: p.age_minutes, windows: p.windows() });
+        self.plan = Some(p);
+        self
+    }
+}
+
+fn reported(age: i64, five_used: f64, five_in: i64, week_used: f64) -> Fake {
+    healthy().with_plan(plan(age, five_used, five_in, week_used, Some("hub")))
+}
+
+#[test]
+fn a_fresh_report_under_the_threshold_keeps_claude_first() {
+    let out = pick(&cfg(), &reported(30, 60.0, 90, 40.0), "lead", None).unwrap();
+    assert_eq!(out.pick.as_ref().unwrap().route, "claude-plan");
+    assert!(out.skipped.is_empty() && out.notes.is_empty(), "{out:?}");
+    let reading = out.reading.unwrap();
+    assert!(reading.starts_with("Claude plan (reported by hub, 30 min ago): 5h 60% used, resets "), "{reading}");
+    assert!(reading.contains("; weekly 40% used, resets "), "{reading}");
+    // Exactly at the threshold is not above it.
+    assert_eq!(pick(&cfg(), &reported(30, 80.0, 90, 40.0), "lead", None).unwrap().pick.unwrap().route, "claude-plan");
+}
+
+#[test]
+fn a_fresh_report_over_the_threshold_prefers_agy() {
+    let p = plan(37, 84.0, 43, 40.0, Some("hub"));
+    let at = super::clock(p.captured, Utc::now());
+    let resets = super::clock(p.five_hour.as_ref().unwrap().resets_at.unwrap(), Utc::now());
+    let out = pick(&cfg(), &healthy().with_plan(p), "lead", None).unwrap();
+    assert_eq!(out.pick.as_ref().unwrap().route, "agy");
+    assert_eq!(out.skipped[0].reason, format!("claude-plan: uncertain: 5h 84% used at {at}, resets {resets}"));
+    let j = out.to_json();
+    assert!(j["claude_plan_reading"].as_str().unwrap().contains("reported by hub"), "{j}");
+    let t = out.format_text();
+    assert!(t.starts_with("lead: gemini-4-neon-high on agy"), "{t}");
+    assert!(t.contains("  reading: Claude plan (reported by hub, 37 min ago)"), "{t}");
+}
+
+#[test]
+fn an_uncertain_plan_is_still_picked_when_nothing_else_qualifies_with_a_note() {
+    let mut f = reported(37, 84.0, 43, 40.0);
+    f.providers.insert(Route::Agy, ProviderStatus::Disabled);
+    let out = pick(&cfg(), &f, "lead", None).unwrap();
+    assert_eq!(out.pick.unwrap().route, "claude-plan");
+    assert_eq!(out.skipped.len(), 1);
+    assert_eq!(out.skipped[0].reason, "agy: provider disabled in config");
+    assert!(out.notes[0].starts_with("claude-plan: uncertain: 5h 84% used at "), "{:?}", out.notes);
+    assert!(out.notes[0].ends_with("; picked anyway: nothing else in the role's list qualifies"), "{:?}", out.notes);
+    // With two claude-plan entries and nothing else, the first one is the one allowed.
+    let mut f = reported(37, 84.0, 43, 40.0);
+    f.providers.insert(Route::Agy, ProviderStatus::Disabled);
+    let out = pick(&cfg(), &f, "deep", None).unwrap();
+    assert_eq!(out.pick.unwrap().model, "claude-fable-5-2");
+    assert_eq!(out.skipped.iter().map(|k| k.model.as_str()).collect::<Vec<_>>(), ["claude-opus-5-5", "claude-opus-5-5-high"]);
+}
+
+#[test]
+fn a_stale_report_is_uncertain_unless_the_5h_window_reset_since() {
+    let out = pick(&cfg(), &reported(130, 20.0, 60, 40.0), "lead", None).unwrap();
+    assert_eq!(out.pick.unwrap().route, "agy");
+    let why = &out.skipped[0].reason;
+    assert!(why.starts_with("claude-plan: uncertain: reading 130 min old (reported by hub at "), "{why}");
+    assert!(why.ends_with("), over 120 min"), "{why}");
+    // At 120 minutes it is not yet stale.
+    assert_eq!(pick(&cfg(), &reported(120, 20.0, 60, 40.0), "lead", None).unwrap().pick.unwrap().route, "claude-plan");
+    // The threshold is the config's.
+    let mut c = cfg();
+    c.claude_uncertain_after_minutes = 30;
+    assert_eq!(pick(&c, &reported(31, 20.0, 60, 40.0), "lead", None).unwrap().pick.unwrap().route, "agy");
+}
+
+#[test]
+fn a_reset_passed_since_the_reading_counts_as_reset() {
+    // 93% at the reading, but the 5h window has reset since: no longer uncertain, and it is not checked against
+    // the floor either.
+    let out = pick(&cfg(), &reported(50, 93.0, -5, 40.0), "lead", None).unwrap();
+    assert_eq!(out.pick.unwrap().route, "claude-plan");
+    assert!(out.reading.unwrap().contains("5h 93% used, reset since"));
+    // Stale too, yet the 5h reset passed and the weekly is above the floor: claude stays first, with a note.
+    let out = pick(&cfg(), &reported(200, 93.0, -5, 40.0), "lead", None).unwrap();
+    assert_eq!(out.pick.unwrap().route, "claude-plan");
+    assert!(out.notes.iter().any(|n| n.contains("reading 200 min old (reported by hub)") && n.contains("has reset since")), "{:?}", out.notes);
+    // Stale with the weekly below the floor: the floor skips it outright, never a second-pass pick.
+    let mut f = reported(200, 10.0, -5, 90.0);
+    f.providers.insert(Route::Agy, ProviderStatus::Disabled);
+    let out = pick(&cfg(), &f, "lead", None).unwrap();
+    assert!(out.pick.is_none());
+    assert_eq!(out.skipped[0].reason, "claude-plan: weekly 10% < floor 15% (reading 200 min old)");
+}
+
+#[test]
+fn a_reported_window_below_the_floor_skips_like_a_statusline_one() {
+    let out = pick(&cfg(), &reported(10, 97.0, 60, 40.0), "lead", None).unwrap();
+    assert_eq!(out.skipped[0].reason, "claude-plan: 5h 3% < floor 15%");
+    assert_eq!(out.pick.unwrap().route, "agy");
+}
+
+#[test]
+fn a_reported_reading_never_falls_to_the_claude_without_reading_switch() {
+    // 90 minutes is past quota_max_age_minutes (60) but within the 120 a report is good for.
+    let mut c = cfg();
+    c.claude_without_reading = ClaudeWithoutReading::Skip;
+    let out = pick(&c, &reported(90, 20.0, 60, 40.0), "lead", None).unwrap();
+    assert_eq!(out.pick.unwrap().route, "claude-plan");
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+}
+
+#[test]
+fn the_rule_applies_to_a_statusline_reading_too() {
+    let out = pick(&cfg(), &healthy().with_plan(plan(3, 85.0, 60, 10.0, None)), "lead", None).unwrap();
+    assert_eq!(out.pick.unwrap().route, "agy");
+    assert!(out.skipped[0].reason.starts_with("claude-plan: uncertain: 5h 85% used at "));
+    assert!(out.reading.unwrap().starts_with("Claude plan (statusline, 3 min ago)"));
+    // A stale statusline reading in skip mode is still skipped outright, as before.
+    let mut c = cfg();
+    c.claude_without_reading = ClaudeWithoutReading::Skip;
+    let out = pick(&c, &healthy().with_plan(plan(130, 20.0, 60, 10.0, None)), "lead", None).unwrap();
+    assert_eq!(out.skipped[0].reason, "claude-plan: no quota reading newer than 60 min");
+}
+
+#[test]
+fn the_five_hour_threshold_is_the_configs_and_is_validated() {
+    let mut c = cfg();
+    c.claude_uncertain_five_hour_used_percent = 85;
+    assert_eq!(pick(&c, &reported(10, 84.0, 60, 40.0), "lead", None).unwrap().pick.unwrap().route, "claude-plan");
+    c.claude_uncertain_five_hour_used_percent = 101;
+    assert!(c.validate().unwrap_err().contains("claude_uncertain_five_hour_used_percent"));
+    let old: crate::config::HearthConfig = serde_json::from_str(r#"{"routes": {"default_floor_percent": 10}}"#).unwrap();
+    assert_eq!((old.routes.claude_uncertain_after_minutes, old.routes.claude_uncertain_five_hour_used_percent), (120, 80));
+}
+
+#[test]
+fn list_shows_the_report_its_source_and_whether_it_is_uncertain() {
+    let text = format_list(&cfg(), &reported(37, 84.0, 43, 40.0), Some("lead"), None).unwrap();
+    assert!(text.contains("1. claude-opus-5-5 @ claude-plan (high)  5h 16%, weekly 60% (floor 15%, read 37 min ago, reported by hub) [uncertain: 5h 84% used at "), "{text}");
+    let text = format_list(&cfg(), &reported(5, 20.0, 43, 40.0), Some("lead"), None).unwrap();
+    assert!(text.contains("5h 80%, weekly 60% (floor 15%, read 5 min ago, reported by hub)\n"), "{text}");
+}
+
+#[test]
+fn no_reading_keeps_todays_behaviour() {
+    let mut f = healthy();
+    f.quota.insert(Route::ClaudePlan, QuotaReading::PassNoted(CLAUDE_PASS_NOTE.into()));
+    let out = pick(&cfg(), &f, "lead", None).unwrap();
+    assert_eq!(out.pick.unwrap().route, "claude-plan");
+    assert_eq!(out.notes, [CLAUDE_PASS_NOTE]);
+    assert!(out.reading.is_none());
 }

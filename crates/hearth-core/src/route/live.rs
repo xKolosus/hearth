@@ -1,7 +1,11 @@
 //! The real sources: installed-binary and key-file existence (nothing is run, no secret is read), the Claude
-//! statusline cache, the cached agy usage and the config's project list. Read-only.
+//! statusline cache, the Claude plan reading a session reported, the cached agy usage and the config's project
+//! list. Read-only.
 
-use super::{pick, ClaudeWithoutReading, PickOutcome, ProviderStatus, QuotaReading, QuotaWindow, Route, RouteSources};
+use super::{
+    pick, plan_uncertainty, ClaudeWithoutReading, PickOutcome, PlanReading, PlanWindow, ProviderStatus, QuotaReading,
+    QuotaWindow, Route, RouteSources,
+};
 use crate::claude::{claude_limit_events_cached, LimitHit};
 use crate::config::{resolve_binary, HearthConfig};
 use crate::model::{Provider, QuotaBucket};
@@ -13,13 +17,6 @@ use std::path::Path;
 /// Exact ids Hearth knows on the Claude plan, besides the model catalog's aliases.
 const KNOWN_CLAUDE_IDS: &[&str] = &["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"];
 
-/// One Claude reading: when it was captured and its windows still ahead of their reset.
-struct ClaudeReading {
-    captured: DateTime<Utc>,
-    age_minutes: i64,
-    windows: Vec<QuotaWindow>,
-}
-
 struct AgyReading {
     age_minutes: i64,
     buckets: Vec<QuotaBucket>,
@@ -28,11 +25,17 @@ struct AgyReading {
 pub struct LiveSources {
     now: DateTime<Utc>,
     statuses: Vec<(Route, ProviderStatus)>,
-    claude: Option<ClaudeReading>,
+    /// The newest Claude plan reading: the statusline's or a reported one.
+    claude: Option<PlanReading>,
     /// Plan-limit hits from the transcripts that are still in force at `now`.
     hits: Vec<LimitHit>,
     /// `routes.quota_max_age_minutes`: a statusline reading older than this is stale.
     max_age_minutes: i64,
+    /// `routes.claude_uncertain_after_minutes`: a reported reading older than this is stale.
+    reported_max_age_minutes: i64,
+    /// The claude-plan floor, for the uncertainty line in the summary.
+    claude_floor_percent: i64,
+    routes: super::RouteConfig,
     claude_without_reading: ClaudeWithoutReading,
     agy: Option<AgyReading>,
     projects: Vec<(String, bool)>,
@@ -60,25 +63,37 @@ fn mtime(path: &Path) -> Option<DateTime<Utc>> {
     std::fs::metadata(path).ok()?.modified().ok().map(DateTime::<Utc>::from)
 }
 
-/// `<state>/claude-quota.json`, written by the statusline tee. Age is its `captured_at` (else the file's mtime).
-/// A window whose `resets_at` has passed is dropped from the reading, which stays a reading.
-fn read_claude(state_dir: &Path, now: DateTime<Utc>) -> Option<ClaudeReading> {
-    let file = state_dir.join("claude-quota.json");
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
-    let captured = v.get("captured_at").and_then(parse_time).or_else(|| mtime(&file))?;
-    let mut windows = Vec::new();
-    let mut any = false;
-    for (key, label) in [("five_hour", "5h"), ("seven_day", "weekly")] {
-        let Some(obj) = v.get(key) else { continue };
-        let Some(used) = obj.get("used_percentage").and_then(Value::as_f64) else { continue };
-        any = true;
-        if obj.get("resets_at").and_then(parse_time).is_some_and(|reset| reset <= now) {
-            continue;
-        }
-        windows.push(QuotaWindow::new(label, ((100.0 - used) / 100.0).clamp(0.0, 1.0)));
+/// One Claude plan reading file. Age is its `captured_at` (else the file's mtime). A window whose `resets_at` has
+/// passed counts as reset, and the reading stays a reading. `reported`: the file a session wrote with
+/// `hearth quota report`, whose `source` names who.
+fn read_claude_file(file: &Path, reported: bool, now: DateTime<Utc>) -> Option<PlanReading> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    let captured = v.get("captured_at").and_then(parse_time).or_else(|| mtime(file))?;
+    let window = |key: &str| {
+        let obj = v.get(key)?;
+        let used = obj.get("used_percentage").and_then(Value::as_f64).filter(|u| u.is_finite())?;
+        let resets_at = obj.get("resets_at").and_then(parse_time);
+        Some(PlanWindow { used_percent: used.clamp(0.0, 100.0), resets_at, reset_passed: resets_at.is_some_and(|r| r <= now) })
+    };
+    let (five_hour, weekly) = (window("five_hour"), window("seven_day"));
+    if five_hour.is_none() && weekly.is_none() {
+        return None;
     }
-    let age_minutes = age_minutes(now, captured)?;
-    any.then(|| ClaudeReading { captured, age_minutes, windows })
+    let source = reported.then(|| {
+        v.get("source").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("a session").to_string()
+    });
+    Some(PlanReading { captured, age_minutes: age_minutes(now, captured)?, source, five_hour, weekly })
+}
+
+/// The newest Claude plan reading: `<state>/claude-quota.json` (the statusline tee) or
+/// `<state>/claude-plan-reading.json` (`hearth quota report claude-plan`). On a tie the reported one wins.
+pub fn read_claude(state_dir: &Path, now: DateTime<Utc>) -> Option<PlanReading> {
+    let statusline = read_claude_file(&state_dir.join(crate::claude::STATUSLINE_READING_FILE), false, now);
+    let reported = read_claude_file(&state_dir.join(crate::claude::PLAN_READING_FILE), true, now);
+    match (statusline, reported) {
+        (Some(s), Some(r)) => Some(if s.captured > r.captured { s } else { r }),
+        (s, r) => r.or(s),
+    }
 }
 
 /// `<state>/quota-cache.json`, written by serve's refresher; its age is the file's mtime.
@@ -145,12 +160,7 @@ fn status_of(route: Route, config: &HearthConfig, paths: &HearthPaths, keys: &[c
 
 /// "18:00" in local time; with the weekday when it is more than a day away.
 fn reset_text(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let local = at.with_timezone(&chrono::Local);
-    if at - now > chrono::Duration::hours(24) {
-        local.format("%a %H:%M").to_string()
-    } else {
-        local.format("%H:%M").to_string()
-    }
+    super::clock(at, now)
 }
 
 const FAMILIES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
@@ -182,10 +192,20 @@ impl LiveSources {
     /// 0: the window reset early or the plan was upgraded.
     fn superseded(&self, h: &LimitHit) -> bool {
         self.claude.as_ref().is_some_and(|c| {
-            c.age_minutes <= self.max_age_minutes
+            c.age_minutes <= self.claude_max_age(c)
                 && c.captured > h.seen_at
-                && c.windows.iter().any(|w| w.label == h.window && w.remaining > 0.0)
+                && c.windows().iter().any(|w| w.label == h.window && w.remaining > 0.0)
         })
+    }
+
+    /// How old a reading may be and still count as fresh: a reported one is meant to be up to
+    /// `claude_uncertain_after_minutes` old.
+    fn claude_max_age(&self, c: &PlanReading) -> i64 {
+        if c.source.is_some() {
+            self.reported_max_age_minutes.max(self.max_age_minutes)
+        } else {
+            self.max_age_minutes
+        }
     }
 
     /// The hits in force that apply to `model`.
@@ -214,6 +234,9 @@ impl LiveSources {
                 .join("; ")
         };
         let source = match (&self.claude, self.claude_without_reading) {
+            (Some(c), _) if c.source.is_some() => {
+                format!("reading {} ({} min ago) plus transcript hits", c.origin(), c.age_minutes)
+            }
             (Some(c), _) if c.age_minutes <= self.max_age_minutes => {
                 format!("statusline reading ({} min ago) plus transcript hits", c.age_minutes)
             }
@@ -228,7 +251,17 @@ impl LiveSources {
                 "transcript hits only (no statusline reading; skipped, claude_without_reading is skip)".to_string()
             }
         };
-        format!("claude-plan quota source: {source}\nclaude-plan limits: {hits}\n")
+        let reading = match &self.claude {
+            Some(c) => {
+                let verdict = match plan_uncertainty(&self.routes, c, self.claude_floor_percent) {
+                    Some(why) => format!("uncertain ({why}): route pick prefers the other routes"),
+                    None => "not uncertain".to_string(),
+                };
+                format!("{}\nclaude-plan for route pick: {verdict}\n", c.headline())
+            }
+            None => String::new(),
+        };
+        format!("claude-plan quota source: {source}\n{reading}claude-plan limits: {hits}\n")
     }
 
     pub fn load(paths: &HearthPaths, config: &HearthConfig) -> Self {
@@ -245,6 +278,9 @@ impl LiveSources {
             claude: read_claude(&paths.hearth_state_dir, now),
             hits: claude_limit_events_cached(&paths.claude_projects_dir, Some(&paths.hearth_state_dir), now),
             max_age_minutes: i64::from(config.routes.quota_max_age_minutes),
+            reported_max_age_minutes: i64::from(config.routes.claude_uncertain_after_minutes),
+            claude_floor_percent: config.routes.floor_percent(Route::ClaudePlan),
+            routes: config.routes.clone(),
             claude_without_reading: config.routes.claude_without_reading,
             agy: read_agy(paths, now),
             projects: config.machine.projects.iter().map(|p| (p.display_name(), p.private)).collect(),
@@ -268,7 +304,7 @@ impl RouteSources for LiveSources {
                     return QuotaReading::Unavailable(text.join("; "));
                 }
                 match (&self.claude, self.claude_without_reading) {
-                    (Some(c), _) => QuotaReading::Read { age_minutes: c.age_minutes, windows: c.windows.clone() },
+                    (Some(c), _) => QuotaReading::Read { age_minutes: c.age_minutes, windows: c.windows() },
                     (None, ClaudeWithoutReading::Skip) => none(),
                     (None, ClaudeWithoutReading::Pass) => QuotaReading::PassNoted(super::CLAUDE_PASS_NOTE.to_string()),
                 }
@@ -307,6 +343,10 @@ impl RouteSources for LiveSources {
 
     fn project_names(&self) -> Vec<String> {
         self.projects.iter().map(|(n, _)| n.clone()).collect()
+    }
+
+    fn claude_reading(&self) -> Option<PlanReading> {
+        self.claude.clone()
     }
 
     fn model_known(&self, route: Route, model: &str) -> bool {
@@ -889,5 +929,107 @@ mod tests {
         }
         let default_json = serde_json::to_string(&HearthConfig::default()).unwrap();
         assert!(default_json.contains(r#""claude_without_reading":"pass""#));
+    }
+
+    fn report(f: &Fix, at: DateTime<Utc>, five_used: f64, five_reset: Option<DateTime<Utc>>, week_used: f64) {
+        let r = crate::claude::PlanReport::new(five_used, week_used, five_reset, None, "hub", at).unwrap();
+        crate::claude::write_plan_reading(&f.paths.hearth_state_dir, &r, at).unwrap();
+    }
+
+    fn lead_with_agy(f: &mut Fix) {
+        f.config.routes.roles = vec![crate::route::RoleList {
+            role: "lead".into(),
+            entries: vec![
+                RoleEntry::new("claude-opus-5-5", Route::ClaudePlan, None),
+                RoleEntry::new("gemini-4-neon-high", Route::Agy, None),
+            ],
+        }];
+        f.config.google.enabled = true;
+        // agy needs a binary and a reading of its own.
+        let bin = f.tmp.path().join("fake-agy");
+        std::fs::write(&bin, b"").unwrap();
+        f.config.google.binary_path = bin.to_string_lossy().to_string();
+        let b = vec![bucket("Gemini Models", "5h", 0.9, Some(Utc::now() + Duration::hours(3)))];
+        crate::ledger::Ledger::new(f.paths.clone()).write_cached_quota(&b).unwrap();
+    }
+
+    #[test]
+    fn a_reported_reading_drives_the_pick_end_to_end() {
+        let mut f = fix();
+        lead_with_agy(&mut f);
+        let now = Utc::now();
+        // Fresh and under 80%: claude first, with the reading shown.
+        report(&f, now - Duration::minutes(20), 50.0, Some(now + Duration::hours(2)), 40.0);
+        let s = LiveSources::load_at(&f.paths, &f.config, now);
+        let out = pick(&f.config.routes, &s, "lead", None).unwrap();
+        assert_eq!(out.pick.as_ref().unwrap().route, "claude-plan");
+        assert!(out.reading.as_deref().unwrap().starts_with("Claude plan (reported by hub, 20 min ago): 5h 50% used"), "{out:?}");
+        // Over 80%: agy.
+        report(&f, now - Duration::minutes(20), 84.0, Some(now + Duration::hours(2)), 40.0);
+        let s = LiveSources::load_at(&f.paths, &f.config, now);
+        let out = pick(&f.config.routes, &s, "lead", None).unwrap();
+        assert_eq!(out.pick.as_ref().unwrap().route, "agy", "{out:?}");
+        assert!(out.skipped[0].reason.starts_with("claude-plan: uncertain: 5h 84% used at "), "{out:?}");
+        // Past its reset, the same reading is fine again.
+        let later = now + Duration::hours(2) + Duration::minutes(1);
+        let s = LiveSources::load_at(&f.paths, &f.config, later);
+        assert_eq!(pick(&f.config.routes, &s, "lead", None).unwrap().pick.unwrap().route, "claude-plan");
+        // Stale, with the 5h window not reset: uncertain.
+        report(&f, now - Duration::minutes(150), 20.0, Some(now + Duration::hours(2)), 40.0);
+        let s = LiveSources::load_at(&f.paths, &f.config, now);
+        let out = pick(&f.config.routes, &s, "lead", None).unwrap();
+        assert_eq!(out.pick.as_ref().unwrap().route, "agy");
+        assert!(out.skipped[0].reason.contains("reading 150 min old (reported by hub at "), "{out:?}");
+    }
+
+    #[test]
+    fn a_limit_hit_wins_over_a_good_report_made_before_it() {
+        let mut f = fix();
+        lead(&mut f);
+        let now = Utc::now();
+        report(&f, now - Duration::minutes(30), 20.0, Some(now + Duration::hours(2)), 30.0);
+        assert!(reason_of(&f, now).is_ok());
+        // The hit came after the report: it stands, whatever the report says.
+        write_transcript(&f, "p/a.jsonl", &[hit_line_at("five_hour", (now + Duration::hours(2)).timestamp(), now - Duration::minutes(5))]);
+        let why = reason_of(&f, now).unwrap_err();
+        assert!(why.starts_with("claude-plan: 5h limit hit, resets "), "{why}");
+        // A report made after the hit, with room in the window, supersedes it, even 90 minutes on.
+        report(&f, now - Duration::minutes(1), 20.0, Some(now + Duration::hours(2)), 30.0);
+        assert!(reason_of(&f, now).is_ok());
+        assert!(reason_of(&f, now + Duration::minutes(90)).is_ok());
+    }
+
+    #[test]
+    fn the_newer_of_the_statusline_and_the_report_is_the_reading() {
+        let f = fix();
+        let now = Utc::now();
+        write_claude(&f, now - Duration::minutes(5), 10.0, 10.0, now + Duration::hours(1));
+        report(&f, now - Duration::minutes(50), 70.0, None, 20.0);
+        let r = read_claude(&f.paths.hearth_state_dir, now).unwrap();
+        assert_eq!((r.source, r.age_minutes), (None, 5));
+        report(&f, now - Duration::minutes(2), 70.0, None, 20.0);
+        let r = read_claude(&f.paths.hearth_state_dir, now).unwrap();
+        assert_eq!((r.source.as_deref(), r.age_minutes), (Some("hub"), 2));
+        // The summary that route list, `hearth quota` and hearth_quota end with names it.
+        let s = LiveSources::load_at(&f.paths, &f.config, now);
+        let summary = s.claude_source_summary();
+        assert!(summary.contains("claude-plan quota source: reading reported by hub (2 min ago) plus transcript hits"), "{summary}");
+        assert!(summary.contains("Claude plan (reported by hub, 2 min ago): 5h 70% used, reset time unknown; weekly 20% used"), "{summary}");
+        assert!(summary.contains("claude-plan for route pick: not uncertain"), "{summary}");
+        // A broken report file is no reading; the statusline's still counts.
+        std::fs::write(f.paths.hearth_state_dir.join(crate::claude::PLAN_READING_FILE), "{ nope").unwrap();
+        assert_eq!(read_claude(&f.paths.hearth_state_dir, now).unwrap().source, None);
+    }
+
+    #[test]
+    fn route_list_shows_the_report_with_its_age_and_source() {
+        let mut f = fix();
+        lead(&mut f);
+        let now = Utc::now();
+        report(&f, now - Duration::minutes(4), 84.0, Some(now + Duration::hours(2)), 30.0);
+        let s = LiveSources::load_at(&f.paths, &f.config, now);
+        let text = crate::route::format_list(&f.config.routes, &s, Some("lead"), None).unwrap() + &s.claude_source_summary();
+        assert!(text.contains("claude-opus-5-5 @ claude-plan  5h 16%, weekly 70% (floor 15%, read 4 min ago, reported by hub) [uncertain: 5h 84% used at "), "{text}");
+        assert!(text.contains("claude-plan for route pick: uncertain (5h 84% used at "), "{text}");
     }
 }

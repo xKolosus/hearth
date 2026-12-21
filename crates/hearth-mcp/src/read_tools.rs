@@ -39,7 +39,7 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "hearth_quota",
-            "description": "Provider quota as Hearth last read it: agy (Google) groups with their weekly and 5-hour windows and resets, with the age of that reading (marked stale past 60 minutes), plus the Claude plan's source and the plan-limit hits in force. Use it to decide where work can still run. Optional by_repo adds the token and active-time breakdown per repo (big, off by default).",
+            "description": "Provider quota as Hearth last read it: agy (Google) groups with their weekly and 5-hour windows and resets, with the age of that reading (marked stale past 60 minutes), plus the Claude plan's reading (statusline, or reported with hearth_quota_report: its age, its source and whether route picking treats the plan as uncertain) and the plan-limit hits in force. Use it to decide where work can still run. Optional by_repo adds the token and active-time breakdown per repo (big, off by default).",
             "inputSchema": { "type": "object", "properties": {
                 "by_repo": { "type": "boolean", "description": "Also list tokens, sessions and active time per repo (default false)." },
                 "limit": { "type": "integer", "description": "Max repos in that breakdown (default 20, at most 200)." }

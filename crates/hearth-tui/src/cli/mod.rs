@@ -2,6 +2,7 @@ mod actions;
 mod artifacts;
 mod env;
 mod gateway;
+mod quota;
 mod route;
 mod providers;
 mod status;
@@ -163,8 +164,13 @@ pub enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
-    /// Show combined Google quota + local token & timing breakdown by repo and provider.
+    /// Show combined Google quota, the Claude plan reading + local token & timing breakdown by repo and provider.
     Usage,
+    /// The Claude plan reading route picking uses (with its age and source); `report` stores a new one.
+    Quota {
+        #[command(subcommand)]
+        action: Option<QuotaCmd>,
+    },
     /// Zero-token health check verifying agy/claude/opencode binaries, key files, Lore bridge, repos, ~/.hearth state, build lock, claims, and quota freshness.
     Doctor {
         #[arg(long)]
@@ -387,6 +393,44 @@ pub enum RouteCmd {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Subcommand)]
+pub enum QuotaCmd {
+    /// Store a reading of the Claude plan's usage, as a session read it (desktop sessions don't run the statusline).
+    /// Route picking uses it like a statusline reading: a window below its floor skips, a passed reset counts as
+    /// reset, and a reading over `routes.claude_uncertain_after_minutes` old (default 120) or with the 5-hour
+    /// window used above `routes.claude_uncertain_five_hour_used_percent` (default 80) makes agy routes preferred.
+    Report {
+        /// The route read: only `claude-plan`.
+        #[arg(value_enum)]
+        route: ReportRoute,
+        /// Percent of the 5-hour window used, 0 to 100 (e.g. 93 or 93.5).
+        #[arg(long, value_parser = parse_used)]
+        five_hour_used: f64,
+        /// Percent of the weekly window used, 0 to 100.
+        #[arg(long, value_parser = parse_used)]
+        weekly_used: f64,
+        /// When the 5-hour window resets, local time: HH:MM, 'Fri 10:00', '2026-12-24 10:00' or RFC 3339.
+        #[arg(long)]
+        five_hour_resets: Option<String>,
+        /// When the weekly window resets, in the same forms.
+        #[arg(long)]
+        weekly_resets: Option<String>,
+        /// Who read it, shown as "reported by <source>" (default `cli`).
+        #[arg(long)]
+        source: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ReportRoute {
+    #[value(name = "claude-plan")]
+    ClaudePlan,
+}
+
+fn parse_used(s: &str) -> Result<f64, String> {
+    hearth_core::claude::parse_used_percent(s)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum EnvCmd {
     /// The allow-listed projects.
@@ -557,6 +601,7 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         ),
         Cmd::Gallery { repo } => status::cmd_gallery(&engine, repo.as_deref(), out),
         Cmd::Usage => status::cmd_usage_inner(&engine, true, out),
+        Cmd::Quota { action } => quota::cmd_quota(&engine.paths.raw, action, chrono::Utc::now(), out),
         Cmd::Doctor { json } => status::cmd_doctor(&engine, json, out),
         Cmd::Providers { json } => providers::cmd_providers(&engine, json, out),
         Cmd::Env { json, action } => env::cmd_env(&engine, cli.demo, json, action, out),

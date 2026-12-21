@@ -69,6 +69,13 @@ pub struct RouteConfig {
     pub quota_max_age_minutes: u32,
     /// `"pass"` (default) or `"skip"`: claude-plan with no fresh statusline reading and no limit hit in force.
     pub claude_without_reading: ClaudeWithoutReading,
+    /// A Claude plan reading older than this many minutes leaves the plan uncertain (agy routes are preferred),
+    /// unless its 5-hour window has reset since and its weekly window is above the floor. Default 120: the hub
+    /// reports usage every two hours.
+    pub claude_uncertain_after_minutes: u32,
+    /// A Claude plan reading with the 5-hour window used above this percent leaves the plan uncertain until that
+    /// window resets. Default 80.
+    pub claude_uncertain_five_hour_used_percent: u32,
 }
 
 impl Default for RouteConfig {
@@ -80,6 +87,8 @@ impl Default for RouteConfig {
             floors: Default::default(),
             quota_max_age_minutes: 60,
             claude_without_reading: ClaudeWithoutReading::Pass,
+            claude_uncertain_after_minutes: 120,
+            claude_uncertain_five_hour_used_percent: 80,
         }
     }
 }
@@ -91,6 +100,12 @@ impl RouteConfig {
             if Route::parse(name).is_none() {
                 return Err(format!("routes.floors names unknown route '{name}' (routes: {})", Route::names().join(", ")));
             }
+        }
+        if self.claude_uncertain_five_hour_used_percent > 100 {
+            return Err(format!(
+                "routes.claude_uncertain_five_hour_used_percent is {}: a percent from 0 to 100",
+                self.claude_uncertain_five_hour_used_percent
+            ));
         }
         Ok(())
     }

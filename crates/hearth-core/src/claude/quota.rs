@@ -69,26 +69,30 @@ pub fn write_claude_quota_snapshot(
         return Ok(false);
     };
 
-    std::fs::create_dir_all(hearth_state_dir)
-        .map_err(|e| format!("create hearth state dir: {e}"))?;
-    let bytes = serde_json::to_vec(&snapshot)
-        .map_err(|e| format!("serialize claude quota snapshot: {e}"))?;
+    write_state_json(hearth_state_dir, STATUSLINE_READING_FILE, &snapshot)?;
+    Ok(true)
+}
 
-    let dest = hearth_state_dir.join("claude-quota.json");
-    let tmp = hearth_state_dir.join(format!("claude-quota.json.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("write temp quota snapshot: {e}"))?;
+/// The statusline tee's Claude plan reading, in `<hearth_state_dir>`.
+pub const STATUSLINE_READING_FILE: &str = "claude-quota.json";
+
+/// Writes `value` to `<dir>/<name>` atomically: a temp file beside it, then a rename over the old one.
+pub(crate) fn write_state_json(dir: &Path, name: &str, value: &Value) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("create hearth state dir: {e}"))?;
+    let bytes = serde_json::to_vec(value).map_err(|e| format!("serialize {name}: {e}"))?;
+
+    let dest = dir.join(name);
+    let tmp = dir.join(format!("{name}.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("write temp {name}: {e}"))?;
 
     if let Err(first_err) = std::fs::rename(&tmp, &dest) {
         let _ = std::fs::remove_file(&dest);
         if let Err(second_err) = std::fs::rename(&tmp, &dest) {
             let _ = std::fs::remove_file(&tmp);
-            return Err(format!(
-                "replace claude quota snapshot failed ({first_err}; retry: {second_err})"
-            ));
+            return Err(format!("replace {name} failed ({first_err}; retry: {second_err})"));
         }
     }
-
-    Ok(true)
+    Ok(dest)
 }
 
 /// Build Anthropic Claude usage buckets (`5h` & `weekly`) matching Antigravity's `QuotaBucket`

@@ -118,7 +118,7 @@ pub(super) fn tool_definitions() -> Value {
             },
             {
                 "name": "hearth_route_pick",
-                "description": "Ask Hearth which model on which route (account) should do a role's work right now, instead of guessing. Returns {role, pick: {model, route, effort, unverified} | null, skipped: [{model, route, reason}], notes}. Picks the first entry of the role's configured list whose route is installed, logged in, above its quota floor and allowed for the project. Without a project, or on a private one, the third-party routes (openrouter, groq, mistral, opencode, google-api) are refused. pick is null when nothing qualifies: skipped then holds every reason and the result has isError true.",
+                "description": "Ask Hearth which model on which route (account) should do a role's work right now, instead of guessing. Returns {role, pick: {model, route, effort, unverified} | null, skipped: [{model, route, reason}], notes, claude_plan_reading: text | null}. Picks the first entry of the role's configured list whose route is installed, logged in, above its quota floor and allowed for the project. A claude-plan entry whose reading is uncertain (over 120 min old, or the 5-hour window above 80% used) is skipped while anything else qualifies, and picked with a note otherwise. Without a project, or on a private one, the third-party routes (openrouter, groq, mistral, opencode, google-api) are refused. pick is null when nothing qualifies: skipped then holds every reason and the result has isError true.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -133,6 +133,7 @@ pub(super) fn tool_definitions() -> Value {
     if let Some(tools) = list["tools"].as_array_mut() {
         tools.extend(crate::anvil_tools::tool_defs());
         tools.extend(crate::read_tools::tool_defs());
+        tools.push(crate::quota_report::tool_def());
     }
     list
 }

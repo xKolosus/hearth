@@ -2,6 +2,7 @@ mod content;
 pub mod live;
 mod parser;
 mod limits;
+mod plan_report;
 mod quota;
 
 #[cfg(test)]
@@ -10,8 +11,12 @@ mod tests;
 pub(crate) use content::{extract_claude_content_text, strip_system_tags};
 pub use parser::parse_claude_jsonl;
 pub use limits::{claude_limit_events, claude_limit_events_cached, LimitHit};
+pub use plan_report::{
+    parse_reset_time, parse_used_percent, write_plan_reading, PlanReport, PLAN_READING_FILE,
+};
 pub use quota::{
     compute_claude_usage_buckets, extract_claude_rate_limits, write_claude_quota_snapshot,
+    STATUSLINE_READING_FILE,
 };
 
 use crate::db::{ns_to_system_time, system_time_to_ns, DbCachedSession, SessionSyncMeta};
