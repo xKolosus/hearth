@@ -230,11 +230,13 @@ impl RelayUiState {
             return false;
         }
         let w = unzoom(ui.nodes[ids.insp_messages_list].rect.w);
-        if w <= 60.0 || (w - self.last_feed_w).abs() <= 0.5 {
+        // What a drag left unwrapped is wrapped once it ends.
+        let unfinished = !self.wrap_seen_only && self.feed_unwrapped.contains(&true);
+        if w <= 60.0 || (!unfinished && (w - self.last_feed_w).abs() <= 0.5) {
             return false;
         }
         let (pad, inner) = feed_measure(w);
-        if self.last_feed_w > 60.0 && feed_measure(self.last_feed_w).1 == inner {
+        if !unfinished && self.last_feed_w > 60.0 && feed_measure(self.last_feed_w).1 == inner {
             // The text column is as wide as before (its widest): only the room beside it changed.
             self.last_feed_w = w;
             set_feed_margins(ui, ids, pad);

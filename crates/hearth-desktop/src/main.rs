@@ -211,6 +211,7 @@ impl HearthApp {
     fn on_presented(&mut self, ui: &mut Ui, _frame: &FrameStats, ctx: &Ctx) {
         if !self.timers_started {
             self.timers_started = true;
+            crate::platform_os::mark_desktop_window(ctx.hwnd());
             ctx.set_timer(TIMER_TICK, TICK_MS);
             // A tray click that came while this window was still starting.
             self.take_desktop_request(ui);
@@ -230,6 +231,11 @@ impl HearthApp {
         // After every frame, so the picker follows the selection whichever way it changed.
         let rebuilt = self.sync_run_picker(ui);
         self.fit_run_picker(ui, rebuilt);
+        let title = self.state.window_title();
+        if title != self.window_title {
+            crate::platform_os::set_window_title(ctx.hwnd(), &title);
+            self.window_title = title;
+        }
         self.sync_thumb_timer(ctx);
     }
 
@@ -294,6 +300,7 @@ impl HearthApp {
             Outcome::Ignored => {}
         }
         if self.diff_panel.handle(ui, ev) {
+            self.follow_drag(ui, ctx);
             if let Some(action) = self.diff_panel.take_action() {
                 self.handle_diff_action(ui, action);
             }
@@ -301,6 +308,7 @@ impl HearthApp {
             return;
         }
         if self.on_panel_event(ui, ev) {
+            self.follow_drag(ui, ctx);
             return;
         }
         match self.state.pickers.handle(ui, &ev) {
@@ -787,6 +795,15 @@ impl HearthApp {
         self.close_covered_pickers(ui);
         self.zoom_pass.sync(ui);
     }
+
+    /// Runs the frame clock while a panel's edge is held.
+    fn follow_drag(&mut self, ui: &Ui, ctx: &Ctx) {
+        let held = ui.dragging().is_some();
+        if held != self.following_drag {
+            self.following_drag = held;
+            ctx.animate(held);
+        }
+    }
 }
 
 /// Every callback ends with [`HearthApp::settle`]: covered picker lists closed, then the zoom pass.
@@ -804,6 +821,14 @@ impl App for HearthApp {
 
     fn presented(&mut self, ui: &mut Ui, frame: &FrameStats, ctx: &Ctx) {
         self.on_presented(ui, frame, ctx);
+        self.settle(ui);
+    }
+
+    /// Once per display frame, only while a panel's edge is held.
+    fn frame(&mut self, ui: &mut Ui, _t: f64, _dt: f64, ctx: &Ctx) {
+        self.step_panels(ui);
+        self.diff_panel.step_drag(ui);
+        self.follow_drag(ui, ctx);
         self.settle(ui);
     }
 
@@ -938,7 +963,7 @@ fn main() {
         mcp_rx,
     );
     let opts = Options {
-        title: "Hearth — Dual-Provider Command Deck".into(),
+        title: "Hearth".into(),
         width: 1420.0,
         height: 860.0,
         min_width: 1020.0,

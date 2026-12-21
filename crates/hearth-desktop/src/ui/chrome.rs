@@ -72,6 +72,22 @@ impl RelayUiState {
         }
     }
 
+    /// What the taskbar and Alt+Tab show: what is open first, as they cut a long title short.
+    pub fn window_title(&self) -> String {
+        let what = match self.view {
+            ViewMode::Focus => match self.selected_session() {
+                Some(sel) => format!("{} · {}", truncate_clean(&sel.display_title(), 60), sel.repo),
+                None => return "Hearth".to_string(),
+            },
+            ViewMode::Fleet => "Board".to_string(),
+            ViewMode::Charts => "Usage".to_string(),
+            ViewMode::Settings => "Settings".to_string(),
+            ViewMode::Claims => "Claims".to_string(),
+            ViewMode::Gallery => "Gallery".to_string(),
+        };
+        format!("{what} - Hearth")
+    }
+
     pub fn refresh_topbar_breadcrumb(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
         let (label, color) = match self.view {

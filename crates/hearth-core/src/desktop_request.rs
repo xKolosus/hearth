@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 /// The timer id the tray posts to the desktop window. hyperpane hands unknown `WM_TIMER` ids to `App::timer`;
 /// it keeps 1 and 2 for itself, and the desktop's own timers are 100 and 101.
 pub const TIMER_ID: usize = 102;
+/// The window property the desktop sets on its window, by which the tray finds it.
+pub const WINDOW_MARK: &str = "HearthDesktop";
 /// A request older than this is dropped: the click it came from is long forgotten.
 const MAX_AGE_SECS: i64 = 10;
 const FILE_NAME: &str = "desktop-request.json";

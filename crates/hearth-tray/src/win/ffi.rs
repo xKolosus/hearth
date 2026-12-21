@@ -38,7 +38,8 @@ extern "system" {
     fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
     fn SetProcessDPIAware() -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
-    fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
+    fn FindWindowExW(parent: Hwnd, after: Hwnd, class: *const u16, title: *const u16) -> Hwnd;
+    fn GetPropW(hwnd: Hwnd, name: *const u16) -> *mut c_void;
     fn IsIconic(hwnd: Hwnd) -> i32;
     fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
@@ -120,12 +121,20 @@ pub fn small_icon_size() -> u32 {
     }
 }
 
-/// The top-level window titled `title`, if there is one.
-pub fn find_window_titled(title: &str) -> Option<Hwnd> {
-    let title = wide(title);
-    // SAFETY: a NUL-terminated title.
-    let hwnd = unsafe { FindWindowW(null(), title.as_ptr()) };
-    (!hwnd.is_null()).then_some(hwnd)
+/// The top-level window that carries the property `mark`, if there is one: the front one of several.
+pub fn find_marked_window(mark: &str) -> Option<Hwnd> {
+    let mark = wide(mark);
+    let mut hwnd = null_mut();
+    loop {
+        // SAFETY: NUL-terminated names; a handle that went stale ends the walk.
+        hwnd = unsafe { FindWindowExW(null_mut(), hwnd, null(), null()) };
+        if hwnd.is_null() {
+            return None;
+        }
+        if !unsafe { GetPropW(hwnd, mark.as_ptr()) }.is_null() {
+            return Some(hwnd);
+        }
+    }
 }
 
 /// Brings `hwnd` forward, restoring it if minimized.

@@ -334,7 +334,7 @@ pub struct Ids {
     pub btn_clean_worktree: Id,
     pub btn_aux_open_claims: Id,
 
-    // Fleet View: Full-Height Dual-Provider Split Board
+    // Fleet View: full-height board, a column per provider
     pub col_google: Id,
     pub col_google_count: Id,
     pub list_google: Id,
@@ -540,7 +540,13 @@ pub struct RelayUiState {
     pub(super) snapshot_sig: u64,
     pub(super) selected_sig: u64,
     pub(super) threads_sig: u64,
-    pub(super) last_feed_w: f32,
+    pub(crate) last_feed_w: f32,
+    /// The conversation's messages as nodes, in order (a run of tool calls is one).
+    pub(super) feed_items: Vec<Id>,
+    /// Which of them stand in for a message outside the view, not wrapped at the feed's width.
+    pub(super) feed_unwrapped: Vec<bool>,
+    /// Build only the messages near the view (while a panel is dragged).
+    pub(crate) wrap_seen_only: bool,
     /// How many times the feed was built (tests count rebuilds).
     #[cfg(test)]
     pub(crate) feed_builds: u32,

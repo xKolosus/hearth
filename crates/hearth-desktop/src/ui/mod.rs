@@ -102,6 +102,7 @@ use charts::{
 use focus_feed::{calm_status_colors, get_list_scroll, is_list_near_bottom, set_list_scroll};
 #[allow(unused_imports)]
 use media::{decode_image_any, decode_lightbox_bytes, decode_thumbnail_bytes};
+pub(crate) use focus_feed::FeedPlace;
 use message_render::{is_image_ext, render_feed_items, FeedItem};
 
 use crate::format::{parse_rich_message, ContentBlock, ExtractedLink};
@@ -621,6 +622,9 @@ fn build_with_config_inner(
         selected_sig: 0,
         threads_sig: 0,
         last_feed_w: 0.0,
+        feed_items: Vec::new(),
+        feed_unwrapped: Vec::new(),
+        wrap_seen_only: false,
         #[cfg(test)]
         feed_builds: 0,
         selected_session_ids: HashSet::new(),

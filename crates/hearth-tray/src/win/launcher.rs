@@ -9,9 +9,6 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// hearth-desktop's window title (its main.rs, `Options::title`): found by it, a running Hearth is brought forward
-/// instead of a second one started. If the title changes there, the tray starts a second window until this follows.
-const DESKTOP_TITLE: &str = "Hearth — Dual-Provider Command Deck";
 const DESKTOP_EXE: &str = "hearth-desktop.exe";
 /// A double click is two clicks, and the desktop takes longer than that to show its window: within this time of a
 /// start, a click does not start another.
@@ -53,7 +50,7 @@ impl Launcher {
     /// A running window gets `request` and comes forward; one starting takes `request` on its first frame; else a
     /// new one starts with `args`.
     fn open_with(&mut self, request: Option<DesktopRequest>, args: &[&str]) -> Result<Opened, String> {
-        if let Some(hwnd) = ffi::find_window_titled(DESKTOP_TITLE) {
+        if let Some(hwnd) = ffi::find_marked_window(desktop_request::WINDOW_MARK) {
             if let Some(req) = &request {
                 desktop_request::write(&self.state_dir, req, Utc::now())?;
                 if !ffi::post_timer(hwnd, TIMER_ID) {

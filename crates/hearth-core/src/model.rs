@@ -438,7 +438,7 @@ impl SessionRecord {
         clean_session_title(&self.title)
     }
 
-    /// Classifies a session's lifecycle state across both providers:
+    /// Classifies a session's lifecycle state across all providers:
     /// - Explicitly archived (`archived == true`) -> `Archived`
     /// - Currently active -> `Live`
     /// - Idle < 24h -> `Fresh`, < 7d -> `Warm`, 7–30d -> `Stale`, >= 30d -> `Archived`

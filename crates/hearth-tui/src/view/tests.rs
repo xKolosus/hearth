@@ -255,7 +255,7 @@ fn renders_wide_layout_160x45_with_dual_provider_fixture() {
 
     // Header: branding, dual-provider stats, and held Anvil lock
     assert!(screen.contains("HEARTH"));
-    assert!(screen.contains("Dual-Provider Party Deck"));
+    assert!(screen.contains("All your coding agents"));
     assert!(screen.contains("3 Active"));
     assert!(screen.contains("Anthropic 2"));
     assert!(screen.contains("Google 2"));

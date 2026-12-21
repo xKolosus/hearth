@@ -89,6 +89,8 @@ pub struct DiffPanel {
     files_w: f32,
     files_shown: f32,
     files_from: Option<f32>,
+    /// How far the pointer has taken the edge since the last frame.
+    files_moved: Option<f32>,
     view: DiffView,
     worker: DiffWorker,
     /// Runs a job with git; tests pass their own.
@@ -115,6 +117,7 @@ impl DiffPanel {
             files_w: DIFF_FILES.default,
             files_shown: DIFF_FILES.default,
             files_from: None,
+            files_moved: None,
             view: DiffView::default(),
             worker: DiffWorker::default(),
             runner,
@@ -212,16 +215,26 @@ impl DiffPanel {
         self.files_shown = w;
     }
 
+    /// Moves the file list's edge to where the pointer is now, once per frame while it is held.
+    pub fn step_drag(&mut self, ui: &mut Ui) {
+        if let Some(by) = self.files_moved.take() {
+            let from = *self.files_from.get_or_insert(self.files_shown);
+            self.set_files_width(ui, (from + crate::theme::unzoom(by)).max(DIFF_FILES.min));
+        }
+    }
+
     /// The file list's edge: true when the event was its.
     fn drag_files(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
         let edge = self.widgets.as_ref().map(|w| w.files_edge);
         match ev {
             UiEvent::Dragged { id, by } if Some(id) == edge => {
-                let from = *self.files_from.get_or_insert(self.files_shown);
-                self.set_files_width(ui, (from + crate::theme::unzoom(by)).max(DIFF_FILES.min));
+                self.files_moved = Some(by);
                 return true;
             }
-            UiEvent::DragEnded(id) if Some(id) == edge => self.files_from = None,
+            UiEvent::DragEnded(id) if Some(id) == edge => {
+                self.step_drag(ui);
+                self.files_from = None;
+            }
             UiEvent::Clicked(id) if Some(id) == edge => self.set_files_width(ui, DIFF_FILES.default),
             _ => return false,
         }

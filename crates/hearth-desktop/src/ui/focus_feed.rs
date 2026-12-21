@@ -53,6 +53,9 @@ impl RelayUiState {
         let (margin, feed_inner_w) = feed_measure(feed_list_w);
         set_feed_margins(ui, ids, margin);
 
+        let away = if self.wrap_seen_only { self.items_out_of_view(ui, ids) } else { Vec::new() };
+        self.feed_items.clear();
+        self.feed_unwrapped.clear();
         ui.clear(ids.insp_messages_list);
         ids.prune_context_targets(ui);
         ids.btn_hist_older = None;
@@ -314,7 +317,7 @@ impl RelayUiState {
                 );
             }
             let rendered_count = items.len();
-            render_feed_items(
+            self.feed_items = render_feed_items(
                 ui,
                 ids,
                 &p,
@@ -326,7 +329,9 @@ impl RelayUiState {
                 feed_inner_w,
                 &thumbs_ref,
                 &mut needed_thumbs,
+                &away,
             );
+            self.feed_unwrapped = if away.len() == self.feed_items.len() { away.iter().map(Option::is_some).collect() } else { Vec::new() };
             for path in needed_thumbs {
                 self.request_thumbnail(&path);
             }
@@ -476,6 +481,59 @@ impl RelayUiState {
         self.sync_perm_mode_button(ui, ids);
         self.sync_draft_provider_ui(ui, ids);
         self.refresh_bg_tasks(ui, ids);
+    }
+
+    /// The height (in 100% units) of each message well outside the view, `None` for those in it or near it.
+    fn items_out_of_view(&self, ui: &Ui, ids: &Ids) -> Vec<Option<f32>> {
+        let view = ui.nodes[ids.insp_messages_list].rect;
+        let near = view.h / 2.0;
+        let item = |&id: &Id| {
+            let r = ui.nodes[id].rect;
+            (r.h > 0.0 && (r.bottom() < view.y - near || r.y > view.bottom() + near)).then(|| unzoom(r.h))
+        };
+        self.feed_items.iter().map(item).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn feed_unwrapped_count(&self) -> usize {
+        self.feed_unwrapped.iter().filter(|&&left| left).count()
+    }
+
+    /// Whether a message left unwrapped by a drag can be seen.
+    pub(crate) fn feed_needs_wrap(&self, ui: &Ui, ids: &Ids) -> bool {
+        let view = ui.nodes[ids.insp_messages_list].rect;
+        self.feed_items.iter().zip(&self.feed_unwrapped).any(|(&id, &left)| {
+            let r = ui.nodes[id].rect;
+            left && r.bottom() > view.y && r.y < view.bottom()
+        })
+    }
+
+    /// The message at the top of the view, and how far into it the view begins.
+    pub(crate) fn feed_place(&self, ui: &Ui, ids: &Ids) -> FeedPlace {
+        let list = ids.insp_messages_list;
+        if is_list_near_bottom(ui, list) {
+            return FeedPlace::Bottom;
+        }
+        let top = ui.nodes[list].rect.y;
+        let first = self.feed_items.iter().enumerate().find(|(_, &id)| ui.nodes[id].rect.bottom() > top);
+        let Some((item, &id)) = first else { return FeedPlace::Scrolled(get_list_scroll(ui, list)) };
+        let r = ui.nodes[id].rect;
+        FeedPlace::At { item, share: (top - r.y) / r.h.max(1.0) }
+    }
+
+    /// Scrolls the feed back to `place` once it has been laid out at its new width.
+    pub(crate) fn restore_feed_place(&self, ui: &mut Ui, ids: &Ids, place: FeedPlace) {
+        let list = ids.insp_messages_list;
+        let to = match place {
+            FeedPlace::Bottom => 1e9,
+            FeedPlace::Scrolled(to) => to,
+            FeedPlace::At { item, share } => {
+                let Some(&id) = self.feed_items.get(item) else { return };
+                let r = ui.nodes[id].rect;
+                (get_list_scroll(ui, list) + r.y + share * r.h - ui.nodes[list].rect.y).round()
+            }
+        };
+        set_list_scroll(ui, list, to);
     }
 
     pub fn toggle_subagents_expanded(&mut self, ui: &mut Ui, ids: &mut Ids) {
@@ -782,6 +840,16 @@ impl RelayUiState {
         }
     }
 
+}
+
+/// Where the reader is in the conversation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FeedPlace {
+    /// At the end, following it.
+    Bottom,
+    /// In this message, this share of its height down.
+    At { item: usize, share: f32 },
+    Scrolled(f32),
 }
 
 /// The margins beside the conversation and its text's width, in a feed `w` wide: a centred reading measure of about

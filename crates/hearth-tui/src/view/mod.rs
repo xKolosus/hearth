@@ -121,7 +121,7 @@ fn draw_header(f: &mut Frame, area: Rect, st: &TuiState) {
     };
     let mut spans = vec![
         Span::styled(" HEARTH ", Style::default().fg(EMBER).add_modifier(Modifier::BOLD)),
-        Span::styled("Dual-Provider Party Deck  │  ", Style::default().fg(MUTED)),
+        Span::styled("All your coding agents  │  ", Style::default().fg(MUTED)),
         Span::styled(
             format!("● {} Active  ", st.snap.stats.active_sessions),
             Style::default().fg(EMERALD).add_modifier(Modifier::BOLD),

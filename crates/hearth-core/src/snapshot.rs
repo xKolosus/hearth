@@ -25,7 +25,7 @@ pub fn load_fast_snapshot(paths: &HearthPaths) -> Option<WorkspaceSnapshot> {
     db.load_fast_snapshot(paths).ok().flatten()
 }
 
-/// Build a full zero-token snapshot of both providers (Google Antigravity & Anthropic Claude),
+/// Build a full zero-token snapshot of every provider's sessions,
 /// grouped by project repository, along with claims, overlaps, build lock, cached quota,
 /// ledger runs, and Nano Banana gallery images.
 ///

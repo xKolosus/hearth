@@ -402,7 +402,7 @@ mod tests {
         write_res(
             &res_path,
             &Version {
-                description: "Hearth — Dual-Provider Command Deck",
+                description: "Hearth",
                 product: "Hearth",
                 original_filename: "hearth-desktop.exe",
                 version: "0.1.0",

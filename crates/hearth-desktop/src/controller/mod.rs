@@ -108,6 +108,10 @@ pub(crate) struct HearthApp {
     pub(crate) zoom_toast: Option<(String, std::time::Instant)>,
     /// The side panels' widths.
     pub(crate) panels: panels::Panels,
+    /// Whether the frame clock runs for a drag.
+    pub(crate) following_drag: bool,
+    /// The title the taskbar shows.
+    pub(crate) window_title: String,
 }
 
 /// The model a known session runs, when known exactly: the raw id at the end of its transcript, else its
@@ -205,6 +209,8 @@ impl HearthApp {
             chosen_zoom,
             zoom_toast: None,
             panels,
+            following_drag: false,
+            window_title: String::new(),
         }
     }
 
@@ -1061,6 +1067,7 @@ mod tests {
         for ev in ui.take_events() {
             assert!(app.on_panel_event(ui, ev), "{ev:?}");
         }
+        app.step_panels(ui);
         app.zoom_pass.sync(ui);
         ui.layout();
     }
@@ -1157,6 +1164,81 @@ mod tests {
     }
 
     #[test]
+    fn the_window_title_says_what_is_open() {
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("window-title");
+        let (mut ui, mut app) = panels_app(&tmp, 2, 1420.0, 860.0);
+        assert_eq!(app.state.window_title(), "Make the side panels follow the pointer and keep their width… · hearth - Hearth");
+        app.state.view = crate::ui::ViewMode::Fleet;
+        assert_eq!(app.state.window_title(), "Board - Hearth");
+        app.state.view = crate::ui::ViewMode::Focus;
+        app.state.selected_session_id = None;
+        ui.layout();
+        assert_eq!(app.state.window_title(), "Hearth");
+    }
+
+    /// Flicks across the whole range, a few events each: what is on screen is never left out or misplaced.
+    #[test]
+    fn fast_flicks_leave_nothing_blank() {
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("panels-flick");
+        let (mut ui, mut app) = panels_app(&tmp, 30, 1420.0, 860.0);
+        app.state.restore_feed_place(&mut ui, &app.ids, crate::ui::FeedPlace::Scrolled(700.0));
+        ui.layout();
+        for edge in [app.ids.aux_divider, app.ids.side_edge] {
+            let r = ui.nodes[edge].rect;
+            ui.mouse_down(r.x, 400.0, false, false);
+            for by in [-150.0, 140.0, -240.0, 30.0, 170.0, -60.0, 0.0, 90.0] {
+                ui.mouse_move(r.x + by, 400.0);
+                panel_events(&mut ui, &mut app);
+                assert!(!app.state.feed_needs_wrap(&ui, &app.ids), "blank at {by}");
+                let [_, _, centre] = widths(&ui, &app);
+                assert!(centre >= 479.0, "{centre} at {by}");
+            }
+            if let Some(ev) = ui.mouse_up(r.x + 90.0, 400.0) {
+                app.on_panel_event(&mut ui, ev);
+            }
+            ui.layout();
+            assert_eq!(app.state.feed_unwrapped_count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_drag_keeps_the_message_being_read_in_place_and_wraps_the_rest_when_it_ends() {
+        use crate::ui::FeedPlace;
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("panels-place");
+        let (mut ui, mut app) = panels_app(&tmp, 30, 1420.0, 860.0);
+        app.state.restore_feed_place(&mut ui, &app.ids, FeedPlace::Scrolled(700.0));
+        ui.layout();
+        let FeedPlace::At { item, share } = app.state.feed_place(&ui, &app.ids) else { panic!("scrolled into a message") };
+        let edge = app.ids.aux_divider;
+        let r = ui.nodes[edge].rect;
+        ui.mouse_down(r.x, 400.0, false, false);
+        for step in 1..=60 {
+            ui.mouse_move(r.x - step as f32 * 3.0, 400.0);
+            panel_events(&mut ui, &mut app);
+            assert!(!app.state.feed_needs_wrap(&ui, &app.ids), "nothing in view is left out at step {step}");
+            let FeedPlace::At { item: now, share: at } = app.state.feed_place(&ui, &app.ids) else { panic!("still there") };
+            assert!(now == item && (at - share).abs() < 0.02, "step {step}: {item} {share} became {now} {at}");
+        }
+        let left = app.state.feed_unwrapped_count();
+        assert!(left > 0, "messages out of view are left for later");
+        // What the window asks after each frame it shows wraps nothing while the edge is held.
+        assert!(!app.state.sync_feed_width_if_resized(&mut ui, &mut app.ids));
+        app.fit_panels(&mut ui);
+        assert_eq!(app.state.feed_unwrapped_count(), left);
+        ui.mouse_move(r.x - 190.0, 400.0);
+        panel_events(&mut ui, &mut app);
+        let ev = ui.mouse_up(r.x - 190.0, 400.0).expect("the drag's end");
+        assert!(app.on_panel_event(&mut ui, ev));
+        ui.layout();
+        assert_eq!(app.state.feed_unwrapped_count(), 0, "all are wrapped once it ends");
+        let FeedPlace::At { item: now, share: at } = app.state.feed_place(&ui, &app.ids) else { panic!("still there") };
+        assert!(now == item && (at - share).abs() < 0.02);
+    }
+
+    #[test]
     fn panels_hold_their_content_at_every_width_and_zoom() {
         let tmp = TempStateDir::new("panels-fit");
         let mut found = Vec::new();
@@ -1193,26 +1275,83 @@ mod tests {
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
-    /// `cargo test --release -p hearth-desktop drag_cost -- --ignored --nocapture`
+    /// With `HEARTH_DRAG_STATE=<a copy of ~/.hearth>` too, all its sessions are in the sidebar.
+    /// `HEARTH_DRAG_TRANSCRIPT=<a Claude .jsonl> cargo test --release -p hearth-desktop drag_cost -- --ignored --nocapture`
     #[test]
-    #[ignore = "a measurement: what one step of a panel's drag costs with a long conversation"]
+    #[ignore = "a measurement: what each step of a panel's drag costs with a real conversation, painting included"]
     fn drag_cost_in_a_long_conversation() {
+        use crate::ui::tests_fixtures::sample_snapshot;
+        let Some(file) = std::env::var_os("HEARTH_DRAG_TRANSCRIPT") else { return };
         crate::theme::set_zoom(1.0);
         let tmp = TempStateDir::new("panels-cost");
-        let (mut ui, mut app) = panels_app(&tmp, 400, 1280.0, 860.0);
-        let edge = app.ids.side_edge;
-        let r = ui.nodes[edge].rect;
-        ui.mouse_down(r.x, 400.0, false, false);
-        let mut ms: Vec<f32> = (0..120)
-            .map(|i| {
+        let real = std::env::var_os("HEARTH_DRAG_STATE").and_then(|dir| {
+            let paths = HearthPaths { hearth_state_dir: dir.into(), ..tmp.paths.clone() };
+            HearthDb::open(&paths).ok()?.load_fast_snapshot(&paths).ok().flatten()
+        });
+        let mut snap = real.unwrap_or_else(|| sample_snapshot(tmp.paths.hearth_state_dir.join("x.png")));
+        println!("{} sessions", snap.all_sessions.len());
+        let mut long = crate::ui::tests_fixtures::make_session(
+            "long", Provider::Anthropic, "hearth", "Claude Opus 5.5", "A real conversation", "last", hearth_core::SessionStatus::Idle, 30,
+        );
+        long.source_path = Some(file.into());
+        snap.all_sessions.push(long);
+        let (w, h) = (1920u32, 1040u32);
+        let (mut ui, mut app) = test_app(&tmp, snap, w as f32, h as f32);
+        app.state.open_session_in_focus(&mut ui, &mut app.ids, "long".into());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !app.state.drain_history(&mut ui, &mut app.ids) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        ui.layout();
+        app.fit_panels(&mut ui);
+        println!("{} messages, {} nodes", app.state.active_history.as_ref().map_or(0, |h| h.messages.len()), ui.nodes.len());
+        let mut dib = vec![0u8; (w * h * 4) as usize];
+        let mut scratch = Vec::new();
+        for (name, edge, dir) in [("sidebar", app.ids.side_edge, 1.0), ("Inspector", app.ids.aux_divider, -1.0)] {
+            let r = ui.nodes[edge].rect;
+            ui.mouse_down(r.x, 400.0, false, false);
+            let (mut work, mut paint) = (Vec::new(), Vec::new());
+            for i in 0..100 {
                 let t = std::time::Instant::now();
-                ui.mouse_move(r.x + (i % 60) as f32 + 1.0, 400.0);
+                ui.mouse_move(r.x + dir * ((i % 50) as f32 * 2.0 + 1.0), 400.0);
                 panel_events(&mut ui, &mut app);
-                t.elapsed().as_secs_f32() * 1000.0
-            })
-            .collect();
-        ms.sort_by(f32::total_cmp);
-        println!("one drag step: median {:.1} ms, 95th {:.1}, most {:.1}", ms[60], ms[114], ms[119]);
+                work.push(t.elapsed().as_secs_f32() * 1000.0);
+                let t = std::time::Instant::now();
+                ui.take_damage();
+                hyperpane::skia::render_rects(&ui, &mut dib, w, h, &[(0, 0, w as i32, h as i32)], 1.0, true, &mut scratch);
+                paint.push(t.elapsed().as_secs_f32() * 1000.0);
+            }
+            ui.mouse_up(r.x, 400.0);
+            ui.take_events();
+            for (what, ms) in [("work", &mut work), ("paint", &mut paint)] {
+                ms.sort_by(f32::total_cmp);
+                println!("{name}, {what}: median {:.1} ms, 95th {:.1}, most {:.1}", ms[50], ms[95], ms[99]);
+            }
+        }
+        for (what, f) in [
+            ("the feed", (|ui, app| app.state.refresh_inspector(ui, &mut app.ids)) as fn(&mut Ui, &mut HearthApp)),
+            ("the Inspector", |ui, app| app.state.refresh_aux_pane(ui, &mut app.ids)),
+            ("a layout with nothing changed", |ui, _| ui.layout()),
+            ("the pickers", |ui, app| {
+                let rebuilt = app.sync_run_picker(ui);
+                app.fit_run_picker(ui, rebuilt);
+            }),
+            ("the panels' check", |ui, app| app.fit_panels(ui)),
+            ("a move's note", |ui, app| {
+                app.palette.handle(ui, hyperpane::widgets::UiEvent::Dragged { id: app.ids.side_edge, by: 1.0 });
+                app.diff_panel.handle(ui, hyperpane::widgets::UiEvent::Dragged { id: app.ids.side_edge, by: 1.0 });
+                app.close_covered_pickers(ui);
+                app.zoom_pass.sync(ui);
+            }),
+            ("a layout", |ui, app| {
+                ui.mark_dirty(app.ids.side);
+                ui.layout();
+            }),
+        ] {
+            let t = std::time::Instant::now();
+            (0..20).for_each(|_| f(&mut ui, &mut app));
+            println!("{what}: {:.2} ms", t.elapsed().as_secs_f32() * 50.0);
+        }
     }
 
     #[test]

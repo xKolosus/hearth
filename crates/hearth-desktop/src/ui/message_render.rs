@@ -111,7 +111,8 @@ fn clean_tool_detail<'a>(text: &'a str, tool_name: Option<&str>) -> &'a str {
 }
 
 /// Renders an ordered list of feed items, collapsing consecutive `role == "tool"` runs
-/// into single quiet rounded activity pills.
+/// into single quiet rounded activity pills. Returns the node of each. An item with a height in `away` (out of view
+/// while a panel is dragged) gets an empty node that tall in its place.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_feed_items(
     ui: &mut Ui,
@@ -125,9 +126,20 @@ pub(super) fn render_feed_items(
     feed_inner_w: f32,
     thumbs_ref: &Rc<RefCell<HashMap<PathBuf, Option<Rc<Image>>>>>,
     needed_thumbs: &mut Vec<PathBuf>,
-) {
+    away: &[Option<f32>],
+) -> Vec<Id> {
+    let list = ids.insp_messages_list;
+    // Heights of another set of messages (one arrived during the drag) say nothing about these.
+    let groups = (0..items.len()).filter(|&k| items[k].role != "tool" || k == 0 || items[k - 1].role != "tool").count();
+    let away = if away.len() == groups { away } else { &[] };
+    let mut nodes = Vec::new();
     let mut i = 0;
     while i < items.len() {
+        if let Some(&Some(h)) = away.get(nodes.len()) {
+            nodes.push(ui.column(list, Style::new().w(Len::Fill(1.0)).h(Len::Px(h))));
+            i += if items[i].role == "tool" { items[i..].iter().take_while(|m| m.role == "tool").count() } else { 1 };
+            continue;
+        }
         match items[i].role {
             "tool" => {
                 let start = i;
@@ -177,7 +189,9 @@ pub(super) fn render_feed_items(
                 i += 1;
             }
         }
+        nodes.extend(ui.nodes[list].children.last().copied());
     }
+    nodes
 }
 
 fn render_tool_group_pill(

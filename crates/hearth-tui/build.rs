@@ -6,7 +6,7 @@ fn main() {
         hearth_icon::write_res(
             &out,
             &hearth_icon::Version {
-                description: "Hearth — Dual-Provider TUI & CLI",
+                description: "Hearth — terminal app and CLI",
                 product: "Hearth",
                 original_filename: "hearth.exe",
                 version: env!("CARGO_PKG_VERSION"),

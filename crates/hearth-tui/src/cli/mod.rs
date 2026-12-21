@@ -116,7 +116,7 @@ pub fn parse_cli_provider(raw: &str) -> Option<Provider> {
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
-    /// Launch the interactive OpenCode-style dual-provider TUI (default).
+    /// Launch the interactive terminal app (default).
     Tui,
     /// Fast zero-token overview of repos, Anthropic & Google sessions, quota, claims, and build lock.
     Status {

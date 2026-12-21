@@ -6,7 +6,7 @@ fn main() {
         hearth_icon::write_res(
             &out,
             &hearth_icon::Version {
-                description: "Hearth — Dual-Provider Command Deck",
+                description: "Hearth",
                 product: "Hearth",
                 original_filename: "hearth-desktop.exe",
                 version: env!("CARGO_PKG_VERSION"),

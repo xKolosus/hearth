@@ -1,8 +1,9 @@
 //! The side panels' widths: dragged by their edge, kept to what the window has room for, and saved. All widths are in
 //! 100% units, so they follow the zoom.
 
-use super::{feed_place, restore_feed_place, save_config_guarded, HearthApp};
+use super::{save_config_guarded, HearthApp};
 use crate::theme::unzoom;
+use crate::ui::FeedPlace;
 use hyperpane::widgets::{Len, Ui, UiEvent};
 
 /// How narrow and how wide a panel can be, and its width when nothing was chosen.
@@ -43,12 +44,13 @@ impl Panel {
     }
 }
 
-/// A drag in progress: the width it began at, and the chosen one to go back to.
+/// A drag in progress: the width it began at, the chosen one to go back to, and where the reader was.
 #[derive(Clone, Copy, Debug)]
 struct Grab {
     panel: Panel,
     from: f32,
     chosen: f32,
+    place: FeedPlace,
 }
 
 /// The sidebar's and the Inspector's widths, in that order.
@@ -59,11 +61,13 @@ pub(crate) struct Panels {
     /// What is on screen: less when the window has no room.
     shown: [f32; 2],
     grab: Option<Grab>,
+    /// Where the pointer has taken an edge since the last frame.
+    moved: Option<(Panel, f32)>,
 }
 
 impl Panels {
     pub(crate) fn new(sidebar: f32, inspector: f32) -> Panels {
-        Panels { chosen: [SIDEBAR.clamp(sidebar), INSPECTOR.clamp(inspector)], shown: [SIDEBAR.default, INSPECTOR.default], grab: None }
+        Panels { chosen: [SIDEBAR.clamp(sidebar), INSPECTOR.clamp(inspector)], shown: [SIDEBAR.default, INSPECTOR.default], grab: None, moved: None }
     }
 }
 
@@ -93,7 +97,8 @@ fn fit(chosen: [f32; 2], open: [bool; 2], window_w: f32) -> [f32; 2] {
 }
 
 impl HearthApp {
-    /// Takes in what a panel's edge sends. True when the event was one.
+    /// Takes in what a panel's edge sends. True when the event was one. A move is only noted: a mouse can send a
+    /// thousand a second, and the frame clock takes the last one once per frame ([`Self::step_panels`]).
     pub(crate) fn on_panel_event(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
         let (UiEvent::Dragged { id, .. } | UiEvent::DragEnded(id) | UiEvent::Clicked(id)) = ev else { return false };
         let panel = match id {
@@ -102,9 +107,13 @@ impl HearthApp {
             _ => return false,
         };
         match ev {
-            UiEvent::Dragged { by, .. } => self.drag_panel(ui, panel, by),
+            UiEvent::Dragged { by, .. } => self.panels.moved = Some((panel, by)),
             UiEvent::DragEnded(_) => {
-                self.panels.grab = None;
+                self.step_panels(ui);
+                if let Some(grab) = self.panels.grab.take() {
+                    self.state.wrap_seen_only = false;
+                    self.rewrap(ui, grab.place);
+                }
                 self.save_panels(ui);
             }
             _ => {
@@ -116,15 +125,24 @@ impl HearthApp {
         true
     }
 
+    /// Moves the edge to where the pointer is now.
+    pub(crate) fn step_panels(&mut self, ui: &mut Ui) {
+        if let Some((panel, by)) = self.panels.moved.take() {
+            self.drag_panel(ui, panel, by);
+        }
+    }
+
     fn panels_open(&self) -> [bool; 2] {
         [!self.state.sidebar_hidden_manual, self.state.show_aux_pane]
     }
 
     fn drag_panel(&mut self, ui: &mut Ui, panel: Panel, by: f32) {
         let (i, limits) = (panel as usize, panel.limits());
-        let fresh = Grab { panel, from: self.panels.shown[i], chosen: self.panels.chosen[i] };
+        let fresh = Grab { panel, from: self.panels.shown[i], chosen: self.panels.chosen[i], place: self.state.feed_place(ui, &self.ids) };
         let grab = self.panels.grab.filter(|g| g.panel == panel).unwrap_or(fresh);
         self.panels.grab = Some(grab);
+        // Until the edge is let go; the window also asks for a rewrap after each frame it shows.
+        self.state.wrap_seen_only = true;
         // The Inspector's edge is its left one: it grows as the edge moves left.
         let by = unzoom(if panel == Panel::Sidebar { by } else { -by });
         let to = grab.from + by;
@@ -140,7 +158,7 @@ impl HearthApp {
                 Panel::Sidebar => self.state.toggle_sidebar_drawer(ui, &self.ids),
                 Panel::Inspector => self.state.toggle_aux_pane(ui, &self.ids),
             }
-            self.rewrap(ui);
+            self.rewrap(ui, grab.place);
         }
         self.fit_panels(ui);
     }
@@ -152,28 +170,38 @@ impl HearthApp {
         if want == old {
             return;
         }
+        let place = self.panels.grab.map_or_else(|| self.state.feed_place(ui, &self.ids), |g| g.place);
         for (id, w) in [(self.ids.side, want[0]), (self.ids.aux_pane, want[1])] {
             ui.nodes[id].style.w = Len::Px(w);
             ui.mark_dirty(id);
         }
-        if want[1] != old[1] && self.state.show_aux_pane {
+        // Only an open queue job has text measured for the width.
+        if want[1] != old[1] && self.state.show_aux_pane && !self.state.open_jobs.is_empty() {
             self.zoom_pass.sync(ui);
             ui.layout();
             self.state.refresh_aux_pane(ui, &mut self.ids);
         }
-        self.rewrap(ui);
+        self.rewrap(ui, place);
     }
 
-    /// Lays the window out and wraps the conversation at its new width, with the reader kept where they were.
-    fn rewrap(&mut self, ui: &mut Ui) {
-        let list = self.ids.insp_messages_list;
-        let place = feed_place(ui, list);
+    /// Lays the window out and wraps the conversation at its new width, with the reader kept at `place`. During a drag
+    /// only the messages near the view are wrapped; the rest follow when the edge is let go.
+    fn rewrap(&mut self, ui: &mut Ui, place: FeedPlace) {
         self.zoom_pass.sync(ui);
         ui.layout();
-        if self.state.sync_feed_width_if_resized(ui, &mut self.ids) {
-            self.zoom_pass.sync(ui);
-            ui.layout();
-            restore_feed_place(ui, list, place);
+        // A second pass when the new width brought a message into view that the first had left out.
+        for _ in 0..2 {
+            let wrapped = self.state.sync_feed_width_if_resized(ui, &mut self.ids);
+            if wrapped {
+                self.zoom_pass.sync(ui);
+                ui.layout();
+                self.state.restore_feed_place(ui, &self.ids, place);
+                ui.layout();
+            }
+            if !self.state.feed_needs_wrap(ui, &self.ids) {
+                break;
+            }
+            self.state.last_feed_w = 0.0;
         }
         ui.damage_all();
     }
