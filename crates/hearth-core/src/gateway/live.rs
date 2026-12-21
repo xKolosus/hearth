@@ -2,6 +2,7 @@
 //! allow-listed projects, and Anvil's status read without side effects.
 
 use super::http::GatewaySource;
+use crate::anvil::SlotState;
 use crate::config::HearthConfig;
 use crate::engine::{Session, Snapshot};
 use crate::db::HearthDb;
@@ -75,7 +76,43 @@ pub fn session_rows(snap: &Snapshot, projects: &[MachineProject], titles: &HashM
     json!({ "sessions": rows })
 }
 
+/// Live jobs shown at most; the counts beside them are of all.
+const MAX_LIVE_JOBS: usize = 40;
+const MAX_ENDED_JOBS: usize = 6;
+
+/// Anvil's queue for the phone: who, which project (its folder's name), what kind and how long. Never the command, a path
+/// or a process id.
+pub fn anvil_view(s: &crate::serve::StatusView, now: chrono::DateTime<chrono::Utc>) -> Value {
+    let row = |v: &crate::serve::SlotView| {
+        let s = &v.slot;
+        json!({
+            "id": s.id,
+            "state": s.state.as_str(),
+            "position": v.position,
+            "who": s.holder.rsplit(['/', '\\']).next().unwrap_or_default().chars().take(60).collect::<String>(),
+            "project": s.repo.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default().chars().take(60).collect::<String>(),
+            "kind": s.kind.as_str(),
+            "secs": crate::serve::HoldAge::of(s, now).held_secs,
+            "expected": s.expected_secs,
+            "tonight": v.deferred.is_some(),
+        })
+    };
+    let (live, ended): (Vec<_>, Vec<_>) = s.slots.iter().partition(|v| v.slot.state.is_live());
+    let mut live = live;
+    live.sort_by_key(|v| (v.slot.state != SlotState::Running, v.position, v.slot.id));
+    let jobs: Vec<Value> = live.into_iter().take(MAX_LIVE_JOBS).chain(ended.into_iter().take(MAX_ENDED_JOBS)).map(row).collect();
+    json!({
+        "running": s.summary.in_use.running,
+        "queued": s.summary.queued,
+        "free_cores": s.summary.free_cores,
+        "free_ram_mb": s.summary.free_ram_mb,
+        "jobs": jobs,
+    })
+}
+
 const TTL: Duration = Duration::from_secs(5);
+/// The page counts on from what it got, so an old answer must not be much older than its own asking.
+const ANVIL_TTL: Duration = Duration::from_secs(2);
 /// Rebuilt this often (the probes inside are not: see [`PROBE_TTL`]).
 const ENV_TTL: Duration = Duration::from_secs(10);
 /// Provider probes run the providers' binaries (`--version`), so they are refreshed this rarely, off the request path.
@@ -225,13 +262,8 @@ impl GatewaySource for LiveSource {
     }
 
     fn anvil(&self) -> Value {
-        cached(&self.anvil_cache, TTL, || match self.status() {
-            Some(s) => json!({
-                "running": s.summary.in_use.running,
-                "queued": s.summary.queued,
-                "free_cores": s.summary.free_cores,
-                "free_ram_mb": s.summary.free_ram_mb,
-            }),
+        cached(&self.anvil_cache, ANVIL_TTL, || match self.status() {
+            Some(s) => anvil_view(&s, chrono::Utc::now()),
             None => json!({"error": "anvil status unavailable"}),
         })
     }

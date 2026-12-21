@@ -186,7 +186,20 @@ fn a_long_document_opens_and_scrolls_to_its_end() {
     ui.size = (1420.0, 860.0);
     ui.layout();
     let ms = timed("a 128 KB document", &mut ui, |ui| state.open_artifact_preview(ui, &ids, &path));
-    wheels_to_its_end(&mut ui, ids.artifact_preview.body_scroll);
+    let (body, more) = (ids.artifact_preview.body_scroll, ids.artifact_preview.btn_more);
+    wheels_to_its_end(&mut ui, body);
+    let (total, page) = (state.artifact_preview.content_lines.len(), state.artifact_preview.shown);
+    assert!(page < total && ui.nodes[more].visible, "{page} of {total}");
+    assert_eq!(ui.nodes[more].text(), format!("Show more ({} lines left)", total - page));
+    let before = ui.nodes[body].children.clone();
+    let next = timed("its next page", &mut ui, |ui| state.show_more_of_preview(ui, &ids));
+    assert_eq!(state.artifact_preview.shown, 2 * page);
+    assert_eq!(ui.nodes[body].children[..before.len()], before[..], "what was on screen is not drawn again");
+    while state.artifact_preview.shown < total {
+        state.show_more_of_preview(&mut ui, &ids);
+    }
+    assert!(!ui.nodes[more].visible);
+    wheels_to_its_end(&mut ui, body);
     std::fs::remove_dir_all(&dir).ok();
-    assert!(ms < 3000.0, "{ms}");
+    assert!(ms < 1000.0 && next < 1000.0, "{ms} {next}");
 }

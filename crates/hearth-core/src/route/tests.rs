@@ -291,7 +291,7 @@ fn nothing_qualifying_gives_every_reason() {
 fn every_entry_before_the_pick_has_a_reason() {
     let f = Fake::ready(&[Route::Agy]).with_quota(Route::Agy, 1, &[("Claude 5h", 0.5)]);
     let out = pick(&cfg(), &f, "deep", None).unwrap();
-    assert_eq!(out.pick.as_ref().unwrap().model, "claude-opus-5-5-high");
+    assert_eq!(out.pick.as_ref().unwrap().model, "Claude Opus");
     assert_eq!(out.skipped.len(), 2);
 }
 
@@ -307,10 +307,10 @@ fn local_is_skipped_until_it_has_a_probe() {
 #[test]
 fn an_unverified_model_is_picked_but_marked() {
     let mut f = healthy();
-    f.unknown_models.push("Helium".into());
+    f.unknown_models.push("Gemini Helium".into());
     let out = pick(&cfg(), &f, "docs", None).unwrap();
     let p = out.pick.unwrap();
-    assert_eq!(p.model, "Helium");
+    assert_eq!(p.model, "Gemini Helium");
     assert!(p.unverified);
     assert!(out.notes.iter().any(|n| n.contains("unverified")));
 }

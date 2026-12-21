@@ -21,6 +21,8 @@ pub const MAX_PREVIEW_BYTES: usize = 128 * 1024;
 const MAX_HTML_SNIPPET_LINES: usize = 160;
 /// Conservative inner wrap width used to precompute exact paragraph heights cleanly.
 const PREVIEW_WRAP_WIDTH: f32 = 860.0;
+/// Lines of a document drawn at once; "Show more" adds the next ones. A run of code is one block, however long.
+const PAGE_LINES: usize = 600;
 
 /// `true` for an image the lightbox decodes (the shared list in `media.rs`: PNG and JPEG): those open there, not in
 /// this text preview, which would show their bytes. Other images (WebP, GIF, SVG) have no in-app preview.
@@ -82,11 +84,14 @@ pub struct ArtifactPreviewState {
     pub error: Option<String>,
     /// The 1-based line a link named; only a file shown row per line (see [`Self::focus_row`]) honours it.
     pub line: Option<u32>,
+    /// How many of `content_lines` are on screen.
+    pub shown: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewAction {
     Close,
+    ShowMore,
     CopyContent,
     CopyPath,
     OpenExternal,
@@ -106,6 +111,7 @@ pub struct ArtifactPreviewIds {
     pub btn_open_ext: Id,
     pub btn_reveal: Id,
     pub btn_attach: Id,
+    pub btn_more: Id,
     pub btn_close: Id,
 }
 
@@ -125,6 +131,7 @@ impl ArtifactPreviewState {
         self.kind_badge = kind.map(|k| k.badge()).unwrap_or("FILE");
         self.is_html = matches!(kind, Some(ArtifactKind::Html));
         self.content_lines.clear();
+        self.shown = 0;
         self.truncated = false;
         self.size_bytes = 0;
         self.error = None;
@@ -203,6 +210,20 @@ impl ArtifactPreviewState {
                 .map(|line| PreviewLine::Code(line.to_string()))
                 .collect();
         }
+    }
+
+    /// Where the page that starts at `from` ends: after [`PAGE_LINES`] lines, and never inside a run of code.
+    fn page_end(&self, from: usize) -> usize {
+        let mut left = PAGE_LINES;
+        for (i, line) in self.content_lines.iter().enumerate().skip(from) {
+            if !matches!(line, PreviewLine::Code(_)) {
+                if left == 0 {
+                    return i;
+                }
+                left -= 1;
+            }
+        }
+        self.content_lines.len()
     }
 
     /// The code row to bring into view for `line`, and whether to mark it. Only when every row is a source line:
@@ -506,6 +527,16 @@ pub fn build_artifact_preview_modal(
             .fill(p.surface)
             .border(1.0, p.line),
     );
+    let btn_more = ui.button(
+        footer,
+        ghost_btn("Show more", f.sans_med, TEXT_UI, p.ember_bright, p),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
     ui.row(footer, Style::new().w(Len::Fill(1.0)));
     let btn_open_ext = ui.button(
         footer,
@@ -530,6 +561,7 @@ pub fn build_artifact_preview_modal(
         btn_open_ext,
         btn_reveal,
         btn_attach,
+        btn_more,
         btn_close,
     }
 }
@@ -538,7 +570,7 @@ pub fn build_artifact_preview_modal(
 pub fn refresh_artifact_preview_modal(
     ui: &mut Ui,
     ids: &ArtifactPreviewIds,
-    state: &ArtifactPreviewState,
+    state: &mut ArtifactPreviewState,
     p: &Palette,
     f: &Fonts,
 ) {
@@ -546,6 +578,7 @@ pub fn refresh_artifact_preview_modal(
     if !state.open {
         return;
     }
+    ui.set_visible(ids.btn_more, false);
 
     let (badge_ink, badge_bg) = badge_colors(state.kind_badge, p);
     ui.set_text(ids.badge, state.kind_badge);
@@ -583,12 +616,7 @@ pub fn refresh_artifact_preview_modal(
 
     ui.clear(ids.body_scroll);
     set_list_scroll(ui, ids.body_scroll, 0.0);
-    let list_w = unzoom(ui.nodes[ids.body_scroll].rect.w);
-    let wrap_w = if list_w > 120.0 {
-        (list_w - 56.0).max(240.0)
-    } else {
-        PREVIEW_WRAP_WIDTH
-    };
+    let wrap_w = body_wrap_width(ui, ids);
 
     if let Some(err) = &state.error {
         let para = Paragraph::new(err, f.sans_med, TEXT_UI, p.red).leading(leading(f.sans_med, LINE_UI));
@@ -624,8 +652,37 @@ pub fn refresh_artifact_preview_modal(
         ui.paragraph(banner, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
     }
 
+    // What was on screen stays so when the colours change; a new document starts with its first page.
+    let to = if state.shown == 0 { state.page_end(0) } else { state.shown };
+    state.shown = 0;
+    add_lines(ui, ids, state, to, p, f);
+}
+
+fn body_wrap_width(ui: &Ui, ids: &ArtifactPreviewIds) -> f32 {
+    let list_w = unzoom(ui.nodes[ids.body_scroll].rect.w);
+    if list_w > 120.0 { (list_w - 56.0).max(240.0) } else { PREVIEW_WRAP_WIDTH }
+}
+
+/// Adds the document's next page under what is on screen, which stays as it is.
+pub fn show_more_lines(ui: &mut Ui, ids: &ArtifactPreviewIds, state: &mut ArtifactPreviewState, p: &Palette, f: &Fonts) {
+    let to = state.page_end(state.shown);
+    if state.open && to > state.shown {
+        add_lines(ui, ids, state, to, p, f);
+    }
+}
+
+/// Draws the lines from `shown` up to `to`, then says what is left.
+fn add_lines(ui: &mut Ui, ids: &ArtifactPreviewIds, state: &mut ArtifactPreviewState, to: usize, p: &Palette, f: &Fonts) {
+    let wrap_w = body_wrap_width(ui, ids);
+    let from = state.shown;
+    state.shown = to;
+    let left = state.content_lines.len() - to;
+    ui.set_visible(ids.btn_more, left > 0);
+    if left > 0 {
+        ui.set_text(ids.btn_more, &format!("Show more ({left} lines left)"));
+    }
     let mut code_batch: Vec<&str> = Vec::new();
-    for line in &state.content_lines {
+    for line in &state.content_lines[from..to] {
         if let PreviewLine::Code(c) = line {
             code_batch.push(c.as_str());
             continue;
@@ -693,7 +750,7 @@ pub fn refresh_artifact_preview_modal(
         scroll_row_into_view(ui, ids.body_scroll, row_top, content_h);
     }
 
-    if state.truncated {
+    if state.truncated && left == 0 {
         let notice = if state.path.as_deref().is_some_and(is_log) {
             "These are the last 128 KB. Open External shows the whole log."
         } else {
@@ -834,6 +891,8 @@ pub fn handle_artifact_preview_click(
 ) -> Option<PreviewAction> {
     if clicked == ids.btn_close {
         Some(PreviewAction::Close)
+    } else if clicked == ids.btn_more {
+        Some(PreviewAction::ShowMore)
     } else if clicked == ids.btn_copy {
         Some(PreviewAction::CopyContent)
     } else if clicked == ids.btn_copy_path {
@@ -990,7 +1049,7 @@ mod tests {
         assert_eq!(handle_artifact_preview_click(&ids, ids.btn_attach), Some(PreviewAction::AttachToComposer));
         assert_eq!(handle_artifact_preview_click(&ids, ids.overlay), None);
 
-        refresh_artifact_preview_modal(&mut ui, &ids, &state, &p, &f);
+        refresh_artifact_preview_modal(&mut ui, &ids, &mut state, &p, &f);
         assert!(ui.nodes[ids.overlay].visible);
         assert_eq!(ui.nodes[ids.btn_open_ext].text(), "Open Interactive HTML in Browser");
 

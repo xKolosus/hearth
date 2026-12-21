@@ -316,9 +316,9 @@ fn live_states_are_kept_apart_from_scans_written_only_on_change_and_cleared() {
 
 #[test]
 fn age_archives_a_session_after_a_week_but_never_one_that_waits_for_an_answer() {
+    let (six, mut week) = (sample_rec("six", 6), sample_rec("week", 7));
     let now = Utc::now();
-    assert_eq!(sample_rec("six", 6).lifecycle(now), SessionLifecycle::Stale);
-    let mut week = sample_rec("week", 7);
+    assert_eq!(six.lifecycle(now), SessionLifecycle::Stale);
     assert_eq!(week.lifecycle(now), SessionLifecycle::Archived);
     week.pending_questions = vec![a_question()];
     assert_eq!(week.lifecycle(now), SessionLifecycle::Stale);

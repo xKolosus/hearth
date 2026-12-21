@@ -545,3 +545,63 @@ fn measured_pairing_and_latency() {
         times[190]
     );
 }
+
+#[test]
+fn the_phones_page_opens_without_a_token_and_holds_no_data() {
+    let tmp = TempDir::new().unwrap();
+    let (addr, _) = up(&tmp);
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut text = String::new();
+    s.read_to_string(&mut text).unwrap();
+    let (head, page) = text.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200") && head.contains("Content-Type: text/html"), "{head}");
+    assert!(head.contains("default-src 'none'") && head.contains("frame-ancestors 'none'") && head.contains("no-store"), "{head}");
+    assert!(page.contains("<title>Hearth") && page.trim_end().ends_with("</html>"), "whole");
+    assert!(!page.contains("test-box") && !page.contains("http://") && !page.contains("https://"), "it names and loads nothing");
+    assert_eq!(raw(addr, b"POST / HTTP/1.1\r\nHost: x\r\n\r\n").0, 404, "only GET");
+}
+
+#[test]
+fn the_queue_names_jobs_but_never_their_commands_or_folders() {
+    use crate::anvil::{BudgetSummary, JobKind, Slot, SlotState, Weight};
+    use crate::serve::{SlotView, StatusView};
+    let now = chrono::Utc::now();
+    let ago = |m: i64| now - chrono::Duration::minutes(m);
+    let slot = |id: u64, state: SlotState, position: Option<usize>| SlotView {
+        slot: Slot {
+            id,
+            holder: format!("lead-{id}"),
+            provider: None,
+            repo: r"D:\code\SECRETDIR\shop".into(),
+            command: format!("cargo test {MARKER}"),
+            kind: JobKind::Test,
+            weight: Weight::exclusive(),
+            pid: 4242,
+            expected_secs: Some(900),
+            state,
+            lease_expires_at: now,
+            created_at: ago(30),
+            started_at: (state != SlotState::Queued).then(|| ago(10)),
+            ended_at: (!state.is_live()).then(|| ago(4)),
+            night_only: false,
+            night_skip: false,
+        },
+        position,
+        deferred: None,
+    };
+    let mut slots = vec![slot(1, SlotState::Queued, Some(2)), slot(2, SlotState::Queued, Some(1)), slot(3, SlotState::Running, None)];
+    slots.extend((10..70).map(|i| slot(i, SlotState::Queued, Some(i as usize))));
+    slots.extend((80..99).map(|i| slot(i, SlotState::Done, None)));
+    let sched = crate::anvil::Scheduler::new(crate::anvil::Budget::for_machine(4, 8000), crate::anvil::Policy::default());
+    let summary: BudgetSummary = sched.summary();
+    let v = anvil_view(&StatusView { summary, slots, unread: vec![], holds: vec![] }, now);
+    let jobs = v["jobs"].as_array().unwrap();
+    let ids: Vec<u64> = jobs.iter().map(|j| j["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids[..3], [3, 2, 1], "running first, then in the queue's order");
+    assert_eq!(jobs.len(), 46, "40 live and 6 ended");
+    assert_eq!((jobs[0]["secs"].as_i64(), jobs[1]["secs"].as_i64(), jobs[45]["secs"].as_i64()), (Some(600), Some(1800), Some(360)));
+    assert_eq!((jobs[0]["who"].as_str(), jobs[0]["project"].as_str(), jobs[0]["kind"].as_str()), (Some("lead-3"), Some("shop"), Some("test")));
+    let text = v.to_string();
+    assert!(!text.contains(MARKER) && !text.contains("SECRETDIR") && !text.contains("4242"), "{text}");
+}

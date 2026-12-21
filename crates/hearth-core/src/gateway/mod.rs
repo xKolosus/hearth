@@ -11,7 +11,7 @@ mod store;
 mod tests;
 
 pub use http::{start, Gateway, GatewaySource, MAX_PAIR_FAILURES, MAX_REQUEST};
-pub use live::{gateway_env, session_rows, LiveSource};
+pub use live::{anvil_view, gateway_env, session_rows, LiveSource};
 pub use machines::{add_machine, list_machines, probe, remove_machine, MachineEntry};
 pub use sha256::{sha256, sha256_hex};
 pub(crate) use store::migrate_v6;

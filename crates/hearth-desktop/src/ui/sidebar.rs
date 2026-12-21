@@ -702,7 +702,8 @@ impl RelayUiState {
                         // The newest, down to the last one that runs or is open: those never hide behind a line.
                         let key = more_key(repo_name);
                         let must = |s: &&SessionRecord| is_session_live(s, &self.runs) || self.selected_session_id.as_deref() == Some(s.id.as_str());
-                        let first = PROJECT_ROWS.max(ordered_sessions.iter().rposition(must).map_or(0, |i| i + 1));
+                        let share = if rendered < MANY_ROWS { PROJECT_ROWS } else { FEW_ROWS };
+                        let first = share.max(ordered_sessions.iter().rposition(must).map_or(0, |i| i + 1));
                         // A line in place of one or two rows would save nothing.
                         let first = if folds && first + 2 < ordered_sessions.len() { first } else { ordered_sessions.len() };
                         let (newest, older) = ordered_sessions.split_at(first);

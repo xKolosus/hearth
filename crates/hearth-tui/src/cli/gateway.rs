@@ -75,6 +75,7 @@ pub(super) fn cmd_pair(engine: &HearthEngine, name: Option<String>, action: Opti
             writeln!(out, "address: {addr}").map_err(io)?;
             writeln!(out, "code:    {code}").map_err(io)?;
             writeln!(out, "One use, valid 10 minutes. On the other machine: hearth machines add {addr} {code}").map_err(io)?;
+            writeln!(out, "On a phone on the same Wi-Fi: http://{addr}/#{code}").map_err(io)?;
             if !config.gateway.enabled {
                 writeln!(out, "Note: the gateway is off. `hearth gateway on` and restart serve first.").map_err(io)?;
             }

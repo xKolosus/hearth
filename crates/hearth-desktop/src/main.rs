@@ -466,6 +466,7 @@ impl HearthApp {
                         crate::ui::PreviewAction::Close => {
                             self.state.close_artifact_preview(ui, &self.ids);
                         }
+                        crate::ui::PreviewAction::ShowMore => self.state.show_more_of_preview(ui, &self.ids),
                         crate::ui::PreviewAction::CopyContent => {
                             let text = self.state.artifact_preview.plain_text();
                             match copy_to_clipboard(&text) {

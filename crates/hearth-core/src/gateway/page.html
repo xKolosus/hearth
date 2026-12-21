@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101114">
+<title>Hearth · Build queue</title>
+<style>
+:root{color-scheme:dark;--bg:#141518;--bar:#101114;--sf:#1B1C21;--line:#ffffff17;--ink:#E6E7EC;--body:#B4B8C5;--mut:#9298A8;--acc:#E27D3E;--soft:#281D17;--grn:#4CC88E;--amb:#E5B45B;--red:#E56F72}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Figtree,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{position:sticky;top:0;z-index:1;background:var(--bar);border-bottom:1px solid var(--line);padding:calc(12px + env(safe-area-inset-top)) 16px 12px}
+h1{font-size:18px;font-weight:600;margin:0}
+h2{font-size:14px;font-weight:500;color:var(--mut);margin:22px 2px 8px}
+p{margin:0}
+#state{font-size:14px;color:var(--mut)}
+#state.bad{color:var(--amb)}
+main{max-width:640px;margin:0 auto;padding:16px 16px calc(32px + env(safe-area-inset-bottom))}
+#sum{font-size:22px;font-weight:600;line-height:1.25}
+#room{color:var(--mut);font-size:14px;margin-top:2px}
+ol{list-style:none;margin:0;padding:0}
+li{background:var(--sf);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:8px;display:grid;grid-template-columns:1fr auto;gap:2px 12px}
+li.run{border-color:#e27d3e66}
+.who{font-weight:500;overflow-wrap:anywhere}
+.t{font-variant-numeric:tabular-nums;color:var(--body);text-align:right;white-space:nowrap}
+.sub{grid-column:1/-1;color:var(--mut);font-size:14px;overflow-wrap:anywhere}
+.bar{grid-column:1/-1;height:6px;border-radius:3px;background:#ffffff14;margin:8px 0 4px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:3px;background:var(--acc)}
+.over .bar i{background:var(--amb)}
+.ok{color:var(--grn)}.no{color:var(--red)}
+.old{opacity:.5}
+form{margin-top:18px;display:grid;gap:12px}
+input,button{font:inherit;min-height:48px;border-radius:8px;border:1px solid #ffffff33;padding:8px 14px;width:100%}
+input{background:var(--sf);color:var(--ink)}
+button{background:var(--acc);color:#111215;border-color:transparent;font-weight:600}
+input:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#msg{color:var(--amb)}
+code{font:14px Consolas,Menlo,monospace;background:#0F1014;padding:2px 6px;border-radius:5px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>Build queue</h1><p id="state" role="status">Connecting</p></header>
+<main>
+<section id="pair" hidden>
+<p id="sum0" style="font-size:20px;font-weight:600">Connect this phone</p>
+<p style="color:var(--body);margin-top:6px">On the PC, run <code>hearth pair</code> and type the code it shows. It works once, for 10 minutes.</p>
+<form id="f"><label for="code">Code</label><input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="64"><button>Connect</button><p id="msg" role="alert"></p></form>
+</section>
+<section id="queue" hidden>
+<p id="sum"></p><p id="room"></p>
+<div id="lists"></div>
+</section>
+</main>
+<script>
+(() => {
+const $ = id => document.getElementById(id), EVERY = 5000, KEY = 'hearth-token', NAME = 'hearth-machine';
+let token = null, last = null, at = 0, timer = 0, busy = false, failed = 0;
+try { token = localStorage.getItem(KEY); } catch {}
+const keep = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
+const machine = () => { try { return localStorage.getItem(NAME) || 'your PC'; } catch { return 'your PC'; } };
+const say = (text, bad) => { if ($('state').textContent !== text) $('state').textContent = text; $('state').className = bad ? 'bad' : ''; };
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const long = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? `${h}h ${String(m).padStart(2, '0')}m` : m ? `${m}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`; };
+const ENDED = { done: ['Finished', 'ok'], expired: ['Ended early', 'no'], cancelled: ['Cancelled', ''], timed_out: ['Out of time', 'no'] };
+
+function row(j, gone) {
+  const li = el('li'), secs = j.state === 'running' || j.state === 'queued' ? j.secs + gone : j.secs;
+  li.append(el('span', 'who', (j.position ? j.position + '. ' : '') + j.who));
+  const what = [j.project, j.kind].filter(Boolean).join(' · ');
+  if (j.state === 'running') {
+    li.className = 'run';
+    li.append(el('span', 't', long(secs)));
+    let left = '';
+    if (j.expected) {
+      const over = secs > j.expected, bar = el('div', 'bar'), fill = el('i');
+      fill.style.width = Math.min(100, 100 * secs / j.expected) + '%';
+      bar.append(fill); li.append(bar);
+      if (over) li.className += ' over';
+      left = over ? 'longer than expected' : `about ${Math.max(1, Math.ceil((j.expected - secs) / 60))} min left`;
+    }
+    li.append(el('span', 'sub', [what, left].filter(Boolean).join(' · ')));
+  } else if (j.state === 'queued') {
+    li.append(el('span', 't', long(secs)), el('span', 'sub', what + (j.tonight ? ' · waits for the night' : '')));
+  } else {
+    const [word, cls] = ENDED[j.state] || [j.state, ''];
+    li.append(el('span', 't ' + cls, word), el('span', 'sub', `${what} · took ${long(secs)}`));
+  }
+  return li;
+}
+
+function draw() {
+  if (!last) return;
+  const gone = (Date.now() - at) / 1000, jobs = last.jobs || [];
+  const of = f => jobs.filter(f), run = of(j => j.state === 'running'), wait = of(j => j.state === 'queued');
+  $('sum').textContent = last.running || last.queued ? `${last.running} running, ${last.queued} waiting` : 'Nothing is running';
+  $('room').textContent = `${last.free_cores} cores and ${(last.free_ram_mb / 1024).toFixed(1)} GB free for jobs`;
+  const box = document.createDocumentFragment();
+  const part = (title, list) => { if (!list.length) return; const ol = el('ol'); list.forEach(j => ol.append(row(j, gone))); box.append(el('h2', '', title), ol); };
+  part('Running', run); part('Waiting', wait);
+  if (last.queued > wait.length) box.append(el('p', 'sub', `${last.queued - wait.length} more waiting`));
+  part('Just ended', of(j => j.state !== 'running' && j.state !== 'queued'));
+  $('lists').replaceChildren(box);
+  $('lists').classList.toggle('old', failed > 1);
+}
+
+function show(paired) { $('pair').hidden = paired; $('queue').hidden = !paired; }
+
+async function ask(path, init = {}) {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), 8000);
+  try {
+    const r = await fetch(path, { ...init, signal: stop.signal, cache: 'no-store', credentials: 'omit' });
+    return [r.status, await r.json()];
+  } finally { clearTimeout(t); }
+}
+
+async function poll() {
+  clearTimeout(timer);
+  if (!token || document.hidden || busy) return;
+  busy = true;
+  try {
+    const [status, body] = await ask('/anvil', { headers: { Authorization: 'Bearer ' + token } });
+    if (status === 401) { token = null; keep(KEY, null); show(false); say('Not connected', true); $('msg').textContent = 'This phone was removed on the PC, or was unused for a month.'; return; }
+    if (status !== 200 || body.error) throw 0;
+    last = body; at = Date.now(); failed = 0;
+    say('Live from ' + machine());
+  } catch {
+    failed++;
+    if (failed > 1) say(`Can't reach ${machine()}. Trying again` + (at ? `. Last seen ${long((Date.now() - at) / 1000)} ago` : ''), true);
+  } finally { busy = false; draw(); if (token) timer = setTimeout(poll, EVERY); }
+}
+
+async function pair(code) {
+  $('msg').textContent = '';
+  try {
+    const name = /iPhone/.test(navigator.userAgent) ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android phone' : 'Browser';
+    const [status, body] = await ask('/pair', { method: 'POST', body: JSON.stringify({ code: code.trim(), name }) });
+    if (status === 200) { token = body.token; keep(KEY, token); keep(NAME, body.machine); show(true); say('Live from ' + machine()); return poll(); }
+    $('msg').textContent = status === 403 ? 'That code does not work. Make a new one on the PC.' : status === 429 ? 'Too many wrong codes. Wait a minute.' : 'The PC could not check the code. Try again.';
+  } catch { $('msg').textContent = "Can't reach the PC. Is this phone on the same Wi-Fi?"; }
+}
+
+$('f').addEventListener('submit', e => { e.preventDefault(); pair($('code').value); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+setInterval(() => { if (!document.hidden && last) draw(); }, 1000);
+// A link may carry the code after '#', which a browser never sends to the server. It is taken out of the address at once.
+const given = decodeURIComponent(location.hash.slice(1));
+if (location.hash) history.replaceState(null, '', location.pathname);
+show(!!token);
+if (token) { say('Connecting to ' + machine()); poll(); } else { say('Not connected'); if (given) pair(given); }
+})();
+</script>
+</body>
+</html>

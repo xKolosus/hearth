@@ -169,6 +169,9 @@ const MAX_SESSION_CARDS_PER_COL: usize = 60;
 const MAX_SIDEBAR_THREADS: usize = 50;
 /// Sessions a project shows in the sidebar before a line that opens its older ones.
 const PROJECT_ROWS: usize = 12;
+/// With this many rows drawn already, each further project shows only its newest few; the rest is behind its line.
+const MANY_ROWS: usize = 480;
+const FEW_ROWS: usize = 3;
 /// Pictures the Gallery adds at a time, and the most it shows: they must all fit the thumbnail cache.
 const MAX_GALLERY_ITEMS: usize = 36;
 const GALLERY_MOST: usize = 108;
@@ -735,7 +738,13 @@ impl RelayUiState {
         self.artifact_preview.line = line;
         ui.set_visible(ids.workspace_body, false);
         let f = fonts();
-        refresh_artifact_preview_modal(ui, &ids.artifact_preview, &self.artifact_preview, &self.palette, &f);
+        refresh_artifact_preview_modal(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &f);
+    }
+
+    /// The next page of a long document.
+    pub fn show_more_of_preview(&mut self, ui: &mut Ui, ids: &Ids) {
+        crate::ui::artifact_preview::show_more_lines(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &fonts());
+        ui.damage_all();
     }
 
     /// Closes the in-app Artifact Preview modal and restores the workspace body.
@@ -745,7 +754,7 @@ impl RelayUiState {
         }
         self.artifact_preview.close();
         let f = fonts();
-        refresh_artifact_preview_modal(ui, &ids.artifact_preview, &self.artifact_preview, &self.palette, &f);
+        refresh_artifact_preview_modal(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &f);
         ui.set_visible(ids.workspace_body, true);
         ui.damage_all();
     }
