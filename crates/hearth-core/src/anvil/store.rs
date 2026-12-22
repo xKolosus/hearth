@@ -293,6 +293,40 @@ mod tests {
     }
 
     #[test]
+    fn why_a_job_failed_is_kept_and_a_v8_database_gains_the_column() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("hearth.db");
+        {
+            let db = HearthDb::open_path(&path).unwrap();
+            db.conn.execute_batch("ALTER TABLE anvil_slots DROP COLUMN failed; ALTER TABLE anvil_slots DROP COLUMN session;").unwrap();
+            db.conn.execute("UPDATE schema_meta SET value = '8' WHERE key = 'schema_version'", []).unwrap();
+        }
+        let db = HearthDb::open_path(&path).unwrap();
+        assert_eq!(db.schema_version(), crate::db::SCHEMA_VERSION);
+        let mut s = Scheduler::new(Budget::for_machine(6, 16 * 1024), Policy::default());
+        let id = s.request(
+            SlotRequest {
+                holder: "lore".into(),
+                provider: None,
+                repo: "lore".into(),
+                command: "forge check".into(),
+                kind: JobKind::Test,
+                weight: JobKind::Test.default_weight(),
+                pid: 1,
+                expected_secs: None,
+            },
+            t(0),
+        );
+        s.tick(t(1), &AllAlive, None);
+        s.set_session(id, Some("abc-1".into()));
+        s.fail(id, "could not start forge", t(2)).unwrap();
+        db.save_anvil_slot(s.get(id).unwrap()).unwrap();
+        let back = db.load_anvil_slot(id).unwrap().unwrap();
+        assert_eq!((back.failed.as_deref(), back.state_word()), (Some("could not start forge"), "failed"));
+        assert_eq!(back.session.as_deref(), Some("abc-1"));
+    }
+
+    #[test]
     fn slots_round_trip_and_the_store_rebuilds_the_scheduler() {
         let dir = TempDir::new().unwrap();
         let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
@@ -401,40 +435,6 @@ mod night_tests {
         let back = db.load_live_anvil_slots().unwrap();
         assert_eq!((back[0].night_only, back[0].night_skip), (true, false));
         assert_eq!((back[1].night_only, back[1].night_skip), (false, true));
-    }
-
-    #[test]
-    fn why_a_job_failed_is_kept_and_a_v8_database_gains_the_column() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("hearth.db");
-        {
-            let db = HearthDb::open_path(&path).unwrap();
-            db.conn.execute_batch("ALTER TABLE anvil_slots DROP COLUMN failed; ALTER TABLE anvil_slots DROP COLUMN session;").unwrap();
-            db.conn.execute("UPDATE schema_meta SET value = '8' WHERE key = 'schema_version'", []).unwrap();
-        }
-        let db = HearthDb::open_path(&path).unwrap();
-        assert_eq!(db.schema_version(), crate::db::SCHEMA_VERSION);
-        let mut s = Scheduler::new(Budget::for_machine(6, 16 * 1024), Policy::default());
-        let id = s.request(
-            SlotRequest {
-                holder: "lore".into(),
-                provider: None,
-                repo: "lore".into(),
-                command: "forge check".into(),
-                kind: JobKind::Test,
-                weight: JobKind::Test.default_weight(),
-                pid: 1,
-                expected_secs: None,
-            },
-            t(0),
-        );
-        s.tick(t(1), &AllAlive, None);
-        s.set_session(id, Some("abc-1".into()));
-        s.fail(id, "could not start forge", t(2)).unwrap();
-        db.save_anvil_slot(s.get(id).unwrap()).unwrap();
-        let back = db.load_anvil_slot(id).unwrap().unwrap();
-        assert_eq!((back.failed.as_deref(), back.state_word()), (Some("could not start forge"), "failed"));
-        assert_eq!(back.session.as_deref(), Some("abc-1"));
     }
 
     #[test]

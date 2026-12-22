@@ -754,7 +754,7 @@ fn settings_view_builds_and_renders_offscreen() {
         .iter()
         .find(|(pr, _, _, _)| *pr == Provider::OpenRouter)
         .expect("OpenRouter row");
-    assert_eq!(ui.nodes[or_row.2].text(), "openrouter.env");
+    assert_eq!(ui.nodes[or_row.2].text(), hearth_core::key_vault::NAME, "its key is in the encrypted store");
     assert_eq!(ui.nodes[or_row.3].text(), "Key found");
     let groq_row = ids
         .set_api_provider_rows
