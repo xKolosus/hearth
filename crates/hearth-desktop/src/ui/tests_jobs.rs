@@ -122,6 +122,17 @@ fn a_job_opens_to_say_who_runs_it_and_the_whole_command() {
 }
 
 #[test]
+fn the_inspector_is_drawn_again_only_for_its_own_sessions_jobs() {
+    let (_ui, _ids, mut state) = start();
+    let before = state.inspector_queue_key();
+    let slots = |s: &mut RelayUiState, i: usize| s.anvil_status.as_mut().unwrap().slots[i].position = Some(9);
+    slots(&mut state, 2);
+    assert_eq!(state.inspector_queue_key(), before, "someone else's job moved");
+    slots(&mut state, 1);
+    assert_ne!(state.inspector_queue_key(), before, "its own job moved");
+}
+
+#[test]
 fn times_on_screen_move_on_without_anything_new() {
     let (mut ui, mut ids, mut state) = start();
     let list = ids.bg_tasks_list;

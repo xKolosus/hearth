@@ -610,6 +610,8 @@ impl HearthApp {
                     self.state.toggle_subagents_expanded(ui, &mut self.ids);
                 } else if self.ids.btn_gallery_more == Some(id) {
                     self.state.show_more_gallery(ui, &mut self.ids);
+                } else if self.ids.btn_more_jobs == Some(id) {
+                    self.state.show_more_jobs(ui, &mut self.ids);
                 } else if self.ids.btn_subagents_show_all == Some(id) {
                     self.state.toggle_subagents_show_all(ui, &mut self.ids);
                 } else if id == self.ids.btn_toggle_bg_tasks {

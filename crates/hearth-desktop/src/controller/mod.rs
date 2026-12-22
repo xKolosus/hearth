@@ -768,6 +768,7 @@ impl HearthApp {
             self.snapshot_in_flight = false;
         }
         if let Some(anvil) = latest_anvil {
+            let before = self.state.inspector_queue_key();
             self.state.anvil_status = Some(anvil);
             if latest_snap.is_none() {
                 if let Some(ref st) = self.state.anvil_status {
@@ -775,8 +776,8 @@ impl HearthApp {
                 }
                 self.state.refresh_kpis(ui, &self.ids);
                 if self.state.view == ViewMode::Claims {
-                    self.state.refresh_claims_view(ui, &mut self.ids);
-                } else if self.state.view == ViewMode::Focus {
+                    self.state.refresh_build_queue(ui, &mut self.ids);
+                } else if self.state.view == ViewMode::Focus && self.state.inspector_queue_key() != before {
                     self.state.refresh_aux_pane(ui, &mut self.ids);
                 }
             }

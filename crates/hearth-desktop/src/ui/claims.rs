@@ -4,6 +4,8 @@ use super::*;
 
 /// Jobs the Claims page lists as they are; a longer queue scrolls.
 pub(super) const JOBS_WITHOUT_SCROLL: usize = 6;
+/// How many jobs a long queue shows at first, and how many more each time.
+pub(super) const JOBS_STEP: usize = 20;
 
 impl RelayUiState {
     pub fn refresh_claims_view(&self, ui: &mut Ui, ids: &mut Ids) {
@@ -154,6 +156,13 @@ impl RelayUiState {
             }
         }
 
+        self.refresh_build_queue(ui, ids);
+    }
+
+    /// The lock's line and the jobs under it: all of this page that a change in the build queue touches.
+    pub fn refresh_build_queue(&self, ui: &mut Ui, ids: &mut Ids) {
+        let p = &self.palette;
+        let now = Utc::now();
         let anvil_line = self.anvil_status.as_ref().map(|st| {
             format!(
                 "Build queue: {}/{} cores · {:.1}/{:.1} GB · {} running · {} queued",
@@ -184,19 +193,7 @@ impl RelayUiState {
             ui.set_color(ids.lock_detail_text, p.body);
         }
 
-        let (short, long) = (ids.lock_jobs_list, ids.lock_jobs_scroll);
-        ui.clear(short);
-        ui.clear(long);
-        ids.prune_context_targets(ui);
-        ids.job_cards.retain(|c| c.2 != short && c.2 != long);
-        let jobs = self.live_jobs();
-        let list = if jobs.len() > JOBS_WITHOUT_SCROLL { long } else { short };
-        ui.set_visible(short, list == short && !jobs.is_empty());
-        ui.set_visible(long, list == long);
-        let wide = unzoom(ui.nodes[list].rect.w);
-        for view in &jobs {
-            self.render_job(ui, ids, list, view, if wide > 200.0 { wide } else { 900.0 }, now);
-        }
+        self.render_build_queue(ui, ids, now);
     }
 
 }

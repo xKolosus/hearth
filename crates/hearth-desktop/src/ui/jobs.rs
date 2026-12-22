@@ -2,6 +2,7 @@
 //! what it takes and the whole command, and the lock's line. The Inspector and the Claims view draw the same cards.
 
 use super::ask_card::agent_name;
+use super::claims::{JOBS_STEP, JOBS_WITHOUT_SCROLL};
 use super::team_icons::draw_chevron;
 use super::*;
 use hearth_core::anvil::{JobKind, Slot, SlotState};
@@ -82,7 +83,6 @@ fn progress(started: DateTime<Utc>, expected_secs: u32, now: DateTime<Utc>) -> (
     (run as f32 / expected as f32, words)
 }
 
-/// What an open card says, as (label, value).
 /// Whether `slot` is a job of session `s`: the session it says asked for it, else the name it was given. The same
 /// project is not enough, since several agents work in one.
 pub(super) fn is_job_of(s: &SessionRecord, slot: &Slot) -> bool {
@@ -98,6 +98,7 @@ pub(super) fn is_job_of(s: &SessionRecord, slot: &Slot) -> bool {
             || (h.len() >= 8 && s.id.starts_with(h)))
 }
 
+/// What an open card says, as (label, value).
 fn job_facts(view: &SlotView, holder: &str) -> Vec<(&'static str, String)> {
     let slot = &view.slot;
     let running = slot.state == SlotState::Running;
@@ -128,13 +129,89 @@ fn job_facts(view: &SlotView, holder: &str) -> Vec<(&'static str, String)> {
     facts
 }
 
+/// What of a job shows and can change while it stands in a list; its times move on by themselves.
+type JobKey = (u64, SlotState, Option<usize>, Option<String>, bool);
+
+fn job_key(v: &SlotView) -> JobKey {
+    (v.slot.id, v.slot.state, v.position, v.waits_for.clone(), v.deferred.is_some())
+}
+
 impl RelayUiState {
+    /// Who started a job, in words.
+    fn job_starter(&self, slot: &Slot) -> String {
+        let session = self.snapshot.all_sessions.iter().find(|s| match &slot.session {
+            Some(id) => id == &s.id,
+            None => slot.holder.eq_ignore_ascii_case(&s.id),
+        });
+        session.map_or_else(|| slot.holder.clone(), |s| s.display_title())
+    }
+
+    /// The Claims page's jobs. A queue that shows the same is left as it is; a long one shows a page at a time.
+    pub(super) fn render_build_queue(&self, ui: &mut Ui, ids: &mut Ids, now: DateTime<Utc>) {
+        let p = self.palette;
+        let jobs = self.live_jobs();
+        let (short, long) = (ids.lock_jobs_list, ids.lock_jobs_scroll);
+        let list = if jobs.len() > JOBS_WITHOUT_SCROLL { long } else { short };
+        ui.set_visible(short, list == short && !jobs.is_empty());
+        ui.set_visible(long, list == long);
+        let wide = unzoom(ui.nodes[list].rect.w);
+        let text_w = if wide > 200.0 { wide } else { 900.0 };
+        let shown = &jobs[..jobs.len().min(self.jobs_shown)];
+        let left = jobs.len() - shown.len();
+
+        let rows: Vec<(JobKey, Option<String>)> = shown
+            .iter()
+            .map(|v| (job_key(v), self.open_jobs.contains(&v.slot.id).then(|| self.job_starter(&v.slot))))
+            .collect();
+        let key = format!("{rows:?} {left} {text_w:.0} {:?}", self.selected_session_id);
+        if ids.jobs_drawn.as_ref() == Some(&key) {
+            return;
+        }
+        ids.jobs_drawn = Some(key);
+        ui.clear(short);
+        ui.clear(long);
+        ids.prune_context_targets(ui);
+        ids.job_cards.retain(|c| c.2 != short && c.2 != long);
+        ids.btn_more_jobs = None;
+        for view in shown {
+            self.render_job(ui, ids, list, view, text_w, now);
+        }
+        if left > 0 {
+            let said = format!("Show {} more, {left} not shown", left.min(JOBS_STEP));
+            let more = ui.button(
+                list,
+                ghost_btn(&said, fonts().sans_med, TEXT_SECONDARY, p.body, &p),
+                Style::new().w(Len::Fill(1.0)).h(Len::Px(28.0)).radius(RADII.control).border(1.0, p.line),
+            );
+            ids.btn_more_jobs = Some(more);
+        }
+    }
+
+    /// The next page of the build queue, under the jobs that show.
+    pub fn show_more_jobs(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        self.jobs_shown += JOBS_STEP;
+        self.render_build_queue(ui, ids, Utc::now());
+        ui.damage_all();
+    }
+
+    /// What the Inspector shows of the build queue, the lock and the unread messages: it is drawn again only when
+    /// this changes, not for every job of every other session.
+    pub fn inspector_queue_key(&self) -> String {
+        let selected = self.selected_session_id.as_deref();
+        let near: Vec<&SessionRecord> =
+            self.snapshot.all_sessions.iter().filter(|s| s.is_subagent || Some(s.id.as_str()) == selected).collect();
+        let jobs: Vec<JobKey> =
+            self.live_jobs().into_iter().filter(|v| near.iter().any(|s| is_job_of(s, &v.slot))).map(job_key).collect();
+        let lock = self.snapshot.build_lock.as_ref().map(|l| (&l.holder, &l.command, l.acquired_at));
+        format!("{jobs:?} {lock:?} {} {}", self.unread_here(), self.anvil_status.is_some())
+    }
+
     pub fn toggle_job(&mut self, ui: &mut Ui, ids: &mut Ids, job: u64) {
         if !self.open_jobs.remove(&job) {
             self.open_jobs.insert(job);
         }
         if self.view == ViewMode::Claims {
-            self.refresh_claims_view(ui, ids);
+            self.render_build_queue(ui, ids, Utc::now());
         } else {
             self.render_bg_tasks_list(ui, ids, Utc::now());
         }
@@ -185,12 +262,7 @@ impl RelayUiState {
 
         let command = slot.command.trim();
         if open {
-            let session = self.snapshot.all_sessions.iter().find(|s| match &slot.session {
-                Some(id) => id == &s.id,
-                None => slot.holder.eq_ignore_ascii_case(&s.id),
-            });
-            let holder = session.map_or_else(|| slot.holder.clone(), |s| s.display_title());
-            let facts = job_facts(view, &holder);
+            let facts = job_facts(view, &self.job_starter(slot));
             if text_w < 500.0 {
                 for (label, value) in &facts {
                     fact_row(ui, card, label, value, p.body, &p);

@@ -52,7 +52,7 @@ fn wheels_to_its_end(ui: &mut Ui, list: Id) {
 }
 
 #[test]
-fn the_whole_build_queue_is_listed_and_scrolls() {
+fn the_whole_build_queue_is_listed_a_page_at_a_time_and_drawn_only_when_it_changes() {
     let (mut ui, mut ids, mut state) = super::tests_jobs::start();
     let queue = |state: &mut RelayUiState, waiting: u64| {
         state.anvil_status.as_mut().unwrap().slots =
@@ -61,12 +61,28 @@ fn the_whole_build_queue_is_listed_and_scrolls() {
     queue(&mut state, 40);
     state.switch_view(&mut ui, &mut ids, ViewMode::Claims);
     let list = ids.lock_jobs_scroll;
-    assert_eq!(ui.nodes[list].children.len(), 40);
+    let cards = |ids: &Ids| ids.job_cards.iter().filter(|c| c.2 == list).count();
+    assert_eq!(cards(&ids), 20);
+    let more = ids.btn_more_jobs.expect("a way to the rest");
+    assert_eq!(ui.nodes[more].text(), "Show 20 more, 20 not shown");
+    state.show_more_jobs(&mut ui, &mut ids);
+    assert_eq!((cards(&ids), ids.btn_more_jobs), (40, None));
     assert!(ui.nodes[list].visible && !ui.nodes[ids.lock_jobs_list].visible);
     wheels_to_its_end(&mut ui, list);
     // A refresh leaves the reader where they were, and the claims keep their place.
     let at = get_list_scroll(&ui, list);
+    let drawn = ui.nodes[list].children.clone();
     state.refresh_claims_view(&mut ui, &mut ids);
+    ui.layout();
+    state.refresh_claims_view(&mut ui, &mut ids);
+    ui.layout();
+    let kept = ui.nodes[list].children.clone();
+    state.refresh_claims_view(&mut ui, &mut ids);
+    assert_eq!(ui.nodes[list].children, kept, "the same queue is not drawn again");
+    assert_eq!(drawn.len(), kept.len());
+    state.anvil_status.as_mut().unwrap().slots[0].waits_for = Some("waits for memory".into());
+    state.refresh_build_queue(&mut ui, &mut ids);
+    assert_eq!(ids.job_cards.iter().filter(|c| c.2 == list).count(), 40, "a change is drawn, once");
     ui.layout();
     assert_eq!(get_list_scroll(&ui, list), at);
     assert!(ui.nodes[ids.claims_list].rect.h > 120.0, "{:?}", ui.nodes[ids.claims_list].rect);

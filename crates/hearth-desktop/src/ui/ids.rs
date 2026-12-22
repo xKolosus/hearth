@@ -380,6 +380,10 @@ pub struct Ids {
     pub lock_jobs_list: Id,
     /// The same jobs when there are more than fit: only one of the two shows.
     pub lock_jobs_scroll: Id,
+    /// "Show more" under a long queue.
+    pub btn_more_jobs: Option<Id>,
+    /// What the jobs list shows now, so the same is not drawn twice.
+    pub(super) jobs_drawn: Option<String>,
     pub lock_repo_field: Id,
     pub lock_cmd_field: Id,
     pub btn_acquire_lock: Id,
@@ -523,6 +527,8 @@ pub struct RelayUiState {
     pub plan_open: Option<bool>,
     /// The build queue's jobs whose details are shown.
     pub open_jobs: HashSet<u64>,
+    /// How many jobs of a long build queue show.
+    pub(super) jobs_shown: usize,
     pub subagents_show_all: bool,
     pub bg_tasks_expanded: Option<bool>,
     /// The app's data paths for the background-tasks scan; `None` (tests, screenshots) scans nothing.

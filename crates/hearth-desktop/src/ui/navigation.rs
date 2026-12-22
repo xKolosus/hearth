@@ -187,6 +187,7 @@ impl RelayUiState {
             self.close_lightbox(ui, ids);
         }
         self.view = view;
+        self.jobs_shown = super::claims::JOBS_STEP;
         self.sync_nav(ui, ids);
         self.sync_aux_pane_visibility(ui, ids);
         self.sync_sidebar_visibility(ui, ids);
