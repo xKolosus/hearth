@@ -36,7 +36,7 @@ pub fn start(paths: HearthPaths, lock_file: Option<PathBuf>) -> Arc<ScanBoard> {
 fn run(paths: HearthPaths, lock: Option<LockFile>, board: &ScanBoard) {
     let (tx, rx) = channel();
     let watches = watch_roots(&paths, &tx);
-    let mut planner = Planner::new(Instant::now(), watches.len() == 2);
+    let mut planner = Planner::new(Instant::now(), watches.len() == paths.agy_brain_dirs().len() + 1);
     // Claude's live registry: which sessions have a running process, and whether it is in a turn.
     let (live_tx, live_rx) = channel();
     let _live_watch = watch_folder(&paths.claude_sessions_dir(), live_tx).ok();
@@ -73,10 +73,9 @@ fn run(paths: HearthPaths, lock: Option<LockFile>, board: &ScanBoard) {
 /// One watch per transcript root. A root that cannot be watched is left out; the planner then falls back to
 /// timed walks.
 fn watch_roots(paths: &HearthPaths, tx: &Sender<FolderChange>) -> Vec<FolderWatch> {
-    [&paths.agy_brain_dir, &paths.claude_projects_dir]
-        .into_iter()
-        .filter_map(|root| watch_folder(root, tx.clone()).ok())
-        .collect()
+    let mut roots = paths.agy_brain_dirs();
+    roots.push(paths.claude_projects_dir.clone());
+    roots.iter().filter_map(|root| watch_folder(root, tx.clone()).ok()).collect()
 }
 
 /// Hands every notification that arrives within [`LISTEN`] to the planner.

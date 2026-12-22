@@ -13,6 +13,8 @@ pub(super) struct AgySummaryMeta {
     pub(super) title: String,
     pub(super) agent_name: String,
     pub(super) parent_conversation_id: String,
+    /// The first folder it works in.
+    pub(super) workspace: Option<PathBuf>,
 }
 
 /// Rows read from `conversation_summaries.db`; agy's summaries table holds a few hundred conversations.
@@ -20,7 +22,6 @@ const MAX_SUMMARY_ROWS: u32 = 2000;
 
 #[derive(Default)]
 struct CachedSummaries {
-    db_path: PathBuf,
     /// `(len, mtime)` of the database and of its `-wal` file: agy keeps the db in WAL mode, so recent writes may
     /// only show in the WAL.
     stamp: [(u64, Option<SystemTime>); 2],
@@ -38,7 +39,8 @@ const SUMMARY_BUSY_MS: u64 = 1000;
 /// the database or its WAL changes. Empty if it is missing or its schema differs; a read that fails while agy
 /// writes keeps the last good summaries.
 pub(super) fn load_agy_summaries(brain_dir: &Path) -> HashMap<String, AgySummaryMeta> {
-    static SUMMARY_CACHE: OnceLock<Mutex<CachedSummaries>> = OnceLock::new();
+    // One for each database: agy's and the app's.
+    static SUMMARY_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedSummaries>>> = OnceLock::new();
     let Some(parent) = brain_dir.parent() else {
         return HashMap::new();
     };
@@ -48,10 +50,10 @@ pub(super) fn load_agy_summaries(brain_dir: &Path) -> HashMap<String, AgySummary
     }
     let stamp = [file_stamp(&db_path), file_stamp(&parent.join("conversation_summaries.db-wal"))];
 
-    let lock = SUMMARY_CACHE.get_or_init(|| Mutex::new(CachedSummaries::default()));
+    let lock = SUMMARY_CACHE.get_or_init(Mutex::default);
     if let Ok(guard) = lock.lock() {
-        if guard.db_path == db_path && guard.stamp == stamp {
-            return guard.summaries.clone();
+        if let Some(kept) = guard.get(&db_path).filter(|c| c.stamp == stamp) {
+            return kept.summaries.clone();
         }
     }
 
@@ -59,17 +61,16 @@ pub(super) fn load_agy_summaries(brain_dir: &Path) -> HashMap<String, AgySummary
     // alone, so the next scan reads again. Caching an empty map here made every agy title fall back to its
     // first prompt until the database next changed.
     let Some(summaries) = read_agy_summaries(&db_path) else {
-        return lock.lock().map(|g| if g.db_path == db_path { g.summaries.clone() } else { HashMap::new() }).unwrap_or_default();
+        let kept = lock.lock().ok().and_then(|g| g.get(&db_path).map(|c| c.summaries.clone()));
+        return kept.unwrap_or_default();
     };
     if let Ok(mut guard) = lock.lock() {
-        guard.db_path = db_path;
-        guard.stamp = stamp;
-        guard.summaries = summaries.clone();
+        guard.insert(db_path, CachedSummaries { stamp, summaries: summaries.clone() });
     }
     summaries
 }
 
-/// Reads the rows that carry a title, an agent name or a parent. The columns used are `NOT NULL DEFAULT ""` in
+/// Reads the rows that carry a title, an agent name, a parent or a folder. The columns used are `NOT NULL DEFAULT ""` in
 /// agy's schema; NULLs are still tolerated. `None` when the database could not be read whole (busy, locked,
 /// missing table): the caller keeps what it had rather than taking an empty or partial map for the truth.
 fn read_agy_summaries(db_path: &Path) -> Option<HashMap<String, AgySummaryMeta>> {
@@ -78,8 +79,8 @@ fn read_agy_summaries(db_path: &Path) -> Option<HashMap<String, AgySummaryMeta>>
     let _ = conn.busy_timeout(Duration::from_millis(SUMMARY_BUSY_MS));
     let mut stmt = conn
         .prepare(
-        "SELECT conversation_id, title, agent_name, parent_conversation_id FROM conversation_summaries
-         WHERE title <> '' OR agent_name <> '' OR parent_conversation_id <> ''
+        "SELECT conversation_id, title, agent_name, parent_conversation_id, workspace_uris FROM conversation_summaries
+         WHERE title <> '' OR agent_name <> '' OR parent_conversation_id <> '' OR workspace_uris LIKE '%file:%'
          ORDER BY last_modified_time DESC LIMIT ?1",
         )
         .ok()?;
@@ -92,6 +93,7 @@ fn read_agy_summaries(db_path: &Path) -> Option<HashMap<String, AgySummaryMeta>>
                 title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 agent_name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 parent_conversation_id: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                workspace: row.get::<_, Option<String>>(4)?.as_deref().and_then(first_folder),
             },
         ))
         })
@@ -104,6 +106,19 @@ fn read_agy_summaries(db_path: &Path) -> Option<HashMap<String, AgySummaryMeta>>
         }
     }
     Some(map)
+}
+
+/// The first local folder of a `["file:///d%3A/code/hearth"]` list.
+pub(super) fn first_folder(uris: &str) -> Option<PathBuf> {
+    let uris: Vec<String> = serde_json::from_str(uris).ok()?;
+    let path = uris.iter().find_map(|u| u.strip_prefix("file://").filter(|p| p.starts_with('/') && !p.starts_with("//")))?;
+    let path = crate::artifact_scan::percent_decode(path);
+    // "/d:/code" on Windows, with the drive as everything else writes it.
+    let drive = path.as_bytes().get(1).filter(|c| c.is_ascii_alphabetic() && path.as_bytes().get(2) == Some(&b':'));
+    Some(match drive {
+        Some(letter) => PathBuf::from(format!("{}{}", letter.to_ascii_uppercase() as char, &path[2..])),
+        None => PathBuf::from(path),
+    })
 }
 
 #[derive(Default)]

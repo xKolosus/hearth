@@ -357,7 +357,9 @@ fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: &WhenOpen) ->
     match session_guard::claim_checked(paths, req.provider, sid, &check, &probe, Utc::now()) {
         Ok(lock) => Ok(Some(lock)),
         Err(busy) => {
+            // The app was never seen to read mail, so nothing is promised for it.
             let queued = *when_open == WhenOpen::Queue
+                && busy.holder != session_guard::Holder::AntigravityApp
                 && session_guard::deliver_to_inbox(paths, req.provider, sid, &req.repo, &req.prompt);
             Err(busy.message(queued))
         }

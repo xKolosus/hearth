@@ -571,6 +571,7 @@ fn the_queue_names_jobs_but_never_their_commands_or_folders() {
             night_only: false,
             night_skip: false,
             failed: None,
+            session: None,
         },
         position,
         deferred: None, waits_for: None,

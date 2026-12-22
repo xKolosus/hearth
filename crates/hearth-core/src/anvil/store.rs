@@ -50,9 +50,11 @@ pub(crate) fn migrate_v2(conn: &Connection) -> Result<(), String> {
     super::backfill::migrate(conn)
 }
 
-/// v9 (22 Dec 2026): why a slot's command failed; NULL for one that did not, and for every row from before.
+/// v9 (22 Dec 2026): why a slot's command failed (NULL for one that did not) and the session that asked for it (NULL
+/// when unknown). Both NULL for every row from before.
 pub(crate) fn migrate_v9(conn: &Connection) -> Result<(), String> {
-    add_column(conn, "failed", "TEXT")
+    add_column(conn, "failed", "TEXT")?;
+    add_column(conn, "session", "TEXT")
 }
 
 /// v5 (20 Dec 2026): the night window's two flags on each slot. Rows from before read 0, so jobs already queued keep
@@ -80,7 +82,7 @@ fn add_column(conn: &Connection, column: &str, kind: &str) -> Result<(), String>
 }
 
 const SLOT_COLUMNS: &str = "id, holder, provider, repo, command, kind, cores, ram_mb, disk, exclusive, pid, \
-     expected_secs, state, lease_expires_at, created_at, started_at, ended_at, night_only, night_skip, failed";
+     expected_secs, state, lease_expires_at, created_at, started_at, ended_at, night_only, night_skip, failed, session";
 
 /// How many finished slots `list_anvil_slots` shows after the live ones.
 pub const RECENT_FINISHED: u32 = 20;
@@ -92,7 +94,7 @@ impl HearthDb {
             .execute(
                 &format!(
                     "INSERT INTO anvil_slots ({SLOT_COLUMNS}) VALUES
-                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
                      ON CONFLICT(id) DO UPDATE SET
                        holder = excluded.holder, provider = excluded.provider, repo = excluded.repo,
                        command = excluded.command, kind = excluded.kind, cores = excluded.cores,
@@ -101,7 +103,7 @@ impl HearthDb {
                        lease_expires_at = excluded.lease_expires_at, created_at = excluded.created_at,
                        started_at = excluded.started_at, ended_at = excluded.ended_at,
                        night_only = excluded.night_only, night_skip = excluded.night_skip,
-                       failed = excluded.failed"
+                       failed = excluded.failed, session = excluded.session"
                 ),
                 params![
                     s.id as i64,
@@ -124,6 +126,7 @@ impl HearthDb {
                     s.night_only,
                     s.night_skip,
                     s.failed,
+                    s.session,
                 ],
             )
             .map(|_| ())
@@ -263,6 +266,7 @@ fn row_to_slot(r: &Row<'_>) -> rusqlite::Result<Option<Slot>> {
         night_only: r.get(17)?,
         night_skip: r.get(18)?,
         failed: r.get(19)?,
+        session: r.get(20)?,
     }))
 }
 
@@ -405,7 +409,7 @@ mod night_tests {
         let path = dir.path().join("hearth.db");
         {
             let db = HearthDb::open_path(&path).unwrap();
-            db.conn.execute_batch("ALTER TABLE anvil_slots DROP COLUMN failed;").unwrap();
+            db.conn.execute_batch("ALTER TABLE anvil_slots DROP COLUMN failed; ALTER TABLE anvil_slots DROP COLUMN session;").unwrap();
             db.conn.execute("UPDATE schema_meta SET value = '8' WHERE key = 'schema_version'", []).unwrap();
         }
         let db = HearthDb::open_path(&path).unwrap();
@@ -425,10 +429,12 @@ mod night_tests {
             t(0),
         );
         s.tick(t(1), &AllAlive, None);
+        s.set_session(id, Some("abc-1".into()));
         s.fail(id, "could not start forge", t(2)).unwrap();
         db.save_anvil_slot(s.get(id).unwrap()).unwrap();
         let back = db.load_anvil_slot(id).unwrap().unwrap();
         assert_eq!((back.failed.as_deref(), back.state_word()), (Some("could not start forge"), "failed"));
+        assert_eq!(back.session.as_deref(), Some("abc-1"));
     }
 
     #[test]

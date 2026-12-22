@@ -85,14 +85,15 @@ pub fn classify(paths: &HearthPaths, path: &Path) -> Option<Transcript> {
                 return Some(Transcript::Claude { id, path: path.to_path_buf() });
             }
         }
-        if let Ok(rest) = path.strip_prefix(&paths.agy_brain_dir) {
+        for brain in paths.agy_brain_dirs() {
+            let Ok(rest) = path.strip_prefix(&brain) else { continue };
             let parts: Vec<String> = rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
             if parts.len() == 4 && parts[1] == ".system_generated" && parts[2] == "logs" && parts[3] == "transcript.jsonl" {
                 let id = parts[0].clone();
                 if id.starts_with('.') {
                     return None;
                 }
-                let conv_dir = paths.agy_brain_dir.join(&id);
+                let conv_dir = brain.join(&id);
                 return Some(Transcript::Agy { id, conv_dir, path: path.to_path_buf() });
             }
         }

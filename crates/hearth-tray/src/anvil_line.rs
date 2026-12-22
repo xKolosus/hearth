@@ -99,6 +99,7 @@ mod tests {
                 night_only: false,
                 night_skip: false,
                 failed: None,
+                session: None,
             },
             position: None,
             deferred: None, waits_for: None,

@@ -1,4 +1,4 @@
-use crate::agy::{export_agy_sync_meta, scan_agy_sessions, seed_agy_cache};
+use crate::agy::{export_agy_sync_meta, seed_agy_cache};
 use crate::claude::{
     compute_claude_usage_buckets, export_claude_sync_meta, scan_claude_sessions, seed_claude_cache,
 };
@@ -44,7 +44,7 @@ pub(crate) fn walk_all(
     now: DateTime<Utc>,
 ) -> (WorkspaceSnapshot, Vec<KnownRepo>) {
     let known_repos = discover_repos(&paths.code_roots);
-    let mut all_sessions: Vec<SessionRecord> = scan_agy_sessions(&paths.agy_brain_dir, &known_repos, now);
+    let mut all_sessions: Vec<SessionRecord> = crate::providers::scan_all_agy(paths, &known_repos, now);
     all_sessions.extend(scan_claude_sessions(&paths.claude_projects_dir, &known_repos, now));
     all_sessions.extend(crate::openai_compat::scan_hearth_native_sessions(
         &paths.hearth_state_dir,

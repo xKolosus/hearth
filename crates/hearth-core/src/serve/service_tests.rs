@@ -104,6 +104,7 @@ fn ask_with(holder: &str, kind: JobKind, command: &str, pid: u32, client_token: 
             max_minutes: None,
             now: false,
             client_token: client_token.map(str::to_string),
+            session: None,
         },
     }
 }

@@ -222,6 +222,7 @@ impl Scheduler {
             night_only: false,
             night_skip: false,
             failed: None,
+            session: None,
         });
         id
     }
@@ -235,6 +236,13 @@ impl Scheduler {
             slot.started_at = Some(since.unwrap_or(now));
         }
         id
+    }
+
+    /// Records which session asked for slot `id`.
+    pub fn set_session(&mut self, id: SlotId, session: Option<String>) {
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.id == id) {
+            slot.session = session.filter(|s| !s.trim().is_empty() && s.len() <= 128);
+        }
     }
 
     /// Records the night decision made when slot `id` was queued: it waits for the window (`only`), or it asked to

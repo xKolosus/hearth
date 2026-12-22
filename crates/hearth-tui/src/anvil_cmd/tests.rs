@@ -25,6 +25,7 @@ fn slot(id: u64, state: SlotState, holder: &str, w: Weight) -> Slot {
         night_only: false,
         night_skip: false,
         failed: None,
+        session: None,
     }
 }
 
@@ -506,4 +507,13 @@ fn a_deferred_slot_shows_what_it_waits_for_and_a_skipped_window_is_named() {
     assert!(!text.contains("QUEUED #"), "{text}");
     assert!(text.contains("waits for 22:00 (bench > 20 min)"), "{text}");
     assert!(text.contains("Slot 22 (cosmin) skipped the night window (--now)."), "{text}");
+}
+
+#[test]
+fn a_job_names_the_claude_session_that_asked_unless_it_is_another_providers() {
+    let id = || Some("abc-1".to_string());
+    assert_eq!(session_asking(None, id()), id());
+    assert_eq!(session_asking(Some(Provider::Anthropic), id()), id());
+    assert_eq!(session_asking(Some(Provider::Google), id()), None);
+    assert_eq!(session_asking(None, Some(" ".into())), None);
 }

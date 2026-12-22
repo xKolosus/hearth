@@ -56,6 +56,32 @@ impl HearthPaths {
         }
     }
 
+    /// The Antigravity app's brain folder (`~/.gemini/antigravity/brain`), beside agy's own (`antigravity-cli`); the two
+    /// keep their conversations apart, in one format. `None` when it is not here.
+    pub fn agy_app_brain_dir(&self) -> Option<PathBuf> {
+        let cli = self.agy_brain_dir.parent().filter(|p| p.file_name().is_some_and(|n| n == "antigravity-cli"))?;
+        Some(cli.with_file_name("antigravity").join("brain")).filter(|p| p.is_dir())
+    }
+
+    /// Every folder Antigravity's conversations are in: agy's, then the app's when it is here.
+    pub fn agy_brain_dirs(&self) -> Vec<PathBuf> {
+        std::iter::once(self.agy_brain_dir.clone()).chain(self.agy_app_brain_dir()).collect()
+    }
+
+    /// Whether conversation `id` is the Antigravity app's: agy would not find it under its own folder.
+    pub fn is_agy_app_session(&self, id: &str) -> bool {
+        let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        plain && !self.agy_brain_dir.join(id).is_dir() && self.agy_app_brain_dir().is_some_and(|app| app.join(id).is_dir())
+    }
+
+    /// The folder of Antigravity conversation `id`, whichever of the two keeps it.
+    pub fn agy_session_dir(&self, id: &str) -> PathBuf {
+        match self.agy_app_brain_dir() {
+            Some(app) if self.is_agy_app_session(id) => app.join(id),
+            _ => self.agy_brain_dir.join(id),
+        }
+    }
+
     /// Claude Code's live registry (`~/.claude/sessions`), beside its projects folder.
     pub fn claude_sessions_dir(&self) -> PathBuf {
         self.claude_projects_dir.with_file_name("sessions")
@@ -175,6 +201,32 @@ mod tests {
         assert!(configured_code_roots(tmp.path()).is_empty());
         std::fs::write(at("config.json"), r#"{"code_roots": [" C:/mine ", ""]}"#).unwrap();
         assert_eq!(configured_code_roots(tmp.path()), [PathBuf::from("C:/mine")]);
+    }
+
+    #[test]
+    fn the_antigravity_apps_conversations_are_found_beside_agys() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let gemini = tmp.path().join(".gemini");
+        let mut p = HearthPaths {
+            agy_brain_dir: gemini.join("antigravity-cli").join("brain"),
+            claude_projects_dir: tmp.path().join("claude"),
+            hearth_state_dir: tmp.path().join("hearth"),
+            code_roots: Vec::new(),
+        };
+        std::fs::create_dir_all(p.agy_brain_dir.join("in-agy")).unwrap();
+        assert_eq!(p.agy_brain_dirs(), [p.agy_brain_dir.clone()], "no app here");
+        let app = gemini.join("antigravity").join("brain");
+        for id in ["in-app", "in-agy"] {
+            std::fs::create_dir_all(app.join(id)).unwrap();
+        }
+        assert_eq!(p.agy_brain_dirs(), [p.agy_brain_dir.clone(), app.clone()]);
+        assert_eq!(p.agy_session_dir("in-app"), app.join("in-app"));
+        assert_eq!(p.agy_session_dir("in-agy"), p.agy_brain_dir.join("in-agy"), "agy's own comes first");
+        let app_has = ["in-app", "in-agy", "nowhere", "../brain/in-app", ""].map(|id| p.is_agy_app_session(id));
+        assert_eq!(app_has, [true, false, false, false, false]);
+        // A folder named by hand (HEARTH_AGY_BRAIN) stands alone.
+        p.agy_brain_dir = tmp.path().join("elsewhere").join("brain");
+        assert_eq!(p.agy_brain_dirs().len(), 1);
     }
 
     #[test]

@@ -97,6 +97,9 @@ pub struct Slot {
     /// rather than a state of its own, so a Hearth from before it still reads the whole queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
+    /// The session that asked for it, when its agent says which: `holder` is only a name someone chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl Slot {

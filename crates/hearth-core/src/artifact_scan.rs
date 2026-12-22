@@ -154,7 +154,7 @@ pub fn scan_session_artifacts_with_messages(
     match session.provider {
         Provider::Google => {
             if is_safe_session_id(&session.id) {
-                let brain_dir = paths.agy_brain_dir.join(&session.id);
+                let brain_dir = paths.agy_session_dir(&session.id);
                 collect_dir_artifacts(
                     &brain_dir,
                     AGY_DOC_EXTENSIONS,
@@ -582,7 +582,7 @@ fn strip_leading_slash_before_drive(s: &str) -> String {
     }
 }
 
-fn percent_decode(input: &str) -> String {
+pub(crate) fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

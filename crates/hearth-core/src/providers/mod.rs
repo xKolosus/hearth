@@ -187,7 +187,7 @@ impl ProviderAdapter for GoogleAgyAdapter {
         known_repos: &[KnownRepo],
         now: DateTime<Utc>,
     ) -> Vec<SessionRecord> {
-        scan_agy_sessions(&paths.agy_brain_dir, known_repos, now)
+        scan_all_agy(paths, known_repos, now)
     }
 
     fn parse_transcript(
@@ -493,6 +493,19 @@ impl ProviderRegistry {
         sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         sessions
     }
+}
+
+/// Antigravity's conversations: agy's, and the app's when it is here. One that both have is agy's.
+pub(crate) fn scan_all_agy(paths: &HearthPaths, known_repos: &[KnownRepo], now: DateTime<Utc>) -> Vec<SessionRecord> {
+    let mut all: Vec<SessionRecord> = Vec::new();
+    for dir in paths.agy_brain_dirs() {
+        for session in scan_agy_sessions(&dir, known_repos, now) {
+            if !all.iter().any(|s| s.id == session.id) {
+                all.push(session);
+            }
+        }
+    }
+    all
 }
 
 #[cfg(test)]

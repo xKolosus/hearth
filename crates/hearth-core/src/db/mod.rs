@@ -49,7 +49,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// v7 (20 Dec 2026) adds `artifact_index`, the local artifacts index across providers; earlier tables are unchanged.
 /// v8 (20 Dec 2026) adds `mail_events`, the mailbox's delivery records (routes, reads, holds); earlier tables are
 /// unchanged.
-/// v9 (22 Dec 2026) adds `failed` to Anvil's slots: why a job's command did not succeed.
+/// v9 (22 Dec 2026) adds `failed` and `session` to Anvil's slots: why a job's command did not succeed, and who asked for it.
 pub(super) const SCHEMA_VERSION: i64 = 9;
 
 #[derive(Debug, Clone, Default)]

@@ -885,6 +885,7 @@ fn unified_artifacts_and_anvil_tasks_render_in_inspector() {
                 night_only: false,
                 night_skip: false,
                 failed: None,
+                session: None,
             },
             position: None,
             deferred: None, waits_for: None,

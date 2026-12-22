@@ -198,6 +198,7 @@ fn request_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
         max_minutes: None,
         now: false,
         client_token,
+        session: None,
     };
     match serve_call(paths, Request::RequestSlot { ask })? {
         Response::Slot { view, secret } => {

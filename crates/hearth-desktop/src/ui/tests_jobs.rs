@@ -33,6 +33,7 @@ fn job(id: u64, holder: &str, state: SlotState, position: Option<usize>) -> Slot
         night_only: false,
         night_skip: false,
         failed: None,
+        session: None,
     };
     SlotView { slot, position, deferred: None, waits_for: None }
 }
@@ -54,17 +55,21 @@ fn start() -> (Ui, Ids, RelayUiState) {
     let (mut ui, mut ids, mut state) = build(snap);
     ui.size = (1420.0, 860.0);
     state.selected_session_id = Some("s1".into());
+    // Named by hand, but it says which session asked.
+    let mut named = job(8, "hearth-cosmin", SlotState::Queued, Some(1));
+    named.slot.session = Some("s1".into());
     state.anvil_status = Some(StatusView {
         summary: BudgetSummary {
             budget: Budget { cores: 6, ram_mb: 12288 },
             in_use: Load { cores: 4, ram_mb: 6144, disk_heavy: 1, exclusive: false, running: 1 },
-            queued: 1,
+            queued: 2,
             free_cores: 2,
             free_ram_mb: 6144,
         },
         slots: vec![
             job(7, "s1", SlotState::Running, None),
-            job(8, "someone-else", SlotState::Queued, Some(1)),
+            named,
+            job(10, "someone-else", SlotState::Queued, Some(2)),
             job(9, "hearth-lead (build.lock)", SlotState::Running, None),
         ],
         unread: vec![("s2".into(), 2), ("gone-0000-1111".into(), 5), ("s1".into(), 3)],
@@ -96,7 +101,7 @@ fn picture(ui: &mut Ui, name: &str) {
 fn a_job_opens_to_say_who_runs_it_and_the_whole_command() {
     let (mut ui, mut ids, mut state) = start();
     let list = ids.bg_tasks_list;
-    // The lock file's own entry is not a job.
+    // The lock file's own entry is not a job, and someone else's job in the same project is not this session's.
     assert_eq!(ids.job_cards.iter().map(|c| c.1).collect::<Vec<_>>(), [7, 8]);
     let shut = texts(&ui, list);
     assert!(shut.contains("Running tests") && shut.contains("cargo-in.sh hearth all.log test --workspace"), "{shut}");
@@ -105,9 +110,10 @@ fn a_job_opens_to_say_who_runs_it_and_the_whole_command() {
     state.toggle_job(&mut ui, &mut ids, 7);
     state.toggle_job(&mut ui, &mut ids, 8);
     let open = texts(&ui, list);
-    for want in ["Started by | Fix the borders", "Usually takes | about 3m 20s", "about 2m left", "4 cores, 6.0 GB", COMMAND, "someone-else", "number 1 in line"] {
+    for want in ["Started by | Fix the borders", "Usually takes | about 3m 20s", "about 2m left", "4 cores, 6.0 GB", COMMAND, "number 1 in line"] {
         assert!(open.contains(want), "{want} is missing: {open}");
     }
+    assert_eq!(open.matches("Started by | Fix the borders").count(), 2, "{open}");
     picture(&mut ui, "tasks");
 
     state.toggle_job(&mut ui, &mut ids, 7);
@@ -166,6 +172,8 @@ fn the_lock_and_the_claims_are_said_plainly() {
     ui.layout();
     state.toggle_job(&mut ui, &mut ids, 7);
     assert!(texts(&ui, ids.lock_jobs_list).contains(COMMAND));
+    // Everyone's jobs are here.
+    assert!(ids.job_cards.iter().any(|c| c.1 == 10));
     picture(&mut ui, "claims");
 }
 

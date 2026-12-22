@@ -46,6 +46,9 @@ const NOT_SENT: &str = "not sent";
 /// How a refusal says the session could not be checked.
 const UNCHECKED: &str = " could not be checked for another process ";
 
+/// What a refusal says of a conversation only the Antigravity app can go on with.
+const IN_THE_APP: &str = " is a conversation of the Antigravity app: go on with it there";
+
 /// Who holds a session open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Holder {
@@ -59,6 +62,8 @@ pub enum Holder {
     CommandLine,
     /// Its transcript was written in the last two minutes (a mail check only).
     FreshTranscript,
+    /// The conversation is the Antigravity app's, which agy cannot go on with.
+    AntigravityApp,
     /// The lock could not be taken or checked, so the session counts as held.
     Unchecked(String),
 }
@@ -93,7 +98,7 @@ impl Busy {
         if lead.contains(UNCHECKED) {
             Some(HoldReason::OpenUnknown)
         } else {
-            lead.contains(" is open in another process (").then_some(HoldReason::SessionOpen)
+            (lead.contains(" is open in another process (") || lead.ends_with(IN_THE_APP)).then_some(HoldReason::SessionOpen)
         }
     }
 
@@ -106,6 +111,7 @@ impl Busy {
             Holder::Agy { pid: None } => "agy".to_string(),
             Holder::CommandLine => "a process naming it".to_string(),
             Holder::FreshTranscript => "its transcript was written in the last 2 minutes".to_string(),
+            Holder::AntigravityApp => return format!("{name}{IN_THE_APP}; {fate}"),
             Holder::Unchecked(why) => return format!("{name}{UNCHECKED}({why}); {fate}"),
         };
         format!("{name} is open in another process ({who}); {fate}")
@@ -307,7 +313,11 @@ pub fn agy_conversations_dir(paths: &HearthPaths) -> PathBuf {
 /// conversation a3ea2d32 open held its lock, and no other of the 66 was held). It is the one sign agy gives; its
 /// SQLite store keeps no `-wal` (182 conversations, none with one).
 pub fn agy_presence_lock(paths: &HearthPaths, session_id: &str) -> PathBuf {
-    paths.agy_brain_dir.with_file_name("presence").join(format!("{}.lock", session_id.trim()))
+    let brain = match paths.agy_app_brain_dir() {
+        Some(app) if paths.is_agy_app_session(session_id) => app,
+        _ => paths.agy_brain_dir.clone(),
+    };
+    brain.with_file_name("presence").join(format!("{}.lock", session_id.trim()))
 }
 
 /// The processes holding agy's presence lock for `session_id`; an error when that cannot be asked.
@@ -367,6 +377,9 @@ fn held_outside(
             }))
         }
         Provider::Google => {
+            if paths.is_agy_app_session(session_id) {
+                return Ok(Some(Busy { name: short(session_id), holder: Holder::AntigravityApp }));
+            }
             let agy = |pid| Ok(Some(Busy { name: short(session_id), holder: Holder::Agy { pid } }));
             // agy's own sign first: a file's holders, no process list.
             if let Some(&pid) = agy_presence(paths, session_id, probe)?.first() {
@@ -745,6 +758,23 @@ mod tests {
         let busy = claim_on(&p, Provider::Groq, all_run, &[]).unwrap_err();
         assert!(matches!(busy.holder, Holder::Unchecked(_)));
         assert!(busy.message(false).starts_with("5747cee4 could not be checked for another process ("));
+    }
+
+    #[test]
+    fn a_conversation_of_the_antigravity_app_is_never_resumed_by_agy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut p = paths(tmp.path());
+        p.agy_brain_dir = tmp.path().join("antigravity-cli").join("brain");
+        std::fs::create_dir_all(tmp.path().join("antigravity").join("brain").join(ID)).unwrap();
+        assert_eq!(agy_presence_lock(&p, ID), tmp.path().join("antigravity").join("presence").join(format!("{ID}.lock")));
+        let busy = claim_checked(&p, Provider::Google, ID, &Check::Resume, &fake(all_run, &[]), Utc::now()).unwrap_err();
+        assert_eq!(busy.holder, Holder::AntigravityApp);
+        let said = busy.message(false);
+        assert!(said.contains("go on with it there"), "{said}");
+        assert_eq!(Busy::held_for(&said), Some(HoldReason::SessionOpen), "its mail waits");
+        // The same conversation in agy's own folder is agy's.
+        std::fs::create_dir_all(p.agy_brain_dir.join(ID)).unwrap();
+        assert!(claim_checked(&p, Provider::Google, ID, &Check::Resume, &fake(all_run, &[]), Utc::now()).is_ok());
     }
 
     #[test]

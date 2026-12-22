@@ -244,6 +244,7 @@ fn anvil_and_outbox_read_a_running_serve_and_its_mailbox() {
         max_minutes: None,
         now: false,
         client_token: None,
+        session: None,
     };
     let Response::Slot { view, .. } = Client::connect(&p).unwrap().call(Request::RequestSlot { ask }).unwrap() else { panic!() };
     let (t, err) = call_tool(&p, "hearth_anvil", json!({"limit": 5}));

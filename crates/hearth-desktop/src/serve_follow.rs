@@ -182,6 +182,7 @@ mod tests {
             night_only: false,
             night_skip: false,
             failed: None,
+            session: None,
         };
         let mut status = StatusView {
             summary: BudgetSummary {

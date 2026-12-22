@@ -183,6 +183,16 @@ fn overlays_conversation_summaries_titles_agent_name_and_parent_id() {
     assert_eq!(cached.iter().find(|s| s.id == "conv-sub-002").unwrap().title, "Core Multi-Provider Engineer");
 }
 
+#[test]
+fn a_conversations_folder_is_read_from_its_summary() {
+    let folder = |uris: &str| super::workspace::first_folder(uris).map(|p| p.to_string_lossy().into_owned());
+    assert_eq!(folder(r#"["file:///d%3A/code/my%20app","file:///D:/b"]"#).as_deref(), Some("D:/code/my app"));
+    assert_eq!(folder(r#"["file:///home/me/app"]"#).as_deref(), Some("/home/me/app"));
+    for none in ["[]", "", r#"["file:////elsewhere/share"]"#, r#"["file://host/share"]"#, r#"["https://x.example"]"#] {
+        assert_eq!(folder(none), None, "{none}");
+    }
+}
+
 /// Writes a one-conversation brain and parses it fresh (no cache hit from another test).
 fn parse_turn_fixture(name: &str, lines: &[&str], written: Option<std::time::SystemTime>) -> crate::model::SessionRecord {
     let dir = std::env::temp_dir().join(format!("hearth_agy_turn_{name}_{}", std::process::id()));

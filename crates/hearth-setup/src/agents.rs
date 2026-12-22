@@ -39,7 +39,7 @@ impl Agent {
     fn sessions(self, place: &Place) -> usize {
         match self {
             Agent::ClaudeCode => claude_sessions(&place.paths.claude_projects_dir),
-            Agent::Antigravity => agy_sessions(&place.paths.agy_brain_dir),
+            Agent::Antigravity => place.paths.agy_brain_dirs().iter().map(|dir| agy_sessions(dir)).sum(),
         }
     }
 

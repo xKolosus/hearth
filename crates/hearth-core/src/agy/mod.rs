@@ -170,7 +170,7 @@ pub fn scan_agy_sessions(
     let summaries = load_agy_summaries(brain_dir);
     let mut sessions = Vec::new();
     for (mtime, file_len, id, dir, transcript) in candidates {
-        let ws = workspaces.get(&id).map(|p| p.as_path());
+        let ws = workspaces.get(&id).or_else(|| summaries.get(&id)?.workspace.as_ref()).map(|p| p.as_path());
         if let Some(mut rec) = parse_agy_transcript_with_meta(
             &id,
             &dir,

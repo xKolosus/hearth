@@ -182,8 +182,15 @@ impl RunArgs {
             max_minutes: self.max_minutes,
             now: self.now,
             client_token: None,
+            session: session_asking(self.provider.map(Provider::from), std::env::var("CLAUDE_CODE_SESSION_ID").ok()),
         }
     }
+}
+
+/// The session a job is for: the one Claude Code names to the commands it runs. Not for another provider's job, whose
+/// agent may only have been started from a Claude session and still carry its id.
+pub fn session_asking(provider: Option<Provider>, claude: Option<String>) -> Option<String> {
+    claude.filter(|id| !id.trim().is_empty() && provider.is_none_or(|p| p == Provider::Anthropic))
 }
 
 /// Whether a just-requested slot may go on. With `--no-wait` it must run at once.

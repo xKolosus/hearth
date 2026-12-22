@@ -706,27 +706,7 @@ impl RelayUiState {
         let (Some(s), Some(st)) = (sel, anvil) else {
             return Vec::new();
         };
-        let title = s.display_title();
-        let live_name = s.live.as_ref().and_then(|l| l.name.as_deref());
-        let repo_matchable = !s.repo.is_empty() && !s.repo.eq_ignore_ascii_case("general");
-        st.slots
-            .iter()
-            .filter(|v| {
-                if !super::jobs::is_live_job(&v.slot) {
-                    return false;
-                }
-                let h = v.slot.holder.as_str();
-                let holder_match = !h.is_empty()
-                    && (h.eq_ignore_ascii_case(&s.id)
-                        || h.eq_ignore_ascii_case(&title)
-                        || live_name.is_some_and(|n| h.eq_ignore_ascii_case(n))
-                        || (h.len() >= 8 && s.id.starts_with(h)));
-                let repo_match = repo_matchable
-                    && !v.slot.repo.is_empty()
-                    && v.slot.repo.eq_ignore_ascii_case(&s.repo);
-                holder_match || repo_match
-            })
-            .collect()
+        st.slots.iter().filter(|v| super::jobs::is_live_job(&v.slot) && super::jobs::is_job_of(s, &v.slot)).collect()
     }
 
     fn set_tasks_section_bit(&self, open: bool) {

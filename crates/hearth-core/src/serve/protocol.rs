@@ -47,6 +47,9 @@ pub struct SlotAsk {
     pub now: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_token: Option<String>,
+    /// The session that asks, when its agent says which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl SlotAsk {
@@ -260,6 +263,7 @@ mod tests {
                     max_minutes: None,
                     now: false,
                     client_token: None,
+                    session: None,
                 },
             },
         };

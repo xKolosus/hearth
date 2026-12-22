@@ -83,6 +83,21 @@ fn progress(started: DateTime<Utc>, expected_secs: u32, now: DateTime<Utc>) -> (
 }
 
 /// What an open card says, as (label, value).
+/// Whether `slot` is a job of session `s`: the session it says asked for it, else the name it was given. The same
+/// project is not enough, since several agents work in one.
+pub(super) fn is_job_of(s: &SessionRecord, slot: &Slot) -> bool {
+    if let Some(id) = &slot.session {
+        return id == &s.id;
+    }
+    let h = slot.holder.as_str();
+    let live_name = s.live.as_ref().and_then(|l| l.name.as_deref());
+    !h.is_empty()
+        && (h.eq_ignore_ascii_case(&s.id)
+            || h.eq_ignore_ascii_case(&s.display_title())
+            || live_name.is_some_and(|n| h.eq_ignore_ascii_case(n))
+            || (h.len() >= 8 && s.id.starts_with(h)))
+}
+
 fn job_facts(view: &SlotView, holder: &str) -> Vec<(&'static str, String)> {
     let slot = &view.slot;
     let running = slot.state == SlotState::Running;
@@ -170,7 +185,10 @@ impl RelayUiState {
 
         let command = slot.command.trim();
         if open {
-            let session = self.snapshot.all_sessions.iter().find(|s| slot.holder.eq_ignore_ascii_case(&s.id));
+            let session = self.snapshot.all_sessions.iter().find(|s| match &slot.session {
+                Some(id) => id == &s.id,
+                None => slot.holder.eq_ignore_ascii_case(&s.id),
+            });
             let holder = session.map_or_else(|| slot.holder.clone(), |s| s.display_title());
             let facts = job_facts(view, &holder);
             if text_w < 500.0 {
@@ -206,7 +224,7 @@ impl RelayUiState {
                 Style::new().w(Len::Fill(1.0)),
             );
         }
-        let own = self.selected_session().is_some_and(|s| slot.holder.eq_ignore_ascii_case(&s.id));
+        let own = self.selected_session().is_some_and(|s| is_job_of(s, slot));
         ids.set_context_target(
             card,
             ContextMenuTarget::InspectorTask {

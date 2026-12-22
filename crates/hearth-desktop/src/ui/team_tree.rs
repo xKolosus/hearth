@@ -267,19 +267,12 @@ fn summarize_finished(tree: &LeadTree<'_>, nodes: &[&Node], depth: usize, parent
     }
 }
 
-/// The Anvil slot this session itself is queued for, matched by the holder name Anvil shows.
+/// The Anvil slot this session itself is queued for.
 pub(super) fn own_queued_slot<'a>(s: &SessionRecord, anvil: Option<&'a StatusView>) -> Option<&'a SlotView> {
-    let title = s.display_title();
-    let live_name = s.live.as_ref().and_then(|l| l.name.as_deref());
-    anvil?.slots.iter().find(|v| {
-        let h = v.slot.holder.as_str();
-        v.slot.state == hearth_core::anvil::SlotState::Queued
-            && !h.is_empty()
-            && (h.eq_ignore_ascii_case(&s.id)
-                || h.eq_ignore_ascii_case(&title)
-                || live_name.is_some_and(|n| h.eq_ignore_ascii_case(n))
-                || (h.len() >= 8 && s.id.starts_with(h)))
-    })
+    anvil?
+        .slots
+        .iter()
+        .find(|v| v.slot.state == hearth_core::anvil::SlotState::Queued && super::jobs::is_job_of(s, &v.slot))
 }
 
 pub(super) fn row_status(s: &SessionRecord, slot: Option<&SlotView>) -> RowStatus {

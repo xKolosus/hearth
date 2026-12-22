@@ -59,8 +59,7 @@ fn scan_agy_background_tasks(
     }
 
     let tasks_dir = paths
-        .agy_brain_dir
-        .join(&session.id)
+        .agy_session_dir(&session.id)
         .join(".system_generated")
         .join("tasks");
     let Ok(entries) = fs::read_dir(&tasks_dir) else {

@@ -128,7 +128,7 @@ pub fn index_kind(path: &Path) -> Option<&'static str> {
 /// `artifact_scan` reads, and Codex's plans and artifacts. `<project>/.opencode/plans|artifacts` is allowed by
 /// [`index_excluded`] itself, as are Claude Code worktrees (`<repo>/.claude/worktrees/<name>/`). Canonical components.
 pub fn artifact_roots(paths: &HearthPaths) -> Vec<Vec<String>> {
-    let mut roots: Vec<PathBuf> = vec![paths.agy_brain_dir.clone()];
+    let mut roots: Vec<PathBuf> = paths.agy_brain_dirs();
     if let Some(claude) = paths.claude_projects_dir.parent() {
         roots.push(claude.join("plans"));
         roots.push(claude.join("artifacts"));
