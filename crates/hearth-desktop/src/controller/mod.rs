@@ -7,6 +7,7 @@ mod context_menu_dispatch;
 pub mod panels;
 mod platforms;
 mod projects;
+mod setup;
 mod workspace_ops;
 
 use crate::model_lists::ModelLists;
@@ -14,6 +15,7 @@ use crate::command_dispatch::TypedKeys;
 use crate::diff_panel::DiffPanel;
 use crate::palette::CommandPalette;
 use crate::project_picker::ProjectPicker;
+use crate::setup_page::{Answer, SetupPage};
 use crate::links::Target;
 use crate::platform_os::copy_to_clipboard;
 use crate::pr_schedule::checkouts_to_watch;
@@ -102,6 +104,10 @@ pub(crate) struct HearthApp {
     /// Ctrl+K: every keymap command the desktop can run, searchable.
     pub(crate) palette: CommandPalette,
     pub(crate) projects: ProjectPicker,
+    /// Signing in and adding keys, and what its background questions answer.
+    pub(crate) setup: SetupPage,
+    pub(crate) setup_tx: Sender<Answer>,
+    pub(crate) setup_rx: Receiver<Answer>,
     /// The keymap's plain keys, typed while no field has the keyboard.
     pub(crate) typed_keys: TypedKeys,
     /// The pull requests of the sessions on screen, read through `gh` in the background.
@@ -179,6 +185,8 @@ impl HearthApp {
         let panels = panels::Panels::new(config.ui_sidebar_w, config.ui_inspector_w);
         let palette = CommandPalette::new(state.palette);
         let projects = ProjectPicker::new(state.palette);
+        let setup = SetupPage::new(state.palette);
+        let (setup_tx, setup_rx) = mpsc::channel();
         let mut model_lists = ModelLists::new(&base_paths.hearth_state_dir);
         // The two whose models roles name (`hearth route pick`): kept new from the start, whatever is on screen.
         for p in [Provider::Google, Provider::Anthropic].into_iter().filter(|p| config.provider(*p).enabled) {
@@ -225,6 +233,9 @@ impl HearthApp {
             diff_panel,
             palette,
             projects,
+            setup,
+            setup_tx,
+            setup_rx,
             typed_keys: TypedKeys::default(),
             pr_watch: PrWatch::default(),
             context_menus: ContextMenuState::default(),
@@ -1242,6 +1253,28 @@ mod tests {
     }
 
     #[test]
+    fn setting_up_leads_to_the_projects_and_opens_again_from_settings() {
+        use crate::setup_page::Answer;
+        let tmp = TempStateDir::new("first-setup");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        // None of the three is asked, so no program starts.
+        for p in [&mut app.config.anthropic, &mut app.config.google, &mut app.config.opencode] {
+            p.enabled = false;
+        }
+        app.open_first_setup(&mut ui);
+        assert!(app.setup.is_first(&ui) && !ui.nodes[app.ids.workspace_body].visible);
+        app.setup_tx.send(Answer::Key { provider: Provider::Groq, typed: false, said: Ok("The key works".into()) }).unwrap();
+        app.drain_setup(&mut ui);
+        app.leave_setup(&mut ui);
+        assert!(!app.setup.is_open(&ui) && ui.nodes[app.ids.workspace_body].visible, "a session opened from outside ends it");
+        app.open_setup(&mut ui);
+        assert!(app.setup.is_open(&ui) && !app.setup.is_first(&ui));
+        assert!(ui.nodes[app.ids.workspace_body].visible, "later it is a dialog over the window");
+        app.leave_setup(&mut ui);
+        assert!(!app.setup.is_open(&ui));
+    }
+
+    #[test]
     #[ignore = "writes pictures of the project picker, on made-up projects, when HEARTH_PICKER_SHOTS is set"]
     fn project_picker_pictures() {
         use crate::ui::tests_fixtures::make_session;
@@ -1275,6 +1308,17 @@ mod tests {
             let (mut ui, mut app) = test_app(&tmp, snapshot(count), 1420.0, 860.0);
             app.open_first_projects(&mut ui);
             app.projects.found(&mut ui, app.project_list());
+            draw(&mut ui, &mut app, file, zoom);
+        }
+        for (file, zoom) in [("setup.png", 1.0), ("setup-key.png", 1.0), ("setup-zoomed.png", 1.3)] {
+            let tmp = TempStateDir::new(&format!("shots-{file}"));
+            let keys = tmp.paths.hearth_state_dir.join("keys");
+            std::fs::create_dir_all(&keys).unwrap();
+            std::fs::write(keys.join("mistral.txt"), "made-up").unwrap();
+            let (mut ui, mut app) = test_app(&tmp, snapshot(7), 1420.0, 860.0);
+            app.config.keys_dir = Some(keys.to_string_lossy().into_owned());
+            app.setup.open_first_for_picture(&mut ui, &app.config, file == "setup-key.png");
+            ui.set_visible(app.ids.workspace_body, false);
             draw(&mut ui, &mut app, file, zoom);
         }
         let tmp = TempStateDir::new("shots-dialog");

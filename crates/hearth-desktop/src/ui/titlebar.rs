@@ -330,7 +330,8 @@ impl PlanView {
         if self.windows.is_empty() {
             ("No number", Tone::Idle)
         } else if self.summary.below_floor(self.floor) {
-            ("Below floor", Tone::Red)
+            // Low enough that Hearth gives it no new work by itself.
+            (if self.summary.remaining_fraction.is_some_and(|f| f <= 0.0) { "Used up" } else { "Almost out" }, Tone::Red)
         } else if self.summary.is_estimate {
             ("Estimated", Tone::Idle)
         } else {

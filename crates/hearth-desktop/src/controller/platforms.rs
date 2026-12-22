@@ -26,8 +26,8 @@ impl HearthApp {
             Err(e) => return self.say(ui, format!("{label} was not added: {e}")),
         };
         let key_problem = match provider {
-            Provider::Added(id) if !typed.is_empty() => match cfg.keys_dir_to_write() {
-                Some(dir) => save_key(id, &dir, &typed).err(),
+            Provider::Added(_) if !typed.is_empty() => match cfg.keys_dir_to_write() {
+                Some(dir) => save_key(provider, &dir, &typed).err(),
                 None => Some("set your keys folder first".to_string()),
             },
             _ => None,

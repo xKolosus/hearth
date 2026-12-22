@@ -603,7 +603,7 @@ fn row_button(p: &Palette) -> Button {
     ghost_btn("", fonts().sans, TEXT_UI, p.ink, p)
 }
 
-fn plain_button(ui: &mut Ui, parent: Id, text: &str, p: &Palette) -> Id {
+pub(crate) fn plain_button(ui: &mut Ui, parent: Id, text: &str, p: &Palette) -> Id {
     ui.button(
         parent,
         btn(text, fonts().sans_med, TEXT_UI, p.ink, p.surface_hover),
@@ -611,7 +611,7 @@ fn plain_button(ui: &mut Ui, parent: Id, text: &str, p: &Palette) -> Id {
     )
 }
 
-fn primary_button(ui: &mut Ui, parent: Id, text: &str, p: &Palette) -> Id {
+pub(crate) fn primary_button(ui: &mut Ui, parent: Id, text: &str, p: &Palette) -> Id {
     ui.button(
         parent,
         btn(text, fonts().sans_semi, TEXT_UI, p.on_accent, p.accent_hover),

@@ -182,7 +182,7 @@ fn an_added_platform_holds_a_conversation_and_lists_its_models() {
 
     // With a key, and carrying on: what was said goes along.
     let Provider::Added(id) = provider else { unreachable!() };
-    crate::platforms::save_key(id, &keys, "sk-made-up").unwrap();
+    crate::platforms::save_key(crate::Provider::Added(id), &keys, "sk-made-up").unwrap();
     let (port, heard) = answer_once("text/event-stream", SAID);
     point_at(port);
     execute_openai_compat_run(&paths, &ask(provider, Some(first.run.session_id), "And again?"), None, None).unwrap();

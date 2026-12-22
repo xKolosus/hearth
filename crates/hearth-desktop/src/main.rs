@@ -31,6 +31,7 @@ mod run_menus;
 mod run_picker;
 mod runs;
 mod serve_follow;
+mod setup_page;
 mod stop_key;
 mod syntax;
 mod theme;
@@ -93,6 +94,7 @@ impl HearthApp {
             self.palette.close(ui);
         }
         self.diff_panel.close(ui);
+        self.leave_setup(ui);
         self.leave_projects(ui);
         match req {
             DesktopRequest::OpenSession(sid) => self.state.open_session_in_focus(ui, &mut self.ids, sid),
@@ -115,6 +117,10 @@ impl HearthApp {
         }
         // Typed text never comes here, so any key here cancels a half-done press-twice key.
         self.typed_keys.cancel();
+        if self.setup.is_open(ui) {
+            // Its field, Esc, Tab and Space are Hyperpane's; no key reaches the window behind.
+            return false;
+        }
         if self.projects.is_open(ui) {
             // Esc, Tab and Space are Hyperpane's; no other key reaches the window behind.
             let outcome = self.projects.key(ui, key, mods);
@@ -214,7 +220,7 @@ impl HearthApp {
     }
 
     fn on_text(&mut self, ui: &mut Ui, text: &str, ctx: &Ctx) {
-        if self.projects.typed(ui, text) != project_picker::Outcome::Ignored {
+        if self.setup.is_open(ui) || self.projects.typed(ui, text) != project_picker::Outcome::Ignored {
             return;
         }
         // Text the palette's search missed (its list had the keyboard) still goes to the search.
@@ -298,6 +304,7 @@ impl HearthApp {
             return;
         }
         self.drain_background(ui);
+        self.drain_setup(ui);
         self.state.tick_clocks(ui, &self.ids);
         self.mark_window(ctx);
         close_guard::tick(ctx.hwnd());
@@ -346,7 +353,7 @@ impl HearthApp {
             Outcome::Handled => return,
             Outcome::Ignored => {}
         }
-        if self.on_projects_event(ui, ev) {
+        if self.on_setup_event(ui, ev) || self.on_projects_event(ui, ev) {
             return;
         }
         if self.diff_panel.handle(ui, ev) {
@@ -553,6 +560,8 @@ impl HearthApp {
                 } else if id == self.ids.btn_set_probe || id == self.ids.btn_set_a_verify {
                     let cfg = self.state.read_settings_form(ui, &self.ids);
                     self.spawn_diagnostics_probe(ui, cfg, true);
+                } else if id == self.ids.btn_set_setup {
+                    self.open_setup(ui);
                 } else if id == self.ids.btn_set_projects || id == self.ids.btn_hidden_projects {
                     self.open_projects(ui);
                 } else if id == self.ids.hidden_ask {
@@ -584,7 +593,7 @@ impl HearthApp {
                     match launch_provider_login(Provider::Anthropic, &cfg) {
                         Ok(()) => {
                             self.state.toast =
-                                Some("Opened terminal for Claude (claude login).".into());
+                                Some("Opened terminal for Claude (claude auth login).".into());
                         }
                         Err(e) => {
                             self.state.toast = Some(format!("Login launch error: {e}"));
@@ -1084,7 +1093,7 @@ fn main() {
         mcp_rx,
     );
     if first_start {
-        app.open_first_projects(&mut ui);
+        app.open_first_setup(&mut ui);
     }
     let opts = Options {
         title: "Hearth".into(),

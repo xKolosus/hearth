@@ -669,8 +669,9 @@ fn draw_quota_column(
         c.draw_text(&right_run, (col.right() - right_run.width).max(col.x + label_run.width + 10.0 * z), text_y, p.body);
 
         let (bar_y, bar_h) = if row_h >= 34.0 * z { (y + 19.0 * z, 10.0 * z) } else { (y + 15.0 * z, (row_h - 17.0 * z).clamp(7.0 * z, 10.0 * z)) };
-        // Used up is a whole red bar: an empty one would look like nothing used. A window that waits has no colour.
-        let fill_w = if waits { 0.0 } else if frac > 0.0 { (col.w * frac).max(6.0 * z) } else { col.w };
+        // The bar is what is left. Used up keeps a red tip, so it does not look like a bar still to come. A window that
+        // waits has no colour.
+        let fill_w = if waits { 0.0 } else { (col.w * frac).max(6.0 * z) };
         let color = crate::theme::quota_tone_color(b.remaining_fraction, false, p);
         draw_pill_bar(c, Rect::new(col.x, bar_y, col.w, bar_h), fill_w, color, p);
     }

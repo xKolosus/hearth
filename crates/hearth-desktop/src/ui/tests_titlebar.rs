@@ -293,7 +293,7 @@ fn a_plan_below_its_route_floor_reads_red_and_says_so() {
     let plans = plan_views(&buckets, &hearth_core::route::RouteConfig::default(), Utc::now());
     let agy = plans.iter().find(|p| p.provider == Provider::Google).unwrap();
     assert_eq!(agy.summary.short_label(), "4%");
-    assert_eq!(agy.state().0, "Below floor");
+    assert_eq!(agy.state().0, "Almost out");
     assert_eq!(plans[0].provider, Provider::Google, "the tightest plan leads");
 }
 

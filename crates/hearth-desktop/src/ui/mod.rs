@@ -531,6 +531,7 @@ fn build_with_config_inner(
         set_config_error_text: settings.set_config_error_text,
         btn_set_probe: settings.btn_set_probe,
         btn_set_projects: settings.btn_set_projects,
+        btn_set_setup: settings.btn_set_setup,
         btn_set_reset: settings.btn_set_reset,
         btn_set_save: settings.btn_set_save,
         set_g_status_badge: settings.set_g_status_badge,

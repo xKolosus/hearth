@@ -417,6 +417,7 @@ pub struct Ids {
     pub set_config_error_text: Id,
     pub btn_set_probe: Id,
     pub btn_set_projects: Id,
+    pub btn_set_setup: Id,
     pub btn_set_reset: Id,
     pub btn_set_save: Id,
     pub set_g_status_badge: Id,

@@ -496,9 +496,9 @@ pub fn quota_tone_color(fraction: f64, is_estimate: bool, p: &Palette) -> Color 
     }
 }
 
-/// A quota gauge's track: red once nothing is left, as there is no bar to carry the colour then.
+/// A quota gauge's track: tinted red once nothing is left, as there is no bar to carry the colour then.
 pub fn quota_track_color(fraction: f64, is_estimate: bool, p: &Palette) -> Color {
-    if fraction <= 0.0 && !is_estimate { p.red } else { p.surface_alt }
+    if fraction <= 0.0 && !is_estimate { p.red_bg } else { p.surface_alt }
 }
 
 /// A gauge filling `r`: a `surface_alt` track and a bar of `fraction` of its width, both with the height's half as

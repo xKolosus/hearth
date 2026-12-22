@@ -136,7 +136,7 @@ fn refresh_keyed(paths: &HearthPaths, cfg: &HearthConfig) {
             Ok(Some(v)) => (parse(&v), say(&v)),
             Ok(None) if provider == Provider::OpenCode => (Vec::new(), Some("No OpenCode Go plan on this key".to_string())),
             Ok(None) => (Vec::new(), Some("The key was refused".to_string())),
-            Err(()) => continue,
+            Err(_) => continue,
         };
         let _ = keep(paths, provider, buckets, note, Utc::now());
     }
@@ -149,9 +149,36 @@ fn refresh_keyed(paths: &HearthPaths, cfg: &HearthConfig) {
         let (buckets, note) = match ask(NAN_URL, &key) {
             Ok(Some(v)) => nan_credits(provider, &v),
             Ok(None) => (Vec::new(), Some("The key was refused".to_string())),
-            Err(()) => continue,
+            Err(_) => continue,
         };
         let _ = keep(paths, provider, buckets, note, Utc::now());
+    }
+}
+
+/// Sends `key` once to an address of `provider`'s that needs it, and says what came back in a few words. Uses no tokens.
+/// The model lists of OpenRouter and Vercel answer anyone, so those two are asked about the key itself.
+pub fn test_key(provider: Provider, key: &SecretKey) -> Result<String, String> {
+    type Say = fn(&Value) -> String;
+    let (url, say): (String, Say) = match provider {
+        Provider::OpenRouter => (OPENROUTER_KEY_URL.to_string(), openrouter_spend),
+        Provider::Vercel => (VERCEL_URL.to_string(), vercel_credit),
+        Provider::OpenCode => (OPENCODE_GO_URL.to_string(), |_| "OpenCode Go plan found".to_string()),
+        Provider::Added(p) if is_nan(p) => (NAN_URL.to_string(), |_| "The key works".to_string()),
+        // Whether an added platform checks the key for its list is not known.
+        Provider::Added(_) => (crate::openai_compat::preset_for(provider).ok_or("It has no address")?.models_url(), |_| "It answers".to_string()),
+        _ => (crate::openai_compat::preset_for(provider).ok_or("It takes no key")?.models_url(), |_| "The key works".to_string()),
+    };
+    key_answer(provider, ask(&url, key)).map(|v| say(&v))
+}
+
+fn key_answer(provider: Provider, answer: Result<Option<Value>, Option<u16>>) -> Result<Value, String> {
+    match (answer, provider) {
+        (Ok(Some(v)), _) => Ok(v),
+        (Ok(None), Provider::OpenCode) => Err("The key was refused, or it has no OpenCode Go plan".to_string()),
+        // Google calls a wrong key a bad request.
+        (Ok(None), _) | (Err(Some(400)), Provider::GoogleApi) => Err("The key was refused".to_string()),
+        (Err(Some(status)), _) => Err(format!("It answered with error {status}. Try again later")),
+        (Err(None), _) => Err("No answer. Check the connection and try again".to_string()),
     }
 }
 
@@ -180,14 +207,15 @@ fn nan_credits(provider: Provider, v: &Value) -> (Vec<QuotaBucket>, Option<Strin
     }
 }
 
-/// The answer; `None` when the provider says this key has nothing to tell (HTTP 401 or 403).
-fn ask(url: &str, key: &SecretKey) -> Result<Option<Value>, ()> {
+/// The answer; `None` when the provider says this key has nothing to tell (HTTP 401 or 403). The error is its HTTP
+/// status, if it answered at all.
+fn ask(url: &str, key: &SecretKey) -> Result<Option<Value>, Option<u16>> {
     let agent = ureq::Agent::config_builder().timeout_global(Some(ASK_CAP)).http_status_as_error(false).build().new_agent();
-    let mut resp = agent.get(url).header("Authorization", &format!("Bearer {}", key.expose())).call().map_err(drop)?;
+    let mut resp = agent.get(url).header("Authorization", &format!("Bearer {}", key.expose())).call().map_err(|_| None)?;
     match resp.status().as_u16() {
-        200..=299 => resp.body_mut().read_to_string().ok().and_then(|t| serde_json::from_str(&t).ok()).map(Some).ok_or(()),
+        200..=299 => resp.body_mut().read_to_string().ok().and_then(|t| serde_json::from_str(&t).ok()).map(Some).ok_or(None),
         401 | 403 => Ok(None),
-        _ => Err(()),
+        status => Err(Some(status)),
     }
 }
 

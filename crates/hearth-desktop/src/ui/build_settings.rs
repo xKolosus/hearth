@@ -8,6 +8,7 @@ pub(super) struct SettingsPart {
     pub set_config_error_text: Id,
     pub btn_set_probe: Id,
     pub btn_set_projects: Id,
+    pub btn_set_setup: Id,
     pub btn_set_reset: Id,
     pub btn_set_save: Id,
     pub set_g_status_badge: Id,
@@ -96,6 +97,11 @@ pub(super) fn build_settings_view(
         set_hdr_titles,
         Label::new("Config: ~/.hearth/config.json", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
+    );
+    let btn_set_setup = ui.button(
+        set_hdr,
+        btn("Sign In and Keys\u{2026}", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        Style::new().h(Len::Px(28.0)).pad(11.0, 0.0, 11.0, 0.0).radius(RADII.control).fill(p.surface_alt).border(1.0, p.line),
     );
     let btn_set_probe = ui.button(
         set_hdr,
@@ -628,6 +634,7 @@ pub(super) fn build_settings_view(
         set_config_error_text,
         btn_set_probe,
         btn_set_projects,
+        btn_set_setup,
         btn_set_reset,
         btn_set_save,
         set_g_status_badge,

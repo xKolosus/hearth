@@ -343,7 +343,7 @@ impl RelayUiState {
         let sides = if a.is_person() { [b, a] } else { [a, b] };
         for (i, side) in sides.into_iter().enumerate() {
             if i == 1 {
-                ui.text(head, Label::new("and", f.sans, TEXT_UI, p.muted), Style::new());
+                ui.column(head, Style::new().w(Len::Px(1.0)).h(Len::Px(16.0)).fill(p.hairline_strong));
             }
             // "You" needs no half of the header; two sessions share it.
             let w = if side.is_person() { Len::Px(64.0) } else { Len::Fill(1.0) };

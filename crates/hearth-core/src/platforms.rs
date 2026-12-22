@@ -240,19 +240,22 @@ pub(crate) fn key_to_send(provider: Provider, keys_dir: Option<&Path>) -> Result
     key_store::load_provider_key(provider, keys_dir).map(Some)
 }
 
-/// Writes a new platform's key into its own file. One that is there already is never replaced.
-pub fn save_key(platform: PlatformId, keys_dir: &Path, key: &str) -> Result<PathBuf, String> {
+/// Writes a provider's key into its own file. One that is there already is never replaced.
+pub fn save_key(provider: Provider, keys_dir: &Path, key: &str) -> Result<PathBuf, String> {
+    let (Some(env_file), Some(var)) = (key_store::default_env_filename(provider), key_store::expected_env_vars(provider).first()) else {
+        return Err(format!("{} does not use an API key", provider.label()));
+    };
     let key = key.trim();
     if key.is_empty() || key.contains(|c: char| c.is_whitespace() || c.is_control() || "\"'#".contains(c)) {
         return Err("that does not look like a key".to_string());
     }
     std::fs::create_dir_all(keys_dir).map_err(|e| format!("create {}: {e}", keys_dir.display()))?;
-    let path = keys_dir.join(platform.env_file());
+    let path = keys_dir.join(env_file);
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => format!("{} is already there, and was left as it is", path.display()),
         _ => format!("write {}: {e}", path.display()),
     })?;
-    writeln!(file, "{}={key}", platform.env_vars()[0]).map_err(|e| format!("write {}: {e}", path.display()))?;
+    writeln!(file, "{var}={key}").map_err(|e| format!("write {}: {e}", path.display()))?;
     Ok(path)
 }
 
@@ -336,13 +339,13 @@ mod tests {
         assert!(key_to_send(Provider::Added(far), Some(dir.path())).is_err());
         assert!(key_to_send(Provider::Added(here), Some(dir.path())).unwrap().is_none());
 
-        assert!(save_key(far, dir.path(), "two words").is_err());
-        let path = save_key(far, dir.path(), " sk-made-up ").unwrap();
+        assert!(save_key(Provider::Added(far), dir.path(), "two words").is_err());
+        let path = save_key(Provider::Added(far), dir.path(), " sk-made-up ").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "KEY_TEST_FAR_API_KEY=sk-made-up\n");
-        assert!(save_key(far, dir.path(), "sk-other").unwrap_err().contains("already there"));
+        assert!(save_key(Provider::Added(far), dir.path(), "sk-other").unwrap_err().contains("already there"));
         assert!(found(&cfg, far));
         assert_eq!(key_to_send(Provider::Added(far), Some(dir.path())).unwrap().unwrap().expose(), "sk-made-up");
-        save_key(here, dir.path(), "sk-local").unwrap();
+        save_key(Provider::Added(here), dir.path(), "sk-local").unwrap();
         assert_eq!(key_to_send(Provider::Added(here), Some(dir.path())).unwrap().unwrap().expose(), "sk-local");
     }
 }

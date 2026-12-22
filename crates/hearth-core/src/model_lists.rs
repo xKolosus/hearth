@@ -69,7 +69,7 @@ pub fn fetch_models(provider: Provider, config: &HearthConfig) -> Result<Vec<Mod
         Provider::Google => parse_agy_models(&ask_cli(&binary(&config.google.binary_path, "agy"))?),
         Provider::OpenCode => {
             let bin = crate::opencode::resolve_opencode_binary().ok_or("OpenCode's CLI was not found")?;
-            parse_opencode_models(&output_of(crate::opencode::command_for_script_or_bin(&bin))?)
+            parse_opencode_models(&output_of(crate::opencode::command_for_script_or_bin(&bin), "models")?)
         }
         api => ask_api(api, config)?,
     };
@@ -84,14 +84,19 @@ pub(crate) fn binary(set: &str, name: &str) -> String {
 }
 
 fn ask_cli(bin: &str) -> Result<String, String> {
-    output_of(Command::new(bin))
+    output_of(Command::new(bin), "models")
 }
 
-/// What `<cmd> models` prints.
-fn output_of(mut cmd: Command) -> Result<String, String> {
-    cmd.arg("models").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+/// Whether agy lists any model: signed out, it lists none.
+pub(crate) fn agy_lists_models(bin: &str) -> Result<bool, String> {
+    ask_cli(bin).map(|text| !parse_agy_models(&text).is_empty())
+}
+
+/// What `<cmd> <what>` prints, in the time a CLI gets to answer.
+pub(crate) fn output_of(mut cmd: Command, what: &str) -> Result<String, String> {
+    cmd.arg(what).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     hide_console_window(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("could not start the CLI for its models: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("could not start the CLI: {e}"))?;
     let meter = JobMeter::new().ok().filter(|m| m.assign(&child).is_ok());
     let out = child.stdout.take().ok_or("no output")?;
     let (tx, rx) = mpsc::channel();
@@ -101,7 +106,7 @@ fn output_of(mut cmd: Command) -> Result<String, String> {
     // Ends it, with whatever it started, when it takes too long.
     wait_capped(&mut child, meter.as_ref(), Some(ASK_CAP)).map_err(|e| e.to_string())?;
     drop(meter);
-    rx.recv_timeout(Duration::from_secs(2)).map_err(|_| "the CLI did not list its models in time".to_string())
+    rx.recv_timeout(Duration::from_secs(2)).map_err(|_| "the CLI did not answer in time".to_string())
 }
 
 /// Claude Code sends its model list with the answer to `initialize`, before any prompt.

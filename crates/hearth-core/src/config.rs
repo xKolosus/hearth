@@ -520,12 +520,17 @@ pub fn register_hearth_mcp_in_agy(cfg: &HearthConfig) -> Result<String, String> 
     Ok(format!("Registered hearth-mcp ({mcp_bin}) in Antigravity"))
 }
 
-/// Launch a terminal window to run `agy login` or `claude login` interactively.
+/// How each program is told to sign in. `claude login` would start a conversation that says "login".
+fn login_args(provider: Provider) -> &'static [&'static str] {
+    if provider == Provider::Google { &["login"] } else { &["auth", "login"] }
+}
+
+/// Opens a terminal window where `provider`'s own program asks the person to sign in.
 pub fn launch_provider_login(provider: Provider, cfg: &HearthConfig) -> Result<(), String> {
     let bin = match provider {
-        Provider::Google => cfg.google.binary_path.as_str(),
-        Provider::Anthropic => cfg.anthropic.binary_path.as_str(),
-        Provider::OpenCode => cfg.opencode.binary_path.as_str(),
+        Provider::Google | Provider::Anthropic | Provider::OpenCode => {
+            crate::sign_in::program(provider, cfg).ok_or_else(|| format!("{} was not found on this PC", provider.label()))?
+        }
         Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel | Provider::Added(_) => {
             return Err(format!(
                 "{} authenticates via API key (env file or environment variable), not interactive CLI login",
@@ -535,16 +540,19 @@ pub fn launch_provider_login(provider: Provider, cfg: &HearthConfig) -> Result<(
     };
     #[cfg(windows)]
     {
-        let wezterm = matches!(cfg.terminal, TerminalPreference::Auto | TerminalPreference::WezTerm)
+        // A script (`opencode.cmd`) needs a shell to run it.
+        let is_program = bin.to_ascii_lowercase().ends_with(".exe");
+        let wezterm = (is_program && matches!(cfg.terminal, TerminalPreference::Auto | TerminalPreference::WezTerm))
             .then(|| cfg.wezterm())
             .flatten();
+        let args = login_args(provider);
         let mut cmd = if let Some(wezterm) = wezterm {
             let mut c = Command::new(wezterm);
-            c.args(["start", "--", bin, "login"]);
+            c.args(["start", "--", &bin]).args(args);
             c
         } else {
             let mut c = Command::new("powershell.exe");
-            c.args(["-NoExit", "-Command", &format!("& '{bin}' login")]);
+            c.args(["-NoProfile", "-NoExit", "-Command", &format!("& '{}' {}", bin.replace('\'', "''"), args.join(" "))]);
             c
         };
         cmd.spawn()
