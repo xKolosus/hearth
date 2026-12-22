@@ -75,7 +75,8 @@ impl HearthApp {
                     changed = true;
                 }
                 WebEvent::Key(key, mods) => ctx.post_key_with(key, mods),
-                // Links stay closed for now.
+                // Links stay closed: until Hyperpane's fix (a2dc62b) is in and tested, a loading page can send one that
+                // nobody clicked.
                 WebEvent::Link(_) | WebEvent::Refused(_) => {
                     self.web.refused += 1;
                     changed = true;
