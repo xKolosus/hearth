@@ -764,6 +764,12 @@ impl RelayUiState {
         ui.damage_all();
     }
 
+    /// Draws the preview again from its state.
+    pub fn refresh_preview(&mut self, ui: &mut Ui, ids: &Ids) {
+        let f = fonts();
+        refresh_artifact_preview_modal(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &f);
+    }
+
     /// Closes the in-app Artifact Preview modal and restores the workspace body.
     pub fn close_artifact_preview(&mut self, ui: &mut Ui, ids: &Ids) {
         if !self.artifact_preview.open {

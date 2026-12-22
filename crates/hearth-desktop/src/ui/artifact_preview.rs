@@ -86,12 +86,19 @@ pub struct ArtifactPreviewState {
     pub line: Option<u32>,
     /// How many of `content_lines` are on screen.
     pub shown: usize,
+    /// An HTML file's source instead of the page.
+    pub show_source: bool,
+    /// Why the page cannot be shown (its source is, then).
+    pub web_failed: Option<String>,
+    /// How the page opened, for the header.
+    pub web_note: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewAction {
     Close,
     ShowMore,
+    ToggleSource,
     CopyContent,
     CopyPath,
     OpenExternal,
@@ -106,6 +113,11 @@ pub struct ArtifactPreviewIds {
     pub badge: Id,
     pub meta: Id,
     pub body_scroll: Id,
+    /// Holds the live page's place; `page` is the part the page covers.
+    pub page_box: Id,
+    pub page: Id,
+    pub page_wait: Id,
+    pub btn_source: Id,
     pub btn_copy: Id,
     pub btn_copy_path: Id,
     pub btn_open_ext: Id,
@@ -116,6 +128,11 @@ pub struct ArtifactPreviewIds {
 }
 
 impl ArtifactPreviewState {
+    /// Whether the live page is what the body shows.
+    pub fn shows_page(&self) -> bool {
+        self.open && self.is_html && self.error.is_none() && !self.show_source && self.web_failed.is_none()
+    }
+
     /// Safely opens and parses a local artifact for preview (up to 128 KB).
     /// Sensitive/excluded and UNC/remote paths are refused without reading their contents.
     pub fn open_path(&mut self, path: &Path) {
@@ -136,6 +153,9 @@ impl ArtifactPreviewState {
         self.size_bytes = 0;
         self.error = None;
         self.line = None;
+        self.show_source = false;
+        self.web_failed = None;
+        self.web_note.clear();
 
         if !is_safe_local_path(path) || is_excluded_artifact_path(path) {
             self.error = Some("Refused to preview sensitive, hidden, or remote path.".to_string());
@@ -474,6 +494,14 @@ pub fn build_artifact_preview_modal(
     );
     ui.set_name(body_scroll, "Artifact preview body");
 
+    let page_box = ui.column(card, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(1.0, 0.0, 1.0, 0.0).fill(p.bg));
+    let page = ui.column(
+        page_box,
+        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).main(Align::Center).cross(Align::Center),
+    );
+    ui.set_name(page, "Artifact page");
+    let page_wait = ui.text(page, Label::new("", f.sans, TEXT_UI, p.muted), Style::new());
+    ui.set_visible(page_box, false);
     ui.column(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
     // Footer action bar
@@ -486,6 +514,16 @@ pub fn build_artifact_preview_modal(
             .gap(8.0)
             .cross(Align::Center)
             .fill(p.bar),
+    );
+    let btn_source = ui.button(
+        footer,
+        ghost_btn("Show source", f.sans_med, TEXT_UI, p.body, p),
+        Style::new()
+            .h(Len::Px(28.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface)
+            .border(1.0, p.line),
     );
     let btn_copy = ui.button(
         footer,
@@ -556,6 +594,10 @@ pub fn build_artifact_preview_modal(
         badge,
         meta,
         body_scroll,
+        page_box,
+        page,
+        page_wait,
+        btn_source,
         btn_copy,
         btn_copy_path,
         btn_open_ext,
@@ -600,10 +642,18 @@ pub fn refresh_artifact_preview_modal(
     } else {
         fmt_bytes(state.size_bytes)
     };
+    let meta_text = if state.web_note.is_empty() { meta_text } else { format!("{} · {}", fmt_bytes(state.size_bytes), state.web_note) };
     ui.set_text(ids.meta, &meta_text);
+    let page = state.shows_page();
+    ui.set_visible(ids.page_box, page);
+    ui.set_visible(ids.body_scroll, !page);
+    ui.set_visible(ids.btn_source, state.is_html && state.error.is_none() && state.web_failed.is_none());
+    ui.set_text(ids.btn_source, if state.show_source { "Show page" } else { "Show source" });
+    // Nothing under a page that is on screen: a menu over it hides the page for a moment.
+    ui.set_text(ids.page_wait, if state.web_note.is_empty() { "Opening the page…" } else { "" });
 
     if state.is_html {
-        ui.set_text(ids.btn_open_ext, "Open Interactive HTML in Browser");
+        ui.set_text(ids.btn_open_ext, "Open in Browser");
         ui.set_color(ids.btn_open_ext, p.on_accent);
         ui.set_fill(ids.btn_open_ext, Some(p.accent));
         ui.set_border(ids.btn_open_ext, None);
@@ -617,6 +667,9 @@ pub fn refresh_artifact_preview_modal(
     ui.clear(ids.body_scroll);
     set_list_scroll(ui, ids.body_scroll, 0.0);
     let wrap_w = body_wrap_width(ui, ids);
+    if page {
+        return;
+    }
 
     if let Some(err) = &state.error {
         let para = Paragraph::new(err, f.sans_med, TEXT_UI, p.red).leading(leading(f.sans_med, LINE_UI));
@@ -636,7 +689,11 @@ pub fn refresh_artifact_preview_modal(
     }
 
     if state.is_html {
-        let msg = "Interactive HTML artifact — click \"Open Interactive HTML in Browser\" below to render layout, styles, and scripts safely.";
+        let msg = match &state.web_failed {
+            Some(why) => format!("The page could not be shown here: {why}. Its source is below; Open in Browser shows the page."),
+            None => "The page's source. Show page brings the live page back.".to_string(),
+        };
+        let msg = msg.as_str();
         let para = Paragraph::new(msg, f.sans_med, TEXT_UI, p.ember_bright).leading(leading(f.sans_med, LINE_UI));
         let ph = (para_height(&para, (wrap_w - 28.0).max(160.0)).ceil() + 4.0).max(20.0);
         let banner = ui.column(
@@ -893,6 +950,8 @@ pub fn handle_artifact_preview_click(
         Some(PreviewAction::Close)
     } else if clicked == ids.btn_more {
         Some(PreviewAction::ShowMore)
+    } else if clicked == ids.btn_source {
+        Some(PreviewAction::ToggleSource)
     } else if clicked == ids.btn_copy {
         Some(PreviewAction::CopyContent)
     } else if clicked == ids.btn_copy_path {
@@ -1051,7 +1110,19 @@ mod tests {
 
         refresh_artifact_preview_modal(&mut ui, &ids, &mut state, &p, &f);
         assert!(ui.nodes[ids.overlay].visible);
-        assert_eq!(ui.nodes[ids.btn_open_ext].text(), "Open Interactive HTML in Browser");
+        assert_eq!(ui.nodes[ids.btn_open_ext].text(), "Open in Browser");
+        // The live page first; its source on asking, or when the page cannot be shown.
+        assert_eq!(handle_artifact_preview_click(&ids, ids.btn_source), Some(PreviewAction::ToggleSource));
+        assert!(state.shows_page() && ui.nodes[ids.page_box].visible && !ui.nodes[ids.body_scroll].visible);
+        assert_eq!(ui.nodes[ids.btn_source].text(), "Show source");
+        state.web_failed = Some("no engine".into());
+        refresh_artifact_preview_modal(&mut ui, &ids, &mut state, &p, &f);
+        assert!(!state.shows_page() && !ui.nodes[ids.btn_source].visible && ui.nodes[ids.body_scroll].visible);
+        state.web_failed = None;
+        state.show_source = true;
+        refresh_artifact_preview_modal(&mut ui, &ids, &mut state, &p, &f);
+        assert!(!ui.nodes[ids.page_box].visible && ui.nodes[ids.body_scroll].visible);
+        assert_eq!(ui.nodes[ids.btn_source].text(), "Show page");
 
         let (_ms, pm) = render_offscreen(&mut ui, 1280, 820, 1.0);
         assert_eq!((pm.width(), pm.height()), (1280, 820));

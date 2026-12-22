@@ -132,6 +132,8 @@ pub(crate) struct HearthApp {
     pub(crate) window_title: String,
     /// The runs the window's mark counts (`hearth_core::desktop_window`); `None` before it is marked.
     pub(crate) marked_runs: Option<usize>,
+    /// The live page in the artifact preview.
+    pub(crate) web: crate::web_preview::WebPreview,
 }
 
 /// The model a known session runs, when known exactly: the raw id at the end of its transcript, else its
@@ -248,6 +250,7 @@ impl HearthApp {
             following_drag: false,
             window_title: String::new(),
             marked_runs: None,
+            web: Default::default(),
         }
     }
 

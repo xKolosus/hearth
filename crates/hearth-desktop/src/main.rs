@@ -36,6 +36,7 @@ mod stop_key;
 mod syntax;
 mod theme;
 mod ui;
+mod web_preview;
 mod zoom;
 
 use crate::command_dispatch::{confirm_prompt, Typed};
@@ -300,6 +301,10 @@ impl HearthApp {
             self.take_desktop_request(ui);
             return;
         }
+        if id == web_preview::TIMER_WEB {
+            self.web_events(ui, ctx);
+            return;
+        }
         if id != TIMER_TICK {
             return;
         }
@@ -483,6 +488,11 @@ impl HearthApp {
                             self.state.close_artifact_preview(ui, &self.ids);
                         }
                         crate::ui::PreviewAction::ShowMore => self.state.show_more_of_preview(ui, &self.ids),
+                        crate::ui::PreviewAction::ToggleSource => {
+                            self.state.artifact_preview.show_source ^= true;
+                            self.state.artifact_preview.web_note.clear();
+                            self.state.refresh_preview(ui, &self.ids);
+                        }
                         crate::ui::PreviewAction::CopyContent => {
                             let text = self.state.artifact_preview.plain_text();
                             match copy_to_clipboard(&text) {
@@ -956,6 +966,12 @@ impl App for HearthApp {
     fn event(&mut self, ui: &mut Ui, ev: UiEvent, ctx: &Ctx) {
         self.on_event(ui, ev, ctx);
         self.settle(ui);
+    }
+
+    /// The page in the artifact preview follows its place in the window.
+    fn placed(&mut self, ui: &Ui, ctx: &Ctx) {
+        let data = self.base_paths.hearth_state_dir.join("web");
+        self.web.placed(ui, &self.state, self.ids.artifact_preview.page, &data, ctx);
     }
 
     /// The window reset the text scale to the system's text size: put the zoom back on top of it.
