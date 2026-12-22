@@ -308,7 +308,7 @@ pub(super) fn build_knowledge_and_integrations_section(
             .gap(7.0)
             .cross(Align::Center),
     );
-    ui.text(hooks_hdr, Label::new("Agent inbox hooks", f.sans_semi, TEXT_UI, p.ink), Style::new().w(Len::Fill(1.0)));
+    ui.text(hooks_hdr, Label::new("Agent chat hooks", f.sans_semi, TEXT_UI, p.ink), Style::new().w(Len::Fill(1.0)));
     let set_hooks_status_badge = pill(ui, hooks_hdr, Tone::Idle, "Not set", &p);
     let set_hooks_detail_info = ui.text(
         hooks_box,
@@ -324,7 +324,7 @@ pub(super) fn build_knowledge_and_integrations_section(
     ui.paragraph(
         hooks_box,
         Paragraph::new(
-            "Auto-delivers Hearth mailbox digests into live turns with zero token cost when empty",
+            "Hands an agent its waiting messages during its turn. Costs no tokens when there are none",
             f.sans,
             TEXT_SECONDARY,
             p.muted,

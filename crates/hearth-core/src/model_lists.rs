@@ -79,7 +79,7 @@ pub fn fetch_models(provider: Provider, config: &HearthConfig) -> Result<Vec<Mod
     Ok(models)
 }
 
-fn binary(set: &str, name: &str) -> String {
+pub(crate) fn binary(set: &str, name: &str) -> String {
     crate::config::resolve_binary(set).or_else(|| crate::config::resolve_binary(name)).unwrap_or_else(|| name.to_string())
 }
 
@@ -104,9 +104,20 @@ fn output_of(mut cmd: Command) -> Result<String, String> {
     rx.recv_timeout(Duration::from_secs(2)).map_err(|_| "the CLI did not list its models in time".to_string())
 }
 
-/// Claude Code sends its model list with the answer to `initialize`, before any prompt. Hooks are off and nothing is
-/// saved: this is a question to the program, not a session.
+/// Claude Code sends its model list with the answer to `initialize`, before any prompt.
 fn ask_claude(bin: &str) -> Result<Vec<ModelOption>, String> {
+    let hello = json!({ "subtype": "initialize" });
+    ask_claude_program(bin, &[("hearth-models", hello)], claude_models_in)?.ok_or_else(|| "Claude Code did not list its models".to_string())
+}
+
+/// Sends Claude Code control requests, each with its id, and returns what `pick` finds in a line of its output;
+/// `None` when it found nothing in time. No prompt is sent, so no tokens are used; hooks are off and nothing is saved:
+/// these are questions to the program, not a session.
+pub(crate) fn ask_claude_program<T: Send + 'static>(
+    bin: &str,
+    requests: &[(&str, Value)],
+    pick: impl Fn(&str) -> Option<T> + Send + 'static,
+) -> Result<Option<T>, String> {
     let mut cmd = Command::new(bin);
     cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .args(["--no-session-persistence", "--strict-mcp-config", "--setting-sources", "user"])
@@ -116,14 +127,16 @@ fn ask_claude(bin: &str) -> Result<Vec<ModelOption>, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     hide_console_window(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("could not start Claude Code for its models: {e}"))?;
-    let hello = json!({ "type": "control_request", "request_id": "hearth-models", "request": { "subtype": "initialize" } });
+    let mut child = cmd.spawn().map_err(|e| format!("could not start Claude Code: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("no input")?;
-    let asked = writeln!(stdin, "{hello}").and_then(|()| stdin.flush());
+    let asked = requests
+        .iter()
+        .try_for_each(|(id, request)| writeln!(stdin, "{}", json!({ "type": "control_request", "request_id": id, "request": request })))
+        .and_then(|()| stdin.flush());
     let out = child.stdout.take().ok_or("no output")?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let answer = BufReader::new(out).lines().map_while(Result::ok).find_map(|l| claude_models_in(&l));
+        let answer = BufReader::new(out).lines().map_while(Result::ok).find_map(|l| pick(&l));
         let _ = tx.send(answer);
     });
     let answer = rx.recv_timeout(ASK_CAP);
@@ -131,7 +144,7 @@ fn ask_claude(bin: &str) -> Result<Vec<ModelOption>, String> {
     let _ = child.kill();
     let _ = child.wait();
     asked.map_err(|e| format!("could not ask Claude Code: {e}"))?;
-    answer.ok().flatten().ok_or_else(|| "Claude Code did not list its models".to_string())
+    Ok(answer.ok().flatten())
 }
 
 /// The models in one line of Claude Code's output, if it is the answer to `initialize`.

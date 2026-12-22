@@ -259,8 +259,8 @@ impl RelayUiState {
         }
         if self.anvil_status.is_some() {
             match self.unread_here() {
-                0 => fact_row(ui, body, "Mail for this session", "none waiting", p.muted, &p),
-                n => fact_row(ui, body, "Mail for this session", &format!("{n} unread"), p.ink, &p),
+                0 => fact_row(ui, body, "Agent chat", "nothing unread", p.muted, &p),
+                n => fact_row(ui, body, "Agent chat", &format!("{n} unread"), p.ink, &p),
             };
         }
 

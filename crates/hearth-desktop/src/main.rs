@@ -51,7 +51,7 @@ use crate::stop_key::ACTION_STOP_RUN;
 use crate::ui::{
     build_with_config, empty_snapshot, ProviderFilter, SidebarGrouping, ViewMode,
     ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_NEW_WORKTREE, ACTION_REFRESH, ACTION_TOGGLE_AUX,
-    ACTION_VIEW_CHARTS, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS,
+    ACTION_VIEW_CHARTS, ACTION_VIEW_CHAT, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS,
     ACTION_VIEW_GALLERY, ACTION_VIEW_SETTINGS,
 };
 use hearth_core::desktop_request::{self, DesktopRequest};
@@ -185,6 +185,10 @@ impl HearthApp {
         {
             self.handle_send_selected(ui);
             self.sync_thumb_timer(ctx);
+            return true;
+        }
+        if ui.focused == Some(self.ids.chat.field) && key == Key::Enter && !mods.shift && !mods.alt {
+            self.state.send_chat(ui, &mut self.ids);
             return true;
         }
         if mods.ctrl && mods.shift && !mods.alt && key == Key::Letter('B') {
@@ -442,6 +446,7 @@ impl HearthApp {
             UiEvent::Action(ACTION_VIEW_CHARTS) => {
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Charts);
             }
+            UiEvent::Action(ACTION_VIEW_CHAT) => self.state.switch_view(ui, &mut self.ids, ViewMode::Chat),
             UiEvent::Action(ACTION_VIEW_SETTINGS) => self.open_settings(ui),
             // The shortcuts that are keymap commands run as the palette and the typed keys run them.
             UiEvent::Action(ACTION_TOGGLE_AUX) => self.run_command(ui, keymap::Command::ToggleDossier),
@@ -459,6 +464,9 @@ impl HearthApp {
                 self.handle_send_selected(ui);
             }
             UiEvent::Clicked(id) => {
+                if self.state.handle_chat_click(ui, &mut self.ids, id) {
+                    return;
+                }
                 if let Some(action) =
                     crate::ui::handle_artifact_preview_click(&self.ids.artifact_preview, id)
                 {
@@ -530,6 +538,8 @@ impl HearthApp {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Claims);
                 } else if id == self.ids.nav_charts {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Charts);
+                } else if id == self.ids.nav_chat {
+                    self.state.switch_view(ui, &mut self.ids, ViewMode::Chat);
                 } else if id == self.ids.nav_settings
                     || id == self.ids.btn_aside_settings
                     || id == self.ids.aside_sub_strip
@@ -993,16 +1003,16 @@ fn main() {
             empty
         });
 
-    // Only trigger startup quota probe when cache is missing/empty or older than 10 minutes
-    // (since `hearth serve` already keeps `quota-cache.json` fresh every 10 minutes).
-    let google_quota_fresh = !initial.quota.is_empty()
-        && initial.quota.iter().any(|b| b.provider == Provider::Google)
-        && std::fs::metadata(paths.quota_cache_path())
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age < std::time::Duration::from_secs(10 * 60));
-    let startup_quota_pending = config.auto_refresh_quota_on_startup && !google_quota_fresh;
+    // Ask the providers at startup only when a reading is missing or older than 10 minutes: `hearth serve` asks them
+    // that often.
+    let fresh = |file: std::path::PathBuf| {
+        let age = std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        age.is_some_and(|age| age < std::time::Duration::from_secs(10 * 60))
+    };
+    let agy_fresh = !config.google.enabled
+        || (initial.quota.iter().any(|b| b.provider == Provider::Google) && fresh(paths.quota_cache_path()));
+    let claude_fresh = !config.anthropic.enabled || fresh(paths.hearth_state_dir.join(hearth_core::claude::STATUSLINE_READING_FILE));
+    let startup_quota_pending = config.auto_refresh_quota_on_startup && !(agy_fresh && claude_fresh);
 
     let initial_diag = quick_initial_diagnostics(&config, &paths);
     // The saved zoom, before anything is built; the window applies it with the system's text size.

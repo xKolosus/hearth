@@ -2,7 +2,7 @@
 //! replaces the old triage strip.
 
 use super::tests_fixtures::*;
-use super::titlebar::{build_plans_popover, plan_views, PlanView, PopAction, WindowRow, PLANS_POP_W};
+use super::titlebar::{build_plans_popover, plan_views, quiet_plans, PlanView, PopAction, WindowRow, PLANS_POP_W};
 use super::*;
 use crate::theme::{set_zoom, zoom};
 use crate::zoom::ZoomPass;
@@ -241,6 +241,45 @@ fn the_plans_chip_shows_the_three_tightest_and_opens_the_plans() {
     let overlay = ids.titlebar.open_overlay().unwrap();
     state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Closed(overlay));
     assert_eq!(ids.titlebar.open_kind(), None);
+}
+
+#[test]
+fn a_provider_without_a_number_says_why() {
+    let mut plans = six_plans();
+    plans.truncate(2);
+    plans.extend(quiet_plans(vec![(Provider::OpenRouter, "No limit, $3.20 this month".into()), (Provider::GoogleApi, "Google doesn't publish it".into())]));
+    let (ui, overlay, _) = lay_out_plans(1.0, 1020.0, 900.0, &plans);
+    let mut all = Vec::new();
+    descendants(&ui, overlay, &mut all);
+    let texts: Vec<&str> = all.iter().map(|&id| ui.nodes[id].text()).collect();
+    for expected in ["OpenRouter", "No limit, $3.20 this month", "AI Studio", "Google doesn't publish it", "No number"] {
+        assert!(texts.contains(&expected), "{expected}: {texts:?}");
+    }
+    let pop = ui.nodes[overlay].rect;
+    assert!(all.iter().all(|&id| inside(ui.nodes[id].rect, pop, false)));
+    reset_zoom();
+}
+
+#[test]
+fn the_usage_view_has_a_row_for_every_other_provider() {
+    let mut snap = super::tests_fixtures::multi_repo_snapshot();
+    snap.quota = six_provider_quota();
+    let (mut ui, ids, mut state) = build(snap);
+    state.refresh_charts_view(&mut ui, &ids);
+    let rows = |ui: &Ui| -> Vec<String> {
+        ui.nodes[ids.other_plans].children.iter().filter_map(|&c| ui.name(c)).map(str::to_string).collect()
+    };
+    assert!(ui.nodes[ids.other_plans].visible);
+    let shown = rows(&ui);
+    assert_eq!(shown.len(), 4, "{shown:?}");
+    assert!(shown.contains(&"Groq".to_string()) && !shown.contains(&"Claude".to_string()), "{shown:?}");
+    // The same readings build nothing anew; none at all hides the rows.
+    let before = ui.nodes[ids.other_plans].children.clone();
+    state.refresh_charts_view(&mut ui, &ids);
+    assert_eq!(ui.nodes[ids.other_plans].children, before);
+    state.snapshot.quota.clear();
+    state.refresh_charts_view(&mut ui, &ids);
+    assert!(!ui.nodes[ids.other_plans].visible);
 }
 
 #[test]

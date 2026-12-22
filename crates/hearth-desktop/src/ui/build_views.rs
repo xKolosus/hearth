@@ -39,6 +39,7 @@ pub(super) struct ViewsPart {
     pub chart_tokens_by_repo: Id,
     pub chart_sessions_by_provider: Id,
     pub quota_gauges_canvas: Id,
+    pub other_plans: Id,
     pub quota_freshness_label: Id,
 }
 
@@ -524,7 +525,7 @@ pub(super) fn build_secondary_views(
     );
     ui.set_name(chart_sessions_by_provider, "All providers activity and token breakdown");
 
-    // Bottom card: 2-Column Subscription Quota Gauges (Google Antigravity & Anthropic Claude)
+    // Bottom card: what is left with each provider, the two subscriptions in columns and the others in rows.
     let card_gauges = ui.column(
         view_charts,
         Style::new()
@@ -544,7 +545,7 @@ pub(super) fn build_secondary_views(
     );
     ui.text(
         gauges_hdr,
-        Label::new("Subscription Quotas  ·  Google Antigravity & Anthropic Claude", f.sans_semi, TEXT_UI, p.ink),
+        Label::new("What Is Left With Each Provider", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let quota_freshness_label = ui.text(
@@ -562,6 +563,9 @@ pub(super) fn build_secondary_views(
         Style::new().w(Len::Fill(1.0)).h(Len::Px(210.0)),
     );
     ui.set_name(quota_gauges_canvas, "Google Antigravity and Anthropic Claude quota gauges");
+    let other_plans = ui.column(card_gauges, Style::new().w(Len::Fill(1.0)));
+    ui.set_name(other_plans, "Other providers' quota");
+    ui.set_visible(other_plans, false);
 
     ViewsPart {
         view_fleet,
@@ -601,6 +605,7 @@ pub(super) fn build_secondary_views(
         chart_tokens_by_repo,
         chart_sessions_by_provider,
         quota_gauges_canvas,
+        other_plans,
         quota_freshness_label,
     }
 }

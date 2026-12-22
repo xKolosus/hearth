@@ -1,0 +1,395 @@
+//! What is left at the providers reached with an API key, from what each of them says itself:
+//! - OpenRouter: `GET /api/v1/key`, the key's own spending limit and the day's free requests.
+//! - OpenCode Go: `GET /inference/go/v1/usage`, the subscription's 5-hour, weekly and monthly share used.
+//! - Groq and Mistral: the rate limit headers of the last answer. Only daily and longer windows are kept: what was left
+//!   of a minute says nothing by the time anyone looks.
+//!
+//! Google AI Studio says nothing of the kind, so there is no reading for it, and none is made up.
+//! `refresh_all` asks these together with the two subscriptions, agy and Claude Code, through their own programs.
+//! Readings live in `provider-limits.json`, apart from agy's `quota-cache.json`, which its refresh replaces whole.
+
+use crate::config::HearthConfig;
+use crate::key_store::{load_provider_key, scan_key_statuses, SecretKey};
+use crate::model::{Provider, QuotaBucket};
+use crate::os::{lock_path_for, FileLock};
+use crate::paths::HearthPaths;
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+const OPENROUTER_KEY_URL: &str = "https://openrouter.ai/api/v1/key";
+const OPENCODE_GO_URL: &str = "https://opencode.ai/inference/go/v1/usage";
+const ASK_CAP: std::time::Duration = std::time::Duration::from_secs(15);
+/// A reading older than this is dropped: it no longer says what is left.
+const KEPT_HOURS: i64 = 24;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Reading {
+    at: DateTime<Utc>,
+    #[serde(default)]
+    buckets: Vec<QuotaBucket>,
+    /// What to say in place of a number.
+    #[serde(default)]
+    note: Option<String>,
+}
+
+type Readings = BTreeMap<String, Reading>;
+
+fn file(paths: &HearthPaths) -> PathBuf {
+    paths.hearth_state_dir.join("provider-limits.json")
+}
+
+fn load(paths: &HearthPaths) -> Readings {
+    std::fs::read_to_string(file(paths)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// The readings that still hold: not too old, and no window that has started over since.
+pub fn read(paths: &HearthPaths, now: DateTime<Utc>) -> Vec<QuotaBucket> {
+    load(paths)
+        .into_values()
+        .filter(|r| now - r.at < Duration::hours(KEPT_HOURS))
+        .flat_map(|r| r.buckets)
+        .filter(|b| b.reset_time.is_none_or(|t| t > now))
+        .collect()
+}
+
+/// The API-key providers in use that have no number, each with why. Whether a key is there is all it checks of it.
+pub fn silent(paths: &HearthPaths, cfg: &HearthConfig, now: DateTime<Utc>) -> Vec<(Provider, String)> {
+    let mut saved = load(paths);
+    let with_number: Vec<Provider> = read(paths, now).into_iter().map(|b| b.provider).collect();
+    scan_key_statuses(cfg.effective_keys_dir().as_deref())
+        .into_iter()
+        .filter(|k| cfg.provider(k.provider).enabled && !with_number.contains(&k.provider))
+        .map(|k| {
+            let note = saved.remove(k.provider.db_text()).filter(|r| now - r.at < Duration::hours(KEPT_HOURS)).and_then(|r| r.note);
+            let why = match k.provider {
+                _ if !k.found => "No key in Hearth".to_string(),
+                Provider::GoogleApi => "Google doesn't publish it".to_string(),
+                Provider::Groq | Provider::Mistral => note.unwrap_or_else(|| "Comes with its next answer".to_string()),
+                _ => note.unwrap_or_else(|| "Not read yet".to_string()),
+            };
+            (k.provider, why)
+        })
+        .collect()
+}
+
+/// Keeps what `provider` last said: its windows, or why there are none.
+fn keep(paths: &HearthPaths, provider: Provider, buckets: Vec<QuotaBucket>, note: Option<String>, now: DateTime<Utc>) -> Result<(), String> {
+    let path = file(paths);
+    let _lock = FileLock::exclusive(&lock_path_for(&path))?;
+    let mut all = load(paths);
+    all.insert(provider.db_text().to_string(), Reading { at: now, buckets, note });
+    crate::ledger::write_json_atomic(&path, &all)
+}
+
+/// What each subscription's own program answered; `None` when that provider is turned off.
+pub struct Refreshed {
+    pub agy: Option<Result<Vec<QuotaBucket>, String>>,
+    pub claude: Option<Result<(), String>>,
+}
+
+/// Asks every provider in use what is left, all at once, and keeps what they say. Takes up to a quarter of a minute:
+/// never on the UI thread.
+pub fn refresh_all(paths: &HearthPaths) -> Refreshed {
+    let cfg = HearthConfig::load(paths);
+    std::thread::scope(|s| {
+        let claude = cfg.anthropic.enabled.then(|| {
+            s.spawn(|| {
+                let bin = crate::model_lists::binary(&cfg.anthropic.binary_path, "claude");
+                crate::claude::refresh_claude_quota(&paths.hearth_state_dir, &bin)
+            })
+        });
+        s.spawn(|| refresh_keyed(paths, &cfg));
+        let agy = cfg.google.enabled.then(|| {
+            crate::agy::fetch_agy_usage().inspect(|buckets| drop(crate::ledger::Ledger::new(paths.clone()).write_cached_quota(buckets)))
+        });
+        let claude = claude.map(|h| h.join().unwrap_or_else(|_| Err("asking Claude Code failed".to_string())));
+        Refreshed { agy, claude }
+    })
+}
+
+/// Asks the API-key providers that answer for themselves. One that cannot be reached keeps its last reading.
+fn refresh_keyed(paths: &HearthPaths, cfg: &HearthConfig) {
+    let keys = cfg.effective_keys_dir();
+    for (provider, url, parse) in [
+        (Provider::OpenRouter, OPENROUTER_KEY_URL, openrouter as fn(&Value) -> Vec<QuotaBucket>),
+        (Provider::OpenCode, OPENCODE_GO_URL, opencode_go),
+    ] {
+        if !cfg.provider(provider).enabled {
+            continue;
+        }
+        let Ok(key) = load_provider_key(provider, keys.as_deref()) else { continue };
+        let (buckets, note) = match ask(url, &key) {
+            Ok(Some(v)) => (parse(&v), (provider == Provider::OpenRouter).then(|| openrouter_spend(&v))),
+            Ok(None) if provider == Provider::OpenCode => (Vec::new(), Some("No OpenCode Go plan on this key".to_string())),
+            Ok(None) => (Vec::new(), Some("The key was refused".to_string())),
+            Err(()) => continue,
+        };
+        let _ = keep(paths, provider, buckets, note, Utc::now());
+    }
+}
+
+/// The answer; `None` when the provider says this key has nothing to tell (HTTP 401 or 403).
+fn ask(url: &str, key: &SecretKey) -> Result<Option<Value>, ()> {
+    let agent = ureq::Agent::config_builder().timeout_global(Some(ASK_CAP)).http_status_as_error(false).build().new_agent();
+    let mut resp = agent.get(url).header("Authorization", &format!("Bearer {}", key.expose())).call().map_err(drop)?;
+    match resp.status().as_u16() {
+        200..=299 => resp.body_mut().read_to_string().ok().and_then(|t| serde_json::from_str(&t).ok()).map(Some).ok_or(()),
+        401 | 403 => Ok(None),
+        _ => Err(()),
+    }
+}
+
+fn bucket(provider: Provider, id: &str, name: &str, window: &str, left: f64) -> QuotaBucket {
+    QuotaBucket {
+        provider,
+        group: String::new(),
+        id: format!("{}-{id}", provider.db_text()),
+        name: name.to_string(),
+        window: window.to_string(),
+        remaining_fraction: left.clamp(0.0, 1.0),
+        reset_time: None,
+        description: None,
+    }
+}
+
+/// The key's spending limit, when it has one, and the free models' requests of the day.
+fn openrouter(v: &Value) -> Vec<QuotaBucket> {
+    let mut out = Vec::new();
+    let Some(data) = v.get("data") else { return out };
+    let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64);
+    if let (Some(limit), Some(left)) = (num(data, "limit"), num(data, "limit_remaining")) {
+        if limit > 0.0 {
+            let window = match data.get("limit_reset").and_then(Value::as_str) {
+                Some("daily") => "day",
+                Some("weekly") => "weekly",
+                Some("monthly") => "month",
+                _ => "credit",
+            };
+            let mut b = bucket(Provider::OpenRouter, "key", "Key limit", window, left / limit);
+            b.description = Some(format!("${:.2} of ${limit:.2} left", left.max(0.0)));
+            out.push(b);
+        }
+    }
+    if let Some(free) = data.get("free_model_daily_requests") {
+        if let (Some(limit), Some(left)) = (num(free, "limit"), num(free, "remaining")) {
+            if limit > 0.0 {
+                let mut b = bucket(Provider::OpenRouter, "free", "Free models", "free/day", left / limit);
+                b.description = Some(format!("{left:.0} of {limit:.0} free requests left today"));
+                out.push(b);
+            }
+        }
+    }
+    out
+}
+
+/// What to say of a key without a limit.
+fn openrouter_spend(v: &Value) -> String {
+    match v.get("data").and_then(|d| d.get("usage_monthly")).and_then(Value::as_f64) {
+        Some(spent) => format!("No limit, ${spent:.2} this month"),
+        None => "No limit on this key".to_string(),
+    }
+}
+
+/// OpenCode Go's three windows; `percent` is the share used.
+fn opencode_go(v: &Value) -> Vec<QuotaBucket> {
+    let Some(usage) = v.get("usage") else { return Vec::new() };
+    [("rolling", "5h"), ("weekly", "weekly"), ("monthly", "month")]
+        .into_iter()
+        .filter_map(|(key, window)| {
+            let w = usage.get(key)?;
+            let used = w.get("percent").and_then(Value::as_f64)?;
+            let mut b = bucket(Provider::OpenCode, key, "OpenCode Go", window, 1.0 - used / 100.0);
+            let resets = w.get("resetsAt").and_then(Value::as_str).and_then(|t| DateTime::parse_from_rfc3339(t).ok());
+            b.reset_time = resets.map(|t| t.with_timezone(&Utc));
+            Some(b)
+        })
+        .collect()
+}
+
+/// Keeps what an answer's headers say is left of `model`'s day, week or month.
+pub fn note_headers<'a>(paths: &HearthPaths, provider: Provider, model: &str, headers: impl Iterator<Item = (&'a str, &'a str)>) {
+    let now = Utc::now();
+    let buckets = from_headers(provider, model, headers, now);
+    if !buckets.is_empty() {
+        let _ = keep(paths, provider, buckets, None, now);
+    } else if matches!(provider, Provider::Groq | Provider::Mistral) && read(paths, now).iter().all(|b| b.provider != provider) {
+        let _ = keep(paths, provider, buckets, Some("Its answers don't say".to_string()), now);
+    }
+}
+
+fn from_headers<'a>(
+    provider: Provider,
+    model: &str,
+    headers: impl Iterator<Item = (&'a str, &'a str)>,
+    now: DateTime<Utc>,
+) -> Vec<QuotaBucket> {
+    let all: BTreeMap<String, &str> = headers.map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
+    let mut out = Vec::new();
+    for (name, value) in all.iter().filter(|(k, _)| k.starts_with("x-ratelimit") && k.contains("-remaining-")) {
+        let what = name.rsplit("-remaining-").next().unwrap_or_default();
+        let window = match what {
+            // Groq's requests are the day's; its tokens are the minute's.
+            "requests" if provider == Provider::Groq => "day",
+            w if w.ends_with("day") => "day",
+            w if w.ends_with("week") => "weekly",
+            w if w.ends_with("month") => "month",
+            _ => continue,
+        };
+        let limit = all.get(&name.replace("-remaining-", "-limit-")).and_then(|v| v.trim().parse::<f64>().ok());
+        let (Some(limit), Ok(left)) = (limit.filter(|l| *l > 0.0), value.trim().parse::<f64>()) else { continue };
+        let mut b = bucket(provider, what, model, window, left / limit);
+        b.description = Some(format!("{left:.0} of {limit:.0} left for {model}"));
+        b.reset_time = all.get(&name.replace("-remaining-", "-reset-")).and_then(|v| span(v)).map(|d| now + d);
+        out.push(b);
+    }
+    out
+}
+
+/// A span as Groq writes it: "2m59.56s", "14h12m", "7.66s", "120ms".
+fn span(text: &str) -> Option<Duration> {
+    let (mut ms, mut number, mut rest) = (0.0f64, String::new(), text.trim());
+    if rest.is_empty() {
+        return None;
+    }
+    while let Some(c) = rest.chars().next() {
+        if c.is_ascii_digit() || c == '.' {
+            number.push(c);
+            rest = &rest[1..];
+            continue;
+        }
+        let (unit, len) = match c {
+            'm' if rest.starts_with("ms") => (1.0, 2),
+            'd' => (86_400_000.0, 1),
+            'h' => (3_600_000.0, 1),
+            'm' => (60_000.0, 1),
+            's' => (1_000.0, 1),
+            _ => return None,
+        };
+        ms += number.parse::<f64>().ok()? * unit;
+        number.clear();
+        rest = &rest[len..];
+    }
+    // A number without a unit is seconds, as in `retry-after`.
+    if !number.is_empty() {
+        ms += number.parse::<f64>().ok()? * 1_000.0;
+    }
+    Some(Duration::milliseconds(ms as i64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn paths(root: &std::path::Path) -> HearthPaths {
+        HearthPaths {
+            agy_brain_dir: root.join("agy"),
+            claude_projects_dir: root.join("claude"),
+            hearth_state_dir: root.join("hearth"),
+            code_roots: Vec::new(),
+        }
+    }
+
+    fn seen(b: &[QuotaBucket]) -> Vec<(String, i64)> {
+        b.iter().map(|b| (b.window.clone(), (b.remaining_fraction * 100.0).round() as i64)).collect()
+    }
+
+    #[test]
+    fn openrouter_says_the_keys_limit_and_the_free_requests() {
+        let free = json!({ "used": 12, "limit": 50, "remaining": 38 });
+        let v = json!({ "data": { "limit": 20.0, "limit_remaining": 5.0, "limit_reset": "monthly", "free_model_daily_requests": free } });
+        let b = openrouter(&v);
+        assert_eq!(seen(&b), [("month".into(), 25), ("free/day".into(), 76)]);
+        assert_eq!(b[0].description.as_deref(), Some("$5.00 of $20.00 left"));
+        // A key without a limit has no share left to show.
+        assert!(openrouter(&json!({ "data": { "limit": null, "limit_remaining": null, "usage": 3.2 } })).is_empty());
+        assert_eq!(seen(&openrouter(&json!({ "data": { "limit": 10, "limit_remaining": -2, "limit_reset": null } }))), [("credit".into(), 0)]);
+        assert!(openrouter(&json!({ "error": "no" })).is_empty());
+        assert_eq!(openrouter_spend(&json!({ "data": { "limit": null, "usage_monthly": 3.2 } })), "No limit, $3.20 this month");
+    }
+
+    #[test]
+    fn opencode_go_reports_used_and_hearth_shows_left() {
+        let v = json!({ "usage": {
+            "rolling": { "status": "ok", "percent": 30, "resetsAt": "2026-11-21T15:00:00.000Z" },
+            "weekly": { "status": "rate-limited", "percent": 100, "resetsAt": "2026-11-23T00:00:00.000Z" },
+        } });
+        let b = opencode_go(&v);
+        assert_eq!(seen(&b), [("5h".into(), 70), ("weekly".into(), 0)]);
+        assert_eq!(b[0].reset_time.unwrap().to_rfc3339(), "2026-11-21T15:00:00+00:00");
+    }
+
+    #[test]
+    fn headers_keep_the_day_and_the_month_and_leave_the_minute() {
+        let now = Utc::now();
+        let groq = [
+            ("X-RateLimit-Limit-Requests", "14400"),
+            ("x-ratelimit-remaining-requests", "3600"),
+            ("x-ratelimit-reset-requests", "2m59.56s"),
+            ("x-ratelimit-limit-tokens", "18000"),
+            ("x-ratelimit-remaining-tokens", "17997"),
+        ];
+        let b = from_headers(Provider::Groq, "some-model", groq.into_iter(), now);
+        assert_eq!(seen(&b), [("day".into(), 25)]);
+        assert_eq!((b[0].reset_time.unwrap() - now).num_seconds(), 179);
+        let mistral = [
+            ("x-ratelimit-limit-req-minute", "60"),
+            ("x-ratelimit-remaining-req-minute", "59"),
+            ("x-ratelimit-limit-tokens-month", "1000"),
+            ("x-ratelimit-remaining-tokens-month", "400"),
+            ("x-ratelimit-remaining-tokens-day", "7"),
+        ];
+        assert_eq!(seen(&from_headers(Provider::Mistral, "m", mistral.into_iter(), now)), [("month".into(), 40)], "no limit, no share");
+        assert!(from_headers(Provider::GoogleApi, "g", [("content-type", "text/event-stream")].into_iter(), now).is_empty());
+    }
+
+    #[test]
+    fn spans_are_read_as_they_are_written() {
+        for (text, ms) in [("2m59.56s", 179_560), ("14h12m", 51_120_000), ("7.66s", 7_660), ("120ms", 120), ("30", 30_000)] {
+            assert_eq!(span(text).map(|d| d.num_milliseconds()), Some(ms), "{text}");
+        }
+        assert!(span("soon").is_none() && span("").is_none() && span("5é").is_none());
+    }
+
+    #[test]
+    fn readings_stay_beside_agys_and_go_when_they_no_longer_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        std::fs::create_dir_all(&p.hearth_state_dir).unwrap();
+        let ledger = crate::ledger::Ledger::new(p.clone());
+        ledger.write_cached_quota(&[bucket(Provider::Google, "g", "Gemini", "5h", 0.5)]).unwrap();
+        let now = Utc::now();
+        let mut short = bucket(Provider::Groq, "requests", "m", "day", 0.4);
+        short.reset_time = Some(now + Duration::hours(1));
+        keep(&p, Provider::Groq, vec![short], None, now).unwrap();
+        keep(&p, Provider::OpenRouter, vec![bucket(Provider::OpenRouter, "key", "Key limit", "month", 0.2)], None, now).unwrap();
+
+        let with = |b: Vec<QuotaBucket>| b.iter().map(|b| b.provider).collect::<Vec<_>>();
+        assert_eq!(with(ledger.read_cached_quota()), [Provider::Google, Provider::Groq, Provider::OpenRouter]);
+        // agy's refresh replaces its own file only.
+        ledger.write_cached_quota(&[]).unwrap();
+        assert_eq!(with(ledger.read_cached_quota()).len(), 2);
+        assert_eq!(with(read(&p, now + Duration::hours(2))), [Provider::OpenRouter], "Groq's day has started over");
+        assert!(read(&p, now + Duration::hours(25)).is_empty());
+        keep(&p, Provider::OpenRouter, Vec::new(), Some("No limit, $3.20 this month".into()), now).unwrap();
+        assert_eq!(with(read(&p, now)), [Provider::Groq]);
+
+        // Those without a number say why, but not one that is turned off, or that has a number.
+        let keys = dir.path().join("keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        for name in ["openrouter.env", "groq.env", "google.env", "mistral.env"] {
+            std::fs::write(keys.join(name), "").unwrap();
+        }
+        let mut cfg = HearthConfig { keys_dir: Some(keys.to_string_lossy().into_owned()), ..HearthConfig::default() };
+        cfg.mistral.enabled = false;
+        cfg.openrouter.enabled = true;
+        cfg.google_api.enabled = true;
+        let said = silent(&p, &cfg, now);
+        assert!(said.contains(&(Provider::OpenRouter, "No limit, $3.20 this month".into())), "{said:?}");
+        assert!(said.contains(&(Provider::GoogleApi, "Google doesn't publish it".into())), "{said:?}");
+        assert!(said.iter().all(|(p, _)| !matches!(p, Provider::Groq | Provider::Mistral)), "{said:?}");
+    }
+}

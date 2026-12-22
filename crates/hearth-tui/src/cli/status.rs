@@ -163,8 +163,21 @@ pub(super) fn cmd_usage_inner(
             .map_err(|e| e.to_string())?;
         }
     }
-    writeln!(out, "\n=== Claude Plan ===\n  {}", claude_plan_line(&engine.paths.raw, Utc::now()))
-        .map_err(|e| e.to_string())?;
+    let (paths, now) = (&engine.paths.raw, Utc::now());
+    writeln!(out, "\n=== Claude Plan ===\n  {}", claude_plan_line(paths, now)).map_err(|e| e.to_string())?;
+    let limits = hearth_core::provider_limits::read(paths, now);
+    let silent = hearth_core::provider_limits::silent(paths, &HearthConfig::load(paths), now);
+    if !limits.is_empty() || !silent.is_empty() {
+        writeln!(out, "\n=== Other Providers ===").map_err(|e| e.to_string())?;
+        for b in &limits {
+            let note = b.description.as_deref().unwrap_or_default();
+            writeln!(out, "  {:<24} {:<10} {:>5.1}%  {note}", b.provider.label(), b.window, b.remaining_fraction * 100.0)
+                .map_err(|e| e.to_string())?;
+        }
+        for (provider, why) in &silent {
+            writeln!(out, "  {:<24} {why}", provider.label()).map_err(|e| e.to_string())?;
+        }
+    }
     writeln!(
         out,
         "\n=== Token & Active Time Breakdown by Repo (0 tokens observed) ==="

@@ -1,10 +1,10 @@
-//! Serve keeps `quota-cache.json` fresh: before this, only the desktop's start-up or `hearth status --quota` asked
+//! Serve keeps every provider's quota reading fresh (`provider_limits::refresh_all`): before this, only the desktop's start-up or `hearth status --quota` asked
 //! `agy usage --json`, so the tray and status showed numbers hours old as if they were live. Every
 //! `EVERY` (doubling after each failure, up to `MAX_BACKOFF`) it asks again, never while an exclusive Anvil job
 //! runs (a benchmark must not share the machine with agy's language server start-up).
 
 use super::service::Service;
-use crate::{fetch_agy_usage, HearthPaths, Ledger};
+use crate::HearthPaths;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,7 +24,6 @@ pub fn next_wait(failures: u32) -> Duration {
 /// Starts the refresher thread. The first fetch waits one `BUSY_RETRY`, so serve's own start-up stays light.
 pub fn start(paths: HearthPaths, service: Arc<Mutex<Service>>) {
     std::thread::spawn(move || {
-        let ledger = Ledger::new(paths);
         let mut failures = 0u32;
         let mut wait = BUSY_RETRY;
         loop {
@@ -34,13 +33,10 @@ pub fn start(paths: HearthPaths, service: Arc<Mutex<Service>>) {
                 wait = BUSY_RETRY;
                 continue;
             }
-            match fetch_agy_usage() {
-                Ok(buckets) => {
-                    let _ = ledger.write_cached_quota(&buckets);
-                    failures = 0;
-                }
-                Err(_) => failures = failures.saturating_add(1),
-            }
+            let read = crate::provider_limits::refresh_all(&paths);
+            // One that answers keeps the pace: the other's trouble must not make its reading old.
+            let answered = read.agy.is_some_and(|r| r.is_ok()) || read.claude.is_some_and(|r| r.is_ok());
+            failures = if answered { 0 } else { failures.saturating_add(1) };
             wait = next_wait(failures);
         }
     });

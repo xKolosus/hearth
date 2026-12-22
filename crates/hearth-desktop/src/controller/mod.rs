@@ -23,9 +23,10 @@ use crate::run_picker::RunPicker;
 use crate::serve_follow::ServeEvent;
 use crate::ui::{ContextMenuState, Ids, RelayUiState, ViewMode};
 use hearth_core::keymap;
+use hearth_core::provider_limits::Refreshed;
 use hearth_core::{
-    build_snapshot, fetch_agy_usage, probe_diagnostics, probe_lore_status, register_hearth_mcp_in_agy,
-    HearthConfig, HearthDb, HearthPaths, Ledger, LoreStatus, Provider, QuotaBucket, RunChoice,
+    build_snapshot, probe_diagnostics, probe_lore_status, register_hearth_mcp_in_agy,
+    HearthConfig, HearthDb, HearthPaths, Ledger, LoreStatus, Provider, RunChoice,
     SystemDiagnostics, WorkspaceSnapshot,
 };
 use hyperpane::platform::Ctx;
@@ -68,8 +69,8 @@ pub(crate) struct HearthApp {
     pub(crate) snapshot_rx: Receiver<WorkspaceSnapshot>,
     pub(crate) snapshot_in_flight: bool,
 
-    pub(crate) quota_tx: Sender<Result<Vec<QuotaBucket>, String>>,
-    pub(crate) quota_rx: Receiver<Result<Vec<QuotaBucket>, String>>,
+    pub(crate) quota_tx: Sender<Refreshed>,
+    pub(crate) quota_rx: Receiver<Refreshed>,
     pub(crate) quota_in_flight: bool,
 
     pub(crate) diag_tx: Sender<SystemDiagnostics>,
@@ -158,8 +159,8 @@ impl HearthApp {
         serve_rx: Receiver<ServeEvent>,
         snapshot_tx: Sender<WorkspaceSnapshot>,
         snapshot_rx: Receiver<WorkspaceSnapshot>,
-        quota_tx: Sender<Result<Vec<QuotaBucket>, String>>,
-        quota_rx: Receiver<Result<Vec<QuotaBucket>, String>>,
+        quota_tx: Sender<Refreshed>,
+        quota_rx: Receiver<Refreshed>,
         startup_quota_pending: bool,
         diag_tx: Sender<SystemDiagnostics>,
         diag_rx: Receiver<SystemDiagnostics>,
@@ -168,6 +169,7 @@ impl HearthApp {
     ) -> Self {
         let chosen_zoom = crate::theme::clamp_zoom(config.ui_zoom);
         state.tasks_paths = Some(paths.clone());
+        state.chat.db = db.is_some().then(|| HearthDb::open(&paths).ok()).flatten();
         let (lore_tx, lore_rx) = mpsc::channel();
         let ledger = Ledger::new(paths.clone());
         let fallback_poll_ticks = config.poll_interval_secs.clamp(5, 60) as u32;
@@ -584,17 +586,12 @@ impl HearthApp {
             return;
         }
         self.quota_in_flight = true;
-        self.state.toast = Some("Fetching live Google (agy) quota…".into());
+        self.state.toast = Some("Asking every provider what is left…".into());
         self.state.refresh_banner(ui, &self.ids);
         let paths = self.paths.clone();
         let tx = self.quota_tx.clone();
         thread::spawn(move || {
-            let res = fetch_agy_usage();
-            if let Ok(buckets) = &res {
-                let ledger = Ledger::new(paths);
-                let _ = ledger.write_cached_quota(buckets);
-            }
-            let _ = tx.send(res);
+            let _ = tx.send(hearth_core::provider_limits::refresh_all(&paths));
         });
     }
 
@@ -794,33 +791,40 @@ impl HearthApp {
             self.refresh_first_projects(ui);
         }
 
-        while let Ok(res) = self.quota_rx.try_recv() {
+        while let Ok(Refreshed { agy, claude }) = self.quota_rx.try_recv() {
             self.quota_in_flight = false;
-            match res {
-                Ok(buckets) => {
-                    // agy answers for its own plan only: every other provider's reading stays.
-                    let quota = &mut self.state.snapshot.quota;
-                    quota.retain(|b| b.provider != Provider::Google);
-                    quota.splice(0..0, buckets);
-                    self.state.toast = None;
-                    self.state.refresh_kpis(ui, &self.ids);
-                    self.state.refresh_charts_view(ui, &self.ids);
-                    self.state.refresh_banner(ui, &self.ids);
-                    // An open plans popover shows the new readings.
-                    self.state.refresh_open_plans_popover(ui, &mut self.ids);
-                }
-                Err(e) => {
-                    // agy has no status command: a refused quota read is where a lost sign-in shows.
-                    let lower = e.to_lowercase();
-                    let signed_out = ["not signed in", "sign in", "not logged in", "login", "unauthenticated", "401"].iter().any(|w| lower.contains(w));
-                    self.state.toast = Some(if signed_out {
-                        format!("agy is not signed in: Settings \u{2192} Antigravity \u{2192} Sign In. ({e})")
-                    } else {
-                        format!("Quota fetch failed: {e}")
-                    });
-                    self.state.refresh_banner(ui, &self.ids);
-                }
+            self.state.toast = None;
+            let now = chrono::Utc::now();
+            let snap = &mut self.state.snapshot;
+            // Each provider's new reading takes the old one's place; one that gave none keeps what it had.
+            if let Some(Ok(buckets)) = &agy {
+                snap.quota.retain(|b| b.provider != Provider::Google);
+                snap.quota.splice(0..0, buckets.iter().cloned());
             }
+            if let Some(Ok(())) = &claude {
+                let buckets = hearth_core::compute_claude_usage_buckets(&snap.all_sessions, now, &self.paths.hearth_state_dir);
+                snap.quota.retain(|b| b.provider != Provider::Anthropic);
+                snap.quota.extend(buckets);
+            }
+            snap.quota.retain(|b| matches!(b.provider, Provider::Google | Provider::Anthropic));
+            snap.quota.extend(hearth_core::provider_limits::read(&self.paths, now));
+            if let Some(Err(e)) = agy {
+                // agy has no status command: a refused quota read is where a lost sign-in shows.
+                let lower = e.to_lowercase();
+                let signed_out = ["not signed in", "sign in", "not logged in", "login", "unauthenticated", "401"].iter().any(|w| lower.contains(w));
+                self.state.toast = Some(if signed_out {
+                    format!("agy is not signed in: Settings \u{2192} Antigravity \u{2192} Sign In. ({e})")
+                } else {
+                    format!("Antigravity's quota could not be read: {e}")
+                });
+            } else if let Some(Err(e)) = claude {
+                self.state.toast = Some(format!("Claude's quota could not be read: {e}"));
+            }
+            self.state.refresh_kpis(ui, &self.ids);
+            self.state.refresh_charts_view(ui, &self.ids);
+            self.state.refresh_banner(ui, &self.ids);
+            // An open plans popover shows the new readings.
+            self.state.refresh_open_plans_popover(ui, &mut self.ids);
         }
 
         let mut latest_diag = None;
@@ -1135,7 +1139,7 @@ mod tests {
     #[test]
     fn refreshing_agys_quota_keeps_claudes_on_screen() {
         let tmp = TempStateDir::new("hearth-quota-refresh");
-        let bucket = |provider, id: &str, left| QuotaBucket {
+        let bucket = |provider, id: &str, left| hearth_core::QuotaBucket {
             provider,
             group: "Plan".into(),
             id: id.into(),
@@ -1148,10 +1152,19 @@ mod tests {
         let mut snap = crate::ui::tests_fixtures::sample_snapshot(tmp.paths.hearth_state_dir.join("x.png"));
         snap.quota = vec![bucket(Provider::Google, "agy", 0.9), bucket(Provider::Anthropic, "claude", 0.08)];
         let (mut ui, mut app) = test_app(&tmp, snap, 1400.0, 900.0);
-        app.quota_tx.send(Ok(vec![bucket(Provider::Google, "agy", 0.5)])).unwrap();
+        app.quota_tx.send(Refreshed { agy: Some(Ok(vec![bucket(Provider::Google, "agy", 0.5)])), claude: Some(Err("no answer".into())) }).unwrap();
         app.drain_background(&mut ui);
         let shown: Vec<_> = app.state.snapshot.quota.iter().map(|b| (b.id.as_str(), b.remaining_fraction)).collect();
         assert_eq!(shown, [("agy", 0.5), ("claude", 0.08)]);
+        assert_eq!(app.state.toast.as_deref(), Some("Claude's quota could not be read: no answer"));
+
+        // Claude's new reading replaces the old one, whether or not agy answered.
+        let usage = br#"{"five_hour":{"used_percentage":36.0},"seven_day":{"used_percentage":16.0}}"#;
+        hearth_core::claude::write_claude_quota_snapshot(&tmp.paths.hearth_state_dir, usage, chrono::Utc::now()).unwrap();
+        app.quota_tx.send(Refreshed { agy: Some(Err("busy".into())), claude: Some(Ok(())) }).unwrap();
+        app.drain_background(&mut ui);
+        let shown: Vec<_> = app.state.snapshot.quota.iter().map(|b| (b.id.as_str(), (b.remaining_fraction * 100.0).round())).collect();
+        assert_eq!(shown, [("agy", 50.0), ("claude-5h", 64.0), ("claude-weekly", 84.0)]);
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub enum NavIcon {
     Gallery,
     Claims,
     Usage,
+    Chat,
     #[cfg_attr(not(test), allow(dead_code))]
     ToggleDrawer,
     Settings,
@@ -23,12 +24,13 @@ pub enum NavIcon {
 
 impl NavIcon {
     #[cfg(test)]
-    pub const ALL: [NavIcon; 7] = [
+    pub const ALL: [NavIcon; 8] = [
         NavIcon::Workspace,
         NavIcon::Board,
         NavIcon::Gallery,
         NavIcon::Claims,
         NavIcon::Usage,
+        NavIcon::Chat,
         NavIcon::ToggleDrawer,
         NavIcon::Settings,
     ];
@@ -43,6 +45,7 @@ pub fn icon_for_view(view: ViewMode) -> NavIcon {
         ViewMode::Gallery => NavIcon::Gallery,
         ViewMode::Claims => NavIcon::Claims,
         ViewMode::Charts => NavIcon::Usage,
+        ViewMode::Chat => NavIcon::Chat,
         ViewMode::Settings => NavIcon::Settings,
     }
 }
@@ -177,6 +180,26 @@ pub fn draw_nav_icon(c: &mut dyn Canvas, r: Rect, icon: NavIcon, ink: Color) {
             c.fill_round_rect(Rect::new(px(0.40), py(0.32), s * 0.20, s * 0.58), rad, ink);
             c.fill_round_rect(Rect::new(px(0.72), py(0.10), s * 0.20, s * 0.80), rad, ink);
         }
+        NavIcon::Chat => {
+            // Two speech bubbles, the front one over the other's corner, its tail at the right.
+            c.stroke_round_rect(Rect::new(px(0.30), py(0.36), s * 0.70, s * 0.48), s * 0.13, ink, sw);
+            let mut tail = Path::new();
+            tail.move_to(px(0.66), py(0.84));
+            tail.line_to(px(0.85), py(1.0));
+            tail.line_to(px(0.85), py(0.84));
+            c.stroke_path(&tail, ink, sw);
+            let k = 0.12 * (1.0 - CIRCLE_KAPPA);
+            let mut back = Path::new();
+            back.move_to(px(0.16), py(0.62));
+            back.line_to(px(0.12), py(0.62));
+            back.cubic_to(px(k), py(0.62), px(0.0), py(0.62 - k), px(0.0), py(0.50));
+            back.line_to(px(0.0), py(0.14));
+            back.cubic_to(px(0.0), py(0.02 + k), px(k), py(0.02), px(0.12), py(0.02));
+            back.line_to(px(0.60), py(0.02));
+            back.cubic_to(px(0.72 - k), py(0.02), px(0.72), py(0.02 + k), px(0.72), py(0.14));
+            back.line_to(px(0.72), py(0.22));
+            c.stroke_path(&back, ink, sw);
+        }
         NavIcon::ToggleDrawer => {
             // Sidebar rectangle with vertical left pane divider.
             let frame = Rect::new(px(0.0), py(0.06), s, s * 0.88);
@@ -215,7 +238,7 @@ mod tests {
     use std::rc::Rc;
 
     #[test]
-    fn all_seven_nav_icons_render_distinct_non_background_pixels_at_1x_and_2x() {
+    fn every_nav_icon_renders_distinct_non_background_pixels_at_1x_and_2x() {
         let bg = Color::hex(0x050608);
         let ink = Color::hex(0xD8DCE4);
         let p = DARK;
@@ -264,6 +287,7 @@ mod tests {
             ViewMode::Gallery,
             ViewMode::Claims,
             ViewMode::Charts,
+            ViewMode::Chat,
             ViewMode::Settings,
         ];
         let mut mapped = Vec::with_capacity(views.len());

@@ -143,6 +143,10 @@ fn scroll_bars_never_cover_a_row() {
     let mut snap = crowd(300, 5);
     let claim = sample_snapshot(PathBuf::from("x.png")).claims[0].clone();
     snap.claims = (0..50).map(|i| hearth_core::Claim { id: format!("clm-{i}"), ..claim.clone() }).collect();
+    let picture = sample_snapshot(std::env::temp_dir().join("hearth_scroll_rows.png")).gallery[0].clone();
+    snap.gallery = (0..60)
+        .map(|i| GalleryImage { path: std::env::temp_dir().join(format!("hearth_scroll_{i:03}.png")), ..picture.clone() })
+        .collect();
     let (mut ui, mut ids, mut state) = build(snap);
     ui.size = (1420.0, 860.0);
     for mode in [ViewMode::Focus, ViewMode::Gallery, ViewMode::Claims] {

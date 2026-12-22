@@ -139,12 +139,17 @@ It is a set of limits, not a sandbox: the system's temp folder stays open, for e
 | `hearth`, `hearth-mcp` | used daily | meant to build, not tested regularly |
 | `hearth-desktop`, `hearth-tray` | used daily | not yet |
 
-| | Sees sessions | Sends | Quota |
-|---|---|---|---|
-| Claude Code | yes | yes | from its status line, or reported by a session |
-| Antigravity (`agy`) | yes | yes | yes |
-| OpenCode | yes | yes | no |
-| OpenRouter, Mistral, Groq, Google AI Studio | those started in Hearth | yes, with your API key | no |
+| | Sees sessions | Sends | Agent chat | Quota |
+|---|---|---|---|---|
+| Claude Code | yes | yes | yes | yes |
+| Antigravity (`agy`) | yes | yes | yes | yes |
+| OpenCode | yes | yes | yes, with [its plugin](docs/setup.md#4-let-your-agents-hear-from-hearth-recommended) | with an OpenCode Go key |
+| OpenRouter | those started in Hearth | yes, with your API key | receives | the key's limit and the day's free requests |
+| Groq, Mistral | those started in Hearth | yes, with your API key | receives | the day's or month's limit, when an answer states it |
+| Google AI Studio | those started in Hearth | yes, with your API key | receives | Google doesn't publish it |
+
+Each number comes from the provider itself: Claude Code and `agy` are asked through their own programs, without a prompt,
+so it uses no tokens and Hearth never sees your sign-in.
 
 ## Privacy
 

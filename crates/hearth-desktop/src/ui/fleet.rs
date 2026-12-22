@@ -251,7 +251,12 @@ impl RelayUiState {
                     } else if s.last_message.is_empty() {
                         "(no messages yet)".to_string()
                     } else {
-                        format!("{}: {}", s.last_role, truncate_clean(&s.last_message, 120))
+                        let said = truncate_clean(&s.last_message, 120);
+                        match s.last_role.as_str() {
+                            "user" => format!("You: {said}"),
+                            // "Tool: Read" says it already.
+                            _ => said,
+                        }
                     };
                     ui.text(
                         content,

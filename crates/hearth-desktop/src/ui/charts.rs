@@ -9,9 +9,10 @@ fn provider_mode_tag(provider: Provider) -> &'static str {
     }
 }
 
-fn provider_display_short(provider: Provider) -> &'static str {
+/// A provider's name where there is little room.
+pub(super) fn provider_display_short(provider: Provider) -> &'static str {
     match provider {
-        Provider::Google => "Google AGY",
+        Provider::Google => "Antigravity",
         Provider::Anthropic => "Claude",
         Provider::OpenCode => "OpenCode",
         Provider::OpenRouter => "OpenRouter",
@@ -263,6 +264,44 @@ impl RelayUiState {
         ui.mark_dirty(ids.chart_tokens_by_repo);
         ui.mark_dirty(ids.chart_sessions_by_provider);
         ui.mark_dirty(ids.quota_gauges_canvas);
+
+        let mut others = titlebar::plan_views(&self.snapshot.quota, &self.config.routes, now);
+        others.retain(|pl| !matches!(pl.provider, Provider::Google | Provider::Anthropic));
+        others.extend(self.quiet_plans());
+        let mut d = self.chart_data.borrow_mut();
+        if d.other_plans != others {
+            build_other_plans(ui, ids.other_plans, &others, &self.palette);
+            d.other_plans = others;
+        }
+    }
+}
+
+/// One row for each provider besides the two subscriptions: its windows side by side, or why it has none.
+fn build_other_plans(ui: &mut Ui, list: Id, plans: &[titlebar::PlanView], p: &Palette) {
+    let f = fonts();
+    ui.clear(list);
+    ui.set_visible(list, !plans.is_empty());
+    ui.column(list, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+    ui.column(list, Style::new().w(Len::Fill(1.0)).h(Len::Px(6.0)));
+    for plan in plans {
+        let row = ui.row(list, Style::new().w(Len::Fill(1.0)).h(Len::Px(26.0)).gap(8.0).cross(Align::Center));
+        ui.set_name(row, &plan.name);
+        let prov = plan.provider;
+        ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| crate::logos::draw_provider_logo(c, r, prov)), Style::new().size(14.0, 14.0));
+        ui.text(row, Label::new(&plan.name, f.sans_semi, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Px(92.0)));
+        if plan.windows.is_empty() {
+            let why = plan.vendor.as_deref().unwrap_or_default();
+            ui.text(row, Label::new(why, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        }
+        for w in &plan.windows {
+            let cell = ui.row(row, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
+            ui.text(cell, Label::new(&w.label, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Px(58.0)));
+            let frac = if w.waits { 0.0 } else { w.fraction as f32 };
+            let (bar, track) = (crate::theme::quota_tone_color(w.fraction, w.estimate, p), crate::theme::quota_track_color(w.fraction, w.estimate, p));
+            ui.custom(cell, Rc::new(move |c: &mut dyn Canvas, r: Rect| crate::theme::draw_gauge(c, r, frac, bar, track)), Style::new().w(Len::Fill(1.0)).h(Len::Px(4.0)));
+            let left = if w.waits { "Waiting".to_string() } else { format!("{:.0}% left", w.fraction * 100.0) };
+            ui.text(cell, Label::new(&left, f.tab, TEXT_SECONDARY, p.body).align(Align::End), Style::new().w(Len::Px(60.0)));
+        }
     }
 }
 
@@ -650,7 +689,7 @@ pub(super) fn draw_quota_gauges(
     }
     let google: Vec<&QuotaBucket> = buckets.iter().filter(|b| b.provider == Provider::Google && !is_bucket_disabled(b)).collect();
     let claude: Vec<&QuotaBucket> = buckets.iter().filter(|b| b.provider == Provider::Anthropic && !is_bucket_disabled(b)).collect();
-    let g_hint = ("No cached Google quota yet —", "click Quota in the title bar to fetch live agy usage.");
+    let g_hint = ("No reading yet —", "Refresh quota in the titlebar's plans asks for it.");
     let c_hint = ("No Claude sessions yet —", "local 5h/7d estimate appears automatically");
 
     if r.w >= 680.0 * z {

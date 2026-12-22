@@ -16,7 +16,7 @@ pub use plan_report::{
     MAX_SOURCE_CHARS, PLAN_READING_FILE,
 };
 pub use quota::{
-    compute_claude_usage_buckets, extract_claude_rate_limits, write_claude_quota_snapshot,
+    compute_claude_usage_buckets, extract_claude_rate_limits, refresh_claude_quota, write_claude_quota_snapshot,
     STATUSLINE_READING_FILE,
 };
 

@@ -560,7 +560,7 @@ fn the_rule_applies_to_a_statusline_reading_too() {
     let out = pick(&cfg(), &healthy().with_plan(plan(3, 85.0, 60, 10.0, None)), "lead", None).unwrap();
     assert_eq!(out.pick.unwrap().route, "agy");
     assert!(out.skipped[0].reason.starts_with("claude-plan: uncertain: 5h 85% used at "));
-    assert!(out.reading.unwrap().starts_with("Claude plan (statusline, 3 min ago)"));
+    assert!(out.reading.unwrap().starts_with("Claude plan (from Claude Code, 3 min ago)"));
     // A stale statusline reading in skip mode is still skipped outright, as before.
     let mut c = cfg();
     c.claude_without_reading = ClaudeWithoutReading::Skip;
@@ -681,6 +681,6 @@ fn a_stale_statusline_picked_in_the_second_pass_keeps_the_pass_note() {
     f.providers.insert(Route::Agy, ProviderStatus::Disabled);
     let out = pick(&cfg(), &f, "lead", None).unwrap();
     assert_eq!(out.pick.unwrap().route, "claude-plan");
-    assert!(out.notes[0].contains("uncertain: reading 130 min old (statusline at "), "{:?}", out.notes);
+    assert!(out.notes[0].contains("uncertain: reading 130 min old (from Claude Code at "), "{:?}", out.notes);
     assert!(out.notes.iter().any(|n| n == CLAUDE_PASS_NOTE), "{:?}", out.notes);
 }

@@ -215,12 +215,12 @@ impl Ledger {
         FileLock::exclusive(&lock_path_for(&self.paths.build_lock_path()))
     }
 
+    /// Every reading kept: agy's, and what the API-key providers last said (`provider_limits`).
     pub fn read_cached_quota(&self) -> Vec<QuotaBucket> {
-        let path = self.paths.quota_cache_path();
-        let Ok(text) = fs::read_to_string(path) else {
-            return Vec::new();
-        };
-        serde_json::from_str(&text).unwrap_or_default()
+        let agy = fs::read_to_string(self.paths.quota_cache_path()).ok();
+        let mut all: Vec<QuotaBucket> = agy.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        all.extend(crate::provider_limits::read(&self.paths, Utc::now()));
+        all
     }
 
     pub fn write_cached_quota(&self, buckets: &[QuotaBucket]) -> Result<(), String> {
@@ -314,7 +314,7 @@ fn same_lock(a: &BuildLock, b: &BuildLock) -> bool {
     a.holder == b.holder && a.pid == b.pid && a.repo == b.repo && a.command == b.command && a.acquired_at == b.acquired_at
 }
 
-fn write_json_atomic<T: serde::Serialize + ?Sized>(path: &Path, val: &T) -> Result<(), String> {
+pub(crate) fn write_json_atomic<T: serde::Serialize + ?Sized>(path: &Path, val: &T) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let data = serde_json::to_string_pretty(val).map_err(|e| e.to_string())?;
     fs::write(&tmp, data).map_err(|e| format!("write {}: {e}", tmp.display()))?;

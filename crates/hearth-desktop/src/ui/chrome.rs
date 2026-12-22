@@ -34,6 +34,7 @@ impl RelayUiState {
         ui.set_visible(ids.view_claims, self.view == ViewMode::Claims);
         ui.set_visible(ids.view_gallery, self.view == ViewMode::Gallery);
         ui.set_visible(ids.view_charts, self.view == ViewMode::Charts);
+        ui.set_visible(ids.chat.view, self.view == ViewMode::Chat);
         ui.set_visible(ids.view_settings, self.view == ViewMode::Settings);
 
         self.refresh_sidebar_threads(ui, ids);
@@ -45,6 +46,7 @@ impl RelayUiState {
             ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
+            ViewMode::Chat => self.refresh_chat(ui, ids),
             ViewMode::Charts | ViewMode::Settings => {}
         }
     }
@@ -91,6 +93,7 @@ impl RelayUiState {
             ViewMode::Settings => "Settings".to_string(),
             ViewMode::Claims => "Claims".to_string(),
             ViewMode::Gallery => "Gallery".to_string(),
+            ViewMode::Chat => "Agent chat".to_string(),
         };
         format!("{what} - Hearth")
     }
@@ -126,6 +129,7 @@ impl RelayUiState {
             ViewMode::Settings => ("Settings".to_string(), p.body),
             ViewMode::Claims => ("Claims & Build Lock".to_string(), p.body),
             ViewMode::Gallery => ("Gallery".to_string(), p.body),
+            ViewMode::Chat => ("Agent chat".to_string(), p.body),
         };
         ui.set_text(ids.topbar_breadcrumb, &label);
         ui.set_color(ids.topbar_breadcrumb, color);
@@ -139,6 +143,7 @@ impl RelayUiState {
             (ids.nav_gallery, ids.nav_ind_gallery, ViewMode::Gallery),
             (ids.nav_claims, ids.nav_ind_claims, ViewMode::Claims),
             (ids.nav_charts, ids.nav_ind_charts, ViewMode::Charts),
+            (ids.nav_chat, ids.nav_ind_chat, ViewMode::Chat),
             (ids.nav_settings, ids.nav_ind_settings, ViewMode::Settings),
         ];
         for (btn_id, ind_id, mode) in items {

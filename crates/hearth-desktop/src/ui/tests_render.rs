@@ -97,6 +97,28 @@ fn open_session_in_focus_jumps_from_fleet_to_focus() {
     assert!(ui.nodes[ids.btn_handoff].text().contains("Hand off → Gemini"));
 }
 
+/// In the smallest window the title keeps room and the badges stay inside the header.
+#[test]
+fn a_narrow_header_keeps_its_title_and_badges_inside() {
+    let mut snap = multi_repo_snapshot();
+    for s in snap.all_sessions.iter_mut() {
+        s.branch = Some("worktree-bridge-cse_01EY8MSapmDNZRETk1r5qkWE".into());
+    }
+    let (mut ui, mut ids, mut state) = build(snap);
+    state.show_aux_pane = true;
+    state.select_session(&mut ui, &mut ids, "claude-parrots-0003".into());
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    ui.size = (1020.0, 640.0);
+    ui.layout();
+    state.sync_feed_width_if_resized(&mut ui, &mut ids);
+    ui.layout();
+    let right = ui.nodes[ids.insp_messages_list].rect.right();
+    for id in [ids.insp_repo_badge, ids.insp_status_badge] {
+        assert!(ui.nodes[id].rect.right() <= right, "{:?} past {right}", ui.nodes[id].rect);
+    }
+    assert!(ui.nodes[ids.insp_model].rect.w >= 150.0, "{:?}", ui.nodes[ids.insp_model].rect);
+}
+
 #[test]
 fn every_provider_to_choose_stays_inside_its_strip() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());

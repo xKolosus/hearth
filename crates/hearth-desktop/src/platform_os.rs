@@ -5,7 +5,7 @@
 use crate::format::is_safe_local_path;
 use crate::ui::{build_with_config, ViewMode};
 use hearth_core::{
-    build_snapshot, fetch_agy_usage, probe_diagnostics, HearthConfig, HearthDb, HearthPaths, Ledger,
+    build_snapshot, probe_diagnostics, HearthConfig, HearthDb, HearthPaths, Ledger,
     ProviderHealth, SystemDiagnostics,
 };
 use std::path::Path;
@@ -285,29 +285,39 @@ pub(crate) fn render_screenshots(
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let mut snap = build_snapshot(paths);
     if snap.quota.is_empty() {
-        if let Ok(q) = fetch_agy_usage() {
-            let _ = Ledger::new(paths.clone()).write_cached_quota(&q);
-            snap.quota = q;
-        }
+        hearth_core::provider_limits::refresh_all(paths);
+        snap.quota = Ledger::new(paths.clone()).read_cached_quota();
     }
     // Which sessions are open in an agent's own app: serve adds this to the live app's snapshots.
     let live = hearth_core::claude::live::scan_live(&paths.claude_sessions_dir());
     for s in snap.all_sessions.iter_mut() {
         s.live = live.iter().find(|l| hearth_core::claude::live::same_session(&l.session_id, &s.id)).map(|l| l.state());
     }
+    // The queue, the lock and the unread mail come from the running service, as in the live app.
+    let status = hearth_core::serve::Client::connect(paths).ok().and_then(|mut c| match c.call(hearth_core::serve::Request::Status) {
+        Ok(hearth_core::serve::Response::Status { status }) => Some(status),
+        _ => None,
+    });
+    if let Some(st) = &status {
+        crate::serve_follow::overlay_anvil_status(&mut snap, st);
+    }
     let diag = probe_diagnostics(config, paths);
     let (mut ui, mut ids, mut state) = build_with_config(snap, config.clone(), diag, true);
+    state.anvil_status = status;
+    state.refresh_kpis(&mut ui, &ids);
     state.show_aux_pane = true;
     state.team.delegations =
         HearthDb::open(paths).ok().and_then(|d| d.open_delegations().ok()).unwrap_or_default();
     let since = chrono::Utc::now() - chrono::Duration::days(7);
     state.set_sent_mail(HearthDb::open(paths).ok().and_then(|d| d.person_messages(since).ok()).unwrap_or_default());
+    state.chat.db = HearthDb::open(paths).ok();
     let views = [
         (ViewMode::Focus, "hearth-focus.png"),
         (ViewMode::Fleet, "hearth-fleet.png"),
         (ViewMode::Gallery, "hearth-gallery.png"),
         (ViewMode::Claims, "hearth-claims.png"),
         (ViewMode::Charts, "hearth-charts.png"),
+        (ViewMode::Chat, "hearth-chat.png"),
         (ViewMode::Settings, "hearth-settings.png"),
     ];
     for (mode, file_name) in views {
@@ -319,6 +329,10 @@ pub(crate) fn render_screenshots(
             show_run_picker(&mut ui, &ids, &mut state, config, paths);
             // The conversation is built before its width is known, and again once it is, as after a live first frame.
             ui.size = (1420.0, 860.0);
+            ui.layout();
+            state.sync_feed_width_if_resized(&mut ui, &mut ids);
+        }
+        if mode == ViewMode::Chat {
             ui.layout();
             state.sync_feed_width_if_resized(&mut ui, &mut ids);
         }
@@ -338,24 +352,34 @@ pub(crate) fn render_screenshots(
     ui.layout();
     state.sync_feed_width_if_resized(&mut ui, &mut ids);
     shot(&mut ui, (1020, 640), "hearth-small.png")?;
+    state.switch_view(&mut ui, &mut ids, ViewMode::Chat);
+    ui.layout();
+    state.sync_feed_width_if_resized(&mut ui, &mut ids);
+    shot(&mut ui, (1020, 640), "hearth-chat-small.png")?;
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
     ui.size = (1420.0, 860.0);
     ui.layout();
     state.sync_feed_width_if_resized(&mut ui, &mut ids);
-    for (kind, file_name) in [(crate::ui::TitlebarPopKind::Running, "hearth-running.png"), (crate::ui::TitlebarPopKind::Mail, "hearth-mail.png")] {
-        state.toggle_titlebar_popover(&mut ui, &mut ids, kind);
-        shot(&mut ui, (1420, 860), file_name)?;
-        state.close_titlebar_popover(&mut ui, &mut ids);
-    }
+    state.toggle_titlebar_popover(&mut ui, &mut ids, crate::ui::TitlebarPopKind::Running);
+    shot(&mut ui, (1420, 860), "hearth-running.png")?;
+    state.close_titlebar_popover(&mut ui, &mut ids);
+    state.toggle_titlebar_popover(&mut ui, &mut ids, crate::ui::TitlebarPopKind::Mail);
+    shot(&mut ui, (1420, 860), "hearth-mail.png")?;
+    state.close_titlebar_popover(&mut ui, &mut ids);
     let selected = state.selected_session_id.take();
     state.composing_new_session = true;
     state.provider_picker_open = true;
     state.refresh_provider_picker(&mut ui, &mut ids);
     state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    ui.clear(ids.run_picker_slot);
+    show_run_picker(&mut ui, &ids, &mut state, config, paths);
     shot(&mut ui, (1420, 860), "hearth-new.png")?;
     state.composing_new_session = false;
     state.provider_picker_open = false;
     state.refresh_provider_picker(&mut ui, &mut ids);
     state.selected_session_id = selected;
+    ui.clear(ids.run_picker_slot);
+    show_run_picker(&mut ui, &ids, &mut state, config, paths);
 
     // The titlebar's plans popover, open over Focus: at 100% (1420 × 860) and at 150% (the same window in 100%
     // units, 2130 × 1290 pixels), each laid out and placed as the live app does.

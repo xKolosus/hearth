@@ -126,7 +126,7 @@ pub fn live_menu(obs: &Observation, startup_enabled: bool) -> Vec<MenuEntry> {
     }
     out.push(MenuEntry::note(&obs.anvil.label()));
     if obs.unread_mail > 0 {
-        out.push(MenuEntry::note(&format!("{} unread mail", obs.unread_mail)));
+        out.push(MenuEntry::note(&format!("{} unread in agent chat", obs.unread_mail)));
     }
     out.push(MenuEntry::Separator);
     push_actions(&mut out, startup_enabled);
@@ -252,7 +252,7 @@ mod tests {
                 "---",
                 "CLAUDE quota: 5h 40% (2h) · Wk 70%",
                 "Anvil: idle",
-                "2 unread mail",
+                "2 unread in agent chat",
                 "---",
                 "Open Hearth",
                 "New Session...",

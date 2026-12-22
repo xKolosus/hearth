@@ -172,6 +172,7 @@ impl RelayUiState {
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
             ViewMode::Charts => self.refresh_charts_view(ui, ids),
+            ViewMode::Chat => self.refresh_chat(ui, ids),
             ViewMode::Settings => self.refresh_settings_diagnostics(ui, ids),
         }
     }
@@ -199,6 +200,7 @@ impl RelayUiState {
         ui.set_visible(ids.view_claims, view == ViewMode::Claims);
         ui.set_visible(ids.view_gallery, view == ViewMode::Gallery);
         ui.set_visible(ids.view_charts, view == ViewMode::Charts);
+        ui.set_visible(ids.chat.view, view == ViewMode::Chat);
         ui.set_visible(ids.view_settings, view == ViewMode::Settings);
 
         self.refresh_sidebar_threads(ui, ids);
@@ -211,6 +213,7 @@ impl RelayUiState {
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
             ViewMode::Charts => self.refresh_charts_view(ui, ids),
+            ViewMode::Chat => self.refresh_chat(ui, ids),
             ViewMode::Settings => self.refresh_settings_diagnostics(ui, ids),
         }
         ui.damage_all();
@@ -226,6 +229,9 @@ impl RelayUiState {
     /// (e.g. window resize or toggling the right Auxiliary Inspector). Zero work during scrolling. True when the
     /// feed changed.
     pub fn sync_feed_width_if_resized(&mut self, ui: &mut Ui, ids: &mut Ids) -> bool {
+        if self.view == ViewMode::Chat {
+            return self.sync_chat_width(ui, ids);
+        }
         if self.view != ViewMode::Focus || self.lightbox_open {
             return false;
         }
@@ -300,7 +306,7 @@ impl RelayUiState {
             ViewMode::Focus => {}
             ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
-            ViewMode::Claims | ViewMode::Charts | ViewMode::Settings => {}
+            ViewMode::Claims | ViewMode::Charts | ViewMode::Chat | ViewMode::Settings => {}
         }
         ui.damage_all();
     }
@@ -382,6 +388,7 @@ impl RelayUiState {
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
             ViewMode::Charts => self.refresh_charts_view(ui, ids),
+            ViewMode::Chat => self.refresh_chat(ui, ids),
             ViewMode::Settings => {}
         }
         ui.damage_all();

@@ -168,11 +168,11 @@ impl PlanReading {
             .collect()
     }
 
-    /// "reported by hub" or "statusline".
+    /// "reported by hub" or "from Claude Code" (its statusline, or its answer when asked).
     pub fn origin(&self) -> String {
         match &self.source {
             Some(who) => format!("reported by {who}"),
-            None => "statusline".to_string(),
+            None => "from Claude Code".to_string(),
         }
     }
 

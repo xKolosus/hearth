@@ -5,6 +5,7 @@ use crate::config::HearthConfig;
 use crate::history::HistoryMessage;
 use crate::key_store;
 use crate::ledger::Ledger;
+use crate::mailbox::DeliveryRoute;
 use crate::model::{
     clean_session_title, extract_png_paths, truncate_clean, LedgerRun, MessagePreview, Provider,
     SessionRecord, SessionStatus, TokenUsage,
@@ -430,6 +431,24 @@ pub fn parse_sse_line(line: &str) -> Option<SseDelta> {
     })
 }
 
+/// The most a prompt carries of other agents' messages; the rest waits for the next one.
+const MAX_MAIL_CHARS: usize = 16_000;
+
+/// What waits in `session`'s mailbox, each message whole and in its frame, with the ids of those it holds.
+fn waiting_messages(db: &crate::db::HearthDb, session: &str) -> Option<(String, Vec<i64>)> {
+    let unread = db.read_inbox(session, false, false, Utc::now()).ok()?;
+    let (mut text, mut ids) = (String::new(), Vec::new());
+    for m in &unread {
+        let framed = crate::mailbox::framed(m);
+        if !ids.is_empty() && text.chars().count() + framed.chars().count() > MAX_MAIL_CHARS {
+            break;
+        }
+        text.push_str(&framed);
+        ids.push(m.id);
+    }
+    (!ids.is_empty()).then_some((text, ids))
+}
+
 /// Executes a streaming chat-completions request against an OpenAI-compatible provider,
 /// persists the turn in Hearth-native JSONL, and appends a [`LedgerRun`].
 pub fn execute_openai_compat_run(
@@ -479,7 +498,15 @@ pub fn execute_openai_compat_run(
             }
         }
     }
-    messages.push(json!({ "role": "user", "content": req.prompt }));
+    // No hook reaches an API session: what other agents wrote it goes with the prompt, and counts as read once the
+    // provider has answered.
+    let mailbox = req.session_id.as_ref().and_then(|_| crate::db::HearthDb::open(paths).ok());
+    let mail = mailbox.as_ref().and_then(|db| waiting_messages(db, &session_id));
+    let prompt = match &mail {
+        Some((text, _)) => format!("{text}\n{}", req.prompt),
+        None => req.prompt.clone(),
+    };
+    messages.push(json!({ "role": "user", "content": prompt }));
 
     let mut body = json!({
         "model": model,
@@ -522,6 +549,11 @@ pub fn execute_openai_compat_run(
         );
         return Err(msg);
     }
+    if let (Some(db), Some((_, ids))) = (&mailbox, &mail) {
+        let _ = db.mark_delivered(&session_id, ids, Some(DeliveryRoute::PromptHook), true, Utc::now());
+    }
+    let limits = resp.headers().iter().filter_map(|(k, v)| Some((k.as_str(), v.to_str().ok()?)));
+    crate::provider_limits::note_headers(paths, req.provider, &model, limits);
 
     let reader = BufReader::new(resp.into_body().into_reader());
     let mut full_text = String::new();

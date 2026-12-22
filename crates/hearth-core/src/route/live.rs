@@ -265,17 +265,17 @@ impl LiveSources {
                 format!("reading {} ({} min ago) plus transcript hits", c.origin(), c.age_minutes)
             }
             (Some(c), _) if c.age_minutes <= self.max_age_minutes => {
-                format!("statusline reading ({} min ago) plus transcript hits", c.age_minutes)
+                format!("Claude Code's reading ({} min ago) plus transcript hits", c.age_minutes)
             }
             (Some(c), _) => format!(
-                "stale statusline reading ({} min old: still skips below the floor) plus transcript hits; otherwise claude_without_reading",
+                "stale reading from Claude Code ({} min old: still skips below the floor) plus transcript hits; otherwise claude_without_reading",
                 c.age_minutes
             ),
             (None, ClaudeWithoutReading::Pass) => {
-                "transcript hits only (no statusline reading; passes unless a hit is in force)".to_string()
+                "transcript hits only (no reading; passes unless a hit is in force)".to_string()
             }
             (None, ClaudeWithoutReading::Skip) => {
-                "transcript hits only (no statusline reading; skipped, claude_without_reading is skip)".to_string()
+                "transcript hits only (no reading; skipped, claude_without_reading is skip)".to_string()
             }
         };
         let reading = match &self.claude {
@@ -867,7 +867,7 @@ mod tests {
         assert!(why.starts_with("claude-plan: weekly limit hit, resets "), "{why}");
         let s = LiveSources::load_at(&f.paths, &f.config, now);
         let summary = s.claude_source_summary();
-        assert!(summary.contains("statusline reading (3 min ago)") && summary.contains("weekly limit hit"), "{summary}");
+        assert!(summary.contains("Claude Code's reading (3 min ago)") && summary.contains("weekly limit hit"), "{summary}");
     }
 
     #[test]

@@ -16,20 +16,8 @@ impl RelayUiState {
 
     pub fn sync_draft_provider_ui(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
-        let btn_prov = if !self.draft_provider.is_subscription() {
-            self.draft_provider
-        } else {
-            Provider::ALL
-                .iter()
-                .copied()
-                .find(|pr| !pr.is_subscription() && self.config.provider(*pr).enabled)
-                .unwrap_or(Provider::OpenCode)
-        };
         let arrow = if self.provider_picker_open { "▴" } else { "▾" };
-        ui.set_text(
-            ids.btn_new_api_provider,
-            &format!("+ {} {arrow}", btn_prov.short_tag()),
-        );
+        ui.set_text(ids.btn_new_api_provider, &format!("+ Other {arrow}"));
         ui.set_color(ids.btn_new_api_provider, p.body);
         if self.selected_session().is_none() {
             self.insp_provider_state.set(Some(self.draft_provider));
@@ -37,8 +25,8 @@ impl RelayUiState {
             ui.set_text(
                 ids.insp_target_label,
                 &format!(
-                    "Starting new session in {target_repo} ({})",
-                    self.draft_provider.short_tag()
+                    "Starting new session in {target_repo} with {}",
+                    provider_display_short(self.draft_provider)
                 ),
             );
             ui.mark_dirty(ids.insp_brand_icon);
@@ -98,7 +86,7 @@ impl RelayUiState {
             ui.text(
                 pill,
                 Label::new(
-                    prov.short_tag(),
+                    provider_display_short(prov),
                     if active { f.sans_semi } else { f.sans_med },
                     TEXT_SECONDARY,
                     if active { p.ink } else { p.body },

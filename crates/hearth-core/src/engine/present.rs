@@ -1,5 +1,4 @@
 use super::HearthEngine;
-use crate::agy::fetch_agy_usage;
 use crate::model::{
     format_duration, format_tokens, Provider, SessionRecord, SessionStatus, TokenUsage,
     WorkspaceSnapshot,
@@ -154,17 +153,9 @@ pub struct Snapshot {
 impl HearthEngine {
     pub fn snapshot(&self, include_quota: bool) -> Snapshot {
         let t0 = Instant::now();
-        let ledger = self.ledger();
         let mut quota_err = None;
         if include_quota {
-            match fetch_agy_usage() {
-                Ok(buckets) => {
-                    let _ = ledger.write_cached_quota(&buckets);
-                }
-                Err(e) => {
-                    quota_err = Some(e);
-                }
-            }
+            quota_err = crate::provider_limits::refresh_all(&self.paths.raw).agy.and_then(Result::err);
         }
         let ws = build_snapshot(&self.paths.raw);
         let scan_ms = t0.elapsed().as_secs_f64() * 1000.0;

@@ -695,6 +695,7 @@ fn utility_views_hide_sidebar_and_session_views_restore_it() {
         (ViewMode::Gallery, ids.nav_gallery, ids.nav_ind_gallery),
         (ViewMode::Claims, ids.nav_claims, ids.nav_ind_claims),
         (ViewMode::Charts, ids.nav_charts, ids.nav_ind_charts),
+        (ViewMode::Chat, ids.nav_chat, ids.nav_ind_chat),
         (ViewMode::Settings, ids.nav_settings, ids.nav_ind_settings),
     ];
     let accent = state.palette.accent;

@@ -497,7 +497,7 @@ fn build_team_row(
         MenuEntry::Item(MenuItem::new("team_copy_id", "Copy Session ID")),
         MenuEntry::Item(copy_output),
         MenuEntry::Separator,
-        MenuEntry::Item(MenuItem::new("team_send_mail", "Send Mail to Agent…")),
+        MenuEntry::Item(MenuItem::new("team_send_mail", "Message This Agent…")),
     ];
     if has_children {
         entries.push(MenuEntry::Item(MenuItem::new(

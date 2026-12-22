@@ -68,6 +68,12 @@ For Antigravity, in `~/.gemini/config/hooks.json`:
 }
 ```
 
+For OpenCode, copy `integrations/opencode/hearth-inbox.js` into `~/.config/opencode/plugins/`. It hands a session its
+messages after the next tool it uses.
+
+Sessions with OpenRouter, Mistral, Groq and Google AI Studio run inside Hearth and need nothing: their messages go with the
+next prompt you send them.
+
 Open sessions pick the change up when they are started again.
 
 ## 5. Give your agents Hearth's tools (optional)
@@ -75,6 +81,16 @@ Open sessions pick the change up when they are started again.
 ```powershell
 claude mcp add --scope user hearth -- hearth-mcp
 agy mcp add hearth hearth-mcp
+```
+
+For OpenCode, in `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "mcp": {
+    "hearth": { "type": "local", "command": ["hearth-mcp"], "enabled": true }
+  }
+}
 ```
 
 They can then show you the steps of their work, see each other, claim files, wait for a build slot and send mail.

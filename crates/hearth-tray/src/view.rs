@@ -51,7 +51,7 @@ impl TrayView {
     }
 }
 
-/// "Hearth: 3 live, 1 needs you, 2 unread mail", leaving out what is zero.
+/// "Hearth: 3 live, 1 needs you, 2 unread in agent chat", leaving out what is zero.
 pub fn tooltip(c: &Counts) -> String {
     let mut parts = Vec::new();
     if c.live > 0 {
@@ -61,7 +61,7 @@ pub fn tooltip(c: &Counts) -> String {
         parts.push(needs_you_phrase(c.needs_you));
     }
     if c.unread_mail > 0 {
-        parts.push(format!("{} unread mail", c.unread_mail));
+        parts.push(format!("{} unread in agent chat", c.unread_mail));
     }
     let text = if parts.is_empty() { "Hearth: all quiet".to_string() } else { format!("Hearth: {}", parts.join(", ")) };
     clip_utf16(&text, TOOLTIP_UNITS)
@@ -92,7 +92,7 @@ mod tests {
     #[test]
     fn the_tooltip_counts_live_waiting_and_mail() {
         let c = Counts { live: 3, needs_you: 1, unread_mail: 2 };
-        assert_eq!(tooltip(&c), "Hearth: 3 live, 1 needs you, 2 unread mail");
+        assert_eq!(tooltip(&c), "Hearth: 3 live, 1 needs you, 2 unread in agent chat");
         assert_eq!(tooltip(&Counts { needs_you: 2, ..Counts::default() }), "Hearth: 2 need you");
         assert_eq!(tooltip(&Counts::default()), "Hearth: all quiet");
     }

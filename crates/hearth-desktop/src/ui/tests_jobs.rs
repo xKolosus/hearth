@@ -154,7 +154,7 @@ fn the_lock_and_the_claims_are_said_plainly() {
     let (mut ui, mut ids, mut state) = start();
     let coordination = texts(&ui, ids.aux_coord_body);
     assert!(coordination.contains("Build lock | hearth-lead · 2m"), "{coordination}");
-    assert!(coordination.contains("Mail for this session | 3 unread"), "{coordination}");
+    assert!(coordination.contains("Agent chat | 3 unread"), "{coordination}");
     assert_eq!(ui.nodes[ids.aux_lock_badge].text(), "locked · hearth-lead");
 
     state.snapshot.claims.iter_mut().for_each(|c| c.created_at = Utc::now() - Duration::days(3));
@@ -178,8 +178,15 @@ fn the_mail_chip_lists_who_has_mail_and_opens_them() {
     assert!(said.contains("10 unread") && said.contains("(not in the list)"), "{said}");
     picture(&mut ui, "mail");
     let rows = ids.titlebar.open_actions();
-    assert_eq!(rows.iter().map(|r| r.1.clone()).collect::<Vec<_>>(), [PopAction::OpenSession("s1".into()), PopAction::OpenSession("s2".into())]);
+    assert_eq!(rows.iter().map(|r| r.1.clone()).collect::<Vec<_>>(), [PopAction::OpenChat(Some("s1".into())), PopAction::OpenChat(Some("s2".into())), PopAction::OpenChat(None)]);
     state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(rows[1].0));
-    assert_eq!(state.selected_session_id.as_deref(), Some("s2"));
-    assert_eq!(ids.titlebar.open_kind(), None);
+    assert_eq!((state.view, ids.titlebar.open_kind()), (ViewMode::Chat, None));
+
+    // All read: the icon stays, without a number, and still opens.
+    state.anvil_status.as_mut().unwrap().unread.clear();
+    state.refresh_kpis(&mut ui, &ids);
+    assert!(ui.nodes[chip].visible && !ui.nodes[ids.titlebar.mail_text].visible);
+    state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(chip));
+    let said = texts(&ui, ids.titlebar.open_overlay().unwrap());
+    assert!(said.contains("0 unread") && said.contains("Every message has been read."), "{said}");
 }

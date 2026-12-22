@@ -437,7 +437,7 @@ pub(super) fn build_focus(
     );
     let btn_new_api_provider = ui.button(
         composer_quick_row,
-        ghost_btn("+ OC ▾", f.sans_med, TEXT_SECONDARY, p.body, &p),
+        ghost_btn("+ Other ▾", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(5.0, 0.0, 5.0, 0.0)

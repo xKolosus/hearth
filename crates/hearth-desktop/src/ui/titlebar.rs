@@ -2,7 +2,8 @@
 //!
 //! - **Running** (`3 running`): what is working now; opens the running list, whose rows open a session.
 //! - **Anvil and lock** (`2 run · 3 queued | lore-land-7`): opens Claims.
-//! - **Mail** (`51`): unread agent mail; opens Claims, where Anvil lives.
+//! - **Agent chat** (`51`): what agents write each other, with how many are unread; opens who has some. Muted and without a number
+//!   when all is read: an icon that comes and goes can't be found.
 //! - **Plans**: one chip for every plan with a quota reading. Per plan: its mark, a 22 × 4 gauge and its tightest
 //!   window ("1%"), the three tightest plans first, then "+N". It opens the plans popover: one section per plan,
 //!   one 24 px row per window (label, gauge, "% left", reset), then Refresh quota and Usage.
@@ -82,12 +83,7 @@ pub(crate) fn draw_glyph(c: &mut dyn Canvas, r: Rect, glyph: Glyph, ink: Color) 
             c.stroke_path(&p, ink, sw);
         }
         Glyph::Mail => {
-            c.stroke_round_rect(Rect::new(x(2.5), y(4.0), 11.0 * k, 8.5 * k), 1.2 * k, ink, sw);
-            let mut p = Path::new();
-            p.move_to(x(3.0), y(4.8));
-            p.line_to(x(8.0), y(8.8));
-            p.line_to(x(13.0), y(4.8));
-            c.stroke_path(&p, ink, sw);
+            super::nav_icons::draw_nav_icon(c, Rect::new(x(0.0), y(0.0), 16.0 * k, 16.0 * k), super::nav_icons::NavIcon::Chat, ink);
         }
         Glyph::Inspector => {
             // A window with its right pane: the Inspector.
@@ -127,6 +123,8 @@ pub enum PopAction {
     OpenSession(String),
     RefreshQuota,
     OpenUsage,
+    /// The agent chat; with a session, its conversation.
+    OpenChat(Option<String>),
 }
 
 pub(crate) struct OpenPop {
@@ -148,6 +146,8 @@ pub struct TitlebarIds {
     pub lock_ink: Rc<Cell<Color>>,
     pub lock_glyph: Id,
     pub mail_chip: Id,
+    pub mail_glyph: Id,
+    pub mail_ink: Rc<Cell<Color>>,
     pub mail_text: Id,
     pub plans_chip: Id,
     pub(crate) slots: Vec<PlanSlot>,
@@ -220,8 +220,9 @@ pub(super) fn build_titlebar_chips(ui: &mut Ui, bar: Id, p: Palette) -> Titlebar
     let lock_glyph = glyph_node(ui, lock_row, Glyph::Lock, lock_ink.clone());
     let lock_text = ui.text(lock_row, Label::new("free", f.sans, TEXT_SECONDARY, p.muted), Style::new());
 
-    let (mail_chip, row) = chip(ui, chips, "Unread agent mail", &p);
-    glyph_node(ui, row, Glyph::Mail, Rc::new(Cell::new(p.body)));
+    let (mail_chip, row) = chip(ui, chips, "Agent chat", &p);
+    let mail_ink = Rc::new(Cell::new(p.muted));
+    let mail_glyph = glyph_node(ui, row, Glyph::Mail, mail_ink.clone());
     let mail_text = ui.text(row, Label::new("0", f.tab, TEXT_SECONDARY, p.body), Style::new());
 
     let (plans_chip, row) = chip(ui, chips, "Plans and quota", &p);
@@ -275,6 +276,8 @@ pub(super) fn build_titlebar_chips(ui: &mut Ui, bar: Id, p: Palette) -> Titlebar
         lock_ink,
         lock_glyph,
         mail_chip,
+        mail_glyph,
+        mail_ink,
         mail_text,
         plans_chip,
         slots,
@@ -324,7 +327,9 @@ pub(crate) struct PlanView {
 impl PlanView {
     /// The plan's state, right-aligned in its header: below its route's floor, read from the provider, or a guess.
     pub fn state(&self) -> (&'static str, Tone) {
-        if self.summary.below_floor(self.floor) {
+        if self.windows.is_empty() {
+            ("No number", Tone::Idle)
+        } else if self.summary.below_floor(self.floor) {
             ("Below floor", Tone::Red)
         } else if self.summary.is_estimate {
             ("Estimated", Tone::Idle)
@@ -395,6 +400,22 @@ pub(crate) fn plan_views(buckets: &[QuotaBucket], routes: &hearth_core::route::R
         key(a).total_cmp(&key(b))
     });
     plans
+}
+
+/// The providers in use that give no number, each with why in the place of who sells it.
+pub(crate) fn quiet_plans(silent: Vec<(Provider, String)>) -> Vec<PlanView> {
+    let none = ProviderQuotaSummary { label: "--".into(), is_blocked: false, is_estimate: false, remaining_fraction: None, window: None };
+    silent
+        .into_iter()
+        .map(|(provider, why)| PlanView {
+            provider,
+            name: provider_display_name(provider).to_string(),
+            vendor: Some(why),
+            summary: none.clone(),
+            floor: 0,
+            windows: Vec::new(),
+        })
+        .collect()
 }
 
 /// The chip's text colour for a plan: the tone of its tightest window, red below the route's floor.
@@ -501,7 +522,7 @@ pub(crate) fn build_plans_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, plans
     if plans.is_empty() {
         let note = ui.column(body, Style::new().w(Len::Fill(1.0)).h(Len::Px(HDR_H * 2.0)).pad(ROW_PAD_X, 6.0, ROW_PAD_X, 6.0).gap(2.0));
         ui.text(note, Label::new("No quota reading yet.", f.sans, TEXT_UI, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-        ui.text(note, Label::new("Refresh quota asks agy for its usage.", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        ui.text(note, Label::new("Refresh quota asks every provider.", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
     }
     // Inner width of a header row (100% units), for the name's share.
     let inner_w = PLANS_POP_W - 2.0 * POP_PAD - 2.0 - 2.0 * ROW_PAD_X - if scrolls { crate::theme::SCROLL_CLEARANCE } else { 0.0 };
@@ -550,7 +571,7 @@ pub(crate) fn build_plans_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, plans
     }
 
     pop_sep(ui, overlay, p);
-    let refresh = pop_action_row(ui, overlay, "Refresh quota", "agy usage", p);
+    let refresh = pop_action_row(ui, overlay, "Refresh quota", "every provider", p);
     let usage = pop_action_row(ui, overlay, "Usage and limits…", "Ctrl+5", p);
     (overlay, vec![(refresh, PopAction::RefreshQuota), (usage, PopAction::OpenUsage)])
 }
@@ -560,7 +581,7 @@ pub(crate) fn build_running_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, ses
     let f = fonts();
     let overlay = pop_overlay(ui, at, RUNNING_POP_W, "Running sessions");
     let failed = sessions.iter().filter(|s| !s.status.is_active()).count();
-    let mut count = (sessions.len() - failed).to_string();
+    let mut count = format!("{} working", sessions.len() - failed);
     if failed > 0 {
         count.push_str(&format!(" · {failed} failed"));
     }
@@ -599,9 +620,9 @@ pub(crate) fn build_running_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, ses
         ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(MARK, MARK));
         ui.text(row, Label::new(&title, f.sans, TEXT_UI, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
         let (ink, _) = Tone::of_status(&s.status).colors(p);
-        let st = ui.row(row, Style::new().w(Len::Fill(0.62)).gap(5.0).cross(Align::Center).main(Align::End));
+        let st = ui.row(row, Style::new().gap(5.0).cross(Align::Center));
         ui.column(st, Style::new().size(6.0, 6.0).radius(3.0).fill(ink));
-        ui.text(st, Label::new(&s.status.human_label(), f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        ui.text(st, Label::new(&s.status.human_label(), f.sans, TEXT_SECONDARY, p.muted), Style::new());
         actions.push((b, PopAction::OpenSession(s.id.clone())));
     }
     (overlay, actions)
@@ -614,17 +635,24 @@ pub(crate) struct UnreadMail {
     pub count: u32,
 }
 
-/// The mail popover: each session with unread mail from other agents. A click opens the session.
+/// The agent chat popover: each session with messages it has not read. A click opens that conversation.
 pub(crate) fn build_mail_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, mail: &[UnreadMail], p: &Palette) -> (Id, Vec<(Id, PopAction)>) {
     let f = fonts();
-    let overlay = pop_overlay(ui, at, RUNNING_POP_W, "Unread agent mail");
+    let overlay = pop_overlay(ui, at, RUNNING_POP_W, "Agent chat");
     let total: u32 = mail.iter().map(|m| m.count).sum();
-    pop_header(ui, overlay, "MAIL BETWEEN AGENTS", &format!("{total} unread"), p);
+    pop_header(ui, overlay, "AGENT CHAT", &format!("{total} unread"), p);
     pop_sep(ui, overlay, p);
-    let fixed = POP_PAD + POP_PAD_BOTTOM + 2.0 + HDR_H + SEP_H;
+    let fixed = POP_PAD + POP_PAD_BOTTOM + 2.0 + HDR_H + SEP_H * 2.0 + MENU_ROW_H;
     let (body, _) = pop_body(ui, overlay, mail.len().max(1) as f32 * (MENU_ROW_H + 1.0), max_h - fixed);
     ui.nodes[body].style.gap = 1.0;
-    ui.set_name(body, "Sessions with unread mail");
+    ui.set_name(body, "Sessions with unread messages");
+    if mail.is_empty() {
+        ui.text(
+            body,
+            Label::new("Every message has been read.", f.sans, TEXT_UI, p.muted).ellipsis(Ellipsis::End),
+            Style::new().w(Len::Fill(1.0)).h(Len::Px(MENU_ROW_H)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0),
+        );
+    }
     let mut actions = Vec::with_capacity(mail.len());
     for m in mail {
         let style = Style::new().w(Len::Fill(1.0)).h(Len::Px(MENU_ROW_H)).radius(RADII.badge).main(Align::Center);
@@ -643,7 +671,7 @@ pub(crate) fn build_mail_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, mail: 
                     style,
                 );
                 ui.set_name(b, &format!("{}, {} unread", m.title, m.count));
-                actions.push((b, PopAction::OpenSession(sid.clone())));
+                actions.push((b, PopAction::OpenChat(Some(sid.clone()))));
                 b
             }
             None => ui.column(body, style),
@@ -660,6 +688,9 @@ pub(crate) fn build_mail_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, mail: 
         ui.text(row, Label::new(&m.title, f.sans, TEXT_UI, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
         ui.text(row, Label::new(&m.count.to_string(), f.tab, TEXT_SECONDARY, p.body), Style::new());
     }
+    pop_sep(ui, overlay, p);
+    let all = pop_action_row(ui, overlay, "All conversations…", "Ctrl+7", p);
+    actions.push((all, PopAction::OpenChat(None)));
     (overlay, actions)
 }
 
@@ -764,8 +795,10 @@ impl RelayUiState {
 
         // Unread agent mail.
         let unread: u32 = self.anvil_status.as_ref().map(|s| s.unread.iter().map(|(_, n)| *n).sum()).unwrap_or(0);
-        ui.set_visible(t.mail_chip, unread > 0);
+        ui.set_visible(t.mail_text, unread > 0);
         ui.set_text(t.mail_text, &unread.to_string());
+        t.mail_ink.set(if unread > 0 { p.body } else { p.muted });
+        ui.mark_dirty(t.mail_glyph);
 
         // Plans: the three tightest, then "+N".
         let plans = plan_views(&self.snapshot.quota, &self.config.routes, now);
@@ -816,7 +849,8 @@ impl RelayUiState {
         let p = self.palette;
         let (overlay, actions) = match kind {
             TitlebarPopKind::Plans => {
-                let plans = plan_views(&self.snapshot.quota, &self.config.routes, Utc::now());
+                let mut plans = plan_views(&self.snapshot.quota, &self.config.routes, Utc::now());
+                plans.extend(self.quiet_plans());
                 build_plans_popover(ui, (left, top), max_h, &plans, &p)
             }
             TitlebarPopKind::Running => {
@@ -839,6 +873,12 @@ impl RelayUiState {
             ui.remove_overlay(open.overlay);
             self.sync_chip_fills(ui, ids);
         }
+    }
+
+    /// Every provider in use that has no number; none until the app knows its folders.
+    pub(super) fn quiet_plans(&self) -> Vec<PlanView> {
+        let silent = |paths| hearth_core::provider_limits::silent(paths, &self.config, Utc::now());
+        quiet_plans(self.tasks_paths.as_ref().map(silent).unwrap_or_default())
     }
 
     /// Rebuilds the plans popover with fresh readings, when it is open.
@@ -867,6 +907,10 @@ impl RelayUiState {
                     return match action {
                         PopAction::OpenSession(sid) => {
                             self.open_session_in_focus(ui, ids, sid);
+                            TitlebarOutcome::Consumed
+                        }
+                        PopAction::OpenChat(about) => {
+                            self.show_chat(ui, ids, about.as_deref());
                             TitlebarOutcome::Consumed
                         }
                         PopAction::OpenUsage => {

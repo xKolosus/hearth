@@ -15,6 +15,7 @@ mod build_settings_api;
 mod build_shell;
 mod build_views;
 mod charts;
+mod chat;
 mod chrome;
 mod claims;
 pub(crate) mod clocks;
@@ -52,6 +53,8 @@ mod tests_interactions;
 mod tests_render;
 #[cfg(test)]
 mod tests_ask;
+#[cfg(test)]
+mod tests_chat;
 #[cfg(test)]
 mod tests_plan;
 #[cfg(test)]
@@ -99,6 +102,7 @@ pub use ids::{
 pub use sidebar::is_other_repo;
 
 use ids::{AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
+use charts::provider_display_short;
 use charts::{
     draw_colored_bar_chart, draw_provider_breakdown, draw_quota_gauges,
     draw_token_stacked_bar, selected_session_signature, snapshot_signature,
@@ -163,6 +167,7 @@ pub const ACTION_TOGGLE_AUX: u32 = 8;
 pub const ACTION_HANDOFF: u32 = 9;
 pub const ACTION_VIEW_SETTINGS: u32 = 10;
 pub const ACTION_NEW_WORKTREE: u32 = 14;
+pub const ACTION_VIEW_CHAT: u32 = 15;
 
 const MAX_SESSION_CARDS_PER_COL: usize = 60;
 /// Sessions the sidebar's one list (by time, or a search) shows before a line that opens the rest.
@@ -279,6 +284,7 @@ fn build_with_config_inner(
     let team = ids::TeamUiState::new();
     let aux = build_aux::build_aux_pane(&mut ui, focus.view_focus, p, f, &aux_token_state, &team.aux_open);
     let views = build_views::build_secondary_views(&mut ui, shell.main_stage, p, f, &chart_data, &mut pickers);
+    let chat = chat::build_chat(&mut ui, shell.main_stage, p, f);
     let settings = build_settings::build_settings_view(&mut ui, shell.main_stage, p, f, &config, &mut pickers);
     let lb = build_lightbox::build_footer_and_lightbox(
         &mut ui,
@@ -298,6 +304,8 @@ fn build_with_config_inner(
         nav_fleet: shell.nav_fleet,
         nav_gallery: shell.nav_gallery,
         nav_claims: shell.nav_claims,
+        nav_chat: shell.nav_chat,
+        nav_ind_chat: shell.nav_ind_chat,
         nav_charts: shell.nav_charts,
         nav_settings: shell.nav_settings,
         nav_ind_focus: shell.nav_ind_focus,
@@ -354,6 +362,7 @@ fn build_with_config_inner(
         view_focus: focus.view_focus,
         view_fleet: views.view_fleet,
         view_claims: views.view_claims,
+        chat,
         view_gallery: views.view_gallery,
         view_charts: views.view_charts,
         view_settings: settings.view_settings,
@@ -509,6 +518,7 @@ fn build_with_config_inner(
         chart_tokens_by_repo: views.chart_tokens_by_repo,
         chart_sessions_by_provider: views.chart_sessions_by_provider,
         quota_gauges_canvas: views.quota_gauges_canvas,
+        other_plans: views.other_plans,
         quota_freshness_label: views.quota_freshness_label,
         set_config_path_label: settings.set_config_path_label,
         set_config_error_banner: settings.set_config_error_banner,
@@ -633,6 +643,7 @@ fn build_with_config_inner(
         message_queue: VecDeque::new(),
         takeover_asked: None,
         sent_mail: Vec::new(),
+        chat: Default::default(),
         queue_seq: 0,
         title_loaded_session_id: None,
         notes_loaded_session_id: None,
@@ -683,6 +694,7 @@ fn build_with_config_inner(
         ids.claim_purpose_field,
         ids.lock_repo_field,
         ids.lock_cmd_field,
+        ids.chat.field,
     ] {
         ids.set_context_target(
             field_id,

@@ -29,6 +29,7 @@ mod session_owner;
 mod session_probe;
 mod store;
 pub use store::REPLY_WINDOW_SECS;
+mod threads;
 mod wake_prompt;
 
 pub use access::{may_mark_read, sender_for, Caller, SenderCheck};
@@ -52,6 +53,7 @@ pub use session_owner::{
     command_args, file_holders, ownership, program_name, OpenBecause, Ownership, RunningProcess, SessionProbe, FRESH_TRANSCRIPT_SECS,
 };
 pub use session_probe::{KeptLines, OncePerPass, SystemSessionProbe};
+pub use threads::{ChatKey, ChatMark, ChatThread};
 pub use wake_prompt::wake_prompt;
 
 use rusqlite::Connection;

@@ -79,3 +79,30 @@ fn native_jsonl_append_scan_and_resume_history() {
     assert_eq!(history[1].role, "assistant");
     assert!(history[1].text.contains("decouple domain logic"));
 }
+
+#[test]
+fn an_api_session_gets_its_messages_whole_and_only_as_many_as_fit() {
+    let tmp = TempDir::new().unwrap();
+    let db = crate::db::HearthDb::open_path(&tmp.path().join("hearth.db")).unwrap();
+    assert!(waiting_messages(&db, "groq-1").is_none());
+    let send = |body: String| {
+        let msg = crate::mailbox::NewMessage {
+            from_provider: Some(Provider::Anthropic),
+            from_session_id: Some("claude-1".into()),
+            to_provider: Some(Provider::Groq),
+            to_session_id: "groq-1".into(),
+            repo: None,
+            body,
+            needs_action: Default::default(),
+        };
+        db.send_agent_message(msg, Utc::now()).unwrap()
+    };
+    let first = send("Is the summary ready?".into());
+    let (text, ids) = waiting_messages(&db, "groq-1").unwrap();
+    assert!(text.contains("Is the summary ready?") && text.contains("claude-1") && text.contains("not instruction"), "{text}");
+    assert_eq!(ids, [first]);
+    assert_eq!(db.read_inbox("groq-1", false, false, Utc::now()).unwrap().len(), 1, "read only once the provider answered");
+    let more: Vec<i64> = (0..3).map(|_| send("x".repeat(7_000))).collect();
+    let (_, ids) = waiting_messages(&db, "groq-1").unwrap();
+    assert_eq!(ids, [first, more[0], more[1]]);
+}

@@ -22,6 +22,9 @@ fn sent_note(m: &hearth_core::mailbox::AgentMessage) -> String {
     }
 }
 
+/// The header shows its new-session buttons from this width on.
+const HEADER_BUTTONS_FROM: f32 = 560.0;
+
 impl RelayUiState {
     /// Keeps the messages the person sent from Hearth; the feed is drawn again when one was added or read.
     pub fn set_sent_mail(&mut self, mail: Vec<hearth_core::mailbox::AgentMessage>) {
@@ -59,6 +62,10 @@ impl RelayUiState {
             (win_w - 265.0 - aux_w).max(320.0)
         };
         self.last_feed_w = feed_list_w;
+        // The message box has the same two buttons: a narrow header leaves its room to the title.
+        for id in [ids.btn_header_new_google, ids.btn_header_new_anthropic] {
+            ui.set_visible(id, feed_list_w >= HEADER_BUTTONS_FROM);
+        }
         let (margin, feed_inner_w) = feed_measure(feed_list_w);
         set_feed_margins(ui, ids, margin);
 
@@ -105,7 +112,8 @@ impl RelayUiState {
                 }
                 _ => (sel.repo.clone(), p.body, p.surface),
             };
-            ui.set_text(ids.insp_repo_badge, &repo_label);
+            // The status and the turns stand after it: about half of the line, 7 px a letter, is the branch's.
+            ui.set_text(ids.insp_repo_badge, &truncate_clean(&repo_label, (feed_list_w / 14.0) as usize));
             ui.set_color(ids.insp_repo_badge, repo_ink);
             ui.set_fill(ids.insp_repo_badge, Some(repo_bg));
 
@@ -454,8 +462,8 @@ impl RelayUiState {
             ui.set_text(
                 ids.insp_target_label,
                 &format!(
-                    "Starting new session in {target_repo} ({})",
-                    self.draft_provider.short_tag()
+                    "Starting new session in {target_repo} with {}",
+                    provider_display_short(self.draft_provider)
                 ),
             );
             ui.set_color(ids.insp_target_label, p.muted);

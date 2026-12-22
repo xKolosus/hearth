@@ -14,6 +14,8 @@ pub(super) struct ShellPart {
     pub nav_fleet: Id,
     pub nav_gallery: Id,
     pub nav_claims: Id,
+    pub nav_chat: Id,
+    pub nav_ind_chat: Id,
     pub nav_charts: Id,
     pub nav_settings: Id,
     pub nav_ind_focus: Id,
@@ -205,6 +207,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let (nav_gallery, nav_ind_gallery) = make_rail_item(ui, rail, nav_icons::NavIcon::Gallery, "Gallery (Ctrl+3)");
     let (nav_claims, nav_ind_claims) = make_rail_item(ui, rail, nav_icons::NavIcon::Claims, "Claims (Ctrl+4)");
     let (nav_charts, nav_ind_charts) = make_rail_item(ui, rail, nav_icons::NavIcon::Usage, "Usage (Ctrl+5)");
+    let (nav_chat, nav_ind_chat) = make_rail_item(ui, rail, nav_icons::NavIcon::Chat, "Agent chat (Ctrl+7)");
     ui.column(rail, Style::new().h(Len::Fill(1.0)));
     let (btn_toggle_sidebar, _) = make_rail_item(
         ui,
@@ -570,6 +573,8 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         nav_fleet,
         nav_gallery,
         nav_claims,
+        nav_chat,
+        nav_ind_chat,
         nav_charts,
         nav_settings,
         nav_ind_focus,

@@ -73,7 +73,40 @@ pub fn write_claude_quota_snapshot(
     Ok(true)
 }
 
-/// The statusline tee's Claude plan reading, in `<hearth_state_dir>`.
+/// Asks Claude Code itself what is left of the plan and keeps the answer where the statusline's reading goes. It asks
+/// the program, not the account: Hearth never sees the sign-in. Takes from a second to a quarter of a minute.
+pub fn refresh_claude_quota(hearth_state_dir: &Path, bin: &str) -> Result<(), String> {
+    let requests = [
+        ("hearth-hello", serde_json::json!({ "subtype": "initialize" })),
+        (USAGE_REQUEST, serde_json::json!({ "subtype": "get_usage" })),
+    ];
+    let usage = crate::model_lists::ask_claude_program(bin, &requests, usage_in)?.ok_or("Claude Code did not answer")??;
+    match write_claude_quota_snapshot(hearth_state_dir, usage.to_string().as_bytes(), Utc::now())? {
+        true => Ok(()),
+        false => Err("Claude Code reports no plan limits: is it signed in with a subscription?".to_string()),
+    }
+}
+
+const USAGE_REQUEST: &str = "hearth-usage";
+
+/// The answer to `get_usage` in one line of Claude Code's output, in the statusline's shape.
+fn usage_in(line: &str) -> Option<Result<Value, String>> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let answer = v.get("response").filter(|r| r.get("request_id").and_then(Value::as_str) == Some(USAGE_REQUEST))?;
+    if let Some(why) = answer.get("error") {
+        return Some(Err(why.as_str().map_or_else(|| why.to_string(), str::to_string)));
+    }
+    let mut out = serde_json::Map::new();
+    for key in ["five_hour", "seven_day"] {
+        let window = answer.get("response").and_then(|r| r.get("rate_limits")).and_then(|l| l.get(key));
+        if let Some((w, used)) = window.and_then(|w| Some((w, w.get("utilization")?.as_f64()?))) {
+            out.insert(key.to_string(), serde_json::json!({ "used_percentage": used, "resets_at": w.get("resets_at") }));
+        }
+    }
+    Some(Ok(Value::Object(out)))
+}
+
+/// The statusline tee's Claude plan reading, in `<hearth_state_dir>`; what Claude Code answers when asked goes here too.
 pub const STATUSLINE_READING_FILE: &str = "claude-quota.json";
 
 /// Renames tried before giving up, and the pause between them (a reader holding the file open on Windows).
@@ -110,6 +143,26 @@ pub(crate) fn write_state_json(dir: &Path, name: &str, value: &Value) -> Result<
 #[cfg(test)]
 mod write_tests {
     use super::*;
+
+    #[test]
+    fn claude_codes_answer_becomes_the_reading() {
+        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"hearth-usage","response":{"subscription_type":"max","rate_limits":{"five_hour":{"utilization":36,"resets_at":"2026-12-22T10:50:00+00:00"},"seven_day":{"utilization":16,"resets_at":null},"seven_day_opus":null}}}}"#;
+        let usage = usage_in(line).unwrap().unwrap();
+        let dir = tempfile::TempDir::new().unwrap();
+        let now = DateTime::parse_from_rfc3339("2026-12-22T09:00:00Z").unwrap().with_timezone(&Utc);
+        assert!(write_claude_quota_snapshot(dir.path(), usage.to_string().as_bytes(), now).unwrap());
+        let r = crate::route::live::read_claude(dir.path(), now).unwrap();
+        let (five, week) = (r.five_hour.unwrap(), r.weekly.unwrap());
+        assert_eq!((five.used_percent, five.resets_at.unwrap().to_rfc3339().as_str()), (36.0, "2026-12-22T10:50:00+00:00"));
+        assert_eq!((week.used_percent, week.resets_at), (16.0, None));
+
+        // Another answer is not this one, a refusal says why, and an account without a plan gives no reading.
+        assert!(usage_in(&line.replace("hearth-usage", "hearth-hello")).is_none() && usage_in("not json").is_none());
+        let refused = r#"{"type":"control_response","response":{"subtype":"error","request_id":"hearth-usage","error":"Unknown request"}}"#;
+        assert_eq!(usage_in(refused).unwrap().unwrap_err(), "Unknown request");
+        let none = r#"{"response":{"request_id":"hearth-usage","response":{"rate_limits":null}}}"#;
+        assert!(!write_claude_quota_snapshot(dir.path(), usage_in(none).unwrap().unwrap().to_string().as_bytes(), now).unwrap());
+    }
 
     #[test]
     fn a_rename_that_keeps_failing_leaves_the_old_target_and_no_temp_file() {

@@ -46,6 +46,7 @@ pub mod opencode_store;
 pub mod os;
 pub mod path_key;
 pub mod paths;
+pub mod provider_limits;
 pub mod providers;
 pub mod quota_policy;
 pub mod refresh;

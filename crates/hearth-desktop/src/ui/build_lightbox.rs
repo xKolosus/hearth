@@ -34,7 +34,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     ui.text(
         status_footer,
         Label::new(
-            "Ctrl+K Palette · Ctrl+1–6 Views · Ctrl+B Inspector · Ctrl+F Search · d Diff",
+            "Ctrl+K Palette · Ctrl+1–7 Views · Ctrl+B Inspector · Ctrl+F Search · d Diff",
             f.tab,
             TEXT_SECONDARY,
             p.muted.alpha(145),
@@ -158,6 +158,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     ui.add_shortcut("Ctrl+4", ShortcutTarget::Action(ACTION_VIEW_CLAIMS));
     ui.add_shortcut("Ctrl+5", ShortcutTarget::Action(ACTION_VIEW_CHARTS));
     ui.add_shortcut("Ctrl+6", ShortcutTarget::Action(ACTION_VIEW_SETTINGS));
+    ui.add_shortcut("Ctrl+7", ShortcutTarget::Action(ACTION_VIEW_CHAT));
     ui.add_shortcut("Ctrl+B", ShortcutTarget::Action(ACTION_TOGGLE_AUX));
     ui.add_shortcut("Ctrl+F", ShortcutTarget::Action(ACTION_FOCUS_SEARCH));
     ui.add_shortcut("Ctrl+H", ShortcutTarget::Action(ACTION_HANDOFF));

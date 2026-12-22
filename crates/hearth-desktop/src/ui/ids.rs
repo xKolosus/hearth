@@ -9,6 +9,7 @@ pub enum ViewMode {
     Gallery,
     Claims,
     Charts,
+    Chat,
     Settings,
 }
 
@@ -68,6 +69,8 @@ pub struct ChartData {
     pub repo_colors: Vec<Color>,
     pub provider_rows: Vec<ProviderUsageRow>,
     pub quota: Vec<QuotaBucket>,
+    /// The Usage view's rows below the two subscriptions, as last built.
+    pub(crate) other_plans: Vec<titlebar::PlanView>,
     pub now: DateTime<Utc>,
 }
 
@@ -156,6 +159,8 @@ pub struct Ids {
     pub nav_fleet: Id,
     pub nav_gallery: Id,
     pub nav_claims: Id,
+    pub nav_chat: Id,
+    pub nav_ind_chat: Id,
     pub nav_charts: Id,
     pub nav_settings: Id,
     pub nav_ind_focus: Id,
@@ -225,6 +230,8 @@ pub struct Ids {
     pub view_gallery: Id,
     pub view_charts: Id,
     pub view_settings: Id,
+    /// The agent chat view and what its rows do.
+    pub chat: super::chat::ChatIds,
 
     // Focus View: Center Conversation Canvas & Composer
     pub btn_back_to_parent: Id,
@@ -395,6 +402,7 @@ pub struct Ids {
     pub chart_tokens_by_repo: Id,
     pub chart_sessions_by_provider: Id,
     pub quota_gauges_canvas: Id,
+    pub other_plans: Id,
     pub quota_freshness_label: Id,
 
     // Settings & Subscriptions view
@@ -548,6 +556,7 @@ pub struct RelayUiState {
     /// The session whose "Continue here" was pressed once and waits for a yes.
     pub(super) takeover_asked: Option<String>,
     pub(super) sent_mail: Vec<hearth_core::mailbox::AgentMessage>,
+    pub chat: super::chat::ChatState,
     pub(super) queue_seq: i64,
     pub(super) title_loaded_session_id: Option<String>,
     pub(super) notes_loaded_session_id: Option<String>,
