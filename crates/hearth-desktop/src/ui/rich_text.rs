@@ -407,7 +407,8 @@ fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below:
     if is_plain(&spans) {
         let para = Paragraph::new(&plain(&spans), look.font, look.size, look.ink).leading(leading(look.font, look.line));
         let h = (para_height(&para, width).ceil() + below).max(at_least);
-        let id = ui.paragraph(parent, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
+        // As wide as it was measured: any other width would wrap, and shape, all of it a second time.
+        let id = ui.paragraph(parent, para, Style::new().w(Len::Px(width)).h(Len::Px(h)));
         ui.set_selectable(id);
         if !lead.is_empty() {
             ui.set_copied_as(id, lead, "\n");

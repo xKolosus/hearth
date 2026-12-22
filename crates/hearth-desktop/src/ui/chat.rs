@@ -234,6 +234,10 @@ impl RelayUiState {
         self.read_chat_messages();
         let scroll = get_list_scroll(ui, ids.chat.log);
         let at_end = !kept || is_list_near_bottom(ui, ids.chat.log);
+        if ui.nodes[ids.chat.log].rect.w <= 0.0 {
+            // Never shown yet: its width first, or every message is wrapped at a guess and then again.
+            ui.layout();
+        }
         self.draw_chat(ui, ids);
         set_list_scroll(ui, ids.chat.log, if at_end { 1e9 } else { scroll });
     }
@@ -447,7 +451,7 @@ impl RelayUiState {
 
             let short = if self.chat.whole.contains(&m.id) { None } else { shortened(&m.body) };
             let parsed = parse_rich_message(short.as_deref().unwrap_or(&m.body));
-            let text_w = (bubble_w - 34.0).max(120.0);
+            let text_w = (bubble_w - 28.0).max(120.0);
             message_render::render_rich_blocks(ui, bubble, &p, &f, &parsed.blocks, p.body, text_w);
             if short.is_some() {
                 let more = ui.button(

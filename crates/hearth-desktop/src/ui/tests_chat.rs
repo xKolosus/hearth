@@ -167,6 +167,12 @@ fn long_conversations_open_at_their_end_and_grow_a_page_at_a_time() {
         let id = say(db(&state), Some("s2"), "s1", &format!("number {i}. {long}"));
         db(&state).mark_messages_read("s1", &[id], Utc::now()).unwrap();
     }
+    // The first picture of a run also loads the fonts; that is not the chat's time.
+    ui.layout();
+    render_offscreen(&mut ui, 1420, 860, 1.0);
+    let t = Instant::now();
+    render_offscreen(&mut ui, 1420, 860, 1.0);
+    println!("another view painted: {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     let t = Instant::now();
     let mut steps = Vec::new();
     let mut step = |name: &str| steps.push(format!("{name} {:.0}", t.elapsed().as_secs_f64() * 1000.0));
