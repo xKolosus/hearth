@@ -60,27 +60,21 @@ pub fn draw_hearth_emblem(c: &mut dyn Canvas, r: Rect) {
 }
 
 /// Official Google Antigravity ascending arch logomark (`antigravity.google/favicon.svg`)
-/// with its authentic 4-color Google spectral sweep.
+/// in the colours of the app's own icon.
 pub fn draw_antigravity_logo(c: &mut dyn Canvas, r: Rect) {
     let target = centered_square(r, 0.03);
     static SEGS: OnceLock<Vec<SvgSeg>> = OnceLock::new();
     let segs = SEGS.get_or_init(|| parse_svg_segments(ANTIGRAVITY_SVG_D));
     let path = build_path_from_segs(segs, (11.0, 12.0, 89.0, 89.0), target);
 
-    c.fill_path_with(
-        &path,
-        &Fill::Linear {
-            from: (target.x + target.w * 0.14, target.y + target.h * 0.88),
-            to: (target.x + target.w * 0.86, target.y + target.h * 0.24),
-            stops: vec![
-                (0.00, Color::hex(0xEA4335)),
-                (0.24, Color::hex(0xFBBC04)),
-                (0.46, Color::hex(0x34A853)),
-                (0.72, Color::hex(0x4285F4)),
-                (1.00, Color::hex(0x3186FF)),
-            ],
-        },
-    );
+    // Warm from left to right, then blue over it from the middle down, as Antigravity's own icon has it.
+    let warm = [(0.25, 0x4FBF86), (0.33, 0x9CCB52), (0.39, 0xD3B430), (0.49, 0xE98A34), (0.59, 0xF5613A), (0.68, 0xF2464A), (0.76, 0xD9507A)];
+    let blue = [(0.02, 0), (0.17, 51), (0.23, 92), (0.30, 135), (0.37, 184), (0.44, 219), (0.54, 255)];
+    let at = |x: f32, y: f32| (target.x + target.w * x, target.y + target.h * y);
+    let warm = warm.map(|(t, ink)| (t, Color::hex(ink))).to_vec();
+    let blue = blue.map(|(t, alpha)| (t, Color::hex(0x3D90FB).alpha(alpha))).to_vec();
+    c.fill_path_with(&path, &Fill::Linear { from: at(0.039, 0.5), to: at(0.966, 0.5), stops: warm });
+    c.fill_path_with(&path, &Fill::Linear { from: at(0.5, 0.072), to: at(0.5, 0.934), stops: blue });
 }
 
 /// Official Claude AI starburst logo (`viewBox="0 0 24 24"`, `#D97757`).

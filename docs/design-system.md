@@ -25,7 +25,7 @@ Both marks are drawn once, in `docs/brand/make.py`, which writes the SVG files a
 | **Small and switching** | `*-small.svg`, `*-tab.svg` | `small`: under 32 px, without logs or engraved lines. `tab`: a browser tab's icon, paper where the browser is dark and night where it is light. The tray does the same with the taskbar. |
 | **Hearth Banner** | `docs/brand/hearth-banner.svg` (`1280×320`) | Dark backdrop with subtle hairline grid, Hearth's mark on the left, geometric `HEARTH` wordmark + subtitle, and hairline provider strip. |
 | **README pictures** | `docs/images/*.png` | The README's banner, diagrams and screenshots. Made by `docs/images/make/` from this page's colours and Figtree; the screenshots use an invented home folder. |
-| **Google Antigravity** | `antigravity.google/favicon.svg` (`draw_antigravity_logo`) | Exact cubic-bezier ascending arch with 4-color Google spectral sweep (`#EA4335 → #FBBC04 → #34A853 → #4285F4 → #3186FF`). |
+| **Google Antigravity** | `antigravity.google/favicon.svg` (`draw_antigravity_logo`) | Exact cubic-bezier ascending arch. Its top runs from green through yellow and orange to red, and blue `#3D90FB` covers it from the middle down, as in the app's own icon. |
 | **Anthropic Claude** | Official `viewBox="0 0 24 24"` starburst (`draw_claude_logo`) | Exact 24×24 vector starburst path filled flat in `#D97757`. |
 | **OpenCode** | `opencode.ai/favicon.svg` (`draw_opencode_logo`) | Dark rounded tile (`#131010`, border `#2C2828`), inner `#5A5858` counter block, and crisp 4-bar white `O`-frame. |
 | **OpenRouter** | Simple Icons `viewBox="0 0 24 24"` split-arrow (`draw_openrouter_logo`) | Exact split-arrow SVG path with violet linear gradient (`#C4B5FD → #8B5CF6 → #6D28D9`). |
