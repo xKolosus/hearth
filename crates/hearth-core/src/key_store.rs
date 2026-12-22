@@ -101,6 +101,17 @@ pub fn default_env_filename(provider: Provider) -> Option<&'static str> {
     }
 }
 
+/// Where a provider's key is in `dir`: `<name>.env`, or `<name>.txt` or `<name>.env.txt` as Notepad saves it. The `.env`
+/// when none is there. Checks only that a file exists.
+fn key_file(dir: &Path, env_file: &str) -> PathBuf {
+    let env = dir.join(env_file);
+    if env.is_file() {
+        return env;
+    }
+    let as_text = [env.with_extension("txt"), dir.join(format!("{env_file}.txt"))];
+    as_text.into_iter().find(|p| p.is_file()).unwrap_or(env)
+}
+
 /// Environment variable names recognized for each API-key provider, in priority order.
 pub fn expected_env_vars(provider: Provider) -> &'static [&'static str] {
     match provider {
@@ -134,10 +145,9 @@ pub fn key_statuses(cfg: &crate::HearthConfig) -> Vec<KeyFileStatus> {
 
 /// Whether `provider`'s key is there. Never reads the file.
 pub fn key_status(provider: Provider, keys_dir: Option<&Path>) -> KeyFileStatus {
-    let env_file = default_env_filename(provider).unwrap_or("").to_string();
-    let path = keys_dir
-        .map(|dir| dir.join(&env_file))
-        .unwrap_or_else(|| PathBuf::from(&env_file));
+    let expected = default_env_filename(provider).unwrap_or("");
+    let path = keys_dir.map_or_else(|| PathBuf::from(expected), |dir| key_file(dir, expected));
+    let env_file = path.file_name().map_or_else(|| expected.to_string(), |n| n.to_string_lossy().into_owned());
     let env_vars = expected_env_vars(provider);
     let env_found = env_vars.iter().any(|var| {
         std::env::var(var)
@@ -268,7 +278,7 @@ pub fn load_provider_key(provider: Provider, keys_dir: Option<&Path>) -> Result<
             env_vars[0]
         ));
     };
-    let path = dir.join(filename);
+    let path = key_file(dir, filename);
     if !path.is_file() {
         return Err(format!(
             "API key file missing for {}: expected {} (or set {})",
@@ -279,7 +289,8 @@ pub fn load_provider_key(provider: Provider, keys_dir: Option<&Path>) -> Result<
     }
     let content = fs::read_to_string(&path)
         .map_err(|e| format!("failed to read key file {}: {e}", path.display()))?;
-    parse_env_key(&content, env_vars).ok_or_else(|| {
+    // Notepad can put a byte-order mark first, which is no part of the key.
+    parse_env_key(content.trim_start_matches('\u{feff}'), env_vars).ok_or_else(|| {
         format!(
             "no usable API key entry found in {} (expected {})",
             path.display(),
@@ -361,13 +372,33 @@ mod tests {
     }
 
     #[test]
+    fn a_key_saved_as_text_is_found_and_the_env_file_comes_first() {
+        let tmp = TempDir::new().unwrap();
+        let provider = Provider::Vercel;
+        let unset = expected_env_vars(provider).iter().all(|v| std::env::var_os(v).is_none());
+        let read = || load_provider_key(provider, Some(tmp.path())).map(|k| k.expose().to_string());
+        assert_eq!(key_status(provider, Some(tmp.path())).env_file, "vercel.env", "what to make when there is none");
+        for (name, text, key) in [
+            ("vercel.env.txt", "AI_GATEWAY_API_KEY=made-up-1\r\n", "made-up-1"),
+            ("vercel.txt", "\u{feff}made-up-2", "made-up-2"),
+            ("vercel.env", "AI_GATEWAY_API_KEY=made-up-3", "made-up-3"),
+        ] {
+            fs::write(tmp.path().join(name), text).unwrap();
+            assert_eq!(key_status(provider, Some(tmp.path())).env_file, name);
+            if unset {
+                assert_eq!(read().as_deref(), Ok(key));
+            }
+        }
+    }
+
+    #[test]
     fn scan_key_statuses_checks_existence_only_and_load_reads_lazily() {
         let tmp = TempDir::new().unwrap();
         let file = tmp.path().join("mistral.env");
         fs::write(&file, "MISTRAL_API_KEY=sk-test-dummy-123\n").unwrap();
 
         let statuses = scan_key_statuses(Some(tmp.path()));
-        assert_eq!(statuses.len(), 5);
+        assert_eq!(statuses.len(), API_KEY_PROVIDERS.len());
         let mistral = statuses.iter().find(|s| s.provider == Provider::Mistral).unwrap();
         assert!(mistral.found);
         assert_eq!(mistral.env_file, "mistral.env");

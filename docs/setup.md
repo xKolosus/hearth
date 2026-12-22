@@ -102,7 +102,8 @@ or LM Studio. Open **Settings**, find **Other platforms**, and give it a name, i
 Hearth asks it for its models at once and tells you whether it answered.
 
 The key is written to `<name>.env` in your keys folder, never to `config.json`. The address must start with `https`,
-except for a server on this PC, which needs no key.
+except for a server on this PC, which needs no key. A key file you make yourself can also end in `.txt`: `vercel.txt`
+with only the key in it works as well as `vercel.env`.
 
 ## Your first ten minutes
 
