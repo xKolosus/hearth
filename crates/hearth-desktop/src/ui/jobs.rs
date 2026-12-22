@@ -95,7 +95,10 @@ fn job_facts(view: &SlotView, holder: &str) -> Vec<(&'static str, String)> {
         (true, None) => "not known yet".to_string(),
         _ => match (&view.deferred, view.position) {
             (Some(d), _) => format!("waits for the night, from {}", d.opens_at),
-            (None, Some(n)) => format!("number {n} in line"),
+            (None, Some(n)) => match &view.waits_for {
+                Some(why) => format!("first in line, {why}"),
+                None => format!("number {n} in line"),
+            },
             _ => "in line".to_string(),
         },
     };

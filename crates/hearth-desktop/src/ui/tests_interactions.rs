@@ -887,7 +887,7 @@ fn unified_artifacts_and_anvil_tasks_render_in_inspector() {
                 failed: None,
             },
             position: None,
-            deferred: None,
+            deferred: None, waits_for: None,
         }],
         unread: Vec::new(),
         holds: Vec::new(),

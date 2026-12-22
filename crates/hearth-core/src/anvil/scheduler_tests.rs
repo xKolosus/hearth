@@ -273,6 +273,30 @@ fn a_running_slot_with_a_known_length_says_until_when() {
 }
 
 #[test]
+fn the_first_job_in_line_says_what_it_waits_for() {
+    let heavy = |cores, gb: u32| Weight::new(cores, gb * 1024, DiskLoad::Heavy);
+    let easy = |cores, gb: u32| Weight::new(cores, gb * 1024, DiskLoad::Light);
+    // (what runs, what waits, free memory by Windows in GB, the words)
+    let cases = [
+        (easy(2, 2), easy(1, 3), Some(4), "waits for memory: needs 3.0 GB, 1.0 GB free"),
+        (easy(1, 11), easy(1, 3), None, "waits for memory: needs 3.0 GB, 2.0 GB free"),
+        (easy(3, 1), easy(2, 1), Some(12), "waits for cores: needs 2, 1 free"),
+        (heavy(1, 1), heavy(1, 1), Some(12), "waits for the disk: another job is using it heavily"),
+        (easy(1, 1), Weight::exclusive(), Some(12), "waits for the running jobs to end: it runs alone"),
+        (Weight::exclusive(), easy(1, 1), Some(12), "waits for a job that has the whole machine"),
+    ];
+    for (runs, waits, free, words) in cases {
+        let mut s = Scheduler::new(PC, Policy::default());
+        let first = s.request(req("one", JobKind::Other, runs, 1), t0());
+        let next = s.request(req("two", JobKind::Other, waits, 2), at(1));
+        let behind = s.request(req("three", JobKind::Other, waits, 3), at(2));
+        s.tick(at(3), &Procs::default(), free.map(|gb| gb * 1024));
+        assert_eq!(s.waits_for(next, at(4)).as_deref(), Some(words));
+        assert_eq!((s.waits_for(first, at(4)), s.waits_for(behind, at(4))), (None, None), "{words}");
+    }
+}
+
+#[test]
 fn a_job_whose_command_failed_frees_its_room_and_says_why() {
     let mut s = Scheduler::new(PC, Policy::default());
     let bench = s.request(req("hp", JobKind::Bench, JobKind::Bench.default_weight(), 1), t0());

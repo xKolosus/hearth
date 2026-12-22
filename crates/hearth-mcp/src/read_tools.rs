@@ -208,7 +208,7 @@ fn format_anvil(s: &StatusView, now: DateTime<Utc>, max: usize) -> String {
         if let Some(d) = &v.deferred {
             notes.push(format!("slot {}: {}", sl.id, d.line()));
         }
-        if let Some(reason) = &sl.failed {
+        if let Some(reason) = sl.failed.as_ref().or(v.waits_for.as_ref()) {
             notes.push(format!("slot {}: {}", sl.id, clip(reason, 120)));
         }
         if hold.backfilled {

@@ -194,7 +194,7 @@ mod tests {
             slots: vec![SlotView {
                 slot,
                 position: None,
-                deferred: None,
+                deferred: None, waits_for: None,
             }],
             unread: Vec::new(),
             holds: Vec::new(),

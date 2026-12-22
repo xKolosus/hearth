@@ -160,6 +160,10 @@ pub struct SlotView {
     /// Set while the slot is queued for the night and the window is shut: what it waits for.
     #[serde(default)]
     pub deferred: Option<Deferral>,
+    /// What the first job in line waits for ("waits for memory: needs 2.9 GB, 0.9 GB free"). `None` for the others,
+    /// and from an older serve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<String>,
 }
 
 /// How long a slot has been held when serve answered, and whether a running one is past its keep limit (an

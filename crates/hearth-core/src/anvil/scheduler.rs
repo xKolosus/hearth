@@ -88,6 +88,8 @@ pub struct Scheduler {
     /// hearth.db: after a restart a head could be passed once more, which aging bounds (only a head that has waited
     /// less than [`HEAD_AGING_MINUTES`] is ever passed), so a long job is never starved.
     passed_heads: HashSet<SlotId>,
+    /// Memory the OS could still lend to jobs after the last tick, the reserve kept. `None` when it is not known.
+    spare_ram_mb: Option<u32>,
 }
 
 impl Scheduler {
@@ -109,6 +111,7 @@ impl Scheduler {
             backfill: BackfillRule::default(),
             caps: HashMap::new(),
             passed_heads: HashSet::new(),
+            spare_ram_mb: None,
         }
     }
 
@@ -389,7 +392,34 @@ impl Scheduler {
                 events.push(self.start_backfilled(id, now, &mut load, &mut spare_ram));
             }
         }
+        self.spare_ram_mb = spare_ram;
         events
+    }
+
+    /// What the first job in line waits for, in words. `None` for the ones behind it, which wait for their turn, and
+    /// for a job put off to the night ([`Scheduler::deferral`] says that).
+    pub fn waits_for(&self, id: SlotId, now: DateTime<Utc>) -> Option<String> {
+        let night_open = self.night.is_open(now);
+        let head = self.queued().find(|s| !self.deferred_now(s, night_open)).filter(|s| s.id == id)?;
+        let load = Load::of(self.running().map(|s| &s.weight));
+        let sum = self.summary();
+        let w = head.weight;
+        let gb = |mb: u32| f64::from(mb) / 1024.0;
+        if load.running == 0 {
+            None
+        } else if load.exclusive {
+            Some("waits for a job that has the whole machine".to_string())
+        } else if w.exclusive {
+            Some("waits for the running jobs to end: it runs alone".to_string())
+        } else if w.is_disk_heavy() && load.disk_heavy > 0 {
+            Some("waits for the disk: another job is using it heavily".to_string())
+        } else if w.cores > sum.free_cores {
+            Some(format!("waits for cores: needs {}, {} free", w.cores, sum.free_cores))
+        } else if w.ram_mb > sum.free_ram_mb {
+            Some(format!("waits for memory: needs {:.1} GB, {:.1} GB free", gb(w.ram_mb), gb(sum.free_ram_mb)))
+        } else {
+            None
+        }
     }
 
     /// Starts queued slot `id` now, ahead of the head, holding its weight in `load` and `spare_ram`; it is marked
@@ -550,7 +580,10 @@ impl Scheduler {
         let (free_cores, free_ram_mb) = if in_use.exclusive {
             (0, 0)
         } else {
-            (self.budget.cores.saturating_sub(in_use.cores), self.budget.ram_mb.saturating_sub(in_use.ram_mb))
+            // What the plan leaves, or less when other programs have taken the memory.
+            let planned = self.budget.ram_mb.saturating_sub(in_use.ram_mb);
+            let free_ram = self.spare_ram_mb.map_or(planned, |spare| spare.min(planned));
+            (self.budget.cores.saturating_sub(in_use.cores), free_ram)
         };
         BudgetSummary { budget: self.budget, in_use, queued: self.queued().count() as u32, free_cores, free_ram_mb }
     }

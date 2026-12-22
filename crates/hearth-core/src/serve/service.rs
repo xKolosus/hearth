@@ -179,6 +179,7 @@ impl Service {
                                         slot,
                                         position: self.sched.position(existing_id),
                                         deferred: self.sched.deferral(existing_id, now),
+                                        waits_for: self.sched.waits_for(existing_id, now),
                                     },
                                     secret,
                                 };
@@ -546,7 +547,8 @@ impl Service {
             .map(|slot| {
                 let position = self.sched.position(slot.id);
                 let deferred = self.sched.deferral(slot.id, now);
-                SlotView { slot, position, deferred }
+                let waits_for = self.sched.waits_for(slot.id, now);
+                SlotView { slot, position, deferred, waits_for }
             })
             .collect();
         Response::Status {
@@ -566,6 +568,7 @@ impl Service {
                     slot: slot.clone(),
                     position: self.sched.position(id),
                     deferred: self.sched.deferral(id, now),
+                    waits_for: self.sched.waits_for(id, now),
                 },
                 secret: None,
             },

@@ -47,7 +47,11 @@ pub(super) fn weight_label(w: &Weight) -> String {
 
 pub(super) fn queued_line(v: &SlotView) -> String {
     let pos = v.position.map_or(String::new(), |p| format!(" #{p}"));
-    let why = v.deferred.as_ref().map_or_else(|| "waiting for room".to_string(), |d| d.line());
+    let why = match (&v.deferred, &v.waits_for) {
+        (Some(d), _) => d.line(),
+        (None, Some(why)) => why.clone(),
+        (None, None) => "waiting for its turn".to_string(),
+    };
     format!("Slot {} queued{pos} · {} · {why}", v.slot.id, weight_label(&v.slot.weight))
 }
 
@@ -128,7 +132,7 @@ pub(super) fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
         if let Some(d) = &v.deferred {
             out.push_str(&format!("{:<5} {:<11} {}\n", "", "", d.line()));
         }
-        if let Some(reason) = &sl.failed {
+        if let Some(reason) = sl.failed.as_ref().or(v.waits_for.as_ref()) {
             out.push_str(&format!("{:<5} {:<11} {}\n", "", "", clip(reason, 86)));
         }
         if hold.backfilled {

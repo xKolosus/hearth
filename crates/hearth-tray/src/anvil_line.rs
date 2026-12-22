@@ -101,7 +101,7 @@ mod tests {
                 failed: None,
             },
             position: None,
-            deferred: None,
+            deferred: None, waits_for: None,
         }
     }
 

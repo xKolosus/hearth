@@ -34,7 +34,7 @@ fn job(id: u64, holder: &str, state: SlotState, position: Option<usize>) -> Slot
         night_skip: false,
         failed: None,
     };
-    SlotView { slot, position, deferred: None }
+    SlotView { slot, position, deferred: None, waits_for: None }
 }
 
 fn start() -> (Ui, Ids, RelayUiState) {

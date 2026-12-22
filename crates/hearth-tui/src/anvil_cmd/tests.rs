@@ -47,8 +47,8 @@ fn the_queue_prints_a_summary_and_a_table_in_status_style() {
             free_ram_mb: 9 * 1024,
         },
         slots: vec![
-            SlotView { slot: slot(12, SlotState::Running, "hearth", w), position: None, deferred: None },
-            SlotView { slot: slot(13, SlotState::Queued, "props", w), position: Some(1), deferred: None },
+            SlotView { slot: slot(12, SlotState::Running, "hearth", w), position: None, deferred: None, waits_for: None },
+            SlotView { slot: slot(13, SlotState::Queued, "props", w), position: Some(1), deferred: None, waits_for: None },
         ],
         unread: vec![("neon-1".into(), 2)],
         holds: vec![],
@@ -81,7 +81,7 @@ fn a_hold_past_its_keep_limit_is_flagged_with_its_age() {
         slots: vec![SlotView {
             slot: slot(12, SlotState::Running, "hearth (mcp)", w),
             position: None,
-            deferred: None,
+            deferred: None, waits_for: None,
         }],
         unread: vec![],
         holds: vec![],
@@ -114,8 +114,8 @@ fn a_backfilled_slot_says_so_under_its_row() {
             free_ram_mb: 12 * 1024,
         },
         slots: vec![
-            SlotView { slot: slot(20, SlotState::Running, "gate", w), position: None, deferred: None },
-            SlotView { slot: slot(21, SlotState::Queued, "props", w), position: Some(1), deferred: None },
+            SlotView { slot: slot(20, SlotState::Running, "gate", w), position: None, deferred: None, waits_for: None },
+            SlotView { slot: slot(21, SlotState::Queued, "props", w), position: Some(1), deferred: None, waits_for: None },
         ],
         unread: vec![],
         holds: vec![
@@ -214,8 +214,8 @@ fn the_build_lock_is_written_only_for_allowed_repos_and_a_known_file() {
 #[test]
 fn a_no_wait_run_never_waits_in_the_queue_but_a_plain_run_does() {
     let w = Weight::new(4, 4096, DiskLoad::Heavy);
-    let queued = SlotView { slot: slot(14, SlotState::Queued, "hearth", w), position: Some(1), deferred: None };
-    let running = SlotView { slot: slot(15, SlotState::Running, "hearth", w), position: None, deferred: None };
+    let queued = SlotView { slot: slot(14, SlotState::Queued, "hearth", w), position: Some(1), deferred: None, waits_for: None };
+    let running = SlotView { slot: slot(15, SlotState::Running, "hearth", w), position: None, deferred: None, waits_for: None };
     let why = may_start(true, &queued).unwrap_err();
     assert!(why.starts_with("MACHINE BUSY: slot 14 would wait #1"), "{why}");
     assert_eq!(may_start(true, &running), Ok(()));
@@ -247,7 +247,7 @@ const QUICK: Pace = Pace {
 };
 
 fn view(id: u64, state: SlotState, position: Option<usize>) -> SlotView {
-    SlotView { slot: slot(id, state, "hearth", Weight::new(4, 4096, DiskLoad::Heavy)), position, deferred: None }
+    SlotView { slot: slot(id, state, "hearth", Weight::new(4, 4096, DiskLoad::Heavy)), position, deferred: None, waits_for: None }
 }
 
 fn as_slot(v: SlotView) -> Result<Response, String> {
@@ -485,7 +485,7 @@ fn a_deferred_slot_shows_what_it_waits_for_and_a_skipped_window_is_named() {
     waiting.deferred = Some(rule.deferral(JobKind::Bench));
     let line = queued_line(&waiting);
     assert!(line.ends_with("waits for 22:00 (bench > 20 min)"), "{line}");
-    assert!(queued_line(&view(21, SlotState::Queued, Some(1))).ends_with("waiting for room"));
+    assert!(queued_line(&view(21, SlotState::Queued, Some(1))).ends_with("waiting for its turn"));
     let mut urgent = view(22, SlotState::Running, None);
     urgent.slot.night_skip = true;
     urgent.slot.holder = "cosmin".into();

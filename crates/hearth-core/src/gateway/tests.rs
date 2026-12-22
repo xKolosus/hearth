@@ -573,7 +573,7 @@ fn the_queue_names_jobs_but_never_their_commands_or_folders() {
             failed: None,
         },
         position,
-        deferred: None,
+        deferred: None, waits_for: None,
     };
     let mut slots = vec![slot(1, SlotState::Queued, Some(2)), slot(2, SlotState::Queued, Some(1)), slot(3, SlotState::Running, None)];
     slots.extend((10..70).map(|i| slot(i, SlotState::Queued, Some(i as usize))));
