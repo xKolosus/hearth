@@ -378,6 +378,8 @@ pub struct Ids {
     pub lock_status_badge: Id,
     pub lock_detail_text: Id,
     pub lock_jobs_list: Id,
+    /// The same jobs when there are more than fit: only one of the two shows.
+    pub lock_jobs_scroll: Id,
     pub lock_repo_field: Id,
     pub lock_cmd_field: Id,
     pub btn_acquire_lock: Id,

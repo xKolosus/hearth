@@ -791,6 +791,10 @@ impl RelayUiState {
         for view in anvil_slots.iter().take(4) {
             self.render_job(ui, ids, list, view, if wide > 200.0 { wide } else { 250.0 }, now);
         }
+        if let more @ 1.. = anvil_slots.len().saturating_sub(4) {
+            let said = format!("{more} more of its jobs wait: see Claims");
+            ui.text(list, Label::new(&said, f.sans, TEXT_SECONDARY, p.muted), Style::new().pad(8.0, 2.0, 8.0, 2.0));
+        }
 
         for task in tasks.iter().take(6) {
             let row_border = if task.is_active {

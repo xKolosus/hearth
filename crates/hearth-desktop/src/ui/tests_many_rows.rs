@@ -51,6 +51,32 @@ fn wheels_to_its_end(ui: &mut Ui, list: Id) {
     assert_eq!(get_list_scroll(ui, list), before, "nothing past the end");
 }
 
+#[test]
+fn the_whole_build_queue_is_listed_and_scrolls() {
+    let (mut ui, mut ids, mut state) = super::tests_jobs::start();
+    let queue = |state: &mut RelayUiState, waiting: u64| {
+        state.anvil_status.as_mut().unwrap().slots =
+            (1..=waiting).map(|i| super::tests_jobs::job(i, "lore-lead", hearth_core::anvil::SlotState::Queued, Some(i as usize))).collect();
+    };
+    queue(&mut state, 40);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Claims);
+    let list = ids.lock_jobs_scroll;
+    assert_eq!(ui.nodes[list].children.len(), 40);
+    assert!(ui.nodes[list].visible && !ui.nodes[ids.lock_jobs_list].visible);
+    wheels_to_its_end(&mut ui, list);
+    // A refresh leaves the reader where they were, and the claims keep their place.
+    let at = get_list_scroll(&ui, list);
+    state.refresh_claims_view(&mut ui, &mut ids);
+    ui.layout();
+    assert_eq!(get_list_scroll(&ui, list), at);
+    assert!(ui.nodes[ids.claims_list].rect.h > 120.0, "{:?}", ui.nodes[ids.claims_list].rect);
+
+    queue(&mut state, 3);
+    state.refresh_claims_view(&mut ui, &mut ids);
+    assert!(!ui.nodes[list].visible && ui.nodes[ids.lock_jobs_list].visible);
+    assert_eq!((ui.nodes[list].children.len(), ui.nodes[ids.lock_jobs_list].children.len()), (0, 3));
+}
+
 fn line(ui: &Ui, ids: &Ids, key: &str) -> Option<String> {
     ids.repo_chevron_buttons.iter().find(|(_, k)| k == key).map(|(id, _)| ui.nodes[*id].text().to_string())
 }

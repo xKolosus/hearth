@@ -2,6 +2,9 @@
 use super::jobs::{is_old_claim, lock_owner, plain_command};
 use super::*;
 
+/// Jobs the Claims page lists as they are; a longer queue scrolls.
+pub(super) const JOBS_WITHOUT_SCROLL: usize = 6;
+
 impl RelayUiState {
     pub fn refresh_claims_view(&self, ui: &mut Ui, ids: &mut Ids) {
         let p = &self.palette;
@@ -181,14 +184,17 @@ impl RelayUiState {
             ui.set_color(ids.lock_detail_text, p.body);
         }
 
-        let list = ids.lock_jobs_list;
-        ui.clear(list);
+        let (short, long) = (ids.lock_jobs_list, ids.lock_jobs_scroll);
+        ui.clear(short);
+        ui.clear(long);
         ids.prune_context_targets(ui);
-        ids.job_cards.retain(|c| c.2 != list);
+        ids.job_cards.retain(|c| c.2 != short && c.2 != long);
         let jobs = self.live_jobs();
-        ui.set_visible(list, !jobs.is_empty());
+        let list = if jobs.len() > JOBS_WITHOUT_SCROLL { long } else { short };
+        ui.set_visible(short, list == short && !jobs.is_empty());
+        ui.set_visible(long, list == long);
         let wide = unzoom(ui.nodes[list].rect.w);
-        for view in jobs.iter().take(6) {
+        for view in &jobs {
             self.render_job(ui, ids, list, view, if wide > 200.0 { wide } else { 900.0 }, now);
         }
     }

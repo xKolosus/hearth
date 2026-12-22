@@ -504,6 +504,7 @@ fn build_with_config_inner(
         lock_status_badge: views.lock_status_badge,
         lock_detail_text: views.lock_detail_text,
         lock_jobs_list: views.lock_jobs_list,
+        lock_jobs_scroll: views.lock_jobs_scroll,
         lock_repo_field: views.lock_repo_field,
         lock_cmd_field: views.lock_cmd_field,
         btn_acquire_lock: views.btn_acquire_lock,

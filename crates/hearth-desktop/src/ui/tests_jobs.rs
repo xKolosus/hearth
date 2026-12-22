@@ -12,7 +12,7 @@ use hyperpane::widgets::UiEvent;
 
 const COMMAND: &str = "C:/Program Files/Git/bin/bash.exe C:/tools/cargo-in.sh D:/code/hearth D:/logs/all.log test --workspace";
 
-fn job(id: u64, holder: &str, state: SlotState, position: Option<usize>) -> SlotView {
+pub(super) fn job(id: u64, holder: &str, state: SlotState, position: Option<usize>) -> SlotView {
     let now = Utc::now();
     let started_at = (state == SlotState::Running).then(|| now - Duration::seconds(80));
     let slot = Slot {
@@ -38,7 +38,7 @@ fn job(id: u64, holder: &str, state: SlotState, position: Option<usize>) -> Slot
     SlotView { slot, position, deferred: None, waits_for: None }
 }
 
-fn start() -> (Ui, Ids, RelayUiState) {
+pub(super) fn start() -> (Ui, Ids, RelayUiState) {
     let mut snap = sample_snapshot(std::env::temp_dir().join("hearth_desktop_test_jobs.png"));
     snap.all_sessions = vec![
         make_session("s1", Provider::Anthropic, "hearth", "Claude Opus", "Fix the borders", "hello", SessionStatus::Idle, 5),

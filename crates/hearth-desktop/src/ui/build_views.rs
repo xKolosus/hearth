@@ -29,6 +29,7 @@ pub(super) struct ViewsPart {
     pub lock_status_badge: Id,
     pub lock_detail_text: Id,
     pub lock_jobs_list: Id,
+    pub lock_jobs_scroll: Id,
     pub lock_repo_field: Id,
     pub lock_cmd_field: Id,
     pub btn_acquire_lock: Id,
@@ -348,6 +349,13 @@ pub(super) fn build_secondary_views(
     let lock_jobs_list = ui.column(lock_card, Style::new().w(Len::Fill(1.0)).gap(5.0));
     ui.set_name(lock_jobs_list, "Jobs that run or wait");
     ui.set_visible(lock_jobs_list, false);
+    // A longer queue scrolls in a list of its own, so it never pushes the claims off the page.
+    let lock_jobs_scroll = ui.list(
+        lock_card,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(300.0)).pad(0.0, 0.0, clear, 0.0).gap(5.0),
+    );
+    ui.set_name(lock_jobs_scroll, "Jobs that run or wait");
+    ui.set_visible(lock_jobs_scroll, false);
     let lock_controls = ui.row(
         lock_card,
         Style::new().w(Len::Fill(1.0)).gap(10.0).cross(Align::Center),
@@ -595,6 +603,7 @@ pub(super) fn build_secondary_views(
         lock_status_badge,
         lock_detail_text,
         lock_jobs_list,
+        lock_jobs_scroll,
         lock_repo_field,
         lock_cmd_field,
         btn_acquire_lock,
