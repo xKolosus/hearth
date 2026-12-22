@@ -278,8 +278,8 @@ mod summary_read_tests {
             .execute_batch(
                 "CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT '',
                    agent_name text NOT NULL DEFAULT '', parent_conversation_id text NOT NULL DEFAULT '',
-                   last_modified_time datetime NOT NULL);
-                 INSERT INTO conversation_summaries VALUES ('a3ea2d32', 'Hearth and Neon QA', '', '', '2026-12-19');",
+                   last_modified_time datetime NOT NULL, workspace_uris text NOT NULL DEFAULT '');
+                 INSERT INTO conversation_summaries VALUES ('a3ea2d32', 'Hearth and Neon QA', '', '', '2026-12-19', '');",
             )
             .unwrap();
         assert_eq!(read_agy_summaries(&db).unwrap()["a3ea2d32"].title, "Hearth and Neon QA");

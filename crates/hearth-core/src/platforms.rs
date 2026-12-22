@@ -185,7 +185,8 @@ impl PlatformConfig {
 fn clean_url(raw: &str) -> Result<String, String> {
     let raw = raw.trim().trim_end_matches('/');
     let raw = raw.strip_suffix("/chat/completions").unwrap_or(raw);
-    if raw.is_empty() {
+    // "https://" with nothing behind it is "https:" by now.
+    if raw.is_empty() || raw.ends_with(':') {
         return Err("Give its address, such as https://api.example.com/v1".to_string());
     }
     let url = if raw.contains("://") { raw.to_string() } else { format!("https://{raw}") };

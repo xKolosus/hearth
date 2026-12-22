@@ -288,6 +288,8 @@ fn the_first_job_in_line_says_what_it_waits_for() {
     for (runs, waits, free, words) in cases {
         let mut s = Scheduler::new(PC, Policy::default());
         let first = s.request(req("one", JobKind::Other, runs, 1), t0());
+        // It runs already when Windows is asked again: `free` is what is left beside it.
+        tick(&mut s, t0());
         let next = s.request(req("two", JobKind::Other, waits, 2), at(1));
         let behind = s.request(req("three", JobKind::Other, waits, 3), at(2));
         s.tick(at(3), &Procs::default(), free.map(|gb| gb * 1024));
