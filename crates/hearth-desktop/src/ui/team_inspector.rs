@@ -88,15 +88,15 @@ impl RelayUiState {
             ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(16.0, 16.0));
             ui.text(row, Label::new(&format!("{}", tot.running), f.tab_bold, TEXT_SECONDARY, p.ink), Style::new());
             let rest = format!("of {} · {}", tot.agents, format_tokens(tot.tokens));
-            ui.text(row, Label::new(&rest, f.tab, TEXT_SECONDARY, p.muted), Style::new());
-            ui.column(row, Style::new().w(Len::Fill(1.0)));
+            // The counts give way, so the gauges line up and the last word stays inside.
+            ui.text(row, Label::new(&rest, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
             let quota = team_quota(&self.snapshot.quota, prov);
             if let Some(q) = &quota {
                 let (frac, fill, track) = (q.fraction, q.ink(&p), p.surface_alt);
-                ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_gauge(c, r, frac, fill, track)), Style::new().size(56.0, 4.0));
+                ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_gauge(c, r, frac, fill, track)), Style::new().size(44.0, 4.0));
             }
             let label = quota.map_or_else(|| "free".to_string(), |q| q.label);
-            ui.text(row, Label::new(&label, f.sans, TEXT_SECONDARY, p.muted.alpha(190)).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(58.0)));
+            ui.text(row, Label::new(&label, f.sans, TEXT_SECONDARY, p.muted.alpha(190)).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(52.0)));
         }
         needs_you_line(ui, ids.aux_team_body, &p, &f, &tree);
 

@@ -464,3 +464,21 @@ fn every_team_gauge_says_what_is_left_as_the_titlebar_does() {
         assert_eq!((q.label.as_str(), q.left), ("Wk 10%", 0.10), "the tightest window, left and not used");
     }
 }
+
+#[test]
+fn a_providers_line_keeps_its_last_word_inside_however_big_its_counts() {
+    let (mut ui, mut ids, mut state) = team_ui();
+    let mut snap = state.snapshot.clone();
+    for s in &mut snap.all_sessions {
+        s.tokens.cache_read = 1_454_500_000;
+    }
+    state.apply_snapshot(&mut ui, &mut ids, snap);
+    redraw(&mut ui, &mut ids, &mut state);
+    let body = ui.nodes[ids.aux_team_body].rect;
+    let quota: Vec<Id> = ui.nodes[ids.aux_team_body].children.iter().filter_map(|&row| ui.nodes[row].children.last().copied()).collect();
+    let quota: Vec<Id> = quota.into_iter().filter(|&id| ui.nodes[id].text().starts_with("Wk ") || ui.nodes[id].text().starts_with("5h ")).collect();
+    assert!(quota.len() >= 2, "a line for each provider");
+    for id in quota {
+        assert!(ui.nodes[id].rect.right() <= body.right() + 0.5, "{} ends at {} of {}", ui.nodes[id].text(), ui.nodes[id].rect.right(), body.right());
+    }
+}

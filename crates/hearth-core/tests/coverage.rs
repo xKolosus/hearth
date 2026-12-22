@@ -129,6 +129,7 @@ fn format_tokens_and_format_duration_cover_all_ranges() {
     assert_eq!(format_tokens(12_340), "12.3k");
     assert_eq!(format_tokens(1_000_000), "1.0M");
     assert_eq!(format_tokens(2_500_000), "2.5M");
+    assert_eq!(format_tokens(4_197_800_000), "4.2B");
 
     // format_duration
     assert_eq!(format_duration(-12.5), "0s");

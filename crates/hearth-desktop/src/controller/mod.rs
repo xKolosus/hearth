@@ -91,6 +91,8 @@ pub(crate) struct HearthApp {
 
     /// Model, effort and plan mode beside the composer, and where each send's choice comes from.
     pub(crate) run_picker: RunPicker,
+    /// The shown session's model when the picker was built: it may change in another app.
+    pub(crate) picker_model: String,
     pub(crate) run_choices: RunChoices,
     pub(crate) model_lists: ModelLists,
     /// What the selected session changed, over the window while open.
@@ -214,6 +216,7 @@ impl HearthApp {
             picker_rx: None,
             paste_rx: Vec::new(),
             run_picker,
+            picker_model: String::new(),
             run_choices: RunChoices::default(),
             model_lists,
             diff_panel,
@@ -468,6 +471,7 @@ impl HearthApp {
             session_id,
             session_model,
             self.run_picker.current(),
+            self.model_lists.models(provider),
         );
         (choice, self.config.provider(provider).skip_permissions_headless)
     }
@@ -480,14 +484,16 @@ impl HearthApp {
         let shown_provider = selected.map_or(provider, |s| s.provider);
         self.model_lists.want(shown_provider, &self.config);
         // Runs after every frame: the usual case (nothing changed) must not allocate.
-        if self.run_picker.shows_composer(selected, provider) {
+        let ran = selected.map_or("", |s| s.model.as_str());
+        if self.run_picker.shows_composer(selected, provider) && self.picker_model == ran {
             return false;
         }
         let target = PickerTarget::for_composer(selected, provider);
         let listed = self.model_lists.models(target.provider()).to_vec();
-        // The model the session's transcript says it runs, for a session with no saved choice.
+        // The model the session's transcript says it runs.
         let session_model = selected.and_then(|s| session_model_for(s, &listed));
-        let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target, session_model);
+        let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target, session_model, &listed);
+        self.picker_model = ran.to_string();
         let defaults = RunChoices::defaults(&self.config, target.provider());
         self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &listed);
         true
@@ -509,7 +515,9 @@ impl HearthApp {
 
     pub(crate) fn on_run_choice_edited(&mut self, ui: &mut Ui, choice: RunChoice) {
         let Some(target) = self.run_picker.target().cloned() else { return };
-        if let Err(e) = self.run_choices.edited(self.db.as_ref(), &target, choice) {
+        let ran = self.state.selected_session().filter(|s| target.is_for_composer(Some(*s), s.provider));
+        let ran = ran.and_then(|s| session_model_for(s, self.model_lists.models(s.provider)));
+        if let Err(e) = self.run_choices.edited(self.db.as_ref(), &target, choice, ran.as_deref()) {
             self.state.toast = Some(format!("Could not keep this session's model choice: {e}"));
             self.state.refresh_banner(ui, &self.ids);
         }

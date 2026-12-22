@@ -173,13 +173,6 @@ fn aux_pane_does_not_attribute_other_session_artifacts_to_empty_session() {
 }
 
 #[test]
-fn format_chart_tokens_compacts_billions_and_preserves_millions() {
-    assert_eq!(charts::format_chart_tokens(1_066_800_000), "1.1B");
-    assert_eq!(charts::format_chart_tokens(1_500_000_000), "1.5B");
-    assert_eq!(charts::format_chart_tokens(636_900_000), "636.9M");
-}
-
-#[test]
 fn claims_view_builds_and_renders_offscreen() {
     let png = std::env::temp_dir().join("hearth_desktop_test_claims.png");
     std::fs::write(&png, TINY_PNG).expect("write test png");

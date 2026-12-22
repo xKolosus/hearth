@@ -3,6 +3,7 @@
 
 use crate::config::ProviderConfig;
 use crate::db::HearthDb;
+use crate::model_catalog::ModelOption;
 use crate::run_mode::RunMode;
 use crate::runner::RunRequest;
 use chrono::{DateTime, Utc};
@@ -19,7 +20,15 @@ pub(crate) fn migrate_v2(conn: &Connection) -> Result<(), String> {
              updated_at TEXT NOT NULL
          );",
     )
-    .map_err(|e| format!("sqlite migrate session_run_prefs: {e}"))
+    .map_err(|e| format!("sqlite migrate session_run_prefs: {e}"))?;
+    // The model the session was on when the choice was made. Fails when the column is there already.
+    let _ = conn.execute("ALTER TABLE session_run_prefs ADD COLUMN over_model TEXT", []);
+    Ok(())
+}
+
+/// Whether the model `chosen` (an id, or an alias such as "opus") is the one a transcript names as `runs`.
+fn is_same_model(chosen: &str, runs: &str, listed: &[ModelOption]) -> bool {
+    chosen == runs || listed.iter().any(|m| m.id == chosen && m.resolved.as_deref() == Some(runs))
 }
 
 /// What a turn is sent with. A `None` model or effort means the CLI's own default (no flag at all).
@@ -90,37 +99,59 @@ impl HearthDb {
             .map_err(|e| format!("load session run prefs: {e}"))
     }
 
+    /// The choice saved for a session, with the model it runs now (`runs`, as its transcript names it) once it has
+    /// moved on: a chosen model holds until the session has used it or gone to another one, in another app say.
+    pub fn session_run_prefs_now(&self, session_id: &str, runs: Option<&str>, listed: &[ModelOption]) -> Result<Option<RunChoice>, String> {
+        let Some(mut saved) = self.session_run_prefs(session_id)? else { return Ok(None) };
+        let (Some(chosen), Some(runs)) = (saved.model.as_deref(), runs) else { return Ok(Some(saved)) };
+        let over: Option<String> = self
+            .conn
+            .query_row("SELECT over_model FROM session_run_prefs WHERE session_id = ?1", params![session_id.trim()], |r| r.get(0))
+            .map_err(|e| format!("load session run prefs: {e}"))?;
+        if is_same_model(chosen, runs, listed) {
+            if over.is_some() {
+                // Used now: going back to the model before it is a move like any other. A read-only database says no.
+                let _ = self.conn.execute("UPDATE session_run_prefs SET over_model = NULL WHERE session_id = ?1", params![session_id.trim()]);
+            }
+        } else if over.as_deref() != Some(runs) {
+            saved.model = Some(runs.to_string());
+        }
+        Ok(Some(saved))
+    }
+
     /// The choice a session runs with: its saved one, else `defaults` (the provider's, from settings).
     pub fn session_run_choice(&self, session_id: &str, defaults: RunChoice) -> RunChoice {
         RunChoice::saved_or(self.session_run_prefs(session_id).ok().flatten(), defaults)
     }
 
     /// Saves (or replaces) a session's choice.
-    pub fn save_session_run_prefs(
-        &self,
-        session_id: &str,
-        choice: &RunChoice,
-        now: DateTime<Utc>,
-    ) -> Result<(), String> {
+    pub fn save_session_run_prefs(&self, session_id: &str, choice: &RunChoice, now: DateTime<Utc>) -> Result<(), String> {
+        self.save_session_run_prefs_over(session_id, choice, None, now)
+    }
+
+    /// Saves (or replaces) the choice made while the session ran `over`, which it keeps running until its next turn.
+    pub fn save_session_run_prefs_over(&self, session_id: &str, choice: &RunChoice, over: Option<&str>, now: DateTime<Utc>) -> Result<(), String> {
         let session_id = session_id.trim();
         if session_id.is_empty() {
             return Err("a run choice needs the session's id".into());
         }
         self.conn
             .execute(
-                "INSERT INTO session_run_prefs (session_id, model, effort, mode, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO session_run_prefs (session_id, model, effort, mode, updated_at, over_model)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(session_id) DO UPDATE SET
                    model = excluded.model,
                    effort = excluded.effort,
                    mode = excluded.mode,
-                   updated_at = excluded.updated_at",
+                   updated_at = excluded.updated_at,
+                   over_model = excluded.over_model",
                 params![
                     session_id,
                     choice.model.as_deref().and_then(non_blank),
                     choice.effort.as_deref().and_then(non_blank),
                     choice.mode.db_text(),
-                    now.to_rfc3339()
+                    now.to_rfc3339(),
+                    over
                 ],
             )
             .map_err(|e| format!("save session run prefs: {e}"))?;
@@ -227,5 +258,23 @@ mod tests {
             RunChoice::of_request(&req),
             RunChoice { model: Some("gemini-4-neon-high".into()), effort: None, mode: RunMode::Plan }
         );
+    }
+
+    #[test]
+    fn a_chosen_model_holds_until_the_session_uses_it_or_moves_on() {
+        let dir = TempDir::new().unwrap();
+        let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+        let alias = [ModelOption { resolved: Some("m-2".into()), ..ModelOption::new("newest", "Newest") }];
+        let now = |runs: Option<&str>| db.session_run_prefs_now("s", runs, &alias).unwrap().unwrap().model.unwrap();
+        db.save_session_run_prefs_over("s", &choice("newest", "high", RunMode::Default), Some("m-1"), Utc::now()).unwrap();
+        assert_eq!(now(None), "newest", "no model in the transcript");
+        assert_eq!(now(Some("m-1")), "newest", "chosen, and no turn since");
+        assert_eq!(now(Some("m-3")), "m-3", "moved on in another app");
+        assert_eq!(now(Some("m-2")), "newest", "used: the alias is that model");
+        assert_eq!(now(Some("m-1")), "m-1", "gone back after using it");
+        db.save_session_run_prefs("s", &choice("m-1", "high", RunMode::Plan), Utc::now()).unwrap();
+        assert_eq!(now(Some("m-2")), "m-2", "a choice saved before this was kept");
+        assert_eq!(db.session_run_prefs_now("s", Some("m-2"), &alias).unwrap().unwrap().mode, RunMode::Plan);
+        assert_eq!(db.session_run_prefs_now("other", Some("m-2"), &alias).unwrap(), None);
     }
 }

@@ -271,7 +271,7 @@ fn show_run_picker(
     let session_model =
         selected.as_ref().and_then(|s| crate::controller::session_model_for(s, &listed));
     let db = HearthDb::open_read_only(paths).ok();
-    let choice = RunChoices::default().shown_for(db.as_ref(), config, &target, session_model);
+    let choice = RunChoices::default().shown_for(db.as_ref(), config, &target, session_model, &listed);
     let defaults = RunChoices::defaults(config, target.provider());
     let mut picker = crate::run_picker::RunPicker::new(ids.run_picker_slot, state.palette);
     picker.show(ui, &mut state.pickers, target, choice, &defaults, &listed);

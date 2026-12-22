@@ -303,6 +303,8 @@ pub(crate) struct WindowRow {
     pub label: String,
     pub fraction: f64,
     pub estimate: bool,
+    /// The plan's weekly limit is used up, so what this window has left can't be used.
+    pub waits: bool,
     /// "in 4h 59m", "now", "estimate" or nothing.
     pub reset: String,
 }
@@ -374,7 +376,8 @@ pub(crate) fn plan_views(buckets: &[QuotaBucket], routes: &hearth_core::route::R
                     };
                     let reset = if estimate { "estimate".to_string() } else { until_reset(b.reset_time, now) };
                     let resets_at = b.reset_time.filter(|_| !estimate);
-                    WindowRow { label, fraction: b.remaining_fraction.clamp(0.0, 1.0), estimate, reset, resets_at }
+                    let waits = super::charts::waits_for_weekly(b, &mine);
+                    WindowRow { waits, label, fraction: b.remaining_fraction.clamp(0.0, 1.0), estimate, reset, resets_at }
                 })
                 .collect();
             Some(PlanView {
@@ -531,10 +534,13 @@ pub(crate) fn build_plans_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, plans
         for w in &plan.windows {
             let row = ui.row(body, Style::new().w(Len::Fill(1.0)).h(Len::Px(WIN_ROW_H)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0).gap(WIN_GAP).cross(Align::Center));
             ui.text(row, Label::new(&w.label, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_LABEL_W)));
-            let (frac, bar, track) = (w.fraction as f32, quota_tone_color(w.fraction, w.estimate, p), crate::theme::quota_track_color(w.fraction, w.estimate, p));
+            let shown = if w.waits { 0.0 } else { w.fraction as f32 };
+            let (frac, bar, track) = (shown, quota_tone_color(w.fraction, w.estimate, p), crate::theme::quota_track_color(w.fraction, w.estimate, p));
             ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_gauge(c, r, frac, bar, track)), Style::new().w(Len::Fill(1.0)).h(Len::Px(GAUGE_H)));
             let pct = (w.fraction * 100.0).round() as u32;
-            let (pct_text, pct_ink) = if w.estimate { (format!("~{pct}%"), p.muted) } else { (format!("{pct}% left"), p.body) };
+            let (pct_text, pct_ink) = if w.waits {
+                ("Waiting".to_string(), p.muted)
+            } else if w.estimate { (format!("~{pct}%"), p.muted) } else { (format!("{pct}% left"), p.body) };
             ui.text(row, Label::new(&pct_text, f.tab, TEXT_SECONDARY, pct_ink).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_PCT_W)));
             let reset = ui.text(row, Label::new(&w.reset, f.tab, TEXT_SECONDARY, p.muted).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_RESET_W)));
             if w.resets_at.is_some() {
@@ -676,12 +682,15 @@ impl RelayUiState {
             SessionStatus::Answering => 1,
             SessionStatus::Idle => 0,
         };
+        // An agent that failed days ago and was left there is no news.
+        let since = Utc::now() - chrono::Duration::hours(24);
+        let failed = |s: &SessionRecord| matches!(s.status, SessionStatus::Error(_)) && s.updated_at.is_some_and(|t| t >= since);
         let mut v: Vec<&SessionRecord> = self
             .snapshot
             .all_sessions
             .iter()
             .filter(|s| {
-                (s.status.is_active() || matches!(s.status, SessionStatus::Error(_)))
+                (s.status.is_active() || failed(s))
                     && (self.show_subagents || !s.is_subagent || s.status.is_active())
             })
             .collect();
@@ -689,7 +698,7 @@ impl RelayUiState {
         v
     }
 
-    /// The running chip: "3 running", "· 1 error" after it; hidden when nothing runs or failed.
+    /// The running chip: "3 running", "· 1 error" (of the last day) after it; hidden when nothing runs or failed.
     pub fn refresh_running_chip(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
         let t = &ids.titlebar;

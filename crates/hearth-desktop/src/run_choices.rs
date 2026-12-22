@@ -4,7 +4,7 @@
 
 use crate::runs::RunKey;
 use chrono::Utc;
-use hearth_core::{HearthConfig, HearthDb, Provider, RunChoice, SessionRecord};
+use hearth_core::{HearthConfig, HearthDb, ModelOption, Provider, RunChoice, SessionRecord};
 use std::collections::HashMap;
 
 /// What the run picker is choosing for.
@@ -66,9 +66,10 @@ impl RunChoices {
         config: &HearthConfig,
         target: &PickerTarget,
         session_model: Option<String>,
+        listed: &[ModelOption],
     ) -> RunChoice {
         match target {
-            PickerTarget::Session { provider, session_id } => session_choice(db, config, *provider, session_id, session_model),
+            PickerTarget::Session { provider, session_id } => session_choice(db, config, *provider, session_id, session_model, listed),
             PickerTarget::NewSession(provider) => self.draft(config, *provider),
         }
     }
@@ -83,6 +84,7 @@ impl RunChoices {
         session_id: Option<&str>,
         session_model: Option<String>,
         picker: Option<(&PickerTarget, &RunChoice)>,
+        listed: &[ModelOption],
     ) -> RunChoice {
         let session_id = session_id.filter(|sid| !sid.is_empty());
         match (session_id, picker) {
@@ -90,17 +92,17 @@ impl RunChoices {
                 choice.clone()
             }
             // Not on screen (a queued send while another session is selected): exactly what the picker would show.
-            (Some(sid), _) => session_choice(db, config, provider, sid, session_model),
+            (Some(sid), _) => session_choice(db, config, provider, sid, session_model, listed),
             (None, Some((target, choice))) if target.provider() == provider => choice.clone(),
             (None, _) => self.draft(config, provider),
         }
     }
 
     /// Keeps a picker edit: saved at once for a known session, kept as the draft for a new one.
-    pub fn edited(&mut self, db: Option<&HearthDb>, target: &PickerTarget, choice: RunChoice) -> Result<(), String> {
+    pub fn edited(&mut self, db: Option<&HearthDb>, target: &PickerTarget, choice: RunChoice, session_model: Option<&str>) -> Result<(), String> {
         match target {
             PickerTarget::Session { session_id, .. } => match db {
-                Some(db) => db.save_session_run_prefs(session_id, &choice, Utc::now()),
+                Some(db) => db.save_session_run_prefs_over(session_id, &choice, session_model, Utc::now()),
                 None => Err("hearth.db is not open".into()),
             },
             PickerTarget::NewSession(provider) => {
@@ -145,9 +147,10 @@ fn session_choice(
     provider: Provider,
     session_id: &str,
     session_model: Option<String>,
+    listed: &[ModelOption],
 ) -> RunChoice {
     let defaults = RunChoices::defaults(config, provider);
-    let saved = db.and_then(|db| db.session_run_prefs(session_id).ok().flatten());
+    let saved = db.and_then(|db| db.session_run_prefs_now(session_id, session_model.as_deref(), listed).ok().flatten());
     let model = saved.as_ref().and_then(|s| s.model.clone()).or(session_model);
     let mut choice = RunChoice::saved_or(saved, defaults);
     if let Some(m) = model {
@@ -213,10 +216,11 @@ mod tests {
         }
 
         let target = PickerTarget::Session { provider: Provider::Anthropic, session_id: "new-1".into() };
-        assert_eq!(choices.shown_for(tmp.db(), &config, &target, None), plan_sonnet());
-        // A saved model wins over what the transcript says.
-        assert_eq!(choices.shown_for(tmp.db(), &config, &target, Some("opus".into())), plan_sonnet());
-        assert_eq!(choices.choice_for(tmp.db(), &config, Provider::Anthropic, Some("new-1"), None, None), plan_sonnet());
+        assert_eq!(choices.shown_for(tmp.db(), &config, &target, None, &[]), plan_sonnet());
+        // Moved to another model since, in another app: that one is shown, with the rest of the choice.
+        let moved = choices.shown_for(tmp.db(), &config, &target, Some("opus".into()), &[]);
+        assert_eq!(moved, RunChoice { model: Some("opus".into()), ..plan_sonnet() });
+        assert_eq!(choices.choice_for(tmp.db(), &config, Provider::Anthropic, Some("new-1"), None, None, &[]), plan_sonnet());
     }
 
     #[test]
@@ -242,9 +246,9 @@ mod tests {
         let tmp = TempDb::new("defaults");
         let config = HearthConfig::default();
         let choices = RunChoices::default();
-        let got = choices.choice_for(tmp.db(), &config, Provider::Google, Some("never-picked"), None, None);
+        let got = choices.choice_for(tmp.db(), &config, Provider::Google, Some("never-picked"), None, None, &[]);
         assert_eq!(got, RunChoice::from_settings(&config.google));
-        assert_eq!(choices.choice_for(None, &config, Provider::Google, Some("x"), None, None), got, "no db: defaults");
+        assert_eq!(choices.choice_for(None, &config, Provider::Google, Some("x"), None, None, &[]), got, "no db: defaults");
     }
 
     #[test]
@@ -253,9 +257,9 @@ mod tests {
         let config = HearthConfig::default();
         let mut choices = RunChoices::default();
         let target = PickerTarget::Session { provider: Provider::Anthropic, session_id: "s-1".into() };
-        choices.edited(tmp.db(), &target, plan_sonnet()).unwrap();
-        assert_eq!(choices.choice_for(tmp.db(), &config, Provider::Anthropic, Some("s-1"), None, None), plan_sonnet());
-        let other = choices.choice_for(tmp.db(), &config, Provider::Anthropic, Some("s-2"), None, None);
+        choices.edited(tmp.db(), &target, plan_sonnet(), None).unwrap();
+        assert_eq!(choices.choice_for(tmp.db(), &config, Provider::Anthropic, Some("s-1"), None, None, &[]), plan_sonnet());
+        let other = choices.choice_for(tmp.db(), &config, Provider::Anthropic, Some("s-2"), None, None, &[]);
         assert_eq!(other, RunChoice::from_settings(&config.anthropic), "other sessions keep their own");
     }
 
@@ -266,9 +270,9 @@ mod tests {
         let shown = PickerTarget::Session { provider: Provider::Anthropic, session_id: "s-1".into() };
         let choice = plan_sonnet();
         let picker = Some((&shown, &choice));
-        assert_eq!(choices.choice_for(None, &config, Provider::Anthropic, None, None, picker), plan_sonnet());
+        assert_eq!(choices.choice_for(None, &config, Provider::Anthropic, None, None, picker, &[]), plan_sonnet());
         assert_eq!(
-            choices.choice_for(None, &config, Provider::Google, None, None, picker),
+            choices.choice_for(None, &config, Provider::Google, None, None, picker, &[]),
             RunChoice::from_settings(&config.google),
             "the picker shows Claude, so a new agy session takes agy's defaults"
         );
@@ -279,11 +283,11 @@ mod tests {
         let config = HearthConfig::default();
         let mut choices = RunChoices::default();
         let draft = PickerTarget::NewSession(Provider::Google);
-        choices.edited(None, &draft, plan_sonnet()).unwrap();
-        assert_eq!(choices.shown_for(None, &config, &draft, None), plan_sonnet());
-        assert_eq!(choices.choice_for(None, &config, Provider::Google, None, None, None), plan_sonnet());
+        choices.edited(None, &draft, plan_sonnet(), None).unwrap();
+        assert_eq!(choices.shown_for(None, &config, &draft, None, &[]), plan_sonnet());
+        assert_eq!(choices.choice_for(None, &config, Provider::Google, None, None, None, &[]), plan_sonnet());
         let claude = PickerTarget::NewSession(Provider::Anthropic);
-        assert_eq!(choices.shown_for(None, &config, &claude, None), RunChoice::from_settings(&config.anthropic));
+        assert_eq!(choices.shown_for(None, &config, &claude, None, &[]), RunChoice::from_settings(&config.anthropic));
     }
 
     #[test]
@@ -294,8 +298,8 @@ mod tests {
         let shown = PickerTarget::Session { provider: Provider::Google, session_id: "s-1".into() };
         let choice = plan_sonnet();
         let picker = Some((&shown, &choice));
-        assert_eq!(choices.choice_for(tmp.db(), &config, Provider::Google, Some("s-1"), None, picker), plan_sonnet());
-        let elsewhere = choices.choice_for(tmp.db(), &config, Provider::Google, Some("s-2"), None, picker);
+        assert_eq!(choices.choice_for(tmp.db(), &config, Provider::Google, Some("s-1"), None, picker, &[]), plan_sonnet());
+        let elsewhere = choices.choice_for(tmp.db(), &config, Provider::Google, Some("s-2"), None, picker, &[]);
         assert_eq!(elsewhere, RunChoice::from_settings(&config.google));
     }
 
@@ -305,10 +309,10 @@ mod tests {
         let config = HearthConfig::default();
         let choices = RunChoices::default();
         let target = PickerTarget::Session { provider: Provider::Google, session_id: "agy-claude".into() };
-        let shown = choices.shown_for(tmp.db(), &config, &target, Some("claude-opus-5-5-high".into()));
+        let shown = choices.shown_for(tmp.db(), &config, &target, Some("claude-opus-5-5-high".into()), &[]);
         assert_eq!(shown.model.as_deref(), Some("claude-opus-5-5-high"));
         assert_eq!(shown.effort, RunChoice::from_settings(&config.google).effort);
-        let unknown = choices.shown_for(tmp.db(), &config, &target, None);
+        let unknown = choices.shown_for(tmp.db(), &config, &target, None, &[]);
         assert_eq!(unknown, RunChoice::from_settings(&config.google), "no model in the transcript: the defaults");
     }
 
@@ -319,15 +323,15 @@ mod tests {
         let choices = RunChoices::default();
         let target = PickerTarget::Session { provider: Provider::Google, session_id: "agy-claude".into() };
         let model = Some("claude-opus-5-5-high".to_string());
-        let shown = choices.shown_for(tmp.db(), &config, &target, model.clone());
+        let shown = choices.shown_for(tmp.db(), &config, &target, model.clone(), &[]);
         // Another session is selected, so the picker shows that one.
         let other = PickerTarget::Session { provider: Provider::Google, session_id: "other".into() };
         let other_choice = RunChoice::default();
-        let sent = choices.choice_for(tmp.db(), &config, Provider::Google, Some("agy-claude"), model, Some((&other, &other_choice)));
+        let sent = choices.choice_for(tmp.db(), &config, Provider::Google, Some("agy-claude"), model, Some((&other, &other_choice)), &[]);
         assert_eq!(sent, shown, "display and send agree");
         // A session whose model is not known exactly shows and sends the defaults.
-        let unknown = choices.choice_for(tmp.db(), &config, Provider::Google, Some("agy-claude"), None, None);
-        assert_eq!(unknown, choices.shown_for(tmp.db(), &config, &target, None));
+        let unknown = choices.choice_for(tmp.db(), &config, Provider::Google, Some("agy-claude"), None, None, &[]);
+        assert_eq!(unknown, choices.shown_for(tmp.db(), &config, &target, None, &[]));
         assert_eq!(unknown, RunChoice::from_settings(&config.google));
     }
 

@@ -298,7 +298,11 @@ impl MailWaker {
     fn wake(&mut self, session: &SessionRecord, mail: &[AgentMessage], mode: TurnMode, now: DateTime<Utc>) -> Option<i64> {
         let digest = build_digest(&session.id, mail)?;
         let depth = mail.iter().filter(|m| digest.listed.contains(&m.id)).map(|m| m.depth).max().unwrap_or(0);
-        let own = self.db.session_run_prefs(&session.id).ok().flatten();
+        let own = {
+            let runs = session.source_path.as_deref().and_then(crate::transcript_model_id);
+            let listed = crate::saved_models(&self.paths.hearth_state_dir, session.provider);
+            self.db.session_run_prefs_now(&session.id, runs.as_deref(), &listed).ok().flatten()
+        };
         let request = RunRequest {
             provider: session.provider,
             session_id: Some(session.id.clone()),

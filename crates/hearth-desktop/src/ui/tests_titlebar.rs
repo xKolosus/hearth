@@ -49,6 +49,7 @@ fn six_plans() -> Vec<PlanView> {
                 windows: vec![
                     WindowRow {
                         resets_at: None,
+                        waits: false,
                         label: "Gemini Pro and Flash · five-hour rolling window".into(),
                         fraction: f,
                         estimate: i == 1,
@@ -56,6 +57,7 @@ fn six_plans() -> Vec<PlanView> {
                     },
                     WindowRow {
                         resets_at: None,
+                        waits: false,
                         label: "Week".into(),
                         fraction: 1.0 - f,
                         estimate: false,
@@ -257,6 +259,24 @@ fn a_plan_below_its_route_floor_reads_red_and_says_so() {
 }
 
 #[test]
+fn a_window_behind_a_spent_week_waits_in_the_pop_up_too() {
+    let mut buckets = six_provider_quota();
+    for b in buckets.iter_mut().filter(|b| b.provider == Provider::Google) {
+        b.remaining_fraction = if b.window == "weekly" { 0.0 } else { 1.0 };
+    }
+    let plans = plan_views(&buckets, &hearth_core::route::RouteConfig::default(), Utc::now());
+    let agy = plans.iter().find(|p| p.provider == Provider::Google).unwrap();
+    assert!(agy.windows.iter().any(|w| w.waits), "100% that can't be used");
+    assert!(agy.windows.iter().all(|w| w.waits == (w.fraction == 1.0)));
+    let (ui, overlay, _) = lay_out_plans(1.0, 1420.0, 860.0, &plans);
+    let mut all = Vec::new();
+    descendants(&ui, overlay, &mut all);
+    let texts: Vec<&str> = all.iter().map(|&id| ui.nodes[id].text()).collect();
+    assert!(texts.contains(&"Waiting") && texts.contains(&"0% left") && !texts.contains(&"100% left"));
+    reset_zoom();
+}
+
+#[test]
 fn with_no_quota_the_plans_chip_says_quota_and_the_popover_says_why() {
     let mut snap = multi_repo_snapshot();
     snap.quota.clear();
@@ -300,6 +320,17 @@ fn the_running_chip_counts_live_sessions_and_opens_them() {
     assert_eq!(state.selected_session_id.as_deref(), Some("claude-parrots-0003"));
     assert_eq!(state.view, ViewMode::Focus);
     assert!(state.selected_repo.is_none(), "opening a session leaves the repo filter");
+
+    // A failure counts for a day, and an older one no longer.
+    let mut failed = multi_repo_snapshot();
+    let at = failed.all_sessions.iter().position(|s| !s.is_subagent && !s.status.is_active()).unwrap();
+    failed.all_sessions[at].status = SessionStatus::Error("step failed".into());
+    failed.all_sessions[at].updated_at = Some(Utc::now() - chrono::Duration::hours(2));
+    state.apply_snapshot(&mut ui, &mut ids, failed.clone());
+    assert_eq!(ui.nodes[ids.titlebar.running_text].text(), "2 running · 1 error");
+    failed.all_sessions[at].updated_at = Some(Utc::now() - chrono::Duration::hours(30));
+    state.apply_snapshot(&mut ui, &mut ids, failed);
+    assert_eq!(ui.nodes[ids.titlebar.running_text].text(), "2 running");
 
     // Nothing running: the chip goes away.
     let mut calm = multi_repo_snapshot();

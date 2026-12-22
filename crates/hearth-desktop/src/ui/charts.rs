@@ -22,8 +22,8 @@ fn provider_display_short(provider: Provider) -> &'static str {
 }
 
 /// Whether a longer limit of the same plan is used up, so what this window has left can't be used.
-fn waits_for_weekly(b: &QuotaBucket, all: &[QuotaBucket]) -> bool {
-    b.window != "weekly" && all.iter().any(|w| w.window == "weekly" && (w.provider, &w.group) == (b.provider, &b.group) && w.remaining_fraction <= 0.0)
+pub(super) fn waits_for_weekly<B: std::borrow::Borrow<QuotaBucket>>(b: &QuotaBucket, all: &[B]) -> bool {
+    b.window != "weekly" && all.iter().map(B::borrow).any(|w| w.window == "weekly" && (w.provider, &w.group) == (b.provider, &b.group) && w.remaining_fraction <= 0.0)
 }
 
 /// What a window has left in words: with its reset, and the same without the note on where the number is from.
@@ -137,14 +137,6 @@ pub(super) fn format_quota_freshness(
     (format!("{agy_part}  ·  {claude_part}"), agy_stale || claude_stale)
 }
 
-pub(super) fn format_chart_tokens(n: u64) -> String {
-    if n >= 1_000_000_000 {
-        format!("{:.1}B", n as f64 / 1_000_000_000.0)
-    } else {
-        format_tokens(n)
-    }
-}
-
 pub(super) fn build_provider_rows(snapshot: &WorkspaceSnapshot) -> Vec<ProviderUsageRow> {
     Provider::ALL
         .iter()
@@ -218,7 +210,7 @@ impl RelayUiState {
 
             d.repo_labels = repos_sorted.iter().map(|r| truncate_clean(&r.name, 10)).collect();
             d.repo_tokens = repos_sorted.iter().map(|r| r.total_tokens() as f64).collect();
-            d.repo_value_labels = repos_sorted.iter().map(|r| format_chart_tokens(r.total_tokens())).collect();
+            d.repo_value_labels = repos_sorted.iter().map(|r| format_tokens(r.total_tokens())).collect();
             d.repo_colors = repos_sorted
                 .iter()
                 .map(|r| {
@@ -427,7 +419,7 @@ pub(super) fn draw_colored_bar_chart(
             let n = v.max(0.0).round() as u64;
             let raw = axis_label(v);
             let txt = if n >= 1_000_000_000 && raw == format_tokens(n) {
-                format_chart_tokens(n)
+                format_tokens(n)
             } else {
                 raw
             };

@@ -408,7 +408,7 @@ pub(super) fn build_secondary_views(
     let gal_hdr = ui.row(view_gallery, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(12.0));
     ui.text(
         gal_hdr,
-        Label::new("Nano Banana & Generated Images Gallery", f.sans_semi, TEXT_TITLE, p.ink),
+        Label::new("Gallery", f.sans_semi, TEXT_TITLE, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let every = PickItem::plain(&["All workspaces"]);
