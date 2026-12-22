@@ -2,6 +2,9 @@
 //! not Git Bash: a gate script then runs in Linux, without the Windows tools it expects. A bare `bash` is therefore
 //! resolved to Git Bash; WSL's `bash.exe` (System32's or WindowsApps') runs only when its path is given in full. A
 //! bare `sh` is left alone: Windows has no `sh` of WSL's, so whatever PATH finds is what was meant.
+//!
+//! Windows starts only `.exe` files by their short name, where a shell also finds `forge.cmd` or `gradlew.bat`: those
+//! are looked up here as a shell would, and a name found nowhere is refused before anything waits in the queue.
 
 use std::path::{Path, PathBuf};
 
@@ -96,11 +99,58 @@ pub fn resolve_with(command: &str, candidates: &[PathBuf], exists: &dyn Fn(&Path
     }
 }
 
-/// What `hearth run` starts for `command` on this machine. Only Windows resolves a bare `bash`; elsewhere the
-/// command runs as named.
+/// The endings a shell tries for a name without one, in Windows' own order (PATHEXT).
+const ENDINGS: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+
+/// What `command` starts on Windows, looking in `dirs` in order as a shell does: the first folder that has it wins. An
+/// `.exe` runs as named. A bare name found in none of them is an error.
+pub fn resolve_in(command: &str, dirs: &[PathBuf], exists: &dyn Fn(&Path) -> bool) -> Result<RunProgram, String> {
+    let bare = !command.contains(['/', '\\', ':']);
+    let ended = command.rsplit(['/', '\\']).next().is_some_and(|name| name.contains('.'));
+    let endings: &[&str] = if ended { &[""] } else { &ENDINGS };
+    let here = [PathBuf::new()];
+    for dir in if bare { dirs } else { &here[..] } {
+        for ending in endings {
+            let file = dir.join(format!("{command}{ending}"));
+            if !exists(&file) {
+                continue;
+            }
+            if ended || *ending == ".exe" {
+                return Ok(RunProgram::as_named(command));
+            }
+            let program = file.to_string_lossy().replace('/', "\\");
+            let note = format!("`{command}` runs as {program}");
+            return Ok(RunProgram { program, note: Some(note) });
+        }
+    }
+    if bare {
+        return Err(format!(
+            "`{command}` is not on PATH, so nothing was queued. Name it in full, or add its folder to PATH."
+        ));
+    }
+    Ok(RunProgram::as_named(command))
+}
+
+/// Where Windows looks for a program: PATH, and the folders it adds by itself.
+fn program_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    dirs.extend(std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)));
+    if let Some(root) = std::env::var_os("SystemRoot").map(PathBuf::from) {
+        dirs.extend([root.join("System32"), root]);
+    }
+    dirs
+}
+
+/// What `hearth run` starts for `command` on this machine. Only Windows resolves a name; elsewhere the command runs as
+/// named.
 pub fn resolve_run_program(command: &str) -> Result<RunProgram, String> {
-    if !cfg!(windows) || !is_bare_bash(command) {
+    if !cfg!(windows) {
         return Ok(RunProgram::as_named(command));
+    }
+    if !is_bare_bash(command) {
+        // A Store app's alias (winget, python) is a link that cannot be followed, but it starts.
+        let there = |p: &Path| p.is_file() || p.symlink_metadata().is_ok_and(|m| !m.is_dir());
+        return resolve_in(command, &program_dirs(), &there);
     }
     let git = crate::config::resolve_binary("git").map(PathBuf::from);
     let is_file = |p: &Path| p.is_file();
@@ -181,14 +231,43 @@ mod tests {
 
     #[test]
     fn off_windows_or_for_anything_else_the_command_runs_as_named() {
-        if !cfg!(windows) {
-            assert_eq!(resolve_run_program("bash").unwrap().program, "bash");
+        let named: &[&str] = if cfg!(windows) { &["cmd", "cmd.exe"] } else { &["bash", "cargo", "sh"] };
+        for command in named {
+            assert_eq!(resolve_run_program(command).unwrap(), RunProgram::as_named(command));
         }
-        assert_eq!(resolve_run_program("cargo").unwrap(), RunProgram { program: "cargo".into(), note: None });
-        assert_eq!(resolve_run_program("sh").unwrap(), RunProgram { program: "sh".into(), note: None });
     }
 
     // Windows paths: these read `\` as a separator only on Windows.
+
+    #[cfg(windows)]
+    #[test]
+    fn a_short_name_finds_a_cmd_or_bat_as_a_shell_does() {
+        let dirs = [p(r"C:\one"), p(r"C:\two")];
+        let fs = only(&[r"C:\one\forge.cmd", r"C:\two\forge.exe", r"C:\two\node.exe", r"C:\two\node.cmd", r"C:\two\mode.com"]);
+        let program = |command: &str| resolve_in(command, &dirs, &fs).map(|r| r.program);
+        assert_eq!(program("forge").as_deref(), Ok(r"C:\one\forge.cmd"), "the first folder wins");
+        assert_eq!(program("forge.cmd").as_deref(), Ok("forge.cmd"));
+        assert_eq!(program("node").as_deref(), Ok("node"), "an .exe comes before a .cmd");
+        assert_eq!(program("mode").as_deref(), Ok(r"C:\two\mode.com"));
+        assert!(resolve_in("forge", &dirs, &fs).unwrap().note.unwrap().contains("forge.cmd"));
+        let missing = program("frge").unwrap_err();
+        assert!(missing.contains("`frge` is not on PATH") && missing.contains("nothing was queued"), "{missing}");
+
+        // Named with its folder: only its ending is looked for, and what is not found is left for Windows to refuse.
+        let fs = only(&["tools/gradlew.bat"]);
+        assert_eq!(resolve_in("tools/gradlew", &dirs, &fs).unwrap().program, r"tools\gradlew.bat");
+        assert_eq!(resolve_in("tools/other", &dirs, &fs).unwrap(), RunProgram::as_named("tools/other"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_found_by_its_short_name_starts_and_its_exit_code_comes_back() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("made-up-tool.cmd"), "@if \"%~1\"==\"two words\" exit /b 3\r\n@exit /b 4\r\n").unwrap();
+        let found = resolve_in("made-up-tool", &[dir.path().to_path_buf()], &|f| f.is_file()).unwrap();
+        let status = std::process::Command::new(&found.program).arg("two words").status().unwrap();
+        assert_eq!(status.code(), Some(3), "started, with its argument whole");
+    }
 
     #[cfg(windows)]
     #[test]

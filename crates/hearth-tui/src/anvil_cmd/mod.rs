@@ -600,7 +600,7 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
                 wait_capped(&mut child, meter.as_ref(), cap).map_err(|e| e.to_string())
             }
         }
-        Err(e) => Err(format!("start {}: {e}", program.program)),
+        Err(e) => Err(format!("could not start {}: {e}", program.program)),
     };
     stop.store(true, Ordering::Relaxed);
     let _ = beat.join();
@@ -633,10 +633,18 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
             .map_err(|e| e.to_string())?;
         }
     }
-    let released = if timed_out {
-        call(paths, Request::TimedOut { id, secret: secret.clone() })
-    } else {
-        call(paths, release(usage))
+    let failed = why_failed(&waited);
+    let released = match &failed {
+        _ if timed_out => call(paths, Request::TimedOut { id, secret: secret.clone() }),
+        Some(reason) => {
+            let told = call(paths, Request::Failed { id, reason: reason.clone(), secret: secret.clone() });
+            // A serve from before `Failed` cannot parse it: the slot is released as it was then.
+            match told {
+                Ok(Response::Error { message }) if message.starts_with("bad request") => call(paths, release(None)),
+                told => told,
+            }
+        }
+        None => call(paths, release(usage)),
     };
     let code = match &waited {
         Ok(Waited::Exited(s)) => s.code().unwrap_or(1),
@@ -647,12 +655,26 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
         writeln!(out, "Stopped at its cap of {m} min, with everything it started")
             .map_err(|e| e.to_string())?;
     }
+    if let (Some(reason), Err(_)) = (&failed, &waited) {
+        writeln!(out, "Failed: {reason}").map_err(|e| e.to_string())?;
+    }
     writeln!(out, "Released slot {id} after {} · exit {code}", fmt_duration(secs))
         .map_err(|e| e.to_string())?;
     if let Ok(Response::Error { message }) = released {
         writeln!(out, "(serve said: {message})").map_err(|e| e.to_string())?;
     }
-    waited.map(|_| code)
+    Ok(code)
+}
+
+/// Why a run's command did not succeed: it could not start, or its exit code. `None` when it did, or was stopped at its
+/// cap, which is a state of its own.
+fn why_failed(waited: &Result<Waited, String>) -> Option<String> {
+    match waited {
+        Ok(Waited::Exited(s)) if s.success() => None,
+        Ok(Waited::Exited(s)) => Some(s.code().map_or_else(|| s.to_string(), |c| format!("exit code {c}"))),
+        Ok(Waited::TimedOut) => None,
+        Err(e) => Some(e.clone()),
+    }
 }
 
 /// Waits for a slot to run (or, with `done`, to end), keeping its lease meanwhile.
@@ -668,7 +690,10 @@ pub fn cmd_wait(paths: &HearthPaths, id: u64, done: bool, out: &mut impl Write) 
             let line = match st {
                 SlotState::Queued => queued_line(&view),
                 SlotState::Running => running_line(&view),
-                _ => format!("Slot {id} {}", st.as_str()),
+                _ => match &view.slot.failed {
+                    Some(reason) => format!("Slot {id} failed: {reason}"),
+                    None => format!("Slot {id} {}", st.as_str()),
+                },
             };
             writeln!(out, "{line}").map_err(|e| e.to_string())?;
             shown = Some((st, view.position));

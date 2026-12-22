@@ -93,9 +93,18 @@ pub struct Slot {
     /// Asked to skip the night window (`hearth run --now`), recorded so `hearth anvil` can show who did.
     #[serde(default)]
     pub night_skip: bool,
+    /// Why the command of a slot that ended did not succeed: it could not start, or its exit code. Beside the state
+    /// rather than a state of its own, so a Hearth from before it still reads the whole queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
 }
 
 impl Slot {
+    /// The state as people read it: a job whose command failed is "failed", not "done".
+    pub fn state_word(&self) -> &'static str {
+        if self.failed.is_some() { "failed" } else { self.state.as_str() }
+    }
+
     /// When a running job is expected to finish, if its length is known.
     pub fn expected_end(&self) -> Option<DateTime<Utc>> {
         let secs = self.expected_secs?;

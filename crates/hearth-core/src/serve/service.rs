@@ -246,11 +246,15 @@ impl Service {
                     }
                 }
             }
-            Request::TimedOut { id, secret } => {
+            Request::TimedOut { id, ref secret } | Request::Failed { id, ref secret, .. } => {
                 if let Err(refused) = self.check_holder(id, secret.as_deref()) {
                     return refused;
                 }
-                match self.sched.time_out(id, now) {
+                let ended = match &req {
+                    Request::Failed { reason, .. } => self.sched.fail(id, reason, now),
+                    _ => self.sched.time_out(id, now),
+                };
+                match ended {
                     Ok(state) => {
                         self.save(id);
                         self.clear_lock_of(id);

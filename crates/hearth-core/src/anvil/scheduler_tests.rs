@@ -273,6 +273,20 @@ fn a_running_slot_with_a_known_length_says_until_when() {
 }
 
 #[test]
+fn a_job_whose_command_failed_frees_its_room_and_says_why() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let bench = s.request(req("hp", JobKind::Bench, JobKind::Bench.default_weight(), 1), t0());
+    let waiting = s.request(build("next", 2), t0());
+    assert_eq!(tick(&mut s, at(1)), vec![bench]);
+    assert_eq!(s.fail(waiting, "exit code 1", at(3)), Ok(SlotState::Cancelled), "it never ran");
+    assert_eq!(s.fail(bench, "exit code 101", at(4)), Ok(SlotState::Done));
+    let word = |s: &Scheduler, id| s.get(id).map(|x| (x.state_word(), x.failed.clone()));
+    assert_eq!(word(&s, bench), Some(("failed", Some("exit code 101".into()))));
+    assert_eq!(word(&s, waiting), Some(("cancelled", None)));
+    assert_eq!(s.running().count(), 0);
+}
+
+#[test]
 fn a_job_stopped_at_its_cap_ends_timed_out_and_frees_its_room() {
     let mut s = Scheduler::new(PC, Policy::default());
     let bench = s.request(req("hp", JobKind::Bench, JobKind::Bench.default_weight(), 1), t0());

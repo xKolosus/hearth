@@ -50,26 +50,37 @@ pub(crate) fn migrate_v2(conn: &Connection) -> Result<(), String> {
     super::backfill::migrate(conn)
 }
 
+/// v9 (22 Dec 2026): why a slot's command failed; NULL for one that did not, and for every row from before.
+pub(crate) fn migrate_v9(conn: &Connection) -> Result<(), String> {
+    add_column(conn, "failed", "TEXT")
+}
+
 /// v5 (20 Dec 2026): the night window's two flags on each slot. Rows from before read 0, so jobs already queued keep
 /// their place.
 pub(crate) fn migrate_v5(conn: &Connection) -> Result<(), String> {
     for column in ["night_only", "night_skip"] {
-        let has: bool = conn
-            .query_row("SELECT COUNT(*) FROM pragma_table_info('anvil_slots') WHERE name = ?1", params![column], |r| {
-                r.get::<_, i64>(0)
-            })
-            .map_err(|e| format!("sqlite anvil_slots columns: {e}"))?
-            > 0;
-        if !has {
-            conn.execute(&format!("ALTER TABLE anvil_slots ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"), [])
-                .map_err(|e| format!("sqlite add anvil_slots.{column}: {e}"))?;
-        }
+        add_column(conn, column, "INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
+}
+
+/// Adds a column to `anvil_slots` unless it is there already.
+fn add_column(conn: &Connection, column: &str, kind: &str) -> Result<(), String> {
+    let has: bool = conn
+        .query_row("SELECT COUNT(*) FROM pragma_table_info('anvil_slots') WHERE name = ?1", params![column], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map_err(|e| format!("sqlite anvil_slots columns: {e}"))?
+        > 0;
+    if !has {
+        conn.execute(&format!("ALTER TABLE anvil_slots ADD COLUMN {column} {kind}"), [])
+            .map_err(|e| format!("sqlite add anvil_slots.{column}: {e}"))?;
     }
     Ok(())
 }
 
 const SLOT_COLUMNS: &str = "id, holder, provider, repo, command, kind, cores, ram_mb, disk, exclusive, pid, \
-     expected_secs, state, lease_expires_at, created_at, started_at, ended_at, night_only, night_skip";
+     expected_secs, state, lease_expires_at, created_at, started_at, ended_at, night_only, night_skip, failed";
 
 /// How many finished slots `list_anvil_slots` shows after the live ones.
 pub const RECENT_FINISHED: u32 = 20;
@@ -81,7 +92,7 @@ impl HearthDb {
             .execute(
                 &format!(
                     "INSERT INTO anvil_slots ({SLOT_COLUMNS}) VALUES
-                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
                      ON CONFLICT(id) DO UPDATE SET
                        holder = excluded.holder, provider = excluded.provider, repo = excluded.repo,
                        command = excluded.command, kind = excluded.kind, cores = excluded.cores,
@@ -89,7 +100,8 @@ impl HearthDb {
                        pid = excluded.pid, expected_secs = excluded.expected_secs, state = excluded.state,
                        lease_expires_at = excluded.lease_expires_at, created_at = excluded.created_at,
                        started_at = excluded.started_at, ended_at = excluded.ended_at,
-                       night_only = excluded.night_only, night_skip = excluded.night_skip"
+                       night_only = excluded.night_only, night_skip = excluded.night_skip,
+                       failed = excluded.failed"
                 ),
                 params![
                     s.id as i64,
@@ -111,6 +123,7 @@ impl HearthDb {
                     s.ended_at.map(|t| t.to_rfc3339()),
                     s.night_only,
                     s.night_skip,
+                    s.failed,
                 ],
             )
             .map(|_| ())
@@ -249,6 +262,7 @@ fn row_to_slot(r: &Row<'_>) -> rusqlite::Result<Option<Slot>> {
         ended_at: r.get::<_, Option<String>>(16)?.as_deref().and_then(parse_time),
         night_only: r.get(17)?,
         night_skip: r.get(18)?,
+        failed: r.get(19)?,
     }))
 }
 
@@ -383,6 +397,38 @@ mod night_tests {
         let back = db.load_live_anvil_slots().unwrap();
         assert_eq!((back[0].night_only, back[0].night_skip), (true, false));
         assert_eq!((back[1].night_only, back[1].night_skip), (false, true));
+    }
+
+    #[test]
+    fn why_a_job_failed_is_kept_and_a_v8_database_gains_the_column() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("hearth.db");
+        {
+            let db = HearthDb::open_path(&path).unwrap();
+            db.conn.execute_batch("ALTER TABLE anvil_slots DROP COLUMN failed;").unwrap();
+            db.conn.execute("UPDATE schema_meta SET value = '8' WHERE key = 'schema_version'", []).unwrap();
+        }
+        let db = HearthDb::open_path(&path).unwrap();
+        assert_eq!(db.schema_version(), crate::db::SCHEMA_VERSION);
+        let mut s = Scheduler::new(Budget::for_machine(6, 16 * 1024), Policy::default());
+        let id = s.request(
+            SlotRequest {
+                holder: "lore".into(),
+                provider: None,
+                repo: "lore".into(),
+                command: "forge check".into(),
+                kind: JobKind::Test,
+                weight: JobKind::Test.default_weight(),
+                pid: 1,
+                expected_secs: None,
+            },
+            t(0),
+        );
+        s.tick(t(1), &AllAlive, None);
+        s.fail(id, "could not start forge", t(2)).unwrap();
+        db.save_anvil_slot(s.get(id).unwrap()).unwrap();
+        let back = db.load_anvil_slot(id).unwrap().unwrap();
+        assert_eq!((back.failed.as_deref(), back.state_word()), (Some("could not start forge"), "failed"));
     }
 
     #[test]

@@ -218,6 +218,7 @@ impl Scheduler {
             ended_at: None,
             night_only: false,
             night_skip: false,
+            failed: None,
         });
         id
     }
@@ -296,6 +297,15 @@ impl Scheduler {
     /// cancelled. Returns the end state.
     pub fn time_out(&mut self, id: SlotId, now: DateTime<Utc>) -> Result<SlotState, SchedError> {
         self.finish(id, now, SlotState::TimedOut)
+    }
+
+    /// Ends a slot whose command could not start or did not succeed, keeping why. Returns the end state.
+    pub fn fail(&mut self, id: SlotId, why: &str, now: DateTime<Utc>) -> Result<SlotState, SchedError> {
+        let end = self.finish(id, now, SlotState::Done)?;
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.id == id && end == SlotState::Done) {
+            slot.failed = Some(why.chars().take(300).collect());
+        }
+        Ok(end)
     }
 
     fn finish(&mut self, id: SlotId, now: DateTime<Utc>, running_end: SlotState) -> Result<SlotState, SchedError> {

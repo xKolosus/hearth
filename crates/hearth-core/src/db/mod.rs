@@ -49,7 +49,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// v7 (20 Dec 2026) adds `artifact_index`, the local artifacts index across providers; earlier tables are unchanged.
 /// v8 (20 Dec 2026) adds `mail_events`, the mailbox's delivery records (routes, reads, holds); earlier tables are
 /// unchanged.
-pub(super) const SCHEMA_VERSION: i64 = 8;
+/// v9 (22 Dec 2026) adds `failed` to Anvil's slots: why a job's command did not succeed.
+pub(super) const SCHEMA_VERSION: i64 = 9;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionUserPrefs {
@@ -281,6 +282,8 @@ impl HearthDb {
         artifacts::migrate_v7(&self.conn)?;
         // v8: additive (the mailbox's delivery records).
         crate::mailbox::migrate_v8(&self.conn)?;
+        // v9: additive (one column on anvil_slots, NULL).
+        crate::anvil::store::migrate_v9(&self.conn)?;
 
         self.conn
             .execute(

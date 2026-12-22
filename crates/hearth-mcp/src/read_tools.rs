@@ -186,7 +186,7 @@ fn format_anvil(s: &StatusView, now: DateTime<Utc>, max: usize) -> String {
         let state = match (sl.state, v.position) {
             (SlotState::Queued, _) if v.deferred.is_some() => "DEFERRED".to_string(),
             (SlotState::Queued, Some(p)) => format!("QUEUED #{p}"),
-            (st, _) => st.as_str().to_uppercase(),
+            _ => sl.state_word().to_uppercase(),
         };
         let hold = s.hold_of(sl.id).cloned().unwrap_or_else(|| HoldAge::of(sl, now));
         let until = if sl.state == SlotState::Running {
@@ -207,6 +207,9 @@ fn format_anvil(s: &StatusView, now: DateTime<Utc>, max: usize) -> String {
         );
         if let Some(d) = &v.deferred {
             notes.push(format!("slot {}: {}", sl.id, d.line()));
+        }
+        if let Some(reason) = &sl.failed {
+            notes.push(format!("slot {}: {}", sl.id, clip(reason, 120)));
         }
         if hold.backfilled {
             notes.push(format!("slot {}: backfilled (a short job started ahead of the queue's head)", sl.id));

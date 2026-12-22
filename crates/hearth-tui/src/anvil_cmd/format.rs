@@ -99,7 +99,7 @@ pub(super) fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
         let state = match (sl.state, v.position) {
             (SlotState::Queued, _) if v.deferred.is_some() => "DEFERRED".to_string(),
             (SlotState::Queued, Some(p)) => format!("QUEUED #{p}"),
-            (st, _) => st.as_str().to_uppercase(),
+            _ => sl.state_word().to_uppercase(),
         };
         // Serve's own figure when it sent one (an older serve did not).
         let hold = s.hold_of(sl.id).cloned().unwrap_or_else(|| HoldAge::of(sl, now));
@@ -127,6 +127,9 @@ pub(super) fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
         ));
         if let Some(d) = &v.deferred {
             out.push_str(&format!("{:<5} {:<11} {}\n", "", "", d.line()));
+        }
+        if let Some(reason) = &sl.failed {
+            out.push_str(&format!("{:<5} {:<11} {}\n", "", "", clip(reason, 86)));
         }
         if hold.backfilled {
             out.push_str(&format!("{:<5} {:<11} backfilled: a short job started ahead of the queue's head\n", "", ""));

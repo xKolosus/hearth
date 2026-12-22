@@ -78,6 +78,14 @@ pub enum Request {
         #[serde(default)]
         secret: Option<String>,
     },
+    /// The holder's command could not start or did not succeed; nothing is learned from it. Needs the release secret
+    /// too. A serve older than this answers "bad request".
+    Failed {
+        id: SlotId,
+        reason: String,
+        #[serde(default)]
+        secret: Option<String>,
+    },
     /// A running slot goes back in line, keeping its id and age (its holder found the build lock taken by hand).
     /// Answered with the slot. Needs the release secret. A serve older than this answers "bad request".
     Requeue {

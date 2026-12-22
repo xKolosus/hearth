@@ -204,6 +204,7 @@ mod tests {
             ended_at,
             night_only: false,
             night_skip: false,
+            failed: None,
         };
 
         // Slot 1: live, Slot 2: ended recently, Slot 3: ended long ago, Slot 4: orphan (no row).

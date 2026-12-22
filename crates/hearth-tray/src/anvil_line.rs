@@ -98,6 +98,7 @@ mod tests {
                 ended_at: None,
                 night_only: false,
                 night_skip: false,
+                failed: None,
             },
             position: None,
             deferred: None,

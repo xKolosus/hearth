@@ -24,6 +24,7 @@ fn slot(id: u64, state: SlotState, holder: &str, w: Weight) -> Slot {
         ended_at: None,
         night_only: false,
         night_skip: false,
+        failed: None,
     }
 }
 
@@ -458,6 +459,19 @@ fn an_old_serve_that_cannot_requeue_means_release_and_exit_75() {
     assert!(matches!(turn, Ok(Turn::Out(75))), "{turn:?}");
     assert!(released(&srv.asked, 25));
     assert!(String::from_utf8(out).unwrap().contains("too old to requeue"));
+}
+
+#[test]
+fn a_run_that_could_not_start_or_exited_badly_has_a_reason() {
+    assert_eq!(why_failed(&Err("could not start forge: program not found".into())).as_deref(), Some("could not start forge: program not found"));
+    assert_eq!(why_failed(&Ok(Waited::TimedOut)), None, "that is a state of its own");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::ExitStatusExt;
+        let ended = |code| Ok(Waited::Exited(std::process::ExitStatus::from_raw(code)));
+        assert_eq!(why_failed(&ended(0)), None);
+        assert_eq!(why_failed(&ended(101)).as_deref(), Some("exit code 101"));
+    }
 }
 
 #[test]

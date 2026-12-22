@@ -32,6 +32,7 @@ fn job(id: u64, holder: &str, state: SlotState, position: Option<usize>) -> Slot
         ended_at: None,
         night_only: false,
         night_skip: false,
+        failed: None,
     };
     SlotView { slot, position, deferred: None }
 }

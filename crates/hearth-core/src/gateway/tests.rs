@@ -570,6 +570,7 @@ fn the_queue_names_jobs_but_never_their_commands_or_folders() {
             ended_at: (!state.is_live()).then(|| ago(4)),
             night_only: false,
             night_skip: false,
+            failed: None,
         },
         position,
         deferred: None,

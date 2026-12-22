@@ -291,6 +291,24 @@ fn read_messages_older_than_a_week_are_pruned_by_the_tick_and_unread_ones_stay()
 }
 
 #[test]
+fn a_run_whose_command_never_started_is_stored_with_its_reason_and_the_queue_moves_on() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    let (a, _, _) = slot_of(s.handle(ask("one", JobKind::Test, "forge check"), t(0)));
+    let (b, _, _) = slot_of(s.handle(ask("two", JobKind::Test, "cargo test"), t(1)));
+    let failed = |secret| Request::Failed { id: a, reason: "could not start forge: program not found".into(), secret };
+    assert!(matches!(s.handle(failed(None), t(2)), Response::Error { .. }), "only its holder ends it");
+    let secret = s.secret_of(a);
+    assert_eq!(s.handle(failed(secret), t(3)), Response::Released { id: a, state: SlotState::Done });
+    assert_eq!(slot_of(s.handle(Request::Heartbeat { id: b }, t(4))).1, SlotState::Running);
+    drop(s);
+    let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+    let stored = db.load_anvil_slot(a).unwrap().unwrap();
+    assert_eq!(stored.failed.as_deref(), Some("could not start forge: program not found"));
+    assert_eq!(stored.state_word(), "failed");
+}
+
+#[test]
 fn a_run_stopped_at_its_cap_is_stored_as_timed_out_and_the_queue_moves_on() {
     let dir = TempDir::new().unwrap();
     let mut s = service(&dir, None);

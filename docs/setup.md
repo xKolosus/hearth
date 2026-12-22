@@ -111,6 +111,7 @@ except for a server on this PC, which needs no key.
 - **Mode** in the composer decides what a run may do. In *Default* a Claude turn stops and
   asks you on a card; an Antigravity turn cannot ask, so there it is refused. *Auto* lets the agent's own safety check decide. *Plan* only looks and proposes.
 - Run heavy commands through the queue so two agents never build at once: `hearth run -- cargo test`.
+  It exits with the command's own code, and `hearth anvil` shows a job that failed or could not start as FAILED.
 - `hearth status`, `hearth usage` and `hearth anvil` show the same things in a terminal.
 
 ## When something is off
