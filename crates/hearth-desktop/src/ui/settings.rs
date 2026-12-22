@@ -31,11 +31,6 @@ impl RelayUiState {
             .unwrap_or(1);
         self.pickers.set_selected(ui, ids.set_poll_choice, poll_idx);
         self.pickers.set_selected(ui, ids.set_default_view_choice, cfg.default_view.as_index());
-        let max_idx = MAX_SESSIONS_VALS
-            .iter()
-            .position(|&v| v == cfg.max_sessions_per_provider)
-            .unwrap_or(1);
-        self.pickers.set_selected(ui, ids.set_max_sessions_choice, max_idx);
         self.pickers.set_selected(ui, ids.set_ui_zoom, crate::theme::zoom_index(cfg.ui_zoom));
         ui.set_toggle(ids.set_auto_quota, cfg.auto_refresh_quota_on_startup);
         ui.set_toggle(ids.set_show_aux_default, cfg.show_aux_pane_by_default);
@@ -95,10 +90,6 @@ impl RelayUiState {
             .copied()
             .unwrap_or(3);
         target.default_view = DefaultView::from_index(self.pickers.selected(ids.set_default_view_choice));
-        target.max_sessions_per_provider = MAX_SESSIONS_VALS
-            .get(self.pickers.selected(ids.set_max_sessions_choice))
-            .copied()
-            .unwrap_or(80);
         target.ui_zoom = crate::theme::ZOOM_LEVELS
             .get(self.pickers.selected(ids.set_ui_zoom))
             .copied()

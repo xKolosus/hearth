@@ -101,7 +101,7 @@ pub(super) fn build_aux_pane(
         Style::new()
             .w(Len::Px(crate::controller::panels::INSPECTOR.default))
             .h(Len::Fill(1.0))
-            .pad(0.0, 4.0, 0.0, 12.0)
+            .pad(0.0, 4.0, 0.0, 0.0)
             .gap(0.0)
             .fill(p.rail),
     );

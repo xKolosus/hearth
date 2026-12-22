@@ -399,7 +399,7 @@ impl RelayUiState {
             return;
         }
         let prev_id = self.selected_session_id.clone();
-        self.composing_new_session = false;
+        self.leave_new_session_draft(ui, ids);
         self.selected_session_id = Some(session_id.clone());
         // Fast path: if the target row is already rendered in the sidebar, mutate ONLY
         // the previous and newly selected rows in-place without rebuilding the list.
@@ -488,10 +488,18 @@ impl RelayUiState {
             }
             self.threads_sig = 0;
         }
-        self.composing_new_session = false;
+        self.leave_new_session_draft(ui, ids);
         self.selected_session_id = Some(session_id.clone());
         self.switch_view(ui, ids, ViewMode::Focus);
         self.reveal_sidebar_session(ui, ids, &session_id);
+    }
+
+    /// The status line says "Ready for a new … session" only while that draft is open.
+    fn leave_new_session_draft(&mut self, ui: &mut Ui, ids: &Ids) {
+        if std::mem::take(&mut self.composing_new_session) {
+            self.toast = None;
+            self.refresh_banner(ui, ids);
+        }
     }
 
     fn reveal_sidebar_session(&self, ui: &mut Ui, ids: &Ids, session_id: &str) {
@@ -800,7 +808,7 @@ impl RelayUiState {
             .filter(|s| s.is_subagent)
             .count();
         let label = if sub_total > 0 {
-            format!("Sub ({sub_total})")
+            format!("Sub {sub_total}")
         } else {
             "Sub".to_string()
         };
@@ -829,7 +837,7 @@ impl RelayUiState {
             })
             .count();
         let label = if arch_total > 0 {
-            format!("Archived ({arch_total})")
+            format!("Archived {arch_total}")
         } else {
             "Archived".to_string()
         };

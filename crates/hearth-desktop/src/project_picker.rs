@@ -358,6 +358,8 @@ impl ProjectPicker {
         let shown = self.matching();
         let searching = !self.query.trim().is_empty();
         let (others, main): (Vec<usize>, Vec<usize>) = shown.into_iter().partition(|&i| self.projects[i].other);
+        // The list clips at its content's edge: the padding is in here, so a row's focus ring shows whole.
+        let list = ui.column(list, Style::new().w(Len::Fill(1.0)).pad_all(LIST_PAD));
         let mut rows: Vec<Row> = main.iter().map(|&i| self.row(ui, list, i)).collect();
         let mut fold = None;
         if !others.is_empty() {
@@ -480,7 +482,8 @@ impl ProjectPicker {
         let mut tools = [None; 4];
         if self.projects.len() > FEW {
             let row = ui.row(body, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
-            let hint = format!("Search {}", plural(self.projects.len(), "project"));
+            let main = self.projects.iter().filter(|q| !q.other).count();
+            let hint = format!("Search {}{}", plural(main, "project"), if main < self.projects.len() { " and other folders" } else { "" });
             let search = ui.field(
                 row,
                 Field::new("", f.sans, TEXT_UI, p.ink).placeholder(&hint, p.muted),
@@ -505,7 +508,7 @@ impl ProjectPicker {
             + 2.0 * LIST_PAD;
         let list = ui.list(
             body,
-            Style::new().w(Len::Fill(1.0)).h(Len::Px(tall)).pad_all(LIST_PAD).radius(10.0).fill(if self.mode == Mode::First { p.surface } else { p.bg }).border(1.0, p.line),
+            Style::new().w(Len::Fill(1.0)).h(Len::Px(tall)).radius(10.0).fill(if self.mode == Mode::First { p.surface } else { p.bg }).border(1.0, p.line),
         );
         ui.set_name(list, "Projects");
         let last = if self.mode == Mode::First { "You can change this later in Settings." } else { "Unticked projects stay out of your lists." };
@@ -708,6 +711,15 @@ mod tests {
         assert_eq!(picker.key(&mut ui, Key::Enter, Mods::NONE), Outcome::Done(vec![]));
         assert!(!picker.is_open(&ui));
         assert_eq!(picker.key(&mut ui, Key::Enter, Mods::NONE), Outcome::Ignored, "closed: not its key");
+    }
+
+    #[test]
+    fn the_first_rows_focus_ring_has_room_inside_the_list() {
+        let (ui, picker) = edit(many(), &[]);
+        let list = ui.nodes[w(&picker).list.unwrap()].rect;
+        let row = ui.nodes[w(&picker).rows[0].button].rect;
+        assert!(row.y >= list.y + LIST_PAD && row.x >= list.x + LIST_PAD && row.right() <= list.right() - LIST_PAD, "{row:?} in {list:?}");
+        assert_eq!(ui.nodes[w(&picker).list.unwrap()].style.pad, [0.0; 4], "a list clips at its padding");
     }
 
     #[test]

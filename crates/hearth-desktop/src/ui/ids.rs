@@ -396,7 +396,6 @@ pub struct Ids {
     pub chart_sessions_by_provider: Id,
     pub quota_gauges_canvas: Id,
     pub quota_freshness_label: Id,
-    pub charts_token_summary: Id,
 
     // Settings & Subscriptions view
     pub set_config_path_label: Id,
@@ -431,7 +430,6 @@ pub struct Ids {
     pub set_code_roots: Id,
     pub set_poll_choice: Id,
     pub set_default_view_choice: Id,
-    pub set_max_sessions_choice: Id,
     /// Interface zoom (80–150%), applied as soon as it is picked.
     pub set_ui_zoom: Id,
     pub set_auto_quota: Id,

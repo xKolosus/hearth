@@ -1,6 +1,6 @@
 use super::content::{
     extract_claude_ask_questions, extract_claude_assistant_blocks, extract_claude_content_text, queued_prompt,
-    infer_claude_status, is_harness_note, push_recent, strip_system_tags,
+    infer_claude_status, is_automated_text, is_harness_note, push_recent, strip_system_tags,
 };
 use super::{claude_cache, CachedClaude};
 use crate::db::system_time_to_ns;
@@ -16,6 +16,9 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+/// Transcripts up to this size are read whole; of longer ones, only the two ends.
+pub(super) const READ_WHOLE_MAX: u64 = 2 * 1024 * 1024;
 
 pub fn parse_claude_jsonl(
     fallback_id: &str,
@@ -116,7 +119,7 @@ fn read_jsonl_lines(
         return (file_len, Vec::new());
     }
 
-    if file_len > 2 * 1024 * 1024 {
+    if file_len > READ_WHOLE_MAX {
         let mut head = vec![0u8; 32 * 1024];
         let n_head = file.read(&mut head).unwrap_or(0);
         head.truncate(n_head);
@@ -361,8 +364,9 @@ pub(super) fn parse_claude_jsonl_with_meta(
                 }
                 continue;
             }
-            "summary" => {
-                if let Some(sum) = v.get("summary").and_then(|x| x.as_str()) {
+            // The title Claude Code gives a session by itself, under its old name and its present one.
+            "summary" | "ai-title" => {
+                if let Some(sum) = v.get("summary").or_else(|| v.get("aiTitle")).and_then(|x| x.as_str()) {
                     let sum = sum.trim();
                     if !sum.is_empty() {
                         st.summary_event = Some(sum.to_string());
@@ -409,7 +413,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
             if !is_tool_result {
                 let clean_user = strip_system_tags(&text);
                 if !clean_user.is_empty() && !is_harness_note(&v) {
-                    if st.first_user_text.is_none() {
+                    if st.first_user_text.is_none() && !is_automated_text(&clean_user) {
                         st.first_user_text = Some(clean_user.clone());
                     }
                     st.last_role = "user".to_string();

@@ -15,7 +15,7 @@ pub struct ElsewhereRow {
 
 pub(super) fn build(ui: &mut Ui, card: Id, p: &Palette) -> ElsewhereRow {
     let f = fonts();
-    let row = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(CONTROL_H_SM)).gap(6.0).cross(Align::Center));
+    let row = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(CONTROL_H_SM)).pad(8.0, 0.0, 0.0, 0.0).gap(6.0).cross(Align::Center));
     let text = ui.text(
         row,
         Label::new("", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),

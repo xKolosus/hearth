@@ -39,7 +39,6 @@ const WIN_LABEL_W: f32 = 132.0;
 const WIN_PCT_W: f32 = 60.0;
 const WIN_RESET_W: f32 = 76.0;
 const MARK: f32 = 14.0;
-const SCROLL_CLEARANCE: f32 = 14.0;
 /// Kept free between a popover and the window's bottom edge.
 const POP_MARGIN: f32 = 8.0;
 /// The chip gauge (the popover's gauges fill their column).
@@ -468,7 +467,7 @@ fn pop_body(ui: &mut Ui, parent: Id, content_h: f32, max_body_h: f32) -> (Id, bo
     let h = if scrolls { max_body_h.max(WIN_ROW_H * 2.0) } else { content_h };
     let list = ui.list(
         parent,
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(h)).pad(0.0, 0.0, if scrolls { SCROLL_CLEARANCE } else { 0.0 }, 0.0),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(h)).pad(0.0, 0.0, if scrolls { crate::theme::SCROLL_CLEARANCE } else { 0.0 }, 0.0),
     );
     (list, scrolls)
 }
@@ -505,7 +504,7 @@ pub(crate) fn build_plans_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, plans
         ui.text(note, Label::new("Refresh quota asks agy for its usage.", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
     }
     // Inner width of a header row (100% units), for the name's share.
-    let inner_w = PLANS_POP_W - 2.0 * POP_PAD - 2.0 - 2.0 * ROW_PAD_X - if scrolls { SCROLL_CLEARANCE } else { 0.0 };
+    let inner_w = PLANS_POP_W - 2.0 * POP_PAD - 2.0 - 2.0 * ROW_PAD_X - if scrolls { crate::theme::SCROLL_CLEARANCE } else { 0.0 };
     for (i, plan) in plans.iter().enumerate() {
         if i > 0 {
             pop_sep(ui, body, p);
@@ -556,11 +555,16 @@ pub(crate) fn build_plans_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, plans
     (overlay, vec![(refresh, PopAction::RefreshQuota), (usage, PopAction::OpenUsage)])
 }
 
-/// Builds the running list: every session working now (and any that failed), most urgent first.
+/// Builds the running list: every session working now, the ones that wait for you first, then those that failed.
 pub(crate) fn build_running_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, sessions: &[&SessionRecord], p: &Palette) -> (Id, Vec<(Id, PopAction)>) {
     let f = fonts();
     let overlay = pop_overlay(ui, at, RUNNING_POP_W, "Running sessions");
-    pop_header(ui, overlay, "RUNNING", &sessions.len().to_string(), p);
+    let failed = sessions.iter().filter(|s| !s.status.is_active()).count();
+    let mut count = (sessions.len() - failed).to_string();
+    if failed > 0 {
+        count.push_str(&format!(" · {failed} failed"));
+    }
+    pop_header(ui, overlay, "RUNNING", &count, p);
     pop_sep(ui, overlay, p);
     let content_h = (sessions.len().max(1)) as f32 * (MENU_ROW_H + 1.0);
     let fixed = POP_PAD + POP_PAD_BOTTOM + 2.0 + HDR_H + SEP_H;
@@ -676,10 +680,10 @@ impl RelayUiState {
     /// Sessions the running chip counts: working or failed, subagents only when they are shown.
     pub(super) fn running_sessions(&self) -> Vec<&SessionRecord> {
         let urgency = |st: &SessionStatus| match st {
-            SessionStatus::Error(_) => 4,
-            SessionStatus::Waiting => 3,
-            SessionStatus::ToolUse(_) => 2,
-            SessionStatus::Answering => 1,
+            SessionStatus::Waiting => 4,
+            SessionStatus::ToolUse(_) => 3,
+            SessionStatus::Answering => 2,
+            SessionStatus::Error(_) => 1,
             SessionStatus::Idle => 0,
         };
         // An agent that failed days ago and was left there is no news.

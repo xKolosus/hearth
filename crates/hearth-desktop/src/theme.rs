@@ -368,6 +368,9 @@ pub fn btn(text: &str, font: Font, size: f32, ink: Color, hover_fill: Color) -> 
 }
 
 /// Quiet borderless ghost action button (transparent idle, gentle surface hover, crisp ink on hover).
+/// What a list keeps free at its right edge, so its scroll bar never covers a row.
+pub const SCROLL_CLEARANCE: f32 = 14.0;
+
 pub fn ghost_btn(text: &str, font: Font, size: f32, ink: Color, p: &Palette) -> Button {
     Button {
         label: Label::new(text, font, size, ink).align(Align::Center),

@@ -45,6 +45,7 @@ fn status_human_label_and_clean_title_work() {
         "Fix bugs now"
     );
     assert_eq!(clean_session_title("/goal Ship v2"), "Ship v2");
+    assert_eq!(clean_session_title("<task-notification> <task-id>b1</task-id> <tool-use-id>toolu_1…"), "Untitled session");
     assert_eq!(
         clean_session_title("   <USER_REQUEST></USER_REQUEST>  "),
         "Untitled session"

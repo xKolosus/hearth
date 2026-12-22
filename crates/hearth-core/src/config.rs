@@ -89,7 +89,6 @@ pub struct HearthConfig {
     /// Projects left out of the desktop's lists, in lowercase. Only a filter: their sessions stay indexed.
     pub hidden_projects: Vec<String>,
     pub poll_interval_secs: u64,
-    pub max_sessions_per_provider: usize,
     pub default_view: DefaultView,
     pub terminal: TerminalPreference,
     /// Blank: found by itself (see [`HearthConfig::wezterm`]).
@@ -185,7 +184,6 @@ impl Default for HearthConfig {
             code_roots: Vec::new(),
             hidden_projects: Vec::new(),
             poll_interval_secs: 3,
-            max_sessions_per_provider: 80,
             default_view: DefaultView::Focus,
             terminal: TerminalPreference::Auto,
             wezterm_path: String::new(),

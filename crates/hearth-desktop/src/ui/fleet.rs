@@ -232,11 +232,11 @@ impl RelayUiState {
                 // The Inspector's rule: Hearth's own run of the last turn counts when the transcript saw less.
                 let turn_str = super::inspector::session_times(s, &self.snapshot.ledger_runs)
                     .0
-                    .map(format_duration)
-                    .unwrap_or_else(|| "-".to_string());
+                    .map(|d| format!("{} · ", format_duration(d)))
+                    .unwrap_or_default();
                 let (tokens, updated) = (format_tokens(s.tokens.total()), s.updated_at);
                 let images = if s.images.is_empty() { String::new() } else { format!(" · {} img", s.images.len()) };
-                let meta = move |now: DateTime<Utc>| format!("{turn_str} · {tokens} tok{images} · {}", format_ago(updated, now));
+                let meta = move |now: DateTime<Utc>| format!("{turn_str}{tokens} tok{images} · {}", format_ago(updated, now));
                 let right_meta = ui.text(
                     r2,
                     Label::new(&meta(now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End),

@@ -49,6 +49,9 @@ struct ClaudeStatusMeta {
     /// Whether the row's plan was read from its transcript; rows from older builds have none.
     #[serde(default)]
     plan_read: bool,
+    /// Whether Claude's own title (`ai-title`) was looked for; older builds passed it by.
+    #[serde(default)]
+    own_title_read: bool,
 }
 
 /// Bump to make cold starts re-parse every Claude transcript once instead of trusting persisted rows. That costs a long
@@ -110,6 +113,11 @@ pub(crate) fn seed_claude_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
         if meta.title_events_v < TITLE_EVENTS_VERSION {
             continue;
         }
+        // Read whole again, so nothing is lost: longer ones get their title with their next line.
+        let unnamed = meta.custom_title_event.is_none() && meta.agent_name_event.is_none() && meta.summary_event.is_none();
+        if unnamed && !meta.own_title_read && entry.file_len <= parser::READ_WHOLE_MAX {
+            continue;
+        }
         let mut record = entry.record.clone();
         if !meta.plan_read {
             record.work = Default::default();
@@ -151,6 +159,7 @@ pub(crate) fn export_claude_sync_meta() -> HashMap<PathBuf, SessionSyncMeta> {
                 summary_event: hit.summary_event.clone(),
                 title_events_v: TITLE_EVENTS_VERSION,
                 plan_read: hit.plan_read,
+                own_title_read: true,
             };
             (
                 path.clone(),

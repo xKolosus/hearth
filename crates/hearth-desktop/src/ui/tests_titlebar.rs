@@ -328,6 +328,8 @@ fn the_running_chip_counts_live_sessions_and_opens_them() {
     failed.all_sessions[at].updated_at = Some(Utc::now() - chrono::Duration::hours(2));
     state.apply_snapshot(&mut ui, &mut ids, failed.clone());
     assert_eq!(ui.nodes[ids.titlebar.running_text].text(), "2 running · 1 error");
+    let listed: Vec<bool> = state.running_sessions().iter().map(|s| s.status.is_active()).collect();
+    assert_eq!(listed, [true, true, false], "what runs now comes before what failed");
     failed.all_sessions[at].updated_at = Some(Utc::now() - chrono::Duration::hours(30));
     state.apply_snapshot(&mut ui, &mut ids, failed);
     assert_eq!(ui.nodes[ids.titlebar.running_text].text(), "2 running");

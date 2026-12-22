@@ -35,7 +35,6 @@ pub(super) struct SettingsPart {
     pub set_code_roots: Id,
     pub set_poll_choice: Id,
     pub set_default_view_choice: Id,
-    pub set_max_sessions_choice: Id,
     pub set_ui_zoom: Id,
     pub set_auto_quota: Id,
     pub set_show_aux_default: Id,
@@ -149,16 +148,16 @@ pub(super) fn build_settings_view(
     ui.set_visible(set_config_error_banner, false);
 
     // Scrollable settings body
-    let settings_scroll = ui.list(
+    let settings_list = ui.list(
         view_settings,
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Fill(1.0))
-            .pad(20.0, 16.0, 22.0, 24.0)
-            .gap(14.0)
+            .pad(20.0, 0.0, 22.0, 0.0)
             .fill(p.bg),
     );
-    ui.set_name(settings_scroll, "Settings sections");
+    ui.set_name(settings_list, "Settings sections");
+    let settings_scroll = ui.column(settings_list, Style::new().w(Len::Fill(1.0)).pad(0.0, 16.0, 0.0, 24.0).gap(14.0));
 
     let make_set_field = |ui: &mut Ui, parent: Id, title: &str, ph: &str, w: Len| {
         let col = ui.column(parent, Style::new().w(w).gap(4.0));
@@ -494,13 +493,6 @@ pub(super) fn build_settings_view(
         ],
         0,
     );
-    let set_max_sessions_choice = make_set_choice(
-        ui,
-        ws_choices,
-        "Max Sessions / Provider",
-        PickItem::plain(MAX_SESSIONS_LABELS),
-        1,
-    );
     let set_ui_zoom = make_set_choice(
         ui,
         ws_choices,
@@ -662,7 +654,6 @@ pub(super) fn build_settings_view(
         set_code_roots,
         set_poll_choice,
         set_default_view_choice,
-        set_max_sessions_choice,
         set_ui_zoom,
         set_auto_quota,
         set_show_aux_default,

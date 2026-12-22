@@ -167,7 +167,8 @@ fn selecting_session_updates_inspector_target_and_handoff_label() {
     assert!(ui.nodes[ids.btn_handoff].text().contains("Hand off → Claude"));
     let target_g = ui.nodes[ids.insp_target_label].text().to_string();
     assert!(target_g.contains("parrots"), "got {target_g}");
-    assert!(target_g.contains("Gemini 4 Neon"), "got {target_g}");
+    assert!(!target_g.contains("Gemini"), "its model stands in the picker beside it: got {target_g}");
+    assert!(ui.nodes[ids.insp_meta].text().contains("Gemini 4 Neon"));
 
     // Select Anthropic session -> Handoff targets Gemini
     state.select_session(&mut ui, &mut ids, "claude-parrots-0003".into());
@@ -175,7 +176,7 @@ fn selecting_session_updates_inspector_target_and_handoff_label() {
     assert!(ui.nodes[ids.btn_handoff].text().contains("Hand off → Gemini"));
     let target_a = ui.nodes[ids.insp_target_label].text().to_string();
     assert!(target_a.contains("parrots"), "got {target_a}");
-    assert!(target_a.contains("Claude Opus 4.6"), "the model's name, not its id: got {target_a}");
+    assert!(ui.nodes[ids.insp_meta].text().contains("Claude Opus 4.6"), "the model's name, not its id");
 
     // Clear selection -> fallback target & handoff label
     state.selected_session_id = None;
@@ -234,7 +235,7 @@ fn subagents_hidden_by_default_and_toggle_restores_them() {
         "got {}",
         ui.nodes[ids.sidebar_threads_count].text()
     );
-    assert_eq!(ui.nodes[ids.btn_show_subagents].text(), "Sub (1)");
+    assert_eq!(ui.nodes[ids.btn_show_subagents].text(), "Sub 1");
 
     // Fleet also hides subagents by default
     state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
@@ -548,7 +549,7 @@ fn archived_stale_pin_and_session_notes_lifecycle_works() {
     assert!(!state.show_archived);
     // 3 primary fresh + 1 stale visible (scratch-tmp folded by default); 1 archived (idle past a week) hidden
     assert_eq!(ids.thread_rows.len(), 4);
-    assert_eq!(ui.nodes[ids.btn_show_archived].text(), "Archived (1)");
+    assert_eq!(ui.nodes[ids.btn_show_archived].text(), "Archived 1");
 
     // Toggle show_archived reveals it
     state.set_show_archived(&mut ui, &mut ids, true);

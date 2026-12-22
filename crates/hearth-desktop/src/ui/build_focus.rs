@@ -260,7 +260,8 @@ pub(super) fn build_focus(
     let live_run_preview = ui.text(
         live_run_strip,
         Label::new("", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
-        Style::new().w(Len::Fill(1.0)),
+        // Under the line above it, past the dots and their gap.
+        Style::new().w(Len::Fill(1.0)).pad(42.0, 0.0, 0.0, 0.0),
     );
     ui.set_visible(live_run_preview, false);
     ui.set_visible(live_run_strip, false);
@@ -330,13 +331,12 @@ pub(super) fn build_focus(
     ui.set_visible(queue_tray, false);
 
     // 4B. Compact Provider Picker Popover Bar (toggled by `btn_new_api_provider`)
-    let provider_picker_bar = ui.row(
+    let provider_picker_bar = ui.column(
         composer_wrap,
         Style::new()
             .w(Len::Fill(1.0))
             .pad(10.0, 6.0, 10.0, 6.0)
             .gap(5.0)
-            .cross(Align::Center)
             .radius(RADII.card)
             .fill(p.surface)
             .border(1.0, p.hairline_strong),
@@ -345,11 +345,12 @@ pub(super) fn build_focus(
     ui.set_visible(provider_picker_bar, false);
 
     // 5. Floating Rounded Composer Card (Claude Desktop / T3 Code / Codex dock)
+    // Its rows start 8 px in themselves, so a plain button's words line up with the text above them.
     let composer_card = ui.column(
         composer_wrap,
         Style::new()
             .w(Len::Fill(1.0))
-            .pad(12.0, 10.0, 12.0, 10.0)
+            .pad(6.0, 10.0, 12.0, 10.0)
             .gap(6.0)
             .radius(RADII.composer)
             .fill(p.surface)
@@ -362,6 +363,7 @@ pub(super) fn build_focus(
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(CONTROL_H_SM))
+            .pad(8.0, 0.0, 0.0, 0.0)
             .gap(6.0)
             .cross(Align::Center),
     );
@@ -388,6 +390,7 @@ pub(super) fn build_focus(
         composer_card,
         Style::new()
             .w(Len::Fill(1.0))
+            .pad(8.0, 0.0, 0.0, 0.0)
             .gap(6.0)
             .cross(Align::Center),
     );
@@ -407,21 +410,21 @@ pub(super) fn build_focus(
             .w(Len::Fill(1.0))
             // Three lines of 15 px prose (the font's own 1.2 line height) and the 2 px inset.
             .h(Len::Px(60.0))
-            .pad(2.0, 2.0, 2.0, 2.0),
+            .pad(8.0, 2.0, 2.0, 2.0),
     );
     ui.set_name(composer, "Prompt composer");
 
     // Secondary quick-launch / handoff strip so primary Send/Queue always fit at 1020x640
     let composer_quick_row = ui.row(
         composer_card,
-        Style::new().w(Len::Fill(1.0)).gap(3.0).cross(Align::Center),
+        Style::new().w(Len::Fill(1.0)).gap(1.0).cross(Align::Center),
     );
     let btn_new_google = ui.button(
         composer_quick_row,
         ghost_btn("+ Gemini", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(24.0))
-            .pad(5.0, 0.0, 5.0, 0.0)
+            .pad(8.0, 0.0, 6.0, 0.0)
             .radius(RADII.control),
     );
     let btn_new_anthropic = ui.button(

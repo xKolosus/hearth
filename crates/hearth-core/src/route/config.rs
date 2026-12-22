@@ -172,7 +172,7 @@ pub fn seed_roles() -> Vec<RoleList> {
             "implementer-hard",
             vec![
                 RoleEntry::new("opus", ClaudePlan, None),
-                RoleEntry::new("Gemini Pro", Agy, None),
+                RoleEntry::new("Gemini Neon", Agy, None),
                 RoleEntry::new("Claude Opus", Agy, None),
             ],
         ),

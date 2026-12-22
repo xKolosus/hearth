@@ -420,7 +420,7 @@ impl RelayUiState {
                 Style::new()
                     .w(Len::Fill(1.0))
                     .h(Len::Px(46.0))
-                    .pad(7.0, 4.0, 8.0, 4.0)
+                    .pad(7.0, 4.0, 5.0, 4.0)
                     .gap(2.0),
             );
 
@@ -860,10 +860,12 @@ pub(super) fn more_key(repo: &str) -> String {
 /// A muted line that stands for rows not shown, and opens them.
 fn fold_row(ui: &mut Ui, list: Id, label: &str, open: bool, p: &crate::theme::Palette) -> Id {
     let text = format!("{} {label}", if open { "\u{25be}" } else { "\u{25b8}" });
+    let mut line = ghost_btn(&text, fonts().sans, TEXT_SECONDARY, p.muted, p);
+    line.label = line.label.align(Align::Start);
     let row = ui.button(
         list,
-        ghost_btn(&text, fonts().sans, TEXT_SECONDARY, p.muted, p),
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(28.0)).pad(22.0, 0.0, 8.0, 0.0).main(Align::Start).radius(RADII.control),
+        line,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(28.0)).pad(26.0, 0.0, 8.0, 0.0).radius(RADII.control),
     );
     ui.set_name(row, &format!("{} {label}", if open { "Hide" } else { "Show" }));
     row

@@ -1,6 +1,9 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Providers side by side in the new-session strip.
+const PICKER_COLUMNS: usize = 4;
+
 impl RelayUiState {
     // -------------------------------------------------------------------------
     // Permissions Mode Chip & Quick Approval Bar
@@ -62,11 +65,18 @@ impl RelayUiState {
         } else {
             &enabled
         };
-        for &prov in providers {
+        // Every provider in one row is wider than the message box between two open side panels.
+        let columns = if providers.len() > PICKER_COLUMNS { PICKER_COLUMNS } else { providers.len() };
+        let mut row = ids.provider_picker_bar;
+        for (i, &prov) in providers.iter().enumerate() {
+            if i % columns == 0 {
+                row = ui.row(ids.provider_picker_bar, Style::new().w(Len::Fill(1.0)).gap(5.0));
+            }
             let active = self.draft_provider == prov;
             let pill = ui.row(
-                ids.provider_picker_bar,
+                row,
                 Style::new()
+                    .w(Len::Fill(1.0))
                     .h(Len::Px(26.0))
                     .pad(8.0, 0.0, 8.0, 0.0)
                     .gap(5.0)
@@ -92,10 +102,14 @@ impl RelayUiState {
                     if active { f.sans_semi } else { f.sans_med },
                     TEXT_SECONDARY,
                     if active { p.ink } else { p.body },
-                ),
-                Style::new(),
+                )
+                .ellipsis(Ellipsis::End),
+                Style::new().w(Len::Fill(1.0)),
             );
             ids.provider_picker_pills.push((pill, prov));
+        }
+        for _ in 0..(columns - providers.len() % columns) % columns {
+            ui.column(row, Style::new().w(Len::Fill(1.0)));
         }
     }
 

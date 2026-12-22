@@ -40,7 +40,6 @@ pub(super) struct ViewsPart {
     pub chart_sessions_by_provider: Id,
     pub quota_gauges_canvas: Id,
     pub quota_freshness_label: Id,
-    pub charts_token_summary: Id,
 }
 
 pub(super) fn build_secondary_views(
@@ -279,13 +278,14 @@ pub(super) fn build_secondary_views(
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Fill(1.0))
-            .pad(14.0, 10.0, 14.0, 10.0)
+            .pad(14.0, 10.0, 0.0, 10.0)
             .gap(6.0)
             .radius(RADII.control)
             .fill(p.surface)
             .border(1.0, p.line),
     );
-    let claims_hdr = ui.row(claims_card, Style::new().w(Len::Fill(1.0)).cross(Align::Center));
+    let clear = crate::theme::SCROLL_CLEARANCE;
+    let claims_hdr = ui.row(claims_card, Style::new().w(Len::Fill(1.0)).pad(0.0, 0.0, clear, 0.0).cross(Align::Center));
     ui.text(
         claims_hdr,
         Label::new("Claimed areas", f.sans_semi, TEXT_UI, p.ink),
@@ -301,7 +301,7 @@ pub(super) fn build_secondary_views(
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(24.0))
-            .pad(6.0, 0.0, 6.0, 0.0)
+            .pad(6.0, 0.0, 6.0 + clear, 0.0)
             .gap(10.0)
             .cross(Align::Center),
     );
@@ -312,11 +312,12 @@ pub(super) fn build_secondary_views(
     ui.text(tbl_hdr, Label::new("Purpose", f.sans_med, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.4)));
     ui.text(tbl_hdr, Label::new("Age", f.sans_med, TEXT_SECONDARY, p.muted).align(Align::End), Style::new().w(Len::Px(72.0)));
     ui.text(tbl_hdr, Label::new("", f.sans_med, TEXT_SECONDARY, p.muted), Style::new().w(Len::Px(76.0)));
-    ui.column(claims_card, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+    let under_hdr = ui.row(claims_card, Style::new().w(Len::Fill(1.0)).pad(0.0, 0.0, clear, 0.0));
+    ui.column(under_hdr, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
     let claims_list = ui.list(
         claims_card,
-        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).gap(4.0),
+        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(0.0, 0.0, clear, 0.0).gap(4.0),
     );
     ui.set_name(claims_list, "Active area claims");
 
@@ -384,12 +385,13 @@ pub(super) fn build_secondary_views(
     );
     let btn_release_lock = ui.button(
         lock_controls,
-        btn("Release Lock", f.sans_semi, TEXT_UI, p.on_accent, p.danger_hover),
+        btn("Release Lock", f.sans_semi, TEXT_UI, p.red, p.surface_hover),
         Style::new()
             .h(Len::Px(CONTROL_H))
             .pad(12.0, 0.0, 12.0, 0.0)
             .radius(RADII.control)
-            .fill(p.danger),
+            .fill(p.red_bg)
+            .border(1.0, p.red.alpha(120)),
     );
 
     // -------------------------------------------------------------------------
@@ -400,12 +402,12 @@ pub(super) fn build_secondary_views(
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Fill(1.0))
-            .pad(18.0, 14.0, 18.0, 14.0)
+            .pad(18.0, 14.0, 4.0, 0.0)
             .gap(12.0),
     );
     ui.set_visible(view_gallery, false);
 
-    let gal_hdr = ui.row(view_gallery, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(12.0));
+    let gal_hdr = ui.row(view_gallery, Style::new().w(Len::Fill(1.0)).pad(0.0, 0.0, crate::theme::SCROLL_CLEARANCE, 0.0).cross(Align::Center).gap(12.0));
     ui.text(
         gal_hdr,
         Label::new("Gallery", f.sans_semi, TEXT_TITLE, p.ink),
@@ -420,7 +422,7 @@ pub(super) fn build_secondary_views(
     );
     let gallery_list = ui.list(
         view_gallery,
-        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).gap(12.0),
+        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(0.0, 0.0, crate::theme::SCROLL_CLEARANCE, 0.0).gap(12.0),
     );
     ui.set_name(gallery_list, "Generated image gallery");
 
@@ -561,12 +563,6 @@ pub(super) fn build_secondary_views(
     );
     ui.set_name(quota_gauges_canvas, "Google Antigravity and Anthropic Claude quota gauges");
 
-    let charts_token_summary = ui.text(
-        card_gauges,
-        Label::new("Google: 0  ·  Claude: 0", f.tab, TEXT_SECONDARY, p.muted),
-        Style::new().w(Len::Fill(1.0)),
-    );
-
     ViewsPart {
         view_fleet,
         view_claims,
@@ -606,6 +602,5 @@ pub(super) fn build_secondary_views(
         chart_sessions_by_provider,
         quota_gauges_canvas,
         quota_freshness_label,
-        charts_token_summary,
     }
 }

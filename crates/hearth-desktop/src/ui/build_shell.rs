@@ -296,7 +296,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         toggle_row,
         ghost_btn("Active", f.tab_med, TEXT_SECONDARY, p.muted, &p),
         Style::new()
-            .w(Len::Fill(1.0))
+            .w(Len::Fill(0.9))
             .h(Len::Px(24.0))
             .pad(6.0, 0.0, 6.0, 0.0)
             .radius(RADII.badge),
@@ -305,7 +305,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         toggle_row,
         ghost_btn("Sub", f.tab_med, TEXT_SECONDARY, p.muted, &p),
         Style::new()
-            .w(Len::Fill(1.0))
+            .w(Len::Fill(0.85))
             .h(Len::Px(24.0))
             .pad(4.0, 0.0, 4.0, 0.0)
             .radius(RADII.badge),
@@ -314,7 +314,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         toggle_row,
         ghost_btn("Archived", f.tab_med, TEXT_SECONDARY, p.muted, &p),
         Style::new()
-            .w(Len::Fill(1.0))
+            .w(Len::Fill(1.25))
             .h(Len::Px(24.0))
             .pad(4.0, 0.0, 4.0, 0.0)
             .radius(RADII.badge),
@@ -328,7 +328,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Fill(1.0))
-            .pad(8.0, 8.0, 6.0, 6.0)
+            .pad(8.0, 8.0, 2.0, 6.0)
             .gap(0.0),
     );
 
@@ -386,7 +386,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         sidebar_threads_section,
         Style::new()
             .w(Len::Fill(1.0))
-            .pad(2.0, 0.0, 4.0, 2.0)
+            .pad(2.0, 0.0, 8.0, 2.0)
             .gap(6.0)
             .cross(Align::Center),
     );
@@ -440,6 +440,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Fill(1.0))
+            .pad(0.0, 0.0, crate::theme::SCROLL_CLEARANCE, 0.0)
             .gap(1.0),
     );
     ui.set_name(sidebar_threads_list, "Workspaces and sessions");

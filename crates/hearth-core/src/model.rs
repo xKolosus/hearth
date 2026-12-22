@@ -712,6 +712,10 @@ pub fn clean_session_title(raw: &str) -> String {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '/'))
     };
     let mut s = raw.trim();
+    // A background task's report, which some saved sessions still have as their name.
+    if s.starts_with("<task-notification>") {
+        s = "";
+    }
     while let Some(rest) = s.strip_prefix('<') {
         if let Some(end) = rest.find('>') {
             if is_xml_tag(&rest[..end]) {

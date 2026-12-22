@@ -172,6 +172,27 @@ fn title_event_priority_custom_over_agent_over_summary_over_prompt() {
 }
 
 #[test]
+fn a_session_has_the_title_claude_gave_it_and_never_a_task_report() {
+    let tmp = TempDir::new().unwrap();
+    let user = |text: &str| {
+        serde_json::json!({"type": "user", "sessionId": "t-5", "timestamp": "2026-12-12T10:00:00Z", "message": {"role": "user", "content": text}}).to_string()
+    };
+    let title = |name: &str, lines: &[String]| {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        parse_claude_jsonl("t-5", &path, None, &[], Utc::now()).unwrap().title
+    };
+    let report = user("<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>");
+    let summary = user("This session is being continued from a previous conversation that ran out of context.");
+    let prompt = user("Read and follow the brief at D:\\notes\\brief.md");
+    let own = r#"{"type":"ai-title","aiTitle":"Product research brief"}"#.to_string();
+    let given = r#"{"type":"custom-title","customTitle":"Research"}"#.to_string();
+    assert_eq!(title("a.jsonl", &[report.clone(), summary, prompt.clone()]), "Read and follow the brief at D:\\notes\\brief.md");
+    assert_eq!(title("b.jsonl", &[prompt.clone(), own.clone(), report]), "Product research brief");
+    assert_eq!(title("c.jsonl", &[given, prompt, own]), "Research", "a name somebody gave it stays");
+}
+
+#[test]
 fn cold_start_reparses_rows_saved_before_title_events_were_tracked() {
     use crate::db::{system_time_to_ns, DbCachedSession};
     let tmp = TempDir::new().unwrap();
@@ -203,13 +224,17 @@ fn cold_start_reparses_rows_saved_before_title_events_were_tracked() {
         (path.to_path_buf(), entry)
     };
     let legacy = r#"{"last_entry_type":"user","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null}"#;
-    let current = r#"{"last_entry_type":"user","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null,"title_events_v":1}"#;
-    let entries: HashMap<_, _> = [row(&old_row, legacy), row(&new_row, current)].into_iter().collect();
+    let unread = r#"{"last_entry_type":"user","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null,"title_events_v":1}"#;
+    let current = r#"{"last_entry_type":"user","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null,"title_events_v":1,"own_title_read":true}"#;
+    let unread_row = tmp.path().join("seed-unread.jsonl");
+    std::fs::write(&unread_row, content).unwrap();
+    let entries: HashMap<_, _> = [row(&old_row, legacy), row(&unread_row, unread), row(&new_row, current)].into_iter().collect();
     seed_claude_cache(&entries);
 
     {
         let cache = claude_cache().lock().unwrap();
         assert!(!cache.contains_key(&old_row), "a legacy row must not be trusted");
+        assert!(!cache.contains_key(&unread_row), "Claude's own title was never looked for");
         assert!(cache.contains_key(&new_row));
     }
     let reparsed = parse_claude_jsonl("seed-1", &old_row, None, &[], now).unwrap();
@@ -544,7 +569,7 @@ fn a_long_sessions_saved_row_gains_its_plan_and_keeps_its_totals() {
         file_len: fs_meta.len(),
         mtime_ns: system_time_to_ns(fs_meta.modified().unwrap()),
         record,
-        last_meta_json: r#"{"last_entry_type":"assistant","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null,"title_events_v":1}"#.into(),
+        last_meta_json: r#"{"last_entry_type":"assistant","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null,"title_events_v":1,"own_title_read":true}"#.into(),
     };
     seed_claude_cache(&[(path.clone(), entry)].into_iter().collect());
 

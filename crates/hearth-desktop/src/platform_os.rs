@@ -328,6 +328,35 @@ pub(crate) fn render_screenshots(
         write_png(&dest, pixmap.width(), pixmap.height(), pixmap.data())?;
     }
 
+    // The smallest window, the running list, and a new session with every provider to choose.
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    let shot = |ui: &mut hyperpane::Ui, (w, h): (u32, u32), file_name: &str| {
+        let (_ms, pixmap) = hyperpane::skia::render_offscreen(ui, w, h, 1.0);
+        write_png(&out_dir.join(file_name), pixmap.width(), pixmap.height(), pixmap.data())
+    };
+    ui.size = (1020.0, 640.0);
+    ui.layout();
+    state.sync_feed_width_if_resized(&mut ui, &mut ids);
+    shot(&mut ui, (1020, 640), "hearth-small.png")?;
+    ui.size = (1420.0, 860.0);
+    ui.layout();
+    state.sync_feed_width_if_resized(&mut ui, &mut ids);
+    for (kind, file_name) in [(crate::ui::TitlebarPopKind::Running, "hearth-running.png"), (crate::ui::TitlebarPopKind::Mail, "hearth-mail.png")] {
+        state.toggle_titlebar_popover(&mut ui, &mut ids, kind);
+        shot(&mut ui, (1420, 860), file_name)?;
+        state.close_titlebar_popover(&mut ui, &mut ids);
+    }
+    let selected = state.selected_session_id.take();
+    state.composing_new_session = true;
+    state.provider_picker_open = true;
+    state.refresh_provider_picker(&mut ui, &mut ids);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    shot(&mut ui, (1420, 860), "hearth-new.png")?;
+    state.composing_new_session = false;
+    state.provider_picker_open = false;
+    state.refresh_provider_picker(&mut ui, &mut ids);
+    state.selected_session_id = selected;
+
     // The titlebar's plans popover, open over Focus: at 100% (1420 × 860) and at 150% (the same window in 100%
     // units, 2130 × 1290 pixels), each laid out and placed as the live app does.
     state.switch_view(&mut ui, &mut ids, ViewMode::Focus);

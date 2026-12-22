@@ -258,7 +258,7 @@ fn render_single_message(
             let ph = (para_height(&para, para_w).ceil() + 4.0).max(18.0);
             let card = ui.column(
                 parent,
-                Style::new().w(Len::Fill(1.0)).pad(12.0, 9.0, 12.0, 9.0).gap(5.0).radius(RADII.control).fill(p.surface.alpha(145)).border(1.0, p.line.alpha(160)),
+                Style::new().w(Len::Fill(1.0)).pad(12.0, 9.0, 12.0, 9.0).gap(5.0).radius(RADII.control).fill(p.surface.alpha(145)).border(1.0, p.line),
             );
             let head = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(18.0)).gap(6.0).cross(Align::Center));
             ui.column(head, Style::new().size(5.0, 5.0).radius(2.5).fill(Color::hex(0x9B8AFB)));

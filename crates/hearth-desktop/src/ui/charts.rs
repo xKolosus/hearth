@@ -151,6 +151,12 @@ pub(super) fn build_provider_rows(snapshot: &WorkspaceSnapshot) -> Vec<ProviderU
         .collect()
 }
 
+/// What a provider's tokens were: "in 3.5M · out 489k · cache 44.4M".
+fn token_split(t: &hearth_core::model::TokenUsage) -> String {
+    let think = if t.thinking > 0 { format!(" · think {}", format_tokens(t.thinking)) } else { String::new() };
+    format!("in {} · out {}{think} · cache {}", format_tokens(t.input), format_tokens(t.output), format_tokens(t.cache_read + t.cache_creation))
+}
+
 fn draw_pill_bar(c: &mut dyn Canvas, track: Rect, fill_w: f32, fill_color: Color, p: &Palette) {
     let z = crate::theme::zoom();
     if track.is_empty() {
@@ -225,31 +231,6 @@ impl RelayUiState {
             d.provider_rows = rows.clone();
         }
 
-        let summary: Vec<String> = rows
-            .iter()
-            .filter(|r| r.provider.is_subscription() || r.sessions > 0 || r.tokens.total() > 0)
-            .map(|r| {
-                let (t, cache) = (r.tokens, r.tokens.cache_read + r.tokens.cache_creation);
-                match (r.provider, t.thinking > 0) {
-                    (Provider::Google, true) => format!(
-                        "Google: {} (in {} · out {} · think {} · cache {})",
-                        format_tokens(t.total()),
-                        format_tokens(t.input),
-                        format_tokens(t.output),
-                        format_tokens(t.thinking),
-                        format_tokens(cache),
-                    ),
-                    (p, _) => format!(
-                        "{}: {} (in {} · out {} · cache {})",
-                        provider_display_short(p),
-                        format_tokens(t.total()),
-                        format_tokens(t.input),
-                        format_tokens(t.output),
-                        format_tokens(cache),
-                    ),
-                }
-            })
-            .collect();
         let paths = self
             .tasks_paths
             .as_ref()
@@ -279,7 +260,6 @@ impl RelayUiState {
             ids.quota_freshness_label,
             if freshness_stale { self.palette.amber } else { self.palette.muted },
         );
-        ui.set_text(ids.charts_token_summary, &summary.join("   |   "));
         ui.mark_dirty(ids.chart_tokens_by_repo);
         ui.mark_dirty(ids.chart_sessions_by_provider);
         ui.mark_dirty(ids.quota_gauges_canvas);
@@ -537,6 +517,10 @@ pub(super) fn draw_provider_breakdown(c: &mut dyn Canvas, r: Rect, rows: &[Provi
                     c.fill_round_rect(Rect::new(sess_x, y + 7.5 * z, 5.0 * z, 5.0 * z), 2.5 * z, p.green);
                 }
                 c.draw_text(&sess_run, sess_x + dot_pad, y + 13.5 * z, p.muted);
+                let split = text::shape(f.tab, TEXT_HEADER, &token_split(&row.tokens));
+                if tok_total > 0 && sess_run.width + dot_pad + 16.0 * z + split.width <= sess_avail {
+                    c.draw_text(&split, tok_x - 12.0 * z - split.width, y + 13.5 * z, p.muted);
+                }
             }
         }
         c.draw_text(&tok_run, tok_x.max(name_x + name_run.width + 6.0 * z), y + 14.0 * z, if tok_total > 0 { p.ink } else { p.muted });

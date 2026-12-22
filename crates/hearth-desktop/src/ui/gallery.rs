@@ -247,9 +247,11 @@ impl RelayUiState {
             ui.text(
                 ids.gallery_list,
                 Label::new(&format!("{left} older images are not shown. Choose a workspace above to see its own."), f.sans, TEXT_SECONDARY, p.muted),
-                Style::new().pad(6.0, 4.0, 6.0, 12.0),
+                Style::new().pad(6.0, 4.0, 6.0, 0.0),
             );
         }
+        // The last pictures end a little above the status bar, not against it.
+        ui.column(ids.gallery_list, Style::new().w(Len::Fill(1.0)).h(Len::Px(2.0)));
     }
 
     /// The next page of pictures, under the ones that show.

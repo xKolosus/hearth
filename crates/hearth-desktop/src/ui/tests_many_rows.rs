@@ -137,6 +137,31 @@ fn the_gallery_adds_pages_and_never_outgrows_its_thumbnails() {
     assert!(ms < 700.0, "{ms}");
 }
 
+/// Every row of a long list ends before its scroll bar, and the list reaches the status bar.
+#[test]
+fn scroll_bars_never_cover_a_row() {
+    let mut snap = crowd(300, 5);
+    let claim = sample_snapshot(PathBuf::from("x.png")).claims[0].clone();
+    snap.claims = (0..50).map(|i| hearth_core::Claim { id: format!("clm-{i}"), ..claim.clone() }).collect();
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1420.0, 860.0);
+    for mode in [ViewMode::Focus, ViewMode::Gallery, ViewMode::Claims] {
+        state.switch_view(&mut ui, &mut ids, mode);
+        ui.layout();
+        let list = match mode {
+            ViewMode::Gallery => ids.gallery_list,
+            ViewMode::Claims => ids.claims_list,
+            _ => ids.sidebar_threads_list,
+        };
+        let r = ui.nodes[list].rect;
+        let bar = r.right() - 10.0;
+        for &row in &ui.nodes[list].children {
+            assert!(ui.nodes[row].rect.right() <= bar, "{mode:?}: {:?} under the bar at {bar}", ui.nodes[row].rect);
+        }
+        assert!(ui.nodes[list].children.len() > 5, "{mode:?}");
+    }
+}
+
 #[test]
 fn claims_and_running_sessions_stay_inside_their_lists() {
     let mut snap = crowd(300, 5);

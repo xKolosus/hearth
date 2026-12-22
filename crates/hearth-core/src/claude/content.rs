@@ -93,6 +93,12 @@ pub(crate) fn is_harness_note(line: &Value) -> bool {
         && line.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str) != Some("peer")
 }
 
+/// Text Claude Code sends as a user's message when a background task ends or a long conversation was summarised: no
+/// name for the session.
+pub(crate) fn is_automated_text(text: &str) -> bool {
+    text.starts_with("<task-notification>") || text.starts_with("This session is being continued from a previous conversation")
+}
+
 pub(crate) fn strip_system_tags(s: &str) -> String {
     let mut cur = s.trim();
     loop {

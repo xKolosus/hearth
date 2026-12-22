@@ -98,6 +98,23 @@ fn open_session_in_focus_jumps_from_fleet_to_focus() {
 }
 
 #[test]
+fn every_provider_to_choose_stays_inside_its_strip() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    ui.size = (1020.0, 700.0);
+    state.provider_picker_open = true;
+    state.refresh_provider_picker(&mut ui, &mut ids);
+    ui.layout();
+    let strip = ui.nodes[ids.provider_picker_bar].rect;
+    assert!(ids.provider_picker_pills.len() > 4 && strip.w > 0.0);
+    for &(pill, provider) in &ids.provider_picker_pills {
+        let r = ui.nodes[pill].rect;
+        assert!(r.x >= strip.x && r.right() <= strip.right() && r.bottom() <= strip.bottom(), "{provider:?}: {r:?} in {strip:?}");
+        let label = *ui.nodes[pill].children.last().unwrap();
+        assert!(ui.nodes[label].rect.w >= 20.0, "{provider:?}");
+    }
+}
+
+#[test]
 fn select_next_and_prev_session_cycles_filtered_sessions() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
     assert_eq!(
@@ -622,7 +639,6 @@ fn settings_view_builds_and_renders_offscreen() {
     cfg.code_roots = vec![r"D:\code".into(), r"D:\projects".into()];
     cfg.poll_interval_secs = 5;
     cfg.default_view = DefaultView::Focus;
-    cfg.max_sessions_per_provider = 150;
     cfg.terminal = TerminalPreference::WezTerm;
 
     let diag = SystemDiagnostics {
@@ -728,7 +744,6 @@ fn settings_view_builds_and_renders_offscreen() {
     assert!(parsed.anthropic.skip_permissions_headless);
     assert_eq!(parsed.code_roots, vec![r"D:\code", r"D:\projects"]);
     assert_eq!(parsed.poll_interval_secs, 5);
-    assert_eq!(parsed.max_sessions_per_provider, 150);
     assert_eq!(parsed.terminal, TerminalPreference::WezTerm);
 
     let (_ms, pm) = render_offscreen(&mut ui, 1420, 860, 1.0);

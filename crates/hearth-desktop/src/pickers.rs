@@ -35,7 +35,6 @@ const POP_PAD: f32 = 5.0;
 const ROW_PAD_X: f32 = 10.0;
 const CHECK_W: f32 = 16.0;
 const ROW_GAP: f32 = 8.0;
-const SCROLL_CLEARANCE: f32 = 14.0;
 const POP_MAX_W: f32 = 380.0;
 const TYPE_AHEAD: Duration = Duration::from_millis(1000);
 /// A list with more rows than this is searched.
@@ -314,7 +313,7 @@ impl Pickers {
         let scrolls = content_h > LIST_MAX_H;
         let list_h = content_h.min(LIST_MAX_H);
         let trigger_w = crate::theme::unzoom(ui.nodes[trigger].rect.w);
-        let row_w = ROW_PAD_X * 2.0 + CHECK_W + ROW_GAP + wide + if scrolls { SCROLL_CLEARANCE } else { 0.0 };
+        let row_w = ROW_PAD_X * 2.0 + CHECK_W + ROW_GAP + wide + if scrolls { crate::theme::SCROLL_CLEARANCE } else { 0.0 };
         let pop_w = (row_w + POP_PAD * 2.0 + 2.0).ceil().max(trigger_w).clamp(120.0, POP_MAX_W);
 
         let overlay = ui.overlay(
@@ -334,7 +333,7 @@ impl Pickers {
                 .w(Len::Fill(1.0))
                 .h(Len::Px(list_h))
                 .gap(1.0)
-                .pad(0.0, 0.0, if scrolls { SCROLL_CLEARANCE } else { 0.0 }, 0.0),
+                .pad(0.0, 0.0, if scrolls { crate::theme::SCROLL_CLEARANCE } else { 0.0 }, 0.0),
         );
         let mut rows = Vec::with_capacity(entry.items.len());
         let mut last_section: Option<&str> = None;
@@ -391,7 +390,7 @@ impl Pickers {
             .fold(0.0, f32::max);
         let wide = crate::theme::unzoom(labels.max(described));
         let trigger_w = crate::theme::unzoom(ui.nodes[trigger].rect.w);
-        let row_w = ROW_PAD_X * 2.0 + CHECK_W + ROW_GAP + wide + SCROLL_CLEARANCE;
+        let row_w = ROW_PAD_X * 2.0 + CHECK_W + ROW_GAP + wide + crate::theme::SCROLL_CLEARANCE;
         let pop_w = (row_w + POP_PAD * 2.0 + 4.0).ceil().max(trigger_w).clamp(200.0, POP_MAX_W);
         let content_h = lines.len() as f32 * MENU_ROW_H;
         let list_h = content_h.min(LIST_MAX_H);
@@ -420,7 +419,7 @@ impl Pickers {
             MENU_ROW_H,
             make_line(p),
             bind_line(lines.clone()),
-            Style::new().w(Len::Fill(1.0)).h(Len::Px(list_h)).pad(0.0, 0.0, SCROLL_CLEARANCE, 0.0),
+            Style::new().w(Len::Fill(1.0)).h(Len::Px(list_h)).pad(0.0, 0.0, crate::theme::SCROLL_CLEARANCE, 0.0),
         );
         ui.set_name(list, &name);
         ui.set_controls(search, list);
@@ -983,7 +982,7 @@ mod tests {
         let overlay = pickers.open_overlay().unwrap();
         let list = ui.nodes[overlay].children[0];
         assert_eq!(ui.nodes[list].style.h, Len::Px(LIST_MAX_H));
-        assert_eq!(ui.nodes[list].style.pad[2], SCROLL_CLEARANCE);
+        assert_eq!(ui.nodes[list].style.pad[2], crate::theme::SCROLL_CLEARANCE);
     }
 
     #[test]

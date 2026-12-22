@@ -189,8 +189,6 @@ const EFFORT_LABELS: &[&str] = &["Low", "Medium", "High", "Extra high", "Max"];
 const POLL_INTERVAL_DETAILS: &[&str] = &["Fastest, most disk reads", "", "", "Quietest", "Only F5 refreshes"];
 const POLL_INTERVAL_LABELS: &[&str] = &["2 s", "3 s", "5 s", "10 s", "Manual"];
 const POLL_INTERVAL_SECS: &[u64] = &[2, 3, 5, 10, 0];
-const MAX_SESSIONS_LABELS: &[&str] = &["40", "80", "150"];
-const MAX_SESSIONS_VALS: &[usize] = &[40, 80, 150];
 
 /// The effort pickers' rows, by name.
 fn effort_pick_items() -> Vec<PickItem> {
@@ -512,7 +510,6 @@ fn build_with_config_inner(
         chart_sessions_by_provider: views.chart_sessions_by_provider,
         quota_gauges_canvas: views.quota_gauges_canvas,
         quota_freshness_label: views.quota_freshness_label,
-        charts_token_summary: views.charts_token_summary,
         set_config_path_label: settings.set_config_path_label,
         set_config_error_banner: settings.set_config_error_banner,
         set_config_error_text: settings.set_config_error_text,
@@ -545,7 +542,6 @@ fn build_with_config_inner(
         set_code_roots: settings.set_code_roots,
         set_poll_choice: settings.set_poll_choice,
         set_default_view_choice: settings.set_default_view_choice,
-        set_max_sessions_choice: settings.set_max_sessions_choice,
         set_ui_zoom: settings.set_ui_zoom,
         set_auto_quota: settings.set_auto_quota,
         set_show_aux_default: settings.set_show_aux_default,

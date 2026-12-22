@@ -130,10 +130,8 @@ impl RelayUiState {
             ui.set_text(ids.insp_meta, &meta_line);
 
             let target_line = match sel.branch.as_deref() {
-                Some(br) if !br.is_empty() => {
-                    format!("{} · {br} · {}", sel.repo, truncate_clean(&crate::run_menus::model_display_name(&sel.model), 32))
-                }
-                _ => format!("{} · {}", sel.repo, truncate_clean(&crate::run_menus::model_display_name(&sel.model), 32)),
+                Some(br) if !br.is_empty() => format!("{} · {br}", sel.repo),
+                _ => sel.repo.clone(),
             };
             ui.set_text(ids.insp_target_label, &target_line);
             ui.set_color(ids.insp_target_label, p.ink);
@@ -462,16 +460,18 @@ impl RelayUiState {
             );
             ui.set_color(ids.insp_target_label, p.muted);
             self.refresh_elsewhere(ui, ids);
-            ui.set_text(ids.insp_model, "No session selected");
+            let (title, hint, empty) = if self.composing_new_session {
+                ("New session", "Choose who answers and the model below", "Your first message starts the session.")
+            } else {
+                ("No session selected", "Start a new session or pick one from the sidebar", "No messages to display.")
+            };
+            ui.set_text(ids.insp_model, title);
             ui.set_text(ids.insp_repo_badge, &target_repo);
             ui.set_color(ids.insp_repo_badge, p.body);
             ui.set_fill(ids.insp_repo_badge, Some(p.surface));
             ui.set_visible(ids.insp_status_badge, false);
             crate::pr_badge::show_header(ui, &ids.pr_header, None, &p);
-            ui.set_text(
-                ids.insp_meta,
-                "Start a new session or pick one from the sidebar",
-            );
+            ui.set_text(ids.insp_meta, hint);
             ui.set_text(ids.btn_handoff, "Hand off →");
             ui.set_fill(ids.btn_handoff, None);
             ui.set_border(ids.btn_handoff, Some((1.0, p.line)));
@@ -479,7 +479,7 @@ impl RelayUiState {
             if self.shown_run().is_none() {
                 ui.text(
                     ids.insp_messages_list,
-                    Label::new("No messages to display.", f.sans, TEXT_UI, p.muted),
+                    Label::new(empty, f.sans, TEXT_UI, p.muted),
                     Style::new().pad(4.0, 8.0, 4.0, 8.0),
                 );
             }
