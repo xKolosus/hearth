@@ -352,7 +352,7 @@ pub(super) fn build_secondary_views(
     // A longer queue scrolls in a list of its own, so it never pushes the claims off the page.
     let lock_jobs_scroll = ui.list(
         lock_card,
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(300.0)).pad(0.0, 0.0, clear, 0.0).gap(5.0),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(250.0)).pad(0.0, 0.0, clear, 0.0).gap(5.0),
     );
     ui.set_name(lock_jobs_scroll, "Jobs that run or wait");
     ui.set_visible(lock_jobs_scroll, false);

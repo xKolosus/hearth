@@ -253,7 +253,10 @@ impl RelayUiState {
                     } else {
                         let said = truncate_clean(&s.last_message, 120);
                         match s.last_role.as_str() {
-                            "user" => format!("You: {said}"),
+                            "user" => match crate::format::harness_notice(&s.last_message) {
+                                Some(notice) => notice,
+                                None => format!("You: {said}"),
+                            },
                             // "Tool: Read" says it already.
                             _ => said,
                         }

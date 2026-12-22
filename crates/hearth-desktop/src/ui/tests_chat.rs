@@ -168,8 +168,19 @@ fn long_conversations_open_at_their_end_and_grow_a_page_at_a_time() {
         db(&state).mark_messages_read("s1", &[id], Utc::now()).unwrap();
     }
     let t = Instant::now();
-    show(&mut ui, &mut ids, &mut state);
-    let (_ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);
+    let mut steps = Vec::new();
+    let mut step = |name: &str| steps.push(format!("{name} {:.0}", t.elapsed().as_secs_f64() * 1000.0));
+    state.switch_view(&mut ui, &mut ids, ViewMode::Chat);
+    step("drawn");
+    ui.layout();
+    step("laid out");
+    state.sync_feed_width_if_resized(&mut ui, &mut ids);
+    step("drawn at its width");
+    ui.layout();
+    step("laid out");
+    render_offscreen(&mut ui, 1420, 860, 1.0);
+    step("painted");
+    println!("agent chat, ms so far: {}", steps.join(", "));
     let opened = t.elapsed().as_secs_f64() * 1000.0;
     println!("agent chat, 46 conversations and 40 long messages: {opened:.1} ms");
     assert!(opened < 1500.0, "{opened}");

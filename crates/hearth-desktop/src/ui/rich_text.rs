@@ -553,28 +553,54 @@ fn fit_columns(natural: &[f32], room: f32, floor: f32) -> Vec<f32> {
     natural.iter().map(|w| w.min(cap.max(floor))).collect()
 }
 
-/// A table as one node, only as wide as it needs; returns its height. `rows[0]` is the header.
+/// Under this a column of words breaks inside them, so the table is written another way.
+const READABLE_COL: f32 = 76.0;
+
+/// A table with no room for its columns, as one record for each of its rows: the row's first cell on a line of its
+/// own, then each other cell beside its column's name.
+fn stacked(rows: &[Vec<String>]) -> Vec<Vec<String>> {
+    let Some((head, body)) = rows.split_first() else { return Vec::new() };
+    let mut out = Vec::new();
+    for row in body {
+        out.push(row.first().cloned().into_iter().collect());
+        let rest = head.iter().zip(row).skip(1).filter(|(_, cell)| !cell.trim().is_empty());
+        out.extend(rest.map(|(name, cell)| vec![name.clone(), cell.clone()]));
+    }
+    out
+}
+
+/// A table as one node, only as wide as it needs; returns its height. `rows[0]` is the header. A row of one cell in
+/// a table of more takes the whole width and reads as a header.
 pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<String>], p: &Palette, f: &Fonts, width: f32) -> f32 {
     let z = zoom();
     let (px, py) = (CELL_PAD.0 * z, CELL_PAD.1 * z);
     let body = Look::new(f, p, TEXT_UI, p.body);
     let head = Look { font: f.sans_semi, ink: p.ink, ..body };
-    let look = |row: usize| if row == 0 { head } else { body };
+    let records = rows.iter().any(|r| r.len() == 1 && align.len() > 1);
+    let whole = |row: usize| align.len() > 1 && rows[row].len() == 1;
+    let look = |row: usize| if whole(row) || row == 0 && !records { head } else { body };
     let read: Vec<Vec<Inline>> = rows.iter().map(|r| r.iter().map(|c| inline(c)).collect()).collect();
     let mut natural = vec![0.0f32; align.len()];
-    for (r, row) in read.iter().enumerate() {
+    for (r, row) in read.iter().enumerate().filter(|(r, _)| !whole(*r)) {
         for (w, cell) in natural.iter_mut().zip(row) {
             *w = w.max(RichText::new(&cell.spans, look(r), f32::MAX).width().ceil() + 2.0 * px);
         }
     }
     let widths = fit_columns(&natural, width * z, MIN_COL * z);
-    let mut placed: Vec<(f32, Vec<Rc<RichText>>)> = Vec::new();
+    let squeezed = widths.iter().zip(&natural).any(|(w, n)| w + 0.5 < *n && *w < READABLE_COL * z);
+    if squeezed && align.len() > 2 && rows.len() > 1 {
+        return table(ui, parent, &[ColumnAlign::Start; 2], &stacked(rows), p, f, width);
+    }
+    let all_w: f32 = if records { width * z } else { widths.iter().sum() };
+    let of_row = |r: usize| if whole(r) { vec![all_w] } else { widths.clone() };
+    let mut placed: Vec<(f32, Vec<f32>, Vec<Rc<RichText>>)> = Vec::new();
     // Copied with a tab between cells and a line for each row, as a spreadsheet takes it.
     let mut text = String::new();
     let mut parts: Vec<Part> = Vec::new();
     let mut links: Vec<Link> = Vec::new();
     let mut y = 0.0;
     for (r, row) in read.iter().enumerate() {
+        let widths = of_row(r);
         let cells: Vec<Rc<RichText>> =
             row.iter().zip(&widths).map(|(cell, w)| Rc::new(RichText::new(&cell.spans, look(r), (w - 2.0 * px).max(1.0)))).collect();
         let h = cells.iter().map(|c| c.height()).fold(0.0, f32::max) + 2.0 * py;
@@ -593,20 +619,20 @@ pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<
             text.push_str(&said);
             x += w;
         }
-        placed.push((y, cells));
+        placed.push((y, widths, cells));
         y += h;
     }
-    let (total_w, total_h): (f32, f32) = (widths.iter().sum(), y);
+    let (total_w, total_h) = (all_w, y);
     let (align, line) = (align.to_vec(), p.line);
     let id = ui.custom(
         parent,
         Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-            for (top, cells) in &placed {
+            for (top, widths, cells) in &placed {
                 if *top > 0.0 {
                     c.fill_rect(Rect::new(r.x, (r.y + top).round(), r.w, 1.0), line);
                 }
                 let mut x = r.x;
-                for ((cell, w), a) in cells.iter().zip(&widths).zip(&align) {
+                for ((cell, w), a) in cells.iter().zip(widths).zip(&align) {
                     cell.paint(c, x + px, r.y + top + py, w - 2.0 * px, *a);
                     x += w;
                 }
@@ -759,6 +785,27 @@ mod tests {
         assert_eq!(fit_columns(&[300.0, 300.0], 200.0, 64.0), [100.0, 100.0]);
         let many = fit_columns(&[200.0; 8], 300.0, 64.0);
         assert!(many.iter().sum::<f32>() <= 300.5, "eight columns still fit: {many:?}");
+    }
+
+    #[test]
+    fn a_table_with_no_room_for_its_columns_is_read_row_by_row() {
+        let rows: Vec<Vec<String>> = ["Case|Before|400|1000|2000|After|Note", "Every fact in the answer|22|41|44|46|21|", "Right page|1|2|3|4|5|better now"]
+            .iter()
+            .map(|r| r.split('|').map(str::to_string).collect())
+            .collect();
+        let shown = |w: f32| {
+            let mut ui = Ui::new(theme_for(&DARK));
+            let root = ui.root;
+            table(&mut ui, root, &[ColumnAlign::End; 7], &rows, &DARK, &fonts(), w);
+            let id = ui.nodes[root].children[0];
+            let Len::Px(wide) = ui.nodes[id].style.w else { panic!("fixed width") };
+            assert!(wide <= w + 0.5, "{wide} in {w}");
+            ui.selectable_text(id).to_string()
+        };
+        assert!(shown(1200.0).starts_with("Case\tBefore"), "room enough: as written");
+        let narrow = shown(260.0);
+        assert!(narrow.starts_with("Every fact in the answer\nBefore\t22\n400\t41"), "{narrow}");
+        assert!(narrow.contains("After\t21\nRight page\nBefore\t1") && narrow.ends_with("Note\tbetter now"), "no line for an empty cell: {narrow}");
     }
 
     #[test]

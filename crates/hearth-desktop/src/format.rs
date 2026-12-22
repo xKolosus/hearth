@@ -329,13 +329,14 @@ pub fn format_session_markdown(session: &hearth_core::SessionRecord) -> String {
 /// The one line a harness notice reads as, when a "user" message is wholly one (or several) of the blocks the
 /// agent's harness injects into the transcript as user turns: `<task-notification>` (a background task ended) or
 /// `<system-reminder>`. `None` for anything else, so a person's own prompt is never touched, even one that
-/// quotes such a tag.
+/// quotes such a tag. A session's preview holds only the first letters of one: that still reads as a notice.
 pub fn harness_notice(text: &str) -> Option<String> {
     const TAGS: [&str; 2] = ["task-notification", "system-reminder"];
     let t = text.trim();
     let tag = TAGS.iter().find(|tag| t.starts_with(&format!("<{tag}>")))?;
     // Every block must be a harness block, back to back with only whitespace between.
-    let mut rest = t;
+    let cut = t.ends_with('…') && !t.contains(&format!("</{tag}>"));
+    let mut rest = if cut { "" } else { t };
     while !rest.is_empty() {
         let tag = TAGS.iter().find(|tag| rest.starts_with(&format!("<{tag}>")))?;
         let close = format!("</{tag}>");
@@ -350,7 +351,7 @@ pub fn harness_notice(text: &str) -> Option<String> {
         (!v.is_empty()).then_some(v)
     };
     let line = if *tag == "task-notification" {
-        let what = inner("summary").or_else(|| inner("description")).or_else(|| inner("task-id")).unwrap_or_else(|| "background task".into());
+        let what = inner("summary").or_else(|| inner("description")).or_else(|| inner("task-id").filter(|_| !cut)).unwrap_or_else(|| "background task".into());
         let what = what.strip_prefix("Agent ").map(str::to_string).unwrap_or(what);
         match inner("status") {
             Some(status) => format!("Task finished: {what} · {status}"),
@@ -493,5 +494,7 @@ mod tests {
         assert_eq!(harness_notice(&format!("Why did this arrive?\n{note}")), None, "a prompt quoting a notice is a prompt");
         assert_eq!(harness_notice(&format!("{note}\nand then do X")), None, "a notice followed by words is a prompt");
         assert_eq!(harness_notice("<task-notification><status>failed</status>"), None, "unclosed: not a notice");
+        let preview = hearth_core::truncate_clean(note, 90);
+        assert_eq!(harness_notice(&preview).as_deref(), Some("Task finished: background task · completed"), "{preview}");
     }
 }
