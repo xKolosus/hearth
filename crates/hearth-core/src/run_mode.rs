@@ -31,7 +31,8 @@ impl RunMode {
                 | Provider::OpenRouter
                 | Provider::Mistral
                 | Provider::Groq
-                | Provider::GoogleApi,
+                | Provider::GoogleApi
+                | Provider::Vercel,
             ) => &[],
         }
     }

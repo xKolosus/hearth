@@ -1,4 +1,4 @@
-//! Zero-secret key store for API-key providers (`OpenCode`, `OpenRouter`, `Mistral`, `Groq`, `GoogleApi`).
+//! Zero-secret key store for API-key providers (`OpenCode`, `OpenRouter`, `Mistral`, `Groq`, `GoogleApi`, `Vercel`).
 //!
 //! Security guarantees:
 //! - [`SecretKey`] never derives `Serialize` or `Deserialize`, redacts in `Debug`, and clears/overwrites
@@ -21,6 +21,7 @@ pub const API_KEY_PROVIDERS: &[Provider] = &[
     Provider::Mistral,
     Provider::Groq,
     Provider::GoogleApi,
+    Provider::Vercel,
 ];
 
 /// An in-memory API key wrapper that redacts debug output, cannot be serialized,
@@ -94,6 +95,7 @@ pub fn default_env_filename(provider: Provider) -> Option<&'static str> {
         Provider::Mistral => Some("mistral.env"),
         Provider::Groq => Some("groq.env"),
         Provider::GoogleApi => Some("google.env"),
+        Provider::Vercel => Some("vercel.env"),
         Provider::Google | Provider::Anthropic => None,
     }
 }
@@ -105,6 +107,7 @@ pub fn expected_env_vars(provider: Provider) -> &'static [&'static str] {
         Provider::OpenRouter => &["OPENROUTER_API_KEY", "API_KEY"],
         Provider::Mistral => &["MISTRAL_API_KEY", "API_KEY"],
         Provider::Groq => &["GROQ_API_KEY", "API_KEY"],
+        Provider::Vercel => &["AI_GATEWAY_API_KEY", "API_KEY"],
         Provider::GoogleApi => &[
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
@@ -290,6 +293,7 @@ pub fn collect_child_env_keys(keys_dir: Option<&Path>) -> Vec<(String, SecretKey
             Provider::OpenRouter => out.push(("OPENROUTER_API_KEY".to_string(), key)),
             Provider::Mistral => out.push(("MISTRAL_API_KEY".to_string(), key)),
             Provider::Groq => out.push(("GROQ_API_KEY".to_string(), key)),
+            Provider::Vercel => out.push(("AI_GATEWAY_API_KEY".to_string(), key)),
             Provider::GoogleApi => {
                 let dup = SecretKey::new(key.expose().to_string());
                 out.push(("GEMINI_API_KEY".to_string(), key));

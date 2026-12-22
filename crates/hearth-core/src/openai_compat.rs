@@ -1,5 +1,5 @@
 //! Unified OpenAI-compatible SSE adapter and Hearth-native JSONL session store for API providers
-//! (`OpenRouter`, `Mistral`, `Groq`, `GoogleApi`, and `OpenCode` Zen fallback).
+//! (`OpenRouter`, `Mistral`, `Groq`, `GoogleApi`, `Vercel` AI Gateway, and `OpenCode` Zen fallback).
 
 use crate::config::HearthConfig;
 use crate::history::HistoryMessage;
@@ -63,6 +63,11 @@ pub fn preset_for(provider: Provider) -> Option<ApiProviderPreset> {
         Provider::GoogleApi => Some(ApiProviderPreset {
             provider,
             base_url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            extra_headers: &[],
+        }),
+        Provider::Vercel => Some(ApiProviderPreset {
+            provider,
+            base_url: "https://ai-gateway.vercel.sh/v1/chat/completions",
             extra_headers: &[],
         }),
         Provider::OpenCode => Some(ApiProviderPreset {

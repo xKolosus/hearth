@@ -49,7 +49,7 @@ mod tests {
         let bin = tmp.path().join("fake-claude");
         std::fs::write(&bin, b"").unwrap();
         let mut c = HearthConfig::default();
-        for p in [&mut c.google, &mut c.opencode, &mut c.openrouter, &mut c.mistral, &mut c.groq, &mut c.google_api] {
+        for p in [&mut c.google, &mut c.opencode, &mut c.openrouter, &mut c.mistral, &mut c.groq, &mut c.google_api, &mut c.vercel] {
             p.enabled = false;
         }
         c.anthropic.binary_path = bin.to_string_lossy().to_string();

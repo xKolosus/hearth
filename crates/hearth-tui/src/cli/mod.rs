@@ -24,7 +24,7 @@ use std::path::PathBuf;
 #[command(
     name = "hearth",
     version,
-    about = "Hearth — lightweight multi-provider TUI & CLI (Google, Anthropic, OpenCode, OpenRouter, Mistral, Groq, Google API)."
+    about = "Hearth — lightweight multi-provider TUI & CLI (Google, Anthropic, OpenCode, OpenRouter, Mistral, Groq, Google API, Vercel)."
 )]
 pub struct Cli {
     /// Use rich demo data instead of scanning local sessions.
@@ -64,6 +64,8 @@ pub enum CliProvider {
         alias = "aistudio"
     )]
     GoogleApi,
+    #[value(name = "vercel")]
+    Vercel,
 }
 
 impl From<CliProvider> for Provider {
@@ -76,6 +78,7 @@ impl From<CliProvider> for Provider {
             CliProvider::Mistral => Provider::Mistral,
             CliProvider::Groq => Provider::Groq,
             CliProvider::GoogleApi => Provider::GoogleApi,
+            CliProvider::Vercel => Provider::Vercel,
         }
     }
 }
@@ -127,7 +130,7 @@ pub enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
-    /// Send a prompt through a configured provider (google|agy, anthropic|claude, opencode|oc, openrouter|or, mistral, groq, google-api|aistudio).
+    /// Send a prompt through a configured provider (google|agy, anthropic|claude, opencode|oc, openrouter|or, mistral, groq, google-api|aistudio, vercel).
     Send {
         #[arg(short, long, value_enum)]
         provider: CliProvider,

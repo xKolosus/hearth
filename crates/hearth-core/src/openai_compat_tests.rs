@@ -8,6 +8,7 @@ fn preset_for_covers_all_api_providers() {
         Provider::Mistral,
         Provider::Groq,
         Provider::GoogleApi,
+        Provider::Vercel,
         Provider::OpenCode,
     ] {
         let preset = preset_for(p).expect("preset");

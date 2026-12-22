@@ -312,7 +312,7 @@ fn live_env_has_no_project_paths_and_live_sessions_start_empty() {
     let mut cfg = crate::HearthConfig::default();
     cfg.machine.add_project(&repo, false, false).unwrap();
     // Nothing is installed in this sandbox: keep the probes cheap and local.
-    for pc in [&mut cfg.google, &mut cfg.anthropic, &mut cfg.opencode, &mut cfg.openrouter, &mut cfg.mistral, &mut cfg.groq, &mut cfg.google_api] {
+    for pc in [&mut cfg.google, &mut cfg.anthropic, &mut cfg.opencode, &mut cfg.openrouter, &mut cfg.mistral, &mut cfg.groq, &mut cfg.google_api, &mut cfg.vercel] {
         pc.enabled = false;
     }
     cfg.save(&p).unwrap();

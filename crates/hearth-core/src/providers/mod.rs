@@ -34,6 +34,7 @@ impl ProviderId {
     pub const MISTRAL: &'static str = "mistral";
     pub const GROQ: &'static str = "groq";
     pub const GOOGLE_API: &'static str = "google_api";
+    pub const VERCEL: &'static str = "vercel";
     pub const CODEX: &'static str = "codex";
     pub const CURSOR: &'static str = "cursor";
 
@@ -66,6 +67,7 @@ impl ProviderId {
             Provider::Mistral => Self(Self::MISTRAL.to_string()),
             Provider::Groq => Self(Self::GROQ.to_string()),
             Provider::GoogleApi => Self(Self::GOOGLE_API.to_string()),
+            Provider::Vercel => Self(Self::VERCEL.to_string()),
         }
     }
 
@@ -78,6 +80,7 @@ impl ProviderId {
             Self::MISTRAL => Some(Provider::Mistral),
             Self::GROQ => Some(Provider::Groq),
             Self::GOOGLE_API | "google-api" | "gemini-api" | "aistudio" => Some(Provider::GoogleApi),
+            Self::VERCEL => Some(Provider::Vercel),
             _ => None,
         }
     }
@@ -411,7 +414,7 @@ impl ProviderRegistry {
         }
     }
 
-    /// Creates a registry pre-populated with Hearth's built-in adapters across all 7 providers.
+    /// Creates a registry pre-populated with Hearth's built-in adapters for every provider.
     pub fn with_builtins() -> Self {
         let mut reg = Self::new();
         reg.register(AnthropicClaudeAdapter);
@@ -421,6 +424,7 @@ impl ProviderRegistry {
         reg.register(HearthNativeApiAdapter::new(Provider::Mistral));
         reg.register(HearthNativeApiAdapter::new(Provider::Groq));
         reg.register(HearthNativeApiAdapter::new(Provider::GoogleApi));
+        reg.register(HearthNativeApiAdapter::new(Provider::Vercel));
         reg
     }
 
@@ -553,6 +557,7 @@ mod tests {
         assert_eq!(ProviderId::new(ProviderId::MISTRAL).to_legacy(), Some(Provider::Mistral));
         assert_eq!(ProviderId::new(ProviderId::GROQ).to_legacy(), Some(Provider::Groq));
         assert_eq!(ProviderId::new(ProviderId::GOOGLE_API).to_legacy(), Some(Provider::GoogleApi));
+        assert_eq!(ProviderId::new(ProviderId::VERCEL).to_legacy(), Some(Provider::Vercel));
         assert_eq!(ProviderId::new(ProviderId::CODEX).to_legacy(), None);
         assert_eq!(ProviderId::new(ProviderId::CURSOR).to_legacy(), None);
     }
@@ -560,7 +565,7 @@ mod tests {
     #[test]
     fn builtin_registry_exposes_capabilities_and_supports_extensibility() {
         let mut reg = ProviderRegistry::with_builtins();
-        assert_eq!(reg.len(), 7);
+        assert_eq!(reg.len(), Provider::ALL.len());
         assert!(!reg.is_empty());
 
         let agy = reg.get_legacy(Provider::Google).expect("google-agy");
@@ -575,7 +580,7 @@ mod tests {
         assert!(!claude.capabilities().acp);
 
         reg.register(StubOpenCodeAdapter);
-        assert_eq!(reg.len(), 7);
+        assert_eq!(reg.len(), Provider::ALL.len());
         let oc = reg.get_by_key("opencode").expect("opencode");
         assert_eq!(oc.metadata().short_tag, "OC");
         assert!(oc.capabilities().acp);

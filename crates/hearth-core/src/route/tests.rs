@@ -245,17 +245,18 @@ fn private_projects_refuse_third_party_routes_google_api_included() {
             RoleEntry::new("m3", Route::Mistral, None),
             RoleEntry::new("m4", Route::OpenCode, None),
             RoleEntry::new("m5", Route::GoogleApi, None),
-            RoleEntry::new("m6", Route::Agy, None),
+            RoleEntry::new("m6", Route::Vercel, None),
+            RoleEntry::new("m7", Route::Agy, None),
         ],
     )];
     let mut f = healthy();
-    for r in [Route::OpenRouter, Route::Groq, Route::Mistral, Route::OpenCode, Route::GoogleApi] {
+    for r in [Route::OpenRouter, Route::Groq, Route::Mistral, Route::OpenCode, Route::GoogleApi, Route::Vercel] {
         f.providers.insert(r, ProviderStatus::Present { logged_in: Some(true) });
     }
     f.projects.insert("secret".into(), true);
     f.projects.insert("open".into(), false);
     let out = pick(&c, &f, "docs", Some("secret")).unwrap();
-    assert_eq!(out.skipped.len(), 5);
+    assert_eq!(out.skipped.len(), 6);
     assert!(out.skipped.iter().all(|s| s.reason.contains("project secret is private")), "{:?}", out.skipped);
     assert_eq!(out.pick.unwrap().route, "agy");
     // A public project takes the first.

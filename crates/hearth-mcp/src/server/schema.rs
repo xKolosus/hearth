@@ -22,7 +22,7 @@ pub(super) fn tool_definitions() -> Value {
                     "properties": {
                         "repo": { "type": "string" },
                         "area": { "type": "string", "description": "Path prefix or '*'." },
-                        "provider": { "type": "string", "enum": ["google", "anthropic", "opencode", "openrouter", "mistral", "groq", "google-api"], "description": "Provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
+                        "provider": { "type": "string", "enum": ["google", "anthropic", "opencode", "openrouter", "mistral", "groq", "google-api", "vercel"], "description": "Provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
                         "purpose": { "type": "string" },
                         "session_id": { "type": "string" }
                     }
@@ -67,7 +67,7 @@ pub(super) fn tool_definitions() -> Value {
                         "repo": { "type": "string" },
                         "command": { "type": "string" },
                         "holder": { "type": "string" },
-                        "provider": { "type": "string", "enum": ["google", "anthropic", "opencode", "openrouter", "mistral", "groq", "google-api"], "description": "Provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
+                        "provider": { "type": "string", "enum": ["google", "anthropic", "opencode", "openrouter", "mistral", "groq", "google-api", "vercel"], "description": "Provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
                         "pid": { "type": "integer", "description": "Caller PID, or 0 for advisory lock (default 0)." }
                     }
                 }

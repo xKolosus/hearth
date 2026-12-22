@@ -513,7 +513,7 @@ pub(super) fn build_secondary_views(
         Label::new("All Providers · Activity & Tokens", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
-    ui.text(ch2_hdr, Label::new("7 providers", f.tab, TEXT_SECONDARY, p.muted), Style::new());
+    ui.text(ch2_hdr, Label::new(&format!("{} providers", Provider::ALL.len()), f.tab, TEXT_SECONDARY, p.muted), Style::new());
     let cd2 = chart_data.clone();
     let chart_sessions_by_provider = ui.custom(
         card_ch2,

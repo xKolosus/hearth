@@ -83,6 +83,7 @@ pub struct HearthConfig {
     pub mistral: ProviderConfig,
     pub groq: ProviderConfig,
     pub google_api: ProviderConfig,
+    pub vercel: ProviderConfig,
     pub keys_dir: Option<String>,
     /// The folders the projects are in; none set: found from the sessions (`HearthPaths::discover`).
     pub code_roots: Vec<String>,
@@ -180,6 +181,13 @@ impl Default for HearthConfig {
                 default_effort: String::new(),
                 skip_permissions_headless: false,
             },
+            vercel: ProviderConfig {
+                enabled: true,
+                binary_path: String::new(),
+                default_model: String::new(),
+                default_effort: String::new(),
+                skip_permissions_headless: false,
+            },
             keys_dir: None,
             code_roots: Vec::new(),
             hidden_projects: Vec::new(),
@@ -250,6 +258,7 @@ impl HearthConfig {
             Provider::Mistral => &self.mistral,
             Provider::Groq => &self.groq,
             Provider::GoogleApi => &self.google_api,
+            Provider::Vercel => &self.vercel,
         }
     }
 
@@ -493,7 +502,7 @@ pub fn launch_provider_login(provider: Provider, cfg: &HearthConfig) -> Result<(
         Provider::Google => cfg.google.binary_path.as_str(),
         Provider::Anthropic => cfg.anthropic.binary_path.as_str(),
         Provider::OpenCode => cfg.opencode.binary_path.as_str(),
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => {
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => {
             return Err(format!(
                 "{} authenticates via API key (env file or environment variable), not interactive CLI login",
                 provider.label()

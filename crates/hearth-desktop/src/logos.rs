@@ -1,6 +1,6 @@
 //! Crisp native vector brand logos drawn directly through Hyperpane's `Canvas`.
-//! Uses the exact official vector paths for all 7 providers (Google Antigravity,
-//! Claude, OpenCode, OpenRouter, Mistral AI, Groq, and Google AI Studio),
+//! Uses the exact official vector paths for every provider (Google Antigravity,
+//! Claude, OpenCode, OpenRouter, Mistral AI, Groq, Google AI Studio, and Vercel),
 //! plus Hearth's Forged `H`-Gate emblem — sharp at every DPI (100%–200%+).
 
 #[path = "svg_path.rs"]
@@ -21,6 +21,9 @@ pub(crate) const ANTIGRAVITY_SVG_D: &str = "M89.6992 93.695C94.3659 97.195 101.3
 
 /// Official OpenRouter split-arrow SVG path (Simple Icons, `viewBox="0 0 24 24"`).
 pub(crate) const OPENROUTER_SVG_D: &str = "M16.778 1.844v1.919q-.569-.026-1.138-.032-.708-.008-1.415.037c-1.93.126-4.023.728-6.149 2.237-2.911 2.066-2.731 1.95-4.14 2.75-.396.223-1.342.574-2.185.798-.841.225-1.753.333-1.751.333v4.229s.768.108 1.61.333c.842.224 1.789.575 2.185.799 1.41.798 1.228.683 4.14 2.75 2.126 1.509 4.22 2.11 6.148 2.236.88.058 1.716.041 2.555.005v1.918l7.222-4.168-7.222-4.17v2.176c-.86.038-1.611.065-2.278.021-1.364-.09-2.417-.357-3.979-1.465-2.244-1.593-2.866-2.027-3.68-2.508.889-.518 1.449-.906 3.822-2.59 1.56-1.109 2.614-1.377 3.978-1.466.667-.044 1.418-.017 2.278.02v2.176L24 6.014Z";
+
+/// Vercel's triangle (Simple Icons, `viewBox="0 0 24 24"`).
+pub(crate) const VERCEL_SVG_D: &str = "M12 1.608L24 22.392H0Z";
 
 /// Official Groq geometric `g`-hook SVG path (`groq.svg`, `viewBox="0 0 24 24"`).
 pub(crate) const GROQ_SVG_D: &str = "M12.036 2c-3.853-.035-7 3-7.036 6.781-.035 3.782 3.055 6.872 6.908 6.907h2.42v-2.566h-2.292c-2.407.028-4.38-1.866-4.408-4.23-.029-2.362 1.901-4.298 4.308-4.326h.1c2.407 0 4.358 1.915 4.365 4.278v6.305c0 2.342-1.944 4.25-4.323 4.279a4.375 4.375 0 01-3.033-1.252l-1.851 1.818A7 7 0 0012.029 22h.092c3.803-.056 6.858-3.083 6.879-6.816v-6.5C18.907 4.963 15.817 2 12.036 2z";
@@ -304,6 +307,15 @@ pub fn draw_groq_logo(c: &mut dyn Canvas, r: Rect) {
     c.fill_path(&path, Color::hex(0xF55036));
 }
 
+/// Vercel's triangle, white on the dark theme as Vercel draws it.
+pub fn draw_vercel_logo(c: &mut dyn Canvas, r: Rect) {
+    let target = centered_square(r, 0.06);
+    static SEGS: OnceLock<Vec<SvgSeg>> = OnceLock::new();
+    let segs = SEGS.get_or_init(|| parse_svg_segments(VERCEL_SVG_D));
+    let path = build_path_from_segs(segs, (0.0, 0.0, 24.0, 24.0), target);
+    c.fill_path(&path, Color::hex(0xF4F5F7));
+}
+
 /// Official Google AI Studio mark (`aistudio.svg`, `viewBox="0 0 24 24"`):
 /// blue rounded code frame plus the Gemini 4-point concave spark in the top-right corner.
 pub fn draw_google_api_logo(c: &mut dyn Canvas, r: Rect) {
@@ -384,7 +396,7 @@ pub fn draw_claude_burst(c: &mut dyn Canvas, r: Rect) {
     draw_claude_logo(c, r);
 }
 
-/// Unified crisp vector logo dispatcher for all 7 Hearth providers.
+/// Unified crisp vector logo dispatcher for every Hearth provider.
 pub fn draw_provider_logo(c: &mut dyn Canvas, r: Rect, provider: Provider) {
     match provider {
         Provider::Google => draw_antigravity_logo(c, r),
@@ -394,6 +406,7 @@ pub fn draw_provider_logo(c: &mut dyn Canvas, r: Rect, provider: Provider) {
         Provider::Mistral => draw_mistral_logo(c, r),
         Provider::Groq => draw_groq_logo(c, r),
         Provider::GoogleApi => draw_google_api_logo(c, r),
+        Provider::Vercel => draw_vercel_logo(c, r),
     }
 }
 

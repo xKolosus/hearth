@@ -269,7 +269,8 @@ fn parse_history_line(
         | Provider::OpenRouter
         | Provider::Mistral
         | Provider::Groq
-        | Provider::GoogleApi => crate::openai_compat::parse_native_history_value(&v, byte_start, byte_end)
+        | Provider::GoogleApi
+        | Provider::Vercel => crate::openai_compat::parse_native_history_value(&v, byte_start, byte_end)
             .into_iter()
             .collect(),
     }

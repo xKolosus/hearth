@@ -186,6 +186,15 @@ fn ask_api(provider: Provider, config: &HearthConfig) -> Result<Vec<ModelOption>
     serde_json::from_str(&body).map(|v| api_models(&v)).map_err(|e| e.to_string())
 }
 
+/// Whether the list prices both what is sent and what is answered at nothing.
+fn costs_nothing(m: &Value) -> bool {
+    let price = |keys: [&str; 2]| {
+        let p = keys.iter().find_map(|k| m.get("pricing")?.get(k))?;
+        p.as_f64().or_else(|| p.as_str()?.trim().parse().ok())
+    };
+    price(["input", "prompt"]) == Some(0.0) && price(["output", "completion"]) == Some(0.0)
+}
+
 /// The models in an OpenAI-style `/models` answer, without the ones the provider says cannot chat.
 fn api_models(v: &Value) -> Vec<ModelOption> {
     let yes = |v: Option<&Value>| v.and_then(Value::as_bool);
@@ -198,12 +207,20 @@ fn api_models(v: &Value) -> Vec<ModelOption> {
         let Some(id) = m.get("id").and_then(Value::as_str) else { continue };
         // Google's ids come as "models/<id>".
         let id = id.strip_prefix("models/").unwrap_or(id);
-        let chats = yes(m.pointer("/capabilities/completion_chat")) != Some(false) && yes(m.get("active")) != Some(false);
+        // What Vercel calls the models that cannot hold a conversation; no other provider's list has these types.
+        let other_kind = ["image", "video", "speech", "transcription", "realtime", "embedding", "reranking", "extraction", "evaluation"];
+        let chats = yes(m.pointer("/capabilities/completion_chat")) != Some(false)
+            && yes(m.get("active")) != Some(false)
+            && !m.get("type").and_then(Value::as_str).is_some_and(|t| other_kind.contains(&t));
         if !chats || !writes_text(m) || out.iter().any(|o| o.id == id) {
             continue;
         }
         let name = ["display_name", "name"].iter().find_map(|k| m.get(*k)?.as_str()).filter(|n| !n.trim().is_empty());
-        out.push(ModelOption::new(id, &name.map_or_else(|| normalize_model_name(id), str::to_string)));
+        let mut name = name.map_or_else(|| normalize_model_name(id), str::to_string);
+        if costs_nothing(m) && !name.to_ascii_lowercase().contains("free") {
+            name.push_str(" (free)");
+        }
+        out.push(ModelOption::new(id, &name));
     }
     out
 }
@@ -297,6 +314,18 @@ mod tests {
         let ids: Vec<(String, String)> = api_models(&v).into_iter().map(|m| (m.id, m.label)).collect();
         assert_eq!(ids, [("gemini-9-flash".to_string(), "Gemini 9 Flash".to_string()), ("a/b".into(), "Maker: B".into())]);
         assert!(api_models(&json!({ "error": "no" })).is_empty());
+
+        // Vercel's: only its language models, and the free ones say so once.
+        let nothing = json!({ "input": "0", "output": "0" });
+        let vercel = json!({ "data": [
+            { "id": "maker/chat", "name": "Chat 9", "type": "language", "pricing": { "input": "0.0000006", "output": "0.000003" } },
+            { "id": "maker/open", "name": "Open 2", "type": "language", "pricing": nothing },
+            { "id": "maker/lite-free", "name": "Lite Free", "type": "language", "pricing": nothing },
+            { "id": "maker/ears", "name": "Ears", "type": "transcription", "modalities": { "output": ["text"] }, "pricing": nothing },
+            { "id": "maker/film", "name": "Film", "type": "video" },
+        ] });
+        let names: Vec<String> = api_models(&vercel).into_iter().map(|m| m.label).collect();
+        assert_eq!(names, ["Chat 9", "Open 2 (free)", "Lite Free"]);
     }
 
     #[test]

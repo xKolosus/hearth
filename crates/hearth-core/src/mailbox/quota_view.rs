@@ -26,7 +26,8 @@ pub fn quota_view(provider: Provider, model: &str, buckets: &[QuotaBucket]) -> Q
         | Provider::OpenRouter
         | Provider::Mistral
         | Provider::Groq
-        | Provider::GoogleApi => QuotaView::default(),
+        | Provider::GoogleApi
+        | Provider::Vercel => QuotaView::default(),
     }
 }
 

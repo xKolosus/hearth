@@ -57,6 +57,7 @@ fn dummy_session(provider: Provider, id: &str, repo: &str) -> SessionRecord {
             Provider::Mistral => "mistral-large-latest".to_string(),
             Provider::Groq => "llama-3.3-70b-versatile".to_string(),
             Provider::GoogleApi => "gemini-2.5-flash".to_string(),
+            Provider::Vercel => "vendor/some-model".to_string(),
         },
         title: "Sample session".to_string(),
         repo: repo.to_string(),

@@ -307,7 +307,7 @@ fn quota_gauges_render_both_columns_and_all_seven_provider_rows() {
     let (_ms, pm_n) = render_offscreen(&mut ui_n, 540, 210, 1.0);
     assert!(pm_n.data().iter().any(|&b| b != 0));
 
-    // All 7 Provider::ALL variants appear in provider_rows with expected mode tags and counts.
+    // All Provider::ALL variants appear in provider_rows with expected mode tags and counts.
     let mut snap = multi_repo_snapshot();
     snap.all_sessions.push(make_session("oc-001", Provider::OpenCode, "parrots", "oc", "CLI", "ok", SessionStatus::Answering, 10));
     let rows = charts::build_provider_rows(&snap);
@@ -362,6 +362,7 @@ fn all_five_vector_logos_render_non_background_pixels() {
         ("draw_mistral_logo", Rc::new(|c, r| draw_mistral_logo(c, r))),
         ("draw_groq_logo", Rc::new(|c, r| draw_groq_logo(c, r))),
         ("draw_google_api_logo", Rc::new(|c, r| draw_google_api_logo(c, r))),
+        ("draw_vercel_logo", Rc::new(|c, r| crate::logos::draw_vercel_logo(c, r))),
     ];
 
     for (name, draw_fn) in logos {
@@ -580,6 +581,7 @@ fn theme_provider_and_status_colors_all_variants() {
     assert_eq!(provider_colors(Provider::Mistral, &p).0, p.mistral);
     assert_eq!(provider_colors(Provider::Groq, &p).0, p.groq);
     assert_eq!(provider_colors(Provider::GoogleApi, &p).0, p.google_api);
+    assert_eq!(provider_colors(Provider::Vercel, &p).0, p.vercel);
     let all_inks: Vec<Color> = Provider::ALL
         .iter()
         .map(|&pr| provider_colors(pr, &p).0)

@@ -145,7 +145,7 @@ pub(super) fn cmd_open(engine: &HearthEngine, prefix: &str) -> Result<(), String
             c.arg("-s").arg(&s.id);
             c
         }
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => {
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => {
             return Err(format!(
                 "{} sessions are direct API threads with no native CLI to open. Continue with: hearth send -p {} -r {} <prompt>",
                 s.provider.label(),

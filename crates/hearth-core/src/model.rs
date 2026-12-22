@@ -14,6 +14,8 @@ pub enum Provider {
     Groq,
     #[serde(rename = "google_api")]
     GoogleApi,
+    /// Vercel AI Gateway.
+    Vercel,
 }
 
 impl Provider {
@@ -25,6 +27,7 @@ impl Provider {
         Provider::Mistral,
         Provider::Groq,
         Provider::GoogleApi,
+        Provider::Vercel,
     ];
 
     pub fn label(self) -> &'static str {
@@ -36,6 +39,7 @@ impl Provider {
             Provider::Mistral => "Mistral",
             Provider::Groq => "Groq",
             Provider::GoogleApi => "Google AI Studio",
+            Provider::Vercel => "Vercel AI Gateway",
         }
     }
 
@@ -52,6 +56,7 @@ impl Provider {
             Provider::Mistral => "MISTRAL",
             Provider::Groq => "GROQ",
             Provider::GoogleApi => "GEMINI API",
+            Provider::Vercel => "VERCEL",
         }
     }
 
@@ -64,6 +69,7 @@ impl Provider {
             Provider::Mistral => "MISTRAL",
             Provider::Groq => "GROQ",
             Provider::GoogleApi => "AI STUDIO",
+            Provider::Vercel => "VERCEL",
         }
     }
 
@@ -76,6 +82,7 @@ impl Provider {
             Provider::Mistral => "mistral",
             Provider::Groq => "groq",
             Provider::GoogleApi => "google-api",
+            Provider::Vercel => "vercel",
         }
     }
 
@@ -88,6 +95,7 @@ impl Provider {
             Provider::Mistral => "Mistral (API)",
             Provider::Groq => "Groq (API)",
             Provider::GoogleApi => "Google AI Studio (API)",
+            Provider::Vercel => "Vercel AI Gateway (API)",
         }
     }
 
@@ -101,6 +109,7 @@ impl Provider {
             Provider::Mistral => "mistral",
             Provider::Groq => "groq",
             Provider::GoogleApi => "google_api",
+            Provider::Vercel => "vercel",
         }
     }
 
@@ -119,6 +128,7 @@ impl Provider {
             "mistral" => Some(Provider::Mistral),
             "groq" => Some(Provider::Groq),
             "google-api" | "google_api" | "gemini-api" | "aistudio" => Some(Provider::GoogleApi),
+            "vercel" | "ai-gateway" => Some(Provider::Vercel),
             _ => None,
         }
     }

@@ -211,6 +211,7 @@ fn hearth_claim_validates_required_fields_provider_and_aliases() {
         ("mistral", "crates/mi", "MISTRAL"),
         ("groq", "crates/gq", "GROQ"),
         ("google-api", "crates/ga", "GEMINI API"),
+        ("vercel", "crates/ve", "VERCEL"),
         ("aistudio", "crates/as", "GEMINI API"),
     ] {
         std::thread::sleep(std::time::Duration::from_millis(3));

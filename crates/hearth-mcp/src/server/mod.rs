@@ -242,7 +242,7 @@ fn parse_provider(raw: &str) -> Result<Provider, String> {
     let trimmed = raw.trim();
     Provider::parse_cli(trimmed).ok_or_else(|| {
         format!(
-            "Invalid provider '{trimmed}': expected one of google (agy), anthropic (claude), opencode (oc), openrouter (or), mistral, groq, google-api (aistudio)."
+            "Invalid provider '{trimmed}': expected one of google (agy), anthropic (claude), opencode (oc), openrouter (or), mistral, groq, google-api (aistudio), vercel."
         )
     })
 }

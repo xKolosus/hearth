@@ -497,6 +497,7 @@ fn cli_parses_all_provider_slugs_and_aliases() {
         ("google_api", Provider::GoogleApi),
         ("gemini-api", Provider::GoogleApi),
         ("aistudio", Provider::GoogleApi),
+        ("vercel", Provider::Vercel),
     ];
 
     for (slug, expected) in cases {

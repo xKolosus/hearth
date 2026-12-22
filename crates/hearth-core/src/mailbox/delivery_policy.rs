@@ -254,7 +254,8 @@ fn quota_hold(provider: Provider, q: &QuotaView, limits: &DeliveryLimits) -> Opt
         | Provider::OpenRouter
         | Provider::Mistral
         | Provider::Groq
-        | Provider::GoogleApi => None,
+        | Provider::GoogleApi
+        | Provider::Vercel => None,
     }
 }
 

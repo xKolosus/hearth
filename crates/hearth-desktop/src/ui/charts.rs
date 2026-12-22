@@ -5,7 +5,7 @@ fn provider_mode_tag(provider: Provider) -> &'static str {
     match provider {
         Provider::Google | Provider::Anthropic => "SUB",
         Provider::OpenCode => "CLI",
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => "API",
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => "API",
     }
 }
 
@@ -19,6 +19,7 @@ pub(super) fn provider_display_short(provider: Provider) -> &'static str {
         Provider::Mistral => "Mistral",
         Provider::Groq => "Groq",
         Provider::GoogleApi => "AI Studio",
+        Provider::Vercel => "Vercel",
     }
 }
 

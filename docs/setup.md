@@ -71,7 +71,7 @@ For Antigravity, in `~/.gemini/config/hooks.json`:
 For OpenCode, copy `integrations/opencode/hearth-inbox.js` into `~/.config/opencode/plugins/`. It hands a session its
 messages after the next tool it uses.
 
-Sessions with OpenRouter, Mistral, Groq and Google AI Studio run inside Hearth and need nothing: their messages go with the
+Sessions with OpenRouter, Mistral, Groq, Google AI Studio and Vercel run inside Hearth and need nothing: their messages go with the
 next prompt you send them.
 
 Open sessions pick the change up when they are started again.

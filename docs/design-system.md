@@ -71,7 +71,7 @@ Canonical desktop tokens live in `crates/hearth-desktop/src/theme.rs` (`Palette`
 | `ember_bright` | `#F0AE62` | `240, 174, 98` | Waiting-for-input badge ink & warm highlights |
 | `ember_slit` | `#FF7A2F → #FFD08A` | `255, 122, 47 → 255, 208, 138` | Molten crossbar slit inside the Forged `H`-Gate mark |
 
-### Provider Tokens (All 7 Providers)
+### Provider Tokens
 
 Every provider is identified by **its authentic W3C SVG mark**. Its hue lives **only in that mark** (and in the Usage charts' series, which are a legend): lane and card titles are `ink`, toggles are `accent`, buttons are neutral (`surface_alt`, `line` border, `body` ink), a picked provider filter is the neutral segmented-track selection, a selected row's stripe is `accent`, and quota gauges take the quota tone (below), not the provider's colour. The triplets below are kept for the marks, the charts and the tray.
 
@@ -84,6 +84,7 @@ Every provider is identified by **its authentic W3C SVG mark**. Its hue lives **
 | **Mistral** | `mistral` | `#FB923C` | `#2A1D12` | `#382618` | `mistral-color.svg` 5-band warm pixel mosaic |
 | **Groq** | `groq` | `#F87171` | `#2B181A` | `#3A2023` | `groq.svg` 24×24 geometric `g`-hook (`#F55036`) |
 | **Google AI Studio** | `google_api` | `#2DD4BF` | `#122626` | `#183434` | `aistudio.svg` frame + Gemini 4-point spark |
+| **Vercel** | `vercel` | `#D5D9E3` | `#24262D` | `#30333C` | Simple Icons 24×24 triangle, white |
 
 ### Status Tokens
 
@@ -301,6 +302,7 @@ The Windows system tray popup (`crates/hearth-tray/src/popup_layout.rs` + `crate
 | `[GROQ]` | `#F87171` | `#2B181A` | Groq |
 | `[MISTRAL]` | `#FB923C` | `#2A1D12` | Mistral |
 | `[AI STUDIO]` | `#2DD4BF` | `#122626` | Google AI Studio |
+| `[VERCEL]` | `#D5D9E3` | `#24262D` | Vercel AI Gateway |
 
 ---
 

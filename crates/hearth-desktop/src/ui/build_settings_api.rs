@@ -11,6 +11,7 @@ pub(super) const API_PROVIDERS: &[Provider] = &[
     Provider::Mistral,
     Provider::Groq,
     Provider::GoogleApi,
+    Provider::Vercel,
 ];
 
 pub(super) struct SettingsApiPart {

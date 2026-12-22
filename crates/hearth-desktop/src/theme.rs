@@ -279,6 +279,9 @@ pub struct Palette {
     pub google_api: Color,
     pub google_api_soft: Color,
     pub google_api_hover: Color,
+    pub vercel: Color,
+    pub vercel_soft: Color,
+    pub vercel_hover: Color,
     // Status accents (desaturated for calm legibility)
     pub green: Color,
     pub green_bg: Color,
@@ -332,6 +335,9 @@ pub const DARK: Palette = Palette {
     google_api: Color::hex(0x2DD4BF),
     google_api_soft: Color::hex(0x122626),
     google_api_hover: Color::hex(0x183434),
+    vercel: Color::hex(0xD5D9E3),
+    vercel_soft: Color::hex(0x24262D),
+    vercel_hover: Color::hex(0x30333C),
     green: Color::hex(0x4CC88E),
     green_bg: Color::hex(0x152720),
     amber: Color::hex(0xE5B45B),
@@ -403,6 +409,7 @@ pub fn provider_colors(provider: Provider, p: &Palette) -> (Color, Color, Color)
         Provider::Mistral => (p.mistral, p.mistral_soft, p.mistral_hover),
         Provider::Groq => (p.groq, p.groq_soft, p.groq_hover),
         Provider::GoogleApi => (p.google_api, p.google_api_soft, p.google_api_hover),
+        Provider::Vercel => (p.vercel, p.vercel_soft, p.vercel_hover),
     }
 }
 

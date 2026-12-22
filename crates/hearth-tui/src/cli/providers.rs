@@ -8,7 +8,7 @@ fn provider_mode(provider: Provider) -> &'static str {
     match provider {
         Provider::Google | Provider::Anthropic => "Subscription CLI",
         Provider::OpenCode => "CLI + ACP",
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => {
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => {
             "Direct SSE API"
         }
     }
@@ -58,7 +58,7 @@ fn provider_status(
             };
             (status, key_file, key_found)
         }
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => {
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => {
             match key_entry {
                 Some(ks) if ks.found => (
                     format!("KEY FOUND ({})", ks.env_file),

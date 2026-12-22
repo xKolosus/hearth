@@ -31,6 +31,7 @@ pub enum Route {
     Groq,
     Mistral,
     OpenCode,
+    Vercel,
     Local,
 }
 
@@ -43,6 +44,7 @@ impl Route {
         Route::Groq,
         Route::Mistral,
         Route::OpenCode,
+        Route::Vercel,
         Route::Local,
     ];
 
@@ -55,6 +57,7 @@ impl Route {
             Route::Groq => "groq",
             Route::Mistral => "mistral",
             Route::OpenCode => "opencode",
+            Route::Vercel => "vercel",
             Route::Local => "local",
         }
     }
@@ -74,6 +77,7 @@ impl Route {
             Route::Groq => Some("groq"),
             Route::Mistral => Some("mistral"),
             Route::OpenCode => Some("opencode"),
+            Route::Vercel => Some("vercel"),
             Route::Local => None,
         }
     }
@@ -85,12 +89,12 @@ impl Route {
     /// Free or third-party routes: a private project, or no project at all, refuses them. google-api counts as
     /// third-party too: Hearth cannot tell whether a given key is on the free tier, so it fails closed.
     pub fn is_third_party(self) -> bool {
-        matches!(self, Route::OpenRouter | Route::Groq | Route::Mistral | Route::OpenCode | Route::GoogleApi)
+        matches!(self, Route::OpenRouter | Route::Groq | Route::Mistral | Route::OpenCode | Route::GoogleApi | Route::Vercel)
     }
 
     /// Routes that are an API key rather than an installed program.
     pub fn is_key_route(self) -> bool {
-        matches!(self, Route::GoogleApi | Route::OpenRouter | Route::Groq | Route::Mistral)
+        matches!(self, Route::GoogleApi | Route::OpenRouter | Route::Groq | Route::Mistral | Route::Vercel)
     }
 }
 

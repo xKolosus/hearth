@@ -1,6 +1,7 @@
 //! What is left at the providers reached with an API key, from what each of them says itself:
 //! - OpenRouter: `GET /api/v1/key`, the key's own spending limit and the day's free requests.
 //! - OpenCode Go: `GET /inference/go/v1/usage`, the subscription's 5-hour, weekly and monthly share used.
+//! - Vercel: `GET /v1/credits`, the credit left and, with a Token Pass, what is left of it.
 //! - Groq and Mistral: the rate limit headers of the last answer. Only daily and longer windows are kept: what was left
 //!   of a minute says nothing by the time anyone looks.
 //!
@@ -20,6 +21,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 const OPENROUTER_KEY_URL: &str = "https://openrouter.ai/api/v1/key";
+const VERCEL_URL: &str = "https://ai-gateway.vercel.sh/v1/credits";
 const OPENCODE_GO_URL: &str = "https://opencode.ai/inference/go/v1/usage";
 const ASK_CAP: std::time::Duration = std::time::Duration::from_secs(15);
 /// A reading older than this is dropped: it no longer says what is left.
@@ -55,17 +57,19 @@ pub fn read(paths: &HearthPaths, now: DateTime<Utc>) -> Vec<QuotaBucket> {
         .collect()
 }
 
-/// The API-key providers in use that have no number, each with why. Whether a key is there is all it checks of it.
+/// The API-key providers in use that have no number, each with why. In use means it has a key, or, for OpenCode, that
+/// its program has been used here. Whether a key is there is all it checks of it.
 pub fn silent(paths: &HearthPaths, cfg: &HearthConfig, now: DateTime<Utc>) -> Vec<(Provider, String)> {
     let mut saved = load(paths);
     let with_number: Vec<Provider> = read(paths, now).into_iter().map(|b| b.provider).collect();
     scan_key_statuses(cfg.effective_keys_dir().as_deref())
         .into_iter()
         .filter(|k| cfg.provider(k.provider).enabled && !with_number.contains(&k.provider))
+        .filter(|k| k.found || (k.provider == Provider::OpenCode && paths.opencode_db_path().is_file()))
         .map(|k| {
             let note = saved.remove(k.provider.db_text()).filter(|r| now - r.at < Duration::hours(KEPT_HOURS)).and_then(|r| r.note);
             let why = match k.provider {
-                _ if !k.found => "No key in Hearth".to_string(),
+                _ if !k.found => "Needs an OpenCode Go key".to_string(),
                 Provider::GoogleApi => "Google doesn't publish it".to_string(),
                 Provider::Groq | Provider::Mistral => note.unwrap_or_else(|| "Comes with its next answer".to_string()),
                 _ => note.unwrap_or_else(|| "Not read yet".to_string()),
@@ -113,16 +117,20 @@ pub fn refresh_all(paths: &HearthPaths) -> Refreshed {
 /// Asks the API-key providers that answer for themselves. One that cannot be reached keeps its last reading.
 fn refresh_keyed(paths: &HearthPaths, cfg: &HearthConfig) {
     let keys = cfg.effective_keys_dir();
-    for (provider, url, parse) in [
-        (Provider::OpenRouter, OPENROUTER_KEY_URL, openrouter as fn(&Value) -> Vec<QuotaBucket>),
-        (Provider::OpenCode, OPENCODE_GO_URL, opencode_go),
-    ] {
+    type Parse = fn(&Value) -> Vec<QuotaBucket>;
+    type Say = fn(&Value) -> Option<String>;
+    let asked: [(Provider, &str, Parse, Say); 3] = [
+        (Provider::OpenRouter, OPENROUTER_KEY_URL, openrouter, |v| Some(openrouter_spend(v))),
+        (Provider::OpenCode, OPENCODE_GO_URL, opencode_go, |_| None),
+        (Provider::Vercel, VERCEL_URL, vercel, |v| Some(vercel_credit(v))),
+    ];
+    for (provider, url, parse, say) in asked {
         if !cfg.provider(provider).enabled {
             continue;
         }
         let Ok(key) = load_provider_key(provider, keys.as_deref()) else { continue };
         let (buckets, note) = match ask(url, &key) {
-            Ok(Some(v)) => (parse(&v), (provider == Provider::OpenRouter).then(|| openrouter_spend(&v))),
+            Ok(Some(v)) => (parse(&v), say(&v)),
             Ok(None) if provider == Provider::OpenCode => (Vec::new(), Some("No OpenCode Go plan on this key".to_string())),
             Ok(None) => (Vec::new(), Some("The key was refused".to_string())),
             Err(()) => continue,
@@ -191,6 +199,37 @@ fn openrouter_spend(v: &Value) -> String {
         Some(spent) => format!("No limit, ${spent:.2} this month"),
         None => "No limit on this key".to_string(),
     }
+}
+
+/// A dollar amount, which Vercel writes as text.
+fn dollars(v: &Value, key: &str) -> Option<f64> {
+    let v = v.get(key)?;
+    v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())
+}
+
+/// The Token Pass's 5-hour window. The month's allowance is not stated, so what is left of it is said in words.
+fn vercel(v: &Value) -> Vec<QuotaBucket> {
+    let window = v.get("token_pass").and_then(|p| p.get("window"));
+    let Some((w, limit, used)) = window.and_then(|w| Some((w, dollars(w, "limit")?, dollars(w, "used")?))) else { return Vec::new() };
+    if limit <= 0.0 {
+        return Vec::new();
+    }
+    let mut b = bucket(Provider::Vercel, "pass", "Token Pass", "5h", 1.0 - used / limit);
+    let resets = w.get("resets_at").and_then(Value::as_str).and_then(|t| DateTime::parse_from_rfc3339(t).ok());
+    b.reset_time = resets.map(|t| t.with_timezone(&Utc));
+    b.description = Some(vercel_credit(v));
+    vec![b]
+}
+
+/// "$12.34 of the pass left, $5.00 credit".
+fn vercel_credit(v: &Value) -> String {
+    let pass = v.get("token_pass").and_then(|p| dollars(p, "remaining")).map(|left| format!("${left:.2} of the pass left"));
+    let credit = dollars(v, "balance").map(|left| match pass {
+        Some(_) => format!("${left:.2} credit"),
+        None => format!("${left:.2} credit left"),
+    });
+    let said: Vec<String> = pass.into_iter().chain(credit).collect();
+    if said.is_empty() { "No credit stated".to_string() } else { said.join(", ") }
 }
 
 /// OpenCode Go's three windows; `percent` is the share used.
@@ -320,6 +359,23 @@ mod tests {
         let b = opencode_go(&v);
         assert_eq!(seen(&b), [("5h".into(), 70), ("weekly".into(), 0)]);
         assert_eq!(b[0].reset_time.unwrap().to_rfc3339(), "2026-11-21T15:00:00+00:00");
+    }
+
+    #[test]
+    fn vercel_says_the_credit_and_what_is_left_of_a_pass() {
+        let free = json!({ "balance": "4.50", "token_pass": null, "total_used": "0.50" });
+        assert!(vercel(&free).is_empty());
+        assert_eq!(vercel_credit(&free), "$4.50 credit left");
+        let window = json!({ "limit": "4.00", "used": "1.00", "resets_at": "2026-12-01T05:00:00.000Z" });
+        let mut v = json!({ "balance": "0", "token_pass": { "remaining": "12.34", "resets_at": "2027-01-01T00:00:00.000Z", "window": window } });
+        let b = vercel(&v);
+        assert_eq!(seen(&b), [("5h".into(), 75)]);
+        assert_eq!(b[0].description.as_deref(), Some("$12.34 of the pass left, $0.00 credit"));
+        assert!(b[0].reset_time.is_some());
+        // The larger pass has no 5-hour window.
+        v["token_pass"]["window"] = Value::Null;
+        assert!(vercel(&v).is_empty());
+        assert_eq!(vercel_credit(&json!({})), "No credit stated");
     }
 
     #[test]

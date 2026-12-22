@@ -215,7 +215,7 @@ pub fn scan_session_artifacts_with_messages(
                 }
             }
         }
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi => {}
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => {}
     }
 
     // Codex (`~/.codex/plans` & `~/.codex/artifacts`): `Provider` does not yet carry a dedicated

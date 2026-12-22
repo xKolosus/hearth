@@ -210,6 +210,7 @@ pub(crate) fn provider_display_name(provider: Provider) -> &'static str {
         Provider::Mistral => "Mistral",
         Provider::Groq => "Groq",
         Provider::GoogleApi => "AI Studio",
+        Provider::Vercel => "Vercel",
     }
 }
 
