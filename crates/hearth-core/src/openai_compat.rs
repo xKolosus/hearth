@@ -555,7 +555,7 @@ pub fn execute_openai_compat_run(
         let msg = format!(
             "{} returned HTTP {code}: {}",
             req.provider.label(),
-            truncate_clean(&err_body, 300)
+            truncate_clean(&error_text(&err_body), 300)
         );
         return Err(msg);
     }
@@ -647,6 +647,13 @@ pub fn execute_openai_compat_run(
     let _ = ledger.append_run(&run);
     emit(&tx, RunEvent::Finished { run: run.clone(), outcome });
     Ok(RunResult { run, outcome, reply: full_text })
+}
+
+/// What a refusal says, out of its JSON; the answer as it is when it is no such JSON.
+fn error_text(body: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let said = [&v["error"]["message"], &v["error"], &v["message"]].into_iter().find_map(|t| t.as_str());
+    said.unwrap_or(body).to_string()
 }
 
 fn emit(tx: &Option<Sender<RunEvent>>, ev: RunEvent) {

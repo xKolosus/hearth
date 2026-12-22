@@ -161,7 +161,7 @@ pub fn test_key(provider: Provider, key: &SecretKey) -> Result<String, String> {
     type Say = fn(&Value) -> String;
     let (url, say): (String, Say) = match provider {
         Provider::OpenRouter => (OPENROUTER_KEY_URL.to_string(), openrouter_spend),
-        Provider::Vercel => (VERCEL_URL.to_string(), vercel_credit),
+        Provider::Vercel => (VERCEL_URL.to_string(), vercel_key),
         Provider::OpenCode => (OPENCODE_GO_URL.to_string(), |_| "OpenCode Go plan found".to_string()),
         Provider::Added(p) if is_nan(p) => (NAN_URL.to_string(), |_| "The key works".to_string()),
         // Whether an added platform checks the key for its list is not known.
@@ -288,6 +288,13 @@ fn vercel(v: &Value) -> Vec<QuotaBucket> {
     b.reset_time = resets.map(|t| t.with_timezone(&Utc));
     b.description = Some(vercel_credit(v));
     vec![b]
+}
+
+/// The key works, and whether it can be used: with nothing on it, Vercel answers no question, not even of a free model,
+/// until the account has a card.
+fn vercel_key(v: &Value) -> String {
+    let empty = dollars(v, "balance").is_some_and(|left| left <= 0.0) && v.get("token_pass").is_none_or(Value::is_null);
+    if empty { "Key works, but no credit: Vercel wants a card first".to_string() } else { vercel_credit(v) }
 }
 
 /// "$12.34 of the pass left, $5.00 credit".
@@ -445,6 +452,8 @@ mod tests {
         v["token_pass"]["window"] = Value::Null;
         assert!(vercel(&v).is_empty());
         assert_eq!(vercel_credit(&json!({})), "No credit stated");
+        assert_eq!(vercel_key(&free), "$4.50 credit left");
+        assert!(vercel_key(&json!({ "balance": "0" })).contains("wants a card"));
     }
 
     #[test]

@@ -21,6 +21,15 @@ fn preset_for_covers_all_api_providers() {
 }
 
 #[test]
+fn a_refusal_is_told_in_its_own_words() {
+    assert_eq!(error_text(r#"{"error":{"message":"Add a card first","type":"x"}}"#), "Add a card first");
+    assert_eq!(error_text(r#"{"error":"no such model"}"#), "no such model");
+    assert_eq!(error_text(r#"{"message":"slow down"}"#), "slow down");
+    assert_eq!(error_text("<html>Bad gateway"), "<html>Bad gateway");
+    assert_eq!(error_text("[1]"), "[1]");
+}
+
+#[test]
 fn parse_sse_line_handles_deltas_usage_and_done() {
     assert!(parse_sse_line(": keepalive").is_none());
     assert!(parse_sse_line("event: message").is_none());
