@@ -472,12 +472,24 @@ fn a_providers_line_keeps_its_last_word_inside_however_big_its_counts() {
     for s in &mut snap.all_sessions {
         s.tokens.cache_read = 1_454_500_000;
     }
+    snap.quota = [(Provider::Anthropic, "weekly", 0.96), (Provider::Google, "5h", 0.45)]
+        .map(|(provider, window, left)| hearth_core::QuotaBucket {
+            provider,
+            group: "g".into(),
+            id: format!("q-{window}"),
+            name: format!("{window} limit"),
+            window: window.into(),
+            remaining_fraction: left,
+            reset_time: None,
+            description: None,
+        })
+        .to_vec();
     state.apply_snapshot(&mut ui, &mut ids, snap);
     redraw(&mut ui, &mut ids, &mut state);
     let body = ui.nodes[ids.aux_team_body].rect;
     let quota: Vec<Id> = ui.nodes[ids.aux_team_body].children.iter().filter_map(|&row| ui.nodes[row].children.last().copied()).collect();
     let quota: Vec<Id> = quota.into_iter().filter(|&id| ui.nodes[id].text().starts_with("Wk ") || ui.nodes[id].text().starts_with("5h ")).collect();
-    assert!(quota.len() >= 2, "a line for each provider");
+    assert_eq!(quota.len(), 2, "a line for each provider with a limit");
     for id in quota {
         assert!(ui.nodes[id].rect.right() <= body.right() + 0.5, "{} ends at {} of {}", ui.nodes[id].text(), ui.nodes[id].rect.right(), body.right());
     }
