@@ -19,6 +19,16 @@ pub enum SignIn {
     Unknown(String),
 }
 
+/// The maker's own page that says how to install `provider`'s program.
+pub fn install_page(provider: Provider) -> Option<&'static str> {
+    match provider {
+        Provider::Anthropic => Some("https://code.claude.com/docs/en/setup"),
+        Provider::Google => Some("https://antigravity.google/docs/cli"),
+        Provider::OpenCode => Some("https://opencode.ai/docs"),
+        _ => None,
+    }
+}
+
 /// Where `provider`'s program is, if it is installed.
 pub fn program(provider: Provider, cfg: &HearthConfig) -> Option<String> {
     let set = &cfg.provider(provider).binary_path;

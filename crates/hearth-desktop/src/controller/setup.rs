@@ -66,6 +66,12 @@ impl HearthApp {
                     self.setup.failed(ui, e);
                 }
             }
+            Ask::Get(provider) => {
+                let page = hearth_core::sign_in::install_page(provider).ok_or_else(|| "It has no page".to_string());
+                if let Err(e) = page.and_then(crate::platform_os::open_in_browser) {
+                    self.setup.failed(ui, e);
+                }
+            }
             Ask::TestKey(provider) => {
                 let dir = self.config.effective_keys_dir();
                 self.setup_work(move || {

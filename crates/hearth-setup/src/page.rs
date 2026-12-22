@@ -292,7 +292,7 @@ fn working(wanted: &Wanted, now: Step, done: f32, cancelling: bool) -> Page {
 
 fn done(agents: &[(Agent, usize)], notes: &[String]) -> Page {
     let says = match agents {
-        [] => "It found no Claude Code or Antigravity yet. It shows their sessions once they are here.".to_string(),
+        [] => "It found no Claude Code or Antigravity yet. When it opens, it shows you where to get one.".to_string(),
         [(a, _)] => format!("It found {} on this PC.", a.name()),
         [(a, _), (b, _), ..] => format!("It found {} and {} on this PC.", a.name(), b.name()),
     };

@@ -20,6 +20,9 @@ const NAME_W: f32 = 150.0;
 const LIST_PAD: f32 = 5.0;
 /// Key rows on screen before their list scrolls: the platforms a person added come after the six Hearth knows.
 const KEYS_SHOWN: usize = 6;
+const WHAT: &str = "Sign in to the assistants you use. Everything here can wait.";
+/// For someone with no assistant and no key.
+const WHAT_FIRST: &str = "To start a session you need one of these assistants, or an API key.";
 const KEY_HINT: &str = "A key is tested before it is saved, and never shown.";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +30,8 @@ enum ToolState {
     Checking,
     /// Its sign-in is open in a terminal: the person says when it is done.
     Waiting,
+    /// Its maker's page is open in the browser, to install it from.
+    Getting,
     Known(SignIn),
 }
 
@@ -75,6 +80,8 @@ pub enum Ask {
     Handled,
     Check(Vec<Provider>),
     SignIn(Provider),
+    /// Open the page to install it from.
+    Get(Provider),
     /// Test the key that is there.
     TestKey(Provider),
     /// Test this key, and save it if it works.
@@ -109,6 +116,7 @@ pub enum Answer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Press {
     SignIn(Provider),
+    Get(Provider),
     Check(Provider),
     CheckAll,
     Test(Provider),
@@ -123,6 +131,7 @@ enum Press {
 struct Widgets {
     /// The dialog, or the first start's column in the window.
     root: Id,
+    what: Id,
     tools: Id,
     keys: Id,
     folder: Id,
@@ -238,8 +247,7 @@ impl SetupPage {
 
         let head = ui.column(body, Style::new().w(Len::Fill(1.0)).gap(5.0));
         ui.text(head, Label::new("Set up Hearth", f.sans_semi, TEXT_DISPLAY, p.ink), Style::new());
-        let what = "Sign in to the assistants you use. Everything here can wait.";
-        ui.text(head, Label::new(what, f.sans, TEXT_UI, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        let what = ui.text(head, Label::new(WHAT, f.sans, TEXT_UI, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
 
         let frame = Style::new().w(Len::Fill(1.0)).radius(10.0).fill(if self.first { p.surface } else { p.bg }).border(1.0, p.line);
         let tools = ui.column(body, frame.clone().pad_all(LIST_PAD));
@@ -259,7 +267,7 @@ impl SetupPage {
         let again = plain_button(ui, foot, "Check again", &p);
         let done = primary_button(ui, foot, if self.first { "Continue" } else { "Done" }, &p);
         let fixed = vec![(again, Press::CheckAll), (done, Press::Done)];
-        self.widgets = Some(Widgets { root, tools, keys, folder, note, fixed, rows: Vec::new(), field: None });
+        self.widgets = Some(Widgets { root, what, tools, keys, folder, note, fixed, rows: Vec::new(), field: None });
         self.render(ui);
         self.focus_done(ui);
         Ask::Check(self.tools.iter().map(|t| t.provider).collect())
@@ -426,6 +434,11 @@ impl SetupPage {
                 self.set_tool(p, ToolState::Waiting);
                 Ask::SignIn(p)
             }
+            Press::Get(p) => {
+                self.problem = None;
+                self.set_tool(p, ToolState::Getting);
+                Ask::Get(p)
+            }
             Press::Check(p) => {
                 self.set_tool(p, ToolState::Checking);
                 Ask::Check(vec![p])
@@ -539,6 +552,9 @@ impl SetupPage {
         for t in &self.tools {
             self.tool_row(ui, &mut w, t);
         }
+        let nothing = self.tools.iter().all(|t| matches!(t.state, ToolState::Getting | ToolState::Known(SignIn::NotInstalled)));
+        let no_key = self.keys.iter().all(|k| k.state == KeyState::Missing);
+        ui.set_text(w.what, if nothing && no_key { WHAT_FIRST } else { WHAT });
         self.folder_row(ui, &mut w);
         // The list clips at its content's edge: the padding is in here, so a row's focus ring shows whole.
         let list = ui.column(w.keys, Style::new().w(Len::Fill(1.0)).pad_all(LIST_PAD));
@@ -594,9 +610,13 @@ impl SetupPage {
                 self.detail(ui, row, "Sign in in the window that opened.");
                 self.button(ui, w, row, "I'm done", &format!("{who}: I'm done signing in"), Press::Check(t.provider));
             }
+            ToolState::Getting => {
+                self.detail(ui, row, "Install it from the page that opened.");
+                self.button(ui, w, row, "I'm done", &format!("{who}: I'm done installing"), Press::Check(t.provider));
+            }
             ToolState::Known(SignIn::NotInstalled) => {
-                self.detail(ui, row, "Not on this PC. Hearth works without it.");
-                pill(ui, row, Tone::Idle, "Not installed", &p);
+                self.detail(ui, row, "Not on this PC");
+                self.button(ui, w, row, "Get it", &format!("Get {who}: opens its page in your browser"), Press::Get(t.provider));
             }
             ToolState::Known(SignIn::In(more)) => {
                 self.detail(ui, row, more);
@@ -791,6 +811,23 @@ mod tests {
         assert_eq!(click(&mut ui, &mut page, Press::Check(Provider::Anthropic)), Ask::Check(vec![Provider::Anthropic]));
         let rest = vec![Provider::Google, Provider::OpenCode];
         assert_eq!(click(&mut ui, &mut page, Press::CheckAll), Ask::Check(rest), "Claude is being asked already");
+    }
+
+    #[test]
+    fn someone_with_no_assistant_is_told_what_they_need_and_where_to_get_it() {
+        let (_dir, _cfg, mut ui, mut page) = page("get");
+        page.keys.iter_mut().for_each(|k| k.state = KeyState::Missing);
+        for p in PROGRAMS {
+            page.answer(&mut ui, Answer::SignIn(p, SignIn::NotInstalled));
+            assert!(hearth_core::sign_in::install_page(p).is_some_and(|u| u.starts_with("https://")));
+        }
+        assert_eq!(ui.nodes[w(&page).what].text(), WHAT_FIRST);
+        let claude = Provider::Anthropic;
+        assert_eq!(click(&mut ui, &mut page, Press::Get(claude)), Ask::Get(claude));
+        assert_eq!(click(&mut ui, &mut page, Press::Check(claude)), Ask::Check(vec![claude]));
+        page.answer(&mut ui, Answer::SignIn(claude, SignIn::Out("Not signed in".into())));
+        assert!(has(&page, Press::SignIn(claude)));
+        assert_eq!(ui.nodes[w(&page).what].text(), WHAT);
     }
 
     #[test]

@@ -607,7 +607,11 @@ pub fn resolve_binary(spec: &str) -> Option<String> {
             }
         }
     }
-    None
+    // Installed since this program started.
+    let names = [trimmed.to_string(), format!("{trimmed}.exe")];
+    let names = &names[..if trimmed.to_ascii_lowercase().ends_with(".exe") { 1 } else { 2 }];
+    let found = crate::os::path_now().into_iter().flat_map(|dir| names.iter().map(move |n| dir.join(n))).find(|p| p.is_file());
+    found.map(|p| p.to_string_lossy().to_string())
 }
 
 /// How long a provider CLI gets to print its version before Settings shows it without one.
