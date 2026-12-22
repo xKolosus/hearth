@@ -20,7 +20,7 @@ pub const DIFF_FILES: Limits = Limits { min: 200.0, default: 300.0, max: 480.0 }
 /// The conversation always keeps this much.
 pub const CENTRE_MIN: f32 = 480.0;
 /// The icon rail and its line.
-const RAIL: f32 = 49.0;
+pub const RAIL: f32 = 49.0;
 
 impl Limits {
     /// `w` within the limits, in whole units; the default for a width that is none (a config edited by hand).

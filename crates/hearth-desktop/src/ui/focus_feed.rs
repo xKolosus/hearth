@@ -57,9 +57,11 @@ impl RelayUiState {
         let feed_list_w = if actual_feed_w > 60.0 {
             actual_feed_w
         } else {
-            let aux_w = if self.show_aux_pane { 277.0 } else { 0.0 };
+            // Never laid out yet: what the panels will leave it, or all of it is wrapped twice.
+            let aux_w = if self.show_aux_pane { self.config.ui_inspector_w + 1.0 } else { 0.0 };
+            let side_w = if self.sidebar_hidden_manual { 0.0 } else { self.config.ui_sidebar_w + 1.0 };
             let win_w = if ui.size.0 > 400.0 { unzoom(ui.size.0) } else { 1420.0 };
-            (win_w - 265.0 - aux_w).max(320.0)
+            (win_w - crate::controller::panels::RAIL - side_w - aux_w).max(320.0)
         };
         self.last_feed_w = feed_list_w;
         // The message box has the same two buttons: a narrow header leaves its room to the title.
