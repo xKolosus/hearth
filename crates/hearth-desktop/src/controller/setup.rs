@@ -3,10 +3,10 @@
 
 use super::{save_config_guarded, HearthApp};
 use crate::setup_page::{Answer, Ask};
-use hearth_core::key_store::{load_provider_key, SecretKey};
-use hearth_core::platforms::save_key;
+use hearth_core::key_store::{load_key_file, load_provider_key, SecretKey};
+use hearth_core::platforms::{forget_key, keep_key};
 use hearth_core::provider_limits::test_key;
-use hearth_core::{launch_provider_login, Provider};
+use hearth_core::{launch_provider_login, HearthConfig, Provider};
 use hyperpane::widgets::{Ui, UiEvent};
 use std::path::Path;
 use std::thread;
@@ -74,10 +74,23 @@ impl HearthApp {
                 });
             }
             Ask::AddKey(provider, typed) => {
-                let dir = self.config.keys_dir_to_write();
+                let cfg = self.config.clone();
                 let key = SecretKey::new(typed.0);
-                self.setup_work(move || Answer::Key { provider, typed: true, said: add_key(provider, dir.as_deref(), &key) });
+                self.setup_work(move || Answer::Key { provider, typed: true, said: add_key(provider, &cfg, &key) });
             }
+            Ask::CopyKeys(providers) => {
+                for provider in providers {
+                    let cfg = self.config.clone();
+                    self.setup_work(move || {
+                        let key = load_key_file(provider, cfg.effective_keys_dir().as_deref());
+                        Answer::Copied { provider, said: key.and_then(|key| add_key(provider, &cfg, &key)) }
+                    });
+                }
+            }
+            Ask::RemoveKey(provider) => match forget_key(provider) {
+                Ok(_) => self.setup.removed(ui, provider, &self.config),
+                Err(e) => self.setup.failed(ui, e),
+            },
             Ask::Folder(folder) => self.set_keys_folder(ui, folder),
         }
     }
@@ -121,9 +134,8 @@ impl HearthApp {
     }
 }
 
-/// Only a key the provider takes is written down.
-fn add_key(provider: Provider, dir: Option<&Path>, key: &SecretKey) -> Result<String, String> {
+/// Only a key the provider takes is kept.
+fn add_key(provider: Provider, cfg: &HearthConfig, key: &SecretKey) -> Result<String, String> {
     let said = test_key(provider, key)?;
-    let dir = dir.ok_or("It works, but there is no folder to keep it in")?;
-    save_key(provider, dir, key.expose()).map(|_| said).map_err(|e| format!("It works, but it was not saved: {e}"))
+    keep_key(provider, cfg, key.expose()).map(|_| said).map_err(|e| format!("It works, but it was not saved: {e}"))
 }

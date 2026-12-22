@@ -32,6 +32,7 @@ pub mod gateway;
 pub mod git;
 pub mod history;
 pub mod key_store;
+pub mod key_vault;
 pub mod keymap;
 pub mod ledger;
 pub mod lore;

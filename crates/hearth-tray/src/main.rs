@@ -29,6 +29,7 @@ use hearth_core::{HearthDb, HearthPaths};
 use instance::Claim;
 
 fn main() {
+    hearth_core::key_vault::open();
     let paths = HearthPaths::discover();
     // On a first run hearth.db creates ~/.hearth with its private ACL; a plain create_dir here would not.
     if !paths.hearth_state_dir.exists() {

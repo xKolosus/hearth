@@ -89,7 +89,7 @@ impl RelayUiState {
             ui.text(row, Label::new(&platform.url, f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle), Style::new().w(Len::Fill(1.0)));
             let key = key_status(prov, keys.as_deref());
             // With the button and its gap, as wide as the column of key files above.
-            ui.text(row, Label::new(&key.env_file, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle), Style::new().w(Len::Px(118.0)));
+            ui.text(row, Label::new(&key.place(), f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle), Style::new().w(Len::Px(118.0)));
             let state = ui.row(row, Style::new().w(Len::Px(96.0)).main(Align::End).cross(Align::Center));
             let here = matches!(prov, Provider::Added(id) if id.is_local());
             match (key.found, here) {

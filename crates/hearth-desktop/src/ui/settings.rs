@@ -270,13 +270,13 @@ impl RelayUiState {
             .config
             .effective_keys_dir()
             .map(|pb| pb.display().to_string())
-            .unwrap_or_else(|| "not detected".to_string());
-        ui.set_text(
-            ids.set_keys_dir_info,
-            &format!(
-                "Resolved keys folder: {effective_dir}  ·  filenames and found or missing only"
-            ),
-        );
+            .unwrap_or_else(|| "none".to_string());
+        // Keys are never shown, only where each one is.
+        let info = match hearth_core::key_vault::vault() {
+            Some(_) => format!("Keys you add here are encrypted by {}. Key files are read from: {effective_dir}", hearth_core::key_vault::NAME),
+            None => format!("Key files are read from: {effective_dir}"),
+        };
+        ui.set_text(ids.set_keys_dir_info, &info);
 
         // OpenCode CLI health badge
         if !self.diagnostics_loaded {
@@ -344,7 +344,7 @@ impl RelayUiState {
                 if model_str.is_empty() { "chosen per session" } else { model_str },
             );
             if let Some(ks) = d.key_statuses.iter().find(|k| k.provider == prov) {
-                ui.set_text(env_file_id, &ks.env_file);
+                ui.set_text(env_file_id, &ks.place());
                 if ks.found {
                     set_pill(ui, pill_id, Tone::Green, "Key found", p);
                 } else {

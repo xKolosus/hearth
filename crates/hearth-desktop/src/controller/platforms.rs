@@ -1,7 +1,7 @@
-//! Adding and removing a platform from Settings. The config keeps its name and address; its key goes to its own file.
+//! Adding and removing a platform from Settings. The config keeps its name and address; its key goes where keys go.
 
 use super::{save_config_guarded, HearthApp};
-use hearth_core::platforms::{save_key, PlatformConfig};
+use hearth_core::platforms::{forget_key, keep_key, PlatformConfig};
 use hearth_core::{HearthConfig, Provider};
 use hyperpane::widgets::Ui;
 
@@ -26,10 +26,7 @@ impl HearthApp {
             Err(e) => return self.say(ui, format!("{label} was not added: {e}")),
         };
         let key_problem = match provider {
-            Provider::Added(_) if !typed.is_empty() => match cfg.keys_dir_to_write() {
-                Some(dir) => save_key(provider, &dir, &typed).err(),
-                None => Some("set your keys folder first".to_string()),
-            },
+            Provider::Added(_) if !typed.is_empty() => keep_key(provider, &cfg, &typed).err(),
             _ => None,
         };
         for id in [name, url, key] {
@@ -50,7 +47,12 @@ impl HearthApp {
         match saved {
             Ok((cfg, _)) => {
                 self.take_platforms(ui, cfg);
-                self.say(ui, format!("{} is removed. Its conversations and its key file stay.", provider.label()));
+                let text = match forget_key(provider) {
+                    Ok(true) => format!("{} is removed, and its key too. Its conversations stay.", provider.label()),
+                    Ok(false) => format!("{} is removed. Its conversations stay, and its key file if it has one.", provider.label()),
+                    Err(e) => format!("{} is removed, but not its key: {e}", provider.label()),
+                };
+                self.say(ui, text);
             }
             Err(e) => self.say(ui, format!("{} was not removed: {e}", provider.label())),
         }

@@ -333,7 +333,7 @@ fn ask_uninstall(from: &Installed, delete_data: bool, tools: &[Agent], window: &
         on: delete_data,
         title: "Also delete Hearth's own data (~/.hearth)",
         command: "",
-        says: "Its settings, messages and history. This cannot be undone".into(),
+        says: "Its settings, saved keys, messages and history. This cannot be undone".into(),
     });
     parts.push(Part::Text(match tools {
         [] => "If you added Hearth's tools to Claude Code or Antigravity yourself, they stay in their settings.".into(),

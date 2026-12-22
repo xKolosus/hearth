@@ -62,13 +62,13 @@ pub(super) fn build_api_section(
     let keys_col = ui.column(body, Style::new().w(Len::Fill(1.0)).gap(4.0));
     ui.text(
         keys_col,
-        Label::new("Keys Folder (.env directory)", f.sans_med, TEXT_SECONDARY, p.muted),
+        Label::new("Keys folder (optional)", f.sans_med, TEXT_SECONDARY, p.muted),
         Style::new(),
     );
     let set_keys_dir = ui.field(
         keys_col,
         Field::new("", f.tab, TEXT_UI, p.ink)
-            .placeholder("a folder with your .env key files", p.muted),
+            .placeholder("a folder with your own key files", p.muted),
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(crate::theme::CONTROL_H))

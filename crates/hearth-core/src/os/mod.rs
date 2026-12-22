@@ -10,6 +10,7 @@ mod machine;
 mod process;
 mod secret;
 mod shell;
+pub mod vault;
 mod watch;
 
 pub use capped::{first_line_capped, wait_capped, Waited, TIMED_OUT_EXIT};

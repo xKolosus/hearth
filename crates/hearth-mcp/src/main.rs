@@ -14,6 +14,7 @@ use hearth_core::HearthPaths;
 use std::io;
 
 fn main() {
+    hearth_core::key_vault::open();
     let paths = HearthPaths::discover();
     let stdin = io::stdin();
     let stdout = io::stdout();

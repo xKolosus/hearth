@@ -228,11 +228,11 @@ pub(super) fn cmd_doctor(
     let cfg = HearthConfig::load(&engine.paths.raw);
     let diag = probe_diagnostics(&cfg, &engine.paths.raw);
     let keys_dir = cfg.effective_keys_dir();
-    let key_found_files: Vec<&str> = diag
+    let key_found_files: Vec<String> = diag
         .key_statuses
         .iter()
         .filter(|k| k.found)
-        .map(|k| k.env_file.as_str())
+        .map(|k| k.place())
         .collect();
     let key_total = diag.key_statuses.len();
 
@@ -379,7 +379,7 @@ pub(super) fn cmd_doctor(
     };
     writeln!(
         out,
-        "  [{}] key files      : {}/{} key files found in {} ({})",
+        "  [{}] API keys       : {}/{} found, keys folder {} ({})",
         if key_found_files.is_empty() { "INFO" } else { "OK  " },
         key_found_files.len(),
         key_total,

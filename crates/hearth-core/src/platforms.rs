@@ -3,6 +3,7 @@
 
 use crate::config::{HearthConfig, ProviderConfig};
 use crate::key_store::{self, SecretKey};
+use crate::key_vault::{self, Vault};
 use crate::model::Provider;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -240,15 +241,46 @@ pub(crate) fn key_to_send(provider: Provider, keys_dir: Option<&Path>) -> Result
     key_store::load_provider_key(provider, keys_dir).map(Some)
 }
 
+/// Keeps a key the person gave: in the operating system's encrypted store, in place of the one there, or as a file in the
+/// keys folder on a system with no such store.
+pub fn keep_key(provider: Provider, cfg: &crate::HearthConfig, key: &str) -> Result<(), String> {
+    match key_vault::vault() {
+        Some(vault) => keep_in(vault, provider, key),
+        None => {
+            let dir = cfg.keys_dir_to_write().ok_or("there is no folder to keep it in")?;
+            save_key(provider, &dir, key).map(drop)
+        }
+    }
+}
+
+fn keep_in(vault: &Vault, provider: Provider, key: &str) -> Result<(), String> {
+    let key = looks_like_a_key(key)?;
+    vault.save(provider, key)?;
+    match vault.get(provider)? {
+        Some(kept) if kept.expose() == key => Ok(()),
+        _ => Err("it did not read back the same".to_string()),
+    }
+}
+
+/// Takes the key out of the encrypted store. A key file is the person's own and stays. Whether there was one.
+pub fn forget_key(provider: Provider) -> Result<bool, String> {
+    key_vault::vault().map_or(Ok(false), |v| v.remove(provider))
+}
+
+fn looks_like_a_key(key: &str) -> Result<&str, String> {
+    let key = key.trim();
+    if key.is_empty() || key.contains(|c: char| c.is_whitespace() || c.is_control() || "\"'#".contains(c)) {
+        return Err("that does not look like a key".to_string());
+    }
+    Ok(key)
+}
+
 /// Writes a provider's key into its own file. One that is there already is never replaced.
 pub fn save_key(provider: Provider, keys_dir: &Path, key: &str) -> Result<PathBuf, String> {
     let (Some(env_file), Some(var)) = (key_store::default_env_filename(provider), key_store::expected_env_vars(provider).first()) else {
         return Err(format!("{} does not use an API key", provider.label()));
     };
-    let key = key.trim();
-    if key.is_empty() || key.contains(|c: char| c.is_whitespace() || c.is_control() || "\"'#".contains(c)) {
-        return Err("that does not look like a key".to_string());
-    }
+    let key = looks_like_a_key(key)?;
     std::fs::create_dir_all(keys_dir).map_err(|e| format!("create {}: {e}", keys_dir.display()))?;
     let path = keys_dir.join(env_file);
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| match e.kind() {
@@ -323,6 +355,20 @@ mod tests {
         assert!(!cfg.provider(gone).enabled && crate::openai_compat::preset_for(gone).is_none());
         assert_eq!(Provider::from_db_text("api-No Good"), None);
         assert!(serde_json::from_str::<Provider>("\"nope\"").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_kept_key_can_be_replaced_and_one_that_is_no_key_changes_nothing() {
+        let vault = Vault::for_test("keep");
+        let read = || vault.get(Provider::Groq).unwrap().map(|k| k.expose().to_string());
+        let first = (keep_in(&vault, Provider::Groq, " sk-made-up "), read());
+        let bad = (keep_in(&vault, Provider::Groq, "two words"), read());
+        let second = (keep_in(&vault, Provider::Groq, "sk-newer"), read());
+        vault.clear().unwrap();
+        assert_eq!(first, (Ok(()), Some("sk-made-up".to_string())));
+        assert!(bad.0.is_err() && bad.1.as_deref() == Some("sk-made-up"));
+        assert_eq!(second, (Ok(()), Some("sk-newer".to_string())));
     }
 
     #[test]

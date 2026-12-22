@@ -3,11 +3,12 @@
 //! Security guarantees:
 //! - [`SecretKey`] never derives `Serialize` or `Deserialize`, redacts in `Debug`, and clears/overwrites
 //!   its buffer in `Drop`.
-//! - [`scan_key_statuses`] checks only filesystem existence (`is_file()`) and non-empty env var presence —
-//!   it NEVER reads file contents.
+//! - [`scan_key_statuses`] checks only filesystem existence (`is_file()`), non-empty env var presence and whether the
+//!   encrypted store ([`crate::key_vault`]) has an entry — it NEVER reads file contents.
 //! - [`load_provider_key`] reads key files lazily in memory at execution time only, and error messages
 //!   never include secret material.
 
+use crate::key_vault::{self, Vault};
 use crate::model::Provider;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -67,6 +68,19 @@ pub struct KeyFileStatus {
     pub path: PathBuf,
     pub found: bool,
     pub env_var_hint: String,
+    /// It is in the operating system's encrypted store.
+    #[serde(default)]
+    pub in_vault: bool,
+}
+
+impl KeyFileStatus {
+    /// Where the key is, in a word or two: the store, its file or its variable. The file to make when there is none.
+    pub fn place(&self) -> String {
+        if self.in_vault {
+            return key_vault::NAME.to_string();
+        }
+        if self.found && !self.path.is_file() { self.env_var_hint.clone() } else { self.env_file.clone() }
+    }
 }
 
 /// Resolves the default directory where Hearth looks for `<provider>.env` key files.
@@ -145,6 +159,10 @@ pub fn key_statuses(cfg: &crate::HearthConfig) -> Vec<KeyFileStatus> {
 
 /// Whether `provider`'s key is there. Never reads the file.
 pub fn key_status(provider: Provider, keys_dir: Option<&Path>) -> KeyFileStatus {
+    key_status_in(provider, keys_dir, key_vault::vault())
+}
+
+fn key_status_in(provider: Provider, keys_dir: Option<&Path>, vault: Option<&Vault>) -> KeyFileStatus {
     let expected = default_env_filename(provider).unwrap_or("");
     let path = keys_dir.map_or_else(|| PathBuf::from(expected), |dir| key_file(dir, expected));
     let env_file = path.file_name().map_or_else(|| expected.to_string(), |n| n.to_string_lossy().into_owned());
@@ -157,12 +175,14 @@ pub fn key_status(provider: Provider, keys_dir: Option<&Path>) -> KeyFileStatus 
     });
     let file_found = keys_dir.is_some() && path.is_file();
     let env_var_hint = env_vars.first().copied().unwrap_or("").to_string();
+    let in_vault = vault.is_some_and(|v| v.has(provider));
     KeyFileStatus {
         provider,
         env_file,
         path,
-        found: env_found || file_found,
+        found: env_found || file_found || in_vault,
         env_var_hint,
+        in_vault,
     }
 }
 
@@ -254,9 +274,13 @@ fn clean_env_value(raw: &str) -> String {
     out.trim().to_string()
 }
 
-/// Loads a provider's API key lazily: checks process environment variables first, then
+/// Loads a provider's API key lazily: checks process environment variables first, then the encrypted store, then
 /// reads `<keys_dir>/<env_file>`. Error messages never include secret values.
 pub fn load_provider_key(provider: Provider, keys_dir: Option<&Path>) -> Result<SecretKey, String> {
+    load_key_in(provider, keys_dir, key_vault::vault())
+}
+
+fn load_key_in(provider: Provider, keys_dir: Option<&Path>, vault: Option<&Vault>) -> Result<SecretKey, String> {
     let env_vars = expected_env_vars(provider);
     if env_vars.is_empty() {
         return Err(format!("{} does not use an API key", provider.label()));
@@ -269,11 +293,22 @@ pub fn load_provider_key(provider: Provider, keys_dir: Option<&Path>) -> Result<
             }
         }
     }
+    match vault.map(|v| v.get(provider)) {
+        Some(Ok(Some(key))) => Ok(key),
+        // A store that does not answer is the reason to give, unless the folder has the key.
+        Some(Err(why)) => load_key_file(provider, keys_dir).map_err(|_| why),
+        _ => load_key_file(provider, keys_dir),
+    }
+}
+
+/// The key in the keys folder's file, whatever the environment or the store has.
+pub fn load_key_file(provider: Provider, keys_dir: Option<&Path>) -> Result<SecretKey, String> {
+    let env_vars = expected_env_vars(provider);
     let filename = default_env_filename(provider)
-        .ok_or_else(|| format!("no key file mapping for {}", provider.label()))?;
+        .ok_or_else(|| format!("{} does not use an API key", provider.label()))?;
     let Some(dir) = keys_dir else {
         return Err(format!(
-            "No API key found for {} (set {} or configure keys_dir with {filename})",
+            "No API key found for {} (add it in Settings, set {}, or put {filename} in a keys folder)",
             provider.label(),
             env_vars[0]
         ));
@@ -388,6 +423,29 @@ mod tests {
             if unset {
                 assert_eq!(read().as_deref(), Ok(key));
             }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_encrypted_store_comes_before_the_folder_and_the_folder_still_works() {
+        let tmp = TempDir::new().unwrap();
+        let (dir, provider, vault) = (Some(tmp.path()), Provider::Vercel, Vault::for_test("order"));
+        let unset = expected_env_vars(provider).iter().all(|v| std::env::var_os(v).is_none());
+        let read = || load_key_in(provider, dir, Some(&vault)).map(|k| k.expose().to_string());
+        fs::write(tmp.path().join("vercel.txt"), "made-up-file").unwrap();
+        let before = (key_status_in(provider, dir, Some(&vault)), read());
+        vault.save(provider, "made-up-kept").unwrap();
+        let with_both = (key_status_in(provider, dir, Some(&vault)), read());
+        let no_folder = key_status_in(provider, None, Some(&vault));
+        let file = load_key_file(provider, dir).map(|k| k.expose().to_string());
+        vault.clear().unwrap();
+        assert!(before.0.found && !before.0.in_vault);
+        assert!(with_both.0.in_vault && no_folder.found);
+        assert_eq!((before.0.place().as_str(), with_both.0.place().as_str()), ("vercel.txt", "Windows"));
+        assert_eq!(file.as_deref(), Ok("made-up-file"));
+        if unset {
+            assert_eq!((before.1.as_deref(), with_both.1.as_deref()), (Ok("made-up-file"), Ok("made-up-kept")));
         }
     }
 

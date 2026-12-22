@@ -298,7 +298,8 @@ impl HearthConfig {
         crate::key_store::default_keys_dir()
     }
 
-    /// Where a new key file goes: the keys folder, else `~/.hearth/keys`, which is found by itself from then on.
+    /// Where a new key file goes, on a system with no encrypted store: the keys folder, else `~/.hearth/keys`, which is
+    /// found by itself from then on.
     pub fn keys_dir_to_write(&self) -> Option<PathBuf> {
         self.effective_keys_dir().or_else(|| {
             let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;

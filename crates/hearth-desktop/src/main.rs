@@ -983,6 +983,7 @@ impl App for HearthApp {
 }
 
 fn main() {
+    hearth_core::key_vault::open();
     let base_paths = HearthPaths::discover();
     let (config, config_parse_error) = match HearthConfig::load_strict(&base_paths) {
         Ok(cfg) => (cfg, None),

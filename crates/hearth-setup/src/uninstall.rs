@@ -33,7 +33,11 @@ pub fn uninstall(place: &Place, folder: &Path, delete_data: bool) -> Result<Unin
     }
     remove_shortcut_and_settings(place, folder)?;
     if delete_data {
-        out.notes.extend(remove_data(&place.paths.hearth_state_dir).err());
+        match remove_data(&place.paths.hearth_state_dir) {
+            // The keys go with the settings: kept data keeps its keys.
+            Ok(()) => out.notes.extend(hearth_core::key_vault::vault().and_then(|v| v.clear().err())),
+            Err(why) => out.notes.push(why),
+        }
     }
     out.own_file = remove_setup(folder)?;
     registry::delete_tree(&place.uninstall_key)?;

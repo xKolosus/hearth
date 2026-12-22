@@ -1,11 +1,12 @@
 //! Getting ready: signing in to the assistants and adding API keys. The first start opens it before the project picker;
 //! later it is a dialog, from Settings. It draws and remembers; the window asks the programs and the providers, off the
-//! UI thread. A key typed here goes out once to be tested, then to its own file, and is never drawn.
+//! UI thread. A key typed here goes out once to be tested, then to the system's encrypted store, and is never drawn.
 
 use crate::logos::draw_provider_logo;
 use crate::project_picker::{plain_button, primary_button};
 use crate::theme::{fonts, ghost_btn, pill, Palette, Tone, RADII, TEXT_DISPLAY, TEXT_SECONDARY, TEXT_UI};
 use hearth_core::key_store::key_statuses;
+use hearth_core::key_vault;
 use hearth_core::sign_in::{SignIn, PROGRAMS};
 use hearth_core::{HearthConfig, Provider};
 use hyperpane::canvas::{Canvas, Rect};
@@ -47,6 +48,16 @@ struct Tool {
 struct KeyRow {
     provider: Provider,
     state: KeyState,
+    in_vault: bool,
+    /// Only a file has it, so it can be copied into the store.
+    in_folder: bool,
+}
+
+impl KeyRow {
+    /// What it says before any test.
+    fn untested(&self) -> KeyState {
+        if self.in_vault { KeyState::Found(format!("Encrypted by {}", key_vault::NAME)) } else { KeyState::Missing }
+    }
 }
 
 /// The one line with a field in it.
@@ -68,6 +79,10 @@ pub enum Ask {
     TestKey(Provider),
     /// Test this key, and save it if it works.
     AddKey(Provider, TypedKey),
+    /// Test these keys of the folder, and copy those that work into the store.
+    CopyKeys(Vec<Provider>),
+    /// Take this key out of the store.
+    RemoveKey(Provider),
     Folder(String),
     Done,
 }
@@ -87,6 +102,8 @@ pub enum Answer {
     SignIn(Provider, SignIn),
     /// What the provider said of a key, and whether it was one typed here.
     Key { provider: Provider, typed: bool, said: Result<String, String> },
+    /// The same of a key of the folder; if it works, it is in the store too now.
+    Copied { provider: Provider, said: Result<String, String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +113,8 @@ enum Press {
     CheckAll,
     Test(Provider),
     Open(Open),
+    Copy,
+    Remove(Provider),
     Save,
     Close,
     Done,
@@ -119,10 +138,18 @@ pub struct SetupPage {
     first: bool,
     tools: Vec<Tool>,
     keys: Vec<KeyRow>,
+    /// Empty when there is none.
     folder: String,
+    /// Keys typed here go to the system's encrypted store.
+    vault: bool,
+    /// Keys of the folder still being copied, and how many made it.
+    copying: usize,
+    copied: usize,
     open: Option<Open>,
     /// What went wrong last, in place of the hint under the keys.
     problem: Option<String>,
+    /// What was done last, there too.
+    told: Option<String>,
     /// A key was saved while the page was open.
     added: bool,
     widgets: Option<Widgets>,
@@ -136,8 +163,12 @@ impl SetupPage {
             tools: Vec::new(),
             keys: Vec::new(),
             folder: String::new(),
+            vault: key_vault::vault().is_some(),
+            copying: 0,
+            copied: 0,
             open: None,
             problem: None,
+            told: None,
             added: false,
             widgets: None,
         }
@@ -200,6 +231,8 @@ impl SetupPage {
             .collect();
         self.open = None;
         self.problem = None;
+        self.told = None;
+        self.copying = 0;
         self.added = false;
         self.look_for_keys(cfg);
 
@@ -216,7 +249,7 @@ impl SetupPage {
         let tall = self.keys.len().min(KEYS_SHOWN) as f32 * ROW_H + 2.0 * LIST_PAD;
         let keys = ui.list(keys_part, frame.h(Len::Px(tall)));
         ui.set_name(keys, "API keys");
-        let hint = Label::new(KEY_HINT, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End);
+        let hint = Label::new(&self.hint(), f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End);
         let note = ui.text(keys_part, hint, Style::new().w(Len::Fill(1.0)));
 
         let foot = ui.row(body, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
@@ -238,7 +271,8 @@ impl SetupPage {
 
     /// Which keys are there: file names and variables only, no file is opened. What a test said of one stays.
     fn look_for_keys(&mut self, cfg: &HearthConfig) {
-        self.folder = cfg.keys_dir_to_write().map(|d| short(&d)).unwrap_or_default();
+        let folder = if self.vault { cfg.effective_keys_dir() } else { cfg.keys_dir_to_write() };
+        self.folder = folder.map(|d| short(&d)).unwrap_or_default();
         let before = std::mem::take(&mut self.keys);
         self.keys = key_statuses(cfg)
             .into_iter()
@@ -246,18 +280,30 @@ impl SetupPage {
                 let state = match before.iter().find(|b| b.provider == k.provider).map(|b| &b.state) {
                     Some(s @ (KeyState::Testing | KeyState::Works(_))) if k.found => s.clone(),
                     _ if !k.found => KeyState::Missing,
+                    _ if k.in_vault => KeyState::Found(format!("Encrypted by {}", key_vault::NAME)),
                     _ if k.path.is_file() => KeyState::Found(format!("Found in {}", k.env_file)),
                     _ => KeyState::Found("Found in your environment".to_string()),
                 };
-                KeyRow { provider: k.provider, state }
+                KeyRow { provider: k.provider, state, in_vault: k.in_vault, in_folder: !k.in_vault && k.path.is_file() }
             })
             .collect();
+    }
+
+    /// A key was taken out of the store. The folder may still have one.
+    pub fn removed(&mut self, ui: &mut Ui, provider: Provider, cfg: &HearthConfig) {
+        self.open = None;
+        self.set_key(provider, KeyState::Missing);
+        self.look_for_keys(cfg);
+        self.told = Some(format!("The {} key is removed from Hearth. It still works until you delete it at the provider.", name(provider)));
+        self.render(ui);
     }
 
     /// The keys folder changed.
     pub fn moved(&mut self, ui: &mut Ui, cfg: &HearthConfig) {
         self.open = None;
         self.problem = None;
+        self.told = None;
+        self.copying = 0;
         self.keys.clear();
         self.look_for_keys(cfg);
         self.render(ui);
@@ -282,15 +328,17 @@ impl SetupPage {
                 match said {
                     Ok(text) => {
                         row.state = KeyState::Works(text);
+                        row.in_vault |= typed && self.vault;
+                        row.in_folder &= !row.in_vault;
                         self.added |= typed;
                         if typed && ours {
                             self.open = None;
                             self.problem = None;
                         }
                     }
-                    // Nothing was saved: the field stays, with what was typed.
+                    // Nothing was saved: the field stays, with what was typed, and a key that was there too.
                     Err(text) if typed => {
-                        row.state = KeyState::Missing;
+                        row.state = row.untested();
                         if ours {
                             self.problem = Some(text);
                         }
@@ -298,10 +346,41 @@ impl SetupPage {
                     Err(text) => row.state = KeyState::Failed(text),
                 }
             }
+            Answer::Copied { provider, said } => {
+                let Some(row) = self.keys.iter_mut().find(|k| k.provider == provider) else { return };
+                let worked = said.is_ok();
+                match said {
+                    Ok(text) => {
+                        (row.state, row.in_vault, row.in_folder) = (KeyState::Works(text), true, false);
+                        self.added = true;
+                    }
+                    Err(text) => row.state = KeyState::Failed(text),
+                }
+                if self.copying > 0 {
+                    self.copying -= 1;
+                    self.copied += usize::from(worked);
+                    if self.copying == 0 {
+                        self.told = Some(self.copy_result());
+                    }
+                }
+            }
         }
         if self.is_open(ui) {
             self.render(ui);
         }
+    }
+
+    fn copy_result(&self) -> String {
+        let files = "The files are still in the folder: delete them when you like.";
+        match self.copied {
+            0 => "No key was copied: each line says why.".to_string(),
+            1 => format!("1 key is encrypted by {} now. {files}", key_vault::NAME),
+            n => format!("{n} keys are encrypted by {} now. {files}", key_vault::NAME),
+        }
+    }
+
+    fn hint(&self) -> String {
+        if self.vault { format!("A key is tested before it is saved, never shown, and encrypted by {}.", key_vault::NAME) } else { KEY_HINT.to_string() }
     }
 
     pub fn close(&mut self, ui: &mut Ui) {
@@ -364,6 +443,7 @@ impl SetupPage {
             }
             Press::Open(what) => {
                 self.problem = None;
+                self.told = None;
                 // Another line's field, and what was typed in it, goes.
                 self.open = None;
                 self.render(ui);
@@ -374,6 +454,19 @@ impl SetupPage {
                 self.open = None;
                 self.problem = None;
                 Ask::Handled
+            }
+            Press::Copy => {
+                let these = |k: &&mut KeyRow| k.in_folder && k.state != KeyState::Testing;
+                let copy: Vec<Provider> = self.keys.iter_mut().filter(these).map(|k| {
+                    k.state = KeyState::Testing;
+                    k.provider
+                }).collect();
+                (self.copying, self.copied, self.told, self.problem) = (copy.len(), 0, None, None);
+                Ask::CopyKeys(copy)
+            }
+            Press::Remove(p) => {
+                self.problem = None;
+                Ask::RemoveKey(p)
             }
             Press::Save => self.save(ui),
             Press::Done => {
@@ -421,8 +514,14 @@ impl SetupPage {
 
     fn sync_note(&self, ui: &mut Ui) {
         let Some(w) = &self.widgets else { return };
-        ui.set_text(w.note, self.problem.as_deref().unwrap_or(KEY_HINT));
-        ui.set_color(w.note, if self.problem.is_some() { self.palette.red } else { self.palette.muted });
+        let p = &self.palette;
+        let (text, ink) = match (&self.problem, &self.told) {
+            (Some(problem), _) => (problem.clone(), p.red),
+            (None, Some(told)) => (told.clone(), p.ink),
+            (None, None) => (self.hint(), p.muted),
+        };
+        ui.set_text(w.note, &text);
+        ui.set_color(w.note, ink);
         ui.damage_all();
     }
 
@@ -519,10 +618,19 @@ impl SetupPage {
             self.close_button(ui, w, row);
             return;
         }
-        let label = Label::new(&format!("in {}", self.folder), f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle);
-        ui.text(row, label, Style::new().w(Len::Fill(1.0)));
+        let place = match (self.vault, self.folder.as_str()) {
+            (true, "") => format!("encrypted by {}", key_vault::NAME),
+            (true, folder) => format!("encrypted by {}, or files in {folder}", key_vault::NAME),
+            (false, folder) => format!("in {folder}"),
+        };
+        ui.text(row, Label::new(&place, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle), Style::new().w(Len::Fill(1.0)));
+        if self.vault && self.keys.iter().any(|k| k.in_folder && k.state != KeyState::Testing) {
+            let spoken = format!("Copy the keys in the folder into {}' encrypted store", key_vault::NAME);
+            self.button(ui, w, row, &format!("Copy to {}", key_vault::NAME), &spoken, Press::Copy);
+        }
         let style = Style::new().h(Len::Px(28.0)).pad(11.0, 0.0, 11.0, 0.0).radius(RADII.control);
-        let b = ui.button(row, ghost_btn("Change folder", f.sans_med, TEXT_UI, p.body, &p), style);
+        let change = if self.folder.is_empty() { "Use a folder" } else { "Change folder" };
+        let b = ui.button(row, ghost_btn(change, f.sans_med, TEXT_UI, p.body, &p), style);
         w.rows.push((b, Press::Open(Open::Folder)));
     }
 
@@ -535,6 +643,9 @@ impl SetupPage {
                 ui.text(row, Label::new("Testing\u{2026}", fonts().sans, TEXT_SECONDARY, p.muted), Style::new());
             } else {
                 self.button(ui, w, row, "Test and save", &format!("Test and save the {who} key"), Press::Save);
+                if k.in_vault {
+                    self.button(ui, w, row, "Remove", &format!("Remove the {who} key from Hearth"), Press::Remove(k.provider));
+                }
             }
             self.close_button(ui, w, row);
             return;
@@ -558,6 +669,10 @@ impl SetupPage {
                 ui.text(row, label, Style::new().w(Len::Fill(1.0)));
                 self.button(ui, w, row, "Test again", &format!("Test the {who} key again"), Press::Test(k.provider));
             }
+        }
+        // A new key takes the place of the one in the store; a file is the person's to change.
+        if k.in_vault && k.state != KeyState::Testing {
+            self.button(ui, w, row, "Change", &format!("Change or remove the {who} key"), Press::Open(Open::Key(k.provider)));
         }
     }
 
@@ -601,12 +716,13 @@ impl SetupPage {
     /// The first start's page with made-up answers, no program asked; `typing` has a refused key in its field.
     pub(crate) fn open_first_for_picture(&mut self, ui: &mut Ui, cfg: &HearthConfig, typing: bool) {
         let host = ui.root;
+        self.vault = true;
         self.open_first(ui, host, cfg);
         self.folder = "~/.hearth/keys".to_string();
         self.answer(ui, Answer::SignIn(Provider::Anthropic, SignIn::In("Ends in 21d".to_string())));
         self.answer(ui, Answer::SignIn(Provider::Google, SignIn::Out("Not signed in, or no connection".to_string())));
         self.answer(ui, Answer::SignIn(Provider::OpenCode, SignIn::NotInstalled));
-        self.answer(ui, Answer::Key { provider: Provider::OpenRouter, typed: false, said: Ok("No limit, $1.20 this month".to_string()) });
+        self.answer(ui, Answer::Key { provider: Provider::OpenRouter, typed: true, said: Ok("No limit, $1.20 this month".to_string()) });
         if typing {
             self.set_key(Provider::Groq, KeyState::Missing);
             self.press(ui, Press::Open(Open::Key(Provider::Groq)));
@@ -719,6 +835,38 @@ mod tests {
         page.moved(&mut ui, &cfg);
         assert_ne!(state(&page), KeyState::Found("Found in mistral.txt".into()));
         assert!(has(&page, Press::Test(Provider::Groq)));
+    }
+
+    #[test]
+    fn the_folders_keys_are_copied_into_the_store_and_can_then_be_changed_or_removed() {
+        let (_dir, cfg, mut ui, mut page) = page("copy");
+        let (mistral, groq) = (Provider::Mistral, Provider::Groq);
+        assert!(!has(&page, Press::Copy), "a system with no store has nowhere to copy to");
+        page.vault = true;
+        page.keys.iter_mut().for_each(|k| k.in_folder = k.provider == mistral || k.provider == groq);
+        page.render(&mut ui);
+        let Ask::CopyKeys(asked) = click(&mut ui, &mut page, Press::Copy) else { panic!("asks to copy") };
+        assert!(asked.len() == 2 && asked.contains(&mistral) && asked.contains(&groq));
+        assert!(!has(&page, Press::Copy), "not twice");
+        page.answer(&mut ui, Answer::Copied { provider: groq, said: Err("The key was refused".into()) });
+        page.answer(&mut ui, Answer::Copied { provider: mistral, said: Ok("The key works".into()) });
+        assert!(note(&ui, &page).starts_with("1 key is encrypted by") && page.take_added());
+        assert!(has(&page, Press::Copy), "the refused one is still only in the folder");
+
+        // A refused new key leaves the one in the store.
+        click(&mut ui, &mut page, Press::Open(Open::Key(mistral)));
+        assert!(has(&page, Press::Remove(mistral)));
+        ui.set_field_text(w(&page).field.unwrap(), "made-up-new");
+        click(&mut ui, &mut page, Press::Save);
+        page.answer(&mut ui, Answer::Key { provider: mistral, typed: true, said: Err("The key was refused".into()) });
+        let state = page.keys.iter().find(|k| k.provider == mistral).unwrap().state.clone();
+        assert!(matches!(state, KeyState::Found(s) if s.starts_with("Encrypted by")));
+
+        assert_eq!(click(&mut ui, &mut page, Press::Remove(mistral)), Ask::RemoveKey(mistral));
+        page.removed(&mut ui, mistral, &cfg);
+        let row = page.keys.iter().find(|k| k.provider == mistral).unwrap();
+        assert!(row.in_folder && row.state == KeyState::Found("Found in mistral.txt".into()), "its file is still there");
+        assert!(note(&ui, &page).contains("removed from Hearth"));
     }
 
     #[test]

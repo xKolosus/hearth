@@ -101,9 +101,19 @@ Any service with an OpenAI-compatible address works: a cloud platform such as Na
 or LM Studio. Open **Settings**, find **Other platforms**, and give it a name, its address up to `/v1` and its key.
 Hearth asks it for its models at once and tells you whether it answered.
 
-The key is written to `<name>.env` in your keys folder, never to `config.json`. The address must start with `https`,
-except for a server on this PC, which needs no key. A key file you make yourself can also end in `.txt`: `vercel.txt`
-with only the key in it works as well as `vercel.env`.
+The address must start with `https`, except for a server on this PC, which needs no key.
+
+## Where your API keys are
+
+Hearth tests a key you give it, then keeps it in Windows Credential Manager, which encrypts it for your account. It is
+never shown again and never written to `config.json`. In **Settings**, the setup page changes or removes it.
+
+You can also keep keys as files in a folder of your choice and tell Hearth where it is: `groq.env`, or `groq.txt` with
+only the key in it. Those files are plain text, so anyone who can open the folder can read them. **Copy to Windows** on
+the setup page tests each one and copies it into Credential Manager; the files stay until you delete them.
+
+Either way, a program that runs as you, an agent included, could ask for the keys too: set a spending limit on each one
+at its provider.
 
 ## Your first ten minutes
 

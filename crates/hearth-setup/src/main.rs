@@ -58,6 +58,7 @@ enum Command {
 }
 
 fn main() {
+    hearth_core::key_vault::open();
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(match parse(&args) {
         Ok(Command::Help) => say(Ok(vec![USAGE.into()])),

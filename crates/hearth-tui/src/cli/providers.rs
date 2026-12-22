@@ -47,13 +47,13 @@ fn provider_status(
         Provider::OpenCode => {
             let bin_found = resolve_binary(&pcfg.binary_path).is_some();
             let (key_file, key_found) = match key_entry {
-                Some(ks) => (Some(ks.env_file.clone()), Some(ks.found)),
+                Some(ks) => (Some(ks.place()), Some(ks.found)),
                 None => (None, None),
             };
             let status = match (bin_found, key_entry) {
-                (true, Some(ks)) if ks.found => format!("READY (KEY FOUND: {})", ks.env_file),
+                (true, Some(ks)) if ks.found => format!("READY (KEY FOUND: {})", ks.place()),
                 (true, _) => "READY".to_string(),
-                (false, Some(ks)) if ks.found => format!("KEY FOUND ({})", ks.env_file),
+                (false, Some(ks)) if ks.found => format!("KEY FOUND ({})", ks.place()),
                 (false, _) => "MISSING".to_string(),
             };
             (status, key_file, key_found)
@@ -61,8 +61,8 @@ fn provider_status(
         Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel | Provider::Added(_) => {
             match key_entry {
                 Some(ks) if ks.found => (
-                    format!("KEY FOUND ({})", ks.env_file),
-                    Some(ks.env_file.clone()),
+                    format!("KEY FOUND ({})", ks.place()),
+                    Some(ks.place()),
                     Some(true),
                 ),
                 Some(ks) => (

@@ -700,6 +700,7 @@ fn settings_view_builds_and_renders_offscreen() {
                 path: PathBuf::from(r"D:\tools\keys\openrouter.env"),
                 found: true,
                 env_var_hint: "OPENROUTER_API_KEY".into(),
+                in_vault: true,
             },
             hearth_core::KeyFileStatus {
                 provider: Provider::Groq,
@@ -707,6 +708,7 @@ fn settings_view_builds_and_renders_offscreen() {
                 path: PathBuf::from(r"D:\tools\keys\groq.env"),
                 found: false,
                 env_var_hint: "GROQ_API_KEY".into(),
+                in_vault: false,
             },
         ],
         lore_status: hearth_core::LoreStatus {
