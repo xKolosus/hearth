@@ -351,7 +351,7 @@ fn all_five_vector_logos_render_non_background_pixels() {
     let bg = Color::hex(0x050608);
     let p = DARK;
     let logos: Vec<(&str, Rc<dyn Fn(&mut dyn Canvas, Rect)>)> = vec![
-        ("draw_hearth_emblem", Rc::new(move |c, r| draw_hearth_emblem(c, r, &p))),
+        ("draw_hearth_emblem", Rc::new(move |c, r| draw_hearth_emblem(c, r))),
         ("draw_antigravity_logo", Rc::new(|c, r| draw_antigravity_logo(c, r))),
         ("draw_claude_logo", Rc::new(|c, r| draw_claude_logo(c, r))),
         ("draw_google_g", Rc::new(|c, r| draw_google_g(c, r))),

@@ -4,36 +4,49 @@
 use crate::menu_model::Dot;
 use crate::tray_state::IconState;
 
-/// The pre-rendered emblems, smallest first. Keep in step with build.rs's `TRAY_SIZES`.
-const EMBLEMS: [(u32, &[u8]); 6] = [
-    (16, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-16.rgba")) as &[u8]),
-    (20, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-20.rgba")) as &[u8]),
-    (24, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-24.rgba")) as &[u8]),
-    (32, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-32.rgba")) as &[u8]),
-    (40, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-40.rgba")) as &[u8]),
-    (48, include_bytes!(concat!(env!("OUT_DIR"), "/emblem-48.rgba")) as &[u8]),
-];
+/// Pre-rendered emblems, smallest first.
+type Emblems = [(u32, &'static [u8]); 6];
 
-/// Hot ember for "needs you": it must stand out from the emblem's own orange bar.
+/// Keep the sizes in step with build.rs's `TRAY_SIZES`.
+macro_rules! emblems {
+    ($name:literal) => {
+        [
+            (16, include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "-16.rgba"))),
+            (20, include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "-20.rgba"))),
+            (24, include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "-24.rgba"))),
+            (32, include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "-32.rgba"))),
+            (40, include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "-40.rgba"))),
+            (48, include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "-48.rgba"))),
+        ]
+    };
+}
+
+/// Hearth's own icon, a dark tile: for a light taskbar, and the popup's header.
+const NIGHT: Emblems = emblems!("night");
+/// The same on a paper tile, which stands out on a dark taskbar.
+const PAPER: Emblems = emblems!("paper");
+
+/// Hot ember for "needs you": it must stand out from the emblem's own orange.
 const NEEDS_YOU: [u8; 3] = [0xFF, 0x4D, 0x2E];
 /// The desktop app's green for an answering session (hearth-desktop theme.rs, `green`).
 const WORKING: [u8; 3] = [0x36, 0xD9, 0x8B];
 /// The cool grey of a session open and waiting (hearth-desktop's steel text).
 #[cfg_attr(not(test), allow(dead_code))]
 const STEEL: [u8; 3] = [0x8A, 0x96, 0xA8];
-/// A dark ring around the dot, so it reads on the emblem's steel rim and on light or dark taskbars alike.
+/// A dark ring around the dot, so it reads on either emblem and on light or dark taskbars alike.
 const RING: [u8; 3] = [0x0A, 0x0C, 0x10];
 
-/// The emblem at the smallest pre-rendered size at least `wanted` pixels wide (the largest if none is), so
-/// Windows only ever scales it down.
-pub fn emblem(wanted: u32) -> (u32, &'static [u8]) {
-    EMBLEMS.iter().find(|(size, _)| *size >= wanted).copied().unwrap_or(EMBLEMS[EMBLEMS.len() - 1])
+/// The emblem that stands out on a light or a dark taskbar, at the smallest pre-rendered size at least `wanted` pixels
+/// wide (the largest if none is), so Windows only ever scales it down.
+pub fn emblem(wanted: u32, light_taskbar: bool) -> (u32, &'static [u8]) {
+    let emblems = if light_taskbar { NIGHT } else { PAPER };
+    emblems.iter().find(|(size, _)| *size >= wanted).copied().unwrap_or(emblems[emblems.len() - 1])
 }
 
 /// The emblem nearest `wanted` pixels, over the opaque colour `bg` (`0xRRGGBB`): rows of blue, green, red, 0 from the
 /// top, as GDI draws them one to one.
 pub fn emblem_over(wanted: u32, bg: u32) -> (u32, Vec<u8>) {
-    let (size, rgba) = EMBLEMS.iter().min_by_key(|(size, _)| size.abs_diff(wanted)).copied().unwrap_or(EMBLEMS[0]);
+    let (size, rgba) = NIGHT.iter().min_by_key(|(size, _)| size.abs_diff(wanted)).copied().unwrap_or(NIGHT[0]);
     let under = [bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF];
     let mut out = Vec::with_capacity(rgba.len());
     for px in rgba.chunks_exact(4) {
@@ -166,25 +179,26 @@ mod tests {
         assert_eq!((size, px.len()), (20, 20 * 20 * 4));
         assert_eq!(px[..4], [0x14, 0x11, 0x10, 0], "a clear corner shows the header");
         let ember = px.chunks_exact(4).any(|p| p[2] > 0xC0 && p[0] < 0x60);
-        assert!(ember, "the orange bar is there, red and blue not swapped");
+        assert!(ember, "the orange side is there, red and blue not swapped");
         assert_eq!([25, 30, 60].map(|n| emblem_over(n, 0).0), [24, 32, 48], "the nearest size, never stretched");
     }
 
     #[test]
     fn every_emblem_has_its_size_and_the_nearest_larger_one_is_picked() {
-        for (size, rgba) in EMBLEMS {
+        for (size, rgba) in NIGHT.into_iter().chain(PAPER) {
             assert_eq!(rgba.len(), (size * size * 4) as usize, "emblem {size}");
         }
-        assert_eq!(emblem(16).0, 16);
-        assert_eq!(emblem(17).0, 20);
-        assert_eq!(emblem(24).0, 24);
-        assert_eq!(emblem(256).0, 48);
-        assert_eq!(emblem(0).0, 16);
+        assert_ne!(emblem(16, true).1, emblem(16, false).1, "a light and a dark taskbar have their own");
+        assert_eq!(emblem(16, false).0, 16);
+        assert_eq!(emblem(17, false).0, 20);
+        assert_eq!(emblem(24, false).0, 24);
+        assert_eq!(emblem(256, false).0, 48);
+        assert_eq!(emblem(0, false).0, 16);
     }
 
     #[test]
     fn the_normal_icon_is_the_emblem_untouched() {
-        let (size, base) = emblem(32);
+        let (size, base) = emblem(32, false);
         assert_eq!(badged(base, size, IconState::Normal), base);
     }
 
@@ -219,7 +233,7 @@ mod tests {
 
     #[test]
     fn the_badge_is_painted_over_the_emblem_not_beside_it() {
-        let (size, base) = emblem(16);
+        let (size, base) = emblem(16, false);
         let needs = badged(base, size, IconState::NeedsYou);
         assert_eq!(needs.len(), base.len());
         assert_ne!(needs, base);

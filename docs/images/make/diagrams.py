@@ -151,16 +151,15 @@ def boxed():
 
 def banner():
     shot = (OUT / "focus.png").as_uri()
-    icon = (OUT.parent / "brand" / "hearth-icon.svg").as_uri()
+    icon = (OUT.parent / "brand" / "hearth.svg").as_uri()
     b = [
         '<defs><linearGradient id="fade"><stop offset="0" stop-color="#0F1013"/><stop offset="0.28" stop-color="#0F1013" stop-opacity="0.72"/>'
         '<stop offset="0.6" stop-color="#0F1013" stop-opacity="0"/></linearGradient>'
-        '<radialGradient id="glow" cx="0.12" cy="0.4" r="0.55"><stop offset="0" stop-color="#E27D3E" stop-opacity="0.16"/><stop offset="1" stop-color="#E27D3E" stop-opacity="0"/></radialGradient>'
         '<clipPath id="win"><rect x="610" y="56" width="900" height="560" rx="12"/></clipPath></defs>',
         '<rect width="1280" height="400" fill="#0F1013"/>',
         f'<g clip-path="url(#win)"><image href="{shot}" x="610" y="56" width="924" height="560"/></g>',
         '<rect x="610" y="56" width="900" height="560" rx="12" fill="none" stroke="#3A3C44"/>',
-        '<rect x="560" width="720" height="400" fill="url(#fade)"/><rect width="1280" height="400" fill="url(#glow)"/>',
+        '<rect x="560" width="720" height="400" fill="url(#fade)"/>',
         f'<image href="{icon}" x="72" y="92" width="76" height="76"/>',
         text(168, 148, "Hearth", 54, INK, 600),
         text(74, 222, "One calm place for your coding agents.", 25, INK, 500),

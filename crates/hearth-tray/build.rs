@@ -1,13 +1,16 @@
 //! Renders the Hearth emblem once, at build time: raw RGBA at each size the notification area asks for (so the
 //! running tray only paints its small badge), and on Windows the exe's icon and version resource.
 
-/// The notification area's small icon from 100% to 300% display scale. Keep in step with `icon_art::EMBLEMS`.
+/// The notification area's small icon from 100% to 300% display scale. Keep in step with `icon_art`.
 const TRAY_SIZES: [u32; 6] = [16, 20, 24, 32, 40, 48];
 
 fn main() {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    for size in TRAY_SIZES {
-        std::fs::write(out.join(format!("emblem-{size}.rgba")), hearth_icon::raster(size)).expect("write emblem");
+    for (name, look) in [("night", hearth_icon::Look::Night), ("paper", hearth_icon::Look::Paper)] {
+        for size in TRAY_SIZES {
+            let px = hearth_icon::raster_mark(hearth_icon::Mark::Hearth, look, size);
+            std::fs::write(out.join(format!("{name}-{size}.rgba")), px).expect("write emblem");
+        }
     }
     #[cfg(target_os = "windows")]
     {

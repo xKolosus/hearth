@@ -1,5 +1,5 @@
 //! The few Win32 calls the tray makes itself, declared by hand as hearth-core/src/os does (no bindings crate):
-//! the message loop, waking it from the follow thread, DPI and icon size, and bringing a window forward.
+//! the message loop, waking it from the follow thread, DPI, icon size and the taskbar's colour, and bringing a window forward.
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
@@ -43,6 +43,11 @@ extern "system" {
     fn GetCurrentThreadId() -> u32;
     fn GetCurrentProcess() -> *mut c_void;
     fn SetProcessWorkingSetSize(process: *mut c_void, min: usize, max: usize) -> i32;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegGetValueW(root: isize, key: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut u32, bytes: *mut u32) -> i32;
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -111,6 +116,18 @@ pub fn small_icon_size() -> u32 {
     } else {
         16
     }
+}
+
+/// Whether Windows' taskbar is light; dark where Windows does not say.
+pub fn light_taskbar() -> bool {
+    const CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+    const NUMBER_ONLY: u32 = 0x10;
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let value = wide("SystemUsesLightTheme");
+    let (mut light, mut bytes) = (0u32, 4u32);
+    // SAFETY: both names end in 0, and `light` has the four bytes asked for.
+    let failed = unsafe { RegGetValueW(CURRENT_USER, key.as_ptr(), value.as_ptr(), NUMBER_ONLY, null_mut(), &mut light, &mut bytes) };
+    failed == 0 && light != 0
 }
 
 pub fn error_box(caption: &str, text: &str) {

@@ -9,6 +9,7 @@ chrono.workspace = true
 hyperpane = { path = "../../../hyperpane" }
 hyperpane-web = { path = "../../../hyperpane/hyperpane-web" }
 hearth-core = { path = "../hearth-core" }
+hearth-icon = { path = "../hearth-icon" }
 png = "0.18"
 serde_json.workspace = true
 tree-sitter = "=0.27.1"

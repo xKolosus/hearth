@@ -33,7 +33,8 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// Runs the tray until "Quit Hearth".
 pub fn run(paths: HearthPaths) -> Result<(), String> {
     ffi::set_dpi_aware();
-    let icons = TrayIcons::new(ffi::small_icon_size())?;
+    let light_taskbar = ffi::light_taskbar();
+    let icons = TrayIcons::new(ffi::small_icon_size(), light_taskbar)?;
     let startup_enabled = startup::is_enabled();
     let start = TrayView::starting(startup_enabled);
     // No native menu attached: right-click toggles Hearth's custom Calm Charcoal popup; left-click opens Hearth.
@@ -62,6 +63,7 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
 
     let mut app = App {
         tray,
+        light_taskbar,
         icons,
         popup,
         icon: start.icon,
@@ -77,6 +79,7 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
         asking_to_quit: false,
     };
     while ffi::pump() {
+        app.follow_taskbar();
         for action in popup_rx.try_iter() {
             if app.on_action(action) == Flow::Quit {
                 return Ok(());
@@ -105,6 +108,8 @@ enum Flow {
 
 struct App {
     tray: TrayIcon,
+    /// The taskbar's colour `icons` was made for.
+    light_taskbar: bool,
     icons: TrayIcons,
     popup: HearthPopup,
     /// The icon and tooltip shown, so each is set only when it changes.
@@ -127,6 +132,19 @@ struct App {
 }
 
 impl App {
+    /// Changes the icon when Windows goes from light to dark or back (the popup's window wakes the loop then).
+    fn follow_taskbar(&mut self) {
+        let light = ffi::light_taskbar();
+        if light == self.light_taskbar {
+            return;
+        }
+        self.light_taskbar = light;
+        if let Ok(icons) = TrayIcons::new(ffi::small_icon_size(), light) {
+            let _ = self.tray.set_icon(Some(icons.get(self.icon)));
+            self.icons = icons;
+        }
+    }
+
     fn apply(&mut self, feed: Feed) {
         let told = match &feed {
             Feed::Live(obs) => self.tracker.observe(&obs.sessions),

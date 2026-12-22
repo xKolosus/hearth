@@ -4,23 +4,26 @@ Shared visual language, design tokens, shell architecture, tray popup specificat
 
 ---
 
-## 1. Brand Mark & Philosophy — Forged `H`-Gate & Calm Charcoal
+## 1. Brand Mark & Philosophy — The Fireplace & Calm Charcoal
 
-Hearth is a multi-provider command deck tuned for long-session visual comfort (inspired by Claude Desktop, T3 Code, and Codex). Its identity pairs one forged brand mark with warm-neutral charcoal surfaces and translucent hairlines:
+Hearth is a multi-provider command deck tuned for long-session visual comfort (inspired by Claude Desktop, T3 Code, and Codex). Its identity pairs one printed brand mark with warm-neutral charcoal surfaces and translucent hairlines:
 
-- **Locked Brand Mark (Concept A — Forged `H`-Gate)**: a heavy beveled dark-titanium architectural `H` with flared forged serifs, bridged by a glowing molten ember crossbar slit (`#FF7A2F → #FFD08A` with a `#FFE7B8` hot core and `#FF8630` bounce on the inner pillar edges), framed inside a crisp chamfered obsidian tile (`#14171E → #0A0C10`) with a brushed titanium-steel bevel rim (`#5B6474 → #262B35`).
+- **Brand mark**: a small `h` that is a fireplace (its stem the chimney, its arch the opening, a fire on two logs inside), drawn like a matchbox label or an old engraving. Anvil's mark is its companion: an anvil just struck. Flat inks only: no gradient, no glow, nothing that looks rendered.
 - **Locked Chrome (Calm Charcoal)**: `#141518` primary canvas, `#101114` titlebar/rail chrome, `#1B1C21` elevated surfaces, translucent white alpha hairlines (`WHITE.alpha(16)` / `WHITE.alpha(28)`) instead of heavy opaque box outlines, and soft off-white ink (`#E6E7EC`, ~12:1 contrast) to eliminate harsh OLED halation. Ember `#E27D3E` is reserved for Hearth identity, active focus cues, and primary actions.
 
 Avoid nested opaque card-in-card outlines, soft glassmorphism, heavy drop shadows, or decorative gradients inside dense workspace views.
 
 ### Iconography & Brand Assets
 
-The canonical Forged `H`-Gate geometry lives in `crates/hearth-icon/src/lib.rs` (4×4 supersampled rasterizer) and is mirrored across vector and bitmap assets. All 7 provider marks are rendered from authentic W3C SVG geometry in `crates/hearth-desktop/src/logos.rs`.
+Both marks are drawn once, in `docs/brand/make.py`, which writes the SVG files and the shapes `crates/hearth-icon` rasters. All 7 provider marks are rendered from authentic W3C SVG geometry in `crates/hearth-desktop/src/logos.rs`.
 
 | Mark | Source / Asset | Specification |
 |---|---|---|
-| **Hearth Forged `H`-Gate** | `crates/hearth-icon/src/lib.rs`<br>`docs/brand/hearth-icon.svg` (`512×512`)<br>`assets/hearth-icon.png` (`512×512`)<br>`assets/hearth.ico` (`16, 20, 24, 32, 40, 48, 64, 256`) | Chamfered octagonal dark tile (`#14171E → #0A0C10`) with brushed titanium-steel rim (`#5B6474 → #262B35`), beveled dark-titanium `H` pillars (`#96A0B2 → #677082` lit / `#5A6374 → #363C48` shaded), forged crossbar housing, and molten ember slit (`#FF7A2F → #FFD08A → #FFE7B8`). **Strictly no text inside the icon.** |
-| **Hearth Banner** | `docs/brand/hearth-banner.svg` (`1280×320`) | Dark backdrop with subtle hairline grid, Forged `H`-Gate on the left, geometric `HEARTH` wordmark + subtitle, and hairline provider strip. |
+| **Hearth** | `docs/brand/hearth.svg`<br>`assets/hearth-icon.png` (`512×512`)<br>`assets/hearth.ico` (`16, 20, 24, 32, 40, 48, 64, 256`) | The night print: paper `#F3EADA` on ink `#211C19`, shade in `#D9481C` lines, fire in `#F6B733`. The programs' icon, and the mark inside Hearth. **No text inside the icon.** |
+| **Anvil** | `docs/brand/anvil.svg` | The same inks: sparks `#D9481C` over a hot piece `#F6B733`. |
+| **Other printings** | `*-paper.svg`, `*-lined.svg` | `paper`: an orange letter on a paper tile, for dark backgrounds. `lined`: outline and orange lines, only large, on pages and documents. |
+| **Small and switching** | `*-small.svg`, `*-tab.svg` | `small`: under 32 px, without logs or engraved lines. `tab`: a browser tab's icon, paper where the browser is dark and night where it is light. The tray does the same with the taskbar. |
+| **Hearth Banner** | `docs/brand/hearth-banner.svg` (`1280×320`) | Dark backdrop with subtle hairline grid, Hearth's mark on the left, geometric `HEARTH` wordmark + subtitle, and hairline provider strip. |
 | **README pictures** | `docs/images/*.png` | The README's banner, diagrams and screenshots. Made by `docs/images/make/` from this page's colours and Figtree; the screenshots use an invented home folder. |
 | **Google Antigravity** | `antigravity.google/favicon.svg` (`draw_antigravity_logo`) | Exact cubic-bezier ascending arch with 4-color Google spectral sweep (`#EA4335 → #FBBC04 → #34A853 → #4285F4 → #3186FF`). |
 | **Anthropic Claude** | Official `viewBox="0 0 24 24"` starburst (`draw_claude_logo`) | Exact 24×24 vector starburst path filled flat in `#D97757`. |
@@ -31,9 +34,10 @@ The canonical Forged `H`-Gate geometry lives in `crates/hearth-icon/src/lib.rs` 
 | **Google AI Studio** | `aistudio.svg`, `viewBox="0 0 24 24"` (`draw_google_api_logo`) | Rounded code frame (`#4285F4 → #60A5FA`) plus Gemini 4-point spark (`#3186FF → #38BDF8 → #34A853`). |
 
 ### Mark Hygiene
-- Preserve clear space equal to at least `12.5%` of icon width around standalone Forged `H`-Gate marks.
+- Preserve clear space equal to at least `12.5%` of icon width around a standalone mark.
 - Always render authentic W3C SVG provider logos without altering aspect ratios, recoloring brand marks (e.g., Claude `#D97757`, Groq `#F55036`), or substituting generic glyphs.
-- Never place text inside the chamfered Hearth tile.
+- Never place text inside the tile, and never put gradients, glows or shadows on the marks.
+- Try an icon on light, dark and coloured taskbars before changing its tile: an orange tile vanishes on an orange system colour.
 - When updating `.ico` files, always embed crisp 32-bit RGBA PNG frames at all 8 Windows shell sizes (`16, 20, 24, 32, 40, 48, 64, 256`), matching `hearth_icon::ICON_SIZES`.
 
 ---
@@ -69,7 +73,6 @@ Canonical desktop tokens live in `crates/hearth-desktop/src/theme.rs` (`Palette`
 | `accent_hover` | `#EE8E52` | `238, 142, 82` | Primary button hover state |
 | `ember_soft` | `#281D17` | `40, 29, 23` | Warm tint for waiting-for-input callouts & tray count badge |
 | `ember_bright` | `#F0AE62` | `240, 174, 98` | Waiting-for-input badge ink & warm highlights |
-| `ember_slit` | `#FF7A2F → #FFD08A` | `255, 122, 47 → 255, 208, 138` | Molten crossbar slit inside the Forged `H`-Gate mark |
 
 ### Provider Tokens
 
@@ -194,7 +197,7 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │  Minimal Titlebar (36px · #101114 · drag region + OS window controls)       │
-│  [H-Gate]  Workspace / Repo / Active Session        [Quota · Lock · ─ □ ×]  │
+│  [Hearth]  Workspace / Repo / Active Session        [Quota · Lock · ─ □ ×]  │
 ├───┬──────────────────┬───────────────────────────────────────┬──────────────┤
 │48 │ Sessions Drawer  │ Main Canvas (#141518)                 │ Inspector    │
 │px │ (248px, collaps- │                                       │ Rail         │
@@ -315,4 +318,4 @@ Before publishing or tagging a public release, verify every gate below:
 - [ ] **Zero personal hardcoded paths**: no user-specific home paths, machine hostnames, or local tool directories hardcoded in production code or public docs — derive paths via OS standard directories (`dirs` / environment variables) with clean fallbacks.
 - [ ] **Dual licensing**: repository root contains both [`LICENSE-MIT`](../LICENSE-MIT) and [`LICENSE-APACHE`](../LICENSE-APACHE), matching `license = "MIT OR Apache-2.0"` in `Cargo.toml`.
 - [ ] **Read-only provider observation**: default inspection reads local provider session files strictly read-only at **0 token cost**; active dispatch or terminal launch only occurs on explicit user action, with no shell-interpolation injection vectors.
-- [ ] **Brand asset hygiene**: `docs/brand/hearth-icon.svg`, `docs/brand/hearth-banner.svg`, `assets/hearth-icon.png`, and `assets/hearth.ico` all match `crates/hearth-icon/src/lib.rs` (Forged `H`-Gate) across dark/light backgrounds and all 8 Windows icon sizes (`16, 20, 24, 32, 40, 48, 64, 256`), and all 7 provider logos match their authentic W3C SVG marks.
+- [ ] **Brand asset hygiene**: `docs/brand/*.svg` and `crates/hearth-icon/src/marks.rs` are what `docs/brand/make.py` writes, and `assets/hearth-icon.png` and `assets/hearth.ico` what `cargo run -p hearth-icon --example assets` writes.

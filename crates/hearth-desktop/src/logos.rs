@@ -1,7 +1,7 @@
 //! Crisp native vector brand logos drawn directly through Hyperpane's `Canvas`.
 //! Uses the exact official vector paths for every provider (Google Antigravity,
 //! Claude, OpenCode, OpenRouter, Mistral AI, Groq, Google AI Studio, and Vercel),
-//! plus Hearth's Forged `H`-Gate emblem — sharp at every DPI (100%–200%+).
+//! plus Hearth's own emblem — sharp at every DPI (100%–200%+).
 
 #[path = "svg_path.rs"]
 mod svg_path;
@@ -10,7 +10,8 @@ use self::svg_path::{build_path_from_segs, parse_svg_segments, SvgSeg};
 use crate::theme::Palette;
 use hearth_core::Provider;
 use hyperpane::anim::mix;
-use hyperpane::canvas::{Canvas, Color, Fill, Path, Rect};
+use hyperpane::canvas::{Canvas, Color, Fill, Image, Path, Rect};
+use std::cell::RefCell;
 use std::sync::OnceLock;
 
 /// Official Claude AI starburst SVG path (`viewBox="0 0 24 24"`, `#D97757`).
@@ -41,148 +42,21 @@ fn centered_square(r: Rect, pad_frac: f32) -> Rect {
     Rect::new(r.x + (r.w - size) * 0.5 + pad, r.y + (r.h - size) * 0.5 + pad, side, side)
 }
 
-/// Hearth Forged `H`-Gate emblem (matches `crates/hearth-icon/src/lib.rs`):
-/// crisp chamfered dark obsidian tile with brushed-steel rim, two heavy beveled
-/// titanium-steel architectural `H` pillars, and a glowing molten ember crossbar slit.
-pub fn draw_hearth_emblem(c: &mut dyn Canvas, r: Rect, _p: &Palette) {
-    let s = r.w.min(r.h);
-    let ox = r.x + (r.w - s) * 0.5;
-    let oy = r.y + (r.h - s) * 0.5;
-    let px = |nx: f32| ox + nx * 0.01 * s;
-    let py = |ny: f32| oy + ny * 0.01 * s;
-    let poly = |pts: &[(f32, f32)]| {
-        let mut path = Path::new();
-        for (i, &(nx, ny)) in pts.iter().enumerate() {
-            if i == 0 {
-                path.move_to(px(nx), py(ny));
-            } else {
-                path.line_to(px(nx), py(ny));
-            }
-        }
-        path.close();
-        path
-    };
-
-    let tile = poly(&[
-        (16.0, 4.0),
-        (84.0, 4.0),
-        (96.0, 16.0),
-        (96.0, 84.0),
-        (84.0, 96.0),
-        (16.0, 96.0),
-        (4.0, 84.0),
-        (4.0, 16.0),
-    ]);
-    c.fill_path_with(
-        &tile,
-        &Fill::Linear {
-            from: (px(50.0), py(4.0)),
-            to: (px(50.0), py(96.0)),
-            stops: vec![
-                (0.0, Color::hex(0x13161D)),
-                (1.0, Color::hex(0x0A0C10)),
-            ],
-        },
-    );
-    c.stroke_path(&tile, Color::hex(0x3F4858), (s * 0.048).max(1.0));
-
-    c.fill_round_rect(
-        Rect::new(px(26.0), py(32.0), px(74.0) - px(26.0), py(68.0) - py(32.0)),
-        (s * 0.14).max(2.0),
-        Color::hex(0xE86F24).alpha(26),
-    );
-    c.fill_round_rect(
-        Rect::new(px(32.0), py(39.0), px(68.0) - px(32.0), py(61.0) - py(39.0)),
-        (s * 0.08).max(1.5),
-        Color::hex(0xE86F24).alpha(50),
-    );
-
-    c.fill_rect(
-        Rect::new(px(35.0), py(42.5), px(65.0) - px(35.0), py(57.5) - py(42.5)),
-        Color::hex(0x3A3D48),
-    );
-
-    let draw_pillar = |c: &mut dyn Canvas, x0: f32, xm: f32, x1: f32| {
-        let light = poly(&[
-            (x0, 20.0),
-            (xm, 20.0),
-            (xm, 80.0),
-            (x0, 80.0),
-            (x0 + 3.0, 75.0),
-            (x0 + 3.0, 25.0),
-        ]);
-        c.fill_path_with(
-            &light,
-            &Fill::Linear {
-                from: (px((x0 + xm) * 0.5), py(20.0)),
-                to: (px((x0 + xm) * 0.5), py(80.0)),
-                stops: vec![
-                    (0.0, Color::hex(0x96A0B2)),
-                    (1.0, Color::hex(0x677082)),
-                ],
-            },
-        );
-        let shade = poly(&[
-            (xm, 20.0),
-            (x1, 20.0),
-            (x1 - 3.0, 25.0),
-            (x1 - 3.0, 75.0),
-            (x1, 80.0),
-            (xm, 80.0),
-        ]);
-        c.fill_path_with(
-            &shade,
-            &Fill::Linear {
-                from: (px((xm + x1) * 0.5), py(20.0)),
-                to: (px((xm + x1) * 0.5), py(80.0)),
-                stops: vec![
-                    (0.0, Color::hex(0x5A6374)),
-                    (1.0, Color::hex(0x363C48)),
-                ],
-            },
-        );
-    };
-    draw_pillar(c, 21.0, 31.0, 41.0);
-    draw_pillar(c, 59.0, 69.0, 79.0);
-
-    c.fill_rect(
-        Rect::new(px(34.5), py(38.0), px(38.0) - px(34.5), py(62.0) - py(38.0)),
-        Color::hex(0xFF8630).alpha(58),
-    );
-    c.fill_rect(
-        Rect::new(px(62.0), py(38.0), px(65.5) - px(62.0), py(62.0) - py(38.0)),
-        Color::hex(0xFF8630).alpha(58),
-    );
-
-    let slit = poly(&[
-        (34.0, 45.8),
-        (66.0, 45.8),
-        (66.0, 54.2),
-        (34.0, 54.2),
-    ]);
-    c.fill_path_with(
-        &slit,
-        &Fill::Linear {
-            from: (px(34.0), py(50.0)),
-            to: (px(66.0), py(50.0)),
-            stops: vec![
-                (0.00, Color::hex(0xC84E18)),
-                (0.24, Color::hex(0xFF993A)),
-                (0.50, Color::hex(0xFFE7B8)),
-                (0.76, Color::hex(0xFF993A)),
-                (1.00, Color::hex(0xC84E18)),
-            ],
-        },
-    );
-    c.fill_rect(
-        Rect::new(
-            px(39.0),
-            py(48.3),
-            px(61.0) - px(39.0),
-            (py(51.7) - py(48.3)).max(1.0),
-        ),
-        Color::hex(0xFFE7B8).alpha(215),
-    );
+/// Hearth's emblem, the same picture as its icon, made once for each size it has on this screen.
+pub fn draw_hearth_emblem(c: &mut dyn Canvas, r: Rect) {
+    thread_local! {
+        static MADE: RefCell<Vec<(u32, Image)>> = const { RefCell::new(Vec::new()) };
+    }
+    let r = centered_square(r, 0.0);
+    let on_screen = c.pixel_grid().map_or(r.w, |t| t.map_rect(&r).w);
+    let size = (on_screen.round() as u32).clamp(8, 256);
+    MADE.with_borrow_mut(|made| {
+        let at = made.iter().position(|(s, _)| *s == size).unwrap_or_else(|| {
+            made.push((size, Image::new(size, size, hearth_icon::raster(size))));
+            made.len() - 1
+        });
+        c.draw_image(&made[at].1, r);
+    });
 }
 
 /// Official Google Antigravity ascending arch logomark (`antigravity.google/favicon.svg`)

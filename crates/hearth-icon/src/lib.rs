@@ -1,7 +1,6 @@
-//! Forged Hearth `H`-Gate emblem rasterizer (4x4 supersampled) and zero-dependency Windows
-//! `.res` writer. Links Icon Group ID 1 (loaded automatically by Hyperpane's Win32 window for
-//! Taskbar, Alt+Tab, and Explorer) plus `VS_VERSION_INFO` metadata into `hearth-desktop.exe`,
-//! `hearth.exe`, and `hearth-mcp.exe` without requiring `rc.exe` or the Windows SDK.
+//! Hearth's and Anvil's marks as pixels, and a zero-dependency Windows `.res` writer. Links Icon Group ID 1 (loaded
+//! automatically by Hyperpane's Win32 window for Taskbar, Alt+Tab, and Explorer) plus `VS_VERSION_INFO` metadata into
+//! Hearth's programs without requiring `rc.exe` or the Windows SDK. The shapes come from `docs/brand/make.py`.
 
 use std::io::Write;
 use std::path::Path;
@@ -17,190 +16,136 @@ pub struct Version<'a> {
     pub version: &'a str,
 }
 
-// Normalized 0..100 Forged H-Gate geometry (crisp even at 16x16 taskbar size).
-const OUTER_TILE: [(f32, f32); 8] = [
-    (16.0, 4.0),
-    (84.0, 4.0),
-    (96.0, 16.0),
-    (96.0, 84.0),
-    (84.0, 96.0),
-    (16.0, 96.0),
-    (4.0, 84.0),
-    (4.0, 16.0),
-];
+mod marks;
 
-const INNER_TILE: [(f32, f32); 8] = [
-    (18.5, 8.5),
-    (81.5, 8.5),
-    (91.5, 18.5),
-    (91.5, 81.5),
-    (81.5, 91.5),
-    (18.5, 91.5),
-    (8.5, 81.5),
-    (8.5, 18.5),
-];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Hearth,
+    Anvil,
+}
 
-// Heavy architectural steel H pillars with subtle flared forged serifs
-const LEFT_PILLAR: [(f32, f32); 8] = [
-    (21.0, 20.0),
-    (41.0, 20.0),
-    (38.0, 25.0),
-    (38.0, 75.0),
-    (41.0, 80.0),
-    (21.0, 80.0),
-    (24.0, 75.0),
-    (24.0, 25.0),
-];
+/// The tile behind the mark: `Night` is Hearth's own icon, `Paper` stands out on a dark taskbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Night,
+    Paper,
+}
 
-const RIGHT_PILLAR: [(f32, f32); 8] = [
-    (59.0, 20.0),
-    (79.0, 20.0),
-    (76.0, 25.0),
-    (76.0, 75.0),
-    (79.0, 80.0),
-    (59.0, 80.0),
-    (62.0, 75.0),
-    (62.0, 25.0),
-];
+/// One flat colour on a drawing 100 units wide: a fill, or a round-jointed line `stroke` units thick.
+struct Shape {
+    color: u32,
+    stroke: f32,
+    closed: bool,
+    points: &'static [(f32, f32)],
+}
 
-// Forged steel housing around the molten crossbar
-const CROSSBAR_HOUSING: [(f32, f32); 4] = [
-    (35.0, 42.5),
-    (65.0, 42.5),
-    (65.0, 57.5),
-    (35.0, 57.5),
-];
+/// Below this many pixels the logs and the engraved lines would only blur, so a plainer drawing is used.
+const SMALL_BELOW: u32 = 32;
+/// No shape's colour has a top byte, so this marks what stays clear.
+const CLEAR: u32 = u32::MAX;
 
-// Molten ember hearth slit across the center of the H
-const EMBER_SLIT: [(f32, f32); 4] = [
-    (34.0, 46.0),
-    (66.0, 46.0),
-    (66.0, 54.0),
-    (34.0, 54.0),
-];
+fn shapes(mark: Mark, look: Look, small: bool) -> &'static [Shape] {
+    match (mark, look, small) {
+        (Mark::Hearth, Look::Night, false) => marks::HEARTH_NIGHT,
+        (Mark::Hearth, Look::Night, true) => marks::HEARTH_NIGHT_SMALL,
+        (Mark::Hearth, Look::Paper, false) => marks::HEARTH_PAPER,
+        (Mark::Hearth, Look::Paper, true) => marks::HEARTH_PAPER_SMALL,
+        (Mark::Anvil, Look::Night, false) => marks::ANVIL_NIGHT,
+        (Mark::Anvil, Look::Night, true) => marks::ANVIL_NIGHT_SMALL,
+        (Mark::Anvil, Look::Paper, false) => marks::ANVIL_PAPER,
+        (Mark::Anvil, Look::Paper, true) => marks::ANVIL_PAPER_SMALL,
+    }
+}
 
-fn inside(poly: &[(f32, f32)], x: f32, y: f32) -> bool {
-    let mut odd = false;
-    let mut j = poly.len() - 1;
-    for i in 0..poly.len() {
-        let ((xi, yi), (xj, yj)) = (poly[i], poly[j]);
-        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
-            odd = !odd;
+/// A square of samples, `per_unit` of them to one unit of the drawing.
+struct Samples {
+    side: usize,
+    per_unit: f32,
+    colors: Vec<u32>,
+}
+
+impl Samples {
+    /// The samples whose centres lie from `from` up to `to`.
+    fn span(&self, from: f32, to: f32) -> std::ops::Range<usize> {
+        let at = |v: f32| ((v * self.per_unit - 0.5).ceil().max(0.0) as usize).min(self.side);
+        at(from)..at(to).max(at(from))
+    }
+
+    fn centre(&self, i: usize) -> f32 {
+        (i as f32 + 0.5) / self.per_unit
+    }
+
+    fn paint(&mut self, shape: &Shape) {
+        let points = shape.points;
+        let edges = points.iter().zip(points.iter().cycle().skip(1)).take(points.len() - usize::from(!shape.closed));
+        if shape.stroke > 0.0 {
+            edges.for_each(|(a, b)| self.line(*a, *b, shape.stroke / 2.0, shape.color));
+            return;
         }
-        j = i;
-    }
-    odd
-}
-
-fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t).round() as u8,
-        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t).round() as u8,
-        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t).round() as u8,
-    ]
-}
-
-fn blend_rgb(base: [u8; 3], glow: [u8; 3], alpha: f32) -> [u8; 3] {
-    lerp_rgb(base, glow, alpha.clamp(0.0, 1.0))
-}
-
-fn sample_emblem(x: f32, y: f32) -> Option<[u8; 3]> {
-    if !inside(&OUTER_TILE, x, y) {
-        return None;
-    }
-    if !inside(&INNER_TILE, x, y) {
-        // Brushed titanium-steel rim catching top-left light
-        let t = ((x + y) / 200.0).clamp(0.0, 1.0);
-        return Some(lerp_rgb([0x5B, 0x64, 0x74], [0x26, 0x2B, 0x35], t));
-    }
-
-    // Hot molten ember crossbar slit
-    if inside(&EMBER_SLIT, x, y) {
-        let dy = ((y - 50.0).abs() / 4.0).clamp(0.0, 1.0);
-        let dx = ((x - 50.0).abs() / 16.0).clamp(0.0, 1.0);
-        let heat = (1.0 - dy * 0.72) * (1.0 - dx * 0.28);
-        return Some(if heat > 0.65 {
-            lerp_rgb([0xFF, 0x99, 0x3A], [0xFF, 0xE7, 0xB8], (heat - 0.65) / 0.35)
-        } else {
-            lerp_rgb([0xC8, 0x4E, 0x18], [0xFF, 0x99, 0x3A], heat / 0.65)
-        });
-    }
-
-    // Forged steel pillars + crossbar housing with bevel shading + subtle warm reflection near center
-    let in_left = inside(&LEFT_PILLAR, x, y);
-    let in_right = inside(&RIGHT_PILLAR, x, y);
-    if in_left || in_right {
-        // Bevel facet across each pillar width
-        let local_x = if in_left {
-            ((x - 21.0) / 20.0).clamp(0.0, 1.0)
-        } else {
-            ((x - 59.0) / 20.0).clamp(0.0, 1.0)
-        };
-        let vertical = ((y - 20.0) / 60.0).clamp(0.0, 1.0);
-        let mut steel = if local_x < 0.45 {
-            lerp_rgb([0x96, 0xA0, 0xB2], [0x67, 0x70, 0x82], vertical)
-        } else {
-            lerp_rgb([0x5A, 0x63, 0x74], [0x36, 0x3C, 0x48], vertical)
-        };
-        // Warm molten bounce on the inner edges facing the ember crossbar
-        let dist_inner = if in_left { (38.0 - x).max(0.0) } else { (x - 62.0).max(0.0) };
-        let dist_y = (y - 50.0).abs();
-        if dist_inner < 8.0 && dist_y < 18.0 {
-            let bounce = (1.0 - dist_inner / 8.0) * (1.0 - dist_y / 18.0) * 0.55;
-            steel = blend_rgb(steel, [0xFF, 0x86, 0x30], bounce);
+        let (top, bottom) = points.iter().fold((f32::MAX, f32::MIN), |(t, b), p| (t.min(p.1), b.max(p.1)));
+        let mut crossings = Vec::new();
+        for row in self.span(top, bottom) {
+            let y = self.centre(row);
+            crossings.clear();
+            crossings.extend(
+                edges.clone().filter(|(a, b)| (a.1 > y) != (b.1 > y)).map(|(a, b)| a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1)),
+            );
+            crossings.sort_by(f32::total_cmp);
+            for pair in crossings.chunks_exact(2) {
+                let span = self.span(pair[0], pair[1]);
+                self.colors[row * self.side..][span].fill(shape.color);
+            }
         }
-        return Some(steel);
     }
 
-    if inside(&CROSSBAR_HOUSING, x, y) {
-        let dy = ((y - 50.0).abs() / 7.5).clamp(0.0, 1.0);
-        let base = lerp_rgb([0x55, 0x39, 0x2B], [0x38, 0x3E, 0x4B], dy);
-        return Some(base);
-    }
-
-    // Deep obsidian background with soft warm radial glow behind the ember crossbar
-    let t = (y / 100.0).clamp(0.0, 1.0);
-    let mut bg = lerp_rgb([0x14, 0x17, 0x1E], [0x0A, 0x0C, 0x10], t);
-    let dx = (x - 50.0) / 26.0;
-    let dy = (y - 50.0) / 22.0;
-    let d2 = dx * dx + dy * dy;
-    if d2 < 1.0 {
-        let glow = (1.0 - d2) * (1.0 - d2) * 0.42;
-        bg = blend_rgb(bg, [0xE8, 0x6F, 0x24], glow);
-    }
-    Some(bg)
-}
-
-/// Render the Forged H-Gate emblem as `size x size` straight-alpha RGBA pixels (4x4 supersampled).
-pub fn raster(size: u32) -> Vec<u8> {
-    let n = size as usize;
-    let mut px = vec![0u8; n * n * 4];
-    let s = 100.0 / size as f32;
-    for py in 0..n {
-        for pxi in 0..n {
-            let (mut r, mut g, mut b, mut hits) = (0u32, 0u32, 0u32, 0u32);
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    let x = (pxi as f32 + (sx as f32 + 0.5) / 4.0) * s;
-                    let y = (py as f32 + (sy as f32 + 0.5) / 4.0) * s;
-                    if let Some(c) = sample_emblem(x, y) {
-                        r += c[0] as u32;
-                        g += c[1] as u32;
-                        b += c[2] as u32;
-                        hits += 1;
-                    }
+    /// A line with round ends, `half` units to each side.
+    fn line(&mut self, a: (f32, f32), b: (f32, f32), half: f32, color: u32) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length = dx * dx + dy * dy;
+        for row in self.span(a.1.min(b.1) - half, a.1.max(b.1) + half) {
+            let y = self.centre(row) - a.1;
+            for col in self.span(a.0.min(b.0) - half, a.0.max(b.0) + half) {
+                let x = self.centre(col) - a.0;
+                let along = if length > 0.0 { ((x * dx + y * dy) / length).clamp(0.0, 1.0) } else { 0.0 };
+                let (ox, oy) = (x - dx * along, y - dy * along);
+                if ox * ox + oy * oy <= half * half {
+                    self.colors[row * self.side + col] = color;
                 }
             }
-            if hits > 0 {
-                let i = (py * n + pxi) * 4;
-                px[i..i + 4].copy_from_slice(&[
-                    (r / hits) as u8,
-                    (g / hits) as u8,
-                    (b / hits) as u8,
-                    (hits * 255 / 16) as u8,
-                ]);
+        }
+    }
+}
+
+/// Hearth's icon, `size` x `size` straight-alpha RGBA pixels.
+pub fn raster(size: u32) -> Vec<u8> {
+    raster_mark(Mark::Hearth, Look::Night, size)
+}
+
+/// A mark, `size` x `size` straight-alpha RGBA pixels.
+pub fn raster_mark(mark: Mark, look: Look, size: u32) -> Vec<u8> {
+    // The engraved lines are thinner than a pixel up to here, so they need more samples to come out even.
+    let per_pixel = if size <= 96 { 8 } else { 4 };
+    let n = size as usize;
+    let side = n * per_pixel;
+    let mut samples = Samples { side, per_unit: side as f32 / 100.0, colors: vec![CLEAR; side * side] };
+    for shape in shapes(mark, look, size < SMALL_BELOW) {
+        samples.paint(shape);
+    }
+    let mut px = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let (mut sum, mut hits) = ([0u32; 3], 0u32);
+            for row in 0..per_pixel {
+                let from = (y * per_pixel + row) * side + x * per_pixel;
+                for color in samples.colors[from..from + per_pixel].iter().filter(|c| **c != CLEAR) {
+                    for (k, total) in sum.iter_mut().enumerate() {
+                        *total += (color >> (16 - 8 * k)) & 0xFF;
+                    }
+                    hits += 1;
+                }
             }
+            px.extend(sum.map(|total| (total / hits.max(1)) as u8));
+            px.push((hits * 255 / (per_pixel * per_pixel) as u32) as u8);
         }
     }
     px
@@ -380,17 +325,37 @@ pub fn write_res(path: &Path, v: &Version) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    fn at(px: &[u8], size: usize, x: usize, y: usize) -> [u8; 4] {
+        px[(y * size + x) * 4..][..4].try_into().unwrap()
+    }
+
     #[test]
-    fn h_gate_emblem_has_transparent_corners_steel_pillars_and_hot_ember_bar() {
-        let px = raster(100);
-        let at = |x: usize, y: usize| &px[(y * 100 + x) * 4..(y * 100 + x) * 4 + 4];
-        assert_eq!(at(0, 0)[3], 0, "outer chamfer corner must be transparent");
-        // Center of molten ember crossbar is hot warm white-gold (R > G > B)
-        let bar = at(50, 50);
-        assert!(bar[0] > 230 && bar[1] > 170 && bar[0] > bar[2] && bar[3] == 255);
-        // Left steel pillar is cool metallic grey
-        let pillar = at(28, 35);
-        assert!(pillar[3] == 255 && pillar[0] > 80 && (pillar[2] as i32 - pillar[0] as i32).abs() < 35);
+    fn a_mark_has_clear_corners_its_tile_and_a_yellow_fire() {
+        for (look, tile, letter) in [
+            (Look::Night, [0x21, 0x1C, 0x19, 255], [0xF3, 0xEA, 0xDA, 255]),
+            (Look::Paper, [0xF3, 0xEA, 0xDA, 255], [0xD9, 0x48, 0x1C, 255]),
+        ] {
+            for size in [20, 100] {
+                let px = raster_mark(Mark::Hearth, look, size as u32);
+                assert_eq!(px.len(), size * size * 4);
+                assert_eq!(at(&px, size, 0, 0)[3], 0, "the tile's corners are round");
+                assert_eq!(at(&px, size, size * 9 / 10, size / 5), tile, "{look:?} {size}");
+                assert_eq!(at(&px, size, size * 28 / 100, size / 2), letter, "{look:?} {size}");
+                assert!(px.chunks_exact(4).any(|p| p == [0xF6, 0xB7, 0x33, 255]), "{look:?} {size} has its fire");
+            }
+        }
+    }
+
+    #[test]
+    fn every_mark_differs_from_the_others_at_every_size() {
+        for size in ICON_SIZES {
+            let all = [Mark::Hearth, Mark::Anvil].map(|m| [Look::Night, Look::Paper].map(|l| raster_mark(m, l, size)));
+            let all = all.as_flattened();
+            for (i, one) in all.iter().enumerate() {
+                assert!(!all[..i].contains(one), "{size} px, {i}");
+            }
+        }
+        assert_eq!(raster(48), raster_mark(Mark::Hearth, Look::Night, 48));
     }
 
     #[test]

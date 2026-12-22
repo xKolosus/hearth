@@ -71,7 +71,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
             .fill(p.bar),
     );
 
-    // Brand mark: 20x20 Forged H-Gate + Hearth wordmark
+    // Brand mark: 20x20 emblem + Hearth wordmark
     let brand_group = ui.row(
         bar,
         Style::new()
@@ -83,7 +83,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let ember_icon = ui.custom(
         brand_group,
         Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-            draw_hearth_emblem(c, r, &p);
+            draw_hearth_emblem(c, r);
         }),
         Style::new().size(20.0, 20.0),
     );

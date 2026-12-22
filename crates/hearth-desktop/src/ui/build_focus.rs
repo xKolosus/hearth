@@ -103,7 +103,7 @@ pub(super) fn build_focus(
         hdr_row,
         Rc::new(move |c: &mut dyn Canvas, r: Rect| match ips_head.get() {
             Some(prov) => draw_provider_logo(c, r, prov),
-            None => draw_hearth_emblem(c, r, &p),
+            None => draw_hearth_emblem(c, r),
         }),
         Style::new().size(18.0, 18.0),
     );
@@ -372,7 +372,7 @@ pub(super) fn build_focus(
         insp_target_pill,
         Rc::new(move |c: &mut dyn Canvas, r: Rect| match ips_target.get() {
             Some(prov) => draw_provider_logo(c, r, prov),
-            None => draw_hearth_emblem(c, r, &p),
+            None => draw_hearth_emblem(c, r),
         }),
         Style::new().size(14.0, 14.0),
     );

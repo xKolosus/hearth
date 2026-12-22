@@ -132,6 +132,7 @@ const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WM_ACTIVATE: u32 = 0x0006;
 const WM_PAINT: u32 = 0x000F;
 const WM_ERASEBKGND: u32 = 0x0014;
+const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_SETCURSOR: u32 = 0x0020;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_MOUSEMOVE: u32 = 0x0200;
@@ -744,6 +745,11 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
 
     match msg {
         WM_ERASEBKGND => 1,
+        // Sent, not posted, so the loop does not wake by itself: it looks at the taskbar's colour again.
+        WM_SETTINGCHANGE => {
+            ffi::wake(ffi::current_thread_id());
+            0
+        }
         WM_PAINT => {
             paint(hwnd, state);
             0
