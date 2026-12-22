@@ -1,0 +1,28 @@
+[package]
+name = "hearth-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "hearth-setup"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+hearth-core = { path = "../hearth-core" }
+hearth-icon = { path = "../hearth-icon" }
+hyperpane = { path = "../../../hyperpane" }
+serde.workspace = true
+serde_json.workspace = true
+
+# Shortcuts and the folder dialog are COM objects; everything else is declared by hand, as in the other crates.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+
+[build-dependencies]
+hearth-icon = { path = "../hearth-icon" }
+
+[dev-dependencies]
+png = "0.18"
+tempfile = "3"

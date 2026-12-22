@@ -7,6 +7,7 @@ members = [
     "crates/hearth-mcp",
     "crates/hearth-icon",
     "crates/hearth-tray",
+    "crates/hearth-setup",
 ]
 
 [workspace.package]

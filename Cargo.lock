@@ -744,6 +744,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hearth-setup"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "hearth-core",
+ "hearth-icon",
+ "hyperpane",
+ "png",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows",
+]
+
+[[package]]
 name = "hearth-tray"
 version = "0.1.0"
 dependencies = [
