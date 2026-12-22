@@ -151,7 +151,7 @@ pub(super) fn build_api_section(
     );
     ui.text(
         tbl_hdr,
-        Label::new("ENV FILE", f.sans_semi, TEXT_HEADER, p.muted),
+        Label::new("KEY IS IN", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new().w(Len::Px(150.0)),
     );
     ui.text(

@@ -246,7 +246,8 @@ impl SetupPage {
 
         let keys_part = ui.column(body, Style::new().w(Len::Fill(1.0)).gap(7.0));
         let folder = ui.row(keys_part, Style::new().w(Len::Fill(1.0)).h(Len::Px(28.0)).gap(8.0).cross(Align::Center));
-        let tall = self.keys.len().min(KEYS_SHOWN) as f32 * ROW_H + 2.0 * LIST_PAD;
+        // The border is in the height: without it, a zoomed list that fits would still scroll.
+        let tall = self.keys.len().min(KEYS_SHOWN) as f32 * ROW_H + 2.0 * LIST_PAD + 2.0;
         let keys = ui.list(keys_part, frame.h(Len::Px(tall)));
         ui.set_name(keys, "API keys");
         let hint = Label::new(&self.hint(), f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End);

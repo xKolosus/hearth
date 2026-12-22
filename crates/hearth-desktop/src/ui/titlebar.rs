@@ -636,21 +636,25 @@ pub(crate) struct UnreadMail {
     pub count: u32,
 }
 
-/// The agent chat popover: each session with messages it has not read. A click opens that conversation.
-pub(crate) fn build_mail_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, mail: &[UnreadMail], p: &Palette) -> (Id, Vec<(Id, PopAction)>) {
+/// The agent chat popover: each session with messages it has not read. A click opens that conversation. `None`: the
+/// background service, which counts them, does not answer.
+pub(crate) fn build_mail_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, mail: Option<&[UnreadMail]>, p: &Palette) -> (Id, Vec<(Id, PopAction)>) {
     let f = fonts();
+    let known = mail.is_some();
+    let mail = mail.unwrap_or_default();
     let overlay = pop_overlay(ui, at, RUNNING_POP_W, "Agent chat");
     let total: u32 = mail.iter().map(|m| m.count).sum();
-    pop_header(ui, overlay, "AGENT CHAT", &format!("{total} unread"), p);
+    pop_header(ui, overlay, "AGENT CHAT", &if known { format!("{total} unread") } else { String::new() }, p);
     pop_sep(ui, overlay, p);
     let fixed = POP_PAD + POP_PAD_BOTTOM + 2.0 + HDR_H + SEP_H * 2.0 + MENU_ROW_H;
     let (body, _) = pop_body(ui, overlay, mail.len().max(1) as f32 * (MENU_ROW_H + 1.0), max_h - fixed);
     ui.nodes[body].style.gap = 1.0;
     ui.set_name(body, "Sessions with unread messages");
     if mail.is_empty() {
+        let text = if known { "Every message has been read." } else { "Hearth's background service is not answering." };
         ui.text(
             body,
-            Label::new("Every message has been read.", f.sans, TEXT_UI, p.muted).ellipsis(Ellipsis::End),
+            Label::new(text, f.sans, TEXT_UI, p.muted).ellipsis(Ellipsis::End),
             Style::new().w(Len::Fill(1.0)).h(Len::Px(MENU_ROW_H)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0),
         );
     }
@@ -858,7 +862,10 @@ impl RelayUiState {
                 let sessions = self.running_sessions();
                 build_running_popover(ui, (left, top), max_h, &sessions, &p)
             }
-            TitlebarPopKind::Mail => build_mail_popover(ui, (left, top), max_h, &self.unread_mail(), &p),
+            TitlebarPopKind::Mail => {
+                let mail = self.unread_mail();
+                build_mail_popover(ui, (left, top), max_h, self.anvil_status.is_some().then_some(mail.as_slice()), &p)
+            }
         };
         ui.open(overlay);
         if let Some((first, _)) = actions.first() {

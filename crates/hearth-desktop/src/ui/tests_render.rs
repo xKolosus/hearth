@@ -540,8 +540,8 @@ fn quota_freshness_formats_live_stale_and_uncached_states() {
         now,
     );
     assert!(!stale);
-    assert!(txt.contains("AGY live 2m ago"), "got {txt}");
-    assert!(txt.contains("Claude live 1m ago"), "got {txt}");
+    assert!(txt.contains("Antigravity read 2m ago"), "got {txt}");
+    assert!(txt.contains("Claude read 1m ago"), "got {txt}");
 
     let (txt, stale) = charts::format_quota_freshness(
         Some(now - Duration::hours(3) - Duration::minutes(40)),
@@ -550,8 +550,8 @@ fn quota_freshness_formats_live_stale_and_uncached_states() {
         now,
     );
     assert!(stale);
-    assert!(txt.contains("AGY stale (3h 40m ago)"), "got {txt}");
-    assert!(txt.contains("Claude est."), "got {txt}");
+    assert!(txt.contains("Antigravity read 3h 40m ago"), "got {txt}");
+    assert!(txt.contains("Claude estimated"), "got {txt}");
 
     let (txt, stale) = charts::format_quota_freshness(
         None,
@@ -560,8 +560,8 @@ fn quota_freshness_formats_live_stale_and_uncached_states() {
         now,
     );
     assert!(stale);
-    assert!(txt.contains("AGY uncached"), "got {txt}");
-    assert!(txt.contains("Claude cached (45m ago)"), "got {txt}");
+    assert!(txt.contains("Antigravity not read yet"), "got {txt}");
+    assert!(txt.contains("Claude read 45m ago"), "got {txt}");
 }
 
 #[test]

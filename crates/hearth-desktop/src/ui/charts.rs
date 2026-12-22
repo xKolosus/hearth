@@ -121,19 +121,19 @@ pub(super) fn format_quota_freshness(
 ) -> (String, bool) {
     let (agy_part, agy_stale) = match agy_mtime {
         Some(t) if (now - t).num_seconds() <= QUOTA_STALE_SECS => {
-            (format!("AGY live {}", fmt_freshness_age(t, now)), false)
+            (format!("Antigravity read {}", fmt_freshness_age(t, now)), false)
         }
-        Some(t) => (format!("AGY stale ({})", fmt_freshness_age(t, now)), true),
-        None => ("AGY uncached".to_string(), true),
+        Some(t) => (format!("Antigravity read {}", fmt_freshness_age(t, now)), true),
+        None => ("Antigravity not read yet".to_string(), true),
     };
     let (claude_part, claude_stale) = if claude_is_estimated {
-        ("Claude est.".to_string(), true)
+        ("Claude estimated".to_string(), true)
     } else {
         match claude_mtime {
             Some(t) if (now - t).num_seconds() <= QUOTA_STALE_SECS => {
-                (format!("Claude live {}", fmt_freshness_age(t, now)), false)
+                (format!("Claude read {}", fmt_freshness_age(t, now)), false)
             }
-            Some(t) => (format!("Claude cached ({})", fmt_freshness_age(t, now)), true),
+            Some(t) => (format!("Claude read {}", fmt_freshness_age(t, now)), true),
             None => ("Claude live".to_string(), false),
         }
     };

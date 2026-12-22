@@ -209,4 +209,13 @@ fn the_mail_chip_lists_who_has_mail_and_opens_them() {
     state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(chip));
     let said = texts(&ui, ids.titlebar.open_overlay().unwrap());
     assert!(said.contains("0 unread") && said.contains("Every message has been read."), "{said}");
+
+    // With no service nobody knows, and it does not claim that all is read.
+    state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(chip));
+    state.anvil_status = None;
+    if ids.titlebar.open_kind().is_none() {
+        state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(chip));
+    }
+    let said = texts(&ui, ids.titlebar.open_overlay().unwrap());
+    assert!(said.contains("not answering") && !said.contains("has been read"), "{said}");
 }
