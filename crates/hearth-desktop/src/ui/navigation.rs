@@ -214,7 +214,10 @@ impl RelayUiState {
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
             ViewMode::Charts => self.refresh_charts_view(ui, ids),
             ViewMode::Chat => self.refresh_chat(ui, ids),
-            ViewMode::Settings => self.refresh_settings_diagnostics(ui, ids),
+            ViewMode::Settings => {
+                self.refresh_settings_diagnostics(ui, ids);
+                self.refresh_platforms(ui, ids);
+            }
         }
         ui.damage_all();
     }

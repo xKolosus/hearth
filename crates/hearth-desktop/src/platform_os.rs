@@ -342,12 +342,15 @@ pub(crate) fn render_screenshots(
         write_png(&dest, pixmap.width(), pixmap.height(), pixmap.data())?;
     }
 
+    // The last view drawn is Settings: its providers, further down.
+    ui.scroll_into_view(ids.platforms.add);
     // The smallest window, the running list, and a new session with every provider to choose.
-    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
     let shot = |ui: &mut hyperpane::Ui, (w, h): (u32, u32), file_name: &str| {
         let (_ms, pixmap) = hyperpane::skia::render_offscreen(ui, w, h, 1.0);
         write_png(&out_dir.join(file_name), pixmap.width(), pixmap.height(), pixmap.data())
     };
+    shot(&mut ui, (1420, 860), "hearth-settings-providers.png")?;
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
     ui.size = (1020.0, 640.0);
     ui.layout();
     state.sync_feed_width_if_resized(&mut ui, &mut ids);

@@ -11,7 +11,7 @@ use crate::model::Provider;
 use crate::paths::HearthPaths;
 use crate::serve::StatusView;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// How a session on a project gets its checkout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -329,6 +329,7 @@ pub fn card_lines(config: &HearthConfig) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::HearthEngine;
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
     fn repo(tmp: &TempDir, name: &str) -> PathBuf {

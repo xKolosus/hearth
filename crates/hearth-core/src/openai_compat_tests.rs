@@ -107,3 +107,91 @@ fn an_api_session_gets_its_messages_whole_and_only_as_many_as_fit() {
     let (_, ids) = waiting_messages(&db, "groq-1").unwrap();
     assert_eq!(ids, [first, more[0], more[1]]);
 }
+
+/// A server on this PC that answers one request, and hands back what it was sent.
+fn answer_once(kind: &'static str, body: &'static str) -> (u16, std::thread::JoinHandle<String>) {
+    use std::io::Read;
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let heard = std::thread::spawn(move || {
+        let (mut peer, _) = server.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (mut got, mut chunk) = (Vec::new(), [0u8; 4096]);
+        loop {
+            let text = String::from_utf8_lossy(&got).into_owned();
+            let length = |head: &str| head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse::<usize>().ok());
+            if text.split_once("\r\n\r\n").is_some_and(|(head, sent)| sent.len() >= length(head).unwrap_or(0)) {
+                break;
+            }
+            match peer.read(&mut chunk) {
+                Ok(n) if n > 0 => got.extend_from_slice(&chunk[..n]),
+                _ => break,
+            }
+        }
+        write!(peer, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        String::from_utf8_lossy(&got).into_owned()
+    });
+    (port, heard)
+}
+
+#[test]
+fn an_added_platform_holds_a_conversation_and_lists_its_models() {
+    const SAID: &str = "data: {\"model\":\"small-1\",\"choices\":[{\"delta\":{\"content\":\"Hello from here\"}}]}\n\ndata: [DONE]\n\n";
+    let tmp = TempDir::new().unwrap();
+    let paths = HearthPaths {
+        agy_brain_dir: tmp.path().join("agy"),
+        claude_projects_dir: tmp.path().join("claude"),
+        hearth_state_dir: tmp.path().join("hearth"),
+        code_roots: Vec::new(),
+    };
+    let keys = tmp.path().join("keys");
+    // The address changes with each server's port: saving tells Hearth the new one.
+    let point_at = |port: u16| {
+        let mut cfg = HearthConfig { keys_dir: Some(keys.display().to_string()), ..HearthConfig::default() };
+        let made = crate::platforms::PlatformConfig::new("Talk Test", &format!("http://127.0.0.1:{port}/v1"), &cfg).unwrap();
+        let provider = made.provider().unwrap();
+        cfg.platforms.push(made);
+        cfg.save(&paths).unwrap();
+        (cfg, provider)
+    };
+    let ask = |provider: Provider, session: Option<String>, prompt: &str| RunRequest {
+        provider,
+        session_id: session,
+        repo: "Alpha".into(),
+        cwd: None,
+        model: Some("small-1".into()),
+        effort: None,
+        mode: RunMode::Default,
+        tag: None,
+        prompt: prompt.into(),
+        skip_permissions: false,
+        handoff_from: None,
+    };
+
+    let (port, heard) = answer_once("text/event-stream", SAID);
+    let (_, provider) = point_at(port);
+    let first = execute_openai_compat_run(&paths, &ask(provider, None, "Are you there?"), None, None).unwrap();
+    let sent = heard.join().unwrap();
+    assert!(sent.starts_with("POST /v1/chat/completions "), "{sent}");
+    assert!(sent.contains("Are you there?") && !sent.to_ascii_lowercase().contains("authorization:"), "no key, so none is sent: {sent}");
+
+    let found = scan_hearth_native_sessions(&paths.hearth_state_dir, &[], Utc::now());
+    assert_eq!(found.len(), 1, "its session is listed like any other");
+    assert_eq!((found[0].provider, found[0].model.as_str()), (provider, "small-1"));
+    assert_eq!(found[0].id, first.run.session_id);
+
+    // With a key, and carrying on: what was said goes along.
+    let Provider::Added(id) = provider else { unreachable!() };
+    crate::platforms::save_key(id, &keys, "sk-made-up").unwrap();
+    let (port, heard) = answer_once("text/event-stream", SAID);
+    point_at(port);
+    execute_openai_compat_run(&paths, &ask(provider, Some(first.run.session_id), "And again?"), None, None).unwrap();
+    let sent = heard.join().unwrap();
+    assert!(sent.contains("Bearer sk-made-up") && sent.contains("Hello from here"), "{sent}");
+
+    let (port, heard) = answer_once("application/json", r#"{"data":[{"id":"small-1"},{"id":"small-2","name":"Small 2"}]}"#);
+    let (cfg, _) = point_at(port);
+    let models = crate::model_lists::fetch_models(provider, &cfg).unwrap();
+    assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["small-1", "small-2"]);
+    assert!(heard.join().unwrap().starts_with("GET /v1/models "));
+}

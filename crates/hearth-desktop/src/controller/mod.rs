@@ -388,7 +388,6 @@ impl HearthApp {
     /// Opens Settings, probing diagnostics the first time and re-probing Lore after that, so its badge is current.
     pub(crate) fn open_settings(&mut self, ui: &mut Ui) {
         self.state.switch_view(ui, &mut self.ids, ViewMode::Settings);
-        self.state.refresh_platforms(ui, &mut self.ids);
         let had_error = self.state.config_parse_error.is_some();
         match HearthConfig::load_strict(&self.base_paths) {
             Ok(disk_cfg) => {
