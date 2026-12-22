@@ -66,6 +66,29 @@ pub enum CliProvider {
     GoogleApi,
     #[value(name = "vercel")]
     Vercel,
+    /// A platform added in Settings.
+    #[value(skip)]
+    Added(hearth_core::platforms::PlatformId),
+}
+
+/// A provider as typed: one of the names above, or an added platform by its name or id.
+pub fn cli_provider(raw: &str) -> Result<CliProvider, String> {
+    if let Ok(built_in) = <CliProvider as ValueEnum>::from_str(raw, true) {
+        return Ok(built_in);
+    }
+    let added = |raw: &str| match Provider::parse_cli(raw) {
+        Some(Provider::Added(p)) => Some(CliProvider::Added(p)),
+        _ => None,
+    };
+    let found = added(raw).or_else(|| {
+        // Reading the config is what makes the added platforms' names known.
+        hearth_core::HearthConfig::load(&hearth_core::HearthPaths::discover());
+        added(raw)
+    });
+    found.ok_or_else(|| {
+        let names: Vec<String> = CliProvider::value_variants().iter().filter_map(|v| Some(v.to_possible_value()?.get_name().to_string())).collect();
+        format!("expected one of {}, or a platform added in Settings", names.join(", "))
+    })
 }
 
 impl From<CliProvider> for Provider {
@@ -79,6 +102,7 @@ impl From<CliProvider> for Provider {
             CliProvider::Groq => Provider::Groq,
             CliProvider::GoogleApi => Provider::GoogleApi,
             CliProvider::Vercel => Provider::Vercel,
+            CliProvider::Added(p) => Provider::Added(p),
         }
     }
 }
@@ -132,7 +156,7 @@ pub enum Cmd {
     },
     /// Send a prompt through a configured provider (google|agy, anthropic|claude, opencode|oc, openrouter|or, mistral, groq, google-api|aistudio, vercel).
     Send {
-        #[arg(short, long, value_enum)]
+        #[arg(short, long, value_parser = cli_provider)]
         provider: CliProvider,
         #[arg(long, default_value = "general")]
         repo: String,
@@ -152,7 +176,7 @@ pub enum Cmd {
     Handoff {
         #[arg(long)]
         from: String,
-        #[arg(long, value_enum)]
+        #[arg(long, value_parser = cli_provider)]
         to: CliProvider,
         #[arg(long)]
         model: Option<String>,
@@ -167,7 +191,7 @@ pub enum Cmd {
     Claim {
         repo: String,
         area: String,
-        #[arg(short, long, value_enum, default_value = "google")]
+        #[arg(short, long, value_parser = cli_provider, default_value = "google")]
         provider: CliProvider,
         #[arg(short = 'm', long, default_value = "active work")]
         purpose: String,
@@ -338,9 +362,9 @@ pub enum Cmd {
         /// Your own session id (or short name), so the receiver can answer.
         #[arg(long)]
         from: Option<String>,
-        #[arg(short, long, value_enum)]
+        #[arg(short, long, value_parser = cli_provider)]
         provider: Option<CliProvider>,
-        #[arg(long, value_enum)]
+        #[arg(long, value_parser = cli_provider)]
         to_provider: Option<CliProvider>,
         #[arg(long)]
         repo: Option<String>,
@@ -562,7 +586,7 @@ pub enum LockCmd {
     Status,
     Acquire {
         repo: String,
-        #[arg(short, long, value_enum, default_value = "google")]
+        #[arg(short, long, value_parser = cli_provider, default_value = "google")]
         provider: CliProvider,
         command: String,
     },

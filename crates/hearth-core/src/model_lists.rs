@@ -171,11 +171,13 @@ fn claude_models_in(line: &str) -> Option<Vec<ModelOption>> {
 
 fn ask_api(provider: Provider, config: &HearthConfig) -> Result<Vec<ModelOption>, String> {
     let preset = crate::openai_compat::preset_for(provider).ok_or("no API")?;
-    let key = crate::key_store::load_provider_key(provider, config.effective_keys_dir().as_deref())?;
+    let key = crate::platforms::key_to_send(provider, config.effective_keys_dir().as_deref())?;
     let agent = ureq::Agent::config_builder().timeout_global(Some(ASK_CAP)).http_status_as_error(false).build().new_agent();
-    let mut resp = agent
-        .get(&preset.models_url())
-        .header("Authorization", &format!("Bearer {}", key.expose()))
+    let mut ask = agent.get(&preset.models_url());
+    if let Some(key) = &key {
+        ask = ask.header("Authorization", &format!("Bearer {}", key.expose()));
+    }
+    let mut resp = ask
         .call()
         .map_err(|e| format!("{} did not list its models: {e}", provider.label()))?;
     let status = resp.status();

@@ -5,6 +5,7 @@
 mod actions;
 mod context_menu_dispatch;
 pub mod panels;
+mod platforms;
 mod projects;
 mod workspace_ops;
 
@@ -387,6 +388,7 @@ impl HearthApp {
     /// Opens Settings, probing diagnostics the first time and re-probing Lore after that, so its badge is current.
     pub(crate) fn open_settings(&mut self, ui: &mut Ui) {
         self.state.switch_view(ui, &mut self.ids, ViewMode::Settings);
+        self.state.refresh_platforms(ui, &mut self.ids);
         let had_error = self.state.config_parse_error.is_some();
         match HearthConfig::load_strict(&self.base_paths) {
             Ok(disk_cfg) => {
@@ -548,6 +550,7 @@ impl HearthApp {
                 self.state.diagnostics.config_exists = true;
                 self.state.toast = Some(format!("Saved settings to {}", saved_path.display()));
                 self.state.refresh_settings_diagnostics(ui, &self.ids);
+                self.state.refresh_platforms(ui, &mut self.ids);
                 self.state.refresh_banner(ui, &self.ids);
                 self.spawn_snapshot_refresh();
                 self.spawn_diagnostics_probe(ui, saved_cfg, false);
@@ -561,7 +564,9 @@ impl HearthApp {
     }
 
     pub(crate) fn handle_reset_settings(&mut self, ui: &mut Ui) {
-        self.state.config = HearthConfig::default();
+        // The platforms are saved as they are added, not with the form.
+        let platforms = std::mem::take(&mut self.state.config.platforms);
+        self.state.config = HearthConfig { platforms, ..HearthConfig::default() };
         self.state.populate_settings_form(ui, &self.ids);
         self.state.toast = Some("Reset form to defaults — click Save Settings to persist.".into());
         self.state.refresh_banner(ui, &self.ids);
@@ -1165,6 +1170,56 @@ mod tests {
         app.drain_background(&mut ui);
         let shown: Vec<_> = app.state.snapshot.quota.iter().map(|b| (b.id.as_str(), (b.remaining_fraction * 100.0).round())).collect();
         assert_eq!(shown, [("agy", 50.0), ("claude-5h", 64.0), ("claude-weekly", 84.0)]);
+    }
+
+    #[test]
+    fn a_platform_is_added_with_its_key_and_removed_again() {
+        let tmp = TempStateDir::new("add-platform");
+        let snap = crate::ui::tests_fixtures::multi_repo_snapshot();
+        let (mut ui, mut app) = test_app(&tmp, snap, 1400.0, 900.0);
+        let keys = tmp.paths.hearth_state_dir.join("keys");
+        let dir = keys.display().to_string();
+        app.config = save_config_guarded(&tmp.paths, |c| c.keys_dir = Some(dir)).unwrap().0;
+        app.state.config = app.config.clone();
+        app.state.populate_settings_form(&mut ui, &app.ids);
+        app.state.switch_view(&mut ui, &mut app.ids, ViewMode::Settings);
+        let (name, url, key) = (app.ids.platforms.name, app.ids.platforms.url, app.ids.platforms.key);
+        ui.set_field_text(name, "Desk Test");
+        ui.set_field_text(url, "http://far.example/v1");
+        ui.set_field_text(key, "sk-made-up");
+        app.add_platform(&mut ui);
+        assert!(app.config.platforms.is_empty() && !keys.exists(), "a key is not sent in the open");
+        assert_eq!(ui.field_text(url), "http://far.example/v1", "what was typed stays, to be corrected");
+
+        ui.set_field_text(url, "https://far.example/v1");
+        app.add_platform(&mut ui);
+        let on_disk = HearthConfig::load_strict(&tmp.paths).unwrap();
+        assert_eq!(on_disk.platforms.len(), 1);
+        assert!(!fs::read_to_string(HearthConfig::config_path(&tmp.paths)).unwrap().contains("sk-made-up"), "the config holds no key");
+        assert!(keys.join("desk-test.env").is_file());
+        assert_eq!(ui.field_text(key), "");
+        let (_, provider) = app.ids.platforms.remove[0];
+        assert_eq!(provider.label(), "Desk Test");
+
+        // It is one of the providers to pick, and what it says about its models is told.
+        app.state.provider_picker_open = true;
+        app.state.refresh_provider_picker(&mut ui, &mut app.ids);
+        assert!(app.ids.provider_picker_pills.iter().any(|(_, p)| *p == provider));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.state.toast.as_deref().is_some_and(|t| t.contains("Asking")) && std::time::Instant::now() < until {
+            app.model_lists.poll();
+            app.tell_platform_check(&mut ui);
+        }
+        assert!(app.state.toast.as_deref().is_some_and(|t| t.contains("did not answer")), "{:?}", app.state.toast);
+
+        // Saving or resetting the page keeps it.
+        app.handle_save_settings(&mut ui);
+        assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().platforms.len(), 1);
+        app.handle_reset_settings(&mut ui);
+        assert_eq!(app.state.config.platforms.len(), 1);
+        app.remove_platform(&mut ui, provider);
+        assert!(HearthConfig::load_strict(&tmp.paths).unwrap().platforms.is_empty() && app.ids.platforms.remove.is_empty());
+        assert!(keys.join("desk-test.env").is_file(), "its key file is left alone");
     }
 
     #[test]

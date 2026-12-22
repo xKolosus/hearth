@@ -380,7 +380,7 @@ fn the_seed_lists_follow_the_brief() {
 
 #[test]
 fn route_names_map_to_e0_providers() {
-    assert_eq!(Route::ALL.len(), 8);
+    assert_eq!(Route::ALL.len(), 9);
     for r in Route::ALL {
         assert_eq!(Route::parse(r.name()), Some(*r));
     }

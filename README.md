@@ -146,6 +146,7 @@ It is a set of limits, not a sandbox: the system's temp folder stays open, for e
 | OpenCode | yes | yes | yes, with [its plugin](docs/setup.md#4-let-your-agents-hear-from-hearth-recommended) | with an OpenCode Go key |
 | OpenRouter | those started in Hearth | yes, with your API key | receives | the key's limit and the day's free requests |
 | Vercel AI Gateway | those started in Hearth | yes, with your API key | receives | the credit left, and a Token Pass's 5-hour window |
+| Any OpenAI-compatible platform | those started in Hearth | yes, once added in Settings | receives | NaN: the credits left. Others: if their answers say |
 | Groq, Mistral | those started in Hearth | yes, with your API key | receives | the day's or month's limit, when an answer states it |
 | Google AI Studio | those started in Hearth | yes, with your API key | receives | Google doesn't publish it |
 

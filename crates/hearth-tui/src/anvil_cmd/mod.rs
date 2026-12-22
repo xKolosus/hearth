@@ -118,7 +118,7 @@ pub struct RunArgs {
     /// Who holds the slot, as shown in the queue (default: the repo).
     #[arg(long)]
     pub holder: Option<String>,
-    #[arg(short, long, value_enum)]
+    #[arg(short, long, value_parser = crate::cli::cli_provider)]
     pub provider: Option<CliProvider>,
     /// Expected length in minutes, shown as "until".
     #[arg(long)]

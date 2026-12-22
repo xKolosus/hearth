@@ -5,7 +5,7 @@ fn provider_mode_tag(provider: Provider) -> &'static str {
     match provider {
         Provider::Google | Provider::Anthropic => "SUB",
         Provider::OpenCode => "CLI",
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => "API",
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel | Provider::Added(_) => "API",
     }
 }
 
@@ -20,6 +20,7 @@ pub(super) fn provider_display_short(provider: Provider) -> &'static str {
         Provider::Groq => "Groq",
         Provider::GoogleApi => "AI Studio",
         Provider::Vercel => "Vercel",
+        Provider::Added(p) => p.name(),
     }
 }
 
@@ -140,9 +141,8 @@ pub(super) fn format_quota_freshness(
 }
 
 pub(super) fn build_provider_rows(snapshot: &WorkspaceSnapshot) -> Vec<ProviderUsageRow> {
-    Provider::ALL
-        .iter()
-        .copied()
+    Provider::all_and(snapshot.all_sessions.iter().map(|s| s.provider))
+        .into_iter()
         .map(|provider| ProviderUsageRow {
             provider,
             sessions: snapshot.total_count(provider),

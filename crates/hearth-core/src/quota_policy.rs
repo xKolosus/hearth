@@ -81,6 +81,7 @@ pub fn provider_floor_percent(routes: &crate::route::RouteConfig, provider: Prov
         Provider::Google => Route::Agy,
         Provider::GoogleApi => Route::GoogleApi,
         Provider::Vercel => Route::Vercel,
+        Provider::Added(p) => Route::Added(p),
         Provider::OpenRouter => Route::OpenRouter,
         Provider::Groq => Route::Groq,
         Provider::Mistral => Route::Mistral,

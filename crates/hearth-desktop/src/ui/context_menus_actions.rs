@@ -235,7 +235,7 @@ pub fn extract_tool_command(text: &str, tool_name: Option<&str>) -> Option<Strin
 pub fn format_usage_summary_md(snapshot: &WorkspaceSnapshot) -> String {
     let mut out = String::from("## Hearth Usage Summary\n\n");
     out.push_str("| Provider | Sessions | Active | Tokens |\n|---|---:|---:|---:|\n");
-    for prov in hearth_core::Provider::ALL {
+    for prov in &hearth_core::Provider::all_and(snapshot.all_sessions.iter().map(|s| s.provider)) {
         let sessions = snapshot.total_count(*prov);
         let active = snapshot.active_count(*prov);
         let tokens = snapshot.total_tokens(*prov).total();
@@ -262,7 +262,7 @@ pub fn format_usage_summary_md(snapshot: &WorkspaceSnapshot) -> String {
 /// Formats usage rows as CSV suitable for clipboard copy or file export.
 pub fn format_usage_csv(snapshot: &WorkspaceSnapshot) -> String {
     let mut out = String::from("provider,sessions,active,input_tokens,output_tokens,thinking_tokens,cache_tokens,total_tokens\n");
-    for prov in hearth_core::Provider::ALL {
+    for prov in &hearth_core::Provider::all_and(snapshot.all_sessions.iter().map(|s| s.provider)) {
         let sessions = snapshot.total_count(*prov);
         let active = snapshot.active_count(*prov);
         let t = snapshot.total_tokens(*prov);

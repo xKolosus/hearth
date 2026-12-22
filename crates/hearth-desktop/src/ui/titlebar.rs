@@ -360,9 +360,9 @@ fn capitalized(s: &str) -> String {
 
 /// Every plan with a quota reading, the tightest first. Real data only: the providers in `buckets`.
 pub(crate) fn plan_views(buckets: &[QuotaBucket], routes: &hearth_core::route::RouteConfig, now: DateTime<Utc>) -> Vec<PlanView> {
-    let mut plans: Vec<PlanView> = Provider::ALL
-        .iter()
-        .filter_map(|&prov| {
+    let mut plans: Vec<PlanView> = Provider::all_and(buckets.iter().map(|b| b.provider))
+        .into_iter()
+        .filter_map(|prov| {
             let mine: Vec<&QuotaBucket> = buckets.iter().filter(|b| b.provider == prov).collect();
             if mine.is_empty() {
                 return None;

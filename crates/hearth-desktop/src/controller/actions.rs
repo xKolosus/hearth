@@ -324,6 +324,11 @@ impl HearthApp {
                 Provider::Groq => cfg.groq.skip_permissions_headless = val,
                 Provider::GoogleApi => cfg.google_api.skip_permissions_headless = val,
                 Provider::Vercel => cfg.vercel.skip_permissions_headless = val,
+                Provider::Added(_) => {
+                    if let Some(p) = cfg.platforms.iter_mut().find(|p| p.provider() == Some(prov)) {
+                        p.settings.skip_permissions_headless = val;
+                    }
+                }
             }
         }
         match super::save_config_guarded(&self.base_paths, |cfg| set_skip(cfg, prov, next)) {

@@ -31,6 +31,7 @@ pub(super) fn provider_color(provider: Provider) -> Color {
         Provider::Groq => CYAN,
         Provider::GoogleApi => Color::Rgb(110, 190, 255),
         Provider::Vercel => INK,
+        Provider::Added(_) => Color::Rgb(157, 176, 224),
     }
 }
 

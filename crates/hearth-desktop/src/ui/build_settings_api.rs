@@ -20,6 +20,7 @@ pub(super) struct SettingsApiPart {
     pub set_opencode_status_badge: Id,
     pub set_opencode_bin_info: Id,
     pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
+    pub platforms: super::platforms::PlatformForm,
 }
 
 pub(super) struct SettingsIntegrationsPart {
@@ -214,12 +215,15 @@ pub(super) fn build_api_section(
         set_api_provider_rows.push((prov, model_id, env_file_id, status_pill));
     }
 
+    let platforms = super::platforms::build_platform_form(ui, body, p, f);
+
     SettingsApiPart {
         set_keys_dir,
         set_keys_dir_info,
         set_opencode_status_badge,
         set_opencode_bin_info,
         set_api_provider_rows,
+        platforms,
     }
 }
 

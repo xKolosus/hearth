@@ -35,6 +35,7 @@ mod message_render;
 pub(crate) mod nav_icons;
 mod navigation;
 mod plan_card;
+mod platforms;
 mod rich_text;
 mod settings;
 mod sidebar;
@@ -211,6 +212,7 @@ pub(crate) fn provider_display_name(provider: Provider) -> &'static str {
         Provider::Groq => "Groq",
         Provider::GoogleApi => "AI Studio",
         Provider::Vercel => "Vercel",
+        Provider::Added(p) => p.name(),
     }
 }
 
@@ -570,6 +572,7 @@ fn build_with_config_inner(
         set_hooks_status_badge: settings.set_hooks_status_badge,
         set_hooks_detail_info: settings.set_hooks_detail_info,
         set_api_provider_rows: settings.set_api_provider_rows,
+        platforms: settings.platforms,
     };
 
     let initial_view = match config.default_view {

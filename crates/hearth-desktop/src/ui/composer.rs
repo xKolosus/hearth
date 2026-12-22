@@ -43,9 +43,10 @@ impl RelayUiState {
         if !self.provider_picker_open {
             return;
         }
-        let enabled: Vec<Provider> = Provider::ALL
-            .iter()
-            .copied()
+        let enabled: Vec<Provider> = self
+            .config
+            .providers()
+            .into_iter()
             .filter(|pr| self.config.provider(*pr).enabled)
             .collect();
         let providers: &[Provider] = if enabled.is_empty() {

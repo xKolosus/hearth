@@ -71,7 +71,7 @@ For Antigravity, in `~/.gemini/config/hooks.json`:
 For OpenCode, copy `integrations/opencode/hearth-inbox.js` into `~/.config/opencode/plugins/`. It hands a session its
 messages after the next tool it uses.
 
-Sessions with OpenRouter, Mistral, Groq, Google AI Studio and Vercel run inside Hearth and need nothing: their messages go with the
+Sessions with OpenRouter, Mistral, Groq, Google AI Studio, Vercel and any platform you add run inside Hearth and need nothing: their messages go with the
 next prompt you send them.
 
 Open sessions pick the change up when they are started again.
@@ -94,6 +94,15 @@ For OpenCode, in `~/.config/opencode/opencode.json`:
 ```
 
 They can then show you the steps of their work, see each other, claim files, wait for a build slot and send mail.
+
+## Add another platform (optional)
+
+Any service with an OpenAI-compatible address works: a cloud platform such as NaN, or a server on this PC such as Ollama
+or LM Studio. Open **Settings**, find **Other platforms**, and give it a name, its address up to `/v1` and its key.
+Hearth asks it for its models at once and tells you whether it answered.
+
+The key is written to `<name>.env` in your keys folder, never to `config.json`. The address must start with `https`,
+except for a server on this PC, which needs no key.
 
 ## Your first ten minutes
 

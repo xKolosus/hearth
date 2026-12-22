@@ -86,7 +86,7 @@ pub(crate) fn cli_args(req: &RunRequest) -> Vec<String> {
             "--resume"
         }
         Provider::OpenCode => "-s",
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => "-r",
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel | Provider::Added(_) => "-r",
     };
     let mut flag = |name: &str, value: &Option<String>| {
         if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
@@ -191,7 +191,7 @@ pub fn build_handoff_prompt(source: &SessionRecord, user_instruction: &str) -> S
         Provider::Google => format!("agy -r {}", source.id),
         Provider::Anthropic => format!("claude --resume {}", source.id),
         Provider::OpenCode => format!("opencode run -s {}", source.id),
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => {
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel | Provider::Added(_) => {
             format!("hearth focus {}", source.short_id())
         }
     };
@@ -414,7 +414,7 @@ fn run_to_end(
                 Some(control.clone()),
             );
         }
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => {
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel | Provider::Added(_) => {
             return crate::openai_compat::execute_openai_compat_run(
                 ledger.paths(),
                 &req,
@@ -653,7 +653,7 @@ pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String
                 .ok_or_else(|| "OpenCode CLI (`opencode`) not found on PATH".to_string())?;
             (b, "-s")
         }
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => {
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel | Provider::Added(_) => {
             return Err(format!(
                 "{} is a direct API session and runs inside Hearth (no external terminal CLI)",
                 session.provider.label()

@@ -99,6 +99,7 @@ fn cli_name(provider: Provider) -> &'static str {
         Provider::Groq => "Groq",
         Provider::GoogleApi => "AI Studio",
         Provider::Vercel => "Vercel",
+        Provider::Added(p) => p.name(),
     }
 }
 

@@ -520,6 +520,10 @@ fn cli_parses_all_provider_slugs_and_aliases() {
         }
     }
     assert_eq!(super::parse_cli_provider("unknown-provider"), None);
+    assert!(Cli::try_parse_from(["hearth", "send", "-p", "unknown-provider", "hello"]).is_err());
+    // A platform added in Settings, by the id it is stored under.
+    let added = Cli::try_parse_from(["hearth", "send", "-p", "api-my-box", "hello"]).unwrap();
+    assert!(matches!(added.command, Some(Cmd::Send { provider, .. }) if Provider::from(provider).db_text() == "api-my-box"));
 }
 
 #[test]
@@ -534,7 +538,7 @@ fn cli_parses_and_runs_providers_subcommand() {
     let engine = test_engine(&tmp);
 
     let human = run_cli(&engine, &["hearth", "providers"]).unwrap();
-    assert!(human.contains("HEARTH PROVIDERS (7)"));
+    assert!(human.contains(&format!("HEARTH PROVIDERS ({})", Provider::ALL.len())));
     for p in Provider::ALL {
         assert!(human.contains(p.label()), "missing label {}", p.label());
         assert!(human.contains(p.cli_name()), "missing slug {}", p.cli_name());

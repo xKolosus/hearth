@@ -252,8 +252,7 @@ pub fn probe_providers(config: &HearthConfig, paths: &HearthPaths) -> Vec<Provid
             version,
         });
     }
-    let keys_dir: Option<PathBuf> = config.effective_keys_dir();
-    for k in crate::key_store::scan_key_statuses(keys_dir.as_deref()) {
+    for k in crate::key_store::key_statuses(config) {
         if k.provider == Provider::OpenCode || !config.provider(k.provider).enabled {
             continue;
         }

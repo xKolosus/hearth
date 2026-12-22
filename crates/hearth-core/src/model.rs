@@ -1,10 +1,11 @@
+use crate::platforms::PlatformId;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
-#[serde(rename_all = "lowercase")]
+/// Written everywhere as its [`Provider::db_text`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Provider {
     Google,
     Anthropic,
@@ -12,13 +13,28 @@ pub enum Provider {
     OpenRouter,
     Mistral,
     Groq,
-    #[serde(rename = "google_api")]
     GoogleApi,
     /// Vercel AI Gateway.
     Vercel,
+    /// An OpenAI-compatible platform the person added in Settings.
+    Added(PlatformId),
+}
+
+impl Serialize for Provider {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.db_text())
+    }
+}
+
+impl<'de> Deserialize<'de> for Provider {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        Provider::from_db_text(&text).ok_or_else(|| serde::de::Error::custom(format!("unknown provider {text:?}")))
+    }
 }
 
 impl Provider {
+    /// The built-in ones. [`HearthConfig::providers`](crate::HearthConfig::providers) has the added ones too.
     pub const ALL: &'static [Provider] = &[
         Provider::Google,
         Provider::Anthropic,
@@ -30,6 +46,12 @@ impl Provider {
         Provider::Vercel,
     ];
 
+    /// The built-in providers, then the added ones among `seen`.
+    pub fn all_and(seen: impl IntoIterator<Item = Provider>) -> Vec<Provider> {
+        let added: std::collections::BTreeSet<Provider> = seen.into_iter().filter(|p| matches!(p, Provider::Added(_))).collect();
+        Self::ALL.iter().copied().chain(added).collect()
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Provider::Google => "Google (Antigravity)",
@@ -40,6 +62,7 @@ impl Provider {
             Provider::Groq => "Groq",
             Provider::GoogleApi => "Google AI Studio",
             Provider::Vercel => "Vercel AI Gateway",
+            Provider::Added(p) => p.name(),
         }
     }
 
@@ -57,6 +80,7 @@ impl Provider {
             Provider::Groq => "GROQ",
             Provider::GoogleApi => "GEMINI API",
             Provider::Vercel => "VERCEL",
+            Provider::Added(p) => p.tag(),
         }
     }
 
@@ -70,6 +94,7 @@ impl Provider {
             Provider::Groq => "GROQ",
             Provider::GoogleApi => "AI STUDIO",
             Provider::Vercel => "VERCEL",
+            Provider::Added(p) => p.tag(),
         }
     }
 
@@ -83,6 +108,7 @@ impl Provider {
             Provider::Groq => "groq",
             Provider::GoogleApi => "google-api",
             Provider::Vercel => "vercel",
+            Provider::Added(p) => p.db_text(),
         }
     }
 
@@ -96,6 +122,7 @@ impl Provider {
             Provider::Groq => "Groq (API)",
             Provider::GoogleApi => "Google AI Studio (API)",
             Provider::Vercel => "Vercel AI Gateway (API)",
+            Provider::Added(p) => p.name(),
         }
     }
 
@@ -110,12 +137,13 @@ impl Provider {
             Provider::Groq => "groq",
             Provider::GoogleApi => "google_api",
             Provider::Vercel => "vercel",
+            Provider::Added(p) => p.db_text(),
         }
     }
 
     /// The inverse of [`Provider::db_text`]; `None` for anything else.
     pub fn from_db_text(s: &str) -> Option<Provider> {
-        Self::ALL.iter().copied().find(|p| p.db_text() == s)
+        Self::ALL.iter().copied().find(|p| p.db_text() == s).or_else(|| PlatformId::from_db_text(s).map(Provider::Added))
     }
 
     /// Case-insensitive parser accepting db_text, cli_name, and common aliases.
@@ -129,7 +157,7 @@ impl Provider {
             "groq" => Some(Provider::Groq),
             "google-api" | "google_api" | "gemini-api" | "aistudio" => Some(Provider::GoogleApi),
             "vercel" | "ai-gateway" => Some(Provider::Vercel),
-            _ => None,
+            other => PlatformId::parse(other).map(Provider::Added),
         }
     }
 

@@ -1,0 +1,84 @@
+//! Adding and removing a platform from Settings. The config keeps its name and address; its key goes to its own file.
+
+use super::{save_config_guarded, HearthApp};
+use hearth_core::platforms::{save_key, PlatformConfig};
+use hearth_core::{HearthConfig, Provider};
+use hyperpane::widgets::Ui;
+
+impl HearthApp {
+    pub(crate) fn add_platform(&mut self, ui: &mut Ui) {
+        let form = &self.ids.platforms;
+        let (name, url, key) = (form.name, form.url, form.key);
+        let typed = ui.field_text(key).trim().to_string();
+        let made = match PlatformConfig::new(ui.field_text(name), ui.field_text(url), &self.config) {
+            Ok(made) => made,
+            Err(e) => return self.say(ui, e),
+        };
+        let Some(provider) = made.provider() else { return };
+        let label = made.name.clone();
+        let saved = save_config_guarded(&self.base_paths, move |cfg| {
+            if cfg.platforms.iter().all(|p| p.id != made.id) {
+                cfg.platforms.push(made);
+            }
+        });
+        let cfg = match saved {
+            Ok((cfg, _)) => cfg,
+            Err(e) => return self.say(ui, format!("{label} was not added: {e}")),
+        };
+        let key_problem = match provider {
+            Provider::Added(id) if !typed.is_empty() => match cfg.keys_dir_to_write() {
+                Some(dir) => save_key(id, &dir, &typed).err(),
+                None => Some("set your keys folder first".to_string()),
+            },
+            _ => None,
+        };
+        for id in [name, url, key] {
+            ui.set_field_text(id, "");
+        }
+        self.take_platforms(ui, cfg);
+        match key_problem {
+            Some(e) => self.say(ui, format!("{label} is added, but its key was not saved: {e}")),
+            None => {
+                self.say(ui, format!("{label} is added. Asking it for its models\u{2026}"));
+                self.model_lists.check(provider, &self.config);
+            }
+        }
+    }
+
+    pub(crate) fn remove_platform(&mut self, ui: &mut Ui, provider: Provider) {
+        let saved = save_config_guarded(&self.base_paths, |cfg| cfg.platforms.retain(|p| p.provider() != Some(provider)));
+        match saved {
+            Ok((cfg, _)) => {
+                self.take_platforms(ui, cfg);
+                self.say(ui, format!("{} is removed. Its conversations and its key file stay.", provider.label()));
+            }
+            Err(e) => self.say(ui, format!("{} was not removed: {e}", provider.label())),
+        }
+    }
+
+    /// What a platform just added answered when asked for its models.
+    pub(crate) fn tell_platform_check(&mut self, ui: &mut Ui) {
+        let Some((provider, answer)) = self.model_lists.take_checked() else { return };
+        let text = match answer {
+            Ok(1) => format!("{} answers, with 1 model. Pick it beside the message box.", provider.label()),
+            Ok(n) => format!("{} answers, with {n} models. Pick one beside the message box.", provider.label()),
+            Err(e) => format!("{} is added, but it did not answer: {e}", provider.label()),
+        };
+        self.say(ui, text);
+    }
+
+    /// Only the platforms: what else is typed in the form stays unsaved.
+    fn take_platforms(&mut self, ui: &mut Ui, saved: HearthConfig) {
+        self.state.config.platforms = saved.platforms.clone();
+        self.config.platforms = saved.platforms;
+        self.state.refresh_platforms(ui, &mut self.ids);
+        self.state.refresh_provider_picker(ui, &mut self.ids);
+        ui.damage_all();
+    }
+
+    fn say(&mut self, ui: &mut Ui, text: String) {
+        self.state.toast = Some(text);
+        self.state.refresh_banner(ui, &self.ids);
+        ui.damage_all();
+    }
+}

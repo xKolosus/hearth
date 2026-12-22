@@ -23,13 +23,16 @@ pub struct ModelLists {
     state_dir: PathBuf,
     ask: Ask,
     lists: HashMap<Provider, List>,
+    /// A platform just added, until it has answered; then what it answered, until that has been told.
+    checking: Option<Provider>,
+    checked: Option<(Provider, Result<usize, String>)>,
 }
 
 impl ModelLists {
     pub fn new(state_dir: &Path) -> ModelLists {
         // A test never starts a provider's CLI.
         let ask: Ask = if cfg!(test) { |_, _| Err("not asked in tests".into()) } else { fetch_models };
-        ModelLists { state_dir: state_dir.to_path_buf(), ask, lists: HashMap::new() }
+        ModelLists { state_dir: state_dir.to_path_buf(), ask, lists: HashMap::new(), checking: None, checked: None }
     }
 
     /// Reads `provider`'s list, and asks for a new one when it is missing or old. Cheap after the first call.
@@ -54,6 +57,20 @@ impl ModelLists {
         self.lists.insert(provider, List { models, asking, looked: Instant::now() });
     }
 
+    /// Asks a platform just added for its models, so the person hears at once whether it works. A list left from an
+    /// earlier one of that name is not trusted.
+    pub fn check(&mut self, provider: Provider, config: &HearthConfig) {
+        let _ = save_models(&self.state_dir, provider, &[], chrono::DateTime::UNIX_EPOCH);
+        self.lists.remove(&provider);
+        self.checking = Some(provider);
+        self.want(provider, config);
+    }
+
+    /// What the platform asked by [`check`](Self::check) answered: how many models, or what went wrong. Told once.
+    pub fn take_checked(&mut self) -> Option<(Provider, Result<usize, String>)> {
+        self.checked.take()
+    }
+
     /// Takes in the answers that have come: the providers whose models changed.
     pub fn poll(&mut self) -> Vec<Provider> {
         let mut changed = Vec::new();
@@ -65,6 +82,10 @@ impl ModelLists {
                 Err(TryRecvError::Disconnected) => Err("no answer".into()),
             };
             list.asking = None;
+            if self.checking == Some(*provider) {
+                self.checking = None;
+                self.checked = Some((*provider, answer.as_ref().map(Vec::len).map_err(String::clone)));
+            }
             // A provider that does not answer keeps the list it last gave.
             if let Ok(models) = answer {
                 if models != list.models {

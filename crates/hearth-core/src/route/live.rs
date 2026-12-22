@@ -130,6 +130,7 @@ fn route_provider(route: Route) -> Option<Provider> {
         Route::Mistral => Provider::Mistral,
         Route::OpenCode => Provider::OpenCode,
         Route::Local => return None,
+        Route::Added(p) => Provider::Added(p),
     })
 }
 
@@ -141,7 +142,7 @@ fn status_of(route: Route, config: &HearthConfig, paths: &HearthPaths, keys: &[c
     }
     Some(if route.is_key_route() {
         match keys.iter().find(|k| k.provider == provider) {
-            Some(k) if k.found => ProviderStatus::Present { logged_in: Some(true) },
+            Some(k) if k.found || matches!(provider, Provider::Added(p) if p.is_local()) => ProviderStatus::Present { logged_in: Some(true) },
             _ => ProviderStatus::Missing,
         }
     } else {
@@ -298,11 +299,15 @@ impl LiveSources {
 
     /// `now` is a parameter so tests can age the readings.
     pub fn load_at(paths: &HearthPaths, config: &HearthConfig, now: DateTime<Utc>) -> Self {
-        let keys = crate::key_store::scan_key_statuses(config.effective_keys_dir().as_deref());
+        let keys = crate::key_store::key_statuses(config);
+        let added = config.providers().into_iter().filter_map(|p| match p {
+            Provider::Added(id) => Some(Route::Added(id)),
+            _ => None,
+        });
         let claude_models = crate::model_lists::saved_models(&paths.hearth_state_dir, Provider::Anthropic);
         Self {
             now,
-            statuses: Route::ALL.iter().filter_map(|r| status_of(*r, config, paths, &keys).map(|s| (*r, s))).collect(),
+            statuses: Route::ALL.iter().copied().chain(added).filter_map(|r| status_of(r, config, paths, &keys).map(|s| (r, s))).collect(),
             // A stale reading is kept: its windows below the floor still skip (see `evaluate`).
             claude: read_claude(&paths.hearth_state_dir, now),
             hits: claude_limit_events_cached(&paths.claude_projects_dir, Some(&paths.hearth_state_dir), now),

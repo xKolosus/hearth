@@ -2,6 +2,7 @@
 //! - OpenRouter: `GET /api/v1/key`, the key's own spending limit and the day's free requests.
 //! - OpenCode Go: `GET /inference/go/v1/usage`, the subscription's 5-hour, weekly and monthly share used.
 //! - Vercel: `GET /v1/credits`, the credit left and, with a Token Pass, what is left of it.
+//! - NaN, once added: `GET /v1/usage`, the credits of the billing period.
 //! - Groq and Mistral: the rate limit headers of the last answer. Only daily and longer windows are kept: what was left
 //!   of a minute says nothing by the time anyone looks.
 //!
@@ -10,7 +11,7 @@
 //! Readings live in `provider-limits.json`, apart from agy's `quota-cache.json`, which its refresh replaces whole.
 
 use crate::config::HearthConfig;
-use crate::key_store::{load_provider_key, scan_key_statuses, SecretKey};
+use crate::key_store::{key_statuses, load_provider_key, SecretKey};
 use crate::model::{Provider, QuotaBucket};
 use crate::os::{lock_path_for, FileLock};
 use crate::paths::HearthPaths;
@@ -22,6 +23,7 @@ use std::path::PathBuf;
 
 const OPENROUTER_KEY_URL: &str = "https://openrouter.ai/api/v1/key";
 const VERCEL_URL: &str = "https://ai-gateway.vercel.sh/v1/credits";
+const NAN_URL: &str = "https://api.nan.builders/v1/usage";
 const OPENCODE_GO_URL: &str = "https://opencode.ai/inference/go/v1/usage";
 const ASK_CAP: std::time::Duration = std::time::Duration::from_secs(15);
 /// A reading older than this is dropped: it no longer says what is left.
@@ -62,7 +64,7 @@ pub fn read(paths: &HearthPaths, now: DateTime<Utc>) -> Vec<QuotaBucket> {
 pub fn silent(paths: &HearthPaths, cfg: &HearthConfig, now: DateTime<Utc>) -> Vec<(Provider, String)> {
     let mut saved = load(paths);
     let with_number: Vec<Provider> = read(paths, now).into_iter().map(|b| b.provider).collect();
-    scan_key_statuses(cfg.effective_keys_dir().as_deref())
+    key_statuses(cfg)
         .into_iter()
         .filter(|k| cfg.provider(k.provider).enabled && !with_number.contains(&k.provider))
         .filter(|k| k.found || (k.provider == Provider::OpenCode && paths.opencode_db_path().is_file()))
@@ -71,6 +73,7 @@ pub fn silent(paths: &HearthPaths, cfg: &HearthConfig, now: DateTime<Utc>) -> Ve
             let why = match k.provider {
                 _ if !k.found => "Needs an OpenCode Go key".to_string(),
                 Provider::GoogleApi => "Google doesn't publish it".to_string(),
+                Provider::Added(p) if !is_nan(p) => note.unwrap_or_else(|| "Shown if its answers say".to_string()),
                 Provider::Groq | Provider::Mistral => note.unwrap_or_else(|| "Comes with its next answer".to_string()),
                 _ => note.unwrap_or_else(|| "Not read yet".to_string()),
             };
@@ -136,6 +139,44 @@ fn refresh_keyed(paths: &HearthPaths, cfg: &HearthConfig) {
             Err(()) => continue,
         };
         let _ = keep(paths, provider, buckets, note, Utc::now());
+    }
+    for provider in cfg.providers() {
+        let Provider::Added(id) = provider else { continue };
+        if !is_nan(id) || !cfg.provider(provider).enabled {
+            continue;
+        }
+        let Ok(key) = load_provider_key(provider, keys.as_deref()) else { continue };
+        let (buckets, note) = match ask(NAN_URL, &key) {
+            Ok(Some(v)) => nan_credits(provider, &v),
+            Ok(None) => (Vec::new(), Some("The key was refused".to_string())),
+            Err(()) => continue,
+        };
+        let _ = keep(paths, provider, buckets, note, Utc::now());
+    }
+}
+
+/// NaN is the one added platform known to say what is left, whatever name it was given.
+fn is_nan(p: crate::platforms::PlatformId) -> bool {
+    p.chat_url().is_some_and(|u| u.starts_with("https://api.nan.builders/"))
+}
+
+/// NaN's credits: the share left of the period's allowance, or, with no plan, the credits of its packs in words.
+fn nan_credits(provider: Provider, v: &Value) -> (Vec<QuotaBucket>, Option<String>) {
+    let Some(c) = v.get("credits").filter(|c| c.is_object()) else {
+        return (Vec::new(), Some("No credits on this account".to_string()));
+    };
+    let num = |k: &str| c.get(k).and_then(Value::as_f64);
+    let packs = num("pack_credits").filter(|n| *n > 0.0);
+    match (num("allowance").filter(|a| *a > 0.0), num("remaining")) {
+        (Some(allowance), Some(left)) => {
+            let mut b = bucket(provider, "credits", "Credits", "month", left / allowance);
+            let extra = packs.map_or(String::new(), |n| format!(", {n:.0} more in packs"));
+            b.description = Some(format!("{:.0} of {allowance:.0} credits left{extra}", left.max(0.0)));
+            let ends = c.get("period_end").and_then(Value::as_str).and_then(|t| DateTime::parse_from_rfc3339(t).ok());
+            b.reset_time = ends.map(|t| t.with_timezone(&Utc));
+            (vec![b], None)
+        }
+        _ => (Vec::new(), Some(packs.map_or("No credits left".to_string(), |n| format!("{n:.0} credits left in packs")))),
     }
 }
 
@@ -376,6 +417,20 @@ mod tests {
         v["token_pass"]["window"] = Value::Null;
         assert!(vercel(&v).is_empty());
         assert_eq!(vercel_credit(&json!({})), "No credit stated");
+    }
+
+    #[test]
+    fn nan_says_the_credits_of_the_period() {
+        let p = Provider::from_db_text("api-credits-test").unwrap();
+        let v = json!({ "credits": { "period_end": "2027-01-10T00:00:00Z", "allowance": 14000, "used": 3500, "remaining": 10500, "pack_credits": 200 } });
+        let (b, note) = nan_credits(p, &v);
+        assert_eq!((seen(&b), note), (vec![("month".into(), 75)], None));
+        assert_eq!(b[0].description.as_deref(), Some("10500 of 14000 credits left, 200 more in packs"));
+        assert!(b[0].reset_time.is_some() && b[0].provider == p);
+        let only_packs = nan_credits(p, &json!({ "credits": { "allowance": 0, "used": 0, "remaining": 0, "pack_credits": 950 } }));
+        assert!(only_packs.0.is_empty());
+        assert_eq!(only_packs.1.as_deref(), Some("950 credits left in packs"));
+        assert_eq!(nan_credits(p, &json!({ "credits": null })).1.as_deref(), Some("No credits on this account"));
     }
 
     #[test]

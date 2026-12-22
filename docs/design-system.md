@@ -303,6 +303,7 @@ The Windows system tray popup (`crates/hearth-tray/src/popup_layout.rs` + `crate
 | `[MISTRAL]` | `#FB923C` | `#2A1D12` | Mistral |
 | `[AI STUDIO]` | `#2DD4BF` | `#122626` | Google AI Studio |
 | `[VERCEL]` | `#D5D9E3` | `#24262D` | Vercel AI Gateway |
+| its name | `#9DB0E0` | `#1C2130` | A platform added in Settings; its mark is its first letter on a tile |
 
 ---
 

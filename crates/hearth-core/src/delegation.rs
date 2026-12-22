@@ -104,7 +104,7 @@ pub fn lead_tree<'a>(
     walk.under(lead.id.as_str(), 1);
 
     let Walk { in_tree, mut tree, .. } = walk;
-    for &p in Provider::ALL {
+    for p in Provider::all_and(in_tree.iter().map(|s| s.provider)) {
         let mine: Vec<&SessionRecord> = in_tree.iter().copied().filter(|s| s.provider == p).collect();
         if !mine.is_empty() {
             tree.totals.push(ProviderTotal {

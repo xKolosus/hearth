@@ -238,11 +238,19 @@ pub(crate) fn opt_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Opt
     }
 }
 
+/// The provider names the tools take: the built-in ones, then the platforms added in Settings.
+pub(crate) fn provider_slugs() -> Vec<&'static str> {
+    let mut all = vec!["google", "anthropic", "opencode", "openrouter", "mistral", "groq", "google-api", "vercel"];
+    let config = hearth_core::HearthConfig::load(&hearth_core::HearthPaths::discover());
+    all.extend(config.platforms.iter().filter_map(|p| Some(p.provider()?.cli_name())));
+    all
+}
+
 fn parse_provider(raw: &str) -> Result<Provider, String> {
     let trimmed = raw.trim();
     Provider::parse_cli(trimmed).ok_or_else(|| {
         format!(
-            "Invalid provider '{trimmed}': expected one of google (agy), anthropic (claude), opencode (oc), openrouter (or), mistral, groq, google-api (aistudio), vercel."
+            "Invalid provider '{trimmed}': expected one of google (agy), anthropic (claude), opencode (oc), openrouter (or), mistral, groq, google-api (aistudio), vercel, or a platform added in Settings (api-its-name)."
         )
     })
 }

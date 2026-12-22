@@ -84,6 +84,8 @@ pub struct HearthConfig {
     pub groq: ProviderConfig,
     pub google_api: ProviderConfig,
     pub vercel: ProviderConfig,
+    /// The OpenAI-compatible platforms the person added.
+    pub platforms: Vec<crate::platforms::PlatformConfig>,
     pub keys_dir: Option<String>,
     /// The folders the projects are in; none set: found from the sessions (`HearthPaths::discover`).
     pub code_roots: Vec<String>,
@@ -188,6 +190,7 @@ impl Default for HearthConfig {
                 default_effort: String::new(),
                 skip_permissions_headless: false,
             },
+            platforms: Vec::new(),
             keys_dir: None,
             code_roots: Vec::new(),
             hidden_projects: Vec::new(),
@@ -220,7 +223,9 @@ impl HearthConfig {
         let Ok(raw) = fs::read_to_string(&path) else {
             return Self::default();
         };
-        serde_json::from_str::<HearthConfig>(&raw).unwrap_or_default()
+        let config = serde_json::from_str::<HearthConfig>(&raw).unwrap_or_default();
+        crate::platforms::learn(&config.platforms);
+        config
     }
 
     /// Like [`load`](Self::load), but a config that exists and does not parse (or has an invalid route section) is an
@@ -234,6 +239,8 @@ impl HearthConfig {
         };
         let config: HearthConfig =
             serde_json::from_str(&raw).map_err(|e| format!("{} does not parse: {e}", path.display()))?;
+        // First: a role may name an added platform.
+        crate::platforms::learn(&config.platforms);
         config.routes.validate().map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(config)
     }
@@ -246,6 +253,7 @@ impl HearthConfig {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         fs::write(&tmp, json).map_err(|e| format!("write {}: {e}", tmp.display()))?;
         fs::rename(&tmp, &dest).map_err(|e| format!("rename {}: {e}", dest.display()))?;
+        crate::platforms::learn(&self.platforms);
         Ok(dest)
     }
 
@@ -259,7 +267,16 @@ impl HearthConfig {
             Provider::Groq => &self.groq,
             Provider::GoogleApi => &self.google_api,
             Provider::Vercel => &self.vercel,
+            Provider::Added(_) => {
+                let found = self.platforms.iter().find(|p| p.provider() == Some(provider));
+                found.map_or(&crate::platforms::REMOVED, |p| &p.settings)
+            }
         }
+    }
+
+    /// Every provider: the built-in ones, then the added platforms in the order they were added.
+    pub fn providers(&self) -> Vec<Provider> {
+        Provider::ALL.iter().copied().chain(self.platforms.iter().filter_map(|p| p.provider())).collect()
     }
 
     /// WezTerm's program: the one set, else the one on PATH or where its installer puts it.
@@ -279,6 +296,14 @@ impl HearthConfig {
             }
         }
         crate::key_store::default_keys_dir()
+    }
+
+    /// Where a new key file goes: the keys folder, else `~/.hearth/keys`, which is found by itself from then on.
+    pub fn keys_dir_to_write(&self) -> Option<PathBuf> {
+        self.effective_keys_dir().or_else(|| {
+            let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+            Some(PathBuf::from(home).join(".hearth").join("keys"))
+        })
     }
 
     pub fn apply_to_paths(&self, base: &HearthPaths) -> HearthPaths {
@@ -411,8 +436,7 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
         .as_deref()
         .map(|b| check_agy_mcp_registered(b));
 
-    let keys_dir = cfg.effective_keys_dir();
-    let key_statuses = crate::key_store::scan_key_statuses(keys_dir.as_deref());
+    let key_statuses = crate::key_store::key_statuses(cfg);
     let lore_status = crate::lore::probe_lore_status();
 
     let hearth_mcp_bin = resolve_binary(if cfg!(windows) {
@@ -502,7 +526,7 @@ pub fn launch_provider_login(provider: Provider, cfg: &HearthConfig) -> Result<(
         Provider::Google => cfg.google.binary_path.as_str(),
         Provider::Anthropic => cfg.anthropic.binary_path.as_str(),
         Provider::OpenCode => cfg.opencode.binary_path.as_str(),
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => {
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel | Provider::Added(_) => {
             return Err(format!(
                 "{} authenticates via API key (env file or environment variable), not interactive CLI login",
                 provider.label()

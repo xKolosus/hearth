@@ -68,6 +68,7 @@ impl ProviderId {
             Provider::Groq => Self(Self::GROQ.to_string()),
             Provider::GoogleApi => Self(Self::GOOGLE_API.to_string()),
             Provider::Vercel => Self(Self::VERCEL.to_string()),
+            Provider::Added(p) => Self(p.db_text().to_string()),
         }
     }
 
@@ -81,7 +82,7 @@ impl ProviderId {
             Self::GROQ => Some(Provider::Groq),
             Self::GOOGLE_API | "google-api" | "gemini-api" | "aistudio" => Some(Provider::GoogleApi),
             Self::VERCEL => Some(Provider::Vercel),
-            _ => None,
+            other => crate::platforms::PlatformId::from_db_text(other).map(Provider::Added),
         }
     }
 }

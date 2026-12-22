@@ -136,9 +136,9 @@ fn observation(stored: &Stored, status: &StatusView) -> Observation {
 
 /// One line per provider that has quota buckets, in the providers' usual order.
 pub fn quota_lines(buckets: &[QuotaBucket], now: DateTime<Utc>) -> Vec<String> {
-    Provider::ALL
-        .iter()
-        .filter_map(|&p| {
+    Provider::all_and(buckets.iter().map(|b| b.provider))
+        .into_iter()
+        .filter_map(|p| {
             let mine: Vec<QuotaBucket> = buckets.iter().filter(|b| b.provider == p).cloned().collect();
             (!mine.is_empty()).then(|| format!("{} quota: {}", p.short_tag(), format_quota_summary(&mine, now)))
         })

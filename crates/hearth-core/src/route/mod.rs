@@ -33,6 +33,8 @@ pub enum Route {
     OpenCode,
     Vercel,
     Local,
+    /// A platform the person added.
+    Added(crate::platforms::PlatformId),
 }
 
 impl Route {
@@ -59,12 +61,13 @@ impl Route {
             Route::OpenCode => "opencode",
             Route::Vercel => "vercel",
             Route::Local => "local",
+            Route::Added(p) => p.db_text(),
         }
     }
 
     pub fn parse(s: &str) -> Option<Route> {
         let s = s.trim().to_ascii_lowercase();
-        Route::ALL.iter().copied().find(|r| r.name() == s)
+        Route::ALL.iter().copied().find(|r| r.name() == s).or_else(|| crate::platforms::PlatformId::parse(&s).map(Route::Added))
     }
 
     /// The provider name `hearth env` lists for this route (E0's `ProviderProbe::provider`). `local` has no probe.
@@ -79,6 +82,7 @@ impl Route {
             Route::OpenCode => Some("opencode"),
             Route::Vercel => Some("vercel"),
             Route::Local => None,
+            Route::Added(p) => Some(p.db_text()),
         }
     }
 
@@ -89,12 +93,12 @@ impl Route {
     /// Free or third-party routes: a private project, or no project at all, refuses them. google-api counts as
     /// third-party too: Hearth cannot tell whether a given key is on the free tier, so it fails closed.
     pub fn is_third_party(self) -> bool {
-        matches!(self, Route::OpenRouter | Route::Groq | Route::Mistral | Route::OpenCode | Route::GoogleApi | Route::Vercel)
+        matches!(self, Route::OpenRouter | Route::Groq | Route::Mistral | Route::OpenCode | Route::GoogleApi | Route::Vercel | Route::Added(_))
     }
 
     /// Routes that are an API key rather than an installed program.
     pub fn is_key_route(self) -> bool {
-        matches!(self, Route::GoogleApi | Route::OpenRouter | Route::Groq | Route::Mistral | Route::Vercel)
+        matches!(self, Route::GoogleApi | Route::OpenRouter | Route::Groq | Route::Mistral | Route::Vercel | Route::Added(_))
     }
 }
 

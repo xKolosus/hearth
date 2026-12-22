@@ -384,7 +384,7 @@ fn held_outside(
             Ok(None)
         }
         // Hearth runs these itself: its own lock is the whole story.
-        Provider::OpenCode | Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => Ok(None),
+        Provider::OpenCode | Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel | Provider::Added(_) => Ok(None),
     }
 }
 

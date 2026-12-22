@@ -3,7 +3,6 @@
 
 use crate::config::HearthConfig;
 use crate::history::HistoryMessage;
-use crate::key_store;
 use crate::ledger::Ledger;
 use crate::mailbox::DeliveryRoute;
 use crate::model::{
@@ -70,6 +69,7 @@ pub fn preset_for(provider: Provider) -> Option<ApiProviderPreset> {
             base_url: "https://ai-gateway.vercel.sh/v1/chat/completions",
             extra_headers: &[],
         }),
+        Provider::Added(p) => Some(ApiProviderPreset { provider, base_url: p.chat_url()?, extra_headers: &[] }),
         Provider::OpenCode => Some(ApiProviderPreset {
             provider,
             base_url: "https://opencode.ai/zen/v1/chat/completions",
@@ -170,7 +170,10 @@ pub fn scan_hearth_native_sessions(
         return Vec::new();
     }
     let mut out = Vec::new();
-    for &provider in Provider::ALL {
+    // The added platforms by their folders, so one removed since keeps its sessions.
+    let folders = fs::read_dir(&sessions_root).into_iter().flatten().flatten();
+    let kept = folders.filter_map(|e| Provider::from_db_text(e.file_name().to_str()?));
+    for provider in Provider::all_and(kept) {
         if !provider.is_api_key() {
             continue;
         }
@@ -464,10 +467,10 @@ pub fn execute_openai_compat_run(
 ) -> Result<RunResult, String> {
     let started = Instant::now();
     let preset = preset_for(req.provider)
-        .ok_or_else(|| format!("{} is not an OpenAI-compatible API provider", req.provider.label()))?;
+        .ok_or_else(|| format!("{} has no OpenAI-compatible address in Hearth's settings", req.provider.label()))?;
     let cfg = HearthConfig::load(paths);
     let keys_dir = cfg.effective_keys_dir();
-    let key = key_store::load_provider_key(req.provider, keys_dir.as_deref())?;
+    let key = crate::platforms::key_to_send(req.provider, keys_dir.as_deref())?;
 
     let session_id = match req.session_id.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(sid) => {
@@ -530,8 +533,10 @@ pub fn execute_openai_compat_run(
 
     let mut request = agent
         .post(preset.base_url)
-        .header("Authorization", &format!("Bearer {}", key.expose()))
         .header("Content-Type", "application/json");
+    if let Some(key) = &key {
+        request = request.header("Authorization", &format!("Bearer {}", key.expose()));
+    }
     for (k, v) in preset.extra_headers {
         request = request.header(*k, *v);
     }

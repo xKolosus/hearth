@@ -8,7 +8,7 @@ fn provider_mode(provider: Provider) -> &'static str {
     match provider {
         Provider::Google | Provider::Anthropic => "Subscription CLI",
         Provider::OpenCode => "CLI + ACP",
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => {
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel | Provider::Added(_) => {
             "Direct SSE API"
         }
     }
@@ -58,7 +58,7 @@ fn provider_status(
             };
             (status, key_file, key_found)
         }
-        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel => {
+        Provider::OpenRouter | Provider::Mistral | Provider::Groq | Provider::GoogleApi | Provider::Vercel | Provider::Added(_) => {
             match key_entry {
                 Some(ks) if ks.found => (
                     format!("KEY FOUND ({})", ks.env_file),
@@ -83,10 +83,10 @@ pub(super) fn cmd_providers(
 ) -> Result<(), String> {
     let cfg = HearthConfig::load(&engine.paths.raw);
     let keys_dir = cfg.effective_keys_dir();
-    let key_statuses = key_store::scan_key_statuses(keys_dir.as_deref());
+    let key_statuses = key_store::key_statuses(&cfg);
 
-    let mut rows = Vec::with_capacity(Provider::ALL.len());
-    for &p in Provider::ALL {
+    let mut rows = Vec::new();
+    for p in cfg.providers() {
         let pcfg = cfg.provider(p);
         let mode = provider_mode(p);
         let (status, key_file, key_found) = provider_status(p, engine, &cfg, &key_statuses);
@@ -134,7 +134,7 @@ pub(super) fn cmd_providers(
     writeln!(
         out,
         "HEARTH PROVIDERS ({}) · keys dir: {keys_dir_label}",
-        Provider::ALL.len()
+        rows.len()
     )
     .map_err(|e| e.to_string())?;
     writeln!(

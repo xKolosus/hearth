@@ -316,6 +316,16 @@ pub fn draw_vercel_logo(c: &mut dyn Canvas, r: Rect) {
     c.fill_path(&path, Color::hex(0xF4F5F7));
 }
 
+/// An added platform has no logo Hearth knows: its first letter, on a tile.
+fn draw_initial(c: &mut dyn Canvas, r: Rect, name: &str) {
+    let tile = centered_square(r, 0.04);
+    c.fill_round_rect(tile, tile.w * 0.26, Color::hex(0x2C3347));
+    let first: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    // Shaping scales by the zoom, which the tile has already.
+    let run = hyperpane::text::shape(crate::theme::fonts().sans_semi, tile.h * 0.68 / crate::theme::zoom(), &first);
+    c.draw_text(&run, tile.x + (tile.w - run.width) / 2.0, tile.y + tile.h * 0.74, Color::hex(0xB9C6EA));
+}
+
 /// Official Google AI Studio mark (`aistudio.svg`, `viewBox="0 0 24 24"`):
 /// blue rounded code frame plus the Gemini 4-point concave spark in the top-right corner.
 pub fn draw_google_api_logo(c: &mut dyn Canvas, r: Rect) {
@@ -407,6 +417,7 @@ pub fn draw_provider_logo(c: &mut dyn Canvas, r: Rect, provider: Provider) {
         Provider::Groq => draw_groq_logo(c, r),
         Provider::GoogleApi => draw_google_api_logo(c, r),
         Provider::Vercel => draw_vercel_logo(c, r),
+        Provider::Added(p) => draw_initial(c, r, p.name()),
     }
 }
 

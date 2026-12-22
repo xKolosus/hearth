@@ -155,6 +155,7 @@ impl RelayUiState {
                 Provider::Groq => "Groq",
                 Provider::GoogleApi => "AI Studio",
                 Provider::Vercel => "Vercel",
+                Provider::Added(p) => p.name(),
             };
             ui.set_text(ids.btn_handoff, &format!("Hand off → {handoff_name}"));
             // A neutral button: the provider's hue stays in marks.

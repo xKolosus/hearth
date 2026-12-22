@@ -312,6 +312,7 @@ impl HearthApp {
             self.watch_prs(ui);
         }
         let listed = self.model_lists.poll();
+        self.tell_platform_check(ui);
         if listed.contains(&Provider::Google) {
             let mut snap = self.state.snapshot.clone();
             if self.model_lists.name_sessions(&mut snap.all_sessions) {
@@ -590,6 +591,10 @@ impl HearthApp {
                         }
                     }
                     self.state.refresh_banner(ui, &self.ids);
+                } else if id == self.ids.platforms.add {
+                    self.add_platform(ui);
+                } else if let Some(&(_, provider)) = self.ids.platforms.remove.iter().find(|(b, _)| *b == id) {
+                    self.remove_platform(ui, provider);
                 } else if id == self.ids.btn_set_open_state_dir {
                     if let Err(e) = open_folder_in_explorer(&self.paths.hearth_state_dir) {
                         self.state.toast = Some(e);

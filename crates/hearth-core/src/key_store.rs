@@ -96,6 +96,7 @@ pub fn default_env_filename(provider: Provider) -> Option<&'static str> {
         Provider::Groq => Some("groq.env"),
         Provider::GoogleApi => Some("google.env"),
         Provider::Vercel => Some("vercel.env"),
+        Provider::Added(p) => Some(p.env_file()),
         Provider::Google | Provider::Anthropic => None,
     }
 }
@@ -108,6 +109,7 @@ pub fn expected_env_vars(provider: Provider) -> &'static [&'static str] {
         Provider::Mistral => &["MISTRAL_API_KEY", "API_KEY"],
         Provider::Groq => &["GROQ_API_KEY", "API_KEY"],
         Provider::Vercel => &["AI_GATEWAY_API_KEY", "API_KEY"],
+        Provider::Added(p) => p.env_vars(),
         Provider::GoogleApi => &[
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
@@ -120,32 +122,38 @@ pub fn expected_env_vars(provider: Provider) -> &'static [&'static str] {
 
 /// Checks ONLY file existence (`is_file()`) and non-empty env var presence. Never reads key files.
 pub fn scan_key_statuses(keys_dir: Option<&Path>) -> Vec<KeyFileStatus> {
-    API_KEY_PROVIDERS
-        .iter()
-        .copied()
-        .map(|provider| {
-            let env_file = default_env_filename(provider).unwrap_or("").to_string();
-            let path = keys_dir
-                .map(|dir| dir.join(&env_file))
-                .unwrap_or_else(|| PathBuf::from(&env_file));
-            let env_vars = expected_env_vars(provider);
-            let env_found = env_vars.iter().any(|var| {
-                std::env::var(var)
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .is_some()
-            });
-            let file_found = keys_dir.is_some() && path.is_file();
-            let env_var_hint = env_vars.first().copied().unwrap_or("").to_string();
-            KeyFileStatus {
-                provider,
-                env_file,
-                path,
-                found: env_found || file_found,
-                env_var_hint,
-            }
-        })
-        .collect()
+    API_KEY_PROVIDERS.iter().map(|p| key_status(*p, keys_dir)).collect()
+}
+
+/// [`scan_key_statuses`] for every provider `cfg` has, the added platforms too.
+pub fn key_statuses(cfg: &crate::HearthConfig) -> Vec<KeyFileStatus> {
+    let dir = cfg.effective_keys_dir();
+    let added = cfg.platforms.iter().filter_map(|p| p.provider());
+    API_KEY_PROVIDERS.iter().copied().chain(added).map(|p| key_status(p, dir.as_deref())).collect()
+}
+
+/// Whether `provider`'s key is there. Never reads the file.
+pub fn key_status(provider: Provider, keys_dir: Option<&Path>) -> KeyFileStatus {
+    let env_file = default_env_filename(provider).unwrap_or("").to_string();
+    let path = keys_dir
+        .map(|dir| dir.join(&env_file))
+        .unwrap_or_else(|| PathBuf::from(&env_file));
+    let env_vars = expected_env_vars(provider);
+    let env_found = env_vars.iter().any(|var| {
+        std::env::var(var)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .is_some()
+    });
+    let file_found = keys_dir.is_some() && path.is_file();
+    let env_var_hint = env_vars.first().copied().unwrap_or("").to_string();
+    KeyFileStatus {
+        provider,
+        env_file,
+        path,
+        found: env_found || file_found,
+        env_var_hint,
+    }
 }
 
 /// Parses an `.env` file body into a [`SecretKey`].
@@ -299,7 +307,7 @@ pub fn collect_child_env_keys(keys_dir: Option<&Path>) -> Vec<(String, SecretKey
                 out.push(("GEMINI_API_KEY".to_string(), key));
                 out.push(("GOOGLE_GENERATIVE_AI_API_KEY".to_string(), dup));
             }
-            Provider::Google | Provider::Anthropic => {}
+            Provider::Google | Provider::Anthropic | Provider::Added(_) => {}
         }
     }
     out

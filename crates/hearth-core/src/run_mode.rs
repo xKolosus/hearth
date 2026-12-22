@@ -32,7 +32,8 @@ impl RunMode {
                 | Provider::Mistral
                 | Provider::Groq
                 | Provider::GoogleApi
-                | Provider::Vercel,
+                | Provider::Vercel
+                | Provider::Added(_),
             ) => &[],
         }
     }

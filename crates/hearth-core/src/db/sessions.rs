@@ -525,7 +525,8 @@ impl HearthDb {
                 | Provider::Mistral
                 | Provider::Groq
                 | Provider::GoogleApi
-                | Provider::Vercel => {
+                | Provider::Vercel
+                | Provider::Added(_) => {
                     if s.status.is_active() {
                         entry.active_other += 1;
                     }
