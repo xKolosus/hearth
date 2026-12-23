@@ -98,9 +98,10 @@ pub struct Scheduler {
     pub(super) projects: HashMap<SlotId, SlotProject>,
     /// During a focus: the other project's job that goes before it, when one is owed (found again on each tick).
     pub(super) let_through: Option<SlotId>,
-    /// The replay's comparison: a focus as it would be without [`Scheduler::shuts_out`]'s limit on size.
+    /// The replay's comparison: other limits than [`Scheduler::shuts_out`]'s own. A job of another project may start
+    /// when its cap or usual length is at most this many minutes; at `u32::MAX`, any may.
     #[cfg(test)]
-    pub(super) any_size: bool,
+    pub(super) trial_minutes: Option<u32>,
 }
 
 /// What is left of the machine while jobs are started in one tick.
@@ -147,7 +148,7 @@ impl Scheduler {
             projects: HashMap::new(),
             let_through: None,
             #[cfg(test)]
-            any_size: false,
+            trial_minutes: None,
         }
     }
 

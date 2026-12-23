@@ -114,8 +114,9 @@ impl Scheduler {
             return true;
         }
         #[cfg(test)]
-        if self.any_size {
-            return false;
+        if let Some(most) = self.trial_minutes {
+            let usual = slot.expected_secs.map(|secs| secs.div_ceil(60));
+            return most != u32::MAX && self.cap(id).max_minutes.or(usual).is_none_or(|minutes| minutes > most);
         }
         if self.is_check(slot) {
             return false;
