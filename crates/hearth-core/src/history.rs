@@ -249,7 +249,7 @@ pub fn read_history_after(
     })
 }
 
-fn parse_history_line(
+pub(crate) fn parse_history_line(
     provider: Provider,
     raw_line: &str,
     byte_start: u64,

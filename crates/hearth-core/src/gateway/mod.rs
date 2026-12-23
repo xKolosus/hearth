@@ -4,6 +4,7 @@
 //! - `http`: the wire. `limits`: how much of it one caller may take. `wrong_codes`: tries at pairing that fail.
 //! - `answers`: what is asked and answered. `live`: where the answers come from.
 //! - `conversation`, `changes`, `usage`: one session's text, what changed since, what each plan has left.
+//! - `transcript`: reads a bounded part of a conversation's file.
 //! - `secrets`: hides keys in every text before it leaves.
 //! - `store`: codes, tokens and levels. `log`: what each phone asked. `machines`: the client side (`hearth machines`).
 
@@ -26,6 +27,7 @@ mod tests_attack;
 mod tests_measured;
 #[cfg(test)]
 mod tests_watch;
+mod transcript;
 mod usage;
 mod wrong_codes;
 

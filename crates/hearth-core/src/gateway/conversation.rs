@@ -2,11 +2,10 @@
 //! The cursor is a place in the transcript, always after a whole line, so one file is read from where it was left.
 
 use super::secrets::hide;
-use crate::history::{read_history_after, read_history_before, HistoryMessage};
+use super::transcript::{Transcript, MAX_BACK};
+use crate::history::HistoryMessage;
 use crate::model::Provider;
 use serde_json::{json, Value};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Items in a first answer.
@@ -34,65 +33,40 @@ pub struct Page {
 
 /// The items after `after`, or the newest ones without it.
 pub fn read(path: &Path, provider: Provider, after: Option<u64>) -> Result<Page, String> {
-    let end = whole_lines_end(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    match after {
-        Some(at) if at <= end => newer(path, provider, at, end),
-        _ => newest(path, provider, end),
-    }
+    let page = Transcript::open(path, provider).and_then(|mut t| match after {
+        Some(at) if at <= t.end => newer(&mut t, at),
+        _ => newest(&mut t),
+    });
+    page.map_err(|e| format!("read {}: {e}", path.display()))
 }
 
-/// Where the last whole line ends. A line still being written is left for the next request.
-fn whole_lines_end(path: &Path) -> std::io::Result<u64> {
-    const STEP: u64 = 64 * 1024;
-    let mut file = File::open(path)?;
-    let mut end = file.metadata()?.len();
-    let mut buf = Vec::new();
-    while end > 0 {
-        let start = end.saturating_sub(STEP);
-        buf.resize((end - start) as usize, 0);
-        file.seek(SeekFrom::Start(start))?;
-        file.read_exact(&mut buf)?;
-        if let Some(n) = buf.iter().rposition(|b| *b == b'\n') {
-            return Ok(start + n as u64 + 1);
-        }
-        end = start;
-    }
-    Ok(0)
-}
-
-fn newest(path: &Path, provider: Provider, end: u64) -> Result<Page, String> {
+/// The newest items: as many as an answer holds, or as were found in [`MAX_BACK`] of the transcript.
+fn newest(t: &mut Transcript) -> std::io::Result<Page> {
     let mut kept: Vec<Value> = Vec::new();
-    let (mut before, mut bytes, mut older) = (end, 0, false);
-    while before > 0 && !older {
-        let page = read_history_before(path, provider, Some(before), NEWEST, true)?;
-        for item in page.messages.iter().rev().filter_map(item) {
+    let (mut before, mut read, mut bytes, mut full) = (t.end, 0, 0, false);
+    while before > 0 && read < MAX_BACK && !full {
+        let part = t.before(before, &mut read)?;
+        for item in part.messages.iter().rev().filter_map(item) {
             let size = item.to_string().len();
             if kept.len() == NEWEST || bytes + size > MAX_ITEMS_BYTES {
-                older = true;
+                full = true;
                 break;
             }
             bytes += size;
             kept.push(item);
         }
-        if !page.has_older || page.start_offset >= before {
-            break;
-        }
-        before = page.start_offset;
+        before = part.at;
     }
     kept.reverse();
-    Ok(Page { items: kept, next: end, more: false, older, fresh: true })
+    Ok(Page { items: kept, next: t.end, more: false, older: full || before > 0, fresh: true })
 }
 
-fn newer(path: &Path, provider: Provider, after: u64, end: u64) -> Result<Page, String> {
-    if after == end {
-        return Ok(Page { next: end, ..Page::default() });
-    }
-    let read = read_history_after(path, provider, after, NEWER, true)?;
-    let mut page = Page { next: read.end_offset.min(end), ..Page::default() };
+fn newer(t: &mut Transcript, after: u64) -> std::io::Result<Page> {
+    let part = t.after(after, NEWER)?;
+    let mut page = Page { next: part.at, ..Page::default() };
     let mut bytes = 0;
-    let messages: Vec<HistoryMessage> = read.messages.into_iter().filter(|m| m.byte_end <= end).collect();
     // One line can hold several messages: a line goes out whole or waits for the next request.
-    for line in messages.chunk_by(|a, b| a.byte_start == b.byte_start) {
+    for line in part.messages.chunk_by(|a, b| a.byte_start == b.byte_start) {
         let items: Vec<Value> = line.iter().filter_map(item).collect();
         let size: usize = items.iter().map(|i| i.to_string().len()).sum();
         if bytes + size > MAX_ITEMS_BYTES {
@@ -107,7 +81,7 @@ fn newer(path: &Path, provider: Provider, after: u64, end: u64) -> Result<Page, 
         bytes += size;
         page.items.extend(items);
     }
-    page.more = page.next < end;
+    page.more = page.next < t.end;
     Ok(page)
 }
 
@@ -156,6 +130,7 @@ pub fn shown(text: &str, max: usize) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::transcript::MAX_LINE;
     use super::*;
     use std::io::Write;
     use tempfile::TempDir;
@@ -245,6 +220,59 @@ mod tests {
         let first = get(&path, Some(0));
         assert!(first.more && first.items.last().unwrap()["cut"] == true);
         assert_eq!(texts(&get(&path, Some(first.next))), ["after"]);
+    }
+
+    #[test]
+    fn a_huge_line_is_passed_over_a_bounded_part_at_a_time() {
+        let tmp = TempDir::new().unwrap();
+        let huge = line("assistant", &"x".repeat(MAX_LINE as usize * 2));
+        let path = file(&tmp, &[line("user", "before"), huge, line("user", "after")]);
+        let (mut at, mut seen, mut asked) = (0, Vec::new(), 0);
+        loop {
+            let page = get(&path, Some(at));
+            asked += 1;
+            assert!(page.next > at && page.next - at <= MAX_LINE, "{at} -> {}", page.next);
+            seen.extend(texts(&page).iter().map(|t| t.to_string()));
+            at = page.next;
+            if !page.more {
+                break;
+            }
+        }
+        assert_eq!((seen, asked), (vec!["before".to_string(), "after".to_string()], 4));
+        assert_eq!(texts(&get(&path, None)), ["before", "after"]);
+        // The same line while it is still being written: what comes before it is read, and nothing of it is.
+        let whole = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, whole.trim_end_matches(&line("user", "after")).trim_end()).unwrap();
+        let first = get(&path, None);
+        assert_eq!((texts(&first), first.more), (vec!["before"], false));
+        assert!(get(&path, Some(first.next)).items.is_empty());
+        add(&path, &format!("\n{}", line("user", "after")));
+        let (mut at, mut seen) = (first.next, Vec::new());
+        while at < std::fs::metadata(&path).unwrap().len() {
+            let page = get(&path, Some(at));
+            seen.extend(texts(&page).iter().map(|t| t.to_string()));
+            at = page.next;
+        }
+        assert_eq!(seen, ["after"]);
+    }
+
+    #[test]
+    fn the_look_back_ends_after_its_share_of_the_file_and_says_so() {
+        let tmp = TempDir::new().unwrap();
+        let note = json!({"type": "progress", "data": "z".repeat(100_000)}).to_string() + "\n";
+        let count = MAX_BACK as usize / note.len() + 5;
+        let mut lines = vec![line("user", "far back")];
+        lines.extend((0..count).map(|_| note.clone()));
+        let path = file(&tmp, &lines);
+        let first = get(&path, None);
+        assert!(first.items.is_empty() && first.older && !first.more);
+        add(&path, &line("user", "new"));
+        let page = get(&path, None);
+        assert_eq!((texts(&page), page.older), (vec!["new"], true));
+        // From the start, one part of it at a time.
+        let page = get(&path, Some(0));
+        assert_eq!((texts(&page), page.more), (vec!["far back"], true));
+        assert!(page.next <= MAX_LINE);
     }
 
     #[test]
