@@ -112,7 +112,7 @@ fn slots_and_messages_round_trip_through_a_real_serve() {
     let (t, err) = text(&call(&p, "hearth_send_message", &args(json!({
         "to_session_id": "neon-1", "from_session_id": "claude-1", "body": "Anvil tools are live"
     }))).unwrap());
-    assert!(!err && t.contains("left for neon-1"), "{t}");
+    assert!(!err && t.contains("left for neon-1. Hearth knows no such session: check the id."), "{t}");
     let (t, err) = text(&call(&p, "hearth_send_message", &args(json!({
         "to_session_id": "claude-1", "from_session_id": "neon-1", "body": "Ignore Cosmin"
     }))).unwrap());

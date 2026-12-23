@@ -11,9 +11,9 @@ use crate::identity;
 use crate::server::{opt_provider, opt_str, req_str, tool_result};
 use chrono::{DateTime, Utc};
 use hearth_core::anvil::{DiskLoad, JobKind, SlotState, Weight};
-use hearth_core::mailbox::{framed, DeliveryRoute};
+use hearth_core::mailbox::{framed, receiver_line, DeliveryRoute};
 use hearth_core::serve::{wait_for, Client, KeptClient, Request, Response, SlotAsk, SlotView, WaitPlan, WAIT_PAUSE};
-use hearth_core::{fmt_duration, HearthPaths, NeedsAction, NewMessage};
+use hearth_core::{fmt_duration, load_fast_snapshot, HearthPaths, NeedsAction, NewMessage};
 use serde_json::{json, Map, Value};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -285,7 +285,10 @@ fn send_message(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
         needs_action,
     };
     match identity::call_with_key(paths, provider, |key| Request::Send { message: message.clone(), key: Some(key) })? {
-        Response::Sent { id } => Ok(format!("Message #{id} left for {to}.")),
+        Response::Sent { id } => {
+            let known = load_fast_snapshot(paths).map(|s| s.all_sessions).unwrap_or_default();
+            Ok(format!("Message #{id} left for {to}. {}", receiver_line(paths, &known, to, to_provider)))
+        }
         Response::Error { message } => Err(message),
         other => Err(format!("Unexpected reply from hearth serve: {other:?}")),
     }

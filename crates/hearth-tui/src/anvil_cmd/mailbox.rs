@@ -5,7 +5,7 @@ use super::format::{format_message, format_outbox};
 use crate::cli::CliProvider;
 use chrono::Utc;
 use clap::ValueEnum;
-use hearth_core::mailbox::{address_book, is_session_id, resolve, unknown_name, DeliveryRoute};
+use hearth_core::mailbox::{address_book, is_session_id, receiver_line, resolve, unknown_name, DeliveryRoute};
 use hearth_core::serve::{wait_for, KeptClient, Request, Response, WaitEnd, WaitPlan, WAIT_PAUSE};
 use hearth_core::{load_fast_snapshot, DelegationSource, HearthDb, HearthPaths, NeedsAction, NewMessage, Provider};
 use std::io::Write;
@@ -138,10 +138,13 @@ pub fn cmd_msg(paths: &HearthPaths, a: MsgArgs<'_>, out: &mut impl Write) -> Res
         body: a.body.to_string(),
         needs_action: a.needs.map_or(NeedsAction::None, NeedsAction::from),
     };
-    let named = if to_id == a.to.trim() { to_id } else { format!("{} ({to_id})", a.to.trim()) };
+    let named = if to_id == a.to.trim() { to_id.clone() } else { format!("{} ({to_id})", a.to.trim()) };
+    let to_provider = message.to_provider;
     match call(paths, Request::Send { message, key: None })? {
         Response::Sent { id } => {
-            writeln!(out, "Message #{id} left for {named}.").map_err(|e| e.to_string())
+            let known = snapshot.as_ref().map_or(&[][..], |s| &s.all_sessions);
+            let doing = receiver_line(paths, known, &to_id, to_provider);
+            writeln!(out, "Message #{id} left for {named}. {doing}").map_err(|e| e.to_string())
         }
         Response::Error { message } => Err(message),
         other => Err(format!("unexpected reply: {other:?}")),
