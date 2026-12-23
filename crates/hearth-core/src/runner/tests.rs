@@ -412,6 +412,8 @@ fn a_claude_turn_that_asks_takes_its_prompt_on_its_input() {
     assert!(!a.iter().any(|x| x == "hello" || x.is_empty()), "{a:?}");
     assert!(has_pair(&a, "--input-format", "stream-json") && has_pair(&a, "--permission-prompt-tool", "stdio"), "{a:?}");
     assert!(has_pair(&a, "--resume", "sid-1") && has_pair(&a, "--model", "opus"), "{a:?}");
+    // Only a turn read in the window is told it is.
+    assert!(a.contains(&"--append-system-prompt".to_string()) && !cli_args(&req).contains(&"--append-system-prompt".to_string()));
     req.prompt = "x".repeat(STDIN_PROMPT_THRESHOLD + 1);
     assert_eq!(asking_cli_args(&req), a, "a long prompt changes nothing");
     assert!(!RunControl::new().can_answer() && RunControl::answering().clone().can_answer());

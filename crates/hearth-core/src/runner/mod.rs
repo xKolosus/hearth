@@ -115,13 +115,20 @@ fn pasted_args(req: &RunRequest) -> Vec<String> {
     }
 }
 
+/// What Claude is told about where its answers are read: left alone it takes the place for a terminal, and says it can
+/// show no picture. Never changed from one message to the next, or the whole conversation is read again at full price.
+const SHOWN_IN: &str = "This conversation is shown in Hearth, a desktop app, not in a terminal. Hearth renders Markdown, links and \
+code blocks. It shows a PNG, JPEG or WebP picture that is a file on this PC when the answer holds a Markdown image with the \
+file's full address, such as ![A chart](file:///C:/folder/chart.png). It loads no pictures from the web: to show one, save it \
+to a temporary folder first, then give the address of that file.";
+
 /// [`cli_args`] for a Claude turn that asks its person: the prompt goes in on its input, and so do the answers.
 pub(crate) fn asking_cli_args(req: &RunRequest) -> Vec<String> {
     let mut args = cli_args(&RunRequest { prompt: String::new(), ..req.clone() });
     // The empty prompt after `-p`.
     args.remove(1);
     args.extend(pasted_args(req));
-    args.extend(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"].map(String::from));
+    args.extend(["--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--append-system-prompt", SHOWN_IN].map(String::from));
     args
 }
 

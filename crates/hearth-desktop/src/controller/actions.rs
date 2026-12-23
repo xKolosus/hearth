@@ -43,9 +43,10 @@ impl HearthApp {
         // Someone sits at this window, so a Claude turn asks here instead of being refused.
         let control = RunControl::answering();
         let (tx, rx) = mpsc::channel();
+        let named = |id: &String| crate::run_menus::listed_name(req.provider, self.model_lists.models(req.provider), id);
         let mut run = ActiveRun::with_model(
             req.provider,
-            req.model.clone(),
+            req.model.as_ref().map(named),
             req.repo.clone(),
             req.session_id.clone(),
             control.clone(),

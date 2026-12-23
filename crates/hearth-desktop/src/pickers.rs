@@ -105,6 +105,8 @@ pub enum PickerOutcome {
 /// Whose items a list may show, and whose it shows first.
 pub struct Owners {
     pub providers: Vec<Provider>,
+    /// What each has left (0 to 1), where it says so.
+    pub left: Vec<Option<f64>>,
     pub current: usize,
 }
 
@@ -444,7 +446,7 @@ impl Pickers {
                 let both = ui.row(overlay, Style::new().w(Len::Fill(1.0)).h(Len::Px(SEARCH_H + POP_PAD + list_h)).gap(POP_PAD));
                 let rail = ui.column(both, Style::new().w(Len::Px(OWNERS_W - POP_PAD)).h(Len::Fill(1.0)).gap(2.0));
                 let rows = ui.list(rail, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).gap(2.0));
-                owners = o.providers.iter().enumerate().map(|(i, prov)| add_owner(ui, rows, *prov, i == shown, &p)).collect();
+                owners = o.providers.iter().enumerate().map(|(i, prov)| add_owner(ui, rows, *prov, o.left.get(i).copied().flatten(), i == shown, &p)).collect();
                 let last = ui.button(
                     rail,
                     Button { label: Label::new("Set up more\u{2026}", f.sans, TEXT_UI, p.muted), icon: None, hover_fill: p.surface_hover, press_fill: p.selection, hover_ink: None, focusable: true },
@@ -874,8 +876,8 @@ fn bind_line(lines: Rc<RefCell<Vec<Line>>>, lit: Rc<Cell<Option<usize>>>, fill: 
     })
 }
 
-/// One owner: its logo and its name.
-fn add_owner(ui: &mut Ui, rows: Id, provider: Provider, shown: bool, p: &Palette) -> Id {
+/// One owner: its logo, its name and what it has left.
+fn add_owner(ui: &mut Ui, rows: Id, provider: Provider, left: Option<f64>, shown: bool, p: &Palette) -> Id {
     let f = fonts();
     let mut style = Style::new().w(Len::Fill(1.0)).h(Len::Px(OWNER_ROW_H)).radius(RADII.badge).main(Align::Center);
     if shown {
@@ -894,6 +896,11 @@ fn add_owner(ui: &mut Ui, rows: Id, provider: Provider, shown: bool, p: &Palette
     );
     ui.custom(inner, Rc::new(move |c: &mut dyn Canvas, r: Rect| crate::logos::draw_provider_logo(c, r, provider)), Style::new().size(15.0, 15.0));
     ui.text(inner, Label::new(name, f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    if let Some(left) = left {
+        let percent = format!("{}%", (left * 100.0).round());
+        ui.text(inner, Label::new(&percent, f.tab, TEXT_SECONDARY, crate::theme::quota_tone_color(left, false, p)), Style::new());
+        ui.set_name(row, &format!("{name}, {percent} left"));
+    }
     row
 }
 

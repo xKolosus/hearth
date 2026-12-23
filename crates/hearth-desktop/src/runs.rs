@@ -116,7 +116,12 @@ impl ActiveRun {
                 }
             }
             RunEvent::Tool(name) => self.last_tool = Some(name.clone()),
-            RunEvent::Delta(chunk) => self.push_text(chunk),
+            RunEvent::Delta(chunk) => {
+                // Words again: the tool before them is done.
+                self.status = SessionStatus::Answering;
+                self.last_tool = None;
+                self.push_text(chunk);
+            }
             RunEvent::Asked(ask) => self.asks.push((**ask).clone()),
             RunEvent::AskWithdrawn(id) => self.asks.retain(|a| a.id != *id),
             RunEvent::Finished { .. } | RunEvent::Failed(_) => {}
@@ -166,21 +171,22 @@ impl ActiveRun {
         format!(
             "Running {actor} ({}) · {}{tool_part}",
             self.repo,
-            format_duration(self.started_at.elapsed().as_secs_f64())
+            // Whole seconds, as the strip counts: tenths only flicker.
+            format_duration(self.started_at.elapsed().as_secs() as f64).replace(".0s", "s")
         )
     }
 
-    /// The Focus view's live strip line for this run.
+    /// What the Focus view's live strip says of this run while its transcript says nothing yet; the time stands beside it.
     pub fn strip_text(&self) -> String {
         let who = format!("{} ({})", self.display_actor(), self.repo);
         if self.is_stopping() {
             return format!("{who} is stopping…");
         }
-        let action = match (&self.status, &self.last_tool) {
-            (SessionStatus::ToolUse(t), _) | (_, Some(t)) if !t.is_empty() => format!("running {t}"),
-            _ => "working".to_string(),
-        };
-        format!("{who} · {action} · {}", format_duration(self.started_at.elapsed().as_secs_f64()))
+        match (&self.status, &self.last_tool) {
+            (SessionStatus::ToolUse(t), _) | (_, Some(t)) if !t.is_empty() => format!("Running {t}"),
+            _ if self.stream_text.trim().is_empty() => "Thinking".to_string(),
+            _ => "Writing".to_string(),
+        }
     }
 
     /// The sidebar's badge for a session with this run.
@@ -427,6 +433,17 @@ mod tests {
     fn start(runs: &mut Runs, session: Option<&str>) -> (RunKey, Sender<RunEvent>) {
         let (tx, rx) = mpsc::channel();
         (runs.start(run_in(session), rx), tx)
+    }
+
+    #[test]
+    fn the_strip_says_what_the_run_does_now() {
+        let mut run = run_in(None);
+        assert_eq!(run.strip_text(), "Thinking");
+        run.apply(&RunEvent::Tool("Bash".into()));
+        run.apply(&RunEvent::Status(SessionStatus::ToolUse("Bash".into())));
+        assert_eq!(run.strip_text(), "Running Bash");
+        run.apply(&RunEvent::Delta("Three".into()));
+        assert_eq!(run.strip_text(), "Writing", "the tool is done once words come");
     }
 
     fn ledger_run(session_id: &str) -> LedgerRun {

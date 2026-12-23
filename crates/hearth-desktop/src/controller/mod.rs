@@ -526,7 +526,10 @@ impl HearthApp {
         self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &listed);
         if is_new {
             let offered = self.state.offered_providers();
-            self.run_picker.offer(&mut self.state.pickers, offered);
+            let quota = &self.state.snapshot.quota;
+            // An estimate is no reason to choose another provider.
+            let left = |p| Some(hearth_core::summarize_provider_quota(quota, p)).filter(|s| !s.is_estimate).and_then(|s| s.remaining_fraction);
+            self.run_picker.offer(&mut self.state.pickers, offered, left);
         }
         true
     }
@@ -879,6 +882,10 @@ impl HearthApp {
                 });
             } else if let Some(Err(e)) = claude {
                 self.state.toast = Some(format!("Claude's quota could not be read: {e}"));
+            }
+            // The model list names what each provider has left; an open one is left alone.
+            if self.state.pickers.shown_owner().is_none() {
+                self.run_picker.forget();
             }
             self.state.refresh_kpis(ui, &self.ids);
             self.state.refresh_charts_view(ui, &self.ids);

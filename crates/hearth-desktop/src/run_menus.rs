@@ -112,6 +112,17 @@ pub fn model_display_name(id: &str) -> String {
     }
 }
 
+/// What the chosen model `id` is called before its run has said so: "sonnet" is "Claude Sonnet 5.6" by its provider's list.
+pub fn listed_name(provider: Provider, models: &[ModelOption], id: &str) -> String {
+    let listed = models.iter().find(|m| m.id == id);
+    match listed.map(|m| (m.resolved.as_deref(), m.label.as_str())) {
+        Some((Some(full), _)) => model_display_name(full),
+        Some((None, label)) if provider == Provider::Anthropic => claude_name(label),
+        _ if provider == Provider::Anthropic => claude_name(id),
+        _ => model_display_name(id),
+    }
+}
+
 /// Which section a model's display name belongs in.
 fn section_of(label: &str) -> &'static str {
     let l = label.to_ascii_lowercase();
@@ -463,5 +474,15 @@ mod tests {
         assert_eq!(agy.labels()[0], "None");
         assert_eq!(agy.selected(), 0);
         assert!(!has_effort(Provider::OpenCode, None));
+    }
+
+    #[test]
+    fn a_run_has_its_models_whole_name_from_the_start() {
+        let mut sonnet = ModelOption::new("sonnet", "Sonnet 9");
+        assert_eq!(listed_name(Provider::Anthropic, &[sonnet.clone()], "sonnet"), "Claude Sonnet 9");
+        sonnet.resolved = Some("claude-sonnet-9-1".into());
+        assert_eq!(listed_name(Provider::Anthropic, &[sonnet], "sonnet"), "Claude Sonnet 9.1");
+        assert_eq!(listed_name(Provider::Anthropic, &[], "sonnet"), "Claude Sonnet");
+        assert_eq!(listed_name(Provider::Google, &[], "gemini-9-neon-high"), "Gemini 9 Neon (High)");
     }
 }

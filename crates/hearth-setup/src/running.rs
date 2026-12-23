@@ -165,7 +165,9 @@ pub struct Stopped {
 /// agents' `hearth-mcp` go on: their files are moved aside, not taken away. The queue is kept in Hearth's data.
 pub fn stop(folder: &Path, paths: &HearthPaths, how: How) -> Result<Stopped, String> {
     close_window(folder, how)?;
-    Ok(Stopped { serve: stop_serve(folder, paths)?, tray: stop_tray(folder)? })
+    // The tray before the service: it starts one again the moment it finds none.
+    let tray = stop_tray(folder)?;
+    Ok(Stopped { serve: stop_serve(folder, paths)?, tray })
 }
 
 /// Ends everything that still runs from `folder`: before its files are deleted.
@@ -191,7 +193,8 @@ fn close_window(folder: &Path, how: How) -> Result<(), String> {
     }
 }
 
-fn stop_serve(folder: &Path, paths: &HearthPaths) -> Result<bool, String> {
+/// Ends the background service of `folder`; whether one ran.
+pub fn stop_serve(folder: &Path, paths: &HearthPaths) -> Result<bool, String> {
     let Some(pid) = Endpoint::read(paths).map(|e| e.pid).filter(|&pid| runs_from(pid, folder)) else { return Ok(false) };
     if let Ok(mut serve) = Client::connect(paths) {
         // It answers, then ends; that the answer got lost on the way changes nothing.

@@ -931,6 +931,13 @@ fn a_harness_notice_in_a_user_turn_renders_as_one_line_not_a_bubble_of_xml() {
     assert!(ids.message_copy_buttons.iter().any(|(_, t)| t == NOTE), "Copy keeps the whole notice");
     let prompt = (0..ui.nodes.len()).any(|id| matches!(&ui.nodes[id].kind, Kind::Paragraph(p) if p.text() == PROMPT));
     assert!(prompt, "the person's own prompt is still a prompt");
+    let mut said = Vec::new();
+    let mut inside = vec![ids.insp_messages_list];
+    while let Some(id) = inside.pop() {
+        said.push(ui.nodes[id].text().to_string());
+        inside.extend(&ui.nodes[id].children);
+    }
+    assert!(!said.iter().any(|t| t == "just now" || t.ends_with(" ago")), "no message says its age: {said:?}");
 }
 
 #[test]

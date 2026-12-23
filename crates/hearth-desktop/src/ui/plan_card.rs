@@ -116,9 +116,10 @@ impl RelayUiState {
             None => doing.unwrap_or("Thinking").to_string(),
         };
         ui.set_text(ids.live_run_label, &label);
-        // A run's own text says its time, so the clock stands only beside a step.
+        // A run of Hearth's own counts from the moment its message was sent, whatever it does meanwhile.
         let waits = run.is_some_and(|r| r.is_stopping() || !r.asks.is_empty());
-        let clock = if waits || (run.is_some() && doing.is_none()) { String::new() } else { elapsed(work.and_then(|w| w.since), Utc::now()) };
+        let since = run.map_or_else(|| work.and_then(|w| w.since), |r| Some(r.sent_at));
+        let clock = if waits { String::new() } else { elapsed(since, Utc::now()) };
         ui.set_text(ids.live_run_time, &clock);
         ui.set_visible(ids.btn_stop_run, run.is_some());
         if let Some(run) = run {
@@ -128,7 +129,8 @@ impl RelayUiState {
 
         let streamed = run.and_then(|r| r.stream_text.lines().rev().map(str::trim).find(|l| !l.is_empty()));
         let step = work.and_then(Work::current_step).map(|(n, s)| format!("Step {n} of {} · {}", work.map_or(0, |w| w.plan.len()), s.text));
-        let below = streamed.map(|l| truncate_clean(l, 128)).or(step);
+        // One line of an answer half written: its marks would show as they are typed.
+        let below = streamed.map(|l| truncate_clean(&l.replace("**", "").replace('`', ""), 128)).or(step);
         ui.set_visible(ids.live_run_preview, below.is_some());
         if let Some(below) = below {
             ui.set_text(ids.live_run_preview, &below);

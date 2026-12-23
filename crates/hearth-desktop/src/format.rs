@@ -36,6 +36,9 @@ pub fn parse_rich_message(raw: &str) -> ParsedMessage {
 
     // 1. Collect image paths referenced anywhere in the message (local safe paths only — S1).
     for p in extract_png_paths(raw) {
+        // Out of an address, "%20" is a space: the same file as the link names, not another one.
+        let address = format!("file:///{}", p.display());
+        let p = if address.contains('%') && raw.contains(&address) { parse_file_uri(&address).map_or(p, |(file, _)| file) } else { p };
         if is_safe_local_path(&p) && !out.images.contains(&p) {
             out.images.push(p);
         }
@@ -101,7 +104,8 @@ fn extract_links_and_clean(
             if let Some(close_paren) = after_paren.find(')') {
                 let target = &after_paren[..close_paren];
                 if let Some((path, line_no)) = parse_file_uri(target) {
-                    out.push_str(before);
+                    // The "!" of a Markdown image is no text.
+                    out.push_str(if is_image_path(&path) { before.strip_suffix('!').unwrap_or(before) } else { before });
                     let display_label = if label.trim().is_empty() {
                         path.file_name()
                             .and_then(|n| n.to_str())
@@ -369,6 +373,14 @@ pub fn harness_notice(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_markdown_image_of_a_local_file_is_shown_without_its_marks() {
+        let said = parse_rich_message("Here he is: ![Manny](file:///C:/Users/me/AppData/Local/Temp/manny%20garcia.png)");
+        assert_eq!(said.blocks, [ContentBlock::Paragraph("Here he is: Manny".into())]);
+        assert_eq!(said.images.len(), 1);
+        assert!(said.images[0].ends_with("manny garcia.png"), "{:?}", said.images);
+    }
 
     #[test]
     fn parses_file_uris_headings_code_blocks_and_images_cleanly() {

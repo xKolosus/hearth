@@ -56,6 +56,9 @@ fn command(text: &str, suggestions: Value) -> Ask {
 fn a_command_is_shown_with_its_answers_and_the_card_goes_once_answered() {
     let (mut ui, mut ids, mut state, tx) = start();
     assert!(!ui.nodes[ids.question_panel].visible);
+    // The clock runs from the first second, before anything came back.
+    assert_eq!(ui.nodes[ids.live_run_label].text(), "Thinking");
+    assert!(ui.nodes[ids.live_run_time].text().ends_with('s'), "{:?}", ui.nodes[ids.live_run_time].text());
     let rules = json!([{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "cargo test:*"}], "behavior": "allow"}]);
     ask(&mut ui, &mut ids, &mut state, &tx, command("cargo test", rules));
     let text = card(&ui, &ids);

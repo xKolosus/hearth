@@ -146,9 +146,9 @@ impl RelayUiState {
             crate::pr_badge::show_header(ui, &ids.pr_header, self.pr_badges.for_session(&sel), &p);
 
             let meta_line = format!(
-                "{} · {} turns · {} active",
+                "{} · {} · {} active",
                 truncate_clean(&crate::run_menus::model_display_name(&sel.model), 32),
-                sel.turn_count,
+                crate::project_picker::plural(sel.turn_count as usize, "turn"),
                 format_duration(sel.active_secs),
             );
             ui.set_text(ids.insp_meta, &meta_line);
@@ -363,7 +363,6 @@ impl RelayUiState {
                 ids,
                 &p,
                 &f,
-                now,
                 prov,
                 &model_short,
                 &items,
@@ -511,7 +510,7 @@ impl RelayUiState {
                 add_landing(&mut items, &prompt, sent_at, if self.shown_run().is_none() { &answer } else { "" });
                 let thumbs = Rc::clone(&self.thumbs_shared);
                 let mut needed = Vec::new();
-                self.feed_items = render_feed_items(ui, ids, &p, &f, now, prov, provider_display_short(prov), &items, feed_inner_w, &thumbs, &mut needed, &[]);
+                self.feed_items = render_feed_items(ui, ids, &p, &f, prov, provider_display_short(prov), &items, feed_inner_w, &thumbs, &mut needed, &[]);
                 for path in needed {
                     self.request_thumbnail(&path);
                 }

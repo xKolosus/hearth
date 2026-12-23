@@ -179,15 +179,15 @@ impl RunPicker {
         self.shown = Some(Shown { target, choice, models, efforts, levels: levels.map(<[String]>::to_vec), ids, widgets: Widgets { model, effort, plan }, offered: Vec::new(), looked_at: None, stale: false });
     }
 
-    /// Lists `providers` beside the models: a new session is not bound to one yet.
-    pub fn offer(&mut self, pickers: &mut Pickers, mut providers: Vec<Provider>) {
+    /// Lists `providers` beside the models, with what each has `left`: a new session is not bound to one yet.
+    pub fn offer(&mut self, pickers: &mut Pickers, mut providers: Vec<Provider>, left: impl Fn(Provider) -> Option<f64>) {
         let Some(shown) = self.shown.as_mut() else { return };
         let current = shown.target.provider();
         if !providers.contains(&current) {
             providers.insert(0, current);
         }
         let at = providers.iter().position(|p| *p == current).unwrap_or(0);
-        pickers.set_owners(shown.widgets.model, Owners { providers: providers.clone(), current: at });
+        pickers.set_owners(shown.widgets.model, Owners { left: providers.iter().map(|p| left(*p)).collect(), providers: providers.clone(), current: at });
         shown.offered = providers;
     }
 

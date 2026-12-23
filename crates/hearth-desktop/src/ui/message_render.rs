@@ -119,7 +119,6 @@ pub(super) fn render_feed_items(
     ids: &mut Ids,
     p: &Palette,
     f: &crate::theme::Fonts,
-    now: DateTime<Utc>,
     prov: Provider,
     model_short: &str,
     items: &[FeedItem<'_>],
@@ -146,7 +145,7 @@ pub(super) fn render_feed_items(
                 while i < items.len() && items[i].role == "tool" {
                     i += 1;
                 }
-                let card = render_tool_group_pill(ui, ids.insp_messages_list, p, f, now, &items[start..i]);
+                let card = render_tool_group_pill(ui, ids.insp_messages_list, p, f, &items[start..i]);
                 let last_tool = &items[i - 1];
                 let joined_text = items[start..i]
                     .iter()
@@ -177,7 +176,6 @@ pub(super) fn render_feed_items(
                     ids,
                     p,
                     f,
-                    now,
                     prov,
                     model_short,
                     i,
@@ -199,13 +197,11 @@ fn render_tool_group_pill(
     parent: Id,
     p: &Palette,
     f: &crate::theme::Fonts,
-    now: DateTime<Utc>,
     group: &[FeedItem<'_>],
 ) -> Id {
     let summary = summarize_tool_group(group);
     let details = tool_group_recent_details(group, 4);
     let earlier = if group.len() > 4 && !details.is_empty() { group.len().saturating_sub(details.len()) } else { 0 };
-    let latest_ts = group.iter().rev().find_map(|m| m.timestamp);
     let (pad_y, card_h) = if details.is_empty() {
         (0.0, 28.0)
     } else {
@@ -221,8 +217,6 @@ fn render_tool_group_pill(
     let header = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(header_h)).gap(8.0).cross(Align::Center));
     ui.column(header, Style::new().size(5.0, 5.0).radius(2.5).fill(p.amber.alpha(180)));
     ui.text(header, Label::new(&summary, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-    let age = ui.text(header, Label::new(&format_ago(latest_ts, now), f.tab, TEXT_SECONDARY, p.muted.alpha(185)).align(Align::End), Style::new());
-    clocks::keep_ago(age, latest_ts, now);
     for line in &details {
         ui.text(card, Label::new(line, f.tab, TEXT_SECONDARY, p.body.alpha(190)).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).pad(13.0, 0.0, 0.0, 0.0));
     }
@@ -238,7 +232,6 @@ fn render_single_message(
     ids: &mut Ids,
     p: &Palette,
     f: &crate::theme::Fonts,
-    now: DateTime<Utc>,
     prov: Provider,
     model_short: &str,
     message_idx: usize,
@@ -263,8 +256,6 @@ fn render_single_message(
             let head = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(18.0)).gap(6.0).cross(Align::Center));
             ui.column(head, Style::new().size(5.0, 5.0).radius(2.5).fill(Color::hex(0x9B8AFB)));
             ui.text(head, Label::new("Thinking", f.sans_semi, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
-            let age = ui.text(head, Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted.alpha(180)).align(Align::End), Style::new());
-            clocks::keep_ago(age, item.timestamp, now);
             let text = ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
             ui.set_selectable(text);
             ids.set_context_target(
@@ -280,7 +271,7 @@ fn render_single_message(
             );
         }
         "tool" => {
-            let card = render_tool_group_pill(ui, parent, p, f, now, std::slice::from_ref(item));
+            let card = render_tool_group_pill(ui, parent, p, f, std::slice::from_ref(item));
             ids.set_context_target(
                 card,
                 ContextMenuTarget::FeedMessage {
@@ -317,8 +308,6 @@ fn render_single_message(
                 Style::new().h(Len::Px(20.0)).pad(6.0, 0.0, 6.0, 0.0).radius(RADII.badge),
             );
             ids.message_copy_buttons.push((b_copy, item.text.to_string()));
-            let age = ui.text(card, Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted.alpha(185)).align(Align::End), Style::new());
-            clocks::keep_ago(age, item.timestamp, now);
             ids.set_context_target(
                 card,
                 ContextMenuTarget::FeedMessage {
@@ -373,12 +362,6 @@ fn render_single_message(
                     .radius(RADII.badge),
             );
             ids.message_copy_buttons.push((b_copy, item.text.to_string()));
-            let age = ui.text(
-                mhead,
-                Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
-                Style::new(),
-            );
-            clocks::keep_ago(age, item.timestamp, now);
             // The prompt's words in the replies' ink: the bubble already sets it apart, and brighter ink on the
             // raised fill read as a different (smaller, harder) face beside the replies.
             let (blocks_h, blocks_n) =
@@ -450,12 +433,6 @@ fn render_single_message(
                     .radius(RADII.badge),
             );
             ids.message_copy_buttons.push((b_copy, item.text.to_string()));
-            let age = ui.text(
-                mhead,
-                Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
-                Style::new(),
-            );
-            clocks::keep_ago(age, item.timestamp, now);
             let (blocks_h, blocks_n, extras_h, extras_n) = if prov == Provider::Anthropic
                 && hearth_core::claude::is_login_error(item.text)
             {
