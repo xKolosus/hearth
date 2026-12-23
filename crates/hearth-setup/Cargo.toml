@@ -12,7 +12,7 @@ path = "src/main.rs"
 flate2 = "1"
 hearth-core = { path = "../hearth-core" }
 hearth-icon = { path = "../hearth-icon" }
-hyperpane = { path = "../../../hyperpane" }
+hyperpane = { path = "D:/tools/downloads/hyperpane-online-2497a09" }
 serde.workspace = true
 serde_json.workspace = true
 
