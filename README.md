@@ -102,6 +102,11 @@ hearth run --name "Tests for the search page" -- cargo test
 
 ![The build queue: a big job waits, a small one fits beside another](docs/images/queue.png)
 
+Anvil has a page of its own in Hearth. It shows what your PC lends, what runs, what waits and why, and about when each job
+starts.
+
+![Anvil's page: two jobs run, three wait, three finished today](docs/images/anvil.png)
+
 ### Claims, mail and worktrees
 
 An agent can claim a part of a project before it edits there, leave a message for another agent, and work in its own

@@ -310,6 +310,10 @@ pub(crate) fn render_screenshots(
     let diag = probe_diagnostics(config, paths);
     let (mut ui, mut ids, mut state) = build_with_config(snap, config.clone(), diag, true);
     state.anvil_status = status;
+    if scale > 1.0 {
+        // Pictures for a page: a scroll bar in them looks like one of the page's own.
+        ui.theme.scrollbar = ui.theme.scrollbar.alpha(0);
+    }
     state.refresh_kpis(&mut ui, &ids);
     state.show_aux_pane = true;
     state.team.delegations =

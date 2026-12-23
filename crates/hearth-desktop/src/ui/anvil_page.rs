@@ -202,7 +202,8 @@ fn run_time(started: DateTime<Utc>, expected: Option<u32>, now: DateTime<Utc>) -
     match expected.map(i64::from) {
         None => short(run),
         Some(usual) if run > usual => format!("{}, usually {}", short(run), short(usual)),
-        Some(usual) => format!("{} of about {}", short(run), short(usual)),
+        // To the nearest minute, so a job of 95 seconds is not "1m of about 1m".
+        Some(usual) => format!("{} of about {}", short(run), short(if usual < 60 { usual } else { usual + 30 })),
     }
 }
 
@@ -634,6 +635,7 @@ mod tests {
         assert_eq!(start_time(None, Some("22:00"), now), "22:00");
         assert_eq!(run_time(now, Some(540), later(7)), "7m of about 9m");
         assert_eq!(run_time(now, Some(540), later(12)), "12m, usually 9m");
+        assert_eq!(run_time(now, Some(95), later(1)), "1m of about 2m");
         assert_eq!(run_time(now, None, later(12)), "12m");
     }
 }
