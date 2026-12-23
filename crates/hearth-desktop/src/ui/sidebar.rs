@@ -101,12 +101,15 @@ impl RelayUiState {
     pub(super) fn refresh_repo_sidebar(&self, ui: &mut Ui, ids: &mut Ids) {
         let p = &self.palette;
         // Partition real project repos from noisy ephemeral/scratch folders
-        let (primary, other): (Vec<_>, Vec<_>) = self
+        let (mut primary, mut other): (Vec<_>, Vec<_>) = self
             .snapshot
             .repos
             .iter()
             .filter(|r| !self.is_hidden_project(&r.name))
             .partition(|r| !self.is_other(&r.name));
+        if primary.is_empty() {
+            std::mem::swap(&mut primary, &mut other);
+        }
 
         let repo_count_label = if other.is_empty() {
             format!("{}", primary.len())
@@ -187,6 +190,10 @@ impl RelayUiState {
                     groups.entry(r.name.clone()).or_default();
                 }
             }
+        }
+        // With no project at all, folding the rest away would leave an empty list over someone's only sessions.
+        if primary_order.is_empty() {
+            std::mem::swap(&mut primary_order, &mut other_order);
         }
         // Float repos with live/active sessions cleanly to the top without duplicating any row.
         primary_order.sort_by_key(|name| {

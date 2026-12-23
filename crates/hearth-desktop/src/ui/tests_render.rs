@@ -120,6 +120,19 @@ fn a_narrow_header_keeps_its_title_and_badges_inside() {
 }
 
 #[test]
+fn the_only_sessions_there_are_never_fold_away() {
+    let mut snap = multi_repo_snapshot();
+    snap.repos.retain(|r| r.name == "scratch-tmp");
+    snap.all_sessions.retain(|s| s.repo == "scratch-tmp");
+    assert!(!snap.all_sessions.is_empty() && !snap.repos.is_empty());
+    let shown = snap.all_sessions.len();
+    let (ui, ids, state) = build(snap);
+    assert!(state.is_other("scratch-tmp") && !state.show_other_repos);
+    assert!(!ui.nodes[ids.btn_toggle_other_repos].visible);
+    assert_eq!(ids.thread_rows.len(), shown);
+}
+
+#[test]
 fn only_the_providers_set_up_here_are_offered() {
     let (mut ui, ids, mut state) = build(multi_repo_snapshot());
     state.selected_session_id = None;
