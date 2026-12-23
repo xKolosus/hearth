@@ -1,18 +1,22 @@
 //! How a focus orders the queue. Its project's jobs come first; inside the project, short checks go before long jobs.
 //! The others use the room that is left when they are sure to be done before a waiting job of the project could start;
-//! while none of the project's waits, they start only if they are short or leave half the PC to it, since its next job
-//! may come any moment. Nothing that runs is stopped, and ids never change: when the focus ends, the old order is back
+//! while none of the project's waits, they start only if they are done within [`MOST_MINUTES_OF_OTHERS`], since its next
+//! job may come any moment. Nothing that runs is stopped, and ids never change: when the focus ends, the old order is back
 //! by itself.
 
 use super::focus::{Focus, FocusBook, SlotProject, MAX_FOCUS_HOURS};
 use super::scheduler::{Event, Room, Scheduler};
-use super::budget::Load;
 use super::slot::{Slot, SlotId, SlotState};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{HashMap, HashSet};
 
 /// How many jobs of its own project may start ahead of a long one that waits.
 pub const MOST_PASSES: u8 = 2;
+
+/// How long a job of another project may take to start while none of the project's own waits. On the replayed day
+/// (`focus_replay.rs`) this keeps the project's waits as short as letting only light jobs start, and an afternoon's focus
+/// costs all together 0.3 % more time instead of 9 %.
+pub const MOST_MINUTES_OF_OTHERS: u32 = 20;
 
 impl Scheduler {
     /// The focus that is on, if any. One whose time has come is still here until [`Scheduler::expire_focus`].
@@ -102,9 +106,9 @@ impl Scheduler {
     }
 
     /// Whether slot `id`, of another project, may not start now even with room for it and none of the project's jobs
-    /// waiting: with "only", always; otherwise when it could shut the project out for long. It needs the whole PC, or
-    /// it is not short and either leans on the disk or would leave the project less than half the cores or half the
-    /// memory, counting everything that runs for others. The job let through first is not bound by this.
+    /// waiting: with "only", always; otherwise when it could shut the project out for long. It needs the whole PC, or its
+    /// cap (else its usual length) is over [`MOST_MINUTES_OF_OTHERS`] or not known. The job let through first is not bound
+    /// by this.
     pub(super) fn shuts_out(&self, id: SlotId) -> bool {
         let (Some(focus), Some(slot)) = (self.focus(), self.get(id)) else { return false };
         if self.in_focus(id) || self.let_through == Some(id) {
@@ -113,17 +117,11 @@ impl Scheduler {
         if focus.only || slot.weight.exclusive {
             return true;
         }
+        let most = MOST_MINUTES_OF_OTHERS;
         #[cfg(test)]
-        if let Some(most) = self.trial_minutes {
-            let usual = slot.expected_secs.map(|secs| secs.div_ceil(60));
-            return most != u32::MAX && self.cap(id).max_minutes.or(usual).is_none_or(|minutes| minutes > most);
-        }
-        if self.is_check(slot) {
-            return false;
-        }
-        let mut others = Load::of(self.running().filter(|s| !self.in_focus(s.id)).map(|s| &s.weight));
-        others.add(&slot.weight);
-        slot.weight.is_disk_heavy() || others.cores * 2 > self.budget.cores || others.ram_mb * 2 > self.budget.ram_mb
+        let most = self.trial_minutes.unwrap_or(most);
+        let usual = slot.expected_secs.map(|secs| secs.div_ceil(60));
+        most != u32::MAX && self.cap(id).max_minutes.or(usual).is_none_or(|minutes| minutes > most)
     }
 
     /// "waits: Hearth goes first until 21:45", for a job the focus holds back: one of the project's waits, or this one

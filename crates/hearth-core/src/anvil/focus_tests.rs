@@ -103,7 +103,7 @@ fn others_use_the_room_left_only_when_they_are_sure_to_end_before_the_project_co
     focus_on(&mut s, "hearth", 240, false, 0);
     let waits = job(&mut s, "hearth", 2, None, min(1));
     let open_end = job(&mut s, "lore", 1, None, min(2));
-    let long = job(&mut s, "lore", 1, Some(30), min(2));
+    let long = job(&mut s, "lore", 1, Some(15), min(2));
     let short = job(&mut s, "lore", 1, Some(5), min(3));
     assert_eq!(tick(&mut s, 3), [short], "backfill is off in anvil.json: the focus fills the room itself");
     assert!(s.is_backfilled(short));
@@ -113,8 +113,8 @@ fn others_use_the_room_left_only_when_they_are_sure_to_end_before_the_project_co
     let late = job(&mut s, "lore", 1, Some(5), min(56));
     assert_eq!(tick(&mut s, 56), NONE, "it could still run at minute 60");
     end(&mut s, running, 57);
-    assert_eq!(tick(&mut s, 57), [waits, open_end, long], "nothing of the project waits any more");
-    assert_eq!(state(&s, late), SlotState::Queued);
+    assert_eq!(tick(&mut s, 57), [waits, long, late], "nothing of the project waits any more");
+    assert_eq!(state(&s, open_end), SlotState::Queued, "nobody knows how long it takes");
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn the_project_passes_a_build_lock_job_and_lighter_jobs_of_no_focus_do_not() {
     let running = job(&mut s, "hearth", 3, Some(60), min(0));
     tick(&mut s, 0);
     focus_on(&mut s, "hearth", 240, false, 0);
-    let locked = job(&mut s, "lore", 2, Some(30), min(1));
+    let locked = job(&mut s, "lore", 2, Some(20), min(1));
     strict(&mut s, locked);
     let light = job(&mut s, "gatafy", 1, Some(5), min(2));
     assert_eq!(tick(&mut s, 2), NONE, "the lock job keeps its promise against gatafy's");
@@ -186,7 +186,7 @@ fn a_bench_of_another_project_waits_for_the_end_holds_no_place_and_then_goes_fir
     let bench = weighing(&mut s, "lore", Weight::exclusive(), Some(10), min(1));
     assert_eq!(tick(&mut s, 1), NONE, "even on an idle PC");
     assert_eq!(s.waits_for(bench, min(1)).as_deref(), Some("waits: Hearth goes first until 15:00"));
-    let light = job(&mut s, "lore", 1, None, min(2));
+    let light = job(&mut s, "lore", 1, Some(20), min(2));
     assert_eq!(tick(&mut s, 2), [light], "the ones behind it are admitted as if it were absent");
     let later = job(&mut s, "hearth", 4, None, min(3));
     tick(&mut s, 3);
@@ -203,7 +203,7 @@ fn the_night_rule_stays_as_it_is_for_the_projects_own_long_bench() {
     let bench = weighing(&mut s, "hearth", Weight::exclusive(), Some(60), min(1));
     s.set_night(bench, true, false);
     let check = job(&mut s, "hearth", 1, Some(5), min(2));
-    let lore = job(&mut s, "lore", 1, None, min(3));
+    let lore = job(&mut s, "lore", 1, Some(20), min(3));
     assert_eq!(tick(&mut s, 3), [check, lore], "by day it holds no place");
     end(&mut s, check, 10);
     end(&mut s, lore, 10);
@@ -392,7 +392,7 @@ fn each_job_a_focus_holds_says_so_and_the_first_in_line_says_what_it_needs() {
     let mut s = sched();
     let running = job(&mut s, "hearth", 4, None, min(0));
     tick(&mut s, 0);
-    let lore: Vec<SlotId> = (1..3).map(|m| job(&mut s, "lore", 1, None, min(m))).collect();
+    let lore: Vec<SlotId> = (1..3).map(|m| job(&mut s, "lore", 1, Some(20), min(m))).collect();
     focus_on(&mut s, "hearth", 60, false, 3);
     assert_eq!(s.waits_for(lore[0], min(3)).as_deref(), Some("waits for cores: needs 1, 0 free"));
     assert_eq!(s.waits_for(lore[1], min(3)), None, "none of the project's waits, so the focus holds nobody");
@@ -416,7 +416,7 @@ fn a_long_job_that_takes_the_whole_pc_waits_though_none_of_the_projects_does() {
     assert_eq!(s.waits_for(long, min(1)).as_deref(), Some("waits: Hearth goes first until 15:00"));
     // It holds no place, also with the build lock: a job that may share the PC starts, and the project's still can.
     strict(&mut s, long);
-    let light = job(&mut s, "gatafy", 1, None, min(2));
+    let light = job(&mut s, "gatafy", 1, Some(20), min(2));
     assert_eq!(tick(&mut s, 2), [light]);
     let hearth = job(&mut s, "hearth", 3, None, min(3));
     assert_eq!(tick(&mut s, 3), [hearth]);
@@ -435,22 +435,31 @@ fn a_short_job_starts_though_it_takes_the_whole_pc() {
 }
 
 #[test]
-fn the_others_together_leave_the_project_half_the_cores_and_half_the_memory() {
+fn while_none_of_the_projects_waits_the_others_start_what_ends_within_twenty_minutes() {
     let mut s = sched();
     focus_on(&mut s, "hearth", 120, false, 0);
-    let two: Vec<SlotId> = (0..2).map(|_| job(&mut s, "lore", 2, None, min(1))).collect();
-    assert_eq!(tick(&mut s, 1), [two[0]], "in one tick");
-    assert_eq!(tick(&mut s, 2), NONE, "nor in the next");
-    assert_eq!(s.waits_for(two[1], min(2)).as_deref(), Some("waits: Hearth goes first until 16:00"));
-    end(&mut s, two[0], 3);
-    assert_eq!(tick(&mut s, 3), [two[1]]);
-    end(&mut s, two[1], 4);
-    let weights = [(1, 7, DiskLoad::Light), (1, 1, DiskLoad::Heavy), (3, 1, DiskLoad::Light), (1, 6, DiskLoad::Light)];
-    let ids: Vec<SlotId> = weights
-        .into_iter()
-        .map(|(cores, gb, disk)| weighing(&mut s, "lore", Weight::new(cores, gb * 1024, disk), None, min(5)))
-        .collect();
-    assert_eq!(tick(&mut s, 5), [ids[3]], "over half the memory, on the disk, over half the cores, and one that may");
+    let heavy = Weight::new(2, 2 * 1024, DiskLoad::Heavy);
+    let in_time = weighing(&mut s, "lore", heavy, Some(MOST_MINUTES_OF_OTHERS), min(1));
+    let over = job(&mut s, "lore", 1, Some(MOST_MINUTES_OF_OTHERS + 1), min(1));
+    let unknown = job(&mut s, "lore", 1, None, min(1));
+    assert_eq!(tick(&mut s, 1), [in_time]);
+    assert_eq!(tick(&mut s, 2), NONE);
+    for id in [over, unknown] {
+        assert_eq!(s.waits_for(id, min(2)).as_deref(), Some("waits: Hearth goes first until 16:00"));
+    }
+    // Without a cap, the time it usually takes counts.
+    let usual = SlotRequest {
+        holder: "lore agent".into(),
+        provider: None,
+        repo: "lore".into(),
+        command: "cargo test".into(),
+        kind: JobKind::Test,
+        weight: Weight::new(1, 1024, DiskLoad::Light),
+        pid: 0,
+        expected_secs: Some(20 * 60),
+    };
+    let usual = s.request(usual, min(3));
+    assert_eq!(tick(&mut s, 3), [usual]);
 }
 
 #[test]
@@ -458,7 +467,7 @@ fn what_the_project_runs_itself_is_not_counted_against_the_others() {
     let mut s = sched();
     focus_on(&mut s, "hearth", 120, false, 0);
     let hearth = job(&mut s, "hearth", 2, None, min(0));
-    let lore = job(&mut s, "lore", 2, None, min(0));
+    let lore = job(&mut s, "lore", 2, Some(20), min(0));
     assert_eq!(tick(&mut s, 0), [hearth, lore]);
 }
 

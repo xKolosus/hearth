@@ -172,9 +172,9 @@ fn print(name: &str, f: &Figures) {
     );
 }
 
-/// The aim is waits halved for the project and at most 5 % more time for all together. The limit on what others may start
-/// while none of the project's waits keeps the first and misses the second, so only its trial without a limit is held to
-/// both: the printed figures are there to choose by.
+/// The aim is waits halved for the project and at most 5 % more time for all together. A focus of an afternoon meets both.
+/// One of a whole day keeps the first and misses the second: jobs over the limit wait for its end. The printed figures are
+/// there to choose the limit by.
 #[test]
 fn a_focus_at_least_halves_the_projects_waits() {
     let jobs = day();
@@ -190,7 +190,7 @@ fn a_focus_at_least_halves_the_projects_waits() {
             };
             let without = run(Way::NoFocus, "no focus");
             let first = run(Way::First, "first");
-            run(Way::FirstTrial(20), "first, others to 20 min");
+            run(Way::FirstTrial(10), "first, others to 10 min");
             run(Way::FirstTrial(30), "first, others to 30 min");
             let any = run(Way::FirstTrial(u32::MAX), "first, others any");
             run(Way::Only, "only");
@@ -199,6 +199,9 @@ fn a_focus_at_least_halves_the_projects_waits() {
                 assert!(f.project.mean * 2 <= without.project.mean, "{name}: the mean wait");
             }
             assert!(first.project.worst <= without.project.worst, "{name}: the worst wait");
+            if on == AFTERNOON {
+                assert!(first.all_done * 100 <= without.all_done * 105, "{name}: all together, with the limit");
+            }
             assert!(any.all_done * 100 <= without.all_done * 105, "{name}: all together");
         }
     }

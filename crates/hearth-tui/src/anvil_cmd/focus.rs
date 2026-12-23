@@ -21,8 +21,8 @@ pub enum AnvilCmd {
     ///
     /// Other jobs still use the room that is left when they are sure to be done before a waiting job of the project
     /// could start: a --max-minutes within the short limit (short_job_minutes, default 10). While none of the project's
-    /// waits, a longer one starts only if the others together leave half the cores and half the memory free, and it
-    /// does not lean on the disk. A job that needs the whole PC waits for the end. Inside the project, short checks go
+    /// waits, a longer one starts too if its --max-minutes, or else the time it usually takes, is at most 20. One that is
+    /// longer, or that needs the whole PC, waits for the end. Inside the project, short checks go
     /// before long jobs; a long one is passed at most twice. Afterwards the jobs that waited longest go first, and a
     /// focus set again lets one of them through before it.
     Focus {

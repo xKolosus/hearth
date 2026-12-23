@@ -31,7 +31,7 @@ pub use backfill::{
 };
 pub use budget::{Budget, Load, RESERVE_CORES, RESERVE_RAM_MB};
 pub use focus::{next_clock, Focus, FocusBook, SlotProject, MAX_FOCUS_HOURS};
-pub use focus_turns::MOST_PASSES;
+pub use focus_turns::{MOST_MINUTES_OF_OTHERS, MOST_PASSES};
 pub use forecast::expected_starts;
 pub use keep_limit::{keep_limit, past_keep_limit, MIN_KEEP_MINUTES};
 pub use store::{FinishedCount, RECENT_FINISHED};
