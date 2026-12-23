@@ -17,6 +17,31 @@ pub(crate) enum Picture {
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const MAX_SIDE: u32 = 20_000;
 
+/// Waits a moment for the clipboard: another program (a clipboard history, a remote desktop) holds it right after each
+/// change, and a paste or copy at that time does nothing at all. `false` when it is still held after a tenth of a second.
+#[cfg(windows)]
+pub(crate) fn wait_until_free() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(owner: *mut core::ffi::c_void) -> i32;
+        fn CloseClipboard() -> i32;
+    }
+    for _ in 0..20 {
+        // SAFETY: opened for no window and closed at once; nothing in it is read or changed.
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            unsafe { CloseClipboard() };
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    false
+}
+
+#[cfg(not(windows))]
+pub(crate) fn wait_until_free() -> bool {
+    true
+}
+
 /// The clipboard's files or picture; `None` when it holds text, which the message box pastes itself, or nothing usable.
 #[cfg(windows)]
 pub(crate) fn read_clipboard() -> Option<Pasted> {

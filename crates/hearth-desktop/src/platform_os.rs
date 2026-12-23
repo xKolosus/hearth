@@ -36,8 +36,8 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         let bytes = wide.len() * std::mem::size_of::<u16>();
         unsafe {
-            if OpenClipboard(std::ptr::null_mut()) == 0 {
-                return Err("OpenClipboard failed".into());
+            if !crate::paste::wait_until_free() || OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Err("another program is using the clipboard".into());
             }
             EmptyClipboard();
             let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);

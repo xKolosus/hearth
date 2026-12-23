@@ -707,7 +707,7 @@ impl RelayUiState {
     }
 
     /// Sessions the running chip counts: working or failed, subagents only while they work.
-    pub(super) fn running_sessions(&self) -> Vec<&SessionRecord> {
+    pub(crate) fn running_sessions(&self) -> Vec<&SessionRecord> {
         let urgency = |st: &SessionStatus| match st {
             SessionStatus::Waiting => 4,
             SessionStatus::ToolUse(_) => 3,
@@ -727,7 +727,7 @@ impl RelayUiState {
                     && (!s.is_subagent || s.status.is_active())
             })
             .collect();
-        v.sort_by(|a, b| urgency(&b.status).cmp(&urgency(&a.status)).then_with(|| b.updated_at.cmp(&a.updated_at)));
+        v.sort_by_key(|s| std::cmp::Reverse(urgency(&s.status)));
         v
     }
 

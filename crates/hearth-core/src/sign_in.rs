@@ -139,7 +139,8 @@ fn wait_for(provider: Provider, mut cmd: Command, cap: Duration) -> Ended {
 pub fn check(provider: Provider, cfg: &HearthConfig) -> SignIn {
     let Some(bin) = program(provider, cfg) else { return SignIn::NotInstalled };
     match provider {
-        Provider::Anthropic => match probe_claude_login(&bin) {
+        // Its first start on a PC can take longer than Hearth waits: asked again before anything is said.
+        Provider::Anthropic => match probe_claude_login(&bin).or_else(|| probe_claude_login(&bin)) {
             Some(login) => claude(&login, Utc::now()),
             None => SignIn::Unknown("It did not say whether it is signed in".to_string()),
         },

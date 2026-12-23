@@ -260,13 +260,7 @@ pub(super) fn build_settings_view(
     let set_g_status_badge = pill(ui, card_g_hdr, Tone::Amber, "Checking…", &p);
     let card_g_diag = ui.column(
         card_g_body,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(10.0, 7.0, 10.0, 7.0)
-            .gap(3.0)
-            .radius(RADII.control)
-            .fill(p.bg)
-            .border(1.0, p.line),
+        Style::new().w(Len::Fill(1.0)).gap(3.0),
     );
     let set_g_bin_info = ui.text(
         card_g_diag,
@@ -367,13 +361,7 @@ pub(super) fn build_settings_view(
     let set_a_status_badge = pill(ui, card_a_hdr, Tone::Amber, "Checking…", &p);
     let card_a_diag = ui.column(
         card_a_body,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(10.0, 7.0, 10.0, 7.0)
-            .gap(3.0)
-            .radius(RADII.control)
-            .fill(p.bg)
-            .border(1.0, p.line),
+        Style::new().w(Len::Fill(1.0)).gap(3.0),
     );
     let set_a_bin_info = ui.text(
         card_a_diag,

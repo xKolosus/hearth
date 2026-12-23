@@ -102,8 +102,7 @@ impl HearthApp {
             Outcome::StartSession => {
                 self.show_workspace(ui, true);
                 self.save_hidden_projects(ui, Vec::new());
-                self.state.composing_new_session = true;
-                self.state.selected_session_id = None;
+                self.state.open_new_page();
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
                 ui.focus(Some(self.ids.composer), false);
             }

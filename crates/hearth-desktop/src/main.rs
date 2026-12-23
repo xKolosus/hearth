@@ -102,8 +102,7 @@ impl HearthApp {
         match req {
             DesktopRequest::OpenSession(sid) => self.state.open_session_in_focus(ui, &mut self.ids, sid),
             DesktopRequest::Compose => {
-                self.state.composing_new_session = true;
-                self.state.selected_session_id = None;
+                self.state.open_new_page();
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
                 ui.focus(Some(self.ids.composer), false);
             }
@@ -145,6 +144,10 @@ impl HearthApp {
             // Esc and the field's own keys are Hyperpane's while the palette is open.
             Outcome::Ignored if self.palette.is_open(ui) => return false,
             Outcome::Ignored => {}
+        }
+        if mods == Mods::CTRL && matches!(key, Key::V | Key::C | Key::X) && !paste::wait_until_free() {
+            self.state.toast = Some("Another program is using the clipboard. Try again.".into());
+            self.state.refresh_banner(ui, &self.ids);
         }
         if key == Key::V && mods == Mods::CTRL && ui.focused == Some(self.ids.composer) && self.paste_into_composer(ui) {
             self.sync_thumb_timer(ctx);

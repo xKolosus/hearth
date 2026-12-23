@@ -56,7 +56,16 @@ impl HearthApp {
             control.clone(),
         );
         run.prompt = req.prompt.clone();
+        if let Some(id) = &req.session_id {
+            self.state.goes_on(id);
+        }
+        // One that waited its turn does not take the page someone is writing on.
+        let writing = req.tag.as_deref() == Some("hearth-queue") && !ui.field_text(self.ids.composer).trim().is_empty();
+        let page = self.state.runs.page.clone();
         let key = self.state.runs.start(run, rx);
+        if writing {
+            self.state.runs.page = page;
+        }
         // A new session's choice is saved once the CLI names the session (see drain_background).
         self.run_choices.hold_for_new_session(key, RunChoice::of_request(&req));
         if self.state.view != ViewMode::Focus {
@@ -90,7 +99,9 @@ impl HearthApp {
     /// Redraws everything that shows which sessions are running: the status bar, the live strip and the
     /// sidebar's run badges.
     pub(crate) fn refresh_run_views(&mut self, ui: &mut Ui) {
+        self.state.sync_running();
         self.state.refresh_banner(ui, &self.ids);
+        self.state.refresh_running_chip(ui, &self.ids);
         if self.state.view == ViewMode::Focus {
             self.state.refresh_live_strip(ui, &self.ids);
             self.state.refresh_sidebar_threads(ui, &mut self.ids);
@@ -135,6 +146,8 @@ impl HearthApp {
     pub(crate) fn on_run_ended(&mut self, ui: &mut Ui, ended: Ended) {
         self.run_choices.release(&ended.key);
         let session = ended.session_id().map(str::to_string);
+        // The page this run was begun on is still open.
+        let on_its_page = self.state.runs.page.as_ref() == Some(&ended.key);
         if let (Some(id), Ending::Finished { .. }) = (&session, &ended.ending) {
             let now = chrono::Utc::now();
             self.state.snapshot.settle(id, now);
@@ -158,6 +171,11 @@ impl HearthApp {
             }
             // Not a failure: the session is open in another app, and the message is on its way there.
             Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS) => err.clone(),
+            Ending::Failed(err) if session.is_none() && !on_its_page => {
+                self.state.unsent = Some(ended.run.prompt.clone());
+                let first = hearth_core::model::truncate_clean(&ended.run.prompt, 40);
+                format!("\u{201c}{first}\u{201d} did not start: {err}. New session has it ready to send again.")
+            }
             Ending::Failed(err) => format!("Run failed: {err}"),
         });
         if matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS)) {
@@ -166,23 +184,23 @@ impl HearthApp {
         }
         // A reply leaves the selection alone (several sessions may be running); a new session is shown once
         // it exists, since nothing else would lead to it.
-        // Someone who went on to read another session stays there.
-        if ended.run.kind == RunKind::NewSession {
-            if session.is_some() && self.state.selected_session().is_none() {
-                self.state.selected_session_id = session.clone();
-            }
+        // Someone who went on to read another session, or to write another new one, stays there.
+        if ended.run.kind == RunKind::NewSession && session.is_some() && on_its_page {
+            self.state.selected_session_id = session.clone();
         }
         let waits = matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS));
         // Not a word came back: what was written returns to where it was written, to send again or to another model.
         let stopped = matches!(ended.ending, Ending::Finished { outcome: RunOutcome::StoppedByUser, .. }) && ended.run.last_tool.is_none();
-        let refused = !waits && (stopped || matches!(ended.ending, Ending::Failed(_))) && ended.run.stream_text.is_empty();
-        let there = session.is_none() || session == self.state.selected_session_id;
+        let why = if waits { None } else { ended.why_it_failed() };
+        let refused = (stopped || (why.is_some() && ended.run.last_tool.is_none())) && ended.run.stream_text.is_empty();
+        let there = if session.is_none() { on_its_page } else { session == self.state.selected_session_id };
         if refused && there && ui.field_text(self.ids.composer).trim().is_empty() {
             ui.set_field_text(self.ids.composer, &ended.run.prompt);
         }
-        match &ended.ending {
-            Ending::Failed(err) if !waits => drop(self.state.failures.insert(session.clone(), (ended.run.provider, err.clone()))),
-            _ => drop(self.state.failures.remove(&session)),
+        match why {
+            Some(_) if session.is_none() && !on_its_page => {}
+            Some(why) => drop(self.state.failures.insert(session.clone(), (ended.run.provider, why))),
+            None => drop(self.state.failures.remove(&session)),
         }
         if let Some(id) = &session {
             self.state.landed.remove(id);
@@ -558,8 +576,7 @@ impl HearthApp {
             self.keep_project(ui, &name.to_string_lossy());
         }
         self.state.draft_folder = Some(folder);
-        self.state.composing_new_session = true;
-        self.state.selected_session_id = None;
+        self.state.open_new_page();
         self.state.refresh_inspector(ui, &mut self.ids);
         if then_send {
             self.handle_new_session(ui, self.state.draft_provider);
@@ -755,9 +772,12 @@ impl HearthApp {
                 self.state.draft_folder = Some(dir);
             }
         }
-        self.state.composing_new_session = true;
-        self.state.selected_session_id = None;
-        self.state.failures.remove(&None);
+        self.state.open_new_page();
+        if ui.field_text(self.ids.composer).trim().is_empty() {
+            if let Some(unsent) = self.state.unsent.take() {
+                ui.set_field_text(self.ids.composer, &unsent);
+            }
+        }
         self.state.refresh_inspector(ui, &mut self.ids);
         self.state.refresh_aux_pane(ui, &mut self.ids);
         self.state.refresh_sidebar_threads(ui, &mut self.ids);
@@ -790,8 +810,7 @@ impl HearthApp {
         let (repo, cwd) = self.state.active_repo_for_new_session();
         let (choice, skip_permissions) = self.run_settings(provider, None);
         // Its own page, whatever session was open.
-        self.state.composing_new_session = true;
-        self.state.selected_session_id = None;
+        self.state.open_new_page();
         ui.set_field_text(self.ids.composer, "");
         self.state.clear_attachments(ui, &mut self.ids);
         self.start_background_run(

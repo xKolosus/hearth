@@ -506,6 +506,11 @@ pub struct RelayUiState {
     pub draft_provider: Provider,
     /// The folder chosen for new sessions; a project chosen in the sidebar takes its place.
     pub draft_folder: Option<PathBuf>,
+    /// The message of a new session that never began, while its page was not open any more: the next new page has it.
+    pub unsent: Option<String>,
+    /// In what order the sessions that work now began to, so that their lines keep their places while they write.
+    pub(super) began: HashMap<String, u64>,
+    pub(super) began_next: u64,
     /// The run that ended last in each session: its message and answer stay in view until the transcript holds them.
     pub landed: HashMap<String, crate::runs::ActiveRun>,
     /// The part that was written of the answers someone stopped.

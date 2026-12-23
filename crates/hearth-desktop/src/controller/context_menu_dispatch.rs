@@ -439,8 +439,7 @@ impl HearthApp {
     ) {
         if let Some(provider) = handoff_provider_for_action(action_id) {
             self.state.draft_provider = provider;
-            self.state.composing_new_session = true;
-            self.state.selected_session_id = None;
+            self.state.open_new_page();
             self.state
                 .set_repo_filter(ui, &mut self.ids, Some(repo.to_string()));
             if self.state.view != ViewMode::Focus {

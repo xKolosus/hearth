@@ -63,7 +63,8 @@ fn agents_by_session<'a>(sessions: &[&'a SessionRecord], started: &'a HashMap<St
         }
     }
     for agents in found.values_mut() {
-        agents.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        // The working ones first and in the order they are in, so that they stay put.
+        agents.sort_by_key(|s| (!s.status.is_active(), std::cmp::Reverse(s.updated_at.filter(|_| !s.status.is_active()))));
     }
     found
 }
@@ -452,8 +453,8 @@ impl RelayUiState {
             if is_sub && !nested {
                 pill(ui, top, Tone::Neutral, "Agent", p);
             }
-            let dot_color = if run.is_some() {
-                Some(p.green)
+            let dot_color = if let Some(run) = run {
+                Some(if run.asks.is_empty() { p.green } else { p.ember_bright })
             } else {
                 match s.status {
                     SessionStatus::Answering => Some(p.green),
@@ -484,7 +485,7 @@ impl RelayUiState {
                 Style::new().w(Len::Fill(1.0)),
             );
             if let Some(active_run) = run {
-                pill(ui, top, Tone::Green, active_run.badge(), p);
+                pill(ui, top, if active_run.asks.is_empty() { Tone::Green } else { Tone::Amber }, active_run.badge(), p);
             }
             if let Some(pr) = self.pr_badges.for_session(s) {
                 crate::pr_badge::add_chip(ui, top, pr, p);
@@ -496,7 +497,7 @@ impl RelayUiState {
             }
 
             let repo = show_repo_prefix.then(|| s.repo.clone()).filter(|_| !nested);
-            let verb = Some(s.status.human_label()).filter(|v| live && !v.is_empty());
+            let verb = Some(s.status.human_label()).filter(|v| live && run.is_none() && !v.is_empty());
             let (branch, updated) = (format_branch_label(s.branch.as_deref()), s.updated_at);
             let state = nested.then(|| verb.clone().unwrap_or_else(|| if matches!(s.status, SessionStatus::Error(_)) { "Error" } else { "Done" }.to_string()));
             let meta = move |now: DateTime<Utc>| {
@@ -816,8 +817,9 @@ impl RelayUiState {
                         _ => trees.push(vec![row]),
                     }
                 }
-                trees.sort_by_key(|t| std::cmp::Reverse(t[0].s.updated_at));
                 let (mut active, mut recent, mut earlier) = (Vec::new(), Vec::new(), Vec::new());
+                let works = |t: &[ListRow]| t[0].working || is_session_live(t[0].s, &self.runs);
+                trees.sort_by_key(|t| (!works(t), std::cmp::Reverse(t[0].s.updated_at.filter(|_| !works(t)))));
                 for tree in trees {
                     let s = tree[0].s;
                     if tree[0].working || is_session_live(s, &self.runs) {
