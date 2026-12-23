@@ -273,6 +273,22 @@ fn cli_parses_anvil_and_mailbox_commands() {
         Cli::try_parse_from(["hearth", "wait", "12", "--done"]).unwrap().command,
         Some(Cmd::Wait { id: 12, done: true })
     ));
+    match Cli::try_parse_from(["hearth", "anvil", "focus", "hearth", "--until", "21:45", "--only", "--why", "the release"])
+        .unwrap()
+        .command
+    {
+        Some(Cmd::Anvil { action: Some(crate::anvil_cmd::AnvilCmd::Focus { project, until, only, why }), .. }) => {
+            assert_eq!((project.as_str(), until.as_deref(), only), ("hearth", Some("21:45"), true));
+            assert_eq!(why.as_deref(), Some("the release"));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(Cli::try_parse_from(["hearth", "anvil", "focus", "off"]).is_ok());
+    assert!(Cli::try_parse_from(["hearth", "anvil", "focus"]).is_err(), "a project or off");
+    assert!(matches!(
+        Cli::try_parse_from(["hearth", "anvil", "--json"]).unwrap().command,
+        Some(Cmd::Anvil { json: true, action: None })
+    ));
     assert!(matches!(
         Cli::try_parse_from(["hearth", "serve", "--stop"]).unwrap().command,
         Some(Cmd::Serve { stop: true, external_lock: None })

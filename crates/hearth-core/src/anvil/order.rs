@@ -1,6 +1,6 @@
 //! How a queued slot asked to be ordered, kept beside its row in `anvil_slot_order` (added to schema v2 without a
 //! bump, so older Hearths simply ignore it). Only `strict` acts today: a strict slot is never bypassed. `priority`
-//! and `after` are stored for the ordering that comes later.
+//! and `after` are stored and not acted on: what goes first is the person's to say, with a focus (`focus`).
 
 use super::slot::{SlotId, SlotState};
 use crate::db::HearthDb;

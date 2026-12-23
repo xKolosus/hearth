@@ -317,6 +317,8 @@ pub enum Cmd {
     Anvil {
         #[arg(long)]
         json: bool,
+        #[command(subcommand)]
+        action: Option<crate::anvil_cmd::AnvilCmd>,
     },
     /// Read a session's agent mailbox (marks messages read unless --peek).
     Inbox {
@@ -612,7 +614,8 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
             Ok(())
         }
         Cmd::Wait { id, done } => anvil_cmd::cmd_wait(&engine.paths.raw, id, done, out),
-        Cmd::Anvil { json } => anvil_cmd::cmd_anvil(&engine.paths.raw, json, out),
+        Cmd::Anvil { json, action: None } => anvil_cmd::cmd_anvil(&engine.paths.raw, json, out),
+        Cmd::Anvil { action: Some(action), .. } => anvil_cmd::cmd_anvil_action(&engine.paths.raw, action, out),
         Cmd::Worktree(cmd) => actions::cmd_worktree(&engine, cmd, out),
         Cmd::Jobs { action } => jobs::cmd_jobs(&engine.paths.raw, action, chrono::Utc::now(), out),
         Cmd::Inbox { session, all, peek, wait, timeout, json, id, hook } => {

@@ -47,7 +47,8 @@ pub(crate) fn migrate_v2(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("sqlite migrate anvil: {e}"))?;
     super::release_secrets::migrate(conn)?;
     super::order::migrate(conn)?;
-    super::backfill::migrate(conn)
+    super::backfill::migrate(conn)?;
+    super::focus::migrate(conn)
 }
 
 /// v9 (22 Dec 2026): why a slot's command failed (NULL for one that did not) and the session that asked for it (NULL
