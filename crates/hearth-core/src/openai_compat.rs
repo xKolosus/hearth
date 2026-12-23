@@ -571,15 +571,7 @@ pub fn execute_openai_compat_run(
     if !status.is_success() {
         let code = status.as_u16();
         let err_body = resp.body_mut().read_to_string().unwrap_or_default();
-        if let Some(friendly) = crate::runner::classify_run_error(&err_body, None) {
-            return Err(format!("{} (HTTP {code}): {friendly}", req.provider.label()));
-        }
-        let msg = format!(
-            "{} returned HTTP {code}: {}",
-            req.provider.label(),
-            truncate_clean(&error_text(&err_body), 300)
-        );
-        return Err(msg);
+        return Err(refusal(req.provider.label(), code, &err_body));
     }
     if let (Some(db), Some((_, ids))) = (&mailbox, &mail) {
         let _ = db.mark_delivered(&session_id, ids, Some(DeliveryRoute::PromptHook), true, Utc::now());
@@ -672,6 +664,25 @@ pub fn execute_openai_compat_run(
 }
 
 /// What a refusal says, out of its JSON; the answer as it is when it is no such JSON.
+/// Why a provider refused a message: its own words first, then what the person can do.
+fn refusal(who: &str, code: u16, body: &str) -> String {
+    let said = truncate_clean(&error_text(body), 300);
+    let said = if said.trim().is_empty() { format!("{who} answered with error {code}.") } else { format!("{who} says: {} (error {code})", said.trim()) };
+    let lower = body.to_ascii_lowercase();
+    let next = if lower.contains("freeusagelimit") {
+        " This is the limit of its free models: wait, or choose one that is not free."
+    } else if code == 402 || ["credit", "insufficient_quota", "insufficient balance"].iter().any(|w| lower.contains(w)) {
+        " Its credit seems used up: add some with the provider, or choose another model."
+    } else if code == 429 {
+        " It is a limit: wait, or choose another model."
+    } else if code == 401 || code == 403 {
+        " Look at its key in Settings."
+    } else {
+        ""
+    };
+    format!("{said}{next}")
+}
+
 fn error_text(body: &str) -> String {
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
     let said = [&v["error"]["message"], &v["error"], &v["message"]].into_iter().find_map(|t| t.as_str());

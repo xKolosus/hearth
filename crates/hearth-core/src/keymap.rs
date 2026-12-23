@@ -62,7 +62,7 @@ pub const KEYMAP: &[Binding] = &[
     b(C::Compose, "i", "Write to the session", Everywhere),
     b(C::Search, "/", "Search sessions", Everywhere),
     b(C::Triage, "!", "Sessions that need you", Everywhere),
-    b(C::ActiveOnly, "a", "Only active sessions", Everywhere),
+    b(C::ActiveOnly, "a", "Only sessions that work now", Everywhere),
     b(C::Focus, "f", "Focus mode", Everywhere),
     b(C::ToggleDossier, "b", "Show or hide the dossier", Everywhere),
     b(C::Refresh, "r", "Refresh now (with quota)", Everywhere),

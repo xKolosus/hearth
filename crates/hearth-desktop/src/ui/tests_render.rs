@@ -69,11 +69,11 @@ fn fleet_view_builds_and_renders_offscreen() {
     assert_eq!((pm.width(), pm.height()), (1420, 860));
 
     // Provider filters cleanly switch split columns in Fleet view
-    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Google);
+    state.set_only(&mut ui, &mut ids, vec![Provider::Google]);
     let (_ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);
-    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Anthropic);
+    state.set_only(&mut ui, &mut ids, vec![Provider::Anthropic]);
     let (_ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);
-    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Both);
+    state.set_only(&mut ui, &mut ids, Vec::new());
     let (_ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);
     let _ = std::fs::remove_file(png);
 }

@@ -15,14 +15,6 @@ pub enum ViewMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderFilter {
-    Both,
-    Google,
-    Anthropic,
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarGrouping {
     ByRepo,
     Inbox,
@@ -182,15 +174,7 @@ pub struct Ids {
     pub btn_search_clear: Id,
     /// "New session", first in the drawer. The header has its own while the drawer is closed.
     pub btn_new_session: Id,
-    pub btn_active_only: Id,
-    pub btn_show_subagents: Id,
-    pub btn_show_archived: Id,
-    pub filter_both: Id,
-    pub filter_google: Id,
-    pub filter_anthropic: Id,
-    pub filter_other: Id,
-    pub btn_group_repo: Id,
-    pub btn_group_inbox: Id,
+    pub filters: super::filters::FilterIds,
     pub sidebar_repos_count: Id,
     #[allow(dead_code)]
     pub repo_list: Id,
@@ -207,7 +191,6 @@ pub struct Ids {
     pub hidden_projects_text: Id,
     pub sidebar_threads_divider: Id,
     pub sidebar_threads_section: Id,
-    pub sidebar_threads_count: Id,
     pub sidebar_threads_list: Id,
     pub thread_rows: Vec<(Id, Id, String)>,
     pub aside_sub_strip: Id,
@@ -513,12 +496,16 @@ pub struct RelayUiState {
     pub show_aux_pane: bool,
     pub pages: super::pages::PagesState,
     pub sidebar_hidden_manual: bool,
-    pub provider_filter: ProviderFilter,
+    /// Which sessions the list, the Board and the Gallery show, and whose; none is everyone's.
+    pub show: super::filters::SessionShow,
+    pub only: Vec<Provider>,
     pub draft_provider: Provider,
     /// The folder chosen for new sessions; a project chosen in the sidebar takes its place.
     pub draft_folder: Option<PathBuf>,
     /// The run that ended last: its message and answer stay in view until the transcript holds them.
     pub landed: Option<crate::runs::ActiveRun>,
+    /// The last message that got no answer: its session (none when it never began), who was asked, and why.
+    pub failure: Option<(Option<String>, Provider, String)>,
     /// The subscriptions whose quota could not be read, and why.
     pub quota_trouble: Vec<(Provider, String)>,
     /// The providers this PC can use; `None` before that was looked up.
@@ -536,8 +523,6 @@ pub struct RelayUiState {
     pub search_query: String,
     /// How many pictures the Gallery shows now.
     pub(super) gallery_shown: usize,
-    pub active_only: bool,
-    pub show_subagents: bool,
     pub subagents_expanded: Option<bool>,
     /// Whether the person opened or folded the plan; `None` leaves it to whether the session works.
     pub plan_open: Option<bool>,
@@ -557,7 +542,6 @@ pub struct RelayUiState {
     /// The app's data paths for the background-tasks scan; `None` (tests, screenshots) scans nothing.
     pub tasks_paths: Option<hearth_core::HearthPaths>,
     pub(super) bg_tasks: BgTasksCache,
-    pub show_archived: bool,
     pub show_other_repos: bool,
     /// Agent runs in flight, at most one per session.
     pub runs: Runs,

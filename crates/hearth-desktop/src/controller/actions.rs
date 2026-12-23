@@ -40,6 +40,7 @@ impl HearthApp {
             return;
         }
         self.state.toast = None;
+        self.state.failure = None;
         // Someone sits at this window, so a Claude turn asks here instead of being refused.
         let control = RunControl::answering();
         let (tx, rx) = mpsc::channel();
@@ -160,15 +161,21 @@ impl HearthApp {
         // it exists, since nothing else would lead to it.
         // Someone who went on to read another session stays there.
         if ended.run.kind == RunKind::NewSession {
-            match &session {
-                Some(sid) if self.state.selected_session().is_none() => self.state.selected_session_id = Some(sid.clone()),
-                Some(_) => {}
-                // It never began: what was written goes back to where it was written.
-                None if ui.field_text(self.ids.composer).trim().is_empty() => ui.set_field_text(self.ids.composer, &ended.run.prompt),
-                None => {}
+            if session.is_some() && self.state.selected_session().is_none() {
+                self.state.selected_session_id = session.clone();
+            }
+            // It never began: what was written goes back to where it was written, for another model to answer.
+            let failed = matches!(ended.ending, Ending::Failed(_));
+            let kept = session.as_deref().is_some_and(|sid| !failed || self.state.snapshot.find_session(sid).is_some());
+            let there = session.is_none() || session == self.state.selected_session_id;
+            if !kept && there && ui.field_text(self.ids.composer).trim().is_empty() {
+                ui.set_field_text(self.ids.composer, &ended.run.prompt);
             }
         }
         let waits = matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS));
+        if let Ending::Failed(err) = &ended.ending {
+            self.state.failure = (!waits).then(|| (session.clone(), ended.run.provider, err.clone()));
+        }
         self.state.landed = Some(crate::runs::ActiveRun { session_id: session.clone(), ..ended.run.clone() }).filter(|_| !waits && session.is_some());
         if self.state.view == ViewMode::Focus && (session.is_none() || session == self.state.selected_session_id) {
             self.state.refresh_inspector(ui, &mut self.ids);
@@ -729,6 +736,7 @@ impl HearthApp {
         self.state.composing_new_session = true;
         self.state.selected_session_id = None;
         self.state.landed = None;
+        self.state.failure = None;
         self.state.refresh_inspector(ui, &mut self.ids);
         self.state.refresh_aux_pane(ui, &mut self.ids);
         self.state.refresh_sidebar_threads(ui, &mut self.ids);

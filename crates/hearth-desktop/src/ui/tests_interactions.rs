@@ -40,11 +40,10 @@ fn live_search_filters_focus_threads_and_fleet_columns_and_clears_cleanly() {
 #[test]
 fn active_only_toggle_filters_and_restores_sessions() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
-    assert!(!state.active_only);
+    assert_eq!(state.show, SessionShow::Recent);
     assert_eq!(ids.thread_rows.len(), 3);
 
-    state.set_active_only(&mut ui, &mut ids, true);
-    assert!(state.active_only);
+    state.set_show(&mut ui, &mut ids, SessionShow::Working);
     assert_eq!(ids.thread_rows.len(), 2);
 
     state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
@@ -53,8 +52,7 @@ fn active_only_toggle_filters_and_restores_sessions() {
     assert!(card_ids.contains(&"agy-parrots-0001"));
     assert!(card_ids.contains(&"claude-parrots-0003"));
 
-    state.set_active_only(&mut ui, &mut ids, false);
-    assert!(!state.active_only);
+    state.set_show(&mut ui, &mut ids, SessionShow::Recent);
     assert_eq!(ids.session_cards.len(), 4);
 }
 
@@ -66,17 +64,17 @@ fn provider_filter_toggles_column_visibility() {
     assert!(ui.nodes[ids.col_anthropic].visible);
     assert!(ui.nodes[ids.col_divider].visible);
 
-    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Google);
+    state.set_only(&mut ui, &mut ids, vec![Provider::Google]);
     assert!(ui.nodes[ids.col_google].visible);
     assert!(!ui.nodes[ids.col_anthropic].visible);
     assert!(!ui.nodes[ids.col_divider].visible);
 
-    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Anthropic);
+    state.set_only(&mut ui, &mut ids, vec![Provider::Anthropic]);
     assert!(!ui.nodes[ids.col_google].visible);
     assert!(ui.nodes[ids.col_anthropic].visible);
     assert!(!ui.nodes[ids.col_divider].visible);
 
-    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Both);
+    state.set_only(&mut ui, &mut ids, Vec::new());
     assert!(ui.nodes[ids.col_google].visible);
     assert!(ui.nodes[ids.col_anthropic].visible);
     assert!(ui.nodes[ids.col_divider].visible);
@@ -227,29 +225,19 @@ fn subagents_hidden_by_default_and_toggle_restores_them() {
     snap.repos[0].google_sessions.push(sub);
 
     let (mut ui, mut ids, mut state) = build(snap);
-    assert!(!state.show_subagents);
     // 3 primary main sessions visible (scratch-tmp folded); 1 subagent hidden
     assert_eq!(ids.thread_rows.len(), 3);
-    assert!(
-        ui.nodes[ids.sidebar_threads_count].text().contains("+1 sub"),
-        "got {}",
-        ui.nodes[ids.sidebar_threads_count].text()
-    );
-    assert_eq!(ui.nodes[ids.btn_show_subagents].text(), "Sub 1");
 
     // Fleet also hides subagents by default
     state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
     assert_eq!(ids.session_cards.len(), 4);
-    assert!(ui.nodes[ids.col_google_count].text().contains("+1 sub"));
+    assert!(ui.nodes[ids.col_google_count].text().contains("+1 agent"));
 
-    // Toggling show_subagents reveals it in Fleet and Focus
-    state.set_show_subagents(&mut ui, &mut ids, true);
-    assert!(state.show_subagents);
-    assert_eq!(ids.session_cards.len(), 5);
-
-    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    // Reading it lists it, and leaving it takes it out again.
+    state.open_session_in_focus(&mut ui, &mut ids, "agy-sub-9999".into());
     assert_eq!(ids.thread_rows.len(), 4);
-    assert_eq!(ui.nodes[ids.sidebar_threads_count].text(), "5");
+    state.open_session_in_focus(&mut ui, &mut ids, "claude-parrots-0003".into());
+    assert_eq!(ids.thread_rows.len(), 3);
 }
 
 #[test]
@@ -546,14 +534,12 @@ fn archived_stale_pin_and_session_notes_lifecycle_works() {
     snap.all_sessions.push(old_arch);
 
     let (mut ui, mut ids, mut state) = build(snap);
-    assert!(!state.show_archived);
     // 3 primary fresh + 1 stale visible (scratch-tmp folded by default); 1 archived (idle past a week) hidden
     assert_eq!(ids.thread_rows.len(), 4);
-    assert_eq!(ui.nodes[ids.btn_show_archived].text(), "Archived 1");
 
-    // Toggle show_archived reveals it
-    state.set_show_archived(&mut ui, &mut ids, true);
-    assert_eq!(ids.thread_rows.len(), 5);
+    state.set_show(&mut ui, &mut ids, SessionShow::Archived);
+    assert_eq!(ids.thread_rows.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(), ["claude-old-0006"]);
+    state.set_show(&mut ui, &mut ids, SessionShow::Recent);
 
     // Pin + save notes on the stale session and verify it sorts to top & updates Aux
     state.select_session(&mut ui, &mut ids, "agy-stale-0005".into());
@@ -1410,6 +1396,8 @@ fn a_session_an_agent_started_sits_right_under_its_starter() {
     assert!(place(&before, "started") > place(&before, "claude-parrots-0003") + 1, "{before:?}");
     state.set_started(HashMap::from([("started".to_string(), "claude-parrots-0003".to_string())]));
     state.refresh_sidebar_threads(&mut ui, &mut ids);
+    assert_eq!(order(&ids).len(), before.len() - 1, "folded behind its starter's number");
+    state.toggle_repo_collapsed(&mut ui, &mut ids, &super::sidebar::agents_key("claude-parrots-0003"));
     let after = order(&ids);
     assert_eq!(place(&after, "started"), place(&after, "claude-parrots-0003") + 1, "{after:?}");
     assert_eq!(after.len(), before.len());

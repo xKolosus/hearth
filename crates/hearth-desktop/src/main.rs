@@ -52,7 +52,7 @@ use crate::platform_os::{
 };
 use crate::stop_key::ACTION_STOP_RUN;
 use crate::ui::{
-    build_with_config, empty_snapshot, ProviderFilter, SidebarGrouping, ViewMode,
+    build_with_config, empty_snapshot, ViewMode,
     ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_NEW_SESSION, ACTION_NEW_WORKTREE, ACTION_REFRESH, ACTION_TOGGLE_AUX,
     ACTION_VIEW_ANVIL, ACTION_VIEW_CHARTS, ACTION_VIEW_CHAT, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS,
     ACTION_VIEW_GALLERY, ACTION_VIEW_SETTINGS,
@@ -444,6 +444,10 @@ impl HearthApp {
             self.sync_thumb_timer(ctx);
             return;
         }
+        if self.state.handle_filter_event(ui, &mut self.ids, &ev) {
+            self.sync_thumb_timer(ctx);
+            return;
+        }
         // The titlebar's chips and their popovers.
         if let UiEvent::Clicked(id) = ev {
             if let Some(sid) = self.state.handle_elsewhere(ui, &self.ids, id) {
@@ -672,15 +676,6 @@ impl HearthApp {
                 } else if id == self.ids.btn_search_clear {
                     ui.set_field_text(self.ids.search_input, "");
                     self.state.set_search_query(ui, &mut self.ids, String::new());
-                } else if id == self.ids.btn_active_only {
-                    let next = !self.state.active_only;
-                    self.state.set_active_only(ui, &mut self.ids, next);
-                } else if id == self.ids.btn_show_subagents {
-                    let next = !self.state.show_subagents;
-                    self.state.set_show_subagents(ui, &mut self.ids, next);
-                } else if id == self.ids.btn_show_archived {
-                    let next = !self.state.show_archived;
-                    self.state.set_show_archived(ui, &mut self.ids, next);
                 } else if id == self.ids.btn_copy_session_id {
                     self.handle_copy_session_id(ui);
                 } else if id == self.ids.btn_copy_markdown {
@@ -693,26 +688,8 @@ impl HearthApp {
                     self.handle_save_session_title(ui);
                 } else if id == self.ids.btn_save_notes {
                     self.handle_save_session_notes(ui);
-                } else if id == self.ids.btn_group_repo {
-                    self.state
-                        .set_sidebar_grouping(ui, &mut self.ids, SidebarGrouping::ByRepo);
-                } else if id == self.ids.btn_group_inbox {
-                    self.state
-                        .set_sidebar_grouping(ui, &mut self.ids, SidebarGrouping::Inbox);
                 } else if id == self.ids.btn_toggle_other_repos {
                     self.state.toggle_show_other_repos(ui, &mut self.ids);
-                } else if id == self.ids.filter_both {
-                    self.state
-                        .set_provider_filter(ui, &mut self.ids, ProviderFilter::Both);
-                } else if id == self.ids.filter_google {
-                    self.state
-                        .set_provider_filter(ui, &mut self.ids, ProviderFilter::Google);
-                } else if id == self.ids.filter_anthropic {
-                    self.state
-                        .set_provider_filter(ui, &mut self.ids, ProviderFilter::Anthropic);
-                } else if id == self.ids.filter_other {
-                    self.state
-                        .set_provider_filter(ui, &mut self.ids, ProviderFilter::Other);
                 } else if id == self.ids.btn_send {
                     self.handle_send_selected(ui);
                 } else if id == self.ids.btn_stop_run {

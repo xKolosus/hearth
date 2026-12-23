@@ -204,7 +204,7 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 │   │  ible · Ctrl+B)  │ • Workspace: Stream + 14px composer   │ (collapsible │
 │▌W │                  │ • Board: Multi-provider split lanes   │  Alt+I /     │
 │ B │ • Search (Ctrl+F)│ • Gallery: Generated image artifacts  │  Ctrl+B)     │
-│ G │ • Provider filter│ • Anvil: Build queue                  │              │
+│ G │ • Filter button  │ • Anvil: Build queue                  │              │
 │ A │ • Repos & threads│ • Claims: Territory + Build Lock      │ • Status     │
 │ C │                  │ • Usage: Tokens, Activity, Quota      │ • Tokens     │
 │ U │ Auto-hidden on   │ • Settings / Diagnostics              │ • Diffs      │
@@ -227,7 +227,7 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 2. **Far-Left `48px` Calm Charcoal Icon Rail (`#101114`)**:
    - Primary destinations (top): **Workspace**, **Board**, **Gallery**, **Anvil**, **Claims**, **Usage** — active item signaled by a **`2px` `#E27D3E` ember bar**.
    - Utility controls (bottom): **Toggle Drawer** (`Ctrl+B`) and **Settings** (`Ctrl+,`).
-3. **Collapsible Sessions Drawer** (`248px`, dragged by its edge from `220px` to `420px`): houses search, provider filter, repository index, and thread list. Auto-hides on utility pages (**Usage**, **Anvil**, **Claims**, **Gallery**, **Settings**) to yield **`+216px` net canvas width**.
+3. **Collapsible Sessions Drawer** (`248px`, dragged by its edge from `220px` to `420px`): houses New session, search with the filter button beside it, repository index, and thread list. The button opens one panel (what to show, whose, how it is arranged); only the filters that are on show as chips under the search. The agents of a session are folded behind their number on its line, which a click opens. Auto-hides on utility pages (**Usage**, **Anvil**, **Claims**, **Gallery**, **Settings**) to yield **`+216px` net canvas width**.
 4. **Collapsible Right Inspector Rail** (`276px`, dragged from `240px` to `520px`; the centre always keeps `480px`. A double click on an edge resets it, a pull far past the minimum closes the panel): toggled via `Alt+I` (or panel controls with `Ctrl+B`), showing session status, token breakdown, diffs, and artifacts behind a `1px` `WHITE.alpha(16)` hairline. Two tabs head it: **Session** (all of that) and **Pages** (`Ctrl+Shift+P`), the HTML pages of the session. A page opens there beside the conversation, and the panel takes a width of its own (`560px`, `360px` to `1000px`); in a window without room for both it opens in the centre. *Larger* moves it to the centre and `Esc` brings it back, without loading it again. Pages stay offline: blocked addresses are counted in a line.
 5. **Board cards**: neutral titles; a **2px status stripe on running cards only** (green answering, amber running a tool, ember waiting); provider marks, no provider tags.
    - **Plan card** (Conversation, the last thing in the feed before Team): `surface`, hairline, `RADII.card`, `6px` inset. A `28px` header (chevron, "Plan", "Step 2 of 4" or "1 of 3 done") and one `26px` row per step with the Team card's status icons: running with `ink` text, done `muted`, pending `body`. Open while the session works, one line when it is quiet, gone when it is finished.

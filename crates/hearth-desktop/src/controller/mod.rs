@@ -24,7 +24,7 @@ use crate::run_choices::{PickerTarget, RunChoices};
 use crate::run_menus::session_model_id;
 use crate::run_picker::RunPicker;
 use crate::serve_follow::ServeEvent;
-use crate::ui::{ContextMenuState, Ids, RelayUiState, ViewMode};
+use crate::ui::{SessionShow, ContextMenuState, Ids, RelayUiState, ViewMode};
 use hearth_core::keymap;
 use hearth_core::provider_limits::Refreshed;
 use hearth_core::{
@@ -295,8 +295,8 @@ impl HearthApp {
                 self.state.jump_to_most_urgent(ui, &mut self.ids);
             }
             C::ActiveOnly => {
-                let next = !self.state.active_only;
-                self.state.set_active_only(ui, &mut self.ids, next);
+                let next = if self.state.show == SessionShow::Working { SessionShow::Recent } else { SessionShow::Working };
+                self.state.set_show(ui, &mut self.ids, next);
             }
             C::Focus => self.state.switch_view(ui, &mut self.ids, ViewMode::Focus),
             C::ToggleDossier => {
@@ -1474,6 +1474,22 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_message_says_why_in_the_conversation() {
+        let tmp = TempStateDir::new("refused");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        app.run_command(&mut ui, keymap::Command::NewSession);
+        let run = crate::runs::ActiveRun { session_id: Some("zen-1".into()), prompt: "Draw a strawberry".into(), ..crate::runs::ActiveRun::new(Provider::OpenCode, "orchard".into(), None, hearth_core::RunControl::new()) };
+        let ended = crate::runs::Ended { key: crate::runs::RunKey::Session("zen-1".into()), run, ending: crate::runs::Ending::Failed("OpenCode says: Rate limit exceeded.".into()) };
+        app.on_run_ended(&mut ui, ended);
+        let named = |ui: &Ui, app: &HearthApp| ui.nodes[app.ids.insp_messages_list].children.iter().any(|c| ui.name(*c) == Some("OpenCode did not answer. OpenCode says: Rate limit exceeded."));
+        assert!(named(&ui, &app));
+        assert_eq!(ui.field_text(app.ids.composer), "Draw a strawberry", "ready to send to another model");
+        // An empty page does not keep it.
+        app.run_command(&mut ui, keymap::Command::NewSession);
+        assert!(!named(&ui, &app));
+    }
+
+    #[test]
     fn add_key_in_settings_opens_the_field_for_that_key() {
         use hyperpane::widgets::Kind;
         let tmp = TempStateDir::new("add-key");
@@ -1540,6 +1556,40 @@ mod tests {
                 app.setup.get_for_picture(&mut ui);
             }
             app.show_workspace(&mut ui, false);
+            draw(&mut ui, &mut app, file, zoom);
+        }
+        {
+            let tmp = TempStateDir::new("shots-refused");
+            let (mut ui, mut app) = test_app(&tmp, snapshot(4), 1420.0, 860.0);
+            app.state.show_set_up(&mut ui, &app.ids, vec![Provider::Anthropic, Provider::OpenCode]);
+            app.run_command(&mut ui, keymap::Command::NewSession);
+            let why = "OpenCode says: Rate limit exceeded. Please try again later. (error 429) This is the limit of its free models: wait, or choose one that is not free.";
+            let run = crate::runs::ActiveRun { session_id: Some("zen-1".into()), prompt: "Draw in ascii a strawberry".into(), ..crate::runs::ActiveRun::new(Provider::OpenCode, "orchard".into(), None, hearth_core::RunControl::new()) };
+            app.on_run_ended(&mut ui, crate::runs::Ended { key: crate::runs::RunKey::Session("zen-1".into()), run, ending: crate::runs::Ending::Failed(why.into()) });
+            draw(&mut ui, &mut app, "refused.png", 1.0);
+        }
+        for (file, zoom) in [("filters.png", 1.0), ("filters-on.png", 1.0), ("filters-zoomed.png", 1.3)] {
+            let tmp = TempStateDir::new(&format!("shots-{file}"));
+            let mut snap = snapshot(4);
+            for (i, (id, of, title)) in [("a1", Provider::Anthropic, "Read the sorting code"), ("a2", Provider::Anthropic, "Write the tests"), ("a3", Provider::Google, "Review the change")].into_iter().enumerate() {
+                let status = if i == 1 { hearth_core::SessionStatus::Answering } else { hearth_core::SessionStatus::Idle };
+                let mut s = make_session(id, of, "orchard", "Claude Opus 5.6", title, "Done", status, 60 + i as i64 * 60);
+                (s.is_subagent, s.parent_session_id) = (true, Some("orchard-0".into()));
+                snap.all_sessions.push(s);
+            }
+            snap.all_sessions[1].provider = Provider::Google;
+            let (mut ui, mut app) = test_app(&tmp, snap, 1420.0, 860.0);
+            app.state.show_set_up(&mut ui, &app.ids, vec![Provider::Anthropic, Provider::Google, Provider::OpenCode]);
+            crate::theme::set_zoom(zoom);
+            app.zoom_pass.sync(&mut ui);
+            ui.layout();
+            if file == "filters-on.png" {
+                app.state.set_only(&mut ui, &mut app.ids, vec![Provider::Anthropic]);
+                app.state.set_show(&mut ui, &mut app.ids, SessionShow::Working);
+            } else {
+                app.state.toggle_repo_collapsed(&mut ui, &mut app.ids, "orchard-0\u{1f}agents");
+                app.state.toggle_filters(&mut ui, &mut app.ids);
+            }
             draw(&mut ui, &mut app, file, zoom);
         }
         for (file, zoom) in [("selector.png", 1.0), ("selector-other.png", 1.0), ("selector-zoomed.png", 1.3)] {

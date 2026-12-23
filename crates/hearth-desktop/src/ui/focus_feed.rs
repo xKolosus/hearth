@@ -377,6 +377,7 @@ impl RelayUiState {
                 self.request_thumbnail(&path);
             }
 
+            self.render_failure(ui, ids, feed_inner_w);
             if rendered_count == 0 && self.shown_run().is_none() {
                 ui.text(
                     ids.insp_messages_list,
@@ -521,6 +522,7 @@ impl RelayUiState {
                     Style::new().pad(4.0, 8.0, 4.0, 8.0),
                 );
             }
+            self.render_failure(ui, ids, feed_inner_w);
         }
 
         // Keep persistent live ember strip, queue tray (scoped to selected session!), permission bar & perm chip synced
@@ -531,6 +533,23 @@ impl RelayUiState {
         self.sync_perm_mode_button(ui, ids);
         self.sync_draft_provider_ui(ui, ids);
         self.refresh_bg_tasks(ui, ids);
+    }
+
+    /// Why the last message got no answer, where the answer would be.
+    fn render_failure(&self, ui: &mut Ui, ids: &Ids, width: f32) {
+        let shown = self.failure.as_ref().filter(|f| f.0 == self.selected_session_id && self.shown_run().is_none());
+        let Some((_, who, why)) = shown else { return };
+        let (p, f) = (self.palette, fonts());
+        let title = format!("{} did not answer", provider_display_short(*who));
+        let text = Paragraph::new(why, f.sans, TEXT_UI, p.body);
+        let h = para_height(&text, width - 28.0).ceil() + 2.0;
+        let card = ui.column(
+            ids.insp_messages_list,
+            Style::new().w(Len::Fill(1.0)).h(Len::Px(h + 46.0)).pad(14.0, 11.0, 14.0, 11.0).gap(4.0).radius(RADII.card).fill(p.red_bg),
+        );
+        ui.set_name(card, &format!("{title}. {why}"));
+        ui.text(card, Label::new(&title, f.sans_semi, TEXT_UI, p.red).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(20.0)));
+        ui.paragraph(card, text, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
     }
 
     /// The height (in 100% units) of each message well outside the view, `None` for those in it or near it.

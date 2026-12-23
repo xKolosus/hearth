@@ -70,24 +70,14 @@ impl RelayUiState {
         include_subagent_gate: bool,
         include_repo: bool,
     ) -> bool {
-        if (include_subagent_gate && !self.show_subagents && s.is_subagent) || self.is_hidden_project(&s.repo) {
+        if (include_subagent_gate && s.is_subagent && !self.stands_alone(s)) || self.is_hidden_project(&s.repo) {
             return false;
         }
-        if !self.show_archived
-            && (s.archived || (!s.pinned && s.is_archived_or_old(Utc::now())))
-        {
+        if !self.fits_show(s, self.show, Utc::now()) {
             return false;
         }
-        if include_provider {
-            let prov_ok = match self.provider_filter {
-                ProviderFilter::Both => true,
-                ProviderFilter::Google => s.provider == Provider::Google,
-                ProviderFilter::Anthropic => s.provider == Provider::Anthropic,
-                ProviderFilter::Other => !s.provider.is_subscription(),
-            };
-            if !prov_ok {
-                return false;
-            }
+        if include_provider && !self.shows_provider(s.provider) {
+            return false;
         }
         let repo_ok = !include_repo
             || self
@@ -95,9 +85,6 @@ impl RelayUiState {
                 .as_deref()
                 .is_none_or(|r| s.repo.eq_ignore_ascii_case(r));
         if !repo_ok {
-            return false;
-        }
-        if self.active_only && !s.status.is_active() {
             return false;
         }
         let query = self.search_query.trim().to_ascii_lowercase();
@@ -116,6 +103,19 @@ impl RelayUiState {
             }
         }
         true
+    }
+
+    /// Whether a subagent is listed though its session is not open: it is the one being read, the search names it, or it
+    /// does what the filter asks for and its session does not.
+    pub(super) fn stands_alone(&self, s: &SessionRecord) -> bool {
+        if self.selected_session_id.as_deref() == Some(s.id.as_str()) {
+            return true;
+        }
+        let query = self.search_query.trim().to_ascii_lowercase();
+        if !query.is_empty() {
+            return s.title.to_ascii_lowercase().contains(&query) || s.id.to_ascii_lowercase().contains(&query);
+        }
+        self.alone_for(s, self.show, Utc::now())
     }
 
     pub(super) fn matches_session_filters(&self, s: &SessionRecord, include_provider: bool) -> bool {
@@ -148,7 +148,7 @@ impl RelayUiState {
                 .snapshot
                 .all_sessions
                 .iter()
-                .find(|s| (self.show_subagents || !s.is_subagent) && !self.is_hidden_project(&s.repo))
+                .find(|s| !s.is_subagent && !self.is_hidden_project(&s.repo))
                 .or_else(|| self.snapshot.all_sessions.first())
                 .map(|s| s.id.clone());
         }
@@ -185,9 +185,6 @@ impl RelayUiState {
         self.refresh_banner(ui, ids);
         self.refresh_kpis(ui, ids);
         self.refresh_topbar_breadcrumb(ui, ids);
-        self.sync_active_only_button(ui, ids);
-        self.sync_subagents_button(ui, ids);
-        self.sync_archived_button(ui, ids);
         self.refresh_running_chip(ui, ids);
         self.refresh_repo_sidebar(ui, ids);
         self.refresh_sidebar_threads(ui, ids);
@@ -348,19 +345,6 @@ impl RelayUiState {
         }
     }
 
-    pub fn set_provider_filter(&mut self, ui: &mut Ui, ids: &mut Ids, filter: ProviderFilter) {
-        self.provider_filter = filter;
-        self.sync_provider_filter(ui, ids);
-        self.refresh_sidebar_threads(ui, ids);
-        match self.view {
-            ViewMode::Focus => {}
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
-            ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
-            ViewMode::Anvil | ViewMode::Claims | ViewMode::Charts | ViewMode::Chat | ViewMode::Settings => {}
-        }
-        ui.damage_all();
-    }
-
     /// Whether the person hid this project from the lists.
     pub fn is_hidden_project(&self, name: &str) -> bool {
         !self.hidden_projects.is_empty() && self.hidden_projects.contains(&name.to_lowercase())
@@ -387,10 +371,7 @@ impl RelayUiState {
 
     pub fn set_sidebar_grouping(&mut self, ui: &mut Ui, ids: &mut Ids, grouping: SidebarGrouping) {
         self.sidebar_grouping = grouping;
-        self.sync_grouping_buttons(ui, ids);
-        self.threads_sig = 0;
-        self.refresh_sidebar_threads(ui, ids);
-        ui.damage_all();
+        self.filters_changed(ui, ids);
     }
 
     pub fn toggle_repo_collapsed(&mut self, ui: &mut Ui, ids: &mut Ids, repo: &str) {
@@ -413,6 +394,7 @@ impl RelayUiState {
 
     pub fn set_repo_filter(&mut self, ui: &mut Ui, ids: &mut Ids, repo: Option<String>) {
         self.selected_repo = repo.clone();
+        self.sync_filters(ui, ids);
         self.draft_folder = None;
         self.gallery_shown = MAX_GALLERY_ITEMS;
         if let Some(r) = &repo {
@@ -453,6 +435,7 @@ impl RelayUiState {
                 self.threads_sig = 0;
             }
         }
+        self.unfold_agents_of(&session_id);
         if self.view != ViewMode::Focus {
             self.open_session_in_focus(ui, ids, session_id);
             return;
@@ -527,21 +510,9 @@ impl RelayUiState {
                 self.selected_repo = None;
                 repo_sidebar_dirty = true;
             }
-            if target.is_subagent && !self.show_subagents {
-                self.show_subagents = true;
-                self.sync_subagents_button(ui, ids);
-                repo_sidebar_dirty = true;
-            }
-            if (self.provider_filter == ProviderFilter::Google
-                && target.provider != Provider::Google)
-                || (self.provider_filter == ProviderFilter::Anthropic
-                    && target.provider != Provider::Anthropic)
-                || (self.provider_filter == ProviderFilter::Other
-                    && target.provider.is_subscription())
-            {
-                self.provider_filter = ProviderFilter::Both;
-                self.sync_provider_filter(ui, ids);
-            }
+            self.unfold_agents_of(&target.id);
+            self.let_through(&target);
+            self.sync_filters(ui, ids);
             if repo_sidebar_dirty {
                 self.refresh_repo_sidebar(ui, ids);
             }
@@ -647,40 +618,6 @@ impl RelayUiState {
         ui.damage_all();
     }
 
-    pub fn set_active_only(&mut self, ui: &mut Ui, ids: &mut Ids, active_only: bool) {
-        self.active_only = active_only;
-        self.sync_active_only_button(ui, ids);
-        self.refresh_sidebar_threads(ui, ids);
-        if self.view == ViewMode::Fleet {
-            self.refresh_fleet_view(ui, ids);
-        }
-        ui.damage_all();
-    }
-
-    pub fn set_show_subagents(&mut self, ui: &mut Ui, ids: &mut Ids, show_subagents: bool) {
-        self.show_subagents = show_subagents;
-        self.sync_subagents_button(ui, ids);
-        self.sync_archived_button(ui, ids);
-        self.refresh_repo_sidebar(ui, ids);
-        self.refresh_sidebar_threads(ui, ids);
-        self.refresh_running_chip(ui, ids);
-        if self.view == ViewMode::Fleet {
-            self.refresh_fleet_view(ui, ids);
-        }
-        ui.damage_all();
-    }
-
-    pub fn set_show_archived(&mut self, ui: &mut Ui, ids: &mut Ids, show_archived: bool) {
-        self.show_archived = show_archived;
-        self.sync_archived_button(ui, ids);
-        self.threads_sig = 0;
-        self.refresh_sidebar_threads(ui, ids);
-        if self.view == ViewMode::Fleet {
-            self.refresh_fleet_view(ui, ids);
-        }
-        ui.damage_all();
-    }
-
     /// Immediately reflects user pin / archive / notes changes in memory and refreshes the UI
     /// without waiting for the next background disk scan.
     pub fn update_session_prefs_local(
@@ -740,7 +677,6 @@ impl RelayUiState {
         self.selected_sig =
             selected_session_signature(&self.snapshot, self.selected_session_id.as_deref());
         self.threads_sig = 0;
-        self.sync_archived_button(ui, ids);
         self.refresh_sidebar_threads(ui, ids);
         match self.view {
             ViewMode::Focus => {
@@ -786,15 +722,11 @@ impl RelayUiState {
                 })
                 .cloned()
         };
-        let best = pick_best(self.show_subagents).or_else(|| pick_best(true));
+        let best = pick_best(false).or_else(|| pick_best(true));
 
         if let Some(target) = best {
             let sid = target.id.clone();
-            if target.is_subagent && !self.show_subagents {
-                self.show_subagents = true;
-                self.sync_subagents_button(ui, ids);
-                self.refresh_repo_sidebar(ui, ids);
-            }
+            self.unfold_agents_of(&target.id);
             if self
                 .selected_repo
                 .as_deref()
@@ -808,15 +740,8 @@ impl RelayUiState {
                 ui.set_field_text(ids.search_input, "");
                 ui.set_visible(ids.btn_search_clear, false);
             }
-            if (self.provider_filter == ProviderFilter::Google && target.provider != Provider::Google)
-                || (self.provider_filter == ProviderFilter::Anthropic
-                    && target.provider != Provider::Anthropic)
-                || (self.provider_filter == ProviderFilter::Other
-                    && target.provider.is_subscription())
-            {
-                self.provider_filter = ProviderFilter::Both;
-                self.sync_provider_filter(ui, ids);
-            }
+            self.let_through(&target);
+            self.sync_filters(ui, ids);
             self.composing_new_session = false;
             self.selected_session_id = Some(sid.clone());
             self.switch_view(ui, ids, ViewMode::Focus);
@@ -828,88 +753,4 @@ impl RelayUiState {
         }
         None
     }
-
-    pub(super) fn sync_active_only_button(&self, ui: &mut Ui, ids: &Ids) {
-        let p = &self.palette;
-        let active_total = self
-            .snapshot
-            .all_sessions
-            .iter()
-            .filter(|s| (self.show_subagents || !s.is_subagent) && s.status.is_active())
-            .count();
-        let label = if active_total > 0 {
-            format!("Active {active_total}")
-        } else {
-            "Active".to_string()
-        };
-        ui.set_text(ids.btn_active_only, &label);
-        if self.active_only {
-            ui.set_fill(ids.btn_active_only, Some(p.green_bg));
-            ui.set_color(ids.btn_active_only, p.green);
-            ui.set_border(ids.btn_active_only, None);
-        } else if active_total > 0 {
-            ui.set_fill(ids.btn_active_only, Some(p.surface));
-            ui.set_color(ids.btn_active_only, p.green);
-            ui.set_border(ids.btn_active_only, None);
-        } else {
-            ui.set_fill(ids.btn_active_only, Some(p.surface.alpha(140)));
-            ui.set_color(ids.btn_active_only, p.muted);
-            ui.set_border(ids.btn_active_only, None);
-        }
-    }
-
-    pub(super) fn sync_subagents_button(&self, ui: &mut Ui, ids: &Ids) {
-        let p = &self.palette;
-        let sub_total = self
-            .snapshot
-            .all_sessions
-            .iter()
-            .filter(|s| s.is_subagent)
-            .count();
-        let label = if sub_total > 0 {
-            format!("Sub {sub_total}")
-        } else {
-            "Sub".to_string()
-        };
-        ui.set_text(ids.btn_show_subagents, &label);
-        if self.show_subagents {
-            ui.set_fill(ids.btn_show_subagents, Some(p.surface_alt));
-            ui.set_color(ids.btn_show_subagents, p.ink);
-            ui.set_border(ids.btn_show_subagents, None);
-        } else {
-            ui.set_fill(ids.btn_show_subagents, Some(p.surface.alpha(140)));
-            ui.set_color(ids.btn_show_subagents, p.muted);
-            ui.set_border(ids.btn_show_subagents, None);
-        }
-    }
-
-    pub(super) fn sync_archived_button(&self, ui: &mut Ui, ids: &Ids) {
-        let p = &self.palette;
-        let now = Utc::now();
-        let arch_total = self
-            .snapshot
-            .all_sessions
-            .iter()
-            .filter(|s| {
-                (self.show_subagents || !s.is_subagent)
-                    && (s.archived || (!s.pinned && s.is_archived_or_old(now)))
-            })
-            .count();
-        let label = if arch_total > 0 {
-            format!("Archived {arch_total}")
-        } else {
-            "Archived".to_string()
-        };
-        ui.set_text(ids.btn_show_archived, &label);
-        if self.show_archived {
-            ui.set_fill(ids.btn_show_archived, Some(p.surface_alt));
-            ui.set_color(ids.btn_show_archived, p.ink);
-            ui.set_border(ids.btn_show_archived, None);
-        } else {
-            ui.set_fill(ids.btn_show_archived, Some(p.surface.alpha(140)));
-            ui.set_color(ids.btn_show_archived, p.muted);
-            ui.set_border(ids.btn_show_archived, None);
-        }
-    }
-
 }

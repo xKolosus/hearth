@@ -24,6 +24,7 @@ mod composer;
 mod context_menus;
 mod context_menus_actions;
 mod elsewhere;
+mod filters;
 mod fleet;
 mod focus_feed;
 mod gallery;
@@ -51,6 +52,8 @@ mod tests_context_menus;
 #[cfg(test)]
 pub(crate) mod tests_fixtures;
 #[cfg(test)]
+mod tests_filters;
+#[cfg(test)]
 mod tests_interactions;
 #[cfg(test)]
 mod tests_render;
@@ -77,6 +80,7 @@ pub use artifact_preview::{
     refresh_artifact_preview_modal, ArtifactPreviewIds, ArtifactPreviewState, PreviewAction, PreviewPlace,
 };
 pub use anvil_page::EndedToday;
+pub use filters::{FilterIds, SessionShow};
 pub use ask_card::{draw_tick_box, AskButton};
 #[allow(unused_imports)]
 pub use charts::format_quota_compact;
@@ -98,7 +102,7 @@ pub use context_menus_actions::{
 pub use gallery::{canonical_gallery_stem, deduplicate_gallery};
 pub use titlebar::{TitlebarOutcome, TitlebarPopKind};
 pub use ids::{
-    AuxSection, ChartData, Ids, LightboxData, ProviderFilter, ProviderUsageRow, QueuedMessage,
+    AuxSection, ChartData, Ids, LightboxData, ProviderUsageRow, QueuedMessage,
     RelayUiState, SessionHistoryState, SidebarGrouping, ViewMode,
 };
 #[allow(unused_imports)]
@@ -332,15 +336,7 @@ fn build_with_config_inner(
         search_input: shell.search_input,
         btn_search_clear: shell.btn_search_clear,
         btn_new_session: shell.btn_new_session,
-        btn_active_only: shell.btn_active_only,
-        btn_show_subagents: shell.btn_show_subagents,
-        btn_show_archived: shell.btn_show_archived,
-        filter_both: shell.filter_both,
-        filter_google: shell.filter_google,
-        filter_anthropic: shell.filter_anthropic,
-        filter_other: shell.filter_other,
-        btn_group_repo: shell.btn_group_repo,
-        btn_group_inbox: shell.btn_group_inbox,
+        filters: shell.filters,
         sidebar_repos_count: shell.sidebar_repos_count,
         repo_list: shell.repo_list,
         repo_buttons: Vec::new(),
@@ -354,7 +350,6 @@ fn build_with_config_inner(
         hidden_projects_text: shell.hidden_projects_text,
         sidebar_threads_divider: shell.sidebar_threads_divider,
         sidebar_threads_section: shell.sidebar_threads_section,
-        sidebar_threads_count: shell.sidebar_threads_count,
         sidebar_threads_list: shell.sidebar_threads_list,
         thread_rows: Vec::new(),
         aside_sub_strip: shell.aside_sub_strip,
@@ -613,10 +608,12 @@ fn build_with_config_inner(
         show_aux_pane: initial_show_aux,
         pages: Default::default(),
         sidebar_hidden_manual: false,
-        provider_filter: ProviderFilter::Both,
+        show: SessionShow::Recent,
+        only: Vec::new(),
         draft_provider: Provider::Google,
         draft_folder: None,
         landed: None,
+        failure: None,
         quota_trouble: Vec::new(),
         set_up: None,
         sidebar_grouping: SidebarGrouping::ByRepo,
@@ -628,8 +625,6 @@ fn build_with_config_inner(
         composing_new_session: false,
         search_query: String::new(),
         gallery_shown: MAX_GALLERY_ITEMS,
-        active_only: false,
-        show_subagents: false,
         subagents_expanded: None,
         plan_open: None,
         open_jobs: HashSet::new(),
@@ -643,7 +638,6 @@ fn build_with_config_inner(
         team,
         tasks_paths: None,
         bg_tasks: ids::BgTasksCache::default(),
-        show_archived: false,
         show_other_repos: false,
         runs: Runs::default(),
         pr_badges: PrBadges::default(),

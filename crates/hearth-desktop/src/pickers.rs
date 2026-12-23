@@ -961,7 +961,7 @@ pub(crate) fn draw_chevron_down(c: &mut dyn Canvas, r: Rect, ink: Color) {
 }
 
 /// The current value's check mark.
-fn draw_check(c: &mut dyn Canvas, r: Rect, ink: Color) {
+pub(crate) fn draw_check(c: &mut dyn Canvas, r: Rect, ink: Color) {
     let s = r.w.min(r.h);
     let (x, y) = (r.x + (r.w - s) * 0.5, r.y + (r.h - s) * 0.5);
     let mut path = Path::new();

@@ -21,71 +21,39 @@ impl RelayUiState {
             .snapshot
             .all_sessions
             .iter()
-            .filter(|s| s.provider == Provider::Google && self.matches_session_filters(s, false))
+            .filter(|s| s.provider == Provider::Google && self.matches_session_filters(s, true))
             .collect();
         let anthropic_sessions: Vec<&SessionRecord> = self
             .snapshot
             .all_sessions
             .iter()
-            .filter(|s| s.provider == Provider::Anthropic && self.matches_session_filters(s, false))
+            .filter(|s| s.provider == Provider::Anthropic && self.matches_session_filters(s, true))
             .collect();
         let other_sessions: Vec<&SessionRecord> = self
             .snapshot
             .all_sessions
             .iter()
-            .filter(|s| !s.provider.is_subscription() && self.matches_session_filters(s, false))
+            .filter(|s| !s.provider.is_subscription() && self.matches_session_filters(s, true))
             .collect();
 
         let g_active = google_sessions.iter().filter(|s| s.status.is_active()).count();
         let a_active = anthropic_sessions.iter().filter(|s| s.status.is_active()).count();
         let o_active = other_sessions.iter().filter(|s| s.status.is_active()).count();
-        let g_hidden_subs = if self.show_subagents {
-            0
-        } else {
-            self.snapshot
-                .all_sessions
-                .iter()
-                .filter(|s| {
-                    s.provider == Provider::Google
-                        && s.is_subagent
-                        && self.matches_session_filters_inner(s, false, false, true)
-                })
-                .count()
+        let folded = |mine: &dyn Fn(Provider) -> bool| {
+            let agents = self.snapshot.all_sessions.iter().filter(|s| s.is_subagent && mine(s.provider));
+            agents.filter(|s| self.matches_session_filters_inner(s, true, false, true) && !self.matches_session_filters(s, true)).count()
         };
-        let a_hidden_subs = if self.show_subagents {
-            0
-        } else {
-            self.snapshot
-                .all_sessions
-                .iter()
-                .filter(|s| {
-                    s.provider == Provider::Anthropic
-                        && s.is_subagent
-                        && self.matches_session_filters_inner(s, false, false, true)
-                })
-                .count()
-        };
-        let o_hidden_subs = if self.show_subagents {
-            0
-        } else {
-            self.snapshot
-                .all_sessions
-                .iter()
-                .filter(|s| {
-                    !s.provider.is_subscription()
-                        && s.is_subagent
-                        && self.matches_session_filters_inner(s, false, false, true)
-                })
-                .count()
-        };
-        // "38 · 1 running", "+2 sub" when subagents are hidden.
+        let g_hidden_subs = folded(&|p| p == Provider::Google);
+        let a_hidden_subs = folded(&|p| p == Provider::Anthropic);
+        let o_hidden_subs = folded(&|p| !p.is_subscription());
+        // "38 · 1 running", then how many agents work under those.
         let lane_count = |total: usize, active: usize, hidden: usize| {
             let mut t = total.to_string();
             if active > 0 {
                 t.push_str(&format!(" · {active} running"));
             }
             if hidden > 0 {
-                t.push_str(&format!(" · +{hidden} sub"));
+                t.push_str(&format!(" · +{hidden} agent{}", if hidden == 1 { "" } else { "s" }));
             }
             t
         };
@@ -96,15 +64,7 @@ impl RelayUiState {
         ui.set_text(ids.col_anthropic_count, &a_hdr);
         ui.set_text(ids.col_other_count, &o_hdr);
 
-        let show_g = matches!(self.provider_filter, ProviderFilter::Both | ProviderFilter::Google);
-        let show_a = matches!(self.provider_filter, ProviderFilter::Both | ProviderFilter::Anthropic);
-        let show_o = self.provider_filter == ProviderFilter::Other
-            || (self.provider_filter == ProviderFilter::Both && !other_sessions.is_empty());
-        ui.set_visible(ids.col_google, show_g);
-        ui.set_visible(ids.col_anthropic, show_a);
-        ui.set_visible(ids.col_divider, show_g && show_a);
-        ui.set_visible(ids.col_other, show_o);
-        ui.set_visible(ids.col_divider_other, show_o && (show_g || show_a));
+        self.sync_board_columns(ui, ids);
 
         let build_col = |ui: &mut Ui,
                          list_id: Id,

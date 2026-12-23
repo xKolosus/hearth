@@ -9,11 +9,7 @@ impl RelayUiState {
         self.refresh_topbar_breadcrumb(ui, ids);
         self.sync_aux_pane_visibility(ui, ids);
         self.sync_sidebar_visibility(ui, ids);
-        self.sync_provider_filter(ui, ids);
-        self.sync_grouping_buttons(ui, ids);
-        self.sync_active_only_button(ui, ids);
-        self.sync_subagents_button(ui, ids);
-        self.sync_archived_button(ui, ids);
+        self.sync_filters(ui, ids);
         self.refresh_running_chip(ui, ids);
         self.refresh_repo_sidebar(ui, ids);
         self.refresh_charts_view(ui, ids);
@@ -176,40 +172,12 @@ impl RelayUiState {
         self.refresh_topbar_breadcrumb(ui, ids);
     }
 
-    pub(super) fn sync_grouping_buttons(&self, ui: &mut Ui, ids: &Ids) {
-        let p = &self.palette;
-        let by_repo = self.sidebar_grouping == super::ids::SidebarGrouping::ByRepo;
-        let apply = |ui: &mut Ui, id: Id, on: bool| {
-            ui.set_fill(id, on.then_some(p.surface_alt));
-            ui.set_color(id, if on { p.ink } else { p.muted });
-            ui.set_border(id, None);
-        };
-        apply(ui, ids.btn_group_repo, by_repo);
-        apply(ui, ids.btn_group_inbox, !by_repo);
-    }
-
-    pub(super) fn sync_provider_filter(&self, ui: &mut Ui, ids: &Ids) {
-        let p = &self.palette;
-        // Provider hue lives only in marks: a picked filter is the neutral segmented-track selection.
-        let apply = |ui: &mut Ui, id: Id, on: bool| {
-            ui.set_fill(id, on.then_some(p.surface_alt));
-            ui.set_color(id, if on { p.ink } else { p.muted });
-            ui.set_border(id, None);
-        };
-        apply(ui, ids.filter_both, self.provider_filter == ProviderFilter::Both);
-        apply(ui, ids.filter_google, self.provider_filter == ProviderFilter::Google);
-        apply(ui, ids.filter_anthropic, self.provider_filter == ProviderFilter::Anthropic);
-        apply(ui, ids.filter_other, self.provider_filter == ProviderFilter::Other);
-
-        let has_other = self
-            .snapshot
-            .all_sessions
-            .iter()
-            .any(|s| !s.provider.is_subscription() && self.matches_session_filters(s, false));
-        let show_g = matches!(self.provider_filter, ProviderFilter::Both | ProviderFilter::Google);
-        let show_a = matches!(self.provider_filter, ProviderFilter::Both | ProviderFilter::Anthropic);
-        let show_o = self.provider_filter == ProviderFilter::Other
-            || (self.provider_filter == ProviderFilter::Both && has_other);
+    /// The Board has a column for each subscription and one for the rest.
+    pub(super) fn sync_board_columns(&self, ui: &mut Ui, ids: &Ids) {
+        let show_g = self.shows_provider(Provider::Google);
+        let show_a = self.shows_provider(Provider::Anthropic);
+        let other = |s: &&SessionRecord| !s.provider.is_subscription() && self.matches_session_filters(s, true);
+        let show_o = self.only.iter().any(|p| !p.is_subscription()) || self.snapshot.all_sessions.iter().any(|s| other(&s));
         ui.set_visible(ids.col_google, show_g);
         ui.set_visible(ids.col_anthropic, show_a);
         ui.set_visible(ids.col_divider, show_g && show_a);

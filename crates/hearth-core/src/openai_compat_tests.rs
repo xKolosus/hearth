@@ -204,3 +204,13 @@ fn an_added_platform_holds_a_conversation_and_lists_its_models() {
     assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["small-1", "small-2"]);
     assert!(heard.join().unwrap().starts_with("GET /v1/models "));
 }
+
+#[test]
+fn a_refusal_keeps_the_providers_own_words() {
+    let free = r#"{"type":"error","error":{"type":"FreeUsageLimitError","message":"Rate limit exceeded. Please try again later."}}"#;
+    let said = refusal("OpenCode", 429, free);
+    assert_eq!(said, "OpenCode says: Rate limit exceeded. Please try again later. (error 429) This is the limit of its free models: wait, or choose one that is not free.");
+    assert!(refusal("OpenCode", 401, r#"{"error":{"type":"CreditsError","message":"Insufficient balance."}}"#).contains("credit seems used up"));
+    assert!(refusal("Groq", 401, r#"{"error":{"message":"Invalid API Key"}}"#).ends_with("Look at its key in Settings."));
+    assert_eq!(refusal("Mistral", 500, ""), "Mistral answered with error 500.");
+}
