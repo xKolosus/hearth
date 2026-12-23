@@ -140,6 +140,9 @@ impl RelayUiState {
     /// Whether a group is not a project: a known scratch name, a folder under the system's temp or app data, or one that
     /// is there but is no git repository.
     pub(crate) fn is_other(&self, name: &str) -> bool {
+        if self.config.kept_projects.iter().any(|k| k.eq_ignore_ascii_case(name)) {
+            return false;
+        }
         is_other_repo(name)
             || self.snapshot.repos.iter().find(|r| r.name == name).and_then(|r| r.path.as_deref()).is_some_and(|path| {
                 *self.other_paths.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| is_other_path(path))

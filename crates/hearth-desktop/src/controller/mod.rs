@@ -69,6 +69,8 @@ pub(crate) struct HearthApp {
     pub(crate) serve_rx: Receiver<ServeEvent>,
     pub(crate) handoff_armed_at: Option<Instant>,
     pub(crate) startup_quota_pending: bool,
+    /// When a quota that could not be read is asked for once more; `Err(())` after that.
+    pub(crate) quota_again: Result<Option<std::time::Instant>, ()>,
 
     pub(crate) snapshot_tx: Sender<WorkspaceSnapshot>,
     pub(crate) snapshot_rx: Receiver<WorkspaceSnapshot>,
@@ -218,6 +220,7 @@ impl HearthApp {
             serve_rx,
             handoff_armed_at: None,
             startup_quota_pending,
+            quota_again: Ok(None),
             snapshot_tx,
             snapshot_rx,
             snapshot_in_flight: false,
@@ -848,6 +851,16 @@ impl HearthApp {
                 snap.quota.retain(|b| b.provider != Provider::Anthropic);
                 snap.quota.extend(buckets);
             }
+            let failed = [
+                (Provider::Google, agy.as_ref().and_then(|r| r.as_ref().err())),
+                (Provider::Anthropic, claude.as_ref().and_then(|r| r.as_ref().err())),
+            ];
+            self.state.quota_trouble = failed.into_iter().filter_map(|(p, why)| Some((p, why?.clone()))).collect();
+            // A program just installed may take too long the first time.
+            if self.quota_again == Ok(None) && !self.state.quota_trouble.is_empty() {
+                self.quota_again = Ok(Some(std::time::Instant::now() + std::time::Duration::from_secs(20)));
+            }
+            let snap = &mut self.state.snapshot;
             snap.quota.retain(|b| matches!(b.provider, Provider::Google | Provider::Anthropic));
             snap.quota.extend(hearth_core::provider_limits::read(&self.paths, now));
             if let Some(Err(e)) = agy {
@@ -915,8 +928,17 @@ impl HearthApp {
             self.spawn_diagnostics_probe(ui, cfg, false);
         }
 
+        if matches!(self.quota_again, Ok(Some(at)) if std::time::Instant::now() >= at) {
+            self.quota_again = Err(());
+            self.spawn_quota_refresh(ui);
+        }
+
         let drained = self.state.runs.drain();
         for (key, session_id) in &drained.learned {
+            // The new session opens as soon as it has a name, not once its first answer is complete.
+            if self.state.composing_new_session && self.state.selected_session_id.is_none() {
+                self.state.selected_session_id = Some(session_id.clone());
+            }
             if let Err(e) = self.run_choices.session_learned(self.db.as_ref(), key, session_id) {
                 self.state.toast = Some(format!("Could not keep the new session's model choice: {e}"));
             }
@@ -926,7 +948,7 @@ impl HearthApp {
         for ended in drained.ended {
             self.on_run_ended(ui, ended);
         }
-        if any_ended {
+        if any_ended || !drained.learned.is_empty() {
             self.spawn_snapshot_refresh();
         }
         if any_ended || drained.rekeyed || drained.asks_changed {
@@ -1277,6 +1299,56 @@ mod tests {
         assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().hidden_projects, ["parrots"]);
         app.hide_project(&mut ui, "Lore");
         assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().hidden_projects, ["lore", "parrots"]);
+    }
+
+    #[test]
+    fn a_first_message_shows_at_once_and_stays_until_the_transcript_has_it() {
+        let tmp = TempStateDir::new("first-message");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::empty_snapshot(), 1400.0, 900.0);
+        let said = |ui: &Ui, app: &HearthApp, words: &str| {
+            let mut left = vec![app.ids.insp_messages_list];
+            while let Some(id) = left.pop() {
+                if ui.nodes[id].text().contains(words) {
+                    return true;
+                }
+                left.extend(ui.nodes[id].children.iter().copied());
+            }
+            false
+        };
+        app.state.composing_new_session = true;
+        let (tx, rx) = mpsc::channel();
+        let mut run = crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), None, hearth_core::RunControl::new());
+        run.prompt = "count the apples".into();
+        app.state.runs.start(run, rx);
+        app.state.refresh_inspector(&mut ui, &mut app.ids);
+        assert!(said(&ui, &app, "count the apples"));
+        assert!(!said(&ui, &app, "Your first message"));
+
+        // A second message does not begin a second session.
+        ui.set_field_text(app.ids.composer, "and the pears");
+        app.handle_send_selected(&mut ui);
+        assert_eq!((app.state.runs.len(), ui.field_text(app.ids.composer).as_ref()), (1, "and the pears"));
+
+        tx.send(hearth_core::RunEvent::SessionKnown("s-new".into())).unwrap();
+        app.drain_background(&mut ui);
+        assert_eq!(app.state.selected_session_id.as_deref(), Some("s-new"), "it opens before the answer is complete");
+        app.state.refresh_inspector(&mut ui, &mut app.ids);
+        assert!(said(&ui, &app, "count the apples"), "not listed yet: still in view");
+
+        tx.send(hearth_core::RunEvent::Delta("There are twelve.".into())).unwrap();
+        tx.send(hearth_core::RunEvent::Failed("ended".into())).unwrap();
+        app.drain_background(&mut ui);
+        assert!(app.state.runs.is_empty() && said(&ui, &app, "count the apples") && said(&ui, &app, "There are twelve."));
+    }
+
+    #[test]
+    fn a_chosen_folder_is_a_project_with_git_or_without() {
+        let tmp = TempStateDir::new("kept-project");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::empty_snapshot(), 1020.0, 640.0);
+        assert!(app.state.is_other("Documents"));
+        app.keep_project(&mut ui, "Documents");
+        assert!(!app.state.is_other("documents"));
+        assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().kept_projects, ["Documents"]);
     }
 
     #[test]

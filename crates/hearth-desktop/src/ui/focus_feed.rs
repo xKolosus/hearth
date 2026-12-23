@@ -22,6 +22,22 @@ fn sent_note(m: &hearth_core::mailbox::AgentMessage) -> String {
     }
 }
 
+/// Adds a message just sent, and the answer that came with its run's end, where the transcript has neither yet.
+fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: DateTime<Utc>, answer: &'a str) {
+    // The transcript's times are the agent's own clock reading, a moment to either side.
+    let from = sent_at - chrono::Duration::seconds(2);
+    let has = |items: &[FeedItem], role: &str| {
+        items.iter().any(|i| (i.role == role) && i.note.is_none() && i.timestamp.map_or(i.text.trim() == prompt.trim(), |t| t >= from))
+    };
+    let item = |role, text| FeedItem { role, text, timestamp: Some(sent_at), tool_name: None, note: None };
+    if !has(items, "user") {
+        items.push(item("user", prompt));
+    }
+    if !answer.trim().is_empty() && !has(items, "assistant") {
+        items.push(item("assistant", answer));
+    }
+}
+
 /// The header shows its new-session buttons from this width on.
 const HEADER_BUTTONS_FROM: f32 = 560.0;
 
@@ -337,6 +353,12 @@ impl RelayUiState {
                     FeedItem { role: "user", text: &m.body, timestamp: Some(m.created_at), tool_name: None, note: Some(note) },
                 );
             }
+            // What was just sent shows at once, and its answer as soon as it is there; the transcript takes over.
+            let landing = self.landing(Some(&sel.id)).filter(|_| page.is_none_or(|h| !h.has_newer));
+            let landing = landing.map(|r| (r.prompt.clone(), r.sent_at, if self.shown_run().is_none() { r.stream_text.clone() } else { String::new() }));
+            if let Some((prompt, sent_at, answer)) = &landing {
+                add_landing(&mut items, prompt, *sent_at, answer);
+            }
             let rendered_count = items.len();
             self.feed_items = render_feed_items(
                 ui,
@@ -482,7 +504,20 @@ impl RelayUiState {
             ui.set_fill(ids.btn_handoff, None);
             ui.set_border(ids.btn_handoff, Some((1.0, p.line)));
             ui.set_color(ids.btn_handoff, p.muted);
-            if self.shown_run().is_none() {
+            let landing = self.landing(None).map(|r| (r.provider, r.prompt.clone(), r.sent_at, r.stream_text.clone(), r.kind));
+            if let Some((prov, prompt, sent_at, answer, kind)) = landing.filter(|l| l.4 == crate::runs::RunKind::NewSession) {
+                self.insp_provider_state.set(Some(prov));
+                ui.set_text(ids.insp_model, &truncate_clean(&prompt, 80));
+                ui.set_text(ids.insp_meta, &format!("Starting with {}", provider_display_short(prov)));
+                let mut items = Vec::new();
+                add_landing(&mut items, &prompt, sent_at, if self.shown_run().is_none() { &answer } else { "" });
+                let thumbs = Rc::clone(&self.thumbs_shared);
+                let mut needed = Vec::new();
+                self.feed_items = render_feed_items(ui, ids, &p, &f, now, prov, provider_display_short(prov), &items, feed_inner_w, &thumbs, &mut needed, &[]);
+                for path in needed {
+                    self.request_thumbnail(&path);
+                }
+            } else if self.shown_run().is_none() {
                 ui.text(
                     ids.insp_messages_list,
                     Label::new(empty, f.sans, TEXT_UI, p.muted),

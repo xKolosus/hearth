@@ -879,7 +879,10 @@ impl RelayUiState {
     /// Every provider in use that has no number; none until the app knows its folders.
     pub(super) fn quiet_plans(&self) -> Vec<PlanView> {
         let silent = |paths| hearth_core::provider_limits::silent(paths, &self.config, Utc::now());
-        quiet_plans(self.tasks_paths.as_ref().map(silent).unwrap_or_default())
+        let mut quiet = self.tasks_paths.as_ref().map(silent).unwrap_or_default();
+        let read = |p: Provider| self.snapshot.quota.iter().any(|b| b.provider == p);
+        quiet.splice(0..0, self.quota_trouble.iter().filter(|(p, _)| !read(*p)).cloned());
+        quiet_plans(quiet)
     }
 
     /// Rebuilds the plans popover with fresh readings, when it is open.

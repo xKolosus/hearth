@@ -43,13 +43,14 @@ impl HearthApp {
         // Someone sits at this window, so a Claude turn asks here instead of being refused.
         let control = RunControl::answering();
         let (tx, rx) = mpsc::channel();
-        let run = ActiveRun::with_model(
+        let mut run = ActiveRun::with_model(
             req.provider,
             req.model.clone(),
             req.repo.clone(),
             req.session_id.clone(),
             control.clone(),
         );
+        run.prompt = req.prompt.clone();
         let key = self.state.runs.start(run, rx);
         // A new session's choice is saved once the CLI names the session (see drain_background).
         self.run_choices.hold_for_new_session(key, RunChoice::of_request(&req));
@@ -57,6 +58,8 @@ impl HearthApp {
             self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
         } else {
             self.refresh_run_views(ui);
+            // The message shows at once, before the assistant has written a word.
+            self.state.refresh_inspector(ui, &mut self.ids);
         }
 
         let ledger = self.ledger.clone();
@@ -154,11 +157,20 @@ impl HearthApp {
         }
         // A reply leaves the selection alone (several sessions may be running); a new session is shown once
         // it exists, since nothing else would lead to it.
+        // Someone who went on to read another session stays there.
         if ended.run.kind == RunKind::NewSession {
-            if let Some(sid) = &session {
-                self.state.composing_new_session = false;
-                self.state.selected_session_id = Some(sid.clone());
+            match &session {
+                Some(sid) if self.state.selected_session().is_none() => self.state.selected_session_id = Some(sid.clone()),
+                Some(_) => {}
+                // It never began: what was written goes back to where it was written.
+                None if ui.field_text(self.ids.composer).trim().is_empty() => ui.set_field_text(self.ids.composer, &ended.run.prompt),
+                None => {}
             }
+        }
+        let waits = matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS));
+        self.state.landed = Some(crate::runs::ActiveRun { session_id: session.clone(), ..ended.run.clone() }).filter(|_| !waits && session.is_some());
+        if self.state.view == ViewMode::Focus && (session.is_none() || session == self.state.selected_session_id) {
+            self.state.refresh_inspector(ui, &mut self.ids);
         }
         // The turn may have changed files: an open diff panel on this session reads them again, once.
         self.diff_panel.run_ended(ui, session.as_deref());
@@ -208,6 +220,12 @@ impl HearthApp {
             return;
         }
         let Some(sel) = self.state.selected_session().cloned() else {
+            // The session this belongs to is only just beginning: a second one is not meant.
+            if self.state.shown_run().is_some_and(|r| r.kind == RunKind::NewSession) {
+                self.state.toast = Some("The session is still starting. Send this in a moment.".into());
+                self.state.refresh_banner(ui, &self.ids);
+                return;
+            }
             self.handle_new_session(ui, self.state.draft_provider);
             return;
         };
@@ -506,6 +524,9 @@ impl HearthApp {
         self.state.refresh_banner(ui, &self.ids);
         let Some(folder) = chosen else { return };
         self.state.set_repo_filter(ui, &mut self.ids, None);
+        if let Some(name) = folder.file_name() {
+            self.keep_project(ui, &name.to_string_lossy());
+        }
         self.state.draft_folder = Some(folder);
         self.state.composing_new_session = true;
         self.state.selected_session_id = None;
@@ -706,6 +727,10 @@ impl HearthApp {
         let prompt = format_prompt_with_attachments(&raw_prompt, &attachments);
         let (repo, cwd) = self.state.active_repo_for_new_session();
         let (choice, skip_permissions) = self.run_settings(provider, None);
+        // Its own page, whatever session was open.
+        self.state.composing_new_session = true;
+        self.state.selected_session_id = None;
+        self.state.landed = None;
         ui.set_field_text(self.ids.composer, "");
         self.state.clear_attachments(ui, &mut self.ids);
         self.start_background_run(

@@ -91,6 +91,8 @@ pub struct HearthConfig {
     pub code_roots: Vec<String>,
     /// Projects left out of the desktop's lists, in lowercase. Only a filter: their sessions stay indexed.
     pub hidden_projects: Vec<String>,
+    /// Folders the person chose to work in: listed as projects even with no Git in them.
+    pub kept_projects: Vec<String>,
     pub poll_interval_secs: u64,
     pub default_view: DefaultView,
     pub terminal: TerminalPreference,
@@ -198,6 +200,7 @@ impl Default for HearthConfig {
             keys_dir: None,
             code_roots: Vec::new(),
             hidden_projects: Vec::new(),
+            kept_projects: Vec::new(),
             poll_interval_secs: 3,
             default_view: DefaultView::Focus,
             terminal: TerminalPreference::Auto,

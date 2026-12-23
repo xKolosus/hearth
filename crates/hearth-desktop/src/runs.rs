@@ -53,6 +53,9 @@ pub struct ActiveRun {
     pub kind: RunKind,
     pub status: SessionStatus,
     pub started_at: Instant,
+    /// What was sent, and when: the conversation shows it until the transcript does.
+    pub prompt: String,
+    pub sent_at: chrono::DateTime<chrono::Utc>,
     pub stream_text: String,
     pub last_tool: Option<String>,
     /// What it waits for its person to answer, oldest first.
@@ -89,6 +92,8 @@ impl ActiveRun {
             kind,
             status: SessionStatus::Answering,
             started_at: Instant::now(),
+            prompt: String::new(),
+            sent_at: chrono::Utc::now(),
             stream_text: String::new(),
             last_tool: None,
             asks: Vec::new(),

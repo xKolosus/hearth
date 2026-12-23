@@ -619,6 +619,8 @@ fn build_with_config_inner(
         provider_filter: ProviderFilter::Both,
         draft_provider: Provider::Google,
         draft_folder: None,
+        landed: None,
+        quota_trouble: Vec::new(),
         set_up: None,
         provider_picker_open: false,
         sidebar_grouping: SidebarGrouping::ByRepo,

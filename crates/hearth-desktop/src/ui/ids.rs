@@ -520,6 +520,10 @@ pub struct RelayUiState {
     pub draft_provider: Provider,
     /// The folder chosen for new sessions; a project chosen in the sidebar takes its place.
     pub draft_folder: Option<PathBuf>,
+    /// The run that ended last: its message and answer stay in view until the transcript holds them.
+    pub landed: Option<crate::runs::ActiveRun>,
+    /// The subscriptions whose quota could not be read, and why.
+    pub quota_trouble: Vec<(Provider, String)>,
     /// The providers this PC can use; `None` before that was looked up.
     pub set_up: Option<Vec<Provider>>,
     pub provider_picker_open: bool,

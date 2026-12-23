@@ -328,7 +328,8 @@ pub(super) fn parse_claude_jsonl_with_meta(
         if let Some(c) = v.get("cwd").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
             st.cwd = Some(PathBuf::from(c));
         }
-        if let Some(b) = v.get("gitBranch").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+        // "HEAD" is what Claude Code writes for a folder with no branch, or no Git at all.
+        if let Some(b) = v.get("gitBranch").and_then(|x| x.as_str()).filter(|s| !s.is_empty() && *s != "HEAD") {
             st.branch = Some(b.to_string());
         }
 

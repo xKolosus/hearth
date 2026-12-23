@@ -17,6 +17,15 @@ impl RelayUiState {
         self.runs.shown_for(self.selected_session_id.as_deref())
     }
 
+    /// The run whose message the transcript of `session` may not hold yet; with none, the one that is starting a session.
+    pub(super) fn landing(&self, session: Option<&str>) -> Option<&ActiveRun> {
+        let run = match session {
+            Some(id) => self.runs.for_session(id).or(self.landed.as_ref().filter(|r| r.session_id.as_deref() == Some(id))),
+            None => self.shown_run().or(self.landed.as_ref().filter(|r| r.session_id.is_some() && r.session_id == self.selected_session_id)),
+        };
+        run.filter(|r| !r.prompt.trim().is_empty())
+    }
+
     /// What a new session's place is called while there is none: a new PC has no project yet.
     pub fn needs_folder(&self) -> bool {
         self.active_repo_for_new_session() == (NO_PROJECT.to_string(), None)
@@ -124,6 +133,10 @@ impl RelayUiState {
     pub fn apply_snapshot(&mut self, ui: &mut Ui, ids: &mut Ids, snapshot: WorkspaceSnapshot) {
         let new_sig = snapshot_signature(&snapshot);
         self.snapshot = snapshot;
+        // The session a new run began is listed now: it is open, and no draft any more.
+        if self.composing_new_session && self.selected_session().is_some() {
+            self.composing_new_session = false;
+        }
         if !self.composing_new_session
             && self
                 .selected_session_id
