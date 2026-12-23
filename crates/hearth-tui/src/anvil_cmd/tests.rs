@@ -160,11 +160,16 @@ fn the_outbox_shows_who_got_what_and_when_it_was_read() {
         one.ends_with("Anvil landed:\nrun hearth anvil\n>>> end of Hearth message #3\n\n"),
         "the whole body: {one}"
     );
-    let text = format_outbox(&[msg(2, None), msg(1, Some(4))]);
+    let away = std::collections::HashSet::from([4]);
+    let text = format_outbox(&[msg(4, None), msg(1, Some(4))], &away);
+    assert!(text.contains("put away") && !text.contains("unread"), "{text}");
+    assert!(text.ends_with("put away: the session stayed closed. It is shown if the session opens again.\n"), "{text}");
+    let text = format_outbox(&[msg(2, None), msg(1, Some(4))], &away);
+    assert!(!text.contains("put away"), "{text}");
     assert!(text.starts_with("ID     TO"));
     assert!(text.contains("unread"));
     assert!(text.contains("Anvil landed: run hearth anvil"), "newlines folded: {text}");
-    assert!(format_outbox(&[]).starts_with("Nothing sent yet"));
+    assert!(format_outbox(&[], &away).starts_with("Nothing sent yet"));
 }
 
 #[test]

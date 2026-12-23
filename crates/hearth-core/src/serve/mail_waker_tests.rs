@@ -22,23 +22,23 @@ use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
 const NEON: &str = "aaaa1111-neon-0000-0000-000000000001";
-const CLAUDE: &str = "bbbb2222-clde-0000-0000-000000000002";
+pub(super) const CLAUDE: &str = "bbbb2222-clde-0000-0000-000000000002";
 
-fn now() -> DateTime<Utc> {
+pub(super) fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 14, 12, 0, 0).unwrap()
 }
 
 /// The machine as a test sets it: the command lines (or why they could not be read), which pids run (`None`:
 /// cannot tell; pids not listed are gone) and when the transcript was written.
 #[derive(Clone)]
-struct FakeProbe {
-    lines: Result<Vec<String>, String>,
-    alive: Vec<(u32, Option<bool>)>,
-    written: Option<DateTime<Utc>>,
+pub(super) struct FakeProbe {
+    pub(super) lines: Result<Vec<String>, String>,
+    pub(super) alive: Vec<(u32, Option<bool>)>,
+    pub(super) written: Option<DateTime<Utc>>,
 }
 
 impl FakeProbe {
-    fn lines(lines: Vec<String>) -> Self {
+    pub(super) fn lines(lines: Vec<String>) -> Self {
         FakeProbe { lines: Ok(lines), alive: Vec::new(), written: None }
     }
 }
@@ -87,18 +87,18 @@ impl Recorder {
     }
 }
 
-struct Rig {
+pub(super) struct Rig {
     _dir: TempDir,
-    paths: HearthPaths,
+    pub(super) paths: HearthPaths,
     started: Recorder,
-    waker: MailWaker,
+    pub(super) waker: MailWaker,
 }
 
 fn rig(auto: AutoSwitch, lock: Option<&str>, command_lines: Vec<String>) -> Rig {
     rig_with(auto, lock, FakeProbe::lines(command_lines))
 }
 
-fn rig_with(auto: AutoSwitch, lock: Option<&str>, probe: FakeProbe) -> Rig {
+pub(super) fn rig_with(auto: AutoSwitch, lock: Option<&str>, probe: FakeProbe) -> Rig {
     rig_boxed(auto, lock, Box::new(probe))
 }
 
@@ -124,7 +124,7 @@ fn rig_boxed(auto: AutoSwitch, lock: Option<&str>, probe: Box<dyn SessionProbe>)
 }
 
 impl Rig {
-    fn db(&self) -> HearthDb {
+    pub(super) fn db(&self) -> HearthDb {
         HearthDb::open(&self.paths).unwrap()
     }
 
@@ -142,7 +142,7 @@ impl Rig {
     }
 }
 
-fn session(id: &str, provider: Provider, idle_minutes: i64) -> SessionRecord {
+pub(super) fn session(id: &str, provider: Provider, idle_minutes: i64) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         provider,
@@ -202,7 +202,7 @@ fn held_reasons(r: &Rig) -> Vec<String> {
 const STARTED: u64 = 134421370458845081;
 
 /// A Claude desktop app session's registry entry, as Claude Code writes it: no session id on its command line.
-fn desktop_registry(r: &Rig, pid: u32, session: &str) {
+pub(super) fn desktop_registry(r: &Rig, pid: u32, session: &str) {
     desktop_registry_started(r, pid, session, STARTED);
 }
 
@@ -216,7 +216,7 @@ fn desktop_registry_started(r: &Rig, pid: u32, session: &str, started: u64) {
 }
 
 /// The desktop app's command line for a session it started itself: no `--resume`, no id.
-fn desktop_line() -> String {
+pub(super) fn desktop_line() -> String {
     r"C:\Users\c\AppData\Local\Claude-Data\claude-code\2.1.345\claude.exe --output-format stream-json --input-format stream-json --permission-prompt-tool=stdio".to_string()
 }
 

@@ -8,6 +8,7 @@ mod endpoint;
 mod external_lock;
 mod instance;
 mod job_tree;
+mod mail_away;
 mod mail_desk;
 mod mail_waker;
 mod protocol;
@@ -21,6 +22,8 @@ mod tree_ender;
 mod wait;
 mod woken_turn;
 
+#[cfg(test)]
+mod mail_away_tests;
 #[cfg(test)]
 mod mail_waker_tests;
 #[cfg(test)]

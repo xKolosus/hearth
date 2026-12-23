@@ -3,13 +3,14 @@
 //! through Hearth's runner, resuming that session in its own folder. Every turn, and every change in why a
 //! session's mail is held, goes to `auto_turns`, and each message's holds to its delivery record. With the switch
 //! off (the default) a pass reads anvil.json, notes the unread mail as held (auto off) and stops; under a "timed:"
-//! lock line it stops before touching anything else.
+//! lock line it stops before touching anything else. Its thread also puts old mail of closed sessions away (`mail_away`).
 //!
 //! A session is woken only when `session_guard::open_state` finds it closed by every sign it reads (Hearth's lock,
 //! Claude's live registry or agy's log, a process naming it, a fresh transcript): one that is open, or whose state
 //! cannot be told, keeps its mail for its own hooks. The woken turn's claim reads the same signs again.
 
 use super::external_lock::LockSource;
+use super::mail_away;
 use super::scan::{lock_state, LockState, ScanBoard, MAX_WAIT};
 use super::settings::AnvilSettings;
 use super::woken_turn::{RunnerStarter, TurnStarter, WokenTurn};
@@ -62,6 +63,7 @@ pub fn start(paths: HearthPaths, board: Arc<ScanBoard>, lock: Option<Box<dyn Loc
             if pass_due(waker.last_pass, fresh, now) {
                 waker.last_pass = Some(now);
                 let _ = catch_unwind(AssertUnwindSafe(|| waker.pass(now)));
+                let _ = catch_unwind(AssertUnwindSafe(|| waker.put_away_old_mail(now)));
             }
             // A board that answers at once without news (a poisoned lock) must not turn this into a spin.
             if !fresh && asked.elapsed() < std::time::Duration::from_millis(100) {
@@ -95,6 +97,8 @@ pub(crate) struct MailWaker {
     /// Switched off: the unread mail (count, newest id) last noted as held for that.
     off_noted: Option<(i64, i64)>,
     last_pass: Option<DateTime<Utc>>,
+    /// When mail for closed sessions was last looked for.
+    last_away: Option<DateTime<Utc>>,
 }
 
 impl MailWaker {
@@ -116,6 +120,7 @@ impl MailWaker {
             noted: HashMap::new(),
             off_noted: None,
             last_pass: None,
+            last_away: None,
         }
     }
 
@@ -131,6 +136,20 @@ impl MailWaker {
     pub(crate) fn pass_with(&mut self, sessions: &[SessionRecord], quota: &[QuotaBucket], now: DateTime<Utc>) -> Option<String> {
         let (settings, lock) = self.may_look(now)?;
         self.pass_over(&settings, lock, sessions, quota, now)
+    }
+
+    /// Once an hour, puts away what waited for days in closed sessions, whether the switch is on or off: it wakes
+    /// nobody. Here and not in serve's tick, as it may list the machine's processes, which takes a while.
+    pub(crate) fn put_away_old_mail(&mut self, now: DateTime<Utc>) {
+        let every = Duration::minutes(mail_away::LOOK_EVERY_MINUTES);
+        let timed = || lock_state(self.lock.as_ref().and_then(|l| l.read()).as_deref()) == LockState::Timed;
+        if self.last_away.is_some_and(|at| now - at < every) || timed() {
+            return;
+        }
+        // Without a list of sessions nothing can be told, so nothing is put away; the next pass tries again.
+        let Ok(Some(snap)) = self.db.load_fast_snapshot(&self.paths) else { return };
+        self.last_away = Some(now);
+        mail_away::put_away(&self.paths, &self.db, &snap.all_sessions, self.probe.as_ref(), now);
     }
 
     /// Cheap checks first: a woken turn already running, the switch, then a timed run (under which nothing at all
@@ -296,7 +315,7 @@ impl MailWaker {
 
     /// Records the turn, marks the mail the digest names as delivered, and hands the run to the starter.
     fn wake(&mut self, session: &SessionRecord, mail: &[AgentMessage], mode: TurnMode, now: DateTime<Utc>) -> Option<i64> {
-        let digest = build_digest(&session.id, mail)?;
+        let digest = build_digest(&session.id, mail, now)?;
         let depth = mail.iter().filter(|m| digest.listed.contains(&m.id)).map(|m| m.depth).max().unwrap_or(0);
         let own = {
             let runs = session.source_path.as_deref().and_then(crate::transcript_model_id);

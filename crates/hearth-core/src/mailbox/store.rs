@@ -259,15 +259,14 @@ impl HearthDb {
             .map_err(|e| format!("unread load: {e}"))
     }
 
-    /// Unread messages per session, for badges: (session id, count), busiest first.
+    /// Unread messages per session, for badges: (session id, count), busiest first. Mail put away is left out.
     pub fn unread_message_counts(&self) -> Result<Vec<(String, u32)>, String> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT to_session_id, COUNT(*) FROM agent_messages WHERE read_at IS NULL
-                 GROUP BY to_session_id ORDER BY COUNT(*) DESC, to_session_id",
-            )
-            .map_err(|e| format!("unread counts: {e}"))?;
+        let sql = format!(
+            "SELECT m.to_session_id, COUNT(*) FROM agent_messages m WHERE {}
+             GROUP BY m.to_session_id ORDER BY COUNT(*) DESC, m.to_session_id",
+            self.waits_sql()?
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| format!("unread counts: {e}"))?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u32)))
             .map_err(|e| e.to_string())?;

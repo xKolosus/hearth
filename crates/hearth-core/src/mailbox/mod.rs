@@ -8,6 +8,7 @@
 //! - `caps`: how much unread mail is held before more is refused (pure).
 //! - `store`, `auto_turns`: hearth.db.
 //! - `delivery_log`: what became of each message (hearth.db v8): routes, reads, answers, holds.
+//! - `put_away`: mail that waited for days in a closed session.
 //! - `delivery_policy`, `quota_view`, `session_owner`: when mail may wake a session (pure).
 //! - `receiver`: what a message's receiver is doing, in a line for its sender.
 //! - `session_probe`: the processes and transcripts the owner rule reads.
@@ -25,6 +26,7 @@ mod digest;
 mod frame;
 mod message;
 mod needs_action;
+mod put_away;
 mod quota_view;
 mod receiver;
 mod sender_registry;
@@ -51,6 +53,7 @@ pub use digest::{build_digest, subject, Digest, DIGEST_CAP, SUBJECT_CHARS};
 pub use frame::{framed, NOTICE, SHORT_NOTICE};
 pub use message::{AgentMessage, MailError, NewMessage, MAX_BODY_CHARS};
 pub use needs_action::NeedsAction;
+pub use put_away::{HELD_PUT_AWAY, PUT_AWAY_LABEL};
 pub use quota_view::quota_view;
 pub use receiver::receiver_line;
 pub use sender_registry::{RegisterError, SenderRegistry, SessionKey};

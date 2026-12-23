@@ -208,7 +208,7 @@ fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl
             return write_empty(kind, out);
         }
     }
-    let Some(digest) = build_digest(session, &unread) else { return write_empty(kind, out) };
+    let Some(digest) = build_digest(session, &unread, Utc::now()) else { return write_empty(kind, out) };
     // Marked read through serve, the one writer, before it is printed: what the agent is shown counts as delivered.
     // No session key: the hook runs from the agent's own harness, which names its session on stdin.
     let mark = Request::MarkRead {

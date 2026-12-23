@@ -79,7 +79,8 @@ pub fn cmd_outbox(
         )
         .map_err(|e| e.to_string());
     }
-    write!(out, "{}", format_outbox(&messages)).map_err(|e| e.to_string())
+    let away = HearthDb::open_read_only(paths).and_then(|db| db.put_away_among(messages.iter().map(|m| m.id)));
+    write!(out, "{}", format_outbox(&messages, &away.unwrap_or_default())).map_err(|e| e.to_string())
 }
 
 /// What `hearth msg --needs` may flag a message with.
