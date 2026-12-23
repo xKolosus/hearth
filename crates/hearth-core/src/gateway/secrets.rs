@@ -160,22 +160,24 @@ fn starts_with_ignoring_case(text: &str, at: usize, word: &str) -> bool {
     text.as_bytes().get(at..at + word.len()).is_some_and(|b| b.eq_ignore_ascii_case(word.as_bytes()))
 }
 
+const BEGIN: &str = "-----BEGIN ";
+const END: &str = "-----END ";
+const DASHES: &str = "-----";
+
 fn private_key(text: &str, at: usize) -> Option<Span> {
-    let header = text[at..].strip_prefix("-----BEGIN ")?;
+    let header = text[at..].strip_prefix(BEGIN)?;
     let near = run(header, 0, |b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ');
-    let kind = header.get(..near.min(LOOK)).filter(|_| header[near..].starts_with("-----"))?;
+    let kind = header.get(..near.min(LOOK)).filter(|_| header[near..].starts_with(DASHES))?;
     if !kind.contains("PRIVATE KEY") {
         return None;
     }
-    let body = at + "-----BEGIN ".len() + kind.len() + "-----".len();
-    let to = match text[body..].find("-----END ") {
-        None => text.len(),
-        Some(n) => {
-            let end = body + n + "-----END ".len();
-            text[end..].find("-----").map_or(text.len(), |m| end + m + "-----".len())
-        }
-    };
-    Some(Span { from: at, to })
+    Some(Span { from: at, to: key_block_end(text, at) })
+}
+
+/// Where the key ends whose first line begins at `begin`: after its last line, or with the text when that is missing.
+fn key_block_end(text: &str, begin: usize) -> usize {
+    let after = |from: usize, what: &str| text[from..].find(what).map(|n| from + n + what.len());
+    after(begin, END).and_then(|last_line| after(last_line, DASHES)).unwrap_or(text.len())
 }
 
 fn key_by_start(text: &str, at: usize) -> Option<Span> {
@@ -203,11 +205,16 @@ fn bearer(text: &str, at: usize) -> Option<Span> {
     (from > word && secret).then_some(Span { from, to })
 }
 
-/// `scheme://user:password@host`, or a long word alone before the `@`.
+/// `scheme://user:password@host`, or a long word alone before the `@`. Where the text was cut before the `@`, whatever
+/// follows `user:` is taken for a password, though it can be a port.
 fn password_in_url(text: &str, at: usize) -> Option<Span> {
     let user = at + text[at..].strip_prefix("://").map(|_| 3)?;
-    let end = run(text, user, |b| b.is_ascii_graphic() && !b"/?#\"'`<>".contains(&b));
-    let host = user + text[user..end].rfind('@')?;
+    let ends = |c: char| c.is_whitespace() || c.is_control() || "/?#\"'`<>…".contains(c);
+    let end = text[user..].find(ends).map_or(text.len(), |n| user + n);
+    let Some(host) = text[user..end].rfind('@').map(|n| user + n) else {
+        let colon = user + text[user..end].find(':').filter(|_| is_cut(text, end))?;
+        return Some(Span { from: colon + 1, to: end });
+    };
     match text[user..host].find(':') {
         Some(n) => Some(Span { from: user + n + 1, to: host }),
         None if host - user >= 16 => Some(Span { from: user, to: host }),
@@ -279,16 +286,40 @@ fn named(text: &str, at: usize) -> Option<Span> {
     value(text, from, name, &link)
 }
 
+/// The value after a secret name. One that holds the first line of a key is hidden to that key's last line.
 fn value(text: &str, from: usize, name: Name, link: &Link) -> Option<Span> {
-    let from = run(text, from, |b| b == b'\\');
-    let quote = text.as_bytes().get(from).copied().filter(|b| b"\"'`".contains(b));
-    if let Some(q) = quote {
-        let from = from + 1;
-        let to = text[from..].find([q as char, '\n']).map_or(text.len(), |n| from + n);
-        // The backslash of an escaped closing quote stays outside.
-        let to = from + text[from..to].trim_end_matches('\\').len();
-        return Some(Span { from, to });
+    let opening = run(text, from, |b| b == b'\\');
+    let quote = text.as_bytes().get(opening).copied().filter(|b| b"\"'`".contains(b));
+    let start = quote.map_or(opening, |_| opening + 1);
+    if text[start..].trim_start().starts_with(BEGIN) {
+        return Some(Span { from: start, to: key_block_end(text, start) });
     }
+    let found = match quote {
+        Some(q) => Span { from: start, to: closing_quote(text, start, q, opening - from) },
+        None => bare_value(text, start, name, link)?,
+    };
+    let key = text[found.from..found.to].find(BEGIN).map(|n| key_block_end(text, found.from + n));
+    Some(Span { to: key.map_or(found.to, |end| end.max(found.to)), ..found })
+}
+
+/// Where a quoted value ends: before its closing quote and the backslashes that belong to that, or with the line.
+/// `depth` is how many backslashes stood before the opening quote. A quote that is part of the value has more: in
+/// `"a\"b"` one, and where the whole is quoted once more (`\"a\\\"b\"`) three.
+fn closing_quote(text: &str, from: usize, quote: u8, depth: usize) -> usize {
+    let mut slashes = 0;
+    for (n, b) in text.as_bytes()[from..].iter().enumerate() {
+        match b {
+            b'\\' => slashes += 1,
+            b'\n' => return from + n,
+            b if *b == quote && (slashes < depth || slashes % (2 * depth + 2) == depth) => return from + n - slashes.min(depth),
+            _ => slashes = 0,
+        }
+    }
+    text.len()
+}
+
+/// A value without quotes, when its name and its look say that it is a secret.
+fn bare_value(text: &str, from: usize, name: Name, link: &Link) -> Option<Span> {
     if name == Name::Cookie {
         let pair = first_of(text, from, |b| !b"\n\"'=".contains(&b));
         if text.as_bytes().get(pair) != Some(&b'=') {
@@ -301,11 +332,11 @@ fn value(text: &str, from: usize, name: Name, link: &Link) -> Option<Span> {
     let v = &text[from..to];
     let scheme = SCHEMES.iter().any(|s| starts_with_ignoring_case(v, 0, s));
     let hide = match name {
-        Name::Authorization => scheme || looks_random(v),
+        Name::Authorization => scheme || looks_random(v) || is_cut(text, to),
         Name::Shouted => true,
         _ if link.flag => !v.starts_with('-'),
         _ if link.equals && !link.spaced => true,
-        Name::Password => v.len() >= 6 || has_digit(v),
+        Name::Password => v.len() >= 6 || has_digit(v) || is_cut(text, to),
         Name::Other => looks_random(v) || is_cut(text, to),
         // Handled above.
         Name::Cookie => false,
@@ -362,6 +393,43 @@ mod tests {
     }
 
     #[test]
+    fn a_key_that_is_the_value_of_a_name_is_hidden_to_its_last_line() {
+        for kind in ["PRIVATE KEY", "OPENSSH PRIVATE KEY", "CERTIFICATE"] {
+            for (line, breaks) in [("real line breaks", "\n"), ("written out", "\\n"), ("written out twice", "\\\\n")] {
+                let key = ["-----BEGIN ", kind, "-----", breaks, "MIIabc", breaks, "def==", breaks, "-----END ", kind, "-----"].concat();
+                for (text, seen) in [
+                    (format!("TLS_KEY={key} next"), "TLS_KEY=[hidden] next"),
+                    (format!("TLS_KEY=\"{key}\" next"), "TLS_KEY=\"[hidden]\" next"),
+                    (format!("password: '{key}'"), "password: '[hidden]'"),
+                    (format!("{{\"api_key\": \"{key}{breaks}\", \"n\": 1}}"), "{\"api_key\": \"[hidden]"),
+                    (format!("client_secret: {key}"), "client_secret: [hidden]"),
+                ] {
+                    let got = hide(&text);
+                    assert!(got.starts_with(seen) && !got.contains("MII") && !got.contains("def="), "{line}: {text} -> {got}");
+                }
+                let open = hide(&format!("TLS_KEY=\"{}", &key[..key.len() - 30]));
+                assert!(!open.contains("MII") && !open.contains("def"), "{line}, without its end: {open}");
+                let later = hide(&format!("TLS_KEY=\"{breaks}  {key}\""));
+                assert!(!later.contains("MII") && !later.contains("def"), "{line}, after a line break: {later}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_escaped_quote_does_not_end_a_quoted_value() {
+        for (text, seen) in [
+            (r#"{"password": "ab\"cd", "n": 1}"#, r#"{"password": "[hidden]", "n": 1}"#),
+            (r#"{"password": "ab\\", "n": 1}"#, r#"{"password": "[hidden]", "n": 1}"#),
+            (r#"{"password": "ab\\\"cd", "n": 1}"#, r#"{"password": "[hidden]", "n": 1}"#),
+            (r#"{\"password\":\"ab\\\"cd\",\"n\":1}"#, r#"{\"password\":\"[hidden]\",\"n\":1}"#),
+            (r#"{"run": "A_KEY=\"abc", "n": 1}"#, r#"{"run": "A_KEY=\"[hidden]", "n": 1}"#),
+            (r#"A_KEY="ab\"cd"#, r#"A_KEY="[hidden]"#),
+        ] {
+            assert_eq!(hide(text), seen, "{text}");
+        }
+    }
+
+    #[test]
     fn the_value_of_a_secret_name_is_hidden_and_the_name_stays() {
         for (text, seen) in [
             ("GROQ_API_KEY=abc", "GROQ_API_KEY=[hidden]"),
@@ -378,6 +446,7 @@ mod tests {
             ("Authorization: Basic dXNlcjpw", "Authorization: [hidden]"),
             ("-H 'Cookie: a=1; b=2' x", "-H 'Cookie: [hidden]' x"),
             ("postgres://me:pw@host/db", "postgres://me:[hidden]@host/db"),
+            ("postgres://me:pwñ1@host/db", "postgres://me:[hidden]@host/db"),
         ] {
             assert_eq!(hide(text), seen, "{text}");
         }
@@ -409,13 +478,21 @@ mod tests {
         assert_eq!(hide("Bash · curl -H x sk-ant-a…"), "Bash · curl -H x [hidden]…");
         assert_eq!(hide("Running curl Bearer ab…"), "Running curl Bearer [hidden]…");
         assert_eq!(hide("X_KEY=a…"), "X_KEY=[hidden]…");
+        assert_eq!(hide("psql postgres://me:hunt…"), "psql postgres://me:[hidden]…");
+        assert_eq!(hide("psql postgres://me:huñt…"), "psql postgres://me:[hidden]…");
+        assert_eq!(hide("password: hunt…"), "password: [hidden]…");
+        assert_eq!(hide("Authorization: ab…"), "Authorization: [hidden]…");
+        for text in ["see https://example.com/a…", "see https://exam…", "at http://localhost:8080/a…", "password: it is …"] {
+            assert_eq!(hide(text), text);
+        }
     }
 
     #[test]
     fn a_hostile_text_takes_no_longer_than_any_other() {
         let starts = [
             "-----BEGIN ", "-----BEGIN PRIVATE KEY", "bearer ", "bearer", "token=", "token ", "--token ", "://a@", "://a:", "ask-", "cookie: ",
-            "authorization:", "password: ", "\"key\": ", "%20", "…",
+            "authorization:", "password: ", "\"key\": ", "%20", "…", "token=\"\\", "password=\"", "a_key=\"-----BEGIN", "://a:é",
+            "password: -----END ", "://…", "a_key=\\\\\\",
         ];
         for start in starts {
             let text = start.repeat(40_000 / start.len() + 1);
