@@ -1,20 +1,32 @@
-//! The setup page's side of the window: asks the programs and the providers in the background, opens the sign-in
-//! terminals, and saves a key that works.
+//! The setup page's side of the window: asks the programs and the providers in the background, starts the sign-ins,
+//! and saves a key that works.
 
 use super::{save_config_guarded, HearthApp};
 use crate::setup_page::{Answer, Ask};
 use hearth_core::key_store::{load_key_file, load_provider_key, SecretKey};
 use hearth_core::platforms::{forget_key, keep_key};
 use hearth_core::provider_limits::test_key;
+use hearth_core::sign_in::{in_browser, in_browser_only, SignIn};
 use hearth_core::{launch_provider_login, HearthConfig, Provider};
 use hyperpane::widgets::{Ui, UiEvent};
 use std::path::Path;
+use std::sync::Arc;
 use std::thread;
 
+/// Ticks (seconds) between two looks at an unfinished sign-in.
+const LOOK_EVERY: u32 = 3;
+
 impl HearthApp {
+    /// The workspace with its part of the title bar. A first start hides them: nothing there means anything yet.
+    pub(crate) fn show_workspace(&self, ui: &mut Ui, shown: bool) {
+        for part in [self.ids.workspace_body, self.ids.bar_place, self.ids.bar_tools] {
+            ui.set_visible(part, shown);
+        }
+    }
+
     /// The first start: setting up, then the projects.
     pub(crate) fn open_first_setup(&mut self, ui: &mut Ui) {
-        ui.set_visible(self.ids.workspace_body, false);
+        self.show_workspace(ui, false);
         let host = ui.root;
         let ask = self.setup.open_first(ui, host, &self.config);
         self.carry_out_setup(ui, ask);
@@ -62,7 +74,8 @@ impl HearthApp {
                 }
             }
             Ask::SignIn(provider) => {
-                if let Err(e) = launch_provider_login(provider, &self.config) {
+                let cfg = self.config.clone();
+                if let Err(e) = self.sign_in(provider, cfg) {
                     self.setup.failed(ui, e);
                 }
             }
@@ -107,14 +120,50 @@ impl HearthApp {
         }
     }
 
+    /// Starts `provider`'s sign-in, and says where the person goes on.
+    pub(crate) fn sign_in(&self, provider: Provider, cfg: HearthConfig) -> Result<&'static str, String> {
+        if !in_browser_only(provider) {
+            return launch_provider_login(provider, &cfg).map(|()| "Sign in in the window that opened.");
+        }
+        let tx = self.setup_tx.clone();
+        thread::spawn(move || {
+            if let Some(said) = in_browser(provider, &cfg) {
+                let _ = tx.send(Answer::SignInOver(provider, said));
+            }
+        });
+        Ok("Sign in in your browser.")
+    }
+
     fn setup_work(&self, work: impl FnOnce() -> Answer + Send + 'static) {
         let tx = self.setup_tx.clone();
         thread::spawn(move || drop(tx.send(work())));
     }
 
+    /// While the person installs an assistant or signs in: looks now and then whether they are done. One look at a time.
+    pub(crate) fn watch_setup(&mut self, ui: &Ui) {
+        if !self.setup.is_open(ui) || self.tick_counter % LOOK_EVERY != 0 || Arc::strong_count(&self.setup_look) > 1 {
+            return;
+        }
+        let open = self.setup.unfinished();
+        if open.is_empty() {
+            return;
+        }
+        let (tx, cfg, looking) = (self.setup_tx.clone(), self.config.clone(), self.setup_look.clone());
+        thread::spawn(move || {
+            for provider in open {
+                let _ = tx.send(Answer::Seen(provider, hearth_core::sign_in::check(provider, &cfg)));
+            }
+            drop(looking);
+        });
+    }
+
     /// Shows what came back since the last tick.
     pub(crate) fn drain_setup(&mut self, ui: &mut Ui) {
         while let Ok(answer) = self.setup_rx.try_recv() {
+            if matches!(answer, Answer::SignInOver(_, SignIn::In(_))) {
+                // What the new sign-in has left.
+                self.spawn_quota_refresh(ui);
+            }
             self.setup.answer(ui, answer);
         }
     }

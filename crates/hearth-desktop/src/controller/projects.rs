@@ -50,7 +50,7 @@ impl HearthApp {
 
     /// The first start: the picker in place of the workspace, until the person opens Hearth.
     pub(crate) fn open_first_projects(&mut self, ui: &mut Ui) {
-        ui.set_visible(self.ids.workspace_body, false);
+        self.show_workspace(ui, false);
         let places = self.session_places();
         let host = ui.root;
         self.projects.open_first(ui, host, places);
@@ -96,11 +96,11 @@ impl HearthApp {
             Outcome::Handled => {}
             Outcome::LookAgain => self.spawn_snapshot_refresh(),
             Outcome::Done(hidden) => {
-                ui.set_visible(self.ids.workspace_body, true);
+                self.show_workspace(ui, true);
                 self.save_hidden_projects(ui, hidden);
             }
             Outcome::StartSession => {
-                ui.set_visible(self.ids.workspace_body, true);
+                self.show_workspace(ui, true);
                 self.save_hidden_projects(ui, Vec::new());
                 self.state.composing_new_session = true;
                 self.state.selected_session_id = None;

@@ -895,20 +895,6 @@ impl HearthApp {
     }
 }
 
-/// A terminal running Claude Code's own sign-in: a fixed command, nothing from the conversation in it.
-pub(super) fn open_login_terminal(claude: &str) -> Result<(), String> {
-    let command = format!("& '{}' auth login", claude.replace('\'', "''"));
-    let mut cmd = Command::new("powershell.exe");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        cmd.creation_flags(CREATE_NEW_CONSOLE);
-    }
-    cmd.args(["-NoProfile", "-NoExit", "-Command", &command]);
-    cmd.spawn().map(|_| ()).map_err(|e| format!("Failed to launch terminal: {e}"))
-}
-
 fn open_terminal_in_dir(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {

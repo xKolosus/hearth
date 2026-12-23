@@ -6,7 +6,7 @@
 use crate::config::HearthConfig;
 use crate::model::{hide_console_window, normalize_model_name, truncate_clean, Provider};
 use crate::model_catalog::{parse_agy_models, parse_opencode_models, Effort, ModelOption};
-use crate::os::{wait_capped, JobMeter};
+use crate::os::{wait_capped, JobMeter, Waited};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -90,6 +90,21 @@ fn ask_cli(bin: &str) -> Result<String, String> {
 /// Whether agy lists any model: signed out, it lists none.
 pub(crate) fn agy_lists_models(bin: &str) -> Result<bool, String> {
     ask_cli(bin).map(|text| !parse_agy_models(&text).is_empty())
+}
+
+/// Whether agy is signed in, as it says itself; `None` from a version that cannot say.
+pub(crate) fn agy_signed_in(bin: &str) -> Option<bool> {
+    let mut cmd = Command::new(bin);
+    cmd.args(["login", "--status"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    hide_console_window(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    let meter = JobMeter::new().ok().filter(|m| m.assign(&child).is_ok());
+    let Waited::Exited(status) = wait_capped(&mut child, meter.as_ref(), Some(ASK_CAP)).ok()? else { return None };
+    match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
 }
 
 /// What `<cmd> <what>` prints, in the time a CLI gets to answer.

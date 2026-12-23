@@ -216,6 +216,9 @@ pub struct Ids {
 
     // Main view roots & full-detail image lightbox
     pub workspace_body: Id,
+    /// What the title bar says of the open session, and its chips and buttons: not there while a first start sets up.
+    pub bar_place: Id,
+    pub bar_tools: Id,
     pub side: Id,
     /// The sidebar's right edge, dragged to resize it (the Inspector's is `aux_divider`).
     pub side_edge: Id,

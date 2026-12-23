@@ -360,6 +360,8 @@ fn build_with_config_inner(
         aside_claude_pip: shell.aside_claude_pip,
         btn_aside_settings: shell.btn_aside_settings,
         workspace_body: shell.workspace_body,
+        bar_place: shell.bar_place,
+        bar_tools: shell.bar_tools,
         side: shell.side,
         side_edge: shell.side_edge,
         lightbox_view: lb.lightbox_view,

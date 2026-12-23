@@ -61,7 +61,7 @@ use hearth_core::desktop_request::{self, DesktopRequest};
 use hearth_core::desktop_window;
 use hearth_core::keymap;
 use hearth_core::{
-    launch_provider_login, HearthConfig, HearthDb, HearthPaths, Ledger, Provider,
+    HearthConfig, HearthDb, HearthPaths, Ledger, Provider,
 };
 use hyperpane::platform::{self, App, Ctx, FrameStats, Options, SystemSettings, TitleBar};
 use hyperpane::widgets::{Key, Mods, Ui, UiEvent};
@@ -329,6 +329,7 @@ impl HearthApp {
         }
         self.drain_background(ui);
         self.drain_setup(ui);
+        self.watch_setup(ui);
         self.state.tick_clocks(ui, &self.ids);
         self.mark_window(ctx);
         close_guard::tick(ctx.hwnd());
@@ -620,27 +621,13 @@ impl HearthApp {
                     self.spawn_mcp_registration(ui, cfg);
                 } else if id == self.ids.btn_set_g_login {
                     let cfg = self.state.read_settings_form(ui, &self.ids);
-                    match launch_provider_login(Provider::Google, &cfg) {
-                        Ok(()) => {
-                            self.state.toast =
-                                Some("Opened terminal for Antigravity (agy login).".into());
-                        }
-                        Err(e) => {
-                            self.state.toast = Some(format!("Login launch error: {e}"));
-                        }
-                    }
+                    let said = self.sign_in(Provider::Google, cfg);
+                    self.state.toast = Some(said.map_or_else(|e| format!("The sign-in did not start: {e}"), str::to_string));
                     self.state.refresh_banner(ui, &self.ids);
                 } else if id == self.ids.btn_set_a_login {
                     let cfg = self.state.read_settings_form(ui, &self.ids);
-                    match launch_provider_login(Provider::Anthropic, &cfg) {
-                        Ok(()) => {
-                            self.state.toast =
-                                Some("Opened terminal for Claude (claude auth login).".into());
-                        }
-                        Err(e) => {
-                            self.state.toast = Some(format!("Login launch error: {e}"));
-                        }
-                    }
+                    let said = self.sign_in(Provider::Anthropic, cfg);
+                    self.state.toast = Some(said.map_or_else(|e| format!("The sign-in did not start: {e}"), str::to_string));
                     self.state.refresh_banner(ui, &self.ids);
                 } else if id == self.ids.platforms.add {
                     self.add_platform(ui);
@@ -1160,5 +1147,7 @@ fn main() {
         min_height: 640.0,
         maximized: opening.place.maximized,
     };
-    std::process::exit(platform::run(opts, ui, bar, Box::new(app)));
+    let code = platform::run(opts, ui, bar, Box::new(app));
+    hearth_core::sign_in::stop_waiting();
+    std::process::exit(code);
 }

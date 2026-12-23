@@ -109,6 +109,8 @@ pub(crate) struct HearthApp {
     /// Signing in and adding keys, and what its background questions answer.
     pub(crate) setup: SetupPage,
     pub(crate) setup_tx: Sender<Answer>,
+    /// Shared with the look that is on its way.
+    pub(crate) setup_look: std::sync::Arc<()>,
     pub(crate) setup_rx: Receiver<Answer>,
     /// The keymap's plain keys, typed while no field has the keyboard.
     pub(crate) typed_keys: TypedKeys,
@@ -240,6 +242,7 @@ impl HearthApp {
             projects,
             setup,
             setup_tx,
+            setup_look: std::sync::Arc::new(()),
             setup_rx,
             typed_keys: TypedKeys::default(),
             pr_watch: PrWatch::default(),
@@ -385,9 +388,7 @@ impl HearthApp {
 
     /// The "Sign in" button under an expired-login notice.
     pub(crate) fn open_claude_login(&self) -> Result<(), String> {
-        let spec = &self.state.config.provider(Provider::Anthropic).binary_path;
-        let claude = hearth_core::config::resolve_binary(spec).ok_or("Claude Code was not found on this PC.")?;
-        context_menu_dispatch::open_login_terminal(&claude)
+        self.sign_in(Provider::Anthropic, self.state.config.clone()).map(|_| ())
     }
 
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
@@ -1262,6 +1263,7 @@ mod tests {
         let (mut ui, mut app) = test_app(&tmp, snap, 1400.0, 900.0);
         app.open_first_projects(&mut ui);
         assert!(app.projects.is_first(&ui) && !ui.nodes[app.ids.workspace_body].visible);
+        assert!(ui.focused.is_some() && !ui.focus_visible, "nobody has used the keyboard yet");
         app.finish_projects(&mut ui, crate::project_picker::Outcome::Done(vec!["parrots".into()]));
         assert!(ui.nodes[app.ids.workspace_body].visible);
         assert!(app.state.is_hidden_project("Parrots"));
@@ -1284,11 +1286,11 @@ mod tests {
             p.enabled = false;
         }
         app.open_first_setup(&mut ui);
-        assert!(app.setup.is_first(&ui) && !ui.nodes[app.ids.workspace_body].visible);
+        assert!(app.setup.is_first(&ui) && !ui.nodes[app.ids.workspace_body].visible && !ui.nodes[app.ids.bar_tools].visible);
         app.setup_tx.send(Answer::Key { provider: Provider::Groq, typed: false, said: Ok("The key works".into()) }).unwrap();
         app.drain_setup(&mut ui);
         app.leave_setup(&mut ui);
-        assert!(!app.setup.is_open(&ui) && ui.nodes[app.ids.workspace_body].visible, "a session opened from outside ends it");
+        assert!(!app.setup.is_open(&ui) && ui.nodes[app.ids.workspace_body].visible && ui.nodes[app.ids.bar_tools].visible, "a session opened from outside ends it");
         app.open_setup(&mut ui);
         assert!(app.setup.is_open(&ui) && !app.setup.is_first(&ui));
         assert!(ui.nodes[app.ids.workspace_body].visible, "later it is a dialog over the window");
@@ -1343,7 +1345,7 @@ mod tests {
             if file == "setup-get.png" {
                 app.setup.get_for_picture(&mut ui);
             }
-            ui.set_visible(app.ids.workspace_body, false);
+            app.show_workspace(&mut ui, false);
             draw(&mut ui, &mut app, file, zoom);
         }
         let tmp = TempStateDir::new("shots-dialog");

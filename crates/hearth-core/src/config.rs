@@ -528,7 +528,7 @@ pub fn register_hearth_mcp_in_agy(cfg: &HearthConfig) -> Result<String, String> 
 }
 
 /// How each program is told to sign in. `claude login` would start a conversation that says "login".
-fn login_args(provider: Provider) -> &'static [&'static str] {
+pub(crate) fn login_args(provider: Provider) -> &'static [&'static str] {
     if provider == Provider::Google { &["login"] } else { &["auth", "login"] }
 }
 

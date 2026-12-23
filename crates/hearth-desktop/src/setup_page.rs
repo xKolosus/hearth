@@ -7,7 +7,7 @@ use crate::project_picker::{plain_button, primary_button};
 use crate::theme::{fonts, ghost_btn, pill, Palette, Tone, RADII, TEXT_DISPLAY, TEXT_SECONDARY, TEXT_UI};
 use hearth_core::key_store::key_statuses;
 use hearth_core::key_vault;
-use hearth_core::sign_in::{install_command, SignIn, PROGRAMS};
+use hearth_core::sign_in::{in_browser_only, install_command, SignIn, PROGRAMS};
 use hearth_core::{HearthConfig, Provider};
 use hyperpane::canvas::{Canvas, Rect};
 use hyperpane::widgets::{Align, Ellipsis, Field, Id, Label, Len, Overlay, Style, Ui, UiEvent};
@@ -109,6 +109,10 @@ impl std::fmt::Debug for TypedKey {
 /// What came back.
 pub enum Answer {
     SignIn(Provider, SignIn),
+    /// A sign-in in the browser is over.
+    SignInOver(Provider, SignIn),
+    /// What a program says while the person installs it or signs in, asked without them.
+    Seen(Provider, SignIn),
     /// What the provider said of a key, and whether it was one typed here.
     Key { provider: Provider, typed: bool, said: Result<String, String> },
     /// The same of a key of the folder; if it works, it is in the store too now.
@@ -328,6 +332,13 @@ impl SetupPage {
         self.sync_note(ui);
     }
 
+    /// The programs being installed, or signed in to in a terminal: they are asked now and then, so nobody has to press
+    /// "I'm done". A sign-in in the browser tells by itself.
+    pub fn unfinished(&self) -> Vec<Provider> {
+        let open = |t: &&Tool| t.state == ToolState::Getting || (t.state == ToolState::Waiting && !in_browser_only(t.provider));
+        self.tools.iter().filter(open).map(|t| t.provider).collect()
+    }
+
     pub fn answer(&mut self, ui: &mut Ui, answer: Answer) {
         match answer {
             Answer::SignIn(provider, said) => {
@@ -335,6 +346,25 @@ impl SetupPage {
                 if let Some(t) = self.tools.iter_mut().find(|t| t.provider == provider && t.state == ToolState::Checking) {
                     t.state = ToolState::Known(said);
                 }
+            }
+            Answer::SignInOver(provider, said) => {
+                if let Some(t) = self.tools.iter_mut().find(|t| t.provider == provider) {
+                    if t.state == ToolState::Waiting || matches!(said, SignIn::In(_)) {
+                        t.state = ToolState::Known(said);
+                    }
+                }
+            }
+            Answer::Seen(provider, said) => {
+                let Some(t) = self.tools.iter_mut().find(|t| t.provider == provider) else { return };
+                let news = match t.state {
+                    ToolState::Getting => said != SignIn::NotInstalled,
+                    ToolState::Waiting => matches!(said, SignIn::In(_)),
+                    _ => false,
+                };
+                if !news {
+                    return;
+                }
+                t.state = ToolState::Known(said);
             }
             Answer::Key { provider, typed, said } => {
                 let ours = self.open == Some(Open::Key(provider));
@@ -625,7 +655,8 @@ impl SetupPage {
         match &t.state {
             ToolState::Checking => self.detail(ui, row, "Asking it\u{2026}"),
             ToolState::Waiting => {
-                self.detail(ui, row, "Sign in in the window that opened.");
+                let place = if in_browser_only(t.provider) { "your browser" } else { "the window that opened" };
+                self.detail(ui, row, &format!("Sign in in {place}."));
                 self.button(ui, w, row, "I'm done", &format!("{who}: I'm done signing in"), Press::Check(t.provider));
             }
             ToolState::Getting => {
@@ -843,6 +874,24 @@ mod tests {
         // A late answer from before does not take the button away.
         page.answer(&mut ui, Answer::SignIn(Provider::Anthropic, SignIn::Out("Not signed in".into())));
         assert_eq!(click(&mut ui, &mut page, Press::Check(Provider::Anthropic)), Ask::Check(vec![Provider::Anthropic]));
+        // The browser's sign-in ends by itself: nothing to press.
+        page.answer(&mut ui, Answer::SignInOver(Provider::Anthropic, SignIn::Out("Not signed in".into())));
+        assert!(!has(&page, Press::SignIn(Provider::Anthropic)), "the question on its way says it");
+        page.answer(&mut ui, Answer::SignInOver(Provider::Anthropic, SignIn::In(String::new())));
+        assert!(!has(&page, Press::SignIn(Provider::Anthropic)) && !has(&page, Press::Check(Provider::Anthropic)));
+        // What another one says while the person signs in counts once it is good news.
+        page.set_tool(Provider::OpenCode, ToolState::Waiting);
+        assert_eq!(page.unfinished(), [Provider::OpenCode]);
+        page.answer(&mut ui, Answer::Seen(Provider::OpenCode, SignIn::Out("Not signed in".into())));
+        assert_eq!(page.unfinished(), [Provider::OpenCode]);
+        page.answer(&mut ui, Answer::Seen(Provider::OpenCode, SignIn::In(String::new())));
+        assert!(page.unfinished().is_empty());
+        page.set_tool(Provider::OpenCode, ToolState::Getting);
+        page.answer(&mut ui, Answer::Seen(Provider::OpenCode, SignIn::NotInstalled));
+        assert_eq!(page.unfinished(), [Provider::OpenCode]);
+        page.answer(&mut ui, Answer::Seen(Provider::OpenCode, SignIn::Out("Not signed in to any provider".into())));
+        assert!(has(&page, Press::SignIn(Provider::OpenCode)), "installed: signing in is next");
+        page.set_tool(Provider::Anthropic, ToolState::Checking);
         let rest = vec![Provider::Google, Provider::OpenCode];
         assert_eq!(click(&mut ui, &mut page, Press::CheckAll), Ask::Check(rest), "Claude is being asked already");
     }

@@ -6,6 +6,8 @@ pub(super) struct ShellPart {
     pub max: Id,
     pub close: Id,
     pub workspace_body: Id,
+    pub bar_place: Id,
+    pub bar_tools: Id,
     pub side: Id,
     pub side_edge: Id,
     pub main_stage: Id,
@@ -97,18 +99,22 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
 
     // Subtle 1px x 14px vertical hairline divider + live context breadcrumb (also drags window)
-    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
+    // The outer row keeps the room when a first start hides what is in it.
+    let middle = ui.row(bar, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    let bar_place = ui.row(middle, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Align::Center));
+    ui.column(bar_place, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
     let topbar_breadcrumb = ui.text(
-        bar,
+        bar_place,
         Label::new("Workspace", f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)).pad(10.0, 0.0, 10.0, 0.0),
     );
     ui.set_name(topbar_breadcrumb, "Titlebar context breadcrumb");
 
     // Right: the quiet chips (running, Anvil and lock, mail, plans), then the Inspector toggle.
-    let titlebar = super::titlebar::build_titlebar_chips(ui, bar, p);
+    let bar_tools = ui.row(bar, Style::new().h(Len::Fill(1.0)).cross(Align::Center));
+    let titlebar = super::titlebar::build_titlebar_chips(ui, bar_tools, p);
     let btn_toggle_aux = ui.button(
-        bar,
+        bar_tools,
         Button {
             label: Label::new("", f.sans, TEXT_SECONDARY, p.body),
             icon: None,
@@ -568,6 +574,8 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         max,
         close,
         workspace_body: body,
+        bar_place,
+        bar_tools,
         side,
         side_edge,
         main_stage,

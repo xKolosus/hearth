@@ -156,7 +156,8 @@ impl ContextMenuState {
         self.confirm_cancel_btn = Some(cancel_btn);
         ui.open(overlay);
         ui.layout();
-        ui.focus(Some(ok_btn), true);
+        let keys = ui.focus_visible;
+        ui.focus(Some(ok_btn), keys);
     }
 
     /// Consumes and clears the pending confirmation, closing its modal overlay if open.

@@ -554,7 +554,9 @@ impl ProjectPicker {
     fn focus_first(&self, ui: &mut Ui) {
         let Some(w) = &self.widgets else { return };
         let id = w.rows.first().map(|r| r.button).or(w.start).or(w.go);
-        ui.focus(id, true);
+        // Marked as the keyboard's place only for someone who uses the keyboard.
+        let keys = ui.focus_visible;
+        ui.focus(id, keys);
     }
 
     fn focused_name(&self, ui: &Ui) -> Option<String> {
@@ -566,7 +568,10 @@ impl ProjectPicker {
     fn focus_name(&self, ui: &mut Ui, name: &str) {
         let Some(w) = &self.widgets else { return };
         match w.rows.iter().find(|r| self.projects[r.project].name == name) {
-            Some(r) => ui.focus(Some(r.button), true),
+            Some(r) => {
+                let keys = ui.focus_visible;
+                ui.focus(Some(r.button), keys);
+            }
             None => self.focus_first(ui),
         }
     }
