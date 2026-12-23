@@ -13,12 +13,13 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Programs, FOLDERID_UserProgramFiles, FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, SHCreateItemFromParsingName,
-    SHGetKnownFolderPath, ShellLink, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KF_FLAG_DEFAULT, SIGDN_FILESYSPATH,
+    SHGetKnownFolderPath, ShellLink, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KF_FLAG_DONT_VERIFY, SIGDN_FILESYSPATH,
 };
 
 #[link(name = "user32")]
 extern "system" {
     fn SendMessageTimeoutW(hwnd: *mut c_void, msg: u32, wp: usize, lp: *const u16, flags: u32, ms: u32, result: *mut usize) -> isize;
+    fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
     fn GetWindowLongPtrW(hwnd: *mut c_void, index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, value: isize) -> isize;
     fn CallWindowProcW(prev: isize, hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize;
@@ -43,10 +44,11 @@ pub fn start_menu() -> Result<PathBuf, String> {
     known_folder(&FOLDERID_Programs)
 }
 
+/// Where Windows keeps a folder, also when nobody has made it yet: a new Windows has no `Programs` folder.
 fn known_folder(id: &GUID) -> Result<PathBuf, String> {
     // SAFETY: the string Windows returns is copied, then freed as its documentation asks.
     unsafe {
-        let text = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(|e| format!("Could not find a Windows folder: {e}"))?;
+        let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).map_err(|e| format!("Could not find a Windows folder: {e}"))?;
         let path = PathBuf::from(text.to_hstring().to_os_string());
         CoTaskMemFree(Some(text.0 as *const c_void));
         Ok(path)
@@ -125,6 +127,14 @@ pub fn attach_console() {
     unsafe { AttachConsole(PARENT) };
 }
 
+/// Says in a plain Windows box why no window opened: started with a double-click, there is no terminal to read.
+pub fn say_in_a_box(why: &str) {
+    const ERROR_ICON: u32 = 0x10;
+    let (why, title) = (HSTRING::from(why), HSTRING::from("Hearth Setup"));
+    // SAFETY: both strings end in a zero and outlive the call.
+    unsafe { MessageBoxW(null_mut(), why.as_ptr(), title.as_ptr(), ERROR_ICON) };
+}
+
 /// Set while closing the window would cut an install in half.
 static HOLD_OPEN: AtomicBool = AtomicBool::new(false);
 /// The close button, Alt+F4 or the taskbar asked to close meanwhile.
@@ -185,6 +195,14 @@ pub fn delete_after_exit(file: &Path, dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_nobody_made_yet_still_has_a_place() {
+        // "Original Images", which hardly any Windows has.
+        let id = GUID::from_u128(0x2c36c0aa_5812_4b87_bfd0_4cd0dfb19b39);
+        assert!(known_folder(&id).unwrap().is_absolute());
+        assert!(user_programs().unwrap().is_absolute() && start_menu().unwrap().is_absolute());
+    }
 
     #[test]
     fn a_shortcut_opens_its_program_and_windows_names_are_filled_in() {
