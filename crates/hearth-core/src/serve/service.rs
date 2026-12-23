@@ -536,6 +536,11 @@ impl Service {
         h.finish()
     }
 
+    /// The live jobs with their places in line, for a reader that may not see all of them.
+    pub fn live_jobs(&self) -> impl Iterator<Item = (&crate::anvil::Slot, Option<usize>)> {
+        self.sched.live().map(|slot| (slot, self.sched.position(slot.id)))
+    }
+
     fn status(&self, now: DateTime<Utc>) -> Response {
         let slots = match self.db.list_anvil_slots() {
             Ok(s) => s,

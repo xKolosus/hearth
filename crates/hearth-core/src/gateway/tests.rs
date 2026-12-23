@@ -298,6 +298,13 @@ fn sessions_carry_a_title_but_no_message_and_only_allowed_projects() {
     assert_eq!(v[1]["title"], format!("{} A_KEY=[hidd…", "t".repeat(60)));
 }
 
+/// With every provider off, `/env` starts none of their programs.
+pub(super) fn no_probes(cfg: &mut crate::HearthConfig) {
+    for pc in [&mut cfg.google, &mut cfg.anthropic, &mut cfg.opencode, &mut cfg.openrouter, &mut cfg.mistral, &mut cfg.groq, &mut cfg.google_api, &mut cfg.vercel] {
+        pc.enabled = false;
+    }
+}
+
 fn listed(cwd: Option<&str>, repo: &str, projects: &[MachineProject]) -> usize {
     rows(&[rec("a", cwd, repo)], projects).len()
 }
@@ -315,6 +322,13 @@ fn the_allow_list_matches_whole_path_components_only() {
     assert_eq!(listed(Some("D:\\code\\api\\..\\secret"), "api", &api), 0);
     // The name decides only when the session has no folder at all.
     assert_eq!(listed(None, "api", &api), 1);
+    // A name that a private project has too may mean that one.
+    let mut twin = project("D:\\clients\\api", "API");
+    twin.private = true;
+    for both in [[api[0].clone(), twin.clone()], [twin, api[0].clone()]] {
+        assert_eq!(listed(None, "api", &both), 0);
+        assert_eq!(listed(Some("D:\\code\\api"), "api", &both), 1, "its folder tells");
+    }
     // A project with no path exposes nothing by folder, and nothing at all with a folder-less name match by path.
     let blank = vec![project("", "api")];
     assert_eq!(listed(Some("D:\\anything"), "api", &blank), 0);
@@ -346,10 +360,7 @@ fn live_env_has_no_project_paths_and_live_sessions_start_empty() {
     std::fs::create_dir_all(repo.join(".git")).unwrap();
     let mut cfg = crate::HearthConfig::default();
     cfg.machine.add_project(&repo, false, false).unwrap();
-    // Nothing is installed in this sandbox: keep the probes cheap and local.
-    for pc in [&mut cfg.google, &mut cfg.anthropic, &mut cfg.opencode, &mut cfg.openrouter, &mut cfg.mistral, &mut cfg.groq, &mut cfg.google_api, &mut cfg.vercel] {
-        pc.enabled = false;
-    }
+    no_probes(&mut cfg);
     cfg.save(&p).unwrap();
     let db = crate::db::HearthDb::open(&p).unwrap();
     let sched = crate::anvil::Scheduler::new(
@@ -607,7 +618,7 @@ fn the_queue_names_jobs_but_never_their_commands_or_folders() {
     assert_eq!(ids[..3], [3, 2, 1], "running first, then in the queue's order");
     assert_eq!(jobs.len(), 46, "40 live and 6 ended");
     assert_eq!((jobs[0]["secs"].as_i64(), jobs[1]["secs"].as_i64(), jobs[45]["secs"].as_i64()), (Some(600), Some(1800), Some(360)));
-    assert_eq!((jobs[0]["who"].as_str(), jobs[0]["project"].as_str(), jobs[0]["kind"].as_str()), (Some("lead-3"), Some("shop"), Some("test")));
+    assert_eq!((jobs[0]["who"].as_str(), jobs[0]["project"].as_str(), jobs[0]["kind"].as_str()), (Some("lead-3"), Some("shops"), Some("test")), "the project's name in the settings");
     let text = v.to_string();
     assert!(!text.contains(MARKER) && !text.contains("SECRETDIR") && !text.contains("4242"), "{text}");
 
@@ -622,6 +633,27 @@ fn the_queue_names_jobs_but_never_their_commands_or_folders() {
     bare.slots.iter_mut().for_each(|s| s.slot.repo = "Shop".into());
     let first = |projects: &[MachineProject]| anvil_view(&bare, projects, now)["jobs"][0]["project"].clone();
     let open = project(r"D:\elsewhere\shop", "shop");
-    assert_eq!(first(&[open.clone()]), "Shop");
-    assert_eq!(first(&[open, private]), "", "a name that a private project also has is not shown");
+    assert_eq!(first(&[open.clone()]), "shop");
+    assert_eq!(first(&[open.clone(), private.clone()]), "", "a name that a private project also has is not shown");
+
+    // The change stamp: a private job that ends, or starts, changes nothing.
+    let stamp = |slots: &[SlotView], projects: &[MachineProject]| {
+        super::live::queue_stamp(slots.iter().filter(|v| v.slot.state.is_live()).map(|v| (&v.slot, v.position)), projects)
+    };
+    let hush = |mut v: SlotView| {
+        v.slot.repo = r"D:\elsewhere\vault".into();
+        v
+    };
+    let mut vault = project(r"D:\elsewhere\vault", "vault");
+    vault.private = true;
+    let projects = [private, open, vault, project(r"D:\code", "code")];
+    let ours = |mut v: SlotView| {
+        v.slot.repo = r"D:\code\x".into();
+        v
+    };
+    let before = stamp(&[ours(slot(1, SlotState::Running, None)), hush(slot(2, SlotState::Queued, Some(1)))], &projects);
+    assert_eq!(before, stamp(&[ours(slot(1, SlotState::Running, None))], &projects));
+    assert_eq!(before, stamp(&[ours(slot(1, SlotState::Running, None)), hush(slot(2, SlotState::Running, None))], &projects));
+    assert_ne!(before, stamp(&[ours(slot(1, SlotState::Queued, Some(1))), hush(slot(2, SlotState::Queued, Some(2)))], &projects));
+    assert_ne!(before, stamp(&[], &projects));
 }

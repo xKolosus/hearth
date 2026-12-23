@@ -6,7 +6,7 @@ use super::conversation::{self, shown};
 use super::answers::GatewaySource;
 use super::secrets::hide;
 use super::usage;
-use crate::anvil::SlotState;
+use crate::anvil::{Slot, SlotState};
 use crate::config::HearthConfig;
 use crate::db::HearthDb;
 use crate::engine::Snapshot;
@@ -47,19 +47,30 @@ pub fn gateway_env(d: &MachineDescriptor, probes_ready: bool) -> Value {
     })
 }
 
-/// The project a session belongs to, if any: by working folder (whole path components, never a string prefix; the
-/// longest project path wins; the shared matcher in `path_key`), and by name only when the session has no folder at
-/// all. Projects with no path never match a folder.
-fn project_of<'a>(s: &SessionRecord, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
-    match s.cwd.as_deref() {
-        Some(dir) => crate::path_key::project_for_path(dir, projects),
-        None => projects.iter().find(|p| s.repo.eq_ignore_ascii_case(&p.display_name())),
+/// The project a folder belongs to, unless that is private: by whole path components, never a string prefix, and the
+/// longest project path wins (the shared matcher in `path_key`). A project with no path has no folders.
+fn allowed_by_folder<'a>(dir: &Path, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
+    crate::path_key::project_for_path(dir, projects).filter(|p| !p.private)
+}
+
+/// The project with that name, unless a private one has it too: a name alone does not tell which of them is meant.
+fn allowed_by_name<'a>(name: &str, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
+    let name = name.trim().to_lowercase();
+    let mut same = projects.iter().filter(|p| p.display_name().to_lowercase() == name);
+    let first = same.next().filter(|p| !p.private)?;
+    same.all(|p| !p.private).then_some(first)
+}
+
+/// Whether a session in `folder` belongs to a project that is not private: by name only when it has no folder.
+fn is_allowed(folder: Option<&Path>, name: &str, projects: &[MachineProject]) -> bool {
+    match folder {
+        Some(dir) => allowed_by_folder(dir, projects).is_some(),
+        None => allowed_by_name(name, projects).is_some(),
     }
 }
 
-/// Listed only when it belongs to a project that is not private.
 fn on_allow_list(s: &SessionRecord, projects: &[MachineProject]) -> bool {
-    project_of(s, projects).is_some_and(|p| !p.private)
+    is_allowed(s.cwd.as_deref(), &s.repo, projects)
 }
 
 /// The title the desktop app shows. It can be the first message; the phone may read that anyway.
@@ -169,17 +180,24 @@ fn session_stamps(sessions: &[SessionRecord], projects: &[MachineProject]) -> St
 const MAX_LIVE_JOBS: usize = 40;
 const MAX_ENDED_JOBS: usize = 6;
 
-/// Whether a job may be named: its folder, or the bare name some jobs give instead, is an allowed project's.
-fn may_name_job(repo: &str, projects: &[MachineProject]) -> bool {
-    let repo = repo.trim();
-    if repo.contains(['/', '\\']) {
-        return crate::path_key::project_for_path(Path::new(repo), projects).is_some_and(|p| !p.private);
+/// The project of a job, unless that is private or unknown. The one place where this is decided, for the queue the phone
+/// sees and for its change stamp. A job gives a folder or a bare name.
+fn project_of_job<'a>(job: &Slot, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
+    if job.repo.contains(['/', '\\']) {
+        allowed_by_folder(Path::new(job.repo.trim()), projects)
+    } else {
+        allowed_by_name(&job.repo, projects)
     }
-    let mut same = projects.iter().filter(|p| repo.eq_ignore_ascii_case(&p.display_name())).peekable();
-    same.peek().is_some() && same.all(|p| !p.private)
 }
 
-/// Anvil's queue for the phone: who, which project (its folder's name), what kind and how long. Never the command, a path
+/// Another number whenever a job of an allowed project joined, started, moved in line or ended. A private job's own moves
+/// and the agents' mail change nothing here: a phone must not learn from it when they happen.
+pub(super) fn queue_stamp<'a>(jobs: impl Iterator<Item = (&'a Slot, Option<usize>)>, projects: &[MachineProject]) -> u64 {
+    let named = jobs.filter(|(job, _)| project_of_job(job, projects).is_some());
+    stamp_of(named.map(|(job, position)| (job.id, job.state, position)).collect::<Vec<_>>())
+}
+
+/// Anvil's queue for the phone: who, which project (by its name in the settings), what kind and how long. Never the command, a path
 /// or a process id. A job that may not be named keeps its place in the queue. It says `private` whether its project is a
 /// private one or an unknown one: the difference would tell that a private project exists.
 pub fn anvil_view(s: &StatusView, projects: &[MachineProject], now: DateTime<Utc>) -> Value {
@@ -189,14 +207,14 @@ pub fn anvil_view(s: &StatusView, projects: &[MachineProject], now: DateTime<Utc
     };
     let row = |v: &crate::serve::SlotView| {
         let s = &v.slot;
-        let named = may_name_job(&s.repo, projects);
+        let project = project_of_job(s, projects);
         json!({
             "id": s.id,
             "state": s.state.as_str(),
             "position": v.position,
-            "who": if named { last(&s.holder) } else { String::new() },
-            "project": if named { last(&s.repo) } else { String::new() },
-            "private": !named,
+            "who": project.map(|_| last(&s.holder)).unwrap_or_default(),
+            "project": project.map(|p| p.display_name()).unwrap_or_default(),
+            "private": project.is_none(),
             "kind": s.kind.as_str(),
             "secs": crate::serve::HoldAge::of(s, now).held_secs,
             "expected": s.expected_secs,
@@ -385,7 +403,9 @@ impl GatewaySource for LiveSource {
         self.env_cache.get(ENV_TTL, || {
             let config = HearthConfig::load(&self.paths);
             let (probes, ready) = self.probe_result();
-            let d = machine::descriptor(&config, machine::local_os(), probes, &self.snapshot(), self.status().as_ref());
+            let mut snapshot = self.snapshot();
+            snapshot.sessions.retain(|s| is_allowed(s.cwd.as_deref(), &s.repo_name, &config.machine.projects));
+            let d = machine::descriptor(&config, machine::local_os(), probes, &snapshot, self.status().as_ref());
             gateway_env(&d, ready)
         })
     }
@@ -412,11 +432,13 @@ impl GatewaySource for LiveSource {
     /// Whatever is read after this is at least as new as the stamps: a phone that is told of a change must not get an
     /// older kept answer.
     fn stamps(&self) -> Stamps {
-        let queue = self.service.lock().map(|s| s.queue_stamp()).unwrap_or_default();
         self.anvil_cache.forget();
         self.stored.forget();
-        let mut stamps = self.with_sessions(session_stamps);
-        stamps.insert(Thing::Anvil, queue);
-        stamps
+        self.with_sessions(|sessions, projects| {
+            let mut stamps = session_stamps(sessions, projects);
+            let queue = self.service.lock().map(|s| queue_stamp(s.live_jobs(), projects)).unwrap_or_default();
+            stamps.insert(Thing::Anvil, queue);
+            stamps
+        })
     }
 }

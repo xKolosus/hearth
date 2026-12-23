@@ -1,6 +1,6 @@
 //! What a phone reads, over the wire, from made-up sessions in a temp folder.
 
-use super::tests::{get, pair, paths, project, raw, rec, up, up_with};
+use super::tests::{get, no_probes, pair, paths, project, raw, rec, up, up_with};
 use super::*;
 use crate::db::HearthDb;
 use crate::model::{QuestionPrompt, SessionRecord, SessionStatus, WorkspaceSnapshot};
@@ -66,6 +66,7 @@ impl Desk {
         let mut vault = project(PRIVATE, "vault");
         vault.private = true;
         cfg.machine.projects = vec![project(OPEN, "open"), vault];
+        no_probes(&mut cfg);
         cfg.save(&p).unwrap();
         let sched = crate::anvil::Scheduler::new(crate::anvil::Budget::for_machine(4, 8000), crate::anvil::Policy::default());
         let db = HearthDb::open(&p).unwrap();
@@ -193,6 +194,18 @@ fn the_list_says_what_each_session_does_and_where_a_question_waits() {
     assert_eq!(of("thinking"), (Some("Thinking".into()), false));
     assert_eq!(of("asking"), (Some("Waiting for your answer".into()), true));
     assert_eq!(of("quiet"), (None, false));
+}
+
+#[test]
+fn only_the_sessions_a_phone_may_see_are_counted() {
+    let desk = Desk::new();
+    let busy = |id: &str, dir: &str| {
+        let mut s = rec(id, Some(dir), "open");
+        s.status = SessionStatus::Answering;
+        s
+    };
+    desk.scanned(vec![busy("seen", OPEN), busy("hush", PRIVATE), busy("hush-2", PRIVATE), rec("quiet", Some(OPEN), "open")]);
+    assert_eq!(desk.ok("/env")["sessions_running"], 1);
 }
 
 #[test]
