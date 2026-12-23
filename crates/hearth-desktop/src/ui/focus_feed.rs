@@ -29,7 +29,7 @@ fn sent_note(m: &hearth_core::mailbox::AgentMessage) -> String {
 }
 
 /// Adds a message just sent, and the answer that came with its run's end, where the transcript has neither yet.
-fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: DateTime<Utc>, answer: &'a str) {
+fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: DateTime<Utc>, answer: &'a [String]) {
     // The transcript's times are the agent's own clock reading, a moment to either side.
     let from = sent_at - chrono::Duration::seconds(2);
     let has = |items: &[FeedItem], role: &str| {
@@ -39,9 +39,10 @@ fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: Date
     if !has(items, "user") {
         items.push(item("user", prompt));
     }
-    if !answer.trim().is_empty() && !has(items, "assistant") {
-        items.push(item("assistant", answer));
-    }
+    // As many answers as it wrote parts: the transcript says them all, if in other words.
+    let said = items.iter().filter(|i| i.role == "assistant" && i.timestamp.is_some_and(|t| t >= from)).count();
+    let missing = if said < answer.len() { super::live_answer::first_untold(items, sent_at, answer) } else { answer.len() };
+    items.extend(answer[missing..].iter().filter(|a| !a.trim().is_empty()).map(|a| item("assistant", a)));
 }
 
 /// The header shows its worktree button from this width on.
@@ -359,11 +360,13 @@ impl RelayUiState {
             }
             // What was just sent shows at once, and its answer as soon as it is there; the transcript takes over.
             let landing = self.landing(Some(&sel.id)).filter(|_| page.is_none_or(|h| !h.has_newer));
-            let landing = landing.map(|r| (r.prompt.clone(), r.sent_at, if self.shown_run().is_none() { r.stream_text.clone() } else { String::new() }));
+            let landing = landing.map(|r| (r.prompt.clone(), r.sent_at, if self.shown_run().is_none() { r.parts.clone() } else { Vec::new() }));
             if let Some((prompt, sent_at, answer)) = &landing {
                 add_landing(&mut items, prompt, *sent_at, answer);
             }
             let rendered_count = items.len();
+            let live_from = self.live_parts_told(&items);
+            let at_end = page.is_none_or(|h| !h.has_newer);
             // Its own transcript says it by now.
             let told = items.last().is_some_and(|i| i.role == ROLE_ERROR);
             self.feed_items = render_feed_items(
@@ -385,6 +388,11 @@ impl RelayUiState {
                 self.request_thumbnail(&path);
             }
 
+            if at_end {
+                self.place_live_answer(ui, ids, live_from, feed_inner_w);
+            } else {
+                self.live_answer = Default::default();
+            }
             if !told {
                 self.render_failure(ui, ids, feed_inner_w);
             }
@@ -512,7 +520,7 @@ impl RelayUiState {
             ui.set_fill(ids.btn_handoff, None);
             ui.set_border(ids.btn_handoff, Some((1.0, p.line)));
             ui.set_color(ids.btn_handoff, p.muted);
-            let landing = self.landing(None).map(|r| (r.provider, r.prompt.clone(), r.sent_at, r.stream_text.clone(), r.kind));
+            let landing = self.landing(None).map(|r| (r.provider, r.prompt.clone(), r.sent_at, r.parts.clone(), r.kind));
             if let Some((prov, prompt, sent_at, answer, _)) = landing.filter(|l| l.4 == crate::runs::RunKind::NewSession) {
                 self.insp_provider_state.set(Some(prov));
                 ui.set_text(ids.insp_model, &truncate_clean(&prompt, 80));
@@ -520,10 +528,11 @@ impl RelayUiState {
                 let meta = if self.failure.is_some() && self.shown_run().is_none() { format!("{who} did not answer") } else { format!("Starting with {who}") };
                 ui.set_text(ids.insp_meta, &meta);
                 let mut items = Vec::new();
-                add_landing(&mut items, &prompt, sent_at, if self.shown_run().is_none() { &answer } else { "" });
+                add_landing(&mut items, &prompt, sent_at, if self.shown_run().is_none() { &answer } else { &[] });
                 let thumbs = Rc::clone(&self.thumbs_shared);
                 let mut needed = Vec::new();
                 self.feed_items = render_feed_items(ui, ids, &p, &f, prov, provider_display_short(prov), &items, feed_inner_w, &thumbs, &mut needed, &[]);
+                self.place_live_answer(ui, ids, 0, feed_inner_w);
                 for path in needed {
                     self.request_thumbnail(&path);
                 }

@@ -144,6 +144,11 @@ impl RelayUiState {
         }
     }
 
+    /// The conversation on screen keeps its line when its agent ends and "Working now" is on.
+    pub(super) fn stays_listed(&self, s: &SessionRecord) -> bool {
+        matches!(self.show, SessionShow::Working | SessionShow::Waiting) && !s.archived && self.selected_session_id.as_deref() == Some(s.id.as_str())
+    }
+
     /// Whether this subagent does what `show` asks for while its session does not: then it is listed itself.
     pub(super) fn alone_for(&self, s: &SessionRecord, show: SessionShow, now: DateTime<Utc>) -> bool {
         matches!(show, SessionShow::Working | SessionShow::Waiting)

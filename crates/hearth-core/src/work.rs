@@ -241,9 +241,9 @@ fn field(v: &Value, keys: &[&str]) -> Option<String> {
 }
 
 /// A tool call in words: the agent's own description when it gave one, else a plain phrase.
-pub(crate) fn describe(name: &str, args: Option<&Value>) -> String {
+pub fn describe(name: &str, args: Option<&Value>) -> String {
     let get = |keys: &[&str]| args.and_then(|a| field(a, keys));
-    let file = || get(&["file_path", "Path", "path", "notebook_path"]).map(|p| basename_of(&p).to_string());
+    let file = || get(&["file_path", "TargetFile", "Path", "path", "notebook_path"]).map(|p| basename_of(&p).to_string());
     let with = |verb: &str, what: Option<String>, bare: &str| what.map_or(bare.to_string(), |w| format!("{verb} {w}"));
     let quoted = |q: String| format!("\u{201c}{q}\u{201d}");
     let short = short_name(name);
@@ -252,7 +252,8 @@ pub(crate) fn describe(name: &str, args: Option<&Value>) -> String {
         "Agent" | "Task" | "invoke_subagent" => with("Starting an agent:", own.or_else(|| get(&["Role"])), "Starting an agent"),
         _ if own.is_some() => own.unwrap_or_default(),
         "Read" | "read_file" | "view_file" | "read" => with("Reading", file(), "Reading a file"),
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "edit_file" | "write_file" | "replace_file_content" | "edit" | "write" => {
+        "Write" | "write_file" | "write_to_file" | "write" => with("Writing", file(), "Writing a file"),
+        "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" | "replace_file_content" | "edit" => {
             with("Editing", file(), "Editing a file")
         }
         "Grep" | "Glob" | "grep_search" | "grep" | "glob" => with("Searching for", get(&["pattern", "Query", "query"]).map(quoted), "Searching"),
@@ -372,7 +373,8 @@ mod tests {
         assert_eq!(d("Agent", json!({"description": "Review the diff"})), "Starting an agent: Review the diff");
         assert_eq!(d("Grep", json!({"pattern": "fn main"})), "Searching for \u{201c}fn main\u{201d}");
         assert_eq!(d("run_command", json!({"CommandLine": "\"cargo build\""})), "Running cargo build");
-        assert_eq!(d("write_file", json!({"Path": "\"D:\\\\x\\\\calc.py\""})), "Editing calc.py");
+        assert_eq!(d("write_file", json!({"Path": "\"D:\\\\x\\\\calc.py\""})), "Writing calc.py");
+        assert_eq!(d("Edit", json!({"file_path": "D:/x/calc.py"})), "Editing calc.py");
         assert_eq!(d("mcp__hearth__hearth_route_pick", json!({"role": "deep"})), "Using hearth route pick");
         assert_eq!(describe("Bash", None), "Running a command");
     }

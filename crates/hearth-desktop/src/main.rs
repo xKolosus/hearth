@@ -311,6 +311,7 @@ impl HearthApp {
             self.diff_panel.poll(ui);
             self.state.tick_live_dots(ui, &self.ids);
             if self.fast_tick_counter.is_multiple_of(7) {
+                self.drain_runs(ui);
                 self.state.tick_live_animation(ui, &self.ids);
             }
             self.sync_thumb_timer(ctx);
@@ -330,6 +331,7 @@ impl HearthApp {
         self.drain_background(ui);
         self.drain_setup(ui);
         self.drain_page_engine(ui);
+        self.reload_changed_page(ui);
         self.watch_setup(ui);
         self.state.tick_clocks(ui, &self.ids);
         self.mark_window(ctx);

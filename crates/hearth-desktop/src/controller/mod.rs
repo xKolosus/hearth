@@ -946,6 +946,17 @@ impl HearthApp {
             self.spawn_quota_refresh(ui);
         }
 
+        self.drain_runs(ui);
+        self.drain_picker(ui);
+        self.drain_pasted(ui);
+        self.state.drain_thumbnails(ui, &self.ids);
+        self.state.drain_history(ui, &mut self.ids);
+        self.state.drain_bg_tasks(ui, &mut self.ids);
+        self.state.drain_lightbox(ui, &self.ids);
+    }
+
+    /// What the runs did since the last look: words, tools, questions, ends.
+    pub(crate) fn drain_runs(&mut self, ui: &mut Ui) {
         let drained = self.state.runs.drain();
         for (key, session_id) in &drained.learned {
             // The new session opens as soon as it has a name, not once its first answer is complete.
@@ -972,16 +983,11 @@ impl HearthApp {
         if run_changed || !self.state.runs.is_empty() {
             self.state.refresh_banner(ui, &self.ids);
             if self.state.view == ViewMode::Focus {
-                // Update ONLY the persistent ember strip in-place — NEVER rebuild messages list!
+                // Only the strip and the message being written: never the whole list.
                 self.state.refresh_live_strip(ui, &self.ids);
+                self.state.draw_live_answer(ui, &self.ids);
             }
         }
-        self.drain_picker(ui);
-        self.drain_pasted(ui);
-        self.state.drain_thumbnails(ui, &self.ids);
-        self.state.drain_history(ui, &mut self.ids);
-        self.state.drain_bg_tasks(ui, &mut self.ids);
-        self.state.drain_lightbox(ui, &self.ids);
     }
 }
 

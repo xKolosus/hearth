@@ -57,6 +57,8 @@ pub struct ActiveRun {
     pub prompt: String,
     pub sent_at: chrono::DateTime<chrono::Utc>,
     pub stream_text: String,
+    /// The same words whole, one part for each stretch between tools, as a transcript keeps them.
+    pub parts: Vec<String>,
     pub last_tool: Option<String>,
     /// What it waits for its person to answer, oldest first.
     pub asks: Vec<Ask>,
@@ -95,6 +97,7 @@ impl ActiveRun {
             prompt: String::new(),
             sent_at: chrono::Utc::now(),
             stream_text: String::new(),
+            parts: Vec::new(),
             last_tool: None,
             asks: Vec::new(),
             control,
@@ -117,6 +120,10 @@ impl ActiveRun {
             }
             RunEvent::Tool(name) => self.last_tool = Some(name.clone()),
             RunEvent::Delta(chunk) => {
+                match self.parts.last_mut().filter(|_| self.last_tool.is_none()) {
+                    Some(part) => part.push_str(chunk),
+                    None => self.parts.push(chunk.clone()),
+                }
                 // Words again: the tool before them is done.
                 self.status = SessionStatus::Answering;
                 self.last_tool = None;
@@ -183,7 +190,7 @@ impl ActiveRun {
             return format!("{who} is stopping…");
         }
         match (&self.status, &self.last_tool) {
-            (SessionStatus::ToolUse(t), _) | (_, Some(t)) if !t.is_empty() => format!("Running {t}"),
+            (SessionStatus::ToolUse(t), _) | (_, Some(t)) if !t.is_empty() => hearth_core::work::describe(t, None),
             _ if self.stream_text.trim().is_empty() => "Thinking".to_string(),
             _ => "Writing".to_string(),
         }
@@ -441,8 +448,13 @@ mod tests {
         assert_eq!(run.strip_text(), "Thinking");
         run.apply(&RunEvent::Tool("Bash".into()));
         run.apply(&RunEvent::Status(SessionStatus::ToolUse("Bash".into())));
-        assert_eq!(run.strip_text(), "Running Bash");
+        assert_eq!(run.strip_text(), "Running a command");
         run.apply(&RunEvent::Delta("Three".into()));
+        run.apply(&RunEvent::Delta(" files".into()));
+        run.apply(&RunEvent::Tool("Write".into()));
+        assert_eq!(run.strip_text(), "Writing a file");
+        run.apply(&RunEvent::Delta("Done".into()));
+        assert_eq!(run.parts, ["Three files", "Done"]);
         assert_eq!(run.strip_text(), "Writing", "the tool is done once words come");
     }
 

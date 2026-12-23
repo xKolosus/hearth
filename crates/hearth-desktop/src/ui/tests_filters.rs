@@ -109,6 +109,18 @@ fn the_filter_panel_sets_what_is_listed_and_the_chips_take_it_back() {
     assert!(listed(&ids).iter().all(|s| s.starts_with("claude")));
     pick(&mut ui, &mut ids, &mut state, FilterAct::Show(SessionShow::Working));
     assert_eq!(listed(&ids), [LEAD]);
+    // The conversation on screen keeps its line when its agent ends.
+    let shown = state.selected_session_id.replace(LEAD.to_string());
+    let before = state.snapshot.all_sessions.clone();
+    for s in &mut state.snapshot.all_sessions {
+        s.status = SessionStatus::Idle;
+    }
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    assert_eq!(listed(&ids), [LEAD]);
+    state.selected_session_id = None;
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    assert!(listed(&ids).is_empty());
+    state.snapshot.all_sessions = before;
     // An agent that works while its session rests is listed itself, and counted.
     for s in &mut state.snapshot.all_sessions {
         s.status = if s.id == "sub-a" { SessionStatus::Answering } else { SessionStatus::Idle };
@@ -118,6 +130,7 @@ fn the_filter_panel_sets_what_is_listed_and_the_chips_take_it_back() {
     let working = ids.filters.open.as_ref().unwrap().rows.iter().find(|r| r.1 == FilterAct::Show(SessionShow::Working)).unwrap().0;
     assert_eq!(ui.name(working), Some("Working now, 1, on"));
     assert_eq!(ids.filters.chip_buttons.len(), 3, "two filters and Clear");
+    state.selected_session_id = shown;
     // Every assistant ticked is no filter.
     pick(&mut ui, &mut ids, &mut state, FilterAct::Show(SessionShow::Recent));
     for other in ids.filters.open.as_ref().unwrap().rows.iter().map(|r| r.1).collect::<Vec<_>>() {

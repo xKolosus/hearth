@@ -73,7 +73,7 @@ impl RelayUiState {
         if (include_subagent_gate && s.is_subagent && !self.stands_alone(s)) || self.is_hidden_project(&s.repo) {
             return false;
         }
-        if !self.fits_show(s, self.show, Utc::now()) {
+        if !self.fits_show(s, self.show, Utc::now()) && !self.stays_listed(s) {
             return false;
         }
         if include_provider && !self.shows_provider(s.provider) {

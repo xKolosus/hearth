@@ -565,6 +565,7 @@ pub struct RelayUiState {
     pub(super) history_pending_req: Option<u64>,
     pub(super) history_req_tx: Option<Sender<HistoryRequest>>,
     pub(super) history_res_rx: Option<Receiver<HistoryResponse>>,
+    pub(crate) live_answer: super::live_answer::LiveAnswer,
     pub live_anim_phase: Rc<Cell<f32>>,
     pub pending_attachments: Vec<PathBuf>,
     pub message_queue: VecDeque<QueuedMessage>,

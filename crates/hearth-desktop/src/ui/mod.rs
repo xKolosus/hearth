@@ -73,6 +73,7 @@ mod tests_many_rows;
 mod tests_jobs;
 #[cfg(test)]
 mod tests_type_scale;
+mod live_answer;
 
 pub use artifact_preview::{
     is_previewable_log,
@@ -658,6 +659,7 @@ fn build_with_config_inner(
         history_pending_req: None,
         history_req_tx: None,
         history_res_rx: None,
+        live_answer: Default::default(),
         live_anim_phase,
         pending_attachments: Vec::new(),
         message_queue: VecDeque::new(),
