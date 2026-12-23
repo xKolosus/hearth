@@ -18,7 +18,7 @@ use crate::db::HearthDb;
 use crate::mailbox::{
     build_digest, decide, quota_view, wake_prompt, AgentMessage, AutoSwitch, Decision, DeliveryInputs, DeliveryRoute,
     HoldReason, KeptLines, NewAutoTurn, OncePerPass, SessionProbe, SystemSessionProbe, TurnMode, TurnOutcome,
-    HELD_NO_SESSION,
+    HELD_NO_SESSION, HELD_SUBAGENT,
 };
 use crate::model::{QuotaBucket, SessionRecord};
 use crate::paths::HearthPaths;
@@ -208,6 +208,11 @@ impl MailWaker {
                 self.note_once(session_id, &mail, HELD_NO_SESSION, None, now);
                 continue;
             };
+            // A subagent runs inside its parent's process, which no sign ties to the subagent's id: it would look closed.
+            if session.is_subagent {
+                self.note_once(session_id, &mail, HELD_SUBAGENT, None, now);
+                continue;
+            }
             let mut inputs = self.inputs(settings.mail_auto, lock, session, &mail, quota, now);
             let mut decision = decide(&inputs, &settings.mail_limits);
             let mut why = None;

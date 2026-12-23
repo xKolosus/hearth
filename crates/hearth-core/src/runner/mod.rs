@@ -290,7 +290,7 @@ pub fn execute_run_guarded(
 
 /// The guard around a run, whatever runs it: the session is claimed first (or the run refused), and the claim
 /// travels with the run's events (see [`relay`]).
-fn guarded(
+pub(crate) fn guarded(
     req: RunRequest,
     paths: &HearthPaths,
     events: Option<Sender<RunEvent>>,

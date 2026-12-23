@@ -437,6 +437,100 @@ fn a_session_live_in_claude_or_held_by_a_hearth_run_is_not_woken() {
     drop(held);
 }
 
+/// A Claude session idle for ten minutes, with its transcript.
+fn idle_claude() -> SessionRecord {
+    let mut s = session(CLAUDE, Provider::Anthropic, 10);
+    s.source_path = Some(PathBuf::from(r"C:\claude\projects\demo\bbbb2222.jsonl"));
+    s
+}
+
+#[test]
+fn whatever_says_a_claude_session_is_open_or_cannot_be_told_leaves_it_asleep_with_its_mail() {
+    let old = Some(now() - Duration::minutes(10));
+    let line = |l: &str| FakeProbe { written: old, ..FakeProbe::lines(vec![l.to_string()]) };
+    // What the machine says, whether the registry names the session (pid 4242), and what its mail waits for.
+    let cases = [
+        ("open in the Claude app", FakeProbe { alive: vec![(4242, Some(true))], ..line(&desktop_line()) }, true, "session_open"),
+        ("open in a terminal, no id on its line", FakeProbe { alive: vec![(4242, Some(true))], ..line("claude") }, true, "session_open"),
+        ("resumed in a terminal, its entry not there yet", line(&format!("claude --resume {CLAUDE}")), false, "open_unknown"),
+        ("resumed in a terminal, only an old entry there", line(&format!("claude --resume {CLAUDE}")), true, "session_open"),
+        ("no process list", FakeProbe { lines: Err("no CIM".into()), alive: vec![], written: old }, true, "open_unknown"),
+        ("written a moment ago", FakeProbe { written: Some(now() - Duration::seconds(20)), ..FakeProbe::lines(vec![]) }, true, "session_open"),
+    ];
+    for (what, probe, entry, reason) in cases {
+        let mut r = rig_with(AutoSwitch::On, None, probe);
+        if entry {
+            desktop_registry(&r, 4242, CLAUDE);
+        }
+        r.mail(CLAUDE, NeedsAction::Write);
+        for _ in 0..3 {
+            assert_eq!(r.waker.pass_with(&[idle_claude()], &[], now()), None, "{what}");
+        }
+        assert!(r.started.started().is_empty(), "{what}");
+        assert_eq!(held_reasons(&r), vec![reason], "{what}");
+        assert_eq!(r.db().unread_message_counts().unwrap(), vec![(CLAUDE.to_string(), 1)], "{what}: the mail stays");
+    }
+
+    // Open in Hearth's own window, which holds Hearth's lock and nothing else.
+    let mut r = rig_with(AutoSwitch::On, None, FakeProbe { written: old, ..FakeProbe::lines(vec![]) });
+    r.mail(CLAUDE, NeedsAction::Write);
+    let held = crate::session_guard::try_lock(&r.paths.hearth_state_dir, CLAUDE, (777, None)).unwrap();
+    assert_eq!(r.waker.pass_with(&[idle_claude()], &[], now()), None);
+    assert_eq!(held_reasons(&r), vec!["session_open"]);
+    drop(held);
+    assert_eq!(r.waker.pass_with(&[idle_claude()], &[], now()), Some(CLAUDE.to_string()), "and closed, it is woken");
+}
+
+#[test]
+fn a_subagent_is_never_woken_and_its_mail_stays() {
+    for provider in [Provider::Anthropic, Provider::Google] {
+        let mut r = rig(AutoSwitch::On, None, vec![]);
+        r.mail(NEON, NeedsAction::None);
+        let mut sub = session(NEON, provider, 10);
+        sub.is_subagent = true;
+        for _ in 0..2 {
+            assert_eq!(r.waker.pass_with(std::slice::from_ref(&sub), &[], now()), None);
+        }
+        assert!(r.started.started().is_empty());
+        assert_eq!(held_reasons(&r), vec!["subagent"]);
+        assert_eq!(r.db().unread_message_counts().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_session_opened_between_the_look_and_the_start_is_not_resumed_and_gets_its_mail_back() {
+    use super::woken_turn::{ended, fate, record_end};
+    use crate::runner::{guarded, WhenOpen};
+    // By another app (its registry entry; this test's own pid runs) and by Hearth's window (its lock).
+    for by_app in [true, false] {
+        let mut r = rig(AutoSwitch::On, None, vec![]);
+        let id = r.mail(CLAUDE, NeedsAction::None);
+        let closed = session(CLAUDE, Provider::Anthropic, 10);
+        assert_eq!(r.waker.pass_with(&[closed], &[], now()), Some(CLAUDE.to_string()), "closed when looked at");
+        assert!(r.db().unread_message_counts().unwrap().is_empty(), "marked delivered before the start");
+
+        std::fs::create_dir_all(r.paths.claude_sessions_dir()).unwrap();
+        let _window = if by_app {
+            let pid = std::process::id();
+            let entry = format!(r#"{{"pid":{pid},"sessionId":"{CLAUDE}","status":"idle"}}"#);
+            std::fs::write(r.paths.claude_sessions_dir().join(format!("{pid}.json")), entry).unwrap();
+            None
+        } else {
+            Some(crate::session_guard::try_lock(&r.paths.hearth_state_dir, CLAUDE, (777, None)).unwrap())
+        };
+        // What the real starter does, with a run that must never begin.
+        let turn = r.started.started().remove(0);
+        let when_open = WhenOpen::Mail { transcript: turn.transcript };
+        let result = guarded(turn.request, &r.paths, None, when_open, |_, _| panic!("a second copy was started"));
+        let fate = fate(&ended(&result), None);
+        record_end(&r.paths, turn.turn_id, &turn.message_ids, TurnOutcome::Failed, 0, &fate).unwrap();
+
+        assert_eq!(r.db().unread_message_counts().unwrap(), vec![(CLAUDE.to_string(), 1)], "back in its inbox");
+        assert_eq!(turn.message_ids, vec![id]);
+        assert_eq!(held_reasons(&r), vec!["session_open"]);
+    }
+}
+
 #[test]
 fn a_busy_or_unknown_session_and_a_timed_lock_hold_the_mail() {
     let mut r = rig(AutoSwitch::On, None, vec![]);
