@@ -40,6 +40,10 @@ impl RelayUiState {
         ] {
             ui.set_visible(button, shown);
         }
+        // The marks in the sidebar's foot: green for one that is installed.
+        for (pip, there) in [(ids.aside_agy_pip, google), (ids.aside_claude_pip, claude)] {
+            ui.set_fill(pip, Some(if there { self.palette.green } else { self.palette.muted }));
+        }
         self.set_up = Some(set_up);
     }
 

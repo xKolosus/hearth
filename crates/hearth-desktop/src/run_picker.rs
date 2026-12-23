@@ -6,10 +6,11 @@ use crate::pickers::Pickers;
 use crate::run_choices::PickerTarget;
 use crate::run_menus::{effort_menu, has_effort, model_efforts, model_menu, Menu};
 use crate::theme::{btn, fonts, Palette, CONTROL_H_SM, RADII, TEXT_SECONDARY};
-use hearth_core::{ModelOption, RunChoice, RunMode};
+use hearth_core::{by_effort, split_effort, with_effort, ModelOption, Provider, RunChoice, RunMode};
+use std::borrow::Cow;
 use hyperpane::widgets::{Id, Len, Style, Ui, UiEvent};
 
-/// The model trigger grows to fit names like "Claude Sonnet 5.5 (Medium)", within these bounds.
+/// The model trigger grows to fit names like "Claude Sonnet 5.5", within these bounds.
 const MODEL_MIN_W: f32 = 112.0;
 const MODEL_MAX_W: f32 = 200.0;
 const EFFORT_MIN_W: f32 = 76.0;
@@ -30,6 +31,8 @@ struct Shown {
     efforts: Menu,
     /// The chosen model's own effort levels, when its provider names them.
     levels: Option<Vec<String>>,
+    /// What agy listed, one id for each level of a model; empty for the other providers.
+    ids: Vec<ModelOption>,
     widgets: Widgets,
     /// Set by [`RunPicker::forget`]: the next sync rebuilds even for the same target.
     stale: bool,
@@ -49,6 +52,17 @@ pub const LABEL_KEEP_W: f32 = 100.0;
 /// The narrowest the model and effort pickers get to leave the label room (their labels ellipsize).
 const MODEL_FLOOR_W: f32 = 84.0;
 const EFFORT_FLOOR_W: f32 = 60.0;
+
+/// The models as the picker lists them: agy's once each, whatever their levels.
+fn listed_once(provider: Provider, listed: &[ModelOption]) -> Cow<'_, [ModelOption]> {
+    if provider == Provider::Google { by_effort(listed).into() } else { listed.into() }
+}
+
+/// The row `id` belongs to: an agy id's model, without its level.
+fn row_of<'a>(models: &[ModelOption], id: Option<&'a str>) -> Option<&'a str> {
+    let model = id.and_then(split_effort).map(|(model, _)| model).filter(|m| models.iter().any(|o| o.id == *m));
+    model.or(id)
+}
 
 impl RunPicker {
     pub fn new(slot: Id, palette: Palette) -> RunPicker {
@@ -84,7 +98,10 @@ impl RunPicker {
 
     /// Whether the model now chosen takes other effort levels than the ones shown.
     pub fn has_other_levels(&self, listed: &[ModelOption]) -> bool {
-        self.shown.as_ref().is_some_and(|s| model_efforts(listed, s.choice.model.as_deref()) != s.levels.as_deref())
+        self.shown.as_ref().is_some_and(|s| {
+            let models = listed_once(s.target.provider(), listed);
+            model_efforts(&models, row_of(&models, s.choice.model.as_deref())) != s.levels.as_deref()
+        })
     }
 
     /// Shows `choice` for `target`, rebuilding the widgets. `defaults` are the provider's settings defaults, which
@@ -106,8 +123,11 @@ impl RunPicker {
         }
         ui.clear(self.slot);
         let provider = target.provider();
-        let models = model_menu(provider, listed, choice.model.as_deref(), defaults.model.as_deref());
-        let levels = model_efforts(listed, choice.model.as_deref());
+        let ids = if provider == Provider::Google { listed.to_vec() } else { Vec::new() };
+        let listed = listed_once(provider, listed);
+        let chosen = row_of(&listed, choice.model.as_deref());
+        let models = model_menu(provider, &listed, chosen, row_of(&listed, defaults.model.as_deref()));
+        let levels = model_efforts(&listed, chosen);
         let efforts = effort_menu(provider, levels, choice.effort.as_deref(), defaults.effort.as_deref());
         let items = models.pick_items();
         let w = Pickers::fit_width(&items, MODEL_MIN_W, MODEL_MAX_W);
@@ -134,7 +154,7 @@ impl RunPicker {
         );
         ui.set_name(plan, "Plan mode for this session");
         paint_plan(ui, plan, choice.mode, p);
-        self.shown = Some(Shown { target, choice, models, efforts, levels: levels.map(<[String]>::to_vec), widgets: Widgets { model, effort, plan }, stale: false });
+        self.shown = Some(Shown { target, choice, models, efforts, levels: levels.map(<[String]>::to_vec), ids, widgets: Widgets { model, effort, plan }, stale: false });
     }
 
     /// After a layout: narrows the model picker (down to a floor) so the row it sits in keeps
@@ -200,9 +220,19 @@ impl RunPicker {
         if trigger == shown.widgets.model {
             let value = shown.models.value_at(pickers.selected(trigger))?;
             shown.choice.model = value.clone();
+            // agy runs a model at a level by an id of its own: the level chosen stays, or the nearest there is.
+            let id = value.as_deref().and_then(|m| with_effort(&shown.ids, m, shown.choice.effort.as_deref()));
+            if let Some(id) = id {
+                shown.choice.effort = split_effort(&id).map(|(_, level)| level.to_string());
+                shown.choice.model = Some(id);
+            }
         } else if Some(trigger) == shown.widgets.effort {
             let value = shown.efforts.value_at(pickers.selected(trigger))?;
             shown.choice.effort = value.clone();
+            let model = shown.choice.model.as_deref().and_then(split_effort).map(|(model, _)| model);
+            if let Some(id) = model.and_then(|m| with_effort(&shown.ids, m, value.as_deref())) {
+                shown.choice.model = Some(id);
+            }
         } else {
             return None;
         }
@@ -358,6 +388,28 @@ mod tests {
         assert_eq!(picker.current().unwrap().1.model.as_deref(), Some("claude-opus-5-5-high"));
         let labels: Vec<&str> = pickers.items(model).iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels.iter().filter(|l| l.starts_with("Claude Opus")).count(), 1, "{labels:?}");
+    }
+
+    #[test]
+    fn agys_models_are_listed_once_and_the_effort_picks_the_level() {
+        let (mut ui, mut pickers, mut picker) = picker();
+        let listed = [("g-9-neon-high", "G Neon (High)"), ("g-9-neon-low", "G Neon (Low)"), ("claude-9-high", "Claude 9 (High)"), ("claude-9-medium", "Claude 9 (Medium)")]
+            .map(|(id, name)| ModelOption::new(id, name));
+        let start = RunChoice { model: Some("g-9-neon-low".into()), effort: Some("low".into()), mode: RunMode::Default };
+        picker.show(&mut ui, &mut pickers, PickerTarget::NewSession(Provider::Google), start, &RunChoice::default(), &listed);
+        ui.layout();
+        let (model, effort, _) = picker.triggers();
+        let effort = effort.unwrap();
+        assert_eq!(pickers.items(model).iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["G Neon", "Claude 9"]);
+        assert_eq!((pickers.selected_label(model), pickers.selected_label(effort)), (Some("G Neon"), Some("Low")));
+        pick(&mut ui, &mut pickers, effort, 1);
+        let choice = picker.picked(&pickers, effort).unwrap();
+        assert_eq!((choice.model.as_deref(), choice.effort.as_deref()), (Some("g-9-neon-high"), Some("high")));
+        assert!(!picker.has_other_levels(&listed));
+        pick(&mut ui, &mut pickers, model, 1);
+        let choice = picker.picked(&pickers, model).unwrap();
+        assert_eq!((choice.model.as_deref(), choice.effort.as_deref()), (Some("claude-9-high"), Some("high")));
+        assert!(picker.has_other_levels(&listed), "medium and high: its own levels are shown next");
     }
 
     #[test]

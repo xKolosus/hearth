@@ -465,7 +465,13 @@ impl HearthApp {
     pub(crate) fn start_with_the_last_used(&mut self, ui: &mut Ui) {
         self.offer_what_is_set_up(ui);
         let newest = self.state.snapshot.all_sessions.iter().filter(|s| !s.is_subagent).max_by_key(|s| s.updated_at);
-        if let Some(provider) = newest.map(|s| s.provider).filter(|p| self.config.provider(*p).enabled) {
+        let newest = newest.map(|s| s.provider).filter(|p| self.config.provider(*p).enabled);
+        // Nothing used yet: the first that is set up, in the setup page's order.
+        let first = || {
+            let set_up = self.state.set_up.as_ref()?;
+            [Provider::Anthropic, Provider::Google].into_iter().find(|p| set_up.contains(p)).or(set_up.first().copied())
+        };
+        if let Some(provider) = newest.or_else(first) {
             self.state.draft_provider = provider;
             self.state.sync_draft_provider_ui(ui, &self.ids);
         }

@@ -1,8 +1,8 @@
 //! What the run picker's two lists offer, as plain data: each row's display name, its value, an optional
 //! description and section. Kept apart from the widgets so these rules are tested without a window.
 //!
-//! Rules: rows show display names ("Claude Opus 5.5", "Gemini 4 Neon (High)"), never raw ids; each model appears
-//! once (a Claude Code alias gives way to the full id it stands for when a session runs that id); the value sent
+//! Rules: rows show display names ("Claude Opus 5.5", "Gemini 4 Neon"), never raw ids; each model appears
+//! once (agy's, which it lists once for each effort level, as `hearth_core::by_effort` gives them; a Claude Code alias gives way to the full id it stands for when a session runs that id); the value sent
 //! with `--model` stays the id; a current value that is not listed is added, selected. The models are the providers'
 //! own lists: none is named here.
 

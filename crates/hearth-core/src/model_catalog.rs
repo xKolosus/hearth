@@ -73,6 +73,46 @@ impl Effort {
     }
 }
 
+/// The model and the effort level an agy id names: "claude-opus-5-5-high" is "claude-opus-5-5" at "high".
+pub fn split_effort(id: &str) -> Option<(&str, &str)> {
+    id.rsplit_once('-').filter(|(model, level)| !model.is_empty() && Effort::is_level(level))
+}
+
+/// agy lists a model once for each effort level: each model once, with its levels, lowest first. Its id is then the
+/// part they share; [`with_effort`] gives the one to run.
+pub fn by_effort(models: &[ModelOption]) -> Vec<ModelOption> {
+    let mut out: Vec<ModelOption> = Vec::new();
+    for m in models {
+        let Some((id, level)) = split_effort(&m.id) else {
+            out.push(m.clone());
+            continue;
+        };
+        if let Some(levels) = out.iter_mut().find(|o| o.id == id).and_then(|o| o.efforts.as_mut()) {
+            levels.push(level.to_string());
+            continue;
+        }
+        // "Claude Opus 5.5 (High)", less the level.
+        let named = m.label.strip_suffix(')').and_then(|l| l.rsplit_once(" (")).filter(|(_, l)| l.eq_ignore_ascii_case(level));
+        let label = named.map_or_else(|| normalize_model_name(id), |(name, _)| name.to_string());
+        out.push(ModelOption { efforts: Some(vec![level.to_string()]), ..ModelOption::new(id, &label) });
+    }
+    for levels in out.iter_mut().filter_map(|o| o.efforts.as_mut()) {
+        levels.sort_by_key(|l| place_of(l));
+    }
+    out
+}
+
+/// The listed id that runs `model` at `level`, or at the nearest level it has.
+pub fn with_effort(models: &[ModelOption], model: &str, level: Option<&str>) -> Option<String> {
+    let wanted = place_of(level.unwrap_or("high"));
+    let levels = models.iter().filter_map(|m| split_effort(&m.id).filter(|(id, _)| *id == model).map(|(_, l)| (m, l)));
+    levels.min_by_key(|(_, l)| place_of(l).abs_diff(wanted)).map(|(m, _)| m.id.clone())
+}
+
+fn place_of(level: &str) -> usize {
+    Effort::ALL.iter().position(|e| e.cli_text() == level).unwrap_or(0)
+}
+
 /// Reads what `agy models` prints on stdout: one model per line, its id, a tab, then its name. Anything that is
 /// not a model id (a status line, a blank) is skipped, and so are repeats.
 pub fn parse_agy_models(stdout: &str) -> Vec<ModelOption> {
@@ -145,6 +185,20 @@ pub fn is_model_id(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agys_models_are_one_each_with_their_levels() {
+        let listed = parse_agy_models("g-9-neon-high\tG Neon (High)\ng-9-neon-xhigh\tG Neon (XHigh)\ng-9-neon-low\tG Neon (Low)\ng-lead\tLead (Neon)\n");
+        let models = by_effort(&listed);
+        assert_eq!(models.iter().map(|m| (m.id.as_str(), m.label.as_str())).collect::<Vec<_>>(), [("g-9-neon", "G Neon"), ("g-lead", "Lead (Neon)")]);
+        assert_eq!(models[0].efforts.as_ref().unwrap(), &["low", "high", "xhigh"]);
+        assert_eq!(models[1].efforts, None, "it says nothing about levels");
+        let id = |level| with_effort(&listed, "g-9-neon", level);
+        assert_eq!(id(Some("low")).as_deref(), Some("g-9-neon-low"));
+        assert_eq!(id(None).as_deref(), Some("g-9-neon-high"));
+        assert_eq!(id(Some("max")).as_deref(), Some("g-9-neon-xhigh"), "the nearest it has");
+        assert_eq!(with_effort(&listed, "g-8", None), None);
+    }
 
     #[test]
     fn reads_agy_models_tab_separated_output() {
