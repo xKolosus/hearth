@@ -1480,6 +1480,25 @@ mod tests {
     }
 
     #[test]
+    fn a_question_stopped_before_a_word_came_returns_to_the_message_box() {
+        let tmp = TempStateDir::new("stopped");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        let id = app.state.snapshot.all_sessions[0].id.clone();
+        app.state.selected_session_id = Some(id.clone());
+        let mut stop = |app: &mut HearthApp, words: &str| {
+            let mut run = crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), Some(id.clone()), hearth_core::RunControl::new());
+            (run.prompt, run.stream_text) = ("Draw a cherry".into(), words.into());
+            let ending = crate::runs::Ending::Finished { ledger: crate::runs::tests::ledger_run(&id), outcome: hearth_core::RunOutcome::StoppedByUser };
+            app.on_run_ended(&mut ui, crate::runs::Ended { key: crate::runs::RunKey::Session(id.clone()), run, ending });
+            ui.field_text(app.ids.composer).to_string()
+        };
+        assert_eq!(stop(&mut app, "Here is a"), "", "it was being answered: it stays in the conversation");
+        assert!(app.state.landed.is_some());
+        assert_eq!(stop(&mut app, ""), "Draw a cherry");
+        assert!(app.state.landed.is_none());
+    }
+
+    #[test]
     fn a_refused_message_says_why_in_the_conversation() {
         let tmp = TempStateDir::new("refused");
         let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);

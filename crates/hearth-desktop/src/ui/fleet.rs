@@ -212,7 +212,7 @@ impl RelayUiState {
                     } else if s.last_message.is_empty() {
                         "(no messages yet)".to_string()
                     } else {
-                        let said = truncate_clean(&s.last_message, 120);
+                        let said = truncate_clean(&crate::markdown::one_line(&s.last_message), 120);
                         match s.last_role.as_str() {
                             "user" => match crate::format::harness_notice(&s.last_message) {
                                 Some(notice) => notice,

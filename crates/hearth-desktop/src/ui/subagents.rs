@@ -54,7 +54,7 @@ pub(super) fn clean_subagent_preview(last_message: &str) -> String {
     if trimmed == "Tool: SubagentHandback" || trimmed.starts_with("Tool: SubagentHandback") {
         String::new()
     } else {
-        truncate_clean(trimmed, 68)
+        truncate_clean(&crate::markdown::one_line(trimmed), 68)
     }
 }
 

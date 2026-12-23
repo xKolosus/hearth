@@ -174,7 +174,8 @@ impl HearthApp {
         }
         let waits = matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS));
         // Not a word came back: what was written returns to where it was written, to send again or to another model.
-        let refused = !waits && matches!(ended.ending, Ending::Failed(_)) && ended.run.stream_text.is_empty();
+        let stopped = matches!(ended.ending, Ending::Finished { outcome: RunOutcome::StoppedByUser, .. }) && ended.run.last_tool.is_none();
+        let refused = !waits && (stopped || matches!(ended.ending, Ending::Failed(_))) && ended.run.stream_text.is_empty();
         let there = session.is_none() || session == self.state.selected_session_id;
         if refused && there && ui.field_text(self.ids.composer).trim().is_empty() {
             ui.set_field_text(self.ids.composer, &ended.run.prompt);
@@ -182,7 +183,7 @@ impl HearthApp {
         if let Ending::Failed(err) = &ended.ending {
             self.state.failure = (!waits).then(|| (session.clone(), ended.run.provider, err.clone()));
         }
-        self.state.landed = Some(crate::runs::ActiveRun { session_id: session.clone(), ..ended.run.clone() }).filter(|_| !waits && session.is_some());
+        self.state.landed = Some(crate::runs::ActiveRun { session_id: session.clone(), ..ended.run.clone() }).filter(|_| !waits && session.is_some() && !(stopped && refused));
         if self.state.view == ViewMode::Focus && (session.is_none() || session == self.state.selected_session_id) {
             self.state.refresh_inspector(ui, &mut self.ids);
         }

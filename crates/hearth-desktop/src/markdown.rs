@@ -291,6 +291,12 @@ pub fn plain(spans: &[Span]) -> String {
     spans.iter().map(|s| s.text.as_str()).collect()
 }
 
+/// A message as one line of plain words, for a row that has room for no more.
+pub fn one_line(text: &str) -> String {
+    let words = plain(&inline(text).spans);
+    words.split_whitespace().filter(|w| !w.chars().all(|c| c == '#') && !w.starts_with("```")).collect::<Vec<_>>().join(" ")
+}
+
 fn run_len(chars: &[char], at: usize) -> usize {
     chars[at..].iter().take_while(|c| **c == chars[at]).count()
 }
@@ -447,6 +453,12 @@ fn address_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_shows_a_message_without_its_marks() {
+        let said = "## Rust Install it from [rustup.rs](https://rustup.rs). **Then** run `cargo new`: issue #4 is fixed";
+        assert_eq!(one_line(said), "Rust Install it from rustup.rs. Then run cargo new: issue #4 is fixed");
+    }
 
     /// Spans as `text` with a prefix per mark: b, i, c, l.
     fn shown(text: &str) -> Vec<String> {

@@ -427,7 +427,7 @@ impl Runs {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use chrono::Utc;
     use hearth_core::TokenUsage;
@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(run.strip_text(), "Writing", "the tool is done once words come");
     }
 
-    fn ledger_run(session_id: &str) -> LedgerRun {
+    pub(crate) fn ledger_run(session_id: &str) -> LedgerRun {
         LedgerRun {
             run_id: "run-1".into(),
             timestamp: Utc::now(),

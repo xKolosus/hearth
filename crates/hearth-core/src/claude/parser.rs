@@ -1,6 +1,6 @@
 use super::content::{
     extract_claude_ask_questions, extract_claude_assistant_blocks, extract_claude_content_text, queued_prompt,
-    infer_claude_status, is_automated_text, is_harness_note, push_recent, strip_system_tags,
+    infer_claude_status, is_automated_text, is_harness_note, is_stand_in, push_recent, strip_system_tags,
 };
 use super::{claude_cache, CachedClaude};
 use crate::db::system_time_to_ns;
@@ -470,6 +470,10 @@ pub(super) fn parse_claude_jsonl_with_meta(
                 .and_then(|x| x.as_str())
                 .map(|s| s.to_string());
             st.last_stop_reason = stop_reason.clone();
+
+            if is_stand_in(&v) {
+                continue;
+            }
 
             let (text, tool_names) =
                 extract_claude_assistant_blocks(msg.and_then(|m| m.get("content")));
