@@ -4,6 +4,7 @@
 
 mod backfill;
 mod budget;
+mod forecast;
 mod keep_limit;
 pub(crate) mod store;
 mod learned;
@@ -23,8 +24,9 @@ pub use backfill::{
     BackfillRule, SlotCap, DEFAULT_SHORT_JOB_MINUTES, HEAD_AGING_MINUTES, LONG_HEAD_MINUTES, MAX_SHORT_JOB_MINUTES,
 };
 pub use budget::{Budget, Load, RESERVE_CORES, RESERVE_RAM_MB};
+pub use forecast::expected_starts;
 pub use keep_limit::{keep_limit, past_keep_limit, MIN_KEEP_MINUTES};
-pub use store::RECENT_FINISHED;
+pub use store::{FinishedCount, RECENT_FINISHED};
 pub use release_secrets::{check_release, ReleaseCheck};
 pub use night::{
     expected_run_secs, Deferral, NightRule, NightWindow, DEFAULT_LONG_EXCLUSIVE_MINUTES, DEFAULT_NIGHT_WINDOW,

@@ -105,6 +105,8 @@ pub struct HearthConfig {
     pub ui_sidebar_w: f32,
     pub ui_inspector_w: f32,
     pub ui_diff_files_w: f32,
+    /// Whether Anvil's page shows how it works beside the queue.
+    pub ui_anvil_help: bool,
     /// Anvil's night window, "HH:MM-HH:MM" in local time (may wrap past midnight): long exclusive jobs wait for it.
     pub anvil_night_window: String,
     /// An exclusive job expected to run longer than this many minutes waits for the night window.
@@ -204,6 +206,7 @@ impl Default for HearthConfig {
             ui_sidebar_w: 248.0,
             ui_inspector_w: 276.0,
             ui_diff_files_w: 300.0,
+            ui_anvil_help: true,
             anvil_night_window: crate::anvil::DEFAULT_NIGHT_WINDOW.to_string(),
             anvil_long_exclusive_minutes: crate::anvil::DEFAULT_LONG_EXCLUSIVE_MINUTES,
             machine: crate::machine::MachineConfig::default(),

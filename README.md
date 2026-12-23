@@ -42,13 +42,14 @@ You need Windows 10 or 11, [Rust](https://rustup.rs), and Claude Code or Antigra
 
 ### The desktop app
 
-`hearth-desktop` is the window you work in. The conversation view above is one of five:
+`hearth-desktop` is the window you work in. The conversation view above is one of six:
 
 | View | What it is for |
 |---|---|
 | **Conversation** | Read and write to one session, with its team of subagents, tokens, files and notes beside it |
 | **Board** | Every session side by side, one column per provider |
 | **Gallery** | The images your agents made |
+| **Anvil** | The build queue: what runs, what waits and why, and when each job may start |
 | **Claims** | Who is working on which part of a project |
 | **Usage** | Tokens per project and what is left of each plan |
 
@@ -96,7 +97,7 @@ Two agents that build at the same moment slow each other down, or run out of mem
 heavy command and it waits until there is room. The queue is called Anvil, and it learns what each command needs.
 
 ```powershell
-hearth run -- cargo test
+hearth run --name "Tests for the search page" -- cargo test
 ```
 
 ![The build queue: a big job waits, a small one fits beside another](docs/images/queue.png)

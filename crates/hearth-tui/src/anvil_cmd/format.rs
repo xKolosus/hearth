@@ -93,7 +93,7 @@ pub(super) fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
     out.push('\n');
     out.push_str(&format!(
         "{:<5} {:<11} {:<24} {:<6} {:<13} {:>8} {:>6}  {}\n",
-        "ID", "STATE", "HOLDER", "KIND", "WEIGHT", "HELD", "UNTIL", "COMMAND"
+        "ID", "STATE", "HOLDER", "KIND", "WEIGHT", "HELD", "UNTIL", "JOB"
     ));
     out.push_str(&format!("{}\n", "-".repeat(104)));
     let mut overdue = Vec::new();
@@ -127,7 +127,7 @@ pub(super) fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
             weight_label(&sl.weight),
             fmt_duration(for_secs.max(0) as f64),
             until.unwrap_or_else(|| "—".into()),
-            clip(&sl.command, 48),
+            clip(sl.label(), 48),
         ));
         if let Some(d) = &v.deferred {
             out.push_str(&format!("{:<5} {:<11} {}\n", "", "", d.line()));

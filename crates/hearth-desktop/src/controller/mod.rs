@@ -758,6 +758,19 @@ impl HearthApp {
             .update_session_prefs_local(ui, &mut self.ids, &sel.id, None, None, Some(notes));
     }
 
+    /// How many jobs ended today, read from hearth.db once after each one ends: the service sends only the last few.
+    fn count_ended_today(&mut self) {
+        let Some(status) = &self.state.anvil_status else { return };
+        let day = chrono::Local::now().date_naive();
+        let last = status.slots.iter().filter(|v| v.slot.ended_at.is_some()).max_by_key(|v| v.slot.ended_at).map(|v| v.slot.id);
+        if self.state.ended_today.is_some_and(|e| (e.day, e.last) == (day, last)) {
+            return;
+        }
+        let midnight = day.and_time(chrono::NaiveTime::MIN).and_local_timezone(chrono::Local).earliest();
+        let count = self.db.as_ref().zip(midnight).and_then(|(db, from)| db.count_finished_anvil_slots(from.to_utc()).ok());
+        self.state.ended_today = count.map(|count| crate::ui::EndedToday { day, last, count });
+    }
+
     pub(crate) fn drain_background(&mut self, ui: &mut Ui) {
         let mut latest_snap = None;
         let mut latest_anvil = None;
@@ -784,13 +797,16 @@ impl HearthApp {
         if let Some(anvil) = latest_anvil {
             let before = self.state.inspector_queue_key();
             self.state.anvil_status = Some(anvil);
+            self.count_ended_today();
             if latest_snap.is_none() {
                 if let Some(ref st) = self.state.anvil_status {
                     crate::serve_follow::overlay_anvil_status(&mut self.state.snapshot, st);
                 }
                 self.state.refresh_kpis(ui, &self.ids);
                 if self.state.view == ViewMode::Claims {
-                    self.state.refresh_build_queue(ui, &mut self.ids);
+                    self.state.refresh_lock_line(ui, &self.ids);
+                } else if self.state.view == ViewMode::Anvil {
+                    self.state.refresh_anvil_view(ui, &mut self.ids);
                 } else if self.state.view == ViewMode::Focus && self.state.inspector_queue_key() != before {
                     self.state.refresh_aux_pane(ui, &mut self.ids);
                 }

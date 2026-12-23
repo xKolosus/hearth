@@ -621,6 +621,7 @@ fn hidpi_all_views_and_partial_repaint_equals_full_repaint() {
         ViewMode::Focus,
         ViewMode::Fleet,
         ViewMode::Gallery,
+        ViewMode::Anvil,
         ViewMode::Claims,
         ViewMode::Charts,
         ViewMode::Settings,

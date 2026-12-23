@@ -50,7 +50,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// v8 (20 Dec 2026) adds `mail_events`, the mailbox's delivery records (routes, reads, holds); earlier tables are
 /// unchanged.
 /// v9 (22 Dec 2026) adds `failed` and `session` to Anvil's slots: why a job's command did not succeed, and who asked for it.
-pub(super) const SCHEMA_VERSION: i64 = 9;
+/// v10 (22 Dec 2026) adds `name` to Anvil's slots: what a job is for, in the asker's words.
+pub(super) const SCHEMA_VERSION: i64 = 10;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionUserPrefs {
@@ -284,6 +285,8 @@ impl HearthDb {
         crate::mailbox::migrate_v8(&self.conn)?;
         // v9: additive (one column on anvil_slots, NULL).
         crate::anvil::store::migrate_v9(&self.conn)?;
+        // v10: additive (one more column on anvil_slots, NULL).
+        crate::anvil::store::migrate_v10(&self.conn)?;
 
         self.conn
             .execute(

@@ -315,6 +315,7 @@ pub(crate) fn render_screenshots(
         (ViewMode::Focus, "hearth-focus.png"),
         (ViewMode::Fleet, "hearth-fleet.png"),
         (ViewMode::Gallery, "hearth-gallery.png"),
+        (ViewMode::Anvil, "hearth-anvil.png"),
         (ViewMode::Claims, "hearth-claims.png"),
         (ViewMode::Charts, "hearth-charts.png"),
         (ViewMode::Chat, "hearth-chat.png"),

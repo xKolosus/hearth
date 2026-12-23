@@ -693,6 +693,7 @@ fn utility_views_hide_sidebar_and_session_views_restore_it() {
         (ViewMode::Focus, ids.nav_focus, ids.nav_ind_focus),
         (ViewMode::Fleet, ids.nav_fleet, ids.nav_ind_fleet),
         (ViewMode::Gallery, ids.nav_gallery, ids.nav_ind_gallery),
+        (ViewMode::Anvil, ids.nav_anvil, ids.nav_ind_anvil),
         (ViewMode::Claims, ids.nav_claims, ids.nav_ind_claims),
         (ViewMode::Charts, ids.nav_charts, ids.nav_ind_charts),
         (ViewMode::Chat, ids.nav_chat, ids.nav_ind_chat),
@@ -740,6 +741,7 @@ fn utility_views_hide_sidebar_and_session_views_restore_it() {
     // Utility views: rail + divider stay visible, sidebar + divider are hidden
     for view in [
         ViewMode::Charts,
+        ViewMode::Anvil,
         ViewMode::Claims,
         ViewMode::Gallery,
         ViewMode::Settings,
@@ -886,6 +888,7 @@ fn unified_artifacts_and_anvil_tasks_render_in_inspector() {
                 night_skip: false,
                 failed: None,
                 session: None,
+                name: None,
             },
             position: None,
             deferred: None, waits_for: None,

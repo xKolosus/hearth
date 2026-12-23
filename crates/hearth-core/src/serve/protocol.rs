@@ -50,6 +50,9 @@ pub struct SlotAsk {
     /// The session that asks, when its agent says which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// What the job is for, in the asker's words (`hearth run --name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl SlotAsk {
@@ -264,6 +267,7 @@ mod tests {
                     now: false,
                     client_token: None,
                     session: None,
+                    name: None,
                 },
             },
         };

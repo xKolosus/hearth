@@ -63,11 +63,12 @@ fn follow_loop(paths: HearthPaths, tx: Sender<ServeEvent>) {
     }
 }
 
-/// What of the queue and the mail shows in the window: each job with its state and place in line, and the unread mail.
-type AnvilSig = (Vec<(u64, SlotState, Option<usize>)>, Vec<(String, u32)>);
+/// What of the queue and the mail shows in the window: each job with its state, its place in line and what it waits
+/// for, and the unread mail.
+type AnvilSig = (Vec<(u64, SlotState, Option<usize>, Option<String>)>, Vec<(String, u32)>);
 
 fn anvil_sig(status: &StatusView) -> AnvilSig {
-    let jobs = status.slots.iter().map(|v| (v.slot.id, v.slot.state, v.position)).collect();
+    let jobs = status.slots.iter().map(|v| (v.slot.id, v.slot.state, v.position, v.waits_for.clone())).collect();
     (jobs, status.unread.clone())
 }
 
@@ -183,6 +184,7 @@ mod tests {
             night_skip: false,
             failed: None,
             session: None,
+            name: None,
         };
         let mut status = StatusView {
             summary: BudgetSummary {

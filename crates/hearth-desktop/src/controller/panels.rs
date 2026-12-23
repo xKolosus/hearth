@@ -226,6 +226,17 @@ impl HearthApp {
         }
     }
 
+    /// Opens or closes "How it works" on Anvil's page, and remembers it.
+    pub(crate) fn show_anvil_help(&mut self, ui: &mut Ui, open: bool) {
+        if !self.state.show_anvil_help(ui, &mut self.ids, open) {
+            return;
+        }
+        self.config.ui_anvil_help = open;
+        if let Err(err) = save_config_guarded(&self.base_paths, |cfg| cfg.ui_anvil_help = open) {
+            self.state.set_config_parse_error(ui, &self.ids, Some(err));
+        }
+    }
+
     pub(crate) fn save_diff_files_width(&mut self, ui: &mut Ui, w: f32) {
         match save_config_guarded(&self.base_paths, |cfg| cfg.ui_diff_files_w = w) {
             Ok(_) => {

@@ -14,6 +14,7 @@ pub enum NavIcon {
     Workspace,
     Board,
     Gallery,
+    Anvil,
     Claims,
     Usage,
     Chat,
@@ -24,10 +25,11 @@ pub enum NavIcon {
 
 impl NavIcon {
     #[cfg(test)]
-    pub const ALL: [NavIcon; 8] = [
+    pub const ALL: [NavIcon; 9] = [
         NavIcon::Workspace,
         NavIcon::Board,
         NavIcon::Gallery,
+        NavIcon::Anvil,
         NavIcon::Claims,
         NavIcon::Usage,
         NavIcon::Chat,
@@ -43,6 +45,7 @@ pub fn icon_for_view(view: ViewMode) -> NavIcon {
         ViewMode::Focus => NavIcon::Workspace,
         ViewMode::Fleet => NavIcon::Board,
         ViewMode::Gallery => NavIcon::Gallery,
+        ViewMode::Anvil => NavIcon::Anvil,
         ViewMode::Claims => NavIcon::Claims,
         ViewMode::Charts => NavIcon::Usage,
         ViewMode::Chat => NavIcon::Chat,
@@ -142,6 +145,20 @@ pub fn draw_nav_icon(c: &mut dyn Canvas, r: Rect, icon: NavIcon, ink: Color) {
             ridge.line_to(px(0.68), py(0.44));
             ridge.line_to(px(0.18), py(1.0) - half);
             c.stroke_path(&ridge, ink, sw);
+        }
+        NavIcon::Anvil => {
+            // The logo's anvil from the side: a pointed horn, a flat face, a waist and a foot.
+            let mut p = Path::new();
+            p.move_to(px(0.0), py(0.20));
+            p.line_to(px(1.0), py(0.20));
+            p.line_to(px(1.0), py(0.42));
+            p.cubic_to(px(0.80), py(0.43), px(0.68), py(0.50), px(0.68), py(0.62));
+            p.line_to(px(0.86), py(0.86));
+            p.line_to(px(0.26), py(0.86));
+            p.line_to(px(0.44), py(0.62));
+            p.cubic_to(px(0.42), py(0.46), px(0.14), py(0.46), px(0.0), py(0.20));
+            p.close();
+            c.stroke_path(&p, ink, sw);
         }
         NavIcon::Claims => {
             // Rounded padlock body with circular shackle arch tucked into the top border.
@@ -285,6 +302,7 @@ mod tests {
             ViewMode::Focus,
             ViewMode::Fleet,
             ViewMode::Gallery,
+            ViewMode::Anvil,
             ViewMode::Claims,
             ViewMode::Charts,
             ViewMode::Chat,

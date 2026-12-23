@@ -7,6 +7,7 @@ pub enum ViewMode {
     Focus,
     Fleet,
     Gallery,
+    Anvil,
     Claims,
     Charts,
     Chat,
@@ -158,6 +159,7 @@ pub struct Ids {
     pub nav_focus: Id,
     pub nav_fleet: Id,
     pub nav_gallery: Id,
+    pub nav_anvil: Id,
     pub nav_claims: Id,
     pub nav_chat: Id,
     pub nav_ind_chat: Id,
@@ -166,6 +168,7 @@ pub struct Ids {
     pub nav_ind_focus: Id,
     pub nav_ind_fleet: Id,
     pub nav_ind_gallery: Id,
+    pub nav_ind_anvil: Id,
     pub nav_ind_claims: Id,
     pub nav_ind_charts: Id,
     pub nav_ind_settings: Id,
@@ -232,6 +235,7 @@ pub struct Ids {
     pub view_settings: Id,
     /// The agent chat view and what its rows do.
     pub chat: super::chat::ChatIds,
+    pub anvil: super::anvil_page::AnvilPageIds,
 
     // Focus View: Center Conversation Canvas & Composer
     pub btn_back_to_parent: Id,
@@ -377,13 +381,9 @@ pub struct Ids {
     pub claim_release_buttons: Vec<(Id, String)>,
     pub lock_status_badge: Id,
     pub lock_detail_text: Id,
-    pub lock_jobs_list: Id,
-    /// The same jobs when there are more than fit: only one of the two shows.
-    pub lock_jobs_scroll: Id,
+    pub btn_open_anvil: Id,
     /// "Show more" under a long queue.
     pub btn_more_jobs: Option<Id>,
-    /// What the jobs list shows now, so the same is not drawn twice.
-    pub(super) jobs_drawn: Option<String>,
     pub lock_repo_field: Id,
     pub lock_cmd_field: Id,
     pub btn_acquire_lock: Id,
@@ -530,6 +530,13 @@ pub struct RelayUiState {
     pub open_jobs: HashSet<u64>,
     /// How many jobs of a long build queue show.
     pub(super) jobs_shown: usize,
+    /// Every job that ended today is listed on Anvil's page, not only the last few.
+    pub(super) all_ended: bool,
+    /// "How it works" covers Anvil's page, in a window too narrow for both.
+    pub(super) anvil_help_over: bool,
+    /// The widths of the window and of Anvil's page when it was last fitted to them.
+    pub(super) anvil_width: [f32; 2],
+    pub ended_today: Option<super::anvil_page::EndedToday>,
     pub subagents_show_all: bool,
     pub bg_tasks_expanded: Option<bool>,
     /// The app's data paths for the background-tasks scan; `None` (tests, screenshots) scans nothing.

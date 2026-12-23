@@ -59,38 +59,31 @@ fn the_whole_build_queue_is_listed_a_page_at_a_time_and_drawn_only_when_it_chang
             (1..=waiting).map(|i| super::tests_jobs::job(i, "lore-lead", hearth_core::anvil::SlotState::Queued, Some(i as usize))).collect();
     };
     queue(&mut state, 40);
-    state.switch_view(&mut ui, &mut ids, ViewMode::Claims);
-    let list = ids.lock_jobs_scroll;
+    state.switch_view(&mut ui, &mut ids, ViewMode::Anvil);
+    let list = ids.anvil.body;
     let cards = |ids: &Ids| ids.job_cards.iter().filter(|c| c.2 == list).count();
     assert_eq!(cards(&ids), 20);
     let more = ids.btn_more_jobs.expect("a way to the rest");
     assert_eq!(ui.nodes[more].text(), "Show 20 more, 20 not shown");
     state.show_more_jobs(&mut ui, &mut ids);
     assert_eq!((cards(&ids), ids.btn_more_jobs), (40, None));
-    assert!(ui.nodes[list].visible && !ui.nodes[ids.lock_jobs_list].visible);
+    ui.layout();
+    state.sync_anvil_width(&mut ui, &mut ids);
     wheels_to_its_end(&mut ui, list);
-    // A refresh leaves the reader where they were, and the claims keep their place.
+    // A refresh leaves the reader where they were.
     let at = get_list_scroll(&ui, list);
     let drawn = ui.nodes[list].children.clone();
-    state.refresh_claims_view(&mut ui, &mut ids);
-    ui.layout();
-    state.refresh_claims_view(&mut ui, &mut ids);
-    ui.layout();
-    let kept = ui.nodes[list].children.clone();
-    state.refresh_claims_view(&mut ui, &mut ids);
-    assert_eq!(ui.nodes[list].children, kept, "the same queue is not drawn again");
-    assert_eq!(drawn.len(), kept.len());
+    state.refresh_anvil_view(&mut ui, &mut ids);
+    assert_eq!(ui.nodes[list].children, drawn, "the same queue is not drawn again");
     state.anvil_status.as_mut().unwrap().slots[0].waits_for = Some("waits for memory".into());
-    state.refresh_build_queue(&mut ui, &mut ids);
-    assert_eq!(ids.job_cards.iter().filter(|c| c.2 == list).count(), 40, "a change is drawn, once");
+    state.refresh_anvil_view(&mut ui, &mut ids);
+    assert_eq!(cards(&ids), 40, "a change is drawn, once");
     ui.layout();
-    assert_eq!(get_list_scroll(&ui, list), at);
-    assert!(ui.nodes[ids.claims_list].rect.h > 120.0, "{:?}", ui.nodes[ids.claims_list].rect);
+    assert!((get_list_scroll(&ui, list) - at).abs() < 30.0, "still at the end, one line further");
 
     queue(&mut state, 3);
-    state.refresh_claims_view(&mut ui, &mut ids);
-    assert!(!ui.nodes[list].visible && ui.nodes[ids.lock_jobs_list].visible);
-    assert_eq!((ui.nodes[list].children.len(), ui.nodes[ids.lock_jobs_list].children.len()), (0, 3));
+    state.refresh_anvil_view(&mut ui, &mut ids);
+    assert_eq!((cards(&ids), ids.btn_more_jobs), (3, None));
 }
 
 fn line(ui: &Ui, ids: &Ids, key: &str) -> Option<String> {

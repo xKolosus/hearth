@@ -26,6 +26,7 @@ fn slot(id: u64, state: SlotState, holder: &str, w: Weight) -> Slot {
         night_skip: false,
         failed: None,
         session: None,
+        name: None,
     }
 }
 
@@ -176,6 +177,7 @@ fn run_flags_set_a_weight_only_when_given() {
         exclusive: false,
         repo: Some("hearth".into()),
         holder: None,
+        name: Some("Tests for the search page".into()),
         provider: None,
         minutes: Some(15),
         max_minutes: None,
@@ -191,6 +193,7 @@ fn run_flags_set_a_weight_only_when_given() {
         (ask.holder.as_str(), ask.command.as_str(), ask.expected_secs, ask.pid, ask.strict),
         ("hearth", "cargo test", Some(900), 7, false)
     );
+    assert_eq!(ask.name.as_deref(), Some("Tests for the search page"));
     assert!(RunArgs { build_lock: true, ..base.clone() }.ask(7).strict, "--build-lock keeps its place");
     let two = RunArgs { cores: Some(2), ..base.clone() };
     assert_eq!(two.weight(), Some(Weight::new(2, 4096, DiskLoad::Heavy)));

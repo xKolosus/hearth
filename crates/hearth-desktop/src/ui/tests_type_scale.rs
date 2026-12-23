@@ -5,8 +5,15 @@ use super::*;
 use crate::theme::{CONTROL_H, CONTROL_H_SM, LINE_PROSE, LINE_UI, ROW_H, TEXT_DISPLAY, TEXT_MIN, TEXT_SCALE};
 use hyperpane::skia::render_offscreen;
 
-const VIEWS: [ViewMode; 6] =
-    [ViewMode::Focus, ViewMode::Fleet, ViewMode::Gallery, ViewMode::Claims, ViewMode::Charts, ViewMode::Settings];
+const VIEWS: [ViewMode; 7] = [
+    ViewMode::Focus,
+    ViewMode::Fleet,
+    ViewMode::Gallery,
+    ViewMode::Anvil,
+    ViewMode::Claims,
+    ViewMode::Charts,
+    ViewMode::Settings,
+];
 
 fn sample_ui(tag: &str) -> (Ui, Ids, RelayUiState, PathBuf) {
     let png = std::env::temp_dir().join(format!("hearth_desktop_test_type_{tag}.png"));

@@ -1,8 +1,9 @@
 //! The machine's build queue (Anvil) and its build lock in plain words: a job's card, which opens to say who runs it,
-//! what it takes and the whole command, and the lock's line. The Inspector and the Claims view draw the same cards.
+//! what it takes and the whole command, and the lock's line. The Inspector
+//! shows a session's own jobs so; all of them are on Anvil's page (`anvil_page.rs`).
 
 use super::ask_card::agent_name;
-use super::claims::{JOBS_STEP, JOBS_WITHOUT_SCROLL};
+use super::anvil_page::JOBS_STEP;
 use super::team_icons::draw_chevron;
 use super::*;
 use hearth_core::anvil::{JobKind, Slot, SlotState};
@@ -70,7 +71,7 @@ fn job_name(slot: &Slot) -> &'static str {
 
 /// How far a job is, by how long jobs like it took: the part done (over 1 once it takes longer) and it in words.
 /// Whole minutes: it is an estimate, and it should not look like more.
-fn progress(started: DateTime<Utc>, expected_secs: u32, now: DateTime<Utc>) -> (f32, String) {
+pub(super) fn progress(started: DateTime<Utc>, expected_secs: u32, now: DateTime<Utc>) -> (f32, String) {
     let run = (now - started).num_seconds().max(0);
     let expected = i64::from(expected_secs.max(1));
     let minutes = |secs: i64| if secs < 3600 { format!("{}m", secs / 60) } else { format_duration(secs as f64) };
@@ -130,15 +131,15 @@ fn job_facts(view: &SlotView, holder: &str) -> Vec<(&'static str, String)> {
 }
 
 /// What of a job shows and can change while it stands in a list; its times move on by themselves.
-type JobKey = (u64, SlotState, Option<usize>, Option<String>, bool);
+pub(super) type JobKey = (u64, SlotState, Option<usize>, Option<String>, bool);
 
-fn job_key(v: &SlotView) -> JobKey {
+pub(super) fn job_key(v: &SlotView) -> JobKey {
     (v.slot.id, v.slot.state, v.position, v.waits_for.clone(), v.deferred.is_some())
 }
 
 impl RelayUiState {
     /// Who started a job, in words.
-    fn job_starter(&self, slot: &Slot) -> String {
+    pub(super) fn job_starter(&self, slot: &Slot) -> String {
         let session = self.snapshot.all_sessions.iter().find(|s| match &slot.session {
             Some(id) => id == &s.id,
             None => slot.holder.eq_ignore_ascii_case(&s.id),
@@ -146,51 +147,10 @@ impl RelayUiState {
         session.map_or_else(|| slot.holder.clone(), |s| s.display_title())
     }
 
-    /// The Claims page's jobs. A queue that shows the same is left as it is; a long one shows a page at a time.
-    pub(super) fn render_build_queue(&self, ui: &mut Ui, ids: &mut Ids, now: DateTime<Utc>) {
-        let p = self.palette;
-        let jobs = self.live_jobs();
-        let (short, long) = (ids.lock_jobs_list, ids.lock_jobs_scroll);
-        let list = if jobs.len() > JOBS_WITHOUT_SCROLL { long } else { short };
-        ui.set_visible(short, list == short && !jobs.is_empty());
-        ui.set_visible(long, list == long);
-        let wide = unzoom(ui.nodes[list].rect.w);
-        let text_w = if wide > 200.0 { wide } else { 900.0 };
-        let shown = &jobs[..jobs.len().min(self.jobs_shown)];
-        let left = jobs.len() - shown.len();
-
-        let rows: Vec<(JobKey, Option<String>)> = shown
-            .iter()
-            .map(|v| (job_key(v), self.open_jobs.contains(&v.slot.id).then(|| self.job_starter(&v.slot))))
-            .collect();
-        let key = format!("{rows:?} {left} {text_w:.0} {:?}", self.selected_session_id);
-        if ids.jobs_drawn.as_ref() == Some(&key) {
-            return;
-        }
-        ids.jobs_drawn = Some(key);
-        ui.clear(short);
-        ui.clear(long);
-        ids.prune_context_targets(ui);
-        ids.job_cards.retain(|c| c.2 != short && c.2 != long);
-        ids.btn_more_jobs = None;
-        for view in shown {
-            self.render_job(ui, ids, list, view, text_w, now);
-        }
-        if left > 0 {
-            let said = format!("Show {} more, {left} not shown", left.min(JOBS_STEP));
-            let more = ui.button(
-                list,
-                ghost_btn(&said, fonts().sans_med, TEXT_SECONDARY, p.body, &p),
-                Style::new().w(Len::Fill(1.0)).h(Len::Px(28.0)).radius(RADII.control).border(1.0, p.line),
-            );
-            ids.btn_more_jobs = Some(more);
-        }
-    }
-
-    /// The next page of the build queue, under the jobs that show.
+    /// The next page of the waiting jobs, under those that show.
     pub fn show_more_jobs(&mut self, ui: &mut Ui, ids: &mut Ids) {
         self.jobs_shown += JOBS_STEP;
-        self.render_build_queue(ui, ids, Utc::now());
+        self.refresh_anvil_view(ui, ids);
         ui.damage_all();
     }
 
@@ -210,8 +170,8 @@ impl RelayUiState {
         if !self.open_jobs.remove(&job) {
             self.open_jobs.insert(job);
         }
-        if self.view == ViewMode::Claims {
-            self.render_build_queue(ui, ids, Utc::now());
+        if self.view == ViewMode::Anvil {
+            self.refresh_anvil_view(ui, ids);
         } else {
             self.render_bg_tasks_list(ui, ids, Utc::now());
         }
@@ -262,58 +222,32 @@ impl RelayUiState {
 
         let command = slot.command.trim();
         if open {
-            let facts = job_facts(view, &self.job_starter(slot));
-            if text_w < 500.0 {
-                for (label, value) in &facts {
-                    fact_row(ui, card, label, value, p.body, &p);
-                }
-            } else {
-                let line = facts.iter().map(|(label, value)| format!("{label}: {value}")).collect::<Vec<_>>().join("  ·  ");
-                ui.text(
-                    card,
-                    Label::new(&line, f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
-                    Style::new().w(Len::Fill(1.0)),
-                );
+            for (label, value) in &job_facts(view, &self.job_starter(slot)) {
+                fact_row(ui, card, label, value, p.body, &p);
             }
-            if !command.is_empty() {
-                let text = Paragraph::new(command, f.tab, TEXT_SECONDARY, p.body).leading(leading(f.tab, LINE_PROSE));
-                let h = para_height(&text, text_w - 32.0).ceil() + 2.0;
-                let frame = ui.column(
-                    card,
-                    Style::new()
-                        .w(Len::Fill(1.0))
-                        .h(Len::Px(h + 12.0))
-                        .pad(8.0, 6.0, 8.0, 6.0)
-                        .radius(RADII.badge)
-                        .fill(p.code_bg),
-                );
-                ui.paragraph(frame, text, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
-            }
+            command_box(ui, card, command, text_w - 16.0, &p);
         } else if !command.is_empty() {
+            let (what, face) = slot.name.as_ref().map_or_else(|| (plain_command(command), f.tab), |n| (n.clone(), f.sans));
             ui.text(
                 card,
-                Label::new(&plain_command(command), f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
+                Label::new(&what, face, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
         }
-        let own = self.selected_session().is_some_and(|s| is_job_of(s, slot));
-        ids.set_context_target(
-            card,
-            ContextMenuTarget::InspectorTask {
-                name: format!("{} #{}", job_name(slot), slot.id),
-                path: None,
-                command: (!command.is_empty()).then(|| command.to_string()),
-                anvil_slot_id: Some(slot.id),
-                is_foreign_holder: !own,
-                holder: slot.holder.clone(),
-            },
-        );
+        ids.set_context_target(card, self.job_target(slot, job_name(slot)));
     }
 
-    /// The jobs that run or wait, without the entry serve keeps for the lock file: the lock has its own line.
-    pub(super) fn live_jobs(&self) -> Vec<&SlotView> {
-        let all = self.anvil_status.iter().flat_map(|s| &s.slots);
-        all.filter(|v| is_live_job(&v.slot)).collect()
+    /// What a right click on a job offers.
+    pub(super) fn job_target(&self, slot: &Slot, name: &str) -> ContextMenuTarget {
+        let command = slot.command.trim();
+        ContextMenuTarget::InspectorTask {
+            name: format!("{name} #{}", slot.id),
+            path: None,
+            command: (!command.is_empty()).then(|| command.to_string()),
+            anvil_slot_id: slot.state.is_live().then_some(slot.id),
+            is_foreign_holder: !self.selected_session().is_some_and(|s| is_job_of(s, slot)),
+            holder: slot.holder.clone(),
+        }
     }
 
     /// Unread mail of the selected session.
@@ -406,7 +340,32 @@ impl RelayUiState {
 
 /// A job that runs or waits, and not the entry serve keeps for the lock file.
 pub(super) fn is_live_job(slot: &Slot) -> bool {
-    matches!(slot.state, SlotState::Running | SlotState::Queued) && !slot.holder.ends_with(LOCK_FILE_SUFFIX)
+    slot.state.is_live() && !is_lock_file(slot)
+}
+
+/// The entry serve keeps while someone holds the machine's lock file.
+pub(super) fn is_lock_file(slot: &Slot) -> bool {
+    lock_name(slot).is_some()
+}
+
+/// Who holds the lock file, when `slot` is its entry.
+pub(super) fn lock_name(slot: &Slot) -> Option<&str> {
+    slot.holder.strip_suffix(LOCK_FILE_SUFFIX)
+}
+
+/// The whole command of a job, wrapped in a box `w` wide.
+pub(super) fn command_box(ui: &mut Ui, parent: Id, command: &str, w: f32, p: &Palette) {
+    if command.is_empty() {
+        return;
+    }
+    let f = fonts();
+    let text = Paragraph::new(command, f.tab, TEXT_SECONDARY, p.body).leading(leading(f.tab, LINE_PROSE));
+    let h = para_height(&text, w - 16.0).ceil() + 2.0;
+    let frame = ui.column(
+        parent,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(h + 12.0)).pad(8.0, 6.0, 8.0, 6.0).radius(RADII.badge).fill(p.code_bg),
+    );
+    ui.paragraph(frame, text, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
 }
 
 /// Claims do not lapse, so one from an earlier day is more likely forgotten than meant.

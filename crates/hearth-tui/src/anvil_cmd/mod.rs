@@ -118,6 +118,10 @@ pub struct RunArgs {
     /// Who holds the slot, as shown in the queue (default: the repo).
     #[arg(long)]
     pub holder: Option<String>,
+    /// What the job is for, in a few words: the queue shows it instead of the command. For example
+    /// "Tests for the search page".
+    #[arg(long)]
+    pub name: Option<String>,
     #[arg(short, long, value_parser = crate::cli::cli_provider)]
     pub provider: Option<CliProvider>,
     /// Expected length in minutes, shown as "until".
@@ -183,6 +187,7 @@ impl RunArgs {
             now: self.now,
             client_token: None,
             session: session_asking(self.provider.map(Provider::from), std::env::var("CLAUDE_CODE_SESSION_ID").ok()),
+            name: self.name.clone(),
         }
     }
 }

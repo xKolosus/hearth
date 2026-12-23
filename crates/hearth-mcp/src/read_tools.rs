@@ -203,7 +203,7 @@ fn format_anvil(s: &StatusView, now: DateTime<Utc>, max: usize) -> String {
             sl.kind.as_str(),
             weight_label(&sl.weight),
             fmt_duration(hold.held_secs.max(0) as f64),
-            clip(&sl.command, 80),
+            clip(&sl.name.as_ref().map_or(sl.command.clone(), |n| format!("{n}: {}", sl.command)), 80),
         );
         if let Some(d) = &v.deferred {
             notes.push(format!("slot {}: {}", sl.id, d.line()));

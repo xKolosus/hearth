@@ -100,6 +100,7 @@ mod tests {
                 night_skip: false,
                 failed: None,
                 session: None,
+                name: None,
             },
             position: None,
             deferred: None, waits_for: None,

@@ -13,6 +13,7 @@ pub(super) struct ShellPart {
     pub nav_focus: Id,
     pub nav_fleet: Id,
     pub nav_gallery: Id,
+    pub nav_anvil: Id,
     pub nav_claims: Id,
     pub nav_chat: Id,
     pub nav_ind_chat: Id,
@@ -21,6 +22,7 @@ pub(super) struct ShellPart {
     pub nav_ind_focus: Id,
     pub nav_ind_fleet: Id,
     pub nav_ind_gallery: Id,
+    pub nav_ind_anvil: Id,
     pub nav_ind_claims: Id,
     pub nav_ind_charts: Id,
     pub nav_ind_settings: Id,
@@ -205,6 +207,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     let (nav_focus, nav_ind_focus) = make_rail_item(ui, rail, nav_icons::NavIcon::Workspace, "Workspace (Ctrl+1)");
     let (nav_fleet, nav_ind_fleet) = make_rail_item(ui, rail, nav_icons::NavIcon::Board, "Board (Ctrl+2)");
     let (nav_gallery, nav_ind_gallery) = make_rail_item(ui, rail, nav_icons::NavIcon::Gallery, "Gallery (Ctrl+3)");
+    let (nav_anvil, nav_ind_anvil) = make_rail_item(ui, rail, nav_icons::NavIcon::Anvil, "Anvil, the build queue (Ctrl+8)");
     let (nav_claims, nav_ind_claims) = make_rail_item(ui, rail, nav_icons::NavIcon::Claims, "Claims (Ctrl+4)");
     let (nav_charts, nav_ind_charts) = make_rail_item(ui, rail, nav_icons::NavIcon::Usage, "Usage (Ctrl+5)");
     let (nav_chat, nav_ind_chat) = make_rail_item(ui, rail, nav_icons::NavIcon::Chat, "Agent chat (Ctrl+7)");
@@ -572,6 +575,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         nav_focus,
         nav_fleet,
         nav_gallery,
+        nav_anvil,
         nav_claims,
         nav_chat,
         nav_ind_chat,
@@ -580,6 +584,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         nav_ind_focus,
         nav_ind_fleet,
         nav_ind_gallery,
+        nav_ind_anvil,
         nav_ind_claims,
         nav_ind_charts,
         nav_ind_settings,

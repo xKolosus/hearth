@@ -28,8 +28,7 @@ pub(super) struct ViewsPart {
     pub claims_list: Id,
     pub lock_status_badge: Id,
     pub lock_detail_text: Id,
-    pub lock_jobs_list: Id,
-    pub lock_jobs_scroll: Id,
+    pub btn_open_anvil: Id,
     pub lock_repo_field: Id,
     pub lock_cmd_field: Id,
     pub btn_acquire_lock: Id,
@@ -337,25 +336,20 @@ pub(super) fn build_secondary_views(
     let lock_hdr = ui.row(lock_card, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(10.0));
     ui.text(
         lock_hdr,
-        Label::new("Build queue and lock", f.sans_semi, TEXT_UI, p.ink),
+        Label::new("Build lock", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let lock_status_badge = pill(ui, lock_hdr, Tone::Green, "Free", &p);
+    let btn_open_anvil = ui.button(
+        lock_hdr,
+        ghost_btn("Open the build queue", f.sans_med, TEXT_UI, p.body, &p),
+        Style::new().h(Len::Px(CONTROL_H_SM)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).border(1.0, p.line),
+    );
     let lock_detail_text = ui.text(
         lock_card,
         Label::new("No build lock held — builds can proceed.", f.sans, TEXT_UI, p.body),
         Style::new().w(Len::Fill(1.0)),
     );
-    let lock_jobs_list = ui.column(lock_card, Style::new().w(Len::Fill(1.0)).gap(5.0));
-    ui.set_name(lock_jobs_list, "Jobs that run or wait");
-    ui.set_visible(lock_jobs_list, false);
-    // A longer queue scrolls in a list of its own, so it never pushes the claims off the page.
-    let lock_jobs_scroll = ui.list(
-        lock_card,
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(250.0)).pad(0.0, 0.0, clear, 0.0).gap(5.0),
-    );
-    ui.set_name(lock_jobs_scroll, "Jobs that run or wait");
-    ui.set_visible(lock_jobs_scroll, false);
     let lock_controls = ui.row(
         lock_card,
         Style::new().w(Len::Fill(1.0)).gap(10.0).cross(Align::Center),
@@ -602,8 +596,7 @@ pub(super) fn build_secondary_views(
         claims_list,
         lock_status_badge,
         lock_detail_text,
-        lock_jobs_list,
-        lock_jobs_scroll,
+        btn_open_anvil,
         lock_repo_field,
         lock_cmd_field,
         btn_acquire_lock,

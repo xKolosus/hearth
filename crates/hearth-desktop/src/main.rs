@@ -53,7 +53,7 @@ use crate::stop_key::ACTION_STOP_RUN;
 use crate::ui::{
     build_with_config, empty_snapshot, ProviderFilter, SidebarGrouping, ViewMode,
     ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_NEW_WORKTREE, ACTION_REFRESH, ACTION_TOGGLE_AUX,
-    ACTION_VIEW_CHARTS, ACTION_VIEW_CHAT, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS,
+    ACTION_VIEW_ANVIL, ACTION_VIEW_CHARTS, ACTION_VIEW_CHAT, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS,
     ACTION_VIEW_GALLERY, ACTION_VIEW_SETTINGS,
 };
 use hearth_core::desktop_request::{self, DesktopRequest};
@@ -268,6 +268,7 @@ impl HearthApp {
         self.fit_panels(ui);
         // Re-wrap pre-sized message paragraphs ONLY if the feed width changed (e.g. window resize).
         self.state.sync_feed_width_if_resized(ui, &mut self.ids);
+        self.state.sync_anvil_width(ui, &mut self.ids);
         // After every frame, so the picker follows the selection whichever way it changed.
         let rebuilt = self.sync_run_picker(ui);
         self.fit_run_picker(ui, rebuilt);
@@ -460,6 +461,7 @@ impl HearthApp {
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Charts);
             }
             UiEvent::Action(ACTION_VIEW_CHAT) => self.state.switch_view(ui, &mut self.ids, ViewMode::Chat),
+            UiEvent::Action(ACTION_VIEW_ANVIL) => self.state.switch_view(ui, &mut self.ids, ViewMode::Anvil),
             UiEvent::Action(ACTION_VIEW_SETTINGS) => self.open_settings(ui),
             // The shortcuts that are keymap commands run as the palette and the typed keys run them.
             UiEvent::Action(ACTION_TOGGLE_AUX) => self.run_command(ui, keymap::Command::ToggleDossier),
@@ -552,6 +554,12 @@ impl HearthApp {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Fleet);
                 } else if id == self.ids.nav_gallery || id == self.ids.btn_aux_view_gallery {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Gallery);
+                } else if id == self.ids.nav_anvil || id == self.ids.btn_open_anvil {
+                    self.state.switch_view(ui, &mut self.ids, ViewMode::Anvil);
+                } else if id == self.ids.anvil.btn_open_help || id == self.ids.anvil.btn_close_help {
+                    self.show_anvil_help(ui, id == self.ids.anvil.btn_open_help);
+                } else if self.ids.anvil.btn_all_ended == Some(id) {
+                    self.state.show_all_ended(ui, &mut self.ids);
                 } else if id == self.ids.nav_claims || id == self.ids.btn_aux_open_claims {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Claims);
                 } else if id == self.ids.nav_charts {

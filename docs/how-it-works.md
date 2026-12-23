@@ -33,6 +33,10 @@ check decides, and *Plan* changes nothing.
 ![The build queue: a big job waits, a small one fits beside another](images/queue.png)
 
 Anvil learns what each command needs from the last times it ran, and starts a job only when the cores and memory are there.
+In Hearth, Anvil's page (`Ctrl+8`) shows what runs, what waits and why, and when each job may start. That time is worked
+out by running the same rules ahead on a copy of the queue, with how long each job took before: a job that was never
+measured has no time.
+
 With backfill on (a setting, off at first), a short job may pass a big one that is waiting, if it will not delay it.
 
 ## Picking a route

@@ -169,6 +169,7 @@ impl RelayUiState {
                 }
             }
             ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
+            ViewMode::Anvil => self.refresh_anvil_view(ui, ids),
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
             ViewMode::Charts => self.refresh_charts_view(ui, ids),
@@ -187,7 +188,9 @@ impl RelayUiState {
             self.close_lightbox(ui, ids);
         }
         self.view = view;
-        self.jobs_shown = super::claims::JOBS_STEP;
+        self.jobs_shown = super::anvil_page::JOBS_STEP;
+        self.all_ended = false;
+        self.anvil_help_over = false;
         self.sync_nav(ui, ids);
         self.sync_aux_pane_visibility(ui, ids);
         self.sync_sidebar_visibility(ui, ids);
@@ -198,6 +201,7 @@ impl RelayUiState {
         ui.set_visible(ids.sidebar_threads_section, true);
         ui.set_visible(ids.view_focus, is_focus);
         ui.set_visible(ids.view_fleet, view == ViewMode::Fleet);
+        ui.set_visible(ids.anvil.view, view == ViewMode::Anvil);
         ui.set_visible(ids.view_claims, view == ViewMode::Claims);
         ui.set_visible(ids.view_gallery, view == ViewMode::Gallery);
         ui.set_visible(ids.view_charts, view == ViewMode::Charts);
@@ -211,6 +215,7 @@ impl RelayUiState {
                 self.refresh_aux_pane(ui, ids);
             }
             ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
+            ViewMode::Anvil => self.refresh_anvil_view(ui, ids),
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
             ViewMode::Charts => self.refresh_charts_view(ui, ids),
@@ -310,7 +315,7 @@ impl RelayUiState {
             ViewMode::Focus => {}
             ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
-            ViewMode::Claims | ViewMode::Charts | ViewMode::Chat | ViewMode::Settings => {}
+            ViewMode::Anvil | ViewMode::Claims | ViewMode::Charts | ViewMode::Chat | ViewMode::Settings => {}
         }
         ui.damage_all();
     }
@@ -390,6 +395,7 @@ impl RelayUiState {
             }
             ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
+            ViewMode::Anvil => self.refresh_anvil_view(ui, ids),
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
             ViewMode::Charts => self.refresh_charts_view(ui, ids),
             ViewMode::Chat => self.refresh_chat(ui, ids),

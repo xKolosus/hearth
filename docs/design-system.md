@@ -204,12 +204,12 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 │   │  ible · Ctrl+B)  │ • Workspace: Stream + 14px composer   │ (collapsible │
 │▌W │                  │ • Board: Multi-provider split lanes   │  Alt+I /     │
 │ B │ • Search (Ctrl+F)│ • Gallery: Generated image artifacts  │  Ctrl+B)     │
-│ G │ • Provider filter│ • Claims: Territory + Build Lock      │              │
-│ C │ • Repos & threads│ • Usage: Tokens, Activity, Quota      │ • Status     │
-│ U │                  │ • Settings / Diagnostics              │ • Tokens     │
-│   │ Auto-hidden on   │                                       │ • Diffs      │
-│   │ Usage, Claims,   │                                       │ • Artifacts  │
-│[◧]│ Gallery, Settings│                                       │              │
+│ G │ • Provider filter│ • Anvil: Build queue                  │              │
+│ A │ • Repos & threads│ • Claims: Territory + Build Lock      │ • Status     │
+│ C │                  │ • Usage: Tokens, Activity, Quota      │ • Tokens     │
+│ U │ Auto-hidden on   │ • Settings / Diagnostics              │ • Diffs      │
+│   │ Anvil, Claims,   │                                       │ • Artifacts  │
+│[◧]│ Usage, Gallery…  │                                       │              │
 │[⚙]│ (+216px canvas)  │                                       │              │
 └───┴──────────────────┴───────────────────────────────────────┴──────────────┘
   ↑ 48px Rail (#101114)  ↑ 1px WHITE.alpha(16) hairlines
@@ -219,20 +219,27 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 1. **Minimal `36px` Titlebar (`#101114`)**: pure window drag area, contextual breadcrumb, quiet telemetry chips, the Inspector toggle and native OS window captions — no primary nav tabs competing for width.
    - **Chips** (`ui/titlebar.rs`): `CHIP_H` (**24px**), `RADII.badge`, `8px` side padding, `6px` gap, 12px `body` text with `FigtreeTab` numbers, no fill until hovered; the chip whose popover is open takes `selection`. Each is a focusable button (Tab reaches it, Enter opens it). Left to right:
      - **Running** — a green dot (red when one failed) and "3 running" (" · 1 error"); hidden when nothing runs. Opens the running list: the live sessions, most urgent first, each opening in Focus. It replaces the old ember "needs attention" strip: the titlebar says what is running, and each screen keeps a single ember primary action.
-     - **Anvil and lock** — a chip glyph and "2 run · 3 queued" (when Anvil answers), a `1×12` `hairline_strong` rule, then a lock glyph with the holder in `amber`, "lock free" in `muted`, or overlaps in `red`. Opens Claims.
+     - **Anvil and lock** — the anvil glyph and "2 run · 3 queued" (when Anvil answers), a `1×12` `hairline_strong` rule, then a lock glyph with the holder in `amber`, "lock free" in `muted`, or overlaps in `red`. Opens Anvil, or Claims while claims overlap.
      - **Mail** — unread agent mail; hidden at 0. Opens a list of the sessions with unread mail; a click opens that session.
      - **Plans** — per plan with a reading, its mark, a `22×4` gauge and its tightest window ("15%", "~5%"), in the quota tone; the three tightest plans, then "+N", then a chevron; "Quota" when nothing has been read. Opens the plans popover.
    - **Plans popover**: `400px` wide, right-aligned to its chip `4px` below it, in the picker list's style (`POPOVER_BG`, `POPOVER_BORDER`, `RADII.card`, `5px` inset, `8px` at the bottom). A `30px` header ("PLANS AND QUOTA", "6 plans"); per plan a `30px` row (mark, name `TEXT_UI` SemiBold `ink`, vendor `muted`, state dot and text: "Reported" green, "Estimated" muted, "Below floor" red) and one `24px` row per window (label `118px` `muted` ellipsised, gauge filling the rest, "62% left" `60px` right-aligned, reset "in 4h 59m" `76px` right-aligned `muted`); then "Refresh quota" and "Usage and limits…" (`Ctrl+5`). Every width is fixed or a share of the popover's and every text is ellipsised, so nothing reaches outside it at 80–150%; a body taller than the window scrolls inside it with the 14px clearance (`ui/tests_titlebar.rs` lays out six plans with long names at 80, 100 and 150%). It closes on Esc, an outside click, a view switch and a zoom change.
    - The Inspector toggle is a `28×28` icon button (`selection` when the pane is open). F5 refreshes the snapshot; the plans popover's "Refresh quota" probes agy.
 2. **Far-Left `48px` Calm Charcoal Icon Rail (`#101114`)**:
-   - Primary destinations (top): **Workspace**, **Board**, **Gallery**, **Claims**, **Usage** — active item signaled by a **`2px` `#E27D3E` ember bar**.
+   - Primary destinations (top): **Workspace**, **Board**, **Gallery**, **Anvil**, **Claims**, **Usage** — active item signaled by a **`2px` `#E27D3E` ember bar**.
    - Utility controls (bottom): **Toggle Drawer** (`Ctrl+B`) and **Settings** (`Ctrl+,`).
-3. **Collapsible Sessions Drawer** (`248px`, dragged by its edge from `220px` to `420px`): houses search, provider filter, repository index, and thread list. Auto-hides on utility pages (**Usage**, **Claims**, **Gallery**, **Settings**) to yield **`+216px` net canvas width**.
+3. **Collapsible Sessions Drawer** (`248px`, dragged by its edge from `220px` to `420px`): houses search, provider filter, repository index, and thread list. Auto-hides on utility pages (**Usage**, **Anvil**, **Claims**, **Gallery**, **Settings**) to yield **`+216px` net canvas width**.
 4. **Collapsible Right Inspector Rail** (`276px`, dragged from `240px` to `520px`; the centre always keeps `480px`. A double click on an edge resets it, a pull far past the minimum closes the panel): toggled via `Alt+I` (or panel controls with `Ctrl+B`), showing session status, token breakdown, diffs, and artifacts behind a `1px` `WHITE.alpha(16)` hairline.
 5. **Board cards**: neutral titles; a **2px status stripe on running cards only** (green answering, amber running a tool, ember waiting); provider marks, no provider tags.
    - **Plan card** (Conversation, the last thing in the feed before Team): `surface`, hairline, `RADII.card`, `6px` inset. A `28px` header (chevron, "Plan", "Step 2 of 4" or "1 of 3 done") and one `26px` row per step with the Team card's status icons: running with `ink` text, done `muted`, pending `body`. Open while the session works, one line when it is quiet, gone when it is finished.
    - **Live strip** (above the composer): the dots, what the session does now in words ("Run every test", "Thinking") and for how long, then the step it is on. It also shows for a session at work in another app, without a Stop button. A session that waits for an answer shows none.
    - **Ask card** (above the composer): `surface`, `accent` hairline, `RADII.card`. One line that says who wants what ("Claude wants to run a command"), the whole command, change or plan in a `code_bg` box that scrolls past `220px`, then one filled button (Allow, Approve, Send answer) and outlined ones (Allow for this turn, Deny). What "this turn" covers is always written beside the buttons. Choices are `30px` rows with a round mark, or a square one when several may be picked. Several requests wait in line, oldest first.
+6. **Anvil's page** (`ui/anvil_page.rs`): a fixed head (the mark at `40px`, one line on what it is for, "How it works"), then one scrolled column with `16px` between its parts.
+   - **Meters**: Processor, Memory, Disk; `accent` on `surface_alt`, `4px` thick. The note under each says what is kept free for the person.
+   - **Running now**: provider mark, name, project and session, needs; at the right "7m of about 9m"; under it a `green` bar, `amber` once it takes longer than usual.
+   - **Waiting**: place in line (the first in `ember`), name, why it waits (`amber` for the first), and the columns Needs, Waited, Starts around. A time is only shown when it can be worked out, else "Not known". `20` at a time.
+   - **Finished today**: a tick or a cross, how long it took and when; a failed one says why. `6` at first.
+   - A row opens on a click to show the whole command. A job shows the name its agent gave it, else its kind and command.
+   - **How it works** (`288px`, at the right, remembered): four steps and two facts. In a window too narrow for both it covers the page. With nothing to show, the steps stand in the middle of the page.
 
 ### Hearth vs. Hyperpane Ownership
 - **`hyperpane::platform::TitleBar`** owns **OS hit-testing, Windows Snap Layouts, and caption button clicks only**.
@@ -242,7 +249,7 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 
 | Action | Desktop (`hearth-desktop`) | TUI (`hearth`) |
 |---|---|---|
-| Switch primary views | `Ctrl+1` Workspace · `Ctrl+2` Board · `Ctrl+3` Gallery · `Ctrl+4` Claims · `Ctrl+5` Usage · `Ctrl+6` Settings | `1` Camp · `2` Anthropic · `3` Google · `4` Loot · `5` Claims |
+| Switch primary views | `Ctrl+1` Workspace · `Ctrl+2` Board · `Ctrl+3` Gallery · `Ctrl+4` Claims · `Ctrl+5` Usage · `Ctrl+6` Settings · `Ctrl+8` Anvil | `1` Camp · `2` Anthropic · `3` Google · `4` Loot · `5` Claims |
 | Open Command Palette | `Ctrl+K` | `?` or `Ctrl+P` or `/help` |
 | Open Settings / Preferences | `Ctrl+,` | CLI flags / config file |
 | Focus live session search | `Ctrl+F` | `/` (typeahead filter, `Esc` clear) |

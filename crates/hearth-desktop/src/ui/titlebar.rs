@@ -64,14 +64,7 @@ pub(crate) fn draw_glyph(c: &mut dyn Canvas, r: Rect, glyph: Glyph, ink: Color) 
     let sw = (1.5 * k).max(1.0);
     match glyph {
         Glyph::Anvil => {
-            // A chip: Anvil's cores.
-            c.stroke_round_rect(Rect::new(x(4.5), y(4.5), 7.0 * k, 7.0 * k), k, ink, sw);
-            for v in [6.5, 9.5] {
-                c.line(x(v), y(1.5), x(v), y(3.5), ink, sw);
-                c.line(x(v), y(12.5), x(v), y(14.5), ink, sw);
-                c.line(x(1.5), y(v), x(3.5), y(v), ink, sw);
-                c.line(x(12.5), y(v), x(14.5), y(v), ink, sw);
-            }
+            super::nav_icons::draw_nav_icon(c, Rect::new(x(0.0), y(0.0), 16.0 * k, 16.0 * k), super::nav_icons::NavIcon::Anvil, ink);
         }
         Glyph::Lock => {
             c.stroke_round_rect(Rect::new(x(3.5), y(7.0), 9.0 * k, 6.5 * k), 1.2 * k, ink, sw);
@@ -937,7 +930,9 @@ impl RelayUiState {
                     self.toggle_titlebar_popover(ui, ids, TitlebarPopKind::Mail);
                 } else if id == t.anvil_chip {
                     self.close_titlebar_popover(ui, ids);
-                    self.switch_view(ui, ids, ViewMode::Claims);
+                    // Red for claims that overlap: they are what the click is about then.
+                    let to = if self.snapshot.overlaps.is_empty() { ViewMode::Anvil } else { ViewMode::Claims };
+                    self.switch_view(ui, ids, to);
                 } else {
                     return TitlebarOutcome::Ignored;
                 }

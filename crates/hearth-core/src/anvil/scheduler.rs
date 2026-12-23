@@ -223,6 +223,7 @@ impl Scheduler {
             night_skip: false,
             failed: None,
             session: None,
+            name: None,
         });
         id
     }
@@ -242,6 +243,13 @@ impl Scheduler {
     pub fn set_session(&mut self, id: SlotId, session: Option<String>) {
         if let Some(slot) = self.slots.iter_mut().find(|s| s.id == id) {
             slot.session = session.filter(|s| !s.trim().is_empty() && s.len() <= 128);
+        }
+    }
+
+    /// Records what slot `id` is for, in the asker's words.
+    pub fn set_name(&mut self, id: SlotId, name: Option<&str>) {
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.id == id) {
+            slot.name = name.and_then(super::slot::job_name);
         }
     }
 

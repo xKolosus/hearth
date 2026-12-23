@@ -36,6 +36,7 @@ pub fn tool_defs() -> Vec<Value> {
                 "properties": {
                     "repo": { "type": "string" },
                     "command": { "type": "string", "description": "The command you will run, e.g. 'cargo test -p hearth-core'." },
+                    "name": { "type": "string", "description": "What the job is for, in a few plain words, e.g. 'Tests for the search page': the person sees it in the queue instead of the command." },
                     "kind": { "type": "string", "enum": ["build", "test", "bench", "scan", "other"], "description": "Default 'build'. 'bench' runs alone." },
                     "holder": { "type": "string", "description": "Who holds the slot, as shown in the queue." },
                     "provider": { "type": "string", "enum": crate::server::provider_slugs(), "description": "Provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
@@ -199,6 +200,7 @@ fn request_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
         now: false,
         client_token,
         session: None,
+        name: opt_str(args, "name")?.map(str::to_string),
     };
     match serve_call(paths, Request::RequestSlot { ask })? {
         Response::Slot { view, secret } => {

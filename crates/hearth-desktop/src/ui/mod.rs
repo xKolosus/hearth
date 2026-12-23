@@ -5,6 +5,7 @@
 //!   `inspector`, `composer`, `fleet`, `claims`, `gallery`, `charts`, `settings`
 //! - Async Workers: `history`, `media`
 
+mod anvil_page;
 mod artifact_preview;
 mod ask_card;
 mod build_aux;
@@ -74,6 +75,7 @@ pub use artifact_preview::{
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, is_text_previewable, previewable_in_app,
     refresh_artifact_preview_modal, ArtifactPreviewIds, ArtifactPreviewState, PreviewAction,
 };
+pub use anvil_page::EndedToday;
 pub use ask_card::{draw_tick_box, AskButton};
 #[allow(unused_imports)]
 pub use charts::format_quota_compact;
@@ -169,6 +171,7 @@ pub const ACTION_HANDOFF: u32 = 9;
 pub const ACTION_VIEW_SETTINGS: u32 = 10;
 pub const ACTION_NEW_WORKTREE: u32 = 14;
 pub const ACTION_VIEW_CHAT: u32 = 15;
+pub const ACTION_VIEW_ANVIL: u32 = 16;
 
 const MAX_SESSION_CARDS_PER_COL: usize = 60;
 /// Sessions the sidebar's one list (by time, or a search) shows before a line that opens the rest.
@@ -288,6 +291,7 @@ fn build_with_config_inner(
     let aux = build_aux::build_aux_pane(&mut ui, focus.view_focus, p, f, &aux_token_state, &team.aux_open);
     let views = build_views::build_secondary_views(&mut ui, shell.main_stage, p, f, &chart_data, &mut pickers);
     let chat = chat::build_chat(&mut ui, shell.main_stage, p, f);
+    let anvil = anvil_page::build_anvil(&mut ui, shell.main_stage, p, f);
     let settings = build_settings::build_settings_view(&mut ui, shell.main_stage, p, f, &config, &mut pickers);
     let lb = build_lightbox::build_footer_and_lightbox(
         &mut ui,
@@ -306,6 +310,7 @@ fn build_with_config_inner(
         nav_focus: shell.nav_focus,
         nav_fleet: shell.nav_fleet,
         nav_gallery: shell.nav_gallery,
+        nav_anvil: shell.nav_anvil,
         nav_claims: shell.nav_claims,
         nav_chat: shell.nav_chat,
         nav_ind_chat: shell.nav_ind_chat,
@@ -314,7 +319,9 @@ fn build_with_config_inner(
         nav_ind_focus: shell.nav_ind_focus,
         nav_ind_fleet: shell.nav_ind_fleet,
         nav_ind_gallery: shell.nav_ind_gallery,
+        nav_ind_anvil: shell.nav_ind_anvil,
         nav_ind_claims: shell.nav_ind_claims,
+        anvil,
         nav_ind_charts: shell.nav_ind_charts,
         nav_ind_settings: shell.nav_ind_settings,
         btn_toggle_sidebar: shell.btn_toggle_sidebar,
@@ -503,10 +510,8 @@ fn build_with_config_inner(
         claim_release_buttons: Vec::new(),
         lock_status_badge: views.lock_status_badge,
         lock_detail_text: views.lock_detail_text,
-        lock_jobs_list: views.lock_jobs_list,
-        lock_jobs_scroll: views.lock_jobs_scroll,
+        btn_open_anvil: views.btn_open_anvil,
         btn_more_jobs: None,
-        jobs_drawn: None,
         lock_repo_field: views.lock_repo_field,
         lock_cmd_field: views.lock_cmd_field,
         btn_acquire_lock: views.btn_acquire_lock,
@@ -620,7 +625,11 @@ fn build_with_config_inner(
         subagents_expanded: None,
         plan_open: None,
         open_jobs: HashSet::new(),
-        jobs_shown: claims::JOBS_STEP,
+        jobs_shown: anvil_page::JOBS_STEP,
+        all_ended: false,
+        anvil_help_over: false,
+        anvil_width: [0.0; 2],
+        ended_today: None,
         subagents_show_all: false,
         bg_tasks_expanded: None,
         team,

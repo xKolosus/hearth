@@ -396,7 +396,7 @@ impl Service {
         let long = night.is_long_exclusive(&weight, expected_run_secs(ask.expected_secs, learned.as_ref(), ask.max_minutes));
         let (night_only, night_skip) = (long && !ask.now, ask.now);
         let max_minutes = ask.max_minutes;
-        let session = ask.session;
+        let (session, name) = (ask.session, ask.name);
         let id = self.sched.request(
             SlotRequest {
                 holder: ask.holder,
@@ -411,6 +411,7 @@ impl Service {
             now,
         );
         self.sched.set_session(id, session);
+        self.sched.set_name(id, name.as_deref());
         self.sched.set_order(id, order);
         self.sched.set_night(id, night_only, night_skip);
         self.sched.set_max_minutes(id, max_minutes);

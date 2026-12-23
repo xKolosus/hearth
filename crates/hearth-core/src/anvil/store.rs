@@ -57,6 +57,11 @@ pub(crate) fn migrate_v9(conn: &Connection) -> Result<(), String> {
     add_column(conn, "session", "TEXT")
 }
 
+/// v10 (22 Dec 2026): what a slot is for, in the asker's words (NULL when not said, and for every row from before).
+pub(crate) fn migrate_v10(conn: &Connection) -> Result<(), String> {
+    add_column(conn, "name", "TEXT")
+}
+
 /// v5 (20 Dec 2026): the night window's two flags on each slot. Rows from before read 0, so jobs already queued keep
 /// their place.
 pub(crate) fn migrate_v5(conn: &Connection) -> Result<(), String> {
@@ -82,10 +87,18 @@ fn add_column(conn: &Connection, column: &str, kind: &str) -> Result<(), String>
 }
 
 const SLOT_COLUMNS: &str = "id, holder, provider, repo, command, kind, cores, ram_mb, disk, exclusive, pid, \
-     expected_secs, state, lease_expires_at, created_at, started_at, ended_at, night_only, night_skip, failed, session";
+     expected_secs, state, lease_expires_at, created_at, started_at, ended_at, night_only, night_skip, failed, session, \
+     name";
 
 /// How many finished slots `list_anvil_slots` shows after the live ones.
 pub const RECENT_FINISHED: u32 = 20;
+
+/// Jobs that ran and ended, and how many of them did not end well.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FinishedCount {
+    pub ended: u32,
+    pub failed: u32,
+}
 
 impl HearthDb {
     /// Writes a slot as it stands (insert or update by id).
@@ -94,7 +107,7 @@ impl HearthDb {
             .execute(
                 &format!(
                     "INSERT INTO anvil_slots ({SLOT_COLUMNS}) VALUES
-                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
                      ON CONFLICT(id) DO UPDATE SET
                        holder = excluded.holder, provider = excluded.provider, repo = excluded.repo,
                        command = excluded.command, kind = excluded.kind, cores = excluded.cores,
@@ -103,7 +116,7 @@ impl HearthDb {
                        lease_expires_at = excluded.lease_expires_at, created_at = excluded.created_at,
                        started_at = excluded.started_at, ended_at = excluded.ended_at,
                        night_only = excluded.night_only, night_skip = excluded.night_skip,
-                       failed = excluded.failed, session = excluded.session"
+                       failed = excluded.failed, session = excluded.session, name = excluded.name"
                 ),
                 params![
                     s.id as i64,
@@ -127,6 +140,7 @@ impl HearthDb {
                     s.night_skip,
                     s.failed,
                     s.session,
+                    s.name,
                 ],
             )
             .map(|_| ())
@@ -172,6 +186,26 @@ impl HearthDb {
         );
         out.extend(self.query_slots(&sql, params![RECENT_FINISHED])?);
         Ok(out)
+    }
+
+    /// The jobs that ran and ended since `since`. One that left the queue before it started is not
+    /// counted, nor is a lock file someone held.
+    pub fn count_finished_anvil_slots(&self, since: DateTime<Utc>) -> Result<FinishedCount, String> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(failed IS NOT NULL OR state <> ?2), 0) FROM anvil_slots
+                 WHERE started_at IS NOT NULL AND ended_at >= ?1 AND state NOT IN (?3, ?4, ?5)
+                   AND holder NOT LIKE '%(build.lock)'",
+                params![
+                    since.to_rfc3339(),
+                    SlotState::Done.as_str(),
+                    SlotState::Queued.as_str(),
+                    SlotState::Running.as_str(),
+                    SlotState::Cancelled.as_str(),
+                ],
+                |r| Ok(FinishedCount { ended: r.get(0)?, failed: r.get(1)? }),
+            )
+            .map_err(|e| format!("count finished anvil slots: {e}"))
     }
 
     /// The machine at a glance from the stored slots, for readers that do not talk to `hearth serve`.
@@ -267,6 +301,7 @@ fn row_to_slot(r: &Row<'_>) -> rusqlite::Result<Option<Slot>> {
         night_skip: r.get(18)?,
         failed: r.get(19)?,
         session: r.get(20)?,
+        name: r.get(21)?,
     }))
 }
 
@@ -298,7 +333,7 @@ mod tests {
         let path = dir.path().join("hearth.db");
         {
             let db = HearthDb::open_path(&path).unwrap();
-            db.conn.execute_batch("ALTER TABLE anvil_slots DROP COLUMN failed; ALTER TABLE anvil_slots DROP COLUMN session;").unwrap();
+            db.conn.execute_batch("ALTER TABLE anvil_slots DROP COLUMN failed; ALTER TABLE anvil_slots DROP COLUMN session; ALTER TABLE anvil_slots DROP COLUMN name;").unwrap();
             db.conn.execute("UPDATE schema_meta SET value = '8' WHERE key = 'schema_version'", []).unwrap();
         }
         let db = HearthDb::open_path(&path).unwrap();
@@ -319,11 +354,14 @@ mod tests {
         );
         s.tick(t(1), &AllAlive, None);
         s.set_session(id, Some("abc-1".into()));
+        s.set_name(id, Some("Check Lore"));
         s.fail(id, "could not start forge", t(2)).unwrap();
         db.save_anvil_slot(s.get(id).unwrap()).unwrap();
         let back = db.load_anvil_slot(id).unwrap().unwrap();
         assert_eq!((back.failed.as_deref(), back.state_word()), (Some("could not start forge"), "failed"));
-        assert_eq!(back.session.as_deref(), Some("abc-1"));
+        assert_eq!((back.session.as_deref(), back.name.as_deref()), (Some("abc-1"), Some("Check Lore")));
+        assert_eq!(db.count_finished_anvil_slots(t(0)).unwrap(), FinishedCount { ended: 1, failed: 1 });
+        assert_eq!(db.count_finished_anvil_slots(t(3)).unwrap(), FinishedCount::default());
     }
 
     #[test]

@@ -100,12 +100,31 @@ pub struct Slot {
     /// The session that asked for it, when its agent says which: `holder` is only a name someone chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// What the job is for, in the words of whoever asked: "Tests for the search page".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The longest name a job keeps.
+const NAME_CHARS: usize = 80;
+
+/// A job's name as it is kept: one line, without the characters that would break it, cut to a length lists can show.
+pub fn job_name(asked: &str) -> Option<String> {
+    let line = asked.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let name: String = line.chars().take(NAME_CHARS).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 impl Slot {
     /// The state as people read it: a job whose command failed is "failed", not "done".
     pub fn state_word(&self) -> &'static str {
         if self.failed.is_some() { "failed" } else { self.state.as_str() }
+    }
+
+    /// What to call it in a list: its name, else its command.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.command)
     }
 
     /// When a running job is expected to finish, if its length is known.
@@ -132,5 +151,12 @@ mod tests {
             assert_eq!(st.is_live(), matches!(st, SlotState::Queued | SlotState::Running));
         }
         assert_eq!(SlotState::parse("RUNNING"), None);
+    }
+
+    #[test]
+    fn a_name_is_one_short_line() {
+        assert_eq!(job_name("  Tests for\n the\tsearch \u{1b}page ").as_deref(), Some("Tests for the search page"));
+        assert_eq!(job_name(" \n "), None);
+        assert_eq!(job_name(&"é".repeat(200)).unwrap().chars().count(), 80);
     }
 }

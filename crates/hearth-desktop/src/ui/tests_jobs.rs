@@ -34,6 +34,7 @@ pub(super) fn job(id: u64, holder: &str, state: SlotState, position: Option<usiz
         night_skip: false,
         failed: None,
         session: None,
+        name: None,
     };
     SlotView { slot, position, deferred: None, waits_for: None }
 }
@@ -90,11 +91,11 @@ fn texts(ui: &Ui, id: Id) -> String {
 /// To look at it: set HEARTH_JOB_PICTURES to a folder.
 fn picture(ui: &mut Ui, name: &str) {
     if let Some(dir) = std::env::var_os("HEARTH_JOB_PICTURES") {
-        let (_, picture) = render_offscreen(ui, 2840, 1720, 2.0);
+        let (_, picture) = render_offscreen(ui, ui.size.0 as u32 * 2, 1720, 2.0);
         let file = Path::new(&dir).join(format!("{name}.png"));
         crate::platform_os::write_png(&file, picture.width(), picture.height(), picture.data()).unwrap();
     }
-    render_offscreen(ui, 1420, 860, 1.0);
+    render_offscreen(ui, ui.size.0 as u32, 860, 1.0);
 }
 
 #[test]
@@ -181,11 +182,104 @@ fn the_lock_and_the_claims_are_said_plainly() {
     assert!(line.starts_with("Held by hearth-lead, taken 2m") && !line.contains("build.lock"), "{line}");
     assert!(ui.nodes[ids.claims_count].text().ends_with("over a day old"));
     ui.layout();
-    state.toggle_job(&mut ui, &mut ids, 7);
-    assert!(texts(&ui, ids.lock_jobs_list).contains(COMMAND));
-    // Everyone's jobs are here.
-    assert!(ids.job_cards.iter().any(|c| c.1 == 10));
+    assert!(ui.nodes[ids.btn_open_anvil].visible);
     picture(&mut ui, "claims");
+}
+
+/// `job` once it ended, `minutes` ago, with why it failed.
+fn ended(id: u64, minutes: i64, failed: Option<&str>) -> SlotView {
+    let mut v = job(id, "s2", SlotState::Done, None);
+    let end = Utc::now() - Duration::minutes(minutes);
+    (v.slot.started_at, v.slot.ended_at) = (Some(end - Duration::minutes(4)), Some(end));
+    v.slot.failed = failed.map(str::to_string);
+    v
+}
+
+#[test]
+fn anvils_page_says_what_runs_what_waits_and_why() {
+    let (mut ui, mut ids, mut state) = start();
+    let status = state.anvil_status.as_mut().unwrap();
+    status.slots[1].waits_for = Some("waits for the disk: another job is using it heavily".into());
+    status.slots[2].slot.weight = Weight::exclusive();
+    status.slots[2].slot.name = Some("Measure the search page".into());
+    status.slots.extend([ended(6, 0, Some("exit code 1")), ended(5, 0, None)]);
+    state.snapshot.overlaps.clear();
+    let chip = ids.titlebar.anvil_chip;
+    state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(chip));
+    assert_eq!(state.view, ViewMode::Anvil);
+    ui.layout();
+    let body = ids.anvil.body;
+    let said = texts(&ui, body);
+    for want in [
+        "Processor | 4 of 6 cores | 2 more are always kept free for you",
+        "Memory | 6 of 12 GB | 3 GB more are kept free for you",
+        "Disk | Busy",
+        "Tests: cargo-in.sh hearth all.log test --workspace | hearth · Fix the borders · 4 cores, 6 GB | 1m of about 3m",
+        "hearth-lead holds the build lock",
+        "Waiting · 2 | Needs | Waited | Starts around",
+        "Waits for the disk: another job is using it heavily | 4 cores, 6 GB | 1m",
+        "Measure the search page | hearth · someone-else | Runs alone, so the jobs before it have to end first | Whole PC",
+        "Finished today · 2 | 1 didn't end well",
+        "hearth · Write the notes · exit code 1 | 4m · ",
+    ] {
+        assert!(said.contains(want), "{want} is missing: {said}");
+    }
+    assert!(!said.contains("Not known"), "the lengths are known: {said}");
+    assert!(ui.nodes[ids.anvil.help].visible, "it says how it works beside the queue");
+    picture(&mut ui, "anvil");
+
+    // Once at the width it got, then the same status is not drawn again; a click shows the whole command.
+    state.sync_anvil_width(&mut ui, &mut ids);
+    let drawn = ui.nodes[body].children.clone();
+    state.refresh_anvil_view(&mut ui, &mut ids);
+    assert_eq!(ui.nodes[body].children, drawn);
+    assert!(!said.contains(COMMAND));
+    state.toggle_job(&mut ui, &mut ids, 10);
+    assert_eq!(texts(&ui, body).matches(COMMAND).count(), 1);
+    picture(&mut ui, "anvil-open");
+
+    // More ended today than the service lists.
+    let count = hearth_core::anvil::FinishedCount { ended: 24, failed: 3 };
+    state.ended_today = Some(EndedToday { day: chrono::Local::now().date_naive(), last: Some(6), count });
+    state.refresh_anvil_view(&mut ui, &mut ids);
+    let said = texts(&ui, body);
+    assert!(said.contains("Finished today · 24 | 3 didn't end well") && said.contains("These are the last 2."), "{said}");
+}
+
+#[test]
+fn anvils_page_with_nothing_to_show_says_how_it_works() {
+    let (mut ui, mut ids, mut state) = start();
+    state.anvil_status.as_mut().unwrap().slots.clear();
+    state.switch_view(&mut ui, &mut ids, ViewMode::Anvil);
+    let said = texts(&ui, ids.anvil.view);
+    assert!(said.contains("Nothing is waiting"), "{said}");
+    assert!(!ui.nodes[ids.anvil.help].visible, "the steps are in the middle already");
+    picture(&mut ui, "anvil-empty");
+    state.anvil_status = None;
+    state.refresh_anvil_view(&mut ui, &mut ids);
+    assert!(texts(&ui, ids.anvil.view).contains("Anvil isn't answering"));
+    picture(&mut ui, "anvil-off");
+}
+
+#[test]
+fn how_anvil_works_closes_and_only_covers_the_page_in_a_narrow_window() {
+    let (mut ui, mut ids, mut state) = start();
+    state.switch_view(&mut ui, &mut ids, ViewMode::Anvil);
+    let shows = |ui: &Ui, ids: &Ids| (ui.nodes[ids.anvil.help].visible, ui.nodes[ids.anvil.btn_open_help].visible);
+    assert_eq!(shows(&ui, &ids), (true, false));
+    assert!(state.show_anvil_help(&mut ui, &mut ids, false), "remembered");
+    assert_eq!((shows(&ui, &ids), state.config.ui_anvil_help), ((false, true), false));
+
+    state.config.ui_anvil_help = true;
+    ui.size.0 = 800.0;
+    ui.layout();
+    state.sync_anvil_width(&mut ui, &mut ids);
+    assert_eq!(shows(&ui, &ids), (false, true), "the queue comes first");
+    picture(&mut ui, "anvil-narrow");
+    assert!(!state.show_anvil_help(&mut ui, &mut ids, true));
+    assert_eq!(shows(&ui, &ids), (true, false));
+    state.show_anvil_help(&mut ui, &mut ids, false);
+    assert_eq!((shows(&ui, &ids), state.config.ui_anvil_help), ((false, true), true));
 }
 
 #[test]

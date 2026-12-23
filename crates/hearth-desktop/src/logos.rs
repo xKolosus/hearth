@@ -6,6 +6,7 @@
 #[path = "svg_path.rs"]
 mod svg_path;
 
+use hearth_icon::{raster_mark, Look, Mark};
 use self::svg_path::{build_path_from_segs, parse_svg_segments, SvgSeg};
 use crate::theme::Palette;
 use hearth_core::Provider;
@@ -42,17 +43,26 @@ fn centered_square(r: Rect, pad_frac: f32) -> Rect {
     Rect::new(r.x + (r.w - size) * 0.5 + pad, r.y + (r.h - size) * 0.5 + pad, side, side)
 }
 
-/// Hearth's emblem, the same picture as its icon, made once for each size it has on this screen.
+/// Hearth's emblem, the same picture as its icon.
 pub fn draw_hearth_emblem(c: &mut dyn Canvas, r: Rect) {
+    draw_mark(c, r, Mark::Hearth);
+}
+
+pub fn draw_anvil_emblem(c: &mut dyn Canvas, r: Rect) {
+    draw_mark(c, r, Mark::Anvil);
+}
+
+/// A mark on its black tile, made once for each size it has on this screen.
+fn draw_mark(c: &mut dyn Canvas, r: Rect, mark: Mark) {
     thread_local! {
-        static MADE: RefCell<Vec<(u32, Image)>> = const { RefCell::new(Vec::new()) };
+        static MADE: RefCell<Vec<((Mark, u32), Image)>> = const { RefCell::new(Vec::new()) };
     }
     let r = centered_square(r, 0.0);
     let on_screen = c.pixel_grid().map_or(r.w, |t| t.map_rect(&r).w);
     let size = (on_screen.round() as u32).clamp(8, 256);
     MADE.with_borrow_mut(|made| {
-        let at = made.iter().position(|(s, _)| *s == size).unwrap_or_else(|| {
-            made.push((size, Image::new(size, size, hearth_icon::raster(size))));
+        let at = made.iter().position(|(key, _)| *key == (mark, size)).unwrap_or_else(|| {
+            made.push(((mark, size), Image::new(size, size, raster_mark(mark, Look::Night, size))));
             made.len() - 1
         });
         c.draw_image(&made[at].1, r);

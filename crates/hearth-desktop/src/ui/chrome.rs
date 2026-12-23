@@ -31,6 +31,7 @@ impl RelayUiState {
         ui.set_visible(ids.sidebar_threads_section, true);
         ui.set_visible(ids.view_focus, is_focus);
         ui.set_visible(ids.view_fleet, self.view == ViewMode::Fleet);
+        ui.set_visible(ids.anvil.view, self.view == ViewMode::Anvil);
         ui.set_visible(ids.view_claims, self.view == ViewMode::Claims);
         ui.set_visible(ids.view_gallery, self.view == ViewMode::Gallery);
         ui.set_visible(ids.view_charts, self.view == ViewMode::Charts);
@@ -44,6 +45,7 @@ impl RelayUiState {
                 self.refresh_aux_pane(ui, ids);
             }
             ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
+            ViewMode::Anvil => self.refresh_anvil_view(ui, ids),
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
             ViewMode::Chat => self.refresh_chat(ui, ids),
@@ -71,9 +73,9 @@ impl RelayUiState {
             ui.set_text(
                 ids.status_banner,
                 &format!(
-                    "{} sessions · {} repos · last change {}",
-                    self.snapshot.all_sessions.iter().filter(|s| !self.is_hidden_project(&s.repo)).count(),
-                    self.snapshot.repos.iter().filter(|r| !self.is_hidden_project(&r.name)).count(),
+                    "{} · {} · last change {}",
+                    crate::project_picker::plural(self.snapshot.all_sessions.iter().filter(|s| !self.is_hidden_project(&s.repo)).count(), "session"),
+                    crate::project_picker::plural(self.snapshot.repos.iter().filter(|r| !self.is_hidden_project(&r.name)).count(), "project"),
                     ago
                 ),
             );
@@ -91,6 +93,7 @@ impl RelayUiState {
             ViewMode::Fleet => "Board".to_string(),
             ViewMode::Charts => "Usage".to_string(),
             ViewMode::Settings => "Settings".to_string(),
+            ViewMode::Anvil => "Anvil".to_string(),
             ViewMode::Claims => "Claims".to_string(),
             ViewMode::Gallery => "Gallery".to_string(),
             ViewMode::Chat => "Agent chat".to_string(),
@@ -127,6 +130,7 @@ impl RelayUiState {
             }
             ViewMode::Charts => ("Usage & Quotas".to_string(), p.body),
             ViewMode::Settings => ("Settings".to_string(), p.body),
+            ViewMode::Anvil => ("Anvil".to_string(), p.body),
             ViewMode::Claims => ("Claims & Build Lock".to_string(), p.body),
             ViewMode::Gallery => ("Gallery".to_string(), p.body),
             ViewMode::Chat => ("Agent chat".to_string(), p.body),
@@ -141,6 +145,7 @@ impl RelayUiState {
             (ids.nav_focus, ids.nav_ind_focus, ViewMode::Focus),
             (ids.nav_fleet, ids.nav_ind_fleet, ViewMode::Fleet),
             (ids.nav_gallery, ids.nav_ind_gallery, ViewMode::Gallery),
+            (ids.nav_anvil, ids.nav_ind_anvil, ViewMode::Anvil),
             (ids.nav_claims, ids.nav_ind_claims, ViewMode::Claims),
             (ids.nav_charts, ids.nav_ind_charts, ViewMode::Charts),
             (ids.nav_chat, ids.nav_ind_chat, ViewMode::Chat),
