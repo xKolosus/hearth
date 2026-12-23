@@ -138,6 +138,7 @@ impl HearthApp {
                         None => Engine::Missing,
                     };
                     self.state.artifact_preview.web_failed = Some(why);
+                    crate::close_guard::take_keyboard(ctx.hwnd());
                     self.state.refresh_preview(ui, &self.ids);
                 }
                 WebEvent::Key(key, mods) => ctx.post_key_with(key, mods),
