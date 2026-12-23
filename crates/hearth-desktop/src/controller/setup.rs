@@ -54,6 +54,10 @@ impl HearthApp {
             self.spawn_quota_refresh(ui);
         }
         if first {
+            if let Some(provider) = self.setup.first_ready() {
+                self.state.draft_provider = provider;
+                self.state.sync_draft_provider_ui(ui, &self.ids);
+            }
             self.open_first_projects(ui);
             // The first scan may have answered while this page was up: ask again, for the picker.
             self.spawn_snapshot_refresh();
@@ -160,6 +164,9 @@ impl HearthApp {
     /// Shows what came back since the last tick.
     pub(crate) fn drain_setup(&mut self, ui: &mut Ui) {
         while let Ok(answer) = self.setup_rx.try_recv() {
+            if let Answer::SignIn(p, SignIn::In(_)) | Answer::SignInOver(p, SignIn::In(_)) | Answer::Seen(p, SignIn::In(_)) = &answer {
+                self.model_lists.signed_in(*p, &self.config);
+            }
             if matches!(answer, Answer::SignInOver(_, SignIn::In(_))) {
                 // What the new sign-in has left.
                 self.spawn_quota_refresh(ui);

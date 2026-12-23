@@ -92,6 +92,8 @@ pub(crate) struct HearthApp {
     pub(crate) lore_in_flight: bool,
 
     pub(crate) picker_rx: Option<Receiver<Vec<std::path::PathBuf>>>,
+    /// The folder dialog that is open, and whether the message waits for it to be sent.
+    pub(crate) folder_rx: Option<(Receiver<Option<std::path::PathBuf>>, bool)>,
     /// Pasted pictures still being saved.
     pub(crate) paste_rx: Vec<Receiver<Result<std::path::PathBuf, String>>>,
 
@@ -232,6 +234,7 @@ impl HearthApp {
             lore_rx,
             lore_in_flight: false,
             picker_rx: None,
+            folder_rx: None,
             paste_rx: Vec::new(),
             run_picker,
             picker_model: String::new(),
@@ -393,7 +396,7 @@ impl HearthApp {
 
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
         // The diff panel's git answer is polled on this quick timer only while one is awaited.
-        let need = self.state.has_pending_async() || self.picker_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting();
+        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting();
         if need && !self.thumb_timer_active {
             ctx.set_timer(TIMER_THUMBS, THUMBS_TICK_MS);
             self.thumb_timer_active = true;
@@ -1274,6 +1277,33 @@ mod tests {
         assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().hidden_projects, ["parrots"]);
         app.hide_project(&mut ui, "Lore");
         assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().hidden_projects, ["lore", "parrots"]);
+    }
+
+    #[test]
+    fn a_first_message_waits_for_a_folder_to_work_in() {
+        let tmp = TempStateDir::new("first-folder");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::empty_snapshot(), 1020.0, 640.0);
+        app.state.composing_new_session = true;
+        app.state.refresh_inspector(&mut ui, &mut app.ids);
+        assert!(app.state.needs_folder() && ui.nodes[app.ids.btn_folder].visible);
+        assert!(ui.nodes[app.ids.insp_target_label].text().ends_with("choose its folder"));
+        ui.set_field_text(app.ids.composer, "hello");
+        app.handle_new_session(&mut ui, Provider::Anthropic);
+        assert!(matches!(app.folder_rx, Some((_, true))), "asked for first, and sent once there is one");
+        assert_eq!(ui.field_text(app.ids.composer), "hello");
+        let answer = |app: &mut HearthApp, folder: Option<PathBuf>| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(folder).unwrap();
+            app.folder_rx = Some((rx, false));
+        };
+        answer(&mut app, None);
+        app.drain_folder(&mut ui);
+        assert!(app.folder_rx.is_none() && app.state.needs_folder(), "cancelled: nothing changes");
+        answer(&mut app, Some(tmp.paths.hearth_state_dir.join("orchard")));
+        app.drain_folder(&mut ui);
+        assert!(!app.state.needs_folder());
+        assert_eq!(ui.nodes[app.ids.insp_target_label].text(), "Starting new session in orchard with Claude");
+        assert_eq!(ui.field_text(app.ids.composer), "hello");
     }
 
     #[test]

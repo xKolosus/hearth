@@ -3,6 +3,9 @@ use super::ids::SidebarGrouping;
 use super::focus_feed::{feed_measure, set_feed_margins};
 use super::*;
 
+/// The project name of a session that has none.
+const NO_PROJECT: &str = "general";
+
 impl RelayUiState {
     pub fn selected_session(&self) -> Option<&SessionRecord> {
         let id = self.selected_session_id.as_deref()?;
@@ -14,7 +17,25 @@ impl RelayUiState {
         self.runs.shown_for(self.selected_session_id.as_deref())
     }
 
+    /// What a new session's place is called while there is none: a new PC has no project yet.
+    pub fn needs_folder(&self) -> bool {
+        self.active_repo_for_new_session() == (NO_PROJECT.to_string(), None)
+    }
+
+    /// "Starting new session in orchard with Claude".
+    pub fn new_session_line(&self) -> String {
+        let who = provider_display_short(self.draft_provider);
+        match self.needs_folder() {
+            true => format!("New session with {who}: choose its folder"),
+            false => format!("Starting new session in {} with {who}", self.active_repo_for_new_session().0),
+        }
+    }
+
     pub fn active_repo_for_new_session(&self) -> (String, Option<PathBuf>) {
+        if let Some(dir) = self.draft_folder.as_ref().filter(|_| self.selected_session().is_none()) {
+            let name = dir.file_name().map_or_else(|| dir.to_string_lossy(), |n| n.to_string_lossy());
+            return (name.into_owned(), Some(dir.clone()));
+        }
         if let Some(repo_name) = &self.selected_repo {
             let path = self
                 .snapshot
@@ -30,7 +51,7 @@ impl RelayUiState {
         if let Some(first) = self.snapshot.repos.iter().find(|r| !self.is_hidden_project(&r.name)) {
             return (first.name.clone(), first.path.clone());
         }
-        ("general".to_string(), None)
+        (NO_PROJECT.to_string(), None)
     }
 
     pub(super) fn matches_session_filters_inner(
@@ -377,6 +398,7 @@ impl RelayUiState {
 
     pub fn set_repo_filter(&mut self, ui: &mut Ui, ids: &mut Ids, repo: Option<String>) {
         self.selected_repo = repo.clone();
+        self.draft_folder = None;
         self.gallery_shown = MAX_GALLERY_ITEMS;
         if let Some(r) = &repo {
             self.collapsed_repos.remove(r);

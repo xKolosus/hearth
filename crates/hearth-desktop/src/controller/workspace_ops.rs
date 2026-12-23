@@ -153,6 +153,9 @@ impl HearthApp {
             ui.focus(Some(self.ids.composer), false);
             return;
         }
+        if self.state.needs_folder() {
+            return self.choose_folder(ui, false);
+        }
         let prompt = format_prompt_with_attachments(&raw_prompt, &self.state.pending_attachments);
         let (repo, cwd) = self.state.active_repo_for_new_session();
         ui.set_field_text(self.ids.composer, "");

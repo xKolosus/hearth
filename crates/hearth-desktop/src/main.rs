@@ -713,6 +713,8 @@ impl HearthApp {
                     self.handle_stop_run(ui);
                 } else if id == self.ids.btn_queue {
                     self.handle_queue_explicit(ui);
+                } else if id == self.ids.btn_folder {
+                    self.choose_folder(ui, false);
                 } else if id == self.ids.btn_attach {
                     self.spawn_file_picker(ui);
                 } else if id == self.ids.btn_perm_mode {
@@ -1136,6 +1138,7 @@ fn main() {
         mcp_rx,
     );
     app.opens_at = Some(opening.place);
+    app.start_with_the_last_used(&mut ui);
     if first_start {
         app.open_first_setup(&mut ui);
     }

@@ -266,6 +266,9 @@ impl HearthApp {
         let (provider, session_id, repo, cwd) = if let Some(sel) = self.state.selected_session() {
             (sel.provider, Some(sel.id.clone()), sel.repo.clone(), sel.cwd.clone())
         } else {
+            if self.state.needs_folder() {
+                return self.choose_folder(ui, false);
+            }
             let (r, c) = self.state.active_repo_for_new_session();
             (self.state.draft_provider, None, r, c)
         };
@@ -450,6 +453,55 @@ impl HearthApp {
         );
     }
 
+    /// A new session begins with the assistant of the newest one.
+    pub(crate) fn start_with_the_last_used(&mut self, ui: &mut Ui) {
+        let newest = self.state.snapshot.all_sessions.iter().filter(|s| !s.is_subagent).max_by_key(|s| s.updated_at);
+        if let Some(provider) = newest.map(|s| s.provider).filter(|p| self.config.provider(*p).enabled) {
+            self.state.draft_provider = provider;
+            self.state.sync_draft_provider_ui(ui, &self.ids);
+        }
+    }
+
+    /// Asks for a new session's folder in Windows' own dialog; `then_send` sends the message once there is one.
+    pub(crate) fn choose_folder(&mut self, ui: &mut Ui, then_send: bool) {
+        if self.folder_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.folder_rx = Some((rx, then_send));
+        if then_send {
+            self.state.toast = Some("Choose the folder to work in. Your message goes then.".into());
+            self.state.refresh_banner(ui, &self.ids);
+        }
+        // A test never opens a dialog.
+        if !cfg!(test) {
+            let owner = picker::front_window();
+            thread::spawn(move || drop(tx.send(picker::pick_folder(owner))));
+        }
+    }
+
+    pub(crate) fn drain_folder(&mut self, ui: &mut Ui) {
+        let Some((rx, then_send)) = &self.folder_rx else { return };
+        let (chosen, then_send) = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            other => (other.ok().flatten(), *then_send),
+        };
+        self.folder_rx = None;
+        self.state.toast = None;
+        self.state.refresh_banner(ui, &self.ids);
+        let Some(folder) = chosen else { return };
+        self.state.set_repo_filter(ui, &mut self.ids, None);
+        self.state.draft_folder = Some(folder);
+        self.state.composing_new_session = true;
+        self.state.selected_session_id = None;
+        self.state.refresh_inspector(ui, &mut self.ids);
+        if then_send {
+            self.handle_new_session(ui, self.state.draft_provider);
+        } else {
+            ui.focus(Some(self.ids.composer), false);
+        }
+    }
+
     pub(crate) fn spawn_file_picker(&mut self, ui: &mut Ui) {
         if self.picker_rx.is_some() {
             return;
@@ -502,6 +554,7 @@ impl HearthApp {
     }
 
     pub(crate) fn drain_picker(&mut self, ui: &mut Ui) {
+        self.drain_folder(ui);
         let mut received = None;
         if let Some(rx) = &self.picker_rx {
             if let Ok(paths) = rx.try_recv() {
@@ -627,6 +680,10 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
             ui.focus(Some(self.ids.composer), true);
             return;
+        }
+        // An assistant works in a folder: with none it would work in Hearth's own.
+        if self.state.needs_folder() {
+            return self.choose_folder(ui, true);
         }
         let prompt = format_prompt_with_attachments(&raw_prompt, &attachments);
         let (repo, cwd) = self.state.active_repo_for_new_session();

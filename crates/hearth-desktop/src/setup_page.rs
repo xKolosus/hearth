@@ -201,6 +201,12 @@ impl SetupPage {
         self.first && self.is_open(ui)
     }
 
+    /// The first of the page's lines that can answer now.
+    pub fn first_ready(&self) -> Option<Provider> {
+        let tool = self.tools.iter().find(|t| matches!(t.state, ToolState::Known(SignIn::In(_)))).map(|t| t.provider);
+        tool.or_else(|| self.keys.iter().find(|k| matches!(k.state, KeyState::Works(_))).map(|k| k.provider))
+    }
+
     /// Whether a key was saved since it opened; told once.
     pub fn take_added(&mut self) -> bool {
         std::mem::take(&mut self.added)
@@ -874,6 +880,7 @@ mod tests {
         // A late answer from before does not take the button away.
         page.answer(&mut ui, Answer::SignIn(Provider::Anthropic, SignIn::Out("Not signed in".into())));
         assert_eq!(click(&mut ui, &mut page, Press::Check(Provider::Anthropic)), Ask::Check(vec![Provider::Anthropic]));
+        assert_eq!(page.first_ready(), Some(Provider::Google));
         // The browser's sign-in ends by itself: nothing to press.
         page.answer(&mut ui, Answer::SignInOver(Provider::Anthropic, SignIn::Out("Not signed in".into())));
         assert!(!has(&page, Press::SignIn(Provider::Anthropic)), "the question on its way says it");

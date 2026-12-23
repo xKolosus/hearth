@@ -463,13 +463,7 @@ impl RelayUiState {
             ui.mark_dirty(ids.insp_target_icon);
 
             let (target_repo, _) = self.active_repo_for_new_session();
-            ui.set_text(
-                ids.insp_target_label,
-                &format!(
-                    "Starting new session in {target_repo} with {}",
-                    provider_display_short(self.draft_provider)
-                ),
-            );
+            ui.set_text(ids.insp_target_label, &self.new_session_line());
             ui.set_color(ids.insp_target_label, p.muted);
             self.refresh_elsewhere(ui, ids);
             let (title, hint, empty) = if self.composing_new_session {
@@ -478,7 +472,7 @@ impl RelayUiState {
                 ("No session selected", "Start a new session or pick one from the sidebar", "No messages to display.")
             };
             ui.set_text(ids.insp_model, title);
-            ui.set_text(ids.insp_repo_badge, &target_repo);
+            ui.set_text(ids.insp_repo_badge, if self.needs_folder() { "No folder yet" } else { &target_repo });
             ui.set_color(ids.insp_repo_badge, p.body);
             ui.set_fill(ids.insp_repo_badge, Some(p.surface));
             ui.set_visible(ids.insp_status_badge, false);

@@ -12,6 +12,8 @@ type Ask = fn(Provider, &HearthConfig) -> Answer;
 
 /// How often a provider on screen is checked for a list gone old.
 const LOOK_EVERY: Duration = Duration::from_secs(3600);
+/// How soon a provider that has never listed anything is asked again: it may be installed or signed in to meanwhile.
+const RETRY: Duration = Duration::from_secs(60);
 
 struct List {
     models: Vec<ModelOption>,
@@ -37,7 +39,7 @@ impl ModelLists {
 
     /// Reads `provider`'s list, and asks for a new one when it is missing or old. Cheap after the first call.
     pub fn want(&mut self, provider: Provider, config: &HearthConfig) {
-        if self.lists.get(&provider).is_some_and(|l| l.asking.is_some() || l.looked.elapsed() < LOOK_EVERY) {
+        if self.lists.get(&provider).is_some_and(|l| l.asking.is_some() || l.looked.elapsed() < if l.models.is_empty() { RETRY } else { LOOK_EVERY }) {
             return;
         }
         let asking = models_are_old(&self.state_dir, provider, chrono::Utc::now()).then(|| {
@@ -55,6 +57,14 @@ impl ModelLists {
         });
         let models = saved_models(&self.state_dir, provider);
         self.lists.insert(provider, List { models, asking, looked: Instant::now() });
+    }
+
+    /// Asks at once a provider the person has just signed in to, unless it has listed its models already.
+    pub fn signed_in(&mut self, provider: Provider, config: &HearthConfig) {
+        if self.lists.get(&provider).is_some_and(|l| l.models.is_empty()) {
+            self.lists.remove(&provider);
+        }
+        self.want(provider, config);
     }
 
     /// Asks a platform just added for its models, so the person hears at once whether it works. A list left from an
@@ -161,6 +171,20 @@ mod tests {
         next.want(Provider::Google, &config);
         assert_eq!(next.models(Provider::Google), first.models(Provider::Google));
         std::fs::remove_dir_all(&first.state_dir).unwrap();
+    }
+
+    #[test]
+    fn a_provider_that_had_nothing_to_say_is_asked_again_once_signed_in() {
+        let config = HearthConfig::default();
+        let mut l = lists("signed-in", |_, _| Err("not installed".into()));
+        l.want(Provider::Anthropic, &config);
+        assert!(wait(&mut l).is_empty());
+        l.ask = |_, _| Ok(vec![ModelOption::new("m-1", "M 1")]);
+        l.want(Provider::Anthropic, &config);
+        assert!(l.lists[&Provider::Anthropic].asking.is_none(), "not on every frame");
+        l.signed_in(Provider::Anthropic, &config);
+        assert_eq!(wait(&mut l), [Provider::Anthropic]);
+        std::fs::remove_dir_all(&l.state_dir).unwrap();
     }
 
     #[test]

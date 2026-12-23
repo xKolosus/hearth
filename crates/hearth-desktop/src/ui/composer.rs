@@ -19,16 +19,10 @@ impl RelayUiState {
         let arrow = if self.provider_picker_open { "▴" } else { "▾" };
         ui.set_text(ids.btn_new_api_provider, &format!("+ Other {arrow}"));
         ui.set_color(ids.btn_new_api_provider, p.body);
+        ui.set_visible(ids.btn_folder, self.selected_session().is_none());
         if self.selected_session().is_none() {
             self.insp_provider_state.set(Some(self.draft_provider));
-            let (target_repo, _) = self.active_repo_for_new_session();
-            ui.set_text(
-                ids.insp_target_label,
-                &format!(
-                    "Starting new session in {target_repo} with {}",
-                    provider_display_short(self.draft_provider)
-                ),
-            );
+            ui.set_text(ids.insp_target_label, &self.new_session_line());
             ui.mark_dirty(ids.insp_brand_icon);
             ui.mark_dirty(ids.insp_target_icon);
         }

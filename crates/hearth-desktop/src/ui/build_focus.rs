@@ -37,6 +37,7 @@ pub(super) struct FocusPart {
     pub run_picker_slot: Id,
     pub composer: Id,
     pub btn_attach: Id,
+    pub btn_folder: Id,
     pub btn_perm_mode: Id,
     pub btn_queue: Id,
     pub btn_send: Id,
@@ -382,6 +383,12 @@ pub(super) fn build_focus(
         Label::new("Starting new session", f.sans_med, TEXT_UI, p.muted).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
+    let btn_folder = ui.button(
+        insp_target_pill,
+        btn("Folder\u{2026}", f.sans_med, TEXT_SECONDARY, p.body, p.surface_hover),
+        Style::new().h(Len::Px(CONTROL_H_SM)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.surface).border(1.0, p.line),
+    );
+    ui.set_name(btn_folder, "Choose the folder for the new session");
     // Model, effort and plan mode for the target session: run_picker.rs fills this row.
     let run_picker_slot = ui.row(insp_target_pill, Style::new().gap(6.0).cross(Align::Center));
 
@@ -542,6 +549,7 @@ pub(super) fn build_focus(
         run_picker_slot,
         composer,
         btn_attach,
+        btn_folder,
         btn_perm_mode,
         btn_queue,
         btn_send,

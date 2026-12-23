@@ -150,12 +150,17 @@ pub fn model_menu(provider: Provider, models: &[ModelOption], current: Option<&s
             item.detail = Some("Default for new sessions".to_string());
         }
     }
-    Menu::with_current(items, current, |c| match c {
+    let mut menu = Menu::with_current(items, current, |c| match c {
         Some(id) if provider == Provider::Anthropic => claude_name(id),
         Some(id) => model_display_name(id),
         None if provider.is_api_key() => "Choose a model".to_string(),
         None => cli_default_label(provider),
-    })
+    });
+    if models.is_empty() && provider.is_subscription() {
+        let at = menu.selected;
+        menu.items[at].detail = Some(format!("Asking {} for its models", cli_name(provider)));
+    }
+    menu
 }
 
 /// Claude Code's own list: the account's default, the newest of each family by its alias, then the older ones. An

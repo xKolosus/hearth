@@ -303,6 +303,8 @@ pub struct Ids {
     pub run_picker_slot: Id,
     pub composer: Id,
     pub btn_attach: Id,
+    /// Chooses a new session's folder; there while no session is selected.
+    pub btn_folder: Id,
     pub btn_perm_mode: Id,
     pub btn_queue: Id,
     pub btn_send: Id,
@@ -514,6 +516,8 @@ pub struct RelayUiState {
     pub sidebar_hidden_manual: bool,
     pub provider_filter: ProviderFilter,
     pub draft_provider: Provider,
+    /// The folder chosen for new sessions; a project chosen in the sidebar takes its place.
+    pub draft_folder: Option<PathBuf>,
     pub provider_picker_open: bool,
     pub sidebar_grouping: SidebarGrouping,
     pub expanded_repos: HashSet<String>,
