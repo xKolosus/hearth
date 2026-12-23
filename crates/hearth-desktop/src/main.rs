@@ -53,7 +53,7 @@ use crate::platform_os::{
 use crate::stop_key::ACTION_STOP_RUN;
 use crate::ui::{
     build_with_config, empty_snapshot, ProviderFilter, SidebarGrouping, ViewMode,
-    ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_NEW_WORKTREE, ACTION_REFRESH, ACTION_TOGGLE_AUX,
+    ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_NEW_SESSION, ACTION_NEW_WORKTREE, ACTION_REFRESH, ACTION_TOGGLE_AUX,
     ACTION_VIEW_ANVIL, ACTION_VIEW_CHARTS, ACTION_VIEW_CHAT, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS,
     ACTION_VIEW_GALLERY, ACTION_VIEW_SETTINGS,
 };
@@ -491,6 +491,7 @@ impl HearthApp {
             UiEvent::Action(ACTION_HANDOFF) => self.run_command(ui, keymap::Command::Handoff),
             UiEvent::Action(ACTION_STOP_RUN) => self.run_command(ui, keymap::Command::StopRun),
             UiEvent::Action(ACTION_SHOW_DIFF) => self.run_command(ui, keymap::Command::ShowDiff),
+            UiEvent::Action(ACTION_NEW_SESSION) => self.run_command(ui, keymap::Command::NewSession),
             UiEvent::Action(ACTION_NEW_WORKTREE) => self.run_command(ui, keymap::Command::NewWorktree),
             UiEvent::Action(ACTION_PALETTE) => self.run_command(ui, keymap::Command::Palette),
             UiEvent::Changed(id) if id == self.ids.search_input => {
@@ -749,7 +750,7 @@ impl HearthApp {
                     self.handle_handoff(ui);
                 } else if id == self.ids.btn_race_both {
                     self.handle_race_both(ui);
-                } else if id == self.ids.btn_header_new {
+                } else if id == self.ids.btn_header_new || id == self.ids.btn_new_session {
                     self.draft_session(ui);
                 } else if id == self.ids.btn_show_diff {
                     self.open_diff_panel(ui);

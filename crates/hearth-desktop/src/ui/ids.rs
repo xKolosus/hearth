@@ -180,6 +180,8 @@ pub struct Ids {
     // Left Forged Aside Rail (264px)
     pub search_input: Id,
     pub btn_search_clear: Id,
+    /// "New session", first in the drawer. The header has its own while the drawer is closed.
+    pub btn_new_session: Id,
     pub btn_active_only: Id,
     pub btn_show_subagents: Id,
     pub btn_show_archived: Id,

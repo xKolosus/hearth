@@ -14,7 +14,7 @@ impl RelayUiState {
     pub fn sync_draft_provider_ui(&self, ui: &mut Ui, ids: &Ids) {
         let is_new = self.selected_session().is_none();
         ui.set_visible(ids.btn_folder, is_new);
-        ui.set_visible(ids.btn_header_new, !is_new);
+        ui.set_visible(ids.btn_header_new, !is_new && self.sidebar_hidden_manual);
         // One message to two assistants begins two sessions; a hand-off goes on from one.
         let both = [Provider::Google, Provider::Anthropic].iter().all(|p| self.set_up.as_ref().is_none_or(|s| s.contains(p)));
         ui.set_visible(ids.btn_race_both, is_new && both);

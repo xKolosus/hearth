@@ -68,8 +68,10 @@ pub fn fetch_models(provider: Provider, config: &HearthConfig) -> Result<Vec<Mod
         Provider::Anthropic => ask_claude(&binary(&config.anthropic.binary_path, "claude"))?,
         Provider::Google => parse_agy_models(&ask_cli(&binary(&config.google.binary_path, "agy"))?),
         Provider::OpenCode => {
-            let bin = crate::opencode::resolve_opencode_binary().ok_or("OpenCode's CLI was not found")?;
-            parse_opencode_models(&output_of(crate::opencode::command_for_script_or_bin(&bin), "models")?)
+            match crate::opencode::resolve_opencode_binary() {
+                Some(bin) => parse_opencode_models(&output_of(crate::opencode::command_for_script_or_bin(&bin), "models")?),
+                None => ask_opencode(config)?,
+            }
         }
         api => ask_api(api, config)?,
     };
@@ -192,9 +194,46 @@ fn claude_models_in(line: &str) -> Option<Vec<ModelOption>> {
 fn ask_api(provider: Provider, config: &HearthConfig) -> Result<Vec<ModelOption>, String> {
     let preset = crate::openai_compat::preset_for(provider).ok_or("no API")?;
     let key = crate::platforms::key_to_send(provider, config.effective_keys_dir().as_deref())?;
+    ask_address(provider, &preset.models_url(), key.as_ref()).map(|v| api_models(&v))
+}
+
+/// OpenCode without its program: what the key alone can use, named as the program names it. The Go plan comes first.
+fn ask_opencode(config: &HearthConfig) -> Result<Vec<ModelOption>, String> {
+    use crate::openai_compat::{OPENCODE_GO, OPENCODE_ZEN};
+    let key = crate::platforms::key_to_send(Provider::OpenCode, config.effective_keys_dir().as_deref())?.ok_or("OpenCode needs a key")?;
+    let ask = |(before, base): (&str, &str)| {
+        let list = ask_address(Provider::OpenCode, &format!("{base}/models"), Some(&key))?;
+        Ok::<_, String>(opencode_models(&list, before))
+    };
+    let mut models = if crate::provider_limits::has_go_plan(&key) { ask(OPENCODE_GO)? } else { Vec::new() };
+    match ask(OPENCODE_ZEN) {
+        Ok(more) => models.extend(more),
+        Err(e) if models.is_empty() => return Err(e),
+        Err(_) => {}
+    }
+    Ok(models)
+}
+
+/// One of OpenCode's lists. The Go plan answers for every model in the one way Hearth asks; of the others only those
+/// that list it do.
+fn opencode_models(list: &Value, before: &str) -> Vec<ModelOption> {
+    let go = before == crate::openai_compat::OPENCODE_GO.0;
+    let answers = |m: &&Value| m.get("type").is_none_or(|t| t == "chat") && (go || m.pointer("/api/chat-completions").is_some());
+    let kept: Vec<Value> = list.get("data").and_then(Value::as_array).into_iter().flatten().filter(answers).cloned().collect();
+    let mut models = api_models(&json!({ "data": kept }));
+    for m in &mut models {
+        m.id = format!("{before}{}", m.id);
+        if go {
+            m.label.push_str(" (Go)");
+        }
+    }
+    models
+}
+
+fn ask_address(provider: Provider, url: &str, key: Option<&crate::key_store::SecretKey>) -> Result<Value, String> {
     let agent = ureq::Agent::config_builder().timeout_global(Some(ASK_CAP)).http_status_as_error(false).build().new_agent();
-    let mut ask = agent.get(&preset.models_url());
-    if let Some(key) = &key {
+    let mut ask = agent.get(url);
+    if let Some(key) = key {
         ask = ask.header("Authorization", &format!("Bearer {}", key.expose()));
     }
     let mut resp = ask
@@ -205,7 +244,7 @@ fn ask_api(provider: Provider, config: &HearthConfig) -> Result<Vec<ModelOption>
     if !status.is_success() {
         return Err(format!("{} did not list its models: HTTP {} {}", provider.label(), status.as_u16(), truncate_clean(&body, 120)));
     }
-    serde_json::from_str(&body).map(|v| api_models(&v)).map_err(|e| e.to_string())
+    serde_json::from_str(&body).map_err(|e| e.to_string())
 }
 
 /// Whether the list prices both what is sent and what is answered at nothing.
@@ -214,7 +253,10 @@ fn costs_nothing(m: &Value) -> bool {
         let p = keys.iter().find_map(|k| m.get("pricing")?.get(k))?;
         p.as_f64().or_else(|| p.as_str()?.trim().parse().ok())
     };
-    price(["input", "prompt"]) == Some(0.0) && price(["output", "completion"]) == Some(0.0)
+    // OpenCode's own way of writing it.
+    let cost = |what: &str| m.pointer(&format!("/cost/text/{what}/price")).and_then(Value::as_f64);
+    let nothing = |a: Option<f64>, b: Option<f64>| a == Some(0.0) && b == Some(0.0);
+    nothing(price(["input", "prompt"]), price(["output", "completion"])) || nothing(cost("input"), cost("output"))
 }
 
 /// The models in an OpenAI-style `/models` answer, without the ones the provider says cannot chat.
@@ -348,6 +390,34 @@ mod tests {
         ] });
         let names: Vec<String> = api_models(&vercel).into_iter().map(|m| m.label).collect();
         assert_eq!(names, ["Chat 9", "Open 2 (free)", "Lite Free"]);
+    }
+
+    #[test]
+    fn an_opencode_model_goes_to_its_own_address_under_its_own_name() {
+        use crate::openai_compat::{preset_for, route};
+        let oc = preset_for(Provider::OpenCode).unwrap();
+        assert_eq!(route(&oc, "opencode-go/kimi-k3"), ("https://opencode.ai/inference/go/v1/chat/completions".to_string(), "kimi-k3"));
+        assert_eq!(route(&oc, "opencode/big-pickle"), ("https://opencode.ai/zen/v1/chat/completions".to_string(), "big-pickle"));
+        let router = preset_for(Provider::OpenRouter).unwrap();
+        assert_eq!(route(&router, "opencode/x"), (router.base_url.to_string(), "opencode/x"), "only OpenCode's own names are cut");
+    }
+
+    #[test]
+    fn opencodes_lists_need_no_program() {
+        let model = |id: &str, name: &str, api: &str, kind: &str, price: f64| {
+            json!({ "id": id, "name": name, "type": kind, "api": { api: {} },
+                "cost": { "text": { "input": { "price": price }, "output": { "price": price } } } })
+        };
+        let list = json!({ "data": [
+            model("big-pickle", "Big Pickle", "chat-completions", "chat", 0.0),
+            model("flash", "Flash 2", "chat-completions", "chat", 0.1),
+            model("other-way", "Other Way", "messages", "chat", 1.0),
+            model("words-to-numbers", "Embed", "embeddings", "embedding", 0.1),
+        ] });
+        let said = |before| opencode_models(&list, before).into_iter().map(|m| (m.id, m.label)).collect::<Vec<_>>();
+        let want = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        assert_eq!(said("opencode/"), want(&[("opencode/big-pickle", "Big Pickle (free)"), ("opencode/flash", "Flash 2")]));
+        assert_eq!(said("opencode-go/")[1..], want(&[("opencode-go/flash", "Flash 2 (Go)"), ("opencode-go/other-way", "Other Way (Go)")]));
     }
 
     #[test]

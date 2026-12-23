@@ -33,6 +33,7 @@ pub(super) struct ShellPart {
     pub btn_toggle_aux: Id,
     pub search_input: Id,
     pub btn_search_clear: Id,
+    pub btn_new_session: Id,
     pub btn_active_only: Id,
     pub btn_show_subagents: Id,
     pub btn_show_archived: Id,
@@ -245,6 +246,36 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
             .pad(11.0, 10.0, 11.0, 9.0)
             .gap(7.0),
     );
+    let btn_new_session = ui.row(
+        side_top,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(CONTROL_H + 2.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .gap(8.0)
+            .cross(Align::Center)
+            .radius(RADII.control)
+            .fill(p.surface_alt)
+            .border(1.0, p.line)
+            .clickable(),
+    );
+    ui.set_name(btn_new_session, "New session");
+    ui.custom(
+        btn_new_session,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            let (x, y) = ((r.x + r.w / 2.0).round(), (r.y + r.h / 2.0).round());
+            c.fill_rect(Rect { x: x - 5.0, y: y - 0.75, w: 10.0, h: 1.5 }, p.accent);
+            c.fill_rect(Rect { x: x - 0.75, y: y - 5.0, w: 1.5, h: 10.0 }, p.accent);
+        }),
+        Style::new().size(12.0, 12.0),
+    );
+    ui.text(
+        btn_new_session,
+        Label::new("New session", f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let key = hearth_core::keymap::key_for(hearth_core::keymap::Command::NewSession, hearth_core::keymap::Scope::Desktop);
+    ui.text(btn_new_session, Label::new(&key.map(crate::stop_key::key_hint).unwrap_or_default(), f.sans, TEXT_SECONDARY, p.muted), Style::new());
     let search_row = ui.row(
         side_top,
         Style::new().w(Len::Fill(1.0)).gap(5.0).cross(Align::Center),
@@ -601,6 +632,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         btn_toggle_aux,
         search_input,
         btn_search_clear,
+        btn_new_session,
         btn_active_only,
         btn_show_subagents,
         btn_show_archived,

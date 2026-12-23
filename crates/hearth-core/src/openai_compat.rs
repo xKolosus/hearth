@@ -42,6 +42,23 @@ impl ApiProviderPreset {
     }
 }
 
+/// OpenCode's addresses, each with what its own program puts before the names of the models there: the Go plan, then
+/// pay as you go.
+pub(crate) const OPENCODE_GO: (&str, &str) = ("opencode-go/", "https://opencode.ai/inference/go/v1");
+pub(crate) const OPENCODE_ZEN: (&str, &str) = ("opencode/", "https://opencode.ai/zen/v1");
+
+/// Where a message for `model` goes, and what the model is called there.
+pub(crate) fn route<'a>(preset: &ApiProviderPreset, model: &'a str) -> (String, &'a str) {
+    if preset.provider == Provider::OpenCode {
+        for (before, base) in [OPENCODE_GO, OPENCODE_ZEN] {
+            if let Some(name) = model.strip_prefix(before) {
+                return (format!("{base}/chat/completions"), name);
+            }
+        }
+    }
+    (preset.base_url.to_string(), model)
+}
+
 pub fn preset_for(provider: Provider) -> Option<ApiProviderPreset> {
     match provider {
         Provider::OpenRouter => Some(ApiProviderPreset {
@@ -516,8 +533,9 @@ pub fn execute_openai_compat_run(
     };
     messages.push(json!({ "role": "user", "content": prompt }));
 
+    let (url, called) = route(&preset, &model);
     let mut body = json!({
-        "model": model,
+        "model": called,
         "messages": messages,
         "stream": true,
     });
@@ -532,13 +550,17 @@ pub fn execute_openai_compat_run(
         .new_agent();
 
     let mut request = agent
-        .post(preset.base_url)
+        .post(&url)
         .header("Content-Type", "application/json");
     if let Some(key) = &key {
         request = request.header("Authorization", &format!("Bearer {}", key.expose()));
     }
     for (k, v) in preset.extra_headers {
         request = request.header(*k, *v);
+    }
+    if req.provider == Provider::OpenCode {
+        // Its Go plan answers only an app that says its name and keeps one id for a conversation.
+        request = request.header("User-Agent", concat!("hearth/", env!("CARGO_PKG_VERSION"))).header("x-opencode-session", &session_id);
     }
 
     let mut resp = request

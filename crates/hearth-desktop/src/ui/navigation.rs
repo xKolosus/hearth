@@ -336,6 +336,8 @@ impl RelayUiState {
         let show_sidebar = in_session_view && !self.sidebar_hidden_manual;
         ui.set_visible(ids.side, show_sidebar);
         ui.set_visible(ids.side_edge, show_sidebar);
+        // With the drawer closed, its "New session" is out of reach.
+        ui.set_visible(ids.btn_header_new, self.sidebar_hidden_manual && self.selected_session().is_some());
         ui.set_visible(ids.btn_toggle_sidebar, in_session_view);
         ui.set_fill(ids.btn_toggle_sidebar, show_sidebar.then_some(p.surface_alt));
         if ui.nodes[ids.btn_toggle_sidebar].children.len() == 2 {

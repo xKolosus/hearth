@@ -166,11 +166,11 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     crate::stop_key::bind(ui);
     crate::diff_key::bind(ui);
     crate::palette_key::bind(ui);
-    if let Some(key) = hearth_core::keymap::key_for(
-        hearth_core::keymap::Command::NewWorktree,
-        hearth_core::keymap::Scope::Desktop,
-    ) {
-        ui.add_shortcut(key, ShortcutTarget::Action(ACTION_NEW_WORKTREE));
+    use hearth_core::keymap::{key_for, Command, Scope};
+    for (command, action) in [(Command::NewSession, ACTION_NEW_SESSION), (Command::NewWorktree, ACTION_NEW_WORKTREE)] {
+        if let Some(key) = key_for(command, Scope::Desktop) {
+            ui.add_shortcut(key, ShortcutTarget::Action(action));
+        }
     }
 
     LightboxPart {

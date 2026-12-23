@@ -323,6 +323,7 @@ impl HearthApp {
             C::TargetAgy => self.handle_new_session(ui, Provider::Google),
             C::StopRun => self.handle_stop_run(ui),
             C::ShowDiff => self.open_diff_panel(ui),
+            C::NewSession => self.draft_session(ui),
             C::NewWorktree => self.handle_new_worktree(ui),
             C::Help | C::Quit | C::NextRepo | C::PrevRepo => {}
         }
@@ -1454,6 +1455,22 @@ mod tests {
         assert!(ui.nodes[app.ids.workspace_body].visible, "later it is a dialog over the window");
         app.leave_setup(&mut ui);
         assert!(!app.setup.is_open(&ui));
+    }
+
+    #[test]
+    fn a_new_session_starts_from_any_view() {
+        let tmp = TempStateDir::new("new-session");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        assert!(app.state.selected_session().is_some() && ui.nodes[app.ids.btn_new_session].visible);
+        assert!(!ui.nodes[app.ids.btn_header_new].visible, "the drawer has it");
+        app.state.toggle_sidebar_drawer(&mut ui, &app.ids);
+        assert!(ui.nodes[app.ids.btn_header_new].visible, "the drawer is closed");
+        app.state.toggle_sidebar_drawer(&mut ui, &app.ids);
+        app.state.switch_view(&mut ui, &mut app.ids, ViewMode::Fleet);
+        app.run_command(&mut ui, keymap::Command::NewSession);
+        assert_eq!(app.state.view, ViewMode::Focus);
+        assert!(app.state.composing_new_session && app.state.selected_session().is_none());
+        assert_eq!(ui.focused, Some(app.ids.composer), "ready to write");
     }
 
     #[test]

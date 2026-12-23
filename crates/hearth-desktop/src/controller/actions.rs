@@ -718,6 +718,9 @@ impl HearthApp {
 
     /// An empty page for a new session, in the project of the one that is open.
     pub(crate) fn draft_session(&mut self, ui: &mut Ui) {
+        if self.state.view != ViewMode::Focus {
+            self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
+        }
         if self.state.selected_repo.is_none() {
             if let Some((_, Some(dir))) = self.state.selected_session().map(|_| self.state.active_repo_for_new_session()) {
                 self.state.draft_folder = Some(dir);

@@ -173,6 +173,7 @@ pub const ACTION_VIEW_SETTINGS: u32 = 10;
 pub const ACTION_NEW_WORKTREE: u32 = 14;
 pub const ACTION_VIEW_CHAT: u32 = 15;
 pub const ACTION_VIEW_ANVIL: u32 = 16;
+pub const ACTION_NEW_SESSION: u32 = 17;
 
 const MAX_SESSION_CARDS_PER_COL: usize = 60;
 /// Sessions the sidebar's one list (by time, or a search) shows before a line that opens the rest.
@@ -330,6 +331,7 @@ fn build_with_config_inner(
         btn_toggle_aux: shell.btn_toggle_aux,
         search_input: shell.search_input,
         btn_search_clear: shell.btn_search_clear,
+        btn_new_session: shell.btn_new_session,
         btn_active_only: shell.btn_active_only,
         btn_show_subagents: shell.btn_show_subagents,
         btn_show_archived: shell.btn_show_archived,

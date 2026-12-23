@@ -175,6 +175,11 @@ pub fn test_key(provider: Provider, key: &SecretKey) -> Result<String, String> {
     Ok(said)
 }
 
+/// Whether this OpenCode key has a Go plan; unknown counts as no.
+pub(crate) fn has_go_plan(key: &SecretKey) -> bool {
+    matches!(ask(OPENCODE_GO_URL, key), Ok(Some(_)))
+}
+
 fn opencode_key(plan: &Result<Option<Value>, Option<u16>>) -> String {
     match plan {
         Ok(Some(_)) => "OpenCode Go plan found",

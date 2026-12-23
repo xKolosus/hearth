@@ -26,6 +26,7 @@ pub fn available(command: Command) -> bool {
         | Command::TargetAgy
         | Command::StopRun
         | Command::ShowDiff
+        | Command::NewSession
         | Command::NewWorktree => true,
         // Not on the desktop yet: a help overlay, quitting from a key (the TUI's), and cycling repos.
         Command::Help | Command::Quit | Command::NextRepo | Command::PrevRepo => false,
@@ -176,13 +177,14 @@ mod tests {
         assert_eq!(desktop_key(Command::StopRun), Some("ctrl+shift+x"));
         assert_eq!(desktop_key(Command::Handoff), Some("h"));
         assert_eq!(desktop_key(Command::NewWorktree), Some("ctrl+shift+n"));
+        assert_eq!(desktop_key(Command::NewSession), Some("ctrl+n"));
         // Every Ctrl or Alt key the palette shows is one the desktop binds as a shortcut.
         for bnd in KEYMAP {
             if let Some(key) = desktop_key(bnd.command) {
                 if !is_typed(key) {
                     let bound = matches!(
                         bnd.command,
-                        Command::Palette | Command::StopRun | Command::ShowDiff | Command::NewWorktree
+                        Command::Palette | Command::StopRun | Command::ShowDiff | Command::NewWorktree | Command::NewSession
                     );
                     assert!(bound, "{key} is not bound");
                 }
