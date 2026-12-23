@@ -793,7 +793,8 @@ fn settings_view_builds_and_renders_offscreen() {
     assert_eq!((pm.width(), pm.height()), (1420, 860));
     assert!(pm.data().iter().any(|&b| b != 0));
     if let Some(folder) = std::env::var_os("HEARTH_PICKER_SHOTS") {
-        pm.save_png(std::path::Path::new(&folder).join("settings.png")).unwrap();
+        let to = std::path::Path::new(&folder).join("settings.png");
+        crate::platform_os::write_png(&to, pm.width(), pm.height(), pm.data()).unwrap();
     }
 }
 
