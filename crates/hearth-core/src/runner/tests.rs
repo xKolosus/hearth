@@ -470,3 +470,36 @@ fn live_claude_asks_and_takes_the_answers() {
     assert_eq!(std::fs::read_to_string(cwd.join("word.txt")).unwrap().trim(), "gamma");
     println!("session {} · {:?} · {:.1}s", done.run.session_id, seen, done.run.duration_secs);
 }
+
+/// As above, by hand: `cargo test -p hearth-core --lib live_claude -- --ignored`. A conversation that began in a terminal,
+/// and says so, shows a picture once it goes on in Hearth.
+#[test]
+#[ignore = "starts Claude Code"]
+fn live_claude_shows_a_picture_in_a_conversation_from_a_terminal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut paths = HearthPaths::discover();
+    paths.hearth_state_dir = tmp.path().join("state");
+    let cwd = tmp.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let ask = |session: Option<String>, prompt: &str, control: &RunControl| {
+        let req = RunRequest {
+            session_id: session,
+            cwd: Some(cwd.clone()),
+            model: Some("sonnet".into()),
+            effort: None,
+            prompt: prompt.into(),
+            ..request(Provider::Anthropic, RunMode::Default, true)
+        };
+        execute_run_with_control(req, &Ledger::new(paths.clone()), None, control).unwrap()
+    };
+    let first = ask(None, "Draw a tiny strawberry in ascii. Is this chat in a terminal? One sentence.", &RunControl::new());
+    let id = first.run.session_id.clone();
+    assert!(shown_in::must_tell(&paths, Some(&id)));
+    let shown = ask(Some(id.clone()), "Make a small picture of a strawberry and show it to me here", &RunControl::answering());
+    println!("FIRST {}\nTHEN {}\n{:?}", first.reply, shown.reply, shown.run.tokens);
+    assert!(shown.reply.contains("](file:///"), "{}", shown.reply);
+    assert!(!shown_in::must_tell(&paths, Some(&id)), "told once");
+    let page = ask(Some(id), "Now a tiny page with a button that counts clicks, to use here", &RunControl::answering());
+    println!("PAGE {}", page.reply);
+    assert!(page.reply.contains(".html)"), "{}", page.reply);
+}

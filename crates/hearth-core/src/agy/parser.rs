@@ -287,7 +287,7 @@ pub(super) fn parse_agy_transcript_with_meta(
             "USER_INPUT" => {
                 st.saw_user_input = true;
                 st.pending_questions.clear();
-                st.work.idle(ts);
+                st.work.asked(ts);
                 let req = extract_user_request(content);
                 if !req.is_empty() {
                     if st.first_user_text.is_none() {

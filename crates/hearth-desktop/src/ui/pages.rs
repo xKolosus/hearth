@@ -28,6 +28,7 @@ pub struct PagesIds {
     pub btn_all: Id,
     pub btn_large: Id,
     pub btn_browser: Id,
+    pub btn_close: Id,
     pub(crate) rows: Vec<(Id, PathBuf)>,
 }
 
@@ -76,6 +77,7 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f:
     let btn_all = button(bar, "All pages", "Close this page and list all pages");
     let btn_large = button(bar, "Larger", "Show this page large, in the centre");
     let btn_browser = button(bar, "In browser", "Open this page in your browser");
+    let btn_close = button(bar, "×", "Close this page");
     let name = ui.text(
         bar,
         Label::new("", f.sans_med, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::Middle),
@@ -102,7 +104,7 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f:
     ui.set_visible(view, false);
     ui.set_visible(open, false);
     ui.set_visible(note, false);
-    PagesIds { tab_session: tabs.0, tab_pages: tabs.1, view, list, open, name, note, slot, link_row, link_text, btn_link, site, btn_all, btn_large, btn_browser, rows: Vec::new() }
+    PagesIds { tab_session: tabs.0, tab_pages: tabs.1, view, list, open, name, note, slot, link_row, link_text, btn_link, site, btn_all, btn_large, btn_browser, btn_close, rows: Vec::new() }
 }
 
 /// Hangs `id` under another parent, as its child number `at`.
@@ -205,6 +207,7 @@ impl RelayUiState {
         }
         ui.set_visible(t.open, beside);
         ui.set_text(t.name, &self.artifact_preview.title);
+        ui.set_visible(t.btn_all, count > 1);
         let (a, parent, at) = (&ids.artifact_preview, if beside { t.slot } else { ids.artifact_preview.card }, if beside { 0 } else { BODY_AT });
         for (i, id) in [t.link_row, a.body_scroll, a.page_box].into_iter().enumerate() {
             hang(ui, id, parent, at + i);
@@ -236,6 +239,11 @@ impl RelayUiState {
             self.pages.session = self.selected_session_id.clone();
             if self.artifact_preview.in_tab() {
                 self.close_page(ui, ids);
+            }
+            // Nobody asked to see that this one has none.
+            if self.pages.on && !files.iter().any(|r| r.openable && is_page(&r.path)) {
+                self.pages.on = false;
+                self.sync_pages(ui, ids);
             }
         }
         let pages: Vec<&AuxFileRow> = files.iter().filter(|r| r.openable && is_page(&r.path)).collect();
@@ -289,6 +297,9 @@ impl RelayUiState {
             self.show_pages_tab(ui, ids, id == t.tab_pages);
         } else if id == t.btn_all {
             self.close_page(ui, ids);
+        } else if id == t.btn_close {
+            self.close_page(ui, ids);
+            self.show_pages_tab(ui, ids, false);
         } else if id == t.btn_large {
             self.place_page(ui, ids, false);
         } else if let Some((_, path)) = t.rows.iter().find(|(row, _)| *row == id).cloned() {
@@ -326,6 +337,35 @@ mod tests {
         state.render_pages(&mut ui, &mut ids, &[row(&page, now), row(&notes, now)]);
         ui.layout();
         (dir, page, ui, ids, state)
+    }
+
+    #[test]
+    fn a_conversation_without_pages_opens_on_its_session_tab() {
+        let (dir, page, mut ui, mut ids, mut state) = start("none");
+        state.show_pages_tab(&mut ui, &ids, true);
+        state.selected_session_id = Some("another".into());
+        state.render_pages(&mut ui, &mut ids, &[]);
+        assert!(ui.nodes[ids.aux_list].visible && !ui.nodes[ids.pages.view].visible);
+        // One that has some keeps the tab the person reads.
+        state.show_pages_tab(&mut ui, &ids, true);
+        state.selected_session_id = Some("third".into());
+        state.render_pages(&mut ui, &mut ids, &[row(&page, Utc::now())]);
+        assert!(ui.nodes[ids.pages.view].visible);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_without_git_has_no_changes_and_no_worktree() {
+        let (dir, _, mut ui, mut ids, mut state) = start("git");
+        let id = state.selected_session_id.clone().unwrap();
+        state.snapshot.all_sessions.iter_mut().find(|s| s.id == id).unwrap().cwd = Some(dir.join("src"));
+        let shown = |ui: &Ui, ids: &Ids| (ui.nodes[ids.btn_show_diff].visible, ui.nodes[ids.btn_new_worktree].visible);
+        state.refresh_inspector(&mut ui, &mut ids);
+        assert_eq!(shown(&ui, &ids), (false, false));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        state.refresh_inspector(&mut ui, &mut ids);
+        assert_eq!(shown(&ui, &ids), (true, true));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -373,6 +413,48 @@ mod tests {
         assert_eq!(state.artifact_preview.path.as_deref(), Some(page.as_path()));
         assert!(state.handle_pages_click(&mut ui, &ids, ids.pages.btn_all));
         assert!(!state.artifact_preview.open && ui.nodes[ids.pages.list].visible && ui.nodes[body].parent == Some(card));
+
+        state.open_artifact_preview(&mut ui, &ids, &page);
+        assert!(!ui.nodes[ids.pages.btn_all].visible, "there is one page: nothing else to list");
+        assert!(state.handle_pages_click(&mut ui, &ids, ids.pages.btn_close));
+        assert!(!state.artifact_preview.open && ui.nodes[ids.aux_list].visible, "closed, and the Session tab is back");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn code_beside_the_conversation_stays_in_its_box_at_any_width() {
+        let (dir, page, mut ui, ids, mut state) = start("wrap");
+        let long = format!("<style>{}</style>\n", ".a { color: red; margin: 0 auto; } ".repeat(12)).repeat(40);
+        std::fs::write(&page, long).unwrap();
+        state.open_artifact_preview(&mut ui, &ids, &page);
+        state.artifact_preview.show_source = true;
+        state.refresh_preview(&mut ui, &ids);
+        let list = ids.artifact_preview.body_scroll;
+        let fits = |ui: &mut Ui| {
+            ui.layout();
+            let paragraphs: Vec<Id> = ui.nodes[list].children.iter().filter_map(|c| ui.nodes[*c].children.first().copied()).collect();
+            let mut seen = 0;
+            for id in paragraphs {
+                let hyperpane::widgets::Kind::Paragraph(text) = &ui.nodes[id].kind else { continue };
+                let has = ui.nodes[id].rect;
+                let needs = crate::theme::para_height(text, crate::theme::unzoom(has.w));
+                assert!(needs <= crate::theme::unzoom(has.h) + 1.0, "needs {needs}, has {has:?}");
+                seen += 1;
+            }
+            assert!(seen > 1, "the notice and the code");
+        };
+        fits(&mut ui);
+        ui.nodes[ids.aux_pane].style.w = Len::Px(PAGES.default - 90.0);
+        ui.mark_dirty(ids.aux_pane);
+        ui.layout();
+        state.rewrap_preview(&mut ui, &ids);
+        fits(&mut ui);
+        picture(&mut ui, "pages-code");
+        state.artifact_preview.show_source = false;
+        state.artifact_preview.web_failed = Some("x".into());
+        state.artifact_preview.engine = Engine::Missing;
+        state.refresh_preview(&mut ui, &ids);
+        picture(&mut ui, "pages-engine");
         std::fs::remove_dir_all(&dir).ok();
     }
 

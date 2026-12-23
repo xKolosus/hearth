@@ -160,11 +160,16 @@ fn the_outbox_shows_who_got_what_and_when_it_was_read() {
         one.ends_with("Anvil landed:\nrun hearth anvil\n>>> end of Hearth message #3\n\n"),
         "the whole body: {one}"
     );
-    let text = format_outbox(&[msg(2, None), msg(1, Some(4))]);
+    let away = std::collections::HashSet::from([4]);
+    let text = format_outbox(&[msg(4, None), msg(1, Some(4))], &away);
+    assert!(text.contains("put away") && !text.contains("unread"), "{text}");
+    assert!(text.ends_with("put away: the session stayed closed. It is shown if the session opens again.\n"), "{text}");
+    let text = format_outbox(&[msg(2, None), msg(1, Some(4))], &away);
+    assert!(!text.contains("put away"), "{text}");
     assert!(text.starts_with("ID     TO"));
     assert!(text.contains("unread"));
     assert!(text.contains("Anvil landed: run hearth anvil"), "newlines folded: {text}");
-    assert!(format_outbox(&[]).starts_with("Nothing sent yet"));
+    assert!(format_outbox(&[], &away).starts_with("Nothing sent yet"));
 }
 
 #[test]
@@ -227,9 +232,9 @@ fn a_no_wait_run_never_waits_in_the_queue_but_a_plain_run_does() {
 }
 
 /// A serve that answers from a script and records what it was asked.
-struct Scripted<F: FnMut(&Request) -> Result<Response, String>> {
+pub(super) struct Scripted<F: FnMut(&Request) -> Result<Response, String>> {
     answer: F,
-    asked: Vec<Request>,
+    pub(super) asked: Vec<Request>,
 }
 
 impl<F: FnMut(&Request) -> Result<Response, String>> Serve for Scripted<F> {
@@ -239,7 +244,7 @@ impl<F: FnMut(&Request) -> Result<Response, String>> Serve for Scripted<F> {
     }
 }
 
-fn scripted<F: FnMut(&Request) -> Result<Response, String>>(answer: F) -> Scripted<F> {
+pub(super) fn scripted<F: FnMut(&Request) -> Result<Response, String>>(answer: F) -> Scripted<F> {
     Scripted { answer, asked: Vec::new() }
 }
 
@@ -250,7 +255,7 @@ const QUICK: Pace = Pace {
     heartbeat: Duration::from_millis(5),
 };
 
-fn view(id: u64, state: SlotState, position: Option<usize>) -> SlotView {
+pub(super) fn view(id: u64, state: SlotState, position: Option<usize>) -> SlotView {
     SlotView { slot: slot(id, state, "hearth", Weight::new(4, 4096, DiskLoad::Heavy)), position, deferred: None, waits_for: None }
 }
 
@@ -275,6 +280,7 @@ fn wait_minutes_cancels_the_slot_and_exits_75() {
     assert!(matches!(turn, Ok(Turn::Out(75))), "{turn:?}");
     assert!(released(&srv.asked, 20), "{:?}", srv.asked);
     let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.matches("hearth wait 10m --slot 20").count(), 1, "named once: {text}");
     assert!(text.contains("Slot 20 queued #2") && text.contains("Waited 5 min without a turn: cancelled slot 20."), "{text}");
 }
 
@@ -519,4 +525,72 @@ fn a_job_names_the_claude_session_that_asked_unless_it_is_another_providers() {
     assert_eq!(session_asking(Some(Provider::Anthropic), id()), id());
     assert_eq!(session_asking(Some(Provider::Google), id()), None);
     assert_eq!(session_asking(None, Some(" ".into())), None);
+}
+
+// The focus: what the person types, and what an older serve or an agent gets.
+
+fn hearth_first() -> hearth_core::anvil::Focus {
+    hearth_core::anvil::Focus {
+        project: "hearth".into(),
+        folder: Some("/code/hearth".into()),
+        until: Utc.with_ymd_and_hms(2026, 12, 23, 20, 45, 0).unwrap(),
+        only: false,
+        why: Some("the release".into()),
+        set_by: Some("ana".into()),
+    }
+}
+
+#[test]
+fn setting_a_focus_says_what_everyone_will_see() {
+    let mut serve = scripted(|req| match req {
+        Request::SetFocus { focus } => Ok(Response::Focus { focus: Some(focus.clone()) }),
+        Request::EndFocus => Ok(Response::Focus { focus: None }),
+        other => panic!("{other:?}"),
+    });
+    let mut out = Vec::new();
+    super::focus::set(&mut serve, hearth_first(), &mut out).unwrap();
+    let ends_at = hearth_first().until.with_timezone(&Local).format("%H:%M").to_string();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with(&format!("FOCUS · Hearth goes first until {ends_at} · set by ana · the release\n")), "{text}");
+    assert!(!text.contains("No repository"), "{text}");
+    let mut out = Vec::new();
+    let unknown = hearth_core::anvil::Focus { folder: None, ..hearth_first() };
+    super::focus::set(&mut serve, unknown, &mut out).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("No repository named hearth was found"));
+    let mut out = Vec::new();
+    super::focus::end(&mut serve, &mut out).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("No project goes first any more"));
+    assert_eq!(serve.asked.len(), 3);
+}
+
+#[test]
+fn an_older_serve_is_named_as_the_reason_a_focus_cannot_be_set() {
+    let mut serve = scripted(|_| Ok(Response::error("bad request: unknown variant `set_focus`")));
+    let err = super::focus::set(&mut serve, hearth_first(), &mut Vec::new()).unwrap_err();
+    assert!(err.contains("hearth serve --stop"), "{err}");
+    let mut serve = scripted(|_| Ok(Response::error("no project goes first right now")));
+    assert_eq!(super::focus::end(&mut serve, &mut Vec::new()).unwrap_err(), "no project goes first right now");
+}
+
+#[test]
+fn a_focus_set_from_inside_an_agents_session_says_so() {
+    let set_by = super::focus::setter;
+    assert_eq!(set_by("ana", None, false), "ana");
+    assert_eq!(set_by("ana", Some("1a2b3c4d-5e6f".into()), true), "ana, through Claude session 1a2b3c4d");
+    assert_eq!(set_by("ana", Some(" ".into()), true), "ana, through a Claude session");
+}
+
+#[test]
+fn a_project_is_found_by_its_name_in_any_case_or_by_a_folder_of_it() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let shop = tmp.path().join("shop");
+    std::fs::create_dir_all(shop.join(".git")).unwrap();
+    std::fs::create_dir_all(shop.join("src")).unwrap();
+    let main = hearth_core::repo::main_folder(&shop);
+    assert!(main.is_some());
+    let known = [("Shop".to_string(), shop.clone())];
+    let find = |asked: &str| super::focus::find_project(asked, &known).unwrap();
+    assert_eq!(find(" shop "), ("Shop".to_string(), main.clone()));
+    assert_eq!(find(shop.join("src").to_str().unwrap()), ("shop".to_string(), main));
+    assert_eq!(find("till"), ("till".to_string(), None), "kept as it is: some jobs may say so");
 }

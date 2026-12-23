@@ -24,7 +24,7 @@ use crate::run_choices::{PickerTarget, RunChoices};
 use crate::run_menus::session_model_id;
 use crate::run_picker::RunPicker;
 use crate::serve_follow::ServeEvent;
-use crate::ui::{ContextMenuState, Ids, RelayUiState, ViewMode};
+use crate::ui::{SessionShow, ContextMenuState, Ids, RelayUiState, ViewMode};
 use hearth_core::keymap;
 use hearth_core::provider_limits::Refreshed;
 use hearth_core::{
@@ -59,6 +59,8 @@ pub(crate) struct HearthApp {
     pub(crate) state: RelayUiState,
 
     pub(crate) timers_started: bool,
+    /// Where the window goes before it is first shown.
+    pub(crate) opens_at: Option<crate::window_place::Place>,
     pub(crate) thumb_timer_active: bool,
     pub(crate) fast_tick_counter: u32,
     pub(crate) tick_counter: u32,
@@ -67,6 +69,8 @@ pub(crate) struct HearthApp {
     pub(crate) serve_rx: Receiver<ServeEvent>,
     pub(crate) handoff_armed_at: Option<Instant>,
     pub(crate) startup_quota_pending: bool,
+    /// When a quota that could not be read is asked for once more; `Err(())` after that.
+    pub(crate) quota_again: Result<Option<std::time::Instant>, ()>,
 
     pub(crate) snapshot_tx: Sender<WorkspaceSnapshot>,
     pub(crate) snapshot_rx: Receiver<WorkspaceSnapshot>,
@@ -90,6 +94,8 @@ pub(crate) struct HearthApp {
     pub(crate) lore_in_flight: bool,
 
     pub(crate) picker_rx: Option<Receiver<Vec<std::path::PathBuf>>>,
+    /// The folder dialog that is open, and whether the message waits for it to be sent.
+    pub(crate) folder_rx: Option<(Receiver<Option<std::path::PathBuf>>, bool)>,
     /// Pasted pictures still being saved.
     pub(crate) paste_rx: Vec<Receiver<Result<std::path::PathBuf, String>>>,
 
@@ -107,6 +113,8 @@ pub(crate) struct HearthApp {
     /// Signing in and adding keys, and what its background questions answer.
     pub(crate) setup: SetupPage,
     pub(crate) setup_tx: Sender<Answer>,
+    /// Shared with the look that is on its way.
+    pub(crate) setup_look: std::sync::Arc<()>,
     pub(crate) setup_rx: Receiver<Answer>,
     /// The keymap's plain keys, typed while no field has the keyboard.
     pub(crate) typed_keys: TypedKeys,
@@ -187,6 +195,8 @@ impl HearthApp {
         let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
         let diff_panel = DiffPanel::new(state.palette, config.ui_diff_files_w);
         let panels = panels::Panels::new(config.ui_sidebar_w, config.ui_inspector_w, config.ui_pages_w);
+        let mut state = state;
+        state.stopped = crate::stopped::StoppedAnswers::load(&paths.hearth_state_dir);
         let palette = CommandPalette::new(state.palette);
         let projects = ProjectPicker::new(state.palette);
         let setup = SetupPage::new(state.palette);
@@ -205,6 +215,7 @@ impl HearthApp {
             ids,
             state,
             timers_started: false,
+            opens_at: None,
             thumb_timer_active: false,
             fast_tick_counter: 0,
             tick_counter: 0,
@@ -213,6 +224,7 @@ impl HearthApp {
             serve_rx,
             handoff_armed_at: None,
             startup_quota_pending,
+            quota_again: Ok(None),
             snapshot_tx,
             snapshot_rx,
             snapshot_in_flight: false,
@@ -229,6 +241,7 @@ impl HearthApp {
             lore_rx,
             lore_in_flight: false,
             picker_rx: None,
+            folder_rx: None,
             paste_rx: Vec::new(),
             run_picker,
             picker_model: String::new(),
@@ -239,6 +252,7 @@ impl HearthApp {
             projects,
             setup,
             setup_tx,
+            setup_look: std::sync::Arc::new(()),
             setup_rx,
             typed_keys: TypedKeys::default(),
             pr_watch: PrWatch::default(),
@@ -286,8 +300,8 @@ impl HearthApp {
                 self.state.jump_to_most_urgent(ui, &mut self.ids);
             }
             C::ActiveOnly => {
-                let next = !self.state.active_only;
-                self.state.set_active_only(ui, &mut self.ids, next);
+                let next = if self.state.show == SessionShow::Working { SessionShow::Recent } else { SessionShow::Working };
+                self.state.set_show(ui, &mut self.ids, next);
             }
             C::Focus => self.state.switch_view(ui, &mut self.ids, ViewMode::Focus),
             C::ToggleDossier => {
@@ -314,6 +328,7 @@ impl HearthApp {
             C::TargetAgy => self.handle_new_session(ui, Provider::Google),
             C::StopRun => self.handle_stop_run(ui),
             C::ShowDiff => self.open_diff_panel(ui),
+            C::NewSession => self.draft_session(ui),
             C::NewWorktree => self.handle_new_worktree(ui),
             C::Help | C::Quit | C::NextRepo | C::PrevRepo => {}
         }
@@ -385,14 +400,12 @@ impl HearthApp {
 
     /// The "Sign in" button under an expired-login notice.
     pub(crate) fn open_claude_login(&self) -> Result<(), String> {
-        let spec = &self.state.config.provider(Provider::Anthropic).binary_path;
-        let claude = hearth_core::config::resolve_binary(spec).ok_or("Claude Code was not found on this PC.")?;
-        context_menu_dispatch::open_login_terminal(&claude)
+        self.sign_in(Provider::Anthropic, self.state.config.clone()).map(|_| ())
     }
 
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
         // The diff panel's git answer is polled on this quick timer only while one is awaited.
-        let need = self.state.has_pending_async() || self.picker_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting();
+        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting();
         if need && !self.thumb_timer_active {
             ctx.set_timer(TIMER_THUMBS, THUMBS_TICK_MS);
             self.thumb_timer_active = true;
@@ -445,7 +458,7 @@ impl HearthApp {
         }
         self.diag_in_flight = true;
         if announce {
-            self.state.toast = Some("Probing Google & Anthropic subscriptions…".into());
+            self.state.toast = Some("Checking the assistants…".into());
             self.state.refresh_banner(ui, &self.ids);
         }
         let paths = cfg.apply_to_paths(&self.base_paths);
@@ -515,7 +528,15 @@ impl HearthApp {
         let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target, session_model, &listed);
         self.picker_model = ran.to_string();
         let defaults = RunChoices::defaults(&self.config, target.provider());
+        let is_new = matches!(target, PickerTarget::NewSession(_));
         self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &listed);
+        if is_new {
+            let offered = self.state.offered_providers();
+            let quota = &self.state.snapshot.quota;
+            // An estimate is no reason to choose another provider.
+            let left = |p| Some(hearth_core::summarize_provider_quota(quota, p)).filter(|s| !s.is_estimate).and_then(|s| s.remaining_fraction);
+            self.run_picker.offer(&mut self.state.pickers, offered, left);
+        }
         true
     }
 
@@ -844,19 +865,35 @@ impl HearthApp {
                 snap.quota.retain(|b| b.provider != Provider::Anthropic);
                 snap.quota.extend(buckets);
             }
+            let failed = [
+                (Provider::Google, agy.as_ref().and_then(|r| r.as_ref().err())),
+                (Provider::Anthropic, claude.as_ref().and_then(|r| r.as_ref().err())),
+            ];
+            self.state.quota_trouble = failed.into_iter().filter_map(|(p, why)| Some((p, why?.clone()))).collect();
+            // A program just installed may take too long the first time.
+            let asks_again = self.quota_again == Ok(None) && !self.state.quota_trouble.is_empty();
+            if asks_again {
+                self.quota_again = Ok(Some(std::time::Instant::now() + std::time::Duration::from_secs(20)));
+            }
+            let snap = &mut self.state.snapshot;
             snap.quota.retain(|b| matches!(b.provider, Provider::Google | Provider::Anthropic));
             snap.quota.extend(hearth_core::provider_limits::read(&self.paths, now));
             if let Some(Err(e)) = agy {
                 // agy has no status command: a refused quota read is where a lost sign-in shows.
                 let lower = e.to_lowercase();
                 let signed_out = ["not signed in", "sign in", "not logged in", "login", "unauthenticated", "401"].iter().any(|w| lower.contains(w));
-                self.state.toast = Some(if signed_out {
-                    format!("agy is not signed in: Settings \u{2192} Antigravity \u{2192} Sign In. ({e})")
-                } else {
-                    format!("Antigravity's quota could not be read: {e}")
-                });
-            } else if let Some(Err(e)) = claude {
+                // What is asked again by itself in a moment is no news yet.
+                if signed_out {
+                    self.state.toast = Some(format!("agy is not signed in: Settings \u{2192} Antigravity \u{2192} Sign In. ({e})"));
+                } else if !asks_again {
+                    self.state.toast = Some(format!("Antigravity's quota could not be read: {e}"));
+                }
+            } else if let Some(Err(e)) = claude.filter(|_| !asks_again) {
                 self.state.toast = Some(format!("Claude's quota could not be read: {e}"));
+            }
+            // The model list names what each provider has left; an open one is left alone.
+            if self.state.pickers.shown_owner().is_none() {
+                self.run_picker.forget();
             }
             self.state.refresh_kpis(ui, &self.ids);
             self.state.refresh_charts_view(ui, &self.ids);
@@ -876,9 +913,9 @@ impl HearthApp {
                 .state
                 .toast
                 .as_deref()
-                .is_some_and(|t| t.starts_with("Probing "))
+                .is_some_and(|t| t.starts_with("Checking the assistants"))
             {
-                self.state.toast = Some("Subscription diagnostics updated.".into());
+                self.state.toast = Some("The assistants were checked.".into());
                 self.state.refresh_banner(ui, &self.ids);
             }
         }
@@ -911,8 +948,31 @@ impl HearthApp {
             self.spawn_diagnostics_probe(ui, cfg, false);
         }
 
+        if matches!(self.quota_again, Ok(Some(at)) if std::time::Instant::now() >= at) {
+            self.quota_again = Err(());
+            self.spawn_quota_refresh(ui);
+        }
+
+        self.drain_runs(ui);
+        self.drain_picker(ui);
+        self.drain_pasted(ui);
+        self.state.drain_thumbnails(ui, &self.ids);
+        self.state.drain_history(ui, &mut self.ids);
+        self.state.drain_bg_tasks(ui, &mut self.ids);
+        self.state.drain_lightbox(ui, &self.ids);
+    }
+
+    /// What the runs did since the last look: words, tools, questions, ends.
+    pub(crate) fn drain_runs(&mut self, ui: &mut Ui) {
         let drained = self.state.runs.drain();
         for (key, session_id) in &drained.learned {
+            // The new session opens as soon as it has a name, not once its first answer is complete.
+            // Only on its own page: someone who writes the next one must not find the message in this session.
+            let its_page = self.state.runs.page.as_ref() == Some(key);
+            if its_page && self.state.composing_new_session && self.state.selected_session_id.is_none() {
+                self.state.page_became(session_id);
+                self.state.runs.page = None;
+            }
             if let Err(e) = self.run_choices.session_learned(self.db.as_ref(), key, session_id) {
                 self.state.toast = Some(format!("Could not keep the new session's model choice: {e}"));
             }
@@ -922,7 +982,7 @@ impl HearthApp {
         for ended in drained.ended {
             self.on_run_ended(ui, ended);
         }
-        if any_ended {
+        if any_ended || !drained.learned.is_empty() {
             self.spawn_snapshot_refresh();
         }
         if any_ended || drained.rekeyed || drained.asks_changed {
@@ -933,16 +993,11 @@ impl HearthApp {
         if run_changed || !self.state.runs.is_empty() {
             self.state.refresh_banner(ui, &self.ids);
             if self.state.view == ViewMode::Focus {
-                // Update ONLY the persistent ember strip in-place — NEVER rebuild messages list!
+                // Only the strip and the message being written: never the whole list.
                 self.state.refresh_live_strip(ui, &self.ids);
+                self.state.draw_live_answer(ui, &self.ids);
             }
         }
-        self.drain_picker(ui);
-        self.drain_pasted(ui);
-        self.state.drain_thumbnails(ui, &self.ids);
-        self.state.drain_history(ui, &mut self.ids);
-        self.state.drain_bg_tasks(ui, &mut self.ids);
-        self.state.drain_lightbox(ui, &self.ids);
     }
 }
 
@@ -1194,6 +1249,11 @@ mod tests {
         app.drain_background(&mut ui);
         let shown: Vec<_> = app.state.snapshot.quota.iter().map(|b| (b.id.as_str(), b.remaining_fraction)).collect();
         assert_eq!(shown, [("agy", 0.5), ("claude", 0.08)]);
+        assert_eq!(app.state.toast, None, "asked once more before it is news");
+        assert!(matches!(app.quota_again, Ok(Some(_))));
+        app.quota_again = Err(());
+        app.quota_tx.send(Refreshed { agy: None, claude: Some(Err("no answer".into())) }).unwrap();
+        app.drain_background(&mut ui);
         assert_eq!(app.state.toast.as_deref(), Some("Claude's quota could not be read: no answer"));
 
         // Claude's new reading replaces the old one, whether or not agy answered.
@@ -1235,9 +1295,7 @@ mod tests {
         assert_eq!(provider.label(), "Desk Test");
 
         // It is one of the providers to pick, and what it says about its models is told.
-        app.state.provider_picker_open = true;
-        app.state.refresh_provider_picker(&mut ui, &mut app.ids);
-        assert!(app.ids.provider_picker_pills.iter().any(|(_, p)| *p == provider));
+        assert!(app.state.offered_providers().contains(&provider));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while app.state.toast.as_deref().is_some_and(|t| t.contains("Asking")) && std::time::Instant::now() < until {
             app.model_lists.poll();
@@ -1262,6 +1320,7 @@ mod tests {
         let (mut ui, mut app) = test_app(&tmp, snap, 1400.0, 900.0);
         app.open_first_projects(&mut ui);
         assert!(app.projects.is_first(&ui) && !ui.nodes[app.ids.workspace_body].visible);
+        assert!(ui.focused.is_some() && !ui.focus_visible, "nobody has used the keyboard yet");
         app.finish_projects(&mut ui, crate::project_picker::Outcome::Done(vec!["parrots".into()]));
         assert!(ui.nodes[app.ids.workspace_body].visible);
         assert!(app.state.is_hidden_project("Parrots"));
@@ -1275,6 +1334,263 @@ mod tests {
     }
 
     #[test]
+    fn a_first_message_shows_at_once_and_stays_until_the_transcript_has_it() {
+        let tmp = TempStateDir::new("first-message");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::empty_snapshot(), 1400.0, 900.0);
+        let said = |ui: &Ui, app: &HearthApp, words: &str| {
+            let mut left = vec![app.ids.insp_messages_list];
+            while let Some(id) = left.pop() {
+                if ui.nodes[id].text().contains(words) {
+                    return true;
+                }
+                left.extend(ui.nodes[id].children.iter().copied());
+            }
+            false
+        };
+        app.state.composing_new_session = true;
+        let (tx, rx) = mpsc::channel();
+        let mut run = crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), None, hearth_core::RunControl::new());
+        run.prompt = "count the apples".into();
+        app.state.runs.start(run, rx);
+        app.state.refresh_inspector(&mut ui, &mut app.ids);
+        assert!(said(&ui, &app, "count the apples"));
+        assert!(!said(&ui, &app, "Your first message"));
+
+        // A second message does not begin a second session.
+        ui.set_field_text(app.ids.composer, "and the pears");
+        app.handle_send_selected(&mut ui);
+        assert_eq!((app.state.runs.len(), ui.field_text(app.ids.composer).as_ref()), (1, "and the pears"));
+
+        tx.send(hearth_core::RunEvent::SessionKnown("s-new".into())).unwrap();
+        app.drain_background(&mut ui);
+        assert_eq!(app.state.selected_session_id.as_deref(), Some("s-new"), "it opens before the answer is complete");
+        app.state.refresh_inspector(&mut ui, &mut app.ids);
+        assert!(said(&ui, &app, "count the apples"), "not listed yet: still in view");
+
+        tx.send(hearth_core::RunEvent::Delta("There are twelve.".into())).unwrap();
+        tx.send(hearth_core::RunEvent::Failed("ended".into())).unwrap();
+        app.drain_background(&mut ui);
+        assert!(app.state.runs.is_empty() && said(&ui, &app, "count the apples") && said(&ui, &app, "There are twelve."));
+    }
+
+    #[test]
+    fn a_run_that_ends_with_an_error_says_why_and_gives_the_message_back() {
+        let tmp = TempStateDir::new("ended-with-error");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        let id = app.state.snapshot.all_sessions[0].id.clone();
+        app.state.selected_session_id = Some(id.clone());
+        let mut end = |app: &mut HearthApp, said: &str, words: &str| {
+            let run = crate::runs::ActiveRun { prompt: "Draw a cherry".into(), stream_text: words.into(), parts: vec![words.into()], ..crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), Some(id.clone()), hearth_core::RunControl::new()) };
+            let ledger = hearth_core::LedgerRun { response_preview: said.into(), ..crate::runs::tests::ledger_run(&id) };
+            let ending = crate::runs::Ending::Finished { ledger, outcome: hearth_core::RunOutcome::Failed { exit_code: Some(1) } };
+            app.on_run_ended(&mut ui, crate::runs::Ended { key: crate::runs::RunKey::Session(id.clone()), run, ending });
+            let names: Vec<String> = ui.nodes[app.ids.insp_messages_list].children.iter().filter_map(|c| ui.name(*c).map(str::to_string)).collect();
+            let box_text = ui.field_text(app.ids.composer).to_string();
+            ui.set_field_text(app.ids.composer, "");
+            (names.iter().filter(|n| n.contains(". ") && n.starts_with("Claude ")).cloned().collect::<Vec<_>>(), box_text)
+        };
+        let (said, back) = end(&mut app, "The provider is overloaded.", "");
+        assert!(said.iter().any(|n| n == "Claude did not answer. The provider is overloaded."), "{said:?}");
+        assert_eq!(back, "Draw a cherry");
+        let (said, back) = end(&mut app, "Here is a", "Here is a cherry");
+        assert!(said.iter().any(|n| n == "Claude stopped before the end. It ended with an error (exit 1) and gave no reason."), "{said:?}");
+        assert_eq!(back, "", "it was being answered");
+    }
+
+    #[test]
+    fn unsent_words_stay_with_the_session_they_were_written_for() {
+        let tmp = TempStateDir::new("drafts");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        let (a, b) = (app.state.snapshot.all_sessions[0].id.clone(), app.state.snapshot.all_sessions[1].id.clone());
+        let open = |app: &mut HearthApp, ui: &mut Ui, id: &str| {
+            app.state.select_session(ui, &mut app.ids, id.to_string());
+            app.state.keep_drafts(ui, &mut app.ids);
+            (ui.field_text(app.ids.composer).to_string(), app.state.pending_attachments.len())
+        };
+        let new_page = |app: &mut HearthApp, ui: &mut Ui| {
+            app.run_command(ui, keymap::Command::NewSession);
+            ui.field_text(app.ids.composer).to_string()
+        };
+        assert_eq!(open(&mut app, &mut ui, &a), (String::new(), 0));
+        ui.set_field_text(app.ids.composer, "for the first");
+        app.state.pending_attachments.push("plum.png".into());
+        assert_eq!(open(&mut app, &mut ui, &b), (String::new(), 0), "nothing of the first one's");
+        ui.set_field_text(app.ids.composer, "for the second");
+        assert_eq!(new_page(&mut app, &mut ui), "");
+        ui.set_field_text(app.ids.composer, "for a new one");
+        assert_eq!(open(&mut app, &mut ui, &a), ("for the first".into(), 1));
+        assert_eq!(open(&mut app, &mut ui, &b), ("for the second".into(), 0));
+        assert_eq!(new_page(&mut app, &mut ui), "for a new one");
+        // The page becomes the session it began: what is written meanwhile stays in the box.
+        ui.set_field_text(app.ids.composer, "and one more thing");
+        app.state.page_became("s-new");
+        app.state.keep_drafts(&mut ui, &mut app.ids);
+        assert_eq!(ui.field_text(app.ids.composer), "and one more thing");
+        // A turn that failed while another session was open: its row says so, and its words wait there.
+        assert_eq!(open(&mut app, &mut ui, &a).0, "for the first");
+        ui.set_field_text(app.ids.composer, "");
+        open(&mut app, &mut ui, &b);
+        let run = crate::runs::ActiveRun { prompt: "draw it".into(), ..crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), Some(a.clone()), hearth_core::RunControl::new()) };
+        app.on_run_ended(&mut ui, crate::runs::Ended { key: crate::runs::RunKey::Session(a.clone()), run, ending: crate::runs::Ending::Failed("overloaded".into()) });
+        assert!(app.state.failed_unseen.contains(&a));
+        assert_eq!(ui.field_text(app.ids.composer), "for the second");
+        assert_eq!(open(&mut app, &mut ui, &a), ("draw it".into(), 1), "beside the file that waited there");
+        assert!(app.state.failed_unseen.is_empty(), "seen");
+    }
+
+    #[test]
+    fn a_session_that_begins_or_fails_leaves_the_next_new_page_alone() {
+        let tmp = TempStateDir::new("next-page");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        let begin = |app: &mut HearthApp, ui: &mut Ui, words: &str| {
+            app.run_command(ui, keymap::Command::NewSession);
+            let (tx, rx) = mpsc::channel();
+            let run = crate::runs::ActiveRun { prompt: words.into(), ..crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), None, hearth_core::RunControl::new()) };
+            app.state.runs.start(run, rx);
+            tx
+        };
+        let six = begin(&mut app, &mut ui, "count the apples");
+        let seven = begin(&mut app, &mut ui, "count the plums");
+        app.run_command(&mut ui, keymap::Command::NewSession);
+        ui.set_field_text(app.ids.composer, "and the pears");
+        assert!(app.state.shown_run().is_none(), "an empty page shows no other run");
+        six.send(hearth_core::RunEvent::SessionKnown("s-6".into())).unwrap();
+        app.drain_runs(&mut ui);
+        six.send(hearth_core::RunEvent::Failed("overloaded".into())).unwrap();
+        seven.send(hearth_core::RunEvent::Failed("no such program".into())).unwrap();
+        app.drain_runs(&mut ui);
+        assert_eq!((app.state.selected_session_id.as_deref(), ui.field_text(app.ids.composer).as_ref()), (None, "and the pears"));
+        assert!(app.state.composing_new_session && !app.state.failures.contains_key(&None) && app.state.failures.contains_key(&Some("s-6".into())));
+        assert!(app.state.toast.as_deref().is_some_and(|t| t.contains("count the plums") && t.contains("no such program")), "{:?}", app.state.toast);
+        // The message that never began comes back on the next empty page.
+        ui.set_field_text(app.ids.composer, "");
+        app.run_command(&mut ui, keymap::Command::NewSession);
+        assert_eq!(ui.field_text(app.ids.composer), "count the plums");
+        // Its own page does open.
+        let eight = begin(&mut app, &mut ui, "count the cherries");
+        eight.send(hearth_core::RunEvent::SessionKnown("s-8".into())).unwrap();
+        app.drain_runs(&mut ui);
+        assert_eq!(app.state.selected_session_id.as_deref(), Some("s-8"));
+    }
+
+    #[test]
+    fn working_sessions_keep_their_places_and_count_while_they_are_quiet() {
+        use hearth_core::SessionStatus::{Answering, Idle, Waiting};
+        let tmp = TempStateDir::new("places");
+        let now = chrono::Utc::now();
+        // How many seconds ago each wrote last.
+        let snap = |rows: &[(&str, hearth_core::SessionStatus, i64)]| {
+            let mut snap = crate::ui::empty_snapshot();
+            for (id, status, ago) in rows {
+                let mut s = crate::ui::tests_fixtures::make_session(id, Provider::Anthropic, "orchard", "opus", id, "", status.clone(), 5);
+                s.updated_at = Some(now - chrono::Duration::seconds(*ago));
+                snap.all_sessions.push(s);
+            }
+            snap
+        };
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::empty_snapshot(), 1400.0, 900.0);
+        let order = |app: &HearthApp| app.state.snapshot.all_sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>().join(" ");
+        app.state.apply_snapshot(&mut ui, &mut app.ids, snap(&[("a", Answering, 1), ("b", Answering, 2), ("c", Answering, 3), ("d", Idle, 0)]));
+        assert_eq!(order(&app), "a b c d");
+        app.state.apply_snapshot(&mut ui, &mut app.ids, snap(&[("c", Answering, 0), ("d", Idle, 0), ("b", Answering, 1), ("a", Answering, 9)]));
+        assert_eq!(order(&app), "a b c d", "who wrote last does not matter while they work");
+        // `a` runs from this window and has written nothing for a while.
+        let (tx, rx) = mpsc::channel();
+        app.state.runs.start(crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), Some("a".into()), hearth_core::RunControl::new()), rx);
+        app.state.apply_snapshot(&mut ui, &mut app.ids, snap(&[("c", Answering, 0), ("d", Idle, 0), ("b", Answering, 1), ("a", Idle, 200)]));
+        assert_eq!(order(&app), "a b c d");
+        assert_eq!(app.state.running_sessions().len(), 3, "the title bar counts it");
+        app.state.apply_snapshot(&mut ui, &mut app.ids, snap(&[("c", Waiting, 0), ("d", Idle, 0), ("b", Answering, 1), ("a", Idle, 200)]));
+        assert_eq!(order(&app), "c a b d", "what needs the person comes first");
+        drop(tx);
+        app.drain_runs(&mut ui);
+        assert!(app.state.runs.is_empty());
+    }
+
+    #[test]
+    fn one_selector_picks_the_provider_and_its_model() {
+        use crate::pickers::PickerOutcome;
+        let tmp = TempStateDir::new("one-selector");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::empty_snapshot(), 1400.0, 900.0);
+        app.state.show_set_up(&mut ui, &app.ids, vec![Provider::Google, Provider::Anthropic]);
+        let option = hearth_core::ModelOption::new;
+        app.model_lists.set(Provider::Anthropic, vec![option("opus", "Opus 9"), option("sonnet", "Sonnet 9")]);
+        app.model_lists.set(Provider::Google, vec![option("g-9-high", "G 9 (High)"), option("g-9-low", "G 9 (Low)"), option("neon-high", "Neon (High)")]);
+        app.state.composing_new_session = true;
+        app.state.draft_provider = Provider::Anthropic;
+        app.sync_run_picker(&mut ui);
+        ui.layout();
+        let click = |ui: &mut Ui, app: &mut HearthApp, id| app.state.pickers.handle(ui, &hyperpane::widgets::UiEvent::Clicked(id));
+        let trigger = app.run_picker.trigger().unwrap();
+        click(&mut ui, &mut app, trigger);
+        ui.layout();
+        let (owners, more) = app.state.pickers.owner_rows();
+        assert_eq!((owners.len(), app.state.pickers.shown_owner()), (2, Some(1)));
+        let size = ui.nodes[app.state.pickers.open_overlay().unwrap()].rect;
+
+        // Looking at the other one changes nothing yet, and the list keeps its place.
+        assert_eq!(click(&mut ui, &mut app, owners[0]), PickerOutcome::Owner(trigger, 0));
+        app.look_at_provider(&mut ui, 0);
+        ui.layout();
+        assert_eq!((app.state.draft_provider, app.state.pickers.shown_owner()), (Provider::Anthropic, Some(0)));
+        assert_eq!(ui.nodes[app.state.pickers.open_overlay().unwrap()].rect, size);
+
+        // Its model, found by the search: the session is that provider's now.
+        app.state.pickers.typed(&mut ui, "neon");
+        let search = ui.focused.unwrap();
+        let PickerOutcome::ChangedOwner(_, 0, item) = app.state.pickers.handle(&mut ui, &hyperpane::widgets::UiEvent::Submit(search)) else { panic!("not picked") };
+        app.pick_provider(&mut ui, item);
+        assert_eq!(app.state.draft_provider, Provider::Google);
+        assert_eq!(app.run_picker.current().unwrap().1.model.as_deref(), Some("neon-high"));
+        assert_eq!(app.run_settings(Provider::Google, None).0.model.as_deref(), Some("neon-high"));
+
+        // The way to set up another one closes the list.
+        let trigger = app.run_picker.trigger().unwrap();
+        click(&mut ui, &mut app, trigger);
+        assert!(more.is_some());
+        let more = app.state.pickers.owner_rows().1.unwrap();
+        assert_eq!(click(&mut ui, &mut app, more), PickerOutcome::More(trigger));
+        assert!(app.state.pickers.open_overlay().is_none());
+    }
+
+    #[test]
+    fn a_chosen_folder_is_a_project_with_git_or_without() {
+        let tmp = TempStateDir::new("kept-project");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::empty_snapshot(), 1020.0, 640.0);
+        assert!(app.state.is_other("Documents"));
+        app.keep_project(&mut ui, "Documents");
+        assert!(!app.state.is_other("documents"));
+        assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().kept_projects, ["Documents"]);
+    }
+
+    #[test]
+    fn a_first_message_waits_for_a_folder_to_work_in() {
+        let tmp = TempStateDir::new("first-folder");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::empty_snapshot(), 1020.0, 640.0);
+        app.state.composing_new_session = true;
+        app.state.refresh_inspector(&mut ui, &mut app.ids);
+        assert!(app.state.needs_folder() && ui.nodes[app.ids.btn_folder].visible);
+        assert!(ui.nodes[app.ids.insp_target_label].text().ends_with("choose its folder"));
+        ui.set_field_text(app.ids.composer, "hello");
+        app.handle_new_session(&mut ui, Provider::Anthropic);
+        assert!(matches!(app.folder_rx, Some((_, true))), "asked for first, and sent once there is one");
+        assert_eq!(ui.field_text(app.ids.composer), "hello");
+        let answer = |app: &mut HearthApp, folder: Option<PathBuf>| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(folder).unwrap();
+            app.folder_rx = Some((rx, false));
+        };
+        answer(&mut app, None);
+        app.drain_folder(&mut ui);
+        assert!(app.folder_rx.is_none() && app.state.needs_folder(), "cancelled: nothing changes");
+        answer(&mut app, Some(tmp.paths.hearth_state_dir.join("orchard")));
+        app.drain_folder(&mut ui);
+        assert!(!app.state.needs_folder());
+        assert_eq!(ui.nodes[app.ids.insp_target_label].text(), "Starting new session in orchard with Claude");
+        assert_eq!(ui.field_text(app.ids.composer), "hello");
+    }
+
+    #[test]
     fn setting_up_leads_to_the_projects_and_opens_again_from_settings() {
         use crate::setup_page::Answer;
         let tmp = TempStateDir::new("first-setup");
@@ -1284,16 +1600,105 @@ mod tests {
             p.enabled = false;
         }
         app.open_first_setup(&mut ui);
-        assert!(app.setup.is_first(&ui) && !ui.nodes[app.ids.workspace_body].visible);
+        assert!(app.setup.is_first(&ui) && !ui.nodes[app.ids.workspace_body].visible && !ui.nodes[app.ids.bar_tools].visible);
         app.setup_tx.send(Answer::Key { provider: Provider::Groq, typed: false, said: Ok("The key works".into()) }).unwrap();
         app.drain_setup(&mut ui);
         app.leave_setup(&mut ui);
-        assert!(!app.setup.is_open(&ui) && ui.nodes[app.ids.workspace_body].visible, "a session opened from outside ends it");
+        assert!(!app.setup.is_open(&ui) && ui.nodes[app.ids.workspace_body].visible && ui.nodes[app.ids.bar_tools].visible, "a session opened from outside ends it");
         app.open_setup(&mut ui);
         assert!(app.setup.is_open(&ui) && !app.setup.is_first(&ui));
         assert!(ui.nodes[app.ids.workspace_body].visible, "later it is a dialog over the window");
         app.leave_setup(&mut ui);
         assert!(!app.setup.is_open(&ui));
+    }
+
+    #[test]
+    fn a_new_session_starts_from_any_view() {
+        let tmp = TempStateDir::new("new-session");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        assert!(app.state.selected_session().is_some() && ui.nodes[app.ids.btn_new_session].visible);
+        assert!(!ui.nodes[app.ids.btn_header_new].visible, "the drawer has it");
+        app.state.toggle_sidebar_drawer(&mut ui, &app.ids);
+        assert!(ui.nodes[app.ids.btn_header_new].visible, "the drawer is closed");
+        app.state.toggle_sidebar_drawer(&mut ui, &app.ids);
+        app.state.switch_view(&mut ui, &mut app.ids, ViewMode::Fleet);
+        app.run_command(&mut ui, keymap::Command::NewSession);
+        assert_eq!(app.state.view, ViewMode::Focus);
+        assert!(app.state.composing_new_session && app.state.selected_session().is_none());
+        assert_eq!(ui.focused, Some(app.ids.composer), "ready to write");
+    }
+
+    #[test]
+    fn a_question_stopped_before_a_word_came_returns_to_the_message_box() {
+        let tmp = TempStateDir::new("stopped");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        let id = app.state.snapshot.all_sessions[0].id.clone();
+        app.state.selected_session_id = Some(id.clone());
+        let mut stop = |app: &mut HearthApp, words: &str| {
+            let mut run = crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), Some(id.clone()), hearth_core::RunControl::new());
+            (run.prompt, run.stream_text, run.parts) = ("Draw a cherry".into(), words.into(), vec![words.into()]);
+            let ending = crate::runs::Ending::Finished { ledger: crate::runs::tests::ledger_run(&id), outcome: hearth_core::RunOutcome::StoppedByUser };
+            app.on_run_ended(&mut ui, crate::runs::Ended { key: crate::runs::RunKey::Session(id.clone()), run, ending });
+            ui.field_text(app.ids.composer).to_string()
+        };
+        assert_eq!(stop(&mut app, "Here is a"), "", "it was being answered: it stays in the conversation");
+        assert!(app.state.landed.contains_key(&id));
+        assert_eq!(app.state.stopped.of(&id).map(|s| s.parts.clone()).collect::<Vec<_>>(), [["Here is a"]]);
+        assert_eq!(stop(&mut app, ""), "Draw a cherry");
+        assert!(!app.state.landed.contains_key(&id));
+    }
+
+    #[test]
+    fn a_refused_message_says_why_in_the_conversation() {
+        let tmp = TempStateDir::new("refused");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        app.run_command(&mut ui, keymap::Command::NewSession);
+        app.state.runs.page = Some(crate::runs::RunKey::Session("zen-1".into()));
+        let run = crate::runs::ActiveRun { session_id: Some("zen-1".into()), prompt: "Draw a strawberry".into(), ..crate::runs::ActiveRun::new(Provider::OpenCode, "orchard".into(), None, hearth_core::RunControl::new()) };
+        let ended = crate::runs::Ended { key: crate::runs::RunKey::Session("zen-1".into()), run, ending: crate::runs::Ending::Failed("OpenCode says: Rate limit exceeded.".into()) };
+        app.on_run_ended(&mut ui, ended);
+        let named = |ui: &Ui, app: &HearthApp| ui.nodes[app.ids.insp_messages_list].children.iter().any(|c| ui.name(*c) == Some("OpenCode did not answer. OpenCode says: Rate limit exceeded."));
+        assert!(named(&ui, &app));
+        assert_eq!(ui.field_text(app.ids.composer), "Draw a strawberry", "ready to send to another model");
+        assert_eq!(ui.nodes[app.ids.insp_meta].text(), "OpenCode did not answer");
+        // Its own transcript comes in, and says it in its place: once, and still there after a look elsewhere.
+        let mut snap = app.state.snapshot.clone();
+        let mut kept = crate::ui::tests_fixtures::make_session("zen-1", Provider::OpenCode, "orchard", "big-pickle", "Draw a strawberry", "", hearth_core::SessionStatus::Error("Rate limit".into()), 5);
+        kept.recent_messages = [("user", "Draw a strawberry"), ("error", "OpenCode says: Rate limit exceeded.")]
+            .map(|(role, text)| hearth_core::MessagePreview { role: role.into(), text: text.into(), timestamp: Some(chrono::Utc::now()), tool_name: None })
+            .to_vec();
+        kept.source_path = None;
+        snap.all_sessions.push(kept);
+        app.state.apply_snapshot(&mut ui, &mut app.ids, snap);
+        let times = |ui: &Ui, app: &HearthApp| ui.nodes[app.ids.insp_messages_list].children.iter().filter(|c| ui.name(**c).is_some_and(|n| n.contains("Rate limit exceeded"))).count();
+        assert_eq!((app.state.selected_session_id.as_deref(), times(&ui, &app)), (Some("zen-1"), 1));
+        let other = app.state.snapshot.all_sessions[0].id.clone();
+        app.state.select_session(&mut ui, &mut app.ids, other);
+        assert_eq!(times(&ui, &app), 0);
+        app.state.select_session(&mut ui, &mut app.ids, "zen-1".into());
+        assert_eq!(times(&ui, &app), 1);
+        // An empty page does not keep it.
+        app.run_command(&mut ui, keymap::Command::NewSession);
+        assert!(!named(&ui, &app));
+    }
+
+    #[test]
+    fn add_key_in_settings_opens_the_field_for_that_key() {
+        use hyperpane::widgets::Kind;
+        let tmp = TempStateDir::new("add-key");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        for p in [&mut app.config.anthropic, &mut app.config.google, &mut app.config.opencode] {
+            p.enabled = false;
+        }
+        // The last row too, which the list has to scroll to.
+        for of in [Provider::OpenCode, Provider::Vercel] {
+            assert!(app.ids.set_key_buttons.iter().any(|(_, p)| *p == of));
+            app.open_setup_for_key(&mut ui, of);
+            assert!(app.setup.is_open(&ui));
+            let field = ui.focused.expect("the field waits for the key");
+            assert!(matches!(&ui.nodes[field].kind, Kind::Field(f) if f.mask.is_some()), "a hidden field for {of:?}");
+            app.leave_setup(&mut ui);
+        }
     }
 
     #[test]
@@ -1332,7 +1737,7 @@ mod tests {
             app.projects.found(&mut ui, app.project_list());
             draw(&mut ui, &mut app, file, zoom);
         }
-        for (file, zoom) in [("setup.png", 1.0), ("setup-key.png", 1.0), ("setup-zoomed.png", 1.3)] {
+        for (file, zoom) in [("setup.png", 1.0), ("setup-get.png", 1.0), ("setup-key.png", 1.0), ("setup-zoomed.png", 1.3)] {
             let tmp = TempStateDir::new(&format!("shots-{file}"));
             let keys = tmp.paths.hearth_state_dir.join("keys");
             std::fs::create_dir_all(&keys).unwrap();
@@ -1340,7 +1745,68 @@ mod tests {
             let (mut ui, mut app) = test_app(&tmp, snapshot(7), 1420.0, 860.0);
             app.config.keys_dir = Some(keys.to_string_lossy().into_owned());
             app.setup.open_first_for_picture(&mut ui, &app.config, file == "setup-key.png");
-            ui.set_visible(app.ids.workspace_body, false);
+            if file == "setup-get.png" {
+                app.setup.get_for_picture(&mut ui);
+            }
+            app.show_workspace(&mut ui, false);
+            draw(&mut ui, &mut app, file, zoom);
+        }
+        {
+            let tmp = TempStateDir::new("shots-refused");
+            let (mut ui, mut app) = test_app(&tmp, snapshot(4), 1420.0, 860.0);
+            app.state.show_set_up(&mut ui, &app.ids, vec![Provider::Anthropic, Provider::OpenCode]);
+            app.run_command(&mut ui, keymap::Command::NewSession);
+            let why = "OpenCode says: This model is from OpenCode API, which is billed from your balance. Your balance is empty. Add balance at https://opencode.ai/console/billing, or switch to an OpenCode Go or free model. (error 402)";
+            let run = crate::runs::ActiveRun { session_id: Some("zen-1".into()), prompt: "Draw in ascii a strawberry".into(), ..crate::runs::ActiveRun::new(Provider::OpenCode, "orchard".into(), None, hearth_core::RunControl::new()) };
+            app.on_run_ended(&mut ui, crate::runs::Ended { key: crate::runs::RunKey::Session("zen-1".into()), run, ending: crate::runs::Ending::Failed(why.into()) });
+            draw(&mut ui, &mut app, "refused.png", 1.0);
+        }
+        for (file, zoom) in [("filters.png", 1.0), ("filters-on.png", 1.0), ("filters-zoomed.png", 1.3)] {
+            let tmp = TempStateDir::new(&format!("shots-{file}"));
+            let mut snap = snapshot(4);
+            for (i, (id, of, title)) in [("a1", Provider::Anthropic, "Read the sorting code"), ("a2", Provider::Anthropic, "Write the tests"), ("a3", Provider::Google, "Review the change")].into_iter().enumerate() {
+                let status = if i == 1 { hearth_core::SessionStatus::Answering } else { hearth_core::SessionStatus::Idle };
+                let mut s = make_session(id, of, "orchard", "Claude Opus 5.6", title, "Done", status, 60 + i as i64 * 60);
+                (s.is_subagent, s.parent_session_id) = (true, Some("orchard-0".into()));
+                snap.all_sessions.push(s);
+            }
+            snap.all_sessions[1].provider = Provider::Google;
+            let (mut ui, mut app) = test_app(&tmp, snap, 1420.0, 860.0);
+            app.state.show_set_up(&mut ui, &app.ids, vec![Provider::Anthropic, Provider::Google, Provider::OpenCode]);
+            crate::theme::set_zoom(zoom);
+            app.zoom_pass.sync(&mut ui);
+            ui.layout();
+            if file == "filters-on.png" {
+                app.state.set_only(&mut ui, &mut app.ids, vec![Provider::Anthropic]);
+                app.state.set_show(&mut ui, &mut app.ids, SessionShow::Working);
+            } else {
+                app.state.toggle_repo_collapsed(&mut ui, &mut app.ids, "orchard-0\u{1f}agents");
+                app.state.toggle_filters(&mut ui, &mut app.ids);
+            }
+            draw(&mut ui, &mut app, file, zoom);
+        }
+        for (file, zoom) in [("selector.png", 1.0), ("selector-other.png", 1.0), ("selector-zoomed.png", 1.3)] {
+            let tmp = TempStateDir::new(&format!("shots-{file}"));
+            let (mut ui, mut app) = test_app(&tmp, snapshot(7), 1420.0, 860.0);
+            app.state.show_set_up(&mut ui, &app.ids, vec![Provider::Anthropic, Provider::Google, Provider::OpenCode]);
+            let option = hearth_core::ModelOption::new;
+            app.model_lists.set(Provider::Anthropic, vec![option("opus", "Opus 5.6"), option("sonnet", "Sonnet 5.6"), option("haiku", "Haiku 5.5")]);
+            app.model_lists.set(
+                Provider::Google,
+                ["Gemini 4 Neon", "Gemini 4 Flash", "Claude Opus 5.5", "Claude Sonnet 5.5"]
+                    .iter()
+                    .flat_map(|n| ["High", "Low"].map(|l| option(&format!("{}-{}", n.to_lowercase().replace([' ', '.'], "-"), l.to_lowercase()), &format!("{n} ({l})"))))
+                    .collect(),
+            );
+            app.state.draft_provider = Provider::Anthropic;
+            app.draft_session(&mut ui);
+            crate::theme::set_zoom(zoom);
+            app.zoom_pass.sync(&mut ui);
+            ui.layout();
+            app.state.pickers.open(&mut ui, app.run_picker.trigger().unwrap());
+            if file == "selector-other.png" {
+                app.look_at_provider(&mut ui, 0);
+            }
             draw(&mut ui, &mut app, file, zoom);
         }
         let tmp = TempStateDir::new("shots-dialog");
@@ -1700,7 +2166,7 @@ mod tests {
         let rebuilt = app.sync_run_picker(&mut ui);
         assert!(rebuilt, "the agy target's picker was built");
         app.fit_run_picker(&mut ui, rebuilt);
-        let model = app.run_picker.model_trigger().expect("the run picker is filled");
+        let model = app.run_picker.trigger().expect("the run picker is filled");
         let before = app.run_picker.model_fit_w();
         let slot = app.ids.run_picker_slot;
         let row = ui.nodes[slot].parent.unwrap();

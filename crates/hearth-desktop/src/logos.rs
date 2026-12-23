@@ -11,7 +11,7 @@ use self::svg_path::{build_path_from_segs, parse_svg_segments, SvgSeg};
 use crate::theme::Palette;
 use hearth_core::Provider;
 use hyperpane::anim::mix;
-use hyperpane::canvas::{Canvas, Color, Fill, Image, Path, Rect};
+use hyperpane::canvas::{crisp_rect, Canvas, Color, Fill, Image, Path, Rect};
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
@@ -58,8 +58,11 @@ fn draw_mark(c: &mut dyn Canvas, r: Rect, mark: Mark) {
         static MADE: RefCell<Vec<((Mark, u32), Image)>> = const { RefCell::new(Vec::new()) };
     }
     let r = centered_square(r, 0.0);
-    let on_screen = c.pixel_grid().map_or(r.w, |t| t.map_rect(&r).w);
-    let size = (on_screen.round() as u32).clamp(8, 256);
+    let scale = c.pixel_grid().map_or(1.0, |t| t.sx);
+    let size = ((r.w * scale).round() as u32).clamp(8, 256);
+    // On whole pixels: between two of them, the thin line round the tile is lost on one side.
+    let side = size as f32 / scale;
+    let r = if size as f32 >= r.w * scale - 1.0 { crisp_rect(c, Rect::new(r.x, r.y, side, side)) } else { r };
     MADE.with_borrow_mut(|made| {
         let at = made.iter().position(|(key, _)| *key == (mark, size)).unwrap_or_else(|| {
             made.push(((mark, size), Image::new(size, size, raster_mark(mark, Look::Night, size))));
@@ -256,14 +259,6 @@ pub fn draw_hearth_pulse_dots(c: &mut dyn Canvas, r: Rect, phase: f32, p: &Palet
             mix(p.accent, Color::hex(0xFFD08A), wave * 2.0 - 1.0)
         };
         let alpha = (110.0 + wave * 145.0).round().clamp(0.0, 255.0) as u8;
-        if wave > 0.3 {
-            let glow = rad + 2.2;
-            c.fill_round_rect(
-                Rect::new(cx - glow, cy - glow, glow * 2.0, glow * 2.0),
-                glow,
-                p.accent.alpha(((wave - 0.3) * 100.0) as u8),
-            );
-        }
         c.fill_round_rect(
             Rect::new(cx - rad, cy - rad, rad * 2.0, rad * 2.0),
             rad,

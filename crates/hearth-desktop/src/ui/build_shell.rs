@@ -6,6 +6,8 @@ pub(super) struct ShellPart {
     pub max: Id,
     pub close: Id,
     pub workspace_body: Id,
+    pub bar_place: Id,
+    pub bar_tools: Id,
     pub side: Id,
     pub side_edge: Id,
     pub main_stage: Id,
@@ -31,15 +33,8 @@ pub(super) struct ShellPart {
     pub btn_toggle_aux: Id,
     pub search_input: Id,
     pub btn_search_clear: Id,
-    pub btn_active_only: Id,
-    pub btn_show_subagents: Id,
-    pub btn_show_archived: Id,
-    pub filter_both: Id,
-    pub filter_google: Id,
-    pub filter_anthropic: Id,
-    pub filter_other: Id,
-    pub btn_group_repo: Id,
-    pub btn_group_inbox: Id,
+    pub btn_new_session: Id,
+    pub filters: FilterIds,
     pub sidebar_repos_count: Id,
     pub repo_list: Id,
     pub btn_toggle_other_repos: Id,
@@ -50,7 +45,6 @@ pub(super) struct ShellPart {
     pub hidden_projects_text: Id,
     pub sidebar_threads_divider: Id,
     pub sidebar_threads_section: Id,
-    pub sidebar_threads_count: Id,
     pub sidebar_threads_list: Id,
     pub aside_sub_strip: Id,
     pub aside_agy_pip: Id,
@@ -97,18 +91,22 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
 
     // Subtle 1px x 14px vertical hairline divider + live context breadcrumb (also drags window)
-    ui.column(bar, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
+    // The outer row keeps the room when a first start hides what is in it.
+    let middle = ui.row(bar, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    let bar_place = ui.row(middle, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Align::Center));
+    ui.column(bar_place, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
     let topbar_breadcrumb = ui.text(
-        bar,
+        bar_place,
         Label::new("Workspace", f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)).pad(10.0, 0.0, 10.0, 0.0),
     );
     ui.set_name(topbar_breadcrumb, "Titlebar context breadcrumb");
 
     // Right: the quiet chips (running, Anvil and lock, mail, plans), then the Inspector toggle.
-    let titlebar = super::titlebar::build_titlebar_chips(ui, bar, p);
+    let bar_tools = ui.row(bar, Style::new().h(Len::Fill(1.0)).cross(Align::Center));
+    let titlebar = super::titlebar::build_titlebar_chips(ui, bar_tools, p);
     let btn_toggle_aux = ui.button(
-        bar,
+        bar_tools,
         Button {
             label: Label::new("", f.sans, TEXT_SECONDARY, p.body),
             icon: None,
@@ -231,7 +229,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
             .fill(p.rail),
     );
 
-    // 3A. Compact Search + Provider & Live Filter Header
+    // 3A. New session, search and filters
     let side_top = ui.column(
         side,
         Style::new()
@@ -239,6 +237,36 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
             .pad(11.0, 10.0, 11.0, 9.0)
             .gap(7.0),
     );
+    let btn_new_session = ui.row(
+        side_top,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(CONTROL_H + 2.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .gap(8.0)
+            .cross(Align::Center)
+            .radius(RADII.control)
+            .fill(p.surface_alt)
+            .border(1.0, p.line)
+            .clickable(),
+    );
+    ui.set_name(btn_new_session, "New session");
+    ui.custom(
+        btn_new_session,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            let (x, y) = ((r.x + r.w / 2.0).round(), (r.y + r.h / 2.0).round());
+            c.fill_rect(Rect { x: x - 5.0, y: y - 0.75, w: 10.0, h: 1.5 }, p.accent);
+            c.fill_rect(Rect { x: x - 0.75, y: y - 5.0, w: 1.5, h: 10.0 }, p.accent);
+        }),
+        Style::new().size(12.0, 12.0),
+    );
+    ui.text(
+        btn_new_session,
+        Label::new("New session", f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let key = hearth_core::keymap::key_for(hearth_core::keymap::Command::NewSession, hearth_core::keymap::Scope::Desktop);
+    ui.text(btn_new_session, Label::new(&key.map(crate::stop_key::key_hint).unwrap_or_default(), f.sans, TEXT_SECONDARY, p.muted), Style::new());
     let search_row = ui.row(
         side_top,
         Style::new().w(Len::Fill(1.0)).gap(5.0).cross(Align::Center),
@@ -265,66 +293,9 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     );
     ui.set_visible(btn_search_clear, false);
 
-    // 3B. Single recessed segmented track for provider filter + borderless ghost filter chips
-    let filter_row = ui.row(
-        side_top,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad_all(2.0)
-            .gap(2.0)
-            .cross(Align::Center)
-            .radius(RADII.control)
-            .fill(p.surface),
-    );
-    let make_filter = |ui: &mut Ui, label: &str, weight: f32| {
-        ui.button(
-            filter_row,
-            ghost_btn(label, f.sans_med, TEXT_UI, p.muted, &p),
-            Style::new()
-                .w(Len::Fill(weight))
-                .h(Len::Px(24.0))
-                .radius(5.0),
-        )
-    };
-    let filter_both = make_filter(ui, "All", 0.72);
-    let filter_google = make_filter(ui, "Gemini", 1.0);
-    let filter_anthropic = make_filter(ui, "Claude", 1.05);
-    let filter_other = make_filter(ui, "API", 0.72);
-
-    let toggle_row = ui.row(
-        side_top,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .gap(4.0)
-            .cross(Align::Center),
-    );
-    let btn_active_only = ui.button(
-        toggle_row,
-        ghost_btn("Active", f.tab_med, TEXT_SECONDARY, p.muted, &p),
-        Style::new()
-            .w(Len::Fill(0.9))
-            .h(Len::Px(24.0))
-            .pad(6.0, 0.0, 6.0, 0.0)
-            .radius(RADII.badge),
-    );
-    let btn_show_subagents = ui.button(
-        toggle_row,
-        ghost_btn("Sub", f.tab_med, TEXT_SECONDARY, p.muted, &p),
-        Style::new()
-            .w(Len::Fill(0.85))
-            .h(Len::Px(24.0))
-            .pad(4.0, 0.0, 4.0, 0.0)
-            .radius(RADII.badge),
-    );
-    let btn_show_archived = ui.button(
-        toggle_row,
-        ghost_btn("Archived", f.tab_med, TEXT_SECONDARY, p.muted, &p),
-        Style::new()
-            .w(Len::Fill(1.25))
-            .h(Len::Px(24.0))
-            .pad(4.0, 0.0, 4.0, 0.0)
-            .radius(RADII.badge),
-    );
+    // 3B. The filters: one button, and under it only what is on.
+    let button = super::filters::build_button(ui, search_row, p);
+    let filters = FilterIds::new(button, super::filters::build_chips(ui, side_top));
 
     ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 
@@ -387,49 +358,6 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
             .w(Len::Fill(1.0))
             .h(Len::Fill(1.0))
             .gap(6.0),
-    );
-    let threads_hdr = ui.row(
-        sidebar_threads_section,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(2.0, 0.0, 8.0, 2.0)
-            .gap(6.0)
-            .cross(Align::Center),
-    );
-    // Compact segmented grouping toggle: Repos | Inbox
-    let group_track = ui.row(
-        threads_hdr,
-        Style::new()
-            .pad_all(2.0)
-            .gap(2.0)
-            .cross(Align::Center)
-            .radius(RADII.control)
-            .fill(p.surface),
-    );
-    let btn_group_repo = ui.button(
-        group_track,
-        ghost_btn("Repos", f.sans_med, TEXT_SECONDARY, p.ink, &p),
-        Style::new()
-            .h(Len::Px(22.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(5.0)
-            .fill(p.surface_alt),
-    );
-    ui.set_name(btn_group_repo, "Group by repo");
-    let btn_group_inbox = ui.button(
-        group_track,
-        ghost_btn("Inbox", f.sans_med, TEXT_SECONDARY, p.muted, &p),
-        Style::new()
-            .h(Len::Px(22.0))
-            .pad(9.0, 0.0, 9.0, 0.0)
-            .radius(5.0),
-    );
-    ui.set_name(btn_group_inbox, "Group as inbox");
-    ui.column(threads_hdr, Style::new().w(Len::Fill(1.0)));
-    let sidebar_threads_count = ui.text(
-        threads_hdr,
-        Label::new("0", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
-        Style::new(),
     );
     // A question from a hidden project: nobody would see it otherwise.
     let hidden_ask = ui.button(
@@ -568,6 +496,8 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         max,
         close,
         workspace_body: body,
+        bar_place,
+        bar_tools,
         side,
         side_edge,
         main_stage,
@@ -593,15 +523,8 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         btn_toggle_aux,
         search_input,
         btn_search_clear,
-        btn_active_only,
-        btn_show_subagents,
-        btn_show_archived,
-        filter_both,
-        filter_google,
-        filter_anthropic,
-        filter_other,
-        btn_group_repo,
-        btn_group_inbox,
+        btn_new_session,
+        filters,
         sidebar_repos_count,
         repo_list,
         btn_toggle_other_repos,
@@ -612,7 +535,6 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         hidden_projects_text,
         sidebar_threads_divider,
         sidebar_threads_section,
-        sidebar_threads_count,
         sidebar_threads_list,
         aside_sub_strip,
         aside_agy_pip,

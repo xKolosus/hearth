@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 #[cfg(windows)]
-pub fn pick_files_multi() -> Vec<PathBuf> {
+/// `owner`: the window it opens over, and that waits for it.
+pub fn pick_files_multi(owner: isize) -> Vec<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 
@@ -57,7 +58,7 @@ pub fn pick_files_multi() -> Vec<PathBuf> {
 
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: std::ptr::null_mut(),
+        hwndOwner: owner as *mut core::ffi::c_void,
         hInstance: std::ptr::null_mut(),
         lpstrFilter: filter.as_ptr(),
         lpstrCustomFilter: std::ptr::null_mut(),
@@ -115,6 +116,118 @@ pub fn pick_files_multi() -> Vec<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub fn pick_files_multi() -> Vec<PathBuf> {
+pub fn pick_files_multi(_owner: isize) -> Vec<PathBuf> {
     Vec::new()
+}
+
+/// The window in front when a dialog is asked for: the dialog opens over it.
+#[cfg(windows)]
+pub fn front_window() -> isize {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+    }
+    // SAFETY: takes nothing and changes nothing.
+    unsafe { GetForegroundWindow() }
+}
+
+/// Windows' own folder dialog, over `owner`. Waits for the person: never on the UI thread. `None` when they cancel.
+#[cfg(windows)]
+pub fn pick_folder(owner: isize) -> Option<PathBuf> {
+    use core::ffi::c_void;
+    use std::os::windows::ffi::OsStringExt;
+
+    /// An object of Windows': it begins with the place of its table of functions.
+    type Com = *mut *const *const c_void;
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    const FILE_OPEN_DIALOG: Guid = Guid(0xDC1C5A9C, 0xE88A, 0x4DDE, [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7]);
+    const IFILE_OPEN_DIALOG: Guid = Guid(0xD57C7288, 0xD4AD, 0x4768, [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60]);
+    const IN_PROCESS: u32 = 1;
+    const ONE_THREAD: u32 = 2;
+    const PICK_FOLDERS: u32 = 0x20;
+    const REAL_FOLDERS_ONLY: u32 = 0x40;
+    const FILE_PATH: u32 = 0x8005_8000;
+    // Places in the interfaces' tables of functions (shobjidl_core.h).
+    const RELEASE: usize = 2;
+    const SHOW: usize = 3;
+    const SET_OPTIONS: usize = 9;
+    const GET_OPTIONS: usize = 10;
+    const SET_TITLE: usize = 17;
+    const GET_RESULT: usize = 20;
+    const ITEM_NAME: usize = 5;
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, how: u32) -> i32;
+        fn CoUninitialize();
+        fn CoCreateInstance(class: *const Guid, outer: *mut c_void, context: u32, interface: *const Guid, out: *mut Com) -> i32;
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+
+    unsafe fn entry(com: Com, at: usize) -> *const c_void {
+        *(*com).add(at)
+    }
+
+    unsafe fn release(com: Com) {
+        let f: unsafe extern "system" fn(Com) -> u32 = std::mem::transmute(entry(com, RELEASE));
+        f(com);
+    }
+
+    unsafe fn ask(dialog: Com, owner: isize) -> Option<PathBuf> {
+        let get_options: unsafe extern "system" fn(Com, *mut u32) -> i32 = std::mem::transmute(entry(dialog, GET_OPTIONS));
+        let set_options: unsafe extern "system" fn(Com, u32) -> i32 = std::mem::transmute(entry(dialog, SET_OPTIONS));
+        let set_title: unsafe extern "system" fn(Com, *const u16) -> i32 = std::mem::transmute(entry(dialog, SET_TITLE));
+        let show: unsafe extern "system" fn(Com, isize) -> i32 = std::mem::transmute(entry(dialog, SHOW));
+        let get_result: unsafe extern "system" fn(Com, *mut Com) -> i32 = std::mem::transmute(entry(dialog, GET_RESULT));
+        let mut options = 0;
+        if get_options(dialog, &mut options) < 0 || set_options(dialog, options | PICK_FOLDERS | REAL_FOLDERS_ONLY) < 0 {
+            return None;
+        }
+        let title: Vec<u16> = "Choose the folder to work in\0".encode_utf16().collect();
+        set_title(dialog, title.as_ptr());
+        let mut item: Com = std::ptr::null_mut();
+        if show(dialog, owner) < 0 || get_result(dialog, &mut item) < 0 || item.is_null() {
+            return None;
+        }
+        let name_of: unsafe extern "system" fn(Com, u32, *mut *mut u16) -> i32 = std::mem::transmute(entry(item, ITEM_NAME));
+        let mut name: *mut u16 = std::ptr::null_mut();
+        let got = name_of(item, FILE_PATH, &mut name) >= 0 && !name.is_null();
+        let path = got.then(|| {
+            let len = (0..).take_while(|&i| *name.add(i) != 0).count();
+            let path = std::ffi::OsString::from_wide(std::slice::from_raw_parts(name, len));
+            CoTaskMemFree(name.cast());
+            PathBuf::from(path)
+        });
+        release(item);
+        path
+    }
+
+    // SAFETY: Windows' documented way to open its dialog, on a thread of its own; each object is released once, and only
+    // the functions named above are called, with the types their header gives.
+    unsafe {
+        let begun = CoInitializeEx(std::ptr::null_mut(), ONE_THREAD) >= 0;
+        let mut dialog: Com = std::ptr::null_mut();
+        let made = CoCreateInstance(&FILE_OPEN_DIALOG, std::ptr::null_mut(), IN_PROCESS, &IFILE_OPEN_DIALOG, &mut dialog) >= 0;
+        let mut path = None;
+        if made && !dialog.is_null() {
+            path = ask(dialog, owner);
+            release(dialog);
+        }
+        if begun {
+            CoUninitialize();
+        }
+        path
+    }
+}
+
+#[cfg(not(windows))]
+pub fn front_window() -> isize {
+    0
+}
+
+#[cfg(not(windows))]
+pub fn pick_folder(_owner: isize) -> Option<PathBuf> {
+    None
 }

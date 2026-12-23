@@ -165,7 +165,10 @@ fn show(first: impl FnOnce(Place) -> Result<Flow, String>) -> i32 {
     });
     let flow = match flow {
         Ok(flow) => flow,
-        Err(why) => return say(Err(why)),
+        Err(why) => {
+            win::say_in_a_box(&why);
+            return say(Err(why));
+        }
     };
     let (code, own_file) = app::run(flow);
     if let Some((file, folder)) = own_file {

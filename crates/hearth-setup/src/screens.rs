@@ -9,7 +9,7 @@ use crate::install::{Installed, Step, Wanted};
 use crate::look;
 use crate::page::{first, page, Act, Page, State};
 use crate::running::{How, Window};
-use hyperpane::widgets::{Clipboard, Key, Kind, Mods, Ui, UiEvent};
+use hyperpane::widgets::{Clipboard, Key, Kind, Mods, Style, Ui, UiEvent};
 use hyperpane::SystemColors;
 use std::path::PathBuf;
 
@@ -277,6 +277,50 @@ fn a_screen_reader_hears_the_words_and_the_ticks() {
     }
     let (ui, ..) = laid_out(&page(&state("2-installing"), &facts()), None);
     assert!(hyperpane::access::dump(&ui, "Hearth Setup").contains("62 percent done"));
+}
+
+/// The line round the logo's tile is one pixel: it shows on every side at each of Windows' sizes.
+#[test]
+fn the_logo_is_whole_on_every_side() {
+    for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+        for off in [0.0f32, 0.3, 0.5, 0.7] {
+            let mut ui = Ui::new(look::theme(&look::palette(None)));
+            let holder = ui.column(ui.root, Style::new().pad(10.0 + off, 10.0 + off, 0.0, 0.0));
+            let logo = ui.custom(holder, look::emblem(), Style::new().size(44.0, 44.0));
+            let side = (80.0 * scale) as u32;
+            let (_, picture) = hyperpane::skia::render_offscreen(&mut ui, side, side, scale);
+            ui.size = (80.0, 80.0);
+            ui.layout();
+            let r = ui.nodes[logo].rect;
+            let (x, y, n) = ((r.x * scale).round() as u32, (r.y * scale).round() as u32, (44.0 * scale).round() as u32);
+            let made = hearth_icon::raster(n);
+            for (dx, dy) in [(n / 2, 0), (n / 2, n - 1), (0, n / 2), (n - 1, n / 2)] {
+                let at = |bytes: &[u8], i: u32| bytes[i as usize * 4..][..3].to_vec();
+                assert_eq!(at(picture.data(), (y + dy) * side + x + dx), at(&made, dy * n + dx), "{scale} +{off}: ({dx}, {dy})");
+            }
+        }
+    }
+}
+
+/// Windows tells its colours and text size before the first frame, and the window only knows the buttons it was made with.
+#[test]
+fn the_title_bar_keeps_its_buttons_when_the_window_is_drawn_again() {
+    let page = page(&state("1-ask"), &facts());
+    let (mut ui, view, _) = laid_out(&page, None);
+    let made = view.bar.title_bar();
+    for contrast in [None, Some(SystemColors::high_contrast_black())] {
+        let view = draw::repaint(&mut ui, &view, &page, contrast.as_ref());
+        ui.layout();
+        for button in [made.close, made.min] {
+            let r = ui.nodes[button].rect;
+            let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            ui.mouse_down(x, y, false, false);
+            assert!(matches!(ui.mouse_up(x, y), Some(UiEvent::Clicked(id)) if id == button));
+        }
+        for (id, _) in &view.acts {
+            assert!(![made.min, made.max, made.close].contains(id), "a control of the page is not a title bar button");
+        }
+    }
 }
 
 #[test]

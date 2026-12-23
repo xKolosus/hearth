@@ -123,6 +123,28 @@ impl RelayUiState {
         ui.damage_all();
     }
 
+    pub fn toggle_settings_details(&mut self, ui: &mut Ui, ids: &Ids) {
+        self.settings_details = !self.settings_details;
+        for id in &ids.set_details {
+            ui.set_visible(*id, self.settings_details);
+        }
+        ui.set_text(ids.btn_set_details, if self.settings_details { "Hide details" } else { "Show details" });
+        self.refresh_settings_diagnostics(ui, ids);
+        ui.damage_all();
+    }
+
+    /// One line on an assistant's program: whether it is here and signed in. With details, which file and version too.
+    fn program_line(&self, set: &str, found: Option<&str>, version: Option<&str>, login: &str) -> String {
+        if !self.diagnostics_loaded {
+            return "Checking\u{2026}".into();
+        }
+        let Some(file) = found else {
+            return if self.settings_details { format!("Not installed: there is no '{set}' on this PC") } else { "Not installed on this PC".into() };
+        };
+        let parts = if self.settings_details { [file, version.unwrap_or_default(), login] } else { ["", "", if login.is_empty() { "Installed" } else { login }] };
+        parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("  \u{b7}  ")
+    }
+
     pub fn refresh_settings_diagnostics(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
         let d = &self.diagnostics;
@@ -142,7 +164,7 @@ impl RelayUiState {
         // Google diagnostics + pinned aside pip
         if !self.diagnostics_loaded {
             ui.set_fill(ids.aside_agy_pip, Some(p.amber));
-            set_pill(ui, ids.set_g_status_badge, Tone::Amber, "Probing…", p);
+            set_pill(ui, ids.set_g_status_badge, Tone::Amber, "Checking…", p);
         } else if d.google.binary_found {
             ui.set_fill(ids.aside_agy_pip, Some(p.green));
             set_pill(ui, ids.set_g_status_badge, Tone::Green, "Connected", p);
@@ -163,16 +185,7 @@ impl RelayUiState {
             }
         }
 
-        let g_bin_txt = if !self.diagnostics_loaded {
-            format!("Binary: probing {}…", self.config.google.binary_path)
-        } else if let Some(bin) = &d.google.resolved_binary {
-            match &d.google.version_line {
-                Some(ver) => format!("Binary: {bin}  ·  {ver}"),
-                None => format!("Binary: {bin}"),
-            }
-        } else {
-            format!("Binary: '{}' not found on PATH", self.config.google.binary_path)
-        };
+        let g_bin_txt = self.program_line(&self.config.google.binary_path, d.google.resolved_binary.as_deref(), d.google.version_line.as_deref(), "");
         ui.set_text(ids.set_g_bin_info, &g_bin_txt);
         let g_dir_str = if d.google.data_dir.as_os_str().is_empty() {
             "~/.gemini/antigravity/brain".to_string()
@@ -190,7 +203,7 @@ impl RelayUiState {
         // Anthropic diagnostics + pinned aside pip
         if !self.diagnostics_loaded {
             ui.set_fill(ids.aside_claude_pip, Some(p.amber));
-            set_pill(ui, ids.set_a_status_badge, Tone::Amber, "Probing…", p);
+            set_pill(ui, ids.set_a_status_badge, Tone::Amber, "Checking…", p);
         } else if let Some(problem) = d.anthropic.login.as_ref().and_then(|l| l.problem(chrono::Utc::now())) {
             // The CLI is there but cannot work for long, or at all: Sign In fixes it.
             let ended = !problem.starts_with("sign-in ends");
@@ -204,24 +217,12 @@ impl RelayUiState {
             set_pill(ui, ids.set_a_status_badge, Tone::Red, "Not found", p);
         }
 
-        let a_bin_txt = if !self.diagnostics_loaded {
-            format!("Binary: probing {}…", self.config.anthropic.binary_path)
-        } else if let Some(bin) = &d.anthropic.resolved_binary {
-            let login = match &d.anthropic.login {
-                Some(l) if !l.signed_in => "  \u{b7}  not signed in: use Sign In".to_string(),
-                Some(hearth_core::CliLogin { expires: Some(at), .. }) => format!("  \u{b7}  signed in until {}", at.with_timezone(&chrono::Local).format("%-d %b")),
-                _ => String::new(),
-            };
-            match &d.anthropic.version_line {
-                Some(ver) => format!("Binary: {bin}  \u{b7}  {ver}{login}"),
-                None => format!("Binary: {bin}{login}"),
-            }
-        } else {
-            format!(
-                "Binary: '{}' not found on PATH",
-                self.config.anthropic.binary_path
-            )
+        let login = match &d.anthropic.login {
+            Some(l) if !l.signed_in => "Not signed in: use Sign in".to_string(),
+            Some(hearth_core::CliLogin { expires: Some(at), .. }) => format!("Signed in until {}", at.with_timezone(&chrono::Local).format("%-d %b")),
+            _ => String::new(),
         };
+        let a_bin_txt = self.program_line(&self.config.anthropic.binary_path, d.anthropic.resolved_binary.as_deref(), d.anthropic.version_line.as_deref(), &login);
         ui.set_text(ids.set_a_bin_info, &a_bin_txt);
         let a_active = self.snapshot.active_count(Provider::Anthropic);
         let a_total = self.snapshot.total_count(Provider::Anthropic);
@@ -242,7 +243,7 @@ impl RelayUiState {
         if d.wezterm_found {
             set_pill(ui, ids.set_wezterm_badge, Tone::Green, "Found", p);
         } else {
-            set_pill(ui, ids.set_wezterm_badge, Tone::Amber, "Not found", p);
+            set_pill(ui, ids.set_wezterm_badge, Tone::Idle, "Not found", p);
         }
 
         let state_dir_str = d
@@ -282,25 +283,16 @@ impl RelayUiState {
 
         // OpenCode CLI health badge
         if !self.diagnostics_loaded {
-            set_pill(ui, ids.set_opencode_status_badge, Tone::Amber, "Probing…", p);
+            set_pill(ui, ids.set_opencode_status_badge, Tone::Amber, "Checking…", p);
         } else if d.opencode.binary_found {
             set_pill(ui, ids.set_opencode_status_badge, Tone::Green, "Found", p);
         } else {
             set_pill(ui, ids.set_opencode_status_badge, Tone::Idle, "Not found", p);
         }
-        let oc_bin_txt = if !self.diagnostics_loaded {
-            format!("Binary: probing {}…", self.config.opencode.binary_path)
-        } else if let Some(bin) = &d.opencode.resolved_binary {
-            match &d.opencode.version_line {
-                Some(ver) => format!("Binary: {bin}  ·  {ver}"),
-                None => format!("Binary: {bin}"),
-            }
-        } else {
-            format!(
-                "Binary: '{}' not found on PATH",
-                self.config.opencode.binary_path
-            )
-        };
+        let mut oc_bin_txt = self.program_line(&self.config.opencode.binary_path, d.opencode.resolved_binary.as_deref(), d.opencode.version_line.as_deref(), "");
+        if self.diagnostics_loaded && d.opencode.resolved_binary.is_none() {
+            oc_bin_txt.push_str(". With a key its models still chat");
+        }
         ui.set_text(ids.set_opencode_bin_info, &oc_bin_txt);
 
         // Lore memory status badge (truthful live reachability + MCP config)
@@ -338,23 +330,22 @@ impl RelayUiState {
 
         self.refresh_hooks_diagnostics(ui, ids);
 
-        // Compact provider rows: ONLY default model, .env filename, and a Key found / Missing pill!
+        // Compact provider rows: ONLY default model, where the key is, and a Key found pill or "Add key"!
         for &(prov, model_id, env_file_id, pill_id) in &ids.set_api_provider_rows {
             let model_str = self.config.provider(prov).default_model.as_str();
             ui.set_text(
                 model_id,
                 if model_str.is_empty() { "chosen per session" } else { model_str },
             );
-            if let Some(ks) = d.key_statuses.iter().find(|k| k.provider == prov) {
-                ui.set_text(env_file_id, &ks.place());
-                if ks.found {
-                    set_pill(ui, pill_id, Tone::Green, "Key found", p);
-                } else {
-                    set_pill(ui, pill_id, Tone::Idle, "Missing", p);
-                }
-            } else {
-                ui.set_text(env_file_id, "—");
-                set_pill(ui, pill_id, Tone::Idle, "Missing", p);
+            let found = d.key_statuses.iter().find(|k| k.provider == prov && k.found);
+            ui.set_text(env_file_id, &found.map_or("—".to_string(), |k| k.place().to_string()));
+            let (tone, said) = if found.is_some() { (Tone::Green, "Key found") } else { (Tone::Idle, "Missing") };
+            set_pill(ui, pill_id, tone, said, p);
+            // With no key, the button says it.
+            ui.set_visible(pill_id, found.is_some());
+            if let Some((add, _)) = ids.set_key_buttons.iter().find(|(_, of)| *of == prov) {
+                ui.set_text(*add, if found.is_some() { "Change" } else { "Add key" });
+                ui.set_name(*add, &format!("{} key for {}", if found.is_some() { "Change the" } else { "Add a" }, prov.label()));
             }
         }
     }

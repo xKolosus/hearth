@@ -15,14 +15,6 @@ pub enum ViewMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderFilter {
-    Both,
-    Google,
-    Anthropic,
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarGrouping {
     ByRepo,
     Inbox,
@@ -180,15 +172,9 @@ pub struct Ids {
     // Left Forged Aside Rail (264px)
     pub search_input: Id,
     pub btn_search_clear: Id,
-    pub btn_active_only: Id,
-    pub btn_show_subagents: Id,
-    pub btn_show_archived: Id,
-    pub filter_both: Id,
-    pub filter_google: Id,
-    pub filter_anthropic: Id,
-    pub filter_other: Id,
-    pub btn_group_repo: Id,
-    pub btn_group_inbox: Id,
+    /// "New session", first in the drawer. The header has its own while the drawer is closed.
+    pub btn_new_session: Id,
+    pub filters: super::filters::FilterIds,
     pub sidebar_repos_count: Id,
     #[allow(dead_code)]
     pub repo_list: Id,
@@ -205,7 +191,6 @@ pub struct Ids {
     pub hidden_projects_text: Id,
     pub sidebar_threads_divider: Id,
     pub sidebar_threads_section: Id,
-    pub sidebar_threads_count: Id,
     pub sidebar_threads_list: Id,
     pub thread_rows: Vec<(Id, Id, String)>,
     pub aside_sub_strip: Id,
@@ -216,6 +201,9 @@ pub struct Ids {
 
     // Main view roots & full-detail image lightbox
     pub workspace_body: Id,
+    /// What the title bar says of the open session, and its chips and buttons: not there while a first start sets up.
+    pub bar_place: Id,
+    pub bar_tools: Id,
     pub side: Id,
     /// The sidebar's right edge, dragged to resize it (the Inspector's is `aux_divider`).
     pub side_edge: Id,
@@ -250,8 +238,7 @@ pub struct Ids {
     pub btn_show_diff: Id,
     pub btn_new_worktree: Id,
     pub btn_open_terminal: Id,
-    pub btn_header_new_google: Id,
-    pub btn_header_new_anthropic: Id,
+    pub btn_header_new: Id,
     pub insp_messages_list: Id,
     pub composer_wrap: Id,
     pub btn_hist_older: Option<Id>,
@@ -290,8 +277,6 @@ pub struct Ids {
     pub queue_edit_buttons: Vec<(Id, i64)>,
     pub queue_send_now_buttons: Vec<(Id, i64)>,
     pub queue_remove_buttons: Vec<(Id, i64)>,
-    pub provider_picker_bar: Id,
-    pub provider_picker_pills: Vec<(Id, Provider)>,
     pub composer_attachments_row: Id,
     pub attachment_remove_buttons: Vec<(Id, usize)>,
     pub insp_target_icon: Id,
@@ -300,14 +285,14 @@ pub struct Ids {
     pub run_picker_slot: Id,
     pub composer: Id,
     pub btn_attach: Id,
+    /// Chooses a new session's folder; there while no session is selected.
+    pub btn_folder: Id,
     pub btn_perm_mode: Id,
     pub btn_queue: Id,
     pub btn_send: Id,
+    pub composer_quick_row: Id,
     pub btn_handoff: Id,
     pub btn_race_both: Id,
-    pub btn_new_google: Id,
-    pub btn_new_anthropic: Id,
-    pub btn_new_api_provider: Id,
 
     // Focus View: Collapsible Right Auxiliary Pane (276px)
     pub aux_divider: Id,
@@ -421,6 +406,8 @@ pub struct Ids {
     pub btn_set_probe: Id,
     pub btn_set_projects: Id,
     pub btn_set_setup: Id,
+    pub btn_set_details: Id,
+    pub set_details: Vec<Id>,
     pub btn_set_reset: Id,
     pub btn_set_save: Id,
     pub set_g_status_badge: Id,
@@ -464,6 +451,8 @@ pub struct Ids {
     pub set_opencode_status_badge: Id,
     pub set_opencode_bin_info: Id,
     pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
+    /// "Add key" on each of those rows, or "Change".
+    pub set_key_buttons: Vec<(Id, Provider)>,
     pub platforms: super::platforms::PlatformForm,
     // Settings: Knowledge & Integrations
     pub set_lore_status_badge: Id,
@@ -506,14 +495,36 @@ pub struct RelayUiState {
     pub config_parse_error: Option<String>,
     pub diagnostics: SystemDiagnostics,
     pub diagnostics_loaded: bool,
+    /// Settings shows its paths, versions and wiring too.
+    pub settings_details: bool,
     pub view: ViewMode,
     pub show_aux_pane: bool,
     pub pages: super::pages::PagesState,
     pub site: super::site::SiteState,
     pub sidebar_hidden_manual: bool,
-    pub provider_filter: ProviderFilter,
+    /// Which sessions the list, the Board and the Gallery show, and whose; none is everyone's.
+    pub show: super::filters::SessionShow,
+    pub only: Vec<Provider>,
     pub draft_provider: Provider,
-    pub provider_picker_open: bool,
+    /// The folder chosen for new sessions; a project chosen in the sidebar takes its place.
+    pub draft_folder: Option<PathBuf>,
+    /// The message of a new session that never began, while its page was not open any more: the next new page has it.
+    pub unsent: Option<String>,
+    /// In what order the sessions that work now began to, so that their lines keep their places while they write.
+    pub(super) began: HashMap<String, u64>,
+    pub(super) began_next: u64,
+    /// The run that ended last in each session: its message and answer stay in view until the transcript holds them.
+    pub landed: HashMap<String, crate::runs::ActiveRun>,
+    /// The part that was written of the answers someone stopped.
+    pub stopped: crate::stopped::StoppedAnswers,
+    /// When a run of Hearth's own last ended in each session (see [`WorkspaceSnapshot::settle`]).
+    pub ended_here: HashMap<String, DateTime<Utc>>,
+    /// The last message that got no answer in each session (none when it never began): who was asked, and why.
+    pub failures: HashMap<Option<String>, (Provider, String)>,
+    /// The subscriptions whose quota could not be read, and why.
+    pub quota_trouble: Vec<(Provider, String)>,
+    /// The providers this PC can use; `None` before that was looked up.
+    pub set_up: Option<Vec<Provider>>,
     pub sidebar_grouping: SidebarGrouping,
     pub expanded_repos: HashSet<String>,
     /// Which repo folders are no projects, looked up once each.
@@ -527,8 +538,6 @@ pub struct RelayUiState {
     pub search_query: String,
     /// How many pictures the Gallery shows now.
     pub(super) gallery_shown: usize,
-    pub active_only: bool,
-    pub show_subagents: bool,
     pub subagents_expanded: Option<bool>,
     /// Whether the person opened or folded the plan; `None` leaves it to whether the session works.
     pub plan_open: Option<bool>,
@@ -548,7 +557,6 @@ pub struct RelayUiState {
     /// The app's data paths for the background-tasks scan; `None` (tests, screenshots) scans nothing.
     pub tasks_paths: Option<hearth_core::HearthPaths>,
     pub(super) bg_tasks: BgTasksCache,
-    pub show_archived: bool,
     pub show_other_repos: bool,
     /// Agent runs in flight, at most one per session.
     pub runs: Runs,
@@ -572,8 +580,15 @@ pub struct RelayUiState {
     pub(super) history_pending_req: Option<u64>,
     pub(super) history_req_tx: Option<Sender<HistoryRequest>>,
     pub(super) history_res_rx: Option<Receiver<HistoryResponse>>,
+    pub(crate) live_answer: super::live_answer::LiveAnswer,
     pub live_anim_phase: Rc<Cell<f32>>,
     pub pending_attachments: Vec<PathBuf>,
+    /// What was written and not sent, by session (`None`: the new-session page), while another one is open.
+    pub(super) drafts: HashMap<Option<String>, super::composer::Draft>,
+    /// Whose words the message box holds now; `None` until the window has run once.
+    pub(super) box_of: Option<Option<String>>,
+    /// Sessions whose last answer failed while another one was open: their rows say so until they are opened.
+    pub failed_unseen: HashSet<String>,
     pub message_queue: VecDeque<QueuedMessage>,
     /// What the person sent from Hearth to sessions open in another app (`HearthDb::person_messages`).
     /// The session whose "Continue here" was pressed once and waits for a yes.

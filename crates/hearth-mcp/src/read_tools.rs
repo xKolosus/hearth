@@ -9,9 +9,9 @@
 
 use crate::server::{req_str, tool_result};
 use chrono::{DateTime, Utc};
-use hearth_core::anvil::{keep_limit, DiskLoad, SlotState, Weight};
+use hearth_core::anvil::{keep_limit, DiskLoad, Focus, SlotState, Weight};
 use hearth_core::mailbox::{
-    address_book, format_record, framed, parse_since, AgentEntry, DeliveryFilter, SystemSessionProbe,
+    address_book, format_record, framed, parse_since, AgentEntry, DeliveryFilter, SystemSessionProbe, PUT_AWAY_LABEL,
 };
 use hearth_core::route::LiveSources;
 use hearth_core::serve::{Client, HoldAge, Request, Response, StatusView};
@@ -32,7 +32,7 @@ pub fn tool_defs() -> Vec<Value> {
     vec![
         json!({
             "name": "hearth_anvil",
-            "description": "The Anvil queue: what runs and what waits for the machine, the budget in use, each slot's holder, kind, weight, how long it has been held, deferrals, backfilled marks and slots held past their keep limit. Use it before asking for a slot, or to see why one is still queued. Same view as `hearth anvil`.",
+            "description": "The Anvil queue: what runs and what waits for the machine, the budget in use, each slot's holder, kind, weight, how long it has been held, deferrals, backfilled marks, slots held past their keep limit, and on top the project the person put first, if any (only they set or end that). Use it before asking for a slot, or to see why one is still queued. Same view as `hearth anvil`.",
             "inputSchema": { "type": "object", "properties": {
                 "limit": { "type": "integer", "description": "Max slots listed (default 20, at most 200); live ones first." }
             } }
@@ -157,7 +157,21 @@ fn anvil(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, Strin
         Response::Error { message } => return Err(message),
         other => return Err(format!("Unexpected reply from hearth serve: {other:?}")),
     };
-    Ok(format_anvil(&status, Utc::now(), max))
+    // A serve from before this answers with an error: then there is none.
+    let focus = match client.call(Request::Focus) {
+        Ok(Response::Focus { focus }) => focus,
+        _ => None,
+    };
+    let on_top = focus.as_ref().map(focus_line).unwrap_or_default();
+    Ok(format!("{on_top}{}", format_anvil(&status, Utc::now(), max)))
+}
+
+/// "FOCUS | Hearth goes first until 21:45 | set by ana | the release": the person's choice, shown to every agent.
+fn focus_line(f: &Focus) -> String {
+    let by = f.set_by.as_ref().map_or(String::new(), |who| format!(" | set by {who}"));
+    let why = f.why.as_ref().map_or(String::new(), |why| format!(" | {why}"));
+    let ends_at = f.until.with_timezone(&chrono::Local).format("%H:%M").to_string();
+    format!("FOCUS | {}{by}{why}\n", f.line(&ends_at))
 }
 
 fn format_anvil(s: &StatusView, now: DateTime<Utc>, max: usize) -> String {
@@ -448,10 +462,11 @@ fn outbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, Stri
     // Straight from the mailbox database (what serve reads for `hearth outbox`): serve need not run.
     let db = HearthDb::open(paths).map_err(|e| e.to_string())?;
     let messages = db.sent_messages(session, max as u32)?;
-    Ok(format_outbox(session, &messages, Utc::now()))
+    let away = db.put_away_among(messages.iter().map(|m| m.id))?;
+    Ok(format_outbox(session, &messages, &away, Utc::now()))
 }
 
-fn format_outbox(session: &str, messages: &[AgentMessage], now: DateTime<Utc>) -> String {
+fn format_outbox(session: &str, messages: &[AgentMessage], away: &HashSet<i64>, now: DateTime<Utc>) -> String {
     if messages.is_empty() {
         return format!("{session} has sent nothing yet.");
     }
@@ -459,6 +474,7 @@ fn format_outbox(session: &str, messages: &[AgentMessage], now: DateTime<Utc>) -
     for m in messages {
         let read = match m.read_at {
             Some(r) => format!("read after {}", fmt_duration((r - m.created_at).num_seconds().max(0) as f64)),
+            None if away.contains(&m.id) => PUT_AWAY_LABEL.into(),
             None => "unread".into(),
         };
         let _ = writeln!(

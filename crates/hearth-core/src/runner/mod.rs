@@ -1,4 +1,5 @@
 mod ask;
+pub(crate) mod shown_in;
 mod boxed;
 mod stream;
 
@@ -289,7 +290,7 @@ pub fn execute_run_guarded(
 
 /// The guard around a run, whatever runs it: the session is claimed first (or the run refused), and the claim
 /// travels with the run's events (see [`relay`]).
-fn guarded(
+pub(crate) fn guarded(
     req: RunRequest,
     paths: &HearthPaths,
     events: Option<Sender<RunEvent>>,
@@ -426,7 +427,8 @@ fn run_to_end(
         }
         Provider::Google | Provider::Anthropic => {}
     }
-    let cli = run_cli(req, &CliExtras::default(), &events, control)?;
+    let tell = req.provider == Provider::Anthropic && control.can_answer() && shown_in::must_tell(ledger.paths(), req.session_id.as_deref());
+    let cli = run_cli(req, &CliExtras { tell, ..CliExtras::default() }, &events, control)?;
     let _ = ledger.append_run(&cli.run);
     send(&events, RunEvent::Finished { run: cli.run.clone(), outcome: cli.outcome });
     Ok(RunResult { run: cli.run, outcome: cli.outcome, reply: cli.reply })
@@ -438,6 +440,8 @@ pub(crate) struct CliExtras {
     pub(crate) args: Vec<String>,
     /// When set, a stream that reports another permission mode is stopped at once.
     pub(crate) require_permission_mode: Option<&'static str>,
+    /// Claude is told with this message that it is read in Hearth ([`shown_in`]).
+    pub(crate) tell: bool,
 }
 
 /// An agy or Claude CLI run that has ended, before its ledger entry is written.
@@ -478,10 +482,7 @@ fn run_cli(
     );
     send(events, RunEvent::Status(SessionStatus::Answering));
 
-    let name = req.provider.cli_name();
-    let bin = crate::config::resolve_binary(name)
-        .unwrap_or_else(|| if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(crate::config::assistant_binary(req.provider));
     let asks = control.can_answer() && req.provider == Provider::Anthropic;
     cmd.args(if asks { asking_cli_args(&req) } else { cli_args(&req) });
     cmd.args(&extras.args);
@@ -502,7 +503,7 @@ fn run_cli(
         .map_err(|e| format!("failed to launch {}: {e}", req.provider.cli_name()))?;
     if asks {
         if let Some(pipe) = child.stdin.take() {
-            control.open_input(pipe, ask::opening(&req.prompt));
+            control.open_input(pipe, ask::opening(&req.prompt, extras.tell));
         }
     } else if via_stdin {
         if let Some(mut stdin_pipe) = child.stdin.take() {
@@ -537,7 +538,7 @@ fn run_cli(
         match asks.then(|| ask::event(&line)).flatten() {
             Some(ask::AskEvent::Asked(ask)) => send(events, RunEvent::Asked(Box::new(ask))),
             Some(ask::AskEvent::Withdrawn(id)) => send(events, RunEvent::AskWithdrawn(id)),
-            Some(ask::AskEvent::Unknown(reply)) => {
+            Some(ask::AskEvent::Reply(reply)) => {
                 control.write_input(&format!("{reply}\n"));
             }
             Some(ask::AskEvent::TurnOver) => control.close_input(),
@@ -641,14 +642,10 @@ pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String
         .map_err(|busy| busy.not_opened())?;
     let (bin, resume_flag) = match session.provider {
         Provider::Google => {
-            let b = crate::config::resolve_binary("agy")
-                .unwrap_or_else(|| if cfg!(windows) { "agy.exe".into() } else { "agy".into() });
-            (b, "-r")
+            (crate::config::assistant_binary(Provider::Google), "-r")
         }
         Provider::Anthropic => {
-            let b = crate::config::resolve_binary("claude")
-                .unwrap_or_else(|| if cfg!(windows) { "claude.exe".into() } else { "claude".into() });
-            (b, "--resume")
+            (crate::config::assistant_binary(Provider::Anthropic), "--resume")
         }
         Provider::OpenCode => {
             let b = crate::opencode::resolve_opencode_binary()
@@ -698,7 +695,7 @@ pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String
             }
             c
         };
-        cmd.spawn()
+        crate::os::spawn_in_window(&mut cmd)
             .map_err(|e| format!("failed to launch terminal: {e}"))?;
         Ok(())
     }

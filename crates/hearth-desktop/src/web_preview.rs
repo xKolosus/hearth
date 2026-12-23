@@ -3,7 +3,8 @@
 //! The engine starts when a page opens and ends when it closes. The page reads its own folder (styles, scripts, data, images) and nothing else.
 
 use crate::controller::HearthApp;
-use crate::ui::RelayUiState;
+use crate::ui::{Engine, RelayUiState};
+use hearth_core::os::{get_page_engine, has_page_engine};
 use hearth_core::{bundle_html_artifact, is_excluded_artifact_path};
 use hyperpane::platform::Ctx;
 use hyperpane::widgets::{Key, Mods, Ui};
@@ -11,6 +12,8 @@ use hyperpane_web::{Host, Options, Response, WebEvent, WebPage};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::SystemTime;
 
 pub(crate) const TIMER_WEB: usize = 140;
 const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
@@ -19,6 +22,12 @@ const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) struct WebPreview {
     pub(crate) page: Option<WebPage>,
     showing: Option<PathBuf>,
+    /// When the file was last written, as the page shows it.
+    written: Option<SystemTime>,
+    /// The engine being installed.
+    getting: Option<Receiver<Result<(), String>>>,
+    /// It was installed since Hearth started.
+    got: bool,
     refused: usize,
     /// Internet scripts and styles the page names: its content policy stops them, untold.
     outside: Rc<Cell<usize>>,
@@ -33,12 +42,23 @@ pub(crate) fn wanted(key: Key, mods: Mods) -> bool {
     }
 }
 
+fn written(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Whether a page failed because the engine is not there. Windows gives the same "file not found" for one that it
+/// lists but cannot start.
+fn lacks_engine(why: &str) -> bool {
+    why.contains("0x80070002") || !has_page_engine()
+}
+
 impl WebPreview {
     /// Follows the preview's state and its place in the window; runs after every layout.
     pub(crate) fn placed(&mut self, ui: &Ui, state: &RelayUiState, node: hyperpane::widgets::Id, data: &Path, ctx: &Ctx) {
         let want = state.artifact_preview.path.as_ref().filter(|_| state.page_wanted());
         if want != self.showing.as_ref() {
             self.showing = want.cloned();
+            self.written = want.and_then(|p| written(p));
             self.refused = 0;
             self.outside = Rc::default();
             let outside = self.outside.clone();
@@ -54,6 +74,51 @@ impl WebPreview {
 }
 
 impl HearthApp {
+    /// Installs the part of Windows that shows pages; the page that asked for it opens when it is there.
+    pub(crate) fn get_page_engine(&mut self, ui: &mut Ui) {
+        if self.web.getting.is_none() {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || tx.send(get_page_engine()));
+            self.web.getting = Some(rx);
+        }
+        self.state.artifact_preview.engine = Engine::Getting;
+        self.state.refresh_preview(ui, &self.ids);
+    }
+
+    /// Opens the page again when its file was written since. While its agent works it stays: it may be written many times
+    /// over, and someone may be using it.
+    pub(crate) fn reload_changed_page(&mut self, ui: &mut Ui) {
+        let Some(path) = self.web.showing.clone() else { return };
+        let now = written(&path);
+        if now.is_none() || now == self.web.written || self.state.selected_is_working() {
+            return;
+        }
+        (self.web.page, self.web.showing) = (None, None);
+        let place = self.state.artifact_preview.place;
+        self.state.artifact_preview.open_path(&path);
+        self.state.artifact_preview.place = place;
+        self.state.refresh_preview(ui, &self.ids);
+        ui.damage_all();
+    }
+
+    pub(crate) fn drain_page_engine(&mut self, ui: &mut Ui) {
+        let Some(said) = self.web.getting.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.web.getting = None;
+        self.web.got = said.is_ok();
+        let preview = &mut self.state.artifact_preview;
+        if preview.engine != Engine::Getting {
+            return;
+        }
+        match said {
+            Ok(()) => {
+                preview.engine = Engine::Unasked;
+                preview.web_failed = None;
+            }
+            Err(why) => preview.engine = Engine::NotGot(why),
+        }
+        self.state.refresh_preview(ui, &self.ids);
+    }
+
     pub(crate) fn web_events(&mut self, ui: &mut Ui, ctx: &Ctx) {
         let events = self.web.page.as_ref().map(WebPage::take_events).unwrap_or_default();
         let mut changed = false;
@@ -66,6 +131,12 @@ impl HearthApp {
                 WebEvent::Failed(why) => {
                     self.web.page = None;
                     self.web.showing = None;
+                    self.state.artifact_preview.engine = match self.web.getting {
+                        Some(_) => Engine::Getting,
+                        None if !lacks_engine(&why) => Engine::Unasked,
+                        None if self.web.got => Engine::NotGot("It is there, but Windows does not start it. Restarting the PC may help".into()),
+                        None => Engine::Missing,
+                    };
                     self.state.artifact_preview.web_failed = Some(why);
                     self.state.refresh_preview(ui, &self.ids);
                 }

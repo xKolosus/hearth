@@ -246,12 +246,29 @@ fn anvil_and_outbox_read_a_running_serve_and_its_mailbox() {
         client_token: None,
         session: None,
         name: None,
+        folder: None,
     };
     let Response::Slot { view, .. } = Client::connect(&p).unwrap().call(Request::RequestSlot { ask }).unwrap() else { panic!() };
     let (t, err) = call_tool(&p, "hearth_anvil", json!({"limit": 5}));
     assert!(!err, "{t}");
     assert!(t.contains(&format!("slot {} RUNNING | tester | test", view.slot.id)) && t.contains("cargo test -p hearth-core"), "{t}");
     assert!(t.contains("1 running"), "{t}");
+    // What the person set shows on top, and no tool of an agent's sets it.
+    let focus = hearth_core::anvil::Focus {
+        project: "hearth".into(),
+        folder: None,
+        until: chrono::Utc::now() + chrono::Duration::hours(1),
+        only: false,
+        why: Some("the release".into()),
+        set_by: Some("ana".into()),
+    };
+    let set = Client::connect(&p).unwrap().call(Request::SetFocus { focus }).unwrap();
+    assert!(matches!(set, Response::Focus { focus: Some(_) }), "{set:?}");
+    let (t, err) = call_tool(&p, "hearth_anvil", json!({}));
+    assert!(!err && t.starts_with("FOCUS | Hearth goes first until ") && t.contains(" | set by ana | the release\nANVIL |"), "{t}");
+    assert_eq!(Client::connect(&p).unwrap().call(Request::EndFocus).unwrap(), Response::Focus { focus: None });
+    let (t, err) = call_tool(&p, "hearth_anvil", json!({}));
+    assert!(!err && t.starts_with("ANVIL |"), "{t}");
     let (t, err) = call_tool(&p, "hearth_anvil", json!({"limit": -1}));
     assert!(err && t.contains("limit"), "{t}");
 
@@ -269,6 +286,11 @@ fn anvil_and_outbox_read_a_running_serve_and_its_mailbox() {
     Client::connect(&p).unwrap().call(Request::Send { message: note, key: None }).unwrap();
     let (t, err) = call_tool(&p, "hearth_outbox", json!({"session_id": "claude-7"}));
     assert!(!err && t.contains("to neon-2") && t.contains("unread"), "{t}");
+    let db = hearth_core::HearthDb::open(&p).unwrap();
+    let ids: Vec<i64> = db.sent_messages("claude-7", 5).unwrap().iter().map(|m| m.id).collect();
+    db.note_held("neon-2", &ids, hearth_core::mailbox::HELD_PUT_AWAY, None, chrono::Utc::now()).unwrap();
+    let (away, _) = call_tool(&p, "hearth_outbox", json!({"session_id": "claude-7"}));
+    assert!(away.contains("| put away: the session stayed closed") && !away.contains("| unread"), "{away}");
     assert!(t.contains(hearth_core::mailbox::NOTICE) && t.contains("<<< Hearth message #") && t.contains("please review"), "framed: {t}");
     let (t, err) = call_tool(&p, "hearth_outbox", json!({}));
     assert!(err && t.contains("session_id"), "{t}");

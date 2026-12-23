@@ -1,9 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
 
-/// Providers side by side in the new-session strip.
-const PICKER_COLUMNS: usize = 4;
-
 impl RelayUiState {
     // -------------------------------------------------------------------------
     // Permissions Mode Chip & Quick Approval Bar
@@ -15,91 +12,37 @@ impl RelayUiState {
     }
 
     pub fn sync_draft_provider_ui(&self, ui: &mut Ui, ids: &Ids) {
-        let p = &self.palette;
-        let arrow = if self.provider_picker_open { "▴" } else { "▾" };
-        ui.set_text(ids.btn_new_api_provider, &format!("+ Other {arrow}"));
-        ui.set_color(ids.btn_new_api_provider, p.body);
-        if self.selected_session().is_none() {
+        let is_new = self.selected_session().is_none();
+        ui.set_visible(ids.btn_folder, is_new);
+        ui.set_visible(ids.btn_header_new, !is_new && self.sidebar_hidden_manual);
+        // One message to two assistants begins two sessions; a hand-off goes on from one.
+        let both = [Provider::Google, Provider::Anthropic].iter().all(|p| self.set_up.as_ref().is_none_or(|s| s.contains(p)));
+        ui.set_visible(ids.btn_race_both, is_new && both);
+        ui.set_visible(ids.btn_handoff, !is_new);
+        ui.set_visible(ids.composer_quick_row, !is_new || both);
+        if is_new {
             self.insp_provider_state.set(Some(self.draft_provider));
-            let (target_repo, _) = self.active_repo_for_new_session();
-            ui.set_text(
-                ids.insp_target_label,
-                &format!(
-                    "Starting new session in {target_repo} with {}",
-                    provider_display_short(self.draft_provider)
-                ),
-            );
+            ui.set_text(ids.insp_target_label, &self.new_session_line());
             ui.mark_dirty(ids.insp_brand_icon);
             ui.mark_dirty(ids.insp_target_icon);
         }
     }
 
-    pub fn refresh_provider_picker(&self, ui: &mut Ui, ids: &mut Ids) {
-        let p = &self.palette;
-        let f = fonts();
-        ui.clear(ids.provider_picker_bar);
-        ids.provider_picker_pills.clear();
-        ui.set_visible(ids.provider_picker_bar, self.provider_picker_open);
-        if !self.provider_picker_open {
-            return;
+    /// Takes the providers this PC can use: only they are offered.
+    pub fn show_set_up(&mut self, ui: &mut Ui, ids: &Ids, set_up: Vec<Provider>) {
+        let (google, claude) = (set_up.contains(&Provider::Google), set_up.contains(&Provider::Anthropic));
+        // The marks in the sidebar's foot: green for one that is installed.
+        for (pip, there) in [(ids.aside_agy_pip, google), (ids.aside_claude_pip, claude)] {
+            ui.set_fill(pip, Some(if there { self.palette.green } else { self.palette.muted }));
         }
-        let enabled: Vec<Provider> = self
-            .config
-            .providers()
-            .into_iter()
-            .filter(|pr| self.config.provider(*pr).enabled)
-            .collect();
-        let providers: &[Provider] = if enabled.is_empty() {
-            Provider::ALL
-        } else {
-            &enabled
-        };
-        // Every provider in one row is wider than the message box between two open side panels.
-        let columns = if providers.len() > PICKER_COLUMNS { PICKER_COLUMNS } else { providers.len() };
-        let mut row = ids.provider_picker_bar;
-        for (i, &prov) in providers.iter().enumerate() {
-            if i % columns == 0 {
-                row = ui.row(ids.provider_picker_bar, Style::new().w(Len::Fill(1.0)).gap(5.0));
-            }
-            let active = self.draft_provider == prov;
-            let pill = ui.row(
-                row,
-                Style::new()
-                    .w(Len::Fill(1.0))
-                    .h(Len::Px(26.0))
-                    .pad(8.0, 0.0, 8.0, 0.0)
-                    .gap(5.0)
-                    .cross(Align::Center)
-                    .radius(RADII.control)
-                    // The picked provider is the neutral selection; its hue stays in the mark.
-                    .fill(if active { p.selection } else { p.bg })
-                    .border(1.0, if active { p.hairline_strong } else { p.line })
-                    .clickable(),
-            );
-            ui.set_name(pill, &format!("Select {} provider", prov.label()));
-            ui.custom(
-                pill,
-                Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-                    draw_provider_logo(c, r, prov);
-                }),
-                Style::new().size(13.0, 13.0),
-            );
-            ui.text(
-                pill,
-                Label::new(
-                    provider_display_short(prov),
-                    if active { f.sans_semi } else { f.sans_med },
-                    TEXT_SECONDARY,
-                    if active { p.ink } else { p.body },
-                )
-                .ellipsis(Ellipsis::End),
-                Style::new().w(Len::Fill(1.0)),
-            );
-            ids.provider_picker_pills.push((pill, prov));
-        }
-        for _ in 0..(columns - providers.len() % columns) % columns {
-            ui.column(row, Style::new().w(Len::Fill(1.0)));
-        }
+        self.set_up = Some(set_up);
+        self.sync_draft_provider_ui(ui, ids);
+    }
+
+    /// The providers a new session may be given to.
+    pub fn offered_providers(&self) -> Vec<Provider> {
+        let usable = |p: &Provider| self.config.provider(*p).enabled && self.set_up.as_ref().is_none_or(|s| s.contains(p));
+        self.config.providers().into_iter().filter(usable).collect()
     }
 
     pub fn sync_perm_mode_button(&self, ui: &mut Ui, ids: &Ids) {
@@ -160,6 +103,44 @@ impl RelayUiState {
             self.pending_attachments.remove(index);
             self.refresh_attachments_row(ui, ids);
             ui.damage_all();
+        }
+    }
+
+    /// Each session keeps its own unsent words and files. Without this they would stay in the box when another session
+    /// opens, and Enter would send them there. Runs after every event, so it follows the open session however it changed.
+    pub fn keep_drafts(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        if self.box_of.as_ref() == Some(&self.selected_session_id) {
+            return;
+        }
+        let now = self.selected_session_id.clone();
+        if now.as_ref().is_some_and(|id| self.failed_unseen.remove(id)) {
+            self.threads_sig = 0;
+            self.refresh_sidebar_threads(ui, ids);
+        }
+        let Some(before) = self.box_of.replace(now.clone()) else { return };
+        let left = Draft { text: ui.field_text(ids.composer).to_string(), files: std::mem::take(&mut self.pending_attachments) };
+        let here = self.drafts.remove(&now).unwrap_or_default();
+        if left != here {
+            ui.set_field_text(ids.composer, &here.text);
+            self.pending_attachments = here.files;
+            self.refresh_attachments_row(ui, ids);
+        }
+        if !left.is_empty() {
+            self.drafts.insert(before, left);
+        }
+    }
+
+    /// The new-session page became session `id`: what is in the box was written for it.
+    pub fn page_became(&mut self, id: &str) {
+        self.selected_session_id = Some(id.to_string());
+        self.box_of = Some(self.selected_session_id.clone());
+    }
+
+    /// Gives an unsent message back to a session that is not open, unless other words wait there.
+    pub fn give_back(&mut self, session: &str, text: &str) {
+        let there = self.drafts.entry(Some(session.to_string())).or_default();
+        if there.text.trim().is_empty() {
+            there.text = text.to_string();
         }
     }
 
@@ -460,6 +441,19 @@ impl RelayUiState {
         }
     }
 
+}
+
+/// A message that was written and not sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Draft {
+    pub text: String,
+    pub files: Vec<PathBuf>,
+}
+
+impl Draft {
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.files.is_empty()
+    }
 }
 
 pub fn format_prompt_with_attachments(prompt: &str, attachments: &[PathBuf]) -> String {

@@ -2,7 +2,7 @@
 //! `hearth-desktop/src/theme.rs` (`DARK`, `RADII`, `TEXT_*`, `CONTROL_H`, `fonts()`): the desktop is a program, not a
 //! library, so they cannot be used from there. In a Windows contrast theme the system's own colours take over.
 
-use hyperpane::canvas::{Canvas, Color, Image, Path, Rect};
+use hyperpane::canvas::{crisp_rect, Canvas, Color, Image, Path, Rect};
 use hyperpane::text::{register_font, Font};
 use hyperpane::widgets::{Align, Button, Icon, Label};
 use hyperpane::{SystemColors, Theme};
@@ -180,8 +180,11 @@ pub type Paint = Rc<dyn Fn(&mut dyn Canvas, Rect)>;
 pub fn emblem() -> Paint {
     let made: RefCell<Option<(u32, Image)>> = RefCell::new(None);
     Rc::new(move |c, r| {
-        let on_screen = c.pixel_grid().map_or(r.w, |t| t.map_rect(&r).w);
-        let size = (on_screen.round() as u32).clamp(16, 256);
+        let scale = c.pixel_grid().map_or(1.0, |t| t.sx);
+        let size = ((r.w * scale).round() as u32).clamp(16, 256);
+        // On whole pixels: between two of them, the thin line round the tile is lost on one side.
+        let side = size as f32 / scale;
+        let r = crisp_rect(c, Rect::new(r.x, r.y, side, side));
         let mut made = made.borrow_mut();
         if made.as_ref().is_none_or(|(s, _)| *s != size) {
             *made = Some((size, Image::new(size, size, hearth_icon::raster(size))));

@@ -88,12 +88,27 @@ fn remove_setup(folder: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
     let setup = folder.join(SETUP);
     let me = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
     if me.is_some() && me == setup.canonicalize().ok() {
-        return Ok(Some((setup, folder.into())));
+        return Ok(Some((step_aside(&setup, folder), folder.into())));
     }
     remove_file(&setup)?;
     // Only an empty folder goes: what the person put in it stays.
     let _ = fs::remove_dir(folder);
     Ok(None)
+}
+
+/// Windows does not delete a program that runs, but it moves it: out of the folder, so that Hearth's folder goes now and
+/// not after the window has closed. Where the program is from now on.
+fn step_aside(setup: &Path, folder: &Path) -> PathBuf {
+    let temp = std::env::temp_dir();
+    // The folder a program was started in stays until it ends.
+    let _ = std::env::set_current_dir(&temp);
+    let aside = temp.join(format!("hearth-uninstall-{}.exe", std::process::id()));
+    // The temporary folder may be on another drive.
+    if fs::rename(setup, &aside).is_err() {
+        return setup.into();
+    }
+    let _ = fs::remove_dir(folder);
+    aside
 }
 
 fn remove_file(path: &Path) -> Result<(), String> {
@@ -127,6 +142,28 @@ mod tests {
         assert_eq!(registry::get_text(&p.run_key, "Other").unwrap(), "theirs");
         let said = t.said();
         assert_eq!(said.iter().filter(|s| s.contains("mcp remove")).count(), 2, "{said:?}");
+    }
+
+    #[test]
+    fn a_program_that_runs_moves_aside_and_its_folder_goes_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Hearth");
+        fs::create_dir(&folder).unwrap();
+        let setup = folder.join(SETUP);
+        let ping = PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\ping.exe");
+        fs::copy(ping, &setup).unwrap();
+        let mut running = std::process::Command::new(&setup).args(["127.0.0.1", "-n", "60"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        assert!(fs::remove_file(&setup).is_err(), "Windows keeps a program that runs");
+        let aside = step_aside(&setup, &folder);
+        let (gone, there) = (!folder.exists(), aside.exists());
+        running.kill().unwrap();
+        running.wait().unwrap();
+        win::delete_after_exit(&aside, &folder);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while aside.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(gone && there && !aside.exists());
     }
 
     #[test]

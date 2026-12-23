@@ -105,6 +105,7 @@ impl HearthDb {
             )
             .map_err(|e| MailError::Store(format!("send message: {e}")))?;
         let id = self.conn.last_insert_rowid();
+        self.mark_new_mail(&m.to_session_id);
         // Mail that asks for work hands it over: the sender leads the receiver. Failing to note it never fails the send.
         if m.needs_action != NeedsAction::None {
             if let Some(from) = m.from_session_id.as_deref().filter(|f| *f != m.to_session_id) {
@@ -258,15 +259,14 @@ impl HearthDb {
             .map_err(|e| format!("unread load: {e}"))
     }
 
-    /// Unread messages per session, for badges: (session id, count), busiest first.
+    /// Unread messages per session, for badges: (session id, count), busiest first. Mail put away is left out.
     pub fn unread_message_counts(&self) -> Result<Vec<(String, u32)>, String> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT to_session_id, COUNT(*) FROM agent_messages WHERE read_at IS NULL
-                 GROUP BY to_session_id ORDER BY COUNT(*) DESC, to_session_id",
-            )
-            .map_err(|e| format!("unread counts: {e}"))?;
+        let sql = format!(
+            "SELECT m.to_session_id, COUNT(*) FROM agent_messages m WHERE {}
+             GROUP BY m.to_session_id ORDER BY COUNT(*) DESC, m.to_session_id",
+            self.waits_sql()?
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| format!("unread counts: {e}"))?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u32)))
             .map_err(|e| e.to_string())?;

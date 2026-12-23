@@ -6,12 +6,14 @@ use crate::model::truncate_clean;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// Hearth's own plan tool (`hearth-mcp`), for agents that have none.
 pub const PLAN_TOOL: &str = "hearth_plan";
 const MAX_STEPS: usize = 40;
 const STEP_CHARS: usize = 160;
 const DOING_CHARS: usize = 110;
+const MAX_PAGES: usize = 16;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StepState {
@@ -42,6 +44,9 @@ pub struct PlanStep {
 pub struct Work {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<PlanStep>,
+    /// The HTML pages it wrote, newest last. An answer often does not say where it put one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<PathBuf>,
     /// The tool call in progress, in words. `None` while the agent thinks or writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,
@@ -69,7 +74,7 @@ impl Work {
 
     /// Takes one tool call: a plan call changes the plan, any other becomes what the agent is doing.
     pub(crate) fn tool_call(&mut self, name: &str, args: Option<&Value>, id: Option<&str>, at: Option<DateTime<Utc>>) {
-        if self.plan_call(name, args) {
+        if self.kept_call(name, args) {
             return;
         }
         self.doing = Some(describe(name, args));
@@ -77,11 +82,37 @@ impl Work {
         self.call_id = id.map(str::to_string);
     }
 
+    /// What outlives the call itself: a page it writes, a change of the plan (`true`: that is all the call was).
+    pub(crate) fn kept_call(&mut self, name: &str, args: Option<&Value>) -> bool {
+        if matches!(name, "Write" | "write_to_file") {
+            let file = args.and_then(|a| field(a, &["file_path", "TargetFile"])).map(PathBuf::from);
+            if let Some(page) = file.filter(|p| p.is_absolute() && is_page(p)) {
+                self.pages.retain(|p| *p != page);
+                self.pages.push(page);
+                let over = self.pages.len().saturating_sub(MAX_PAGES);
+                self.pages.drain(..over);
+            }
+        }
+        self.plan_call(name, args)
+    }
+
     /// A tool's result arrived. With an id it ends only the call it belongs to.
     pub(crate) fn tool_result(&mut self, id: Option<&str>, at: Option<DateTime<Utc>>) {
         if id.is_none() || self.call_id.is_none() || self.call_id.as_deref() == id {
             self.idle(at);
         }
+    }
+
+    /// The person wrote: a turn begins, and its time counts from here.
+    pub(crate) fn asked(&mut self, at: Option<DateTime<Utc>>) {
+        self.doing = None;
+        self.call_id = None;
+        self.since = at;
+    }
+
+    /// The turn is over, whatever its last call was.
+    pub(crate) fn settle(&mut self) {
+        self.asked(None);
     }
 
     /// The agent is between tool calls.
@@ -192,6 +223,10 @@ impl Work {
 }
 
 /// `mcp__server__tool` without its server.
+fn is_page(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["html", "htm"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
 fn short_name(name: &str) -> &str {
     name.rsplit("__").next().unwrap_or(name)
 }
@@ -218,9 +253,9 @@ fn field(v: &Value, keys: &[&str]) -> Option<String> {
 }
 
 /// A tool call in words: the agent's own description when it gave one, else a plain phrase.
-pub(crate) fn describe(name: &str, args: Option<&Value>) -> String {
+pub fn describe(name: &str, args: Option<&Value>) -> String {
     let get = |keys: &[&str]| args.and_then(|a| field(a, keys));
-    let file = || get(&["file_path", "Path", "path", "notebook_path"]).map(|p| basename_of(&p).to_string());
+    let file = || get(&["file_path", "TargetFile", "Path", "path", "notebook_path"]).map(|p| basename_of(&p).to_string());
     let with = |verb: &str, what: Option<String>, bare: &str| what.map_or(bare.to_string(), |w| format!("{verb} {w}"));
     let quoted = |q: String| format!("\u{201c}{q}\u{201d}");
     let short = short_name(name);
@@ -229,7 +264,8 @@ pub(crate) fn describe(name: &str, args: Option<&Value>) -> String {
         "Agent" | "Task" | "invoke_subagent" => with("Starting an agent:", own.or_else(|| get(&["Role"])), "Starting an agent"),
         _ if own.is_some() => own.unwrap_or_default(),
         "Read" | "read_file" | "view_file" | "read" => with("Reading", file(), "Reading a file"),
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "edit_file" | "write_file" | "replace_file_content" | "edit" | "write" => {
+        "Write" | "write_file" | "write_to_file" | "write" => with("Writing", file(), "Writing a file"),
+        "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" | "replace_file_content" | "edit" => {
             with("Editing", file(), "Editing a file")
         }
         "Grep" | "Glob" | "grep_search" | "grep" | "glob" => with("Searching for", get(&["pattern", "Query", "query"]).map(quoted), "Searching"),
@@ -282,6 +318,19 @@ mod tests {
     }
 
     #[test]
+    fn the_pages_it_writes_are_kept_once_each_and_newest_last() {
+        let mut w = Work::default();
+        let root = std::env::temp_dir();
+        let at = |n: &str| root.join(n);
+        for (tool, key, file) in [("Write", "file_path", "game.html"), ("Write", "file_path", "notes.md"), ("write_to_file", "TargetFile", "Report.HTM"), ("Read", "file_path", "seen.html"), ("Write", "file_path", "game.html")] {
+            w.tool_call(tool, Some(&json!({ key: at(file) })), None, None);
+        }
+        w.tool_call("Write", Some(&json!({"file_path": "relative.html"})), None, None);
+        assert_eq!(w.pages, [at("Report.HTM"), at("game.html")]);
+        assert!(w.doing.is_some(), "it is still what the agent is doing");
+    }
+
+    #[test]
     fn claude_codes_todos_and_tasks_make_a_plan() {
         let mut w = Work::default();
         w.plan_call("TodoWrite", Some(&json!({"todos": [{"content": "One", "status": "completed"}, {"content": "Two", "status": "in_progress"}]})));
@@ -328,6 +377,8 @@ mod tests {
         assert_eq!((w.doing.clone(), w.since), (None, DateTime::from_timestamp(1_005, 0)));
         w.idle(DateTime::from_timestamp(1_009, 0));
         assert_eq!(w.since, DateTime::from_timestamp(1_005, 0), "still thinking since the same moment");
+        w.asked(DateTime::from_timestamp(9_000, 0));
+        assert_eq!(w.since, DateTime::from_timestamp(9_000, 0), "a new question starts the clock again");
     }
 
     #[test]
@@ -336,7 +387,8 @@ mod tests {
         assert_eq!(d("Agent", json!({"description": "Review the diff"})), "Starting an agent: Review the diff");
         assert_eq!(d("Grep", json!({"pattern": "fn main"})), "Searching for \u{201c}fn main\u{201d}");
         assert_eq!(d("run_command", json!({"CommandLine": "\"cargo build\""})), "Running cargo build");
-        assert_eq!(d("write_file", json!({"Path": "\"D:\\\\x\\\\calc.py\""})), "Editing calc.py");
+        assert_eq!(d("write_file", json!({"Path": "\"D:\\\\x\\\\calc.py\""})), "Writing calc.py");
+        assert_eq!(d("Edit", json!({"file_path": "D:/x/calc.py"})), "Editing calc.py");
         assert_eq!(d("mcp__hearth__hearth_route_pick", json!({"role": "deep"})), "Using hearth route pick");
         assert_eq!(describe("Bash", None), "Running a command");
     }

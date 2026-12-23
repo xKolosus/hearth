@@ -33,11 +33,13 @@ mod runs;
 mod serve_follow;
 mod setup_page;
 mod stop_key;
+mod stopped;
 mod syntax;
 mod theme;
 mod ui;
 mod site_view;
 mod web_preview;
+mod window_place;
 mod zoom;
 
 use crate::command_dispatch::{confirm_prompt, Typed};
@@ -52,8 +54,8 @@ use crate::platform_os::{
 };
 use crate::stop_key::ACTION_STOP_RUN;
 use crate::ui::{
-    build_with_config, empty_snapshot, ProviderFilter, SidebarGrouping, ViewMode,
-    ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_NEW_WORKTREE, ACTION_REFRESH, ACTION_TOGGLE_AUX,
+    build_with_config, empty_snapshot, ViewMode,
+    ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_NEW_SESSION, ACTION_NEW_WORKTREE, ACTION_REFRESH, ACTION_TOGGLE_AUX,
     ACTION_VIEW_ANVIL, ACTION_VIEW_CHARTS, ACTION_VIEW_CHAT, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS,
     ACTION_VIEW_GALLERY, ACTION_VIEW_SETTINGS,
 };
@@ -61,7 +63,7 @@ use hearth_core::desktop_request::{self, DesktopRequest};
 use hearth_core::desktop_window;
 use hearth_core::keymap;
 use hearth_core::{
-    launch_provider_login, HearthConfig, HearthDb, HearthPaths, Ledger, Provider,
+    HearthConfig, HearthDb, HearthPaths, Ledger, Provider,
 };
 use hyperpane::platform::{self, App, Ctx, FrameStats, Options, SystemSettings, TitleBar};
 use hyperpane::widgets::{Key, Mods, Ui, UiEvent};
@@ -101,8 +103,7 @@ impl HearthApp {
         match req {
             DesktopRequest::OpenSession(sid) => self.state.open_session_in_focus(ui, &mut self.ids, sid),
             DesktopRequest::Compose => {
-                self.state.composing_new_session = true;
-                self.state.selected_session_id = None;
+                self.state.open_new_page();
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
                 ui.focus(Some(self.ids.composer), false);
             }
@@ -144,6 +145,10 @@ impl HearthApp {
             // Esc and the field's own keys are Hyperpane's while the palette is open.
             Outcome::Ignored if self.palette.is_open(ui) => return false,
             Outcome::Ignored => {}
+        }
+        if mods == Mods::CTRL && matches!(key, Key::V | Key::C | Key::X) && !paste::wait_until_free() {
+            self.state.toast = Some("Another program is using the clipboard. Try again.".into());
+            self.state.refresh_banner(ui, &self.ids);
         }
         if key == Key::V && mods == Mods::CTRL && ui.focused == Some(self.ids.composer) && self.paste_into_composer(ui) {
             self.sync_thumb_timer(ctx);
@@ -316,6 +321,7 @@ impl HearthApp {
             self.diff_panel.poll(ui);
             self.state.tick_live_dots(ui, &self.ids);
             if self.fast_tick_counter.is_multiple_of(7) {
+                self.drain_runs(ui);
                 self.state.tick_live_animation(ui, &self.ids);
             }
             self.sync_thumb_timer(ctx);
@@ -338,6 +344,9 @@ impl HearthApp {
         }
         self.drain_background(ui);
         self.drain_setup(ui);
+        self.drain_page_engine(ui);
+        self.reload_changed_page(ui);
+        self.watch_setup(ui);
         self.state.tick_clocks(ui, &self.ids);
         self.mark_window(ctx);
         close_guard::tick(ctx.hwnd());
@@ -359,11 +368,7 @@ impl HearthApp {
                 self.state.apply_snapshot(ui, &mut self.ids, snap);
             }
         }
-        if self.run_picker.target().is_some_and(|t| listed.contains(&t.provider())) {
-            // The provider's own list arrived: offer it in place of the last one.
-            self.run_picker.forget();
-            self.sync_run_picker(ui);
-        }
+        self.show_arrived_models(ui, &listed);
         self.sync_thumb_timer(ctx);
         self.tick_counter = self.tick_counter.wrapping_add(1);
         // Phase B (0% idle CPU): when hearth serve is connected, serve pushes snapshot updates
@@ -437,6 +442,13 @@ impl HearthApp {
                 self.sync_thumb_timer(ctx);
                 return;
             }
+            PickerOutcome::Owner(_, i) => return self.look_at_provider(ui, i),
+            PickerOutcome::ChangedOwner(_, _, item) => {
+                self.pick_provider(ui, item);
+                self.sync_thumb_timer(ctx);
+                return;
+            }
+            PickerOutcome::More(_) => return self.open_setup(ui),
             PickerOutcome::Consumed => return,
             PickerOutcome::Ignored => {}
         }
@@ -446,6 +458,10 @@ impl HearthApp {
             return;
         }
         if self.handle_context_menu_event(ui, &ev) {
+            self.sync_thumb_timer(ctx);
+            return;
+        }
+        if self.state.handle_filter_event(ui, &mut self.ids, &ev) {
             self.sync_thumb_timer(ctx);
             return;
         }
@@ -496,6 +512,7 @@ impl HearthApp {
             UiEvent::Action(ACTION_HANDOFF) => self.run_command(ui, keymap::Command::Handoff),
             UiEvent::Action(ACTION_STOP_RUN) => self.run_command(ui, keymap::Command::StopRun),
             UiEvent::Action(ACTION_SHOW_DIFF) => self.run_command(ui, keymap::Command::ShowDiff),
+            UiEvent::Action(ACTION_NEW_SESSION) => self.run_command(ui, keymap::Command::NewSession),
             UiEvent::Action(ACTION_NEW_WORKTREE) => self.run_command(ui, keymap::Command::NewWorktree),
             UiEvent::Action(ACTION_PALETTE) => self.run_command(ui, keymap::Command::Palette),
             UiEvent::Changed(id) if id == self.ids.search_input => {
@@ -522,6 +539,10 @@ impl HearthApp {
                         self.state.toast = Some(e);
                         self.state.refresh_banner(ui, &self.ids);
                     }
+                    return;
+                }
+                if self.state.artifact_preview.btn_engine == Some(id) {
+                    self.get_page_engine(ui);
                     return;
                 }
                 let id = if id == self.ids.pages.btn_browser { self.ids.artifact_preview.btn_open_ext } else { id };
@@ -622,8 +643,12 @@ impl HearthApp {
                 } else if id == self.ids.btn_set_probe || id == self.ids.btn_set_a_verify {
                     let cfg = self.state.read_settings_form(ui, &self.ids);
                     self.spawn_diagnostics_probe(ui, cfg, true);
+                } else if id == self.ids.btn_set_details {
+                    self.state.toggle_settings_details(ui, &self.ids);
                 } else if id == self.ids.btn_set_setup {
                     self.open_setup(ui);
+                } else if let Some(&(_, provider)) = self.ids.set_key_buttons.iter().find(|(b, _)| *b == id) {
+                    self.open_setup_for_key(ui, provider);
                 } else if id == self.ids.btn_set_projects || id == self.ids.btn_hidden_projects {
                     self.open_projects(ui);
                 } else if id == self.ids.hidden_ask {
@@ -640,27 +665,13 @@ impl HearthApp {
                     self.spawn_mcp_registration(ui, cfg);
                 } else if id == self.ids.btn_set_g_login {
                     let cfg = self.state.read_settings_form(ui, &self.ids);
-                    match launch_provider_login(Provider::Google, &cfg) {
-                        Ok(()) => {
-                            self.state.toast =
-                                Some("Opened terminal for Antigravity (agy login).".into());
-                        }
-                        Err(e) => {
-                            self.state.toast = Some(format!("Login launch error: {e}"));
-                        }
-                    }
+                    let said = self.sign_in(Provider::Google, cfg);
+                    self.state.toast = Some(said.map_or_else(|e| format!("The sign-in did not start: {e}"), str::to_string));
                     self.state.refresh_banner(ui, &self.ids);
                 } else if id == self.ids.btn_set_a_login {
                     let cfg = self.state.read_settings_form(ui, &self.ids);
-                    match launch_provider_login(Provider::Anthropic, &cfg) {
-                        Ok(()) => {
-                            self.state.toast =
-                                Some("Opened terminal for Claude (claude auth login).".into());
-                        }
-                        Err(e) => {
-                            self.state.toast = Some(format!("Login launch error: {e}"));
-                        }
-                    }
+                    let said = self.sign_in(Provider::Anthropic, cfg);
+                    self.state.toast = Some(said.map_or_else(|e| format!("The sign-in did not start: {e}"), str::to_string));
                     self.state.refresh_banner(ui, &self.ids);
                 } else if id == self.ids.platforms.add {
                     self.add_platform(ui);
@@ -699,15 +710,6 @@ impl HearthApp {
                 } else if id == self.ids.btn_search_clear {
                     ui.set_field_text(self.ids.search_input, "");
                     self.state.set_search_query(ui, &mut self.ids, String::new());
-                } else if id == self.ids.btn_active_only {
-                    let next = !self.state.active_only;
-                    self.state.set_active_only(ui, &mut self.ids, next);
-                } else if id == self.ids.btn_show_subagents {
-                    let next = !self.state.show_subagents;
-                    self.state.set_show_subagents(ui, &mut self.ids, next);
-                } else if id == self.ids.btn_show_archived {
-                    let next = !self.state.show_archived;
-                    self.state.set_show_archived(ui, &mut self.ids, next);
                 } else if id == self.ids.btn_copy_session_id {
                     self.handle_copy_session_id(ui);
                 } else if id == self.ids.btn_copy_markdown {
@@ -720,32 +722,16 @@ impl HearthApp {
                     self.handle_save_session_title(ui);
                 } else if id == self.ids.btn_save_notes {
                     self.handle_save_session_notes(ui);
-                } else if id == self.ids.btn_group_repo {
-                    self.state
-                        .set_sidebar_grouping(ui, &mut self.ids, SidebarGrouping::ByRepo);
-                } else if id == self.ids.btn_group_inbox {
-                    self.state
-                        .set_sidebar_grouping(ui, &mut self.ids, SidebarGrouping::Inbox);
                 } else if id == self.ids.btn_toggle_other_repos {
                     self.state.toggle_show_other_repos(ui, &mut self.ids);
-                } else if id == self.ids.filter_both {
-                    self.state
-                        .set_provider_filter(ui, &mut self.ids, ProviderFilter::Both);
-                } else if id == self.ids.filter_google {
-                    self.state
-                        .set_provider_filter(ui, &mut self.ids, ProviderFilter::Google);
-                } else if id == self.ids.filter_anthropic {
-                    self.state
-                        .set_provider_filter(ui, &mut self.ids, ProviderFilter::Anthropic);
-                } else if id == self.ids.filter_other {
-                    self.state
-                        .set_provider_filter(ui, &mut self.ids, ProviderFilter::Other);
                 } else if id == self.ids.btn_send {
                     self.handle_send_selected(ui);
                 } else if id == self.ids.btn_stop_run {
                     self.handle_stop_run(ui);
                 } else if id == self.ids.btn_queue {
                     self.handle_queue_explicit(ui);
+                } else if id == self.ids.btn_folder {
+                    self.choose_folder(ui, false);
                 } else if id == self.ids.btn_attach {
                     self.spawn_file_picker(ui);
                 } else if id == self.ids.btn_perm_mode {
@@ -775,16 +761,8 @@ impl HearthApp {
                     self.handle_handoff(ui);
                 } else if id == self.ids.btn_race_both {
                     self.handle_race_both(ui);
-                } else if id == self.ids.btn_new_google || id == self.ids.btn_header_new_google {
-                    self.handle_new_session(ui, Provider::Google);
-                } else if id == self.ids.btn_new_anthropic
-                    || id == self.ids.btn_header_new_anthropic
-                {
-                    self.handle_new_session(ui, Provider::Anthropic);
-                } else if id == self.ids.btn_new_api_provider {
-                    self.handle_toggle_provider_picker(ui);
-                } else if let Some((_, prov)) = self.ids.provider_picker_pills.iter().find(|(bid, _)| *bid == id).copied() {
-                    self.handle_pick_provider(ui, prov);
+                } else if id == self.ids.btn_header_new || id == self.ids.btn_new_session {
+                    self.draft_session(ui);
                 } else if id == self.ids.btn_show_diff {
                     self.open_diff_panel(ui);
                 } else if id == self.ids.btn_new_worktree {
@@ -966,9 +944,12 @@ impl HearthApp {
 
 impl HearthApp {
     /// The end of every callback: a picker list under a newer overlay (Ctrl+K's palette, a context menu, a dialog,
-    /// the other panel's list) is closed, then the zoom pass brings whatever the callback built to the zoom.
+    /// the other panel's list) is closed, the message box holds the open session's words, then the zoom pass brings
+    /// whatever the callback built to the zoom.
     fn settle(&mut self, ui: &mut Ui) {
+        self.state.keep_drafts(ui, &mut self.ids);
         self.close_covered_pickers(ui);
+        self.state.rewrap_preview(ui, &self.ids);
         self.zoom_pass.sync(ui);
     }
 
@@ -1028,7 +1009,11 @@ impl App for HearthApp {
     }
 
     /// The window reset the text scale to the system's text size: put the zoom back on top of it.
-    fn system_changed(&mut self, ui: &mut Ui, settings: &SystemSettings, _ctx: &Ctx) {
+    fn system_changed(&mut self, ui: &mut Ui, settings: &SystemSettings, ctx: &Ctx) {
+        // Told before the window is shown, so it never jumps.
+        if let Some(place) = self.opens_at.take() {
+            window_place::put(ctx.hwnd(), place);
+        }
         self.system_text_scale = settings.text_scale;
         zoom::apply_text_scale(ui, self.system_text_scale);
         self.zoom_pass.sync(ui);
@@ -1104,8 +1089,9 @@ fn main() {
 
     let initial_diag = quick_initial_diagnostics(&config, &paths);
     // The saved zoom, before anything is built; the window applies it with the system's text size.
-    // The window opens at 1420×860: the saved zoom, capped to fit it (see `theme::fit_zoom`).
-    crate::theme::set_zoom(crate::theme::fit_zoom(config.ui_zoom, (1420.0, 860.0)));
+    let opening = window_place::opening(&base_paths);
+    // The saved zoom, capped to fit the window (see `theme::fit_zoom`).
+    crate::theme::set_zoom(crate::theme::fit_zoom(config.ui_zoom, opening.size));
     let (mut ui, mut ids, mut state) =
         build_with_config(initial, config.clone(), initial_diag, false);
     if config_parse_error.is_some() {
@@ -1164,16 +1150,20 @@ fn main() {
         mcp_tx,
         mcp_rx,
     );
+    app.opens_at = Some(opening.place);
+    app.start_with_the_last_used(&mut ui);
     if first_start {
         app.open_first_setup(&mut ui);
     }
     let opts = Options {
         title: "Hearth".into(),
-        width: 1420.0,
-        height: 860.0,
+        width: opening.size.0,
+        height: opening.size.1,
         min_width: 1020.0,
         min_height: 640.0,
-        maximized: false,
+        maximized: opening.place.maximized,
     };
-    std::process::exit(platform::run(opts, ui, bar, Box::new(app)));
+    let code = platform::run(opts, ui, bar, Box::new(app));
+    hearth_core::sign_in::stop_waiting();
+    std::process::exit(code);
 }

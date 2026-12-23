@@ -8,9 +8,12 @@
 //! - `caps`: how much unread mail is held before more is refused (pure).
 //! - `store`, `auto_turns`: hearth.db.
 //! - `delivery_log`: what became of each message (hearth.db v8): routes, reads, answers, holds.
+//! - `put_away`: mail that waited for days in a closed session.
 //! - `delivery_policy`, `quota_view`, `session_owner`: when mail may wake a session (pure).
+//! - `receiver`: what a message's receiver is doing, in a line for its sender.
 //! - `session_probe`: the processes and transcripts the owner rule reads.
 //! - `frame`, `digest`, `wake_prompt`: what an agent is handed, always marked as information, not instruction (pure).
+//! - `tool_look`: when the hook behind every tool call looks for mail.
 //! - `address_book`: short names for live sessions (pure).
 
 mod access;
@@ -23,16 +26,19 @@ mod digest;
 mod frame;
 mod message;
 mod needs_action;
+mod put_away;
 mod quota_view;
+mod receiver;
 mod sender_registry;
 mod session_owner;
 mod session_probe;
 mod store;
 pub use store::REPLY_WINDOW_SECS;
 mod threads;
+mod tool_look;
 mod wake_prompt;
 
-pub use access::{may_mark_read, sender_for, Caller, SenderCheck};
+pub use access::{may_mark_read, sender_for, shell_sender, Caller, SenderCheck};
 pub use address_book::{address_book, is_session_id, resolve, unknown_name, AgentEntry};
 pub use auto_turns::{AutoTurn, NewAutoTurn, TurnOutcome, OPEN_TURN_SECS};
 pub use delivery_log::{
@@ -47,13 +53,16 @@ pub use digest::{build_digest, subject, Digest, DIGEST_CAP, SUBJECT_CHARS};
 pub use frame::{framed, NOTICE, SHORT_NOTICE};
 pub use message::{AgentMessage, MailError, NewMessage, MAX_BODY_CHARS};
 pub use needs_action::NeedsAction;
+pub use put_away::{HELD_PUT_AWAY, PUT_AWAY_LABEL};
 pub use quota_view::quota_view;
+pub use receiver::receiver_line;
 pub use sender_registry::{RegisterError, SenderRegistry, SessionKey};
 pub use session_owner::{
     command_args, file_holders, ownership, program_name, OpenBecause, Ownership, RunningProcess, SessionProbe, FRESH_TRANSCRIPT_SECS,
 };
 pub use session_probe::{KeptLines, OncePerPass, SystemSessionProbe};
 pub use threads::{ChatKey, ChatMark, ChatThread};
+pub use tool_look::{tool_look_due, TOOL_LOOK_EVERY};
 pub use wake_prompt::wake_prompt;
 
 use rusqlite::Connection;

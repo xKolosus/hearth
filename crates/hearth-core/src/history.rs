@@ -1,5 +1,5 @@
 use crate::agy::extract_user_request;
-use crate::claude::{extract_claude_content_text, is_harness_note, queued_prompt, strip_system_tags};
+use crate::claude::{extract_claude_content_text, is_harness_note, is_stand_in, queued_prompt, strip_system_tags};
 use crate::model::{truncate_clean, Provider};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -9,7 +9,8 @@ use std::path::Path;
 
 const CHUNK_BYTES: usize = 128 * 1024;
 const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_MSG_CHARS: usize = 4_000;
+/// Whole answers and questions: only something pasted by mistake is longer (about 20 printed pages).
+const MAX_MSG_CHARS: usize = 40_000;
 const MAX_THINKING_CHARS: usize = 1_200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,6 +406,7 @@ fn parse_claude_history_value(
                 push_msg(&mut out, span, "user", truncate_readable(&clean_user, MAX_MSG_CHARS), ts, None);
             }
         }
+        "assistant" if is_stand_in(v) => {}
         "assistant" => {
             if let Some(s) = content.and_then(Value::as_str) {
                 let t = s.trim();
@@ -561,6 +563,15 @@ mod tests {
         let with_image = read(line("human", r#"[{"type":"text","text":"see this"},{"type":"image"}]"#));
         assert_eq!(with_image[0].text, "see this");
         assert!(read(line("task-notification", r#""done""#)).is_empty());
+    }
+
+    #[test]
+    fn the_answer_claude_code_writes_after_a_stop_is_hidden_and_an_error_it_reports_is_not() {
+        let read = |text: &str| {
+            let l = format!(r#"{{"type":"assistant","message":{{"model":"<synthetic>","role":"assistant","content":[{{"type":"text","text":"{text}"}}]}}}}"#);
+            parse_history_line(Provider::Anthropic, &l, 0, l.len() as u64, true).len()
+        };
+        assert_eq!((read("No response requested."), read("API Error: 500")), (0, 1));
     }
 
     #[test]

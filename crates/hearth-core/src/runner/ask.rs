@@ -2,6 +2,7 @@
 //! these on its stream when started with `--permission-prompt-tool stdio`, and waits for the answer on its input
 //! (checked with 2.1.353). The input stays open for one turn only: it closes on the turn's result, and the process ends.
 
+use super::shown_in;
 use crate::history::basename_of;
 use serde_json::{json, Value};
 
@@ -56,8 +57,9 @@ pub(crate) enum AskEvent {
     Asked(Ask),
     /// Claude no longer waits for this one.
     Withdrawn(String),
-    /// A request Hearth does not know, with the reply that says so: left unanswered, the turn would wait for ever.
-    Unknown(Value),
+    /// A request Hearth answers by itself. One it does not know gets a reply that says so: left unanswered, the turn
+    /// would wait for ever.
+    Reply(Value),
     TurnOver,
 }
 
@@ -70,9 +72,11 @@ pub(crate) fn event(line: &str) -> Option<AskEvent> {
     let id = || v["request_id"].as_str().unwrap_or_default().to_string();
     match v["type"].as_str()? {
         "control_request" if v["request"]["subtype"] == "can_use_tool" => Some(AskEvent::Asked(Ask::parse(id(), &v["request"]))),
-        "control_request" => Some(AskEvent::Unknown(json!({
-            "type": "control_response",
-            "response": { "subtype": "error", "request_id": id(), "error": "Hearth does not support this request." }
+        "control_request" => Some(AskEvent::Reply(shown_in::answer(&id(), &v["request"]).unwrap_or_else(|| {
+            json!({
+                "type": "control_response",
+                "response": { "subtype": "error", "request_id": id(), "error": "Hearth does not support this request." }
+            })
         }))),
         "control_cancel_request" => Some(AskEvent::Withdrawn(id())),
         "result" => Some(AskEvent::TurnOver),
@@ -81,8 +85,8 @@ pub(crate) fn event(line: &str) -> Option<AskEvent> {
 }
 
 /// The lines that start a turn: the handshake, then the prompt.
-pub(crate) fn opening(prompt: &str) -> String {
-    let hello = json!({ "type": "control_request", "request_id": "hearth-init", "request": { "subtype": "initialize" } });
+pub(crate) fn opening(prompt: &str, tell: bool) -> String {
+    let hello = shown_in::hello(tell);
     let turn = json!({ "type": "user", "message": { "role": "user", "content": prompt } });
     format!("{hello}\n{turn}\n")
 }
@@ -318,8 +322,8 @@ mod tests {
         assert_eq!(event(r#"{"type":"control_cancel_request","request_id":"r9"}"#), Some(AskEvent::Withdrawn("r9".into())));
         assert_eq!(event(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"the \"result\" is in"}]}}"#), None);
         assert_eq!(event("not json \"result\""), None);
-        let Some(AskEvent::Unknown(no)) = event(r#"{"type":"control_request","request_id":"r2","request":{"subtype":"hook_callback"}}"#) else { panic!() };
+        let Some(AskEvent::Reply(no)) = event(r#"{"type":"control_request","request_id":"r2","request":{"subtype":"hook_callback"}}"#) else { panic!() };
         assert_eq!((no["response"]["subtype"].as_str(), no["response"]["request_id"].as_str()), (Some("error"), Some("r2")));
-        assert_eq!(opening("line one\n\"two\"").lines().count(), 2);
+        assert_eq!(opening("line one\n\"two\"", true).lines().count(), 2);
     }
 }

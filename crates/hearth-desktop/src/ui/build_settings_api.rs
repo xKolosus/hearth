@@ -14,16 +14,22 @@ pub(super) const API_PROVIDERS: &[Provider] = &[
     Provider::Vercel,
 ];
 
+/// The last column: whether a key is there, and the button to add or change it.
+const KEY_W: f32 = 158.0;
+
 pub(super) struct SettingsApiPart {
     pub set_keys_dir: Id,
     pub set_keys_dir_info: Id,
     pub set_opencode_status_badge: Id,
     pub set_opencode_bin_info: Id,
     pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
+    pub set_key_buttons: Vec<(Id, Provider)>,
     pub platforms: super::platforms::PlatformForm,
 }
 
 pub(super) struct SettingsIntegrationsPart {
+    /// The title and the card.
+    pub section: [Id; 2],
     pub set_lore_status_badge: Id,
     pub set_lore_detail_info: Id,
     pub set_hooks_status_badge: Id,
@@ -38,7 +44,7 @@ pub(super) fn build_api_section(
 ) -> SettingsApiPart {
     ui.text(
         settings_scroll,
-        Label::new("API & OPENCODE PROVIDERS", f.sans_semi, TEXT_HEADER, p.muted),
+        Label::new("API KEYS AND OPENCODE", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
     );
 
@@ -80,7 +86,7 @@ pub(super) fn build_api_section(
     let set_keys_dir_info = ui.text(
         keys_col,
         Label::new(
-            "Only filenames and whether a key is found are probed — secret values are never displayed.",
+            "Hearth looks for the files' names and whether each holds a key. A key is never shown.",
             f.tab,
             TEXT_SECONDARY,
             p.muted,
@@ -116,10 +122,10 @@ pub(super) fn build_api_section(
     );
     ui.text(oc_hdr, Label::new("OpenCode", f.sans_semi, TEXT_UI, p.ink), Style::new());
     ui.text(oc_hdr, Label::new("CLI", f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
-    let set_opencode_status_badge = pill(ui, oc_hdr, Tone::Amber, "Probing…", &p);
+    let set_opencode_status_badge = pill(ui, oc_hdr, Tone::Amber, "Checking…", &p);
     let set_opencode_bin_info = ui.text(
         oc_box,
-        Label::new("Binary: probing…", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
+        Label::new("Checking…", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
 
@@ -156,11 +162,12 @@ pub(super) fn build_api_section(
     );
     ui.text(
         tbl_hdr,
-        Label::new("KEY STATUS", f.sans_semi, TEXT_HEADER, p.muted).align(Align::End),
-        Style::new().w(Len::Px(96.0)),
+        Label::new("KEY", f.sans_semi, TEXT_HEADER, p.muted).align(Align::End),
+        Style::new().w(Len::Px(KEY_W)),
     );
 
     let mut set_api_provider_rows = Vec::with_capacity(API_PROVIDERS.len());
+    let mut set_key_buttons = Vec::with_capacity(API_PROVIDERS.len());
     for &prov in API_PROVIDERS {
         let row = ui.row(
             body,
@@ -207,11 +214,18 @@ pub(super) fn build_api_section(
         let status_wrap = ui.row(
             row,
             Style::new()
-                .w(Len::Px(96.0))
+                .w(Len::Px(KEY_W))
+                .gap(8.0)
                 .main(Align::End)
                 .cross(Align::Center),
         );
         let status_pill = pill(ui, status_wrap, Tone::Idle, "Missing", &p);
+        let add = ui.button(
+            status_wrap,
+            btn("Add key", f.sans_med, TEXT_SECONDARY, p.ink, p.surface_hover),
+            Style::new().h(Len::Px(24.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.surface_alt).border(1.0, p.line),
+        );
+        set_key_buttons.push((add, prov));
         set_api_provider_rows.push((prov, model_id, env_file_id, status_pill));
     }
 
@@ -223,6 +237,7 @@ pub(super) fn build_api_section(
         set_opencode_status_badge,
         set_opencode_bin_info,
         set_api_provider_rows,
+        set_key_buttons,
         platforms,
     }
 }
@@ -233,7 +248,7 @@ pub(super) fn build_knowledge_and_integrations_section(
     p: Palette,
     f: crate::theme::Fonts,
 ) -> SettingsIntegrationsPart {
-    ui.text(
+    let title = ui.text(
         settings_scroll,
         Label::new("KNOWLEDGE & INTEGRATIONS", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
@@ -339,6 +354,7 @@ pub(super) fn build_knowledge_and_integrations_section(
     );
 
     SettingsIntegrationsPart {
+        section: [title, card],
         set_lore_status_badge,
         set_lore_detail_info,
         set_hooks_status_badge,

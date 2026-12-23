@@ -69,11 +69,11 @@ fn fleet_view_builds_and_renders_offscreen() {
     assert_eq!((pm.width(), pm.height()), (1420, 860));
 
     // Provider filters cleanly switch split columns in Fleet view
-    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Google);
+    state.set_only(&mut ui, &mut ids, vec![Provider::Google]);
     let (_ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);
-    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Anthropic);
+    state.set_only(&mut ui, &mut ids, vec![Provider::Anthropic]);
     let (_ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);
-    state.set_provider_filter(&mut ui, &mut ids, ProviderFilter::Both);
+    state.set_only(&mut ui, &mut ids, Vec::new());
     let (_ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);
     let _ = std::fs::remove_file(png);
 }
@@ -120,20 +120,27 @@ fn a_narrow_header_keeps_its_title_and_badges_inside() {
 }
 
 #[test]
-fn every_provider_to_choose_stays_inside_its_strip() {
-    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
-    ui.size = (1020.0, 700.0);
-    state.provider_picker_open = true;
-    state.refresh_provider_picker(&mut ui, &mut ids);
-    ui.layout();
-    let strip = ui.nodes[ids.provider_picker_bar].rect;
-    assert!(ids.provider_picker_pills.len() > 4 && strip.w > 0.0);
-    for &(pill, provider) in &ids.provider_picker_pills {
-        let r = ui.nodes[pill].rect;
-        assert!(r.x >= strip.x && r.right() <= strip.right() && r.bottom() <= strip.bottom(), "{provider:?}: {r:?} in {strip:?}");
-        let label = *ui.nodes[pill].children.last().unwrap();
-        assert!(ui.nodes[label].rect.w >= 20.0, "{provider:?}");
-    }
+fn the_only_sessions_there_are_never_fold_away() {
+    let mut snap = multi_repo_snapshot();
+    snap.repos.retain(|r| r.name == "scratch-tmp");
+    snap.all_sessions.retain(|s| s.repo == "scratch-tmp");
+    assert!(!snap.all_sessions.is_empty() && !snap.repos.is_empty());
+    let shown = snap.all_sessions.len();
+    let (ui, ids, state) = build(snap);
+    assert!(state.is_other("scratch-tmp") && !state.show_other_repos);
+    assert!(!ui.nodes[ids.btn_toggle_other_repos].visible);
+    assert_eq!(ids.thread_rows.len(), shown);
+}
+
+#[test]
+fn only_the_providers_set_up_here_are_offered() {
+    let (mut ui, ids, mut state) = build(multi_repo_snapshot());
+    state.selected_session_id = None;
+    state.show_set_up(&mut ui, &ids, vec![Provider::Anthropic, Provider::Google]);
+    assert!(ui.nodes[ids.btn_race_both].visible && !ui.nodes[ids.btn_handoff].visible);
+    state.show_set_up(&mut ui, &ids, vec![Provider::Anthropic, Provider::Groq]);
+    assert_eq!(state.offered_providers(), [Provider::Anthropic, Provider::Groq]);
+    assert!(!ui.nodes[ids.composer_quick_row].visible, "nothing left in it");
 }
 
 #[test]
@@ -773,9 +780,22 @@ fn settings_view_builds_and_renders_offscreen() {
     assert_eq!(parsed.poll_interval_secs, 5);
     assert_eq!(parsed.terminal, TerminalPreference::WezTerm);
 
+    // Paths and wiring only when asked for.
+    let place = ui.nodes[ids.set_a_binary].parent.unwrap();
+    assert!(!ui.nodes[place].visible && !ui.nodes[ids.set_g_mcp_badge].visible && !ui.nodes[ids.set_state_dir_label].text().is_empty());
+    assert!(!ui.nodes[ids.set_a_bin_info].text().contains(".exe"), "{}", ui.nodes[ids.set_a_bin_info].text());
+    state.toggle_settings_details(&mut ui, &ids);
+    assert!(ui.nodes[place].visible && ui.nodes[ids.set_a_bin_info].text().contains("claude.exe"));
+    assert_eq!(ui.nodes[ids.btn_set_details].text(), "Hide details");
+    state.toggle_settings_details(&mut ui, &ids);
+
     let (_ms, pm) = render_offscreen(&mut ui, 1420, 860, 1.0);
     assert_eq!((pm.width(), pm.height()), (1420, 860));
     assert!(pm.data().iter().any(|&b| b != 0));
+    if let Some(folder) = std::env::var_os("HEARTH_PICKER_SHOTS") {
+        let to = std::path::Path::new(&folder).join("settings.png");
+        crate::platform_os::write_png(&to, pm.width(), pm.height(), pm.data()).unwrap();
+    }
 }
 
 /// The quota gauges' painter places its rows from literal offsets: at 150% (text 150% too) they must sit 1.5×
@@ -924,6 +944,13 @@ fn a_harness_notice_in_a_user_turn_renders_as_one_line_not_a_bubble_of_xml() {
     assert!(ids.message_copy_buttons.iter().any(|(_, t)| t == NOTE), "Copy keeps the whole notice");
     let prompt = (0..ui.nodes.len()).any(|id| matches!(&ui.nodes[id].kind, Kind::Paragraph(p) if p.text() == PROMPT));
     assert!(prompt, "the person's own prompt is still a prompt");
+    let mut said = Vec::new();
+    let mut inside = vec![ids.insp_messages_list];
+    while let Some(id) = inside.pop() {
+        said.push(ui.nodes[id].text().to_string());
+        inside.extend(&ui.nodes[id].children);
+    }
+    assert!(!said.iter().any(|t| t == "just now" || t.ends_with(" ago")), "no message says its age: {said:?}");
 }
 
 #[test]

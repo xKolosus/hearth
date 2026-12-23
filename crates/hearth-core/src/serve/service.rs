@@ -4,16 +4,17 @@
 
 use super::build_lock::written_by_anvil;
 use super::external_lock::{parse_lock_line, LockSource};
+use super::focus_notes::{self, Moment};
 use super::job_tree::{JobTrees, SystemJobTrees, TreeEnd};
 use super::mail_desk;
 use super::protocol::{HoldAge, Request, Response, SlotAsk, SlotView, StatusView};
 use super::tree_ender::{EndOn, TreeEnder};
 use crate::anvil::{
-    check_release, cmd_key, expected_run_secs, resolve_weight, Event, LearnedWeight, ProcessProbe, ReleaseCheck,
-    SchedError, Scheduler, SlotId, SlotRequest, SlotState, Usage,
+    check_release, cmd_key, expected_run_secs, resolve_weight, Event, Focus, FocusBook, LearnedWeight, ProcessProbe,
+    ReleaseCheck, SchedError, Scheduler, SlotId, SlotRequest, SlotState, Usage,
 };
 use crate::db::HearthDb;
-use crate::mailbox::SenderRegistry;
+use crate::mailbox::{SenderCheck, SenderRegistry};
 use crate::os::random_token;
 use chrono::{DateTime, Duration, Utc};
 use std::cell::RefCell;
@@ -69,6 +70,8 @@ pub struct Service {
     backfilled: HashSet<SlotId>,
     /// Rises when mail was sent or read.
     mail_moves: u64,
+    /// The focus as hearth.db has it, so a tick writes it only when it changed.
+    saved_focus: FocusBook,
 }
 
 impl Service {
@@ -95,6 +98,19 @@ impl Service {
         for (id, cap) in caps {
             rebuilt.set_cap(id, cap);
         }
+        // A focus that cannot be read must not keep serve from starting either: the queue is then as without one.
+        let book = db.load_anvil_focus().unwrap_or_else(|e| {
+            eprintln!("hearth serve: the focus was not loaded, starting without it: {e}");
+            FocusBook::default()
+        });
+        let projects = db.load_live_anvil_projects().unwrap_or_else(|e| {
+            eprintln!("hearth serve: the slots' projects were not loaded: {e}");
+            HashMap::new()
+        });
+        for (id, project) in projects {
+            rebuilt.set_project(id, project);
+        }
+        rebuilt.set_focus_book(book.clone());
         sched = rebuilt.with_night(sched.night()).with_backfill(sched.backfill());
         Ok(Self {
             sched,
@@ -108,6 +124,7 @@ impl Service {
             saved_lease: RefCell::new(HashMap::new()),
             pruned_at: None,
             mail_moves: 0,
+            saved_focus: book,
             backfilled,
             ender: TreeEnder::new(Arc::new(SystemJobTrees), EndOn::HelperThread),
             senders: SenderRegistry::default(),
@@ -136,6 +153,8 @@ impl Service {
     }
 
     pub fn handle(&mut self, req: Request, now: DateTime<Utc>) -> Response {
+        // First: a job asked for after the end was never held by it.
+        self.end_focus_when_due(now);
         match req {
             Request::RequestSlot { ask } => {
                 let client_token = ask
@@ -301,6 +320,24 @@ impl Service {
                 self.follow_outside_lock(now);
                 self.status(now)
             }
+            Request::SetFocus { focus } => match focus.checked(now) {
+                Ok(focus) => {
+                    self.sched.set_focus(focus.clone(), now);
+                    self.tell_waiting(Moment::Set, &focus, now);
+                    self.tick(now);
+                    Response::Focus { focus: Some(focus) }
+                }
+                Err(why) => Response::error(why),
+            },
+            Request::EndFocus => match self.sched.end_focus(now) {
+                Some(focus) => {
+                    self.tell_waiting(Moment::Ended, &focus, now);
+                    self.tick(now);
+                    Response::Focus { focus: None }
+                }
+                None => Response::error("no project goes first right now"),
+            },
+            Request::Focus => Response::Focus { focus: self.sched.focus().cloned() },
             req @ (Request::Send { .. } | Request::MarkRead { .. }) => {
                 self.mail_moves += 1;
                 mail_desk::handle(&self.db, &mut self.senders, self.probe.as_ref(), req, now)
@@ -319,8 +356,10 @@ impl Service {
     /// Follows the outside lock, reaps, grants, and writes every slot that changed.
     pub fn tick(&mut self, now: DateTime<Utc>) {
         self.clear_ended_trees();
+        self.end_focus_when_due(now);
         self.follow_outside_lock(now);
         let events = self.sched.tick(now, self.probe.as_ref(), self.ram.free_ram_mb());
+        self.save_focus(&events);
         for e in events {
             if let Event::Reaped(id, _) = e {
                 self.clear_lock_of(id);
@@ -347,10 +386,45 @@ impl Service {
             let _ = self.db.prune_request_tokens_before(keep_since);
             let _ = self.db.prune_anvil_orders();
             let _ = self.db.prune_anvil_caps();
+            let _ = self.db.prune_anvil_projects();
             // Remembered as long as `hearth anvil` lists the slot.
             if let Ok(listed) = self.db.list_anvil_slots() {
                 let listed: HashSet<SlotId> = listed.iter().map(|s| s.id).collect();
                 self.backfilled.retain(|id| listed.contains(id));
+            }
+        }
+    }
+
+    /// Ends the focus once its time has come, and says so to the sessions with a waiting job.
+    fn end_focus_when_due(&mut self, now: DateTime<Utc>) {
+        if let Some(over) = self.sched.expire_focus(now) {
+            self.tell_waiting(Moment::Ended, &over, now);
+            self.save_focus(&[]);
+        }
+    }
+
+    /// One message in the agents' own chat to each session with a waiting job.
+    fn tell_waiting(&mut self, moment: Moment, focus: &Focus, now: DateTime<Utc>) {
+        let ends_at = self.sched.night().local_time(focus.until).format("%H:%M").to_string();
+        for note in focus_notes::notes(moment, focus, &ends_at, &self.sched) {
+            // A full inbox refuses it: the queue still shows the same to whoever looks.
+            if self.db.send_agent_message_as(note, SenderCheck::Checked, now).is_ok() {
+                self.mail_moves += 1;
+            }
+        }
+    }
+
+    /// Writes the focus when it changed, and how often each waiting job was passed when some started in one.
+    fn save_focus(&mut self, events: &[Event]) {
+        if self.sched.focus_book() != &self.saved_focus && self.db.save_anvil_focus(self.sched.focus_book()).is_ok() {
+            self.saved_focus = self.sched.focus_book().clone();
+        }
+        if self.sched.focus().is_some() && events.iter().any(|e| matches!(e, Event::Granted(_))) {
+            for slot in self.sched.queued() {
+                let project = self.sched.project(slot.id);
+                if project.passed > 0 {
+                    let _ = self.db.save_anvil_project(slot.id, &project);
+                }
             }
         }
     }
@@ -396,7 +470,7 @@ impl Service {
         let long = night.is_long_exclusive(&weight, expected_run_secs(ask.expected_secs, learned.as_ref(), ask.max_minutes));
         let (night_only, night_skip) = (long && !ask.now, ask.now);
         let max_minutes = ask.max_minutes;
-        let (session, name) = (ask.session, ask.name);
+        let (session, name, folder) = (ask.session, ask.name, ask.folder);
         let id = self.sched.request(
             SlotRequest {
                 holder: ask.holder,
@@ -415,6 +489,11 @@ impl Service {
         self.sched.set_order(id, order);
         self.sched.set_night(id, night_only, night_skip);
         self.sched.set_max_minutes(id, max_minutes);
+        self.sched.set_folder(id, folder);
+        let project = self.sched.project(id);
+        if !project.is_default() {
+            let _ = self.db.save_anvil_project(id, &project);
+        }
         if !order.is_default() {
             let _ = self.db.save_anvil_order(id, &order);
         }
@@ -526,10 +605,12 @@ impl Service {
         }
     }
 
-    /// Another number whenever a job joined, started, moved in line or ended, or mail was sent or read.
+    /// Another number whenever a job joined, started, moved in line or ended, a focus was set or ended, or mail was
+    /// sent or read.
     pub fn queue_stamp(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.mail_moves.hash(&mut h);
+        self.sched.focus().map(|f| (&f.project, f.until, f.only)).hash(&mut h);
         for slot in self.sched.live() {
             (slot.id, slot.state, self.sched.position(slot.id)).hash(&mut h);
         }

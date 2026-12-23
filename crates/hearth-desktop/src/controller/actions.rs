@@ -40,23 +40,40 @@ impl HearthApp {
             return;
         }
         self.state.toast = None;
+        self.state.failures.remove(&req.session_id);
+        if let Some(id) = &req.session_id {
+            self.state.ended_here.remove(id);
+        }
         // Someone sits at this window, so a Claude turn asks here instead of being refused.
         let control = RunControl::answering();
         let (tx, rx) = mpsc::channel();
-        let run = ActiveRun::with_model(
+        let named = |id: &String| crate::run_menus::listed_name(req.provider, self.model_lists.models(req.provider), id);
+        let mut run = ActiveRun::with_model(
             req.provider,
-            req.model.clone(),
+            req.model.as_ref().map(named),
             req.repo.clone(),
             req.session_id.clone(),
             control.clone(),
         );
+        run.prompt = req.prompt.clone();
+        if let Some(id) = &req.session_id {
+            self.state.goes_on(id);
+        }
+        // One that waited its turn does not take the page someone is writing on.
+        let writing = req.tag.as_deref() == Some("hearth-queue") && !ui.field_text(self.ids.composer).trim().is_empty();
+        let page = self.state.runs.page.clone();
         let key = self.state.runs.start(run, rx);
+        if writing {
+            self.state.runs.page = page;
+        }
         // A new session's choice is saved once the CLI names the session (see drain_background).
         self.run_choices.hold_for_new_session(key, RunChoice::of_request(&req));
         if self.state.view != ViewMode::Focus {
             self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
         } else {
             self.refresh_run_views(ui);
+            // The message shows at once, before the assistant has written a word.
+            self.state.refresh_inspector(ui, &mut self.ids);
         }
 
         let ledger = self.ledger.clone();
@@ -82,7 +99,9 @@ impl HearthApp {
     /// Redraws everything that shows which sessions are running: the status bar, the live strip and the
     /// sidebar's run badges.
     pub(crate) fn refresh_run_views(&mut self, ui: &mut Ui) {
+        self.state.sync_running();
         self.state.refresh_banner(ui, &self.ids);
+        self.state.refresh_running_chip(ui, &self.ids);
         if self.state.view == ViewMode::Focus {
             self.state.refresh_live_strip(ui, &self.ids);
             self.state.refresh_sidebar_threads(ui, &mut self.ids);
@@ -127,6 +146,13 @@ impl HearthApp {
     pub(crate) fn on_run_ended(&mut self, ui: &mut Ui, ended: Ended) {
         self.run_choices.release(&ended.key);
         let session = ended.session_id().map(str::to_string);
+        // The page this run was begun on is still open.
+        let on_its_page = self.state.runs.page.as_ref() == Some(&ended.key);
+        if let (Some(id), Ending::Finished { .. }) = (&session, &ended.ending) {
+            let now = chrono::Utc::now();
+            self.state.snapshot.settle(id, now);
+            self.state.ended_here.insert(id.clone(), now);
+        }
         self.state.toast = Some(match &ended.ending {
             Ending::Finished { ledger, outcome } => {
                 let detail = match outcome {
@@ -136,16 +162,20 @@ impl HearthApp {
                     RunOutcome::Completed | RunOutcome::StoppedByUser => String::new(),
                 };
                 format!(
-                    "{} {} ({}){detail} in {} · {} tok",
+                    "{} {} ({}){detail} in {}",
                     outcome.label(),
-                    ledger.provider.cli_name(),
+                    crate::ui::provider_display_short(ledger.provider),
                     ledger.repo,
-                    hearth_core::format_duration(ledger.duration_secs),
-                    hearth_core::format_tokens(ledger.tokens.total())
+                    hearth_core::format_duration(ledger.duration_secs)
                 )
             }
             // Not a failure: the session is open in another app, and the message is on its way there.
             Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS) => err.clone(),
+            Ending::Failed(err) if session.is_none() && !on_its_page => {
+                self.state.unsent = Some(ended.run.prompt.clone());
+                let first = hearth_core::model::truncate_clean(&ended.run.prompt, 40);
+                format!("\u{201c}{first}\u{201d} did not start: {err}. New session has it ready to send again.")
+            }
             Ending::Failed(err) => format!("Run failed: {err}"),
         });
         if matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS)) {
@@ -154,11 +184,50 @@ impl HearthApp {
         }
         // A reply leaves the selection alone (several sessions may be running); a new session is shown once
         // it exists, since nothing else would lead to it.
-        if ended.run.kind == RunKind::NewSession {
-            if let Some(sid) = &session {
-                self.state.composing_new_session = false;
-                self.state.selected_session_id = Some(sid.clone());
+        // Someone who went on to read another session, or to write another new one, stays there.
+        if ended.run.kind == RunKind::NewSession && session.is_some() && on_its_page {
+            self.state.page_became(session.as_deref().unwrap_or_default());
+        }
+        let waits = matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS));
+        // Not a word came back: what was written returns to where it was written, to send again or to another model.
+        let stopped = matches!(ended.ending, Ending::Finished { outcome: RunOutcome::StoppedByUser, .. }) && ended.run.last_tool.is_none();
+        let why = if waits { None } else { ended.why_it_failed() };
+        let refused = (stopped || (why.is_some() && ended.run.last_tool.is_none())) && ended.run.stream_text.is_empty();
+        let there = if session.is_none() { on_its_page } else { session == self.state.selected_session_id };
+        if refused && there && ui.field_text(self.ids.composer).trim().is_empty() {
+            ui.set_field_text(self.ids.composer, &ended.run.prompt);
+        }
+        if let Some(id) = session.as_deref().filter(|_| !there) {
+            if refused {
+                self.state.give_back(id, &ended.run.prompt);
             }
+            if why.is_some() {
+                self.state.failed_unseen.insert(id.to_string());
+            }
+        }
+        match why {
+            Some(_) if session.is_none() && !on_its_page => {}
+            Some(why) => drop(self.state.failures.insert(session.clone(), (ended.run.provider, why))),
+            None => {
+                self.state.failures.remove(&session);
+                self.state.failed_unseen.retain(|id| Some(id) != session.as_ref());
+            }
+        }
+        if let Some(id) = &session {
+            self.state.landed.remove(id);
+            if !waits && !(stopped && refused) {
+                self.state.landed.insert(id.clone(), crate::runs::ActiveRun { session_id: session.clone(), ..ended.run.clone() });
+            }
+            let halfway = matches!(ended.ending, Ending::Finished { outcome: RunOutcome::StoppedByUser, .. });
+            if halfway && !ended.run.stream_text.trim().is_empty() {
+                let part = crate::stopped::StoppedAnswer { session: id.clone(), sent_at: ended.run.sent_at, parts: ended.run.parts.clone() };
+                if let Err(why) = self.state.stopped.keep(part) {
+                    self.state.toast = Some(why);
+                }
+            }
+        }
+        if self.state.view == ViewMode::Focus && (session.is_none() || session == self.state.selected_session_id) {
+            self.state.refresh_inspector(ui, &mut self.ids);
         }
         // The turn may have changed files: an open diff panel on this session reads them again, once.
         self.diff_panel.run_ended(ui, session.as_deref());
@@ -208,6 +277,12 @@ impl HearthApp {
             return;
         }
         let Some(sel) = self.state.selected_session().cloned() else {
+            // The session this belongs to is only just beginning: a second one is not meant.
+            if self.state.shown_run().is_some_and(|r| r.kind == RunKind::NewSession) {
+                self.state.toast = Some("The session is still starting. Send this in a moment.".into());
+                self.state.refresh_banner(ui, &self.ids);
+                return;
+            }
             self.handle_new_session(ui, self.state.draft_provider);
             return;
         };
@@ -253,6 +328,7 @@ impl HearthApp {
                 handoff_from: None,
             },
         );
+        self.state.show_newest(ui, &mut self.ids);
     }
 
     pub(crate) fn handle_queue_explicit(&mut self, ui: &mut Ui) {
@@ -266,6 +342,9 @@ impl HearthApp {
         let (provider, session_id, repo, cwd) = if let Some(sel) = self.state.selected_session() {
             (sel.provider, Some(sel.id.clone()), sel.repo.clone(), sel.cwd.clone())
         } else {
+            if self.state.needs_folder() {
+                return self.choose_folder(ui, false);
+            }
             let (r, c) = self.state.active_repo_for_new_session();
             (self.state.draft_provider, None, r, c)
         };
@@ -450,6 +529,73 @@ impl HearthApp {
         );
     }
 
+    /// Looks up which providers this PC can use, and offers those.
+    pub(crate) fn offer_what_is_set_up(&mut self, ui: &mut Ui) {
+        // A test has its made-up projects, and none of this PC's programs.
+        if !cfg!(test) {
+            self.state.show_set_up(ui, &self.ids, hearth_core::sign_in::set_up(&self.config));
+            self.run_picker.forget();
+        }
+    }
+
+    /// A new session begins with the assistant of the newest one.
+    pub(crate) fn start_with_the_last_used(&mut self, ui: &mut Ui) {
+        self.offer_what_is_set_up(ui);
+        let newest = self.state.snapshot.all_sessions.iter().filter(|s| !s.is_subagent).max_by_key(|s| s.updated_at);
+        let newest = newest.map(|s| s.provider).filter(|p| self.config.provider(*p).enabled);
+        // Nothing used yet: the first that is set up, in the setup page's order.
+        let first = || {
+            let set_up = self.state.set_up.as_ref()?;
+            [Provider::Anthropic, Provider::Google].into_iter().find(|p| set_up.contains(p)).or(set_up.first().copied())
+        };
+        if let Some(provider) = newest.or_else(first) {
+            self.state.draft_provider = provider;
+            self.state.sync_draft_provider_ui(ui, &self.ids);
+        }
+    }
+
+    /// Asks for a new session's folder in Windows' own dialog; `then_send` sends the message once there is one.
+    pub(crate) fn choose_folder(&mut self, ui: &mut Ui, then_send: bool) {
+        if self.folder_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.folder_rx = Some((rx, then_send));
+        if then_send {
+            self.state.toast = Some("Choose the folder to work in. Your message goes then.".into());
+            self.state.refresh_banner(ui, &self.ids);
+        }
+        // A test never opens a dialog.
+        if !cfg!(test) {
+            let owner = picker::front_window();
+            thread::spawn(move || drop(tx.send(picker::pick_folder(owner))));
+        }
+    }
+
+    pub(crate) fn drain_folder(&mut self, ui: &mut Ui) {
+        let Some((rx, then_send)) = &self.folder_rx else { return };
+        let (chosen, then_send) = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            other => (other.ok().flatten(), *then_send),
+        };
+        self.folder_rx = None;
+        self.state.toast = None;
+        self.state.refresh_banner(ui, &self.ids);
+        let Some(folder) = chosen else { return };
+        self.state.set_repo_filter(ui, &mut self.ids, None);
+        if let Some(name) = folder.file_name() {
+            self.keep_project(ui, &name.to_string_lossy());
+        }
+        self.state.draft_folder = Some(folder);
+        self.state.open_new_page();
+        self.state.refresh_inspector(ui, &mut self.ids);
+        if then_send {
+            self.handle_new_session(ui, self.state.draft_provider);
+        } else {
+            ui.focus(Some(self.ids.composer), false);
+        }
+    }
+
     pub(crate) fn spawn_file_picker(&mut self, ui: &mut Ui) {
         if self.picker_rx.is_some() {
             return;
@@ -458,8 +604,9 @@ impl HearthApp {
         self.picker_rx = Some(rx);
         self.state.toast = Some("Opening file picker…".into());
         self.state.refresh_banner(ui, &self.ids);
+        let owner = picker::front_window();
         thread::spawn(move || {
-            let paths = picker::pick_files_multi();
+            let paths = picker::pick_files_multi(owner);
             let _ = tx.send(paths);
         });
     }
@@ -502,6 +649,7 @@ impl HearthApp {
     }
 
     pub(crate) fn drain_picker(&mut self, ui: &mut Ui) {
+        self.drain_folder(ui);
         let mut received = None;
         if let Some(rx) = &self.picker_rx {
             if let Ok(paths) = rx.try_recv() {
@@ -584,38 +732,76 @@ impl HearthApp {
         );
     }
 
-    pub(crate) fn handle_toggle_provider_picker(&mut self, ui: &mut Ui) {
-        self.state.provider_picker_open = !self.state.provider_picker_open;
-        self.state.refresh_provider_picker(ui, &mut self.ids);
+    /// Shows another provider's models in the open model list; nothing is picked yet.
+    pub(crate) fn look_at_provider(&mut self, ui: &mut Ui, i: usize) {
+        let Some(provider) = self.run_picker.offered(i) else { return };
+        self.model_lists.want(provider, &self.config);
+        let listed = self.model_lists.models(provider).to_vec();
+        let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &crate::run_choices::PickerTarget::NewSession(provider), None, &listed);
+        let defaults = crate::run_choices::RunChoices::defaults(&self.config, provider);
+        let (items, chosen) = self.run_picker.look_at(provider, choice, &defaults, &listed);
+        self.state.pickers.show_items(ui, i, items, chosen);
+    }
+
+    /// A model of another provider was picked: the new session is that provider's.
+    pub(crate) fn pick_provider(&mut self, ui: &mut Ui, item: usize) {
+        let Some((provider, choice)) = self.run_picker.picked_there(item) else { return };
+        // A draft is only kept in memory: nothing to fail.
+        let _ = self.run_choices.edited(None, &crate::run_choices::PickerTarget::NewSession(provider), choice, None);
+        self.state.draft_provider = provider;
         self.state.sync_draft_provider_ui(ui, &self.ids);
+        self.state.refresh_inspector(ui, &mut self.ids);
+        self.run_picker.forget();
+        self.sync_run_picker(ui);
+        ui.focus(Some(self.ids.composer), false);
         ui.damage_all();
     }
 
-    pub(crate) fn handle_pick_provider(&mut self, ui: &mut Ui, provider: Provider) {
-        self.state.draft_provider = provider;
-        self.state.provider_picker_open = false;
-        self.state.composing_new_session = true;
-        self.state.selected_session_id = None;
-        self.state.refresh_provider_picker(ui, &mut self.ids);
+    /// The lists the providers sent since the last tick take the place of the last ones, in an open list too.
+    pub(crate) fn show_arrived_models(&mut self, ui: &mut Ui, listed: &[Provider]) {
+        let looked = self.state.pickers.shown_owner();
+        let shown = self.run_picker.target().is_some_and(|t| listed.contains(&t.provider()));
+        if shown {
+            self.run_picker.forget();
+            self.sync_run_picker(ui);
+            if let (Some(_), Some(trigger)) = (looked, self.run_picker.trigger()) {
+                self.state.pickers.open(ui, trigger);
+            }
+        }
+        if let Some(i) = looked.filter(|i| shown || self.run_picker.offered(*i).is_some_and(|p| listed.contains(&p))) {
+            self.look_at_provider(ui, i);
+        }
+    }
+
+    /// An empty page for a new session, in the project of the one that is open.
+    pub(crate) fn draft_session(&mut self, ui: &mut Ui) {
+        if self.state.view != ViewMode::Focus {
+            self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
+        }
+        if self.state.selected_repo.is_none() {
+            if let Some((_, Some(dir))) = self.state.selected_session().map(|_| self.state.active_repo_for_new_session()) {
+                self.state.draft_folder = Some(dir);
+            }
+        }
+        self.state.open_new_page();
+        self.state.keep_drafts(ui, &mut self.ids);
+        if ui.field_text(self.ids.composer).trim().is_empty() {
+            if let Some(unsent) = self.state.unsent.take() {
+                ui.set_field_text(self.ids.composer, &unsent);
+            }
+        }
         self.state.refresh_inspector(ui, &mut self.ids);
         self.state.refresh_aux_pane(ui, &mut self.ids);
         self.state.refresh_sidebar_threads(ui, &mut self.ids);
+        self.state.refresh_topbar_breadcrumb(ui, &self.ids);
         self.run_picker.forget();
         self.sync_run_picker(ui);
-        let model = self.config.provider(provider).default_model.trim();
-        let model = if model.is_empty() { String::new() } else { format!(" ({})", crate::run_menus::model_display_name(model)) };
-        self.state.toast = Some(format!("Ready for a new {} session{model}.", provider.label()));
-        self.state.refresh_banner(ui, &self.ids);
         ui.focus(Some(self.ids.composer), false);
         ui.damage_all();
     }
 
     pub(crate) fn handle_new_session(&mut self, ui: &mut Ui, provider: Provider) {
         self.state.draft_provider = provider;
-        if self.state.provider_picker_open {
-            self.state.provider_picker_open = false;
-            self.state.refresh_provider_picker(ui, &mut self.ids);
-        }
         self.state.sync_draft_provider_ui(ui, &self.ids);
         let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
         let attachments = self.state.pending_attachments.clone();
@@ -628,9 +814,15 @@ impl HearthApp {
             ui.focus(Some(self.ids.composer), true);
             return;
         }
+        // An assistant works in a folder: with none it would work in Hearth's own.
+        if self.state.needs_folder() {
+            return self.choose_folder(ui, true);
+        }
         let prompt = format_prompt_with_attachments(&raw_prompt, &attachments);
         let (repo, cwd) = self.state.active_repo_for_new_session();
         let (choice, skip_permissions) = self.run_settings(provider, None);
+        // Its own page, whatever session was open.
+        self.state.open_new_page();
         ui.set_field_text(self.ids.composer, "");
         self.state.clear_attachments(ui, &mut self.ids);
         self.start_background_run(

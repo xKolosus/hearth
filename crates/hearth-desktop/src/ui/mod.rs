@@ -24,6 +24,7 @@ mod composer;
 mod context_menus;
 mod context_menus_actions;
 mod elsewhere;
+mod filters;
 mod fleet;
 mod focus_feed;
 mod gallery;
@@ -52,6 +53,8 @@ mod tests_context_menus;
 #[cfg(test)]
 pub(crate) mod tests_fixtures;
 #[cfg(test)]
+mod tests_filters;
+#[cfg(test)]
 mod tests_interactions;
 #[cfg(test)]
 mod tests_render;
@@ -71,14 +74,16 @@ mod tests_many_rows;
 mod tests_jobs;
 #[cfg(test)]
 mod tests_type_scale;
+mod live_answer;
 
 pub use site::{focus_address, SiteAct};
 pub use artifact_preview::{
     is_previewable_log,
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, is_text_previewable, previewable_in_app,
-    refresh_artifact_preview_modal, ArtifactPreviewIds, ArtifactPreviewState, PreviewAction, PreviewPlace,
+    refresh_artifact_preview_modal, ArtifactPreviewIds, Engine, ArtifactPreviewState, PreviewAction, PreviewPlace,
 };
 pub use anvil_page::EndedToday;
+pub use filters::{FilterIds, SessionShow};
 pub use ask_card::{draw_tick_box, AskButton};
 #[allow(unused_imports)]
 pub use charts::format_quota_compact;
@@ -100,7 +105,7 @@ pub use context_menus_actions::{
 pub use gallery::{canonical_gallery_stem, deduplicate_gallery};
 pub use titlebar::{TitlebarOutcome, TitlebarPopKind};
 pub use ids::{
-    AuxSection, ChartData, Ids, LightboxData, ProviderFilter, ProviderUsageRow, QueuedMessage,
+    AuxSection, ChartData, Ids, LightboxData, ProviderUsageRow, QueuedMessage,
     RelayUiState, SessionHistoryState, SidebarGrouping, ViewMode,
 };
 #[allow(unused_imports)]
@@ -108,7 +113,7 @@ pub use ids::{
 pub use sidebar::is_other_repo;
 
 use ids::{AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
-use charts::provider_display_short;
+pub(crate) use charts::provider_display_short;
 use charts::{
     draw_colored_bar_chart, draw_provider_breakdown, draw_quota_gauges,
     draw_token_stacked_bar, selected_session_signature, snapshot_signature,
@@ -175,6 +180,7 @@ pub const ACTION_VIEW_SETTINGS: u32 = 10;
 pub const ACTION_NEW_WORKTREE: u32 = 14;
 pub const ACTION_VIEW_CHAT: u32 = 15;
 pub const ACTION_VIEW_ANVIL: u32 = 16;
+pub const ACTION_NEW_SESSION: u32 = 17;
 
 const MAX_SESSION_CARDS_PER_COL: usize = 60;
 /// Sessions the sidebar's one list (by time, or a search) shows before a line that opens the rest.
@@ -335,15 +341,8 @@ fn build_with_config_inner(
         btn_toggle_aux: shell.btn_toggle_aux,
         search_input: shell.search_input,
         btn_search_clear: shell.btn_search_clear,
-        btn_active_only: shell.btn_active_only,
-        btn_show_subagents: shell.btn_show_subagents,
-        btn_show_archived: shell.btn_show_archived,
-        filter_both: shell.filter_both,
-        filter_google: shell.filter_google,
-        filter_anthropic: shell.filter_anthropic,
-        filter_other: shell.filter_other,
-        btn_group_repo: shell.btn_group_repo,
-        btn_group_inbox: shell.btn_group_inbox,
+        btn_new_session: shell.btn_new_session,
+        filters: shell.filters,
         sidebar_repos_count: shell.sidebar_repos_count,
         repo_list: shell.repo_list,
         repo_buttons: Vec::new(),
@@ -357,7 +356,6 @@ fn build_with_config_inner(
         hidden_projects_text: shell.hidden_projects_text,
         sidebar_threads_divider: shell.sidebar_threads_divider,
         sidebar_threads_section: shell.sidebar_threads_section,
-        sidebar_threads_count: shell.sidebar_threads_count,
         sidebar_threads_list: shell.sidebar_threads_list,
         thread_rows: Vec::new(),
         aside_sub_strip: shell.aside_sub_strip,
@@ -365,6 +363,8 @@ fn build_with_config_inner(
         aside_claude_pip: shell.aside_claude_pip,
         btn_aside_settings: shell.btn_aside_settings,
         workspace_body: shell.workspace_body,
+        bar_place: shell.bar_place,
+        bar_tools: shell.bar_tools,
         side: shell.side,
         side_edge: shell.side_edge,
         lightbox_view: lb.lightbox_view,
@@ -392,8 +392,7 @@ fn build_with_config_inner(
         btn_show_diff: focus.btn_show_diff,
         btn_new_worktree: focus.btn_new_worktree,
         btn_open_terminal: focus.btn_open_terminal,
-        btn_header_new_google: focus.btn_header_new_google,
-        btn_header_new_anthropic: focus.btn_header_new_anthropic,
+        btn_header_new: focus.btn_header_new,
         insp_messages_list: focus.insp_messages_list,
         composer_wrap: focus.composer_wrap,
         btn_hist_older: None,
@@ -429,8 +428,6 @@ fn build_with_config_inner(
         queue_edit_buttons: Vec::new(),
         queue_send_now_buttons: Vec::new(),
         queue_remove_buttons: Vec::new(),
-        provider_picker_bar: focus.provider_picker_bar,
-        provider_picker_pills: Vec::new(),
         composer_attachments_row: focus.composer_attachments_row,
         attachment_remove_buttons: Vec::new(),
         insp_target_icon: focus.insp_target_icon,
@@ -439,14 +436,13 @@ fn build_with_config_inner(
         run_picker_slot: focus.run_picker_slot,
         composer: focus.composer,
         btn_attach: focus.btn_attach,
+        btn_folder: focus.btn_folder,
         btn_perm_mode: focus.btn_perm_mode,
         btn_queue: focus.btn_queue,
         btn_send: focus.btn_send,
+        composer_quick_row: focus.composer_quick_row,
         btn_handoff: focus.btn_handoff,
         btn_race_both: focus.btn_race_both,
-        btn_new_google: focus.btn_new_google,
-        btn_new_anthropic: focus.btn_new_anthropic,
-        btn_new_api_provider: focus.btn_new_api_provider,
         aux_divider: aux.aux_divider,
         aux_pane: aux.aux_pane,
         aux_list: aux.aux_list,
@@ -545,6 +541,8 @@ fn build_with_config_inner(
         btn_set_probe: settings.btn_set_probe,
         btn_set_projects: settings.btn_set_projects,
         btn_set_setup: settings.btn_set_setup,
+        btn_set_details: settings.btn_set_details,
+        set_details: settings.set_details,
         btn_set_reset: settings.btn_set_reset,
         btn_set_save: settings.btn_set_save,
         set_g_status_badge: settings.set_g_status_badge,
@@ -590,6 +588,7 @@ fn build_with_config_inner(
         set_hooks_status_badge: settings.set_hooks_status_badge,
         set_hooks_detail_info: settings.set_hooks_detail_info,
         set_api_provider_rows: settings.set_api_provider_rows,
+        set_key_buttons: settings.set_key_buttons,
         platforms: settings.platforms,
     };
 
@@ -614,14 +613,25 @@ fn build_with_config_inner(
         config_parse_error: None,
         diagnostics,
         diagnostics_loaded,
+        settings_details: false,
         view: initial_view,
         show_aux_pane: initial_show_aux,
         pages: Default::default(),
         site: Default::default(),
         sidebar_hidden_manual: false,
-        provider_filter: ProviderFilter::Both,
+        show: SessionShow::Recent,
+        only: Vec::new(),
         draft_provider: Provider::Google,
-        provider_picker_open: false,
+        draft_folder: None,
+        unsent: None,
+        began: HashMap::new(),
+        began_next: 0,
+        landed: HashMap::new(),
+        stopped: Default::default(),
+        ended_here: HashMap::new(),
+        failures: HashMap::new(),
+        quota_trouble: Vec::new(),
+        set_up: None,
         sidebar_grouping: SidebarGrouping::ByRepo,
         expanded_repos: HashSet::new(),
         other_paths: Default::default(),
@@ -631,8 +641,6 @@ fn build_with_config_inner(
         composing_new_session: false,
         search_query: String::new(),
         gallery_shown: MAX_GALLERY_ITEMS,
-        active_only: false,
-        show_subagents: false,
         subagents_expanded: None,
         plan_open: None,
         open_jobs: HashSet::new(),
@@ -646,7 +654,6 @@ fn build_with_config_inner(
         team,
         tasks_paths: None,
         bg_tasks: ids::BgTasksCache::default(),
-        show_archived: false,
         show_other_repos: false,
         runs: Runs::default(),
         pr_badges: PrBadges::default(),
@@ -667,8 +674,12 @@ fn build_with_config_inner(
         history_pending_req: None,
         history_req_tx: None,
         history_res_rx: None,
+        live_answer: Default::default(),
         live_anim_phase,
         pending_attachments: Vec::new(),
+        drafts: HashMap::new(),
+        box_of: None,
+        failed_unseen: Default::default(),
         message_queue: VecDeque::new(),
         takeover_asked: None,
         sent_mail: Vec::new(),
@@ -790,6 +801,11 @@ impl RelayUiState {
     pub fn show_more_of_preview(&mut self, ui: &mut Ui, ids: &Ids) {
         crate::ui::artifact_preview::show_more_lines(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &fonts());
         ui.damage_all();
+    }
+
+    /// The preview has another width than its lines were broken for: a panel was dragged, or it got its place.
+    pub fn rewrap_preview(&mut self, ui: &mut Ui, ids: &Ids) {
+        crate::ui::artifact_preview::rewrap_preview(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &fonts());
     }
 
     /// Draws the preview again from its state.

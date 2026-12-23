@@ -36,8 +36,8 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         let bytes = wide.len() * std::mem::size_of::<u16>();
         unsafe {
-            if OpenClipboard(std::ptr::null_mut()) == 0 {
-                return Err("OpenClipboard failed".into());
+            if !crate::paste::wait_until_free() || OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Err("another program is using the clipboard".into());
             }
             EmptyClipboard();
             let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -384,15 +384,11 @@ pub(crate) fn render_screenshots(
     state.close_titlebar_popover(&mut ui, &mut ids);
     let selected = state.selected_session_id.take();
     state.composing_new_session = true;
-    state.provider_picker_open = true;
-    state.refresh_provider_picker(&mut ui, &mut ids);
     state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
     ui.clear(ids.run_picker_slot);
     show_run_picker(&mut ui, &ids, &mut state, config, paths);
     shot(&mut ui, (1420, 860), "hearth-new.png")?;
     state.composing_new_session = false;
-    state.provider_picker_open = false;
-    state.refresh_provider_picker(&mut ui, &mut ids);
     state.selected_session_id = selected;
     ui.clear(ids.run_picker_slot);
     show_run_picker(&mut ui, &ids, &mut state, config, paths);

@@ -1,6 +1,6 @@
 use super::content::{
     extract_claude_ask_questions, extract_claude_assistant_blocks, extract_claude_content_text, queued_prompt,
-    infer_claude_status, is_automated_text, is_harness_note, push_recent, strip_system_tags,
+    infer_claude_status, is_automated_text, is_harness_note, is_stand_in, push_recent, strip_system_tags,
 };
 use super::{claude_cache, CachedClaude};
 use crate::db::system_time_to_ns;
@@ -78,12 +78,16 @@ fn earlier_plan_calls(file: &mut File, end: u64, finish_line: bool) -> Vec<Strin
     String::from_utf8_lossy(&part)
         .lines()
         .skip(usize::from(start > 0))
-        .filter(|l| l.contains("\"tool_use\"") && PLAN_NAMES.iter().any(|n| l.contains(n)))
+        .filter(|l| l.contains("\"tool_use\"") && (PLAN_NAMES.iter().any(|n| l.contains(n)) || writes_a_page(l)))
         .map(|l| format!("{PLAN_MARK}{l}"))
         .collect()
 }
 
 const PLAN_NAMES: [&str; 6] = ["update_plan\"", "wrap_up\"", "TodoWrite\"", "TaskCreate\"", "TaskUpdate\"", "hearth_plan\""];
+
+fn writes_a_page(line: &str) -> bool {
+    line.contains("\"Write\"") && (line.contains(".html\"") || line.contains(".htm\""))
+}
 
 /// Each tool call of a message: its name, input and id.
 fn tool_uses(content: Option<&Value>) -> Vec<(&str, Option<&Value>, Option<&str>)> {
@@ -305,11 +309,11 @@ pub(super) fn parse_claude_jsonl_with_meta(
             continue;
         }
         if let Some(earlier) = trimmed.strip_prefix(PLAN_MARK) {
-            // From the part of a long transcript that is skipped: only its plan calls count. The app also keeps copies
+            // From the part of a long transcript that is skipped: only its plan calls and the pages it wrote count. The app also keeps copies
             // of a message in rows of another type (`api-request-blob`); counting those would advance a plan twice.
             if let Some(v) = serde_json::from_str::<Value>(earlier).ok().filter(|v| v["type"] == "assistant") {
                 for (name, input, _) in tool_uses(v.pointer("/message/content")) {
-                    st.work.plan_call(name, input);
+                    st.work.kept_call(name, input);
                 }
             }
             continue;
@@ -328,7 +332,8 @@ pub(super) fn parse_claude_jsonl_with_meta(
         if let Some(c) = v.get("cwd").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
             st.cwd = Some(PathBuf::from(c));
         }
-        if let Some(b) = v.get("gitBranch").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+        // "HEAD" is what Claude Code writes for a folder with no branch, or no Git at all.
+        if let Some(b) = v.get("gitBranch").and_then(|x| x.as_str()).filter(|s| !s.is_empty() && *s != "HEAD") {
             st.branch = Some(b.to_string());
         }
 
@@ -413,6 +418,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
             if !is_tool_result {
                 let clean_user = strip_system_tags(&text);
                 if !clean_user.is_empty() && !is_harness_note(&v) {
+                    st.work.asked(ts);
                     if st.first_user_text.is_none() && !is_automated_text(&clean_user) {
                         st.first_user_text = Some(clean_user.clone());
                     }
@@ -464,6 +470,10 @@ pub(super) fn parse_claude_jsonl_with_meta(
                 .and_then(|x| x.as_str())
                 .map(|s| s.to_string());
             st.last_stop_reason = stop_reason.clone();
+
+            if is_stand_in(&v) {
+                continue;
+            }
 
             let (text, tool_names) =
                 extract_claude_assistant_blocks(msg.and_then(|m| m.get("content")));

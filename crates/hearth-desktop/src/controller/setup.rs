@@ -1,20 +1,32 @@
-//! The setup page's side of the window: asks the programs and the providers in the background, opens the sign-in
-//! terminals, and saves a key that works.
+//! The setup page's side of the window: asks the programs and the providers in the background, starts the sign-ins,
+//! and saves a key that works.
 
 use super::{save_config_guarded, HearthApp};
 use crate::setup_page::{Answer, Ask};
 use hearth_core::key_store::{load_key_file, load_provider_key, SecretKey};
 use hearth_core::platforms::{forget_key, keep_key};
 use hearth_core::provider_limits::test_key;
+use hearth_core::sign_in::{in_browser, in_browser_only, SignIn};
 use hearth_core::{launch_provider_login, HearthConfig, Provider};
 use hyperpane::widgets::{Ui, UiEvent};
 use std::path::Path;
+use std::sync::Arc;
 use std::thread;
 
+/// Ticks (seconds) between two looks at an unfinished sign-in.
+const LOOK_EVERY: u32 = 3;
+
 impl HearthApp {
+    /// The workspace with its part of the title bar. A first start hides them: nothing there means anything yet.
+    pub(crate) fn show_workspace(&self, ui: &mut Ui, shown: bool) {
+        for part in [self.ids.workspace_body, self.ids.bar_place, self.ids.bar_tools] {
+            ui.set_visible(part, shown);
+        }
+    }
+
     /// The first start: setting up, then the projects.
     pub(crate) fn open_first_setup(&mut self, ui: &mut Ui) {
-        ui.set_visible(self.ids.workspace_body, false);
+        self.show_workspace(ui, false);
         let host = ui.root;
         let ask = self.setup.open_first(ui, host, &self.config);
         self.carry_out_setup(ui, ask);
@@ -22,6 +34,12 @@ impl HearthApp {
 
     pub(crate) fn open_setup(&mut self, ui: &mut Ui) {
         let ask = self.setup.open_again(ui, &self.config);
+        self.carry_out_setup(ui, ask);
+    }
+
+    /// "Add key" on a provider's row in Settings.
+    pub(crate) fn open_setup_for_key(&mut self, ui: &mut Ui, provider: Provider) {
+        let ask = self.setup.open_for_key(ui, &self.config, provider);
         self.carry_out_setup(ui, ask);
     }
 
@@ -37,11 +55,16 @@ impl HearthApp {
     }
 
     fn finish_setup(&mut self, ui: &mut Ui, first: bool) {
+        self.offer_what_is_set_up(ui);
         if self.setup.take_added() {
             // The new key's provider is asked what it has left.
             self.spawn_quota_refresh(ui);
         }
         if first {
+            if let Some(provider) = self.setup.first_ready() {
+                self.state.draft_provider = provider;
+                self.state.sync_draft_provider_ui(ui, &self.ids);
+            }
             self.open_first_projects(ui);
             // The first scan may have answered while this page was up: ask again, for the picker.
             self.spawn_snapshot_refresh();
@@ -62,7 +85,8 @@ impl HearthApp {
                 }
             }
             Ask::SignIn(provider) => {
-                if let Err(e) = launch_provider_login(provider, &self.config) {
+                let cfg = self.config.clone();
+                if let Err(e) = self.sign_in(provider, cfg) {
                     self.setup.failed(ui, e);
                 }
             }
@@ -70,6 +94,12 @@ impl HearthApp {
                 let page = hearth_core::sign_in::install_page(provider).ok_or_else(|| "It has no page".to_string());
                 if let Err(e) = page.and_then(crate::platform_os::open_in_browser) {
                     self.setup.failed(ui, e);
+                }
+            }
+            Ask::CopyCommand(provider) => {
+                let command = hearth_core::sign_in::install_command(provider).unwrap_or_default();
+                if let Err(e) = crate::platform_os::copy_to_clipboard(command) {
+                    self.setup.failed(ui, format!("The command was not copied: {e}"));
                 }
             }
             Ask::TestKey(provider) => {
@@ -101,14 +131,53 @@ impl HearthApp {
         }
     }
 
+    /// Starts `provider`'s sign-in, and says where the person goes on.
+    pub(crate) fn sign_in(&self, provider: Provider, cfg: HearthConfig) -> Result<&'static str, String> {
+        if !in_browser_only(provider) {
+            return launch_provider_login(provider, &cfg).map(|()| "Sign in in the window that opened.");
+        }
+        let tx = self.setup_tx.clone();
+        thread::spawn(move || {
+            if let Some(said) = in_browser(provider, &cfg) {
+                let _ = tx.send(Answer::SignInOver(provider, said));
+            }
+        });
+        Ok("Sign in in your browser.")
+    }
+
     fn setup_work(&self, work: impl FnOnce() -> Answer + Send + 'static) {
         let tx = self.setup_tx.clone();
         thread::spawn(move || drop(tx.send(work())));
     }
 
+    /// While the person installs an assistant or signs in: looks now and then whether they are done. One look at a time.
+    pub(crate) fn watch_setup(&mut self, ui: &Ui) {
+        if !self.setup.is_open(ui) || self.tick_counter % LOOK_EVERY != 0 || Arc::strong_count(&self.setup_look) > 1 {
+            return;
+        }
+        let open = self.setup.unfinished();
+        if open.is_empty() {
+            return;
+        }
+        let (tx, cfg, looking) = (self.setup_tx.clone(), self.config.clone(), self.setup_look.clone());
+        thread::spawn(move || {
+            for provider in open {
+                let _ = tx.send(Answer::Seen(provider, hearth_core::sign_in::check(provider, &cfg)));
+            }
+            drop(looking);
+        });
+    }
+
     /// Shows what came back since the last tick.
     pub(crate) fn drain_setup(&mut self, ui: &mut Ui) {
         while let Ok(answer) = self.setup_rx.try_recv() {
+            if let Answer::SignIn(p, SignIn::In(_)) | Answer::SignInOver(p, SignIn::In(_)) | Answer::Seen(p, SignIn::In(_)) = &answer {
+                self.model_lists.signed_in(*p, &self.config);
+            }
+            if matches!(answer, Answer::SignInOver(_, SignIn::In(_))) {
+                // What the new sign-in has left.
+                self.spawn_quota_refresh(ui);
+            }
             self.setup.answer(ui, answer);
         }
     }

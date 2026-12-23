@@ -45,13 +45,7 @@ impl RelayUiState {
                     .selected_repo
                     .as_deref()
                     .is_none_or(|r| g.repo.eq_ignore_ascii_case(r));
-                let prov_ok = match self.provider_filter {
-                    ProviderFilter::Both => true,
-                    ProviderFilter::Google => g.provider == Provider::Google,
-                    ProviderFilter::Anthropic => g.provider == Provider::Anthropic,
-                    ProviderFilter::Other => !g.provider.is_subscription(),
-                };
-                repo_ok && prov_ok && !self.is_hidden_project(&g.repo)
+                repo_ok && self.shows_provider(g.provider) && !self.is_hidden_project(&g.repo)
             })
             .cloned()
             .collect();

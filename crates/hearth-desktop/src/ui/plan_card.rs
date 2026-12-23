@@ -36,6 +36,10 @@ impl RelayUiState {
         busy || matches!(s.status, SessionStatus::Answering | SessionStatus::ToolUse(_)) || self.runs.shown_for(Some(&s.id)).is_some()
     }
 
+    pub fn selected_is_working(&self) -> bool {
+        self.selected_session().is_some_and(|s| self.is_working(s))
+    }
+
     /// The selected session while another app runs its turn.
     pub fn working_elsewhere(&self) -> Option<&SessionRecord> {
         self.selected_session().filter(|s| self.shown_run().is_none() && self.is_working(s))
@@ -116,9 +120,10 @@ impl RelayUiState {
             None => doing.unwrap_or("Thinking").to_string(),
         };
         ui.set_text(ids.live_run_label, &label);
-        // A run's own text says its time, so the clock stands only beside a step.
+        // A run of Hearth's own counts from the moment its message was sent, whatever it does meanwhile.
         let waits = run.is_some_and(|r| r.is_stopping() || !r.asks.is_empty());
-        let clock = if waits || (run.is_some() && doing.is_none()) { String::new() } else { elapsed(work.and_then(|w| w.since), Utc::now()) };
+        let since = run.map_or_else(|| work.and_then(|w| w.since), |r| Some(r.sent_at));
+        let clock = if waits { String::new() } else { elapsed(since, Utc::now()) };
         ui.set_text(ids.live_run_time, &clock);
         ui.set_visible(ids.btn_stop_run, run.is_some());
         if let Some(run) = run {
@@ -126,11 +131,9 @@ impl RelayUiState {
             ui.set_text(ids.btn_stop_run, &stop);
         }
 
-        let streamed = run.and_then(|r| r.stream_text.lines().rev().map(str::trim).find(|l| !l.is_empty()));
         let step = work.and_then(Work::current_step).map(|(n, s)| format!("Step {n} of {} · {}", work.map_or(0, |w| w.plan.len()), s.text));
-        let below = streamed.map(|l| truncate_clean(l, 128)).or(step);
-        ui.set_visible(ids.live_run_preview, below.is_some());
-        if let Some(below) = below {
+        ui.set_visible(ids.live_run_preview, step.is_some());
+        if let Some(below) = step {
             ui.set_text(ids.live_run_preview, &below);
         }
     }

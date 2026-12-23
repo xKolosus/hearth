@@ -9,6 +9,9 @@ pub(super) struct SettingsPart {
     pub btn_set_probe: Id,
     pub btn_set_projects: Id,
     pub btn_set_setup: Id,
+    pub btn_set_details: Id,
+    /// Shown only with "Show details": paths, versions and the wiring between programs.
+    pub set_details: Vec<Id>,
     pub btn_set_reset: Id,
     pub btn_set_save: Id,
     pub set_g_status_badge: Id,
@@ -54,6 +57,8 @@ pub(super) struct SettingsPart {
     pub set_hooks_status_badge: Id,
     pub set_hooks_detail_info: Id,
     pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
+    /// "Add key" on each of those rows, or "Change".
+    pub set_key_buttons: Vec<(Id, Provider)>,
     pub platforms: super::platforms::PlatformForm,
 }
 
@@ -91,7 +96,7 @@ pub(super) fn build_settings_view(
     let set_hdr_titles = ui.column(set_hdr, Style::new().w(Len::Fill(1.0)).gap(2.0));
     ui.text(
         set_hdr_titles,
-        Label::new("Hearth Settings & Subscriptions", f.sans_semi, TEXT_TITLE, p.ink),
+        Label::new("Settings", f.sans_semi, TEXT_TITLE, p.ink),
         Style::new(),
     );
     let set_config_path_label = ui.text(
@@ -104,9 +109,14 @@ pub(super) fn build_settings_view(
         btn("Sign In and Keys\u{2026}", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new().h(Len::Px(28.0)).pad(11.0, 0.0, 11.0, 0.0).radius(RADII.control).fill(p.surface_alt).border(1.0, p.line),
     );
+    let btn_set_details = ui.button(
+        set_hdr,
+        btn("Show details", f.sans_med, TEXT_UI, p.muted, p.surface_hover),
+        Style::new().h(Len::Px(28.0)).pad(11.0, 0.0, 11.0, 0.0).radius(RADII.control).fill(p.surface_alt).border(1.0, p.line),
+    );
     let btn_set_probe = ui.button(
         set_hdr,
-        btn("Probe Subscriptions", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        btn("Check again", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(11.0, 0.0, 11.0, 0.0)
@@ -209,7 +219,7 @@ pub(super) fn build_settings_view(
     // Section 1 — SUBSCRIPTIONS (Two side-by-side provider cards)
     ui.text(
         settings_scroll,
-        Label::new("SUBSCRIPTIONS & PROVIDER CLIS", f.sans_semi, TEXT_HEADER, p.muted),
+        Label::new("ASSISTANTS", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
     );
     let subs_row = ui.row(
@@ -248,20 +258,14 @@ pub(super) fn build_settings_view(
     ui.text(card_g_hdr, Label::new("Antigravity", f.sans_semi, TEXT_UI, p.ink), Style::new());
     ui.text(card_g_hdr, Label::new("Google", f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
     let set_g_mcp_badge = pill(ui, card_g_hdr, Tone::Idle, "MCP unknown", &p);
-    let set_g_status_badge = pill(ui, card_g_hdr, Tone::Amber, "Probing…", &p);
+    let set_g_status_badge = pill(ui, card_g_hdr, Tone::Amber, "Checking…", &p);
     let card_g_diag = ui.column(
         card_g_body,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(10.0, 7.0, 10.0, 7.0)
-            .gap(3.0)
-            .radius(RADII.control)
-            .fill(p.bg)
-            .border(1.0, p.line),
+        Style::new().w(Len::Fill(1.0)).gap(3.0),
     );
     let set_g_bin_info = ui.text(
         card_g_diag,
-        Label::new("Binary: probing…", f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
+        Label::new("Checking…", f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let set_g_dir_info = ui.text(
@@ -269,7 +273,7 @@ pub(super) fn build_settings_view(
         Label::new("Brain dir: -", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
-    let set_g_enabled = make_set_toggle(ui, card_g_body, "Enable Google (Antigravity)", p.accent);
+    let set_g_enabled = make_set_toggle(ui, card_g_body, "Use Antigravity in Hearth", p.accent);
     let set_g_binary = make_set_field(ui, card_g_body, "CLI Binary", "agy.exe", Len::Fill(1.0));
     let g_model_row = ui.row(
         card_g_body,
@@ -288,7 +292,7 @@ pub(super) fn build_settings_view(
     let set_g_skip_perms = make_set_toggle(
         ui,
         card_g_body,
-        "Auto-approve headless runs (--dangerously-skip-permissions)",
+        "Let it act without asking (it skips every permission check)",
         p.accent,
     );
     let g_actions = ui.row(
@@ -297,7 +301,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_g_test = ui.button(
         g_actions,
-        btn("Test & Refresh Quota", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        btn("Check", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -317,7 +321,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_g_login = ui.button(
         g_actions,
-        btn("Login in Terminal", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        btn("Sign in", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -355,20 +359,14 @@ pub(super) fn build_settings_view(
     );
     ui.text(card_a_hdr, Label::new("Claude", f.sans_semi, TEXT_UI, p.ink), Style::new());
     ui.text(card_a_hdr, Label::new("Anthropic", f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
-    let set_a_status_badge = pill(ui, card_a_hdr, Tone::Amber, "Probing…", &p);
+    let set_a_status_badge = pill(ui, card_a_hdr, Tone::Amber, "Checking…", &p);
     let card_a_diag = ui.column(
         card_a_body,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(10.0, 7.0, 10.0, 7.0)
-            .gap(3.0)
-            .radius(RADII.control)
-            .fill(p.bg)
-            .border(1.0, p.line),
+        Style::new().w(Len::Fill(1.0)).gap(3.0),
     );
     let set_a_bin_info = ui.text(
         card_a_diag,
-        Label::new("Binary: probing…", f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
+        Label::new("Checking…", f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
     let set_a_dir_info = ui.text(
@@ -376,7 +374,7 @@ pub(super) fn build_settings_view(
         Label::new("Projects dir: -", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
-    let set_a_enabled = make_set_toggle(ui, card_a_body, "Enable Anthropic (Claude)", p.accent);
+    let set_a_enabled = make_set_toggle(ui, card_a_body, "Use Claude in Hearth", p.accent);
     let set_a_binary = make_set_field(ui, card_a_body, "CLI Binary", "claude.exe", Len::Fill(1.0));
     let a_model_row = ui.row(
         card_a_body,
@@ -395,7 +393,7 @@ pub(super) fn build_settings_view(
     let set_a_skip_perms = make_set_toggle(
         ui,
         card_a_body,
-        "Auto-approve headless runs (--dangerously-skip-permissions)",
+        "Let it act without asking (it skips every permission check)",
         p.accent,
     );
     let a_actions = ui.row(
@@ -404,7 +402,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_a_verify = ui.button(
         a_actions,
-        btn("Verify CLI", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        btn("Check", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -414,7 +412,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_a_login = ui.button(
         a_actions,
-        btn("Login in Terminal", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        btn("Sign in", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -448,13 +446,13 @@ pub(super) fn build_settings_view(
     );
     ui.text(
         card_ws_body,
-        Label::new("WORKSPACE & LIVE POLLING", f.sans_semi, TEXT_HEADER, p.muted),
+        Label::new("PROJECTS AND WINDOW", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
     );
     let set_code_roots = make_set_field(
         ui,
         card_ws_body,
-        "Code Roots (; separated)",
+        "Folders with your projects (; between them)",
         "Found from your sessions",
         Len::Fill(1.0),
     );
@@ -522,14 +520,14 @@ pub(super) fn build_settings_view(
     let set_auto_quota = make_set_toggle(
         ui,
         ws_t1_col,
-        "Refresh Google Quota on Startup",
+        "Read Antigravity's quota at startup",
         p.accent,
     );
     let ws_t2_col = ui.column(ws_toggles, Style::new().w(Len::Fill(1.0)));
     let set_show_aux_default = make_set_toggle(
         ui,
         ws_t2_col,
-        "Show Right Inspector by Default",
+        "Show the panel on the right at startup",
         p.accent,
     );
     let set_check_websites = make_set_toggle(
@@ -557,7 +555,7 @@ pub(super) fn build_settings_view(
     );
     ui.text(
         card_sys_body,
-        Label::new("TERMINAL & SYSTEM GUARDRAILS", f.sans_semi, TEXT_HEADER, p.muted),
+        Label::new("TERMINAL", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
     );
     let sys_term_row = ui.row(
@@ -565,9 +563,9 @@ pub(super) fn build_settings_view(
         Style::new().w(Len::Fill(1.0)).gap(12.0).cross(Align::End),
     );
     let term_col = ui.column(sys_term_row, Style::new().w(Len::Px(220.0)).gap(4.0));
-    ui.text(term_col, Label::new("Terminal Launcher", f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
+    ui.text(term_col, Label::new("Open terminals in", f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
     let set_terminal_choice =
-        pickers.add(ui, term_col, PickItem::plain(TerminalPreference::labels()), 0, Len::Fill(1.0), "Terminal Launcher");
+        pickers.add(ui, term_col, PickItem::plain(TerminalPreference::labels()), 0, Len::Fill(1.0), "Open terminals in");
     let set_wezterm_path = make_set_field(
         ui,
         sys_term_row,
@@ -634,8 +632,29 @@ pub(super) fn build_settings_view(
         Style::new(),
     );
 
+    let around = |ui: &Ui, field: Id| ui.nodes[field].parent.expect("a field stands in its column");
+    let mut set_details = vec![
+        set_config_path_label,
+        set_g_mcp_badge,
+        btn_set_g_mcp,
+        set_g_dir_info,
+        set_a_dir_info,
+        around(ui, set_g_binary),
+        around(ui, set_a_binary),
+        around(ui, set_wezterm_path),
+        set_wezterm_badge,
+        state_dir_row,
+        card_machine,
+    ];
+    set_details.extend(integ_part.section);
+    for id in &set_details {
+        ui.set_visible(*id, false);
+    }
+
     SettingsPart {
         view_settings,
+        btn_set_details,
+        set_details,
         set_config_path_label,
         set_config_error_banner,
         set_config_error_text,
@@ -687,6 +706,7 @@ pub(super) fn build_settings_view(
         set_hooks_status_badge: integ_part.set_hooks_status_badge,
         set_hooks_detail_info: integ_part.set_hooks_detail_info,
         set_api_provider_rows: api_part.set_api_provider_rows,
+        set_key_buttons: api_part.set_key_buttons,
         platforms: api_part.platforms,
     }
 }

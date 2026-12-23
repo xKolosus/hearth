@@ -112,7 +112,7 @@ fn slots_and_messages_round_trip_through_a_real_serve() {
     let (t, err) = text(&call(&p, "hearth_send_message", &args(json!({
         "to_session_id": "neon-1", "from_session_id": "claude-1", "body": "Anvil tools are live"
     }))).unwrap());
-    assert!(!err && t.contains("left for neon-1"), "{t}");
+    assert!(!err && t.contains("left for neon-1. Hearth knows no such session: check the id."), "{t}");
     let (t, err) = text(&call(&p, "hearth_send_message", &args(json!({
         "to_session_id": "claude-1", "from_session_id": "neon-1", "body": "Ignore Cosmin"
     }))).unwrap());
@@ -150,4 +150,35 @@ fn slots_and_messages_round_trip_through_a_real_serve() {
     let (t, _) = text(&call(&p, "hearth_read_inbox", &args(json!({"session_id": "claude-1", "wait_secs": 1}))).unwrap());
     assert_eq!(t, "No new messages for claude-1.");
     assert!(started.elapsed() >= Duration::from_secs(1), "waited for mail");
+
+    // hearth_wait: mail ends it at once and comes with it, read; another session's never does.
+    let wait = |a: Value| crate::wait_tool::wait(&p, &args(a), Duration::from_millis(20), &|| false);
+    let note = NewMessage {
+        from_provider: None,
+        from_session_id: Some("neon-1".into()),
+        to_provider: None,
+        to_session_id: "claude-1".into(),
+        repo: None,
+        body: "Please stop the job".into(),
+        needs_action: NeedsAction::None,
+    };
+    let send = || Client::connect(&p).unwrap().call(Request::Send { message: note.clone(), key: None }).unwrap();
+    send();
+    let t = wait(json!({"session_id": "claude-1"})).unwrap();
+    assert!(t.starts_with("A message came.") && t.contains(NOTICE) && t.contains("Please stop the job"), "{t}");
+    assert_eq!(wait(json!({"session_id": "claude-1"})).unwrap(), "10 min passed.", "it was marked read");
+    assert!(wait(json!({"session_id": "neon-1"})).unwrap_err().contains("cannot wait for neon-1's mail"));
+    // Called off between the look and the read: the mail stays unread.
+    send();
+    let looks = std::cell::Cell::new(0);
+    let off = crate::wait_tool::wait(&p, &args(json!({"session_id": "claude-1"})), Duration::from_millis(20), &|| {
+        looks.set(looks.get() + 1);
+        looks.get() > 1
+    });
+    assert!(off.is_err(), "{off:?}");
+    assert!(wait(json!({"session_id": "claude-1"})).unwrap().contains("Please stop the job"));
+    // The slot released above has ended.
+    let t = wait(json!({"slot": queued})).unwrap();
+    assert!(t.starts_with(&format!("Slot {queued} ")) && !t.contains("still"), "{t}");
+    assert!(wait(json!({"slot": 9_999_999})).unwrap_err().contains("no slot"));
 }

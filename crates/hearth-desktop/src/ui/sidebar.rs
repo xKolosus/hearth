@@ -42,71 +42,46 @@ fn list_parent<'a>(s: &'a SessionRecord, started: &'a HashMap<String, String>) -
     }
 }
 
-/// Orders sessions within a repo group so subagents, and sessions in `started` (child to the session that started it),
-/// with a visible parent in the same repo appear directly beneath their parent (newest `updated_at` first among siblings).
-/// Orphan subagents remain in their normal order.
-fn order_repo_sessions_with_subagents<'a>(
-    sessions: &[&'a SessionRecord],
-    started: &HashMap<String, String>,
-) -> Vec<&'a SessionRecord> {
-    let present_ids: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
-    let mut children_by_parent: HashMap<&str, Vec<&'a SessionRecord>> = HashMap::new();
-    let mut attached_ids: HashSet<&str> = HashSet::new();
+/// A session's line in the list, and the agents that work for it.
+struct ListRow<'a> {
+    s: &'a SessionRecord,
+    /// How many sessions it sits under.
+    depth: usize,
+    agents: usize,
+    /// One of its agents works now.
+    working: bool,
+    open: bool,
+}
 
+/// The sessions in `sessions` that another one of them started, under it, the newest first.
+fn agents_by_session<'a>(sessions: &[&'a SessionRecord], started: &'a HashMap<String, String>) -> HashMap<&'a str, Vec<&'a SessionRecord>> {
+    let present: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+    let mut found: HashMap<&'a str, Vec<&'a SessionRecord>> = HashMap::new();
     for s in sessions {
-        if let Some(pid) = list_parent(s, started) {
-            if pid != s.id && present_ids.contains(pid) {
-                children_by_parent.entry(pid).or_default().push(*s);
-                attached_ids.insert(s.id.as_str());
-            }
+        if let Some(by) = list_parent(s, started).filter(|by| *by != s.id && present.contains(by)) {
+            found.entry(by).or_default().push(*s);
         }
     }
-    for children in children_by_parent.values_mut() {
-        children.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    for agents in found.values_mut() {
+        // The working ones first and in the order they are in, so that they stay put.
+        agents.sort_by_key(|s| (!s.status.is_active(), std::cmp::Reverse(s.updated_at.filter(|_| !s.status.is_active()))));
     }
-
-    fn push_with_children<'a>(
-        s: &'a SessionRecord,
-        children_by_parent: &HashMap<&str, Vec<&'a SessionRecord>>,
-        visited: &mut HashSet<&'a str>,
-        out: &mut Vec<&'a SessionRecord>,
-    ) {
-        if !visited.insert(s.id.as_str()) {
-            return;
-        }
-        out.push(s);
-        if let Some(children) = children_by_parent.get(s.id.as_str()) {
-            for child in children {
-                push_with_children(*child, children_by_parent, visited, out);
-            }
-        }
-    }
-
-    let mut ordered: Vec<&'a SessionRecord> = Vec::with_capacity(sessions.len());
-    let mut visited: HashSet<&'a str> = HashSet::with_capacity(sessions.len());
-    for s in sessions {
-        if !attached_ids.contains(s.id.as_str()) {
-            push_with_children(s, &children_by_parent, &mut visited, &mut ordered);
-        }
-    }
-    for s in sessions {
-        if !visited.contains(s.id.as_str()) {
-            push_with_children(s, &children_by_parent, &mut visited, &mut ordered);
-        }
-    }
-    ordered
+    found
 }
 
 impl RelayUiState {
     pub(super) fn refresh_repo_sidebar(&self, ui: &mut Ui, ids: &mut Ids) {
         let p = &self.palette;
         // Partition real project repos from noisy ephemeral/scratch folders
-        let (primary, other): (Vec<_>, Vec<_>) = self
+        let (mut primary, mut other): (Vec<_>, Vec<_>) = self
             .snapshot
             .repos
             .iter()
             .filter(|r| !self.is_hidden_project(&r.name))
             .partition(|r| !self.is_other(&r.name));
+        if primary.is_empty() {
+            std::mem::swap(&mut primary, &mut other);
+        }
 
         let repo_count_label = if other.is_empty() {
             format!("{}", primary.len())
@@ -140,19 +115,78 @@ impl RelayUiState {
     /// Whether a group is not a project: a known scratch name, a folder under the system's temp or app data, or one that
     /// is there but is no git repository.
     pub(crate) fn is_other(&self, name: &str) -> bool {
+        if self.config.kept_projects.iter().any(|k| k.eq_ignore_ascii_case(name)) {
+            return false;
+        }
         is_other_repo(name)
             || self.snapshot.repos.iter().find(|r| r.name == name).and_then(|r| r.path.as_deref()).is_some_and(|path| {
                 *self.other_paths.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| is_other_path(path))
             })
     }
 
-    /// Sessions the by-repo tree lists: every filter but the repo filter, so other repos stay one click away.
-    fn repo_tree_sessions(&self) -> Vec<&SessionRecord> {
-        self.snapshot
-            .all_sessions
-            .iter()
-            .filter(|s| self.matches_session_filters_inner(s, true, true, false))
-            .collect()
+    /// The sessions the list is made of, with the subagents that have a place in it: under their session, or on their
+    /// own (`stands_alone`). By project the chosen one does not limit it, so the others stay one click away.
+    fn listed_sessions(&self) -> Vec<&SessionRecord> {
+        let by_time = self.sidebar_grouping == SidebarGrouping::Inbox;
+        let found: Vec<&SessionRecord> =
+            self.snapshot.all_sessions.iter().filter(|s| self.matches_session_filters_inner(s, true, false, by_time)).collect();
+        let by_id: HashMap<&str, &SessionRecord> = found.iter().map(|s| (s.id.as_str(), *s)).collect();
+        let has_place = |s: &SessionRecord| {
+            let mut at = s;
+            for _ in 0..8 {
+                if !at.is_subagent || self.stands_alone(at) {
+                    return true;
+                }
+                match at.parent_session_id.as_deref().and_then(|id| by_id.get(id)) {
+                    Some(up) if by_time || up.repo == s.repo => at = up,
+                    _ => return false,
+                }
+            }
+            false
+        };
+        found.iter().copied().filter(|s| has_place(s)).collect()
+    }
+
+    /// `sessions` as lines: the agents of each folded behind its number of them until that is clicked.
+    fn list_rows<'a>(&'a self, sessions: &[&'a SessionRecord]) -> Vec<ListRow<'a>> {
+        let agents = agents_by_session(sessions, &self.team.started);
+        let under: HashSet<&str> = agents.values().flatten().map(|s| s.id.as_str()).collect();
+        let searching = !self.search_query.trim().is_empty();
+        // Never behind a number: what the search found, and what has something to say to the person.
+        let must = |s: &SessionRecord| if s.is_subagent { searching && self.stands_alone(s) } else { searching || s.pinned || self.waits_for_person(s) };
+        let mut rows = Vec::with_capacity(sessions.len());
+        let mut seen: HashSet<&str> = HashSet::with_capacity(sessions.len());
+        let first = sessions.iter().filter(|s| !under.contains(s.id.as_str()));
+        // Two sessions that name each other as their starter have no first one: neither may get lost.
+        let round = sessions.iter().filter(|s| under.contains(s.id.as_str()));
+        for root in first.chain(round) {
+            let mut todo = vec![(*root, 0usize, true)];
+            while let Some((s, depth, shown)) = todo.pop() {
+                if !seen.insert(s.id.as_str()) {
+                    continue;
+                }
+                let mine = agents.get(s.id.as_str()).map_or(&[][..], Vec::as_slice);
+                let open = !mine.is_empty() && self.expanded_repos.contains(&agents_key(&s.id));
+                if shown {
+                    rows.push(ListRow { s, depth, agents: mine.len(), working: mine.iter().any(|a| is_session_live(a, &self.runs)), open });
+                }
+                todo.extend(mine.iter().rev().map(|a| (*a, depth + 1, shown && (open || must(a)))));
+            }
+        }
+        rows
+    }
+
+    /// Opens the agents of every session above this one, so that its line shows.
+    pub(super) fn unfold_agents_of(&mut self, session_id: &str) {
+        let mut at = session_id.to_string();
+        for _ in 0..8 {
+            let up = self.snapshot.find_session(&at).and_then(|s| list_parent(s, &self.team.started)).map(str::to_string);
+            let Some(up) = up.filter(|up| *up != at) else { return };
+            if self.expanded_repos.insert(agents_key(&up)) {
+                self.threads_sig = 0;
+            }
+            at = up;
+        }
     }
 
     fn collect_repo_groups<'a>(
@@ -184,6 +218,10 @@ impl RelayUiState {
                     groups.entry(r.name.clone()).or_default();
                 }
             }
+        }
+        // With no project at all, folding the rest away would leave an empty list over someone's only sessions.
+        if primary_order.is_empty() {
+            std::mem::swap(&mut primary_order, &mut other_order);
         }
         // Float repos with live/active sessions cleanly to the top without duplicating any row.
         primary_order.sort_by_key(|name| {
@@ -217,9 +255,8 @@ impl RelayUiState {
         {
             return true;
         }
-        let sidebar_sessions = self.repo_tree_sessions();
-        let (primary_order, _, groups) =
-            self.collect_repo_groups(&sidebar_sessions, !self.active_only);
+        let sidebar_sessions = self.listed_sessions();
+        let (primary_order, _, groups) = self.collect_repo_groups(&sidebar_sessions, !self.filtering());
         groups
             .get(repo_name)
             .is_some_and(|ss| ss.iter().any(|s| is_session_live(s, &self.runs)))
@@ -273,20 +310,7 @@ impl RelayUiState {
         let now = Utc::now();
         let query = self.search_query.trim().to_ascii_lowercase();
 
-        let filtered = self.filtered_sessions();
-        let sidebar_sessions: Vec<&SessionRecord> = match self.sidebar_grouping {
-            SidebarGrouping::ByRepo => self.repo_tree_sessions(),
-            SidebarGrouping::Inbox => filtered.clone(),
-        };
-        let hidden_subs = if self.show_subagents {
-            0
-        } else {
-            self.snapshot
-                .all_sessions
-                .iter()
-                .filter(|s| s.is_subagent && self.matches_session_filters_inner(s, true, false, true))
-                .count()
-        };
+        let sidebar_sessions = self.listed_sessions();
 
         // Include grouping, filter, repo selection, scratch toggle, and sorted expanded/collapsed
         // repos so toggling groups or expanding/collapsing always repaints cleanly.
@@ -296,13 +320,8 @@ impl RelayUiState {
             SidebarGrouping::Inbox => 1u8,
         })
         .hash(&mut h);
-        (match self.provider_filter {
-            ProviderFilter::Both => 0u8,
-            ProviderFilter::Google => 1u8,
-            ProviderFilter::Anthropic => 2u8,
-            ProviderFilter::Other => 3u8,
-        })
-        .hash(&mut h);
+        self.show.hash(&mut h);
+        self.only.hash(&mut h);
         self.selected_repo.hash(&mut h);
         self.selected_session_id
             .as_deref()
@@ -310,7 +329,6 @@ impl RelayUiState {
             .map(|s| s.repo.as_str())
             .hash(&mut h);
         self.show_other_repos.hash(&mut h);
-        self.active_only.hash(&mut h);
         self.search_query.hash(&mut h);
         let mut expanded_sorted: Vec<&str> =
             self.expanded_repos.iter().map(|s| s.as_str()).collect();
@@ -320,10 +338,6 @@ impl RelayUiState {
             self.collapsed_repos.iter().map(|s| s.as_str()).collect();
         collapsed_sorted.sort_unstable();
         collapsed_sorted.hash(&mut h);
-        self.show_subagents.hash(&mut h);
-        hidden_subs.hash(&mut h);
-        self.show_archived.hash(&mut h);
-        filtered.len().hash(&mut h);
         sidebar_sessions.len().hash(&mut h);
         for s in &sidebar_sessions {
             s.id.hash(&mut h);
@@ -346,11 +360,12 @@ impl RelayUiState {
         }
 
         // Finished runs of one turn, folded unless the person looks for something or has one open.
-        let folds = query.is_empty() && !self.active_only && !self.show_archived;
+        let folds = query.is_empty() && self.show == SessionShow::Recent;
         let one_off = |s: &SessionRecord| {
             folds && self.selected_session_id.as_deref() != Some(s.id.as_str()) && self.runs.for_session(&s.id).is_none() && s.is_one_off(now)
         };
 
+        let nothing = if query.is_empty() { self.show.nothing() } else { SessionShow::Recent.nothing() };
         let prev_scroll = get_list_scroll(ui, ids.sidebar_threads_list);
         ui.clear(ids.sidebar_threads_list);
         ids.prune_context_targets(ui);
@@ -359,27 +374,21 @@ impl RelayUiState {
         ids.repo_buttons.clear();
         ids.repo_new_buttons.clear();
 
-        let count_txt = if hidden_subs > 0 {
-            format!("{} (+{hidden_subs} sub)", filtered.len())
-        } else {
-            filtered.len().to_string()
-        };
-        ui.set_text(ids.sidebar_threads_count, &count_txt);
-
         let render_thread_row = |ui: &mut Ui,
                                  list_id: Id,
                                  thread_rows: &mut Vec<(Id, Id, String)>,
                                  context_targets: &mut HashMap<Id, ContextMenuTarget>,
-                                 s: &SessionRecord,
+                                 folds_at: &mut Vec<(Id, String)>,
+                                 row: &ListRow,
                                  indent_left: f32,
                                  show_repo_prefix: bool| {
+            let s = row.s;
             let selected = self.selected_session_id.as_deref() == Some(s.id.as_str());
             let run = self.runs.for_session(&s.id);
             let live = s.status.is_active() || run.is_some();
             let is_sub = is_subagent_session(s);
-            // Under the session that started it, in the tree only: the inbox has no parents to sit under.
-            let nested = !show_repo_prefix && self.team.started.contains_key(&s.id);
-            let effective_indent = if is_sub || nested { indent_left + 14.0 } else { indent_left };
+            let nested = row.depth > 0;
+            let effective_indent = indent_left + 18.0 * row.depth.min(3) as f32;
             let card = ui.column(
                 list_id,
                 Style::new()
@@ -434,9 +443,6 @@ impl RelayUiState {
                     .gap(6.0),
             );
             let prov = s.provider;
-            if is_sub || nested {
-                ui.text(top, Label::new("↳", f.sans, TEXT_SECONDARY, p.muted), Style::new());
-            }
             ui.custom(
                 top,
                 Rc::new(move |c: &mut dyn Canvas, r: Rect| {
@@ -444,11 +450,11 @@ impl RelayUiState {
                 }),
                 Style::new().size(13.0, 13.0),
             );
-            if is_sub {
-                pill(ui, top, Tone::Neutral, "Sub", p);
+            if is_sub && !nested {
+                pill(ui, top, Tone::Neutral, "Agent", p);
             }
-            let dot_color = if run.is_some() {
-                Some(p.green)
+            let dot_color = if let Some(run) = run {
+                Some(if run.asks.is_empty() { p.green } else { p.ember_bright })
             } else {
                 match s.status {
                     SessionStatus::Answering => Some(p.green),
@@ -471,7 +477,7 @@ impl RelayUiState {
                 top,
                 Label::new(
                     &title,
-                    if selected { f.sans_semi } else { f.sans_med },
+                    if selected { f.sans_semi } else if nested { f.sans } else { f.sans_med },
                     TEXT_UI,
                     if selected { p.ink } else { p.body },
                 )
@@ -479,7 +485,9 @@ impl RelayUiState {
                 Style::new().w(Len::Fill(1.0)),
             );
             if let Some(active_run) = run {
-                pill(ui, top, Tone::Green, active_run.badge(), p);
+                pill(ui, top, if active_run.asks.is_empty() { Tone::Green } else { Tone::Amber }, active_run.badge(), p);
+            } else if self.failed_unseen.contains(&s.id) {
+                pill(ui, top, Tone::Red, "Failed", p);
             }
             if let Some(pr) = self.pr_badges.for_session(s) {
                 crate::pr_badge::add_chip(ui, top, pr, p);
@@ -490,23 +498,39 @@ impl RelayUiState {
                 pill(ui, top, Tone::Idle, "Archived", p);
             }
 
-            let repo = show_repo_prefix.then(|| s.repo.clone());
-            let verb = Some(s.status.human_label()).filter(|v| live && !v.is_empty());
+            let repo = show_repo_prefix.then(|| s.repo.clone()).filter(|_| !nested);
+            let verb = Some(s.status.human_label()).filter(|v| live && run.is_none() && !v.is_empty());
             let (branch, updated) = (format_branch_label(s.branch.as_deref()), s.updated_at);
+            let state = nested.then(|| verb.clone().unwrap_or_else(|| if matches!(s.status, SessionStatus::Error(_)) { "Error" } else { "Done" }.to_string()));
             let meta = move |now: DateTime<Utc>| {
-                let parts = [repo.clone(), branch.clone(), Some(compact_ago(updated, now)), verb.clone()];
+                let ago = Some(compact_ago(updated, now));
+                // Under its session the project and the branch are known: what it does comes first.
+                let parts = match &state {
+                    Some(state) => [Some(state.clone()), ago, None, None],
+                    None => [repo.clone(), branch.clone(), ago, verb.clone()],
+                };
                 parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
             };
             let meta_line = meta(now);
             let meta_color = if live { p.body } else { p.muted };
+            // Only a line with agents needs a second thing beside its words.
+            let meta_at = if row.agents == 0 { content } else { ui.row(content, Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).cross(Align::Center)) };
             let meta_label = ui.text(
-                content,
+                meta_at,
                 Label::new(&meta_line, f.tab, TEXT_SECONDARY, meta_color).ellipsis(Ellipsis::End),
                 Style::new()
                     .w(Len::Fill(1.0))
                     .h(Len::Px(16.0))
                     .pad(19.0, 0.0, 0.0, 0.0),
             );
+            if row.agents > 0 {
+                let what = if row.agents == 1 { "1 agent".to_string() } else { format!("{} agents", row.agents) };
+                let text = format!("{} {what}", if row.open { "\u{25be}" } else { "\u{25b8}" });
+                let ink = if row.working { p.green } else if row.open { p.body } else { p.muted };
+                let fold = ui.button(meta_at, ghost_btn(&text, f.tab, TEXT_SECONDARY, ink, p), Style::new().h(Len::Px(18.0)).pad(5.0, 0.0, 5.0, 0.0).radius(4.0));
+                ui.set_name(fold, &format!("{} {what} of {title}", if row.open { "Hide" } else { "Show" }));
+                folds_at.push((fold, agents_key(&s.id)));
+            }
             clocks::keep(meta_label, now, meta);
 
             thread_rows.push((card, stripe, s.id.clone()));
@@ -526,7 +550,7 @@ impl RelayUiState {
         let mut left_out = 0usize;
         match self.sidebar_grouping {
             SidebarGrouping::ByRepo => {
-                // 1. Subtle "All Workspaces" pill row
+                // 1. Every project, and how many sessions they have
                 let all_selected = self.selected_repo.is_none();
                 let all_row = ui.row(
                     ids.sidebar_threads_list,
@@ -547,7 +571,7 @@ impl RelayUiState {
                 ui.text(
                     all_row,
                     Label::new(
-                        "All Workspaces",
+                        "All projects",
                         if all_selected { f.sans_semi } else { f.sans_med },
                         TEXT_UI,
                         if all_selected { p.ink } else { p.body },
@@ -556,7 +580,7 @@ impl RelayUiState {
                 );
                 ui.text(
                     all_row,
-                    Label::new(&sidebar_sessions.len().to_string(), f.tab, TEXT_SECONDARY, p.muted)
+                    Label::new(&sidebar_sessions.iter().filter(|s| !s.is_subagent || self.alone_for(s, self.show, now)).count().to_string(), f.tab, TEXT_SECONDARY, p.muted)
                         .align(Align::End),
                     Style::new(),
                 );
@@ -565,7 +589,7 @@ impl RelayUiState {
                 if sidebar_sessions.is_empty() && !self.show_other_repos {
                     ui.text(
                         ids.sidebar_threads_list,
-                        Label::new("No matching sessions.", f.sans, TEXT_SECONDARY, p.muted),
+                        Label::new(nothing, f.sans, TEXT_SECONDARY, p.muted),
                         Style::new().pad(10.0, 10.0, 10.0, 10.0),
                     );
                     set_list_scroll(ui, ids.sidebar_threads_list, prev_scroll);
@@ -578,7 +602,7 @@ impl RelayUiState {
                 //    in one click from Board, Gallery, Claims, Usage, and Workspace.
                 let searching = !query.is_empty();
                 let (primary_order, other_order, groups) =
-                    self.collect_repo_groups(&sidebar_sessions, !searching && !self.active_only);
+                    self.collect_repo_groups(&sidebar_sessions, !searching && !self.filtering());
 
                 let selected_session_repo = self
                     .selected_session_id
@@ -595,7 +619,12 @@ impl RelayUiState {
                         left_out += all.len();
                         return;
                     }
-                    let (runs, sessions): (Vec<&SessionRecord>, Vec<&SessionRecord>) = all.iter().copied().partition(|s| one_off(s));
+                    // A run some session here started is one of its agents, not a run on its own.
+                    let here: HashSet<&str> = all.iter().map(|s| s.id.as_str()).collect();
+                    let started_here = |s: &SessionRecord| list_parent(s, &self.team.started).is_some_and(|by| here.contains(by));
+                    let (runs, sessions): (Vec<&SessionRecord>, Vec<&SessionRecord>) = all.iter().copied().partition(|s| one_off(s) && !started_here(s));
+                    let rows = self.list_rows(&sessions);
+                    let own = rows.iter().filter(|r| r.depth == 0).count();
                     let selected = self.selected_repo.as_deref() == Some(repo_name);
                     let any_active = sessions.iter().any(|s| is_session_live(s, &self.runs));
                     let contains_selected = selected_session_repo == Some(repo_name);
@@ -667,7 +696,7 @@ impl RelayUiState {
                         Style::new().w(Len::Fill(1.0)),
                     );
                     // The runs' own line says how many there are: "0" above it would read as an empty project.
-                    let count = if sessions.is_empty() && !runs.is_empty() { String::new() } else { sessions.len().to_string() };
+                    let count = if own == 0 && !runs.is_empty() { String::new() } else { own.to_string() };
                     ui.text(
                         repo_select_btn,
                         Label::new(&count, f.tab, TEXT_SECONDARY, p.muted)
@@ -700,29 +729,30 @@ impl RelayUiState {
                     );
 
                     if expanded {
-                        let ordered_sessions = order_repo_sessions_with_subagents(&sessions, &self.team.started);
                         // The newest, down to the last one that runs or is open: those never hide behind a line.
                         let key = more_key(repo_name);
-                        let must = |s: &&SessionRecord| is_session_live(s, &self.runs) || self.selected_session_id.as_deref() == Some(s.id.as_str());
+                        let must = |r: &ListRow| is_session_live(r.s, &self.runs) || r.working || self.selected_session_id.as_deref() == Some(r.s.id.as_str());
                         let share = if rendered < MANY_ROWS { PROJECT_ROWS } else { FEW_ROWS };
-                        let first = share.max(ordered_sessions.iter().rposition(must).map_or(0, |i| i + 1));
+                        let first = share.max(rows.iter().rposition(must).map_or(0, |i| i + 1));
                         // A line in place of one or two rows would save nothing.
-                        let first = if folds && first + 2 < ordered_sessions.len() { first } else { ordered_sessions.len() };
-                        let (newest, older) = ordered_sessions.split_at(first);
-                        for s in newest {
+                        // Nor is a session cut off from its agents.
+                        let first = (first..rows.len()).find(|&i| rows[i].depth == 0).unwrap_or(rows.len());
+                        let first = if folds && first + 2 < rows.len() { first } else { rows.len() };
+                        let (newest, older) = rows.split_at(first);
+                        for row in newest {
                             if rendered >= limit {
                                 left_out += 1;
                                 continue;
                             }
-                            render_thread_row(ui, list_id, &mut ids.thread_rows, &mut ids.context_targets, s, 14.0, false);
+                            render_thread_row(ui, list_id, &mut ids.thread_rows, &mut ids.context_targets, &mut ids.repo_chevron_buttons, row, 14.0, false);
                             rendered += 1;
                         }
                         if !older.is_empty() {
                             let open = self.expanded_repos.contains(&key);
-                            let row = fold_row(ui, list_id, &format!("{} older sessions", older.len()), open, p);
+                            let row = fold_row(ui, list_id, &format!("{} older sessions", older.iter().filter(|r| r.depth == 0).count()), open, p);
                             ids.repo_chevron_buttons.push((row, key));
-                            for s in older.iter().filter(|_| open) {
-                                render_thread_row(ui, list_id, &mut ids.thread_rows, &mut ids.context_targets, s, 14.0, false);
+                            for row in older.iter().filter(|_| open) {
+                                render_thread_row(ui, list_id, &mut ids.thread_rows, &mut ids.context_targets, &mut ids.repo_chevron_buttons, row, 14.0, false);
                                 rendered += 1;
                             }
                         }
@@ -732,8 +762,8 @@ impl RelayUiState {
                             let label = if runs.len() == 1 { "1 one-off run".to_string() } else { format!("{} one-off runs", runs.len()) };
                             let row = fold_row(ui, list_id, &label, open, p);
                             ids.repo_chevron_buttons.push((row, key));
-                            for s in runs.iter().filter(|_| open) {
-                                render_thread_row(ui, list_id, &mut ids.thread_rows, &mut ids.context_targets, s, 14.0, false);
+                            for row in self.list_rows(&runs).iter().filter(|_| open) {
+                                render_thread_row(ui, list_id, &mut ids.thread_rows, &mut ids.context_targets, &mut ids.repo_chevron_buttons, row, 14.0, false);
                                 rendered += 1;
                             }
                         }
@@ -770,10 +800,10 @@ impl RelayUiState {
                 ids.repo_chevron_buttons.extend(quiet_row.map(|row| (row, QUIET_KEY.to_string())));
             }
             SidebarGrouping::Inbox => {
-                if filtered.is_empty() {
+                if sidebar_sessions.is_empty() {
                     ui.text(
                         ids.sidebar_threads_list,
-                        Label::new("No matching sessions.", f.sans, TEXT_SECONDARY, p.muted),
+                        Label::new(nothing, f.sans, TEXT_SECONDARY, p.muted),
                         Style::new().pad(10.0, 10.0, 10.0, 10.0),
                     );
                     set_list_scroll(ui, ids.sidebar_threads_list, prev_scroll);
@@ -781,23 +811,28 @@ impl RelayUiState {
                     return;
                 }
 
-                let mut active: Vec<&SessionRecord> = Vec::new();
-                let mut recent: Vec<&SessionRecord> = Vec::new();
-                let mut earlier: Vec<&SessionRecord> = Vec::new();
-                for s in &filtered {
-                    if is_session_live(s, &self.runs) {
-                        active.push(*s);
-                    } else if s.pinned
-                        || s.updated_at.is_some_and(|t| (now - t).num_hours() < 48)
-                    {
-                        recent.push(*s);
-                    } else {
-                        earlier.push(*s);
+                // Each session with its open agents right after it.
+                let mut trees: Vec<Vec<ListRow>> = Vec::new();
+                for row in self.list_rows(&sidebar_sessions) {
+                    match trees.last_mut() {
+                        Some(tree) if row.depth > 0 => tree.push(row),
+                        _ => trees.push(vec![row]),
                     }
                 }
-                active.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                recent.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.updated_at.cmp(&a.updated_at)));
-                earlier.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                let (mut active, mut recent, mut earlier) = (Vec::new(), Vec::new(), Vec::new());
+                let works = |t: &[ListRow]| t[0].working || is_session_live(t[0].s, &self.runs);
+                trees.sort_by_key(|t| (!works(t), std::cmp::Reverse(t[0].s.updated_at.filter(|_| !works(t)))));
+                for tree in trees {
+                    let s = tree[0].s;
+                    if tree[0].working || is_session_live(s, &self.runs) {
+                        active.push(tree);
+                    } else if s.pinned || s.updated_at.is_some_and(|t| (now - t).num_hours() < 48) {
+                        recent.push(tree);
+                    } else {
+                        earlier.push(tree);
+                    }
+                }
+                recent.sort_by_key(|t| !t[0].s.pinned);
 
                 let sections = [
                     ("ACTIVE", p.green, active),
@@ -814,7 +849,7 @@ impl RelayUiState {
                         Label::new(label, f.sans_semi, TEXT_HEADER, hdr_color),
                         Style::new().pad(8.0, 6.0, 8.0, 2.0),
                     );
-                    for s in items {
+                    for row in items.iter().flatten() {
                         if rendered >= limit {
                             left_out += 1;
                             continue;
@@ -824,7 +859,8 @@ impl RelayUiState {
                             ids.sidebar_threads_list,
                             &mut ids.thread_rows,
                             &mut ids.context_targets,
-                            s,
+                            &mut ids.repo_chevron_buttons,
+                            row,
                             2.0,
                             true,
                         );
@@ -853,6 +889,11 @@ pub(super) const MORE_KEY: &str = "\u{1f}more";
 
 pub(super) fn one_off_key(repo: &str) -> String {
     format!("{repo}{FOLD}one-off")
+}
+
+/// The agents of one session.
+pub(super) fn agents_key(session_id: &str) -> String {
+    format!("{session_id}{FOLD}agents")
 }
 
 pub(super) fn more_key(repo: &str) -> String {

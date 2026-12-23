@@ -4,7 +4,7 @@
 
 use crate::runs::RunKey;
 use chrono::Utc;
-use hearth_core::{HearthConfig, HearthDb, ModelOption, Provider, RunChoice, SessionRecord};
+use hearth_core::{split_effort, HearthConfig, HearthDb, ModelOption, Provider, RunChoice, SessionRecord};
 use std::collections::HashMap;
 
 /// What the run picker is choosing for.
@@ -70,7 +70,7 @@ impl RunChoices {
     ) -> RunChoice {
         match target {
             PickerTarget::Session { provider, session_id } => session_choice(db, config, *provider, session_id, session_model, listed),
-            PickerTarget::NewSession(provider) => self.draft(config, *provider),
+            PickerTarget::NewSession(provider) => agreeing(self.draft(config, *provider), *provider, listed),
         }
     }
 
@@ -94,7 +94,7 @@ impl RunChoices {
             // Not on screen (a queued send while another session is selected): exactly what the picker would show.
             (Some(sid), _) => session_choice(db, config, provider, sid, session_model, listed),
             (None, Some((target, choice))) if target.provider() == provider => choice.clone(),
-            (None, _) => self.draft(config, provider),
+            (None, _) => agreeing(self.draft(config, provider), provider, listed),
         }
     }
 
@@ -155,6 +155,15 @@ fn session_choice(
     let mut choice = RunChoice::saved_or(saved, defaults);
     if let Some(m) = model {
         choice.model = Some(m);
+    }
+    agreeing(choice, provider, listed)
+}
+
+/// An agy model's id names its effort level: the effort beside it says the same.
+fn agreeing(mut choice: RunChoice, provider: Provider, listed: &[ModelOption]) -> RunChoice {
+    let model = choice.model.as_deref().filter(|id| provider == Provider::Google && listed.iter().any(|m| m.id == *id));
+    if let Some((_, level)) = model.and_then(split_effort) {
+        choice.effort = Some(level.to_string());
     }
     choice
 }

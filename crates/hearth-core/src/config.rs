@@ -91,6 +91,8 @@ pub struct HearthConfig {
     pub code_roots: Vec<String>,
     /// Projects left out of the desktop's lists, in lowercase. Only a filter: their sessions stay indexed.
     pub hidden_projects: Vec<String>,
+    /// Folders the person chose to work in: listed as projects even with no Git in them.
+    pub kept_projects: Vec<String>,
     pub poll_interval_secs: u64,
     pub default_view: DefaultView,
     pub terminal: TerminalPreference,
@@ -200,6 +202,7 @@ impl Default for HearthConfig {
             keys_dir: None,
             code_roots: Vec::new(),
             hidden_projects: Vec::new(),
+            kept_projects: Vec::new(),
             poll_interval_secs: 3,
             default_view: DefaultView::Focus,
             terminal: TerminalPreference::Auto,
@@ -531,7 +534,7 @@ pub fn register_hearth_mcp_in_agy(cfg: &HearthConfig) -> Result<String, String> 
 }
 
 /// How each program is told to sign in. `claude login` would start a conversation that says "login".
-fn login_args(provider: Provider) -> &'static [&'static str] {
+pub(crate) fn login_args(provider: Provider) -> &'static [&'static str] {
     if provider == Provider::Google { &["login"] } else { &["auth", "login"] }
 }
 
@@ -565,7 +568,7 @@ pub fn launch_provider_login(provider: Provider, cfg: &HearthConfig) -> Result<(
             c.args(["-NoProfile", "-NoExit", "-Command", &format!("& '{}' {}", bin.replace('\'', "''"), args.join(" "))]);
             c
         };
-        cmd.spawn()
+        crate::os::spawn_in_window(&mut cmd)
             .map_err(|e| format!("failed to open login terminal: {e}"))?;
         Ok(())
     }
@@ -574,6 +577,15 @@ pub fn launch_provider_login(provider: Provider, cfg: &HearthConfig) -> Result<(
         let _ = bin;
         Err("interactive login launcher is Windows-only today".into())
     }
+}
+
+/// The program `provider` runs with: the one set in Settings, else the one found.
+pub(crate) fn assistant_binary(provider: Provider) -> String {
+    binary_in(&HearthConfig::load(&HearthPaths::discover()), provider)
+}
+
+fn binary_in(cfg: &HearthConfig, provider: Provider) -> String {
+    crate::model_lists::binary(&cfg.provider(provider).binary_path, provider.cli_name())
 }
 
 pub fn resolve_binary(spec: &str) -> Option<String> {
@@ -673,6 +685,16 @@ fn check_agy_mcp_registered(_agy_bin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_uses_the_program_set_in_settings() {
+        let own = std::env::current_exe().unwrap().to_string_lossy().to_string();
+        let mut cfg = HearthConfig::default();
+        cfg.anthropic.binary_path.clone_from(&own);
+        cfg.google.binary_path = "no-such-program-for-hearth".into();
+        assert_eq!(binary_in(&cfg, Provider::Anthropic), own);
+        assert!(!binary_in(&cfg, Provider::Google).contains("no-such"), "one that is gone gives way to the one found");
+    }
     use tempfile::TempDir;
 
     #[test]

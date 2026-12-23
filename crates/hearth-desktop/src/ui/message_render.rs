@@ -7,6 +7,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use hearth_core::openai_compat::ROLE_ERROR;
 
 pub(super) struct FeedItem<'a> {
     pub role: &'a str,
@@ -119,7 +120,6 @@ pub(super) fn render_feed_items(
     ids: &mut Ids,
     p: &Palette,
     f: &crate::theme::Fonts,
-    now: DateTime<Utc>,
     prov: Provider,
     model_short: &str,
     items: &[FeedItem<'_>],
@@ -146,7 +146,7 @@ pub(super) fn render_feed_items(
                 while i < items.len() && items[i].role == "tool" {
                     i += 1;
                 }
-                let card = render_tool_group_pill(ui, ids.insp_messages_list, p, f, now, &items[start..i]);
+                let card = render_tool_group_pill(ui, ids.insp_messages_list, p, f, &items[start..i]);
                 let last_tool = &items[i - 1];
                 let joined_text = items[start..i]
                     .iter()
@@ -171,13 +171,17 @@ pub(super) fn render_feed_items(
                     },
                 );
             }
+            ROLE_ERROR => {
+                let began = i > 0 && items[i - 1].role == "assistant";
+                render_error(ui, ids, p, f, prov, items[i].text, began, feed_inner_w);
+                i += 1;
+            }
             _ => {
                 render_single_message(
                     ui,
                     ids,
                     p,
                     f,
-                    now,
                     prov,
                     model_short,
                     i,
@@ -194,18 +198,27 @@ pub(super) fn render_feed_items(
     nodes
 }
 
+/// Why a message got no answer, or only a part of one, where the answer would be.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_error(ui: &mut Ui, ids: &Ids, p: &Palette, f: &crate::theme::Fonts, who: Provider, why: &str, began: bool, width: f32) {
+    let title = format!("{} {}", provider_display_short(who), if began { "stopped before the end" } else { "did not answer" });
+    let card = ui.column(ids.insp_messages_list, Style::new().w(Len::Fill(1.0)).pad(14.0, 11.0, 14.0, 11.0).gap(4.0).radius(RADII.card).fill(p.red_bg));
+    ui.set_name(card, &format!("{title}. {why}"));
+    ui.text(card, Label::new(&title, f.sans_semi, TEXT_UI, p.red).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(20.0)));
+    let (h, n) = render_rich_blocks(ui, card, p, f, &parse_rich_message(why).blocks, p.body, (width - 38.0).max(160.0));
+    ui.nodes[card].style.h = Len::Px(42.0 + h + 4.0 * n as f32);
+}
+
 fn render_tool_group_pill(
     ui: &mut Ui,
     parent: Id,
     p: &Palette,
     f: &crate::theme::Fonts,
-    now: DateTime<Utc>,
     group: &[FeedItem<'_>],
 ) -> Id {
     let summary = summarize_tool_group(group);
     let details = tool_group_recent_details(group, 4);
     let earlier = if group.len() > 4 && !details.is_empty() { group.len().saturating_sub(details.len()) } else { 0 };
-    let latest_ts = group.iter().rev().find_map(|m| m.timestamp);
     let (pad_y, card_h) = if details.is_empty() {
         (0.0, 28.0)
     } else {
@@ -221,8 +234,6 @@ fn render_tool_group_pill(
     let header = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(header_h)).gap(8.0).cross(Align::Center));
     ui.column(header, Style::new().size(5.0, 5.0).radius(2.5).fill(p.amber.alpha(180)));
     ui.text(header, Label::new(&summary, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-    let age = ui.text(header, Label::new(&format_ago(latest_ts, now), f.tab, TEXT_SECONDARY, p.muted.alpha(185)).align(Align::End), Style::new());
-    clocks::keep_ago(age, latest_ts, now);
     for line in &details {
         ui.text(card, Label::new(line, f.tab, TEXT_SECONDARY, p.body.alpha(190)).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).pad(13.0, 0.0, 0.0, 0.0));
     }
@@ -238,7 +249,6 @@ fn render_single_message(
     ids: &mut Ids,
     p: &Palette,
     f: &crate::theme::Fonts,
-    now: DateTime<Utc>,
     prov: Provider,
     model_short: &str,
     message_idx: usize,
@@ -263,8 +273,6 @@ fn render_single_message(
             let head = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(18.0)).gap(6.0).cross(Align::Center));
             ui.column(head, Style::new().size(5.0, 5.0).radius(2.5).fill(Color::hex(0x9B8AFB)));
             ui.text(head, Label::new("Thinking", f.sans_semi, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
-            let age = ui.text(head, Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted.alpha(180)).align(Align::End), Style::new());
-            clocks::keep_ago(age, item.timestamp, now);
             let text = ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
             ui.set_selectable(text);
             ids.set_context_target(
@@ -280,7 +288,7 @@ fn render_single_message(
             );
         }
         "tool" => {
-            let card = render_tool_group_pill(ui, parent, p, f, now, std::slice::from_ref(item));
+            let card = render_tool_group_pill(ui, parent, p, f, std::slice::from_ref(item));
             ids.set_context_target(
                 card,
                 ContextMenuTarget::FeedMessage {
@@ -317,8 +325,6 @@ fn render_single_message(
                 Style::new().h(Len::Px(20.0)).pad(6.0, 0.0, 6.0, 0.0).radius(RADII.badge),
             );
             ids.message_copy_buttons.push((b_copy, item.text.to_string()));
-            let age = ui.text(card, Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted.alpha(185)).align(Align::End), Style::new());
-            clocks::keep_ago(age, item.timestamp, now);
             ids.set_context_target(
                 card,
                 ContextMenuTarget::FeedMessage {
@@ -373,12 +379,6 @@ fn render_single_message(
                     .radius(RADII.badge),
             );
             ids.message_copy_buttons.push((b_copy, item.text.to_string()));
-            let age = ui.text(
-                mhead,
-                Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
-                Style::new(),
-            );
-            clocks::keep_ago(age, item.timestamp, now);
             // The prompt's words in the replies' ink: the bubble already sets it apart, and brighter ink on the
             // raised fill read as a different (smaller, harder) face beside the replies.
             let (blocks_h, blocks_n) =
@@ -450,12 +450,6 @@ fn render_single_message(
                     .radius(RADII.badge),
             );
             ids.message_copy_buttons.push((b_copy, item.text.to_string()));
-            let age = ui.text(
-                mhead,
-                Label::new(&format_ago(item.timestamp, now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
-                Style::new(),
-            );
-            clocks::keep_ago(age, item.timestamp, now);
             let (blocks_h, blocks_n, extras_h, extras_n) = if prov == Provider::Anthropic
                 && hearth_core::claude::is_login_error(item.text)
             {
@@ -570,15 +564,12 @@ pub(super) fn render_rich_blocks(
             }
             ContentBlock::Code { lang, code } => {
                 let code_w = (para_w - 38.0).max(120.0);
-                let code_para = Paragraph::new(code, f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
-                let code_h = (para_height(&code_para, code_w).ceil() + 4.0).max(18.0);
                 let lang_h = if lang.is_empty() { 0.0 } else { 15.0 + 4.0 };
-                let card_h = 20.0 + lang_h + code_h + 4.0;
+                let code_para = Paragraph::new(code, f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
                 let card = ui.column(
                     parent,
                     Style::new()
                         .w(Len::Fill(1.0))
-                        .h(Len::Px(card_h))
                         .pad(12.0, 10.0, 12.0, 10.0)
                         .gap(4.0)
                         .radius(RADII.card)
@@ -592,12 +583,14 @@ pub(super) fn render_rich_blocks(
                         Style::new().w(Len::Fill(1.0)).h(Len::Px(15.0)),
                     );
                 }
-                let text = ui.paragraph(
-                    card,
-                    code_para,
-                    Style::new().w(Len::Fill(1.0)).h(Len::Px(code_h)),
-                );
-                ui.set_selectable(text);
+                let code_h = rich_text::code(ui, card, lang, code, p, f, code_w).unwrap_or_else(|| {
+                    let h = (para_height(&code_para, code_w).ceil() + 4.0).max(18.0);
+                    let text = ui.paragraph(card, code_para, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
+                    ui.set_selectable(text);
+                    h
+                });
+                let card_h = 20.0 + lang_h + code_h + 4.0;
+                ui.nodes[card].style.h = Len::Px(card_h);
                 total_h += card_h;
                 count += 1;
             }

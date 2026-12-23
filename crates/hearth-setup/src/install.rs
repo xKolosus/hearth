@@ -162,8 +162,14 @@ fn change(
 }
 
 /// What comes after the point of no return: nothing here can fail the install.
-fn finish(place: &Place, wanted: &Wanted, progress: &Progress, stopped: Stopped) -> Vec<String> {
+fn finish(place: &Place, wanted: &Wanted, progress: &Progress, mut stopped: Stopped) -> Vec<String> {
     let mut notes = Vec::new();
+    // An agent's hearth-mcp may have started the old service again while the files changed place; it would go on
+    // answering, and writing, as the version before.
+    match running::stop_serve(&wanted.folder, &place.paths) {
+        Ok(ran) => stopped.serve |= ran,
+        Err(_) => notes.push("The version before still runs in the background. Restart the PC to end it.".into()),
+    }
     let tray = if wanted.update { stopped.tray } else { wanted.startup || stopped.tray };
     if tray {
         (progress.tell)(Step::Tray, 0.95);
@@ -403,6 +409,29 @@ pub mod tests {
         assert_eq!(t.said(), Vec::<String>::new(), "no tray ran, so none is started");
         go(p, "0.3.0", &update).unwrap();
         assert_eq!(fs::read_dir(&p.folder).unwrap().count(), 5, "old files are gone once nothing uses them");
+    }
+
+    #[test]
+    fn an_old_service_started_during_the_update_is_ended() {
+        let t = TestPlace::new();
+        let p = &t.place;
+        go(p, "0.1.0", &Wanted { startup: false, path: false, ..wanted(p) }).unwrap();
+        t.said();
+        let late = RefCell::new(None);
+        // The files are in their place by now: only what started since still runs the old one.
+        let tell = |step, _: f32| {
+            if step == Step::StartMenu && late.borrow().is_none() {
+                let old = running::tests::stand_in(&p.folder, "hearth.exe.old-9");
+                fs::create_dir_all(&p.paths.hearth_state_dir).unwrap();
+                hearth_core::serve::Endpoint { port: 1, token: "none".into(), pid: old.id() }.write(&p.paths).unwrap();
+                late.replace(Some(old));
+            }
+        };
+        let update = Wanted { update: true, ..wanted(p) };
+        let notes = install(p, &payload("0.2.0"), &update, &Progress { tell: &tell, cancel: &AtomicBool::new(false) }).unwrap();
+        assert_eq!(notes, Vec::<String>::new());
+        assert!(!late.into_inner().unwrap().wait().unwrap().success(), "ended, not run out");
+        assert_eq!(t.said(), ["start hearth.exe serve"]);
     }
 
     #[test]

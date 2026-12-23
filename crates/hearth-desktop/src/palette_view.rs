@@ -113,7 +113,7 @@ mod tests {
         let rows = rows_for("stop");
         assert_eq!(rows[0].command, Command::StopRun);
         assert_eq!(rows[0].label, "Stop the running turn");
-        assert_eq!(rows[0].key, "Ctrl+Shift+X");
+        assert_eq!(rows[0].key, "Ctrl+.");
         assert_eq!(rows_for("changes")[0].key, "D");
         let claude = rows_for("send claude");
         assert_eq!(claude[0].command, Command::TargetClaude);

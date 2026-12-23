@@ -50,7 +50,7 @@ impl HearthApp {
 
     /// The first start: the picker in place of the workspace, until the person opens Hearth.
     pub(crate) fn open_first_projects(&mut self, ui: &mut Ui) {
-        ui.set_visible(self.ids.workspace_body, false);
+        self.show_workspace(ui, false);
         let places = self.session_places();
         let host = ui.root;
         self.projects.open_first(ui, host, places);
@@ -96,14 +96,13 @@ impl HearthApp {
             Outcome::Handled => {}
             Outcome::LookAgain => self.spawn_snapshot_refresh(),
             Outcome::Done(hidden) => {
-                ui.set_visible(self.ids.workspace_body, true);
+                self.show_workspace(ui, true);
                 self.save_hidden_projects(ui, hidden);
             }
             Outcome::StartSession => {
-                ui.set_visible(self.ids.workspace_body, true);
+                self.show_workspace(ui, true);
                 self.save_hidden_projects(ui, Vec::new());
-                self.state.composing_new_session = true;
-                self.state.selected_session_id = None;
+                self.state.open_new_page();
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
                 ui.focus(Some(self.ids.composer), false);
             }
@@ -122,6 +121,21 @@ impl HearthApp {
     }
 
     /// Saves the choice and shows it. A config file Hearth cannot read is never written over: then nothing changes.
+    /// A folder the person chose is one of their projects: listed, with Git or without, and no longer hidden.
+    pub(crate) fn keep_project(&mut self, ui: &mut Ui, name: &str) {
+        let same = |n: &String| n.eq_ignore_ascii_case(name);
+        if !self.config.kept_projects.iter().any(same) {
+            // Not saved, it is listed until Hearth closes.
+            let _ = save_config_guarded(&self.base_paths, |cfg| cfg.kept_projects.push(name.to_string()));
+            self.config.kept_projects.push(name.to_string());
+            self.state.config.kept_projects.push(name.to_string());
+        }
+        if self.state.is_hidden_project(name) {
+            let hidden = self.state.hidden_projects.iter().filter(|n| !same(n)).cloned().collect();
+            self.save_hidden_projects(ui, hidden);
+        }
+    }
+
     fn save_hidden_projects(&mut self, ui: &mut Ui, mut hidden: Vec<String>) -> bool {
         hidden.sort_unstable();
         hidden.dedup();

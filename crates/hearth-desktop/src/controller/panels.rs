@@ -189,6 +189,11 @@ impl HearthApp {
             ui.nodes[id].style.w = Len::Px(w);
             ui.mark_dirty(id);
         }
+        if want[0] != old[0] && !self.ids.filters.chip_buttons.is_empty() {
+            self.zoom_pass.sync(ui);
+            ui.layout();
+            self.state.sync_filters(ui, &mut self.ids);
+        }
         // Only an open queue job has text measured for the width.
         if want[1] != old[1] && self.state.show_aux_pane && !self.state.open_jobs.is_empty() {
             self.zoom_pass.sync(ui);

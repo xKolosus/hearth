@@ -378,7 +378,8 @@ pub(super) fn row_to_session_record(row: &rusqlite::Row<'_>) -> rusqlite::Result
         title: row.get(3)?,
         repo: row.get(4)?,
         cwd,
-        branch: row.get(6)?,
+        // Claude Code's word for no branch, kept by older versions.
+        branch: row.get::<_, Option<String>>(6)?.filter(|b| b != "HEAD"),
         status,
         last_role: row.get(8)?,
         last_message: row.get(9)?,

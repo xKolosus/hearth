@@ -10,7 +10,7 @@ use super::set_list_scroll;
 use crate::theme::{btn, ghost_btn, Fonts, Palette, RADII};
 use hearth_core::{bundle_html_str, fmt_bytes, is_excluded_artifact_path, ArtifactKind};
 use hyperpane::canvas::Color;
-use hyperpane::widgets::{Align, Ellipsis, Id, Label, Len, Paragraph, Style, Ui};
+use hyperpane::widgets::{Align, Ellipsis, Id, Kind, Label, Len, Paragraph, Style, Ui};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -88,8 +88,14 @@ pub struct ArtifactPreviewState {
     pub shown: usize,
     /// An HTML file's source instead of the page.
     pub show_source: bool,
-    /// Why the page cannot be shown (its source is, then).
+    /// Why the page cannot be shown.
     pub web_failed: Option<String>,
+    /// The part of Windows that shows pages, when that is what lacks.
+    pub engine: Engine,
+    /// The button that gets it.
+    pub(crate) btn_engine: Option<Id>,
+    /// The width the lines on screen were broken for.
+    wrapped_at: f32,
     /// The page is on screen, so nothing says it is opening.
     pub web_shown: bool,
     /// What the engine kept from the page.
@@ -97,6 +103,16 @@ pub struct ArtifactPreviewState {
     /// The link the person clicked in the page: shown, and opened only when asked.
     pub web_link: Option<String>,
     pub place: PreviewPlace,
+}
+
+/// What is known of the part of Windows that shows pages.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum Engine {
+    #[default]
+    Unasked,
+    Missing,
+    Getting,
+    NotGot(String),
 }
 
 /// Where an open preview is.
@@ -683,7 +699,7 @@ pub fn refresh_artifact_preview_modal(
     let page = state.shows_page();
     ui.set_visible(ids.page_box, page);
     ui.set_visible(ids.body_scroll, !page);
-    ui.set_visible(ids.btn_source, state.is_html && state.error.is_none() && state.web_failed.is_none());
+    ui.set_visible(ids.btn_source, state.is_html && state.error.is_none());
     ui.set_text(ids.btn_source, if state.show_source { "Show page" } else { "Show source" });
     // Nothing under a page that is on screen: a menu over it hides the page for a moment.
     ui.set_text(ids.page_wait, if state.web_shown { "" } else { "Opening the page…" });
@@ -701,15 +717,19 @@ pub fn refresh_artifact_preview_modal(
     }
 
     ui.clear(ids.body_scroll);
+    state.btn_engine = None;
     set_list_scroll(ui, ids.body_scroll, 0.0);
-    let wrap_w = body_wrap_width(ui, ids);
     if page {
         return;
     }
+    // It may only now have got its place, and lines are broken for the width it has there.
+    ui.layout();
+    let wrap_w = body_wrap_width(ui, ids);
+    state.wrapped_at = wrap_w;
 
     if let Some(err) = &state.error {
         let para = Paragraph::new(err, f.sans_med, TEXT_UI, p.red).leading(leading(f.sans_med, LINE_UI));
-        let ph = (para_height(&para, (wrap_w - 28.0).max(160.0)).ceil() + 4.0).max(20.0);
+        let ph = (para_height(&para, (wrap_w - 28.0).max(60.0)).ceil() + 4.0).max(20.0);
         let card = ui.column(
             ids.body_scroll,
             Style::new()
@@ -725,24 +745,38 @@ pub fn refresh_artifact_preview_modal(
     }
 
     if state.is_html {
-        let msg = match &state.web_failed {
-            Some(why) => format!("The page could not be shown here: {why}. Its source is below; Open in Browser shows the page."),
-            None => "The page's source. Show page brings the live page back.".to_string(),
+        let (msg, button) = match (&state.web_failed, &state.engine) {
+            (Some(why), Engine::Unasked) => (format!("This page cannot be shown here: {why}. Your browser can show it."), None),
+            (Some(_), Engine::Missing) => (
+                "To show pages, Hearth uses WebView2, a free part of Windows. This PC does not have it, or it does not start.".to_string(),
+                Some("Get it from Microsoft"),
+            ),
+            (Some(_), Engine::Getting) => ("Getting WebView2 from Microsoft. The page opens here when it is ready.".to_string(), None),
+            (Some(_), Engine::NotGot(why)) => (format!("WebView2 was not installed: {why}."), Some("Try again")),
+            (None, _) => ("The page's source. Show page brings the live page back.".to_string(), None),
         };
         let msg = msg.as_str();
         let para = Paragraph::new(msg, f.sans_med, TEXT_UI, p.ember_bright).leading(leading(f.sans_med, LINE_UI));
-        let ph = (para_height(&para, (wrap_w - 28.0).max(160.0)).ceil() + 4.0).max(20.0);
+        let ph = (para_height(&para, (wrap_w - 28.0).max(60.0)).ceil() + 4.0).max(20.0);
         let banner = ui.column(
             ids.body_scroll,
             Style::new()
                 .w(Len::Fill(1.0))
-                .h(Len::Px(ph + 22.0))
+                .h(Len::Px(ph + 22.0 + if button.is_some() { 40.0 } else { 0.0 }))
                 .pad(14.0, 11.0, 14.0, 11.0)
+                .gap(10.0)
                 .radius(RADII.card)
                 .fill(p.ember_soft)
                 .border(1.0, p.accent.alpha(110)),
         );
         ui.paragraph(banner, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
+        state.btn_engine = button.map(|text| {
+            let style = Style::new().h(Len::Px(30.0)).pad(12.0, 0.0, 12.0, 0.0).radius(RADII.control).fill(p.accent);
+            ui.button(banner, btn(text, f.sans_med, TEXT_UI, p.on_accent, p.accent), style)
+        });
+        if state.web_failed.is_some() && !state.show_source {
+            return;
+        }
     }
 
     // What was on screen stays so when the colours change; a new document starts with its first page.
@@ -751,9 +785,20 @@ pub fn refresh_artifact_preview_modal(
     add_lines(ui, ids, state, to, p, f);
 }
 
+/// Breaks the lines again when the preview has another width than they were broken for, and keeps the place in them.
+pub fn rewrap_preview(ui: &mut Ui, ids: &ArtifactPreviewIds, state: &mut ArtifactPreviewState, p: &Palette, f: &Fonts) {
+    let settled = state.open && !state.shows_page() && ui.nodes[ids.body_scroll].rect.w > 0.0 && ui.dragging().is_none();
+    if !settled || (body_wrap_width(ui, ids) - state.wrapped_at).abs() < 1.0 {
+        return;
+    }
+    let Kind::List { scroll, .. } = ui.nodes[ids.body_scroll].kind else { return };
+    refresh_artifact_preview_modal(ui, ids, state, p, f);
+    set_list_scroll(ui, ids.body_scroll, scroll);
+}
+
 fn body_wrap_width(ui: &Ui, ids: &ArtifactPreviewIds) -> f32 {
     let list_w = unzoom(ui.nodes[ids.body_scroll].rect.w);
-    if list_w > 120.0 { (list_w - 56.0).max(240.0) } else { PREVIEW_WRAP_WIDTH }
+    if list_w > 120.0 { (list_w - 56.0).max(90.0) } else { PREVIEW_WRAP_WIDTH }
 }
 
 /// Adds the document's next page under what is on screen, which stays as it is.
@@ -799,7 +844,7 @@ fn add_lines(ui: &mut Ui, ids: &ArtifactPreviewIds, state: &mut ArtifactPreviewS
             }
             PreviewLine::Bullet(text) => {
                 let para = Paragraph::new(text, f.sans, TEXT_PROSE, p.body).leading(leading(f.sans, LINE_PROSE));
-                let ph = (para_height(&para, (wrap_w - 20.0).max(160.0)).ceil() + 4.0).max(19.0);
+                let ph = (para_height(&para, (wrap_w - 20.0).max(60.0)).ceil() + 4.0).max(19.0);
                 let row = ui.row(
                     ids.body_scroll,
                     Style::new()
@@ -850,7 +895,7 @@ fn add_lines(ui: &mut Ui, ids: &ArtifactPreviewIds, state: &mut ArtifactPreviewS
             "Preview truncated at 128 KB — click Open External to inspect the full file."
         };
         let para = Paragraph::new(notice, f.tab, TEXT_SECONDARY, p.amber).leading(leading(f.tab, LINE_UI));
-        let ph = (para_height(&para, (wrap_w - 24.0).max(160.0)).ceil() + 4.0).max(18.0);
+        let ph = (para_height(&para, (wrap_w - 24.0).max(60.0)).ceil() + 4.0).max(18.0);
         let card = ui.column(
             ids.body_scroll,
             Style::new()
@@ -904,7 +949,7 @@ fn flush_code_batch(
     let joined = batch.join("\n");
     batch.clear();
     let para = Paragraph::new(&joined, f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
-    let ph = (para_height(&para, (wrap_w - 26.0).max(160.0)).ceil() + 4.0).max(18.0);
+    let ph = (para_height(&para, (wrap_w - 26.0).max(60.0)).ceil() + 4.0).max(18.0);
     let card = ui.column(
         parent,
         Style::new()
@@ -933,7 +978,7 @@ fn code_card_at(
     const PAD_Y: f32 = 10.0;
     const BORDER: f32 = 1.0;
     let segs = [&rows[..row], &rows[row..=row], &rows[row + 1..]];
-    let text_w = (wrap_w - 26.0).max(160.0);
+    let text_w = (wrap_w - 26.0).max(60.0);
     let heights: Vec<f32> = segs
         .iter()
         .map(|s| {
@@ -1153,7 +1198,14 @@ mod tests {
         assert_eq!(ui.nodes[ids.btn_source].text(), "Show source");
         state.web_failed = Some("no engine".into());
         refresh_artifact_preview_modal(&mut ui, &ids, &mut state, &p, &f);
-        assert!(!state.shows_page() && !ui.nodes[ids.btn_source].visible && ui.nodes[ids.body_scroll].visible);
+        assert!(!state.shows_page() && ui.nodes[ids.body_scroll].visible && state.btn_engine.is_none());
+        assert_eq!(ui.nodes[ids.body_scroll].children.len(), 1, "why, and no source that nobody asked for");
+        state.engine = Engine::Missing;
+        refresh_artifact_preview_modal(&mut ui, &ids, &mut state, &p, &f);
+        assert_eq!(ui.nodes[state.btn_engine.unwrap()].text(), "Get it from Microsoft");
+        state.engine = Engine::Getting;
+        refresh_artifact_preview_modal(&mut ui, &ids, &mut state, &p, &f);
+        assert!(state.btn_engine.is_none(), "one download is enough");
         state.web_failed = None;
         state.show_source = true;
         refresh_artifact_preview_modal(&mut ui, &ids, &mut state, &p, &f);

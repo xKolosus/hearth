@@ -1,4 +1,4 @@
-//! Fast line-level syntax highlighting for the diff panel.
+//! Fast syntax highlighting for the diff panel (a line at a time) and the conversation's code blocks.
 //!
 //! Uses C `tree-sitter` parsers (thread-local, reused across lines) for Rust, TypeScript, TSX,
 //! JavaScript, and Java, plus a single-pass lexical tokenizer fallback for everything else
@@ -23,7 +23,7 @@ pub enum SyntaxLang {
     Fallback,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenKind {
     Plain,
     Keyword,
@@ -67,6 +67,36 @@ pub fn detect_language(path: &Path) -> SyntaxLang {
     } else {
         SyntaxLang::Fallback
     }
+}
+
+/// Longer code blocks are shown in one colour: a pasted file is not worth the time on every redraw.
+const BLOCK_MAX: usize = 24 * 1024;
+
+/// Highlights a whole code block by the name after its fence; `None` for what is no code (output, prose, no name) and
+/// for what the fallback would colour wrongly (`#` begins a colour in CSS, a title in Markdown).
+pub fn highlight_block(name: &str, code: &str) -> Option<Vec<HighlightSpan>> {
+    let name = name.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default().to_ascii_lowercase();
+    let lang = match name.as_str() {
+        _ if code.len() > BLOCK_MAX => return None,
+        "" | "text" | "txt" | "plain" | "plaintext" | "console" | "output" | "log" | "diff" | "patch" | "md" | "markdown" | "css" | "scss" | "html"
+        | "xml" | "svg" | "mermaid" => return None,
+        "rust" | "rs" => SyntaxLang::Rust,
+        "typescript" | "ts" | "mts" | "cts" => SyntaxLang::TypeScript,
+        "tsx" => SyntaxLang::Tsx,
+        "javascript" | "js" | "jsx" | "mjs" | "cjs" => SyntaxLang::JavaScript,
+        "java" => SyntaxLang::Java,
+        _ => SyntaxLang::Fallback,
+    };
+    if lang != SyntaxLang::Fallback {
+        return Some(highlight_line(lang, code));
+    }
+    let mut spans = Vec::new();
+    for line in code.split_inclusive('\n') {
+        for s in highlight_line(lang, line) {
+            push_span(&mut spans, &s.text, s.kind);
+        }
+    }
+    Some(spans)
 }
 
 /// Highlights a single line of source code into contiguous non-overlapping spans.
@@ -556,5 +586,20 @@ mod tests {
         assert!(has_kind(&prose_spans, r#""test""#, TokenKind::String));
         assert!(has_kind(&prose_spans, "def", TokenKind::Keyword));
         assert!(has_kind(&prose_spans, "3", TokenKind::Number));
+    }
+
+    #[test]
+    fn a_code_block_is_coloured_by_the_name_on_its_fence() {
+        let code = "// adds\npub fn add(a: u32) -> u32 {\n    a + 1\n}";
+        let spans = highlight_block("rust,ignore", code).unwrap();
+        assert_eq!(spans.iter().map(|s| s.text.as_str()).collect::<String>(), code);
+        let kind = |word: &str| spans.iter().find(|s| s.text.trim() == word).map(|s| s.kind);
+        assert_eq!((kind("fn"), kind("add"), kind("// adds")), (Some(TokenKind::Keyword), Some(TokenKind::Function), Some(TokenKind::Comment)));
+        // A language with no grammar here gets its words, strings and numbers; a comment ends with its line.
+        let spans = highlight_block("newlang", "# note\nlet x = 12").unwrap();
+        assert!(spans.iter().any(|s| s.kind == TokenKind::Number && s.text == "12"));
+        for plain in ["", "text", "css"] {
+            assert_eq!(highlight_block(plain, code), None);
+        }
     }
 }

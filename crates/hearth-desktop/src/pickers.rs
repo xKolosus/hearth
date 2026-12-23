@@ -8,6 +8,8 @@
 //!   optional one-line description; scrolls past [`LIST_MAX_H`].
 //! - **Long list**: past [`SEARCH_FROM`] rows (OpenRouter alone has hundreds of models) the popover gets a search
 //!   field, only the rows in view have nodes, and it keeps its size while the search narrows it.
+//! - **Owners**: a list may have a column at its left for whose items it shows (the providers beside their models). A
+//!   press there shows that one's items and changes nothing; the list keeps its size, and its search.
 //! - **Keys**: Enter, Space, F4, Up or Down on the trigger open it; Up and Down move, Enter picks, Esc closes,
 //!   letters jump to the next row starting with them (type-ahead), Home and End go to the ends.
 //! - **Closes** on a press outside, on Esc, on a view switch and when the command palette opens.
@@ -18,10 +20,11 @@
 use crate::theme::{
     fonts, Palette, CONTROL_H, MENU_ROW_H, POPOVER_BG, POPOVER_BORDER, RADII, TEXT_HEADER, TEXT_SECONDARY, TEXT_UI,
 };
+use hearth_core::Provider;
 use hyperpane::canvas::{Canvas, Color, Path, Rect};
 use hyperpane::text::shape;
 use hyperpane::widgets::{Align, Button, Ellipsis, Field, Id, Key, Kind, Label, Len, Overlay, RowBind, RowMake, Style, Ui, UiEvent};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -42,6 +45,11 @@ pub const SEARCH_FROM: usize = 12;
 const SEARCH_H: f32 = 30.0;
 /// Between a long row's label and its description, which share a line.
 const DETAIL_GAP: f32 = 12.0;
+/// The column of owners beside a list, and the lines such a list always has room for.
+const OWNERS_W: f32 = 156.0;
+const OWNED_W: f32 = 312.0;
+const OWNED_ROWS: f32 = 9.0;
+const OWNER_ROW_H: f32 = 32.0;
 /// How many labels are measured to size a list or a trigger: the ones with the most characters.
 const MEASURED: usize = 6;
 
@@ -86,6 +94,20 @@ pub enum PickerOutcome {
     Consumed,
     /// The value of the picker with this trigger changed.
     Changed(Id),
+    /// An owner was pressed: its items are to be shown ([`Pickers::show_items`]).
+    Owner(Id, usize),
+    /// An item of an owner other than the current one was picked: the owner, then the item.
+    ChangedOwner(Id, usize, usize),
+    /// The last row of the owners was pressed ("Set up more…").
+    More(Id),
+}
+
+/// Whose items a list may show, and whose it shows first.
+pub struct Owners {
+    pub providers: Vec<Provider>,
+    /// What each has left (0 to 1), where it says so.
+    pub left: Vec<Option<f64>>,
+    pub current: usize,
 }
 
 struct Entry {
@@ -93,6 +115,7 @@ struct Entry {
     selected: usize,
     /// The trigger's text node.
     label: Id,
+    owners: Option<Owners>,
 }
 
 struct OpenList {
@@ -111,12 +134,20 @@ struct LongList {
     search: Id,
     list: Id,
     notice: Id,
+    items: Vec<PickItem>,
+    /// The item with the check.
+    chosen: Option<usize>,
+    /// The owners' rows, whose items are shown, and the row under them.
+    owners: Vec<Id>,
+    shown: usize,
+    more: Option<Id>,
     /// Every item as it is searched, in item order.
     haystack: Vec<String>,
     /// The lines the search leaves.
     lines: Rc<RefCell<Vec<Line>>>,
-    /// The line Enter picks.
+    /// The line Enter picks, and the same for the rows to be painted by.
     at: Option<usize>,
+    lit: Rc<Cell<Option<usize>>>,
 }
 
 /// One line of a searched list.
@@ -199,8 +230,15 @@ impl Pickers {
         );
         let ink = p.muted;
         ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_chevron_down(c, r, ink)), Style::new().size(10.0, 10.0));
-        self.entries.insert(trigger, Entry { items, selected, label });
+        self.entries.insert(trigger, Entry { items, selected, label, owners: None });
         trigger
+    }
+
+    /// Puts a column with `owners` beside a picker's list; its items are the current one's.
+    pub fn set_owners(&mut self, trigger: Id, owners: Owners) {
+        if let Some(e) = self.entries.get_mut(&trigger) {
+            e.owners = Some(owners);
+        }
     }
 
     /// The width a trigger needs to show the longest of `items` whole, clamped to `[min, max]`.
@@ -287,7 +325,7 @@ impl Pickers {
     pub fn open(&mut self, ui: &mut Ui, trigger: Id) {
         self.close(ui);
         let Some(entry) = self.entries.get(&trigger) else { return };
-        if entry.items.len() > SEARCH_FROM {
+        if entry.items.len() > SEARCH_FROM || entry.owners.is_some() {
             self.open_long(ui, trigger);
             return;
         }
@@ -376,12 +414,10 @@ impl Pickers {
         let Some(entry) = self.entries.get(&trigger) else { return };
         let p = self.palette;
         let f = fonts();
-        let haystack: Vec<String> = entry
-            .items
-            .iter()
-            .map(|i| [Some(i.label.as_str()), i.section.as_deref(), i.detail.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ").to_lowercase())
-            .collect();
-        let lines = long_lines(entry, &haystack, "");
+        let owned = entry.owners.is_some();
+        let haystack = haystack_of(&entry.items);
+        let chosen = Some(entry.selected);
+        let lines = long_lines(&entry.items, chosen, &haystack, "");
         let labels = widest(entry.items.iter().filter(|i| i.detail.is_none()).map(|i| i.label.as_str()), |s| shape(f.sans_med, TEXT_UI, s).width);
         let pairs = entry.items.iter().filter_map(|i| i.detail.as_deref().map(|d| (i.label.as_str(), d)));
         let described = pairs
@@ -391,9 +427,10 @@ impl Pickers {
         let wide = crate::theme::unzoom(labels.max(described));
         let trigger_w = crate::theme::unzoom(ui.nodes[trigger].rect.w);
         let row_w = ROW_PAD_X * 2.0 + CHECK_W + ROW_GAP + wide + crate::theme::SCROLL_CLEARANCE;
-        let pop_w = (row_w + POP_PAD * 2.0 + 4.0).ceil().max(trigger_w).clamp(200.0, POP_MAX_W);
+        let pop_w = if owned { OWNERS_W + OWNED_W } else { (row_w + POP_PAD * 2.0 + 4.0).ceil().max(trigger_w).clamp(200.0, POP_MAX_W) };
         let content_h = lines.len() as f32 * MENU_ROW_H;
-        let list_h = content_h.min(LIST_MAX_H);
+        // Beside its owners a list keeps one size, whoever's items it shows.
+        let list_h = if owned { OWNED_ROWS * MENU_ROW_H } else { content_h.min(LIST_MAX_H) };
 
         let overlay = ui.overlay(
             Overlay::popup(trigger),
@@ -401,11 +438,32 @@ impl Pickers {
         );
         let name = ui.name(trigger).unwrap_or("Picker").to_string();
         ui.set_name(overlay, &name);
-        let mut field = Field::new("", f.sans, TEXT_UI, p.ink).placeholder(&format!("Type to search {}", entry.items.len()), p.muted);
+        let (mut owners, mut shown, mut more) = (Vec::new(), 0, None);
+        let side = match &entry.owners {
+            None => overlay,
+            Some(o) => {
+                shown = o.current;
+                let both = ui.row(overlay, Style::new().w(Len::Fill(1.0)).h(Len::Px(SEARCH_H + POP_PAD + list_h)).gap(POP_PAD));
+                let rail = ui.column(both, Style::new().w(Len::Px(OWNERS_W - POP_PAD)).h(Len::Fill(1.0)).gap(2.0));
+                let rows = ui.list(rail, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).gap(2.0));
+                owners = o.providers.iter().enumerate().map(|(i, prov)| add_owner(ui, rows, *prov, o.left.get(i).copied().flatten(), i == shown, &p)).collect();
+                let last = ui.button(
+                    rail,
+                    Button { label: Label::new("Set up more\u{2026}", f.sans, TEXT_UI, p.muted), icon: None, hover_fill: p.surface_hover, press_fill: p.selection, hover_ink: None, focusable: true },
+                    Style::new().w(Len::Fill(1.0)).h(Len::Px(OWNER_ROW_H)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0).radius(RADII.badge),
+                );
+                more = Some(last);
+                ui.column(both, Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(POPOVER_BORDER));
+                ui.column(both, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).gap(POP_PAD))
+            }
+        };
+        let hint = if owned { "Search models".to_string() } else { format!("Type to search {}", entry.items.len()) };
+        let items = entry.items.clone();
+        let mut field = Field::new("", f.sans, TEXT_UI, p.ink).placeholder(&hint, p.muted);
         // It always has the keyboard: an accent ring would say nothing.
         field.focus_ring = false;
         let search = ui.field(
-            overlay,
+            side,
             field,
             Style::new().w(Len::Fill(1.0)).h(Len::Px(SEARCH_H)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0).radius(RADII.badge).fill(p.bg).border(1.0, p.line),
         );
@@ -413,25 +471,26 @@ impl Pickers {
         let current = lines.iter().position(|l| l.item() == Some(entry.selected));
         let count = lines.len();
         let lines = Rc::new(RefCell::new(lines));
+        let lit = Rc::new(Cell::new(None));
         let list = ui.virtual_list(
-            overlay,
+            side,
             count,
             MENU_ROW_H,
             make_line(p),
-            bind_line(lines.clone()),
+            bind_line(lines.clone(), lit.clone(), p.surface_hover),
             Style::new().w(Len::Fill(1.0)).h(Len::Px(list_h)).pad(0.0, 0.0, crate::theme::SCROLL_CLEARANCE, 0.0),
         );
         ui.set_name(list, &name);
         ui.set_controls(search, list);
         let notice = ui.text(
-            overlay,
+            side,
             Label::new("", f.sans, TEXT_UI, p.muted).ellipsis(Ellipsis::End),
             Style::new().w(Len::Fill(1.0)).h(Len::Px(list_h)).pad(ROW_PAD_X, 8.0, ROW_PAD_X, 0.0),
         );
         ui.set_visible(notice, false);
         ui.open(overlay);
         ui.focus(Some(search), false);
-        let long = LongList { search, list, notice, haystack, lines, at: None };
+        let long = LongList { search, list, notice, items, chosen, owners, shown, more, haystack, lines, at: None, lit };
         self.open = Some(OpenList { trigger, overlay, rows: Vec::new(), typed: String::new(), typed_at: None, long: Some(long) });
         self.choose_line(ui, current);
         // Last, as in a short list: nothing is laid out yet, so choosing a line cannot scroll to it right.
@@ -445,6 +504,7 @@ impl Pickers {
     fn choose_line(&mut self, ui: &mut Ui, at: Option<usize>) {
         let Some(long) = self.open.as_mut().and_then(|o| o.long.as_mut()) else { return };
         long.at = at;
+        long.lit.set(at);
         ui.select_row(long.list, at);
         // The first item's header comes along.
         if at == Some(1) && matches!(long.lines.borrow().first(), Some(Line::Head(_))) {
@@ -454,12 +514,11 @@ impl Pickers {
 
     /// Narrows a searched list to what its field says.
     fn search(&mut self, ui: &mut Ui) {
-        let Some(open) = &self.open else { return };
-        let (Some(long), Some(entry)) = (&open.long, self.entries.get(&open.trigger)) else { return };
+        let Some(long) = self.open.as_ref().and_then(|o| o.long.as_ref()) else { return };
         let query = ui.field_text(long.search).trim().to_string();
-        let lines = long_lines(entry, &long.haystack, &query);
+        let lines = long_lines(&long.items, long.chosen, &long.haystack, &query);
         // The current value when nothing is typed, else the first hit.
-        let wanted = |l: &Line| if query.is_empty() { l.item() == Some(entry.selected) } else { l.item().is_some() };
+        let wanted = |l: &Line| if query.is_empty() && long.chosen.is_some() { l.item() == long.chosen } else { l.item().is_some() };
         let at = lines.iter().position(wanted);
         let (list, notice, count) = (long.list, long.notice, lines.len());
         *long.lines.borrow_mut() = lines;
@@ -472,6 +531,28 @@ impl Pickers {
             *scroll = 0.0;
         }
         self.choose_line(ui, at);
+    }
+
+    /// Shows another owner's `items` in the open list, `chosen` checked.
+    pub fn show_items(&mut self, ui: &mut Ui, owner: usize, items: Vec<PickItem>, chosen: usize) {
+        let p = self.palette;
+        let Some(long) = self.open.as_mut().and_then(|o| o.long.as_mut()) else { return };
+        long.haystack = haystack_of(&items);
+        long.items = items;
+        long.chosen = Some(chosen);
+        long.shown = owner;
+        for (i, &row) in long.owners.iter().enumerate() {
+            ui.set_fill(row, (i == owner).then_some(p.selection));
+        }
+        let search = long.search;
+        ui.set_field_text(search, "");
+        self.search(ui);
+        ui.focus(Some(search), false);
+    }
+
+    /// Whose items the open list shows; `None` with none open, or no owners.
+    pub fn shown_owner(&self) -> Option<usize> {
+        self.open.as_ref()?.long.as_ref().filter(|l| !l.owners.is_empty()).map(|l| l.shown)
     }
 
     /// Moves `by` items along a searched list, over the headers and never past its ends.
@@ -489,7 +570,12 @@ impl Pickers {
     /// Picks item `i` of the open list and closes it.
     fn pick(&mut self, ui: &mut Ui, i: usize) -> PickerOutcome {
         let Some(trigger) = self.open.as_ref().map(|o| o.trigger) else { return PickerOutcome::Consumed };
+        let current = self.entries.get(&trigger).and_then(|e| e.owners.as_ref()).map(|o| o.current);
+        let shown = self.shown_owner();
         self.close(ui);
+        if let Some(owner) = shown.filter(|_| shown != current) {
+            return PickerOutcome::ChangedOwner(trigger, owner, i);
+        }
         let changed = self.entries.get(&trigger).is_some_and(|e| e.selected != i);
         self.set_selected(ui, trigger, i);
         ui.focus(Some(trigger), false);
@@ -516,6 +602,15 @@ impl Pickers {
                 self.choose_line(ui, at);
                 ui.focus(Some(search), false);
             }
+            UiEvent::Clicked(id) if long.more == Some(id) => {
+                let trigger = self.open.as_ref()?.trigger;
+                self.close(ui);
+                return Some(PickerOutcome::More(trigger));
+            }
+            UiEvent::Clicked(id) if long.owners.contains(&id) => {
+                let owner = long.owners.iter().position(|&o| o == id)?;
+                return Some(PickerOutcome::Owner(self.open.as_ref()?.trigger, owner));
+            }
             UiEvent::Clicked(id) => {
                 let row = ui.nodes[id].parent?;
                 let line = ui.virtual_rows(list).into_iter().find(|r| r.0 == row)?.1?;
@@ -536,6 +631,12 @@ impl Pickers {
             Line::Item { label, .. } => label.clone(),
         };
         Some((long.search, long.list, long.lines.borrow().iter().map(said).collect()))
+    }
+
+    /// The open list's owners, and the row under them.
+    #[cfg(test)]
+    pub fn owner_rows(&self) -> (Vec<Id>, Option<Id>) {
+        self.open.as_ref().and_then(|o| o.long.as_ref()).map_or((Vec::new(), None), |l| (l.owners.clone(), l.more))
     }
 
     /// Closes the open list when another overlay (the palette, a menu, a dialog, another picker's list) opened
@@ -684,14 +785,20 @@ fn widest<'a>(texts: impl Iterator<Item = &'a str>, measure: impl Fn(&str) -> f3
     by_len.iter().take(MEASURED).map(|t| measure(t.1)).fold(0.0, f32::max)
 }
 
+/// Every item as it is searched.
+fn haystack_of(items: &[PickItem]) -> Vec<String> {
+    let said = |i: &PickItem| [Some(i.label.as_str()), i.section.as_deref(), i.detail.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ").to_lowercase();
+    items.iter().map(said).collect()
+}
+
 /// The lines of a searched list: the items holding every word of `query`, each section under its header.
-fn long_lines(entry: &Entry, haystack: &[String], query: &str) -> Vec<Line> {
+fn long_lines(items: &[PickItem], chosen: Option<usize>, haystack: &[String], query: &str) -> Vec<Line> {
     let query = query.to_lowercase();
     let words: Vec<&str> = query.split_whitespace().collect();
-    let has_sections = entry.items.windows(2).any(|w| w[0].section != w[1].section);
-    let mut lines = Vec::with_capacity(entry.items.len());
+    let has_sections = items.windows(2).any(|w| w[0].section != w[1].section);
+    let mut lines = Vec::with_capacity(items.len());
     let mut last: Option<Option<&str>> = None;
-    for (index, item) in entry.items.iter().enumerate() {
+    for (index, item) in items.iter().enumerate() {
         if !words.iter().all(|w| haystack.get(index).is_some_and(|h| h.contains(w))) {
             continue;
         }
@@ -703,7 +810,7 @@ fn long_lines(entry: &Entry, haystack: &[String], query: &str) -> Vec<Line> {
             }
             last = Some(section);
         }
-        lines.push(Line::Item { index, label: item.label.clone(), detail: item.detail.clone(), current: index == entry.selected });
+        lines.push(Line::Item { index, label: item.label.clone(), detail: item.detail.clone(), current: Some(index) == chosen });
     }
     lines
 }
@@ -712,7 +819,8 @@ fn long_lines(entry: &Entry, haystack: &[String], query: &str) -> Vec<Line> {
 fn make_line(p: Palette) -> RowMake {
     Rc::new(move |ui: &mut Ui, row: Id| {
         let f = fonts();
-        ui.nodes[row].style.radius = RADII.badge;
+        // Hyperpane fills the chosen row in the blue of selected text; rounder than the button over it, none shows.
+        ui.nodes[row].style.radius = RADII.badge + 2.0;
         ui.text(
             row,
             Label::new("", f.sans_semi, TEXT_HEADER, p.muted).ellipsis(Ellipsis::End),
@@ -743,13 +851,14 @@ fn make_line(p: Palette) -> RowMake {
     })
 }
 
-fn bind_line(lines: Rc<RefCell<Vec<Line>>>) -> RowBind {
+fn bind_line(lines: Rc<RefCell<Vec<Line>>>, lit: Rc<Cell<Option<usize>>>, fill: Color) -> RowBind {
     Rc::new(move |ui: &mut Ui, row: Id, at: usize| {
         let lines = lines.borrow();
         let Some(line) = lines.get(at) else { return };
         let &[head, hit] = ui.nodes[row].children.as_slice() else { return };
         ui.set_visible(head, matches!(line, Line::Head(_)));
         ui.set_visible(hit, matches!(line, Line::Item { .. }));
+        ui.set_fill(hit, (lit.get() == Some(at)).then_some(fill));
         match line {
             Line::Head(text) => ui.set_text(head, text),
             Line::Item { label, detail, current, .. } => {
@@ -765,6 +874,34 @@ fn bind_line(lines: Rc<RefCell<Vec<Line>>>) -> RowBind {
             }
         }
     })
+}
+
+/// One owner: its logo, its name and what it has left.
+fn add_owner(ui: &mut Ui, rows: Id, provider: Provider, left: Option<f64>, shown: bool, p: &Palette) -> Id {
+    let f = fonts();
+    let mut style = Style::new().w(Len::Fill(1.0)).h(Len::Px(OWNER_ROW_H)).radius(RADII.badge).main(Align::Center);
+    if shown {
+        style = style.fill(p.selection);
+    }
+    let row = ui.button(
+        rows,
+        Button { label: Label::new("", f.sans, TEXT_UI, p.ink), icon: None, hover_fill: p.surface_hover, press_fill: p.selection, hover_ink: None, focusable: true },
+        style,
+    );
+    let name = crate::ui::provider_display_name(provider);
+    ui.set_name(row, name);
+    let inner = ui.row(
+        row,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(OWNER_ROW_H)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0).gap(ROW_GAP).cross(Align::Center),
+    );
+    ui.custom(inner, Rc::new(move |c: &mut dyn Canvas, r: Rect| crate::logos::draw_provider_logo(c, r, provider)), Style::new().size(15.0, 15.0));
+    ui.text(inner, Label::new(name, f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    if let Some(left) = left {
+        let percent = format!("{}%", (left * 100.0).round());
+        ui.text(inner, Label::new(&percent, f.tab, TEXT_SECONDARY, crate::theme::quota_tone_color(left, false, p)), Style::new());
+        ui.set_name(row, &format!("{name}, {percent} left"));
+    }
+    row
 }
 
 fn add_row(ui: &mut Ui, list: Id, item: &PickItem, current: bool, p: &Palette) -> Id {
@@ -824,7 +961,7 @@ pub(crate) fn draw_chevron_down(c: &mut dyn Canvas, r: Rect, ink: Color) {
 }
 
 /// The current value's check mark.
-fn draw_check(c: &mut dyn Canvas, r: Rect, ink: Color) {
+pub(crate) fn draw_check(c: &mut dyn Canvas, r: Rect, ink: Color) {
     let s = r.w.min(r.h);
     let (x, y) = (r.x + (r.w - s) * 0.5, r.y + (r.h - s) * 0.5);
     let mut path = Path::new();

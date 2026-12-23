@@ -206,7 +206,7 @@ impl RelayUiState {
 }
 
 fn session_summary(sel: Option<&SessionRecord>) -> String {
-    sel.map_or_else(String::new, |s| format!("{} turns · {} active", s.turn_count, format_duration(s.active_secs)))
+    sel.map_or_else(String::new, |s| format!("{} · {} active", crate::project_picker::plural(s.turn_count as usize, "turn"), format_duration(s.active_secs)))
 }
 
 fn notes_summary(sel: Option<&SessionRecord>) -> String {

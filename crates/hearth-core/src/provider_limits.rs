@@ -162,19 +162,36 @@ pub fn test_key(provider: Provider, key: &SecretKey) -> Result<String, String> {
     let (url, say): (String, Say) = match provider {
         Provider::OpenRouter => (OPENROUTER_KEY_URL.to_string(), openrouter_spend),
         Provider::Vercel => (VERCEL_URL.to_string(), vercel_key),
-        Provider::OpenCode => (OPENCODE_GO_URL.to_string(), |_| "OpenCode Go plan found".to_string()),
         Provider::Added(p) if is_nan(p) => (NAN_URL.to_string(), |_| "The key works".to_string()),
         // Whether an added platform checks the key for its list is not known.
         Provider::Added(_) => (crate::openai_compat::preset_for(provider).ok_or("It has no address")?.models_url(), |_| "It answers".to_string()),
         _ => (crate::openai_compat::preset_for(provider).ok_or("It takes no key")?.models_url(), |_| "The key works".to_string()),
     };
-    key_answer(provider, ask(&url, key)).map(|v| say(&v))
+    let said = key_answer(provider, ask(&url, key)).map(|v| say(&v))?;
+    if provider == Provider::OpenCode {
+        // Its list refuses a wrong key; the plan is an extra a good key may not have.
+        return Ok(opencode_key(&ask(OPENCODE_GO_URL, key)));
+    }
+    Ok(said)
+}
+
+/// Whether this OpenCode key has a Go plan; unknown counts as no.
+pub(crate) fn has_go_plan(key: &SecretKey) -> bool {
+    matches!(ask(OPENCODE_GO_URL, key), Ok(Some(_)))
+}
+
+fn opencode_key(plan: &Result<Option<Value>, Option<u16>>) -> String {
+    match plan {
+        Ok(Some(_)) => "OpenCode Go plan found",
+        Ok(None) => "The key works, with no Go plan",
+        Err(_) => "The key works",
+    }
+    .to_string()
 }
 
 fn key_answer(provider: Provider, answer: Result<Option<Value>, Option<u16>>) -> Result<Value, String> {
     match (answer, provider) {
         (Ok(Some(v)), _) => Ok(v),
-        (Ok(None), Provider::OpenCode) => Err("The key was refused, or it has no OpenCode Go plan".to_string()),
         // Google calls a wrong key a bad request.
         (Ok(None), _) | (Err(Some(400)), Provider::GoogleApi) => Err("The key was refused".to_string()),
         (Err(Some(status)), _) => Err(format!("It answered with error {status}. Try again later")),
@@ -397,6 +414,14 @@ fn span(text: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_opencode_key_with_no_plan_is_still_a_good_key() {
+        assert_eq!(opencode_key(&Ok(Some(Value::Null))), "OpenCode Go plan found");
+        assert_eq!(opencode_key(&Ok(None)), "The key works, with no Go plan");
+        assert_eq!(opencode_key(&Err(Some(500))), "The key works");
+        assert_eq!(key_answer(Provider::OpenCode, Ok(None)), Err("The key was refused".to_string()));
+    }
     use serde_json::json;
 
     fn paths(root: &std::path::Path) -> HearthPaths {

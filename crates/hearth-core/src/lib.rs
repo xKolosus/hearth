@@ -119,7 +119,7 @@ pub use lore::{lore_handoff_hint, probe_lore_status, LoreStatus};
 pub use mailbox::{AgentMessage, MailError, NeedsAction, NewMessage};
 pub use model::*;
 pub use model_catalog::{
-    is_model_id, parse_agy_models, transcript_model_id, Effort, ModelOption,
+    by_effort, is_model_id, parse_agy_models, split_effort, with_effort, transcript_model_id, Effort, ModelOption,
 };
 pub use model_lists::{fetch_models, models_are_old, newest_model, save_models, saved_models};
 pub use openai_compat::preset_for;

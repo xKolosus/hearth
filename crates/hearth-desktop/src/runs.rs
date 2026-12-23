@@ -53,7 +53,12 @@ pub struct ActiveRun {
     pub kind: RunKind,
     pub status: SessionStatus,
     pub started_at: Instant,
+    /// What was sent, and when: the conversation shows it until the transcript does.
+    pub prompt: String,
+    pub sent_at: chrono::DateTime<chrono::Utc>,
     pub stream_text: String,
+    /// The same words whole, one part for each stretch between tools, as a transcript keeps them.
+    pub parts: Vec<String>,
     pub last_tool: Option<String>,
     /// What it waits for its person to answer, oldest first.
     pub asks: Vec<Ask>,
@@ -89,7 +94,10 @@ impl ActiveRun {
             kind,
             status: SessionStatus::Answering,
             started_at: Instant::now(),
+            prompt: String::new(),
+            sent_at: chrono::Utc::now(),
             stream_text: String::new(),
+            parts: Vec::new(),
             last_tool: None,
             asks: Vec::new(),
             control,
@@ -111,7 +119,16 @@ impl ActiveRun {
                 }
             }
             RunEvent::Tool(name) => self.last_tool = Some(name.clone()),
-            RunEvent::Delta(chunk) => self.push_text(chunk),
+            RunEvent::Delta(chunk) => {
+                match self.parts.last_mut().filter(|_| self.last_tool.is_none()) {
+                    Some(part) => part.push_str(chunk),
+                    None => self.parts.push(chunk.clone()),
+                }
+                // Words again: the tool before them is done.
+                self.status = SessionStatus::Answering;
+                self.last_tool = None;
+                self.push_text(chunk);
+            }
             RunEvent::Asked(ask) => self.asks.push((**ask).clone()),
             RunEvent::AskWithdrawn(id) => self.asks.retain(|a| a.id != *id),
             RunEvent::Finished { .. } | RunEvent::Failed(_) => {}
@@ -157,25 +174,26 @@ impl ActiveRun {
         if !self.asks.is_empty() {
             return format!("{actor} ({}) waits for your answer", self.repo);
         }
-        let tool_part = self.last_tool.as_deref().map(|t| format!(" · tool:{t}")).unwrap_or_default();
+        let tool_part = self.last_tool.as_deref().map(|t| format!(" · {}", hearth_core::work::describe(t, None))).unwrap_or_default();
         format!(
             "Running {actor} ({}) · {}{tool_part}",
             self.repo,
-            format_duration(self.started_at.elapsed().as_secs_f64())
+            // Whole seconds, as the strip counts: tenths only flicker.
+            format_duration(self.started_at.elapsed().as_secs() as f64).replace(".0s", "s")
         )
     }
 
-    /// The Focus view's live strip line for this run.
+    /// What the Focus view's live strip says of this run while its transcript says nothing yet; the time stands beside it.
     pub fn strip_text(&self) -> String {
         let who = format!("{} ({})", self.display_actor(), self.repo);
         if self.is_stopping() {
             return format!("{who} is stopping…");
         }
-        let action = match (&self.status, &self.last_tool) {
-            (SessionStatus::ToolUse(t), _) | (_, Some(t)) if !t.is_empty() => format!("running {t}"),
-            _ => "working".to_string(),
-        };
-        format!("{who} · {action} · {}", format_duration(self.started_at.elapsed().as_secs_f64()))
+        match (&self.status, &self.last_tool) {
+            (SessionStatus::ToolUse(t), _) | (_, Some(t)) if !t.is_empty() => hearth_core::work::describe(t, None),
+            _ if self.stream_text.trim().is_empty() => "Thinking".to_string(),
+            _ => "Writing".to_string(),
+        }
     }
 
     /// The sidebar's badge for a session with this run.
@@ -208,6 +226,24 @@ pub struct Ended {
 }
 
 impl Ended {
+    /// Why it gave no answer, or stopped before the end; none for one that finished or was stopped.
+    pub fn why_it_failed(&self) -> Option<String> {
+        match &self.ending {
+            Ending::Failed(err) => Some(err.clone()),
+            Ending::Finished { ledger, outcome: RunOutcome::Failed { exit_code } } => {
+                // With words written and no known error, the ledger holds the words again.
+                let said = ledger.response_preview.trim();
+                let written: String = self.run.parts.concat();
+                Some(if said.is_empty() || written.trim().starts_with(said.trim_end_matches('\u{2026}')) {
+                    format!("It ended with an error{} and gave no reason.", exit_code.map(|c| format!(" (exit {c})")).unwrap_or_default())
+                } else {
+                    said.to_string()
+                })
+            }
+            Ending::Finished { .. } => None,
+        }
+    }
+
     /// The session the run belonged to, as far as anyone knows.
     pub fn session_id(&self) -> Option<&str> {
         match &self.ending {
@@ -242,6 +278,8 @@ struct LiveRun {
 pub struct Runs {
     live: HashMap<RunKey, LiveRun>,
     next_fresh: u64,
+    /// The run that the open new-session page began: it alone shows there and may open its session. None on an empty page.
+    pub page: Option<RunKey>,
 }
 
 impl Runs {
@@ -260,6 +298,7 @@ impl Runs {
             Some(sid) => RunKey::Session(sid.to_string()),
             None => {
                 self.next_fresh += 1;
+                self.page = Some(RunKey::Fresh(self.next_fresh));
                 RunKey::Fresh(self.next_fresh)
             }
         };
@@ -275,20 +314,13 @@ impl Runs {
         self.live.get(&RunKey::Session(session_id.to_string())).map(|live| &live.run)
     }
 
-    /// The run the Focus view shows (and Stop ends) beside the selected session: that session's own, else the
-    /// newest new-session run, which has no session to show under yet.
+    /// The run the Focus view shows (and Stop ends): the selected session's own, or on a new session's page the one
+    /// that was begun there.
     pub fn shown_for(&self, selected: Option<&str>) -> Option<&ActiveRun> {
-        if let Some(run) = selected.and_then(|sid| self.for_session(sid)) {
-            return Some(run);
+        match selected {
+            Some(sid) => self.for_session(sid),
+            None => self.live.get(self.page.as_ref()?).map(|live| &live.run),
         }
-        self.live
-            .iter()
-            .filter_map(|(key, live)| match key {
-                RunKey::Fresh(n) => Some((*n, &live.run)),
-                RunKey::Session(_) => None,
-            })
-            .max_by_key(|(n, _)| *n)
-            .map(|(_, run)| run)
     }
 
     /// Answers `ask`; false when its run is gone. Either way it is off the card.
@@ -373,6 +405,8 @@ impl Runs {
                 drained.rekeyed |= self.rekey(&key, sid);
             }
         }
+        // One notice shows at a time: a new session that never began is told last, as no row says so.
+        drained.ended.sort_by_key(|e| matches!(e.key, RunKey::Fresh(_)));
         drained
     }
 
@@ -409,7 +443,7 @@ impl Runs {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use chrono::Utc;
     use hearth_core::TokenUsage;
@@ -424,7 +458,23 @@ mod tests {
         (runs.start(run_in(session), rx), tx)
     }
 
-    fn ledger_run(session_id: &str) -> LedgerRun {
+    #[test]
+    fn the_strip_says_what_the_run_does_now() {
+        let mut run = run_in(None);
+        assert_eq!(run.strip_text(), "Thinking");
+        run.apply(&RunEvent::Tool("Bash".into()));
+        run.apply(&RunEvent::Status(SessionStatus::ToolUse("Bash".into())));
+        assert_eq!(run.strip_text(), "Running a command");
+        run.apply(&RunEvent::Delta("Three".into()));
+        run.apply(&RunEvent::Delta(" files".into()));
+        run.apply(&RunEvent::Tool("Write".into()));
+        assert_eq!(run.strip_text(), "Writing a file");
+        run.apply(&RunEvent::Delta("Done".into()));
+        assert_eq!(run.parts, ["Three files", "Done"]);
+        assert_eq!(run.strip_text(), "Writing", "the tool is done once words come");
+    }
+
+    pub(crate) fn ledger_run(session_id: &str) -> LedgerRun {
         LedgerRun {
             run_id: "run-1".into(),
             timestamp: Utc::now(),
@@ -517,7 +567,8 @@ mod tests {
     fn a_new_session_run_moves_under_its_session_once_known() {
         let mut runs = Runs::default();
         let (_k, tx) = start(&mut runs, None);
-        assert!(runs.shown_for(Some("other")).is_some(), "a new session's run shows until it has a session");
+        assert!(runs.shown_for(None).is_some(), "a new session's run shows on the page that began it");
+        assert!(runs.shown_for(Some("other")).is_none(), "and in no other session");
         tx.send(RunEvent::SessionKnown("N".into())).unwrap();
         let drained = runs.drain();
         assert!(drained.rekeyed);

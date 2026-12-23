@@ -13,12 +13,16 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Programs, FOLDERID_UserProgramFiles, FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, SHCreateItemFromParsingName,
-    SHGetKnownFolderPath, ShellLink, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KF_FLAG_DEFAULT, SIGDN_FILESYSPATH,
+    SHGetKnownFolderPath, ShellLink, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KF_FLAG_DONT_VERIFY, SIGDN_FILESYSPATH,
 };
 
 #[link(name = "user32")]
 extern "system" {
     fn SendMessageTimeoutW(hwnd: *mut c_void, msg: u32, wp: usize, lp: *const u16, flags: u32, ms: u32, result: *mut usize) -> isize;
+    fn GetWindowRect(hwnd: *mut c_void, rect: *mut [i32; 4]) -> i32;
+    fn SystemParametersInfoW(action: u32, param: u32, data: *mut c_void, notify: u32) -> i32;
+    fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+    fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
     fn GetWindowLongPtrW(hwnd: *mut c_void, index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, value: isize) -> isize;
     fn CallWindowProcW(prev: isize, hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize;
@@ -43,10 +47,11 @@ pub fn start_menu() -> Result<PathBuf, String> {
     known_folder(&FOLDERID_Programs)
 }
 
+/// Where Windows keeps a folder, also when nobody has made it yet: a new Windows has no `Programs` folder.
 fn known_folder(id: &GUID) -> Result<PathBuf, String> {
     // SAFETY: the string Windows returns is copied, then freed as its documentation asks.
     unsafe {
-        let text = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(|e| format!("Could not find a Windows folder: {e}"))?;
+        let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).map_err(|e| format!("Could not find a Windows folder: {e}"))?;
         let path = PathBuf::from(text.to_hstring().to_os_string());
         CoTaskMemFree(Some(text.0 as *const c_void));
         Ok(path)
@@ -125,6 +130,14 @@ pub fn attach_console() {
     unsafe { AttachConsole(PARENT) };
 }
 
+/// Says in a plain Windows box why no window opened: started with a double-click, there is no terminal to read.
+pub fn say_in_a_box(why: &str) {
+    const ERROR_ICON: u32 = 0x10;
+    let (why, title) = (HSTRING::from(why), HSTRING::from("Hearth Setup"));
+    // SAFETY: both strings end in a zero and outlive the call.
+    unsafe { MessageBoxW(null_mut(), why.as_ptr(), title.as_ptr(), ERROR_ICON) };
+}
+
 /// Set while closing the window would cut an install in half.
 static HOLD_OPEN: AtomicBool = AtomicBool::new(false);
 /// The close button, Alt+F4 or the taskbar asked to close meanwhile.
@@ -142,7 +155,7 @@ pub fn close_asked() -> bool {
     CLOSE_ASKED.swap(false, Relaxed)
 }
 
-/// Makes the window one size, as an installer's is, and puts the close guard in front of Hyperpane's procedure; once.
+/// Makes the window one size, as an installer's is, in the middle of the screen, and puts the close guard in front of Hyperpane's procedure; once.
 pub fn prepare_window(hwnd: *mut c_void) {
     const GWL_STYLE: i32 = -16;
     const GWLP_WNDPROC: i32 = -4;
@@ -157,6 +170,28 @@ pub fn prepare_window(hwnd: *mut c_void) {
         SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) & !(WS_THICKFRAME | WS_MAXIMIZEBOX));
         NEXT_PROC.store(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, guard as usize as isize), Relaxed);
     }
+    center(hwnd);
+}
+
+/// Puts the window in the middle of the main screen, above the taskbar. Windows itself puts it near a corner.
+fn center(hwnd: *mut c_void) {
+    const SPI_GETWORKAREA: u32 = 0x0030;
+    const NO_SIZE_ORDER_OR_FOCUS: u32 = 0x0001 | 0x0004 | 0x0010;
+    let (mut window, mut screen) = ([0i32; 4], [0i32; 4]);
+    // SAFETY: this process's own window; both calls fill a RECT, which is four i32.
+    unsafe {
+        if GetWindowRect(hwnd, &mut window) == 0 || SystemParametersInfoW(SPI_GETWORKAREA, 0, screen.as_mut_ptr().cast(), 0) == 0 {
+            return;
+        }
+        let (x, y) = middle(window, screen);
+        SetWindowPos(hwnd, null_mut(), x, y, 0, 0, NO_SIZE_ORDER_OR_FOCUS);
+    }
+}
+
+/// Where `window` goes to be in the middle of `screen` (left, top, right, bottom); its title bar is never above it.
+fn middle(window: [i32; 4], screen: [i32; 4]) -> (i32, i32) {
+    let at = |i: usize| (screen[i] + (screen[i + 2] - screen[i] - (window[i + 2] - window[i])) / 2).max(screen[i]);
+    (at(0), at(1))
 }
 
 unsafe extern "system" fn guard(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
@@ -173,7 +208,9 @@ unsafe extern "system" fn guard(hwnd: *mut c_void, msg: u32, wp: usize, lp: isiz
 pub fn delete_after_exit(file: &Path, dir: &Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script = format!("ping 127.0.0.1 -n 3 >nul & del /f /q \"{}\" & rmdir \"{}\"", file.display(), dir.display());
+    // Tried again for half a minute: the program may take a moment to end, or a virus scanner may be reading it.
+    let (file, dir) = (file.display(), dir.display());
+    let script = format!("(for /L %i in (1,1,30) do @if exist \"{file}\" (ping 127.0.0.1 -n 2 >nul & del /f /q \"{file}\")) & rmdir \"{dir}\"");
     let _ = std::process::Command::new("cmd.exe")
         .raw_arg("/D /C")
         .raw_arg(script)
@@ -185,6 +222,21 @@ pub fn delete_after_exit(file: &Path, dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_opens_in_the_middle_and_stays_on_the_screen() {
+        assert_eq!(middle([0, 0, 560, 370], [0, 0, 1920, 1040]), (680, 335));
+        assert_eq!(middle([30, 30, 590, 400], [60, 0, 1500, 760]), (500, 195), "a taskbar at the left");
+        assert_eq!(middle([0, 0, 900, 900], [0, 0, 800, 600]), (0, 0), "bigger than the screen");
+    }
+
+    #[test]
+    fn a_folder_nobody_made_yet_still_has_a_place() {
+        // "Original Images", which hardly any Windows has.
+        let id = GUID::from_u128(0x2c36c0aa_5812_4b87_bfd0_4cd0dfb19b39);
+        assert!(known_folder(&id).unwrap().is_absolute());
+        assert!(user_programs().unwrap().is_absolute() && start_menu().unwrap().is_absolute());
+    }
 
     #[test]
     fn a_shortcut_opens_its_program_and_windows_names_are_filled_in() {

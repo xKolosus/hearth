@@ -71,6 +71,11 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
             return;
         };
+        if !repo_root.ancestors().any(|up| up.join(".git").exists()) {
+            self.state.toast = Some(format!("{repo} has no git, and a worktree is a second copy that git keeps."));
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        }
         let prompt_raw = ui.field_text(self.ids.composer).trim().to_string();
         let slug_source = if !prompt_raw.is_empty() {
             prompt_raw.clone()
@@ -136,7 +141,10 @@ impl HearthApp {
                 }
             }
             Err(e) => {
-                self.state.toast = Some(format!("Worktree creation failed: {e}"));
+                self.state.toast = Some(match e.contains("program not found") {
+                    true => "A worktree needs git, and this PC does not have it.".to_string(),
+                    false => format!("The worktree was not made: {e}"),
+                });
                 self.state.refresh_banner(ui, &self.ids);
             }
         }
@@ -152,6 +160,9 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
             ui.focus(Some(self.ids.composer), false);
             return;
+        }
+        if self.state.needs_folder() {
+            return self.choose_folder(ui, false);
         }
         let prompt = format_prompt_with_attachments(&raw_prompt, &self.state.pending_attachments);
         let (repo, cwd) = self.state.active_repo_for_new_session();
@@ -184,24 +195,22 @@ impl HearthApp {
     }
 
     /// Triggered by clicking `+` on any repo group in the collapsible sidebar tree:
-    /// selects the repo, opens a fresh draft canvas in Workspace, and pops the 7-provider picker.
+    /// selects the repo, opens a fresh draft canvas in Workspace.
     pub(crate) fn handle_quick_new_in_repo(&mut self, ui: &mut Ui, repo_name: String) {
-        self.state.composing_new_session = true;
-        self.state.selected_session_id = None;
+        self.state.open_new_page();
         self.state
             .set_repo_filter(ui, &mut self.ids, Some(repo_name.clone()));
         if self.state.view != ViewMode::Focus {
             self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
         }
-        self.state.provider_picker_open = true;
-        self.state.refresh_provider_picker(ui, &mut self.ids);
+        self.offer_what_is_set_up(ui);
         self.state.sync_draft_provider_ui(ui, &self.ids);
         self.state.refresh_inspector(ui, &mut self.ids);
         self.state.refresh_aux_pane(ui, &mut self.ids);
         self.run_picker.forget();
         self.sync_run_picker(ui);
         self.state.toast = Some(format!(
-            "New session in {repo_name} — pick a provider or type a prompt and press Enter."
+            "New session in {repo_name}. Write what it should do and press Enter."
         ));
         self.state.refresh_banner(ui, &self.ids);
         ui.focus(Some(self.ids.composer), false);

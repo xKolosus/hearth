@@ -31,6 +31,7 @@ struct Look {
     strong: Color,
     code_fill: Color,
     underline: Color,
+    palette: Palette,
 }
 
 impl Look {
@@ -47,20 +48,27 @@ impl Look {
             strong: p.ink,
             code_fill: p.surface_alt,
             underline: p.muted,
+            palette: *p,
+        }
+    }
+
+    fn set_in(&self, marks: Marks) -> (Font, f32) {
+        match marks {
+            Marks { code: true, .. } => (self.code, self.code_size),
+            Marks { bold: true, .. } => (self.bold, self.size),
+            _ => (self.font, self.size),
         }
     }
 
     fn shape(&self, marks: Marks, text: &str) -> TextRun {
-        let (font, size) = match marks {
-            Marks { code: true, .. } => (self.code, self.code_size),
-            Marks { bold: true, .. } => (self.bold, self.size),
-            _ => (self.font, self.size),
-        };
+        let (font, size) = self.set_in(marks);
         shape(font, size, text)
     }
 
     fn color(&self, marks: Marks) -> Color {
-        if marks == Marks::default() {
+        if let Some(token) = marks.token {
+            crate::syntax::token_color(token, &self.palette)
+        } else if marks == Marks::default() {
             self.ink
         } else {
             self.strong
@@ -111,7 +119,78 @@ fn atoms(text: &str, marks: Marks) -> Vec<Atom> {
     out
 }
 
+/// Wrapped text that is on screen or was a moment ago. A conversation is built anew whenever something in it changes, and
+/// nearly all its text is what it was: shaping that again would take most of the time.
+#[derive(Default)]
+struct Kept {
+    now: HashMap<u64, Rc<RichText>>,
+    before: HashMap<u64, Rc<RichText>>,
+    chars: usize,
+    /// How wide words are, and how tall plain paragraphs: a language uses the same words again and again.
+    sizes: HashMap<u64, f32>,
+}
+
+const KEPT_SIZES: usize = 60_000;
+
+/// `measure`'s answer for `what`, asked once.
+fn kept_size(what: impl std::hash::Hash, measure: impl FnOnce() -> f32) -> f32 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let scale = (zoom().to_bits(), hyperpane::text::text_scale().to_bits());
+    let key = BuildHasherDefault::<DefaultHasher>::default().hash_one((what, scale));
+    if let Some(size) = KEPT.with_borrow(|k| k.sizes.get(&key).copied()) {
+        return size;
+    }
+    let size = measure();
+    KEPT.with_borrow_mut(|k| {
+        if k.sizes.len() >= KEPT_SIZES {
+            k.sizes.clear();
+        }
+        k.sizes.insert(key, size);
+    });
+    size
+}
+
+/// How much text `now` takes before it becomes `before`, and what was in `before` goes.
+const KEPT_CHARS: usize = 400_000;
+
+thread_local! {
+    static KEPT: std::cell::RefCell<Kept> = Default::default();
+}
+
+/// Everything the wrapped text depends on.
+fn key_of(spans: &[Span], look: &Look, width: f32) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let h = &mut DefaultHasher::new();
+    for s in spans {
+        (&s.text, s.marks).hash(h);
+    }
+    (look.font, look.bold, look.code).hash(h);
+    for n in [look.size, look.code_size, look.line, width, zoom(), hyperpane::text::text_scale()] {
+        n.to_bits().hash(h);
+    }
+    for c in [look.ink, look.strong, look.code_fill, look.underline, look.palette.bg] {
+        [c.r, c.g, c.b, c.a].hash(h);
+    }
+    h.finish()
+}
+
 impl RichText {
+    /// The text wrapped at `width`: as it was kept, or wrapped now.
+    fn kept(spans: &[Span], look: Look, width: f32) -> Rc<Self> {
+        let key = key_of(spans, &look, width);
+        let found = KEPT.with_borrow(|k| k.now.get(&key).or_else(|| k.before.get(&key)).cloned());
+        let rich = found.unwrap_or_else(|| Rc::new(Self::new(spans, look, width)));
+        KEPT.with_borrow_mut(|k| {
+            if k.now.insert(key, Rc::clone(&rich)).is_none() {
+                k.chars += spans.iter().map(|s| s.text.len()).sum::<usize>();
+            }
+            if k.chars > KEPT_CHARS {
+                (k.before, k.chars) = (std::mem::take(&mut k.now), 0);
+            }
+        });
+        rich
+    }
+
     fn new(spans: &[Span], look: Look, width: f32) -> Self {
         let mut t = RichText {
             lines: Vec::new(),
@@ -146,7 +225,8 @@ impl RichText {
     }
 
     fn width_of(&self, marks: Marks, text: &str) -> f32 {
-        self.look.shape(marks, text).width + self.code_pad(marks)
+        let (font, size) = self.look.set_in(marks);
+        kept_size((font, size.to_bits(), text), || shape(font, size, text).width) + self.code_pad(marks)
     }
 
     fn wrap(&mut self, spans: &[Span], width: f32) {
@@ -405,8 +485,10 @@ impl SelectText for Selectable {
 fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below: f32, at_least: f32, lead: &str) -> f32 {
     let Inline { spans, links, .. } = inline(text);
     if is_plain(&spans) {
-        let para = Paragraph::new(&plain(&spans), look.font, look.size, look.ink).leading(leading(look.font, look.line));
-        let h = (para_height(&para, width).ceil() + below).max(at_least);
+        let said = plain(&spans);
+        let para = Paragraph::new(&said, look.font, look.size, look.ink).leading(leading(look.font, look.line));
+        let set = (look.font, look.size.to_bits(), look.line.to_bits(), width.to_bits(), &said, "paragraph");
+        let h = (kept_size(set, || para_height(&para, width)).ceil() + below).max(at_least);
         // As wide as it was measured: any other width would wrap, and shape, all of it a second time.
         let id = ui.paragraph(parent, para, Style::new().w(Len::Px(width)).h(Len::Px(h)));
         ui.set_selectable(id);
@@ -415,7 +497,17 @@ fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below:
         }
         return h;
     }
-    let rich = Rc::new(RichText::new(&spans, look, width * zoom()));
+    let (id, h) = rich_node(ui, parent, &spans, links, look, width, below, at_least);
+    if !lead.is_empty() {
+        ui.set_copied_as(id, lead, "\n");
+    }
+    h
+}
+
+/// Styled spans as one node, and its height.
+#[allow(clippy::too_many_arguments)]
+fn rich_node(ui: &mut Ui, parent: Id, spans: &[Span], links: Vec<Link>, look: Look, width: f32, below: f32, at_least: f32) -> (Id, f32) {
+    let rich = RichText::kept(spans, look, width * zoom());
     let h = ((rich.height() / zoom()).ceil() + below).max(at_least);
     let shown = Rc::clone(&rich);
     let id = ui.custom(
@@ -423,15 +515,20 @@ fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below:
         Rc::new(move |c: &mut dyn Canvas, r: Rect| shown.paint(c, r.x, r.y, r.w, ColumnAlign::Start)),
         Style::new().w(Len::Fill(1.0)).h(Len::Px(h)),
     );
-    let said = plain(&spans);
+    let said = plain(spans);
     ui.set_name(id, &said);
     let at = Rect::new(0.0, 0.0, width * zoom(), rich.height());
     let part = Part { rich, at, align: ColumnAlign::Start, from: 0, len: said.len(), offsets: Default::default() };
     ui.set_selectable_text(id, Rc::new(Selectable { text: said, parts: vec![part], links }));
-    if !lead.is_empty() {
-        ui.set_copied_as(id, lead, "\n");
-    }
-    h
+    (id, h)
+}
+
+/// The text of a code block in its language's colours; returns its height, or `None` when `lang` has none.
+pub(super) fn code(ui: &mut Ui, parent: Id, lang: &str, code: &str, p: &Palette, f: &Fonts, width: f32) -> Option<f32> {
+    let spans = crate::syntax::highlight_block(lang, code)?;
+    let spans: Vec<Span> = spans.into_iter().map(|s| Span { text: s.text, marks: Marks { token: Some(s.kind), ..Marks::default() } }).collect();
+    let look = Look { font: f.tab, bold: f.tab, line: LINE_PROSE, ..Look::new(f, p, TEXT_SECONDARY, p.ink) };
+    Some(rich_node(ui, parent, &spans, Vec::new(), look, width, 4.0, 18.0).1)
 }
 
 /// A prose paragraph; returns its height.
@@ -584,7 +681,7 @@ pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<
     let mut natural = vec![0.0f32; align.len()];
     for (r, row) in read.iter().enumerate().filter(|(r, _)| !whole(*r)) {
         for (w, cell) in natural.iter_mut().zip(row) {
-            *w = w.max(RichText::new(&cell.spans, look(r), f32::MAX).width().ceil() + 2.0 * px);
+            *w = w.max(RichText::kept(&cell.spans, look(r), f32::MAX).width().ceil() + 2.0 * px);
         }
     }
     let widths = fit_columns(&natural, width * z, MIN_COL * z);
@@ -603,7 +700,7 @@ pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<
     for (r, row) in read.iter().enumerate() {
         let widths = of_row(r);
         let cells: Vec<Rc<RichText>> =
-            row.iter().zip(&widths).map(|(cell, w)| Rc::new(RichText::new(&cell.spans, look(r), (w - 2.0 * px).max(1.0)))).collect();
+            row.iter().zip(&widths).map(|(cell, w)| RichText::kept(&cell.spans, look(r), (w - 2.0 * px).max(1.0))).collect();
         let h = cells.iter().map(|c| c.height()).fold(0.0, f32::max) + 2.0 * py;
         let mut x = 0.0;
         if r > 0 {

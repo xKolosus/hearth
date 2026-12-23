@@ -423,7 +423,7 @@ fn plan_ink(plan: &PlanView, p: &Palette) -> Color {
 }
 
 /// A separator row inside a popover.
-fn pop_sep(ui: &mut Ui, parent: Id, p: &Palette) {
+pub(super) fn pop_sep(ui: &mut Ui, parent: Id, p: &Palette) {
     let s = ui.column(parent, Style::new().w(Len::Fill(1.0)).h(Len::Px(SEP_H)).pad(2.0, 4.0, 2.0, 4.0));
     ui.column(s, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.line));
 }
@@ -461,7 +461,7 @@ fn pop_action_row(ui: &mut Ui, parent: Id, label: &str, hint: &str, p: &Palette)
 }
 
 /// A popover overlay at `at` (window px), `w` wide (100% units).
-fn pop_overlay(ui: &mut Ui, at: (f32, f32), w: f32, name: &str) -> Id {
+pub(super) fn pop_overlay(ui: &mut Ui, at: (f32, f32), w: f32, name: &str) -> Id {
     let o = ui.overlay(
         Overlay::popup_at(at.0, at.1),
         Style::new()
@@ -477,7 +477,7 @@ fn pop_overlay(ui: &mut Ui, at: (f32, f32), w: f32, name: &str) -> Id {
 
 /// The body list, `content_h` tall unless that passes `max_body_h` (100% units): then it scrolls, with the
 /// scrollbar's clearance on the right.
-fn pop_body(ui: &mut Ui, parent: Id, content_h: f32, max_body_h: f32) -> (Id, bool) {
+pub(super) fn pop_body(ui: &mut Ui, parent: Id, content_h: f32, max_body_h: f32) -> (Id, bool) {
     let scrolls = content_h > max_body_h + 0.5;
     let h = if scrolls { max_body_h.max(WIN_ROW_H * 2.0) } else { content_h };
     let list = ui.list(
@@ -488,7 +488,7 @@ fn pop_body(ui: &mut Ui, parent: Id, content_h: f32, max_body_h: f32) -> (Id, bo
 }
 
 /// The width (100% units) `text` takes in `font` at `size`, as the zoom pass expects builders to write it.
-fn text_w(font: hyperpane::text::Font, size: f32, text: &str) -> f32 {
+pub(super) fn text_w(font: hyperpane::text::Font, size: f32, text: &str) -> f32 {
     unzoom(text::shape(font, size, text).width).ceil() + 1.0
 }
 
@@ -706,8 +706,8 @@ impl RelayUiState {
         mail
     }
 
-    /// Sessions the running chip counts: working or failed, subagents only when they are shown.
-    pub(super) fn running_sessions(&self) -> Vec<&SessionRecord> {
+    /// Sessions the running chip counts: working or failed, subagents only while they work.
+    pub(crate) fn running_sessions(&self) -> Vec<&SessionRecord> {
         let urgency = |st: &SessionStatus| match st {
             SessionStatus::Waiting => 4,
             SessionStatus::ToolUse(_) => 3,
@@ -724,10 +724,10 @@ impl RelayUiState {
             .iter()
             .filter(|s| {
                 (s.status.is_active() || failed(s))
-                    && (self.show_subagents || !s.is_subagent || s.status.is_active())
+                    && (!s.is_subagent || s.status.is_active())
             })
             .collect();
-        v.sort_by(|a, b| urgency(&b.status).cmp(&urgency(&a.status)).then_with(|| b.updated_at.cmp(&a.updated_at)));
+        v.sort_by_key(|s| std::cmp::Reverse(urgency(&s.status)));
         v
     }
 
@@ -879,7 +879,10 @@ impl RelayUiState {
     /// Every provider in use that has no number; none until the app knows its folders.
     pub(super) fn quiet_plans(&self) -> Vec<PlanView> {
         let silent = |paths| hearth_core::provider_limits::silent(paths, &self.config, Utc::now());
-        quiet_plans(self.tasks_paths.as_ref().map(silent).unwrap_or_default())
+        let mut quiet = self.tasks_paths.as_ref().map(silent).unwrap_or_default();
+        let read = |p: Provider| self.snapshot.quota.iter().any(|b| b.provider == p);
+        quiet.splice(0..0, self.quota_trouble.iter().filter(|(p, _)| !read(*p)).cloned());
+        quiet_plans(quiet)
     }
 
     /// Rebuilds the plans popover with fresh readings, when it is open.

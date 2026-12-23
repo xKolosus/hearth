@@ -439,8 +439,7 @@ impl HearthApp {
     ) {
         if let Some(provider) = handoff_provider_for_action(action_id) {
             self.state.draft_provider = provider;
-            self.state.composing_new_session = true;
-            self.state.selected_session_id = None;
+            self.state.open_new_page();
             self.state
                 .set_repo_filter(ui, &mut self.ids, Some(repo.to_string()));
             if self.state.view != ViewMode::Focus {
@@ -900,26 +899,12 @@ impl HearthApp {
     }
 }
 
-/// A terminal running Claude Code's own sign-in: a fixed command, nothing from the conversation in it.
-pub(super) fn open_login_terminal(claude: &str) -> Result<(), String> {
-    let command = format!("& '{}' auth login", claude.replace('\'', "''"));
-    let mut cmd = Command::new("powershell.exe");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        cmd.creation_flags(CREATE_NEW_CONSOLE);
-    }
-    cmd.args(["-NoProfile", "-NoExit", "-Command", &command]);
-    cmd.spawn().map(|_| ()).map_err(|e| format!("Failed to launch terminal: {e}"))
-}
-
 fn open_terminal_in_dir(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         let mut wt = Command::new("wt.exe");
         wt.args(["-d"]).arg(dir);
-        if wt.spawn().is_ok() {
+        if hearth_core::os::spawn_in_window(&mut wt).is_ok() {
             return Ok(());
         }
         let mut cmd = Command::new("powershell.exe");
@@ -929,7 +914,7 @@ fn open_terminal_in_dir(dir: &Path) -> Result<(), String> {
             "-Command",
             &format!("Set-Location -LiteralPath '{escaped}'"),
         ]);
-        cmd.spawn()
+        hearth_core::os::spawn_in_window(&mut cmd)
             .map_err(|e| format!("Failed to launch terminal: {e}"))?;
         Ok(())
     }

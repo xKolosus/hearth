@@ -267,3 +267,41 @@ fn a_long_document_opens_and_scrolls_to_its_end() {
     std::fs::remove_dir_all(&dir).ok();
     assert!(ms < 1000.0 && next < 1000.0, "{ms} {next}");
 }
+
+#[test]
+fn a_conversation_of_very_long_answers_opens_whole() {
+    let file = std::env::temp_dir().join(format!("hearth_long_answers_{}.jsonl", std::process::id()));
+    let line = |kind: &str, text: &str| {
+        serde_json::json!({ "type": kind, "timestamp": "2026-12-23T10:00:00Z", "message": { "role": kind, "content": [{ "type": "text", "text": text }] } }).to_string()
+    };
+    // No two paragraphs are the same; every other one has words set apart.
+    let page = |i: usize| -> String {
+        (0..90)
+            .map(|k| match k % 2 {
+                0 => format!("Sentence {i}.{k} goes on for a while, as agents do, with **a strong word{k}** and `name_{i}_{k}`.\n\n"),
+                _ => format!("Sentence {i}.{k} goes on for a while, as agents do, and has nothing but plain words in it.\n\n"),
+            })
+            .collect()
+    };
+    let mut said: Vec<String> = Vec::new();
+    for i in 0..15 {
+        said.push(line("user", &format!("Question {i}")));
+        said.push(line("assistant", &format!("{}The end of answer {i}.", page(i))));
+    }
+    std::fs::write(&file, said.join("\n") + "\n").unwrap();
+
+    let (mut ui, mut ids, mut state) = build(crowd(3, 1));
+    state.thumb_sync_mode = true;
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    ui.size = (1420.0, 860.0);
+    ui.layout();
+    let id = state.snapshot.all_sessions[0].id.clone();
+    (state.snapshot.all_sessions[0].source_path, state.selected_session_id) = (Some(file.clone()), Some(id));
+    let opened = timed("15 answers of 8,000 characters", &mut ui, |ui| state.refresh_inspector(ui, &mut ids));
+    let again = timed("the same, drawn again", &mut ui, |ui| state.refresh_inspector(ui, &mut ids));
+    let whole = state.active_history.as_ref().unwrap().messages.iter().filter(|m| m.text.contains("The end of answer")).count();
+    assert_eq!(whole, 15);
+    // Drawn again is what happens each time something in the conversation changes.
+    assert!(opened < 6000.0 && again < 400.0, "{opened} {again}");
+    std::fs::remove_file(file).unwrap();
+}

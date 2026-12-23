@@ -686,6 +686,38 @@ pub fn session_times(sel: &SessionRecord, ledger_runs: &[LedgerRun]) -> (Option<
 }
 
 impl WorkspaceSnapshot {
+    /// A run of `id` ended at `at`. One that was stopped leaves no end in its transcript, which then reads as a turn that goes
+    /// on. `false` once something newer was written there: another app has the session, and the transcript is right.
+    pub fn settle(&mut self, id: &str, at: DateTime<Utc>) -> bool {
+        let Some(s) = self.all_sessions.iter_mut().find(|s| s.id == id) else { return true };
+        // The program's last lines may land a moment after its end was seen.
+        if s.updated_at.is_some_and(|u| u > at + chrono::Duration::seconds(3)) {
+            return false;
+        }
+        if !matches!(s.status, SessionStatus::Answering | SessionStatus::ToolUse(_)) {
+            return true;
+        }
+        let over = |s: &mut SessionRecord| {
+            s.status = SessionStatus::Idle;
+            s.live = None;
+            s.work.settle();
+        };
+        over(s);
+        for repo in &mut self.repos {
+            for (group, active) in [
+                (&mut repo.google_sessions, &mut repo.active_google),
+                (&mut repo.anthropic_sessions, &mut repo.active_anthropic),
+                (&mut repo.other_sessions, &mut repo.active_other),
+            ] {
+                for s in group.iter_mut().filter(|s| s.id == id && s.status.is_active()) {
+                    over(s);
+                    *active = active.saturating_sub(1);
+                }
+            }
+        }
+        true
+    }
+
     pub fn active_count(&self, provider: Provider) -> usize {
         self.all_sessions
             .iter()
