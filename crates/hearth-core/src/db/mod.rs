@@ -51,7 +51,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// unchanged.
 /// v9 (22 Dec 2026) adds `failed` and `session` to Anvil's slots: why a job's command did not succeed, and who asked for it.
 /// v10 (22 Dec 2026) adds `name` to Anvil's slots: what a job is for, in the asker's words.
-pub(super) const SCHEMA_VERSION: i64 = 10;
+/// v11 (23 Dec 2026) adds the gateway's log, each phone's level and the wrong tries on a pairing code.
+pub(super) const SCHEMA_VERSION: i64 = 11;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionUserPrefs {
@@ -287,6 +288,8 @@ impl HearthDb {
         crate::anvil::store::migrate_v9(&self.conn)?;
         // v10: additive (one more column on anvil_slots, NULL).
         crate::anvil::store::migrate_v10(&self.conn)?;
+        // v11: additive (the gateway's log, a phone's level, wrong tries on a code).
+        crate::gateway::migrate_v11(&self.conn)?;
 
         self.conn
             .execute(

@@ -252,7 +252,7 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<EnvCmd>,
     },
-    /// The read-only LAN gateway: `on`, `off`, `status` (restart serve to apply).
+    /// The read-only gateway for a phone, on this PC only: `on`, `off`, `status` (restart serve to apply).
     Gateway {
         #[command(subcommand)]
         action: GatewayCmd,

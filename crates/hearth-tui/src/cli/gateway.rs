@@ -1,10 +1,14 @@
-//! `hearth gateway`, `hearth pair` and `hearth machines`: the read-only LAN gateway's switch, device pairing, and
+//! `hearth gateway`, `hearth pair` and `hearth machines`: the read-only gateway's switch, device pairing, and
 //! the paired machines on the client side. Config and files only: nothing here starts a listener (serve does).
 
 use super::{GatewayCmd, MachinesCmd, PairCmd};
 use hearth_core::gateway::{self, Store};
 use hearth_core::{HearthConfig, HearthEngine};
 use std::io::Write;
+
+/// How another device gets to an address that only this PC has.
+const REACHED_BY: &str = "An Android phone reaches it by cable (`adb reverse tcp:7480 tcp:7480`, with your port), the \
+                          emulator at 10.0.2.2, anything else through a tunnel program on this PC.";
 
 fn io(e: std::io::Error) -> String {
     e.to_string()
@@ -15,32 +19,24 @@ pub(super) fn cmd_gateway(engine: &HearthEngine, action: GatewayCmd, out: &mut i
     match action {
         GatewayCmd::Status => {
             let g = &config.gateway;
-            let addr = g.listen_addr().unwrap_or_else(|e| format!("not usable: {e}"));
-            writeln!(out, "gateway: {} ({addr}; read only, plain HTTP with a device token)", if g.enabled { "on" } else { "off" }).map_err(io)?;
+            let addr = g.listen_addr();
+            writeln!(out, "gateway: {} ({addr}, this PC only; read only, not encrypted, with a device token)", if g.enabled { "on" } else { "off" }).map_err(io)?;
+            if let Err(e) = g.check_address() {
+                writeln!(out, "Note: {e}").map_err(io)?;
+            }
             let now = chrono::Utc::now().timestamp();
             writeln!(out, "paired devices: {}", Store::open(&engine.paths.raw)?.list(now)?.len()).map_err(io)
         }
         GatewayCmd::On | GatewayCmd::Off => {
             let on = matches!(action, GatewayCmd::On);
+            if on {
+                config.gateway.check_address()?;
+            }
             config.gateway.enabled = on;
-            let mut chosen = None;
-            if on && config.gateway.bind.as_deref().map_or(true, |b| b.trim().is_empty()) {
-                // Remember the address now, so a later network change cannot silently move the listener.
-                if let Ok(a) = hearth_core::gateway::GatewayConfig::auto_bind() {
-                    config.gateway.bind = Some(a.clone());
-                    chosen = Some(a);
-                }
-            }
             config.save(&engine.paths.raw)?;
-            if let Some(a) = chosen {
-                writeln!(out, "gateway.bind set to {a} (saved in the config).").map_err(io)?;
-            }
             writeln!(out, "gateway {}. Restart serve to apply: `hearth serve --stop`, then it starts again on next use.", if on { "on" } else { "off" }).map_err(io)?;
             if on {
-                if let Err(e) = config.gateway.listen_addr() {
-                    writeln!(out, "Warning: serve will not start the gateway yet: {e}").map_err(io)?;
-                }
-                writeln!(out, "Windows may ask about the firewall the first time: answer it yourself (Private networks only). Hearth never changes firewall rules.").map_err(io)?;
+                writeln!(out, "It listens on {}, on this PC only, until the connection is encrypted. {REACHED_BY}", config.gateway.listen_addr()).map_err(io)?;
             }
             Ok(())
         }
@@ -74,7 +70,7 @@ pub(super) fn cmd_pair(engine: &HearthEngine, name: Option<String>, action: Opti
             let (addr, code) = gateway::new_pair_code(&engine.paths.raw, &config.gateway, name.as_deref().unwrap_or(""))?;
             writeln!(out, "address: {addr}").map_err(io)?;
             writeln!(out, "code:    {code}").map_err(io)?;
-            writeln!(out, "One use, valid 10 minutes. On the other machine: hearth machines add {addr} {code}").map_err(io)?;
+            writeln!(out, "One use, valid 10 minutes. {REACHED_BY}").map_err(io)?;
             if !config.gateway.enabled {
                 writeln!(out, "Note: the gateway is off. `hearth gateway on` and restart serve first.").map_err(io)?;
             }
@@ -108,5 +104,30 @@ pub(super) fn cmd_machines(engine: &HearthEngine, action: Option<MachinesCmd>, o
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{run_cli, test_engine};
+    use hearth_core::HearthConfig;
+
+    #[test]
+    fn a_network_address_is_refused_before_the_connection_is_encrypted() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = test_engine(&tmp);
+        let mut config = HearthConfig::load(&engine.paths.raw);
+        config.gateway.bind = Some("192.168.1.42".into());
+        config.save(&engine.paths.raw).unwrap();
+        let refused = run_cli(&engine, &["hearth", "gateway", "on"]).unwrap_err();
+        assert!(refused.contains("192.168.1.42") && refused.contains("not before the connection is encrypted"), "{refused}");
+        assert!(!HearthConfig::load(&engine.paths.raw).gateway.enabled);
+        // One that an older version turned on listens on this PC only, and says so.
+        config.gateway.enabled = true;
+        config.save(&engine.paths.raw).unwrap();
+        let status = run_cli(&engine, &["hearth", "gateway", "status"]).unwrap();
+        assert!(status.contains("on (127.0.0.1:7480, this PC only") && status.contains("Note: "), "{status}");
+        let code = run_cli(&engine, &["hearth", "pair"]).unwrap();
+        assert!(code.contains("address: 127.0.0.1:7480") && !code.contains("192.168"), "{code}");
     }
 }
