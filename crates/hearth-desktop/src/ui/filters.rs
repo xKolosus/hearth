@@ -39,7 +39,7 @@ impl SessionShow {
     /// What an empty list says.
     pub fn nothing(self) -> &'static str {
         match self {
-            SessionShow::Working => "Nothing works right now.",
+            SessionShow::Working => "No agent is working right now.",
             SessionShow::Waiting => "Nothing waits for you.",
             SessionShow::Archived => "Nothing is archived.",
             SessionShow::Recent => "No matching sessions.",

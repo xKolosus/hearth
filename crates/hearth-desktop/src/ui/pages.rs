@@ -23,6 +23,7 @@ pub struct PagesIds {
     pub btn_all: Id,
     pub btn_large: Id,
     pub btn_browser: Id,
+    pub btn_close: Id,
     pub(crate) rows: Vec<(Id, PathBuf)>,
 }
 
@@ -70,6 +71,7 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f:
     let btn_all = button(bar, "All pages", "Close this page and list all pages");
     let btn_large = button(bar, "Larger", "Show this page large, in the centre");
     let btn_browser = button(bar, "In browser", "Open this page in your browser");
+    let btn_close = button(bar, "×", "Close this page");
     let name = ui.text(
         bar,
         Label::new("", f.sans_med, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::Middle),
@@ -88,7 +90,7 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f:
     ui.set_visible(view, false);
     ui.set_visible(open, false);
     ui.set_visible(note, false);
-    PagesIds { tab_session: tabs.0, tab_pages: tabs.1, view, list, open, name, note, slot, btn_all, btn_large, btn_browser, rows: Vec::new() }
+    PagesIds { tab_session: tabs.0, tab_pages: tabs.1, view, list, open, name, note, slot, btn_all, btn_large, btn_browser, btn_close, rows: Vec::new() }
 }
 
 /// Hangs `id` under another parent, as its child number `at`.
@@ -187,6 +189,7 @@ impl RelayUiState {
         ui.set_visible(t.list, !beside);
         ui.set_visible(t.open, beside);
         ui.set_text(t.name, &self.artifact_preview.title);
+        ui.set_visible(t.btn_all, count > 1);
         let (a, parent, at) = (&ids.artifact_preview, if beside { t.slot } else { ids.artifact_preview.card }, if beside { 0 } else { BODY_AT });
         hang(ui, a.body_scroll, parent, at);
         hang(ui, a.page_box, parent, at + 1);
@@ -257,6 +260,9 @@ impl RelayUiState {
             self.show_pages_tab(ui, ids, id == t.tab_pages);
         } else if id == t.btn_all {
             self.close_page(ui, ids);
+        } else if id == t.btn_close {
+            self.close_page(ui, ids);
+            self.show_pages_tab(ui, ids, false);
         } else if id == t.btn_large {
             self.place_page(ui, ids, false);
         } else if let Some((_, path)) = t.rows.iter().find(|(row, _)| *row == id).cloned() {
@@ -341,6 +347,11 @@ mod tests {
         assert_eq!(state.artifact_preview.path.as_deref(), Some(page.as_path()));
         assert!(state.handle_pages_click(&mut ui, &ids, ids.pages.btn_all));
         assert!(!state.artifact_preview.open && ui.nodes[ids.pages.list].visible && ui.nodes[body].parent == Some(card));
+
+        state.open_artifact_preview(&mut ui, &ids, &page);
+        assert!(!ui.nodes[ids.pages.btn_all].visible, "there is one page: nothing else to list");
+        assert!(state.handle_pages_click(&mut ui, &ids, ids.pages.btn_close));
+        assert!(!state.artifact_preview.open && ui.nodes[ids.aux_list].visible, "closed, and the Session tab is back");
         std::fs::remove_dir_all(&dir).ok();
     }
 
