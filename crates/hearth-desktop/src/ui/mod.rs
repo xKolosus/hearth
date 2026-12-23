@@ -111,7 +111,7 @@ pub use ids::{
 pub use sidebar::is_other_repo;
 
 use ids::{AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
-use charts::provider_display_short;
+pub(crate) use charts::provider_display_short;
 use charts::{
     draw_colored_bar_chart, draw_provider_breakdown, draw_quota_gauges,
     draw_token_stacked_bar, selected_session_signature, snapshot_signature,

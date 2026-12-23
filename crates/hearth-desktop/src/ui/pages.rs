@@ -215,6 +215,11 @@ impl RelayUiState {
             if self.artifact_preview.in_tab() {
                 self.close_page(ui, ids);
             }
+            // Nobody asked to see that this one has none.
+            if self.pages.on && !files.iter().any(|r| r.openable && is_page(&r.path)) {
+                self.pages.on = false;
+                self.sync_pages(ui, ids);
+            }
         }
         let pages: Vec<&AuxFileRow> = files.iter().filter(|r| r.openable && is_page(&r.path)).collect();
         let mut h = DefaultHasher::new();
@@ -300,6 +305,35 @@ mod tests {
         state.render_pages(&mut ui, &mut ids, &[row(&page, now), row(&notes, now)]);
         ui.layout();
         (dir, page, ui, ids, state)
+    }
+
+    #[test]
+    fn a_conversation_without_pages_opens_on_its_session_tab() {
+        let (dir, page, mut ui, mut ids, mut state) = start("none");
+        state.show_pages_tab(&mut ui, &ids, true);
+        state.selected_session_id = Some("another".into());
+        state.render_pages(&mut ui, &mut ids, &[]);
+        assert!(ui.nodes[ids.aux_list].visible && !ui.nodes[ids.pages.view].visible);
+        // One that has some keeps the tab the person reads.
+        state.show_pages_tab(&mut ui, &ids, true);
+        state.selected_session_id = Some("third".into());
+        state.render_pages(&mut ui, &mut ids, &[row(&page, Utc::now())]);
+        assert!(ui.nodes[ids.pages.view].visible);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_without_git_has_no_changes_and_no_worktree() {
+        let (dir, _, mut ui, mut ids, mut state) = start("git");
+        let id = state.selected_session_id.clone().unwrap();
+        state.snapshot.all_sessions.iter_mut().find(|s| s.id == id).unwrap().cwd = Some(dir.join("src"));
+        let shown = |ui: &Ui, ids: &Ids| (ui.nodes[ids.btn_show_diff].visible, ui.nodes[ids.btn_new_worktree].visible);
+        state.refresh_inspector(&mut ui, &mut ids);
+        assert_eq!(shown(&ui, &ids), (false, false));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        state.refresh_inspector(&mut ui, &mut ids);
+        assert_eq!(shown(&ui, &ids), (true, true));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

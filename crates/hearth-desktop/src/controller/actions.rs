@@ -141,12 +141,11 @@ impl HearthApp {
                     RunOutcome::Completed | RunOutcome::StoppedByUser => String::new(),
                 };
                 format!(
-                    "{} {} ({}){detail} in {} · {} tok",
+                    "{} {} ({}){detail} in {}",
                     outcome.label(),
-                    ledger.provider.cli_name(),
+                    crate::ui::provider_display_short(ledger.provider),
                     ledger.repo,
-                    hearth_core::format_duration(ledger.duration_secs),
-                    hearth_core::format_tokens(ledger.tokens.total())
+                    hearth_core::format_duration(ledger.duration_secs)
                 )
             }
             // Not a failure: the session is open in another app, and the message is on its way there.

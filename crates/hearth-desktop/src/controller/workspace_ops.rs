@@ -71,6 +71,11 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
             return;
         };
+        if !repo_root.ancestors().any(|up| up.join(".git").exists()) {
+            self.state.toast = Some(format!("{repo} has no git, and a worktree is a second copy that git keeps."));
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        }
         let prompt_raw = ui.field_text(self.ids.composer).trim().to_string();
         let slug_source = if !prompt_raw.is_empty() {
             prompt_raw.clone()
@@ -136,7 +141,10 @@ impl HearthApp {
                 }
             }
             Err(e) => {
-                self.state.toast = Some(format!("Worktree creation failed: {e}"));
+                self.state.toast = Some(match e.contains("program not found") {
+                    true => "A worktree needs git, and this PC does not have it.".to_string(),
+                    false => format!("The worktree was not made: {e}"),
+                });
                 self.state.refresh_banner(ui, &self.ids);
             }
         }

@@ -107,7 +107,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_probe = ui.button(
         set_hdr,
-        btn("Probe Subscriptions", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        btn("Check again", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(11.0, 0.0, 11.0, 0.0)
@@ -298,7 +298,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_g_test = ui.button(
         g_actions,
-        btn("Test & Refresh Quota", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        btn("Check", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -318,7 +318,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_g_login = ui.button(
         g_actions,
-        btn("Login in Terminal", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        btn("Sign in", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -405,7 +405,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_a_verify = ui.button(
         a_actions,
-        btn("Verify CLI", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        btn("Check", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)
@@ -415,7 +415,7 @@ pub(super) fn build_settings_view(
     );
     let btn_set_a_login = ui.button(
         a_actions,
-        btn("Login in Terminal", f.sans_med, TEXT_UI, p.body, p.surface_hover),
+        btn("Sign in", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new()
             .h(Len::Px(28.0))
             .pad(10.0, 0.0, 10.0, 0.0)

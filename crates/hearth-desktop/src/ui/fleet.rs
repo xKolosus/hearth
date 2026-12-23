@@ -66,6 +66,7 @@ impl RelayUiState {
 
         self.sync_board_columns(ui, ids);
 
+        let narrowed = self.filtering() || !self.search_query.trim().is_empty() || self.selected_repo.is_some();
         let build_col = |ui: &mut Ui,
                          list_id: Id,
                          sessions: &[&SessionRecord],
@@ -74,7 +75,7 @@ impl RelayUiState {
             if sessions.is_empty() {
                 ui.text(
                     list_id,
-                    Label::new("No sessions for current filter.", f.sans, TEXT_UI, p.muted),
+                    Label::new(if narrowed { "No session fits the filters." } else { "No sessions yet." }, f.sans, TEXT_UI, p.muted),
                     Style::new().pad(14.0, 12.0, 14.0, 12.0),
                 );
                 return;

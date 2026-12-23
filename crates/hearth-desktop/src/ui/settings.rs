@@ -169,7 +169,7 @@ impl RelayUiState {
                 None => format!("Binary: {bin}"),
             }
         } else {
-            format!("Binary: '{}' not found on PATH", self.config.google.binary_path)
+            format!("Not installed: there is no '{}' on this PC", self.config.google.binary_path)
         };
         ui.set_text(ids.set_g_bin_info, &g_bin_txt);
         let g_dir_str = if d.google.data_dir.as_os_str().is_empty() {
@@ -216,7 +216,7 @@ impl RelayUiState {
             }
         } else {
             format!(
-                "Binary: '{}' not found on PATH",
+                "Not installed: there is no '{}' on this PC",
                 self.config.anthropic.binary_path
             )
         };
@@ -295,7 +295,7 @@ impl RelayUiState {
             }
         } else {
             format!(
-                "Binary: '{}' not found on PATH",
+                "Not installed: there is no '{}' on this PC. With a key its models still chat",
                 self.config.opencode.binary_path
             )
         };

@@ -401,7 +401,7 @@ pub(super) fn build_focus(
     ui.column(composer_quick_row, Style::new().w(Len::Fill(1.0)));
     let btn_race_both = ui.button(
         composer_quick_row,
-        ghost_btn("Race Both", f.sans_med, TEXT_SECONDARY, p.body, &p),
+        ghost_btn("Ask both", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(24.0))
             .pad(5.0, 0.0, 5.0, 0.0)

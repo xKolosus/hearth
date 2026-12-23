@@ -88,7 +88,9 @@ impl RelayUiState {
         };
         self.last_feed_w = feed_list_w;
         // Ctrl+Shift+N and the project's menu do the same: a narrow header leaves its room to the title.
-        ui.set_visible(ids.btn_new_worktree, feed_list_w >= WORKTREE_BUTTON_FROM);
+        let git = self.in_git();
+        ui.set_visible(ids.btn_new_worktree, git && feed_list_w >= WORKTREE_BUTTON_FROM);
+        ui.set_visible(ids.btn_show_diff, git && self.selected_session().is_some());
         let (margin, feed_inner_w) = feed_measure(feed_list_w);
         set_feed_margins(ui, ids, margin);
 

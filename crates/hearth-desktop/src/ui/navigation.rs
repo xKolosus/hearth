@@ -40,6 +40,16 @@ impl RelayUiState {
         }
     }
 
+    /// Whether the open conversation's folder has git: without it there are no changes to show and no worktree to make.
+    /// A session that names no folder is taken to have it.
+    pub fn in_git(&self) -> bool {
+        let dir = match self.selected_session() {
+            Some(s) => s.cwd.clone(),
+            None => Some(self.active_repo_for_new_session().1.unwrap_or_default()),
+        };
+        dir.is_none_or(|d| d.ancestors().any(|up| !up.as_os_str().is_empty() && up.join(".git").exists()))
+    }
+
     pub fn active_repo_for_new_session(&self) -> (String, Option<PathBuf>) {
         if let Some(dir) = self.draft_folder.as_ref().filter(|_| self.selected_session().is_none()) {
             let name = dir.file_name().map_or_else(|| dir.to_string_lossy(), |n| n.to_string_lossy());

@@ -46,8 +46,8 @@ fn written(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// Whether a page failed because the engine is not there. Windows gives the same "file not found" for one that is older
-/// than Hyperpane asks for.
+/// Whether a page failed because the engine is not there. Windows gives the same "file not found" for one that it
+/// lists but cannot start.
 fn lacks_engine(why: &str) -> bool {
     why.contains("0x80070002") || !has_page_engine()
 }
@@ -135,7 +135,7 @@ impl HearthApp {
                     self.state.artifact_preview.engine = match self.web.getting {
                         Some(_) => Engine::Getting,
                         None if !lacks_engine(&why) => Engine::Unasked,
-                        None if self.web.got => Engine::NotGot("Windows still has an old version. Windows Update brings the new one".into()),
+                        None if self.web.got => Engine::NotGot("It is there, but Windows does not start it. Restarting the PC may help".into()),
                         None => Engine::Missing,
                     };
                     self.state.artifact_preview.web_failed = Some(why);

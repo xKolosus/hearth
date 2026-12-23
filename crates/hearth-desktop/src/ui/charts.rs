@@ -10,7 +10,7 @@ fn provider_mode_tag(provider: Provider) -> &'static str {
 }
 
 /// A provider's name where there is little room.
-pub(super) fn provider_display_short(provider: Provider) -> &'static str {
+pub(crate) fn provider_display_short(provider: Provider) -> &'static str {
     match provider {
         Provider::Google => "Antigravity",
         Provider::Anthropic => "Claude",
@@ -206,7 +206,10 @@ fn truncate_to_width(
 impl RelayUiState {
     pub fn refresh_charts_view(&self, ui: &mut Ui, ids: &Ids) {
         let now = Utc::now();
-        let rows = build_provider_rows(&self.snapshot);
+        // One that is not set up and never answered has nothing to say here.
+        let offered = self.offered_providers();
+        let mut rows = build_provider_rows(&self.snapshot);
+        rows.retain(|r| r.provider.is_subscription() || r.sessions > 0 || offered.contains(&r.provider));
         {
             let mut d = self.chart_data.borrow_mut();
             d.now = now;

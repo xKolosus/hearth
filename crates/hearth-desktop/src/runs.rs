@@ -174,7 +174,7 @@ impl ActiveRun {
         if !self.asks.is_empty() {
             return format!("{actor} ({}) waits for your answer", self.repo);
         }
-        let tool_part = self.last_tool.as_deref().map(|t| format!(" · tool:{t}")).unwrap_or_default();
+        let tool_part = self.last_tool.as_deref().map(|t| format!(" · {}", hearth_core::work::describe(t, None))).unwrap_or_default();
         format!(
             "Running {actor} ({}) · {}{tool_part}",
             self.repo,
