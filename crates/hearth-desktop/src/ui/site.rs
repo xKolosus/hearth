@@ -100,6 +100,34 @@ impl SiteState {
     }
 }
 
+struct NoClipboard;
+
+impl hyperpane::widgets::Clipboard for NoClipboard {
+    fn get(&mut self) -> Option<String> {
+        None
+    }
+    fn set(&mut self, _: &str) {}
+}
+
+/// An address begins with who the site is, so its field shows the beginning. A field shows where its caret is, and
+/// new text leaves that at the end.
+fn show_start(ui: &mut Ui, field: Id) {
+    let at_start = matches!(&ui.nodes[field].kind, Kind::Field(f) if f.edit.caret == 0);
+    if ui.focused == Some(field) || at_start {
+        return;
+    }
+    let was = std::mem::replace(&mut ui.focused, Some(field));
+    ui.key(hyperpane::widgets::Key::Home, hyperpane::widgets::Mods::NONE, &mut NoClipboard);
+    ui.focused = was;
+}
+
+/// The address field with its text selected, ready to be typed over.
+pub fn focus_address(ui: &mut Ui, ids: &Ids) {
+    let field = ids.pages.site.field;
+    crate::ui::apply_text_field_action(ui, field, "field_select_all", &mut NoClipboard);
+    ui.focus(Some(field), true);
+}
+
 /// The buttons, the address field and the note; `build_body` makes the rest, after the tab's list.
 pub(super) fn build_site(ui: &mut Ui, view: Id, p: &Palette, f: &crate::theme::Fonts) -> SiteIds {
     let bar = ui.row(view, Style::new().w(Len::Fill(1.0)).h(Len::Px(38.0)).pad(8.0, 0.0, 8.0, 0.0).gap(5.0).cross(Align::Center));
@@ -260,6 +288,7 @@ impl RelayUiState {
         if ui.focused != Some(t.field) && ui.field_text(t.field) != s.address {
             ui.set_field_text(t.field, &s.address);
         }
+        show_start(ui, t.field);
         let reload = if s.loading { "Stop" } else { "Reload" };
         ui.set_text(t.btn_reload, reload);
         ui.set_name(t.btn_reload, if s.loading { "Stop loading" } else { "Load this website again" });
@@ -343,6 +372,8 @@ mod tests {
         state.site.address = "https://en.wikipedia.org/wiki/Main_Page".into();
         state.sync_site(&mut ui, &ids);
         assert_eq!(ui.field_text(t.field), "https://en.wikipedia.org/wiki/Main_Page");
+        assert!(matches!(&ui.nodes[t.field].kind, Kind::Field(f) if f.edit.caret == 0), "its beginning shows");
+        assert_eq!(ui.focused, None);
         picture(&mut ui, "site-open");
 
         assert!(state.handle_pages_click(&mut ui, &ids, t.btn_large));

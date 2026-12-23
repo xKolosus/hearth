@@ -72,7 +72,7 @@ mod tests_jobs;
 #[cfg(test)]
 mod tests_type_scale;
 
-pub use site::SiteAct;
+pub use site::{focus_address, SiteAct};
 pub use artifact_preview::{
     is_previewable_log,
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, is_text_previewable, previewable_in_app,

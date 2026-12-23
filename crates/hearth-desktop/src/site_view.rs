@@ -98,7 +98,7 @@ impl HearthApp {
                 }
                 OnlineEvent::CanGo { back, forward } => (s.back, s.forward) = (back, forward),
                 OnlineEvent::Refused(_) => s.refused += 1,
-                OnlineEvent::Key(Key::Letter('L'), mods) if mods.ctrl && !mods.alt => self.focus_address(ui),
+                OnlineEvent::Key(Key::Letter('L'), mods) if mods.ctrl && !mods.alt => crate::ui::focus_address(ui, &self.ids),
                 OnlineEvent::Key(key, mods) => match browser_key(key, mods.ctrl, mods.alt) {
                     Some(act) => self.state.site_act(ui, &self.ids, act),
                     None => ctx.post_key_with(key, mods),
@@ -118,20 +118,6 @@ impl HearthApp {
             }
         }
         self.site.focus = false;
-    }
-
-    /// The address field with its text selected, ready to be typed over.
-    pub(crate) fn focus_address(&mut self, ui: &mut Ui) {
-        let field = self.ids.pages.site.field;
-        struct NoClipboard;
-        impl hyperpane::widgets::Clipboard for NoClipboard {
-            fn get(&mut self) -> Option<String> {
-                None
-            }
-            fn set(&mut self, _: &str) {}
-        }
-        crate::ui::apply_text_field_action(ui, field, "field_select_all", &mut NoClipboard);
-        ui.focus(Some(field), true);
     }
 
     pub(crate) fn open_site(&mut self, ui: &mut Ui, address: &str) {

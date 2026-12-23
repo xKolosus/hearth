@@ -153,7 +153,7 @@ impl HearthApp {
             return true;
         }
         if self.state.site_on_screen() && mods == Mods::CTRL && key == Key::Letter('L') {
-            self.focus_address(ui);
+            crate::ui::focus_address(ui, &self.ids);
             return true;
         }
         if self.state.page_covers() && key == Key::Escape {
