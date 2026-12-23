@@ -59,6 +59,8 @@ pub(crate) struct HearthApp {
     pub(crate) state: RelayUiState,
 
     pub(crate) timers_started: bool,
+    /// Where the window goes before it is first shown.
+    pub(crate) opens_at: Option<crate::window_place::Place>,
     pub(crate) thumb_timer_active: bool,
     pub(crate) fast_tick_counter: u32,
     pub(crate) tick_counter: u32,
@@ -203,6 +205,7 @@ impl HearthApp {
             ids,
             state,
             timers_started: false,
+            opens_at: None,
             thumb_timer_active: false,
             fast_tick_counter: 0,
             tick_counter: 0,
@@ -1329,7 +1332,7 @@ mod tests {
             app.projects.found(&mut ui, app.project_list());
             draw(&mut ui, &mut app, file, zoom);
         }
-        for (file, zoom) in [("setup.png", 1.0), ("setup-key.png", 1.0), ("setup-zoomed.png", 1.3)] {
+        for (file, zoom) in [("setup.png", 1.0), ("setup-get.png", 1.0), ("setup-key.png", 1.0), ("setup-zoomed.png", 1.3)] {
             let tmp = TempStateDir::new(&format!("shots-{file}"));
             let keys = tmp.paths.hearth_state_dir.join("keys");
             std::fs::create_dir_all(&keys).unwrap();
@@ -1337,6 +1340,9 @@ mod tests {
             let (mut ui, mut app) = test_app(&tmp, snapshot(7), 1420.0, 860.0);
             app.config.keys_dir = Some(keys.to_string_lossy().into_owned());
             app.setup.open_first_for_picture(&mut ui, &app.config, file == "setup-key.png");
+            if file == "setup-get.png" {
+                app.setup.get_for_picture(&mut ui);
+            }
             ui.set_visible(app.ids.workspace_body, false);
             draw(&mut ui, &mut app, file, zoom);
         }

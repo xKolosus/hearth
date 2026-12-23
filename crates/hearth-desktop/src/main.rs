@@ -37,6 +37,7 @@ mod syntax;
 mod theme;
 mod ui;
 mod web_preview;
+mod window_place;
 mod zoom;
 
 use crate::command_dispatch::{confirm_prompt, Typed};
@@ -1006,7 +1007,11 @@ impl App for HearthApp {
     }
 
     /// The window reset the text scale to the system's text size: put the zoom back on top of it.
-    fn system_changed(&mut self, ui: &mut Ui, settings: &SystemSettings, _ctx: &Ctx) {
+    fn system_changed(&mut self, ui: &mut Ui, settings: &SystemSettings, ctx: &Ctx) {
+        // Told before the window is shown, so it never jumps.
+        if let Some(place) = self.opens_at.take() {
+            window_place::put(ctx.hwnd(), place);
+        }
         self.system_text_scale = settings.text_scale;
         zoom::apply_text_scale(ui, self.system_text_scale);
         self.zoom_pass.sync(ui);
@@ -1082,8 +1087,9 @@ fn main() {
 
     let initial_diag = quick_initial_diagnostics(&config, &paths);
     // The saved zoom, before anything is built; the window applies it with the system's text size.
-    // The window opens at 1420×860: the saved zoom, capped to fit it (see `theme::fit_zoom`).
-    crate::theme::set_zoom(crate::theme::fit_zoom(config.ui_zoom, (1420.0, 860.0)));
+    let opening = window_place::opening(&base_paths);
+    // The saved zoom, capped to fit the window (see `theme::fit_zoom`).
+    crate::theme::set_zoom(crate::theme::fit_zoom(config.ui_zoom, opening.size));
     let (mut ui, mut ids, mut state) =
         build_with_config(initial, config.clone(), initial_diag, false);
     if config_parse_error.is_some() {
@@ -1142,16 +1148,17 @@ fn main() {
         mcp_tx,
         mcp_rx,
     );
+    app.opens_at = Some(opening.place);
     if first_start {
         app.open_first_setup(&mut ui);
     }
     let opts = Options {
         title: "Hearth".into(),
-        width: 1420.0,
-        height: 860.0,
+        width: opening.size.0,
+        height: opening.size.1,
         min_width: 1020.0,
         min_height: 640.0,
-        maximized: false,
+        maximized: opening.place.maximized,
     };
     std::process::exit(platform::run(opts, ui, bar, Box::new(app)));
 }

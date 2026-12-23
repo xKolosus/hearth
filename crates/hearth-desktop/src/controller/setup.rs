@@ -72,6 +72,12 @@ impl HearthApp {
                     self.setup.failed(ui, e);
                 }
             }
+            Ask::CopyCommand(provider) => {
+                let command = hearth_core::sign_in::install_command(provider).unwrap_or_default();
+                if let Err(e) = crate::platform_os::copy_to_clipboard(command) {
+                    self.setup.failed(ui, format!("The command was not copied: {e}"));
+                }
+            }
             Ask::TestKey(provider) => {
                 let dir = self.config.effective_keys_dir();
                 self.setup_work(move || {

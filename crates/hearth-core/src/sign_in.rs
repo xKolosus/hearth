@@ -29,6 +29,16 @@ pub fn install_page(provider: Provider) -> Option<&'static str> {
     }
 }
 
+/// The maker's own command that installs `provider`'s program from PowerShell. Their pages show the one for other systems
+/// first, which fails on Windows.
+pub fn install_command(provider: Provider) -> Option<&'static str> {
+    match provider {
+        Provider::Anthropic if cfg!(windows) => Some("irm https://claude.ai/install.ps1 | iex"),
+        Provider::Google if cfg!(windows) => Some("irm https://antigravity.google/cli/install.ps1 | iex"),
+        _ => None,
+    }
+}
+
 /// Where `provider`'s program is, if it is installed.
 pub fn program(provider: Provider, cfg: &HearthConfig) -> Option<String> {
     let set = &cfg.provider(provider).binary_path;

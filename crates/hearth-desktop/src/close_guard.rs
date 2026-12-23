@@ -78,7 +78,9 @@ mod sys {
     use super::*;
     use hearth_core::desktop_window::CLOSE_NOW;
 
+    const WM_DESTROY: u32 = 0x0002;
     const WM_CLOSE: u32 = 0x0010;
+    const WM_ENDSESSION: u32 = 0x0016;
     const WM_SHOWWINDOW: u32 = 0x0018;
     const WM_TIMER: u32 = 0x0113;
     const GWLP_WNDPROC: i32 = -4;
@@ -125,6 +127,8 @@ mod sys {
                     return 0;
                 }
             },
+            WM_DESTROY => crate::window_place::save(hwnd),
+            WM_ENDSESSION if wp != 0 => crate::window_place::save(hwnd),
             WM_SHOWWINDOW if wp != 0 => CLOSING.store(false, Relaxed),
             _ => {}
         }
