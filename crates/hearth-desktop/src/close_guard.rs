@@ -4,6 +4,9 @@
 //!
 //! Hyperpane's window procedure closes at once on `WM_CLOSE`, so a small one in front of it decides. Both run on the
 //! UI thread; the atomics only carry plain numbers between it and the app.
+//!
+//! It also takes the keyboard back from a page. A page is a window of its own: once clicked, Windows keeps sending it the
+//! keys, also while the person clicks and types in Hearth, or after the page is gone.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering::Relaxed};
@@ -71,7 +74,7 @@ pub(crate) fn take_refused() -> bool {
     REFUSED.swap(false, Relaxed)
 }
 
-pub(crate) use sys::install;
+pub(crate) use sys::{install, take_keyboard};
 
 #[cfg(windows)]
 mod sys {
@@ -83,6 +86,11 @@ mod sys {
     const WM_ENDSESSION: u32 = 0x0016;
     const WM_SHOWWINDOW: u32 = 0x0018;
     const WM_TIMER: u32 = 0x0113;
+    const WM_LBUTTONDOWN: u32 = 0x0201;
+    const WM_LBUTTONDBLCLK: u32 = 0x0203;
+    const WM_RBUTTONDOWN: u32 = 0x0204;
+    /// `WM_APP` and a number no one else here uses.
+    const WM_TAKE_KEYBOARD: u32 = 0x8000 + 0x2A1;
     const GWLP_WNDPROC: i32 = -4;
     const SW_HIDE: i32 = 0;
     const SW_SHOWNOACTIVATE: i32 = 4;
@@ -97,6 +105,8 @@ mod sys {
         fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
         fn FlashWindow(hwnd: *mut c_void, invert: i32) -> i32;
         fn PostMessageW(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> i32;
+        fn GetFocus() -> *mut c_void;
+        fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
     }
 
     /// Puts the guard in front of the window's own procedure; once.
@@ -127,6 +137,13 @@ mod sys {
                     return 0;
                 }
             },
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN if GetFocus() != hwnd => drop(SetFocus(hwnd)),
+            WM_TAKE_KEYBOARD => {
+                if GetFocus() != hwnd {
+                    SetFocus(hwnd);
+                }
+                return 0;
+            }
             WM_DESTROY => crate::window_place::save(hwnd),
             WM_ENDSESSION if wp != 0 => crate::window_place::save(hwnd),
             WM_SHOWWINDOW if wp != 0 => CLOSING.store(false, Relaxed),
@@ -136,6 +153,13 @@ mod sys {
             0 => DefWindowProcW(hwnd, msg, wp, lp),
             next => CallWindowProcW(next, hwnd, msg, wp, lp),
         }
+    }
+
+    /// The window gets the keys again, once what runs now is done: Hyperpane is not called while it is busy. Only for a
+    /// window in front: it takes nothing from another program.
+    pub(crate) fn take_keyboard(hwnd: *mut c_void) {
+        // SAFETY: posting a plain message to this process's own window.
+        unsafe { PostMessageW(hwnd, WM_TAKE_KEYBOARD, 0, 0) };
     }
 
     pub(super) fn close(hwnd: *mut c_void) {
@@ -157,6 +181,7 @@ mod sys {
 mod sys {
     use super::c_void;
     pub(crate) fn install(_hwnd: *mut c_void) {}
+    pub(crate) fn take_keyboard(_hwnd: *mut c_void) {}
     pub(super) fn close(_hwnd: *mut c_void) {}
     pub(super) fn come_back(_hwnd: *mut c_void) {}
 }
@@ -171,6 +196,40 @@ mod tests {
         assert_eq!(on_close(false, 2, 0), OnClose::Hide);
         assert_eq!(on_close(false, 2, 1), OnClose::Stay);
         assert_eq!(on_close(true, 2, 1), OnClose::Close, "Quit Hearth has asked already");
+    }
+
+    /// Two real windows, never shown: one stands for Hearth, one inside it for a page.
+    #[cfg(windows)]
+    #[test]
+    fn a_click_in_hearth_takes_the_keyboard_back_from_a_page() {
+        use std::ptr::null_mut;
+        #[link(name = "user32")]
+        extern "system" {
+            #[allow(clippy::too_many_arguments)]
+            fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: *mut c_void, menu: *mut c_void, module: *mut c_void, param: *mut c_void) -> *mut c_void;
+            fn SendMessageW(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize;
+            fn GetFocus() -> *mut c_void;
+            fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
+            fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, value: isize) -> isize;
+            fn DestroyWindow(hwnd: *mut c_void) -> i32;
+        }
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // SAFETY: windows of this thread, ended here; the guard is taken off before the window goes.
+        unsafe {
+            let make = |style: u32, parent: *mut c_void| CreateWindowExW(0, class.as_ptr(), class.as_ptr(), style, 0, 0, 80, 40, parent, null_mut(), null_mut(), null_mut());
+            let hearth = make(0, null_mut());
+            let page = make(0x4000_0000, hearth);
+            assert!(!hearth.is_null() && !page.is_null());
+            install(hearth);
+            for message in [0x0201, 0x0204] {
+                SetFocus(page);
+                assert_eq!(GetFocus(), page);
+                SendMessageW(hearth, message, 0, 0);
+                assert_eq!(GetFocus(), hearth, "{message:#x}");
+            }
+            SetWindowLongPtrW(hearth, -4, NEXT_PROC.swap(0, Relaxed));
+            DestroyWindow(hearth);
+        }
     }
 
     #[test]
