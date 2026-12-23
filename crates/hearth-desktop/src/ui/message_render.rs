@@ -570,15 +570,12 @@ pub(super) fn render_rich_blocks(
             }
             ContentBlock::Code { lang, code } => {
                 let code_w = (para_w - 38.0).max(120.0);
-                let code_para = Paragraph::new(code, f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
-                let code_h = (para_height(&code_para, code_w).ceil() + 4.0).max(18.0);
                 let lang_h = if lang.is_empty() { 0.0 } else { 15.0 + 4.0 };
-                let card_h = 20.0 + lang_h + code_h + 4.0;
+                let code_para = Paragraph::new(code, f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
                 let card = ui.column(
                     parent,
                     Style::new()
                         .w(Len::Fill(1.0))
-                        .h(Len::Px(card_h))
                         .pad(12.0, 10.0, 12.0, 10.0)
                         .gap(4.0)
                         .radius(RADII.card)
@@ -592,12 +589,14 @@ pub(super) fn render_rich_blocks(
                         Style::new().w(Len::Fill(1.0)).h(Len::Px(15.0)),
                     );
                 }
-                let text = ui.paragraph(
-                    card,
-                    code_para,
-                    Style::new().w(Len::Fill(1.0)).h(Len::Px(code_h)),
-                );
-                ui.set_selectable(text);
+                let code_h = rich_text::code(ui, card, lang, code, p, f, code_w).unwrap_or_else(|| {
+                    let h = (para_height(&code_para, code_w).ceil() + 4.0).max(18.0);
+                    let text = ui.paragraph(card, code_para, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
+                    ui.set_selectable(text);
+                    h
+                });
+                let card_h = 20.0 + lang_h + code_h + 4.0;
+                ui.nodes[card].style.h = Len::Px(card_h);
                 total_h += card_h;
                 count += 1;
             }

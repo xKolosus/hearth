@@ -31,6 +31,7 @@ struct Look {
     strong: Color,
     code_fill: Color,
     underline: Color,
+    palette: Palette,
 }
 
 impl Look {
@@ -47,6 +48,7 @@ impl Look {
             strong: p.ink,
             code_fill: p.surface_alt,
             underline: p.muted,
+            palette: *p,
         }
     }
 
@@ -60,7 +62,9 @@ impl Look {
     }
 
     fn color(&self, marks: Marks) -> Color {
-        if marks == Marks::default() {
+        if let Some(token) = marks.token {
+            crate::syntax::token_color(token, &self.palette)
+        } else if marks == Marks::default() {
             self.ink
         } else {
             self.strong
@@ -415,7 +419,17 @@ fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below:
         }
         return h;
     }
-    let rich = Rc::new(RichText::new(&spans, look, width * zoom()));
+    let (id, h) = rich_node(ui, parent, &spans, links, look, width, below, at_least);
+    if !lead.is_empty() {
+        ui.set_copied_as(id, lead, "\n");
+    }
+    h
+}
+
+/// Styled spans as one node, and its height.
+#[allow(clippy::too_many_arguments)]
+fn rich_node(ui: &mut Ui, parent: Id, spans: &[Span], links: Vec<Link>, look: Look, width: f32, below: f32, at_least: f32) -> (Id, f32) {
+    let rich = Rc::new(RichText::new(spans, look, width * zoom()));
     let h = ((rich.height() / zoom()).ceil() + below).max(at_least);
     let shown = Rc::clone(&rich);
     let id = ui.custom(
@@ -423,15 +437,20 @@ fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below:
         Rc::new(move |c: &mut dyn Canvas, r: Rect| shown.paint(c, r.x, r.y, r.w, ColumnAlign::Start)),
         Style::new().w(Len::Fill(1.0)).h(Len::Px(h)),
     );
-    let said = plain(&spans);
+    let said = plain(spans);
     ui.set_name(id, &said);
     let at = Rect::new(0.0, 0.0, width * zoom(), rich.height());
     let part = Part { rich, at, align: ColumnAlign::Start, from: 0, len: said.len(), offsets: Default::default() };
     ui.set_selectable_text(id, Rc::new(Selectable { text: said, parts: vec![part], links }));
-    if !lead.is_empty() {
-        ui.set_copied_as(id, lead, "\n");
-    }
-    h
+    (id, h)
+}
+
+/// The text of a code block in its language's colours; returns its height, or `None` when `lang` has none.
+pub(super) fn code(ui: &mut Ui, parent: Id, lang: &str, code: &str, p: &Palette, f: &Fonts, width: f32) -> Option<f32> {
+    let spans = crate::syntax::highlight_block(lang, code)?;
+    let spans: Vec<Span> = spans.into_iter().map(|s| Span { text: s.text, marks: Marks { token: Some(s.kind), ..Marks::default() } }).collect();
+    let look = Look { font: f.tab, bold: f.tab, line: LINE_PROSE, ..Look::new(f, p, TEXT_SECONDARY, p.ink) };
+    Some(rich_node(ui, parent, &spans, Vec::new(), look, width, 4.0, 18.0).1)
 }
 
 /// A prose paragraph; returns its height.

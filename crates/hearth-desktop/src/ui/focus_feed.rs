@@ -505,7 +505,7 @@ impl RelayUiState {
             ui.set_border(ids.btn_handoff, Some((1.0, p.line)));
             ui.set_color(ids.btn_handoff, p.muted);
             let landing = self.landing(None).map(|r| (r.provider, r.prompt.clone(), r.sent_at, r.stream_text.clone(), r.kind));
-            if let Some((prov, prompt, sent_at, answer, kind)) = landing.filter(|l| l.4 == crate::runs::RunKind::NewSession) {
+            if let Some((prov, prompt, sent_at, answer, _)) = landing.filter(|l| l.4 == crate::runs::RunKind::NewSession) {
                 self.insp_provider_state.set(Some(prov));
                 ui.set_text(ids.insp_model, &truncate_clean(&prompt, 80));
                 ui.set_text(ids.insp_meta, &format!("Starting with {}", provider_display_short(prov)));

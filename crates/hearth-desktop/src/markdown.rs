@@ -12,6 +12,8 @@ pub struct Marks {
     pub italic: bool,
     pub code: bool,
     pub link: bool,
+    /// What a word of a code block is, for its colour.
+    pub token: Option<crate::syntax::TokenKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
