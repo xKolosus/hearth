@@ -18,7 +18,8 @@ pub const MAX_FOCUS_HOURS: i64 = 24;
 const NAME_CHARS: usize = 80;
 const WHY_CHARS: usize = 200;
 
-/// One project goes first until `until`. Only the person sets or ends it (`hearth anvil focus`): no agent's tool does.
+/// One project goes first until `until`. Only the person sets or ends it (`hearth anvil focus`): no agent's tool does,
+/// and `set_by` tells when it came from inside an agent's session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Focus {
     /// The project's name, as people say it.
@@ -254,8 +255,8 @@ mod tests {
         assert!(ends(now - Duration::minutes(1)).is_err());
         assert!(ends(now + Duration::hours(24) + Duration::seconds(1)).unwrap_err().contains("24 hours"));
         assert!(focus(" \n ", None).checked(now).unwrap_err().contains("project"));
-        let kept = Focus { why: Some(" the\nrelease ".into()), set_by: Some(" ".into()), ..focus(" hearth ", Some(" ")) };
-        let kept = kept.checked(now).unwrap();
+        let loose = Focus { why: Some(" the\nrelease ".into()), set_by: Some(" ".into()), ..focus(" hearth ", Some(" ")) };
+        let kept = loose.checked(now).unwrap();
         assert_eq!((kept.project.as_str(), kept.why.as_deref()), ("hearth", Some("the release")));
         assert_eq!((kept.set_by, kept.folder), (None, None));
     }
@@ -300,7 +301,8 @@ mod tests {
         let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
         migrate(&db.conn).unwrap();
         assert_eq!(db.load_anvil_focus(), Ok(FocusBook::default()));
-        let book = FocusBook { active: Some(focus("hearth", Some("/code/hearth"))), since: Some(at(9, 0)), ..FocusBook::default() };
+        let active = Some(focus("hearth", Some("/code/hearth")));
+        let book = FocusBook { active, since: Some(at(9, 0)), ..FocusBook::default() };
         db.save_anvil_focus(&FocusBook::default()).unwrap();
         db.save_anvil_focus(&book).unwrap();
         assert_eq!(db.load_anvil_focus(), Ok(book));

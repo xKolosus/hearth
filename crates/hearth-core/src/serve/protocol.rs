@@ -6,7 +6,9 @@
 //! MCP server shows its registered session's key on mailbox requests. `Shutdown` stays token-only: only Cosmin's
 //! own CLI holds the token by design (`hearth serve --stop`).
 
-use crate::anvil::{past_keep_limit, BudgetSummary, Deferral, Focus, JobKind, Order, Slot, SlotId, SlotState, Usage, Weight};
+use crate::anvil::{
+    past_keep_limit, BudgetSummary, Deferral, Focus, JobKind, Order, Slot, SlotId, SlotState, Usage, Weight,
+};
 use crate::mailbox::{AgentMessage, DeliveryRoute, NewMessage, SessionKey};
 use crate::model::Provider;
 use super::scan::Published;
@@ -104,10 +106,10 @@ pub enum Request {
         secret: Option<String>,
     },
     Status,
-    /// Puts one project first until a time, in place of any other. Only the person's own command sends it: no agent's
+    /// Puts one project first until a time, in place of any other. Only `hearth anvil focus` sends it: no agent's
     /// tool does. Answered with the focus. A serve older than this, or than the two below, answers "bad request".
     SetFocus { focus: Focus },
-    /// Ends the focus. The person's own command only, as above. Answered with no focus.
+    /// Ends the focus. `hearth anvil focus off` only, as above. Answered with no focus.
     EndFocus,
     /// The focus that is on, if any.
     Focus,

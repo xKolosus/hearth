@@ -1,4 +1,4 @@
-# A made-up working day for Anvil's replay (focus_replay.rs): 150 jobs, 4 projects, 6 agents. Not measured on a PC.
+# A made-up working day for Anvil's replay (focus_replay.rs): 153 jobs, 4 projects, 6 agents. Not measured on a PC.
 # asked (s after 08:00),project,agent,kind,cores,ram_mb,disk,runs (s),usual length known to Anvil (s),cap (min)
 350,hyperpane,p1,test,2,2048,heavy,129,147,8
 450,lore,l2,test,2,2048,heavy,309,400,8
@@ -17,6 +17,7 @@
 6291,lore,l2,test,4,4096,heavy,740,597,30
 6417,hearth,h2,scan,1,512,heavy,48,55,
 7136,hyperpane,p1,test,4,4096,heavy,614,620,
+7200,lore,l1,build,4,6144,heavy,4080,,70
 7467,lore,l2,test,2,4096,heavy,201,,10
 7826,lore,l2,test,2,3584,heavy,104,99,5
 7907,lore,l2,other,1,1024,light,140,133,15
@@ -66,6 +67,7 @@
 17349,hearth,h1,test,2,3072,heavy,190,,8
 17473,hyperpane,p1,other,1,1024,light,71,88,
 17503,gatafy,g1,build,2,4096,heavy,426,474,12
+18600,hyperpane,p1,test,4,4096,heavy,3780,4020,70
 18741,hyperpane,p1,test,2,3072,heavy,228,236,10
 19440,hyperpane,p1,test,2,3072,heavy,149,191,5
 19888,lore,l2,test,2,2048,heavy,252,245,8
@@ -121,6 +123,7 @@
 31067,hearth,h1,test,2,4096,heavy,120,,10
 31108,gatafy,g1,other,1,1024,light,200,223,
 31130,hearth,h2,build,2,4608,heavy,362,467,15
+31500,lore,l2,test,4,4096,heavy,3960,,75
 31788,lore,l1,test,4,4096,heavy,766,618,
 31898,gatafy,g1,other,1,1024,light,47,59,10
 32280,lore,l2,test,2,2560,heavy,180,181,8

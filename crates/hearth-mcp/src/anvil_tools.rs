@@ -218,8 +218,8 @@ fn request_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
     }
 }
 
-/// The main folder of the repository the job runs in: from the folder the agent named, else from this server's own, which
-/// is where its agent works.
+/// The main folder of the repository the job runs in: from the folder the agent named, else from this server's own,
+/// which is where its agent works.
 fn job_folder(named: Option<&str>) -> Option<String> {
     let dir = named.map(std::path::PathBuf::from).or_else(|| std::env::current_dir().ok())?;
     hearth_core::repo::main_folder(&dir).map(|d| d.to_string_lossy().to_string())

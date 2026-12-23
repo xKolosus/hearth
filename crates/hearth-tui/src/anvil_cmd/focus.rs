@@ -1,5 +1,6 @@
-//! `hearth anvil focus`: the person puts one project first until a time, or ends that. The one place a focus is set from:
-//! agents see it (`hearth anvil`, hearth_anvil) and have no tool for it, and a command an agent runs is refused here.
+//! `hearth anvil focus`: the person puts one project first until a time, or ends that. The one place a focus is set
+//! from: agents see it (`hearth anvil`, hearth_anvil) and have no tool for it. An agent with a shell can still run the
+//! command, so a focus set from inside an agent's session says so to everyone.
 
 use super::format::{focus_line, local_clock};
 use super::{call, Serve};
@@ -19,9 +20,11 @@ pub enum AnvilCmd {
     /// ends it. Nothing that runs is stopped, and it ends by itself.
     ///
     /// Other jobs still use the room that is left when they are sure to be done before a waiting job of the project
-    /// could start: a --max-minutes within the short limit (short_job_minutes, default 10). A job that needs the whole
-    /// PC waits for the end. Inside the project, short checks go before long jobs; a long one is passed at most twice.
-    /// Afterwards the jobs that waited longest go first, and a focus set again lets one of them through before it.
+    /// could start: a --max-minutes within the short limit (short_job_minutes, default 10). While none of the project's
+    /// waits, a longer one starts only if the others together leave half the cores and half the memory free, and it
+    /// does not lean on the disk. A job that needs the whole PC waits for the end. Inside the project, short checks go
+    /// before long jobs; a long one is passed at most twice. Afterwards the jobs that waited longest go first, and a
+    /// focus set again lets one of them through before it.
     Focus {
         /// The project's name or folder (every worktree of its repository counts), or `off`.
         project: String,
@@ -47,8 +50,6 @@ pub(super) fn current(paths: &HearthPaths) -> Option<Focus> {
 
 pub fn cmd_anvil_action(paths: &HearthPaths, action: AnvilCmd, out: &mut impl Write) -> Result<(), String> {
     let AnvilCmd::Focus { project, until, only, why } = action;
-    let agent = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
-    may_set(agent)?;
     let mut serve = super::Loopback(paths);
     if project.trim().eq_ignore_ascii_case("off") {
         // Nothing to start serve for: with none running, none is on.
@@ -59,6 +60,7 @@ pub fn cmd_anvil_action(paths: &HearthPaths, action: AnvilCmd, out: &mut impl Wr
     }
     let until = until.ok_or("say when it ends: --until 21:45")?;
     let until = next_clock(&until, Local::now())?;
+    let in_claude = std::env::var_os("CLAUDECODE").is_some_and(|v| !v.is_empty());
     let (project, folder) = find_project(&project, &known_projects(paths))?;
     let focus = Focus {
         project,
@@ -66,17 +68,18 @@ pub fn cmd_anvil_action(paths: &HearthPaths, action: AnvilCmd, out: &mut impl Wr
         until,
         only,
         why,
-        set_by: Some(shell_sender()),
+        set_by: Some(setter(&shell_sender(), std::env::var("CLAUDE_CODE_SESSION_ID").ok(), in_claude)),
     };
     set(&mut serve, focus.checked(Utc::now())?, out)
 }
 
-/// Only the person sets or ends a focus.
-pub(super) fn may_set(from_an_agent: bool) -> Result<(), String> {
-    if from_an_agent {
-        return Err("only the person sets or ends a focus: run this in a terminal of your own, not through an agent".into());
+/// Who set the focus, as everyone sees it: the account's name, and the agent's session when it came from inside one.
+pub(super) fn setter(person: &str, session: Option<String>, in_claude: bool) -> String {
+    match session.map(|s| s.trim().chars().take(8).collect::<String>()).filter(|s| !s.is_empty()) {
+        Some(id) => format!("{person}, through Claude session {id}"),
+        None if in_claude => format!("{person}, through a Claude session"),
+        None => person.to_string(),
     }
-    Ok(())
 }
 
 pub(super) fn set(serve: &mut impl Serve, focus: Focus, out: &mut impl Write) -> Result<(), String> {
@@ -104,14 +107,16 @@ fn answer(reply: Response) -> Result<Option<Focus>, String> {
     match reply {
         Response::Focus { focus } => Ok(focus),
         Response::Error { message } if message.starts_with("bad request") => {
-            Err("the running hearth serve is from before this command: stop it with `hearth serve --stop` and try again".into())
+            Err("the running hearth serve is from before this command: stop it with `hearth serve --stop`, then try again"
+                .into())
         }
         Response::Error { message } => Err(message),
         other => Err(format!("unexpected reply: {other:?}")),
     }
 }
 
-/// The projects on this machine: the listed ones by the name they were given, then the repositories in the code folders.
+/// The projects on this machine: the listed ones by the name they were given, then the repositories in the code
+/// folders.
 fn known_projects(paths: &HearthPaths) -> Vec<(String, PathBuf)> {
     let listed = HearthConfig::load(paths).machine.projects;
     listed

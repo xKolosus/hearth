@@ -80,7 +80,7 @@ fn the_projects_jobs_start_before_the_others_and_nothing_that_runs_is_stopped() 
     let mut s = sched();
     let running = job(&mut s, "lore", 4, None, min(0));
     assert_eq!(tick(&mut s, 0), [running]);
-    let lore = job(&mut s, "lore", 4, None, min(1));
+    let lore = job(&mut s, "lore", 4, Some(5), min(1));
     let hearth = job(&mut s, "Hearth", 4, None, min(2));
     focus_on(&mut s, "hearth", 120, false, 3);
     assert_eq!(tick(&mut s, 3), NONE);
@@ -145,10 +145,10 @@ fn only_keeps_the_others_waiting_on_an_idle_pc_until_it_ends_by_itself() {
 #[test]
 fn the_project_passes_a_build_lock_job_and_lighter_jobs_of_no_focus_do_not() {
     let mut s = sched();
-    let running = job(&mut s, "hearth", 2, Some(60), min(0));
+    let running = job(&mut s, "hearth", 3, Some(60), min(0));
     tick(&mut s, 0);
     focus_on(&mut s, "hearth", 240, false, 0);
-    let locked = job(&mut s, "lore", 3, Some(30), min(1));
+    let locked = job(&mut s, "lore", 2, Some(30), min(1));
     strict(&mut s, locked);
     let light = job(&mut s, "gatafy", 1, Some(5), min(2));
     assert_eq!(tick(&mut s, 2), NONE, "the lock job keeps its promise against gatafy's");
@@ -390,7 +390,7 @@ fn with_backfill_on_a_long_job_is_still_passed_at_most_twice() {
 #[test]
 fn each_job_a_focus_holds_says_so_and_the_first_in_line_says_what_it_needs() {
     let mut s = sched();
-    let running = job(&mut s, "lore", 4, None, min(0));
+    let running = job(&mut s, "hearth", 4, None, min(0));
     tick(&mut s, 0);
     let lore: Vec<SlotId> = (1..3).map(|m| job(&mut s, "lore", 1, None, min(m))).collect();
     focus_on(&mut s, "hearth", 60, false, 3);
@@ -403,4 +403,74 @@ fn each_job_a_focus_holds_says_so_and_the_first_in_line_says_what_it_needs() {
     assert_eq!(s.waits_for(hearth, min(4)).as_deref(), Some("waits for cores: needs 2, 0 free"));
     assert_eq!(s.waits_for(running, min(4)), None);
     assert_eq!(s.waits_for(lore[1], min(60)), None, "its time has come");
+}
+
+// While none of the project's jobs waits, another project's may not shut it out for long.
+
+#[test]
+fn a_long_job_that_takes_the_whole_pc_waits_though_none_of_the_projects_does() {
+    let mut s = sched();
+    focus_on(&mut s, "hearth", 60, false, 0);
+    let long = job(&mut s, "lore", 4, Some(70), min(1));
+    assert_eq!(tick(&mut s, 1), NONE, "it would keep the project out for 70 minutes");
+    assert_eq!(s.waits_for(long, min(1)).as_deref(), Some("waits: Hearth goes first until 15:00"));
+    // It holds no place, also with the build lock: a job that may share the PC starts, and the project's still can.
+    strict(&mut s, long);
+    let light = job(&mut s, "gatafy", 1, None, min(2));
+    assert_eq!(tick(&mut s, 2), [light]);
+    let hearth = job(&mut s, "hearth", 3, None, min(3));
+    assert_eq!(tick(&mut s, 3), [hearth]);
+    end(&mut s, light, 40);
+    end(&mut s, hearth, 40);
+    assert_eq!(tick(&mut s, 59), NONE);
+    assert_eq!(tick(&mut s, 60), [long]);
+}
+
+#[test]
+fn a_short_job_starts_though_it_takes_the_whole_pc() {
+    let mut s = sched();
+    focus_on(&mut s, "hearth", 60, false, 0);
+    let short = weighing(&mut s, "lore", Weight::new(4, 8 * 1024, DiskLoad::Heavy), Some(10), min(1));
+    assert_eq!(tick(&mut s, 1), [short]);
+}
+
+#[test]
+fn the_others_together_leave_the_project_half_the_cores_and_half_the_memory() {
+    let mut s = sched();
+    focus_on(&mut s, "hearth", 120, false, 0);
+    let two: Vec<SlotId> = (0..2).map(|_| job(&mut s, "lore", 2, None, min(1))).collect();
+    assert_eq!(tick(&mut s, 1), [two[0]], "in one tick");
+    assert_eq!(tick(&mut s, 2), NONE, "nor in the next");
+    assert_eq!(s.waits_for(two[1], min(2)).as_deref(), Some("waits: Hearth goes first until 16:00"));
+    end(&mut s, two[0], 3);
+    assert_eq!(tick(&mut s, 3), [two[1]]);
+    end(&mut s, two[1], 4);
+    let weights = [(1, 7, DiskLoad::Light), (1, 1, DiskLoad::Heavy), (3, 1, DiskLoad::Light), (1, 6, DiskLoad::Light)];
+    let ids: Vec<SlotId> = weights
+        .into_iter()
+        .map(|(cores, gb, disk)| weighing(&mut s, "lore", Weight::new(cores, gb * 1024, disk), None, min(5)))
+        .collect();
+    assert_eq!(tick(&mut s, 5), [ids[3]], "over half the memory, on the disk, over half the cores, and one that may");
+}
+
+#[test]
+fn what_the_project_runs_itself_is_not_counted_against_the_others() {
+    let mut s = sched();
+    focus_on(&mut s, "hearth", 120, false, 0);
+    let hearth = job(&mut s, "hearth", 2, None, min(0));
+    let lore = job(&mut s, "lore", 2, None, min(0));
+    assert_eq!(tick(&mut s, 0), [hearth, lore]);
+}
+
+#[test]
+fn the_job_let_through_first_may_be_long_and_take_the_whole_pc() {
+    let mut s = sched();
+    let running = job(&mut s, "hearth", 1, None, min(0));
+    tick(&mut s, 0);
+    focus_on(&mut s, "hearth", 60, false, 0);
+    let long = weighing(&mut s, "lore", Weight::new(4, 8 * 1024, DiskLoad::Heavy), Some(70), min(1));
+    assert_eq!(tick(&mut s, 60), NONE);
+    focus_on(&mut s, "hearth", 120, false, 61);
+    end(&mut s, running, 62);
+    assert_eq!(tick(&mut s, 62), [long]);
 }

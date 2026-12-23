@@ -42,8 +42,8 @@ fn verb(jobs: &[&Slot], one: &'static str, many: &'static str) -> &'static str {
     if jobs.len() == 1 { one } else { many }
 }
 
-/// The messages for `moment`, in the order the sessions joined the queue. A job whose session is not known has nobody to
-/// tell. On `Set` the scheduler already has the focus; on `Ended` it no longer has.
+/// The messages for `moment`, in the order the sessions joined the queue. A job whose session is not known has nobody
+/// to tell. On `Set` the scheduler already has the focus; on `Ended` it no longer has.
 pub(super) fn notes(moment: Moment, focus: &Focus, ends_at: &str, sched: &Scheduler) -> Vec<NewMessage> {
     let mut sessions: Vec<(&str, Vec<&Slot>)> = Vec::new();
     for slot in sched.queued() {
@@ -91,8 +91,8 @@ fn set_body(focus: &Focus, ends_at: &str, jobs: &[&Slot], sched: &Scheduler) -> 
 
 fn ended_body(focus: &Focus, jobs: &[&Slot]) -> String {
     format!(
-        "In the build queue, {} no longer goes first: the jobs that waited longest start next.\nYours in line: {}. There is \
-         nothing to do.",
+        "In the build queue, {} no longer goes first: the jobs that waited longest start next.\nYours in line: {}. \
+         There is nothing to do.",
         focus.title(),
         named(jobs)
     )

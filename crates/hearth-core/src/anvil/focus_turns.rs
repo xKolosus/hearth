@@ -1,9 +1,12 @@
 //! How a focus orders the queue. Its project's jobs come first; inside the project, short checks go before long jobs.
-//! The others use the room that is left when they are sure to be done before a waiting job of the project could start.
-//! Nothing that runs is stopped, and ids never change: when the focus ends, the old order is back by itself.
+//! The others use the room that is left when they are sure to be done before a waiting job of the project could start;
+//! while none of the project's waits, they start only if they are short or leave half the PC to it, since its next job
+//! may come any moment. Nothing that runs is stopped, and ids never change: when the focus ends, the old order is back
+//! by itself.
 
 use super::focus::{Focus, FocusBook, SlotProject, MAX_FOCUS_HOURS};
 use super::scheduler::{Event, Room, Scheduler};
+use super::budget::Load;
 use super::slot::{Slot, SlotId, SlotState};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{HashMap, HashSet};
@@ -98,8 +101,32 @@ impl Scheduler {
         first.into_iter().chain(self.turns(&ours)).chain(others).collect()
     }
 
-    /// "waits: Hearth goes first until 21:45", for a job the focus holds back. A job that only waits for room while
-    /// none of the project's does is not held by it.
+    /// Whether slot `id`, of another project, may not start now even with room for it and none of the project's jobs
+    /// waiting: with "only", always; otherwise when it could shut the project out for long. It needs the whole PC, or
+    /// it is not short and either leans on the disk or would leave the project less than half the cores or half the
+    /// memory, counting everything that runs for others. The job let through first is not bound by this.
+    pub(super) fn shuts_out(&self, id: SlotId) -> bool {
+        let (Some(focus), Some(slot)) = (self.focus(), self.get(id)) else { return false };
+        if self.in_focus(id) || self.let_through == Some(id) {
+            return false;
+        }
+        if focus.only || slot.weight.exclusive {
+            return true;
+        }
+        #[cfg(test)]
+        if self.any_size {
+            return false;
+        }
+        if self.is_check(slot) {
+            return false;
+        }
+        let mut others = Load::of(self.running().filter(|s| !self.in_focus(s.id)).map(|s| &s.weight));
+        others.add(&slot.weight);
+        slot.weight.is_disk_heavy() || others.cores * 2 > self.budget.cores || others.ram_mb * 2 > self.budget.ram_mb
+    }
+
+    /// "waits: Hearth goes first until 21:45", for a job the focus holds back: one of the project's waits, or this one
+    /// could shut it out for long. A job that only waits for room is not held by it.
     pub(super) fn held_by_focus(&self, id: SlotId, now: DateTime<Utc>) -> Option<String> {
         let focus = self.focus().filter(|f| now < f.until)?;
         let slot = self.get(id).filter(|s| s.state == SlotState::Queued)?;
@@ -107,8 +134,7 @@ impl Scheduler {
         if self.in_focus(id) || self.let_through == Some(id) || self.deferred_now(slot, night_open) {
             return None;
         }
-        let held = focus.only
-            || slot.weight.exclusive
+        let held = self.shuts_out(id)
             || self.queued().any(|s| self.in_focus(s.id) && !self.deferred_now(s, night_open));
         held.then(|| format!("waits: {}", focus.line(&self.night.local_time(focus.until).format("%H:%M").to_string())))
     }
@@ -209,19 +235,16 @@ impl Scheduler {
             }
         }
         if let (true, Some(head)) = (self.backfill.enabled, head) {
-            let behind: Vec<SlotId> = self.turns(&self.still_queued(&ours)).into_iter().filter(|id| *id != head).collect();
+            let behind = self.turns(&self.still_queued(&ours));
+            let behind: Vec<SlotId> = behind.into_iter().filter(|id| *id != head).collect();
             self.fill_behind(head, &behind, &ours, now, room, &mut events);
         }
 
         if only {
             return events;
         }
-        // A job of another project that needs the whole PC waits for the end; it holds no place meanwhile.
-        let others: Vec<SlotId> = self
-            .still_queued(&others)
-            .into_iter()
-            .filter(|id| self.get(*id).is_some_and(|s| !s.weight.exclusive))
-            .collect();
+        // One that could shut the project out waits for the end, or for less to run; it holds no place meanwhile.
+        let others: Vec<SlotId> = self.still_queued(&others).into_iter().filter(|id| !self.shuts_out(*id)).collect();
         let ours_left = self.turns(&self.still_queued(&ours));
         let Some(&first) = ours_left.first() else {
             events.extend(self.grant_line(&others, now, room));

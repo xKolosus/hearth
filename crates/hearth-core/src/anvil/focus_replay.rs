@@ -6,7 +6,7 @@ use super::*;
 use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
 use std::collections::HashMap;
 
-/// 150 jobs of 4 projects and 6 agents, between 08:00 and 21:00.
+/// 153 jobs of 4 projects and 6 agents, between 08:00 and 21:00; three of other projects take all cores for an hour.
 const DAY: &str = include_str!("testdata/made_up_day.csv");
 const PC: Budget = Budget { cores: 4, ram_mb: 13 * 1024 };
 const PROJECT: &str = "hearth";
@@ -85,11 +85,21 @@ struct Figures {
     unused: f64,
 }
 
-/// Runs the day; `only` is `None` without a focus.
-fn replay(jobs: &[Job], backfill: bool, only: Option<bool>) -> Figures {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    NoFocus,
+    First,
+    /// First, with any job of another project started while none of the project's waits.
+    FirstAnySize,
+    Only,
+}
+
+fn replay(jobs: &[Job], backfill: bool, way: Way) -> Figures {
     let night = NightRule::default().at_offset(FixedOffset::east_opt(0).unwrap());
     let mut s = Scheduler::new(PC, Policy::default()).with_night(night).with_backfill(BackfillRule::new(backfill, 10));
-    if let Some(only) = only {
+    s.any_size = way == Way::FirstAnySize;
+    if way != Way::NoFocus {
+        let only = way == Way::Only;
         let focus =
             Focus { project: PROJECT.into(), folder: None, until: at(FOCUS_ENDS), only, why: None, set_by: None };
         s.set_focus(focus.checked(at(0)).unwrap(), at(0));
@@ -99,8 +109,8 @@ fn replay(jobs: &[Job], backfill: bool, only: Option<bool>) -> Figures {
     let (mut next, mut now, mut last_end, mut core_secs) = (0, 0, 0, 0);
     while waited.len() < jobs.len() || s.running().next().is_some() {
         assert!(now < 48 * 3600, "every job starts");
-        let over: Vec<SlotId> =
-            s.running().filter(|r| now - (r.started_at.unwrap() - at(0)).num_seconds() >= jobs[asked[&r.id]].runs).map(|r| r.id).collect();
+        let ran = |r: &Slot| now - (r.started_at.unwrap() - at(0)).num_seconds();
+        let over: Vec<SlotId> = s.running().filter(|r| ran(r) >= jobs[asked[&r.id]].runs).map(|r| r.id).collect();
         for id in over {
             s.release(id, at(now)).unwrap();
             last_end = now;
@@ -150,7 +160,8 @@ fn replay(jobs: &[Job], backfill: bool, only: Option<bool>) -> Figures {
 fn print(name: &str, f: &Figures) {
     let m = |secs: i64| secs as f64 / 60.0;
     println!(
-        "{name:<26} project {:>5.1} / {:>5.1} / {:>6.1} | others {:>5.1} / {:>5.1} / {:>6.1} | all done {:>6.1} | unused {:>4.1} %",
+        "{name:<30} project {:>5.1} / {:>5.1} / {:>6.1} | others {:>5.1} / {:>5.1} / {:>6.1} | all done {:>6.1} | \
+         unused {:>4.1} %",
         m(f.project.middle), m(f.project.mean), m(f.project.worst),
         m(f.others.middle), m(f.others.mean), m(f.others.worst),
         m(f.all_done), f.unused * 100.0,
@@ -160,15 +171,16 @@ fn print(name: &str, f: &Figures) {
 #[test]
 fn a_focus_at_least_halves_the_projects_waits_and_the_day_is_hardly_longer() {
     let jobs = day();
-    assert_eq!(jobs.len(), 150);
+    assert_eq!(jobs.len(), 153);
     println!("minutes waited: middle / mean / worst; minutes from the first job asked for until all were done");
     for backfill in [false, true] {
         let fill = if backfill { "backfill" } else { "no backfill" };
-        let without = replay(&jobs, backfill, None);
-        let first = replay(&jobs, backfill, Some(false));
-        let only = replay(&jobs, backfill, Some(true));
+        let without = replay(&jobs, backfill, Way::NoFocus);
+        let first = replay(&jobs, backfill, Way::First);
+        let only = replay(&jobs, backfill, Way::Only);
         print(&format!("{fill}, no focus"), &without);
         print(&format!("{fill}, first"), &first);
+        print(&format!("{fill}, first, any size"), &replay(&jobs, backfill, Way::FirstAnySize));
         print(&format!("{fill}, only"), &only);
         assert!(first.project.middle * 2 <= without.project.middle, "{fill}: the middle wait");
         assert!(first.project.mean * 2 <= without.project.mean, "{fill}: the mean wait");

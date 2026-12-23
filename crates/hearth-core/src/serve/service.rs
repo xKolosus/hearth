@@ -10,8 +10,8 @@ use super::mail_desk;
 use super::protocol::{HoldAge, Request, Response, SlotAsk, SlotView, StatusView};
 use super::tree_ender::{EndOn, TreeEnder};
 use crate::anvil::{
-    check_release, cmd_key, expected_run_secs, resolve_weight, Event, Focus, FocusBook, LearnedWeight, ProcessProbe, ReleaseCheck,
-    SchedError, Scheduler, SlotId, SlotRequest, SlotState, Usage,
+    check_release, cmd_key, expected_run_secs, resolve_weight, Event, Focus, FocusBook, LearnedWeight, ProcessProbe,
+    ReleaseCheck, SchedError, Scheduler, SlotId, SlotRequest, SlotState, Usage,
 };
 use crate::db::HearthDb;
 use crate::mailbox::{SenderCheck, SenderRegistry};
@@ -605,8 +605,8 @@ impl Service {
         }
     }
 
-    /// Another number whenever a job joined, started, moved in line or ended, a focus was set or ended, or mail was sent
-    /// or read.
+    /// Another number whenever a job joined, started, moved in line or ended, a focus was set or ended, or mail was
+    /// sent or read.
     pub fn queue_stamp(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.mail_moves.hash(&mut h);

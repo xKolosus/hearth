@@ -98,6 +98,9 @@ pub struct Scheduler {
     pub(super) projects: HashMap<SlotId, SlotProject>,
     /// During a focus: the other project's job that goes before it, when one is owed (found again on each tick).
     pub(super) let_through: Option<SlotId>,
+    /// The replay's comparison: a focus as it would be without [`Scheduler::shuts_out`]'s limit on size.
+    #[cfg(test)]
+    pub(super) any_size: bool,
 }
 
 /// What is left of the machine while jobs are started in one tick.
@@ -143,6 +146,8 @@ impl Scheduler {
             focus: FocusBook::default(),
             projects: HashMap::new(),
             let_through: None,
+            #[cfg(test)]
+            any_size: false,
         }
     }
 
@@ -429,6 +434,10 @@ impl Scheduler {
         }
         if head.is_none() {
             for &id in line {
+                if self.shuts_out(id) {
+                    // Held by the focus once what just started is counted: it holds no place.
+                    continue;
+                }
                 if self.fits(id, room) {
                     events.push(self.start(id, now, room));
                 } else if self.holds_line(id, now) {

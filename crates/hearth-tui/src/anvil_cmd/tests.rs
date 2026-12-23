@@ -567,9 +567,11 @@ fn an_older_serve_is_named_as_the_reason_a_focus_cannot_be_set() {
 }
 
 #[test]
-fn a_command_an_agent_runs_sets_no_focus() {
-    assert!(super::focus::may_set(false).is_ok());
-    assert!(super::focus::may_set(true).unwrap_err().contains("only the person"));
+fn a_focus_set_from_inside_an_agents_session_says_so() {
+    let set_by = super::focus::setter;
+    assert_eq!(set_by("ana", None, false), "ana");
+    assert_eq!(set_by("ana", Some("1a2b3c4d-5e6f".into()), true), "ana, through Claude session 1a2b3c4d");
+    assert_eq!(set_by("ana", Some(" ".into()), true), "ana, through a Claude session");
 }
 
 #[test]
