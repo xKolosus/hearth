@@ -2,7 +2,8 @@
 //! `gateway.enabled`; a listener separate from serve's loopback control protocol, which it never widens.
 //!
 //! - `http`: the wire. `limits`: how much of it one caller may take. `wrong_codes`: tries at pairing that fail.
-//! - `answers`: what is asked and answered. `live`: where the answers come from.
+//! - `answers`: what is asked and answered. `live`: where the answers come from. `job_projects`: which
+//!   project a job of Anvil's belongs to.
 //! - `conversation`, `changes`, `usage`: one session's text, what changed since, what each plan has left.
 //! - `transcript`: reads a bounded part of a conversation's file.
 //! - `secrets`: hides keys in every text before it leaves.
@@ -12,6 +13,7 @@ mod answers;
 mod changes;
 mod conversation;
 mod http;
+mod job_projects;
 mod limits;
 mod live;
 mod log;
@@ -35,7 +37,7 @@ pub use answers::{Gateway, GatewaySource, MAX_PAIR_FAILURES};
 pub use changes::{Stamps, Thing};
 pub use http::{start, MAX_REQUEST};
 pub use log::{LogRec, MAX_LOG};
-pub use live::{anvil_view, gateway_env, session_page, session_rows, LiveSource};
+pub use live::{gateway_env, session_page, session_rows, LiveSource};
 pub use machines::{add_machine, list_machines, probe, remove_machine, MachineEntry};
 pub use sha256::{sha256, sha256_hex};
 pub(crate) use store::{migrate_v11, migrate_v6};

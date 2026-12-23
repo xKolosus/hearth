@@ -1,7 +1,10 @@
+use super::job_projects::JobProjects;
 use super::*;
+use crate::anvil::{BudgetSummary, JobKind, Slot, SlotState, Weight};
 use crate::machine::{MachineProject, SpawnMode};
 use crate::model::{Provider, SessionRecord, SessionStatus, TokenUsage};
 use crate::paths::HearthPaths;
+use crate::serve::{SlotView, StatusView};
 use crate::HearthEngine;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -575,13 +578,11 @@ fn measured_pairing_and_latency() {
     );
 }
 
-#[test]
-fn the_queue_names_jobs_but_never_their_commands_or_folders() {
-    use crate::anvil::{BudgetSummary, JobKind, Slot, SlotState, Weight};
-    use crate::serve::{SlotView, StatusView};
+/// A job of `shop` that waits since 30 minutes, runs since 10, or ended 4 minutes ago.
+pub(super) fn job(id: u64, state: SlotState, position: Option<usize>) -> SlotView {
     let now = chrono::Utc::now();
     let ago = |m: i64| now - chrono::Duration::minutes(m);
-    let slot = |id: u64, state: SlotState, position: Option<usize>| SlotView {
+    SlotView {
         slot: Slot {
             id,
             holder: format!("lead-{id}"),
@@ -604,15 +605,25 @@ fn the_queue_names_jobs_but_never_their_commands_or_folders() {
             name: None,
         },
         position,
-        deferred: None, waits_for: None,
-    };
+        deferred: None,
+        waits_for: None,
+    }
+}
+
+#[test]
+fn the_queue_names_jobs_but_never_their_commands_or_folders() {
+    let slot = job;
     let mut slots = vec![slot(1, SlotState::Queued, Some(2)), slot(2, SlotState::Queued, Some(1)), slot(3, SlotState::Running, None)];
     slots.extend((10..70).map(|i| slot(i, SlotState::Queued, Some(i as usize))));
     slots.extend((80..99).map(|i| slot(i, SlotState::Done, None)));
     let sched = crate::anvil::Scheduler::new(crate::anvil::Budget::for_machine(4, 8000), crate::anvil::Policy::default());
     let summary: BudgetSummary = sched.summary();
     let view = StatusView { summary, slots, unread: vec![], holds: vec![] };
-    let v = anvil_view(&view, &[project(r"D:\code\SECRETDIR", "shops")], now);
+    let now = chrono::Utc::now();
+    let anvil_view = |view: &StatusView, projects: &[MachineProject]| {
+        super::live::anvil_view(view, &JobProjects::new(projects, HashMap::new()), now)
+    };
+    let v = anvil_view(&view, &[project(r"D:\code\SECRETDIR", "shops")]);
     let jobs = v["jobs"].as_array().unwrap();
     let ids: Vec<u64> = jobs.iter().map(|j| j["id"].as_u64().unwrap()).collect();
     assert_eq!(ids[..3], [3, 2, 1], "running first, then in the queue's order");
@@ -625,20 +636,21 @@ fn the_queue_names_jobs_but_never_their_commands_or_folders() {
     // The same jobs of a private project, of no known one, and by a bare name.
     let mut private = project(r"D:\code\SECRETDIR\shop", "shop");
     private.private = true;
-    let hidden = anvil_view(&view, &[project(r"D:\code", "code"), private.clone()], now);
-    assert_eq!(hidden, anvil_view(&view, &[], now), "private and unknown look the same");
+    let hidden = anvil_view(&view, &[project(r"D:\code", "code"), private.clone()]);
+    assert_eq!(hidden, anvil_view(&view, &[]), "private and unknown look the same");
     assert_eq!(hidden["jobs"].as_array().unwrap().len(), 46, "the jobs still count");
     assert!(hidden["jobs"].as_array().unwrap().iter().all(|j| j["who"] == "" && j["project"] == "" && j["private"] == true));
     let mut bare = view.clone();
     bare.slots.iter_mut().for_each(|s| s.slot.repo = "Shop".into());
-    let first = |projects: &[MachineProject]| anvil_view(&bare, projects, now)["jobs"][0]["project"].clone();
+    let first = |projects: &[MachineProject]| anvil_view(&bare, projects)["jobs"][0]["project"].clone();
     let open = project(r"D:\elsewhere\shop", "shop");
     assert_eq!(first(std::slice::from_ref(&open)), "shop");
     assert_eq!(first(&[open.clone(), private.clone()]), "", "a name that a private project also has is not shown");
 
     // The change stamp: a private job that ends, or starts, changes nothing.
     let stamp = |slots: &[SlotView], projects: &[MachineProject]| {
-        super::live::queue_stamp(slots.iter().filter(|v| v.slot.state.is_live()).map(|v| (&v.slot, v.position)), projects)
+        let jobs: Vec<_> = slots.iter().map(|v| (v.slot.clone(), v.position)).collect();
+        super::live::queue_stamp(&jobs, &JobProjects::new(projects, HashMap::new()))
     };
     let hush = |mut v: SlotView| {
         v.slot.repo = r"D:\elsewhere\vault".into();

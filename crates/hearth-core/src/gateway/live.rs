@@ -4,9 +4,10 @@
 use super::changes::{Stamps, Thing};
 use super::conversation::{self, shown};
 use super::answers::GatewaySource;
+use super::job_projects::JobProjects;
 use super::secrets::hide;
 use super::usage;
-use crate::anvil::{Slot, SlotState};
+use crate::anvil::{Slot, SlotId, SlotState};
 use crate::config::HearthConfig;
 use crate::db::HearthDb;
 use crate::engine::Snapshot;
@@ -18,6 +19,7 @@ use crate::HearthEngine;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -180,34 +182,24 @@ fn session_stamps(sessions: &[SessionRecord], projects: &[MachineProject]) -> St
 const MAX_LIVE_JOBS: usize = 40;
 const MAX_ENDED_JOBS: usize = 6;
 
-/// The project of a job, unless that is private or unknown. The one place where this is decided, for the queue the phone
-/// sees and for its change stamp. A job gives a folder or a bare name.
-fn project_of_job<'a>(job: &Slot, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
-    if job.repo.contains(['/', '\\']) {
-        allowed_by_folder(Path::new(job.repo.trim()), projects)
-    } else {
-        allowed_by_name(&job.repo, projects)
-    }
-}
-
 /// Another number whenever a job of an allowed project joined, started, moved in line or ended. A private job's own moves
 /// and the agents' mail change nothing here: a phone must not learn from it when they happen.
-pub(super) fn queue_stamp<'a>(jobs: impl Iterator<Item = (&'a Slot, Option<usize>)>, projects: &[MachineProject]) -> u64 {
-    let named = jobs.filter(|(job, _)| project_of_job(job, projects).is_some());
+pub(super) fn queue_stamp(jobs: &[(Slot, Option<usize>)], projects: &JobProjects) -> u64 {
+    let named = jobs.iter().filter(|(job, _)| projects.of(job).is_some());
     stamp_of(named.map(|(job, position)| (job.id, job.state, position)).collect::<Vec<_>>())
 }
 
-/// Anvil's queue for the phone: who, which project (by its name in the settings), what kind and how long. Never the command, a path
-/// or a process id. A job that may not be named keeps its place in the queue. It says `private` whether its project is a
-/// private one or an unknown one: the difference would tell that a private project exists.
-pub fn anvil_view(s: &StatusView, projects: &[MachineProject], now: DateTime<Utc>) -> Value {
+/// Anvil's queue for the phone: who, which project (by its name in the settings), what kind and how long. Never the
+/// command, a path or a process id. A job that may not be named keeps its place in the queue. It says `private` whether
+/// its project is a private one or an unknown one: the difference would tell that a private project exists.
+pub(super) fn anvil_view(s: &StatusView, projects: &JobProjects, now: DateTime<Utc>) -> Value {
     let last = |path: &str| -> String {
         let name = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default();
         name.chars().take(60).collect()
     };
     let row = |v: &crate::serve::SlotView| {
         let s = &v.slot;
-        let project = project_of_job(s, projects);
+        let project = projects.of(s);
         json!({
             "id": s.id,
             "state": s.state.as_str(),
@@ -319,6 +311,25 @@ impl LiveSource {
         self.service.lock().ok()?.read_status(chrono::Utc::now())
     }
 
+    /// The live jobs with their places in line, and the folders they run in: taken together, so that no job is without
+    /// its folder.
+    fn live_jobs(&self) -> Option<(Vec<(Slot, Option<usize>)>, HashMap<SlotId, String>)> {
+        let service = self.service.lock().ok()?;
+        let jobs = service.live_jobs().map(|(slot, position)| (slot.clone(), position)).collect();
+        Some((jobs, service.job_folders().ok()?))
+    }
+
+    /// The queue, and which of its jobs may be named. `None` when either cannot be read: without the folders a private
+    /// job could be taken for another project's.
+    fn queue(&self) -> Option<Value> {
+        let (status, folders) = {
+            let service = self.service.lock().ok()?;
+            (service.read_status(Utc::now())?, service.job_folders().ok()?)
+        };
+        let projects = HearthConfig::load(&self.paths).machine.projects;
+        Some(anvil_view(&status, &JobProjects::new(&projects, folders), Utc::now()))
+    }
+
     /// What the probes found so far, and whether it is a result at all. A stale or missing result starts one refresh
     /// on a background thread; this call never waits for it and never holds the lock while probing.
     fn probe_result(&self) -> (Vec<ProviderProbe>, bool) {
@@ -419,10 +430,7 @@ impl GatewaySource for LiveSource {
     }
 
     fn anvil(&self) -> Value {
-        self.anvil_cache.get(ANVIL_TTL, || match self.status() {
-            Some(s) => anvil_view(&s, &HearthConfig::load(&self.paths).machine.projects, Utc::now()),
-            None => json!({"error": "anvil status unavailable"}),
-        })
+        self.anvil_cache.get(ANVIL_TTL, || self.queue().unwrap_or_else(|| json!({"error": "anvil status unavailable"})))
     }
 
     fn usage(&self) -> Value {
@@ -436,8 +444,8 @@ impl GatewaySource for LiveSource {
         self.stored.forget();
         self.with_sessions(|sessions, projects| {
             let mut stamps = session_stamps(sessions, projects);
-            let queue = self.service.lock().map(|s| queue_stamp(s.live_jobs(), projects)).unwrap_or_default();
-            stamps.insert(Thing::Anvil, queue);
+            let queue = self.live_jobs().map(|(jobs, folders)| queue_stamp(&jobs, &JobProjects::new(projects, folders)));
+            stamps.insert(Thing::Anvil, queue.unwrap_or_default());
             stamps
         })
     }

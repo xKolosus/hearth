@@ -3,12 +3,14 @@
 use super::http::Request;
 use super::limits::Origin;
 use super::log::LogRec;
-use super::tests::{get, now, pair, paths, post_pair, raw, store, token_in, up, Fake};
+use super::tests::{get, job, now, pair, paths, post_pair, raw, store, token_in, up, Fake};
 use super::wrong_codes::MAX_WRONG_CODES;
 use super::*;
+use crate::anvil::{FocusBook, SlotProject, SlotState};
 use crate::db::HearthDb;
 use crate::paths::HearthPaths;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
@@ -317,12 +319,18 @@ fn the_log_says_who_asked_what_and_never_a_text() {
 }
 
 #[test]
-fn a_database_from_before_keeps_its_phones_and_they_only_watch() {
+fn a_database_from_before_keeps_its_phones_its_focus_and_its_jobs() {
     let tmp = TempDir::new().unwrap();
     let p = paths(&tmp);
     let token = token_in(&store(&p), "phone", now());
+    let slot = job(7, SlotState::Queued, None).slot;
+    let folder = SlotProject { folder: Some("/code/shop".into()), passed: 1 };
+    let book = FocusBook { since: Some(slot.created_at), ..FocusBook::default() };
     {
         let db = HearthDb::open(&p).unwrap();
+        db.save_anvil_slot(&slot).unwrap();
+        db.save_anvil_project(7, &folder).unwrap();
+        db.save_anvil_focus(&book).unwrap();
         db.conn
             .execute_batch(
                 "DROP TABLE gateway_log;
@@ -336,7 +344,11 @@ fn a_database_from_before_keeps_its_phones_and_they_only_watch() {
     let s = store(&p);
     assert_eq!(s.caller(&token, now()).unwrap().map(|c| (c.device, c.level)), Some(("phone".to_string(), Level::Watch)));
     assert!(s.read_log(10).unwrap().is_empty());
-    assert_eq!(HearthDb::open(&p).unwrap().schema_version(), crate::db::SCHEMA_VERSION);
+    let db = HearthDb::open(&p).unwrap();
+    assert_eq!(db.schema_version(), crate::db::SCHEMA_VERSION);
+    assert_eq!(db.load_anvil_focus(), Ok(book));
+    assert_eq!(db.load_live_anvil_projects(), Ok(HashMap::from([(7, folder)])));
+    assert_eq!(db.list_anvil_slots().unwrap(), [slot]);
 }
 
 #[test]

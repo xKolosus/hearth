@@ -2,10 +2,11 @@
 
 use super::tests::{get, no_probes, pair, paths, project, raw, rec, up, up_with};
 use super::*;
+use crate::anvil::{DiskLoad, JobKind, SlotState, Weight};
 use crate::db::HearthDb;
 use crate::model::{QuestionPrompt, SessionRecord, SessionStatus, WorkspaceSnapshot};
 use crate::paths::HearthPaths;
-use crate::serve::{Service, SystemRam};
+use crate::serve::{Request, Response, Service, SlotAsk, SystemRam};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -23,6 +24,7 @@ pub(super) struct Desk {
     pub(super) token: String,
     /// How often the gateway looked at the stored sessions, and the time that took.
     pub(super) looks: Arc<Mutex<Vec<Duration>>>,
+    service: Arc<Mutex<Service>>,
 }
 
 pub(super) const OPEN: &str = "D:\\code\\open";
@@ -71,11 +73,12 @@ impl Desk {
         let sched = crate::anvil::Scheduler::new(crate::anvil::Budget::for_machine(4, 8000), crate::anvil::Policy::default());
         let db = HearthDb::open(&p).unwrap();
         let service = Service::new(sched, db, Box::new(crate::os::SystemProbe), Box::new(SystemRam), None).unwrap();
-        let source = Arc::new(LiveSource::new(p.clone(), Arc::new(Mutex::new(service))));
+        let service = Arc::new(Mutex::new(service));
+        let source = Arc::new(LiveSource::new(p.clone(), Arc::clone(&service)));
         let looks = Arc::default();
         let (addr, p) = up_with(&tmp, Arc::new(Timed(source, Arc::clone(&looks))));
         let token = pair(addr, &p, "phone");
-        Desk { tmp, paths: p, addr, token, looks }
+        Desk { tmp, paths: p, addr, token, looks, service }
     }
 
     pub(super) fn store(&self) -> Store {
@@ -194,6 +197,58 @@ fn the_list_says_what_each_session_does_and_where_a_question_waits() {
     assert_eq!(of("thinking"), (Some("Thinking".into()), false));
     assert_eq!(of("asking"), (Some("Waiting for your answer".into()), true));
     assert_eq!(of("quiet"), (None, false));
+}
+
+#[test]
+fn a_private_job_in_a_worktree_is_nameless_while_it_runs_and_long_after() {
+    let desk = Desk::new();
+    let ask = |repo: &str, folder: &str| SlotAsk {
+        holder: format!("{repo} agent"),
+        provider: None,
+        repo: repo.into(),
+        command: "cargo test".into(),
+        kind: JobKind::Test,
+        weight: Some(Weight::new(1, 100, DiskLoad::Light)),
+        pid: std::process::id(),
+        expected_secs: None,
+        strict: false,
+        priority: 0,
+        after: None,
+        max_minutes: None,
+        now: false,
+        client_token: None,
+        session: None,
+        name: None,
+        folder: Some(folder.into()),
+    };
+    let request = |ask: SlotAsk| match desk.service.lock().unwrap().handle(Request::RequestSlot { ask }, chrono::Utc::now()) {
+        Response::Slot { view, .. } => view.slot,
+        other => panic!("{other:?}"),
+    };
+    // The private one gives the name of an allowed project.
+    let (hush, ours) = (request(ask("open", PRIVATE)), request(ask("agent-a1b2", OPEN)));
+    let names = |desk: &Desk| {
+        let v = desk.ok("/anvil");
+        let of = |id: u64| {
+            let j = v["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).unwrap();
+            (j["project"].as_str().unwrap().to_string(), j["private"].as_bool().unwrap())
+        };
+        [of(hush.id), of(ours.id)]
+    };
+    let expected = [(String::new(), true), ("open".to_string(), false)];
+    assert_eq!(names(&desk), expected);
+    // Ended an hour ago: the scheduler has forgotten both, and the store has been tidied.
+    let db = HearthDb::open(&desk.paths).unwrap();
+    let ended = chrono::Utc::now() - chrono::Duration::hours(1);
+    for mut slot in [hush.clone(), ours.clone()] {
+        (slot.state, slot.ended_at) = (SlotState::Done, Some(ended));
+        db.save_anvil_slot(&slot).unwrap();
+    }
+    db.prune_anvil_projects().unwrap();
+    let sched = crate::anvil::Scheduler::new(crate::anvil::Budget::for_machine(4, 8000), crate::anvil::Policy::default());
+    *desk.service.lock().unwrap() = Service::new(sched, db, Box::new(crate::os::SystemProbe), Box::new(SystemRam), None).unwrap();
+    std::thread::sleep(Duration::from_millis(2_100));
+    assert_eq!(names(&desk), expected);
 }
 
 #[test]
