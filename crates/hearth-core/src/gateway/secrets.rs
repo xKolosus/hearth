@@ -24,6 +24,25 @@ const KEY_STARTS: &[(&str, usize)] = &[
     ("xoxp-", 8),
     ("xoxs-", 8),
     ("xapp-", 8),
+    ("xoxe", 12),
+    ("xoxr-", 8),
+    ("shpat_", 8),
+    ("whsec_", 8),
+    ("dop_v1_", 8),
+    ("lin_api_", 8),
+    ("figd_", 8),
+    ("dckr_pat_", 8),
+    ("AGE-SECRET-KEY-", 8),
+    ("nvapi-", 12),
+    ("tvly-", 12),
+    ("sbp_", 20),
+    ("xai-", 20),
+    ("pplx-", 20),
+    ("r8_", 20),
+    ("ya29.", 20),
+    ("1//0", 20),
+    ("SG.", 20),
+    ("AQ.", 20),
     ("AKIA", 8),
     ("ASIA", 12),
     ("AIza", 20),
@@ -34,8 +53,12 @@ const KEY_STARTS: &[(&str, usize)] = &[
     ("pypi-", 20),
     ("eyJ", 20),
 ];
-/// A key glued to the text before it (`%20sk-…`) must be this long, and hold a digit.
+/// A key glued to the text before it (`idsk-…`) must be this long, and hold a digit.
 const GLUED_MIN: usize = 20;
+/// Starts too short to be believed in the middle of a word (`MSG.`, `FAQ.`).
+const NEVER_GLUED: &[&str] = &["SG.", "AQ.", "r8_", "1//0"];
+/// How far a scan looks before it decides, so that a hostile text costs no more than its length.
+const LOOK: usize = 200;
 const SCHEMES: &[&str] = &["bearer", "basic", "token", "digest", "apikey"];
 
 /// The part of a text to hide: `from..to`. What stands before `from` stays.
@@ -100,6 +123,12 @@ fn run(text: &str, at: usize, f: impl Fn(u8) -> bool) -> usize {
     text.as_bytes()[at..].iter().position(|b| !b.is_ascii() || !f(*b)).map_or(text.len(), |n| at + n)
 }
 
+/// [`run`], but at most [`LOOK`] bytes of it.
+fn first_of(text: &str, at: usize, f: impl Fn(u8) -> bool) -> usize {
+    let near = &text.as_bytes()[at..text.len().min(at + LOOK)];
+    near.iter().position(|b| !b.is_ascii() || !f(*b)).map_or(at + near.len(), |n| at + n)
+}
+
 fn skip_blanks(text: &str, at: usize) -> usize {
     run(text, at, |b| b == b' ' || b == b'\t')
 }
@@ -109,14 +138,13 @@ fn is_cut(text: &str, end: usize) -> bool {
     text[end..].starts_with('…')
 }
 
-/// No letter or digit before `at`. An escaped line break (`\n` as two characters) is not a letter.
+/// No letter or digit before `at`. An escaped line break (`\n` as two characters) and `%20` are no letters.
 fn starts_word(text: &str, at: usize) -> bool {
-    let b = text.as_bytes();
-    match at {
-        0 => true,
-        _ if !b[at - 1].is_ascii_alphanumeric() => true,
-        1 => false,
-        _ => b[at - 2] == b'\\' && b"nrt".contains(&b[at - 1]),
+    match &text.as_bytes()[..at] {
+        [] => true,
+        [.., b'\\', b'n' | b'r' | b't'] => true,
+        [.., b'%', a, b] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit() => true,
+        [.., last] => !last.is_ascii_alphanumeric(),
     }
 }
 
@@ -134,7 +162,8 @@ fn starts_with_ignoring_case(text: &str, at: usize, word: &str) -> bool {
 
 fn private_key(text: &str, at: usize) -> Option<Span> {
     let header = text[at..].strip_prefix("-----BEGIN ")?;
-    let (kind, _) = header.split_once("-----")?;
+    let near = run(header, 0, |b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ');
+    let kind = header.get(..near.min(LOOK)).filter(|_| header[near..].starts_with("-----"))?;
     if !kind.contains("PRIVATE KEY") {
         return None;
     }
@@ -150,16 +179,17 @@ fn private_key(text: &str, at: usize) -> Option<Span> {
 }
 
 fn key_by_start(text: &str, at: usize) -> Option<Span> {
-    let (start, min) = KEY_STARTS.iter().find(|(s, _)| text[at..].starts_with(s))?;
+    let first = text.as_bytes()[at];
+    let (start, min) = KEY_STARTS.iter().find(|(s, _)| s.as_bytes()[0] == first && text[at..].starts_with(s))?;
     let after = at + start.len();
-    let to = run(text, after, is_key_char);
-    let len = to - after;
+    let near = first_of(text, after, is_key_char);
+    let len = near - after;
     let is_key = if starts_word(text, at) {
-        len >= *min || (len > 0 && is_cut(text, to))
+        len >= *min || (len > 0 && is_cut(text, near))
     } else {
-        len >= GLUED_MIN && has_digit(&text[after..to])
+        len >= GLUED_MIN && has_digit(&text[after..near]) && !NEVER_GLUED.contains(start)
     };
-    is_key.then_some(Span { from: at, to })
+    is_key.then(|| Span { from: at, to: run(text, after, is_key_char) })
 }
 
 fn bearer(text: &str, at: usize) -> Option<Span> {
@@ -260,8 +290,12 @@ fn value(text: &str, from: usize, name: Name, link: &Link) -> Option<Span> {
         return Some(Span { from, to });
     }
     if name == Name::Cookie {
+        let pair = first_of(text, from, |b| !b"\n\"'=".contains(&b));
+        if text.as_bytes().get(pair) != Some(&b'=') {
+            return None;
+        }
         let to = text[from..].find(['\n', '"', '\'']).map_or(text.len(), |n| from + n);
-        return text[from..to].contains('=').then_some(Span { from, to });
+        return Some(Span { from, to });
     }
     let to = value_end(text, from, name);
     let v = &text[from..to];
@@ -273,6 +307,8 @@ fn value(text: &str, from: usize, name: Name, link: &Link) -> Option<Span> {
         _ if link.equals && !link.spaced => true,
         Name::Password => v.len() >= 6 || has_digit(v),
         Name::Other => looks_random(v) || is_cut(text, to),
+        // Handled above.
+        Name::Cookie => false,
     };
     hide.then_some(Span { from, to })
 }
@@ -301,8 +337,10 @@ mod tests {
 
     #[test]
     fn every_known_key_shape_is_hidden_wherever_it_stands() {
-        for start in ["sk-", "sk-ant-api03-", "sk-or-v1-", "ghp_", "github_pat_", "glpat-", "xoxb-", "gsk_", "vck_", "hf_", "AIza", "eyJ"] {
-            let key = fake(start);
+        let more = ["sk-ant-api03-", "sk-or-v1-", "xoxe.xoxp-", "xoxe-"];
+        for start in KEY_STARTS.iter().map(|(s, _)| *s).chain(more) {
+            // `npm_` keys are longer than the others.
+            let key = format!("{}{}", fake(start), "tU3vWx");
             for text in [key.clone(), format!("use {key} now"), format!("(\"{key}\")"), format!("a\\n{key}\\nb"), format!("x%20{key}")] {
                 let seen = hide(&text);
                 assert!(!seen.contains("Ab3d") && seen.contains(HIDDEN), "{text} -> {seen}");
@@ -355,6 +393,10 @@ mod tests {
             "Bearer authentication, bearer tokens",
             "https://github.com/a/b?x=1 and me@example.com",
             "monkey = banana; keyboard: us",
+            "MSG.handler_for_version_2_of_it.run, FAQ.html-and-more-than-20-letters",
+            "xai-grok-4, pplx-embed, r8_unorm, SG.1, AQ.2, sbp_x, 1//0.5, ya29",
+            "a figd and a tvly-dev, nvapi-x",
+            "-----BEGIN CERTIFICATE-----",
             "año 2026 → “listo” …",
             "",
         ] {
@@ -367,6 +409,25 @@ mod tests {
         assert_eq!(hide("Bash · curl -H x sk-ant-a…"), "Bash · curl -H x [hidden]…");
         assert_eq!(hide("Running curl Bearer ab…"), "Running curl Bearer [hidden]…");
         assert_eq!(hide("X_KEY=a…"), "X_KEY=[hidden]…");
+    }
+
+    #[test]
+    fn a_hostile_text_takes_no_longer_than_any_other() {
+        let starts = [
+            "-----BEGIN ", "-----BEGIN PRIVATE KEY", "bearer ", "bearer", "token=", "token ", "--token ", "://a@", "://a:", "ask-", "cookie: ",
+            "authorization:", "password: ", "\"key\": ", "%20", "…",
+        ];
+        for start in starts {
+            let text = start.repeat(40_000 / start.len() + 1);
+            // The quickest of three: other work may run beside this test.
+            let quickest = (0..3).map(|_| {
+                let t = std::time::Instant::now();
+                hide(&text);
+                t.elapsed()
+            });
+            let took = quickest.min().unwrap();
+            assert!(took < std::time::Duration::from_millis(200), "{start}: {took:?}");
+        }
     }
 
     #[test]

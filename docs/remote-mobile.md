@@ -22,7 +22,7 @@ A private project never appears; asking for one of its sessions gets the same an
 - **Off by default.** `hearth gateway on` turns it on, for this machine's own network address only.
 - **Pairing with a code** that works once and for 10 minutes. Five wrong tries end a code. `hearth pair list` shows the phones; `hearth pair revoke <phone>` removes one, and what it is waiting for ends at once.
 - **Two levels for each phone, set on the PC:** `watch`, how every phone starts, and `full`, which nothing uses yet. There is no command or page for it yet.
-- **A log of what each phone asked,** without any text: the newest 5,000 entries, in `hearth.db`.
+- **A log of what each phone asked,** without any text: the newest 5,000 entries, in `hearth.db`. The same request again within a minute is counted in one entry.
 - **Keys, tokens and passwords are hidden** in every answer. Hearth knows them by their shape, so an unusual one can be missed.
 - **Limits that hold behind a tunnel,** where every caller has the same address: whoever has not shown a token gives way to whoever comes next, so strangers cannot keep your phone out.
 

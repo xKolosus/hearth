@@ -16,18 +16,50 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 /// A gateway on real, empty stores: one project the phone may see, and one that is private.
-struct Desk {
-    tmp: TempDir,
+pub(super) struct Desk {
+    pub(super) tmp: TempDir,
     paths: HearthPaths,
-    addr: SocketAddr,
-    token: String,
+    pub(super) addr: SocketAddr,
+    pub(super) token: String,
+    /// How often the gateway looked at the stored sessions, and the time that took.
+    pub(super) looks: Arc<Mutex<Vec<Duration>>>,
 }
 
-const OPEN: &str = "D:\\code\\open";
+pub(super) const OPEN: &str = "D:\\code\\open";
 const PRIVATE: &str = "D:\\code\\vault";
 
+/// The real source, with each look for changes timed.
+struct Timed(Arc<LiveSource>, Arc<Mutex<Vec<Duration>>>);
+
+impl GatewaySource for Timed {
+    fn machine_name(&self) -> String {
+        self.0.machine_name()
+    }
+    fn env(&self) -> Value {
+        self.0.env()
+    }
+    fn sessions(&self) -> Value {
+        self.0.sessions()
+    }
+    fn session(&self, id: &str, after: Option<u64>) -> Option<Value> {
+        self.0.session(id, after)
+    }
+    fn anvil(&self) -> Value {
+        self.0.anvil()
+    }
+    fn usage(&self) -> Value {
+        self.0.usage()
+    }
+    fn stamps(&self) -> Stamps {
+        let t = Instant::now();
+        let stamps = self.0.stamps();
+        self.1.lock().unwrap().push(t.elapsed());
+        stamps
+    }
+}
+
 impl Desk {
-    fn new() -> Desk {
+    pub(super) fn new() -> Desk {
         let tmp = TempDir::new().unwrap();
         let p = paths(&tmp);
         let mut cfg = crate::HearthConfig::default();
@@ -39,23 +71,28 @@ impl Desk {
         let db = HearthDb::open(&p).unwrap();
         let service = Service::new(sched, db, Box::new(crate::os::SystemProbe), Box::new(SystemRam), None).unwrap();
         let source = Arc::new(LiveSource::new(p.clone(), Arc::new(Mutex::new(service))));
-        let (addr, p) = up_with(&tmp, source);
+        let looks = Arc::default();
+        let (addr, p) = up_with(&tmp, Arc::new(Timed(source, Arc::clone(&looks))));
         let token = pair(addr, &p, "phone");
-        Desk { tmp, paths: p, addr, token }
+        Desk { tmp, paths: p, addr, token, looks }
+    }
+
+    pub(super) fn store(&self) -> Store {
+        super::tests::store(&self.paths)
     }
 
     fn get(&self, path: &str) -> (u16, Value) {
         get(self.addr, path, Some(&self.token))
     }
 
-    fn ok(&self, path: &str) -> Value {
+    pub(super) fn ok(&self, path: &str) -> Value {
         let (code, v) = self.get(path);
         assert_eq!(code, 200, "{path}: {v}");
         v
     }
 
     /// Stores `sessions` as serve's scan does.
-    fn scanned(&self, sessions: Vec<SessionRecord>) {
+    pub(super) fn scanned(&self, sessions: Vec<SessionRecord>) {
         let snap = WorkspaceSnapshot {
             generated_at: chrono::Utc::now(),
             repos: Vec::new(),
@@ -70,7 +107,7 @@ impl Desk {
         HearthDb::open(&self.paths).unwrap().sync_snapshot(&snap, &HashMap::new()).unwrap();
     }
 
-    fn transcript(&self, name: &str, lines: &[(&str, &str)]) -> PathBuf {
+    pub(super) fn transcript(&self, name: &str, lines: &[(&str, &str)]) -> PathBuf {
         let path = self.tmp.path().join(name);
         std::fs::write(&path, "").unwrap();
         say(&path, lines);
@@ -86,11 +123,11 @@ fn say(path: &Path, lines: &[(&str, &str)]) {
     }
 }
 
-fn session(id: &str, folder: &str, transcript: &Path) -> SessionRecord {
+pub(super) fn session(id: &str, folder: &str, transcript: &Path) -> SessionRecord {
     SessionRecord { source_path: Some(transcript.to_path_buf()), ..rec(id, Some(folder), "open") }
 }
 
-fn mark_of(v: &Value) -> String {
+pub(super) fn mark_of(v: &Value) -> String {
     v["mark"].as_str().unwrap().to_string()
 }
 

@@ -1,7 +1,7 @@
-//! Pairing codes, device tokens and each device's level, kept in `hearth.db` (schema v6 and v11) so serve's threads and the CLI never race on a
-//! file. Codes and tokens are stored only as SHA-256 hashes; the plain values exist once, in what the user is shown.
-//! Every function takes `now` (unix seconds) so expiry is testable. A database error is an error, never "empty":
-//! callers refuse the request.
+//! Pairing codes, device tokens and each device's level, kept in `hearth.db` (schema v6 and v11) so serve's threads and
+//! the CLI never race on a file. Codes and tokens are stored only as SHA-256 hashes, but for the start of a code; the
+//! plain values exist once, in what the user is shown. Every function takes `now` (unix seconds) so expiry is testable.
+//! A database error is an error, never "empty": callers refuse the request.
 
 use super::sha256::sha256_hex;
 use super::MAX_PAIR_FAILURES;
@@ -175,7 +175,8 @@ impl Store {
     fn count_wrong_try(&self, code: &str, now: i64) -> Result<(), String> {
         self.conn(|c| {
             sql(c.execute(
-                "UPDATE gateway_codes SET wrong = wrong + 1 WHERE head = ?1 AND head != '' AND used_at IS NULL AND expires_at > ?2",
+                "UPDATE gateway_codes SET wrong = wrong + 1
+                 WHERE head = ?1 AND head != '' AND used_at IS NULL AND expires_at > ?2",
                 params![head_of(code), now],
             ))
             .map(|_| ())
@@ -191,8 +192,8 @@ impl Store {
         Ok(done)
     }
 
-    /// One transaction. Returns the device name and the plain token. A name that already belongs to another device gets a suffix (`laptop-2`): redeeming never
-    /// replaces someone else's token.
+    /// One transaction. Returns the device name and the plain token. A name that already belongs to another device gets a
+    /// suffix (`laptop-2`): redeeming never replaces someone else's token.
     fn trade(&self, code: &str, client_name: &str, now: i64) -> Result<Option<(String, String)>, String> {
         let hash = sha256_hex(code);
         let token = random_token()?;
@@ -270,7 +271,8 @@ impl Store {
         Ok(self.caller(token, now)?.is_some())
     }
 
-    /// Whether the phone with this [`Caller::key`] was not removed since.
+    /// Whether the phone with this [`Caller::key`] was not removed since. It does not look at `last_used`: it is only asked
+    /// during a wait of 25 s, and [`Store::caller`] checked that when the request came.
     pub fn is_paired(&self, key: &str) -> Result<bool, String> {
         self.conn(|c| {
             sql(c.query_row("SELECT 1 FROM gateway_tokens WHERE hash = ?1", params![key], |_| Ok(())).optional()).map(|r| r.is_some())

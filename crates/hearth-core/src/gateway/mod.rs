@@ -23,6 +23,8 @@ mod tests;
 #[cfg(test)]
 mod tests_attack;
 #[cfg(test)]
+mod tests_measured;
+#[cfg(test)]
 mod tests_watch;
 mod usage;
 mod wrong_codes;

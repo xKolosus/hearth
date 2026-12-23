@@ -54,7 +54,7 @@ impl From<Answer> for Reply {
 
 impl Reply {
     fn logged(mut self, phone: &str, asked: &str) -> Reply {
-        self.log = Some(LogRec { at: now_secs(), phone: phone.into(), asked: asked.into(), status: self.code });
+        self.log = Some(LogRec { at: now_secs(), phone: phone.into(), asked: asked.into(), status: self.code, times: 1 });
         self
     }
 }

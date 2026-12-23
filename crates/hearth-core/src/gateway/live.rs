@@ -3,7 +3,7 @@
 
 use super::changes::{Stamps, Thing};
 use super::conversation::{self, shown};
-use super::http::GatewaySource;
+use super::answers::GatewaySource;
 use super::secrets::hide;
 use super::usage;
 use crate::anvil::SlotState;
@@ -13,20 +13,25 @@ use crate::engine::Snapshot;
 use crate::machine::{self, MachineDescriptor, MachineProject, ProviderProbe};
 use crate::model::{LiveStatus, QuestionPrompt, SessionRecord, SessionStatus, WorkspaceSnapshot};
 use crate::paths::HearthPaths;
-use crate::serve::Service;
+use crate::serve::{Service, StatusView};
 use crate::HearthEngine;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The descriptor as the gateway shows it: no project path anywhere.
+/// The descriptor as the gateway shows it: no project path anywhere, and no word of a private project.
 /// `probes_ready` false: the provider probes have not finished yet, so `providers` is empty and says so.
 pub fn gateway_env(d: &MachineDescriptor, probes_ready: bool) -> Value {
-    let projects: Vec<Value> =
-        d.projects.iter().map(|p| json!({"name": p.name, "spawn": p.spawn.label(), "private": p.private})).collect();
+    let projects: Vec<Value> = d
+        .projects
+        .iter()
+        .filter(|p| !p.private)
+        .map(|p| json!({"name": p.name, "spawn": p.spawn.label(), "private": false}))
+        .collect();
     json!({
         "name": d.name,
         "os": {"family": d.os.family, "version": d.os.version},
@@ -57,10 +62,9 @@ fn on_allow_list(s: &SessionRecord, projects: &[MachineProject]) -> bool {
     project_of(s, projects).is_some_and(|p| !p.private)
 }
 
-/// A session as the phone may see it: the title is the user's own when there is one, else "(untitled)": the parsers fall
-/// back to the first user message, and a title carries no mark of where it came from.
+/// The title the desktop app shows. It can be the first message; the phone may read that anyway.
 fn title_of(s: &SessionRecord) -> String {
-    s.custom_title.as_deref().map_or_else(|| "(untitled)".to_string(), |t| shown(t, 72).0)
+    shown(&s.display_title(), 72).0
 }
 
 fn is_working(s: &SessionRecord) -> bool {
@@ -165,17 +169,34 @@ fn session_stamps(sessions: &[SessionRecord], projects: &[MachineProject]) -> St
 const MAX_LIVE_JOBS: usize = 40;
 const MAX_ENDED_JOBS: usize = 6;
 
+/// Whether a job may be named: its folder, or the bare name some jobs give instead, is an allowed project's.
+fn may_name_job(repo: &str, projects: &[MachineProject]) -> bool {
+    let repo = repo.trim();
+    if repo.contains(['/', '\\']) {
+        return crate::path_key::project_for_path(Path::new(repo), projects).is_some_and(|p| !p.private);
+    }
+    let mut same = projects.iter().filter(|p| repo.eq_ignore_ascii_case(&p.display_name())).peekable();
+    same.peek().is_some() && same.all(|p| !p.private)
+}
+
 /// Anvil's queue for the phone: who, which project (its folder's name), what kind and how long. Never the command, a path
-/// or a process id.
-pub fn anvil_view(s: &crate::serve::StatusView, now: chrono::DateTime<chrono::Utc>) -> Value {
+/// or a process id. A job that may not be named keeps its place in the queue. It says `private` whether its project is a
+/// private one or an unknown one: the difference would tell that a private project exists.
+pub fn anvil_view(s: &StatusView, projects: &[MachineProject], now: DateTime<Utc>) -> Value {
+    let last = |path: &str| -> String {
+        let name = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default();
+        name.chars().take(60).collect()
+    };
     let row = |v: &crate::serve::SlotView| {
         let s = &v.slot;
+        let named = may_name_job(&s.repo, projects);
         json!({
             "id": s.id,
             "state": s.state.as_str(),
             "position": v.position,
-            "who": s.holder.rsplit(['/', '\\']).next().unwrap_or_default().chars().take(60).collect::<String>(),
-            "project": s.repo.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default().chars().take(60).collect::<String>(),
+            "who": if named { last(&s.holder) } else { String::new() },
+            "project": if named { last(&s.repo) } else { String::new() },
+            "private": !named,
             "kind": s.kind.as_str(),
             "secs": crate::serve::HoldAge::of(s, now).held_secs,
             "expected": s.expected_secs,
@@ -276,7 +297,7 @@ impl LiveSource {
         f(sessions, &HearthConfig::load(&self.paths).machine.projects)
     }
 
-    fn status(&self) -> Option<crate::serve::StatusView> {
+    fn status(&self) -> Option<StatusView> {
         self.service.lock().ok()?.read_status(chrono::Utc::now())
     }
 
@@ -379,7 +400,7 @@ impl GatewaySource for LiveSource {
 
     fn anvil(&self) -> Value {
         self.anvil_cache.get(ANVIL_TTL, || match self.status() {
-            Some(s) => anvil_view(&s, Utc::now()),
+            Some(s) => anvil_view(&s, &HearthConfig::load(&self.paths).machine.projects, Utc::now()),
             None => json!({"error": "anvil status unavailable"}),
         })
     }

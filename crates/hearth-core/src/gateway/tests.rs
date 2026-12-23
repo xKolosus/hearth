@@ -242,7 +242,7 @@ pub(super) fn rec(id: &str, cwd: Option<&str>, repo: &str) -> SessionRecord {
         id: id.into(),
         provider: Provider::Anthropic,
         model: "m".into(),
-        title: format!("{MARKER} first message used as the title"),
+        title: "Fix the shop".into(),
         repo: repo.into(),
         cwd: cwd.map(Into::into),
         branch: None,
@@ -275,20 +275,23 @@ fn rows(sessions: &[SessionRecord], projects: &[MachineProject]) -> Vec<Value> {
 }
 
 #[test]
-fn sessions_carry_no_message_text_no_first_message_title_and_only_allowed_projects() {
+fn sessions_carry_a_title_but_no_message_and_only_allowed_projects() {
     // No folder: the project name decides (the folder rules have their own tests).
     let mut all = vec![rec("0123456789-a", None, "shop"), rec("b", None, "shop"), rec("c", None, "other")];
     let projects = vec![project("D:/nowhere", "shop")];
     let v = rows(&all, &projects);
     let text = Value::from(v.clone()).to_string();
     assert!(!text.contains(MARKER), "{text}");
-    assert!(text.contains("(untitled)") && text.contains("needs_you") && text.contains("last_activity"));
+    assert!(text.contains("Fix the shop") && text.contains("needs_you") && text.contains("last_activity"));
     assert_eq!(v.len(), 2);
     assert!(v.iter().all(|r| r["project"] == "shop"));
     assert_eq!(v[0]["id"], "0123456789-a", "whole, so that the phone can ask for it");
     assert!(rows(&all, &[]).is_empty(), "an empty allow-list shows nothing");
     all[0].custom_title = Some("My own title".into());
-    assert_eq!(rows(&all, &projects)[0]["title"], "My own title", "the one title that is shown is the user's own");
+    all[1].title = format!("{} A_KEY=abc", "t".repeat(60));
+    let v = rows(&all, &projects);
+    assert_eq!(v[0]["title"], "My own title", "the user's own comes first");
+    assert_eq!(v[1]["title"], format!("{} A_KEY=[hidd…", "t".repeat(60)));
 }
 
 fn listed(cwd: Option<&str>, repo: &str, projects: &[MachineProject]) -> usize {
@@ -315,7 +318,7 @@ fn the_allow_list_matches_whole_path_components_only() {
 }
 
 #[test]
-fn private_projects_are_not_listed_in_sessions_but_stay_in_env_by_name() {
+fn a_private_project_is_named_nowhere() {
     let base = HearthEngine::demo_snapshot(Vec::new());
     let mut private = project("D:\\code\\vault", "vault");
     private.private = true;
@@ -326,7 +329,7 @@ fn private_projects_are_not_listed_in_sessions_but_stay_in_env_by_name() {
     cfg.machine.projects = projects;
     let d = crate::machine::descriptor(&cfg, crate::machine::local_os(), Vec::new(), &base, None);
     let env = gateway_env(&d, true).to_string();
-    assert!(env.contains("vault") && env.contains("\"private\":true"), "{env}");
+    assert!(env.contains("\"code\"") && !env.contains("vault") && !env.contains("\"private\":true"), "{env}");
     assert!(!env.contains("D:\\\\code"), "{env}");
 }
 
@@ -586,7 +589,8 @@ fn the_queue_names_jobs_but_never_their_commands_or_folders() {
     slots.extend((80..99).map(|i| slot(i, SlotState::Done, None)));
     let sched = crate::anvil::Scheduler::new(crate::anvil::Budget::for_machine(4, 8000), crate::anvil::Policy::default());
     let summary: BudgetSummary = sched.summary();
-    let v = anvil_view(&StatusView { summary, slots, unread: vec![], holds: vec![] }, now);
+    let view = StatusView { summary, slots, unread: vec![], holds: vec![] };
+    let v = anvil_view(&view, &[project(r"D:\code\SECRETDIR", "shops")], now);
     let jobs = v["jobs"].as_array().unwrap();
     let ids: Vec<u64> = jobs.iter().map(|j| j["id"].as_u64().unwrap()).collect();
     assert_eq!(ids[..3], [3, 2, 1], "running first, then in the queue's order");
@@ -595,4 +599,18 @@ fn the_queue_names_jobs_but_never_their_commands_or_folders() {
     assert_eq!((jobs[0]["who"].as_str(), jobs[0]["project"].as_str(), jobs[0]["kind"].as_str()), (Some("lead-3"), Some("shop"), Some("test")));
     let text = v.to_string();
     assert!(!text.contains(MARKER) && !text.contains("SECRETDIR") && !text.contains("4242"), "{text}");
+
+    // The same jobs of a private project, of no known one, and by a bare name.
+    let mut private = project(r"D:\code\SECRETDIR\shop", "shop");
+    private.private = true;
+    let hidden = anvil_view(&view, &[project(r"D:\code", "code"), private.clone()], now);
+    assert_eq!(hidden, anvil_view(&view, &[], now), "private and unknown look the same");
+    assert_eq!(hidden["jobs"].as_array().unwrap().len(), 46, "the jobs still count");
+    assert!(hidden["jobs"].as_array().unwrap().iter().all(|j| j["who"] == "" && j["project"] == "" && j["private"] == true));
+    let mut bare = view.clone();
+    bare.slots.iter_mut().for_each(|s| s.slot.repo = "Shop".into());
+    let first = |projects: &[MachineProject]| anvil_view(&bare, projects, now)["jobs"][0]["project"].clone();
+    let open = project(r"D:\elsewhere\shop", "shop");
+    assert_eq!(first(&[open.clone()]), "Shop");
+    assert_eq!(first(&[open, private]), "", "a name that a private project also has is not shown");
 }
