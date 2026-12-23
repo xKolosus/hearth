@@ -9,6 +9,8 @@ pub(super) struct AuxPanePart {
     pub team_body: Id,
     pub aux_divider: Id,
     pub aux_pane: Id,
+    pub aux_list: Id,
+    pub pages: pages::PagesIds,
     pub aux_status_badge: Id,
     pub aux_lifecycle_badge: Id,
     pub aux_turn_val: Id,
@@ -96,16 +98,15 @@ pub(super) fn build_aux_pane(
     // Collapsible Right Auxiliary Inspector (on p.rail — borderless stacked architectural sections)
     let aux_divider = ui.splitter(view_focus, Split::Vertical, p.line);
     ui.set_name(aux_divider, "Resize the Inspector");
-    let aux_pane = ui.list(
+    let aux_side = ui.column(
         view_focus,
-        Style::new()
-            .w(Len::Px(crate::controller::panels::INSPECTOR.default))
-            .h(Len::Fill(1.0))
-            .pad(0.0, 4.0, 0.0, 0.0)
-            .gap(0.0)
-            .fill(p.rail),
+        Style::new().w(Len::Px(crate::controller::panels::INSPECTOR.default)).h(Len::Fill(1.0)).fill(p.rail),
     );
-    ui.set_name(aux_pane, "Right auxiliary inspector pane");
+    ui.set_name(aux_side, "Right auxiliary inspector pane");
+    let tabs = pages::build_tabs(ui, aux_side, &p, &f);
+    let aux_pane = ui.list(aux_side, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(0.0, 4.0, 0.0, 0.0).gap(0.0));
+    ui.set_name(aux_pane, "About this session");
+    let pages = pages::build_pages(ui, aux_side, tabs, &p, &f);
 
     let mut sections: Vec<AuxSectionIds> = Vec::new();
 
@@ -377,7 +378,9 @@ pub(super) fn build_aux_pane(
         sections,
         team_body,
         aux_divider,
-        aux_pane,
+        aux_pane: aux_side,
+        aux_list: aux_pane,
+        pages,
         aux_status_badge,
         aux_lifecycle_badge,
         aux_turn_val,

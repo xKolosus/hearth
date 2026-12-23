@@ -184,7 +184,7 @@ impl HearthApp {
         let fallback_poll_ticks = config.poll_interval_secs.clamp(5, 60) as u32;
         let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
         let diff_panel = DiffPanel::new(state.palette, config.ui_diff_files_w);
-        let panels = panels::Panels::new(config.ui_sidebar_w, config.ui_inspector_w);
+        let panels = panels::Panels::new(config.ui_sidebar_w, config.ui_inspector_w, config.ui_pages_w);
         let palette = CommandPalette::new(state.palette);
         let projects = ProjectPicker::new(state.palette);
         let setup = SetupPage::new(state.palette);

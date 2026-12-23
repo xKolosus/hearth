@@ -104,6 +104,8 @@ pub struct HearthConfig {
     /// and the changes dialog's file list. The desktop keeps them within its limits.
     pub ui_sidebar_w: f32,
     pub ui_inspector_w: f32,
+    /// The Inspector's width while it shows a page.
+    pub ui_pages_w: f32,
     pub ui_diff_files_w: f32,
     /// Whether Anvil's page shows how it works beside the queue.
     pub ui_anvil_help: bool,
@@ -205,6 +207,7 @@ impl Default for HearthConfig {
             ui_zoom: 1.0,
             ui_sidebar_w: 248.0,
             ui_inspector_w: 276.0,
+            ui_pages_w: 560.0,
             ui_diff_files_w: 300.0,
             ui_anvil_help: true,
             anvil_night_window: crate::anvil::DEFAULT_NIGHT_WINDOW.to_string(),

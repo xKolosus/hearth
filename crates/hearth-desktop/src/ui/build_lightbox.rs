@@ -34,7 +34,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     ui.text(
         status_footer,
         Label::new(
-            "Ctrl+K Palette · Ctrl+1–7 Views · Ctrl+B Inspector · Ctrl+F Search · d Diff",
+            "Ctrl+K Palette · Ctrl+1–8 Views · Ctrl+B Inspector · Ctrl+F Search · d Diff",
             f.tab,
             TEXT_SECONDARY,
             p.muted.alpha(145),

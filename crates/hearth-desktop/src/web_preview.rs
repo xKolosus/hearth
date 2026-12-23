@@ -11,7 +11,6 @@ use hyperpane_web::{Host, Options, Response, WebEvent, WebPage};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
 
 pub(crate) const TIMER_WEB: usize = 140;
 const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
@@ -20,7 +19,6 @@ const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) struct WebPreview {
     pub(crate) page: Option<WebPage>,
     showing: Option<PathBuf>,
-    pub(crate) last_open: Option<Duration>,
     refused: usize,
     /// Internet scripts and styles the page names: its content policy stops them, untold.
     outside: Rc<Cell<usize>>,
@@ -38,13 +36,12 @@ fn wanted(key: Key, mods: Mods) -> bool {
 impl WebPreview {
     /// Follows the preview's state and its place in the window; runs after every layout.
     pub(crate) fn placed(&mut self, ui: &Ui, state: &RelayUiState, node: hyperpane::widgets::Id, data: &Path, ctx: &Ctx) {
-        let want = state.artifact_preview.path.as_ref().filter(|_| state.artifact_preview.shows_page());
+        let want = state.artifact_preview.path.as_ref().filter(|_| state.page_wanted());
         if want != self.showing.as_ref() {
             self.showing = want.cloned();
             self.refused = 0;
             self.outside = Rc::default();
             let outside = self.outside.clone();
-            self.last_open = None;
             self.page = want.map(|path| {
                 let bg = state.palette.bg;
                 let dark = (bg.r as u32 + bg.g as u32 + bg.b as u32) < 384;
@@ -52,7 +49,7 @@ impl WebPreview {
             });
         }
         if let Some(p) = &self.page {
-            p.place(ui, node, ctx, crate::theme::zoom(), want.is_some() && ui.top_overlay().is_none());
+            p.place(ui, node, ctx, crate::theme::zoom(), state.page_on_screen() && ui.top_overlay().is_none());
         }
     }
 }
@@ -63,16 +60,15 @@ impl HearthApp {
         let mut changed = false;
         for e in events {
             match e {
-                WebEvent::Shown(after) => {
-                    self.web.last_open = Some(after);
+                WebEvent::Shown(_) => {
+                    self.state.artifact_preview.web_shown = true;
                     changed = true;
                 }
                 WebEvent::Failed(why) => {
                     self.web.page = None;
                     self.web.showing = None;
                     self.state.artifact_preview.web_failed = Some(why);
-                    self.web.last_open = None;
-                    changed = true;
+                    self.state.refresh_preview(ui, &self.ids);
                 }
                 WebEvent::Key(key, mods) => ctx.post_key_with(key, mods),
                 // Links stay closed: until Hyperpane's fix (a2dc62b) is in and tested, a loading page can send one that
@@ -84,17 +80,12 @@ impl HearthApp {
             }
         }
         if changed && self.state.artifact_preview.open {
-            let mut note = match self.web.last_open {
-                Some(t) if self.state.artifact_preview.web_failed.is_none() => format!("opened in {} ms", t.as_millis()),
-                _ => String::new(),
+            self.state.artifact_preview.web_note = match self.web.refused + self.web.outside.get() {
+                0 => String::new(),
+                1 => "1 internet address blocked".to_string(),
+                n => format!("{n} internet addresses blocked"),
             };
-            match self.web.refused + self.web.outside.get() {
-                0 => {}
-                1 => note.push_str(" · 1 internet address blocked"),
-                n => note.push_str(&format!(" · {n} internet addresses blocked")),
-            }
-            self.state.artifact_preview.web_note = note;
-            self.state.refresh_preview(ui, &self.ids);
+            self.state.sync_web_note(ui, &self.ids);
         }
     }
 }

@@ -1,0 +1,394 @@
+//! The Inspector's two tabs: Session (its sections) and Pages, the HTML pages of the session, shown beside the
+//! conversation. A page can go large in the centre and back; it is the same view that moves, so nothing loads again.
+
+use super::inspector::AuxFileRow;
+use super::*;
+use crate::controller::panels::{CENTRE_MIN, PAGES, RAIL};
+
+/// Pages listed; older ones are a line.
+const MAX_PAGES: usize = 30;
+/// Where the preview's body stands in its card: after the header and its line.
+const BODY_AT: usize = 2;
+
+pub struct PagesIds {
+    pub tab_session: Id,
+    pub tab_pages: Id,
+    /// What the Pages tab shows: the list, or the bar, the note and the page.
+    pub(crate) view: Id,
+    pub(crate) list: Id,
+    open: Id,
+    name: Id,
+    note: Id,
+    pub(crate) slot: Id,
+    pub btn_all: Id,
+    pub btn_large: Id,
+    pub btn_browser: Id,
+    pub(crate) rows: Vec<(Id, PathBuf)>,
+}
+
+#[derive(Default)]
+pub struct PagesState {
+    /// The Pages tab is the one shown.
+    pub on: bool,
+    session: Option<String>,
+    count: usize,
+    sig: Option<u64>,
+}
+
+/// The tabs' row, above everything else in the Inspector.
+pub(super) fn build_tabs(ui: &mut Ui, side: Id, p: &Palette, f: &crate::theme::Fonts) -> (Id, Id) {
+    let row = ui.row(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(38.0)).pad(8.0, 0.0, 8.0, 0.0).gap(4.0).cross(Align::Center));
+    ui.set_name(row, "Inspector tabs");
+    let mut tab = |name: &str| {
+        let style = Style::new().h(Len::Px(28.0)).pad(11.0, 0.0, 11.0, 0.0).radius(RADII.control);
+        ui.button(row, ghost_btn(name, f.sans_med, TEXT_UI, p.body, p), style)
+    };
+    let tabs = (tab("Session"), tab("Pages"));
+    ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+    tabs
+}
+
+/// The Pages tab's content, under the tabs.
+pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f: &crate::theme::Fonts) -> PagesIds {
+    let view = ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    ui.set_name(view, "Pages of this session");
+    let list = ui.list(
+        view,
+        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(8.0, 8.0, crate::theme::SCROLL_CLEARANCE, 8.0).gap(4.0),
+    );
+    ui.set_name(list, "Pages");
+
+    let open = ui.column(view, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    let bar = ui.row(open, Style::new().w(Len::Fill(1.0)).h(Len::Px(38.0)).pad(8.0, 0.0, 8.0, 0.0).gap(5.0).cross(Align::Center));
+    let mut button = |parent: Id, text: &str, name: &str| {
+        let style = Style::new().h(Len::Px(CONTROL_H)).pad(9.0, 0.0, 9.0, 0.0).radius(RADII.control).fill(p.surface);
+        let b = ui.button(parent, ghost_btn(text, f.sans_med, TEXT_SECONDARY, p.body, p), style);
+        ui.set_name(b, name);
+        b
+    };
+    // Words, not icons: they say what they do to anyone, and a screen reader reads the same.
+    let btn_all = button(bar, "All pages", "Close this page and list all pages");
+    let btn_large = button(bar, "Larger", "Show this page large, in the centre");
+    let btn_browser = button(bar, "In browser", "Open this page in your browser");
+    let name = ui.text(
+        bar,
+        Label::new("", f.sans_med, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::Middle),
+        Style::new().w(Len::Fill(1.0)).pad(4.0, 0.0, 4.0, 0.0),
+    );
+    // Its place is second: after the way back, before what can be done with the page.
+    let last = ui.index_in_parent(name).unwrap_or(3);
+    ui.move_child(bar, last, 1);
+    let note = ui.text(
+        open,
+        Label::new("", f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)).pad(12.0, 0.0, 12.0, 7.0),
+    );
+    ui.column(open, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+    let slot = ui.column(open, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    ui.set_visible(view, false);
+    ui.set_visible(open, false);
+    ui.set_visible(note, false);
+    PagesIds { tab_session: tabs.0, tab_pages: tabs.1, view, list, open, name, note, slot, btn_all, btn_large, btn_browser, rows: Vec::new() }
+}
+
+/// Hangs `id` under another parent, as its child number `at`.
+fn hang(ui: &mut Ui, id: Id, parent: Id, at: usize) {
+    if ui.nodes[id].parent == Some(parent) {
+        return;
+    }
+    if let Some(old) = ui.nodes[id].parent {
+        ui.nodes[old].children.retain(|c| *c != id);
+        ui.mark_dirty(old);
+    }
+    ui.nodes[id].parent = Some(parent);
+    let at = at.min(ui.nodes[parent].children.len());
+    ui.nodes[parent].children.insert(at, id);
+    ui.mark_dirty(parent);
+    ui.mark_dirty(id);
+}
+
+pub(super) fn is_page(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+}
+
+impl RelayUiState {
+    /// A page is open in the tab, so the Inspector takes the page's width.
+    pub fn page_beside(&self) -> bool {
+        self.pages.on && self.artifact_preview.in_tab()
+    }
+
+    /// Whether the engine should run the preview's page: also while its tab is behind the Session one, so coming back
+    /// loads nothing, but not once another view is shown.
+    pub fn page_wanted(&self) -> bool {
+        self.artifact_preview.shows_page() && (!self.artifact_preview.in_tab() || self.view == ViewMode::Focus)
+    }
+
+    /// Whether that page is on screen now.
+    pub fn page_on_screen(&self) -> bool {
+        self.page_wanted() && !self.lightbox_open && (!self.artifact_preview.in_tab() || (self.show_aux_pane && self.pages.on))
+    }
+
+    /// The window has room for a page beside the conversation.
+    pub(super) fn page_fits_beside(&self, ui: &Ui, ids: &Ids) -> bool {
+        let side = if self.sidebar_hidden_manual { 0.0 } else { unzoom(ui.nodes[ids.side].rect.w) };
+        self.view == ViewMode::Focus && unzoom(ui.size.0) - RAIL - 2.0 - side - CENTRE_MIN >= PAGES.min
+    }
+
+    /// Shows one of the two tabs, and the Inspector when it is closed.
+    pub fn show_pages_tab(&mut self, ui: &mut Ui, ids: &Ids, on: bool) {
+        self.pages.on = on;
+        if !self.show_aux_pane {
+            self.toggle_aux_pane(ui, ids);
+        }
+        self.sync_pages(ui, ids);
+        ui.damage_all();
+    }
+
+    /// The other tab, for the arrow keys: it takes the keyboard too.
+    pub fn step_tabs(&mut self, ui: &mut Ui, ids: &Ids) {
+        let on = !self.pages.on;
+        self.show_pages_tab(ui, ids, on);
+        ui.focus(Some(if on { ids.pages.tab_pages } else { ids.pages.tab_session }), true);
+    }
+
+    /// Puts the open preview beside the conversation (`true`) or large in the centre.
+    pub fn place_page(&mut self, ui: &mut Ui, ids: &Ids, beside: bool) {
+        self.artifact_preview.place = if beside { PreviewPlace::Tab } else { PreviewPlace::FromTab };
+        ui.set_visible(ids.workspace_body, beside);
+        if beside {
+            self.show_pages_tab(ui, ids, true);
+        }
+        self.sync_pages(ui, ids);
+        self.refresh_preview(ui, ids);
+        ui.damage_all();
+    }
+
+    /// Closes the page of the tab and lists the pages again.
+    pub fn close_page(&mut self, ui: &mut Ui, ids: &Ids) {
+        self.artifact_preview.close();
+        self.refresh_preview(ui, ids);
+        self.sync_pages(ui, ids);
+        ui.damage_all();
+    }
+
+    /// The tabs' look, which part of the tab shows, and the preview's body in the place it belongs to.
+    pub(super) fn sync_pages(&self, ui: &mut Ui, ids: &Ids) {
+        let (p, t, beside) = (&self.palette, &ids.pages, self.artifact_preview.in_tab());
+        let count = self.pages.count;
+        let pages = if count == 0 { "Pages".to_string() } else { format!("Pages {count}") };
+        ui.set_text(t.tab_pages, &pages);
+        for (id, on, name) in [(t.tab_session, !self.pages.on, "Session"), (t.tab_pages, self.pages.on, pages.as_str())] {
+            ui.set_fill(id, on.then_some(p.selection));
+            ui.set_color(id, if on { p.ink } else { p.body });
+            ui.set_name(id, &format!("{name} tab{}", if on { ", selected" } else { "" }));
+        }
+        ui.set_visible(ids.aux_list, !self.pages.on);
+        ui.set_visible(t.view, self.pages.on);
+        ui.set_visible(t.list, !beside);
+        ui.set_visible(t.open, beside);
+        ui.set_text(t.name, &self.artifact_preview.title);
+        let (a, parent, at) = (&ids.artifact_preview, if beside { t.slot } else { ids.artifact_preview.card }, if beside { 0 } else { BODY_AT });
+        hang(ui, a.body_scroll, parent, at);
+        hang(ui, a.page_box, parent, at + 1);
+        ui.set_text(a.btn_close, if self.artifact_preview.place == PreviewPlace::FromTab { "Smaller · Esc" } else { "Close · Esc" });
+        self.sync_web_note(ui, ids);
+    }
+
+    /// What the engine said about the page: only the words change, never the page or what is around it.
+    pub fn sync_web_note(&self, ui: &mut Ui, ids: &Ids) {
+        let s = &self.artifact_preview;
+        ui.set_text(ids.pages.note, &s.web_note);
+        ui.set_visible(ids.pages.note, s.in_tab() && !s.web_note.is_empty());
+        if s.open {
+            ui.set_text(ids.artifact_preview.meta, &s.meta_text());
+            ui.set_text(ids.artifact_preview.page_wait, if s.web_shown { "" } else { "Opening the page…" });
+        }
+    }
+
+    /// Lists the session's pages; drawn again only when they changed. A page of another session closes.
+    pub(super) fn render_pages(&mut self, ui: &mut Ui, ids: &mut Ids, files: &[AuxFileRow]) {
+        if self.pages.session != self.selected_session_id {
+            self.pages.session = self.selected_session_id.clone();
+            if self.artifact_preview.in_tab() {
+                self.close_page(ui, ids);
+            }
+        }
+        let pages: Vec<&AuxFileRow> = files.iter().filter(|r| r.openable && is_page(&r.path)).collect();
+        let mut h = DefaultHasher::new();
+        for r in &pages {
+            (&r.path, &r.label, r.when).hash(&mut h);
+        }
+        let sig = Some(h.finish());
+        if self.pages.sig == sig {
+            return;
+        }
+        self.pages.sig = sig;
+        self.pages.count = pages.len();
+        let (p, f, now) = (self.palette, fonts(), Utc::now());
+        let list = ids.pages.list;
+        ui.clear(list);
+        ids.pages.rows.clear();
+        if pages.is_empty() {
+            let label = Label::new("Pages this session makes show here.", f.sans, TEXT_SECONDARY, p.body);
+            ui.text(list, label, Style::new().pad(6.0, 8.0, 6.0, 8.0));
+        }
+        for r in pages.iter().take(MAX_PAGES) {
+            let style = Style::new().w(Len::Fill(1.0)).h(Len::Px(32.0)).pad(10.0, 0.0, 10.0, 0.0).gap(8.0).cross(Align::Center);
+            let row = ui.row(list, style.radius(RADII.control).fill(p.surface).clickable());
+            ui.set_name(row, &format!("Open page {} ({})", r.label, r.path.display()));
+            let label = Label::new(&r.label, f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End);
+            ui.text(row, label, Style::new().w(Len::Fill(1.0)));
+            let age = ui.text(row, Label::new(&r.meta, f.tab, TEXT_SECONDARY, p.muted), Style::new());
+            clocks::keep_ago(age, r.when, now);
+            ids.pages.rows.push((row, r.path.clone()));
+            ids.set_context_target(row, ContextMenuTarget::InspectorArtifact { path: r.path.clone(), line: None });
+        }
+        if pages.len() > MAX_PAGES {
+            let more = format!("+{} older, in the Gallery", pages.len() - MAX_PAGES);
+            ui.text(list, Label::new(&more, f.sans, TEXT_SECONDARY, p.muted), Style::new().pad(10.0, 4.0, 10.0, 4.0));
+        }
+        self.sync_pages(ui, ids);
+    }
+
+    /// Takes the tabs' and the Pages tab's clicks. True when it was one.
+    pub fn handle_pages_click(&mut self, ui: &mut Ui, ids: &Ids, id: Id) -> bool {
+        let t = &ids.pages;
+        if id == t.tab_session || id == t.tab_pages {
+            self.show_pages_tab(ui, ids, id == t.tab_pages);
+        } else if id == t.btn_all {
+            self.close_page(ui, ids);
+        } else if id == t.btn_large {
+            self.place_page(ui, ids, false);
+        } else if let Some((_, path)) = t.rows.iter().find(|(row, _)| *row == id).cloned() {
+            self.open_artifact_preview(ui, ids, &path);
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_fixtures::*;
+    use super::tests_jobs::picture;
+    use super::*;
+
+    fn row(path: &Path, when: DateTime<Utc>) -> AuxFileRow {
+        let label = path.file_name().unwrap().to_string_lossy().to_string();
+        AuxFileRow { path: path.into(), badge: "HTML".into(), label, meta: "1m".into(), when: Some(when), openable: true }
+    }
+
+    fn start(name: &str) -> (PathBuf, PathBuf, Ui, Ids, RelayUiState) {
+        let dir = std::env::temp_dir().join(format!("hearth_pages_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (page, notes) = (dir.join("report.html"), dir.join("notes.md"));
+        std::fs::write(&page, "<p>hi").unwrap();
+        std::fs::write(&notes, "# hi").unwrap();
+        let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+        state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+        ui.size = (1420.0, 860.0);
+        ui.layout();
+        let now = Utc::now();
+        state.render_pages(&mut ui, &mut ids, &[row(&page, now), row(&notes, now)]);
+        ui.layout();
+        (dir, page, ui, ids, state)
+    }
+
+    #[test]
+    fn a_page_opens_beside_the_conversation_goes_large_and_comes_back() {
+        let (dir, page, mut ui, ids, mut state) = start("place");
+        assert!(ui.nodes[ids.aux_list].visible && !ui.nodes[ids.pages.view].visible);
+        assert_eq!(ui.nodes[ids.pages.tab_pages].text(), "Pages 1", "the notes are no page");
+        assert_eq!(ui.name(ids.pages.tab_session), Some("Session tab, selected"));
+
+        assert!(state.handle_pages_click(&mut ui, &ids, ids.pages.tab_pages));
+        assert!(!ui.nodes[ids.aux_list].visible && ui.nodes[ids.pages.view].visible && !state.page_beside());
+        assert_eq!(ui.name(ids.pages.tab_pages), Some("Pages 1 tab, selected"));
+        picture(&mut ui, "pages-list");
+
+        let first = ids.pages.rows[0].0;
+        assert!(state.handle_pages_click(&mut ui, &ids, first));
+        let body = ids.artifact_preview.page_box;
+        assert!(state.page_beside() && state.page_on_screen() && ui.nodes[ids.workspace_body].visible);
+        assert!(!ui.nodes[ids.artifact_preview.overlay].visible && !state.artifact_preview.covers());
+        assert_eq!(ui.nodes[body].parent, Some(ids.pages.slot));
+        ui.layout();
+        let (inside, around) = (ui.nodes[ids.artifact_preview.page].rect, ui.nodes[ids.aux_pane].rect);
+        assert!(inside.w > 200.0 && inside.h > 400.0 && inside.x >= around.x && inside.right() <= around.right(), "{inside:?} in {around:?}");
+
+        let w = ui.nodes[ids.aux_pane].style.w;
+        ui.nodes[ids.aux_pane].style.w = Len::Px(PAGES.default);
+        ui.mark_dirty(ids.aux_pane);
+        picture(&mut ui, "pages-open");
+        ui.nodes[ids.aux_pane].style.w = w;
+        ui.mark_dirty(ids.aux_pane);
+        // Behind the other tab the page lives on; it is only out of sight.
+        state.show_pages_tab(&mut ui, &ids, false);
+        assert!(state.page_wanted() && !state.page_on_screen());
+        state.show_pages_tab(&mut ui, &ids, true);
+
+        assert!(state.handle_pages_click(&mut ui, &ids, ids.pages.btn_large));
+        assert!(state.artifact_preview.covers() && state.page_on_screen() && !ui.nodes[ids.workspace_body].visible);
+        assert_eq!(ui.nodes[ids.artifact_preview.btn_close].text(), "Smaller · Esc");
+        picture(&mut ui, "pages-large");
+        let card = ids.artifact_preview.card;
+        assert_eq!(ui.nodes[card].children[BODY_AT..BODY_AT + 2], [ids.artifact_preview.body_scroll, body]);
+
+        state.close_artifact_preview(&mut ui, &ids);
+        assert!(state.page_beside() && ui.nodes[ids.workspace_body].visible, "back where it came from");
+        assert_eq!(state.artifact_preview.path.as_deref(), Some(page.as_path()));
+        assert!(state.handle_pages_click(&mut ui, &ids, ids.pages.btn_all));
+        assert!(!state.artifact_preview.open && ui.nodes[ids.pages.list].visible && ui.nodes[body].parent == Some(card));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_page_opens_in_the_centre_when_there_is_no_room_beside_and_other_files_always_do() {
+        let (dir, page, mut ui, ids, mut state) = start("room");
+        state.open_artifact_preview(&mut ui, &ids, &dir.join("notes.md"));
+        assert!(state.artifact_preview.covers());
+        state.close_artifact_preview(&mut ui, &ids);
+        assert!(!state.artifact_preview.open);
+
+        ui.size = (1020.0, 640.0);
+        ui.layout();
+        state.open_artifact_preview(&mut ui, &ids, &page);
+        assert!(state.artifact_preview.covers() && !ui.nodes[ids.workspace_body].visible);
+        assert_eq!(ui.nodes[ids.artifact_preview.btn_close].text(), "Close · Esc");
+        state.close_artifact_preview(&mut ui, &ids);
+        assert!(!state.artifact_preview.open, "it did not come from the tab");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_page_ends_with_its_session_and_with_the_view() {
+        let (dir, page, mut ui, mut ids, mut state) = start("end");
+        state.open_artifact_preview(&mut ui, &ids, &page);
+        assert!(state.page_beside());
+        state.switch_view(&mut ui, &mut ids, ViewMode::Claims);
+        assert!(!state.page_wanted(), "no engine for a page nobody can see");
+        state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+        assert!(state.page_beside() && state.page_on_screen());
+
+        state.selected_session_id = Some("another".into());
+        state.render_pages(&mut ui, &mut ids, &[]);
+        assert!(!state.artifact_preview.open && ids.pages.rows.is_empty());
+        assert_eq!(ui.nodes[ids.pages.tab_pages].text(), "Pages");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_blocked_address_changes_the_note_and_nothing_else() {
+        let (dir, page, mut ui, ids, mut state) = start("note");
+        state.open_artifact_preview(&mut ui, &ids, &page);
+        assert_eq!(ui.nodes[ids.artifact_preview.page_wait].text(), "Opening the page…");
+        state.artifact_preview.web_note = "1 internet address blocked".into();
+        state.sync_web_note(&mut ui, &ids);
+        assert!(ui.nodes[ids.pages.note].visible);
+        assert_eq!(ui.nodes[ids.artifact_preview.page_wait].text(), "Opening the page…", "it has not opened yet");
+        assert!(!state.artifact_preview.meta_text().contains("·  ·"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

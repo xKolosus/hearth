@@ -90,8 +90,23 @@ pub struct ArtifactPreviewState {
     pub show_source: bool,
     /// Why the page cannot be shown (its source is, then).
     pub web_failed: Option<String>,
-    /// How the page opened, for the header.
+    /// The page is on screen, so nothing says it is opening.
+    pub web_shown: bool,
+    /// What the engine kept from the page.
     pub web_note: String,
+    pub place: PreviewPlace,
+}
+
+/// Where an open preview is.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewPlace {
+    /// Over the whole workspace.
+    #[default]
+    Centre,
+    /// In the Inspector's Pages tab, beside the conversation.
+    Tab,
+    /// Over the workspace, and closing it goes back to the tab.
+    FromTab,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +124,7 @@ pub enum PreviewAction {
 #[derive(Debug, Clone, Copy)]
 pub struct ArtifactPreviewIds {
     pub overlay: Id,
+    pub(crate) card: Id,
     pub title: Id,
     pub badge: Id,
     pub meta: Id,
@@ -128,6 +144,28 @@ pub struct ArtifactPreviewIds {
 }
 
 impl ArtifactPreviewState {
+    /// Open over the workspace, which takes no keys or clicks then.
+    pub fn covers(&self) -> bool {
+        self.open && self.place != PreviewPlace::Tab
+    }
+
+    pub fn in_tab(&self) -> bool {
+        self.open && self.place == PreviewPlace::Tab
+    }
+
+    pub(super) fn meta_text(&self) -> String {
+        let size = fmt_bytes(self.size_bytes);
+        if self.error.is_some() {
+            "Blocked".to_string()
+        } else if !self.web_note.is_empty() {
+            format!("{size} · {}", self.web_note)
+        } else if self.truncated {
+            format!("{size} · truncated at 128 KB")
+        } else {
+            size
+        }
+    }
+
     /// Whether the live page is what the body shows.
     pub fn shows_page(&self) -> bool {
         self.open && self.is_html && self.error.is_none() && !self.show_source && self.web_failed.is_none()
@@ -155,7 +193,9 @@ impl ArtifactPreviewState {
         self.line = None;
         self.show_source = false;
         self.web_failed = None;
+        self.web_shown = false;
         self.web_note.clear();
+        self.place = PreviewPlace::Centre;
 
         if !is_safe_local_path(path) || is_excluded_artifact_path(path) {
             self.error = Some("Refused to preview sensitive, hidden, or remote path.".to_string());
@@ -590,6 +630,7 @@ pub fn build_artifact_preview_modal(
 
     ArtifactPreviewIds {
         overlay,
+        card,
         title,
         badge,
         meta,
@@ -616,7 +657,7 @@ pub fn refresh_artifact_preview_modal(
     p: &Palette,
     f: &Fonts,
 ) {
-    ui.set_visible(ids.overlay, state.open);
+    ui.set_visible(ids.overlay, state.covers());
     if !state.open {
         return;
     }
@@ -635,22 +676,14 @@ pub fn refresh_artifact_preview_modal(
         },
     );
 
-    let meta_text = if state.error.is_some() {
-        "Blocked".to_string()
-    } else if state.truncated {
-        format!("{} · truncated at 128 KB", fmt_bytes(state.size_bytes))
-    } else {
-        fmt_bytes(state.size_bytes)
-    };
-    let meta_text = if state.web_note.is_empty() { meta_text } else { format!("{} · {}", fmt_bytes(state.size_bytes), state.web_note) };
-    ui.set_text(ids.meta, &meta_text);
+    ui.set_text(ids.meta, &state.meta_text());
     let page = state.shows_page();
     ui.set_visible(ids.page_box, page);
     ui.set_visible(ids.body_scroll, !page);
     ui.set_visible(ids.btn_source, state.is_html && state.error.is_none() && state.web_failed.is_none());
     ui.set_text(ids.btn_source, if state.show_source { "Show page" } else { "Show source" });
     // Nothing under a page that is on screen: a menu over it hides the page for a moment.
-    ui.set_text(ids.page_wait, if state.web_note.is_empty() { "Opening the page…" } else { "" });
+    ui.set_text(ids.page_wait, if state.web_shown { "" } else { "Opening the page…" });
 
     if state.is_html {
         ui.set_text(ids.btn_open_ext, "Open in Browser");

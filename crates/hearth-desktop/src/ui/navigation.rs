@@ -181,8 +181,13 @@ impl RelayUiState {
     pub fn switch_view(&mut self, ui: &mut Ui, ids: &mut Ids, view: ViewMode) {
         self.pickers.close(ui);
         self.close_titlebar_popover(ui, ids);
-        if self.artifact_preview.open {
+        if self.artifact_preview.covers() {
             self.close_artifact_preview(ui, ids);
+        }
+        if self.artifact_preview.in_tab() && view != self.view {
+            // Its engine ends with the view and starts again on coming back.
+            self.artifact_preview.web_shown = false;
+            self.sync_web_note(ui, ids);
         }
         if self.lightbox_open {
             self.close_lightbox(ui, ids);

@@ -157,6 +157,7 @@ impl RelayUiState {
             _ => (Vec::new(), 0),
         };
         self.render_aux_file_rows(ui, ids, &files, n_files);
+        self.render_pages(ui, ids, &files);
 
         let mut artifact_paths: Vec<(PathBuf, String)> = Vec::new();
         if let Some(sel) = &sel_cloned {

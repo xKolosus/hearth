@@ -83,7 +83,7 @@ impl HearthApp {
         let Some(req) = desktop_request::take(state_dir, chrono::Utc::now()) else {
             return;
         };
-        if self.state.artifact_preview.open {
+        if self.state.artifact_preview.covers() {
             self.state.close_artifact_preview(ui, &self.ids);
         }
         if self.state.lightbox_open {
@@ -129,7 +129,7 @@ impl HearthApp {
         }
         match self.palette.key(ui, key, mods) {
             Outcome::Run(command) => {
-                if self.state.artifact_preview.open {
+                if self.state.artifact_preview.covers() {
                     self.state.close_artifact_preview(ui, &self.ids);
                 }
                 if self.state.lightbox_open {
@@ -151,10 +151,27 @@ impl HearthApp {
         if mods == Mods::NONE && (self.state.pickers.key(ui, key) || self.diff_panel.picker_key(ui, key)) {
             return true;
         }
-        if self.state.artifact_preview.open && key == Key::Escape {
+        if self.state.artifact_preview.covers() && key == Key::Escape {
             self.state.close_artifact_preview(ui, &self.ids);
             self.sync_thumb_timer(ctx);
             return true;
+        }
+        if self.state.view == ViewMode::Focus && !self.state.lightbox_open && !self.state.artifact_preview.covers() {
+            let on_tab = ui.focused.is_some_and(|f| f == self.ids.pages.tab_session || f == self.ids.pages.tab_pages);
+            if on_tab && mods == Mods::NONE && matches!(key, Key::Left | Key::Right) {
+                self.state.step_tabs(ui, &self.ids);
+                return true;
+            }
+            if mods.ctrl && mods.shift && !mods.alt && key == Key::Letter('P') {
+                self.state.show_pages_tab(ui, &self.ids, true);
+                ui.focus(Some(self.ids.pages.tab_pages), true);
+                return true;
+            }
+            // The way out of a page for the keyboard: Esc goes to the message box.
+            if key == Key::Escape && self.state.page_beside() && ui.focused.is_none() && ui.top_overlay().is_none() {
+                ui.focus(Some(self.ids.composer), true);
+                return true;
+            }
         }
         if self.state.lightbox_open {
             match key {
@@ -234,7 +251,7 @@ impl HearthApp {
         }
         // Hyperpane sends typed text here only when no field has the keyboard, so the keymap's plain keys ("d",
         // "j", "/") never eat a letter typed in the composer. Not over a dialog or the lightbox.
-        if ui.top_overlay().is_some() || self.state.lightbox_open || self.state.artifact_preview.open {
+        if ui.top_overlay().is_some() || self.state.lightbox_open || self.state.artifact_preview.covers() {
             return;
         }
         match self.typed_keys.press(text) {
@@ -482,6 +499,11 @@ impl HearthApp {
                 if self.state.handle_chat_click(ui, &mut self.ids, id) {
                     return;
                 }
+                if self.state.handle_pages_click(ui, &self.ids, id) {
+                    self.fit_panels(ui);
+                    return;
+                }
+                let id = if id == self.ids.pages.btn_browser { self.ids.artifact_preview.btn_open_ext } else { id };
                 if let Some(action) =
                     crate::ui::handle_artifact_preview_click(&self.ids.artifact_preview, id)
                 {
@@ -493,6 +515,7 @@ impl HearthApp {
                         crate::ui::PreviewAction::ToggleSource => {
                             self.state.artifact_preview.show_source ^= true;
                             self.state.artifact_preview.web_note.clear();
+                            self.state.artifact_preview.web_shown = false;
                             self.state.refresh_preview(ui, &self.ids);
                         }
                         crate::ui::PreviewAction::CopyContent => {

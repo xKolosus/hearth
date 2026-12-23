@@ -16,6 +16,8 @@ pub struct Limits {
 
 pub const SIDEBAR: Limits = Limits { min: 220.0, default: 248.0, max: 420.0 };
 pub const INSPECTOR: Limits = Limits { min: 240.0, default: 276.0, max: 520.0 };
+/// The Inspector while it shows a page, which needs more room than its lists.
+pub const PAGES: Limits = Limits { min: 360.0, default: 560.0, max: 1000.0 };
 pub const DIFF_FILES: Limits = Limits { min: 200.0, default: 300.0, max: 480.0 };
 /// The conversation always keeps this much.
 pub const CENTRE_MIN: f32 = 480.0;
@@ -36,10 +38,19 @@ pub(crate) enum Panel {
 }
 
 impl Panel {
-    fn limits(self) -> Limits {
+    fn limits(self, page: bool) -> Limits {
         match self {
             Panel::Sidebar => SIDEBAR,
+            Panel::Inspector if page => PAGES,
             Panel::Inspector => INSPECTOR,
+        }
+    }
+
+    /// Which of the chosen widths is its own now.
+    fn own(self, page: bool) -> usize {
+        match self {
+            Panel::Sidebar => 0,
+            Panel::Inspector => 1 + usize::from(page),
         }
     }
 }
@@ -56,8 +67,8 @@ struct Grab {
 /// The sidebar's and the Inspector's widths, in that order.
 #[derive(Debug)]
 pub(crate) struct Panels {
-    /// What the person chose.
-    chosen: [f32; 2],
+    /// What the person chose: the sidebar, the Inspector, and the Inspector with a page.
+    chosen: [f32; 3],
     /// What is on screen: less when the window has no room.
     shown: [f32; 2],
     grab: Option<Grab>,
@@ -66,8 +77,8 @@ pub(crate) struct Panels {
 }
 
 impl Panels {
-    pub(crate) fn new(sidebar: f32, inspector: f32) -> Panels {
-        Panels { chosen: [SIDEBAR.clamp(sidebar), INSPECTOR.clamp(inspector)], shown: [SIDEBAR.default, INSPECTOR.default], grab: None, moved: None }
+    pub(crate) fn new(sidebar: f32, inspector: f32, page: f32) -> Panels {
+        Panels { chosen: [SIDEBAR.clamp(sidebar), INSPECTOR.clamp(inspector), PAGES.clamp(page)], shown: [SIDEBAR.default, INSPECTOR.default], grab: None, moved: None }
     }
 }
 
@@ -117,7 +128,8 @@ impl HearthApp {
                 self.save_panels(ui);
             }
             _ => {
-                self.panels.chosen[panel as usize] = panel.limits().default;
+                let page = self.state.page_beside();
+                self.panels.chosen[panel.own(page)] = panel.limits(page).default;
                 self.fit_panels(ui);
                 self.save_panels(ui);
             }
@@ -137,8 +149,9 @@ impl HearthApp {
     }
 
     fn drag_panel(&mut self, ui: &mut Ui, panel: Panel, by: f32) {
-        let (i, limits) = (panel as usize, panel.limits());
-        let fresh = Grab { panel, from: self.panels.shown[i], chosen: self.panels.chosen[i], place: self.state.feed_place(ui, &self.ids) };
+        let page = self.state.page_beside();
+        let (i, own, limits) = (panel as usize, panel.own(page), panel.limits(page));
+        let fresh = Grab { panel, from: self.panels.shown[i], chosen: self.panels.chosen[own], place: self.state.feed_place(ui, &self.ids) };
         let grab = self.panels.grab.filter(|g| g.panel == panel).unwrap_or(fresh);
         self.panels.grab = Some(grab);
         // Until the edge is let go; the window also asks for a rewrap after each frame it shows.
@@ -152,7 +165,7 @@ impl HearthApp {
         open[i] = true;
         let other = if open[1 - i] { self.panels.shown[1 - i] } else { 0.0 };
         let most = (room(open, unzoom(ui.size.0)) - other).floor().clamp(limits.min, limits.max);
-        self.panels.chosen[i] = if hide || by == 0.0 { grab.chosen } else { to.round().clamp(limits.min, most) };
+        self.panels.chosen[own] = if hide || by == 0.0 { grab.chosen } else { to.round().clamp(limits.min, most) };
         if hide == self.panels_open()[i] {
             match panel {
                 Panel::Sidebar => self.state.toggle_sidebar_drawer(ui, &self.ids),
@@ -165,7 +178,8 @@ impl HearthApp {
 
     /// Gives the panels their widths for this window. A comparison and nothing more while they have them.
     pub(crate) fn fit_panels(&mut self, ui: &mut Ui) {
-        let want = fit(self.panels.chosen, self.panels_open(), unzoom(ui.size.0));
+        let chosen = [self.panels.chosen[0], self.panels.chosen[Panel::Inspector.own(self.state.page_beside())]];
+        let want = fit(chosen, self.panels_open(), unzoom(ui.size.0));
         let old = std::mem::replace(&mut self.panels.shown, want);
         if want == old {
             return;
@@ -207,19 +221,21 @@ impl HearthApp {
     }
 
     fn save_panels(&mut self, ui: &mut Ui) {
-        let [side, inspector] = self.panels.chosen;
-        if [self.config.ui_sidebar_w, self.config.ui_inspector_w] == [side, inspector] {
+        let [side, inspector, page] = self.panels.chosen;
+        if [self.config.ui_sidebar_w, self.config.ui_inspector_w, self.config.ui_pages_w] == [side, inspector, page] {
             return;
         }
         let saved = save_config_guarded(&self.base_paths, |cfg| {
             cfg.ui_sidebar_w = side;
             cfg.ui_inspector_w = inspector;
+            cfg.ui_pages_w = page;
         });
         match saved {
             Ok(_) => {
                 for cfg in [&mut self.config, &mut self.state.config] {
                     cfg.ui_sidebar_w = side;
                     cfg.ui_inspector_w = inspector;
+                    cfg.ui_pages_w = page;
                 }
             }
             Err(err) => self.state.set_config_parse_error(ui, &self.ids, Some(err)),

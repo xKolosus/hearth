@@ -89,7 +89,7 @@ fn texts(ui: &Ui, id: Id) -> String {
 }
 
 /// To look at it: set HEARTH_JOB_PICTURES to a folder.
-fn picture(ui: &mut Ui, name: &str) {
+pub(super) fn picture(ui: &mut Ui, name: &str) {
     if let Some(dir) = std::env::var_os("HEARTH_JOB_PICTURES") {
         let (_, picture) = render_offscreen(ui, ui.size.0 as u32 * 2, 1720, 2.0);
         let file = Path::new(&dir).join(format!("{name}.png"));

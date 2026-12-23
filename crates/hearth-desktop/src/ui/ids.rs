@@ -312,6 +312,9 @@ pub struct Ids {
     // Focus View: Collapsible Right Auxiliary Pane (276px)
     pub aux_divider: Id,
     pub aux_pane: Id,
+    /// The Session tab's sections, inside `aux_pane`.
+    pub aux_list: Id,
+    pub pages: super::pages::PagesIds,
     pub aux_status_badge: Id,
     pub aux_lifecycle_badge: Id,
     pub aux_turn_val: Id,
@@ -504,6 +507,7 @@ pub struct RelayUiState {
     pub diagnostics_loaded: bool,
     pub view: ViewMode,
     pub show_aux_pane: bool,
+    pub pages: super::pages::PagesState,
     pub sidebar_hidden_manual: bool,
     pub provider_filter: ProviderFilter,
     pub draft_provider: Provider,

@@ -35,6 +35,7 @@ mod media;
 mod message_render;
 pub(crate) mod nav_icons;
 mod navigation;
+mod pages;
 mod plan_card;
 mod platforms;
 mod rich_text;
@@ -73,7 +74,7 @@ mod tests_type_scale;
 pub use artifact_preview::{
     is_previewable_log,
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, is_text_previewable, previewable_in_app,
-    refresh_artifact_preview_modal, ArtifactPreviewIds, ArtifactPreviewState, PreviewAction,
+    refresh_artifact_preview_modal, ArtifactPreviewIds, ArtifactPreviewState, PreviewAction, PreviewPlace,
 };
 pub use anvil_page::EndedToday;
 pub use ask_card::{draw_tick_box, AskButton};
@@ -443,6 +444,8 @@ fn build_with_config_inner(
         btn_new_api_provider: focus.btn_new_api_provider,
         aux_divider: aux.aux_divider,
         aux_pane: aux.aux_pane,
+        aux_list: aux.aux_list,
+        pages: aux.pages,
         aux_status_badge: aux.aux_status_badge,
         aux_lifecycle_badge: aux.aux_lifecycle_badge,
         aux_turn_val: aux.aux_turn_val,
@@ -607,6 +610,7 @@ fn build_with_config_inner(
         diagnostics_loaded,
         view: initial_view,
         show_aux_pane: initial_show_aux,
+        pages: Default::default(),
         sidebar_hidden_manual: false,
         provider_filter: ProviderFilter::Both,
         draft_provider: Provider::Google,
@@ -762,9 +766,14 @@ impl RelayUiState {
         }
         self.artifact_preview.open_path(path);
         self.artifact_preview.line = line;
+        // A page opens beside the conversation when there is room for both.
+        if self.artifact_preview.shows_page() && self.page_fits_beside(ui, ids) {
+            self.place_page(ui, ids, true);
+            return;
+        }
         ui.set_visible(ids.workspace_body, false);
-        let f = fonts();
-        refresh_artifact_preview_modal(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &f);
+        self.sync_pages(ui, ids);
+        self.refresh_preview(ui, ids);
     }
 
     /// The next page of a long document.
@@ -779,15 +788,17 @@ impl RelayUiState {
         refresh_artifact_preview_modal(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &f);
     }
 
-    /// Closes the in-app Artifact Preview modal and restores the workspace body.
+    /// Closes the in-app Artifact Preview modal and restores the workspace body; a page that came from the Pages tab
+    /// goes back there.
     pub fn close_artifact_preview(&mut self, ui: &mut Ui, ids: &Ids) {
         if !self.artifact_preview.open {
             return;
         }
-        self.artifact_preview.close();
-        let f = fonts();
-        refresh_artifact_preview_modal(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &f);
+        if self.artifact_preview.place == PreviewPlace::FromTab {
+            self.place_page(ui, ids, true);
+            return;
+        }
+        self.close_page(ui, ids);
         ui.set_visible(ids.workspace_body, true);
-        ui.damage_all();
     }
 }
