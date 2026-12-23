@@ -1,7 +1,7 @@
 //! Table formatting and slot/weight printing helpers for Anvil and the agent mailbox.
 
 use chrono::{DateTime, Local, Utc};
-use hearth_core::anvil::{keep_limit, DiskLoad, SlotState, Weight};
+use hearth_core::anvil::{keep_limit, DiskLoad, Focus, SlotState, Weight};
 use hearth_core::mailbox::framed;
 use hearth_core::serve::{HoldAge, SlotView, StatusView};
 use hearth_core::{fmt_duration, AgentMessage};
@@ -60,7 +60,7 @@ pub(super) fn running_line(v: &SlotView) -> String {
     format!("Slot {} running · {}{until}", v.slot.id, weight_label(&v.slot.weight))
 }
 
-fn local_clock(t: DateTime<Utc>) -> String {
+pub(super) fn local_clock(t: DateTime<Utc>) -> String {
     t.with_timezone(&Local).format("%H:%M").to_string()
 }
 
@@ -71,6 +71,13 @@ fn age_suffix(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
     } else {
         format!(" ({} ago)", fmt_duration(secs as f64))
     }
+}
+
+/// The focus as `hearth anvil` shows it on top: "FOCUS · Hearth goes first until 21:45 · set by ana · the release".
+pub(super) fn focus_line(f: &Focus) -> String {
+    let by = f.set_by.as_ref().map_or(String::new(), |who| format!(" · set by {who}"));
+    let why = f.why.as_ref().map_or(String::new(), |why| format!(" · {why}"));
+    format!("FOCUS · {}{by}{why}\n", f.line(&local_clock(f.until)))
 }
 
 /// The queue as `hearth anvil` prints it: one summary line, then a table like `hearth status`.

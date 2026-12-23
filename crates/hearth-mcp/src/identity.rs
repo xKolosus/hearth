@@ -32,6 +32,11 @@ pub fn bind(named: Option<&str>) -> Result<String, String> {
     Ok(named.to_string())
 }
 
+/// The session this server is bound to, if its agent has named one yet.
+pub fn current() -> Option<String> {
+    BOUND.lock().ok()?.as_ref().map(|b| b.session.clone())
+}
+
 /// Sends a mailbox request carrying this session's key, registering first when needed and once more if serve
 /// refuses the key. `make` builds the request around the key.
 pub fn call_with_key(

@@ -32,7 +32,7 @@ pub use store::REPLY_WINDOW_SECS;
 mod threads;
 mod wake_prompt;
 
-pub use access::{may_mark_read, sender_for, Caller, SenderCheck};
+pub use access::{may_mark_read, sender_for, shell_sender, Caller, SenderCheck};
 pub use address_book::{address_book, is_session_id, resolve, unknown_name, AgentEntry};
 pub use auto_turns::{AutoTurn, NewAutoTurn, TurnOutcome, OPEN_TURN_SECS};
 pub use delivery_log::{

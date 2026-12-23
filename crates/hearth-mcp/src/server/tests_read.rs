@@ -246,12 +246,29 @@ fn anvil_and_outbox_read_a_running_serve_and_its_mailbox() {
         client_token: None,
         session: None,
         name: None,
+        folder: None,
     };
     let Response::Slot { view, .. } = Client::connect(&p).unwrap().call(Request::RequestSlot { ask }).unwrap() else { panic!() };
     let (t, err) = call_tool(&p, "hearth_anvil", json!({"limit": 5}));
     assert!(!err, "{t}");
     assert!(t.contains(&format!("slot {} RUNNING | tester | test", view.slot.id)) && t.contains("cargo test -p hearth-core"), "{t}");
     assert!(t.contains("1 running"), "{t}");
+    // What the person set shows on top, and no tool of an agent's sets it.
+    let focus = hearth_core::anvil::Focus {
+        project: "hearth".into(),
+        folder: None,
+        until: chrono::Utc::now() + chrono::Duration::hours(1),
+        only: false,
+        why: Some("the release".into()),
+        set_by: Some("ana".into()),
+    };
+    let set = Client::connect(&p).unwrap().call(Request::SetFocus { focus }).unwrap();
+    assert!(matches!(set, Response::Focus { focus: Some(_) }), "{set:?}");
+    let (t, err) = call_tool(&p, "hearth_anvil", json!({}));
+    assert!(!err && t.starts_with("FOCUS | Hearth goes first until ") && t.contains(" | set by ana | the release\nANVIL |"), "{t}");
+    assert_eq!(Client::connect(&p).unwrap().call(Request::EndFocus).unwrap(), Response::Focus { focus: None });
+    let (t, err) = call_tool(&p, "hearth_anvil", json!({}));
+    assert!(!err && t.starts_with("ANVIL |"), "{t}");
     let (t, err) = call_tool(&p, "hearth_anvil", json!({"limit": -1}));
     assert!(err && t.contains("limit"), "{t}");
 

@@ -6,7 +6,7 @@
 //! MCP server shows its registered session's key on mailbox requests. `Shutdown` stays token-only: only Cosmin's
 //! own CLI holds the token by design (`hearth serve --stop`).
 
-use crate::anvil::{past_keep_limit, BudgetSummary, Deferral, JobKind, Order, Slot, SlotId, SlotState, Usage, Weight};
+use crate::anvil::{past_keep_limit, BudgetSummary, Deferral, Focus, JobKind, Order, Slot, SlotId, SlotState, Usage, Weight};
 use crate::mailbox::{AgentMessage, DeliveryRoute, NewMessage, SessionKey};
 use crate::model::Provider;
 use super::scan::Published;
@@ -33,7 +33,7 @@ pub struct SlotAsk {
     /// Never bypassed by lighter jobs queued after it (`hearth run --build-lock`).
     #[serde(default)]
     pub strict: bool,
-    /// -1 low, 0 normal, 1 high. Stored; ordering by it comes later.
+    /// -1 low, 0 normal, 1 high. Stored, not acted on: the person says what goes first ([`Request::SetFocus`]).
     #[serde(default)]
     pub priority: i8,
     /// Start only after this slot. Stored; ordering by it comes later.
@@ -53,6 +53,10 @@ pub struct SlotAsk {
     /// What the job is for, in the asker's words (`hearth run --name`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The main folder of the repository the job runs in ([`crate::repo::main_folder`]): which project it is, whatever
+    /// `repo` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 impl SlotAsk {
@@ -100,6 +104,13 @@ pub enum Request {
         secret: Option<String>,
     },
     Status,
+    /// Puts one project first until a time, in place of any other. Only the person's own command sends it: no agent's
+    /// tool does. Answered with the focus. A serve older than this, or than the two below, answers "bad request".
+    SetFocus { focus: Focus },
+    /// Ends the focus. The person's own command only, as above. Answered with no focus.
+    EndFocus,
+    /// The focus that is on, if any.
+    Focus,
     /// An agent's MCP server names the session it works in, once; answered with the key it shows from then on.
     Register {
         session: String,
@@ -166,8 +177,8 @@ pub struct SlotView {
     /// Set while the slot is queued for the night and the window is shut: what it waits for.
     #[serde(default)]
     pub deferred: Option<Deferral>,
-    /// What the first job in line waits for ("waits for memory: needs 2.9 GB, 0.9 GB free"). `None` for the others,
-    /// and from an older serve.
+    /// What the first job in line waits for ("waits for memory: needs 2.9 GB, 0.9 GB free"), and what a job held by a
+    /// focus waits for ("waits: Hearth goes first until 21:45"). `None` for the others, and from an older serve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_for: Option<String>,
 }
@@ -232,6 +243,10 @@ pub enum Response {
     KeyRefused { message: String },
     Inbox { messages: Vec<AgentMessage> },
     Snapshot { published: Published },
+    Focus {
+        #[serde(default)]
+        focus: Option<Focus>,
+    },
     Ok,
     Error { message: String },
 }
@@ -268,6 +283,7 @@ mod tests {
                     client_token: None,
                     session: None,
                     name: None,
+                    folder: None,
                 },
             },
         };
@@ -303,6 +319,20 @@ mod tests {
         assert!(ask.client_token.is_none());
         let requeue: Request = serde_json::from_str(r#"{"op":"requeue","id":9}"#).unwrap();
         assert_eq!(requeue, Request::Requeue { id: 9, secret: None });
+    }
+
+    #[test]
+    fn a_focus_travels_and_a_short_line_of_it_reads() {
+        let line = r#"{"op":"set_focus","focus":{"project":"hearth","until":"2026-12-23T20:45:00Z"}}"#;
+        let Request::SetFocus { focus } = serde_json::from_str(line).unwrap() else { panic!() };
+        assert_eq!((focus.project.as_str(), focus.only, focus.folder.as_deref()), ("hearth", false, None));
+        assert_eq!(serde_json::from_str::<Request>(r#"{"op":"focus"}"#).unwrap(), Request::Focus);
+        assert_eq!(serde_json::from_str::<Request>(r#"{"op":"end_focus"}"#).unwrap(), Request::EndFocus);
+        let reply = Response::Focus { focus: Some(focus) };
+        let text = serde_json::to_string(&reply).unwrap();
+        assert!(text.starts_with(r#"{"kind":"focus","focus":{"#), "{text}");
+        assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), reply);
+        assert_eq!(serde_json::from_str::<Response>(r#"{"kind":"focus"}"#).unwrap(), Response::Focus { focus: None });
     }
 
     #[test]

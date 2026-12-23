@@ -1,18 +1,20 @@
 //! `hearth serve`, `run`, `wait`, `anvil`, `inbox` and `msg`: the CLI side of Anvil's queue and the agent mailbox.
 //! Every write goes through `hearth serve`; waiting is a local loop over loopback, so it costs no tokens.
 
+mod focus;
 mod format;
 mod mailbox;
 #[cfg(test)]
 mod tests;
 
+pub use focus::{cmd_anvil_action, AnvilCmd};
 pub use mailbox::{
     cmd_delegate, cmd_inbox, cmd_message, cmd_msg, cmd_outbox, InboxArgs, MsgArgs, NeedsArg,
 };
 
 use chrono::{Local, Utc};
 use clap::{Args, ValueEnum};
-use format::{format_status, queued_line, running_line};
+use format::{focus_line, format_status, queued_line, running_line};
 use hearth_core::anvil::{DiskLoad, JobKind, SlotState, Usage, Weight};
 use hearth_core::os::{wait_capped, JobMeter, Waited, TIMED_OUT_EXIT};
 use hearth_core::serve::{
@@ -188,6 +190,10 @@ impl RunArgs {
             client_token: None,
             session: session_asking(self.provider.map(Provider::from), std::env::var("CLAUDE_CODE_SESSION_ID").ok()),
             name: self.name.clone(),
+            folder: std::env::current_dir()
+                .ok()
+                .and_then(|d| hearth_core::repo::main_folder(&d))
+                .map(|d| d.to_string_lossy().to_string()),
         }
     }
 }
@@ -732,13 +738,15 @@ pub fn cmd_anvil(paths: &HearthPaths, json: bool, out: &mut impl Write) -> Resul
         Response::Error { message } => return Err(message),
         other => return Err(format!("unexpected reply: {other:?}")),
     };
+    let focus = focus::current(paths);
     if json {
-        return writeln!(
-            out,
-            "{}",
-            serde_json::to_string_pretty(&status).map_err(|e| e.to_string())?
-        )
-        .map_err(|e| e.to_string());
+        let mut shown = serde_json::to_value(&status).map_err(|e| e.to_string())?;
+        if let Some(f) = &focus {
+            shown["focus"] = serde_json::to_value(f).map_err(|e| e.to_string())?;
+        }
+        return writeln!(out, "{}", serde_json::to_string_pretty(&shown).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string());
     }
-    write!(out, "{}", format_status(&status, Utc::now())).map_err(|e| e.to_string())
+    let on_top = focus.as_ref().map(focus_line).unwrap_or_default();
+    write!(out, "{on_top}{}", format_status(&status, Utc::now())).map_err(|e| e.to_string())
 }

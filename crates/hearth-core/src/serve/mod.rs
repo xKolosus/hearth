@@ -6,6 +6,7 @@ mod build_lock;
 mod client;
 mod endpoint;
 mod external_lock;
+mod focus_notes;
 mod instance;
 mod job_tree;
 mod mail_desk;
@@ -20,6 +21,8 @@ mod ticker;
 mod tree_ender;
 mod woken_turn;
 
+#[cfg(test)]
+mod focus_service_tests;
 #[cfg(test)]
 mod mail_waker_tests;
 #[cfg(test)]

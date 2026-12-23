@@ -520,3 +520,69 @@ fn a_job_names_the_claude_session_that_asked_unless_it_is_another_providers() {
     assert_eq!(session_asking(Some(Provider::Google), id()), None);
     assert_eq!(session_asking(None, Some(" ".into())), None);
 }
+
+// The focus: what the person types, and what an older serve or an agent gets.
+
+fn hearth_first() -> hearth_core::anvil::Focus {
+    hearth_core::anvil::Focus {
+        project: "hearth".into(),
+        folder: Some("/code/hearth".into()),
+        until: Utc.with_ymd_and_hms(2026, 12, 23, 20, 45, 0).unwrap(),
+        only: false,
+        why: Some("the release".into()),
+        set_by: Some("ana".into()),
+    }
+}
+
+#[test]
+fn setting_a_focus_says_what_everyone_will_see() {
+    let mut serve = scripted(|req| match req {
+        Request::SetFocus { focus } => Ok(Response::Focus { focus: Some(focus.clone()) }),
+        Request::EndFocus => Ok(Response::Focus { focus: None }),
+        other => panic!("{other:?}"),
+    });
+    let mut out = Vec::new();
+    super::focus::set(&mut serve, hearth_first(), &mut out).unwrap();
+    let ends_at = hearth_first().until.with_timezone(&Local).format("%H:%M").to_string();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with(&format!("FOCUS · Hearth goes first until {ends_at} · set by ana · the release\n")), "{text}");
+    assert!(!text.contains("No repository"), "{text}");
+    let mut out = Vec::new();
+    let unknown = hearth_core::anvil::Focus { folder: None, ..hearth_first() };
+    super::focus::set(&mut serve, unknown, &mut out).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("No repository named hearth was found"));
+    let mut out = Vec::new();
+    super::focus::end(&mut serve, &mut out).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("No project goes first any more"));
+    assert_eq!(serve.asked.len(), 3);
+}
+
+#[test]
+fn an_older_serve_is_named_as_the_reason_a_focus_cannot_be_set() {
+    let mut serve = scripted(|_| Ok(Response::error("bad request: unknown variant `set_focus`")));
+    let err = super::focus::set(&mut serve, hearth_first(), &mut Vec::new()).unwrap_err();
+    assert!(err.contains("hearth serve --stop"), "{err}");
+    let mut serve = scripted(|_| Ok(Response::error("no project goes first right now")));
+    assert_eq!(super::focus::end(&mut serve, &mut Vec::new()).unwrap_err(), "no project goes first right now");
+}
+
+#[test]
+fn a_command_an_agent_runs_sets_no_focus() {
+    assert!(super::focus::may_set(false).is_ok());
+    assert!(super::focus::may_set(true).unwrap_err().contains("only the person"));
+}
+
+#[test]
+fn a_project_is_found_by_its_name_in_any_case_or_by_a_folder_of_it() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let shop = tmp.path().join("shop");
+    std::fs::create_dir_all(shop.join(".git")).unwrap();
+    std::fs::create_dir_all(shop.join("src")).unwrap();
+    let main = hearth_core::repo::main_folder(&shop);
+    assert!(main.is_some());
+    let known = [("Shop".to_string(), shop.clone())];
+    let find = |asked: &str| super::focus::find_project(asked, &known).unwrap();
+    assert_eq!(find(" shop "), ("Shop".to_string(), main.clone()));
+    assert_eq!(find(shop.join("src").to_str().unwrap()), ("shop".to_string(), main));
+    assert_eq!(find("till"), ("till".to_string(), None), "kept as it is: some jobs may say so");
+}

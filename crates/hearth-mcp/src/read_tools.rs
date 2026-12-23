@@ -9,7 +9,7 @@
 
 use crate::server::{req_str, tool_result};
 use chrono::{DateTime, Utc};
-use hearth_core::anvil::{keep_limit, DiskLoad, SlotState, Weight};
+use hearth_core::anvil::{keep_limit, DiskLoad, Focus, SlotState, Weight};
 use hearth_core::mailbox::{
     address_book, format_record, framed, parse_since, AgentEntry, DeliveryFilter, SystemSessionProbe,
 };
@@ -32,7 +32,7 @@ pub fn tool_defs() -> Vec<Value> {
     vec![
         json!({
             "name": "hearth_anvil",
-            "description": "The Anvil queue: what runs and what waits for the machine, the budget in use, each slot's holder, kind, weight, how long it has been held, deferrals, backfilled marks and slots held past their keep limit. Use it before asking for a slot, or to see why one is still queued. Same view as `hearth anvil`.",
+            "description": "The Anvil queue: what runs and what waits for the machine, the budget in use, each slot's holder, kind, weight, how long it has been held, deferrals, backfilled marks, slots held past their keep limit, and on top the project the person put first, if any (only they set or end that). Use it before asking for a slot, or to see why one is still queued. Same view as `hearth anvil`.",
             "inputSchema": { "type": "object", "properties": {
                 "limit": { "type": "integer", "description": "Max slots listed (default 20, at most 200); live ones first." }
             } }
@@ -157,7 +157,21 @@ fn anvil(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, Strin
         Response::Error { message } => return Err(message),
         other => return Err(format!("Unexpected reply from hearth serve: {other:?}")),
     };
-    Ok(format_anvil(&status, Utc::now(), max))
+    // A serve from before this answers with an error: then there is none.
+    let focus = match client.call(Request::Focus) {
+        Ok(Response::Focus { focus }) => focus,
+        _ => None,
+    };
+    let on_top = focus.as_ref().map(focus_line).unwrap_or_default();
+    Ok(format!("{on_top}{}", format_anvil(&status, Utc::now(), max)))
+}
+
+/// "FOCUS | Hearth goes first until 21:45 | set by ana | the release": the person's choice, shown to every agent.
+fn focus_line(f: &Focus) -> String {
+    let by = f.set_by.as_ref().map_or(String::new(), |who| format!(" | set by {who}"));
+    let why = f.why.as_ref().map_or(String::new(), |why| format!(" | {why}"));
+    let ends_at = f.until.with_timezone(&chrono::Local).format("%H:%M").to_string();
+    format!("FOCUS | {}{by}{why}\n", f.line(&ends_at))
 }
 
 fn format_anvil(s: &StatusView, now: DateTime<Utc>, max: usize) -> String {
