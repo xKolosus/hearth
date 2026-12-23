@@ -38,8 +38,8 @@ fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: Date
     }
 }
 
-/// The header shows its new-session buttons from this width on.
-const HEADER_BUTTONS_FROM: f32 = 560.0;
+/// The header shows its worktree button from this width on.
+const WORKTREE_BUTTON_FROM: f32 = 560.0;
 
 impl RelayUiState {
     /// Keeps the messages the person sent from Hearth; the feed is drawn again when one was added or read.
@@ -80,10 +80,8 @@ impl RelayUiState {
             (win_w - crate::controller::panels::RAIL - side_w - aux_w).max(320.0)
         };
         self.last_feed_w = feed_list_w;
-        // The message box has the same two buttons: a narrow header leaves its room to the title.
-        for id in [ids.btn_header_new_google, ids.btn_header_new_anthropic] {
-            ui.set_visible(id, feed_list_w >= HEADER_BUTTONS_FROM);
-        }
+        // Ctrl+Shift+N and the project's menu do the same: a narrow header leaves its room to the title.
+        ui.set_visible(ids.btn_new_worktree, feed_list_w >= WORKTREE_BUTTON_FROM);
         let (margin, feed_inner_w) = feed_measure(feed_list_w);
         set_feed_margins(ui, ids, margin);
 

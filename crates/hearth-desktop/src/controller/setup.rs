@@ -50,7 +50,6 @@ impl HearthApp {
 
     fn finish_setup(&mut self, ui: &mut Ui, first: bool) {
         self.offer_what_is_set_up(ui);
-        self.state.refresh_provider_picker(ui, &mut self.ids);
         if self.setup.take_added() {
             // The new key's provider is asked what it has left.
             self.spawn_quota_refresh(ui);

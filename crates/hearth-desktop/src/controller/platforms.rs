@@ -74,7 +74,7 @@ impl HearthApp {
         self.state.config.platforms = saved.platforms.clone();
         self.config.platforms = saved.platforms;
         self.state.refresh_platforms(ui, &mut self.ids);
-        self.state.refresh_provider_picker(ui, &mut self.ids);
+        self.run_picker.forget();
         ui.damage_all();
     }
 

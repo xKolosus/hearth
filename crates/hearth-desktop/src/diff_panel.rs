@@ -267,8 +267,8 @@ impl DiffPanel {
                 self.start(ui, request);
                 return true;
             }
-            PickerOutcome::Changed(_) | PickerOutcome::Consumed => return true,
             PickerOutcome::Ignored => {}
+            _ => return true,
         }
         match ev {
             UiEvent::Closed(id) if id == root => self.closed(ui),

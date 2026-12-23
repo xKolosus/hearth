@@ -1,9 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
 
-/// Providers side by side in the new-session strip.
-const PICKER_COLUMNS: usize = 4;
-
 impl RelayUiState {
     // -------------------------------------------------------------------------
     // Permissions Mode Chip & Quick Approval Bar
@@ -15,12 +12,15 @@ impl RelayUiState {
     }
 
     pub fn sync_draft_provider_ui(&self, ui: &mut Ui, ids: &Ids) {
-        let p = &self.palette;
-        let arrow = if self.provider_picker_open { "▴" } else { "▾" };
-        ui.set_text(ids.btn_new_api_provider, &format!("+ Other {arrow}"));
-        ui.set_color(ids.btn_new_api_provider, p.body);
-        ui.set_visible(ids.btn_folder, self.selected_session().is_none());
-        if self.selected_session().is_none() {
+        let is_new = self.selected_session().is_none();
+        ui.set_visible(ids.btn_folder, is_new);
+        ui.set_visible(ids.btn_header_new, !is_new);
+        // One message to two assistants begins two sessions; a hand-off goes on from one.
+        let both = [Provider::Google, Provider::Anthropic].iter().all(|p| self.set_up.as_ref().is_none_or(|s| s.contains(p)));
+        ui.set_visible(ids.btn_race_both, is_new && both);
+        ui.set_visible(ids.btn_handoff, !is_new);
+        ui.set_visible(ids.composer_quick_row, !is_new || both);
+        if is_new {
             self.insp_provider_state.set(Some(self.draft_provider));
             ui.set_text(ids.insp_target_label, &self.new_session_line());
             ui.mark_dirty(ids.insp_brand_icon);
@@ -28,98 +28,21 @@ impl RelayUiState {
         }
     }
 
-    /// Takes the providers this PC can use: the buttons of the others go.
+    /// Takes the providers this PC can use: only they are offered.
     pub fn show_set_up(&mut self, ui: &mut Ui, ids: &Ids, set_up: Vec<Provider>) {
         let (google, claude) = (set_up.contains(&Provider::Google), set_up.contains(&Provider::Anthropic));
-        for (button, shown) in [
-            (ids.btn_new_google, google),
-            (ids.btn_header_new_google, google),
-            (ids.btn_new_anthropic, claude),
-            (ids.btn_header_new_anthropic, claude),
-            (ids.btn_race_both, google && claude),
-        ] {
-            ui.set_visible(button, shown);
-        }
         // The marks in the sidebar's foot: green for one that is installed.
         for (pip, there) in [(ids.aside_agy_pip, google), (ids.aside_claude_pip, claude)] {
             ui.set_fill(pip, Some(if there { self.palette.green } else { self.palette.muted }));
         }
         self.set_up = Some(set_up);
+        self.sync_draft_provider_ui(ui, ids);
     }
 
-    pub fn refresh_provider_picker(&self, ui: &mut Ui, ids: &mut Ids) {
-        let p = &self.palette;
-        let f = fonts();
-        ui.clear(ids.provider_picker_bar);
-        ids.provider_picker_pills.clear();
-        ids.provider_picker_more = None;
-        ui.set_visible(ids.provider_picker_bar, self.provider_picker_open);
-        if !self.provider_picker_open {
-            return;
-        }
-        let enabled: Vec<Provider> = self
-            .config
-            .providers()
-            .into_iter()
-            .filter(|pr| self.config.provider(*pr).enabled && self.set_up.as_ref().is_none_or(|s| s.contains(pr)))
-            .collect();
-        let providers = &enabled[..];
-        let cells = providers.len() + 1;
-        // Every provider in one row is wider than the message box between two open side panels.
-        let columns = cells.min(PICKER_COLUMNS);
-        let mut row = ids.provider_picker_bar;
-        for (i, &prov) in providers.iter().enumerate() {
-            if i % columns == 0 {
-                row = ui.row(ids.provider_picker_bar, Style::new().w(Len::Fill(1.0)).gap(5.0));
-            }
-            let active = self.draft_provider == prov;
-            let pill = ui.row(
-                row,
-                Style::new()
-                    .w(Len::Fill(1.0))
-                    .h(Len::Px(26.0))
-                    .pad(8.0, 0.0, 8.0, 0.0)
-                    .gap(5.0)
-                    .cross(Align::Center)
-                    .radius(RADII.control)
-                    // The picked provider is the neutral selection; its hue stays in the mark.
-                    .fill(if active { p.selection } else { p.bg })
-                    .border(1.0, if active { p.hairline_strong } else { p.line })
-                    .clickable(),
-            );
-            ui.set_name(pill, &format!("Select {} provider", prov.label()));
-            ui.custom(
-                pill,
-                Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-                    draw_provider_logo(c, r, prov);
-                }),
-                Style::new().size(13.0, 13.0),
-            );
-            ui.text(
-                pill,
-                Label::new(
-                    provider_display_short(prov),
-                    if active { f.sans_semi } else { f.sans_med },
-                    TEXT_SECONDARY,
-                    if active { p.ink } else { p.body },
-                )
-                .ellipsis(Ellipsis::End),
-                Style::new().w(Len::Fill(1.0)),
-            );
-            ids.provider_picker_pills.push((pill, prov));
-        }
-        if providers.len() % columns == 0 {
-            row = ui.row(ids.provider_picker_bar, Style::new().w(Len::Fill(1.0)).gap(5.0));
-        }
-        let more = ui.button(
-            row,
-            ghost_btn("Set up more\u{2026}", f.sans_med, TEXT_SECONDARY, p.body, p),
-            Style::new().w(Len::Fill(1.0)).h(Len::Px(26.0)).radius(RADII.control),
-        );
-        ids.provider_picker_more = Some(more);
-        for _ in 0..(columns - cells % columns) % columns {
-            ui.column(row, Style::new().w(Len::Fill(1.0)));
-        }
+    /// The providers a new session may be given to.
+    pub fn offered_providers(&self) -> Vec<Provider> {
+        let usable = |p: &Provider| self.config.provider(*p).enabled && self.set_up.as_ref().is_none_or(|s| s.contains(p));
+        self.config.providers().into_iter().filter(usable).collect()
     }
 
     pub fn sync_perm_mode_button(&self, ui: &mut Ui, ids: &Ids) {

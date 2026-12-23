@@ -13,8 +13,7 @@ pub(super) struct FocusPart {
     pub btn_show_diff: Id,
     pub btn_new_worktree: Id,
     pub btn_open_terminal: Id,
-    pub btn_header_new_google: Id,
-    pub btn_header_new_anthropic: Id,
+    pub btn_header_new: Id,
     pub insp_messages_list: Id,
     pub composer_wrap: Id,
     pub live_run_strip: Id,
@@ -29,7 +28,6 @@ pub(super) struct FocusPart {
     pub btn_perm_deny: Id,
     pub question_panel: Id,
     pub queue_tray: Id,
-    pub provider_picker_bar: Id,
     pub composer_attachments_row: Id,
     pub insp_target_icon: Id,
     pub insp_target_label: Id,
@@ -41,11 +39,9 @@ pub(super) struct FocusPart {
     pub btn_perm_mode: Id,
     pub btn_queue: Id,
     pub btn_send: Id,
+    pub composer_quick_row: Id,
     pub btn_handoff: Id,
     pub btn_race_both: Id,
-    pub btn_new_google: Id,
-    pub btn_new_anthropic: Id,
-    pub btn_new_api_provider: Id,
 }
 
 pub(super) fn build_focus(
@@ -140,22 +136,12 @@ pub(super) fn build_focus(
             .pad(6.0, 0.0, 6.0, 0.0)
             .radius(RADII.control),
     );
-    let btn_header_new_google = ui.button(
+    let btn_header_new = ui.button(
         hdr_row,
-        ghost_btn("+ Gemini", f.sans_med, TEXT_SECONDARY, p.body, &p),
-        Style::new()
-            .h(Len::Px(26.0))
-            .pad(7.0, 0.0, 7.0, 0.0)
-            .radius(RADII.control),
+        ghost_btn("+ New", f.sans_med, TEXT_SECONDARY, p.body, &p),
+        Style::new().h(Len::Px(26.0)).pad(7.0, 0.0, 7.0, 0.0).radius(RADII.control),
     );
-    let btn_header_new_anthropic = ui.button(
-        hdr_row,
-        ghost_btn("+ Claude", f.sans_med, TEXT_SECONDARY, p.body, &p),
-        Style::new()
-            .h(Len::Px(26.0))
-            .pad(7.0, 0.0, 7.0, 0.0)
-            .radius(RADII.control),
-    );
+    ui.set_name(btn_header_new, "Start a new session in this project");
 
     let hdr_meta_row = ui.row(
         focus_header,
@@ -331,20 +317,6 @@ pub(super) fn build_focus(
     );
     ui.set_visible(queue_tray, false);
 
-    // 4B. Compact Provider Picker Popover Bar (toggled by `btn_new_api_provider`)
-    let provider_picker_bar = ui.column(
-        composer_wrap,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(10.0, 6.0, 10.0, 6.0)
-            .gap(5.0)
-            .radius(RADII.card)
-            .fill(p.surface)
-            .border(1.0, p.hairline_strong),
-    );
-    ui.set_name(provider_picker_bar, "Provider picker popover bar");
-    ui.set_visible(provider_picker_bar, false);
-
     // 5. Floating Rounded Composer Card (Claude Desktop / T3 Code / Codex dock)
     // Its rows start 8 px in themselves, so a plain button's words line up with the text above them.
     let composer_card = ui.column(
@@ -426,34 +398,6 @@ pub(super) fn build_focus(
         composer_card,
         Style::new().w(Len::Fill(1.0)).gap(1.0).cross(Align::Center),
     );
-    let btn_new_google = ui.button(
-        composer_quick_row,
-        ghost_btn("+ Gemini", f.sans_med, TEXT_SECONDARY, p.body, &p),
-        Style::new()
-            .h(Len::Px(24.0))
-            .pad(8.0, 0.0, 6.0, 0.0)
-            .radius(RADII.control),
-    );
-    let btn_new_anthropic = ui.button(
-        composer_quick_row,
-        ghost_btn("+ Claude", f.sans_med, TEXT_SECONDARY, p.body, &p),
-        Style::new()
-            .h(Len::Px(24.0))
-            .pad(5.0, 0.0, 5.0, 0.0)
-            .radius(RADII.control),
-    );
-    let btn_new_api_provider = ui.button(
-        composer_quick_row,
-        ghost_btn("+ Other ▾", f.sans_med, TEXT_SECONDARY, p.body, &p),
-        Style::new()
-            .h(Len::Px(24.0))
-            .pad(5.0, 0.0, 5.0, 0.0)
-            .radius(RADII.control),
-    );
-    ui.set_name(
-        btn_new_api_provider,
-        "Choose provider for a new session",
-    );
     ui.column(composer_quick_row, Style::new().w(Len::Fill(1.0)));
     let btn_race_both = ui.button(
         composer_quick_row,
@@ -525,8 +469,7 @@ pub(super) fn build_focus(
         btn_show_diff,
         btn_new_worktree,
         btn_open_terminal,
-        btn_header_new_google,
-        btn_header_new_anthropic,
+        btn_header_new,
         insp_messages_list,
         composer_wrap,
         live_run_strip,
@@ -541,7 +484,6 @@ pub(super) fn build_focus(
         btn_perm_deny,
         question_panel,
         queue_tray,
-        provider_picker_bar,
         composer_attachments_row,
         insp_target_icon,
         insp_target_label,
@@ -553,10 +495,8 @@ pub(super) fn build_focus(
         btn_perm_mode,
         btn_queue,
         btn_send,
+        composer_quick_row,
         btn_handoff,
         btn_race_both,
-        btn_new_google,
-        btn_new_anthropic,
-        btn_new_api_provider,
     }
 }

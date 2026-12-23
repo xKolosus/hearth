@@ -384,15 +384,11 @@ pub(crate) fn render_screenshots(
     state.close_titlebar_popover(&mut ui, &mut ids);
     let selected = state.selected_session_id.take();
     state.composing_new_session = true;
-    state.provider_picker_open = true;
-    state.refresh_provider_picker(&mut ui, &mut ids);
     state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
     ui.clear(ids.run_picker_slot);
     show_run_picker(&mut ui, &ids, &mut state, config, paths);
     shot(&mut ui, (1420, 860), "hearth-new.png")?;
     state.composing_new_session = false;
-    state.provider_picker_open = false;
-    state.refresh_provider_picker(&mut ui, &mut ids);
     state.selected_session_id = selected;
     ui.clear(ids.run_picker_slot);
     show_run_picker(&mut ui, &ids, &mut state, config, paths);

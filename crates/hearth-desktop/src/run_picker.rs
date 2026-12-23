@@ -2,7 +2,7 @@
 //! the composer sends to. It draws into a slot ui.rs leaves for it and rebuilds its widgets only when the target
 //! (or what it offers) changes; the lists themselves are Hearth pickers (`pickers.rs`), built when opened.
 
-use crate::pickers::Pickers;
+use crate::pickers::{Owners, PickItem, Pickers};
 use crate::run_choices::PickerTarget;
 use crate::run_menus::{effort_menu, has_effort, model_efforts, model_menu, Menu};
 use crate::theme::{btn, fonts, Palette, CONTROL_H_SM, RADII, TEXT_SECONDARY};
@@ -34,8 +34,20 @@ struct Shown {
     /// What agy listed, one id for each level of a model; empty for the other providers.
     ids: Vec<ModelOption>,
     widgets: Widgets,
+    /// Whose models the list offers beside this provider's.
+    offered: Vec<Provider>,
+    /// The provider whose models the open list shows in place of the target's.
+    looked_at: Option<LookedAt>,
     /// Set by [`RunPicker::forget`]: the next sync rebuilds even for the same target.
     stale: bool,
+}
+
+/// Another provider's models, looked at before one is picked.
+struct LookedAt {
+    provider: Provider,
+    models: Menu,
+    ids: Vec<ModelOption>,
+    choice: RunChoice,
 }
 
 pub struct RunPicker {
@@ -56,6 +68,16 @@ const EFFORT_FLOOR_W: f32 = 60.0;
 /// The models as the picker lists them: agy's once each, whatever their levels.
 fn listed_once(provider: Provider, listed: &[ModelOption]) -> Cow<'_, [ModelOption]> {
     if provider == Provider::Google { by_effort(listed).into() } else { listed.into() }
+}
+
+/// Puts `model` in `choice`. agy runs a model at a level by an id of its own: the level chosen stays, or the nearest.
+fn choose_model(choice: &mut RunChoice, model: Option<String>, ids: &[ModelOption]) {
+    let id = model.as_deref().and_then(|m| with_effort(ids, m, choice.effort.as_deref()));
+    choice.model = model;
+    if let Some(id) = id {
+        choice.effort = split_effort(&id).map(|(_, level)| level.to_string());
+        choice.model = Some(id);
+    }
 }
 
 /// The row `id` belongs to: an agy id's model, without its level.
@@ -154,7 +176,47 @@ impl RunPicker {
         );
         ui.set_name(plan, "Plan mode for this session");
         paint_plan(ui, plan, choice.mode, p);
-        self.shown = Some(Shown { target, choice, models, efforts, levels: levels.map(<[String]>::to_vec), ids, widgets: Widgets { model, effort, plan }, stale: false });
+        self.shown = Some(Shown { target, choice, models, efforts, levels: levels.map(<[String]>::to_vec), ids, widgets: Widgets { model, effort, plan }, offered: Vec::new(), looked_at: None, stale: false });
+    }
+
+    /// Lists `providers` beside the models: a new session is not bound to one yet.
+    pub fn offer(&mut self, pickers: &mut Pickers, mut providers: Vec<Provider>) {
+        let Some(shown) = self.shown.as_mut() else { return };
+        let current = shown.target.provider();
+        if !providers.contains(&current) {
+            providers.insert(0, current);
+        }
+        let at = providers.iter().position(|p| *p == current).unwrap_or(0);
+        pickers.set_owners(shown.widgets.model, Owners { providers: providers.clone(), current: at });
+        shown.offered = providers;
+    }
+
+    /// The offered provider at `i`.
+    pub fn offered(&self, i: usize) -> Option<Provider> {
+        self.shown.as_ref()?.offered.get(i).copied()
+    }
+
+    pub fn trigger(&self) -> Option<Id> {
+        self.shown.as_ref().map(|s| s.widgets.model)
+    }
+
+    /// The rows for `provider`'s models, looked at and not picked yet, and the one its new sessions run.
+    pub fn look_at(&mut self, provider: Provider, choice: RunChoice, defaults: &RunChoice, listed: &[ModelOption]) -> (Vec<PickItem>, usize) {
+        let ids = if provider == Provider::Google { listed.to_vec() } else { Vec::new() };
+        let listed = listed_once(provider, listed);
+        let models = model_menu(provider, &listed, row_of(&listed, choice.model.as_deref()), row_of(&listed, defaults.model.as_deref()));
+        let rows = (models.pick_items(), models.selected());
+        if let Some(shown) = self.shown.as_mut() {
+            shown.looked_at = Some(LookedAt { provider, models, ids, choice });
+        }
+        rows
+    }
+
+    /// Row `i` of the provider looked at was picked: that provider, and what its session runs.
+    pub fn picked_there(&mut self, i: usize) -> Option<(Provider, RunChoice)> {
+        let mut there = self.shown.as_mut()?.looked_at.take()?;
+        choose_model(&mut there.choice, there.models.value_at(i)?.clone(), &there.ids);
+        Some((there.provider, there.choice))
     }
 
     /// After a layout: narrows the model picker (down to a floor) so the row it sits in keeps
@@ -202,11 +264,6 @@ impl RunPicker {
         true
     }
 
-    #[cfg(test)]
-    pub fn model_trigger(&self) -> Option<Id> {
-        self.shown.as_ref().map(|s| s.widgets.model)
-    }
-
     /// The width the model picker's longest label wants (100% units).
     #[cfg(test)]
     pub fn model_fit_w(&self) -> f32 {
@@ -219,13 +276,7 @@ impl RunPicker {
         let shown = self.shown.as_mut()?;
         if trigger == shown.widgets.model {
             let value = shown.models.value_at(pickers.selected(trigger))?;
-            shown.choice.model = value.clone();
-            // agy runs a model at a level by an id of its own: the level chosen stays, or the nearest there is.
-            let id = value.as_deref().and_then(|m| with_effort(&shown.ids, m, shown.choice.effort.as_deref()));
-            if let Some(id) = id {
-                shown.choice.effort = split_effort(&id).map(|(_, level)| level.to_string());
-                shown.choice.model = Some(id);
-            }
+            choose_model(&mut shown.choice, value.clone(), &shown.ids);
         } else if Some(trigger) == shown.widgets.effort {
             let value = shown.efforts.value_at(pickers.selected(trigger))?;
             shown.choice.effort = value.clone();

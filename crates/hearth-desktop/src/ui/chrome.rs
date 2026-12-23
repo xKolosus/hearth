@@ -108,7 +108,7 @@ impl RelayUiState {
                 if let Some(sel) = self.selected_session() {
                     (format!("{} / {}", sel.repo, sel.display_title()), p.body)
                 } else {
-                    ("Workspace".to_string(), p.muted)
+                    (if self.composing_new_session { "New session" } else { "Workspace" }.to_string(), p.muted)
                 }
             }
             ViewMode::Fleet => {

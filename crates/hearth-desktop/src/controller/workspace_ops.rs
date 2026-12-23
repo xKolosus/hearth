@@ -187,7 +187,7 @@ impl HearthApp {
     }
 
     /// Triggered by clicking `+` on any repo group in the collapsible sidebar tree:
-    /// selects the repo, opens a fresh draft canvas in Workspace, and pops the 7-provider picker.
+    /// selects the repo, opens a fresh draft canvas in Workspace.
     pub(crate) fn handle_quick_new_in_repo(&mut self, ui: &mut Ui, repo_name: String) {
         self.state.composing_new_session = true;
         self.state.selected_session_id = None;
@@ -196,16 +196,14 @@ impl HearthApp {
         if self.state.view != ViewMode::Focus {
             self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
         }
-        self.state.provider_picker_open = true;
         self.offer_what_is_set_up(ui);
-        self.state.refresh_provider_picker(ui, &mut self.ids);
         self.state.sync_draft_provider_ui(ui, &self.ids);
         self.state.refresh_inspector(ui, &mut self.ids);
         self.state.refresh_aux_pane(ui, &mut self.ids);
         self.run_picker.forget();
         self.sync_run_picker(ui);
         self.state.toast = Some(format!(
-            "New session in {repo_name} — pick a provider or type a prompt and press Enter."
+            "New session in {repo_name}. Write what it should do and press Enter."
         ));
         self.state.refresh_banner(ui, &self.ids);
         ui.focus(Some(self.ids.composer), false);

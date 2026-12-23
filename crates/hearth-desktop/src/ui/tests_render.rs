@@ -121,35 +121,13 @@ fn a_narrow_header_keeps_its_title_and_badges_inside() {
 
 #[test]
 fn only_the_providers_set_up_here_are_offered() {
-    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let (mut ui, ids, mut state) = build(multi_repo_snapshot());
+    state.selected_session_id = None;
+    state.show_set_up(&mut ui, &ids, vec![Provider::Anthropic, Provider::Google]);
+    assert!(ui.nodes[ids.btn_race_both].visible && !ui.nodes[ids.btn_handoff].visible);
     state.show_set_up(&mut ui, &ids, vec![Provider::Anthropic, Provider::Groq]);
-    state.provider_picker_open = true;
-    state.refresh_provider_picker(&mut ui, &mut ids);
-    let offered: Vec<Provider> = ids.provider_picker_pills.iter().map(|(_, p)| *p).collect();
-    assert_eq!(offered, [Provider::Anthropic, Provider::Groq]);
-    assert!(ids.provider_picker_more.is_some() && ui.nodes[ids.btn_new_anthropic].visible);
-    assert!(!ui.nodes[ids.btn_new_google].visible && !ui.nodes[ids.btn_race_both].visible);
-    // Nothing yet: the way to set one up is still there.
-    state.show_set_up(&mut ui, &ids, Vec::new());
-    state.refresh_provider_picker(&mut ui, &mut ids);
-    assert!(ids.provider_picker_pills.is_empty() && ids.provider_picker_more.is_some());
-}
-
-#[test]
-fn every_provider_to_choose_stays_inside_its_strip() {
-    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
-    ui.size = (1020.0, 700.0);
-    state.provider_picker_open = true;
-    state.refresh_provider_picker(&mut ui, &mut ids);
-    ui.layout();
-    let strip = ui.nodes[ids.provider_picker_bar].rect;
-    assert!(ids.provider_picker_pills.len() > 4 && strip.w > 0.0);
-    for &(pill, provider) in &ids.provider_picker_pills {
-        let r = ui.nodes[pill].rect;
-        assert!(r.x >= strip.x && r.right() <= strip.right() && r.bottom() <= strip.bottom(), "{provider:?}: {r:?} in {strip:?}");
-        let label = *ui.nodes[pill].children.last().unwrap();
-        assert!(ui.nodes[label].rect.w >= 20.0, "{provider:?}");
-    }
+    assert_eq!(state.offered_providers(), [Provider::Anthropic, Provider::Groq]);
+    assert!(!ui.nodes[ids.composer_quick_row].visible, "nothing left in it");
 }
 
 #[test]

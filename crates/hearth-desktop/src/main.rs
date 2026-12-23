@@ -351,11 +351,7 @@ impl HearthApp {
                 self.state.apply_snapshot(ui, &mut self.ids, snap);
             }
         }
-        if self.run_picker.target().is_some_and(|t| listed.contains(&t.provider())) {
-            // The provider's own list arrived: offer it in place of the last one.
-            self.run_picker.forget();
-            self.sync_run_picker(ui);
-        }
+        self.show_arrived_models(ui, &listed);
         self.sync_thumb_timer(ctx);
         self.tick_counter = self.tick_counter.wrapping_add(1);
         // Phase B (0% idle CPU): when hearth serve is connected, serve pushes snapshot updates
@@ -429,6 +425,13 @@ impl HearthApp {
                 self.sync_thumb_timer(ctx);
                 return;
             }
+            PickerOutcome::Owner(_, i) => return self.look_at_provider(ui, i),
+            PickerOutcome::ChangedOwner(_, _, item) => {
+                self.pick_provider(ui, item);
+                self.sync_thumb_timer(ctx);
+                return;
+            }
+            PickerOutcome::More(_) => return self.open_setup(ui),
             PickerOutcome::Consumed => return,
             PickerOutcome::Ignored => {}
         }
@@ -744,18 +747,8 @@ impl HearthApp {
                     self.handle_handoff(ui);
                 } else if id == self.ids.btn_race_both {
                     self.handle_race_both(ui);
-                } else if id == self.ids.btn_new_google || id == self.ids.btn_header_new_google {
-                    self.handle_new_session(ui, Provider::Google);
-                } else if id == self.ids.btn_new_anthropic
-                    || id == self.ids.btn_header_new_anthropic
-                {
-                    self.handle_new_session(ui, Provider::Anthropic);
-                } else if id == self.ids.btn_new_api_provider {
-                    self.handle_toggle_provider_picker(ui);
-                } else if Some(id) == self.ids.provider_picker_more {
-                    self.open_setup(ui);
-                } else if let Some((_, prov)) = self.ids.provider_picker_pills.iter().find(|(bid, _)| *bid == id).copied() {
-                    self.handle_pick_provider(ui, prov);
+                } else if id == self.ids.btn_header_new {
+                    self.draft_session(ui);
                 } else if id == self.ids.btn_show_diff {
                     self.open_diff_panel(ui);
                 } else if id == self.ids.btn_new_worktree {

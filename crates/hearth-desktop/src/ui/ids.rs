@@ -253,8 +253,7 @@ pub struct Ids {
     pub btn_show_diff: Id,
     pub btn_new_worktree: Id,
     pub btn_open_terminal: Id,
-    pub btn_header_new_google: Id,
-    pub btn_header_new_anthropic: Id,
+    pub btn_header_new: Id,
     pub insp_messages_list: Id,
     pub composer_wrap: Id,
     pub btn_hist_older: Option<Id>,
@@ -293,10 +292,6 @@ pub struct Ids {
     pub queue_edit_buttons: Vec<(Id, i64)>,
     pub queue_send_now_buttons: Vec<(Id, i64)>,
     pub queue_remove_buttons: Vec<(Id, i64)>,
-    pub provider_picker_bar: Id,
-    pub provider_picker_pills: Vec<(Id, Provider)>,
-    /// Opens the setup page, after the providers.
-    pub provider_picker_more: Option<Id>,
     pub composer_attachments_row: Id,
     pub attachment_remove_buttons: Vec<(Id, usize)>,
     pub insp_target_icon: Id,
@@ -310,11 +305,9 @@ pub struct Ids {
     pub btn_perm_mode: Id,
     pub btn_queue: Id,
     pub btn_send: Id,
+    pub composer_quick_row: Id,
     pub btn_handoff: Id,
     pub btn_race_both: Id,
-    pub btn_new_google: Id,
-    pub btn_new_anthropic: Id,
-    pub btn_new_api_provider: Id,
 
     // Focus View: Collapsible Right Auxiliary Pane (276px)
     pub aux_divider: Id,
@@ -526,7 +519,6 @@ pub struct RelayUiState {
     pub quota_trouble: Vec<(Provider, String)>,
     /// The providers this PC can use; `None` before that was looked up.
     pub set_up: Option<Vec<Provider>>,
-    pub provider_picker_open: bool,
     pub sidebar_grouping: SidebarGrouping,
     pub expanded_repos: HashSet<String>,
     /// Which repo folders are no projects, looked up once each.

@@ -476,6 +476,7 @@ impl HearthApp {
         // A test has its made-up projects, and none of this PC's programs.
         if !cfg!(test) {
             self.state.show_set_up(ui, &self.ids, hearth_core::sign_in::set_up(&self.config));
+            self.run_picker.forget();
         }
     }
 
@@ -673,41 +674,69 @@ impl HearthApp {
         );
     }
 
-    pub(crate) fn handle_toggle_provider_picker(&mut self, ui: &mut Ui) {
-        self.state.provider_picker_open = !self.state.provider_picker_open;
-        if self.state.provider_picker_open {
-            self.offer_what_is_set_up(ui);
-        }
-        self.state.refresh_provider_picker(ui, &mut self.ids);
+    /// Shows another provider's models in the open model list; nothing is picked yet.
+    pub(crate) fn look_at_provider(&mut self, ui: &mut Ui, i: usize) {
+        let Some(provider) = self.run_picker.offered(i) else { return };
+        self.model_lists.want(provider, &self.config);
+        let listed = self.model_lists.models(provider).to_vec();
+        let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &crate::run_choices::PickerTarget::NewSession(provider), None, &listed);
+        let defaults = crate::run_choices::RunChoices::defaults(&self.config, provider);
+        let (items, chosen) = self.run_picker.look_at(provider, choice, &defaults, &listed);
+        self.state.pickers.show_items(ui, i, items, chosen);
+    }
+
+    /// A model of another provider was picked: the new session is that provider's.
+    pub(crate) fn pick_provider(&mut self, ui: &mut Ui, item: usize) {
+        let Some((provider, choice)) = self.run_picker.picked_there(item) else { return };
+        // A draft is only kept in memory: nothing to fail.
+        let _ = self.run_choices.edited(None, &crate::run_choices::PickerTarget::NewSession(provider), choice, None);
+        self.state.draft_provider = provider;
         self.state.sync_draft_provider_ui(ui, &self.ids);
+        self.state.refresh_inspector(ui, &mut self.ids);
+        self.run_picker.forget();
+        self.sync_run_picker(ui);
+        ui.focus(Some(self.ids.composer), false);
         ui.damage_all();
     }
 
-    pub(crate) fn handle_pick_provider(&mut self, ui: &mut Ui, provider: Provider) {
-        self.state.draft_provider = provider;
-        self.state.provider_picker_open = false;
+    /// The lists the providers sent since the last tick take the place of the last ones, in an open list too.
+    pub(crate) fn show_arrived_models(&mut self, ui: &mut Ui, listed: &[Provider]) {
+        let looked = self.state.pickers.shown_owner();
+        let shown = self.run_picker.target().is_some_and(|t| listed.contains(&t.provider()));
+        if shown {
+            self.run_picker.forget();
+            self.sync_run_picker(ui);
+            if let (Some(_), Some(trigger)) = (looked, self.run_picker.trigger()) {
+                self.state.pickers.open(ui, trigger);
+            }
+        }
+        if let Some(i) = looked.filter(|i| shown || self.run_picker.offered(*i).is_some_and(|p| listed.contains(&p))) {
+            self.look_at_provider(ui, i);
+        }
+    }
+
+    /// An empty page for a new session, in the project of the one that is open.
+    pub(crate) fn draft_session(&mut self, ui: &mut Ui) {
+        if self.state.selected_repo.is_none() {
+            if let Some((_, Some(dir))) = self.state.selected_session().map(|_| self.state.active_repo_for_new_session()) {
+                self.state.draft_folder = Some(dir);
+            }
+        }
         self.state.composing_new_session = true;
         self.state.selected_session_id = None;
-        self.state.refresh_provider_picker(ui, &mut self.ids);
+        self.state.landed = None;
         self.state.refresh_inspector(ui, &mut self.ids);
         self.state.refresh_aux_pane(ui, &mut self.ids);
         self.state.refresh_sidebar_threads(ui, &mut self.ids);
+        self.state.refresh_topbar_breadcrumb(ui, &self.ids);
         self.run_picker.forget();
         self.sync_run_picker(ui);
-        let model = self.config.provider(provider).default_model.trim();
-        let model = if model.is_empty() { String::new() } else { format!(" ({})", crate::run_menus::model_display_name(model)) };
-        self.state.toast = Some(format!("Ready for a new {} session{model}.", provider.label()));
-        self.state.refresh_banner(ui, &self.ids);
         ui.focus(Some(self.ids.composer), false);
         ui.damage_all();
     }
 
     pub(crate) fn handle_new_session(&mut self, ui: &mut Ui, provider: Provider) {
         self.state.draft_provider = provider;
-        if self.state.provider_picker_open {
-            self.state.provider_picker_open = false;
-            self.state.refresh_provider_picker(ui, &mut self.ids);
-        }
         self.state.sync_draft_provider_ui(ui, &self.ids);
         let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
         let attachments = self.state.pending_attachments.clone();

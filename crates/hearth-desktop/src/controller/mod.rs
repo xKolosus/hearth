@@ -522,7 +522,12 @@ impl HearthApp {
         let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target, session_model, &listed);
         self.picker_model = ran.to_string();
         let defaults = RunChoices::defaults(&self.config, target.provider());
+        let is_new = matches!(target, PickerTarget::NewSession(_));
         self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &listed);
+        if is_new {
+            let offered = self.state.offered_providers();
+            self.run_picker.offer(&mut self.state.pickers, offered);
+        }
         true
     }
 
@@ -1261,9 +1266,7 @@ mod tests {
         assert_eq!(provider.label(), "Desk Test");
 
         // It is one of the providers to pick, and what it says about its models is told.
-        app.state.provider_picker_open = true;
-        app.state.refresh_provider_picker(&mut ui, &mut app.ids);
-        assert!(app.ids.provider_picker_pills.iter().any(|(_, p)| *p == provider));
+        assert!(app.state.offered_providers().contains(&provider));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while app.state.toast.as_deref().is_some_and(|t| t.contains("Asking")) && std::time::Instant::now() < until {
             app.model_lists.poll();
@@ -1339,6 +1342,52 @@ mod tests {
         tx.send(hearth_core::RunEvent::Failed("ended".into())).unwrap();
         app.drain_background(&mut ui);
         assert!(app.state.runs.is_empty() && said(&ui, &app, "count the apples") && said(&ui, &app, "There are twelve."));
+    }
+
+    #[test]
+    fn one_selector_picks_the_provider_and_its_model() {
+        use crate::pickers::PickerOutcome;
+        let tmp = TempStateDir::new("one-selector");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::empty_snapshot(), 1400.0, 900.0);
+        app.state.show_set_up(&mut ui, &app.ids, vec![Provider::Google, Provider::Anthropic]);
+        let option = hearth_core::ModelOption::new;
+        app.model_lists.set(Provider::Anthropic, vec![option("opus", "Opus 9"), option("sonnet", "Sonnet 9")]);
+        app.model_lists.set(Provider::Google, vec![option("g-9-high", "G 9 (High)"), option("g-9-low", "G 9 (Low)"), option("neon-high", "Neon (High)")]);
+        app.state.composing_new_session = true;
+        app.state.draft_provider = Provider::Anthropic;
+        app.sync_run_picker(&mut ui);
+        ui.layout();
+        let click = |ui: &mut Ui, app: &mut HearthApp, id| app.state.pickers.handle(ui, &hyperpane::widgets::UiEvent::Clicked(id));
+        let trigger = app.run_picker.trigger().unwrap();
+        click(&mut ui, &mut app, trigger);
+        ui.layout();
+        let (owners, more) = app.state.pickers.owner_rows();
+        assert_eq!((owners.len(), app.state.pickers.shown_owner()), (2, Some(1)));
+        let size = ui.nodes[app.state.pickers.open_overlay().unwrap()].rect;
+
+        // Looking at the other one changes nothing yet, and the list keeps its place.
+        assert_eq!(click(&mut ui, &mut app, owners[0]), PickerOutcome::Owner(trigger, 0));
+        app.look_at_provider(&mut ui, 0);
+        ui.layout();
+        assert_eq!((app.state.draft_provider, app.state.pickers.shown_owner()), (Provider::Anthropic, Some(0)));
+        assert_eq!(ui.nodes[app.state.pickers.open_overlay().unwrap()].rect, size);
+
+        // Its model, found by the search: the session is that provider's now.
+        app.state.pickers.typed(&mut ui, "neon");
+        let search = ui.focused.unwrap();
+        let PickerOutcome::ChangedOwner(_, 0, item) = app.state.pickers.handle(&mut ui, &hyperpane::widgets::UiEvent::Submit(search)) else { panic!("not picked") };
+        app.pick_provider(&mut ui, item);
+        assert_eq!(app.state.draft_provider, Provider::Google);
+        assert_eq!(app.run_picker.current().unwrap().1.model.as_deref(), Some("neon-high"));
+        assert_eq!(app.run_settings(Provider::Google, None).0.model.as_deref(), Some("neon-high"));
+
+        // The way to set up another one closes the list.
+        let trigger = app.run_picker.trigger().unwrap();
+        click(&mut ui, &mut app, trigger);
+        assert!(more.is_some());
+        let more = app.state.pickers.owner_rows().1.unwrap();
+        assert_eq!(click(&mut ui, &mut app, more), PickerOutcome::More(trigger));
+        assert!(app.state.pickers.open_overlay().is_none());
     }
 
     #[test]
@@ -1448,6 +1497,30 @@ mod tests {
                 app.setup.get_for_picture(&mut ui);
             }
             app.show_workspace(&mut ui, false);
+            draw(&mut ui, &mut app, file, zoom);
+        }
+        for (file, zoom) in [("selector.png", 1.0), ("selector-other.png", 1.0), ("selector-zoomed.png", 1.3)] {
+            let tmp = TempStateDir::new(&format!("shots-{file}"));
+            let (mut ui, mut app) = test_app(&tmp, snapshot(7), 1420.0, 860.0);
+            app.state.show_set_up(&mut ui, &app.ids, vec![Provider::Anthropic, Provider::Google, Provider::OpenCode]);
+            let option = hearth_core::ModelOption::new;
+            app.model_lists.set(Provider::Anthropic, vec![option("opus", "Opus 5.6"), option("sonnet", "Sonnet 5.6"), option("haiku", "Haiku 5.5")]);
+            app.model_lists.set(
+                Provider::Google,
+                ["Gemini 4 Neon", "Gemini 4 Flash", "Claude Opus 5.5", "Claude Sonnet 5.5"]
+                    .iter()
+                    .flat_map(|n| ["High", "Low"].map(|l| option(&format!("{}-{}", n.to_lowercase().replace([' ', '.'], "-"), l.to_lowercase()), &format!("{n} ({l})"))))
+                    .collect(),
+            );
+            app.state.draft_provider = Provider::Anthropic;
+            app.draft_session(&mut ui);
+            crate::theme::set_zoom(zoom);
+            app.zoom_pass.sync(&mut ui);
+            ui.layout();
+            app.state.pickers.open(&mut ui, app.run_picker.trigger().unwrap());
+            if file == "selector-other.png" {
+                app.look_at_provider(&mut ui, 0);
+            }
             draw(&mut ui, &mut app, file, zoom);
         }
         let tmp = TempStateDir::new("shots-dialog");
@@ -1807,7 +1880,7 @@ mod tests {
         let rebuilt = app.sync_run_picker(&mut ui);
         assert!(rebuilt, "the agy target's picker was built");
         app.fit_run_picker(&mut ui, rebuilt);
-        let model = app.run_picker.model_trigger().expect("the run picker is filled");
+        let model = app.run_picker.trigger().expect("the run picker is filled");
         let before = app.run_picker.model_fit_w();
         let slot = app.ids.run_picker_slot;
         let row = ui.nodes[slot].parent.unwrap();
