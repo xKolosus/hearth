@@ -1,18 +1,15 @@
 //! Agent mailbox CLI commands: `hearth inbox`, `hearth outbox`, `hearth msg`, and single-message fetch.
 
-use super::call;
+use super::{call, expect_messages};
 use super::format::{format_message, format_outbox};
 use crate::cli::CliProvider;
 use chrono::Utc;
 use clap::ValueEnum;
 use hearth_core::mailbox::{address_book, is_session_id, resolve, unknown_name, DeliveryRoute};
-use hearth_core::serve::{Client, Request, Response};
+use hearth_core::serve::{wait_for, KeptClient, Request, Response, WaitEnd, WaitPlan, WAIT_PAUSE};
 use hearth_core::{load_fast_snapshot, DelegationSource, HearthDb, HearthPaths, NeedsAction, NewMessage, Provider};
 use std::io::Write;
-use std::time::{Duration, Instant};
-
-/// How often `inbox --wait` looks for mail: a message is seen within a second of being sent.
-const MAIL_POLL: Duration = Duration::from_secs(1);
+use std::time::Duration;
 
 pub struct InboxArgs<'a> {
     pub session: &'a str,
@@ -26,33 +23,10 @@ pub struct InboxArgs<'a> {
 }
 
 /// Waits until `session` has an unread message; false if `timeout_secs` passed first.
-fn wait_for_mail(
-    paths: &HearthPaths,
-    session: &str,
-    timeout_secs: Option<u64>,
-) -> Result<bool, String> {
-    let deadline = timeout_secs.map(|s| Instant::now() + Duration::from_secs(s));
-    let mut client = Client::connect_or_start(paths)?;
-    loop {
-        let peek = Request::Inbox { session: session.into(), all: false, mark_read: false, key: None, route: None };
-        let reply = match client.call(peek.clone()) {
-            Ok(r) => r,
-            Err(_) => {
-                client = Client::connect_or_start(paths)?;
-                client.call(peek)?
-            }
-        };
-        match reply {
-            Response::Inbox { messages } if !messages.is_empty() => return Ok(true),
-            Response::Inbox { .. } => {}
-            Response::Error { message } => return Err(message),
-            other => return Err(format!("unexpected reply: {other:?}")),
-        }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            return Ok(false);
-        }
-        std::thread::sleep(MAIL_POLL);
-    }
+fn wait_for_mail(paths: &HearthPaths, session: &str, timeout_secs: Option<u64>) -> Result<bool, String> {
+    let mut client = KeptClient::new(paths);
+    let plan = WaitPlan { limit: timeout_secs.map(Duration::from_secs), slot: None, session: Some(session), pause: WAIT_PAUSE };
+    Ok(wait_for(&mut |req| client.call(req), &plan, &mut |_| Ok(()), &|| false)? == WaitEnd::Mail)
 }
 
 pub fn cmd_inbox(paths: &HearthPaths, a: InboxArgs<'_>, out: &mut impl Write) -> Result<(), String> {
@@ -65,14 +39,10 @@ pub fn cmd_inbox(paths: &HearthPaths, a: InboxArgs<'_>, out: &mut impl Write) ->
         )
         .map_err(|e| e.to_string());
     }
-    let messages = match call(
+    let messages = expect_messages(call(
         paths,
         Request::Inbox { session: session.into(), all, mark_read: !peek, key: None, route: Some(DeliveryRoute::Cli) },
-    )? {
-        Response::Inbox { messages } => messages,
-        Response::Error { message } => return Err(message),
-        other => return Err(format!("unexpected reply: {other:?}")),
-    };
+    )?)?;
     if json {
         return writeln!(
             out,
@@ -100,11 +70,7 @@ pub fn cmd_outbox(
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), String> {
-    let messages = match call(paths, Request::Outbox { session: session.into(), limit })? {
-        Response::Inbox { messages } => messages,
-        Response::Error { message } => return Err(message),
-        other => return Err(format!("unexpected reply: {other:?}")),
-    };
+    let messages = expect_messages(call(paths, Request::Outbox { session: session.into(), limit })?)?;
     if json {
         return writeln!(
             out,
@@ -190,11 +156,7 @@ pub fn cmd_message(
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), String> {
-    let messages = match call(paths, Request::Message { id, mark_read: !peek, key: None, route: Some(DeliveryRoute::Cli) })? {
-        Response::Inbox { messages } => messages,
-        Response::Error { message } => return Err(message),
-        other => return Err(format!("unexpected reply: {other:?}")),
-    };
+    let messages = expect_messages(call(paths, Request::Message { id, mark_read: !peek, key: None, route: Some(DeliveryRoute::Cli) })?)?;
     let Some(m) = messages.first() else { return Err(format!("no message #{id}")) };
     if json {
         return writeln!(out, "{}", serde_json::to_string_pretty(m).map_err(|e| e.to_string())?)

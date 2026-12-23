@@ -18,6 +18,7 @@ mod service;
 mod settings;
 mod ticker;
 mod tree_ender;
+mod wait;
 mod woken_turn;
 
 #[cfg(test)]
@@ -36,3 +37,4 @@ pub use server::serve;
 pub use service::{FreeRam, Service, SystemRam};
 pub use settings::{AnvilSettings, LOCK_HANDOFF_SECS};
 pub use tree_ender::EndOn;
+pub use wait::{wait_for, KeptClient, SlotEvent, SlotWait, WaitEnd, WaitPlan, WAIT_PAUSE};

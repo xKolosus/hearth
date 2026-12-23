@@ -6,8 +6,8 @@
 //! - `agy-pre` (`agy` PreInvocation) prints `{"injectSteps":[{"systemMessage":{"systemMessage":<digest>}}]}`.
 //! - `agy-stop` (`agy` Stop) prints `{"decision":"continue","reason":<digest>}`.
 //! - `tool` (Claude Code PostToolUse) adds the digest after a tool's result, so a session busy for an hour sees mail
-//!   between two steps without its turn being cut. Checked at most once a minute per session (a stamp file, read
-//!   before hearth.db is opened), so most tool calls cost nothing.
+//!   between two steps without its turn being cut. It looks when mail came since its last look, or once a minute:
+//!   two file times say so before hearth.db is opened (`tool_look_due`), so most tool calls cost nothing.
 //! - `text` prints the bare digest, for harnesses that wrap the call themselves (the OpenCode plugin appends it to a
 //!   tool's output); throttled like `tool`.
 //!
@@ -26,12 +26,15 @@
 
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
-use hearth_core::mailbox::{build_digest, AgentMessage, DeliveryLimits, DeliveryRoute, Digest, HELD_SUBAGENT};
+use hearth_core::mailbox::{
+    build_digest, tool_look_due, AgentMessage, DeliveryLimits, DeliveryRoute, Digest, HELD_SUBAGENT,
+};
 use hearth_core::NeedsAction;
 use hearth_core::serve::{Client, Request, Response};
 use hearth_core::{HearthDb, HearthPaths};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum HookArg {
@@ -45,9 +48,9 @@ pub enum HookArg {
     /// Antigravity (`agy`) Stop hook: continue the turn with the digest.
     #[value(name = "agy-stop")]
     AgyStop,
-    /// Claude Code's PostToolUse hook: add the digest after the tool's result, at most once a minute.
+    /// Claude Code's PostToolUse hook: add the digest after the tool's result.
     Tool,
-    /// The bare digest as text, at most once a minute (for a plugin that places it itself).
+    /// The bare digest as text (for a plugin that places it itself).
     Text,
 }
 
@@ -73,26 +76,6 @@ impl HookArg {
             Self::Tool | Self::Text => DeliveryRoute::ToolHook,
         }
     }
-}
-
-/// How often a per-tool hook looks at the inbox, per session.
-pub const TOOL_CHECK_SECS: u64 = 60;
-
-/// Whether a per-tool hook for `session` looked less than [`TOOL_CHECK_SECS`] ago; if not, records that it looks now.
-/// A stamp file per session under the state folder, read before hearth.db is opened. Any error reads as "look now".
-pub fn tool_check_throttled(state_dir: &std::path::Path, session: &str, now_secs: u64) -> bool {
-    let name: String = session.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(80).collect();
-    if name.is_empty() {
-        return false;
-    }
-    let dir = state_dir.join("hook-tool");
-    let path = dir.join(&name);
-    let last = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<u64>().ok());
-    if last.is_some_and(|l| now_secs < l.saturating_add(TOOL_CHECK_SECS) && now_secs >= l) {
-        return true;
-    }
-    let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, now_secs.to_string()));
-    false
 }
 
 /// What the hook reads from its stdin.
@@ -212,8 +195,7 @@ fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl
         return write_empty(kind, out);
     }
     if kind.is_per_tool() {
-        let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        if tool_check_throttled(&paths.hearth_state_dir, session, now_secs) {
+        if !tool_look_due(&paths.hearth_state_dir, session, SystemTime::now()) {
             return write_empty(kind, out);
         }
     }
@@ -248,8 +230,7 @@ fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl
 /// minute per session (a stamp of its own, so the parent's own checks are not delayed).
 fn note_left_for_parent(paths: &HearthPaths, kind: HookArg, session: &str) -> Result<(), String> {
     if kind.is_per_tool() {
-        let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        if tool_check_throttled(&paths.hearth_state_dir, &format!("{session}-sub"), now_secs) {
+        if !tool_look_due(&paths.hearth_state_dir, &format!("{session}-sub"), SystemTime::now()) {
             return Ok(());
         }
     }
@@ -406,17 +387,54 @@ mod tests {
     }
 
     #[test]
-    fn a_per_tool_check_runs_at_most_once_a_minute_per_session() {
+    fn a_tool_call_without_new_mail_leaves_the_database_closed() {
         let dir = TempDir::new().unwrap();
-        let state = dir.path();
-        assert!(!tool_check_throttled(state, "me-1", 1_000), "first call looks");
-        assert!(tool_check_throttled(state, "me-1", 1_030), "30 s later: skipped");
-        assert!(tool_check_throttled(state, "me-1", 1_059));
-        assert!(!tool_check_throttled(state, "me-1", 1_060), "a minute later: looks again");
-        assert!(!tool_check_throttled(state, "other-2", 1_061), "per session");
-        assert!(!tool_check_throttled(state, "me-1", 10), "a clock gone back looks rather than going quiet");
-        assert!(!tool_check_throttled(state, "../..", 2_000), "no usable name: looks, writes nothing outside");
-        assert_eq!(std::fs::read_dir(state.join("hook-tool")).unwrap().count(), 2, "only me-1 and other-2 stamped");
+        let paths = temp_paths(&dir);
+        let call = || {
+            let mut out = Vec::new();
+            cmd_inbox_hook(&paths, HookArg::Tool, &mut r#"{"session_id":"me-1"}"#.as_bytes(), &mut out).unwrap();
+            assert!(out.is_empty());
+        };
+        call();
+        assert!(paths.db_path().is_file(), "the first call looks");
+        // Opening it would make it again.
+        std::fs::remove_file(paths.db_path()).unwrap();
+        for _ in 0..9 {
+            call();
+        }
+        assert!(!paths.db_path().exists());
+    }
+
+    #[test]
+    fn a_message_sent_right_after_a_look_shows_at_the_next_tool_call() {
+        let dir = TempDir::new().unwrap();
+        let paths = temp_paths(&dir);
+        let serve_paths = paths.clone();
+        std::thread::spawn(move || hearth_core::serve::serve(&serve_paths));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while Client::connect(&paths).is_err() {
+            assert!(std::time::Instant::now() < deadline, "serve did not start");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let call = || {
+            let mut out = Vec::new();
+            cmd_inbox_hook(&paths, HookArg::Tool, &mut r#"{"session_id":"me-1"}"#.as_bytes(), &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(call(), "", "nothing yet, and the minute begins");
+        let message = NewMessage {
+            from_provider: None,
+            from_session_id: Some("lead-1".into()),
+            to_provider: None,
+            to_session_id: "me-1".into(),
+            repo: None,
+            body: "please stop the job".into(),
+            needs_action: NeedsAction::None,
+        };
+        let sent = Client::connect(&paths).unwrap().call(Request::Send { message, key: None }).unwrap();
+        assert!(matches!(sent, Response::Sent { .. }), "{sent:?}");
+        assert!(call().contains("please stop the job"), "the very next call shows it");
+        assert_eq!(call(), "", "once");
     }
 
     #[test]

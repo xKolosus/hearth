@@ -11,6 +11,7 @@
 //! - `delivery_policy`, `quota_view`, `session_owner`: when mail may wake a session (pure).
 //! - `session_probe`: the processes and transcripts the owner rule reads.
 //! - `frame`, `digest`, `wake_prompt`: what an agent is handed, always marked as information, not instruction (pure).
+//! - `tool_look`: when the hook behind every tool call looks for mail.
 //! - `address_book`: short names for live sessions (pure).
 
 mod access;
@@ -30,6 +31,7 @@ mod session_probe;
 mod store;
 pub use store::REPLY_WINDOW_SECS;
 mod threads;
+mod tool_look;
 mod wake_prompt;
 
 pub use access::{may_mark_read, sender_for, Caller, SenderCheck};
@@ -54,6 +56,7 @@ pub use session_owner::{
 };
 pub use session_probe::{KeptLines, OncePerPass, SystemSessionProbe};
 pub use threads::{ChatKey, ChatMark, ChatThread};
+pub use tool_look::{tool_look_due, TOOL_LOOK_EVERY};
 pub use wake_prompt::wake_prompt;
 
 use rusqlite::Connection;

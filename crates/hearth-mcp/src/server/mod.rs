@@ -14,9 +14,12 @@ mod tests_read;
 #[cfg(test)]
 mod tests_route;
 
+use crate::wait_tool::Waits;
 use hearth_core::{HearthPaths, Provider};
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 
 const SERVER_NAME: &str = "hearth-mcp";
 const SERVER_VERSION: &str = "0.1.0";
@@ -35,35 +38,66 @@ pub fn parse_error_response(detail: &str) -> Value {
 
 /// Process newline-delimited JSON-RPC 2.0 / MCP messages from `reader` and write
 /// responses to `writer`, skipping blank lines and notifications, and emitting
-/// JSON-RPC `-32700` parse errors on malformed lines.
-pub fn process_stream<R: BufRead, W: Write>(paths: &HearthPaths, reader: R, mut writer: W) {
-    for line in reader.lines() {
-        let Ok(raw) = line else {
-            break;
-        };
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
+/// JSON-RPC `-32700` parse errors on malformed lines. Requests are answered one after another, but for `hearth_wait`,
+/// which can take minutes: each has a thread of its own, and gets no answer once the client called it off or left.
+pub fn process_stream<R: BufRead, W: Write + Send>(paths: &HearthPaths, reader: R, writer: W) {
+    let writer = Mutex::new(writer);
+    let waits = Waits::default();
+    std::thread::scope(|scope| {
+        for line in reader.lines() {
+            let Ok(raw) = line else {
+                break;
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
 
-        let response = match serde_json::from_str::<Value>(trimmed) {
-            Ok(value) => handle_request(paths, value),
-            Err(err) => Some(parse_error_response(&err.to_string())),
-        };
-
-        if let Some(resp) = response {
-            if let Ok(serialized) = serde_json::to_string(&resp) {
-                if writeln!(writer, "{serialized}").is_err() || writer.flush().is_err() {
-                    break;
+            let response = match serde_json::from_str::<Value>(trimmed) {
+                Ok(value) if Waits::starts_one(&value) => {
+                    let id = value["id"].clone();
+                    let off = waits.begin(&id);
+                    let (waits, writer) = (&waits, &writer);
+                    scope.spawn(move || {
+                        let stopped = || off.load(Ordering::SeqCst);
+                        let response = handle_request_until(paths, value, &stopped);
+                        if !stopped() {
+                            write_response(writer, response);
+                        }
+                        waits.end(&id);
+                    });
+                    None
                 }
+                Ok(value) => {
+                    waits.heed(&value);
+                    handle_request(paths, value)
+                }
+                Err(err) => Some(parse_error_response(&err.to_string())),
+            };
+
+            if !write_response(&writer, response) {
+                break;
             }
         }
-    }
+        waits.end_all();
+    });
+}
+
+/// Writes a response as one line, if there is one; false when the client no longer reads.
+fn write_response<W: Write>(writer: &Mutex<W>, response: Option<Value>) -> bool {
+    let Some(line) = response.and_then(|r| serde_json::to_string(&r).ok()) else { return true };
+    let mut writer = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    writeln!(writer, "{line}").and_then(|()| writer.flush()).is_ok()
 }
 
 /// Pure JSON-RPC 2.0 / MCP request dispatcher.
 /// Returns `None` for notifications (no response should be written to stdout).
 pub fn handle_request(paths: &HearthPaths, request: Value) -> Option<Value> {
+    handle_request_until(paths, request, &|| false)
+}
+
+/// [`handle_request`]; a wait ends early when `stopped` says so.
+fn handle_request_until(paths: &HearthPaths, request: Value, stopped: &dyn Fn() -> bool) -> Option<Value> {
     let Some(obj) = request.as_object() else {
         return Some(error_response(
             Value::Null,
@@ -93,7 +127,7 @@ pub fn handle_request(paths: &HearthPaths, request: Value) -> Option<Value> {
         "initialize" => Some(ok_response(id, handle_initialize(&params))),
         "ping" => Some(ok_response(id, json!({}))),
         "tools/list" => Some(ok_response(id, handle_tools_list())),
-        "tools/call" => Some(handle_tools_call(paths, id, &params)),
+        "tools/call" => Some(handle_tools_call(paths, id, &params, stopped)),
         _ => Some(error_response(
             id,
             ERR_METHOD_NOT_FOUND,
@@ -160,7 +194,7 @@ fn handle_tools_list() -> Value {
     schema::tool_definitions()
 }
 
-fn handle_tools_call(paths: &HearthPaths, id: Value, params: &Value) -> Value {
+fn handle_tools_call(paths: &HearthPaths, id: Value, params: &Value, stopped: &dyn Fn() -> bool) -> Value {
     let Some(params_obj) = params.as_object() else {
         return error_response(
             id,
@@ -205,6 +239,7 @@ fn handle_tools_call(paths: &HearthPaths, id: Value, params: &Value) -> Value {
             .or_else(|| crate::read_tools::call(paths, other, args))
             .or_else(|| crate::quota_report::call(paths, other, args))
             .or_else(|| crate::plan_tool::call(other, args))
+            .or_else(|| crate::wait_tool::call(paths, other, args, stopped))
         {
             Some(result) => result,
             None => tool_result(format!("Unknown tool: {other}"), true),

@@ -6,6 +6,7 @@ mod plan_tool;
 mod quota_report;
 mod read_tools;
 mod server;
+mod wait_tool;
 
 #[cfg(test)]
 mod anvil_tools_tests;
@@ -17,6 +18,5 @@ fn main() {
     hearth_core::key_vault::open();
     let paths = HearthPaths::discover();
     let stdin = io::stdin();
-    let stdout = io::stdout();
-    server::process_stream(&paths, stdin.lock(), stdout.lock());
+    server::process_stream(&paths, stdin.lock(), io::stdout());
 }

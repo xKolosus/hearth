@@ -1,0 +1,219 @@
+//! `hearth_wait`: an agent waits for time to pass, for a job to end, or for a message, whichever is first, instead of
+//! sleeping. The same loop as `hearth wait`. A wait runs on a thread of its own (see `server::process_stream`), so the
+//! other tools answer meanwhile, and one that the client calls off ends without marking any mail read.
+
+use crate::anvil_tools::opt_u32;
+use crate::identity;
+use crate::server::{opt_str, tool_result};
+use hearth_core::anvil::SlotState;
+use hearth_core::mailbox::{framed, DeliveryRoute};
+use hearth_core::serve::{
+    wait_for, KeptClient, Request, Response, SlotEvent, SlotView, SlotWait, WaitEnd, WaitPlan, WAIT_PAUSE,
+};
+use hearth_core::HearthPaths;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const WAIT_TOOL: &str = "hearth_wait";
+const LONGEST_MINUTES: u32 = 10;
+
+pub fn tool_def() -> Value {
+    json!({
+        "name": WAIT_TOOL,
+        "description": "Wait with this, never with sleep: it ends after `minutes`, when Anvil slot `slot` ends, or when a message for you arrives (returned, marked read), whichever is first.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "minutes": { "type": "integer", "minimum": 1, "maximum": LONGEST_MINUTES, "description": "Default 10." },
+                "slot": { "type": "integer" },
+                "until": { "type": "string", "enum": ["started", "ended"] },
+                "session_id": { "type": "string", "description": "Your session id; without it no message ends the wait." }
+            }
+        }
+    })
+}
+
+/// Runs the tool; `None` if `name` is not it.
+pub fn call(paths: &HearthPaths, name: &str, args: &Map<String, Value>, stopped: &dyn Fn() -> bool) -> Option<Value> {
+    if name != WAIT_TOOL {
+        return None;
+    }
+    Some(match wait(paths, args, Duration::from_secs(60), stopped) {
+        Ok(text) => tool_result(text, false),
+        Err(e) => tool_result(e, true),
+    })
+}
+
+/// `minute` is how long one is: tests shorten it.
+pub(crate) fn wait(
+    paths: &HearthPaths,
+    args: &Map<String, Value>,
+    minute: Duration,
+    stopped: &dyn Fn() -> bool,
+) -> Result<String, String> {
+    let minutes = opt_u32(args, "minutes")?.unwrap_or(LONGEST_MINUTES).clamp(1, LONGEST_MINUTES);
+    let slot = opt_u32(args, "slot")?.map(u64::from);
+    let until = match opt_str(args, "until")? {
+        None | Some("ended") => SlotEvent::Ended,
+        Some("started") => SlotEvent::Started,
+        Some(other) => return Err(format!("Invalid until '{other}': expected started or ended.")),
+    };
+    let session = opt_str(args, "session_id")?;
+    if let Some(named) = session {
+        let me = identity::bind(session)?;
+        if me != named {
+            return Err(format!("This Hearth server speaks for session {me}; it cannot wait for {named}'s mail."));
+        }
+    }
+
+    let mut client = KeptClient::new(paths);
+    let mut last: Option<SlotView> = None;
+    let plan = WaitPlan {
+        limit: Some(minute * minutes),
+        slot: slot.map(|id| SlotWait { id, until, keep_lease: false }),
+        session,
+        pause: WAIT_PAUSE.min(minute),
+    };
+    let end = wait_for(
+        &mut |req| client.call(req),
+        &plan,
+        &mut |view| {
+            last = Some(view.clone());
+            Ok(())
+        },
+        stopped,
+    )?;
+    let still = last.as_ref().map_or(String::new(), |v| format!("; slot {} is still {}", v.slot.id, v.slot.state.as_str()));
+    match end {
+        WaitEnd::Slot(view) => Ok(match (&view.slot.failed, view.slot.state) {
+            (Some(reason), _) => format!("Slot {} failed: {reason}", view.slot.id),
+            (None, SlotState::Running) => format!("Slot {} started.", view.slot.id),
+            (None, state) => format!("Slot {} {}.", view.slot.id, state.as_str()),
+        }),
+        WaitEnd::SlotGone(id) => Ok(format!("Slot {id} ended.")),
+        WaitEnd::TimeUp => {
+            let deaf = if session.is_none() { " (No session_id was given, so no message could end this.)" } else { "" };
+            Ok(format!("{minutes} min passed{still}.{deaf}"))
+        }
+        // Called off just now: the mail stays unread.
+        WaitEnd::Mail if stopped() => Err("The wait was called off.".into()),
+        WaitEnd::Mail => Ok(format!("A message came{still}.\n{}", read_mail(paths, session.unwrap_or_default())?)),
+        WaitEnd::Stopped => Err("The wait was called off.".into()),
+    }
+}
+
+fn read_mail(paths: &HearthPaths, session: &str) -> Result<String, String> {
+    let reply = identity::call_with_key(paths, None, |key| Request::Inbox {
+        session: session.to_string(),
+        all: false,
+        mark_read: true,
+        key: Some(key),
+        route: Some(DeliveryRoute::Mcp),
+    })?;
+    match reply {
+        Response::Inbox { messages } if messages.is_empty() => Ok("It was shown to you meanwhile.".into()),
+        Response::Inbox { messages } => Ok(messages.iter().map(framed).collect::<Vec<_>>().join("\n")),
+        Response::Error { message } => Err(message),
+        other => Err(format!("Unexpected reply from hearth serve: {other:?}")),
+    }
+}
+
+/// The waits going on, by the id of the request that started each, so the client can call one off.
+#[derive(Default)]
+pub struct Waits(Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+impl Waits {
+    /// Whether `request` is a call of this tool.
+    pub fn starts_one(request: &Value) -> bool {
+        request["method"] == "tools/call" && request["params"]["name"] == WAIT_TOOL && request.get("id").is_some()
+    }
+
+    /// Notes a wait; the flag says when it was called off.
+    pub fn begin(&self, request_id: &Value) -> Arc<AtomicBool> {
+        let off = Arc::new(AtomicBool::new(false));
+        self.each(|waits| waits.insert(request_id.to_string(), Arc::clone(&off)));
+        off
+    }
+
+    pub fn end(&self, request_id: &Value) {
+        self.each(|waits| waits.remove(&request_id.to_string()));
+    }
+
+    /// Calls a wait off when `message` is the client's word that it no longer wants the answer.
+    pub fn heed(&self, message: &Value) {
+        if message["method"] == "notifications/cancelled" {
+            let id = message["params"]["requestId"].to_string();
+            self.each(|waits| {
+                if let Some(off) = waits.get(&id) {
+                    off.store(true, Ordering::SeqCst);
+                }
+            });
+        }
+    }
+
+    /// Calls every wait off: the client is gone.
+    pub fn end_all(&self) {
+        self.each(|waits| waits.values().for_each(|off| off.store(true, Ordering::SeqCst)));
+    }
+
+    fn each<T>(&self, act: impl FnOnce(&mut HashMap<String, Arc<AtomicBool>>) -> T) -> T {
+        act(&mut self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn paths(dir: &TempDir) -> HearthPaths {
+        HearthPaths {
+            agy_brain_dir: dir.path().join("agy"),
+            claude_projects_dir: dir.path().join("claude"),
+            hearth_state_dir: dir.path().join("state"),
+            code_roots: vec![],
+        }
+    }
+
+    fn args(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn a_wait_for_time_alone_needs_no_serve_and_says_no_message_could_end_it() {
+        let dir = TempDir::new().unwrap();
+        let text = wait(&paths(&dir), &args(json!({ "minutes": 3 })), Duration::from_millis(5), &|| false).unwrap();
+        assert!(text.starts_with("3 min passed.") && text.contains("No session_id"), "{text}");
+        assert!(!dir.path().join("state").exists());
+        let text = wait(&paths(&dir), &args(json!({ "minutes": 500 })), Duration::from_millis(1), &|| false).unwrap();
+        assert!(text.starts_with("10 min passed"), "ten at most: {text}");
+        assert!(wait(&paths(&dir), &args(json!({ "until": "soon" })), Duration::ZERO, &|| false).is_err());
+    }
+
+    #[test]
+    fn a_wait_is_called_off_by_its_request_id_or_with_all_the_others() {
+        let waits = Waits::default();
+        let (one, two) = (waits.begin(&json!(7)), waits.begin(&json!("seven")));
+        let off = |flag: &Arc<AtomicBool>| flag.load(Ordering::SeqCst);
+        waits.heed(&json!({ "method": "notifications/initialized", "params": { "requestId": 7 } }));
+        waits.heed(&json!({ "method": "notifications/cancelled", "params": { "requestId": 8 } }));
+        assert!(!off(&one) && !off(&two));
+        waits.heed(&json!({ "method": "notifications/cancelled", "params": { "requestId": 7 } }));
+        assert!(off(&one) && !off(&two));
+        waits.end(&json!(7));
+        waits.end_all();
+        assert!(off(&two));
+        let dir = TempDir::new().unwrap();
+        let ended = wait(&paths(&dir), &args(json!({})), Duration::from_secs(60), &|| off(&one));
+        assert_eq!(ended, Err("The wait was called off.".into()));
+    }
+
+    #[test]
+    fn the_tools_text_stays_small() {
+        let chars = tool_def().to_string().chars().count();
+        assert!(chars < 700, "every conversation carries it: {chars} characters");
+    }
+}

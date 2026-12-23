@@ -105,6 +105,7 @@ impl HearthDb {
             )
             .map_err(|e| MailError::Store(format!("send message: {e}")))?;
         let id = self.conn.last_insert_rowid();
+        self.mark_new_mail(&m.to_session_id);
         // Mail that asks for work hands it over: the sender leads the receiver. Failing to note it never fails the send.
         if m.needs_action != NeedsAction::None {
             if let Some(from) = m.from_session_id.as_deref().filter(|f| *f != m.to_session_id) {
