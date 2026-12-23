@@ -286,6 +286,11 @@ fn anvil_and_outbox_read_a_running_serve_and_its_mailbox() {
     Client::connect(&p).unwrap().call(Request::Send { message: note, key: None }).unwrap();
     let (t, err) = call_tool(&p, "hearth_outbox", json!({"session_id": "claude-7"}));
     assert!(!err && t.contains("to neon-2") && t.contains("unread"), "{t}");
+    let db = hearth_core::HearthDb::open(&p).unwrap();
+    let ids: Vec<i64> = db.sent_messages("claude-7", 5).unwrap().iter().map(|m| m.id).collect();
+    db.note_held("neon-2", &ids, hearth_core::mailbox::HELD_PUT_AWAY, None, chrono::Utc::now()).unwrap();
+    let (away, _) = call_tool(&p, "hearth_outbox", json!({"session_id": "claude-7"}));
+    assert!(away.contains("| put away: the session stayed closed") && !away.contains("| unread"), "{away}");
     assert!(t.contains(hearth_core::mailbox::NOTICE) && t.contains("<<< Hearth message #") && t.contains("please review"), "framed: {t}");
     let (t, err) = call_tool(&p, "hearth_outbox", json!({}));
     assert!(err && t.contains("session_id"), "{t}");

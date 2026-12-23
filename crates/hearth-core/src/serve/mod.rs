@@ -9,6 +9,7 @@ mod external_lock;
 mod focus_notes;
 mod instance;
 mod job_tree;
+mod mail_away;
 mod mail_desk;
 mod mail_waker;
 mod protocol;
@@ -19,10 +20,13 @@ mod service;
 mod settings;
 mod ticker;
 mod tree_ender;
+mod wait;
 mod woken_turn;
 
 #[cfg(test)]
 mod focus_service_tests;
+#[cfg(test)]
+mod mail_away_tests;
 #[cfg(test)]
 mod mail_waker_tests;
 #[cfg(test)]
@@ -39,3 +43,4 @@ pub use server::serve;
 pub use service::{FreeRam, Service, SystemRam};
 pub use settings::{AnvilSettings, LOCK_HANDOFF_SECS};
 pub use tree_ender::EndOn;
+pub use wait::{wait_for, KeptClient, SlotEvent, SlotWait, WaitEnd, WaitPlan, WAIT_PAUSE};

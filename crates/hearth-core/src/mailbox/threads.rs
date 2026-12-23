@@ -65,16 +65,19 @@ impl HearthDb {
 
     /// The conversations, the one with the newest message first, at most `limit`.
     pub fn chat_threads(&self, limit: usize) -> Result<Vec<ChatThread>, String> {
-        let sql = "SELECT g.a, g.b, g.n, g.unread, g.pa, g.pb, SUBSTR(m.body, 1, ?2), m.created_at
-             FROM (SELECT MIN(f, t) AS a, MAX(f, t) AS b, COUNT(*) AS n, SUM(r IS NULL) AS unread, MAX(id) AS last,
+        let sql = format!(
+            "SELECT g.a, g.b, g.n, g.unread, g.pa, g.pb, SUBSTR(m.body, 1, ?2), m.created_at
+             FROM (SELECT MIN(f, t) AS a, MAX(f, t) AS b, COUNT(*) AS n, SUM(w) AS unread, MAX(id) AS last,
                           MAX(CASE WHEN f <= t THEN fp ELSE tp END) AS pa,
                           MAX(CASE WHEN f <= t THEN tp ELSE fp END) AS pb
                    FROM (SELECT id, COALESCE(from_session_id, '') AS f, to_session_id AS t, from_provider AS fp,
-                                to_provider AS tp, read_at AS r FROM agent_messages)
+                                to_provider AS tp, {} AS w FROM agent_messages m)
                    GROUP BY 1, 2) g
              JOIN agent_messages m ON m.id = g.last
-             ORDER BY g.last DESC LIMIT ?1";
-        let mut stmt = self.conn.prepare(sql).map_err(|e| format!("conversations: {e}"))?;
+             ORDER BY g.last DESC LIMIT ?1",
+            self.waits_sql()?
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| format!("conversations: {e}"))?;
         let provider = |s: Option<String>| s.as_deref().and_then(Provider::from_db_text);
         let rows = stmt
             .query_map(params![limit as i64, PREVIEW_CHARS], |r| {

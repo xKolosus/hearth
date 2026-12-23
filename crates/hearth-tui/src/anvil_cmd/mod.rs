@@ -4,13 +4,17 @@
 mod focus;
 mod format;
 mod mailbox;
+mod wait;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wait_tests;
 
 pub use focus::{cmd_anvil_action, AnvilCmd};
 pub use mailbox::{
     cmd_delegate, cmd_inbox, cmd_message, cmd_msg, cmd_outbox, InboxArgs, MsgArgs, NeedsArg,
 };
+pub use wait::{cmd_wait, WaitArgs};
 
 use chrono::{Local, Utc};
 use clap::{Args, ValueEnum};
@@ -21,7 +25,7 @@ use hearth_core::serve::{
     lock_line, other_lock_held, remove_if_slot, slot_job_name, try_take, AnvilSettings, Client,
     Request, Response, SlotAsk, SlotView, Taken,
 };
-use hearth_core::{fmt_duration, HearthPaths, Provider};
+use hearth_core::{fmt_duration, AgentMessage, HearthPaths, Provider};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,10 +53,10 @@ fn has_console() -> bool {
 
 /// How often a waiting or running client renews its lease (the lease lasts 90 s).
 const HEARTBEAT: Duration = Duration::from_secs(20);
-/// How often `run` and `wait` look again while queued.
+/// How often `run` looks again while queued.
 const POLL: Duration = Duration::from_secs(2);
 /// `hearth run` left without its turn: `--no-wait` found the machine or the lock busy, `--wait-minutes` ran out, or
-/// serve is too old to put a `--build-lock` run back in line.
+/// serve is too old to put a `--build-lock` run back in line. Also `hearth wait <slot>` ended by a message before its turn.
 const LOCK_HELD_EXIT: i32 = 75;
 /// How often a queued run says it still waits, even when its place has not moved.
 const PROGRESS_EVERY: Duration = Duration::from_secs(60);
@@ -294,6 +298,10 @@ pub(crate) fn take_turn(
             let due = shown.is_none_or(|(p, at)| p != view.position || at.elapsed() >= pace.progress);
             if due {
                 writeln!(out, "{}", queued_line(&view)).map_err(|e| e.to_string())?;
+                if shown.is_none() {
+                    writeln!(out, "In the background? `hearth wait 10m --slot {id}` ends when it does, or when a message comes.")
+                        .map_err(|e| e.to_string())?;
+                }
                 shown = Some((view.position, Instant::now()));
             }
             if let Some(m) = waited_out(plan) {
@@ -495,6 +503,15 @@ fn call(paths: &HearthPaths, req: Request) -> Result<Response, String> {
     Client::connect_or_start(paths)?.call(req)
 }
 
+/// The messages in serve's answer to a mailbox read.
+fn expect_messages(r: Response) -> Result<Vec<AgentMessage>, String> {
+    match r {
+        Response::Inbox { messages } => Ok(messages),
+        Response::Error { message } => Err(message),
+        other => Err(format!("unexpected reply: {other:?}")),
+    }
+}
+
 fn expect_slot(r: Response) -> Result<SlotView, String> {
     expect_granted(r).map(|(view, _)| view)
 }
@@ -692,43 +709,6 @@ fn why_failed(waited: &Result<Waited, String>) -> Option<String> {
         Ok(Waited::Exited(s)) => Some(s.code().map_or_else(|| s.to_string(), |c| format!("exit code {c}"))),
         Ok(Waited::TimedOut) => None,
         Err(e) => Some(e.clone()),
-    }
-}
-
-/// Waits for a slot to run (or, with `done`, to end), keeping its lease meanwhile.
-pub fn cmd_wait(paths: &HearthPaths, id: u64, done: bool, out: &mut impl Write) -> Result<(), String> {
-    let mut shown = None;
-    loop {
-        let view = expect_slot(call(paths, Request::Heartbeat { id })?).or_else(|e| {
-            // An ended slot cannot be heart-beaten: find it in the status instead.
-            find_slot(paths, id).ok_or(e)
-        })?;
-        let st = view.slot.state;
-        if shown != Some((st, view.position)) {
-            let line = match st {
-                SlotState::Queued => queued_line(&view),
-                SlotState::Running => running_line(&view),
-                _ => match &view.slot.failed {
-                    Some(reason) => format!("Slot {id} failed: {reason}"),
-                    None => format!("Slot {id} {}", st.as_str()),
-                },
-            };
-            writeln!(out, "{line}").map_err(|e| e.to_string())?;
-            shown = Some((st, view.position));
-        }
-        match (st, done) {
-            (SlotState::Running, false) => return Ok(()),
-            (SlotState::Queued, _) | (SlotState::Running, true) => std::thread::sleep(POLL),
-            (_, true) => return Ok(()),
-            (_, false) => return Err(format!("slot {id} ended without running")),
-        }
-    }
-}
-
-fn find_slot(paths: &HearthPaths, id: u64) -> Option<SlotView> {
-    match call(paths, Request::Status).ok()? {
-        Response::Status { status } => status.slots.into_iter().find(|v| v.slot.id == id),
-        _ => None,
     }
 }
 

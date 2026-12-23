@@ -290,13 +290,16 @@ pub enum Cmd {
         stop: bool,
     },
     /// Run a command in an Anvil slot: wait for room, run with the slot's cores, measure it, release it.
+    ///
+    /// For a long job, start this in the background and wait with `hearth wait 10m --slot <N>`, never with `sleep`: a
+    /// message then reaches you.
     Run(crate::anvil_cmd::RunArgs),
-    /// Wait until an Anvil slot runs (or with --done, ends), keeping its lease.
-    Wait {
-        id: u64,
-        #[arg(long)]
-        done: bool,
-    },
+    /// Wait for a time, a slot, or a message for your session, whichever comes first. Use it instead of `sleep`.
+    ///
+    /// `hearth wait 7m` ends after 7 minutes, `hearth wait 7m --slot 12` also when slot 12 ends; a message ends either
+    /// early and is printed (exit 0). `hearth wait 12` waits for the turn of a slot you asked for and keeps it: exit 0
+    /// is its turn, 75 means a message came first.
+    Wait(crate::anvil_cmd::WaitArgs),
     /// The worktrees of boxed agy fix jobs: `list`, and `clean` (also run at the start of every boxed agy run).
     Jobs {
         #[command(subcommand)]
@@ -328,8 +331,7 @@ pub enum Cmd {
         /// One message by id, with its whole body.
         #[arg(long, conflicts_with_all = ["hook", "wait", "all"])]
         id: Option<i64>,
-        /// Run as a harness hook: `stop` (Claude Code Stop), `context` (UserPromptSubmit), `tool` (PostToolUse, at
-        /// most once a minute), `agy-pre`/`agy-stop` (Antigravity), `text` (bare digest, for plugins). Reads the
+        /// Run as a harness hook: `stop` (Claude Code Stop), `context` (UserPromptSubmit), `tool` (PostToolUse), `agy-pre`/`agy-stop` (Antigravity), `text` (bare digest, for plugins). Reads the
         /// hook's JSON on stdin and prints a digest of new mail, or nothing for an empty inbox.
         #[arg(long, value_enum, conflicts_with_all = ["wait", "all", "peek", "json"])]
         hook: Option<crate::inbox_hook::HookArg>,
@@ -613,7 +615,13 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
             }
             Ok(())
         }
-        Cmd::Wait { id, done } => anvil_cmd::cmd_wait(&engine.paths.raw, id, done, out),
+        Cmd::Wait(args) => {
+            let code = anvil_cmd::cmd_wait(&engine.paths.raw, &args, out)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Cmd::Anvil { json, action: None } => anvil_cmd::cmd_anvil(&engine.paths.raw, json, out),
         Cmd::Anvil { action: Some(action), .. } => anvil_cmd::cmd_anvil_action(&engine.paths.raw, action, out),
         Cmd::Worktree(cmd) => actions::cmd_worktree(&engine, cmd, out),

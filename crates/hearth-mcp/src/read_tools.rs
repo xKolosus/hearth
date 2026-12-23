@@ -11,7 +11,7 @@ use crate::server::{req_str, tool_result};
 use chrono::{DateTime, Utc};
 use hearth_core::anvil::{keep_limit, DiskLoad, Focus, SlotState, Weight};
 use hearth_core::mailbox::{
-    address_book, format_record, framed, parse_since, AgentEntry, DeliveryFilter, SystemSessionProbe,
+    address_book, format_record, framed, parse_since, AgentEntry, DeliveryFilter, SystemSessionProbe, PUT_AWAY_LABEL,
 };
 use hearth_core::route::LiveSources;
 use hearth_core::serve::{Client, HoldAge, Request, Response, StatusView};
@@ -462,10 +462,11 @@ fn outbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, Stri
     // Straight from the mailbox database (what serve reads for `hearth outbox`): serve need not run.
     let db = HearthDb::open(paths).map_err(|e| e.to_string())?;
     let messages = db.sent_messages(session, max as u32)?;
-    Ok(format_outbox(session, &messages, Utc::now()))
+    let away = db.put_away_among(messages.iter().map(|m| m.id))?;
+    Ok(format_outbox(session, &messages, &away, Utc::now()))
 }
 
-fn format_outbox(session: &str, messages: &[AgentMessage], now: DateTime<Utc>) -> String {
+fn format_outbox(session: &str, messages: &[AgentMessage], away: &HashSet<i64>, now: DateTime<Utc>) -> String {
     if messages.is_empty() {
         return format!("{session} has sent nothing yet.");
     }
@@ -473,6 +474,7 @@ fn format_outbox(session: &str, messages: &[AgentMessage], now: DateTime<Utc>) -
     for m in messages {
         let read = match m.read_at {
             Some(r) => format!("read after {}", fmt_duration((r - m.created_at).num_seconds().max(0) as f64)),
+            None if away.contains(&m.id) => PUT_AWAY_LABEL.into(),
             None => "unread".into(),
         };
         let _ = writeln!(

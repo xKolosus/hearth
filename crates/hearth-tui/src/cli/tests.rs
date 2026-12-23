@@ -269,10 +269,15 @@ fn cli_parses_anvil_and_mailbox_commands() {
         Cli::try_parse_from(["hearth", "run", "--no-wait", "--wait-minutes", "5", "--", "cargo", "build"]).is_err(),
         "leaving at once and waiting a while do not mix"
     );
-    assert!(matches!(
-        Cli::try_parse_from(["hearth", "wait", "12", "--done"]).unwrap().command,
-        Some(Cmd::Wait { id: 12, done: true })
-    ));
+    let wait = |args: &[&str]| match Cli::try_parse_from(["hearth", "wait"].iter().chain(args)).map(|c| c.command) {
+        Ok(Some(Cmd::Wait(a))) => Some(a),
+        Ok(other) => panic!("unexpected {other:?}"),
+        Err(_) => None,
+    };
+    assert!(wait(&["12", "--done"]).is_some_and(|a| a.done && a.slot.is_none()));
+    assert!(wait(&["7m", "--slot", "12", "--until", "started", "--session", "c-1"]).is_some());
+    assert!(wait(&["--slot", "12"]).is_some(), "a slot alone is enough");
+    assert!(wait(&[]).is_none() && wait(&["soon"]).is_none(), "nothing to wait for");
     match Cli::try_parse_from(["hearth", "anvil", "focus", "hearth", "--until", "21:45", "--only", "--why", "the release"])
         .unwrap()
         .command

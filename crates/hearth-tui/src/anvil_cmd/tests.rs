@@ -160,11 +160,16 @@ fn the_outbox_shows_who_got_what_and_when_it_was_read() {
         one.ends_with("Anvil landed:\nrun hearth anvil\n>>> end of Hearth message #3\n\n"),
         "the whole body: {one}"
     );
-    let text = format_outbox(&[msg(2, None), msg(1, Some(4))]);
+    let away = std::collections::HashSet::from([4]);
+    let text = format_outbox(&[msg(4, None), msg(1, Some(4))], &away);
+    assert!(text.contains("put away") && !text.contains("unread"), "{text}");
+    assert!(text.ends_with("put away: the session stayed closed. It is shown if the session opens again.\n"), "{text}");
+    let text = format_outbox(&[msg(2, None), msg(1, Some(4))], &away);
+    assert!(!text.contains("put away"), "{text}");
     assert!(text.starts_with("ID     TO"));
     assert!(text.contains("unread"));
     assert!(text.contains("Anvil landed: run hearth anvil"), "newlines folded: {text}");
-    assert!(format_outbox(&[]).starts_with("Nothing sent yet"));
+    assert!(format_outbox(&[], &away).starts_with("Nothing sent yet"));
 }
 
 #[test]
@@ -227,9 +232,9 @@ fn a_no_wait_run_never_waits_in_the_queue_but_a_plain_run_does() {
 }
 
 /// A serve that answers from a script and records what it was asked.
-struct Scripted<F: FnMut(&Request) -> Result<Response, String>> {
+pub(super) struct Scripted<F: FnMut(&Request) -> Result<Response, String>> {
     answer: F,
-    asked: Vec<Request>,
+    pub(super) asked: Vec<Request>,
 }
 
 impl<F: FnMut(&Request) -> Result<Response, String>> Serve for Scripted<F> {
@@ -239,7 +244,7 @@ impl<F: FnMut(&Request) -> Result<Response, String>> Serve for Scripted<F> {
     }
 }
 
-fn scripted<F: FnMut(&Request) -> Result<Response, String>>(answer: F) -> Scripted<F> {
+pub(super) fn scripted<F: FnMut(&Request) -> Result<Response, String>>(answer: F) -> Scripted<F> {
     Scripted { answer, asked: Vec::new() }
 }
 
@@ -250,7 +255,7 @@ const QUICK: Pace = Pace {
     heartbeat: Duration::from_millis(5),
 };
 
-fn view(id: u64, state: SlotState, position: Option<usize>) -> SlotView {
+pub(super) fn view(id: u64, state: SlotState, position: Option<usize>) -> SlotView {
     SlotView { slot: slot(id, state, "hearth", Weight::new(4, 4096, DiskLoad::Heavy)), position, deferred: None, waits_for: None }
 }
 
@@ -275,6 +280,7 @@ fn wait_minutes_cancels_the_slot_and_exits_75() {
     assert!(matches!(turn, Ok(Turn::Out(75))), "{turn:?}");
     assert!(released(&srv.asked, 20), "{:?}", srv.asked);
     let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.matches("hearth wait 10m --slot 20").count(), 1, "named once: {text}");
     assert!(text.contains("Slot 20 queued #2") && text.contains("Waited 5 min without a turn: cancelled slot 20."), "{text}");
 }
 

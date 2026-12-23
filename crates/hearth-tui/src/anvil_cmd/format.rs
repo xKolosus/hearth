@@ -2,11 +2,13 @@
 
 use chrono::{DateTime, Local, Utc};
 use hearth_core::anvil::{keep_limit, DiskLoad, Focus, SlotState, Weight};
-use hearth_core::mailbox::framed;
+use hearth_core::mailbox::{framed, PUT_AWAY_LABEL};
 use hearth_core::serve::{HoldAge, SlotView, StatusView};
 use hearth_core::{fmt_duration, AgentMessage};
+use std::collections::HashSet;
 
-pub(super) fn format_outbox(messages: &[AgentMessage]) -> String {
+/// `away`: the ids of those that were put away.
+pub(super) fn format_outbox(messages: &[AgentMessage], away: &HashSet<i64>) -> String {
     if messages.is_empty() {
         return "Nothing sent yet. `hearth msg --to <session> --from <you> <text>` leaves a message.\n".into();
     }
@@ -15,6 +17,7 @@ pub(super) fn format_outbox(messages: &[AgentMessage]) -> String {
     for m in messages {
         let read = match m.read_at {
             Some(r) => format!("+{}", fmt_duration((r - m.created_at).num_seconds().max(0) as f64)),
+            None if away.contains(&m.id) => "put away".into(),
             None => "unread".into(),
         };
         out.push_str(&format!(
@@ -25,6 +28,9 @@ pub(super) fn format_outbox(messages: &[AgentMessage]) -> String {
             read,
             clip(&m.body.replace('\n', " "), 52),
         ));
+    }
+    if messages.iter().any(|m| away.contains(&m.id)) {
+        out.push_str(&format!("{PUT_AWAY_LABEL}. It is shown if the session opens again.\n"));
     }
     out
 }

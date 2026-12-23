@@ -11,9 +11,9 @@ use crate::identity;
 use crate::server::{opt_provider, opt_str, req_str, tool_result};
 use chrono::{DateTime, Utc};
 use hearth_core::anvil::{DiskLoad, JobKind, SlotState, Weight};
-use hearth_core::mailbox::{framed, DeliveryRoute};
-use hearth_core::serve::{Client, Request, Response, SlotAsk, SlotView};
-use hearth_core::{fmt_duration, HearthPaths, NeedsAction, NewMessage};
+use hearth_core::mailbox::{framed, receiver_line, DeliveryRoute};
+use hearth_core::serve::{wait_for, Client, KeptClient, Request, Response, SlotAsk, SlotView, WaitPlan, WAIT_PAUSE};
+use hearth_core::{fmt_duration, load_fast_snapshot, HearthPaths, NeedsAction, NewMessage};
 use serde_json::{json, Map, Value};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -122,7 +122,7 @@ pub(crate) fn serve_call(paths: &HearthPaths, req: Request) -> Result<Response, 
     Client::connect_or_start(paths)?.call(req)
 }
 
-fn opt_u32(args: &Map<String, Value>, key: &str) -> Result<Option<u32>, String> {
+pub(crate) fn opt_u32(args: &Map<String, Value>, key: &str) -> Result<Option<u32>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v
@@ -294,7 +294,10 @@ fn send_message(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
         needs_action,
     };
     match identity::call_with_key(paths, provider, |key| Request::Send { message: message.clone(), key: Some(key) })? {
-        Response::Sent { id } => Ok(format!("Message #{id} left for {to}.")),
+        Response::Sent { id } => {
+            let known = load_fast_snapshot(paths).map(|s| s.all_sessions).unwrap_or_default();
+            Ok(format!("Message #{id} left for {to}. {}", receiver_line(paths, &known, to, to_provider)))
+        }
         Response::Error { message } => Err(message),
         other => Err(format!("Unexpected reply from hearth serve: {other:?}")),
     }
@@ -325,22 +328,10 @@ fn read_inbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, 
         };
     }
     if wait > 0 {
-        let deadline = std::time::Instant::now() + Duration::from_secs(u64::from(wait));
-        loop {
-            let reply = identity::call_with_key(paths, None, |key| Request::Inbox {
-                session: session.to_string(),
-                all: false,
-                mark_read: false,
-                key: Some(key),
-                route: None,
-            })?;
-            match reply {
-                Response::Inbox { messages } if !messages.is_empty() => break,
-                Response::Error { message } => return Err(message),
-                _ if std::time::Instant::now() >= deadline => break,
-                _ => std::thread::sleep(Duration::from_secs(1)),
-            }
-        }
+        let mut client = KeptClient::new(paths);
+        let limit = Some(Duration::from_secs(u64::from(wait)));
+        let plan = WaitPlan { limit, slot: None, session: Some(session), pause: WAIT_PAUSE };
+        wait_for(&mut |req| client.call(req), &plan, &mut |_| Ok(()), &|| false)?;
     }
     let reply = identity::call_with_key(paths, None, |key| Request::Inbox {
         session: session.to_string(),
