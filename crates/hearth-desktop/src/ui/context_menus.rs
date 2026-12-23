@@ -448,6 +448,7 @@ fn build_feed_message(on_link: bool, has_selection: bool, has_code: bool, has_co
     let mut entries = Vec::new();
     if on_link {
         entries.push(MenuEntry::Item(MenuItem::new("msg_open_link", "Open Link")));
+        entries.push(MenuEntry::Item(MenuItem::new("msg_open_link_here", "Open Link in Hearth")));
         entries.push(MenuEntry::Item(MenuItem::new("msg_copy_link", "Copy Link")));
         entries.push(MenuEntry::Separator);
     }

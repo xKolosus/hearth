@@ -1,5 +1,5 @@
-//! The Inspector's two tabs: Session (its sections) and Pages, the HTML pages of the session, shown beside the
-//! conversation. A page can go large in the centre and back; it is the same view that moves, so nothing loads again.
+//! The Inspector's two tabs: Session (its sections) and Pages, the HTML pages of the session and websites (`site`),
+//! shown beside the conversation. A page can go large in the centre and back; it is the same view that moves, so nothing loads again.
 
 use super::inspector::AuxFileRow;
 use super::*;
@@ -20,6 +20,11 @@ pub struct PagesIds {
     name: Id,
     note: Id,
     pub(crate) slot: Id,
+    /// A link the person clicked in a page, before it opens.
+    pub(crate) link_row: Id,
+    pub(crate) link_text: Id,
+    pub btn_link: Id,
+    pub site: super::site::SiteIds,
     pub btn_all: Id,
     pub btn_large: Id,
     pub btn_browser: Id,
@@ -52,6 +57,7 @@ pub(super) fn build_tabs(ui: &mut Ui, side: Id, p: &Palette, f: &crate::theme::F
 pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f: &crate::theme::Fonts) -> PagesIds {
     let view = ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
     ui.set_name(view, "Pages of this session");
+    let mut site = super::site::build_site(ui, view, p, f);
     let list = ui.list(
         view,
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(8.0, 8.0, crate::theme::SCROLL_CLEARANCE, 8.0).gap(4.0),
@@ -85,14 +91,22 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f:
     );
     ui.column(open, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
     let slot = ui.column(open, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    let link_row = ui.row(slot, Style::new().w(Len::Fill(1.0)).h(Len::Px(38.0)).pad(12.0, 0.0, 8.0, 0.0).gap(8.0).cross(Align::Center).fill(p.bar));
+    // The site's name comes first in an address: the end is what may be cut.
+    let label = Label::new("", f.sans, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::End);
+    let link_text = ui.text(link_row, label, Style::new().w(Len::Fill(1.0)));
+    let style = Style::new().h(Len::Px(CONTROL_H)).pad(9.0, 0.0, 9.0, 0.0).radius(RADII.control).fill(p.surface);
+    let btn_link = ui.button(link_row, ghost_btn("Open link", f.sans_med, TEXT_SECONDARY, p.body, p), style);
+    super::site::build_body(ui, view, &mut site, p);
+    ui.set_visible(link_row, false);
     ui.set_visible(view, false);
     ui.set_visible(open, false);
     ui.set_visible(note, false);
-    PagesIds { tab_session: tabs.0, tab_pages: tabs.1, view, list, open, name, note, slot, btn_all, btn_large, btn_browser, rows: Vec::new() }
+    PagesIds { tab_session: tabs.0, tab_pages: tabs.1, view, list, open, name, note, slot, link_row, link_text, btn_link, site, btn_all, btn_large, btn_browser, rows: Vec::new() }
 }
 
 /// Hangs `id` under another parent, as its child number `at`.
-fn hang(ui: &mut Ui, id: Id, parent: Id, at: usize) {
+pub(super) fn hang(ui: &mut Ui, id: Id, parent: Id, at: usize) {
     if ui.nodes[id].parent == Some(parent) {
         return;
     }
@@ -112,9 +126,9 @@ pub(super) fn is_page(path: &Path) -> bool {
 }
 
 impl RelayUiState {
-    /// A page is open in the tab, so the Inspector takes the page's width.
+    /// A page or a website is open in the tab, so the Inspector takes the page's width.
     pub fn page_beside(&self) -> bool {
-        self.pages.on && self.artifact_preview.in_tab()
+        self.pages.on && (self.artifact_preview.in_tab() || (self.site.open && !self.site.large))
     }
 
     /// Whether the engine should run the preview's page: also while its tab is behind the Session one, so coming back
@@ -183,15 +197,21 @@ impl RelayUiState {
             ui.set_name(id, &format!("{name} tab{}", if on { ", selected" } else { "" }));
         }
         ui.set_visible(ids.aux_list, !self.pages.on);
-        ui.set_visible(t.view, self.pages.on);
-        ui.set_visible(t.list, !beside);
+        ui.set_visible(t.view, self.pages.on || self.site.large);
+        ui.set_visible(t.list, !beside && !self.site.open);
+        ui.set_visible(t.site.field_row, !beside);
+        for id in [t.site.bar, t.site.body] {
+            ui.set_visible(id, self.site.open);
+        }
         ui.set_visible(t.open, beside);
         ui.set_text(t.name, &self.artifact_preview.title);
         let (a, parent, at) = (&ids.artifact_preview, if beside { t.slot } else { ids.artifact_preview.card }, if beside { 0 } else { BODY_AT });
-        hang(ui, a.body_scroll, parent, at);
-        hang(ui, a.page_box, parent, at + 1);
+        for (i, id) in [t.link_row, a.body_scroll, a.page_box].into_iter().enumerate() {
+            hang(ui, id, parent, at + i);
+        }
         ui.set_text(a.btn_close, if self.artifact_preview.place == PreviewPlace::FromTab { "Smaller · Esc" } else { "Close · Esc" });
         self.sync_web_note(ui, ids);
+        self.sync_site(ui, ids);
     }
 
     /// What the engine said about the page: only the words change, never the page or what is around it.
@@ -199,6 +219,11 @@ impl RelayUiState {
         let s = &self.artifact_preview;
         ui.set_text(ids.pages.note, &s.web_note);
         ui.set_visible(ids.pages.note, s.in_tab() && !s.web_note.is_empty());
+        let link = s.web_link.as_deref().filter(|_| s.shows_page());
+        ui.set_visible(ids.pages.link_row, link.is_some());
+        if let Some(link) = link {
+            ui.set_text(ids.pages.link_text, &format!("Link to {link}"));
+        }
         if s.open {
             ui.set_text(ids.artifact_preview.meta, &s.meta_text());
             ui.set_text(ids.artifact_preview.page_wait, if s.web_shown { "" } else { "Opening the page…" });
@@ -252,8 +277,15 @@ impl RelayUiState {
 
     /// Takes the tabs' and the Pages tab's clicks. True when it was one.
     pub fn handle_pages_click(&mut self, ui: &mut Ui, ids: &Ids, id: Id) -> bool {
+        if self.handle_site_click(ui, ids, id) {
+            return true;
+        }
         let t = &ids.pages;
-        if id == t.tab_session || id == t.tab_pages {
+        if id == t.btn_link {
+            if let Some(link) = self.artifact_preview.web_link.take() {
+                self.open_site(ui, ids, &link);
+            }
+        } else if id == t.tab_session || id == t.tab_pages {
             self.show_pages_tab(ui, ids, id == t.tab_pages);
         } else if id == t.btn_all {
             self.close_page(ui, ids);
@@ -334,7 +366,7 @@ mod tests {
         assert_eq!(ui.nodes[ids.artifact_preview.btn_close].text(), "Smaller · Esc");
         picture(&mut ui, "pages-large");
         let card = ids.artifact_preview.card;
-        assert_eq!(ui.nodes[card].children[BODY_AT..BODY_AT + 2], [ids.artifact_preview.body_scroll, body]);
+        assert_eq!(ui.nodes[card].children[BODY_AT..BODY_AT + 3], [ids.pages.link_row, ids.artifact_preview.body_scroll, body]);
 
         state.close_artifact_preview(&mut ui, &ids);
         assert!(state.page_beside() && ui.nodes[ids.workspace_body].visible, "back where it came from");

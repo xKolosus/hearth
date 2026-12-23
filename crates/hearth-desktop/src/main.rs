@@ -36,6 +36,7 @@ mod stop_key;
 mod syntax;
 mod theme;
 mod ui;
+mod site_view;
 mod web_preview;
 mod zoom;
 
@@ -83,8 +84,8 @@ impl HearthApp {
         let Some(req) = desktop_request::take(state_dir, chrono::Utc::now()) else {
             return;
         };
-        if self.state.artifact_preview.covers() {
-            self.state.close_artifact_preview(ui, &self.ids);
+        if self.state.page_covers() {
+            self.state.uncover(ui, &self.ids);
         }
         if self.state.lightbox_open {
             self.state.close_lightbox(ui, &self.ids);
@@ -129,8 +130,8 @@ impl HearthApp {
         }
         match self.palette.key(ui, key, mods) {
             Outcome::Run(command) => {
-                if self.state.artifact_preview.covers() {
-                    self.state.close_artifact_preview(ui, &self.ids);
+                if self.state.page_covers() {
+                    self.state.uncover(ui, &self.ids);
                 }
                 if self.state.lightbox_open {
                     self.state.close_lightbox(ui, &self.ids);
@@ -151,12 +152,17 @@ impl HearthApp {
         if mods == Mods::NONE && (self.state.pickers.key(ui, key) || self.diff_panel.picker_key(ui, key)) {
             return true;
         }
-        if self.state.artifact_preview.covers() && key == Key::Escape {
-            self.state.close_artifact_preview(ui, &self.ids);
+        if self.state.site_on_screen() && mods == Mods::CTRL && key == Key::Letter('L') {
+            self.focus_address(ui);
+            return true;
+        }
+        if self.state.page_covers() && key == Key::Escape {
+            self.state.uncover(ui, &self.ids);
+            self.fit_panels(ui);
             self.sync_thumb_timer(ctx);
             return true;
         }
-        if self.state.view == ViewMode::Focus && !self.state.lightbox_open && !self.state.artifact_preview.covers() {
+        if self.state.view == ViewMode::Focus && !self.state.lightbox_open && !self.state.page_covers() {
             let on_tab = ui.focused.is_some_and(|f| f == self.ids.pages.tab_session || f == self.ids.pages.tab_pages);
             if on_tab && mods == Mods::NONE && matches!(key, Key::Left | Key::Right) {
                 self.state.step_tabs(ui, &self.ids);
@@ -251,7 +257,7 @@ impl HearthApp {
         }
         // Hyperpane sends typed text here only when no field has the keyboard, so the keymap's plain keys ("d",
         // "j", "/") never eat a letter typed in the composer. Not over a dialog or the lightbox.
-        if ui.top_overlay().is_some() || self.state.lightbox_open || self.state.artifact_preview.covers() {
+        if ui.top_overlay().is_some() || self.state.lightbox_open || self.state.page_covers() {
             return;
         }
         match self.typed_keys.press(text) {
@@ -321,6 +327,10 @@ impl HearthApp {
         }
         if id == web_preview::TIMER_WEB {
             self.web_events(ui, ctx);
+            return;
+        }
+        if id == site_view::TIMER_SITE {
+            self.site_events(ui, ctx);
             return;
         }
         if id != TIMER_TICK {
@@ -495,12 +505,23 @@ impl HearthApp {
             UiEvent::Submit(id) if id == self.ids.composer => {
                 self.handle_send_selected(ui);
             }
+            UiEvent::Submit(id) if id == self.ids.pages.site.field => {
+                self.state.submit_site(ui, &self.ids);
+                self.fit_panels(ui);
+            }
             UiEvent::Clicked(id) => {
                 if self.state.handle_chat_click(ui, &mut self.ids, id) {
                     return;
                 }
                 if self.state.handle_pages_click(ui, &self.ids, id) {
                     self.fit_panels(ui);
+                    return;
+                }
+                if id == self.ids.pages.site.btn_browser {
+                    if let Err(e) = platform_os::open_in_browser(&self.state.site.address) {
+                        self.state.toast = Some(e);
+                        self.state.refresh_banner(ui, &self.ids);
+                    }
                     return;
                 }
                 let id = if id == self.ids.pages.btn_browser { self.ids.artifact_preview.btn_open_ext } else { id };
@@ -1003,6 +1024,7 @@ impl App for HearthApp {
     fn placed(&mut self, ui: &Ui, ctx: &Ctx) {
         let data = self.base_paths.hearth_state_dir.join("web");
         self.web.placed(ui, &self.state, self.ids.artifact_preview.page, &data, ctx);
+        self.site.placed(ui, &mut self.state, self.ids.pages.site.page, &data, ctx);
     }
 
     /// The window reset the text scale to the system's text size: put the zoom back on top of it.

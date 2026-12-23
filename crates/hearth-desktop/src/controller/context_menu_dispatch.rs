@@ -523,6 +523,11 @@ impl HearthApp {
                     self.open_link(ui, &link);
                 }
             }
+            "msg_open_link_here" => {
+                if let Some(Target::Web(address)) = self.menu_link.take().and_then(|l| self.link_target(&l)) {
+                    self.open_site(ui, &address);
+                }
+            }
             "msg_copy_link" => {
                 if let Some(link) = self.menu_link.take() {
                     self.copy_text_with_toast(ui, &link, "Copied link.".into());

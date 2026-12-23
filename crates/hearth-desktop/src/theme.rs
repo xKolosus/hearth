@@ -179,6 +179,13 @@ pub fn unzoom(px: f32) -> f32 {
     px / zoom()
 }
 
+impl Palette {
+    /// What pages that adapt are told.
+    pub fn is_dark(&self) -> bool {
+        self.bg.r as u32 + self.bg.g as u32 + (self.bg.b as u32) < 384
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Fonts {
     pub sans: Font,

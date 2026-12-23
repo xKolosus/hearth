@@ -25,7 +25,7 @@ pub(crate) struct WebPreview {
 }
 
 /// Esc, F keys and Ctrl or Alt keys go to Hearth, except the ones that edit text (AltGr types letters).
-fn wanted(key: Key, mods: Mods) -> bool {
+pub(crate) fn wanted(key: Key, mods: Mods) -> bool {
     match key {
         Key::Escape | Key::F(_) | Key::F4 => true,
         Key::A | Key::C | Key::V | Key::X | Key::Y | Key::Z => mods.alt && !mods.ctrl,
@@ -43,8 +43,7 @@ impl WebPreview {
             self.outside = Rc::default();
             let outside = self.outside.clone();
             self.page = want.map(|path| {
-                let bg = state.palette.bg;
-                let dark = (bg.r as u32 + bg.g as u32 + bg.b as u32) < 384;
+                let dark = state.palette.is_dark();
                 WebPage::open(ctx, Options { data: data.to_path_buf(), timer: TIMER_WEB, dark, keys: wanted }, host_for(path, outside))
             });
         }
@@ -71,9 +70,12 @@ impl HearthApp {
                     self.state.refresh_preview(ui, &self.ids);
                 }
                 WebEvent::Key(key, mods) => ctx.post_key_with(key, mods),
-                // Links stay closed: until Hyperpane's fix (a2dc62b) is in and tested, a loading page can send one that
-                // nobody clicked.
-                WebEvent::Link(_) | WebEvent::Refused(_) => {
+                // The page chose the address, so the person sees it and opens it, or not.
+                WebEvent::Link(address) => {
+                    self.state.artifact_preview.web_link = crate::links::web_address(&address).map(str::to_string);
+                    changed = true;
+                }
+                WebEvent::Refused(_) => {
                     self.web.refused += 1;
                     changed = true;
                 }

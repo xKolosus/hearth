@@ -94,6 +94,8 @@ pub struct ArtifactPreviewState {
     pub web_shown: bool,
     /// What the engine kept from the page.
     pub web_note: String,
+    /// The link the person clicked in the page: shown, and opened only when asked.
+    pub web_link: Option<String>,
     pub place: PreviewPlace,
 }
 
@@ -195,6 +197,7 @@ impl ArtifactPreviewState {
         self.web_failed = None;
         self.web_shown = false;
         self.web_note.clear();
+        self.web_link = None;
         self.place = PreviewPlace::Centre;
 
         if !is_safe_local_path(path) || is_excluded_artifact_path(path) {

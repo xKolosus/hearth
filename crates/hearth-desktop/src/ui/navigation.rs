@@ -181,8 +181,8 @@ impl RelayUiState {
     pub fn switch_view(&mut self, ui: &mut Ui, ids: &mut Ids, view: ViewMode) {
         self.pickers.close(ui);
         self.close_titlebar_popover(ui, ids);
-        if self.artifact_preview.covers() {
-            self.close_artifact_preview(ui, ids);
+        if self.page_covers() {
+            self.uncover(ui, ids);
         }
         if self.artifact_preview.in_tab() && view != self.view {
             // Its engine ends with the view and starts again on coming back.

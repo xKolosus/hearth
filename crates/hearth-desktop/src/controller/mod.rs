@@ -134,6 +134,8 @@ pub(crate) struct HearthApp {
     pub(crate) marked_runs: Option<usize>,
     /// The live page in the artifact preview.
     pub(crate) web: crate::web_preview::WebPreview,
+    /// The website in the Pages tab.
+    pub(crate) site: crate::site_view::SiteView,
 }
 
 /// The model a known session runs, when known exactly: the raw id at the end of its transcript, else its
@@ -251,6 +253,7 @@ impl HearthApp {
             window_title: String::new(),
             marked_runs: None,
             web: Default::default(),
+            site: Default::default(),
         }
     }
 

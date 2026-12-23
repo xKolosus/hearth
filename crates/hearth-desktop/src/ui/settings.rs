@@ -33,6 +33,7 @@ impl RelayUiState {
         self.pickers.set_selected(ui, ids.set_default_view_choice, cfg.default_view.as_index());
         self.pickers.set_selected(ui, ids.set_ui_zoom, crate::theme::zoom_index(cfg.ui_zoom));
         ui.set_toggle(ids.set_auto_quota, cfg.auto_refresh_quota_on_startup);
+        ui.set_toggle(ids.set_check_websites, cfg.check_websites);
         ui.set_toggle(ids.set_show_aux_default, cfg.show_aux_pane_by_default);
 
         self.pickers.set_selected(ui, ids.set_terminal_choice, cfg.terminal.as_index());
@@ -95,6 +96,7 @@ impl RelayUiState {
             .copied()
             .unwrap_or(1.0);
         target.auto_refresh_quota_on_startup = ui.toggle_on(ids.set_auto_quota);
+        target.check_websites = ui.toggle_on(ids.set_check_websites);
         target.show_aux_pane_by_default = ui.toggle_on(ids.set_show_aux_default);
 
         target.terminal = TerminalPreference::from_index(self.pickers.selected(ids.set_terminal_choice));

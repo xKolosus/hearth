@@ -451,6 +451,7 @@ pub struct Ids {
     /// Interface zoom (80–150%), applied as soon as it is picked.
     pub set_ui_zoom: Id,
     pub set_auto_quota: Id,
+    pub set_check_websites: Id,
     pub set_show_aux_default: Id,
     pub set_terminal_choice: Id,
     pub set_wezterm_path: Id,
@@ -508,6 +509,7 @@ pub struct RelayUiState {
     pub view: ViewMode,
     pub show_aux_pane: bool,
     pub pages: super::pages::PagesState,
+    pub site: super::site::SiteState,
     pub sidebar_hidden_manual: bool,
     pub provider_filter: ProviderFilter,
     pub draft_provider: Provider,

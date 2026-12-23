@@ -41,6 +41,7 @@ mod platforms;
 mod rich_text;
 mod settings;
 mod sidebar;
+mod site;
 mod subagents;
 mod team_icons;
 mod team_inspector;
@@ -71,6 +72,7 @@ mod tests_jobs;
 #[cfg(test)]
 mod tests_type_scale;
 
+pub use site::SiteAct;
 pub use artifact_preview::{
     is_previewable_log,
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, is_text_previewable, previewable_in_app,
@@ -303,6 +305,9 @@ fn build_with_config_inner(
         &lightbox,
     );
     let artifact_preview_ids = build_artifact_preview_modal(&mut ui, root, &p, &f);
+    let mut pages = aux.pages;
+    pages.site.overlay = ui.column(root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.rail));
+    ui.set_visible(pages.site.overlay, false);
 
     let mut ids = Ids {
         bar: TitleBar { height: 36.0, min: shell.min, max: shell.max, close: shell.close },
@@ -445,7 +450,7 @@ fn build_with_config_inner(
         aux_divider: aux.aux_divider,
         aux_pane: aux.aux_pane,
         aux_list: aux.aux_list,
-        pages: aux.pages,
+        pages,
         aux_status_badge: aux.aux_status_badge,
         aux_lifecycle_badge: aux.aux_lifecycle_badge,
         aux_turn_val: aux.aux_turn_val,
@@ -569,6 +574,7 @@ fn build_with_config_inner(
         set_default_view_choice: settings.set_default_view_choice,
         set_ui_zoom: settings.set_ui_zoom,
         set_auto_quota: settings.set_auto_quota,
+        set_check_websites: settings.set_check_websites,
         set_show_aux_default: settings.set_show_aux_default,
         set_terminal_choice: settings.set_terminal_choice,
         set_wezterm_path: settings.set_wezterm_path,
@@ -611,6 +617,7 @@ fn build_with_config_inner(
         view: initial_view,
         show_aux_pane: initial_show_aux,
         pages: Default::default(),
+        site: Default::default(),
         sidebar_hidden_manual: false,
         provider_filter: ProviderFilter::Both,
         draft_provider: Provider::Google,
@@ -763,6 +770,9 @@ impl RelayUiState {
         }
         if self.lightbox_open {
             self.close_lightbox(ui, ids);
+        }
+        if self.site.open {
+            self.close_site(ui, ids);
         }
         self.artifact_preview.open_path(path);
         self.artifact_preview.line = line;

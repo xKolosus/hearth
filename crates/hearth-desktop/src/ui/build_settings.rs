@@ -38,6 +38,7 @@ pub(super) struct SettingsPart {
     pub set_default_view_choice: Id,
     pub set_ui_zoom: Id,
     pub set_auto_quota: Id,
+    pub set_check_websites: Id,
     pub set_show_aux_default: Id,
     pub set_terminal_choice: Id,
     pub set_wezterm_path: Id,
@@ -531,6 +532,12 @@ pub(super) fn build_settings_view(
         "Show Right Inspector by Default",
         p.accent,
     );
+    let set_check_websites = make_set_toggle(
+        ui,
+        card_ws_body,
+        "Check Websites Against Microsoft's List of Harmful Sites",
+        p.accent,
+    );
 
     // Section 3 — TERMINAL & SYSTEM GUARDRAILS
     let card_sys = ui.column(
@@ -664,6 +671,7 @@ pub(super) fn build_settings_view(
         set_default_view_choice,
         set_ui_zoom,
         set_auto_quota,
+        set_check_websites,
         set_show_aux_default,
         set_terminal_choice,
         set_wezterm_path,

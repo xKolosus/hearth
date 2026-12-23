@@ -131,7 +131,7 @@ pub(super) fn build_anvil(ui: &mut Ui, stage: Id, p: Palette, f: crate::theme::F
 }
 
 /// A paragraph that takes the height it needs at `w`.
-fn prose(ui: &mut Ui, parent: Id, words: &str, w: f32, p: &Palette) {
+pub(super) fn prose(ui: &mut Ui, parent: Id, words: &str, w: f32, p: &Palette) {
     let f = fonts();
     let text = Paragraph::new(words, f.sans, TEXT_SECONDARY, p.body).leading(leading(f.sans, LINE_PROSE));
     let h = para_height(&text, w).ceil() + 1.0;

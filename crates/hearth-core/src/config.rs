@@ -107,6 +107,8 @@ pub struct HearthConfig {
     /// The Inspector's width while it shows a page.
     pub ui_pages_w: f32,
     pub ui_diff_files_w: f32,
+    /// Websites opened in Hearth go through Microsoft's check for known bad sites (SmartScreen).
+    pub check_websites: bool,
     /// Whether Anvil's page shows how it works beside the queue.
     pub ui_anvil_help: bool,
     /// Anvil's night window, "HH:MM-HH:MM" in local time (may wrap past midnight): long exclusive jobs wait for it.
@@ -209,6 +211,7 @@ impl Default for HearthConfig {
             ui_inspector_w: 276.0,
             ui_pages_w: 560.0,
             ui_diff_files_w: 300.0,
+            check_websites: true,
             ui_anvil_help: true,
             anvil_night_window: crate::anvil::DEFAULT_NIGHT_WINDOW.to_string(),
             anvil_long_exclusive_minutes: crate::anvil::DEFAULT_LONG_EXCLUSIVE_MINUTES,
