@@ -1,5 +1,11 @@
 #[allow(unused_imports)]
 use super::*;
+use hearth_core::openai_compat::ROLE_ERROR;
+
+/// What was said last in a session, where the files it names are looked for.
+fn said(s: &SessionRecord) -> Vec<String> {
+    s.recent_messages.iter().map(|m| m.text.clone()).chain([s.last_message.clone()]).collect()
+}
 use hearth_core::delegation::{lead_tree, DEFAULT_MAX_DEPTH};
 use hyperpane::select::TextPos;
 
@@ -358,6 +364,8 @@ impl RelayUiState {
                 add_landing(&mut items, prompt, *sent_at, answer);
             }
             let rendered_count = items.len();
+            // Its own transcript says it by now.
+            let told = items.last().is_some_and(|i| i.role == ROLE_ERROR);
             self.feed_items = render_feed_items(
                 ui,
                 ids,
@@ -377,7 +385,9 @@ impl RelayUiState {
                 self.request_thumbnail(&path);
             }
 
-            self.render_failure(ui, ids, feed_inner_w);
+            if !told {
+                self.render_failure(ui, ids, feed_inner_w);
+            }
             if rendered_count == 0 && self.shown_run().is_none() {
                 ui.text(
                     ids.insp_messages_list,
@@ -506,7 +516,9 @@ impl RelayUiState {
             if let Some((prov, prompt, sent_at, answer, _)) = landing.filter(|l| l.4 == crate::runs::RunKind::NewSession) {
                 self.insp_provider_state.set(Some(prov));
                 ui.set_text(ids.insp_model, &truncate_clean(&prompt, 80));
-                ui.set_text(ids.insp_meta, &format!("Starting with {}", provider_display_short(prov)));
+                let who = provider_display_short(prov);
+                let meta = if self.failure.is_some() && self.shown_run().is_none() { format!("{who} did not answer") } else { format!("Starting with {who}") };
+                ui.set_text(ids.insp_meta, &meta);
                 let mut items = Vec::new();
                 add_landing(&mut items, &prompt, sent_at, if self.shown_run().is_none() { &answer } else { "" });
                 let thumbs = Rc::clone(&self.thumbs_shared);
@@ -536,20 +548,11 @@ impl RelayUiState {
     }
 
     /// Why the last message got no answer, where the answer would be.
-    fn render_failure(&self, ui: &mut Ui, ids: &Ids, width: f32) {
+    fn render_failure(&self, ui: &mut Ui, ids: &mut Ids, width: f32) {
         let shown = self.failure.as_ref().filter(|f| f.0 == self.selected_session_id && self.shown_run().is_none());
         let Some((_, who, why)) = shown else { return };
-        let (p, f) = (self.palette, fonts());
-        let title = format!("{} did not answer", provider_display_short(*who));
-        let text = Paragraph::new(why, f.sans, TEXT_UI, p.body);
-        let h = para_height(&text, width - 28.0).ceil() + 2.0;
-        let card = ui.column(
-            ids.insp_messages_list,
-            Style::new().w(Len::Fill(1.0)).h(Len::Px(h + 46.0)).pad(14.0, 11.0, 14.0, 11.0).gap(4.0).radius(RADII.card).fill(p.red_bg),
-        );
-        ui.set_name(card, &format!("{title}. {why}"));
-        ui.text(card, Label::new(&title, f.sans_semi, TEXT_UI, p.red).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(20.0)));
-        ui.paragraph(card, text, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
+        let began = self.landed.as_ref().is_some_and(|r| !r.stream_text.trim().is_empty());
+        super::message_render::render_error(ui, ids, &self.palette, &fonts(), *who, why, began, width);
     }
 
     /// The height (in 100% units) of each message well outside the view, `None` for those in it or near it.
@@ -689,7 +692,7 @@ impl RelayUiState {
             thread::spawn(move || {
                 while let Ok((paths, session)) = req_rx.recv() {
                     let tasks = hearth_core::scan_session_background_tasks(&paths, &session, Utc::now());
-                    let artifacts = hearth_core::scan_session_artifacts(&paths, &session);
+                    let artifacts = hearth_core::scan_session_artifacts_with_messages(&paths, &session, &said(&session));
                     // The index is only read here (read-only connection, never a pass). An error (a busy or older
                     // database) goes to the UI thread, which then keeps the rows it has.
                     let indexed = hearth_core::session_artifacts(&paths, &session.id, super::inspector::AUX_INDEX_LIMIT)

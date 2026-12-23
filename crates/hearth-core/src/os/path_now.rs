@@ -3,11 +3,14 @@
 
 use std::path::PathBuf;
 
+#[cfg(windows)]
+pub(super) const CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+#[cfg(windows)]
+pub(super) const LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+
 /// The person's folders, then the machine's. Empty where the system does not keep them apart from the process.
 #[cfg(windows)]
 pub fn path_now() -> Vec<PathBuf> {
-    const CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
-    const LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
     let user = registry_text(CURRENT_USER, "Environment", "Path");
     let machine = registry_text(LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "Path");
     let all = [user, machine].into_iter().flatten().collect::<Vec<_>>();
@@ -21,7 +24,7 @@ pub fn path_now() -> Vec<PathBuf> {
 
 /// A text value, with its `%variables%` filled in.
 #[cfg(windows)]
-fn registry_text(root: isize, key: &str, value: &str) -> Option<String> {
+pub(super) fn registry_text(root: isize, key: &str, value: &str) -> Option<String> {
     const TEXT_ONLY: u32 = 2;
     #[link(name = "advapi32")]
     extern "system" {

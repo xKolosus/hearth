@@ -259,14 +259,6 @@ pub fn draw_hearth_pulse_dots(c: &mut dyn Canvas, r: Rect, phase: f32, p: &Palet
             mix(p.accent, Color::hex(0xFFD08A), wave * 2.0 - 1.0)
         };
         let alpha = (110.0 + wave * 145.0).round().clamp(0.0, 255.0) as u8;
-        if wave > 0.3 {
-            let glow = rad + 2.2;
-            c.fill_round_rect(
-                Rect::new(cx - glow, cy - glow, glow * 2.0, glow * 2.0),
-                glow,
-                p.accent.alpha(((wave - 0.3) * 100.0) as u8),
-            );
-        }
         c.fill_round_rect(
             Rect::new(cx - rad, cy - rad, rad * 2.0, rad * 2.0),
             rad,

@@ -212,5 +212,75 @@ fn a_refusal_keeps_the_providers_own_words() {
     assert_eq!(said, "OpenCode says: Rate limit exceeded. Please try again later. (error 429) This is the limit of its free models: wait, or choose one that is not free.");
     assert!(refusal("OpenCode", 401, r#"{"error":{"type":"CreditsError","message":"Insufficient balance."}}"#).contains("credit seems used up"));
     assert!(refusal("Groq", 401, r#"{"error":{"message":"Invalid API Key"}}"#).ends_with("Look at its key in Settings."));
-    assert_eq!(refusal("Mistral", 500, ""), "Mistral answered with error 500.");
+    assert_eq!(refusal("Mistral", 500, ""), "Mistral answered with an error (error 500).");
+}
+
+#[test]
+fn an_error_that_says_what_to_do_is_not_repeated_by_hearth() {
+    let paid = r#"{"error":{"message":"Your balance is empty. Add balance at https://example.org/billing, or switch to a free model."}}"#;
+    assert_eq!(refusal("OpenCode", 402, paid), "OpenCode says: Your balance is empty. Add balance at https://example.org/billing, or switch to a free model. (error 402)");
+}
+
+#[test]
+fn what_was_asked_and_the_part_that_came_are_kept_when_the_provider_stops() {
+    let tmp = TempDir::new().unwrap();
+    let paths = HearthPaths {
+        agy_brain_dir: tmp.path().join("agy"),
+        claude_projects_dir: tmp.path().join("claude"),
+        hearth_state_dir: tmp.path().join("hearth"),
+        code_roots: Vec::new(),
+    };
+    let point_at = |port: u16| {
+        let mut cfg = HearthConfig { keys_dir: Some(tmp.path().join("keys").display().to_string()), ..HearthConfig::default() };
+        let made = crate::platforms::PlatformConfig::new("Stop Test", &format!("http://127.0.0.1:{port}/v1"), &cfg).unwrap();
+        let provider = made.provider().unwrap();
+        cfg.platforms.push(made);
+        cfg.save(&paths).unwrap();
+        provider
+    };
+    let ask = |provider: Provider, session: Option<String>, prompt: &str| {
+        let req = RunRequest {
+            provider,
+            session_id: session,
+            repo: "Alpha".into(),
+            cwd: None,
+            model: Some("small-1".into()),
+            effort: None,
+            mode: RunMode::Default,
+            tag: None,
+            prompt: prompt.into(),
+            skip_permissions: false,
+            handoff_from: None,
+        };
+        execute_openai_compat_run(&paths, &req, None, None)
+    };
+    let kept = || scan_hearth_native_sessions(&paths.hearth_state_dir, &[], Utc::now());
+    let roles = |s: &SessionRecord| s.recent_messages.iter().map(|m| m.role.clone()).collect::<Vec<_>>();
+
+    // Its limit is reached in the middle of the first answer.
+    const CUT: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"One, two\"}}]}\n\ndata: {\"error\":{\"code\":429,\"message\":\"Quota used up\"}}\n\n";
+    let (port, heard) = answer_once("text/event-stream", CUT);
+    let why = ask(point_at(port), None, "Count to ten").err().expect("not a finished answer");
+    heard.join().unwrap();
+    assert!(why.contains("Quota used up (error 429)"), "{why}");
+    let found = kept();
+    assert_eq!((found.len(), found[0].title.as_str(), found[0].model.as_str()), (1, "Count to ten", "small-1"));
+    assert_eq!(roles(&found[0]), ["user", "assistant", "error"]);
+    assert_eq!(found[0].recent_messages[1].text, "One, two");
+    assert_eq!(found[0].status, SessionStatus::Error(why));
+
+    // Nobody answers the next one at all. It is kept too.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let session = Some(found[0].id.clone());
+    assert!(ask(point_at(closed), session.clone(), "Go on").is_err());
+    assert_eq!(roles(&kept()[0]), ["user", "assistant", "error", "user", "error"]);
+
+    // Sent again, it goes once, with the part that came before it and without the errors.
+    const SAID: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"three\"}}]}\n\ndata: [DONE]\n\n";
+    let (port, heard) = answer_once("text/event-stream", SAID);
+    ask(point_at(port), session, "Go on").unwrap();
+    let sent = heard.join().unwrap();
+    assert!(sent.contains("One, two") && sent.matches("Go on").count() == 1 && !sent.contains("Quota used up"), "{sent}");
+    let found = kept();
+    assert_eq!((found.len(), &found[0].status), (1, &SessionStatus::Idle));
 }

@@ -164,15 +164,14 @@ impl HearthApp {
             if session.is_some() && self.state.selected_session().is_none() {
                 self.state.selected_session_id = session.clone();
             }
-            // It never began: what was written goes back to where it was written, for another model to answer.
-            let failed = matches!(ended.ending, Ending::Failed(_));
-            let kept = session.as_deref().is_some_and(|sid| !failed || self.state.snapshot.find_session(sid).is_some());
-            let there = session.is_none() || session == self.state.selected_session_id;
-            if !kept && there && ui.field_text(self.ids.composer).trim().is_empty() {
-                ui.set_field_text(self.ids.composer, &ended.run.prompt);
-            }
         }
         let waits = matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS));
+        // Not a word came back: what was written returns to where it was written, to send again or to another model.
+        let refused = !waits && matches!(ended.ending, Ending::Failed(_)) && ended.run.stream_text.is_empty();
+        let there = session.is_none() || session == self.state.selected_session_id;
+        if refused && there && ui.field_text(self.ids.composer).trim().is_empty() {
+            ui.set_field_text(self.ids.composer, &ended.run.prompt);
+        }
         if let Ending::Failed(err) = &ended.ending {
             self.state.failure = (!waits).then(|| (session.clone(), ended.run.provider, err.clone()));
         }

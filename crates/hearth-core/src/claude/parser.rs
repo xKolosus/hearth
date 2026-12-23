@@ -78,12 +78,16 @@ fn earlier_plan_calls(file: &mut File, end: u64, finish_line: bool) -> Vec<Strin
     String::from_utf8_lossy(&part)
         .lines()
         .skip(usize::from(start > 0))
-        .filter(|l| l.contains("\"tool_use\"") && PLAN_NAMES.iter().any(|n| l.contains(n)))
+        .filter(|l| l.contains("\"tool_use\"") && (PLAN_NAMES.iter().any(|n| l.contains(n)) || writes_a_page(l)))
         .map(|l| format!("{PLAN_MARK}{l}"))
         .collect()
 }
 
 const PLAN_NAMES: [&str; 6] = ["update_plan\"", "wrap_up\"", "TodoWrite\"", "TaskCreate\"", "TaskUpdate\"", "hearth_plan\""];
+
+fn writes_a_page(line: &str) -> bool {
+    line.contains("\"Write\"") && (line.contains(".html\"") || line.contains(".htm\""))
+}
 
 /// Each tool call of a message: its name, input and id.
 fn tool_uses(content: Option<&Value>) -> Vec<(&str, Option<&Value>, Option<&str>)> {
@@ -305,11 +309,11 @@ pub(super) fn parse_claude_jsonl_with_meta(
             continue;
         }
         if let Some(earlier) = trimmed.strip_prefix(PLAN_MARK) {
-            // From the part of a long transcript that is skipped: only its plan calls count. The app also keeps copies
+            // From the part of a long transcript that is skipped: only its plan calls and the pages it wrote count. The app also keeps copies
             // of a message in rows of another type (`api-request-blob`); counting those would advance a plan twice.
             if let Some(v) = serde_json::from_str::<Value>(earlier).ok().filter(|v| v["type"] == "assistant") {
                 for (name, input, _) in tool_uses(v.pointer("/message/content")) {
-                    st.work.plan_call(name, input);
+                    st.work.kept_call(name, input);
                 }
             }
             continue;

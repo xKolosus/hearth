@@ -7,6 +7,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use hearth_core::openai_compat::ROLE_ERROR;
 
 pub(super) struct FeedItem<'a> {
     pub role: &'a str,
@@ -170,6 +171,11 @@ pub(super) fn render_feed_items(
                     },
                 );
             }
+            ROLE_ERROR => {
+                let began = i > 0 && items[i - 1].role == "assistant";
+                render_error(ui, ids, p, f, prov, items[i].text, began, feed_inner_w);
+                i += 1;
+            }
             _ => {
                 render_single_message(
                     ui,
@@ -190,6 +196,17 @@ pub(super) fn render_feed_items(
         nodes.extend(ui.nodes[list].children.last().copied());
     }
     nodes
+}
+
+/// Why a message got no answer, or only a part of one, where the answer would be.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_error(ui: &mut Ui, ids: &Ids, p: &Palette, f: &crate::theme::Fonts, who: Provider, why: &str, began: bool, width: f32) {
+    let title = format!("{} {}", provider_display_short(who), if began { "stopped before the end" } else { "did not answer" });
+    let card = ui.column(ids.insp_messages_list, Style::new().w(Len::Fill(1.0)).pad(14.0, 11.0, 14.0, 11.0).gap(4.0).radius(RADII.card).fill(p.red_bg));
+    ui.set_name(card, &format!("{title}. {why}"));
+    ui.text(card, Label::new(&title, f.sans_semi, TEXT_UI, p.red).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(20.0)));
+    let (h, n) = render_rich_blocks(ui, card, p, f, &parse_rich_message(why).blocks, p.body, (width - 38.0).max(160.0));
+    ui.nodes[card].style.h = Len::Px(42.0 + h + 4.0 * n as f32);
 }
 
 fn render_tool_group_pill(

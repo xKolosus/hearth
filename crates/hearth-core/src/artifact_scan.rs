@@ -240,6 +240,10 @@ pub fn scan_session_artifacts_with_messages(
         }
     }
 
+    for page in session.work.pages.iter().rev() {
+        artifacts.extend(build_artifact_if_allowed(page, &mut seen));
+    }
+
     // Unified pass across ALL providers: extract safe non-image local file paths from up to the
     // last 24 messages (newest first so truncation preserves the latest references).
     let start = recent_messages.len().saturating_sub(MAX_RECENT_MESSAGES);

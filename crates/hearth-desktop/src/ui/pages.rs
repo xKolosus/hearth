@@ -345,6 +345,43 @@ mod tests {
     }
 
     #[test]
+    fn code_beside_the_conversation_stays_in_its_box_at_any_width() {
+        let (dir, page, mut ui, ids, mut state) = start("wrap");
+        let long = format!("<style>{}</style>\n", ".a { color: red; margin: 0 auto; } ".repeat(12)).repeat(40);
+        std::fs::write(&page, long).unwrap();
+        state.open_artifact_preview(&mut ui, &ids, &page);
+        state.artifact_preview.show_source = true;
+        state.refresh_preview(&mut ui, &ids);
+        let list = ids.artifact_preview.body_scroll;
+        let fits = |ui: &mut Ui| {
+            ui.layout();
+            let paragraphs: Vec<Id> = ui.nodes[list].children.iter().filter_map(|c| ui.nodes[*c].children.first().copied()).collect();
+            let mut seen = 0;
+            for id in paragraphs {
+                let hyperpane::widgets::Kind::Paragraph(text) = &ui.nodes[id].kind else { continue };
+                let has = ui.nodes[id].rect;
+                let needs = crate::theme::para_height(text, crate::theme::unzoom(has.w));
+                assert!(needs <= crate::theme::unzoom(has.h) + 1.0, "needs {needs}, has {has:?}");
+                seen += 1;
+            }
+            assert!(seen > 1, "the notice and the code");
+        };
+        fits(&mut ui);
+        ui.nodes[ids.aux_pane].style.w = Len::Px(PAGES.default - 90.0);
+        ui.mark_dirty(ids.aux_pane);
+        ui.layout();
+        state.rewrap_preview(&mut ui, &ids);
+        fits(&mut ui);
+        picture(&mut ui, "pages-code");
+        state.artifact_preview.show_source = false;
+        state.artifact_preview.web_failed = Some("x".into());
+        state.artifact_preview.engine = Engine::Missing;
+        state.refresh_preview(&mut ui, &ids);
+        picture(&mut ui, "pages-engine");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn a_page_opens_in_the_centre_when_there_is_no_room_beside_and_other_files_always_do() {
         let (dir, page, mut ui, ids, mut state) = start("room");
         state.open_artifact_preview(&mut ui, &ids, &dir.join("notes.md"));

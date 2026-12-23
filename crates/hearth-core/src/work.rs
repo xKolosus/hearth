@@ -6,12 +6,14 @@ use crate::model::truncate_clean;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// Hearth's own plan tool (`hearth-mcp`), for agents that have none.
 pub const PLAN_TOOL: &str = "hearth_plan";
 const MAX_STEPS: usize = 40;
 const STEP_CHARS: usize = 160;
 const DOING_CHARS: usize = 110;
+const MAX_PAGES: usize = 16;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StepState {
@@ -42,6 +44,9 @@ pub struct PlanStep {
 pub struct Work {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<PlanStep>,
+    /// The HTML pages it wrote, newest last. An answer often does not say where it put one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<PathBuf>,
     /// The tool call in progress, in words. `None` while the agent thinks or writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,
@@ -69,12 +74,26 @@ impl Work {
 
     /// Takes one tool call: a plan call changes the plan, any other becomes what the agent is doing.
     pub(crate) fn tool_call(&mut self, name: &str, args: Option<&Value>, id: Option<&str>, at: Option<DateTime<Utc>>) {
-        if self.plan_call(name, args) {
+        if self.kept_call(name, args) {
             return;
         }
         self.doing = Some(describe(name, args));
         self.since = at;
         self.call_id = id.map(str::to_string);
+    }
+
+    /// What outlives the call itself: a page it writes, a change of the plan (`true`: that is all the call was).
+    pub(crate) fn kept_call(&mut self, name: &str, args: Option<&Value>) -> bool {
+        if matches!(name, "Write" | "write_to_file") {
+            let file = args.and_then(|a| field(a, &["file_path", "TargetFile"])).map(PathBuf::from);
+            if let Some(page) = file.filter(|p| p.is_absolute() && is_page(p)) {
+                self.pages.retain(|p| *p != page);
+                self.pages.push(page);
+                let over = self.pages.len().saturating_sub(MAX_PAGES);
+                self.pages.drain(..over);
+            }
+        }
+        self.plan_call(name, args)
     }
 
     /// A tool's result arrived. With an id it ends only the call it belongs to.
@@ -192,6 +211,10 @@ impl Work {
 }
 
 /// `mcp__server__tool` without its server.
+fn is_page(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["html", "htm"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
 fn short_name(name: &str) -> &str {
     name.rsplit("__").next().unwrap_or(name)
 }
@@ -279,6 +302,19 @@ mod tests {
         assert!(w.is_plan_finished());
         call(&mut w, json!({"items": [{"content": "Next", "status": "in_progress"}]}));
         assert_eq!((w.plan.len(), w.plan[0].text.as_str()), (1, "Next"), "a new list replaces the old one");
+    }
+
+    #[test]
+    fn the_pages_it_writes_are_kept_once_each_and_newest_last() {
+        let mut w = Work::default();
+        let root = std::env::temp_dir();
+        let at = |n: &str| root.join(n);
+        for (tool, key, file) in [("Write", "file_path", "game.html"), ("Write", "file_path", "notes.md"), ("write_to_file", "TargetFile", "Report.HTM"), ("Read", "file_path", "seen.html"), ("Write", "file_path", "game.html")] {
+            w.tool_call(tool, Some(&json!({ key: at(file) })), None, None);
+        }
+        w.tool_call("Write", Some(&json!({"file_path": "relative.html"})), None, None);
+        assert_eq!(w.pages, [at("Report.HTM"), at("game.html")]);
+        assert!(w.doing.is_some(), "it is still what the agent is doing");
     }
 
     #[test]

@@ -272,6 +272,9 @@ pub fn execute_opencode_run(
     for (k, v) in key_store::collect_child_env_keys(keys_dir.as_deref()) {
         cmd.env(k, v.expose());
     }
+    if let Some((name, config)) = crate::runner::shown_in::opencode_config(&paths.hearth_state_dir) {
+        cmd.env(name, config);
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

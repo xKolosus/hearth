@@ -37,7 +37,7 @@ pub fn execute_boxed_agy_run(
     let mut whole = None;
     guarded(req, ledger.paths(), events, WhenOpen::Queue, |req, events| {
         let done = boxed_run_with(req, job, ledger, events, |req, args, events| {
-            run_cli(req, &CliExtras { args, require_permission_mode: Some(agy_box::BOX_PERMISSION) }, events, control)
+            run_cli(req, &CliExtras { args, require_permission_mode: Some(agy_box::BOX_PERMISSION), tell: false }, events, control)
         })?;
         let result = RunResult { run: done.run.clone(), outcome: done.outcome, reply: done.reply.clone() };
         whole = Some(done);

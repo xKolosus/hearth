@@ -104,8 +104,8 @@ fn extract_links_and_clean(
             if let Some(close_paren) = after_paren.find(')') {
                 let target = &after_paren[..close_paren];
                 if let Some((path, line_no)) = parse_file_uri(target) {
-                    // The "!" of a Markdown image is no text.
-                    out.push_str(if is_image_path(&path) { before.strip_suffix('!').unwrap_or(before) } else { before });
+                    // The "!" of a Markdown image is no text; some write it before a page too.
+                    out.push_str(before.strip_suffix('!').unwrap_or(before));
                     let display_label = if label.trim().is_empty() {
                         path.file_name()
                             .and_then(|n| n.to_str())

@@ -139,12 +139,6 @@ pub fn append_native_turn(
     tokens: TokenUsage,
     timestamp: DateTime<Utc>,
 ) -> Result<PathBuf, String> {
-    validate_session_id(session_id)?;
-    let path = native_session_path(state_dir, provider, session_id);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create {}: {e}", parent.display()))?;
-    }
     let cwd_str = cwd.map(|p| p.to_string_lossy().to_string());
     let ts_str = timestamp.to_rfc3339();
     let user_line = NativeJsonlLine {
@@ -165,15 +159,38 @@ pub fn append_native_turn(
         cwd: cwd_str,
         tokens: Some(tokens),
     };
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| format!("open {}: {e}", path.display()))?;
-    let u_json = serde_json::to_string(&user_line).map_err(|e| e.to_string())?;
-    let a_json = serde_json::to_string(&assistant_line).map_err(|e| e.to_string())?;
-    writeln!(f, "{u_json}\n{a_json}").map_err(|e| format!("write {}: {e}", path.display()))?;
+    append_lines(state_dir, provider, session_id, &[user_line, assistant_line])
+}
+
+fn append_lines(state_dir: &Path, provider: Provider, session_id: &str, lines: &[NativeJsonlLine]) -> Result<PathBuf, String> {
+    validate_session_id(session_id)?;
+    let path = native_session_path(state_dir, provider, session_id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(&serde_json::to_string(line).map_err(|e| e.to_string())?);
+        text.push('\n');
+    }
+    let mut f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    f.write_all(text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
     Ok(path)
+}
+
+/// The role of a line that says why a message got no answer, or only a part of one. It is shown, never sent.
+pub const ROLE_ERROR: &str = "error";
+
+/// Adds what the person wrote. What had no answer yet goes with it: some providers refuse two of these in a row.
+fn push_user(messages: &mut Vec<Value>, text: &str) {
+    if let Some(last) = messages.last_mut().filter(|m| m["role"] == "user") {
+        let before = last["content"].as_str().unwrap_or_default();
+        if before.trim() != text.trim() {
+            last["content"] = json!(format!("{before}\n\n{text}"));
+        }
+        return;
+    }
+    messages.push(json!({ "role": "user", "content": text }));
 }
 
 /// Scans `<state_dir>/sessions/<provider>/*.jsonl` for all non-subscription providers.
@@ -238,6 +255,7 @@ pub fn parse_hearth_native_jsonl(
     let mut tokens = TokenUsage::default();
     let mut images: Vec<PathBuf> = Vec::new();
     let mut saw_any = false;
+    let mut failed: Option<String> = None;
 
     for line in reader.lines().map_while(Result::ok) {
         let trimmed = line.trim();
@@ -286,6 +304,7 @@ pub fn parse_hearth_native_jsonl(
         }
         last_role = entry.role.clone();
         last_message = truncate_clean(&entry.content, 240);
+        failed = (entry.role == ROLE_ERROR).then(|| last_message.clone());
         recent_messages.push(MessagePreview {
             role: entry.role,
             text: truncate_clean(&entry.content, 300),
@@ -318,7 +337,7 @@ pub fn parse_hearth_native_jsonl(
         repo,
         cwd,
         branch: None,
-        status: SessionStatus::Idle,
+        status: failed.map_or(SessionStatus::Idle, SessionStatus::Error),
         last_role,
         last_message,
         recent_messages,
@@ -407,6 +426,8 @@ pub struct SseDelta {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub done: bool,
+    /// Why the provider stops here, in its words.
+    pub error: Option<String>,
 }
 
 /// Parses one Server-Sent Events line from an OpenAI-compatible chat completions stream.
@@ -423,6 +444,9 @@ pub fn parse_sse_line(line: &str) -> Option<SseDelta> {
         });
     }
     let v: Value = serde_json::from_str(payload).ok()?;
+    if v.get("error").is_some_and(|e| !e.is_null()) {
+        return Some(SseDelta { error: Some(payload.to_string()), ..SseDelta::default() });
+    }
     let model = v
         .get("model")
         .and_then(|x| x.as_str())
@@ -452,7 +476,7 @@ pub fn parse_sse_line(line: &str) -> Option<SseDelta> {
         model,
         input_tokens,
         output_tokens,
-        done: false,
+        ..SseDelta::default()
     })
 }
 
@@ -518,8 +542,10 @@ pub fn execute_openai_compat_run(
     let session_path = native_session_path(&paths.hearth_state_dir, req.provider, &session_id);
     if session_path.is_file() {
         for msg in read_native_history(&session_path) {
-            if matches!(msg.role.as_str(), "user" | "assistant" | "system") {
-                messages.push(json!({ "role": msg.role, "content": msg.text }));
+            match msg.role.as_str() {
+                "user" => push_user(&mut messages, &msg.text),
+                "assistant" | "system" => messages.push(json!({ "role": msg.role, "content": msg.text })),
+                _ => {}
             }
         }
     }
@@ -531,7 +557,26 @@ pub fn execute_openai_compat_run(
         Some((text, _)) => format!("{text}\n{}", req.prompt),
         None => req.prompt.clone(),
     };
-    messages.push(json!({ "role": "user", "content": prompt }));
+    push_user(&mut messages, &prompt);
+
+    // Kept from here on: whatever becomes of the answer, what was asked is not lost.
+    let keep = |role: &str, text: &str, model: Option<&str>, tokens: Option<TokenUsage>| {
+        let line = NativeJsonlLine {
+            role: role.to_string(),
+            content: text.to_string(),
+            timestamp: Utc::now().to_rfc3339(),
+            model: model.map(str::to_string),
+            repo: Some(req.repo.clone()),
+            cwd: req.cwd.as_deref().map(|p| p.to_string_lossy().to_string()),
+            tokens,
+        };
+        let _ = append_lines(&paths.hearth_state_dir, req.provider, &session_id, &[line]);
+    };
+    keep("user", &req.prompt, Some(&model), None);
+    let refused = |why: String| {
+        keep(ROLE_ERROR, &why, None, None);
+        Err(why)
+    };
 
     let (url, called) = route(&preset, &model);
     let mut body = json!({
@@ -544,7 +589,10 @@ pub fn execute_openai_compat_run(
     }
 
     let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(180)))
+        // A long answer may take its time; a silent line may not.
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(300)))
+        .timeout_per_read(Some(Duration::from_secs(180)))
         .http_status_as_error(false)
         .build()
         .new_agent();
@@ -563,15 +611,16 @@ pub fn execute_openai_compat_run(
         request = request.header("User-Agent", concat!("hearth/", env!("CARGO_PKG_VERSION"))).header("x-opencode-session", &session_id);
     }
 
-    let mut resp = request
-        .send_json(&body)
-        .map_err(|e| format!("{} request failed: {e}", req.provider.label()))?;
+    let mut resp = match request.send_json(&body) {
+        Ok(resp) => resp,
+        Err(e) => return refused(format!("{} could not be reached: {e}", req.provider.label())),
+    };
 
     let status = resp.status();
     if !status.is_success() {
         let code = status.as_u16();
         let err_body = resp.body_mut().read_to_string().unwrap_or_default();
-        return Err(refusal(req.provider.label(), code, &err_body));
+        return refused(refusal(req.provider.label(), code, &err_body));
     }
     if let (Some(db), Some((_, ids))) = (&mailbox, &mail) {
         let _ = db.mark_delivered(&session_id, ids, Some(DeliveryRoute::PromptHook), true, Utc::now());
@@ -584,18 +633,27 @@ pub fn execute_openai_compat_run(
     let mut reported_model = model;
     let mut tokens = TokenUsage::default();
     let mut stopped = false;
+    let mut cut: Option<String> = None;
 
     for line in reader.lines() {
         if control.as_ref().is_some_and(RunControl::is_stop_requested) {
             stopped = true;
             break;
         }
-        let Ok(line) = line else {
-            break;
+        let line = match line {
+            Ok(line) => line,
+            Err(e) => {
+                cut = Some(format!("The connection to {} was lost before the end: {e}", req.provider.label()));
+                break;
+            }
         };
         let Some(delta) = parse_sse_line(&line) else {
             continue;
         };
+        if let Some(said) = delta.error {
+            cut = Some(refusal(req.provider.label(), error_code(&said), &said));
+            break;
+        }
         if let Some(m) = delta.model {
             if m != reported_model {
                 reported_model = m.clone();
@@ -618,26 +676,25 @@ pub fn execute_openai_compat_run(
     }
 
     let duration_secs = started.elapsed().as_secs_f64();
+    if !stopped && cut.is_none() && full_text.trim().is_empty() {
+        cut = Some(format!("{} ended its answer without a word.", req.provider.label()));
+    }
     let outcome = if stopped {
         RunOutcome::StoppedByUser
+    } else if cut.is_some() {
+        RunOutcome::Failed { exit_code: None }
     } else {
         RunOutcome::Completed
     };
     let images = extract_png_paths(&full_text);
     let now = Utc::now();
 
-    let _ = append_native_turn(
-        &paths.hearth_state_dir,
-        req.provider,
-        &session_id,
-        &req.repo,
-        req.cwd.as_deref(),
-        &reported_model,
-        &req.prompt,
-        &full_text,
-        tokens,
-        now,
-    );
+    if !full_text.trim().is_empty() {
+        keep("assistant", &full_text, Some(&reported_model), Some(tokens));
+    }
+    if let Some(why) = &cut {
+        keep(ROLE_ERROR, why, None, None);
+    }
 
     let run = LedgerRun {
         run_id: format!("run-{}", now.timestamp_millis()),
@@ -659,18 +716,24 @@ pub fn execute_openai_compat_run(
 
     let ledger = Ledger::new(paths.clone());
     let _ = ledger.append_run(&run);
+    if let Some(why) = cut {
+        return Err(why);
+    }
     emit(&tx, RunEvent::Finished { run: run.clone(), outcome });
     Ok(RunResult { run, outcome, reply: full_text })
 }
 
-/// What a refusal says, out of its JSON; the answer as it is when it is no such JSON.
 /// Why a provider refused a message: its own words first, then what the person can do.
 fn refusal(who: &str, code: u16, body: &str) -> String {
     let said = truncate_clean(&error_text(body), 300);
-    let said = if said.trim().is_empty() { format!("{who} answered with error {code}.") } else { format!("{who} says: {} (error {code})", said.trim()) };
+    let number = if code == 0 { String::new() } else { format!(" (error {code})") };
+    let said = if said.trim().is_empty() { format!("{who} answered with an error{number}.") } else { format!("{who} says: {}{number}", said.trim()) };
     let lower = body.to_ascii_lowercase();
     let next = if lower.contains("freeusagelimit") {
         " This is the limit of its free models: wait, or choose one that is not free."
+    } else if ["add balance", "add credit", "billing", "top up"].iter().any(|w| said.to_ascii_lowercase().contains(w)) {
+        // It said what to do itself.
+        ""
     } else if code == 402 || ["credit", "insufficient_quota", "insufficient balance"].iter().any(|w| lower.contains(w)) {
         " Its credit seems used up: add some with the provider, or choose another model."
     } else if code == 429 {
@@ -683,6 +746,13 @@ fn refusal(who: &str, code: u16, body: &str) -> String {
     format!("{said}{next}")
 }
 
+/// The number of an error that came in the middle of an answer, 0 for none.
+fn error_code(body: &str) -> u16 {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    v["error"]["code"].as_u64().and_then(|c| u16::try_from(c).ok()).unwrap_or(0)
+}
+
+/// What a refusal says, out of its JSON; the answer as it is when it is no such JSON.
 fn error_text(body: &str) -> String {
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
     let said = [&v["error"]["message"], &v["error"], &v["message"]].into_iter().find_map(|t| t.as_str());

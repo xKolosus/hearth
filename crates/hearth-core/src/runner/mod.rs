@@ -1,4 +1,5 @@
 mod ask;
+pub(crate) mod shown_in;
 mod boxed;
 mod stream;
 
@@ -115,20 +116,13 @@ fn pasted_args(req: &RunRequest) -> Vec<String> {
     }
 }
 
-/// What Claude is told about where its answers are read: left alone it takes the place for a terminal, and says it can
-/// show no picture. Never changed from one message to the next, or the whole conversation is read again at full price.
-const SHOWN_IN: &str = "This conversation is shown in Hearth, a desktop app, not in a terminal. Hearth renders Markdown, links and \
-code blocks. It shows a PNG, JPEG or WebP picture that is a file on this PC when the answer holds a Markdown image with the \
-file's full address, such as ![A chart](file:///C:/folder/chart.png). It loads no pictures from the web: to show one, save it \
-to a temporary folder first, then give the address of that file.";
-
 /// [`cli_args`] for a Claude turn that asks its person: the prompt goes in on its input, and so do the answers.
 pub(crate) fn asking_cli_args(req: &RunRequest) -> Vec<String> {
     let mut args = cli_args(&RunRequest { prompt: String::new(), ..req.clone() });
     // The empty prompt after `-p`.
     args.remove(1);
     args.extend(pasted_args(req));
-    args.extend(["--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--append-system-prompt", SHOWN_IN].map(String::from));
+    args.extend(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"].map(String::from));
     args
 }
 
@@ -433,7 +427,8 @@ fn run_to_end(
         }
         Provider::Google | Provider::Anthropic => {}
     }
-    let cli = run_cli(req, &CliExtras::default(), &events, control)?;
+    let tell = req.provider == Provider::Anthropic && control.can_answer() && shown_in::must_tell(ledger.paths(), req.session_id.as_deref());
+    let cli = run_cli(req, &CliExtras { tell, ..CliExtras::default() }, &events, control)?;
     let _ = ledger.append_run(&cli.run);
     send(&events, RunEvent::Finished { run: cli.run.clone(), outcome: cli.outcome });
     Ok(RunResult { run: cli.run, outcome: cli.outcome, reply: cli.reply })
@@ -445,6 +440,8 @@ pub(crate) struct CliExtras {
     pub(crate) args: Vec<String>,
     /// When set, a stream that reports another permission mode is stopped at once.
     pub(crate) require_permission_mode: Option<&'static str>,
+    /// Claude is told with this message that it is read in Hearth ([`shown_in`]).
+    pub(crate) tell: bool,
 }
 
 /// An agy or Claude CLI run that has ended, before its ledger entry is written.
@@ -509,7 +506,7 @@ fn run_cli(
         .map_err(|e| format!("failed to launch {}: {e}", req.provider.cli_name()))?;
     if asks {
         if let Some(pipe) = child.stdin.take() {
-            control.open_input(pipe, ask::opening(&req.prompt));
+            control.open_input(pipe, ask::opening(&req.prompt, extras.tell));
         }
     } else if via_stdin {
         if let Some(mut stdin_pipe) = child.stdin.take() {
@@ -544,7 +541,7 @@ fn run_cli(
         match asks.then(|| ask::event(&line)).flatten() {
             Some(ask::AskEvent::Asked(ask)) => send(events, RunEvent::Asked(Box::new(ask))),
             Some(ask::AskEvent::Withdrawn(id)) => send(events, RunEvent::AskWithdrawn(id)),
-            Some(ask::AskEvent::Unknown(reply)) => {
+            Some(ask::AskEvent::Reply(reply)) => {
                 control.write_input(&format!("{reply}\n"));
             }
             Some(ask::AskEvent::TurnOver) => control.close_input(),

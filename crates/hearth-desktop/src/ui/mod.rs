@@ -77,7 +77,7 @@ mod tests_type_scale;
 pub use artifact_preview::{
     is_previewable_log,
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, is_text_previewable, previewable_in_app,
-    refresh_artifact_preview_modal, ArtifactPreviewIds, ArtifactPreviewState, PreviewAction, PreviewPlace,
+    refresh_artifact_preview_modal, ArtifactPreviewIds, Engine, ArtifactPreviewState, PreviewAction, PreviewPlace,
 };
 pub use anvil_page::EndedToday;
 pub use filters::{FilterIds, SessionShow};
@@ -778,6 +778,11 @@ impl RelayUiState {
     pub fn show_more_of_preview(&mut self, ui: &mut Ui, ids: &Ids) {
         crate::ui::artifact_preview::show_more_lines(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &fonts());
         ui.damage_all();
+    }
+
+    /// The preview has another width than its lines were broken for: a panel was dragged, or it got its place.
+    pub fn rewrap_preview(&mut self, ui: &mut Ui, ids: &Ids) {
+        crate::ui::artifact_preview::rewrap_preview(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &fonts());
     }
 
     /// Draws the preview again from its state.

@@ -1484,6 +1484,23 @@ mod tests {
         let named = |ui: &Ui, app: &HearthApp| ui.nodes[app.ids.insp_messages_list].children.iter().any(|c| ui.name(*c) == Some("OpenCode did not answer. OpenCode says: Rate limit exceeded."));
         assert!(named(&ui, &app));
         assert_eq!(ui.field_text(app.ids.composer), "Draw a strawberry", "ready to send to another model");
+        assert_eq!(ui.nodes[app.ids.insp_meta].text(), "OpenCode did not answer");
+        // Its own transcript comes in, and says it in its place: once, and still there after a look elsewhere.
+        let mut snap = app.state.snapshot.clone();
+        let mut kept = crate::ui::tests_fixtures::make_session("zen-1", Provider::OpenCode, "orchard", "big-pickle", "Draw a strawberry", "", hearth_core::SessionStatus::Error("Rate limit".into()), 5);
+        kept.recent_messages = [("user", "Draw a strawberry"), ("error", "OpenCode says: Rate limit exceeded.")]
+            .map(|(role, text)| hearth_core::MessagePreview { role: role.into(), text: text.into(), timestamp: Some(chrono::Utc::now()), tool_name: None })
+            .to_vec();
+        kept.source_path = None;
+        snap.all_sessions.push(kept);
+        app.state.apply_snapshot(&mut ui, &mut app.ids, snap);
+        let times = |ui: &Ui, app: &HearthApp| ui.nodes[app.ids.insp_messages_list].children.iter().filter(|c| ui.name(**c).is_some_and(|n| n.contains("Rate limit exceeded"))).count();
+        assert_eq!((app.state.selected_session_id.as_deref(), times(&ui, &app)), (Some("zen-1"), 1));
+        let other = app.state.snapshot.all_sessions[0].id.clone();
+        app.state.select_session(&mut ui, &mut app.ids, other);
+        assert_eq!(times(&ui, &app), 0);
+        app.state.select_session(&mut ui, &mut app.ids, "zen-1".into());
+        assert_eq!(times(&ui, &app), 1);
         // An empty page does not keep it.
         app.run_command(&mut ui, keymap::Command::NewSession);
         assert!(!named(&ui, &app));
@@ -1563,7 +1580,7 @@ mod tests {
             let (mut ui, mut app) = test_app(&tmp, snapshot(4), 1420.0, 860.0);
             app.state.show_set_up(&mut ui, &app.ids, vec![Provider::Anthropic, Provider::OpenCode]);
             app.run_command(&mut ui, keymap::Command::NewSession);
-            let why = "OpenCode says: Rate limit exceeded. Please try again later. (error 429) This is the limit of its free models: wait, or choose one that is not free.";
+            let why = "OpenCode says: This model is from OpenCode API, which is billed from your balance. Your balance is empty. Add balance at https://opencode.ai/console/billing, or switch to an OpenCode Go or free model. (error 402)";
             let run = crate::runs::ActiveRun { session_id: Some("zen-1".into()), prompt: "Draw in ascii a strawberry".into(), ..crate::runs::ActiveRun::new(Provider::OpenCode, "orchard".into(), None, hearth_core::RunControl::new()) };
             app.on_run_ended(&mut ui, crate::runs::Ended { key: crate::runs::RunKey::Session("zen-1".into()), run, ending: crate::runs::Ending::Failed(why.into()) });
             draw(&mut ui, &mut app, "refused.png", 1.0);

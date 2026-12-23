@@ -329,6 +329,7 @@ impl HearthApp {
         }
         self.drain_background(ui);
         self.drain_setup(ui);
+        self.drain_page_engine(ui);
         self.watch_setup(ui);
         self.state.tick_clocks(ui, &self.ids);
         self.mark_window(ctx);
@@ -511,6 +512,10 @@ impl HearthApp {
                 }
                 if self.state.handle_pages_click(ui, &self.ids, id) {
                     self.fit_panels(ui);
+                    return;
+                }
+                if self.state.artifact_preview.btn_engine == Some(id) {
+                    self.get_page_engine(ui);
                     return;
                 }
                 let id = if id == self.ids.pages.btn_browser { self.ids.artifact_preview.btn_open_ext } else { id };
@@ -913,6 +918,7 @@ impl HearthApp {
     /// the other panel's list) is closed, then the zoom pass brings whatever the callback built to the zoom.
     fn settle(&mut self, ui: &mut Ui) {
         self.close_covered_pickers(ui);
+        self.state.rewrap_preview(ui, &self.ids);
         self.zoom_pass.sync(ui);
     }
 
