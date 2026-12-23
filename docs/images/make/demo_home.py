@@ -38,7 +38,7 @@ def touch(path, seconds_ago):
     os.utime(path, (t, t))
 
 
-def claude(name, project, branch, title, turns, tokens, end, agents=(), model="claude-opus-5-5"):
+def claude(name, project, branch, title, turns, tokens, end, agents=(), model="claude-opus-5-6"):
     """A Claude Code session. `turns`: (role, text or (tool, input)); the last one was `end` seconds ago."""
     sid, cwd = uid(name), os.path.join(CODE, project)
     folder = os.path.join(CLAUDE, project)
@@ -71,7 +71,7 @@ def claude(name, project, branch, title, turns, tokens, end, agents=(), model="c
         rows = [
             dict(base, type="user", isSidechain=True, agentId=aid, timestamp=at(ago + 200), message={"role": "user", "content": what}),
             dict(base, type="assistant", isSidechain=True, agentId=aid, timestamp=at(ago), message={
-                "role": "assistant", "id": f"s{k}", "model": "claude-sonnet-5-5", "stop_reason": None if ago < 20 else "end_turn",
+                "role": "assistant", "id": f"s{k}", "model": "claude-sonnet-5-6", "stop_reason": None if ago < 20 else "end_turn",
                 "content": [{"type": "text", "text": "Done."}],
                 "usage": {"input_tokens": 4200, "output_tokens": 2600 + 900 * k, "cache_read_input_tokens": 61000 + 17000 * k},
             }),
@@ -153,7 +153,7 @@ claude("offline", "orchard", "feat/offline", "Keep working without a connection"
 claude("cli", "lantern", "main", "Shell completions for every command", [
     ("user", "Generate completions for bash, zsh and PowerShell."),
     ("assistant", "All three are generated at build time, and `lantern completions <shell>` prints them."),
-], 380_000, 9400, model="claude-sonnet-5-5")
+], 380_000, 9400, model="claude-sonnet-5-6")
 claude("flaky", "orchard", "main", "The sync test that fails on Mondays", [
     ("user", "Why does this test only fail on Mondays?"),
     ("assistant", "It compares week numbers, and the server's week starts on Sunday."),
@@ -188,6 +188,33 @@ write(os.path.join(STATE, "claims.json"), json.dumps([
         ("orchard", "assets/icons/", "google", "New tab bar icons", 300),
     ])
 ]))
+
+
+
+def job(n, state, name, repo, who, provider, kind, cores, gb, heavy, expected, waited, ran=None, ended=None, failed=None, alone=False, why=None, place=None):
+    """One job of the queue. `waited`, `ran`, `ended`: seconds ago it asked, started, ended."""
+    slot = {"id": n, "holder": who, "provider": provider, "repo": repo, "command": f"npm run {kind}", "kind": kind, "pid": 1,
+            "weight": {"cores": cores, "ram_mb": round(gb * 1024), "disk": "heavy" if heavy else "light", "exclusive": alone},
+            "expected_secs": expected, "state": state, "lease_expires_at": at(-600), "created_at": at(waited),
+            "started_at": ran and at(ran), "ended_at": ended and at(ended), "name": name}
+    return {"slot": dict(slot, failed=failed) if failed else slot, "position": place, **({"waits_for": why} if why else {})}
+
+
+JOBS = [
+    job(41, "running", "Tests for the receipt queue", "tidepool", "checkout", "anthropic", "test", 4, 3.5, True, 260, 190, 150),
+    job(42, "running", "Build the icon sheet", "orchard", "icons", "google", "build", 2, 1.5, False, 95, 50, 40),
+    job(43, "queued", "Release build for the phone", "orchard", "offline", "anthropic", "build", 6, 6, True, 420, 130, why="waits for the disk: another job is using it heavily", place=1),
+    job(44, "queued", "Tests for signing in with a passkey", "tidepool", "passkeys", "anthropic", "test", 4, 3, True, 180, 75, place=2),
+    job(45, "queued", "Measure checkout before and after", "tidepool", "checkout", "anthropic", "bench", 8, 12, False, 240, 20, alone=True, place=3),
+    job(40, "done", "Check every colour for contrast", "orchard", "palette", "google", "scan", 1, 0.5, False, 40, 700, 690, 655),
+    job(39, "done", "Tests for signing in with a passkey", "tidepool", "passkeys", "anthropic", "test", 4, 3, True, 180, 1500, 1480, 1310, failed="exit code 1"),
+    job(38, "done", "Build the shop", "tidepool", "checkout", "anthropic", "build", 4, 4, True, 200, 2400, 2380, 2190),
+]
+write(os.path.join(STATE, "demo-queue.json"), json.dumps({
+    "summary": {"budget": {"cores": 8, "ram_mb": 13312}, "in_use": {"cores": 6, "ram_mb": 5120, "disk_heavy": 1, "exclusive": False, "running": 2},
+                "queued": 3, "free_cores": 2, "free_ram_mb": 8192},
+    "slots": JOBS, "unread": [],
+}))
 
 # Its own list of code folders, or Hearth adds this machine's; and the file whose presence means "signed in".
 write(os.path.join(STATE, "config.json"), json.dumps({"code_roots": [CODE]}))

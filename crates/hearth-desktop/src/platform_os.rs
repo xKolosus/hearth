@@ -281,6 +281,7 @@ pub(crate) fn render_screenshots(
     out_dir: &Path,
     paths: &HearthPaths,
     config: &HearthConfig,
+    scale: f32,
 ) -> Result<(), String> {
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let mut snap = build_snapshot(paths);
@@ -298,6 +299,11 @@ pub(crate) fn render_screenshots(
         Ok(hearth_core::serve::Response::Status { status }) => Some(status),
         _ => None,
     });
+    // An invented home folder has no service: its queue is a file (docs/images/make/demo_home.py).
+    let status = status.or_else(|| {
+        let text = std::fs::read_to_string(paths.hearth_state_dir.join("demo-queue.json")).ok()?;
+        serde_json::from_str(&text).map_err(|e| eprintln!("demo-queue.json: {e}")).ok()
+    });
     if let Some(st) = &status {
         crate::serve_follow::overlay_anvil_status(&mut snap, st);
     }
@@ -311,6 +317,11 @@ pub(crate) fn render_screenshots(
     let since = chrono::Utc::now() - chrono::Duration::days(7);
     state.set_sent_mail(HearthDb::open(paths).ok().and_then(|d| d.person_messages(since).ok()).unwrap_or_default());
     state.chat.db = HearthDb::open(paths).ok();
+    let shot = |ui: &mut hyperpane::Ui, (w, h): (u32, u32), file_name: &str| {
+        let px = |n: u32| (n as f32 * scale).round() as u32;
+        let (_ms, pixmap) = hyperpane::skia::render_offscreen(ui, px(w), px(h), scale);
+        write_png(&out_dir.join(file_name), pixmap.width(), pixmap.height(), pixmap.data())
+    };
     let views = [
         (ViewMode::Focus, "hearth-focus.png"),
         (ViewMode::Fleet, "hearth-fleet.png"),
@@ -338,18 +349,15 @@ pub(crate) fn render_screenshots(
             state.sync_feed_width_if_resized(&mut ui, &mut ids);
         }
         state.preload_thumbnails_sync(&mut ui, &ids);
-        let (_ms, pixmap) = hyperpane::skia::render_offscreen(&mut ui, 1420, 860, 1.0);
-        let dest = out_dir.join(file_name);
-        write_png(&dest, pixmap.width(), pixmap.height(), pixmap.data())?;
+        ui.size = (1420.0, 860.0);
+        ui.layout();
+        state.sync_anvil_width(&mut ui, &mut ids);
+        shot(&mut ui, (1420, 860), file_name)?;
     }
 
     // The last view drawn is Settings: its providers, further down.
     ui.scroll_into_view(ids.platforms.add);
     // The smallest window, the running list, and a new session with every provider to choose.
-    let shot = |ui: &mut hyperpane::Ui, (w, h): (u32, u32), file_name: &str| {
-        let (_ms, pixmap) = hyperpane::skia::render_offscreen(ui, w, h, 1.0);
-        write_png(&out_dir.join(file_name), pixmap.width(), pixmap.height(), pixmap.data())
-    };
     shot(&mut ui, (1420, 860), "hearth-settings-providers.png")?;
     state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
     ui.size = (1020.0, 640.0);
@@ -388,6 +396,8 @@ pub(crate) fn render_screenshots(
     // The titlebar's plans popover, open over Focus: at 100% (1420 × 860) and at 150% (the same window in 100%
     // units, 2130 × 1290 pixels), each laid out and placed as the live app does.
     state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    // The new session let go of the conversation: read it again, as the live app does.
+    state.preload_history_sync(&mut ui, &mut ids);
     let mut pass = crate::zoom::ZoomPass::default();
     for (z, file_name) in [(1.0_f32, "hearth-plans-100.png"), (1.5, "hearth-plans-150.png")] {
         crate::theme::set_zoom(z);
@@ -400,8 +410,7 @@ pub(crate) fn render_screenshots(
         state.toggle_titlebar_popover(&mut ui, &mut ids, crate::ui::TitlebarPopKind::Plans);
         pass.sync(&mut ui);
         ui.layout();
-        let (_ms, pixmap) = hyperpane::skia::render_offscreen(&mut ui, w, h, 1.0);
-        write_png(&out_dir.join(file_name), pixmap.width(), pixmap.height(), pixmap.data())?;
+        shot(&mut ui, (w, h), file_name)?;
         state.close_titlebar_popover(&mut ui, &mut ids);
     }
     crate::theme::set_zoom(1.0);

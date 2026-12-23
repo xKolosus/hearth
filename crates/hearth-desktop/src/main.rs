@@ -1027,7 +1027,9 @@ fn main() {
             .get(pos + 1)
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from("out"));
-        if let Err(e) = render_screenshots(&dir, &paths, &config) {
+        // `--scale 2` draws the same window with twice the pixels.
+        let scale = args.iter().position(|a| a == "--scale").and_then(|i| args.get(i + 1)?.parse().ok());
+        if let Err(e) = render_screenshots(&dir, &paths, &config, scale.unwrap_or(1.0_f32).clamp(1.0, 4.0)) {
             eprintln!("screenshot error: {e}");
             std::process::exit(1);
         }
