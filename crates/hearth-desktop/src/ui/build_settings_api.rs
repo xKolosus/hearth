@@ -28,6 +28,8 @@ pub(super) struct SettingsApiPart {
 }
 
 pub(super) struct SettingsIntegrationsPart {
+    /// The title and the card.
+    pub section: [Id; 2],
     pub set_lore_status_badge: Id,
     pub set_lore_detail_info: Id,
     pub set_hooks_status_badge: Id,
@@ -42,7 +44,7 @@ pub(super) fn build_api_section(
 ) -> SettingsApiPart {
     ui.text(
         settings_scroll,
-        Label::new("API & OPENCODE PROVIDERS", f.sans_semi, TEXT_HEADER, p.muted),
+        Label::new("API KEYS AND OPENCODE", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
     );
 
@@ -84,7 +86,7 @@ pub(super) fn build_api_section(
     let set_keys_dir_info = ui.text(
         keys_col,
         Label::new(
-            "Only filenames and whether a key is found are probed — secret values are never displayed.",
+            "Hearth looks for the files' names and whether each holds a key. A key is never shown.",
             f.tab,
             TEXT_SECONDARY,
             p.muted,
@@ -120,10 +122,10 @@ pub(super) fn build_api_section(
     );
     ui.text(oc_hdr, Label::new("OpenCode", f.sans_semi, TEXT_UI, p.ink), Style::new());
     ui.text(oc_hdr, Label::new("CLI", f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
-    let set_opencode_status_badge = pill(ui, oc_hdr, Tone::Amber, "Probing…", &p);
+    let set_opencode_status_badge = pill(ui, oc_hdr, Tone::Amber, "Checking…", &p);
     let set_opencode_bin_info = ui.text(
         oc_box,
-        Label::new("Binary: probing…", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
+        Label::new("Checking…", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
 
@@ -246,7 +248,7 @@ pub(super) fn build_knowledge_and_integrations_section(
     p: Palette,
     f: crate::theme::Fonts,
 ) -> SettingsIntegrationsPart {
-    ui.text(
+    let title = ui.text(
         settings_scroll,
         Label::new("KNOWLEDGE & INTEGRATIONS", f.sans_semi, TEXT_HEADER, p.muted),
         Style::new(),
@@ -352,6 +354,7 @@ pub(super) fn build_knowledge_and_integrations_section(
     );
 
     SettingsIntegrationsPart {
+        section: [title, card],
         set_lore_status_badge,
         set_lore_detail_info,
         set_hooks_status_badge,

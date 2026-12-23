@@ -40,7 +40,7 @@ impl HearthApp {
             return;
         }
         self.state.toast = None;
-        self.state.failure = None;
+        self.state.failures.remove(&req.session_id);
         if let Some(id) = &req.session_id {
             self.state.ended_here.remove(id);
         }
@@ -180,10 +180,23 @@ impl HearthApp {
         if refused && there && ui.field_text(self.ids.composer).trim().is_empty() {
             ui.set_field_text(self.ids.composer, &ended.run.prompt);
         }
-        if let Ending::Failed(err) = &ended.ending {
-            self.state.failure = (!waits).then(|| (session.clone(), ended.run.provider, err.clone()));
+        match &ended.ending {
+            Ending::Failed(err) if !waits => drop(self.state.failures.insert(session.clone(), (ended.run.provider, err.clone()))),
+            _ => drop(self.state.failures.remove(&session)),
         }
-        self.state.landed = Some(crate::runs::ActiveRun { session_id: session.clone(), ..ended.run.clone() }).filter(|_| !waits && session.is_some() && !(stopped && refused));
+        if let Some(id) = &session {
+            self.state.landed.remove(id);
+            if !waits && !(stopped && refused) {
+                self.state.landed.insert(id.clone(), crate::runs::ActiveRun { session_id: session.clone(), ..ended.run.clone() });
+            }
+            let halfway = matches!(ended.ending, Ending::Finished { outcome: RunOutcome::StoppedByUser, .. });
+            if halfway && !ended.run.stream_text.trim().is_empty() {
+                let part = crate::stopped::StoppedAnswer { session: id.clone(), sent_at: ended.run.sent_at, parts: ended.run.parts.clone() };
+                if let Err(why) = self.state.stopped.keep(part) {
+                    self.state.toast = Some(why);
+                }
+            }
+        }
         if self.state.view == ViewMode::Focus && (session.is_none() || session == self.state.selected_session_id) {
             self.state.refresh_inspector(ui, &mut self.ids);
         }
@@ -563,8 +576,9 @@ impl HearthApp {
         self.picker_rx = Some(rx);
         self.state.toast = Some("Opening file picker…".into());
         self.state.refresh_banner(ui, &self.ids);
+        let owner = picker::front_window();
         thread::spawn(move || {
-            let paths = picker::pick_files_multi();
+            let paths = picker::pick_files_multi(owner);
             let _ = tx.send(paths);
         });
     }
@@ -743,8 +757,7 @@ impl HearthApp {
         }
         self.state.composing_new_session = true;
         self.state.selected_session_id = None;
-        self.state.landed = None;
-        self.state.failure = None;
+        self.state.failures.remove(&None);
         self.state.refresh_inspector(ui, &mut self.ids);
         self.state.refresh_aux_pane(ui, &mut self.ids);
         self.state.refresh_sidebar_threads(ui, &mut self.ids);
@@ -779,7 +792,6 @@ impl HearthApp {
         // Its own page, whatever session was open.
         self.state.composing_new_session = true;
         self.state.selected_session_id = None;
-        self.state.landed = None;
         ui.set_field_text(self.ids.composer, "");
         self.state.clear_attachments(ui, &mut self.ids);
         self.start_background_run(

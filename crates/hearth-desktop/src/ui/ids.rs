@@ -406,6 +406,8 @@ pub struct Ids {
     pub btn_set_probe: Id,
     pub btn_set_projects: Id,
     pub btn_set_setup: Id,
+    pub btn_set_details: Id,
+    pub set_details: Vec<Id>,
     pub btn_set_reset: Id,
     pub btn_set_save: Id,
     pub set_g_status_badge: Id,
@@ -492,6 +494,8 @@ pub struct RelayUiState {
     pub config_parse_error: Option<String>,
     pub diagnostics: SystemDiagnostics,
     pub diagnostics_loaded: bool,
+    /// Settings shows its paths, versions and wiring too.
+    pub settings_details: bool,
     pub view: ViewMode,
     pub show_aux_pane: bool,
     pub pages: super::pages::PagesState,
@@ -502,12 +506,14 @@ pub struct RelayUiState {
     pub draft_provider: Provider,
     /// The folder chosen for new sessions; a project chosen in the sidebar takes its place.
     pub draft_folder: Option<PathBuf>,
-    /// The run that ended last: its message and answer stay in view until the transcript holds them.
-    pub landed: Option<crate::runs::ActiveRun>,
+    /// The run that ended last in each session: its message and answer stay in view until the transcript holds them.
+    pub landed: HashMap<String, crate::runs::ActiveRun>,
+    /// The part that was written of the answers someone stopped.
+    pub stopped: crate::stopped::StoppedAnswers,
     /// When a run of Hearth's own last ended in each session (see [`WorkspaceSnapshot::settle`]).
     pub ended_here: HashMap<String, DateTime<Utc>>,
-    /// The last message that got no answer: its session (none when it never began), who was asked, and why.
-    pub failure: Option<(Option<String>, Provider, String)>,
+    /// The last message that got no answer in each session (none when it never began): who was asked, and why.
+    pub failures: HashMap<Option<String>, (Provider, String)>,
     /// The subscriptions whose quota could not be read, and why.
     pub quota_trouble: Vec<(Provider, String)>,
     /// The providers this PC can use; `None` before that was looked up.

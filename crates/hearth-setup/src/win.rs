@@ -208,7 +208,9 @@ unsafe extern "system" fn guard(hwnd: *mut c_void, msg: u32, wp: usize, lp: isiz
 pub fn delete_after_exit(file: &Path, dir: &Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script = format!("ping 127.0.0.1 -n 3 >nul & del /f /q \"{}\" & rmdir \"{}\"", file.display(), dir.display());
+    // Tried again for half a minute: the program may take a moment to end, or a virus scanner may be reading it.
+    let (file, dir) = (file.display(), dir.display());
+    let script = format!("(for /L %i in (1,1,30) do @if exist \"{file}\" (ping 127.0.0.1 -n 2 >nul & del /f /q \"{file}\")) & rmdir \"{dir}\"");
     let _ = std::process::Command::new("cmd.exe")
         .raw_arg("/D /C")
         .raw_arg(script)

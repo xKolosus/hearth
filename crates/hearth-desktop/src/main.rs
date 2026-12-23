@@ -33,6 +33,7 @@ mod runs;
 mod serve_follow;
 mod setup_page;
 mod stop_key;
+mod stopped;
 mod syntax;
 mod theme;
 mod ui;
@@ -618,6 +619,8 @@ impl HearthApp {
                 } else if id == self.ids.btn_set_probe || id == self.ids.btn_set_a_verify {
                     let cfg = self.state.read_settings_form(ui, &self.ids);
                     self.spawn_diagnostics_probe(ui, cfg, true);
+                } else if id == self.ids.btn_set_details {
+                    self.state.toggle_settings_details(ui, &self.ids);
                 } else if id == self.ids.btn_set_setup {
                     self.open_setup(ui);
                 } else if let Some(&(_, provider)) = self.ids.set_key_buttons.iter().find(|(b, _)| *b == id) {

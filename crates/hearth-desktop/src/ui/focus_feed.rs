@@ -45,6 +45,33 @@ fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: Date
     items.extend(answer[missing..].iter().filter(|a| !a.trim().is_empty()).map(|a| item("assistant", a)));
 }
 
+/// Puts the written part of the answers someone stopped where they were written: before the next message.
+fn add_stopped<'a>(items: &mut Vec<FeedItem<'a>>, stopped: impl Iterator<Item = &'a crate::stopped::StoppedAnswer>) {
+    for s in stopped {
+        let missing = super::live_answer::first_untold(items, s.sent_at, &s.parts);
+        let next = s.sent_at + chrono::Duration::seconds(2);
+        let question = items.iter().rposition(|i| i.role == "user" && i.timestamp.is_some_and(|t| t <= next));
+        // On a page of older or newer messages its question is not there, nor is it.
+        let Some(question) = question.filter(|&q| items[q].timestamp.is_some_and(|t| t >= s.sent_at - chrono::Duration::seconds(2))) else { continue };
+        let at = items[question + 1..].iter().position(|i| i.role == "user").map_or(items.len(), |k| question + 1 + k);
+        let part = |text| FeedItem { role: "assistant", text, timestamp: Some(s.sent_at), tool_name: None, note: None };
+        items.splice(at..at, s.parts[missing..].iter().filter(|p| !p.trim().is_empty()).map(|p| part(p)));
+    }
+}
+
+/// A question stopped before a word of its answer and sent again is said once.
+fn drop_repeats(items: &mut Vec<FeedItem<'_>>) {
+    let again = |i: usize, items: &[FeedItem]| {
+        let (a, b) = (&items[i], &items[i + 1]);
+        (a.role, b.role) == ("user", "user") && a.note.is_none() && b.note.is_none() && a.text.trim() == b.text.trim()
+    };
+    for i in (0..items.len().saturating_sub(1)).rev() {
+        if again(i, items) {
+            items.remove(i);
+        }
+    }
+}
+
 /// The header shows its worktree button from this width on.
 const WORKTREE_BUTTON_FROM: f32 = 560.0;
 
@@ -361,11 +388,13 @@ impl RelayUiState {
                 );
             }
             // What was just sent shows at once, and its answer as soon as it is there; the transcript takes over.
+            add_stopped(&mut items, self.stopped.of(&sel.id));
             let landing = self.landing(Some(&sel.id)).filter(|_| page.is_none_or(|h| !h.has_newer));
             let landing = landing.map(|r| (r.prompt.clone(), r.sent_at, if self.shown_run().is_none() { r.parts.clone() } else { Vec::new() }));
             if let Some((prompt, sent_at, answer)) = &landing {
                 add_landing(&mut items, prompt, *sent_at, answer);
             }
+            drop_repeats(&mut items);
             let rendered_count = items.len();
             let live_from = self.live_parts_told(&items);
             let at_end = page.is_none_or(|h| !h.has_newer);
@@ -527,7 +556,7 @@ impl RelayUiState {
                 self.insp_provider_state.set(Some(prov));
                 ui.set_text(ids.insp_model, &truncate_clean(&prompt, 80));
                 let who = provider_display_short(prov);
-                let meta = if self.failure.is_some() && self.shown_run().is_none() { format!("{who} did not answer") } else { format!("Starting with {who}") };
+                let meta = if self.failures.contains_key(&self.selected_session_id) && self.shown_run().is_none() { format!("{who} did not answer") } else { format!("Starting with {who}") };
                 ui.set_text(ids.insp_meta, &meta);
                 let mut items = Vec::new();
                 add_landing(&mut items, &prompt, sent_at, if self.shown_run().is_none() { &answer } else { &[] });
@@ -560,9 +589,10 @@ impl RelayUiState {
 
     /// Why the last message got no answer, where the answer would be.
     fn render_failure(&self, ui: &mut Ui, ids: &mut Ids, width: f32) {
-        let shown = self.failure.as_ref().filter(|f| f.0 == self.selected_session_id && self.shown_run().is_none());
-        let Some((_, who, why)) = shown else { return };
-        let began = self.landed.as_ref().is_some_and(|r| !r.stream_text.trim().is_empty());
+        let shown = self.failures.get(&self.selected_session_id).filter(|_| self.shown_run().is_none());
+        let Some((who, why)) = shown else { return };
+        let landed = self.selected_session_id.as_ref().and_then(|id| self.landed.get(id));
+        let began = landed.is_some_and(|r| !r.stream_text.trim().is_empty());
         super::message_render::render_error(ui, ids, &self.palette, &fonts(), *who, why, began, width);
     }
 
@@ -1001,4 +1031,37 @@ pub(super) fn set_list_scroll(ui: &mut Ui, list_id: Id, to: f32) {
         *scroll = to.max(0.0);
     }
     ui.mark_dirty(list_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stopped::StoppedAnswer;
+
+    #[test]
+    fn a_stopped_answer_stays_before_the_next_question_and_a_question_asked_again_shows_once() {
+        let t = |s: i64| DateTime::<Utc>::from_timestamp(1_800_000_000 + s, 0).unwrap();
+        let item = |role, text, s| FeedItem { role, text, timestamp: Some(t(s)), tool_name: None, note: None };
+        let told = |items: &[FeedItem]| items.iter().map(|i| format!("{}: {}", i.role, i.text)).collect::<Vec<_>>();
+        let half = StoppedAnswer { session: "s".into(), sent_at: t(10), parts: vec!["Once upon".into()] };
+        let mut items = vec![
+            item("user", "Hi", 0),
+            item("assistant", "Hello", 1),
+            item("user", "A story", 10),
+            item("user", "A story", 50),
+            item("user", "A story", 60),
+            item("assistant", "A plum", 61),
+        ];
+        add_stopped(&mut items, std::iter::once(&half));
+        drop_repeats(&mut items);
+        let whole = ["user: Hi", "assistant: Hello", "user: A story", "assistant: Once upon", "user: A story", "assistant: A plum"];
+        assert_eq!(told(&items), whole);
+        // Drawn again, or the transcript holds it after all.
+        add_stopped(&mut items, std::iter::once(&half));
+        assert_eq!(told(&items), whole);
+        // A page of older messages, without its question.
+        let mut older = vec![item("user", "Hi", 0), item("assistant", "Hello", 1)];
+        add_stopped(&mut older, std::iter::once(&half));
+        assert_eq!(older.len(), 2);
+    }
 }

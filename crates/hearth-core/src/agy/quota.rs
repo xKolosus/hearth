@@ -63,8 +63,7 @@ const USAGE_TIMEOUT_SECS: u64 = 45;
 
 /// Invoke `agy.exe usage --json` with a `USAGE_TIMEOUT_SECS` timeout (C11) and return parsed quota buckets.
 pub fn fetch_agy_usage() -> Result<Vec<QuotaBucket>, String> {
-    let bin = crate::config::resolve_binary("agy")
-        .unwrap_or_else(|| if cfg!(windows) { "agy.exe".into() } else { "agy".into() });
+    let bin = crate::config::assistant_binary(crate::model::Provider::Google);
     let mut cmd = Command::new(&bin);
     cmd.args(["usage", "--json"])
         .stdin(Stdio::null())

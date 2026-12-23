@@ -193,6 +193,8 @@ impl HearthApp {
         let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
         let diff_panel = DiffPanel::new(state.palette, config.ui_diff_files_w);
         let panels = panels::Panels::new(config.ui_sidebar_w, config.ui_inspector_w, config.ui_pages_w);
+        let mut state = state;
+        state.stopped = crate::stopped::StoppedAnswers::load(&paths.hearth_state_dir);
         let palette = CommandPalette::new(state.palette);
         let projects = ProjectPicker::new(state.palette);
         let setup = SetupPage::new(state.palette);
@@ -453,7 +455,7 @@ impl HearthApp {
         }
         self.diag_in_flight = true;
         if announce {
-            self.state.toast = Some("Probing Google & Anthropic subscriptions…".into());
+            self.state.toast = Some("Checking the assistants…".into());
             self.state.refresh_banner(ui, &self.ids);
         }
         let paths = cfg.apply_to_paths(&self.base_paths);
@@ -906,9 +908,9 @@ impl HearthApp {
                 .state
                 .toast
                 .as_deref()
-                .is_some_and(|t| t.starts_with("Probing "))
+                .is_some_and(|t| t.starts_with("Checking the assistants"))
             {
-                self.state.toast = Some("Subscription diagnostics updated.".into());
+                self.state.toast = Some("The assistants were checked.".into());
                 self.state.refresh_banner(ui, &self.ids);
             }
         }
@@ -1487,15 +1489,16 @@ mod tests {
         app.state.selected_session_id = Some(id.clone());
         let mut stop = |app: &mut HearthApp, words: &str| {
             let mut run = crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), Some(id.clone()), hearth_core::RunControl::new());
-            (run.prompt, run.stream_text) = ("Draw a cherry".into(), words.into());
+            (run.prompt, run.stream_text, run.parts) = ("Draw a cherry".into(), words.into(), vec![words.into()]);
             let ending = crate::runs::Ending::Finished { ledger: crate::runs::tests::ledger_run(&id), outcome: hearth_core::RunOutcome::StoppedByUser };
             app.on_run_ended(&mut ui, crate::runs::Ended { key: crate::runs::RunKey::Session(id.clone()), run, ending });
             ui.field_text(app.ids.composer).to_string()
         };
         assert_eq!(stop(&mut app, "Here is a"), "", "it was being answered: it stays in the conversation");
-        assert!(app.state.landed.is_some());
+        assert!(app.state.landed.contains_key(&id));
+        assert_eq!(app.state.stopped.of(&id).map(|s| s.parts.clone()).collect::<Vec<_>>(), [["Here is a"]]);
         assert_eq!(stop(&mut app, ""), "Draw a cherry");
-        assert!(app.state.landed.is_none());
+        assert!(!app.state.landed.contains_key(&id));
     }
 
     #[test]

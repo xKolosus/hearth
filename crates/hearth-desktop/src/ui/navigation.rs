@@ -20,8 +20,8 @@ impl RelayUiState {
     /// The run whose message the transcript of `session` may not hold yet; with none, the one that is starting a session.
     pub(super) fn landing(&self, session: Option<&str>) -> Option<&ActiveRun> {
         let run = match session {
-            Some(id) => self.runs.for_session(id).or(self.landed.as_ref().filter(|r| r.session_id.as_deref() == Some(id))),
-            None => self.shown_run().or(self.landed.as_ref().filter(|r| r.session_id.is_some() && r.session_id == self.selected_session_id)),
+            Some(id) => self.runs.for_session(id).or(self.landed.get(id)),
+            None => self.shown_run().or(self.selected_session_id.as_ref().and_then(|id| self.landed.get(id))),
         };
         run.filter(|r| !r.prompt.trim().is_empty())
     }
