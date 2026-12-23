@@ -30,7 +30,7 @@ pub struct TreeRow<'a> {
     pub via: Via,
 }
 
-/// One provider's share of a tree, for the cost cards above it.
+/// One provider's share of a team, for the cost cards above it. The lead is not one of its own agents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderTotal {
     pub provider: Provider,
@@ -45,7 +45,7 @@ pub struct LeadTree<'a> {
     pub rows: Vec<TreeRow<'a>>,
     /// Sessions in the tree below the depth cap: counted in `totals`, not listed in `rows`.
     pub hidden_deeper: usize,
-    /// Per provider present, in `Provider::ALL` order, over the whole tree including hidden rows.
+    /// Per provider present, in `Provider::ALL` order, over everyone under the lead, hidden rows included.
     pub totals: Vec<ProviderTotal>,
 }
 
@@ -99,7 +99,7 @@ pub fn lead_tree<'a>(
         });
     }
 
-    let mut walk = Walk { children: &children, max_depth, seen: HashSet::from([lead.id.as_str()]), in_tree: vec![lead], tree: LeadTree::default() };
+    let mut walk = Walk { children: &children, max_depth, seen: HashSet::from([lead.id.as_str()]), in_tree: Vec::new(), tree: LeadTree::default() };
     walk.tree.rows.push(TreeRow { session: lead, depth: 0, is_last: true, via: Via::Root });
     walk.under(lead.id.as_str(), 1);
 
@@ -242,14 +242,14 @@ mod tests {
     }
 
     #[test]
-    fn totals_add_up_per_provider_over_the_whole_tree() {
+    fn totals_add_up_per_provider_over_everyone_under_the_lead() {
         let (sessions, delegated) = todays_tree();
         let tree = lead_tree(&sessions, &delegated, "lead", DEFAULT_MAX_DEPTH);
         assert_eq!(
             tree.totals,
             vec![
                 ProviderTotal { provider: Provider::Google, agents: 3, tokens: 239_600, running: 0 },
-                ProviderTotal { provider: Provider::Anthropic, agents: 3, tokens: 42_000, running: 1 },
+                ProviderTotal { provider: Provider::Anthropic, agents: 2, tokens: 2_000, running: 1 },
                 ProviderTotal { provider: Provider::OpenCode, agents: 1, tokens: 27, running: 0 },
             ]
         );
@@ -271,7 +271,7 @@ mod tests {
         assert!(tree.rows.iter().all(|r| r.depth <= 1));
         assert_eq!(tree.hidden_deeper, 2, "neon's two Helium children");
         assert_eq!(tree.descendants(), 6);
-        assert_eq!(tree.totals.iter().map(|t| t.agents).sum::<usize>(), 7, "hidden rows still count in the totals");
+        assert_eq!(tree.totals.iter().map(|t| t.agents).sum::<usize>(), tree.descendants(), "hidden rows still count in the totals");
     }
 
     #[test]

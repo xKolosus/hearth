@@ -1316,6 +1316,23 @@ fn one_off_runs_fold_into_one_line_and_open_on_click() {
 }
 
 #[test]
+fn a_project_with_only_one_off_runs_does_not_say_zero() {
+    let mut snap = multi_repo_snapshot();
+    let old = chrono::Utc::now() - chrono::Duration::hours(3);
+    for s in snap.all_sessions.iter_mut().filter(|s| s.repo == "lore") {
+        s.turn_count = 1;
+        s.updated_at = Some(old);
+        s.status = SessionStatus::Idle;
+    }
+    let (ui, ids, _) = build(snap);
+    let key = super::sidebar::one_off_key("lore");
+    assert!(ids.repo_chevron_buttons.iter().any(|(_, k)| *k == key), "its runs have their own line");
+    let (header, _) = ids.repo_buttons.iter().find(|(_, r)| r.as_deref() == Some("lore")).expect("the project's line");
+    let texts: Vec<&str> = ui.nodes[*header].children.iter().map(|&c| ui.nodes[c].text()).collect();
+    assert!(texts.contains(&"lore") && !texts.contains(&"0"), "{texts:?}");
+}
+
+#[test]
 fn a_folder_that_is_no_git_repository_is_not_a_project() {
     // Under the system's temp folder, so it counts as scratch whether it exists or not.
     let tmp = std::env::temp_dir().join("hearth-not-a-project");

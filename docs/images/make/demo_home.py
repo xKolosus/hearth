@@ -72,7 +72,7 @@ def claude(name, project, branch, title, turns, tokens, end, agents=(), model="c
             dict(base, type="user", isSidechain=True, agentId=aid, timestamp=at(ago + 200), message={"role": "user", "content": what}),
             dict(base, type="assistant", isSidechain=True, agentId=aid, timestamp=at(ago), message={
                 "role": "assistant", "id": f"s{k}", "model": "claude-sonnet-5-6", "stop_reason": None if ago < 20 else "end_turn",
-                "content": [{"type": "text", "text": "Done."}],
+                "content": [{"type": "text", "text": "Checking what happens when the queue is full" if ago < 20 else "Done."}],
                 "usage": {"input_tokens": 4200, "output_tokens": 2600 + 900 * k, "cache_read_input_tokens": 61000 + 17000 * k},
             }),
         ]

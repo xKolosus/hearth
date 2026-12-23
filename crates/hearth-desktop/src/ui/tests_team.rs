@@ -219,10 +219,10 @@ fn a_session_with_nobody_under_it_shows_no_team_block_and_no_team_section() {
 fn inspector_team_section_sums_each_provider_names_who_needs_you_and_lists_all_rows() {
     let (ui, ids, _) = team_ui();
     let team = ids.aux_sections.iter().find(|s| s.kind == AuxSection::Team).unwrap();
-    assert_eq!(ui.nodes[team.summary].text(), "10 agents · 4 working");
+    assert_eq!(ui.nodes[team.summary].text(), "9 agents · 3 working", "the lead is not one of its own agents");
     let texts = all_texts(&ui, ids.aux_team_body);
     assert!(texts.contains(&"1 needs you · Pick a local model".to_string()), "{texts:?}");
-    assert!(texts.iter().any(|t| t.starts_with("of 5 · ")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("of 4 · ")), "{texts:?}");
     assert!(texts.contains(&"COMPLETED (4)".to_string()), "{texts:?}");
     assert!(node_named(&ui, "Inspector team task sonnet").is_some());
     assert!(node_named(&ui, "Inspector completed task h-done").is_some());

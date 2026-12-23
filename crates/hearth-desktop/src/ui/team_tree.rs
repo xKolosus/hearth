@@ -343,12 +343,12 @@ pub(super) fn guides(items: &[Item<'_>]) -> Vec<Vec<Seg>> {
         .collect()
 }
 
-/// Agents and how many of them work, over the whole tree.
+/// Agents under the lead and how many of them work, over the whole tree.
 pub(super) fn team_counts(tree: &LeadTree<'_>) -> (usize, usize) {
     (tree.totals.iter().map(|t| t.agents).sum(), tree.totals.iter().map(|t| t.running).sum())
 }
 
-/// What opens the block by itself: every working agent in the tree, plus every listed row that needs the person.
+/// What opens the block by itself: every working agent under the lead, plus every listed row that needs the person.
 pub(super) fn attention_count(tree: &LeadTree<'_>) -> usize {
     let needs = tree.rows.iter().skip(1).filter(|r| !r.session.pending_questions.is_empty()).count();
     team_counts(tree).1 + needs

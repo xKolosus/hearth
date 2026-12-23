@@ -77,7 +77,7 @@ impl RelayUiState {
         let Some(tree) = tree else { return };
         let (agents, working) = team_counts(&tree);
         let summary = if working > 0 {
-            format!("{agents} agents · {working} working")
+            format!("{} · {working} working", crate::project_picker::plural(agents, "agent"))
         } else {
             format!("{} completed", tree.descendants())
         };

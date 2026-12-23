@@ -666,9 +666,11 @@ impl RelayUiState {
                         .ellipsis(Ellipsis::End),
                         Style::new().w(Len::Fill(1.0)),
                     );
+                    // The runs' own line says how many there are: "0" above it would read as an empty project.
+                    let count = if sessions.is_empty() && !runs.is_empty() { String::new() } else { sessions.len().to_string() };
                     ui.text(
                         repo_select_btn,
-                        Label::new(&sessions.len().to_string(), f.tab, TEXT_SECONDARY, p.muted)
+                        Label::new(&count, f.tab, TEXT_SECONDARY, p.muted)
                             .align(Align::End),
                         Style::new(),
                     );
