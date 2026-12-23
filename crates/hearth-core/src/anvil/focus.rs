@@ -3,6 +3,7 @@
 //! bump, like `anvil_slot_order`, so an older Hearth simply ignores them.
 
 use super::slot::{SlotId, SlotState};
+use super::store::RECENT_FINISHED;
 use crate::db::HearthDb;
 use crate::path_key::path_parts;
 use chrono::{DateTime, Days, Duration, NaiveTime, TimeZone, Utc};
@@ -214,13 +215,27 @@ impl HearthDb {
         Ok(rows.filter_map(Result::ok).collect())
     }
 
-    /// Forgets the projects of slots that are no longer queued or running. Returns how many went.
+    /// The main folder of the repository each kept slot runs in, where known.
+    pub fn load_anvil_folders(&self) -> Result<HashMap<SlotId, String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT slot_id, folder FROM anvil_slot_project WHERE folder IS NOT NULL")
+            .map_err(|e| format!("anvil folders: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?.max(0) as SlotId, r.get(1)?)))
+            .map_err(|e| format!("anvil folders: {e}"))?;
+        rows.collect::<Result<_, _>>().map_err(|e| format!("anvil folders: {e}"))
+    }
+
+    /// Forgets the projects of slots that are neither queued nor running, but for the last finished ones that are still
+    /// shown. Returns how many went.
     pub fn prune_anvil_projects(&self) -> Result<usize, String> {
         self.conn
             .execute(
-                "DELETE FROM anvil_slot_project WHERE slot_id NOT IN
-                   (SELECT id FROM anvil_slots WHERE state IN (?1, ?2))",
-                params![SlotState::Queued.as_str(), SlotState::Running.as_str()],
+                "DELETE FROM anvil_slot_project
+                 WHERE slot_id NOT IN (SELECT id FROM anvil_slots WHERE state IN (?1, ?2))
+                   AND slot_id NOT IN (SELECT id FROM anvil_slots WHERE state NOT IN (?1, ?2) ORDER BY id DESC LIMIT ?3)",
+                params![SlotState::Queued.as_str(), SlotState::Running.as_str(), RECENT_FINISHED],
             )
             .map_err(|e| format!("prune anvil projects: {e}"))
     }

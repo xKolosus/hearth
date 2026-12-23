@@ -170,7 +170,8 @@ It reaches the network only for these:
 - **The API providers you set up:** the conversations you have with them, and their list of models.
 - **GitHub**, through your own `gh`: the pull request of a session's branch and its checks.
 - **[Lore](https://lore.kolosus.dev)**, if you have set it up: whether its server answers.
-- **Your other PCs running Hearth**, if you pair them. This is off until you turn it on.
+- **Your other PCs running Hearth**, if you pair them. This is off until you turn it on, and it needs a tunnel program on
+  each of those PCs until Hearth encrypts the connection itself.
 
 ## Working on Hearth
 

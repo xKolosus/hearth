@@ -617,6 +617,18 @@ impl Service {
         h.finish()
     }
 
+    /// The live jobs with their places in line, for a reader that may not see all of them.
+    pub fn live_jobs(&self) -> impl Iterator<Item = (&crate::anvil::Slot, Option<usize>)> {
+        self.sched.live().map(|slot| (slot, self.sched.position(slot.id)))
+    }
+
+    /// The main folder of the repository each job runs in, where known: of the live jobs and the last finished ones.
+    pub fn job_folders(&self) -> Result<HashMap<SlotId, String>, String> {
+        let mut folders = self.db.load_anvil_folders()?;
+        folders.extend(self.sched.slots().iter().filter_map(|s| Some((s.id, self.sched.project(s.id).folder?))));
+        Ok(folders)
+    }
+
     fn status(&self, now: DateTime<Utc>) -> Response {
         let slots = match self.db.list_anvil_slots() {
             Ok(s) => s,
