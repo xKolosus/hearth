@@ -1,9 +1,10 @@
-//! Pairing codes and device tokens, kept in `hearth.db` (schema v6) so serve's threads and the CLI never race on a
+//! Pairing codes, device tokens and each device's level, kept in `hearth.db` (schema v6 and v11) so serve's threads and the CLI never race on a
 //! file. Codes and tokens are stored only as SHA-256 hashes; the plain values exist once, in what the user is shown.
 //! Every function takes `now` (unix seconds) so expiry is testable. A database error is an error, never "empty":
 //! callers refuse the request.
 
 use super::sha256::sha256_hex;
+use super::MAX_PAIR_FAILURES;
 use crate::db::HearthDb;
 use crate::os::{random_token, same_secret};
 use crate::paths::HearthPaths;
@@ -19,8 +20,32 @@ const TOUCH_EVERY_SECS: i64 = 60;
 pub struct TokenRec {
     pub device: String,
     pub scope: String,
+    pub level: Level,
     pub created: i64,
     pub last_used: i64,
+}
+
+/// What a phone may do. Only the PC changes it ([`Store::set_level`]); no request does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// Reading only: how every phone starts.
+    Watch,
+    /// Reserved for answers, messages and stop. Nothing asks for it yet.
+    Full,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Watch => "watch",
+            Level::Full => "full",
+        }
+    }
+
+    /// Anything unknown is the lower one.
+    fn parse(s: &str) -> Level {
+        if s == "full" { Level::Full } else { Level::Watch }
+    }
 }
 
 /// A phone that showed a valid token.
@@ -29,6 +54,7 @@ pub struct Caller {
     /// Its token's hash. A phone paired again under the same name has another one.
     pub key: String,
     pub device: String,
+    pub level: Level,
 }
 
 pub(crate) fn migrate_v6(conn: &Connection) -> Result<(), String> {
@@ -50,8 +76,33 @@ pub(crate) fn migrate_v6(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("sqlite migrate gateway: {e}"))
 }
 
+/// v11 (23 Dec 2026): a phone's level, the wrong tries on an open code, and the log of what phones asked. Additive.
+pub(crate) fn migrate_v11(conn: &Connection) -> Result<(), String> {
+    let add = |table: &str, column: &str, kind: &str| -> rusqlite::Result<()> {
+        let mut has = conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?;
+        if !has.exists(params![table, column])? {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+        }
+        Ok(())
+    };
+    add("gateway_tokens", "level", "TEXT NOT NULL DEFAULT 'watch'")
+        .and_then(|_| add("gateway_codes", "head", "TEXT NOT NULL DEFAULT ''"))
+        .and_then(|_| add("gateway_codes", "wrong", "INTEGER NOT NULL DEFAULT 0"))
+        .and_then(|_| super::log::create(conn))
+        .map_err(|e| format!("sqlite migrate gateway v11: {e}"))
+}
+
 pub struct Store {
     db: Mutex<HearthDb>,
+    /// The log's own connection: a log entry that waits for a busy store must not hold up a phone's request.
+    log: Mutex<HearthDb>,
+}
+
+/// The first characters of a code are kept as they are and only say which code is meant; the other 56 bits are secret.
+const CODE_HEAD: usize = 6;
+
+fn head_of(code: &str) -> &str {
+    code.get(..CODE_HEAD).unwrap_or_default()
 }
 
 /// Control characters and invisible format characters (bidi overrides, zero-width, soft hyphen): they can make a
@@ -71,17 +122,22 @@ pub fn clean_device(raw: &str) -> Result<String, String> {
     Ok(d)
 }
 
-fn sql<T>(r: rusqlite::Result<T>) -> Result<T, String> {
+pub(super) fn sql<T>(r: rusqlite::Result<T>) -> Result<T, String> {
     r.map_err(|e| format!("gateway store: {e}"))
 }
 
 impl Store {
     pub fn open(paths: &HearthPaths) -> Result<Store, String> {
-        Ok(Store { db: Mutex::new(HearthDb::open(paths)?) })
+        Ok(Store { db: Mutex::new(HearthDb::open(paths)?), log: Mutex::new(HearthDb::open(paths)?) })
     }
 
     fn conn<R>(&self, f: impl FnOnce(&Connection) -> Result<R, String>) -> Result<R, String> {
         let db = self.db.lock().map_err(|_| "gateway store is in a bad state".to_string())?;
+        f(&db.conn)
+    }
+
+    pub(super) fn log_conn<R>(&self, f: impl FnOnce(&Connection) -> Result<R, String>) -> Result<R, String> {
+        let db = self.log.lock().map_err(|_| "gateway log is in a bad state".to_string())?;
         f(&db.conn)
     }
 
@@ -93,26 +149,60 @@ impl Store {
         self.conn(|c| {
             sql(c.execute("DELETE FROM gateway_codes WHERE expires_at <= ?1 OR used_at IS NOT NULL", params![now]))?;
             sql(c.execute(
-                "INSERT INTO gateway_codes (hash, name, expires_at, used_at) VALUES (?1, ?2, ?3, NULL)",
-                params![sha256_hex(&code), device, now + CODE_TTL_SECS],
+                "INSERT INTO gateway_codes (hash, name, expires_at, used_at, head) VALUES (?1, ?2, ?3, NULL, ?4)",
+                params![sha256_hex(&code), device, now + CODE_TTL_SECS, head_of(&code)],
             ))?;
             Ok(())
         })?;
         Ok(code)
     }
 
-    /// Trades a code for a token, in one transaction. `Ok(None)`: unknown, used or expired. Returns the device name
-    /// and the plain token. A name that already belongs to another device gets a suffix (`laptop-2`): redeeming never
-    /// replaces someone else's token.
+    /// Whether `code` starts like a code that is open now. Its head alone pairs nothing.
+    pub fn resembles_an_open_code(&self, code: &str, now: i64) -> Result<bool, String> {
+        self.conn(|c| {
+            sql(c
+                .query_row(
+                    "SELECT 1 FROM gateway_codes WHERE head = ?1 AND head != '' AND used_at IS NULL AND expires_at > ?2",
+                    params![head_of(code), now],
+                    |_| Ok(()),
+                )
+                .optional())
+            .map(|r| r.is_some())
+        })
+    }
+
+    /// Counts a wrong try on the open code that `code` starts like, if there is one.
+    fn count_wrong_try(&self, code: &str, now: i64) -> Result<(), String> {
+        self.conn(|c| {
+            sql(c.execute(
+                "UPDATE gateway_codes SET wrong = wrong + 1 WHERE head = ?1 AND head != '' AND used_at IS NULL AND expires_at > ?2",
+                params![head_of(code), now],
+            ))
+            .map(|_| ())
+        })
+    }
+
+    /// Trades a code for a token. `Ok(None)`: unknown, used, expired, or tried wrong too often; such a try is counted.
     pub fn redeem(&self, code: &str, client_name: &str, now: i64) -> Result<Option<(String, String)>, String> {
+        let done = self.trade(code, client_name, now)?;
+        if done.is_none() {
+            self.count_wrong_try(code, now)?;
+        }
+        Ok(done)
+    }
+
+    /// One transaction. Returns the device name and the plain token. A name that already belongs to another device gets a suffix (`laptop-2`): redeeming never
+    /// replaces someone else's token.
+    fn trade(&self, code: &str, client_name: &str, now: i64) -> Result<Option<(String, String)>, String> {
         let hash = sha256_hex(code);
         let token = random_token()?;
         self.conn(|c| {
             sql(c.execute_batch("BEGIN IMMEDIATE"))?;
             let done = (|| -> Result<Option<(String, String)>, String> {
                 let n = sql(c.execute(
-                    "UPDATE gateway_codes SET used_at = ?1 WHERE hash = ?2 AND used_at IS NULL AND expires_at > ?1",
-                    params![now, hash],
+                    "UPDATE gateway_codes SET used_at = ?1
+                     WHERE hash = ?2 AND used_at IS NULL AND expires_at > ?1 AND wrong < ?3",
+                    params![now, hash, MAX_PAIR_FAILURES as i64],
                 ))?;
                 if n != 1 {
                     return Ok(None);
@@ -157,14 +247,14 @@ impl Store {
     pub fn caller(&self, token: &str, now: i64) -> Result<Option<Caller>, String> {
         let hash = sha256_hex(token);
         self.conn(|c| {
-            let row: Option<(String, String, i64, String)> = sql(c
+            let row: Option<(String, String, i64, String, String)> = sql(c
                 .query_row(
-                    "SELECT hash, scope, last_used, device FROM gateway_tokens WHERE hash = ?1 AND last_used > ?2",
+                    "SELECT hash, scope, last_used, device, level FROM gateway_tokens WHERE hash = ?1 AND last_used > ?2",
                     params![hash, now - TOKEN_IDLE_SECS],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional())?;
-            let Some((stored, scope, last_used, device)) = row else { return Ok(None) };
+            let Some((stored, scope, last_used, device, level)) = row else { return Ok(None) };
             if !same_secret(&stored, &hash) || scope != "read" {
                 return Ok(None);
             }
@@ -172,7 +262,7 @@ impl Store {
                 // Guarded by the hash: a token revoked in between simply matches nothing.
                 sql(c.execute("UPDATE gateway_tokens SET last_used = ?1 WHERE hash = ?2", params![now, hash]))?;
             }
-            Ok(Some(Caller { key: hash, device }))
+            Ok(Some(Caller { key: hash, device, level: Level::parse(&level) }))
         })
     }
 
@@ -193,15 +283,25 @@ impl Store {
             sql(c.execute("DELETE FROM gateway_tokens WHERE last_used <= ?1", params![now - TOKEN_IDLE_SECS]))?;
             sql(c.execute("DELETE FROM gateway_codes WHERE expires_at <= ?1 OR used_at IS NOT NULL", params![now]))?;
             let mut stmt =
-                sql(c.prepare("SELECT device, scope, created_at, last_used FROM gateway_tokens ORDER BY device"))?;
+                sql(c.prepare("SELECT device, scope, created_at, last_used, level FROM gateway_tokens ORDER BY device"))?;
             let rows = sql(stmt.query_map([], |r| {
-                Ok(TokenRec { device: r.get(0)?, scope: r.get(1)?, created: r.get(2)?, last_used: r.get(3)? })
+                let level = Level::parse(&r.get::<_, String>(4)?);
+                Ok(TokenRec { device: r.get(0)?, scope: r.get(1)?, level, created: r.get(2)?, last_used: r.get(3)? })
             }))?;
             rows.map(|r| sql(r)).collect()
         })
     }
 
-    /// Drops a device's token and its pending codes. False when there was no token.
+    /// Gives a paired device another level, from its next request on. False when there is no such device.
+    pub fn set_level(&self, device: &str, level: Level) -> Result<bool, String> {
+        let device = clean_device(device)?;
+        self.conn(|c| {
+            let n = sql(c.execute("UPDATE gateway_tokens SET level = ?1 WHERE device = ?2", params![level.as_str(), device]))?;
+            Ok(n > 0)
+        })
+    }
+
+    /// Drops a device's token and its pending codes. Requests of its that wait end within a quarter of a second. False when there was no token.
     pub fn revoke(&self, device: &str) -> Result<bool, String> {
         let device = clean_device(device)?;
         self.conn(|c| {

@@ -6,17 +6,21 @@ use super::changes::{ChangeBoard, Stamps, LONGEST_WAIT};
 use super::http::Request;
 use super::limits::{Gate, Guest};
 use super::secrets::hide_all;
-use super::store::{Caller, Store};
+use super::log::LogRec;
+use super::store::{Caller, Level, Store};
+use super::wrong_codes::WrongCodes;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-const MAX_TRACKED_IPS: usize = 1024;
-/// Failed /pair attempts allowed per source address in [`WINDOW`].
+/// Wrong tries allowed on one open code, and from one address in a minute.
 pub const MAX_PAIR_FAILURES: usize = 5;
-const WINDOW: Duration = Duration::from_secs(60);
+/// A phone's waiting requests are logged once in this time.
+const WAITS_LOG_EVERY: Duration = Duration::from_secs(10 * 60);
+/// The longest pairing code that is looked at.
+const MAX_CODE: usize = 64;
 /// The longest session id that is looked up.
 const MAX_ID: usize = 200;
 
@@ -35,10 +39,32 @@ pub trait GatewaySource: Send + Sync {
 
 type Answer = (u16, Value);
 
+/// An answer, and what the log keeps of it.
+pub struct Reply {
+    pub code: u16,
+    pub body: Value,
+    log: Option<LogRec>,
+}
+
+impl From<Answer> for Reply {
+    fn from((code, body): Answer) -> Reply {
+        Reply { code, body, log: None }
+    }
+}
+
+impl Reply {
+    fn logged(mut self, phone: &str, asked: &str) -> Reply {
+        self.log = Some(LogRec { at: now_secs(), phone: phone.into(), asked: asked.into(), status: self.code });
+        self
+    }
+}
+
 pub struct Gateway {
     store: Store,
     source: Arc<dyn GatewaySource>,
-    failures: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+    wrong_codes: Mutex<WrongCodes>,
+    /// When each phone's waiting was last logged, by its key.
+    waits_logged: Mutex<HashMap<String, Instant>>,
     pub(super) gate: Arc<Gate>,
     changes: ChangeBoard,
 }
@@ -59,6 +85,10 @@ fn not_found() -> Answer {
     error(404, "not found")
 }
 
+fn too_many_codes() -> Answer {
+    error(429, "too many wrong codes; wait a minute")
+}
+
 fn unavailable() -> Answer {
     error(503, "unavailable")
 }
@@ -70,42 +100,59 @@ impl Gateway {
         Arc::new(Gateway {
             store,
             source,
-            failures: Mutex::new(HashMap::new()),
+            wrong_codes: Mutex::default(),
+            waits_logged: Mutex::default(),
             gate: Arc::default(),
             changes: ChangeBoard::new(run),
         })
     }
 
-    /// The whole policy, apart from the socket: (status, JSON body).
-    pub fn respond(&self, guest: &mut Guest, req: &Request) -> Answer {
+    /// The whole policy, apart from the socket.
+    pub fn respond(&self, guest: &mut Guest, req: &Request) -> Reply {
         let path = req.path.as_str();
         let allowed = match path {
             "/env" | "/sessions" | "/session" | "/changes" | "/anvil" | "/usage" => "GET",
             "/pair" => "POST",
-            _ => return not_found(),
+            _ => return not_found().into(),
         };
         if req.method != allowed {
-            return (405, json!({"error": "method not allowed", "allow": allowed}));
+            return (405, json!({"error": "method not allowed", "allow": allowed})).into();
         }
         if path == "/pair" {
             return self.pair(guest.ip, req);
         }
         let caller = match self.caller(req) {
             Ok(c) => c,
-            Err(refused) => return refused,
+            Err(refused) => return refused.into(),
         };
+        let (code, body) = self.answer(guest, &caller, req);
+        let reply = Reply::from((code, hide_all(body)));
+        match self.asked(&caller, req, code) {
+            Some(asked) => reply.logged(&caller.device, &asked),
+            None => reply,
+        }
+    }
+
+    /// Writes what the log keeps of an answer that was sent: a busy store must not hold up the phone. A log that cannot
+    /// be written stops nobody from reading.
+    pub fn write_log(&self, reply: &Reply) {
+        if let Some(r) = &reply.log {
+            let _ = self.store.write_log(r);
+        }
+    }
+
+    fn answer(&self, guest: &mut Guest, caller: &Caller, req: &Request) -> Answer {
         if !guest.is_phone(&caller.key) {
             return error(429, "too many requests at once");
         }
-        let (code, body) = match path {
+        match req.path.as_str() {
             "/env" => (200, self.source.env()),
             "/sessions" => (200, self.source.sessions()),
             "/session" => self.session(req),
-            "/changes" => self.changes(guest, &caller, req),
+            "/changes" => self.changes(guest, caller, req),
             "/usage" => (200, self.source.usage()),
             _ => (200, self.source.anvil()),
-        };
-        (code, hide_all(body))
+        }
     }
 
     fn caller(&self, req: &Request) -> Result<Caller, Answer> {
@@ -140,49 +187,63 @@ impl Gateway {
         }
     }
 
-    fn pair_blocked(&self, ip: IpAddr) -> bool {
-        let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, v| {
-            v.retain(|t| t.elapsed() < WINDOW);
-            !v.is_empty()
-        });
-        map.get(&ip).is_some_and(|v| v.len() >= MAX_PAIR_FAILURES)
-    }
-
-    fn pair_failed(&self, ip: IpAddr) {
-        let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= MAX_TRACKED_IPS && !map.contains_key(&ip) {
-            // Oldest first-failure out.
-            let oldest = map.iter().min_by_key(|(_, v)| v.first().copied()).map(|(k, _)| *k);
-            if let Some(k) = oldest {
-                map.remove(&k);
-            }
-        }
-        map.entry(ip).or_default().push(Instant::now());
-    }
-
-    fn pair(&self, ip: IpAddr, req: &Request) -> Answer {
-        if self.pair_blocked(ip) {
-            return error(429, "too many failed attempts; wait a minute");
-        }
+    /// Trades a code for a token. The right code always gets through, however many wrong ones strangers send: those are
+    /// counted against the code they were tried on, the address they came from, and all together.
+    fn pair(&self, ip: IpAddr, req: &Request) -> Reply {
         let body: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
         // The body only: a URL ends up in logs, proxies and history.
         let pick = |key: &str| -> String { body.get(key).and_then(|v| v.as_str()).map(str::to_string).unwrap_or_default() };
         let (code, name) = (pick("code"), pick("name"));
-        let redeemed = if code.is_empty() || code.len() > 64 {
-            Ok(None)
-        } else {
-            self.store.redeem(&code, &name, now_secs())
+        let redeemed = match self.try_code(ip, &code, &name) {
+            Ok(r) => r,
+            Err(refused) => return refused.into(),
         };
-        match redeemed {
-            Err(_) => unavailable(),
-            Ok(Some((device, token))) => {
-                (200, json!({"token": token, "device": device, "machine": self.source.machine_name(), "scope": "read"}))
+        let Some((device, token)) = redeemed else {
+            self.wrong_codes().add(ip);
+            return Reply::from(error(403, "code not valid")).logged("", "/pair");
+        };
+        let machine = self.source.machine_name();
+        let level = Level::Watch.as_str();
+        let body = json!({"token": token, "device": device, "machine": machine, "scope": "read", "level": level});
+        Reply::from((200, body)).logged(&device, "/pair")
+    }
+
+    /// The new device and its token; `Ok(None)` for a wrong code. Past the limit for all together only a code that
+    /// starts like an open one is tried, and each open code ends after a few wrong tries.
+    fn try_code(&self, ip: IpAddr, code: &str, name: &str) -> Result<Option<(String, String)>, Answer> {
+        let now = now_secs();
+        if self.wrong_codes().too_many_from(ip) {
+            return Err(too_many_codes());
+        }
+        let crowded = self.wrong_codes().too_many_in_all();
+        if crowded && !self.store.resembles_an_open_code(code, now).map_err(|_| unavailable())? {
+            return Err(too_many_codes());
+        }
+        if code.is_empty() || code.len() > MAX_CODE {
+            return Ok(None);
+        }
+        self.store.redeem(code, name, now).map_err(|_| unavailable())
+    }
+
+    fn wrong_codes(&self) -> MutexGuard<'_, WrongCodes> {
+        self.wrong_codes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What the log says a phone asked. A phone asks `/changes` all day: one entry stands for all it asks in
+    /// [`WAITS_LOG_EVERY`], and `None` for the others.
+    fn asked(&self, caller: &Caller, req: &Request, code: u16) -> Option<String> {
+        if req.path == "/changes" && code == 200 {
+            let mut logged = self.waits_logged.lock().unwrap_or_else(|e| e.into_inner());
+            logged.retain(|_, at| at.elapsed() < WAITS_LOG_EVERY);
+            if logged.contains_key(&caller.key) {
+                return None;
             }
-            Ok(None) => {
-                self.pair_failed(ip);
-                error(403, "code not valid")
-            }
+            logged.insert(caller.key.clone(), Instant::now());
+        }
+        // An id is a phone's own words until a session was found by it.
+        match req.query("id").filter(|_| req.path == "/session" && code == 200) {
+            Some(id) => Some(format!("/session {id}")),
+            None => Some(req.path.clone()),
         }
     }
 }

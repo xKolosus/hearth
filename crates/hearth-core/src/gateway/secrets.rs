@@ -229,7 +229,7 @@ struct Link {
 
 /// `NAME=value`, `"name": "value"`, `--name value`.
 fn named(text: &str, at: usize) -> Option<Span> {
-    if at > 0 && is_name_char(text.as_bytes()[at - 1]) || !is_name_char(text.as_bytes()[at]) {
+    if (at > 0 && is_name_char(text.as_bytes()[at - 1])) || !is_name_char(text.as_bytes()[at]) {
         return None;
     }
     let name_end = run(text, at, is_name_char);

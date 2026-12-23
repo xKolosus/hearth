@@ -1,11 +1,11 @@
 //! The read-only gateway and device pairing: what a phone or another of the user's machines reads. Off unless
 //! `gateway.enabled`; a listener separate from serve's loopback control protocol, which it never widens.
 //!
-//! - `http`: the wire. `limits`: how much of it one caller may take.
+//! - `http`: the wire. `limits`: how much of it one caller may take. `wrong_codes`: tries at pairing that fail.
 //! - `answers`: what is asked and answered. `live`: where the answers come from.
 //! - `conversation`, `changes`, `usage`: one session's text, what changed since, what each plan has left.
 //! - `secrets`: hides keys in every text before it leaves.
-//! - `store`: codes and tokens. `machines`: the client side (`hearth machines`).
+//! - `store`: codes, tokens and levels. `log`: what each phone asked. `machines`: the client side (`hearth machines`).
 
 mod answers;
 mod changes;
@@ -13,6 +13,7 @@ mod conversation;
 mod http;
 mod limits;
 mod live;
+mod log;
 mod machines;
 mod secrets;
 mod sha256;
@@ -20,17 +21,21 @@ mod store;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_attack;
+#[cfg(test)]
 mod tests_watch;
 mod usage;
+mod wrong_codes;
 
 pub use answers::{Gateway, GatewaySource, MAX_PAIR_FAILURES};
 pub use changes::{Stamps, Thing};
 pub use http::{start, MAX_REQUEST};
+pub use log::{LogRec, MAX_LOG};
 pub use live::{anvil_view, gateway_env, session_page, session_rows, LiveSource};
 pub use machines::{add_machine, list_machines, probe, remove_machine, MachineEntry};
 pub use sha256::{sha256, sha256_hex};
-pub(crate) use store::migrate_v6;
-pub use store::{clean_device, Store, TokenRec, CODE_TTL_SECS, TOKEN_IDLE_SECS};
+pub(crate) use store::{migrate_v11, migrate_v6};
+pub use store::{clean_device, Caller, Level, Store, TokenRec, CODE_TTL_SECS, TOKEN_IDLE_SECS};
 
 use serde::{Deserialize, Serialize};
 

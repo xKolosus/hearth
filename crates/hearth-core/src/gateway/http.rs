@@ -168,9 +168,12 @@ fn handle(gw: &Gateway, mut stream: TcpStream, mut guest: Guest) {
     let deadline = Instant::now() + DEADLINE;
     match read_request(&mut stream, deadline) {
         Ok(req) => {
-            let (code, body) = gw.respond(&mut guest, &req);
+            let reply = gw.respond(&mut guest, &req);
             let deadline = if guest.is_known() { Instant::now() + PHONE_DEADLINE } else { deadline };
-            send(&mut stream, code, &body, deadline);
+            send(&mut stream, reply.code, &reply.body, deadline);
+            // The phone has its answer and its place is free; the log may take its time.
+            drop((stream, guest));
+            gw.write_log(&reply);
         }
         Err((code, msg)) => send(&mut stream, code, &json!({"error": msg}), deadline),
     }

@@ -360,18 +360,6 @@ fn live_env_has_no_project_paths_and_live_sessions_start_empty() {
 }
 
 #[test]
-fn the_sixth_bad_pair_attempt_is_refused() {
-    let tmp = TempDir::new().unwrap();
-    let (addr, p) = up(&tmp);
-    for _ in 0..MAX_PAIR_FAILURES {
-        assert_eq!(post_pair(addr, "wrong", "x").0, 403);
-    }
-    assert_eq!(post_pair(addr, "wrong", "x").0, 429);
-    let code = store(&p).create_code("late", now()).unwrap();
-    assert_eq!(post_pair(addr, &code, "").0, 429);
-}
-
-#[test]
 fn write_methods_are_refused() {
     let tmp = TempDir::new().unwrap();
     let (addr, p) = up(&tmp);

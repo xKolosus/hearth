@@ -70,7 +70,7 @@ impl ChangeBoard {
                     return Ok(json!({"mark": self.mark(seen.last), "read": changed_after(&seen, from)}));
                 }
             }
-            let _ = self.looked.wait_timeout(seen, CHECK_EVERY);
+            drop(self.looked.wait_timeout(seen, CHECK_EVERY));
         }
     }
 
