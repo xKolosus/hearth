@@ -633,7 +633,7 @@ fn the_queue_names_jobs_but_never_their_commands_or_folders() {
     bare.slots.iter_mut().for_each(|s| s.slot.repo = "Shop".into());
     let first = |projects: &[MachineProject]| anvil_view(&bare, projects, now)["jobs"][0]["project"].clone();
     let open = project(r"D:\elsewhere\shop", "shop");
-    assert_eq!(first(&[open.clone()]), "shop");
+    assert_eq!(first(std::slice::from_ref(&open)), "shop");
     assert_eq!(first(&[open.clone(), private.clone()]), "", "a name that a private project also has is not shown");
 
     // The change stamp: a private job that ends, or starts, changes nothing.
