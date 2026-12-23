@@ -900,7 +900,7 @@ fn open_terminal_in_dir(dir: &Path) -> Result<(), String> {
     {
         let mut wt = Command::new("wt.exe");
         wt.args(["-d"]).arg(dir);
-        if wt.spawn().is_ok() {
+        if hearth_core::os::spawn_in_window(&mut wt).is_ok() {
             return Ok(());
         }
         let mut cmd = Command::new("powershell.exe");
@@ -910,7 +910,7 @@ fn open_terminal_in_dir(dir: &Path) -> Result<(), String> {
             "-Command",
             &format!("Set-Location -LiteralPath '{escaped}'"),
         ]);
-        cmd.spawn()
+        hearth_core::os::spawn_in_window(&mut cmd)
             .map_err(|e| format!("Failed to launch terminal: {e}"))?;
         Ok(())
     }

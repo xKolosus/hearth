@@ -565,7 +565,7 @@ pub fn launch_provider_login(provider: Provider, cfg: &HearthConfig) -> Result<(
             c.args(["-NoProfile", "-NoExit", "-Command", &format!("& '{}' {}", bin.replace('\'', "''"), args.join(" "))]);
             c
         };
-        cmd.spawn()
+        crate::os::spawn_in_window(&mut cmd)
             .map_err(|e| format!("failed to open login terminal: {e}"))?;
         Ok(())
     }

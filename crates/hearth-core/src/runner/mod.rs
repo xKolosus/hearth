@@ -702,7 +702,7 @@ pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String
             }
             c
         };
-        cmd.spawn()
+        crate::os::spawn_in_window(&mut cmd)
             .map_err(|e| format!("failed to launch terminal: {e}"))?;
         Ok(())
     }
