@@ -197,6 +197,7 @@ impl HearthApp {
             self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
         }
         self.state.provider_picker_open = true;
+        self.offer_what_is_set_up(ui);
         self.state.refresh_provider_picker(ui, &mut self.ids);
         self.state.sync_draft_provider_ui(ui, &self.ids);
         self.state.refresh_inspector(ui, &mut self.ids);

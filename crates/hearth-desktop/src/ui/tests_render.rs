@@ -120,6 +120,22 @@ fn a_narrow_header_keeps_its_title_and_badges_inside() {
 }
 
 #[test]
+fn only_the_providers_set_up_here_are_offered() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    state.show_set_up(&mut ui, &ids, vec![Provider::Anthropic, Provider::Groq]);
+    state.provider_picker_open = true;
+    state.refresh_provider_picker(&mut ui, &mut ids);
+    let offered: Vec<Provider> = ids.provider_picker_pills.iter().map(|(_, p)| *p).collect();
+    assert_eq!(offered, [Provider::Anthropic, Provider::Groq]);
+    assert!(ids.provider_picker_more.is_some() && ui.nodes[ids.btn_new_anthropic].visible);
+    assert!(!ui.nodes[ids.btn_new_google].visible && !ui.nodes[ids.btn_race_both].visible);
+    // Nothing yet: the way to set one up is still there.
+    state.show_set_up(&mut ui, &ids, Vec::new());
+    state.refresh_provider_picker(&mut ui, &mut ids);
+    assert!(ids.provider_picker_pills.is_empty() && ids.provider_picker_more.is_some());
+}
+
+#[test]
 fn every_provider_to_choose_stays_inside_its_strip() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
     ui.size = (1020.0, 700.0);

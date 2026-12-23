@@ -752,6 +752,8 @@ impl HearthApp {
                     self.handle_new_session(ui, Provider::Anthropic);
                 } else if id == self.ids.btn_new_api_provider {
                     self.handle_toggle_provider_picker(ui);
+                } else if Some(id) == self.ids.provider_picker_more {
+                    self.open_setup(ui);
                 } else if let Some((_, prov)) = self.ids.provider_picker_pills.iter().find(|(bid, _)| *bid == id).copied() {
                     self.handle_pick_provider(ui, prov);
                 } else if id == self.ids.btn_show_diff {

@@ -295,6 +295,8 @@ pub struct Ids {
     pub queue_remove_buttons: Vec<(Id, i64)>,
     pub provider_picker_bar: Id,
     pub provider_picker_pills: Vec<(Id, Provider)>,
+    /// Opens the setup page, after the providers.
+    pub provider_picker_more: Option<Id>,
     pub composer_attachments_row: Id,
     pub attachment_remove_buttons: Vec<(Id, usize)>,
     pub insp_target_icon: Id,
@@ -518,6 +520,8 @@ pub struct RelayUiState {
     pub draft_provider: Provider,
     /// The folder chosen for new sessions; a project chosen in the sidebar takes its place.
     pub draft_folder: Option<PathBuf>,
+    /// The providers this PC can use; `None` before that was looked up.
+    pub set_up: Option<Vec<Provider>>,
     pub provider_picker_open: bool,
     pub sidebar_grouping: SidebarGrouping,
     pub expanded_repos: HashSet<String>,

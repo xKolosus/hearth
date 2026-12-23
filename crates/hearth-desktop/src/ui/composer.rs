@@ -28,11 +28,27 @@ impl RelayUiState {
         }
     }
 
+    /// Takes the providers this PC can use: the buttons of the others go.
+    pub fn show_set_up(&mut self, ui: &mut Ui, ids: &Ids, set_up: Vec<Provider>) {
+        let (google, claude) = (set_up.contains(&Provider::Google), set_up.contains(&Provider::Anthropic));
+        for (button, shown) in [
+            (ids.btn_new_google, google),
+            (ids.btn_header_new_google, google),
+            (ids.btn_new_anthropic, claude),
+            (ids.btn_header_new_anthropic, claude),
+            (ids.btn_race_both, google && claude),
+        ] {
+            ui.set_visible(button, shown);
+        }
+        self.set_up = Some(set_up);
+    }
+
     pub fn refresh_provider_picker(&self, ui: &mut Ui, ids: &mut Ids) {
         let p = &self.palette;
         let f = fonts();
         ui.clear(ids.provider_picker_bar);
         ids.provider_picker_pills.clear();
+        ids.provider_picker_more = None;
         ui.set_visible(ids.provider_picker_bar, self.provider_picker_open);
         if !self.provider_picker_open {
             return;
@@ -41,15 +57,12 @@ impl RelayUiState {
             .config
             .providers()
             .into_iter()
-            .filter(|pr| self.config.provider(*pr).enabled)
+            .filter(|pr| self.config.provider(*pr).enabled && self.set_up.as_ref().is_none_or(|s| s.contains(pr)))
             .collect();
-        let providers: &[Provider] = if enabled.is_empty() {
-            Provider::ALL
-        } else {
-            &enabled
-        };
+        let providers = &enabled[..];
+        let cells = providers.len() + 1;
         // Every provider in one row is wider than the message box between two open side panels.
-        let columns = if providers.len() > PICKER_COLUMNS { PICKER_COLUMNS } else { providers.len() };
+        let columns = cells.min(PICKER_COLUMNS);
         let mut row = ids.provider_picker_bar;
         for (i, &prov) in providers.iter().enumerate() {
             if i % columns == 0 {
@@ -91,7 +104,16 @@ impl RelayUiState {
             );
             ids.provider_picker_pills.push((pill, prov));
         }
-        for _ in 0..(columns - providers.len() % columns) % columns {
+        if providers.len() % columns == 0 {
+            row = ui.row(ids.provider_picker_bar, Style::new().w(Len::Fill(1.0)).gap(5.0));
+        }
+        let more = ui.button(
+            row,
+            ghost_btn("Set up more\u{2026}", f.sans_med, TEXT_SECONDARY, p.body, p),
+            Style::new().w(Len::Fill(1.0)).h(Len::Px(26.0)).radius(RADII.control),
+        );
+        ids.provider_picker_more = Some(more);
+        for _ in 0..(columns - cells % columns) % columns {
             ui.column(row, Style::new().w(Len::Fill(1.0)));
         }
     }

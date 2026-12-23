@@ -453,8 +453,17 @@ impl HearthApp {
         );
     }
 
+    /// Looks up which providers this PC can use, and offers those.
+    pub(crate) fn offer_what_is_set_up(&mut self, ui: &mut Ui) {
+        // A test has its made-up projects, and none of this PC's programs.
+        if !cfg!(test) {
+            self.state.show_set_up(ui, &self.ids, hearth_core::sign_in::set_up(&self.config));
+        }
+    }
+
     /// A new session begins with the assistant of the newest one.
     pub(crate) fn start_with_the_last_used(&mut self, ui: &mut Ui) {
+        self.offer_what_is_set_up(ui);
         let newest = self.state.snapshot.all_sessions.iter().filter(|s| !s.is_subagent).max_by_key(|s| s.updated_at);
         if let Some(provider) = newest.map(|s| s.provider).filter(|p| self.config.provider(*p).enabled) {
             self.state.draft_provider = provider;
@@ -639,6 +648,9 @@ impl HearthApp {
 
     pub(crate) fn handle_toggle_provider_picker(&mut self, ui: &mut Ui) {
         self.state.provider_picker_open = !self.state.provider_picker_open;
+        if self.state.provider_picker_open {
+            self.offer_what_is_set_up(ui);
+        }
         self.state.refresh_provider_picker(ui, &mut self.ids);
         self.state.sync_draft_provider_ui(ui, &self.ids);
         ui.damage_all();

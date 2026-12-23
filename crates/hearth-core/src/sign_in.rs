@@ -52,6 +52,15 @@ pub fn program(provider: Provider, cfg: &HearthConfig) -> Option<String> {
     }
 }
 
+/// The providers this PC can use: their program is installed, or there is a key. Asks no program, so it is quick; a
+/// sign-in that has ended shows when it is used.
+pub fn set_up(cfg: &HearthConfig) -> Vec<Provider> {
+    let keys = crate::key_store::key_statuses(cfg);
+    let has_key = |p: Provider| keys.iter().any(|k| k.provider == p && k.found);
+    let usable = |p: &Provider| cfg.provider(*p).enabled && (has_key(*p) || program(*p, cfg).is_some());
+    cfg.providers().into_iter().filter(usable).collect()
+}
+
 /// How long a sign-in may wait for the person in the browser.
 const SIGN_IN_CAP: Duration = Duration::from_secs(10 * 60);
 
