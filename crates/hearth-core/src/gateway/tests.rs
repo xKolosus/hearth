@@ -65,7 +65,8 @@ pub(super) fn up(tmp: &TempDir) -> (SocketAddr, HearthPaths) {
 /// Sends raw bytes, then half-closes; returns (status, body JSON). Status 0: no answer (reset or closed).
 pub(super) fn raw(addr: SocketAddr, bytes: &[u8]) -> (u16, Value) {
     let mut s = TcpStream::connect(addr).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    // Longer than the longest wait for a change.
+    s.set_read_timeout(Some(Duration::from_secs(35))).unwrap();
     let _ = s.write_all(bytes);
     let _ = s.shutdown(Shutdown::Write);
     let mut out = Vec::new();

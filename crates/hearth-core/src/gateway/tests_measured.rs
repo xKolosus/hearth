@@ -18,12 +18,13 @@ fn measured_one_answer_of_each_request() {
     busy.work.doing = Some("Reading b.rs".into());
     let first = desk.ok("/changes");
     desk.scanned(vec![s, busy]);
+    let changed = desk.ok(&format!("/changes?since={}", mark_of(&first)));
     let page = desk.ok("/session?id=6f1c2d3e-0001");
     let next = format!("/session?id=6f1c2d3e-0001&after={}", page["next"]);
-    for path in ["/sessions", "/session?id=6f1c2d3e-0001", &next, &format!("/changes?since={}", mark_of(&first)), "/anvil", "/usage", "/session?id=nobody"] {
+    for path in ["/sessions", "/session?id=6f1c2d3e-0001", &next, "/anvil", "/usage", "/session?id=nobody"] {
         println!("ANSWER GET {path}\n{:?}", get(desk.addr, path, Some(&desk.token)));
     }
-    println!("ANSWER GET /changes\n{first}");
+    println!("ANSWER GET /changes\n{first}\nANSWER GET /changes?since={}\n{changed}", mark_of(&first));
     let code = desk.store().create_code("tablet", chrono::Utc::now().timestamp()).unwrap();
     let body = format!("{{\"code\":\"{code}\"}}");
     println!("ANSWER POST /pair\n{:?}", raw(desk.addr, format!("POST /pair HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()));

@@ -284,7 +284,7 @@ fn value(text: &str, from: usize, name: Name, link: &Link) -> Option<Span> {
     let quote = text.as_bytes().get(from).copied().filter(|b| b"\"'`".contains(b));
     if let Some(q) = quote {
         let from = from + 1;
-        let to = text[from..].find(|c: char| c == q as char || c == '\n').map_or(text.len(), |n| from + n);
+        let to = text[from..].find([q as char, '\n']).map_or(text.len(), |n| from + n);
         // The backslash of an escaped closing quote stays outside.
         let to = from + text[from..to].trim_end_matches('\\').len();
         return Some(Span { from, to });
