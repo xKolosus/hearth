@@ -1,7 +1,9 @@
 //! Tries at getting in, or at keeping a phone out. Everything comes from 127.0.0.1, as it does through a tunnel.
 
+use super::http::Request;
+use super::limits::Origin;
 use super::log::LogRec;
-use super::tests::{get, now, pair, paths, post_pair, raw, store, token_in, up};
+use super::tests::{get, now, pair, paths, post_pair, raw, store, token_in, up, Fake};
 use super::wrong_codes::MAX_WRONG_CODES;
 use super::*;
 use crate::db::HearthDb;
@@ -9,6 +11,7 @@ use crate::paths::HearthPaths;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -46,8 +49,13 @@ fn a_flood_of_wrong_codes_neither_gets_in_nor_keeps_a_phone_out() {
     for n in 0..MAX_WRONG_CODES {
         assert_eq!(post_pair(addr, &format!("{n:020x}"), "x").0, 403, "{n}");
     }
+    // Past the limit, as below it, no answer tells whether a guess starts like the open code.
+    let wrong = (403, json!({"error": "code not valid"}));
     for n in 0..10 {
-        assert_eq!(post_pair(addr, &format!("{n:020x}"), "x").0, 429);
+        assert_eq!(post_pair(addr, &format!("{n:020x}"), "x"), wrong);
+    }
+    for guess in [nearly(&code), nearly(&code), code[..6].to_string()] {
+        assert_eq!(post_pair(addr, &guess, "x"), wrong);
     }
     assert_eq!(get(addr, "/env", Some(&paired)).0, 200, "a paired phone notices nothing");
     let (st, v) = post_pair(addr, &code, "");
@@ -92,7 +100,7 @@ fn old_reused_shortened_and_odd_codes_are_refused() {
 #[test]
 fn a_header_that_names_another_address_is_not_believed() {
     let tmp = TempDir::new().unwrap();
-    let (addr, _p) = up(&tmp);
+    let (addr, p) = up(&tmp);
     let from = |n: usize| {
         let body = "{\"code\":\"wrong\"}";
         let req = format!(
@@ -102,7 +110,43 @@ fn a_header_that_names_another_address_is_not_believed() {
         raw(addr, req.as_bytes()).0
     };
     assert!((0..MAX_WRONG_CODES).all(|n| from(n) == 403));
-    assert_eq!(from(99), 429, "a new name in the header is no new caller");
+    assert_eq!(from(99), 403);
+    // The log counts the codes that were looked at, and is written after the answer.
+    let looked_at = || store(&p).read_log(10).unwrap().iter().map(|r| r.times as usize).sum::<usize>();
+    let t = Instant::now();
+    while looked_at() < MAX_WRONG_CODES && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(looked_at(), MAX_WRONG_CODES, "a new name in the header is no new caller");
+}
+
+/// The answer to a pairing code that comes from `peer` to `ours`.
+fn pair_from(gw: &Gateway, peer: &str, ours: &str, code: &str) -> (u16, Value) {
+    let mut guest = gw.gate.arrive(Origin::new(peer.parse().unwrap(), ours.parse().unwrap()), Box::new(|| ()));
+    let mut req = Request::default();
+    (req.method, req.path, req.body) = ("POST".into(), "/pair".into(), json!({"code": code}).to_string());
+    let reply = gw.respond(&mut guest, &req);
+    (reply.code, reply.body)
+}
+
+#[test]
+fn wrong_codes_through_a_tunnel_on_the_pcs_own_address_never_keep_out_the_right_one() {
+    let tmp = TempDir::new().unwrap();
+    let p = paths(&tmp);
+    let gw = Gateway::new(store(&p), Arc::new(Fake));
+    let code = store(&p).create_code("phone", now()).unwrap();
+    let (ours, other) = ("192.168.1.2", "192.168.1.9");
+    let wrong = (403, json!({"error": "code not valid"}));
+    // Another device's address stands for one caller: it is kept out for a minute, with the same words.
+    for n in 0..MAX_PAIR_FAILURES {
+        assert_eq!(pair_from(&gw, other, ours, &format!("{n:020x}")), wrong);
+    }
+    assert_eq!(pair_from(&gw, other, ours, &code), wrong);
+    for n in 0..MAX_WRONG_CODES + 5 {
+        assert_eq!(pair_from(&gw, ours, ours, &format!("{n:020x}")), wrong);
+    }
+    assert_eq!(pair_from(&gw, ours, ours, &code).0, 200);
 }
 
 #[test]

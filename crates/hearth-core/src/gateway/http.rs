@@ -2,7 +2,7 @@
 //! deadline for reading the request, 8 KB request cap, JSON answers. What is asked and answered is in `answers`.
 
 use super::answers::Gateway;
-use super::limits::Guest;
+use super::limits::{Guest, Origin};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -211,11 +211,11 @@ pub fn start(addr: SocketAddr, gw: Arc<Gateway>) -> Result<SocketAddr, String> {
 
 /// Gives a new connection its place and its thread. Without a second handle to close it by, it is dropped.
 fn receive(gw: &Arc<Gateway>, stream: TcpStream) {
-    let (Ok(peer), Ok(other)) = (stream.peer_addr(), stream.try_clone()) else { return };
+    let (Ok(peer), Ok(ours), Ok(other)) = (stream.peer_addr(), stream.local_addr(), stream.try_clone()) else { return };
     let close = Box::new(move || {
         let _ = other.shutdown(Shutdown::Both);
     });
-    let guest = gw.gate.arrive(peer.ip(), close);
+    let guest = gw.gate.arrive(Origin::new(peer.ip(), ours.ip()), close);
     let gw = Arc::clone(gw);
     // A failed spawn drops the closure, and with it the place and the connection.
     let _ = std::thread::Builder::new().spawn(move || handle(&gw, stream, guest));

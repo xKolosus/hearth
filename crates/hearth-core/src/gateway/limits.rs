@@ -14,16 +14,32 @@ const MAX_PER_PHONE: usize = 4;
 pub const MAX_WAITS_PER_PHONE: usize = 2;
 const MAX_WAITS: usize = 16;
 
-/// Whether many callers may share this address: this PC's own, where a tunnel comes from.
-pub fn is_shared(ip: IpAddr) -> bool {
-    ip.to_canonical().is_loopback()
+/// Where a connection comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Origin {
+    ip: IpAddr,
+    shared: bool,
+}
+
+impl Origin {
+    /// `ours` is the address the connection arrived at. Whoever comes from this PC itself, by loopback or by that same
+    /// address, can be a tunnel program with many callers behind it.
+    pub fn new(peer: IpAddr, ours: IpAddr) -> Origin {
+        let ip = peer.to_canonical();
+        Origin { ip, shared: ip.is_loopback() || ip == ours.to_canonical() }
+    }
+
+    /// The address, when it stands for one caller. `None` when many may share it.
+    pub fn one_caller(self) -> Option<IpAddr> {
+        (!self.shared).then_some(self.ip)
+    }
 }
 
 type Close = Box<dyn FnOnce() + Send>;
 
 struct Stranger {
     id: u64,
-    ip: IpAddr,
+    from: Origin,
     close: Close,
 }
 
@@ -53,30 +69,30 @@ enum Place {
 pub struct Guest {
     gate: Arc<Gate>,
     id: u64,
-    pub ip: IpAddr,
+    pub from: Origin,
     place: Place,
 }
 
 impl Gate {
     /// A new connection. When there is no room the oldest stranger's is closed: a phone shows its token within
     /// milliseconds, so only those who hold a connection open lose it.
-    pub fn arrive(self: &Arc<Self>, ip: IpAddr, close: Close) -> Guest {
+    pub fn arrive(self: &Arc<Self>, from: Origin, close: Close) -> Guest {
         let mut p = self.lock();
-        let from_here = p.strangers.iter().filter(|s| s.ip == ip).count();
-        let out = if !is_shared(ip) && from_here >= MAX_STRANGERS_PER_ADDRESS {
-            p.strangers.iter().position(|s| s.ip == ip)
+        let from_here = p.strangers.iter().filter(|s| s.from == from).count();
+        let out = if from.one_caller().is_some() && from_here >= MAX_STRANGERS_PER_ADDRESS {
+            p.strangers.iter().position(|s| s.from == from)
         } else {
             (p.strangers.len() >= MAX_STRANGERS).then_some(0)
         };
         let out = out.map(|n| p.strangers.remove(n));
         p.last_id += 1;
         let id = p.last_id;
-        p.strangers.push(Stranger { id, ip, close });
+        p.strangers.push(Stranger { id, from, close });
         drop(p);
         if let Some(old) = out {
             (old.close)();
         }
-        Guest { gate: Arc::clone(self), id, ip, place: Place::Stranger }
+        Guest { gate: Arc::clone(self), id, from, place: Place::Stranger }
     }
 
     fn lock(&self) -> MutexGuard<'_, Places> {
@@ -162,16 +178,29 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn ip(s: &str) -> IpAddr {
-        s.parse().unwrap()
+    const OURS: &str = "192.168.1.2";
+
+    fn origin(peer: &str) -> Origin {
+        Origin::new(peer.parse().unwrap(), OURS.parse().unwrap())
     }
 
     /// Arrives, and counts in `closed` when the connection is closed to make room.
     fn come(gate: &Arc<Gate>, from: &str, closed: &Arc<AtomicUsize>) -> Guest {
         let closed = Arc::clone(closed);
-        gate.arrive(ip(from), Box::new(move || {
+        gate.arrive(origin(from), Box::new(move || {
             closed.fetch_add(1, Ordering::SeqCst);
         }))
+    }
+
+    #[test]
+    fn an_address_of_this_pc_never_stands_for_one_caller() {
+        for shared in ["127.0.0.1", "::1", "::ffff:127.0.0.1", OURS, "::ffff:192.168.1.2"] {
+            assert_eq!(origin(shared).one_caller(), None, "{shared}");
+        }
+        assert_eq!(origin("::ffff:192.168.1.3").one_caller(), Some("192.168.1.3".parse().unwrap()));
+        let (gate, closed) = (Arc::new(Gate::default()), Arc::new(AtomicUsize::new(0)));
+        let crowd: Vec<Guest> = (0..MAX_STRANGERS).map(|_| come(&gate, OURS, &closed)).collect();
+        assert_eq!((crowd.len(), closed.load(Ordering::SeqCst)), (MAX_STRANGERS, 0), "a tunnel holds more than four");
     }
 
     #[test]

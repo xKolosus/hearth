@@ -4,14 +4,13 @@
 
 use super::changes::{ChangeBoard, Stamps, LONGEST_WAIT};
 use super::http::Request;
-use super::limits::{Gate, Guest};
+use super::limits::{Gate, Guest, Origin};
 use super::secrets::hide_all;
 use super::log::LogRec;
 use super::store::{Caller, Level, Store};
 use super::wrong_codes::WrongCodes;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -85,8 +84,10 @@ fn not_found() -> Answer {
     error(404, "not found")
 }
 
-fn too_many_codes() -> Answer {
-    error(429, "too many wrong codes; wait a minute")
+/// The answer to any code that does not work, one that was not even looked at included: a second answer would tell a
+/// guesser how far a guess got.
+fn wrong_code() -> Answer {
+    error(403, "code not valid")
 }
 
 fn unavailable() -> Answer {
@@ -119,7 +120,7 @@ impl Gateway {
             return (405, json!({"error": "method not allowed", "allow": allowed})).into();
         }
         if path == "/pair" {
-            return self.pair(guest.ip, req);
+            return self.pair(guest.from, req);
         }
         let caller = match self.caller(req) {
             Ok(c) => c,
@@ -189,18 +190,18 @@ impl Gateway {
 
     /// Trades a code for a token. The right code always gets through, however many wrong ones strangers send: those are
     /// counted against the code they were tried on, the address they came from, and all together.
-    fn pair(&self, ip: IpAddr, req: &Request) -> Reply {
+    fn pair(&self, from: Origin, req: &Request) -> Reply {
         let body: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
         // The body only: a URL ends up in logs, proxies and history.
         let pick = |key: &str| -> String { body.get(key).and_then(|v| v.as_str()).map(str::to_string).unwrap_or_default() };
         let (code, name) = (pick("code"), pick("name"));
-        let redeemed = match self.try_code(ip, &code, &name) {
+        let redeemed = match self.try_code(from, &code, &name) {
             Ok(r) => r,
             Err(refused) => return refused.into(),
         };
         let Some((device, token)) = redeemed else {
-            self.wrong_codes().add(ip);
-            return Reply::from(error(403, "code not valid")).logged("", "/pair");
+            self.wrong_codes().add(from);
+            return Reply::from(wrong_code()).logged("", "/pair");
         };
         let machine = self.source.machine_name();
         let level = Level::Watch.as_str();
@@ -210,14 +211,14 @@ impl Gateway {
 
     /// The new device and its token; `Ok(None)` for a wrong code. Past the limit for all together only a code that
     /// starts like an open one is tried, and each open code ends after a few wrong tries.
-    fn try_code(&self, ip: IpAddr, code: &str, name: &str) -> Result<Option<(String, String)>, Answer> {
+    fn try_code(&self, from: Origin, code: &str, name: &str) -> Result<Option<(String, String)>, Answer> {
         let now = now_secs();
-        if self.wrong_codes().too_many_from(ip) {
-            return Err(too_many_codes());
+        if self.wrong_codes().too_many_from(from) {
+            return Err(wrong_code());
         }
         let crowded = self.wrong_codes().too_many_in_all();
         if crowded && !self.store.resembles_an_open_code(code, now).map_err(|_| unavailable())? {
-            return Err(too_many_codes());
+            return Err(wrong_code());
         }
         if code.is_empty() || code.len() > MAX_CODE {
             return Ok(None);
