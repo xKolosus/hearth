@@ -182,9 +182,12 @@ fn session_stamps(sessions: &[SessionRecord], projects: &[MachineProject]) -> St
 const MAX_LIVE_JOBS: usize = 40;
 const MAX_ENDED_JOBS: usize = 6;
 
+/// A job and its place in line, if it waits.
+type PlacedJob = (Slot, Option<usize>);
+
 /// Another number whenever a job of an allowed project joined, started, moved in line or ended. A private job's own moves
 /// and the agents' mail change nothing here: a phone must not learn from it when they happen.
-pub(super) fn queue_stamp(jobs: &[(Slot, Option<usize>)], projects: &JobProjects) -> u64 {
+pub(super) fn queue_stamp(jobs: &[PlacedJob], projects: &JobProjects) -> u64 {
     let named = jobs.iter().filter(|(job, _)| projects.of(job).is_some());
     stamp_of(named.map(|(job, position)| (job.id, job.state, position)).collect::<Vec<_>>())
 }
@@ -313,7 +316,7 @@ impl LiveSource {
 
     /// The live jobs with their places in line, and the folders they run in: taken together, so that no job is without
     /// its folder.
-    fn live_jobs(&self) -> Option<(Vec<(Slot, Option<usize>)>, HashMap<SlotId, String>)> {
+    fn live_jobs(&self) -> Option<(Vec<PlacedJob>, HashMap<SlotId, String>)> {
         let service = self.service.lock().ok()?;
         let jobs = service.live_jobs().map(|(slot, position)| (slot.clone(), position)).collect();
         Some((jobs, service.job_folders().ok()?))
