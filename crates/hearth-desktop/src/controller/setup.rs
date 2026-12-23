@@ -37,6 +37,12 @@ impl HearthApp {
         self.carry_out_setup(ui, ask);
     }
 
+    /// "Add key" on a provider's row in Settings.
+    pub(crate) fn open_setup_for_key(&mut self, ui: &mut Ui, provider: Provider) {
+        let ask = self.setup.open_for_key(ui, &self.config, provider);
+        self.carry_out_setup(ui, ask);
+    }
+
     /// Takes an event if it is the page's.
     pub(crate) fn on_setup_event(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
         let first = self.setup.is_first(ui);

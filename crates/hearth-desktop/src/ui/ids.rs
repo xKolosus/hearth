@@ -463,6 +463,8 @@ pub struct Ids {
     pub set_opencode_status_badge: Id,
     pub set_opencode_bin_info: Id,
     pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
+    /// "Add key" on each of those rows, or "Change".
+    pub set_key_buttons: Vec<(Id, Provider)>,
     pub platforms: super::platforms::PlatformForm,
     // Settings: Knowledge & Integrations
     pub set_lore_status_badge: Id,

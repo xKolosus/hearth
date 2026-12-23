@@ -336,23 +336,22 @@ impl RelayUiState {
 
         self.refresh_hooks_diagnostics(ui, ids);
 
-        // Compact provider rows: ONLY default model, .env filename, and a Key found / Missing pill!
+        // Compact provider rows: ONLY default model, where the key is, and a Key found pill or "Add key"!
         for &(prov, model_id, env_file_id, pill_id) in &ids.set_api_provider_rows {
             let model_str = self.config.provider(prov).default_model.as_str();
             ui.set_text(
                 model_id,
                 if model_str.is_empty() { "chosen per session" } else { model_str },
             );
-            if let Some(ks) = d.key_statuses.iter().find(|k| k.provider == prov) {
-                ui.set_text(env_file_id, &ks.place());
-                if ks.found {
-                    set_pill(ui, pill_id, Tone::Green, "Key found", p);
-                } else {
-                    set_pill(ui, pill_id, Tone::Idle, "Missing", p);
-                }
-            } else {
-                ui.set_text(env_file_id, "—");
-                set_pill(ui, pill_id, Tone::Idle, "Missing", p);
+            let found = d.key_statuses.iter().find(|k| k.provider == prov && k.found);
+            ui.set_text(env_file_id, &found.map_or("—".to_string(), |k| k.place().to_string()));
+            let (tone, said) = if found.is_some() { (Tone::Green, "Key found") } else { (Tone::Idle, "Missing") };
+            set_pill(ui, pill_id, tone, said, p);
+            // With no key, the button says it.
+            ui.set_visible(pill_id, found.is_some());
+            if let Some((add, _)) = ids.set_key_buttons.iter().find(|(_, of)| *of == prov) {
+                ui.set_text(*add, if found.is_some() { "Change" } else { "Add key" });
+                ui.set_name(*add, &format!("{} key for {}", if found.is_some() { "Change the" } else { "Add a" }, prov.label()));
             }
         }
     }

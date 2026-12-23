@@ -53,6 +53,8 @@ pub(super) struct SettingsPart {
     pub set_hooks_status_badge: Id,
     pub set_hooks_detail_info: Id,
     pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
+    /// "Add key" on each of those rows, or "Change".
+    pub set_key_buttons: Vec<(Id, Provider)>,
     pub platforms: super::platforms::PlatformForm,
 }
 
@@ -679,6 +681,7 @@ pub(super) fn build_settings_view(
         set_hooks_status_badge: integ_part.set_hooks_status_badge,
         set_hooks_detail_info: integ_part.set_hooks_detail_info,
         set_api_provider_rows: api_part.set_api_provider_rows,
+        set_key_buttons: api_part.set_key_buttons,
         platforms: api_part.platforms,
     }
 }

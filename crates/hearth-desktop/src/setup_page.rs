@@ -245,6 +245,13 @@ impl SetupPage {
         ask
     }
 
+    /// The dialog with the field for `provider`'s key open, ready to paste in.
+    pub fn open_for_key(&mut self, ui: &mut Ui, cfg: &HearthConfig, provider: Provider) -> Ask {
+        let ask = self.open_again(ui, cfg);
+        self.press(ui, Press::Open(Open::Key(provider)));
+        ask
+    }
+
     fn build(&mut self, ui: &mut Ui, root: Id, body: Id, cfg: &HearthConfig) -> Ask {
         let (p, f) = (self.palette, fonts());
         ui.set_name(root, "Set up Hearth");

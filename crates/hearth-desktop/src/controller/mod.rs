@@ -1457,6 +1457,25 @@ mod tests {
     }
 
     #[test]
+    fn add_key_in_settings_opens_the_field_for_that_key() {
+        use hyperpane::widgets::Kind;
+        let tmp = TempStateDir::new("add-key");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        for p in [&mut app.config.anthropic, &mut app.config.google, &mut app.config.opencode] {
+            p.enabled = false;
+        }
+        // The last row too, which the list has to scroll to.
+        for of in [Provider::OpenCode, Provider::Vercel] {
+            assert!(app.ids.set_key_buttons.iter().any(|(_, p)| *p == of));
+            app.open_setup_for_key(&mut ui, of);
+            assert!(app.setup.is_open(&ui));
+            let field = ui.focused.expect("the field waits for the key");
+            assert!(matches!(&ui.nodes[field].kind, Kind::Field(f) if f.mask.is_some()), "a hidden field for {of:?}");
+            app.leave_setup(&mut ui);
+        }
+    }
+
+    #[test]
     #[ignore = "writes pictures of the project picker, on made-up projects, when HEARTH_PICKER_SHOTS is set"]
     fn project_picker_pictures() {
         use crate::ui::tests_fixtures::make_session;

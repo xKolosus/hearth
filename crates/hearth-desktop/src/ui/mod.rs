@@ -582,6 +582,7 @@ fn build_with_config_inner(
         set_hooks_status_badge: settings.set_hooks_status_badge,
         set_hooks_detail_info: settings.set_hooks_detail_info,
         set_api_provider_rows: settings.set_api_provider_rows,
+        set_key_buttons: settings.set_key_buttons,
         platforms: settings.platforms,
     };
 

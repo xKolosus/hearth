@@ -608,6 +608,8 @@ impl HearthApp {
                     self.spawn_diagnostics_probe(ui, cfg, true);
                 } else if id == self.ids.btn_set_setup {
                     self.open_setup(ui);
+                } else if let Some(&(_, provider)) = self.ids.set_key_buttons.iter().find(|(b, _)| *b == id) {
+                    self.open_setup_for_key(ui, provider);
                 } else if id == self.ids.btn_set_projects || id == self.ids.btn_hidden_projects {
                     self.open_projects(ui);
                 } else if id == self.ids.hidden_ask {

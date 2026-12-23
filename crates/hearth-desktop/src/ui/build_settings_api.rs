@@ -14,12 +14,16 @@ pub(super) const API_PROVIDERS: &[Provider] = &[
     Provider::Vercel,
 ];
 
+/// The last column: whether a key is there, and the button to add or change it.
+const KEY_W: f32 = 158.0;
+
 pub(super) struct SettingsApiPart {
     pub set_keys_dir: Id,
     pub set_keys_dir_info: Id,
     pub set_opencode_status_badge: Id,
     pub set_opencode_bin_info: Id,
     pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
+    pub set_key_buttons: Vec<(Id, Provider)>,
     pub platforms: super::platforms::PlatformForm,
 }
 
@@ -156,11 +160,12 @@ pub(super) fn build_api_section(
     );
     ui.text(
         tbl_hdr,
-        Label::new("KEY STATUS", f.sans_semi, TEXT_HEADER, p.muted).align(Align::End),
-        Style::new().w(Len::Px(96.0)),
+        Label::new("KEY", f.sans_semi, TEXT_HEADER, p.muted).align(Align::End),
+        Style::new().w(Len::Px(KEY_W)),
     );
 
     let mut set_api_provider_rows = Vec::with_capacity(API_PROVIDERS.len());
+    let mut set_key_buttons = Vec::with_capacity(API_PROVIDERS.len());
     for &prov in API_PROVIDERS {
         let row = ui.row(
             body,
@@ -207,11 +212,18 @@ pub(super) fn build_api_section(
         let status_wrap = ui.row(
             row,
             Style::new()
-                .w(Len::Px(96.0))
+                .w(Len::Px(KEY_W))
+                .gap(8.0)
                 .main(Align::End)
                 .cross(Align::Center),
         );
         let status_pill = pill(ui, status_wrap, Tone::Idle, "Missing", &p);
+        let add = ui.button(
+            status_wrap,
+            btn("Add key", f.sans_med, TEXT_SECONDARY, p.ink, p.surface_hover),
+            Style::new().h(Len::Px(24.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.surface_alt).border(1.0, p.line),
+        );
+        set_key_buttons.push((add, prov));
         set_api_provider_rows.push((prov, model_id, env_file_id, status_pill));
     }
 
@@ -223,6 +235,7 @@ pub(super) fn build_api_section(
         set_opencode_status_badge,
         set_opencode_bin_info,
         set_api_provider_rows,
+        set_key_buttons,
         platforms,
     }
 }
