@@ -157,9 +157,17 @@ impl HearthApp {
         if mods == Mods::NONE && (self.state.pickers.key(ui, key) || self.diff_panel.picker_key(ui, key)) {
             return true;
         }
-        if self.state.site_on_screen() && mods == Mods::CTRL && key == Key::Letter('L') {
-            crate::ui::focus_address(ui, &self.ids);
-            return true;
+        if self.state.site_in_view() && ui.top_overlay().is_none() {
+            if mods == Mods::CTRL && key == Key::Letter('L') {
+                crate::ui::focus_address(ui, &self.ids);
+                return true;
+            }
+            // In a text field these keys are the field's.
+            let act = site_view::browser_key(key, mods.ctrl, mods.alt).filter(|_| !mods.shift && ui.focused_field().is_none());
+            if let Some(act) = act {
+                self.state.site_act(ui, &self.ids, act);
+                return true;
+            }
         }
         if self.state.page_covers() && key == Key::Escape {
             self.state.uncover(ui, &self.ids);

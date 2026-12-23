@@ -189,8 +189,13 @@ impl RelayUiState {
 
     /// Whether the website's page is on screen now.
     pub fn site_on_screen(&self) -> bool {
+        self.site_in_view() && self.site.failed.is_none()
+    }
+
+    /// Its address and buttons are there, whether or not the website opened.
+    pub fn site_in_view(&self) -> bool {
         let beside = self.view == ViewMode::Focus && self.show_aux_pane && self.pages.on;
-        self.site.open && self.site.failed.is_none() && !self.lightbox_open && !self.artifact_preview.covers() && (self.site.large || beside)
+        self.site.open && !self.lightbox_open && !self.artifact_preview.covers() && (self.site.large || beside)
     }
 
     /// Opens a website beside the conversation, or large when there is no room for both. An open page gives way.

@@ -30,7 +30,7 @@ impl SiteView {
         if let Some(act) = state.site.act.take() {
             self.focus = act != SiteAct::Stop;
             match (act, &self.page) {
-                (SiteAct::Go(address), Some(page)) => page.go(&address),
+                (act, Some(page)) => run(page, &act),
                 (SiteAct::Go(address), None) => {
                     let options = OnlineOptions {
                         data: data.to_path_buf(),
@@ -41,10 +41,6 @@ impl SiteView {
                     };
                     self.page = Some(OnlinePage::open(ctx, options, &address));
                 }
-                (SiteAct::Back, Some(page)) => page.back(),
-                (SiteAct::Forward, Some(page)) => page.forward(),
-                (SiteAct::Reload, Some(page)) => page.reload(),
-                (SiteAct::Stop, Some(page)) => page.stop(),
                 (_, None) => {}
             }
         }
@@ -54,8 +50,18 @@ impl SiteView {
     }
 }
 
+fn run(page: &OnlinePage, act: &SiteAct) {
+    match act {
+        SiteAct::Go(address) => page.go(address),
+        SiteAct::Back => page.back(),
+        SiteAct::Forward => page.forward(),
+        SiteAct::Reload => page.reload(),
+        SiteAct::Stop => page.stop(),
+    }
+}
+
 /// What a key does in a website, as in a browser; `None` for one that is Hearth's.
-fn browser_key(key: Key, ctrl: bool, alt: bool) -> Option<SiteAct> {
+pub(crate) fn browser_key(key: Key, ctrl: bool, alt: bool) -> Option<SiteAct> {
     match (key, ctrl, alt) {
         (Key::F(5), false, false) | (Key::Letter('R'), true, false) => Some(SiteAct::Reload),
         (Key::Left, false, true) => Some(SiteAct::Back),
@@ -70,6 +76,7 @@ impl HearthApp {
         if events.is_empty() || !self.state.site.open {
             return;
         }
+        let mut loaded = false;
         for e in events {
             let s = &mut self.state.site;
             match e {
@@ -85,27 +92,38 @@ impl HearthApp {
                     if on {
                         s.failed = None;
                     } else {
-                        self.give_keyboard(ui);
+                        loaded = true;
                     }
                 }
-                OnlineEvent::Shown(_) => self.give_keyboard(ui),
+                OnlineEvent::Shown(_) => loaded = true,
                 OnlineEvent::Failed(why) => {
                     s.failed = Some(why);
                     s.loading = false;
                     self.site.focus = false;
-                    // The page is hidden by the next frame.
+                    // The page is hidden by the next frame, and would keep the keyboard.
                     ui.mark_dirty(self.ids.pages.site.page);
+                    crate::close_guard::take_keyboard(ctx.hwnd());
                 }
                 OnlineEvent::CanGo { back, forward } => (s.back, s.forward) = (back, forward),
                 OnlineEvent::Refused(_) => s.refused += 1,
                 OnlineEvent::Key(Key::Letter('L'), mods) if mods.ctrl && !mods.alt => crate::ui::focus_address(ui, &self.ids),
                 OnlineEvent::Key(key, mods) => match browser_key(key, mods.ctrl, mods.alt) {
-                    Some(act) => self.state.site_act(ui, &self.ids, act),
+                    // At once: the key came from the page, so no frame of Hearth's is due. It handed the keyboard over.
+                    Some(act) => {
+                        if let Some(page) = &self.site.page {
+                            run(page, &act);
+                            page.focus();
+                        }
+                    }
                     None => ctx.post_key_with(key, mods),
                 },
                 // A page chooses its title, so only its address says where one is.
                 OnlineEvent::Title(_) | OnlineEvent::Closed => {}
             }
+        }
+        // Last: a page that failed ends its loading too, and a hidden page must not get the keyboard.
+        if loaded && self.state.site.failed.is_none() {
+            self.give_keyboard(ui);
         }
         self.state.sync_site(ui, &self.ids);
     }
