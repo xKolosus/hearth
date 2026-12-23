@@ -23,6 +23,14 @@ pub struct TokenRec {
     pub last_used: i64,
 }
 
+/// A phone that showed a valid token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    /// Its token's hash. A phone paired again under the same name has another one.
+    pub key: String,
+    pub device: String,
+}
+
 pub(crate) fn migrate_v6(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS gateway_codes (
@@ -145,26 +153,37 @@ impl Store {
         })
     }
 
-    /// True when `token` belongs to a live device with scope `read`. At most one row is updated (its `last_used`).
-    pub fn authorize(&self, token: &str, now: i64) -> Result<bool, String> {
+    /// The live device with scope `read` that `token` belongs to. At most one row is updated (its `last_used`).
+    pub fn caller(&self, token: &str, now: i64) -> Result<Option<Caller>, String> {
         let hash = sha256_hex(token);
         self.conn(|c| {
-            let row: Option<(String, String, i64)> = sql(c
+            let row: Option<(String, String, i64, String)> = sql(c
                 .query_row(
-                    "SELECT hash, scope, last_used FROM gateway_tokens WHERE hash = ?1 AND last_used > ?2",
+                    "SELECT hash, scope, last_used, device FROM gateway_tokens WHERE hash = ?1 AND last_used > ?2",
                     params![hash, now - TOKEN_IDLE_SECS],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional())?;
-            let Some((stored, scope, last_used)) = row else { return Ok(false) };
+            let Some((stored, scope, last_used, device)) = row else { return Ok(None) };
             if !same_secret(&stored, &hash) || scope != "read" {
-                return Ok(false);
+                return Ok(None);
             }
             if now - last_used >= TOUCH_EVERY_SECS {
                 // Guarded by the hash: a token revoked in between simply matches nothing.
                 sql(c.execute("UPDATE gateway_tokens SET last_used = ?1 WHERE hash = ?2", params![now, hash]))?;
             }
-            Ok(true)
+            Ok(Some(Caller { key: hash, device }))
+        })
+    }
+
+    pub fn authorize(&self, token: &str, now: i64) -> Result<bool, String> {
+        Ok(self.caller(token, now)?.is_some())
+    }
+
+    /// Whether the phone with this [`Caller::key`] was not removed since.
+    pub fn is_paired(&self, key: &str) -> Result<bool, String> {
+        self.conn(|c| {
+            sql(c.query_row("SELECT 1 FROM gateway_tokens WHERE hash = ?1", params![key], |_| Ok(())).optional()).map(|r| r.is_some())
         })
     }
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::machine::{MachineProject, SpawnMode};
+use crate::model::{Provider, SessionRecord, SessionStatus, TokenUsage};
 use crate::paths::HearthPaths;
 use crate::HearthEngine;
 use serde_json::{json, Value};
@@ -12,7 +13,7 @@ use tempfile::TempDir;
 
 const MARKER: &str = "SECRET-TRANSCRIPT-MARKER-91f3";
 
-struct Fake;
+pub(super) struct Fake;
 impl GatewaySource for Fake {
     fn machine_name(&self) -> String {
         "test-box".into()
@@ -26,9 +27,18 @@ impl GatewaySource for Fake {
     fn anvil(&self) -> Value {
         json!({"running": 0})
     }
+    fn session(&self, id: &str, after: Option<u64>) -> Option<Value> {
+        (id == "one").then(|| json!({"id": id, "next": after}))
+    }
+    fn usage(&self) -> Value {
+        json!({"plans": []})
+    }
+    fn stamps(&self) -> Stamps {
+        HashMap::from([(Thing::Sessions, 1), (Thing::Anvil, 1)])
+    }
 }
 
-fn paths(tmp: &TempDir) -> HearthPaths {
+pub(super) fn paths(tmp: &TempDir) -> HearthPaths {
     HearthPaths {
         agy_brain_dir: tmp.path().join("brain"),
         claude_projects_dir: tmp.path().join("projects"),
@@ -37,23 +47,23 @@ fn paths(tmp: &TempDir) -> HearthPaths {
     }
 }
 
-fn store(p: &HearthPaths) -> Store {
+pub(super) fn store(p: &HearthPaths) -> Store {
     Store::open(p).unwrap()
 }
 
-fn up_with(tmp: &TempDir, source: Arc<dyn GatewaySource>) -> (SocketAddr, HearthPaths) {
+pub(super) fn up_with(tmp: &TempDir, source: Arc<dyn GatewaySource>) -> (SocketAddr, HearthPaths) {
     let p = paths(tmp);
     let gw = Gateway::new(store(&p), source);
     // 127.0.0.1 only: a LAN bind would raise a firewall prompt.
     (start("127.0.0.1:0", gw).unwrap(), p)
 }
 
-fn up(tmp: &TempDir) -> (SocketAddr, HearthPaths) {
+pub(super) fn up(tmp: &TempDir) -> (SocketAddr, HearthPaths) {
     up_with(tmp, Arc::new(Fake))
 }
 
 /// Sends raw bytes, then half-closes; returns (status, body JSON). Status 0: no answer (reset or closed).
-fn raw(addr: SocketAddr, bytes: &[u8]) -> (u16, Value) {
+pub(super) fn raw(addr: SocketAddr, bytes: &[u8]) -> (u16, Value) {
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
     let _ = s.write_all(bytes);
@@ -66,28 +76,28 @@ fn raw(addr: SocketAddr, bytes: &[u8]) -> (u16, Value) {
     (status, serde_json::from_str(body).unwrap_or(Value::Null))
 }
 
-fn get(addr: SocketAddr, path: &str, token: Option<&str>) -> (u16, Value) {
+pub(super) fn get(addr: SocketAddr, path: &str, token: Option<&str>) -> (u16, Value) {
     let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
     raw(addr, format!("GET {path} HTTP/1.1\r\nHost: x\r\n{auth}\r\n").as_bytes())
 }
 
-fn post_pair(addr: SocketAddr, code: &str, name: &str) -> (u16, Value) {
+pub(super) fn post_pair(addr: SocketAddr, code: &str, name: &str) -> (u16, Value) {
     let body = json!({"code": code, "name": name}).to_string();
     raw(addr, format!("POST /pair HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes())
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-fn pair(addr: SocketAddr, p: &HearthPaths, name: &str) -> String {
+pub(super) fn pair(addr: SocketAddr, p: &HearthPaths, name: &str) -> String {
     let code = store(p).create_code(name, now()).unwrap();
     let (st, v) = post_pair(addr, &code, "");
     assert_eq!(st, 200, "{v}");
     v["token"].as_str().unwrap().to_string()
 }
 
-fn token_in(s: &Store, name: &str, at: i64) -> String {
+pub(super) fn token_in(s: &Store, name: &str, at: i64) -> String {
     let code = s.create_code(name, at).unwrap();
     s.redeem(&code, "", at).unwrap().unwrap().1
 }
@@ -221,69 +231,87 @@ fn concurrent_redeem_of_one_code_succeeds_exactly_once() {
     assert_eq!(wins, 1);
 }
 
-fn project(path: &str, name: &str) -> MachineProject {
+pub(super) fn project(path: &str, name: &str) -> MachineProject {
     MachineProject { path: path.into(), name: Some(name.into()), private: false, spawn: SpawnMode::Worktree }
+}
+
+/// A session as Hearth stores it, quiet and with no transcript.
+pub(super) fn rec(id: &str, cwd: Option<&str>, repo: &str) -> SessionRecord {
+    let now = chrono::Utc::now();
+    SessionRecord {
+        id: id.into(),
+        provider: Provider::Anthropic,
+        model: "m".into(),
+        title: format!("{MARKER} first message used as the title"),
+        repo: repo.into(),
+        cwd: cwd.map(Into::into),
+        branch: None,
+        status: SessionStatus::Idle,
+        last_role: "assistant".into(),
+        last_message: MARKER.into(),
+        recent_messages: Vec::new(),
+        started_at: Some(now),
+        updated_at: Some(now),
+        last_turn_secs: None,
+        active_secs: 0.0,
+        turn_count: 2,
+        tokens: TokenUsage::default(),
+        images: Vec::new(),
+        source_path: None,
+        is_subagent: false,
+        pending_questions: Vec::new(),
+        work: Default::default(),
+        archived: false,
+        pinned: false,
+        notes: String::new(),
+        parent_session_id: None,
+        custom_title: None,
+        live: None,
+    }
+}
+
+fn rows(sessions: &[SessionRecord], projects: &[MachineProject]) -> Vec<Value> {
+    session_rows(sessions, projects, chrono::Utc::now())["sessions"].as_array().unwrap().clone()
 }
 
 #[test]
 fn sessions_carry_no_message_text_no_first_message_title_and_only_allowed_projects() {
-    let mut snap = HearthEngine::demo_snapshot(Vec::new());
-    assert!(snap.sessions.len() >= 2);
-    let allowed_repo = snap.sessions[0].repo_name.clone();
-    for s in snap.sessions.iter_mut() {
-        s.last_message = MARKER.into();
-        s.title = format!("{MARKER} first message used as the title");
-        // No folder: the project name decides (the folder rules have their own tests).
-        s.cwd = None;
-        s.repo_root = None;
-    }
-    let projects = vec![project("D:/nowhere", &allowed_repo)];
-    let v = session_rows(&snap, &projects, &HashMap::new());
-    let text = v.to_string();
+    // No folder: the project name decides (the folder rules have their own tests).
+    let mut all = vec![rec("0123456789-a", None, "shop"), rec("b", None, "shop"), rec("c", None, "other")];
+    let projects = vec![project("D:/nowhere", "shop")];
+    let v = rows(&all, &projects);
+    let text = Value::from(v.clone()).to_string();
     assert!(!text.contains(MARKER), "{text}");
     assert!(text.contains("(untitled)") && text.contains("needs_you") && text.contains("last_activity"));
-    let listed = v["sessions"].as_array().unwrap().len();
-    assert!(listed >= 1 && listed <= snap.sessions.iter().filter(|s| s.repo_name == allowed_repo).count());
-    assert!(v["sessions"].as_array().unwrap().iter().all(|r| r["project"] == allowed_repo.as_str()));
-    // An empty allow-list shows nothing.
-    assert!(session_rows(&snap, &[], &HashMap::new())["sessions"].as_array().unwrap().is_empty());
-    // A custom title the user typed is the one title that is shown.
-    let id = snap.sessions[0].id.clone();
-    let titles = HashMap::from([(id, "My own title".to_string())]);
-    assert!(session_rows(&snap, &projects, &titles).to_string().contains("My own title"));
+    assert_eq!(v.len(), 2);
+    assert!(v.iter().all(|r| r["project"] == "shop"));
+    assert_eq!(v[0]["id"], "0123456789-a", "whole, so that the phone can ask for it");
+    assert!(rows(&all, &[]).is_empty(), "an empty allow-list shows nothing");
+    all[0].custom_title = Some("My own title".into());
+    assert_eq!(rows(&all, &projects)[0]["title"], "My own title", "the one title that is shown is the user's own");
 }
 
-fn sess_in(snap: &crate::engine::Snapshot, cwd: Option<&str>, repo: &str) -> crate::engine::Snapshot {
-    let mut s = snap.clone();
-    s.sessions.truncate(1);
-    s.sessions[0].cwd = cwd.map(std::path::PathBuf::from);
-    s.sessions[0].repo_root = cwd.map(std::path::PathBuf::from);
-    s.sessions[0].repo_name = repo.to_string();
-    s
-}
-
-fn listed(snap: &crate::engine::Snapshot, projects: &[MachineProject]) -> usize {
-    session_rows(snap, projects, &HashMap::new())["sessions"].as_array().unwrap().len()
+fn listed(cwd: Option<&str>, repo: &str, projects: &[MachineProject]) -> usize {
+    rows(&[rec("a", cwd, repo)], projects).len()
 }
 
 #[test]
 fn the_allow_list_matches_whole_path_components_only() {
-    let base = HearthEngine::demo_snapshot(Vec::new());
     let api = vec![project("D:\\code\\api", "api")];
-    assert_eq!(listed(&sess_in(&base, Some("D:\\code\\api"), "api"), &api), 1);
-    assert_eq!(listed(&sess_in(&base, Some("D:\\code\\api\\sub\\dir"), "api"), &api), 1);
-    assert_eq!(listed(&sess_in(&base, Some("d:/CODE/Api"), "other"), &api), cfg!(windows) as usize, "case folds on Windows only");
+    assert_eq!(listed(Some("D:\\code\\api"), "api", &api), 1);
+    assert_eq!(listed(Some("D:\\code\\api\\sub\\dir"), "api", &api), 1);
+    assert_eq!(listed(Some("d:/CODE/Api"), "other", &api), cfg!(windows) as usize, "case folds on Windows only");
     // Same project name, another place: not exposed.
-    assert_eq!(listed(&sess_in(&base, Some("D:\\clients\\acme\\api"), "api"), &api), 0);
+    assert_eq!(listed(Some("D:\\clients\\acme\\api"), "api", &api), 0);
     // A string prefix is not a path prefix.
-    assert_eq!(listed(&sess_in(&base, Some("D:\\code\\api-old"), "api-old"), &api), 0);
-    assert_eq!(listed(&sess_in(&base, Some("D:\\code\\api\\..\\secret"), "api"), &api), 0);
+    assert_eq!(listed(Some("D:\\code\\api-old"), "api-old", &api), 0);
+    assert_eq!(listed(Some("D:\\code\\api\\..\\secret"), "api", &api), 0);
     // The name decides only when the session has no folder at all.
-    assert_eq!(listed(&sess_in(&base, None, "api"), &api), 1);
+    assert_eq!(listed(None, "api", &api), 1);
     // A project with no path exposes nothing by folder, and nothing at all with a folder-less name match by path.
     let blank = vec![project("", "api")];
-    assert_eq!(listed(&sess_in(&base, Some("D:\\anything"), "api"), &blank), 0);
-    assert_eq!(listed(&sess_in(&base, Some(""), "api"), &blank), 0);
+    assert_eq!(listed(Some("D:\\anything"), "api", &blank), 0);
+    assert_eq!(listed(Some(""), "api", &blank), 0);
 }
 
 #[test]
@@ -292,8 +320,8 @@ fn private_projects_are_not_listed_in_sessions_but_stay_in_env_by_name() {
     let mut private = project("D:\\code\\vault", "vault");
     private.private = true;
     let projects = vec![project("D:\\code", "code"), private];
-    assert_eq!(listed(&sess_in(&base, Some("D:\\code\\vault\\x"), "vault"), &projects), 0, "the longest match is private");
-    assert_eq!(listed(&sess_in(&base, Some("D:\\code\\other"), "other"), &projects), 1);
+    assert_eq!(listed(Some("D:\\code\\vault\\x"), "vault", &projects), 0, "the longest match is private");
+    assert_eq!(listed(Some("D:\\code\\other"), "other", &projects), 1);
     let mut cfg = crate::HearthConfig::default();
     cfg.machine.projects = projects;
     let d = crate::machine::descriptor(&cfg, crate::machine::local_os(), Vec::new(), &base, None);
@@ -411,18 +439,6 @@ fn a_slow_client_gets_a_total_deadline_not_a_per_read_one() {
     let at = closed_at.expect("the server never gave up on a slow client");
     assert!(at < Duration::from_secs(8), "{at:?}");
     assert!(at >= Duration::from_secs(3), "{at:?}");
-}
-
-#[test]
-fn one_address_cannot_hold_more_than_four_connections() {
-    let tmp = TempDir::new().unwrap();
-    let (addr, _p) = up(&tmp);
-    let held: Vec<TcpStream> = (0..4).map(|_| TcpStream::connect(addr).unwrap()).collect();
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(get(addr, "/env", None).0, 0, "the fifth is dropped");
-    drop(held);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(get(addr, "/env", None).0, 401, "the slots came back");
 }
 
 #[test]

@@ -1,0 +1,381 @@
+//! Hides keys, tokens and passwords in every text the gateway sends. It works on shapes, not on knowledge: it would
+//! rather hide a harmless word than show a key. It must run before a text is cut, so that no half of a key is shown;
+//! where the text was already cut ("…"), the start of a key is enough to hide it.
+
+use serde_json::Value;
+
+pub const HIDDEN: &str = "[hidden]";
+
+/// How a key starts, and how many characters must follow before it is taken for one.
+const KEY_STARTS: &[(&str, usize)] = &[
+    ("sk-", 8),
+    ("sk_live_", 8),
+    ("sk_test_", 8),
+    ("rk_live_", 8),
+    ("ghp_", 8),
+    ("gho_", 8),
+    ("ghu_", 8),
+    ("ghs_", 8),
+    ("ghr_", 8),
+    ("github_pat_", 8),
+    ("glpat-", 8),
+    ("xoxa-", 8),
+    ("xoxb-", 8),
+    ("xoxp-", 8),
+    ("xoxs-", 8),
+    ("xapp-", 8),
+    ("AKIA", 8),
+    ("ASIA", 12),
+    ("AIza", 20),
+    ("gsk_", 8),
+    ("vck_", 8),
+    ("hf_", 20),
+    ("npm_", 30),
+    ("pypi-", 20),
+    ("eyJ", 20),
+];
+/// A key glued to the text before it (`%20sk-…`) must be this long, and hold a digit.
+const GLUED_MIN: usize = 20;
+const SCHEMES: &[&str] = &["bearer", "basic", "token", "digest", "apikey"];
+
+/// The part of a text to hide: `from..to`. What stands before `from` stays.
+struct Span {
+    from: usize,
+    to: usize,
+}
+
+pub fn hide(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        match find_at(text, at) {
+            Some(s) => {
+                out.push_str(&text[at..s.from]);
+                out.push_str(HIDDEN);
+                at = s.to;
+            }
+            None => {
+                out.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    out
+}
+
+/// [`hide`] on every text inside `v`.
+pub fn hide_all(v: Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(hide(&s)),
+        Value::Array(a) => Value::Array(a.into_iter().map(hide_all).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, hide_all(v))).collect()),
+        other => other,
+    }
+}
+
+fn find_at(text: &str, at: usize) -> Option<Span> {
+    let c = text.as_bytes()[at];
+    let found = match c {
+        b'-' => private_key(text, at),
+        b':' => password_in_url(text, at),
+        _ => None,
+    };
+    found
+        .or_else(|| key_by_start(text, at))
+        .or_else(|| bearer(text, at))
+        .or_else(|| named(text, at))
+        .filter(|s| s.to > s.from)
+}
+
+fn is_name_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn is_key_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"_-.+/=~".contains(&b)
+}
+
+/// The end of the run of bytes from `at` for which `f` holds. Only ASCII is ever accepted, so it is a char boundary.
+fn run(text: &str, at: usize, f: impl Fn(u8) -> bool) -> usize {
+    text.as_bytes()[at..].iter().position(|b| !b.is_ascii() || !f(*b)).map_or(text.len(), |n| at + n)
+}
+
+fn skip_blanks(text: &str, at: usize) -> usize {
+    run(text, at, |b| b == b' ' || b == b'\t')
+}
+
+/// Someone cut the text here.
+fn is_cut(text: &str, end: usize) -> bool {
+    text[end..].starts_with('…')
+}
+
+/// No letter or digit before `at`. An escaped line break (`\n` as two characters) is not a letter.
+fn starts_word(text: &str, at: usize) -> bool {
+    let b = text.as_bytes();
+    match at {
+        0 => true,
+        _ if !b[at - 1].is_ascii_alphanumeric() => true,
+        1 => false,
+        _ => b[at - 2] == b'\\' && b"nrt".contains(&b[at - 1]),
+    }
+}
+
+fn has_digit(s: &str) -> bool {
+    s.bytes().any(|b| b.is_ascii_digit())
+}
+
+fn looks_random(s: &str) -> bool {
+    (s.len() >= 8 && has_digit(s)) || s.len() >= 20
+}
+
+fn starts_with_ignoring_case(text: &str, at: usize, word: &str) -> bool {
+    text.as_bytes().get(at..at + word.len()).is_some_and(|b| b.eq_ignore_ascii_case(word.as_bytes()))
+}
+
+fn private_key(text: &str, at: usize) -> Option<Span> {
+    let header = text[at..].strip_prefix("-----BEGIN ")?;
+    let (kind, _) = header.split_once("-----")?;
+    if !kind.contains("PRIVATE KEY") {
+        return None;
+    }
+    let body = at + "-----BEGIN ".len() + kind.len() + "-----".len();
+    let to = match text[body..].find("-----END ") {
+        None => text.len(),
+        Some(n) => {
+            let end = body + n + "-----END ".len();
+            text[end..].find("-----").map_or(text.len(), |m| end + m + "-----".len())
+        }
+    };
+    Some(Span { from: at, to })
+}
+
+fn key_by_start(text: &str, at: usize) -> Option<Span> {
+    let (start, min) = KEY_STARTS.iter().find(|(s, _)| text[at..].starts_with(s))?;
+    let after = at + start.len();
+    let to = run(text, after, is_key_char);
+    let len = to - after;
+    let is_key = if starts_word(text, at) {
+        len >= *min || (len > 0 && is_cut(text, to))
+    } else {
+        len >= GLUED_MIN && has_digit(&text[after..to])
+    };
+    is_key.then_some(Span { from: at, to })
+}
+
+fn bearer(text: &str, at: usize) -> Option<Span> {
+    if !starts_word(text, at) || !starts_with_ignoring_case(text, at, "bearer") {
+        return None;
+    }
+    let word = at + "bearer".len();
+    let from = skip_blanks(text, word);
+    let to = run(text, from, is_key_char);
+    let secret = looks_random(&text[from..to]) || (to > from && is_cut(text, to));
+    (from > word && secret).then_some(Span { from, to })
+}
+
+/// `scheme://user:password@host`, or a long word alone before the `@`.
+fn password_in_url(text: &str, at: usize) -> Option<Span> {
+    let user = at + text[at..].strip_prefix("://").map(|_| 3)?;
+    let end = run(text, user, |b| b.is_ascii_graphic() && !b"/?#\"'`<>".contains(&b));
+    let host = user + text[user..end].rfind('@')?;
+    match text[user..host].find(':') {
+        Some(n) => Some(Span { from: user + n + 1, to: host }),
+        None if host - user >= 16 => Some(Span { from: user, to: host }),
+        None => None,
+    }
+}
+
+/// How sure a name makes it that a value follows which nobody should see.
+#[derive(Clone, Copy, PartialEq)]
+enum Name {
+    /// `GROQ_API_KEY`: a variable of the environment.
+    Shouted,
+    Password,
+    Other,
+    /// `Authorization`, whose value is a scheme and a key.
+    Authorization,
+    Cookie,
+}
+
+fn secret_name(raw: &str) -> Option<Name> {
+    let name = raw.trim_start_matches('-');
+    let low = name.to_ascii_lowercase();
+    if low.ends_with("authorization") {
+        return Some(Name::Authorization);
+    }
+    if low == "cookie" || low == "set-cookie" {
+        return Some(Name::Cookie);
+    }
+    let ends = |all: &[&str]| all.iter().any(|e| low.ends_with(e));
+    let password = ends(&["password", "passwd", "passphrase", "pwd"]);
+    let key = ends(&["_key", "-key", "apikey"]) || name == "KEY" || (name.ends_with("Key") && name.len() > 3);
+    if !password && !key && !ends(&["token", "secret", "credentials"]) {
+        return None;
+    }
+    let shouted = name.bytes().any(|b| b.is_ascii_uppercase()) && !name.bytes().any(|b| b.is_ascii_lowercase());
+    Some(match (shouted, password) {
+        (true, _) => Name::Shouted,
+        (_, true) => Name::Password,
+        _ => Name::Other,
+    })
+}
+
+/// What stands between a name and its value.
+struct Link {
+    equals: bool,
+    spaced: bool,
+    flag: bool,
+}
+
+/// `NAME=value`, `"name": "value"`, `--name value`.
+fn named(text: &str, at: usize) -> Option<Span> {
+    if at > 0 && is_name_char(text.as_bytes()[at - 1]) || !is_name_char(text.as_bytes()[at]) {
+        return None;
+    }
+    let name_end = run(text, at, is_name_char);
+    let name = secret_name(&text[at..name_end])?;
+    let closed = run(text, name_end, |b| b"\\\"'`]".contains(&b));
+    let before = skip_blanks(text, closed);
+    let (link, from) = match text.as_bytes().get(before) {
+        Some(b'=' | b':') => {
+            let equals = text.as_bytes()[before] == b'=';
+            let sep = run(text, before, |b| b"=:>".contains(&b));
+            let from = skip_blanks(text, sep);
+            (Link { equals, spaced: before > closed || from > sep, flag: false }, from)
+        }
+        Some(_) if before > closed && text[at..].starts_with("--") => (Link { equals: false, spaced: true, flag: true }, before),
+        _ => return None,
+    };
+    value(text, from, name, &link)
+}
+
+fn value(text: &str, from: usize, name: Name, link: &Link) -> Option<Span> {
+    let from = run(text, from, |b| b == b'\\');
+    let quote = text.as_bytes().get(from).copied().filter(|b| b"\"'`".contains(b));
+    if let Some(q) = quote {
+        let from = from + 1;
+        let to = text[from..].find(|c: char| c == q as char || c == '\n').map_or(text.len(), |n| from + n);
+        // The backslash of an escaped closing quote stays outside.
+        let to = from + text[from..to].trim_end_matches('\\').len();
+        return Some(Span { from, to });
+    }
+    if name == Name::Cookie {
+        let to = text[from..].find(['\n', '"', '\'']).map_or(text.len(), |n| from + n);
+        return text[from..to].contains('=').then_some(Span { from, to });
+    }
+    let to = value_end(text, from, name);
+    let v = &text[from..to];
+    let scheme = SCHEMES.iter().any(|s| starts_with_ignoring_case(v, 0, s));
+    let hide = match name {
+        Name::Authorization => scheme || looks_random(v),
+        Name::Shouted => true,
+        _ if link.flag => !v.starts_with('-'),
+        _ if link.equals && !link.spaced => true,
+        Name::Password => v.len() >= 6 || has_digit(v),
+        Name::Other => looks_random(v) || is_cut(text, to),
+    };
+    hide.then_some(Span { from, to })
+}
+
+/// Where a value without quotes ends. A scheme (`Bearer x`) takes the word after it along.
+fn value_end(text: &str, from: usize, name: Name) -> usize {
+    let stops: &[char] = if name == Name::Shouted { &['"', '\'', '`', '…'] } else { &['"', '\'', '`', '…', ';', '&', ')', '}', '<', '>', '|'] };
+    let word = |at: usize| text[at..].find(|c: char| c.is_whitespace() || stops.contains(&c)).map_or(text.len(), |n| at + n);
+    let first = word(from);
+    if SCHEMES.iter().any(|s| text[from..first].eq_ignore_ascii_case(s)) {
+        let next = skip_blanks(text, first);
+        return word(next);
+    }
+    first
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Made-up keys, put together here so that no scanner takes this file for a leak.
+    fn fake(start: &str) -> String {
+        format!("{start}{}", "Ab3dEf6hIj9kLm2nOp5qRs8t")
+    }
+
+    #[test]
+    fn every_known_key_shape_is_hidden_wherever_it_stands() {
+        for start in ["sk-", "sk-ant-api03-", "sk-or-v1-", "ghp_", "github_pat_", "glpat-", "xoxb-", "gsk_", "vck_", "hf_", "AIza", "eyJ"] {
+            let key = fake(start);
+            for text in [key.clone(), format!("use {key} now"), format!("(\"{key}\")"), format!("a\\n{key}\\nb"), format!("x%20{key}")] {
+                let seen = hide(&text);
+                assert!(!seen.contains("Ab3d") && seen.contains(HIDDEN), "{text} -> {seen}");
+            }
+        }
+        let aws = format!("AKIA{}", "IOSFODNN7EXAMPLE");
+        assert_eq!(hide(&format!("id {aws}.")), "id [hidden]");
+        assert_eq!(hide(&format!("curl -H 'X: Bearer {}' u", fake(""))), "curl -H 'X: Bearer [hidden]' u");
+    }
+
+    #[test]
+    fn a_private_key_is_hidden_whole_even_without_its_end() {
+        let block = |k: &str| format!("before\n-----BEGIN {k}-----\nMIIabc\ndef==\n-----END {k}-----\nafter");
+        for kind in ["PRIVATE KEY", "RSA PRIVATE KEY", "OPENSSH PRIVATE KEY"] {
+            assert_eq!(hide(&block(kind)), "before\n[hidden]\nafter");
+        }
+        assert_eq!(hide("-----BEGIN PRIVATE KEY-----\nMIIabc\nde"), HIDDEN);
+        assert_eq!(hide(&block("PUBLIC KEY")), block("PUBLIC KEY"), "a public one may be seen");
+    }
+
+    #[test]
+    fn the_value_of_a_secret_name_is_hidden_and_the_name_stays() {
+        for (text, seen) in [
+            ("GROQ_API_KEY=abc", "GROQ_API_KEY=[hidden]"),
+            ("export MY_TOKEN=a;b&c next", "export MY_TOKEN=[hidden] next"),
+            ("PASSWORD=hunter2\nUSER=me", "PASSWORD=[hidden]\nUSER=me"),
+            ("$env:X_KEY = 'a b c'; run", "$env:X_KEY = '[hidden]'; run"),
+            ("DB_PASSWORD=\"pa ss", "DB_PASSWORD=\"[hidden]"),
+            (r#"{"apiKey": "zzz", "n": 1}"#, r#"{"apiKey": "[hidden]", "n": 1}"#),
+            (r#"{\"client_secret\":\"zzz\"}"#, r#"{\"client_secret\":\"[hidden]\"}"#),
+            ("password: hunter2", "password: [hidden]"),
+            ("get /x?access_token=q1&n=2", "get /x?access_token=[hidden]&n=2"),
+            ("tool --api-key q1 --n 2", "tool --api-key [hidden] --n 2"),
+            ("X_TOKEN=Bearer q1w2", "X_TOKEN=[hidden]"),
+            ("Authorization: Basic dXNlcjpw", "Authorization: [hidden]"),
+            ("-H 'Cookie: a=1; b=2' x", "-H 'Cookie: [hidden]' x"),
+            ("postgres://me:pw@host/db", "postgres://me:[hidden]@host/db"),
+        ] {
+            assert_eq!(hide(text), seen, "{text}");
+        }
+    }
+
+    #[test]
+    fn plain_writing_and_code_stay_as_they_are() {
+        for text in [
+            "The token is read from the file, and the key: it works.",
+            "let token = next_token();",
+            "max_tokens=4096, tokens: 12",
+            "a task-force for the disk-encryption work",
+            "Bearer authentication, bearer tokens",
+            "https://github.com/a/b?x=1 and me@example.com",
+            "monkey = banana; keyboard: us",
+            "año 2026 → “listo” …",
+            "",
+        ] {
+            assert_eq!(hide(text), text);
+        }
+    }
+
+    #[test]
+    fn the_start_of_a_key_that_was_already_cut_is_hidden_too() {
+        assert_eq!(hide("Bash · curl -H x sk-ant-a…"), "Bash · curl -H x [hidden]…");
+        assert_eq!(hide("Running curl Bearer ab…"), "Running curl Bearer [hidden]…");
+        assert_eq!(hide("X_KEY=a…"), "X_KEY=[hidden]…");
+    }
+
+    #[test]
+    fn hiding_twice_changes_nothing_and_every_text_of_an_answer_is_reached() {
+        for text in ["A_KEY=abc x", "Authorization: Bearer abc12345", "password: 'x' y", "u://a:b@c"] {
+            let once = hide(text);
+            assert_eq!(hide(&once), once);
+        }
+        let v = hide_all(json!({"a": [{"b": fake("sk-")}], "n": 3, "t": true}));
+        assert_eq!(v, json!({"a": [{"b": HIDDEN}], "n": 3, "t": true}));
+    }
+}

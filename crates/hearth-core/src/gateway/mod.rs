@@ -1,17 +1,32 @@
-//! The read-only LAN gateway and device pairing (E1). Off unless `gateway.enabled`; a listener separate from serve's
-//! loopback control protocol, which it never widens. See `http` for the wire handler, `store` for codes and tokens,
-//! `machines` for the client side (`hearth machines`).
+//! The read-only gateway and device pairing: what a phone or another of the user's machines reads. Off unless
+//! `gateway.enabled`; a listener separate from serve's loopback control protocol, which it never widens.
+//!
+//! - `http`: the wire. `limits`: how much of it one caller may take.
+//! - `answers`: what is asked and answered. `live`: where the answers come from.
+//! - `conversation`, `changes`, `usage`: one session's text, what changed since, what each plan has left.
+//! - `secrets`: hides keys in every text before it leaves.
+//! - `store`: codes and tokens. `machines`: the client side (`hearth machines`).
 
+mod answers;
+mod changes;
+mod conversation;
 mod http;
+mod limits;
 mod live;
 mod machines;
+mod secrets;
 mod sha256;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_watch;
+mod usage;
 
-pub use http::{start, Gateway, GatewaySource, MAX_PAIR_FAILURES, MAX_REQUEST};
-pub use live::{anvil_view, gateway_env, session_rows, LiveSource};
+pub use answers::{Gateway, GatewaySource, MAX_PAIR_FAILURES};
+pub use changes::{Stamps, Thing};
+pub use http::{start, MAX_REQUEST};
+pub use live::{anvil_view, gateway_env, session_page, session_rows, LiveSource};
 pub use machines::{add_machine, list_machines, probe, remove_machine, MachineEntry};
 pub use sha256::{sha256, sha256_hex};
 pub(crate) use store::migrate_v6;

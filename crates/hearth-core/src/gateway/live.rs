@@ -1,18 +1,24 @@
-//! The gateway's real data source: this machine's descriptor without paths, a metadata-only session list for the
-//! allow-listed projects, and Anvil's status read without side effects.
+//! The gateway's real data source: this machine's descriptor without paths, the sessions of the allow-listed projects
+//! and their conversations, Anvil's status read without side effects, and what each plan has left.
 
+use super::changes::{Stamps, Thing};
+use super::conversation::{self, shown};
 use super::http::GatewaySource;
+use super::secrets::hide;
+use super::usage;
 use crate::anvil::SlotState;
 use crate::config::HearthConfig;
-use crate::engine::{Session, Snapshot};
 use crate::db::HearthDb;
+use crate::engine::Snapshot;
 use crate::machine::{self, MachineDescriptor, MachineProject, ProviderProbe};
-use crate::model::SessionStatus;
+use crate::model::{LiveStatus, QuestionPrompt, SessionRecord, SessionStatus, WorkspaceSnapshot};
 use crate::paths::HearthPaths;
 use crate::serve::Service;
 use crate::HearthEngine;
+use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,41 +45,120 @@ pub fn gateway_env(d: &MachineDescriptor, probes_ready: bool) -> Value {
 /// The project a session belongs to, if any: by working folder (whole path components, never a string prefix; the
 /// longest project path wins; the shared matcher in `path_key`), and by name only when the session has no folder at
 /// all. Projects with no path never match a folder.
-fn project_of<'a>(s: &Session, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
-    match s.cwd.as_deref().or(s.repo_root.as_deref()) {
+fn project_of<'a>(s: &SessionRecord, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
+    match s.cwd.as_deref() {
         Some(dir) => crate::path_key::project_for_path(dir, projects),
-        None => projects.iter().find(|p| s.repo_name.eq_ignore_ascii_case(&p.display_name())),
+        None => projects.iter().find(|p| s.repo.eq_ignore_ascii_case(&p.display_name())),
     }
 }
 
 /// Listed only when it belongs to a project that is not private.
-fn on_allow_list(s: &Session, projects: &[MachineProject]) -> bool {
+fn on_allow_list(s: &SessionRecord, projects: &[MachineProject]) -> bool {
     project_of(s, projects).is_some_and(|p| !p.private)
 }
 
-/// Metadata only: title, project, provider, state, needs-you, last activity. Never a transcript, a last message or a
-/// path. Only sessions of allow-listed projects (an empty list means none). The title is the user's own custom title
-/// when there is one, else "(untitled)": the parsers fall back to the first user message, which is transcript text,
-/// and a title carries no mark of where it came from.
-pub fn session_rows(snap: &Snapshot, projects: &[MachineProject], titles: &HashMap<String, String>) -> Value {
-    let rows: Vec<Value> = snap
-        .sessions
+/// A session as the phone may see it: the title is the user's own when there is one, else "(untitled)": the parsers fall
+/// back to the first user message, and a title carries no mark of where it came from.
+fn title_of(s: &SessionRecord) -> String {
+    s.custom_title.as_deref().map_or_else(|| "(untitled)".to_string(), |t| shown(t, 72).0)
+}
+
+fn is_working(s: &SessionRecord) -> bool {
+    let busy = s.live.as_ref().is_some_and(|l| l.status == LiveStatus::Busy);
+    busy || matches!(s.status, SessionStatus::Answering | SessionStatus::ToolUse(_))
+}
+
+/// The short line the desktop app shows for what a session does now; `None` when it does nothing.
+fn doing(s: &SessionRecord) -> Option<String> {
+    if !s.pending_questions.is_empty() || matches!(s.status, SessionStatus::Waiting) {
+        return Some("Waiting for your answer".into());
+    }
+    is_working(s).then(|| s.work.doing.as_deref().map_or_else(|| "Thinking".to_string(), hide))
+}
+
+/// Title, project, provider, state, what it does now, whether a question waits, last activity. Never a message or a
+/// path. Only sessions of allow-listed projects (an empty list means none).
+pub fn session_rows(sessions: &[SessionRecord], projects: &[MachineProject], now: DateTime<Utc>) -> Value {
+    let rows: Vec<Value> = sessions
         .iter()
         .filter(|s| on_allow_list(s, projects))
         .map(|s| {
             json!({
-                "id": s.id.chars().take(8).collect::<String>(),
-                "title": titles.get(&s.id).cloned().unwrap_or_else(|| "(untitled)".to_string()),
-                "project": s.repo_name,
+                "id": s.id,
+                "title": title_of(s),
+                "project": s.repo,
                 "provider": s.provider.db_text(),
                 "state": s.status.human_label(),
                 "active": s.status.is_active(),
                 "needs_you": matches!(s.status, SessionStatus::Waiting),
-                "last_activity": s.updated_at.to_rfc3339(),
+                "last_activity": s.updated_at.unwrap_or(now).to_rfc3339(),
+                "doing": doing(s),
+                "question": !s.pending_questions.is_empty(),
             })
         })
         .collect();
     json!({ "sessions": rows })
+}
+
+const MAX_QUESTIONS: usize = 4;
+const MAX_OPTIONS: usize = 6;
+
+fn questions(s: &SessionRecord) -> Vec<Value> {
+    let options = |all: &[String]| all.iter().take(MAX_OPTIONS).map(|o| shown(o, 200).0).collect::<Vec<_>>();
+    let one = |q: &QuestionPrompt| json!({"text": shown(&q.question, 1_000).0, "options": options(&q.options)});
+    s.pending_questions.iter().take(MAX_QUESTIONS).map(one).collect()
+}
+
+/// One conversation. `None`: no such session, or one the phone may not see; the caller cannot tell which.
+pub fn session_page(
+    sessions: &[SessionRecord],
+    projects: &[MachineProject],
+    id: &str,
+    after: Option<u64>,
+) -> Option<Value> {
+    let s = sessions.iter().find(|s| s.id == id).filter(|s| on_allow_list(s, projects))?;
+    let mut v = json!({
+        "id": s.id,
+        "title": title_of(s),
+        "project": s.repo,
+        "provider": s.provider.db_text(),
+        "state": s.status.human_label(),
+        "doing": doing(s),
+        "questions": questions(s),
+        "items": [], "next": after, "more": false, "older": false, "fresh": false,
+    });
+    match s.source_path.as_deref().map(|p| conversation::read(p, s.provider, after)) {
+        Some(Ok(page)) => {
+            v["items"] = Value::Array(page.items);
+            v["next"] = json!(page.next);
+            v["more"] = json!(page.more);
+            v["older"] = json!(page.older);
+            v["fresh"] = json!(page.fresh);
+        }
+        Some(Err(_)) => v["note"] = json!("The conversation could not be read. Try again."),
+        None => v["note"] = json!("The text of this conversation can only be read on the PC."),
+    }
+    Some(v)
+}
+
+fn stamp_of(of: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    of.hash(&mut h);
+    h.finish()
+}
+
+/// A stamp for the list and one for each session the phone may see. A new message alone changes its own session's stamp,
+/// not the list's.
+fn session_stamps(sessions: &[SessionRecord], projects: &[MachineProject]) -> Stamps {
+    let mut list = DefaultHasher::new();
+    let mut stamps = Stamps::new();
+    for s in sessions.iter().filter(|s| on_allow_list(s, projects)) {
+        let row = (&s.id, title_of(s), &s.repo, s.status.human_label(), doing(s), s.pending_questions.len());
+        row.hash(&mut list);
+        stamps.insert(Thing::Session(s.id.clone()), stamp_of((row, s.updated_at, s.turn_count, &s.last_message)));
+    }
+    stamps.insert(Thing::Sessions, list.finish());
+    stamps
 }
 
 /// Live jobs shown at most; the counts beside them are of all.
@@ -110,7 +195,8 @@ pub fn anvil_view(s: &crate::serve::StatusView, now: chrono::DateTime<chrono::Ut
     })
 }
 
-const TTL: Duration = Duration::from_secs(5);
+/// How old the stored sessions an answer is made from may be.
+const SESSIONS_TTL: Duration = Duration::from_secs(1);
 /// The page counts on from what it got, so an old answer must not be much older than its own asking.
 const ANVIL_TTL: Duration = Duration::from_secs(2);
 /// Rebuilt this often (the probes inside are not: see [`PROBE_TTL`]).
@@ -144,9 +230,10 @@ pub struct LiveSource {
     /// Opened once, on first use, and kept: no migration per request.
     db: Mutex<Option<HearthDb>>,
     probes: Arc<Mutex<ProbeCache>>,
-    env_cache: Mutex<Option<(Instant, Value)>>,
-    sessions_cache: Mutex<Option<(Instant, Value)>>,
-    anvil_cache: Mutex<Option<(Instant, Value)>>,
+    env_cache: Cache<Value>,
+    /// The scan serve stored last; empty when there is none.
+    stored: Cache<Arc<Option<WorkspaceSnapshot>>>,
+    anvil_cache: Cache<Value>,
 }
 
 impl LiveSource {
@@ -157,9 +244,9 @@ impl LiveSource {
             service,
             db: Mutex::new(None),
             probes: Arc::new(Mutex::new(ProbeCache::default())),
-            env_cache: Mutex::new(None),
-            sessions_cache: Mutex::new(None),
-            anvil_cache: Mutex::new(None),
+            env_cache: Cache::default(),
+            stored: Cache::default(),
+            anvil_cache: Cache::default(),
         }
     }
 
@@ -173,26 +260,24 @@ impl LiveSource {
     }
 
     /// The scan serve already stored. No fallback to a full transcript walk: a request must stay cheap.
+    fn stored(&self) -> Arc<Option<WorkspaceSnapshot>> {
+        self.stored.get(SESSIONS_TTL, || Arc::new(self.with_db(|db| db.load_fast_snapshot(&self.paths).ok().flatten()).flatten()))
+    }
+
     fn snapshot(&self) -> Snapshot {
-        let started = Instant::now();
-        self.with_db(|db| db.load_fast_snapshot(&self.paths).ok().flatten())
-            .flatten()
-            .map(|ws| self.engine.present(&ws, started.elapsed().as_secs_f64() * 1000.0, None))
-            .unwrap_or_else(empty_snapshot)
+        (*self.stored()).as_ref().map_or_else(empty_snapshot, |ws| self.engine.present(ws, 0.0, None))
+    }
+
+    /// Runs `f` on the stored sessions and the projects as the settings have them now: a project made private is gone
+    /// from the next answer.
+    fn with_sessions<R>(&self, f: impl FnOnce(&[SessionRecord], &[MachineProject]) -> R) -> R {
+        let stored = self.stored();
+        let sessions = (*stored).as_ref().map_or(&[][..], |ws| ws.all_sessions.as_slice());
+        f(sessions, &HearthConfig::load(&self.paths).machine.projects)
     }
 
     fn status(&self) -> Option<crate::serve::StatusView> {
         self.service.lock().ok()?.read_status(chrono::Utc::now())
-    }
-
-    fn custom_titles(&self) -> HashMap<String, String> {
-        self.with_db(|db| {
-            db.load_user_session_prefs()
-                .into_iter()
-                .filter_map(|(id, p)| p.custom_title.map(|t| (id, t.chars().take(72).collect())))
-                .collect()
-        })
-        .unwrap_or_default()
     }
 
     /// What the probes found so far, and whether it is a result at all. A stale or missing result starts one refresh
@@ -228,16 +313,46 @@ impl LiveSource {
     }
 }
 
-/// A fresh cached value, or one built without the cache lock held.
-fn cached(slot: &Mutex<Option<(Instant, Value)>>, ttl: Duration, build: impl FnOnce() -> Value) -> Value {
-    if let Some((at, v)) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if at.elapsed() < ttl {
-            return v.clone();
-        }
+/// A value kept for a short time, with the moment its making began.
+struct Cache<T> {
+    kept: Mutex<Kept<T>>,
+}
+
+struct Kept<T> {
+    value: Option<(Instant, T)>,
+    /// A value whose making began before this is not used, even when it is stored later.
+    not_before: Option<Instant>,
+}
+
+impl<T> Default for Cache<T> {
+    fn default() -> Self {
+        Cache { kept: Mutex::new(Kept { value: None, not_before: None }) }
     }
-    let v = build();
-    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v.clone()));
-    v
+}
+
+impl<T: Clone> Cache<T> {
+    /// The kept value while it is fresh, else a new one, made without the lock held.
+    fn get(&self, ttl: Duration, build: impl FnOnce() -> T) -> T {
+        {
+            let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((began, v)) = kept.value.as_ref() {
+                if began.elapsed() < ttl && kept.not_before.is_none_or(|t| *began >= t) {
+                    return v.clone();
+                }
+            }
+        }
+        let began = Instant::now();
+        let v = build();
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.value.as_ref().is_none_or(|(other, _)| *other <= began) {
+            kept.value = Some((began, v.clone()));
+        }
+        v
+    }
+
+    fn forget(&self) {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner()).not_before = Some(Instant::now());
+    }
 }
 
 impl GatewaySource for LiveSource {
@@ -246,7 +361,7 @@ impl GatewaySource for LiveSource {
     }
 
     fn env(&self) -> Value {
-        cached(&self.env_cache, ENV_TTL, || {
+        self.env_cache.get(ENV_TTL, || {
             let config = HearthConfig::load(&self.paths);
             let (probes, ready) = self.probe_result();
             let d = machine::descriptor(&config, machine::local_os(), probes, &self.snapshot(), self.status().as_ref());
@@ -255,16 +370,32 @@ impl GatewaySource for LiveSource {
     }
 
     fn sessions(&self) -> Value {
-        cached(&self.sessions_cache, TTL, || {
-            let config = HearthConfig::load(&self.paths);
-            session_rows(&self.snapshot(), &config.machine.projects, &self.custom_titles())
-        })
+        self.with_sessions(|all, projects| session_rows(all, projects, Utc::now()))
+    }
+
+    fn session(&self, id: &str, after: Option<u64>) -> Option<Value> {
+        self.with_sessions(|all, projects| session_page(all, projects, id, after))
     }
 
     fn anvil(&self) -> Value {
-        cached(&self.anvil_cache, ANVIL_TTL, || match self.status() {
-            Some(s) => anvil_view(&s, chrono::Utc::now()),
+        self.anvil_cache.get(ANVIL_TTL, || match self.status() {
+            Some(s) => anvil_view(&s, Utc::now()),
             None => json!({"error": "anvil status unavailable"}),
         })
+    }
+
+    fn usage(&self) -> Value {
+        usage::plans(self.with_db(|db| usage::saved(db, &self.paths)).unwrap_or_default(), Utc::now())
+    }
+
+    /// Whatever is read after this is at least as new as the stamps: a phone that is told of a change must not get an
+    /// older kept answer.
+    fn stamps(&self) -> Stamps {
+        let queue = self.service.lock().map(|s| s.queue_stamp()).unwrap_or_default();
+        self.anvil_cache.forget();
+        self.stored.forget();
+        let mut stamps = self.with_sessions(session_stamps);
+        stamps.insert(Thing::Anvil, queue);
+        stamps
     }
 }
