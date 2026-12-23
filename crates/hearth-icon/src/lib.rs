@@ -40,7 +40,7 @@ struct Shape {
 }
 
 /// Below this many pixels the logs and the engraved lines would only blur, so a plainer drawing is used.
-const SMALL_BELOW: u32 = 32;
+const SMALL_BELOW: u32 = 64;
 /// No shape's colour has a top byte, so this marks what stays clear.
 const CLEAR: u32 = u32::MAX;
 

@@ -111,7 +111,7 @@ impl App for Setup {
         win::prepare_window(ctx.hwnd() as *mut c_void);
         ctx.set_timer(TICK, TICK_MS);
         self.contrast = s.high_contrast;
-        self.view = draw::rebuild(ui, &self.page, self.contrast.as_ref());
+        self.view = draw::repaint(ui, &self.view, &self.page, self.contrast.as_ref());
         self.height = self.view.height(ui, &self.page);
         ctx.set_size(draw::width(), self.height);
     }

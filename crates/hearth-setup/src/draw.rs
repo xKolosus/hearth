@@ -6,7 +6,7 @@ use crate::page::{Act, Mark, Page, Part, Tone};
 use hyperpane::canvas::Color;
 use hyperpane::platform::TitleBar;
 use hyperpane::text::{text_scale, Font};
-use hyperpane::widgets::{Align, Ellipsis, Icon, Id, Label, Len, Paragraph, Style, Ui};
+use hyperpane::widgets::{Align, Ellipsis, Icon, Id, Kind, Label, Len, Paragraph, Style, Ui};
 use hyperpane::SystemColors;
 
 const WIDTH: f32 = 560.0;
@@ -40,6 +40,10 @@ pub struct Bar {
     max: Id,
     close: Id,
     under: Id,
+    window: Id,
+    row: Id,
+    rule: Id,
+    name: Id,
 }
 
 impl Bar {
@@ -72,19 +76,26 @@ impl View {
 pub fn build(ui: &mut Ui, page: &Page, contrast: Option<&SystemColors>) -> View {
     let p = look::palette(contrast);
     ui.set_language(Some("en"));
-    let window = ui.column(ui.root, fill_box().fill(p.bg).border(EDGE, p.edge).pad_all(EDGE));
+    let window = ui.column(ui.root, window_box(&p));
     let bar = title_bar(ui, window, &p);
-    let under = ui.column(window, fill_box());
-    show(ui, Bar { under, ..bar }, page, &p)
+    show(ui, bar, page, &p)
 }
 
-/// Draws the window again in other colours or at another text size.
-pub fn rebuild(ui: &mut Ui, page: &Page, contrast: Option<&SystemColors>) -> View {
-    ui.theme = look::theme(&look::palette(contrast));
-    ui.clear(ui.root);
-    let view = build(ui, page, contrast);
-    ui.damage_all();
-    view
+/// Draws the window again in other colours or at another text size. The title bar's buttons stay the ones the window
+/// was made with: it would not hear a click on new ones.
+pub fn repaint(ui: &mut Ui, view: &View, page: &Page, contrast: Option<&SystemColors>) -> View {
+    let p = look::palette(contrast);
+    ui.theme = look::theme(&p);
+    let bar = view.bar;
+    ui.nodes[bar.window].style = window_box(&p);
+    ui.set_fill(bar.row, Some(p.bar));
+    ui.set_fill(bar.rule, Some(p.line));
+    ui.nodes[bar.name].kind = Kind::Text(name(&p));
+    ui.nodes[bar.name].style = label_box(TEXT_UI);
+    for (id, icon) in [(bar.min, Icon::Minimize), (bar.max, Icon::Maximize), (bar.close, Icon::Close)] {
+        ui.nodes[id].kind = Kind::Button(caption(icon, &p));
+    }
+    change(ui, view, page, contrast)
 }
 
 /// Changes the page and leaves the title bar. The keyboard stays on the same control, or goes to the new page's main
@@ -108,6 +119,10 @@ pub fn change(ui: &mut Ui, view: &View, page: &Page, contrast: Option<&SystemCol
     new
 }
 
+fn window_box(p: &Palette) -> Style {
+    fill_box().fill(p.bg).border(EDGE, p.edge).pad_all(EDGE)
+}
+
 fn fill_box() -> Style {
     Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0))
 }
@@ -118,7 +133,16 @@ fn wide() -> Style {
 
 /// One line of text in a box of the drawing's line height.
 fn label(ui: &mut Ui, parent: Id, text: &str, font: Font, size: f32, ink: Color) -> Id {
-    ui.text(parent, Label::new(text, font, size, ink), Style::new().h(Len::Px(line(size, LINE_UI).round())))
+    ui.text(parent, Label::new(text, font, size, ink), label_box(size))
+}
+
+fn label_box(size: f32) -> Style {
+    Style::new().h(Len::Px(line(size, LINE_UI).round()))
+}
+
+/// The words in the title bar.
+fn name(p: &Palette) -> Label {
+    Label::new("Hearth Setup", fonts().sans_semi, TEXT_UI, p.ink)
 }
 
 /// Text that wraps, `leading` its line height as a multiple of the size.
@@ -146,19 +170,20 @@ fn scaled(px: f32) -> f32 {
 }
 
 fn title_bar(ui: &mut Ui, window: Id, p: &Palette) -> Bar {
-    let bar = ui.row(window, wide().h(Len::Px(BAR - 1.0)).fill(p.bar).pad(12.0, 0.0, 0.0, 0.0).gap(8.0).cross(Align::Center));
-    ui.row(window, wide().h(Len::Px(1.0)).fill(p.line));
-    picture(ui, bar, look::emblem(), 18.0);
-    label(ui, bar, "Hearth Setup", fonts().sans_semi, TEXT_UI, p.ink);
-    ui.row(bar, wide());
-    let buttons = ui.row(bar, Style::new());
+    let row = ui.row(window, wide().h(Len::Px(BAR - 1.0)).fill(p.bar).pad(12.0, 0.0, 0.0, 0.0).gap(8.0).cross(Align::Center));
+    let rule = ui.row(window, wide().h(Len::Px(1.0)).fill(p.line));
+    picture(ui, row, look::emblem(), 18.0);
+    let name = ui.text(row, name(p), label_box(TEXT_UI));
+    ui.row(row, wide());
+    let buttons = ui.row(row, Style::new());
     let size = Style::new().size(46.0, BAR - 1.0);
     let min = ui.button(buttons, caption(Icon::Minimize, p), size.clone());
     // Hyperpane wants one; an installer's window has one size, so it is never shown.
     let max = ui.button(buttons, caption(Icon::Maximize, p), Style::new().size(0.0, 0.0));
     ui.set_visible(max, false);
     let close = ui.button(buttons, caption(Icon::Close, p), size);
-    Bar { min, max, close, under: window }
+    let under = ui.column(window, fill_box());
+    Bar { min, max, close, under, window, row, rule, name }
 }
 
 fn show(ui: &mut Ui, bar: Bar, page: &Page, p: &Palette) -> View {

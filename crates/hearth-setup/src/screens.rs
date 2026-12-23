@@ -279,6 +279,27 @@ fn a_screen_reader_hears_the_words_and_the_ticks() {
     assert!(hyperpane::access::dump(&ui, "Hearth Setup").contains("62 percent done"));
 }
 
+/// Windows tells its colours and text size before the first frame, and the window only knows the buttons it was made with.
+#[test]
+fn the_title_bar_keeps_its_buttons_when_the_window_is_drawn_again() {
+    let page = page(&state("1-ask"), &facts());
+    let (mut ui, view, _) = laid_out(&page, None);
+    let made = view.bar.title_bar();
+    for contrast in [None, Some(SystemColors::high_contrast_black())] {
+        let view = draw::repaint(&mut ui, &view, &page, contrast.as_ref());
+        ui.layout();
+        for button in [made.close, made.min] {
+            let r = ui.nodes[button].rect;
+            let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            ui.mouse_down(x, y, false, false);
+            assert!(matches!(ui.mouse_up(x, y), Some(UiEvent::Clicked(id)) if id == button));
+        }
+        for (id, _) in &view.acts {
+            assert!(![made.min, made.max, made.close].contains(id), "a control of the page is not a title bar button");
+        }
+    }
+}
+
 #[test]
 fn the_keyboard_stays_where_it_was_when_the_page_changes() {
     let (mut ui, view, _) = laid_out(&page(&state("1-ask"), &facts()), None);
