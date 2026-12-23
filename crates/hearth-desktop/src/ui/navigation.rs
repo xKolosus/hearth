@@ -1,4 +1,3 @@
-use super::ids::SidebarGrouping;
 #[allow(unused_imports)]
 use super::focus_feed::{feed_measure, set_feed_margins};
 use super::*;

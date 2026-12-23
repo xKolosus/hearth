@@ -967,7 +967,7 @@ impl HearthApp {
             // Only on its own page: someone who writes the next one must not find the message in this session.
             let its_page = self.state.runs.page.as_ref() == Some(key);
             if its_page && self.state.composing_new_session && self.state.selected_session_id.is_none() {
-                self.state.selected_session_id = Some(session_id.clone());
+                self.state.page_became(session_id);
                 self.state.runs.page = None;
             }
             if let Err(e) = self.run_choices.session_learned(self.db.as_ref(), key, session_id) {
@@ -1392,6 +1392,47 @@ mod tests {
         let (said, back) = end(&mut app, "Here is a", "Here is a cherry");
         assert!(said.iter().any(|n| n == "Claude stopped before the end. It ended with an error (exit 1) and gave no reason."), "{said:?}");
         assert_eq!(back, "", "it was being answered");
+    }
+
+    #[test]
+    fn unsent_words_stay_with_the_session_they_were_written_for() {
+        let tmp = TempStateDir::new("drafts");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        let (a, b) = (app.state.snapshot.all_sessions[0].id.clone(), app.state.snapshot.all_sessions[1].id.clone());
+        let open = |app: &mut HearthApp, ui: &mut Ui, id: &str| {
+            app.state.select_session(ui, &mut app.ids, id.to_string());
+            app.state.keep_drafts(ui, &mut app.ids);
+            (ui.field_text(app.ids.composer).to_string(), app.state.pending_attachments.len())
+        };
+        let new_page = |app: &mut HearthApp, ui: &mut Ui| {
+            app.run_command(ui, keymap::Command::NewSession);
+            ui.field_text(app.ids.composer).to_string()
+        };
+        assert_eq!(open(&mut app, &mut ui, &a), (String::new(), 0));
+        ui.set_field_text(app.ids.composer, "for the first");
+        app.state.pending_attachments.push("plum.png".into());
+        assert_eq!(open(&mut app, &mut ui, &b), (String::new(), 0), "nothing of the first one's");
+        ui.set_field_text(app.ids.composer, "for the second");
+        assert_eq!(new_page(&mut app, &mut ui), "");
+        ui.set_field_text(app.ids.composer, "for a new one");
+        assert_eq!(open(&mut app, &mut ui, &a), ("for the first".into(), 1));
+        assert_eq!(open(&mut app, &mut ui, &b), ("for the second".into(), 0));
+        assert_eq!(new_page(&mut app, &mut ui), "for a new one");
+        // The page becomes the session it began: what is written meanwhile stays in the box.
+        ui.set_field_text(app.ids.composer, "and one more thing");
+        app.state.page_became("s-new");
+        app.state.keep_drafts(&mut ui, &mut app.ids);
+        assert_eq!(ui.field_text(app.ids.composer), "and one more thing");
+        // A turn that failed while another session was open: its row says so, and its words wait there.
+        assert_eq!(open(&mut app, &mut ui, &a).0, "for the first");
+        ui.set_field_text(app.ids.composer, "");
+        open(&mut app, &mut ui, &b);
+        let run = crate::runs::ActiveRun { prompt: "draw it".into(), ..crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), Some(a.clone()), hearth_core::RunControl::new()) };
+        app.on_run_ended(&mut ui, crate::runs::Ended { key: crate::runs::RunKey::Session(a.clone()), run, ending: crate::runs::Ending::Failed("overloaded".into()) });
+        assert!(app.state.failed_unseen.contains(&a));
+        assert_eq!(ui.field_text(app.ids.composer), "for the second");
+        assert_eq!(open(&mut app, &mut ui, &a).0, "draw it");
+        assert!(app.state.failed_unseen.is_empty(), "seen");
     }
 
     #[test]

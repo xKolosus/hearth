@@ -186,7 +186,7 @@ impl HearthApp {
         // it exists, since nothing else would lead to it.
         // Someone who went on to read another session, or to write another new one, stays there.
         if ended.run.kind == RunKind::NewSession && session.is_some() && on_its_page {
-            self.state.selected_session_id = session.clone();
+            self.state.page_became(session.as_deref().unwrap_or_default());
         }
         let waits = matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS));
         // Not a word came back: what was written returns to where it was written, to send again or to another model.
@@ -197,10 +197,21 @@ impl HearthApp {
         if refused && there && ui.field_text(self.ids.composer).trim().is_empty() {
             ui.set_field_text(self.ids.composer, &ended.run.prompt);
         }
+        if let Some(id) = session.as_deref().filter(|_| !there) {
+            if refused {
+                self.state.give_back(id, &ended.run.prompt);
+            }
+            if why.is_some() {
+                self.state.failed_unseen.insert(id.to_string());
+            }
+        }
         match why {
             Some(_) if session.is_none() && !on_its_page => {}
             Some(why) => drop(self.state.failures.insert(session.clone(), (ended.run.provider, why))),
-            None => drop(self.state.failures.remove(&session)),
+            None => {
+                self.state.failures.remove(&session);
+                self.state.failed_unseen.retain(|id| Some(id) != session.as_ref());
+            }
         }
         if let Some(id) = &session {
             self.state.landed.remove(id);
@@ -773,6 +784,7 @@ impl HearthApp {
             }
         }
         self.state.open_new_page();
+        self.state.keep_drafts(ui, &mut self.ids);
         if ui.field_text(self.ids.composer).trim().is_empty() {
             if let Some(unsent) = self.state.unsent.take() {
                 ui.set_field_text(self.ids.composer, &unsent);

@@ -581,6 +581,12 @@ pub struct RelayUiState {
     pub(crate) live_answer: super::live_answer::LiveAnswer,
     pub live_anim_phase: Rc<Cell<f32>>,
     pub pending_attachments: Vec<PathBuf>,
+    /// What was written and not sent, by session (`None`: the new-session page), while another one is open.
+    pub(super) drafts: HashMap<Option<String>, super::composer::Draft>,
+    /// Whose words the message box holds now; `None` until the window has run once.
+    pub(super) box_of: Option<Option<String>>,
+    /// Sessions whose last answer failed while another one was open: their rows say so until they are opened.
+    pub failed_unseen: HashSet<String>,
     pub message_queue: VecDeque<QueuedMessage>,
     /// What the person sent from Hearth to sessions open in another app (`HearthDb::person_messages`).
     /// The session whose "Continue here" was pressed once and waits for a yes.

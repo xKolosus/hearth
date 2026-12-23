@@ -486,6 +486,8 @@ impl RelayUiState {
             );
             if let Some(active_run) = run {
                 pill(ui, top, if active_run.asks.is_empty() { Tone::Green } else { Tone::Amber }, active_run.badge(), p);
+            } else if self.failed_unseen.contains(&s.id) {
+                pill(ui, top, Tone::Red, "Failed", p);
             }
             if let Some(pr) = self.pr_badges.for_session(s) {
                 crate::pr_badge::add_chip(ui, top, pr, p);

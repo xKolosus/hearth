@@ -923,8 +923,10 @@ impl HearthApp {
 
 impl HearthApp {
     /// The end of every callback: a picker list under a newer overlay (Ctrl+K's palette, a context menu, a dialog,
-    /// the other panel's list) is closed, then the zoom pass brings whatever the callback built to the zoom.
+    /// the other panel's list) is closed, the message box holds the open session's words, then the zoom pass brings
+    /// whatever the callback built to the zoom.
     fn settle(&mut self, ui: &mut Ui) {
+        self.state.keep_drafts(ui, &mut self.ids);
         self.close_covered_pickers(ui);
         self.state.rewrap_preview(ui, &self.ids);
         self.zoom_pass.sync(ui);
