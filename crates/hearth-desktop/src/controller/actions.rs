@@ -41,6 +41,9 @@ impl HearthApp {
         }
         self.state.toast = None;
         self.state.failure = None;
+        if let Some(id) = &req.session_id {
+            self.state.ended_here.remove(id);
+        }
         // Someone sits at this window, so a Claude turn asks here instead of being refused.
         let control = RunControl::answering();
         let (tx, rx) = mpsc::channel();
@@ -132,6 +135,11 @@ impl HearthApp {
     pub(crate) fn on_run_ended(&mut self, ui: &mut Ui, ended: Ended) {
         self.run_choices.release(&ended.key);
         let session = ended.session_id().map(str::to_string);
+        if let (Some(id), Ending::Finished { .. }) = (&session, &ended.ending) {
+            let now = chrono::Utc::now();
+            self.state.snapshot.settle(id, now);
+            self.state.ended_here.insert(id.clone(), now);
+        }
         self.state.toast = Some(match &ended.ending {
             Ending::Finished { ledger, outcome } => {
                 let detail = match outcome {
@@ -277,6 +285,7 @@ impl HearthApp {
                 handoff_from: None,
             },
         );
+        self.state.show_newest(ui, &mut self.ids);
     }
 
     pub(crate) fn handle_queue_explicit(&mut self, ui: &mut Ui) {

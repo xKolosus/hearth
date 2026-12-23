@@ -140,7 +140,8 @@ impl RelayUiState {
             .collect()
     }
 
-    pub fn apply_snapshot(&mut self, ui: &mut Ui, ids: &mut Ids, snapshot: WorkspaceSnapshot) {
+    pub fn apply_snapshot(&mut self, ui: &mut Ui, ids: &mut Ids, mut snapshot: WorkspaceSnapshot) {
+        self.ended_here.retain(|id, at| snapshot.settle(id, *at));
         let new_sig = snapshot_signature(&snapshot);
         self.snapshot = snapshot;
         // The session a new run began is listed now: it is open, and no draft any more.
@@ -379,6 +380,7 @@ impl RelayUiState {
         ui.damage_all();
     }
 
+    #[cfg(test)]
     pub fn set_sidebar_grouping(&mut self, ui: &mut Ui, ids: &mut Ids, grouping: SidebarGrouping) {
         self.sidebar_grouping = grouping;
         self.filters_changed(ui, ids);

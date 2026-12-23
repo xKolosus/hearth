@@ -45,6 +45,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_key_works_while_the_message_box_has_the_keyboard() {
+        use hyperpane::widgets::{Clipboard, UiEvent};
+        struct NoClip;
+        impl Clipboard for NoClip {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: &str) {}
+        }
+        let (mut ui, ids, _state) = crate::ui::build(crate::ui::tests_fixtures::multi_repo_snapshot());
+        assert!(bind(&mut ui));
+        ui.layout();
+        ui.focus(Some(ids.composer), false);
+        let key = Shortcut::parse(stop_key().unwrap()).unwrap();
+        let sent = ui.key(key.key, key.mods, &mut NoClip);
+        assert!(matches!(sent[..], [UiEvent::Action(ACTION_STOP_RUN)]), "{sent:?}");
+    }
+
+    #[test]
+    fn a_run_stopped_here_is_over_at_once() {
+        let mut snap = crate::ui::tests_fixtures::multi_repo_snapshot();
+        let now = chrono::Utc::now();
+        let s = &mut snap.all_sessions[0];
+        (s.status, s.updated_at) = (hearth_core::SessionStatus::Answering, Some(now));
+        let id = s.id.clone();
+        let mut another_app = snap.clone();
+        assert!(snap.settle(&id, now));
+        assert!(matches!(snap.find_session(&id).unwrap().status, hearth_core::SessionStatus::Idle));
+        // Written to well after the run here ended: another app works in it.
+        assert!(!another_app.settle(&id, now - chrono::Duration::seconds(60)));
+        assert!(another_app.find_session(&id).unwrap().status.is_active());
+    }
+
+    #[test]
     fn keys_read_as_help_writes_them() {
         assert_eq!(key_hint("ctrl+."), "Ctrl+.");
         assert_eq!(key_hint("ctrl+shift+n"), "Ctrl+Shift+N");

@@ -74,7 +74,8 @@ pub const KEYMAP: &[Binding] = &[
     b(C::TargetReply, "1", "Send to: reply in this session", Everywhere),
     b(C::TargetClaude, "2", "Send to: Claude", Everywhere),
     b(C::TargetAgy, "3", "Send to: Antigravity", Everywhere),
-    b(C::StopRun, "ctrl+shift+x", "Stop the running turn", Desktop),
+    // Not a letter a text field takes for itself: the message box usually has the keyboard while an answer runs.
+    b(C::StopRun, "ctrl+.", "Stop the running turn", Desktop),
     b(C::NewSession, "ctrl+n", "New session", Desktop),
     b(C::NewWorktree, "ctrl+shift+n", "New session in its own worktree", Desktop),
     b(C::ShowDiff, "d", "Show diff / session changes", Everywhere),

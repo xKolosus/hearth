@@ -358,6 +358,14 @@ impl RelayUiState {
         ui.damage_all();
     }
 
+    /// Goes to the end of the conversation: whoever sends a message wants to see it and its answer.
+    pub fn show_newest(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        if self.active_history.as_ref().is_some_and(|h| h.has_newer) {
+            self.load_latest_history(ui, ids);
+        }
+        set_list_scroll(ui, ids.insp_messages_list, 1e9_f32);
+    }
+
     pub fn load_latest_history(&mut self, ui: &mut Ui, ids: &mut Ids) {
         let Some(hist) = self.active_history.as_ref() else {
             return;

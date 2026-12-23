@@ -9,7 +9,8 @@ use std::path::Path;
 
 const CHUNK_BYTES: usize = 128 * 1024;
 const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_MSG_CHARS: usize = 4_000;
+/// Whole answers and questions: only something pasted by mistake is longer (about 20 printed pages).
+const MAX_MSG_CHARS: usize = 40_000;
 const MAX_THINKING_CHARS: usize = 1_200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -504,6 +504,8 @@ pub struct RelayUiState {
     pub draft_folder: Option<PathBuf>,
     /// The run that ended last: its message and answer stay in view until the transcript holds them.
     pub landed: Option<crate::runs::ActiveRun>,
+    /// When a run of Hearth's own last ended in each session (see [`WorkspaceSnapshot::settle`]).
+    pub ended_here: HashMap<String, DateTime<Utc>>,
     /// The last message that got no answer: its session (none when it never began), who was asked, and why.
     pub failure: Option<(Option<String>, Provider, String)>,
     /// The subscriptions whose quota could not be read, and why.

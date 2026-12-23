@@ -262,7 +262,7 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 | Refresh sessions & live quota | `F5` | `r` (or `/usage`) |
 | Zoom in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | — |
 | New session | `Ctrl+N` (first button of the Sessions drawer) | — |
-| Stop active run / New worktree | `Ctrl+Shift+X` / `Ctrl+Shift+N` | — |
+| Stop active run / New worktree | `Ctrl+.` / `Ctrl+Shift+N` | — |
 | Navigate sessions / repos | Click / Arrow keys | `j` / `k` (`↑`/`↓`) sessions · `[` / `]` (`←`/`→`) repos |
 
 ---

@@ -6,7 +6,7 @@ use crate::format::ContentBlock;
 use crate::links::{leading_address, opens, web_address};
 
 /// How a run of text is set. `link` is a label whose target is in [`Inline::links`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Marks {
     pub bold: bool,
     pub italic: bool,

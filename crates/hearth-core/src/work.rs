@@ -103,6 +103,18 @@ impl Work {
         }
     }
 
+    /// The person wrote: a turn begins, and its time counts from here.
+    pub(crate) fn asked(&mut self, at: Option<DateTime<Utc>>) {
+        self.doing = None;
+        self.call_id = None;
+        self.since = at;
+    }
+
+    /// The turn is over, whatever its last call was.
+    pub(crate) fn settle(&mut self) {
+        self.asked(None);
+    }
+
     /// The agent is between tool calls.
     pub(crate) fn idle(&mut self, at: Option<DateTime<Utc>>) {
         if self.doing.take().is_some() || self.since.is_none() {
@@ -365,6 +377,8 @@ mod tests {
         assert_eq!((w.doing.clone(), w.since), (None, DateTime::from_timestamp(1_005, 0)));
         w.idle(DateTime::from_timestamp(1_009, 0));
         assert_eq!(w.since, DateTime::from_timestamp(1_005, 0), "still thinking since the same moment");
+        w.asked(DateTime::from_timestamp(9_000, 0));
+        assert_eq!(w.since, DateTime::from_timestamp(9_000, 0), "a new question starts the clock again");
     }
 
     #[test]

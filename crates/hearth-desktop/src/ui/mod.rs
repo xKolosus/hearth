@@ -614,6 +614,7 @@ fn build_with_config_inner(
         draft_provider: Provider::Google,
         draft_folder: None,
         landed: None,
+        ended_here: HashMap::new(),
         failure: None,
         quota_trouble: Vec::new(),
         set_up: None,

@@ -418,6 +418,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
             if !is_tool_result {
                 let clean_user = strip_system_tags(&text);
                 if !clean_user.is_empty() && !is_harness_note(&v) {
+                    st.work.asked(ts);
                     if st.first_user_text.is_none() && !is_automated_text(&clean_user) {
                         st.first_user_text = Some(clean_user.clone());
                     }

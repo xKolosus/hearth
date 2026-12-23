@@ -174,7 +174,7 @@ mod tests {
     fn the_palette_shows_the_keys_that_work() {
         assert_eq!(desktop_key(Command::ShowDiff), Some("d"));
         assert_eq!(desktop_key(Command::Palette), Some("ctrl+k"));
-        assert_eq!(desktop_key(Command::StopRun), Some("ctrl+shift+x"));
+        assert_eq!(desktop_key(Command::StopRun), Some("ctrl+."));
         assert_eq!(desktop_key(Command::Handoff), Some("h"));
         assert_eq!(desktop_key(Command::NewWorktree), Some("ctrl+shift+n"));
         assert_eq!(desktop_key(Command::NewSession), Some("ctrl+n"));

@@ -163,6 +163,7 @@ impl RelayUiState {
     }
 
     /// Only these assistants' sessions; none of them is all.
+    #[cfg(test)]
     pub fn set_only(&mut self, ui: &mut Ui, ids: &mut Ids, only: Vec<Provider>) {
         self.only = only;
         self.filters_changed(ui, ids);
