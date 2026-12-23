@@ -39,6 +39,8 @@ pub struct WaitPlan<'a> {
     pub pause: Duration,
 }
 
+// One value per wait, handed over once: its size does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum WaitEnd {
     /// The slot started or ended: its state says which. One that ends before it ever started ends a wait for its start.
