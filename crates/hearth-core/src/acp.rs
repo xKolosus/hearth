@@ -61,8 +61,7 @@ impl AcpClient {
         let bin = bin_override
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
-            .or_else(|| crate::config::resolve_binary("agy"))
-            .unwrap_or_else(|| if cfg!(windows) { "agy.exe".into() } else { "agy".into() });
+            .unwrap_or_else(|| crate::config::assistant_binary(crate::model::Provider::Google));
 
         let mut cmd = Command::new(&bin);
         cmd.args(["acp", "--stdio"])

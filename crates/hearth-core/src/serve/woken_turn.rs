@@ -104,14 +104,14 @@ fn run_freeing(
 
 /// How a woken turn ended, as its mail's fate reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Ended {
+pub(super) enum Ended {
     /// It never ran: the claim refused it, or the CLI could not start. The words say why.
     NotRun(String),
     /// It ran and ended so; the words describe a failure.
     Ran(RunOutcome, String),
 }
 
-fn ended(result: &Result<RunResult, String>) -> Ended {
+pub(super) fn ended(result: &Result<RunResult, String>) -> Ended {
     match result {
         Err(why) => Ended::NotRun(why.clone()),
         Ok(r) => {
@@ -127,7 +127,7 @@ fn ended(result: &Result<RunResult, String>) -> Ended {
 
 /// What becomes of a woken turn's mail.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Fate {
+pub(super) enum Fate {
     /// The turn ran: its mail stays delivered.
     Keep,
     /// The turn ran to its end, but beside another process holding the session: delivered, with a note saying so.
@@ -139,7 +139,7 @@ enum Fate {
 /// The mail's fate. A turn that completed keeps its mail, forked or not (a fork is noted). A claim refused for the
 /// session being open (or its state unknown) says so; a turn stopped because another process took the session up
 /// is "session open"; anything else that kept it from running, or made it fail, is a failed wake.
-fn fate(ended: &Ended, forked: Option<&[u32]>) -> Fate {
+pub(super) fn fate(ended: &Ended, forked: Option<&[u32]>) -> Fate {
     let fork = forked.map(|pids| format!("pids {} held it at once", pids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")));
     let back = |reason: &str, why: String| Fate::Return { reason: reason.to_string(), why };
     match ended {
@@ -154,7 +154,7 @@ fn fate(ended: &Ended, forked: Option<&[u32]>) -> Fate {
 /// Writes a turn's end: its mail's fate first, then the turn's outcome. Each step is tried a few times; a step
 /// done is not done again. An error when a step never went through: the turn is then still "running", and the
 /// waker's sweep puts its mail back.
-fn record_end(
+pub(super) fn record_end(
     paths: &HearthPaths,
     turn_id: i64,
     ids: &[i64],

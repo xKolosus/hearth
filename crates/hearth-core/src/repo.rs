@@ -48,6 +48,29 @@ pub fn discover_repos(code_roots: &[PathBuf]) -> Vec<KnownRepo> {
     by_name.into_values().collect()
 }
 
+/// The main folder of the repository `dir` is in: the same one from every worktree and every folder of it. `None`
+/// outside a repository. Reads git's own files, so no git is started.
+pub fn main_folder(dir: &Path) -> Option<PathBuf> {
+    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let dir = crate::path_key::canonical_path(&dir);
+    let top = dir.ancestors().find(|d| d.join(".git").exists())?;
+    let marker = top.join(".git");
+    if marker.is_dir() {
+        return Some(top.to_path_buf());
+    }
+    // A worktree's `.git` is a file naming its own git folder, whose `commondir` names the repository's. A submodule's
+    // has no `commondir`: it is a repository of its own.
+    let own = std::fs::read_to_string(&marker).ok()?;
+    let own = top.join(own.trim().strip_prefix("gitdir:")?.trim());
+    let Ok(common) = std::fs::read_to_string(own.join("commondir")) else { return Some(top.to_path_buf()) };
+    let common = crate::path_key::canonical_path(&own.join(common.trim()));
+    if common.file_name().is_some_and(|n| n == ".git") {
+        common.parent().map(Path::to_path_buf)
+    } else {
+        Some(common)
+    }
+}
+
 fn read_origin_remote(git_dir: &Path) -> Option<String> {
     let cfg = std::fs::read_to_string(git_dir.join("config")).ok()?;
     let mut in_origin = false;
@@ -167,4 +190,33 @@ pub fn decode_claude_project_dir(encoded: &str) -> Option<PathBuf> {
         return Some(PathBuf::from(path));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn every_worktree_and_folder_of_a_repository_leads_to_its_main_folder() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = crate::path_key::canonical_path(tmp.path());
+        let main = root.join("shop");
+        let own = main.join(".git").join("worktrees").join("till");
+        fs::create_dir_all(&own).unwrap();
+        fs::create_dir_all(main.join("src")).unwrap();
+        fs::write(own.join("commondir"), "../..\n").unwrap();
+        let tree = root.join("elsewhere").join("till");
+        fs::create_dir_all(tree.join("src")).unwrap();
+        fs::write(tree.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+        for dir in [main.clone(), main.join("src"), tree.clone(), tree.join("src")] {
+            assert_eq!(main_folder(&dir), Some(main.clone()), "{}", dir.display());
+        }
+        // A submodule is a repository of its own.
+        let module = main.join("engine");
+        fs::create_dir_all(main.join(".git").join("modules").join("engine")).unwrap();
+        fs::create_dir_all(&module).unwrap();
+        fs::write(module.join(".git"), "gitdir: ../.git/modules/engine\n").unwrap();
+        assert_eq!(main_folder(&module), Some(module.clone()));
+    }
 }

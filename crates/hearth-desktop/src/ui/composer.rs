@@ -106,6 +106,44 @@ impl RelayUiState {
         }
     }
 
+    /// Each session keeps its own unsent words and files. Without this they would stay in the box when another session
+    /// opens, and Enter would send them there. Runs after every event, so it follows the open session however it changed.
+    pub fn keep_drafts(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        if self.box_of.as_ref() == Some(&self.selected_session_id) {
+            return;
+        }
+        let now = self.selected_session_id.clone();
+        if now.as_ref().is_some_and(|id| self.failed_unseen.remove(id)) {
+            self.threads_sig = 0;
+            self.refresh_sidebar_threads(ui, ids);
+        }
+        let Some(before) = self.box_of.replace(now.clone()) else { return };
+        let left = Draft { text: ui.field_text(ids.composer).to_string(), files: std::mem::take(&mut self.pending_attachments) };
+        let here = self.drafts.remove(&now).unwrap_or_default();
+        if left != here {
+            ui.set_field_text(ids.composer, &here.text);
+            self.pending_attachments = here.files;
+            self.refresh_attachments_row(ui, ids);
+        }
+        if !left.is_empty() {
+            self.drafts.insert(before, left);
+        }
+    }
+
+    /// The new-session page became session `id`: what is in the box was written for it.
+    pub fn page_became(&mut self, id: &str) {
+        self.selected_session_id = Some(id.to_string());
+        self.box_of = Some(self.selected_session_id.clone());
+    }
+
+    /// Gives an unsent message back to a session that is not open, unless other words wait there.
+    pub fn give_back(&mut self, session: &str, text: &str) {
+        let there = self.drafts.entry(Some(session.to_string())).or_default();
+        if there.text.trim().is_empty() {
+            there.text = text.to_string();
+        }
+    }
+
     pub fn clear_attachments(&mut self, ui: &mut Ui, ids: &mut Ids) {
         self.pending_attachments.clear();
         self.refresh_attachments_row(ui, ids);
@@ -403,6 +441,19 @@ impl RelayUiState {
         }
     }
 
+}
+
+/// A message that was written and not sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Draft {
+    pub text: String,
+    pub files: Vec<PathBuf>,
+}
+
+impl Draft {
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.files.is_empty()
+    }
 }
 
 pub fn format_prompt_with_attachments(prompt: &str, attachments: &[PathBuf]) -> String {

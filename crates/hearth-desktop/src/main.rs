@@ -33,6 +33,7 @@ mod runs;
 mod serve_follow;
 mod setup_page;
 mod stop_key;
+mod stopped;
 mod syntax;
 mod theme;
 mod ui;
@@ -101,8 +102,7 @@ impl HearthApp {
         match req {
             DesktopRequest::OpenSession(sid) => self.state.open_session_in_focus(ui, &mut self.ids, sid),
             DesktopRequest::Compose => {
-                self.state.composing_new_session = true;
-                self.state.selected_session_id = None;
+                self.state.open_new_page();
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
                 ui.focus(Some(self.ids.composer), false);
             }
@@ -144,6 +144,10 @@ impl HearthApp {
             // Esc and the field's own keys are Hyperpane's while the palette is open.
             Outcome::Ignored if self.palette.is_open(ui) => return false,
             Outcome::Ignored => {}
+        }
+        if mods == Mods::CTRL && matches!(key, Key::V | Key::C | Key::X) && !paste::wait_until_free() {
+            self.state.toast = Some("Another program is using the clipboard. Try again.".into());
+            self.state.refresh_banner(ui, &self.ids);
         }
         if key == Key::V && mods == Mods::CTRL && ui.focused == Some(self.ids.composer) && self.paste_into_composer(ui) {
             self.sync_thumb_timer(ctx);
@@ -618,6 +622,8 @@ impl HearthApp {
                 } else if id == self.ids.btn_set_probe || id == self.ids.btn_set_a_verify {
                     let cfg = self.state.read_settings_form(ui, &self.ids);
                     self.spawn_diagnostics_probe(ui, cfg, true);
+                } else if id == self.ids.btn_set_details {
+                    self.state.toggle_settings_details(ui, &self.ids);
                 } else if id == self.ids.btn_set_setup {
                     self.open_setup(ui);
                 } else if let Some(&(_, provider)) = self.ids.set_key_buttons.iter().find(|(b, _)| *b == id) {
@@ -917,8 +923,10 @@ impl HearthApp {
 
 impl HearthApp {
     /// The end of every callback: a picker list under a newer overlay (Ctrl+K's palette, a context menu, a dialog,
-    /// the other panel's list) is closed, then the zoom pass brings whatever the callback built to the zoom.
+    /// the other panel's list) is closed, the message box holds the open session's words, then the zoom pass brings
+    /// whatever the callback built to the zoom.
     fn settle(&mut self, ui: &mut Ui) {
+        self.state.keep_drafts(ui, &mut self.ids);
         self.close_covered_pickers(ui);
         self.state.rewrap_preview(ui, &self.ids);
         self.zoom_pass.sync(ui);

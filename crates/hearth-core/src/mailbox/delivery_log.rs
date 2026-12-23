@@ -17,6 +17,7 @@
 use super::delivery_policy::HoldReason;
 use super::message::AgentMessage;
 use super::needs_action::NeedsAction;
+use super::put_away::{HELD_PUT_AWAY, PUT_AWAY_LABEL};
 use super::store::{parse_time, row_to_message, COLUMNS, REPLY_WINDOW_SECS};
 use super::digest::subject;
 use crate::db::HearthDb;
@@ -120,6 +121,7 @@ pub fn held_label(reason: &str) -> String {
         HELD_WAKE_FAILED => "wake failed".into(),
         HELD_NO_SESSION => "session unknown".into(),
         NOTED_FORKED => "ran beside another process".into(),
+        HELD_PUT_AWAY => PUT_AWAY_LABEL.into(),
         other => other.to_string(),
     }
 }
@@ -424,17 +426,20 @@ impl HearthDb {
             .collect()
     }
 
+    /// Whether this database keeps the records.
+    pub(super) fn has_mail_events(&self) -> Result<bool, String> {
+        self.conn
+            .query_row("SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'mail_events'", [], |r| {
+                r.get(0)
+            })
+            .map_err(|e| format!("mail events: {e}"))
+    }
+
     /// The events of messages `low..=high`, oldest first, by message.
     fn mail_events_between(&self, low: i64, high: i64) -> Result<HashMap<i64, Vec<Event>>, String> {
         let mut out: HashMap<i64, Vec<Event>> = HashMap::new();
         // A database a read-only viewer opens may predate the records (v7): its mail then has none.
-        let has_table: bool = self
-            .conn
-            .query_row("SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'mail_events'", [], |r| {
-                r.get(0)
-            })
-            .map_err(|e| format!("mail events: {e}"))?;
-        if high < low || !has_table {
+        if high < low || !self.has_mail_events()? {
             return Ok(out);
         }
         let mut stmt = self

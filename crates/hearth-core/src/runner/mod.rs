@@ -290,7 +290,7 @@ pub fn execute_run_guarded(
 
 /// The guard around a run, whatever runs it: the session is claimed first (or the run refused), and the claim
 /// travels with the run's events (see [`relay`]).
-fn guarded(
+pub(crate) fn guarded(
     req: RunRequest,
     paths: &HearthPaths,
     events: Option<Sender<RunEvent>>,
@@ -482,10 +482,7 @@ fn run_cli(
     );
     send(events, RunEvent::Status(SessionStatus::Answering));
 
-    let name = req.provider.cli_name();
-    let bin = crate::config::resolve_binary(name)
-        .unwrap_or_else(|| if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(crate::config::assistant_binary(req.provider));
     let asks = control.can_answer() && req.provider == Provider::Anthropic;
     cmd.args(if asks { asking_cli_args(&req) } else { cli_args(&req) });
     cmd.args(&extras.args);
@@ -645,14 +642,10 @@ pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String
         .map_err(|busy| busy.not_opened())?;
     let (bin, resume_flag) = match session.provider {
         Provider::Google => {
-            let b = crate::config::resolve_binary("agy")
-                .unwrap_or_else(|| if cfg!(windows) { "agy.exe".into() } else { "agy".into() });
-            (b, "-r")
+            (crate::config::assistant_binary(Provider::Google), "-r")
         }
         Provider::Anthropic => {
-            let b = crate::config::resolve_binary("claude")
-                .unwrap_or_else(|| if cfg!(windows) { "claude.exe".into() } else { "claude".into() });
-            (b, "--resume")
+            (crate::config::assistant_binary(Provider::Anthropic), "--resume")
         }
         Provider::OpenCode => {
             let b = crate::opencode::resolve_opencode_binary()

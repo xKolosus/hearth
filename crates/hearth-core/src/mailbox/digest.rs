@@ -5,6 +5,7 @@
 
 use super::frame::SHORT_NOTICE;
 use super::message::AgentMessage;
+use chrono::{DateTime, Utc};
 
 /// The message lines stop here; the rest are counted as "+N more".
 pub const DIGEST_CAP: usize = 600;
@@ -20,7 +21,7 @@ pub struct Digest {
 }
 
 /// The digest of `unread` (oldest first) for session `me`; `None` with no mail, so an empty inbox prints nothing.
-pub fn build_digest(me: &str, unread: &[AgentMessage]) -> Option<Digest> {
+pub fn build_digest(me: &str, unread: &[AgentMessage], now: DateTime<Utc>) -> Option<Digest> {
     if unread.is_empty() {
         return None;
     }
@@ -28,7 +29,7 @@ pub fn build_digest(me: &str, unread: &[AgentMessage]) -> Option<Digest> {
     let mut listed = Vec::new();
     let mut used = 0usize;
     for m in unread {
-        let line = message_line(m);
+        let line = message_line(m, now);
         let n = line.chars().count() + 1;
         // The first message is always named, however long its line.
         if !listed.is_empty() && used + n > DIGEST_CAP {
@@ -47,13 +48,15 @@ pub fn build_digest(me: &str, unread: &[AgentMessage]) -> Option<Digest> {
     Some(Digest { text, listed, more })
 }
 
-/// "#12 from <id> (agy) [write]: subject".
-fn message_line(m: &AgentMessage) -> String {
+/// "#12 from <id> (agy) [write]: subject"; mail that waited a day or more says for how long, as things have moved on.
+fn message_line(m: &AgentMessage, now: DateTime<Utc>) -> String {
     let from = m.from_session_id.as_deref().unwrap_or("someone");
     let provider = m.from_provider.map_or(String::new(), |p| format!(" ({})", p.cli_name()));
     let tag = m.needs_action.tag();
     let tag = if tag.is_empty() { String::new() } else { format!(" {tag}") };
-    format!("#{} from {from}{provider}{tag}: {}", m.id, subject(&m.body))
+    let days = (now - m.created_at).num_days();
+    let age = if days > 0 { format!(", {days} day{} old", plural(days as usize)) } else { String::new() };
+    format!("#{} from {from}{provider}{tag}{age}: {}", m.id, subject(&m.body))
 }
 
 /// The body's first non-blank line with its spacing folded, cut to [`SUBJECT_CHARS`].
@@ -97,7 +100,11 @@ mod tests {
     use super::*;
     use crate::mailbox::NeedsAction;
     use crate::model::Provider;
-    use chrono::{TimeZone, Utc};
+    use chrono::{Duration, TimeZone, Utc};
+
+    fn sent() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 14, 9, 0, 0).unwrap()
+    }
 
     fn msg(id: i64, from: Option<&str>, body: &str, needs: NeedsAction) -> AgentMessage {
         AgentMessage {
@@ -108,7 +115,7 @@ mod tests {
             to_session_id: "me-1".into(),
             repo: Some("hearth".into()),
             body: body.into(),
-            created_at: Utc.with_ymd_and_hms(2026, 12, 14, 9, 0, 0).unwrap(),
+            created_at: sent(),
             read_at: None,
             needs_action: needs,
             depth: 0,
@@ -118,12 +125,12 @@ mod tests {
 
     #[test]
     fn an_empty_inbox_has_no_digest() {
-        assert_eq!(build_digest("me-1", &[]), None);
+        assert_eq!(build_digest("me-1", &[], sent()), None);
     }
 
     #[test]
     fn one_message_reads_as_one_line_with_how_to_open_and_answer() {
-        let d = build_digest("me-1", &[msg(12, Some("neon-1"), "Anvil read helpers landed\nmore detail", NeedsAction::Write)])
+        let d = build_digest("me-1", &[msg(12, Some("neon-1"), "Anvil read helpers landed\nmore detail", NeedsAction::Write)], sent())
             .unwrap();
         assert_eq!(d.listed, vec![12]);
         assert_eq!(d.more, 0);
@@ -137,17 +144,24 @@ mod tests {
 
     #[test]
     fn plain_mail_has_no_tag_and_mail_without_a_sender_says_so() {
-        let d = build_digest("me-1", &[msg(3, None, "from Cosmin", NeedsAction::None)]).unwrap();
+        let d = build_digest("me-1", &[msg(3, None, "from Cosmin", NeedsAction::None)], sent()).unwrap();
         assert!(d.text.contains("#3 from someone: from Cosmin\n"), "{}", d.text);
         assert!(d.text.contains("to the sender (none left an id)"));
     }
 
     #[test]
+    fn mail_that_waited_for_days_says_so() {
+        let one = [msg(4, Some("lead-1"), "stop the build", NeedsAction::None)];
+        let line = |after| build_digest("me-1", &one, sent() + after).unwrap().text;
+        assert!(line(Duration::hours(23)).contains("#4 from lead-1 (agy): stop"));
+        assert!(line(Duration::hours(30)).contains("#4 from lead-1 (agy), 1 day old: stop"));
+        assert!(line(Duration::days(5)).contains("#4 from lead-1 (agy), 5 days old: stop"));
+    }
+
+    #[test]
     fn several_senders_are_answered_each_by_id() {
-        let d = build_digest("me-1", &[
-            msg(1, Some("neon-1"), "a", NeedsAction::None),
-            msg(2, Some("claude-2"), "b", NeedsAction::Build),
-        ])
+        let two = [msg(1, Some("neon-1"), "a", NeedsAction::None), msg(2, Some("claude-2"), "b", NeedsAction::Build)];
+        let d = build_digest("me-1", &two, sent())
         .unwrap();
         assert!(d.text.contains("Hearth mail: 2 new messages."));
         assert!(d.text.contains("#2 from claude-2 (agy) [build]: b"));
@@ -168,7 +182,7 @@ mod tests {
     fn a_long_inbox_is_capped_near_600_characters_with_plus_n_more() {
         let body = "y".repeat(300);
         let many: Vec<AgentMessage> = (1..=20).map(|i| msg(i, Some("neon-1"), &body, NeedsAction::None)).collect();
-        let d = build_digest("me-1", &many).unwrap();
+        let d = build_digest("me-1", &many, sent()).unwrap();
         assert!(d.listed.len() < 20 && !d.listed.is_empty());
         assert_eq!(d.more, 20 - d.listed.len());
         assert!(d.text.contains(&format!("+{} more: `hearth inbox --session me-1`", d.more)), "{}", d.text);

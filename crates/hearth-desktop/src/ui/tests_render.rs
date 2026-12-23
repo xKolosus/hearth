@@ -780,9 +780,22 @@ fn settings_view_builds_and_renders_offscreen() {
     assert_eq!(parsed.poll_interval_secs, 5);
     assert_eq!(parsed.terminal, TerminalPreference::WezTerm);
 
+    // Paths and wiring only when asked for.
+    let place = ui.nodes[ids.set_a_binary].parent.unwrap();
+    assert!(!ui.nodes[place].visible && !ui.nodes[ids.set_g_mcp_badge].visible && !ui.nodes[ids.set_state_dir_label].text().is_empty());
+    assert!(!ui.nodes[ids.set_a_bin_info].text().contains(".exe"), "{}", ui.nodes[ids.set_a_bin_info].text());
+    state.toggle_settings_details(&mut ui, &ids);
+    assert!(ui.nodes[place].visible && ui.nodes[ids.set_a_bin_info].text().contains("claude.exe"));
+    assert_eq!(ui.nodes[ids.btn_set_details].text(), "Hide details");
+    state.toggle_settings_details(&mut ui, &ids);
+
     let (_ms, pm) = render_offscreen(&mut ui, 1420, 860, 1.0);
     assert_eq!((pm.width(), pm.height()), (1420, 860));
     assert!(pm.data().iter().any(|&b| b != 0));
+    if let Some(folder) = std::env::var_os("HEARTH_PICKER_SHOTS") {
+        let to = std::path::Path::new(&folder).join("settings.png");
+        crate::platform_os::write_png(&to, pm.width(), pm.height(), pm.data()).unwrap();
+    }
 }
 
 /// The quota gauges' painter places its rows from literal offsets: at 150% (text 150% too) they must sit 1.5×

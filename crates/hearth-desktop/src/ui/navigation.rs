@@ -1,4 +1,3 @@
-use super::ids::SidebarGrouping;
 #[allow(unused_imports)]
 use super::focus_feed::{feed_measure, set_feed_margins};
 use super::*;
@@ -20,8 +19,8 @@ impl RelayUiState {
     /// The run whose message the transcript of `session` may not hold yet; with none, the one that is starting a session.
     pub(super) fn landing(&self, session: Option<&str>) -> Option<&ActiveRun> {
         let run = match session {
-            Some(id) => self.runs.for_session(id).or(self.landed.as_ref().filter(|r| r.session_id.as_deref() == Some(id))),
-            None => self.shown_run().or(self.landed.as_ref().filter(|r| r.session_id.is_some() && r.session_id == self.selected_session_id)),
+            Some(id) => self.runs.for_session(id).or(self.landed.get(id)),
+            None => self.shown_run().or(self.selected_session_id.as_ref().and_then(|id| self.landed.get(id))),
         };
         run.filter(|r| !r.prompt.trim().is_empty())
     }
@@ -140,10 +139,62 @@ impl RelayUiState {
             .collect()
     }
 
+    /// An empty page for a new session. What an earlier page began goes on by itself and does not come back here.
+    pub fn open_new_page(&mut self) {
+        self.composing_new_session = true;
+        self.selected_session_id = None;
+        self.runs.page = None;
+        self.failures.remove(&None);
+    }
+
+    /// A session that runs from this window works, however long its transcript is quiet, and waits when it asks. Then
+    /// puts the sessions in order.
+    pub fn sync_running(&mut self) {
+        for s in &mut self.snapshot.all_sessions {
+            let Some(run) = self.runs.for_session(&s.id) else { continue };
+            let asked = matches!(s.status, SessionStatus::Waiting) && s.pending_questions.is_empty();
+            if !run.asks.is_empty() {
+                s.status = SessionStatus::Waiting;
+            } else if asked || !s.status.is_active() {
+                s.status = if run.status.is_active() { run.status.clone() } else { SessionStatus::Answering };
+            }
+        }
+        self.order_sessions();
+    }
+
+    /// A new turn begins in `session`: its line goes before the others that work.
+    pub fn goes_on(&mut self, session: &str) {
+        self.began.remove(session);
+    }
+
+    /// Pinned first, then what needs the person, then what works in the order it began, then the rest by its last change.
+    /// By last change alone the working ones would swap places with every line they write.
+    fn order_sessions(&mut self) {
+        let now = Utc::now();
+        // A session of another app can look idle for a moment: it gets its place back.
+        let lately = |s: &SessionRecord| s.status.is_active() || s.updated_at.is_some_and(|t| now - t < chrono::Duration::minutes(10));
+        let kept: std::collections::HashSet<&str> = self.snapshot.all_sessions.iter().filter(|s| lately(s)).map(|s| s.id.as_str()).collect();
+        self.began.retain(|id, _| kept.contains(id.as_str()));
+        for s in self.snapshot.all_sessions.iter().rev().filter(|s| s.status.is_active()) {
+            if !self.began.contains_key(&s.id) {
+                self.began_next += 1;
+                self.began.insert(s.id.clone(), self.began_next);
+            }
+        }
+        let began = &self.began;
+        self.snapshot.all_sessions.sort_by_cached_key(|s| {
+            let active = s.status.is_active();
+            let place = if active { began.get(&s.id).copied().unwrap_or(0) } else { 0 };
+            let waits = matches!(s.status, SessionStatus::Waiting);
+            (!s.pinned, !waits, !active, s.is_archived_or_old(now), std::cmp::Reverse(place), std::cmp::Reverse(s.updated_at))
+        });
+    }
+
     pub fn apply_snapshot(&mut self, ui: &mut Ui, ids: &mut Ids, mut snapshot: WorkspaceSnapshot) {
         self.ended_here.retain(|id, at| snapshot.settle(id, *at));
-        let new_sig = snapshot_signature(&snapshot);
         self.snapshot = snapshot;
+        self.sync_running();
+        let new_sig = snapshot_signature(&self.snapshot);
         // The session a new run began is listed now: it is open, and no draft any more.
         if self.composing_new_session && self.selected_session().is_some() {
             self.composing_new_session = false;
@@ -641,7 +692,6 @@ impl RelayUiState {
         archived: Option<bool>,
         notes: Option<String>,
     ) {
-        let now = Utc::now();
         let apply_to = |s: &mut SessionRecord| {
             if let Some(p) = pinned {
                 s.pinned = p;
@@ -675,13 +725,7 @@ impl RelayUiState {
                 }
             }
         }
-        self.snapshot.all_sessions.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
-                .then_with(|| b.status.is_active().cmp(&a.status.is_active()))
-                .then_with(|| a.is_archived_or_old(now).cmp(&b.is_archived_or_old(now)))
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-        });
+        self.order_sessions();
         if notes.is_some() {
             self.notes_loaded_session_id = Some(session_id.to_string());
         }

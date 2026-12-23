@@ -3,9 +3,11 @@
 
 use super::backfill::{BackfillRule, SlotCap, HEAD_AGING_MINUTES, LONG_HEAD_MINUTES};
 use super::budget::{Budget, Load};
+use super::focus::{FocusBook, SlotProject};
 use super::night::{Deferral, NightRule};
 use super::order::Order;
 use super::slot::{Slot, SlotId, SlotRequest, SlotState};
+use super::weight::Weight;
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -72,16 +74,16 @@ pub struct BudgetSummary {
 
 #[derive(Debug, Clone)]
 pub struct Scheduler {
-    budget: Budget,
+    pub(super) budget: Budget,
     policy: Policy,
-    slots: Vec<Slot>,
+    pub(super) slots: Vec<Slot>,
     next_id: SlotId,
     /// Each slot's order, when it asked for one other than the default.
     orders: HashMap<SlotId, Order>,
     /// The night window and the length that counts as long.
-    night: NightRule,
+    pub(super) night: NightRule,
     /// Short-job backfill: off unless anvil.json turns it on.
-    backfill: BackfillRule,
+    pub(super) backfill: BackfillRule,
     /// Each slot's declared cap and whether it was backfilled, when either is known.
     caps: HashMap<SlotId, SlotCap>,
     /// Heads an idle machine already let one short job pass (at most once each). Kept in memory only, not in
@@ -90,6 +92,36 @@ pub struct Scheduler {
     passed_heads: HashSet<SlotId>,
     /// Memory the OS could still lend to jobs after the last tick, the reserve kept. `None` when it is not known.
     spare_ram_mb: Option<u32>,
+    /// The project that goes first, and what is owed to the others (`focus`; how it orders the queue: `focus_turns`).
+    pub(super) focus: FocusBook,
+    /// Each slot's repository folder and how often it was passed during a focus, when either is known.
+    pub(super) projects: HashMap<SlotId, SlotProject>,
+    /// During a focus: the other project's job that goes before it, when one is owed (found again on each tick).
+    pub(super) let_through: Option<SlotId>,
+    /// The replay's comparison: other limits than [`Scheduler::shuts_out`]'s own. A job of another project may start
+    /// when its cap or usual length is at most this many minutes; at `u32::MAX`, any may.
+    #[cfg(test)]
+    pub(super) trial_minutes: Option<u32>,
+}
+
+/// What is left of the machine while jobs are started in one tick.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Room {
+    pub(super) load: Load,
+    /// RAM the OS can still give jobs started this tick, keeping the reserve. `None` when it is not known.
+    spare_ram: Option<u32>,
+}
+
+impl Room {
+    pub(super) fn takes(&self, w: &Weight, budget: &Budget) -> bool {
+        let ram_ok = self.load.running == 0 || self.spare_ram.is_none_or(|spare| w.ram_mb <= spare);
+        self.load.admits(w, budget) && ram_ok
+    }
+
+    fn add(&mut self, w: &Weight) {
+        self.load.add(w);
+        self.spare_ram = self.spare_ram.map(|s| s.saturating_sub(w.ram_mb));
+    }
 }
 
 impl Scheduler {
@@ -112,6 +144,11 @@ impl Scheduler {
             caps: HashMap::new(),
             passed_heads: HashSet::new(),
             spare_ram_mb: None,
+            focus: FocusBook::default(),
+            projects: HashMap::new(),
+            let_through: None,
+            #[cfg(test)]
+            trial_minutes: None,
         }
     }
 
@@ -189,14 +226,14 @@ impl Scheduler {
         self.slots.iter().filter(|s| s.state == SlotState::Running)
     }
 
-    /// Queued slots in the order they will be considered.
+    /// Queued slots, oldest first: the order they are considered in, unless a focus is on ([`Scheduler::line`]).
     pub fn queued(&self) -> impl Iterator<Item = &Slot> {
         self.slots.iter().filter(|s| s.state == SlotState::Queued)
     }
 
-    /// 1 for the next in line, `None` once it is not queued.
+    /// 1 for the next in line, `None` once it is not queued. During a focus its project's jobs come first.
     pub fn position(&self, id: SlotId) -> Option<usize> {
-        self.queued().position(|s| s.id == id).map(|i| i + 1)
+        self.line().iter().position(|s| *s == id).map(|i| i + 1)
     }
 
     /// Queues a job. Its weight is cut to what the budget can ever give, so it can always run, alone if need be.
@@ -361,62 +398,89 @@ impl Scheduler {
     }
 
     fn grant(&mut self, now: DateTime<Utc>, free_ram_mb: Option<u32>) -> Vec<Event> {
-        let budget = self.budget;
-        let mut load = Load::of(self.running().map(|s| &s.weight));
-        // RAM the OS can still give jobs started this tick, keeping the reserve.
-        let mut spare_ram = free_ram_mb.map(|f| f.saturating_sub(super::budget::RESERVE_RAM_MB));
-        let mut events = Vec::new();
+        let mut room = Room {
+            load: Load::of(self.running().map(|s| &s.weight)),
+            spare_ram: free_ram_mb.map(|f| f.saturating_sub(super::budget::RESERVE_RAM_MB)),
+        };
+        self.expire_focus(now);
+        // Deferred to the night, a job holds no place: the ones behind it are admitted as if it were absent.
+        let waiting = self.waiting(now);
+        let events = if self.focus().is_some() {
+            self.grant_in_focus(&waiting, now, &mut room)
+        } else {
+            self.grant_line(&waiting, now, &mut room)
+        };
+        self.spare_ram_mb = room.spare_ram;
+        events
+    }
+
+    /// The queued slots that may start at this hour, oldest first.
+    pub(super) fn waiting(&self, now: DateTime<Utc>) -> Vec<SlotId> {
         let night_open = self.night.is_open(now);
+        self.queued().filter(|s| !self.deferred_now(s, night_open)).map(|s| s.id).collect()
+    }
+
+    /// Starts what fits of `line`, in its order: the usual rules.
+    pub(super) fn grant_line(&mut self, line: &[SlotId], now: DateTime<Utc>, room: &mut Room) -> Vec<Event> {
+        let mut events = Vec::new();
         // The first job that could not start and that nothing behind may pass, if any.
         let mut head = None;
-        if self.backfill.enabled && load.running == 0 {
-            if let Some((long, short)) = self.short_before_long_head(now) {
-                events.push(self.start_backfilled(short, now, &mut load, &mut spare_ram));
+        if self.backfill.enabled && room.load.running == 0 {
+            if let Some((long, short)) = self.short_before_long_head(line, now) {
+                events.push(self.start_backfilled(short, now, room));
                 // The long head now holds the line for the rest of this tick: only what is sure to end before the
                 // short job does (below) may pass it, never a job that could keep it waiting.
                 head = Some(long);
             }
         }
-        let held = head.is_some();
-        for slot in self.slots.iter_mut().filter(|s| !held && s.state == SlotState::Queued) {
-            if slot.night_only && !night_open {
-                // Deferred to the night: it holds no place, so the jobs behind it are admitted as if it were absent.
-                continue;
-            }
-            let w = slot.weight;
-            let ram_ok = load.running == 0 || spare_ram.is_none_or(|spare| w.ram_mb <= spare);
-            if load.admits(&w, &budget) && ram_ok {
-                slot.state = SlotState::Running;
-                slot.started_at = Some(now);
-                load.add(&w);
-                spare_ram = spare_ram.map(|s| s.saturating_sub(w.ram_mb));
-                events.push(Event::Granted(slot.id));
-            } else if w.exclusive
-                || self.orders.get(&slot.id).is_some_and(|o| o.strict)
-                || now - slot.created_at >= self.policy.max_bypass
-                // A head an idle machine let one short job pass is passed by nothing else but backfill.
-                || self.passed_heads.contains(&slot.id)
-            {
-                // Nothing behind it may start first...
-                head = Some(slot.id);
-                break;
+        if head.is_none() {
+            for &id in line {
+                if self.shuts_out(id) {
+                    // Held by the focus once what just started is counted: it holds no place.
+                    continue;
+                }
+                if self.fits(id, room) {
+                    events.push(self.start(id, now, room));
+                } else if self.holds_line(id, now) {
+                    // Nothing behind it may start first...
+                    head = Some(id);
+                    break;
+                }
             }
         }
         // ...unless backfill is on and it is short enough to be done before the head could start.
         if let (true, Some(head)) = (self.backfill.enabled, head) {
-            for id in self.backfill_behind(head, now, load, spare_ram) {
-                events.push(self.start_backfilled(id, now, &mut load, &mut spare_ram));
+            let behind: Vec<SlotId> = line.iter().copied().skip_while(|id| *id != head).skip(1).collect();
+            for id in self.backfill_behind(head, &behind, now, *room) {
+                events.push(self.start_backfilled(id, now, room));
             }
         }
-        self.spare_ram_mb = spare_ram;
         events
     }
 
-    /// What the first job in line waits for, in words. `None` for the ones behind it, which wait for their turn, and
-    /// for a job put off to the night ([`Scheduler::deferral`] says that).
+    pub(super) fn fits(&self, id: SlotId, room: &Room) -> bool {
+        self.get(id).is_some_and(|s| room.takes(&s.weight, &self.budget))
+    }
+
+    /// Whether queued slot `id`, which does not fit now, keeps the jobs behind it from starting first.
+    pub(super) fn holds_line(&self, id: SlotId, now: DateTime<Utc>) -> bool {
+        self.get(id).is_some_and(|s| s.weight.exclusive || now - s.created_at >= self.policy.max_bypass)
+            || self.order(id).strict
+            // A head an idle machine let one short job pass is passed by nothing else but backfill.
+            || self.passed_heads.contains(&id)
+            || self.passed_enough(id)
+    }
+
+    /// What the first job in line waits for, in words, and for every job a focus holds back, that focus. `None` for
+    /// the others, which wait for their turn, and for a job put off to the night ([`Scheduler::deferral`] says that).
     pub fn waits_for(&self, id: SlotId, now: DateTime<Utc>) -> Option<String> {
+        if let Some(focus) = self.held_by_focus(id, now) {
+            return Some(focus);
+        }
         let night_open = self.night.is_open(now);
-        let head = self.queued().find(|s| !self.deferred_now(s, night_open)).filter(|s| s.id == id)?;
+        let may_start = |s: &Slot| !self.deferred_now(s, night_open) && self.held_by_focus(s.id, now).is_none();
+        let first = self.line().into_iter().filter_map(|id| self.get(id)).find(|s| may_start(s));
+        let head = first.filter(|s| s.id == id)?;
         let load = Load::of(self.running().map(|s| &s.weight));
         let sum = self.summary();
         let w = head.weight;
@@ -438,28 +502,25 @@ impl Scheduler {
         }
     }
 
-    /// Starts queued slot `id` now, ahead of the head, holding its weight in `load` and `spare_ram`; it is marked
-    /// backfilled.
-    fn start_backfilled(
-        &mut self,
-        id: SlotId,
-        now: DateTime<Utc>,
-        load: &mut Load,
-        spare_ram: &mut Option<u32>,
-    ) -> Event {
+    /// Starts queued slot `id` now, taking its weight from `room`.
+    pub(super) fn start(&mut self, id: SlotId, now: DateTime<Utc>, room: &mut Room) -> Event {
         if let Some(slot) = self.slots.iter_mut().find(|s| s.id == id) {
             slot.state = SlotState::Running;
             slot.started_at = Some(now);
-            load.add(&slot.weight);
-            *spare_ram = spare_ram.map(|s| s.saturating_sub(slot.weight.ram_mb));
+            room.add(&slot.weight);
         }
-        let cap = SlotCap { backfilled: true, ..self.cap(id) };
-        self.set_cap(id, cap);
         Event::Granted(id)
     }
 
+    /// Starts queued slot `id` now, ahead of the head; it is marked backfilled.
+    pub(super) fn start_backfilled(&mut self, id: SlotId, now: DateTime<Utc>, room: &mut Room) -> Event {
+        let cap = SlotCap { backfilled: true, ..self.cap(id) };
+        self.set_cap(id, cap);
+        self.start(id, now, room)
+    }
+
     /// Whether `slot` waits for the night right now (it then holds no place in line).
-    fn deferred_now(&self, slot: &Slot, night_open: bool) -> bool {
+    pub(super) fn deferred_now(&self, slot: &Slot, night_open: bool) -> bool {
         slot.night_only && !night_open
     }
 
@@ -487,22 +548,22 @@ impl Scheduler {
         earliest
     }
 
-    /// The queued slots behind `head` that may start now by backfill, in queue order. Each must (a) declare a cap
+    /// The slots of `behind` that may start now by backfill ahead of `head`, in that order. Each must (a) declare a cap
     /// of at most the short threshold, (b) fit the room free now, (c) start while no exclusive job runs, (d) not be
     /// exclusive itself, and (e) be sure to end, at its cap, before the earliest projected end of the running jobs,
     /// which is when the head could start at the soonest; if that cannot be projected, nothing is backfilled.
     ///
     /// An exclusive head (a benchmark) is never backfilled past: the running jobs may end well before their
     /// projected end, and a bench must then start at once, not wait even a few minutes for a backfilled job.
-    fn backfill_behind(
+    pub(super) fn backfill_behind(
         &self,
         head: SlotId,
+        behind: &[SlotId],
         now: DateTime<Utc>,
-        mut load: Load,
-        mut spare_ram: Option<u32>,
+        mut room: Room,
     ) -> Vec<SlotId> {
         // (c) An exclusive job, a bench or the build lock, stays alone.
-        if load.exclusive {
+        if room.load.exclusive {
             return Vec::new();
         }
         // An exclusive head waits for nobody it did not have to.
@@ -511,13 +572,8 @@ impl Scheduler {
         }
         // (e) Unknown when the head could start: no backfill.
         let Some(head_could_start) = self.earliest_projected_end() else { return Vec::new() };
-        let night_open = self.night.is_open(now);
         let mut picked = Vec::new();
-        let behind = self.slots.iter().filter(|s| s.state == SlotState::Queued).skip_while(|s| s.id != head).skip(1);
-        for slot in behind {
-            if self.deferred_now(slot, night_open) {
-                continue;
-            }
+        for slot in behind.iter().filter_map(|id| self.get(*id)).filter(|s| s.state == SlotState::Queued) {
             let max = self.cap(slot.id).max_minutes;
             let w = slot.weight;
             // (a) short, (d) not exclusive.
@@ -527,26 +583,22 @@ impl Scheduler {
                 continue;
             }
             // (b) fits the room free now, beside what runs and what was just picked.
-            let ram_ok = load.running == 0 || spare_ram.is_none_or(|spare| w.ram_mb <= spare);
-            if !(load.admits(&w, &self.budget) && ram_ok) {
+            if !room.takes(&w, &self.budget) {
                 continue;
             }
-            load.add(&w);
-            spare_ram = spare_ram.map(|s| s.saturating_sub(w.ram_mb));
+            room.add(&w);
             picked.push(slot.id);
         }
         picked
     }
 
     /// On an idle machine: a short job that may start before a long head; returns (head, short job). The head (the
-    /// first queued slot not waiting for the night) must be neither exclusive nor strict (`--build-lock`), be
+    /// first of `line`) must be neither exclusive nor strict (`--build-lock`), be
     /// expected to run more than [`LONG_HEAD_MINUTES`], have waited less than [`HEAD_AGING_MINUTES`], and not have
     /// been passed this way before. The short job must not be exclusive, must not be able to run beside the head
     /// anyway, and its cap must be at most a quarter of the head's expected length. Marks the head as passed.
-    fn short_before_long_head(&mut self, now: DateTime<Utc>) -> Option<(SlotId, SlotId)> {
-        let night_open = self.night.is_open(now);
-        let mut queued =
-            self.slots.iter().filter(|s| s.state == SlotState::Queued && !self.deferred_now(s, night_open));
+    fn short_before_long_head(&mut self, line: &[SlotId], now: DateTime<Utc>) -> Option<(SlotId, SlotId)> {
+        let mut queued = line.iter().filter_map(|id| self.get(*id));
         let head = queued.next()?;
         if head.weight.exclusive || self.order(head.id).strict {
             return None;
@@ -588,6 +640,7 @@ impl Scheduler {
         self.orders.retain(|id, _| kept.contains(id));
         self.caps.retain(|id, _| kept.contains(id));
         self.passed_heads.retain(|id| kept.contains(id));
+        self.projects.retain(|id, _| kept.contains(id));
     }
 
     pub fn summary(&self) -> BudgetSummary {

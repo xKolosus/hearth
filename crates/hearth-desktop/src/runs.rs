@@ -226,6 +226,24 @@ pub struct Ended {
 }
 
 impl Ended {
+    /// Why it gave no answer, or stopped before the end; none for one that finished or was stopped.
+    pub fn why_it_failed(&self) -> Option<String> {
+        match &self.ending {
+            Ending::Failed(err) => Some(err.clone()),
+            Ending::Finished { ledger, outcome: RunOutcome::Failed { exit_code } } => {
+                // With words written and no known error, the ledger holds the words again.
+                let said = ledger.response_preview.trim();
+                let written: String = self.run.parts.concat();
+                Some(if said.is_empty() || written.trim().starts_with(said.trim_end_matches('\u{2026}')) {
+                    format!("It ended with an error{} and gave no reason.", exit_code.map(|c| format!(" (exit {c})")).unwrap_or_default())
+                } else {
+                    said.to_string()
+                })
+            }
+            Ending::Finished { .. } => None,
+        }
+    }
+
     /// The session the run belonged to, as far as anyone knows.
     pub fn session_id(&self) -> Option<&str> {
         match &self.ending {
@@ -260,6 +278,8 @@ struct LiveRun {
 pub struct Runs {
     live: HashMap<RunKey, LiveRun>,
     next_fresh: u64,
+    /// The run that the open new-session page began: it alone shows there and may open its session. None on an empty page.
+    pub page: Option<RunKey>,
 }
 
 impl Runs {
@@ -278,6 +298,7 @@ impl Runs {
             Some(sid) => RunKey::Session(sid.to_string()),
             None => {
                 self.next_fresh += 1;
+                self.page = Some(RunKey::Fresh(self.next_fresh));
                 RunKey::Fresh(self.next_fresh)
             }
         };
@@ -293,20 +314,13 @@ impl Runs {
         self.live.get(&RunKey::Session(session_id.to_string())).map(|live| &live.run)
     }
 
-    /// The run the Focus view shows (and Stop ends) beside the selected session: that session's own, else the
-    /// newest new-session run, which has no session to show under yet.
+    /// The run the Focus view shows (and Stop ends): the selected session's own, or on a new session's page the one
+    /// that was begun there.
     pub fn shown_for(&self, selected: Option<&str>) -> Option<&ActiveRun> {
-        if let Some(run) = selected.and_then(|sid| self.for_session(sid)) {
-            return Some(run);
+        match selected {
+            Some(sid) => self.for_session(sid),
+            None => self.live.get(self.page.as_ref()?).map(|live| &live.run),
         }
-        self.live
-            .iter()
-            .filter_map(|(key, live)| match key {
-                RunKey::Fresh(n) => Some((*n, &live.run)),
-                RunKey::Session(_) => None,
-            })
-            .max_by_key(|(n, _)| *n)
-            .map(|(_, run)| run)
     }
 
     /// Answers `ask`; false when its run is gone. Either way it is off the card.
@@ -391,6 +405,8 @@ impl Runs {
                 drained.rekeyed |= self.rekey(&key, sid);
             }
         }
+        // One notice shows at a time: a new session that never began is told last, as no row says so.
+        drained.ended.sort_by_key(|e| matches!(e.key, RunKey::Fresh(_)));
         drained
     }
 
@@ -551,7 +567,8 @@ pub(crate) mod tests {
     fn a_new_session_run_moves_under_its_session_once_known() {
         let mut runs = Runs::default();
         let (_k, tx) = start(&mut runs, None);
-        assert!(runs.shown_for(Some("other")).is_some(), "a new session's run shows until it has a session");
+        assert!(runs.shown_for(None).is_some(), "a new session's run shows on the page that began it");
+        assert!(runs.shown_for(Some("other")).is_none(), "and in no other session");
         tx.send(RunEvent::SessionKnown("N".into())).unwrap();
         let drained = runs.drain();
         assert!(drained.rekeyed);

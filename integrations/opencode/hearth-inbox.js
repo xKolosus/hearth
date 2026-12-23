@@ -1,6 +1,6 @@
 // Agent chat for OpenCode sessions: copy this file into ~/.config/opencode/plugins/ (docs/setup.md).
 // After a tool runs, new Hearth mail for this session is appended to that tool's output, so the model sees it
-// between two steps without its turn being cut. Hearth itself checks at most once a minute per session and prints
+// between two steps without its turn being cut. Hearth itself looks only when mail came or a minute passed, and prints
 // nothing for an empty inbox; any failure leaves the tool's output untouched.
 // The full path of the program when it is not on PATH.
 const HEARTH = "hearth";

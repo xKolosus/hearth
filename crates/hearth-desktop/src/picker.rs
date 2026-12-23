@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 #[cfg(windows)]
-pub fn pick_files_multi() -> Vec<PathBuf> {
+/// `owner`: the window it opens over, and that waits for it.
+pub fn pick_files_multi(owner: isize) -> Vec<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 
@@ -57,7 +58,7 @@ pub fn pick_files_multi() -> Vec<PathBuf> {
 
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: std::ptr::null_mut(),
+        hwndOwner: owner as *mut core::ffi::c_void,
         hInstance: std::ptr::null_mut(),
         lpstrFilter: filter.as_ptr(),
         lpstrCustomFilter: std::ptr::null_mut(),
@@ -115,7 +116,7 @@ pub fn pick_files_multi() -> Vec<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub fn pick_files_multi() -> Vec<PathBuf> {
+pub fn pick_files_multi(_owner: isize) -> Vec<PathBuf> {
     Vec::new()
 }
 

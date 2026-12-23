@@ -406,6 +406,8 @@ pub struct Ids {
     pub btn_set_probe: Id,
     pub btn_set_projects: Id,
     pub btn_set_setup: Id,
+    pub btn_set_details: Id,
+    pub set_details: Vec<Id>,
     pub btn_set_reset: Id,
     pub btn_set_save: Id,
     pub set_g_status_badge: Id,
@@ -492,6 +494,8 @@ pub struct RelayUiState {
     pub config_parse_error: Option<String>,
     pub diagnostics: SystemDiagnostics,
     pub diagnostics_loaded: bool,
+    /// Settings shows its paths, versions and wiring too.
+    pub settings_details: bool,
     pub view: ViewMode,
     pub show_aux_pane: bool,
     pub pages: super::pages::PagesState,
@@ -502,12 +506,19 @@ pub struct RelayUiState {
     pub draft_provider: Provider,
     /// The folder chosen for new sessions; a project chosen in the sidebar takes its place.
     pub draft_folder: Option<PathBuf>,
-    /// The run that ended last: its message and answer stay in view until the transcript holds them.
-    pub landed: Option<crate::runs::ActiveRun>,
+    /// The message of a new session that never began, while its page was not open any more: the next new page has it.
+    pub unsent: Option<String>,
+    /// In what order the sessions that work now began to, so that their lines keep their places while they write.
+    pub(super) began: HashMap<String, u64>,
+    pub(super) began_next: u64,
+    /// The run that ended last in each session: its message and answer stay in view until the transcript holds them.
+    pub landed: HashMap<String, crate::runs::ActiveRun>,
+    /// The part that was written of the answers someone stopped.
+    pub stopped: crate::stopped::StoppedAnswers,
     /// When a run of Hearth's own last ended in each session (see [`WorkspaceSnapshot::settle`]).
     pub ended_here: HashMap<String, DateTime<Utc>>,
-    /// The last message that got no answer: its session (none when it never began), who was asked, and why.
-    pub failure: Option<(Option<String>, Provider, String)>,
+    /// The last message that got no answer in each session (none when it never began): who was asked, and why.
+    pub failures: HashMap<Option<String>, (Provider, String)>,
     /// The subscriptions whose quota could not be read, and why.
     pub quota_trouble: Vec<(Provider, String)>,
     /// The providers this PC can use; `None` before that was looked up.
@@ -570,6 +581,12 @@ pub struct RelayUiState {
     pub(crate) live_answer: super::live_answer::LiveAnswer,
     pub live_anim_phase: Rc<Cell<f32>>,
     pub pending_attachments: Vec<PathBuf>,
+    /// What was written and not sent, by session (`None`: the new-session page), while another one is open.
+    pub(super) drafts: HashMap<Option<String>, super::composer::Draft>,
+    /// Whose words the message box holds now; `None` until the window has run once.
+    pub(super) box_of: Option<Option<String>>,
+    /// Sessions whose last answer failed while another one was open: their rows say so until they are opened.
+    pub failed_unseen: HashSet<String>,
     pub message_queue: VecDeque<QueuedMessage>,
     /// What the person sent from Hearth to sessions open in another app (`HearthDb::person_messages`).
     /// The session whose "Continue here" was pressed once and waits for a yes.

@@ -11,9 +11,9 @@ use crate::identity;
 use crate::server::{opt_provider, opt_str, req_str, tool_result};
 use chrono::{DateTime, Utc};
 use hearth_core::anvil::{DiskLoad, JobKind, SlotState, Weight};
-use hearth_core::mailbox::{framed, DeliveryRoute};
-use hearth_core::serve::{Client, Request, Response, SlotAsk, SlotView};
-use hearth_core::{fmt_duration, HearthPaths, NeedsAction, NewMessage};
+use hearth_core::mailbox::{framed, receiver_line, DeliveryRoute};
+use hearth_core::serve::{wait_for, Client, KeptClient, Request, Response, SlotAsk, SlotView, WaitPlan, WAIT_PAUSE};
+use hearth_core::{fmt_duration, load_fast_snapshot, HearthPaths, NeedsAction, NewMessage};
 use serde_json::{json, Map, Value};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -36,6 +36,7 @@ pub fn tool_defs() -> Vec<Value> {
                 "properties": {
                     "repo": { "type": "string" },
                     "command": { "type": "string", "description": "The command you will run, e.g. 'cargo test -p hearth-core'." },
+                    "folder": { "type": "string", "description": "The folder the command runs in, when it is not the one you work in: it says which project the job belongs to." },
                     "name": { "type": "string", "description": "What the job is for, in a few plain words, e.g. 'Tests for the search page': the person sees it in the queue instead of the command." },
                     "kind": { "type": "string", "enum": ["build", "test", "bench", "scan", "other"], "description": "Default 'build'. 'bench' runs alone." },
                     "holder": { "type": "string", "description": "Who holds the slot, as shown in the queue." },
@@ -121,7 +122,7 @@ pub(crate) fn serve_call(paths: &HearthPaths, req: Request) -> Result<Response, 
     Client::connect_or_start(paths)?.call(req)
 }
 
-fn opt_u32(args: &Map<String, Value>, key: &str) -> Result<Option<u32>, String> {
+pub(crate) fn opt_u32(args: &Map<String, Value>, key: &str) -> Result<Option<u32>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v
@@ -199,8 +200,9 @@ fn request_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
         max_minutes: None,
         now: false,
         client_token,
-        session: None,
+        session: identity::current(),
         name: opt_str(args, "name")?.map(str::to_string),
+        folder: job_folder(opt_str(args, "folder")?),
     };
     match serve_call(paths, Request::RequestSlot { ask })? {
         Response::Slot { view, secret } => {
@@ -214,6 +216,13 @@ fn request_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
         Response::Error { message } => Err(message),
         other => Err(format!("Unexpected reply from hearth serve: {other:?}")),
     }
+}
+
+/// The main folder of the repository the job runs in: from the folder the agent named, else from this server's own,
+/// which is where its agent works.
+fn job_folder(named: Option<&str>) -> Option<String> {
+    let dir = named.map(std::path::PathBuf::from).or_else(|| std::env::current_dir().ok())?;
+    hearth_core::repo::main_folder(&dir).map(|d| d.to_string_lossy().to_string())
 }
 
 fn renew_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, String> {
@@ -285,7 +294,10 @@ fn send_message(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
         needs_action,
     };
     match identity::call_with_key(paths, provider, |key| Request::Send { message: message.clone(), key: Some(key) })? {
-        Response::Sent { id } => Ok(format!("Message #{id} left for {to}.")),
+        Response::Sent { id } => {
+            let known = load_fast_snapshot(paths).map(|s| s.all_sessions).unwrap_or_default();
+            Ok(format!("Message #{id} left for {to}. {}", receiver_line(paths, &known, to, to_provider)))
+        }
         Response::Error { message } => Err(message),
         other => Err(format!("Unexpected reply from hearth serve: {other:?}")),
     }
@@ -316,22 +328,10 @@ fn read_inbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, 
         };
     }
     if wait > 0 {
-        let deadline = std::time::Instant::now() + Duration::from_secs(u64::from(wait));
-        loop {
-            let reply = identity::call_with_key(paths, None, |key| Request::Inbox {
-                session: session.to_string(),
-                all: false,
-                mark_read: false,
-                key: Some(key),
-                route: None,
-            })?;
-            match reply {
-                Response::Inbox { messages } if !messages.is_empty() => break,
-                Response::Error { message } => return Err(message),
-                _ if std::time::Instant::now() >= deadline => break,
-                _ => std::thread::sleep(Duration::from_secs(1)),
-            }
-        }
+        let mut client = KeptClient::new(paths);
+        let limit = Some(Duration::from_secs(u64::from(wait)));
+        let plan = WaitPlan { limit, slot: None, session: Some(session), pause: WAIT_PAUSE };
+        wait_for(&mut |req| client.call(req), &plan, &mut |_| Ok(()), &|| false)?;
     }
     let reply = identity::call_with_key(paths, None, |key| Request::Inbox {
         session: session.to_string(),
@@ -377,7 +377,9 @@ fn slot_text(v: &SlotView) -> String {
         (SlotState::Queued, Some(p)) => format!("QUEUED #{p}: run `hearth wait {}` in a shell, then start the job", s.id),
         (st, _) => st.as_str().to_uppercase(),
     };
-    format!("Slot {} {state} | {weight} | release with hearth_release_slot {{\"id\": {}}}", s.id, s.id)
+    // What the first in line needs, or the project the person put first.
+    let why = v.waits_for.as_ref().map_or(String::new(), |w| format!(" | {w}"));
+    format!("Slot {} {state} | {weight}{why} | release with hearth_release_slot {{\"id\": {}}}", s.id, s.id)
 }
 
 /// Starts the thread that renews the leases of this process's slots every 20 s, each until its keep limit.

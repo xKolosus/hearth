@@ -576,6 +576,15 @@ pub fn launch_provider_login(provider: Provider, cfg: &HearthConfig) -> Result<(
     }
 }
 
+/// The program `provider` runs with: the one set in Settings, else the one found.
+pub(crate) fn assistant_binary(provider: Provider) -> String {
+    binary_in(&HearthConfig::load(&HearthPaths::discover()), provider)
+}
+
+fn binary_in(cfg: &HearthConfig, provider: Provider) -> String {
+    crate::model_lists::binary(&cfg.provider(provider).binary_path, provider.cli_name())
+}
+
 pub fn resolve_binary(spec: &str) -> Option<String> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
@@ -673,6 +682,16 @@ fn check_agy_mcp_registered(_agy_bin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_uses_the_program_set_in_settings() {
+        let own = std::env::current_exe().unwrap().to_string_lossy().to_string();
+        let mut cfg = HearthConfig::default();
+        cfg.anthropic.binary_path.clone_from(&own);
+        cfg.google.binary_path = "no-such-program-for-hearth".into();
+        assert_eq!(binary_in(&cfg, Provider::Anthropic), own);
+        assert!(!binary_in(&cfg, Provider::Google).contains("no-such"), "one that is gone gives way to the one found");
+    }
     use tempfile::TempDir;
 
     #[test]

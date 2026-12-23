@@ -132,6 +132,7 @@ pub(super) fn tool_definitions() -> Value {
     });
     if let Some(tools) = list["tools"].as_array_mut() {
         tools.extend(crate::anvil_tools::tool_defs());
+        tools.push(crate::wait_tool::tool_def());
         tools.extend(crate::read_tools::tool_defs());
         tools.push(crate::quota_report::tool_def());
         tools.push(crate::plan_tool::tool_def());
