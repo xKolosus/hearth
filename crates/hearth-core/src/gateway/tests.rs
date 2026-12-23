@@ -51,11 +51,14 @@ pub(super) fn store(p: &HearthPaths) -> Store {
     Store::open(p).unwrap()
 }
 
+fn any_port() -> SocketAddr {
+    "127.0.0.1:0".parse().unwrap()
+}
+
 pub(super) fn up_with(tmp: &TempDir, source: Arc<dyn GatewaySource>) -> (SocketAddr, HearthPaths) {
     let p = paths(tmp);
     let gw = Gateway::new(store(&p), source);
-    // 127.0.0.1 only: a LAN bind would raise a firewall prompt.
-    (start("127.0.0.1:0", gw).unwrap(), p)
+    (start(any_port(), gw).unwrap(), p)
 }
 
 pub(super) fn up(tmp: &TempDir) -> (SocketAddr, HearthPaths) {
@@ -451,8 +454,15 @@ fn with_the_gateway_off_nothing_listens() {
     let off = GatewayConfig { enabled: false, port, bind: Some("127.0.0.1".into()) };
     assert_eq!(start_if_enabled(&off, &p, Arc::new(Fake)).unwrap(), None);
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
-    let on = GatewayConfig { enabled: true, port: 0, bind: Some("127.0.0.1".into()) };
-    assert!(start_if_enabled(&on, &p, Arc::new(Fake)).unwrap().is_some());
+    let on = |bind: &str| GatewayConfig { enabled: true, port: 0, bind: Some(bind.into()) };
+    assert!(start_if_enabled(&on("127.0.0.1"), &p, Arc::new(Fake)).unwrap().is_some());
+    // An address of the documentation's own network: binding it would fail, so what listens is this PC's own.
+    let old = start_if_enabled(&on("192.0.2.7"), &p, Arc::new(Fake)).unwrap().unwrap();
+    assert!(old.ip().is_loopback() && TcpStream::connect(old).is_ok());
+    for open in ["0.0.0.0:0", "[::]:0", "192.0.2.7:0"] {
+        let refused = start(open.parse().unwrap(), Gateway::new(store(&p), Arc::new(Fake))).unwrap_err();
+        assert!(refused.contains("not encrypted"), "{refused}");
+    }
 }
 
 #[test]

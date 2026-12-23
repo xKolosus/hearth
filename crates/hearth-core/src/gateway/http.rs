@@ -181,9 +181,12 @@ fn handle(gw: &Gateway, mut stream: TcpStream, mut guest: Guest) {
 
 /// Binds `addr` and serves on background threads; returns the bound address.
 ///
-/// TLS before any write scope (E3): this listener is plain HTTP with a bearer token, which is acceptable only
-/// because it is read only.
-pub fn start(addr: &str, gw: Arc<Gateway>) -> Result<SocketAddr, String> {
+/// This listener is plain HTTP: whoever can read the network reads the token and every text. So it refuses any address
+/// but this PC's own, until it speaks TLS.
+pub fn start(addr: SocketAddr, gw: Arc<Gateway>) -> Result<SocketAddr, String> {
+    if !addr.ip().is_loopback() {
+        return Err(format!("{addr} is not this PC's own address, and the connection is not encrypted"));
+    }
     let listener = TcpListener::bind(addr).map_err(|e| format!("gateway bind {addr}: {e}"))?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
     std::thread::Builder::new().name("hearth-gateway".into()).spawn(move || {
