@@ -23,6 +23,8 @@ pub(crate) struct WebPreview {
     showing: Option<PathBuf>,
     /// The engine being installed.
     getting: Option<Receiver<Result<(), String>>>,
+    /// It was installed since Hearth started.
+    got: bool,
     refused: usize,
     /// Internet scripts and styles the page names: its content policy stops them, untold.
     outside: Rc<Cell<usize>>,
@@ -35,6 +37,12 @@ fn wanted(key: Key, mods: Mods) -> bool {
         Key::A | Key::C | Key::V | Key::X | Key::Y | Key::Z => mods.alt && !mods.ctrl,
         _ => mods.ctrl != mods.alt,
     }
+}
+
+/// Whether a page failed because the engine is not there. Windows gives the same "file not found" for one that is older
+/// than Hyperpane asks for.
+fn lacks_engine(why: &str) -> bool {
+    why.contains("0x80070002") || !has_page_engine()
 }
 
 impl WebPreview {
@@ -73,6 +81,7 @@ impl HearthApp {
     pub(crate) fn drain_page_engine(&mut self, ui: &mut Ui) {
         let Some(said) = self.web.getting.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
         self.web.getting = None;
+        self.web.got = said.is_ok();
         let preview = &mut self.state.artifact_preview;
         if preview.engine != Engine::Getting {
             return;
@@ -99,12 +108,13 @@ impl HearthApp {
                 WebEvent::Failed(why) => {
                     self.web.page = None;
                     self.web.showing = None;
-                    self.state.artifact_preview.web_failed = Some(why);
                     self.state.artifact_preview.engine = match self.web.getting {
                         Some(_) => Engine::Getting,
-                        None if !has_page_engine() => Engine::Missing,
-                        None => Engine::Unasked,
+                        None if !lacks_engine(&why) => Engine::Unasked,
+                        None if self.web.got => Engine::NotGot("Windows still has an old version. Windows Update brings the new one".into()),
+                        None => Engine::Missing,
                     };
+                    self.state.artifact_preview.web_failed = Some(why);
                     self.state.refresh_preview(ui, &self.ids);
                 }
                 WebEvent::Key(key, mods) => ctx.post_key_with(key, mods),

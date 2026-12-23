@@ -11,7 +11,8 @@ pub fn get_page_engine() -> Result<(), String> {
     Err("Only Windows has it".into())
 }
 
-/// Asked the way Microsoft's page on shipping WebView2 says to: its version, for the PC or for this person.
+/// Asked the way Microsoft's page on shipping WebView2 says to: its version, for the PC or for this person. Its program is
+/// looked for too. One that is there can still be too old for a page: only opening it tells.
 #[cfg(windows)]
 pub fn has_page_engine() -> bool {
     use super::path_now::{registry_text, CURRENT_USER, LOCAL_MACHINE};
@@ -21,7 +22,10 @@ pub fn has_page_engine() -> bool {
         (LOCAL_MACHINE, format!(r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{ID}")),
         (CURRENT_USER, format!(r"Software\Microsoft\EdgeUpdate\Clients\{ID}")),
     ];
-    places.iter().any(|(root, key)| registry_text(*root, key, "pv").is_some_and(|v| !v.is_empty() && v != "0.0.0.0"))
+    places.iter().any(|(root, key)| registry_text(*root, key, "pv").is_some_and(|version| {
+        let at = registry_text(*root, key, "location").unwrap_or_default();
+        !version.is_empty() && std::path::Path::new(&at).join(version).join("msedgewebview2.exe").is_file()
+    }))
 }
 
 /// Gets Microsoft's own small installer and runs it out of sight, for this person only, so Windows asks for nothing.
@@ -46,11 +50,19 @@ pub fn get_page_engine() -> Result<(), String> {
     });
     let _ = std::fs::remove_dir_all(&dir);
     let ended = ran.map_err(|e| format!("the installer did not run ({e})"))?;
-    if has_page_engine() {
-        return Ok(());
-    }
     Err(match ended {
+        super::Waited::Exited(_) if has_page_engine() => return Ok(()),
         super::Waited::Exited(status) => format!("Microsoft's installer stopped ({status})"),
         super::Waited::TimedOut => "it took more than 15 minutes".into(),
     })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    /// By hand, on a PC that has it.
+    #[test]
+    #[ignore = "depends on the PC"]
+    fn this_pc_has_it() {
+        assert!(super::has_page_engine());
+    }
 }

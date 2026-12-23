@@ -745,7 +745,7 @@ pub fn refresh_artifact_preview_modal(
         let (msg, button) = match (&state.web_failed, &state.engine) {
             (Some(why), Engine::Unasked) => (format!("This page cannot be shown here: {why}. Your browser can show it."), None),
             (Some(_), Engine::Missing) => (
-                "To show pages, Hearth uses WebView2, a free part of Windows that this PC does not have yet.".to_string(),
+                "To show pages, Hearth uses WebView2, a free part of Windows. This PC does not have it, or has an old one.".to_string(),
                 Some("Get it from Microsoft"),
             ),
             (Some(_), Engine::Getting) => ("Getting WebView2 from Microsoft. The page opens here when it is ready.".to_string(), None),
