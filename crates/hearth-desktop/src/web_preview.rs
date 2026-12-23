@@ -28,9 +28,38 @@ pub(crate) struct WebPreview {
     getting: Option<Receiver<Result<(), String>>>,
     /// It was installed since Hearth started.
     got: bool,
-    refused: usize,
+    refused: Refused,
     /// Internet scripts and styles the page names: its content policy stops them, untold.
     outside: Rc<Cell<usize>>,
+}
+
+/// The internet addresses a page was refused. The engine also tells of the one behind a link the person clicked, before
+/// or after the click: that one is offered to them, so it is not counted.
+#[derive(Default)]
+struct Refused {
+    count: usize,
+    last: Option<String>,
+    link: Option<String>,
+}
+
+impl Refused {
+    fn address(&mut self, address: String) {
+        if self.link.as_ref() == Some(&address) {
+            self.link = None;
+        } else {
+            self.count += 1;
+            self.last = Some(address);
+        }
+    }
+
+    fn link(&mut self, address: &str) {
+        if self.last.as_deref() == Some(address) {
+            self.last = None;
+            self.count -= 1;
+        } else {
+            self.link = Some(address.into());
+        }
+    }
 }
 
 /// Esc, F keys and Ctrl or Alt keys go to Hearth, except the ones that edit text (AltGr types letters).
@@ -59,7 +88,7 @@ impl WebPreview {
         if want != self.showing.as_ref() {
             self.showing = want.cloned();
             self.written = want.and_then(|p| written(p));
-            self.refused = 0;
+            self.refused = Refused::default();
             self.outside = Rc::default();
             let outside = self.outside.clone();
             self.page = want.map(|path| {
@@ -144,17 +173,18 @@ impl HearthApp {
                 WebEvent::Key(key, mods) => ctx.post_key_with(key, mods),
                 // The page chose the address, so the person sees it and opens it, or not.
                 WebEvent::Link(address) => {
+                    self.web.refused.link(&address);
                     self.state.artifact_preview.web_link = crate::links::web_address(&address).map(str::to_string);
                     changed = true;
                 }
-                WebEvent::Refused(_) => {
-                    self.web.refused += 1;
+                WebEvent::Refused(address) => {
+                    self.web.refused.address(address);
                     changed = true;
                 }
             }
         }
         if changed && self.state.artifact_preview.open {
-            self.state.artifact_preview.web_note = match self.web.refused + self.web.outside.get() {
+            self.state.artifact_preview.web_note = match self.web.refused.count + self.web.outside.get() {
                 0 => String::new(),
                 1 => "1 internet address blocked".to_string(),
                 n => format!("{n} internet addresses blocked"),
@@ -239,6 +269,22 @@ fn percent_decode(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clicked_link_is_not_an_address_that_was_blocked() {
+        let (link, script) = ("https://example.com/more", "https://example.com/x.js");
+        let mut r = Refused::default();
+        r.link(link);
+        r.address(link.into());
+        assert_eq!(r.count, 0, "told after the click");
+        r.address(script.into());
+        assert_eq!(r.count, 1);
+        r.address(link.into());
+        r.link(link);
+        assert_eq!(r.count, 1, "told before the click");
+        r.address(link.into());
+        assert_eq!(r.count, 2, "the page asked for it by itself");
+    }
 
     #[test]
     fn a_page_reads_its_own_folder_and_nothing_else() {
