@@ -136,10 +136,10 @@ impl RelayUiState {
         self.box_of = Some(self.selected_session_id.clone());
     }
 
-    /// Gives an unsent message back to a session that is not open, unless something else waits there.
+    /// Gives an unsent message back to a session that is not open, unless other words wait there.
     pub fn give_back(&mut self, session: &str, text: &str) {
         let there = self.drafts.entry(Some(session.to_string())).or_default();
-        if there.is_empty() {
+        if there.text.trim().is_empty() {
             there.text = text.to_string();
         }
     }

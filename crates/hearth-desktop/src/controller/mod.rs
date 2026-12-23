@@ -1431,7 +1431,7 @@ mod tests {
         app.on_run_ended(&mut ui, crate::runs::Ended { key: crate::runs::RunKey::Session(a.clone()), run, ending: crate::runs::Ending::Failed("overloaded".into()) });
         assert!(app.state.failed_unseen.contains(&a));
         assert_eq!(ui.field_text(app.ids.composer), "for the second");
-        assert_eq!(open(&mut app, &mut ui, &a).0, "draw it");
+        assert_eq!(open(&mut app, &mut ui, &a), ("draw it".into(), 1), "beside the file that waited there");
         assert!(app.state.failed_unseen.is_empty(), "seen");
     }
 
