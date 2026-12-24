@@ -1,5 +1,7 @@
 #[allow(unused_imports)]
 use super::*;
+use super::message_render::ROLE_CHANGES;
+use super::turn_card::TurnCards;
 use hearth_core::openai_compat::ROLE_ERROR;
 
 /// What was said last in a session, where the files it names are looked for.
@@ -43,6 +45,19 @@ fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: Date
     let said = items.iter().filter(|i| i.role == "assistant" && i.timestamp.is_some_and(|t| t >= from)).count();
     let missing = if said < answer.len() { super::live_answer::first_untold(items, sent_at, answer) } else { answer.len() };
     items.extend(answer[missing..].iter().filter(|a| !a.trim().is_empty()).map(|a| item("assistant", a)));
+}
+
+/// Adds what was sent into the turn while it ran, until the transcript says it.
+fn add_said<'a>(items: &mut Vec<FeedItem<'a>>, said: &'a [crate::runs::Said]) {
+    let bare = |s: &str| s.split_whitespace().collect::<String>();
+    for s in said {
+        let from = s.at - chrono::Duration::seconds(2);
+        let told = items.iter().any(|i| i.role == "user" && i.timestamp.is_some_and(|t| t >= from) && bare(i.text) == bare(&s.text));
+        if !told {
+            let note = (!s.heard).then_some("goes in at its next step");
+            items.push(FeedItem { role: "user", text: &s.text, timestamp: Some(s.at), tool_name: None, note });
+        }
+    }
 }
 
 /// Puts the written part of the answers someone stopped where they were written: before the next message.
@@ -392,9 +407,13 @@ impl RelayUiState {
             // What was just sent shows at once, and its answer as soon as it is there; the transcript takes over.
             add_stopped(&mut items, self.stopped.of(&sel.id));
             let landing = self.landing(Some(&sel.id)).filter(|_| page.is_none_or(|h| !h.has_newer));
-            let landing = landing.map(|r| (r.prompt.clone(), r.sent_at, if self.shown_run().is_none() { r.parts.clone() } else { Vec::new() }));
-            if let Some((prompt, sent_at, answer)) = &landing {
+            let landing = landing.map(|r| {
+                let ended = self.shown_run().is_none();
+                (r.prompt.clone(), r.sent_at, if ended { r.parts.clone() } else { Vec::new() }, r.said.iter().filter(|s| s.heard || !ended).cloned().collect::<Vec<_>>())
+            });
+            if let Some((prompt, sent_at, answer, said)) = &landing {
                 add_landing(&mut items, prompt, *sent_at, answer);
+                add_said(&mut items, said);
             }
             drop_repeats(&mut items);
             let rendered_count = items.len();
@@ -402,6 +421,19 @@ impl RelayUiState {
             let at_end = page.is_none_or(|h| !h.has_newer);
             // Its own transcript says it by now.
             let told = items.last().is_some_and(|i| i.role == ROLE_ERROR);
+            let title = sel.display_title();
+            let cards = TurnCards {
+                turns: self.turns.of(&sel.id).collect(),
+                landing: self.bringing.as_ref().filter(|(s, _)| *s == sel.id).map(|(_, state)| state),
+                busy: self.runs.for_session(&sel.id).is_some() || sel.status.is_active(),
+                title: &title,
+            };
+            for turn in cards.turns.iter().filter(|t| last.is_none_or(|l| t.ended_at <= l)) {
+                // Under its answer. On a page of newer messages neither is there.
+                if let Some(at) = items.iter().rposition(|i| i.timestamp.is_some_and(|t| t <= turn.ended_at)) {
+                    items.insert(at + 1, FeedItem { role: ROLE_CHANGES, text: "", timestamp: Some(turn.ended_at), tool_name: None, note: None });
+                }
+            }
             self.feed_items = render_feed_items(
                 ui,
                 ids,
@@ -414,6 +446,7 @@ impl RelayUiState {
                 &thumbs_ref,
                 &mut needed_thumbs,
                 &away,
+                &cards,
             );
             self.feed_unwrapped = if away.len() == self.feed_items.len() { away.iter().map(Option::is_some).collect() } else { Vec::new() };
             self.restore_feed_selection(ui, ids);
@@ -564,7 +597,7 @@ impl RelayUiState {
                 add_landing(&mut items, &prompt, sent_at, if self.shown_run().is_none() { &answer } else { &[] });
                 let thumbs = Rc::clone(&self.thumbs_shared);
                 let mut needed = Vec::new();
-                self.feed_items = render_feed_items(ui, ids, &p, &f, prov, provider_display_short(prov), &items, feed_inner_w, &thumbs, &mut needed, &[]);
+                self.feed_items = render_feed_items(ui, ids, &p, &f, prov, provider_display_short(prov), &items, feed_inner_w, &thumbs, &mut needed, &[], &TurnCards::default());
                 self.place_live_answer(ui, ids, 0, feed_inner_w);
                 for path in needed {
                     self.request_thumbnail(&path);

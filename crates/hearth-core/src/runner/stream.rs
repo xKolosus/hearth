@@ -54,6 +54,10 @@ impl StreamAccumulator {
             send(events, RunEvent::Delta(format!("{trimmed}\n")));
             return;
         };
+        // Claude repeats what its person sent once it takes it up: not a word of the answer.
+        if v["isReplay"] == true {
+            return;
+        }
         let (v, agy_kind) = unwrap_agy_envelope(v);
         if let Some(e) = agy_kind.as_deref().and_then(|kind| agy_error(kind, &v)) {
             self.error.get_or_insert(e);

@@ -3,7 +3,8 @@
 
 use crate::diff_jobs::{Answer, Job, Loaded, Problem, Request, Scope};
 use crate::patch_lines::PatchView;
-use hearth_core::git::{Commit, FileChange};
+use crate::turn_log::TurnTrees;
+use hearth_core::git::{Commit, FileChange, SessionChanges};
 use std::path::{Path, PathBuf};
 
 const ALL_LABEL: &str = "All changes";
@@ -21,6 +22,8 @@ pub struct DiffTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommitFilter {
     All,
+    /// What one answer changed.
+    Turn(TurnTrees),
     Commit(Commit),
 }
 
@@ -28,6 +31,7 @@ impl CommitFilter {
     pub fn label(&self) -> String {
         match self {
             CommitFilter::All => ALL_LABEL.to_string(),
+            CommitFilter::Turn(_) => "This answer".to_string(),
             CommitFilter::Commit(c) if c.subject.trim().is_empty() => c.sha.chars().take(SHORT_SHA).collect(),
             CommitFilter::Commit(c) => c.subject.clone(),
         }
@@ -36,6 +40,7 @@ impl CommitFilter {
     fn scope(&self, fork_point: &str) -> Scope {
         match self {
             CommitFilter::All => Scope::Since(fork_point.to_string()),
+            CommitFilter::Turn(t) => Scope::Turn(t.clone()),
             CommitFilter::Commit(c) => Scope::Commit(c.sha.clone()),
         }
     }
@@ -105,6 +110,9 @@ pub struct DiffView {
     keep_file: Option<PathBuf>,
     /// The file the panel was opened for, as a full path, until the files are known.
     wanted: Option<PathBuf>,
+    /// The answer the panel was opened for, and whether it is the one shown.
+    turn: Option<TurnTrees>,
+    on_turn: bool,
     /// The last request's number, and the one whose answer is awaited.
     seq: u64,
     waiting: Option<u64>,
@@ -123,6 +131,8 @@ impl Default for DiffView {
             keep_commit: None,
             keep_file: None,
             wanted: None,
+            turn: None,
+            on_turn: false,
             seq: 0,
             waiting: None,
         }
@@ -180,6 +190,11 @@ impl DiffView {
         self.wanted = Some(path.to_path_buf());
     }
 
+    /// Opens on what one answer changed.
+    pub fn show_turn(&mut self, turn: TurnTrees) {
+        (self.turn, self.on_turn) = (Some(turn), true);
+    }
+
     /// Closes the panel and forgets what it showed; answers still on their way are dropped.
     pub fn close(&mut self) {
         *self = DiffView { seq: self.seq, ..DiffView::default() };
@@ -208,6 +223,7 @@ impl DiffView {
         }
         self.keep_file = self.chosen_path();
         self.filter = index;
+        self.on_turn = matches!(self.filters[index], CommitFilter::Turn(_));
         self.load_filter()
     }
 
@@ -237,6 +253,14 @@ impl DiffView {
             return None;
         }
         self.waiting = None;
+        // What an answer changed is known without a main branch too.
+        let answer = match (answer, &self.turn) {
+            (Answer::Changes(Err(Problem::NoBase)), Some(turn)) => Answer::Changes(Ok(Loaded {
+                base: "the start of this answer".into(),
+                changes: SessionChanges { fork_point: turn.before.clone(), files: Vec::new(), commits: Vec::new() },
+            })),
+            (answer, _) => answer,
+        };
         match answer {
             Answer::Changes(Err(problem)) => {
                 self.listing = Listing::Problem(problem);
@@ -247,12 +271,13 @@ impl DiffView {
             }
             Answer::Changes(Ok(loaded)) => {
                 self.filters = filter_choices(&loaded.changes.commits);
+                self.filters.splice(1..1, self.turn.clone().map(CommitFilter::Turn));
                 let keep = self.keep_commit.take();
                 self.filter = keep
                     .and_then(|sha| {
                         self.filters.iter().position(|f| matches!(f, CommitFilter::Commit(c) if c.sha == sha))
                     })
-                    .unwrap_or(0);
+                    .unwrap_or(usize::from(self.on_turn));
                 self.listing = Listing::Ready(loaded);
                 self.load_filter()
             }
@@ -338,6 +363,11 @@ impl DiffView {
                 };
                 self.files_arrived(files)
             }
+            CommitFilter::Turn(turn) => {
+                self.clear_files(Files::Loading);
+                let checkout = self.checkout()?;
+                Some(self.request(Job::TurnFiles { checkout, turn }))
+            }
             CommitFilter::Commit(commit) => {
                 self.clear_files(Files::Loading);
                 let checkout = self.checkout()?;
@@ -396,8 +426,23 @@ impl DiffView {
 mod tests {
     use super::*;
     use crate::patch_lines::SHOWN_LINES;
-    use hearth_core::git::SessionChanges;
     use std::path::Path;
+
+    #[test]
+    fn it_opens_on_what_one_answer_changed_even_without_a_main_branch() {
+        let trees = TurnTrees { store: "D:/s".into(), before: "t1".into(), after: "t2".into() };
+        for listing in [Ok(loaded()), Err(Problem::NoBase)] {
+            let mut view = DiffView::default();
+            let first = view.open(target("s"));
+            view.show_turn(trees.clone());
+            view.show_file(Path::new("D:/code/demo/src/b.rs"));
+            let next = view.take(first.seq, Answer::Changes(listing)).unwrap();
+            assert!(matches!(&next.job, Job::TurnFiles { turn, .. } if *turn == trees), "{next:?}");
+            assert_eq!(view.filters()[view.filter()].label(), "This answer");
+            let patch = view.take(next.seq, Answer::CommitFiles(Ok(vec![file("a.rs", Some(1), Some(0)), file("src/b.rs", Some(1), Some(0))]))).unwrap();
+            assert!(matches!(patch.job, Job::Patch { scope: Scope::Turn(_), file, .. } if file == Path::new("src/b.rs")));
+        }
+    }
 
     fn target(session: &str) -> DiffTarget {
         DiffTarget { session_id: session.into(), checkout: PathBuf::from("D:/code/demo") }

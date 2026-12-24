@@ -471,6 +471,44 @@ fn live_claude_asks_and_takes_the_answers() {
     println!("session {} · {:?} · {:.1}s", done.run.session_id, seen, done.run.duration_secs);
 }
 
+/// As above, by hand. A message sent while it works is read within the turn; one sent at the turn's last moment is not lost.
+#[test]
+#[ignore = "starts Claude Code"]
+fn live_claude_takes_a_message_while_it_works() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut paths = HearthPaths::discover();
+    paths.hearth_state_dir = tmp.path().join("state");
+    let req = RunRequest {
+        session_id: None,
+        cwd: Some(tmp.path().to_path_buf()),
+        model: Some("claude-haiku-5-5".into()),
+        effort: None,
+        prompt: "Run `sleep 4` with Bash, then run it once more in a separate call, then say in one sentence what you did.".into(),
+        ..request(Provider::Anthropic, RunMode::Default, false)
+    };
+    let control = RunControl::answering();
+    let (tx, rx) = channel();
+    let person_control = control.clone();
+    let person = std::thread::spawn(move || {
+        let (mut said, mut heard) = (false, Vec::new());
+        for event in rx {
+            match event {
+                RunEvent::Asked(ask) => assert!(person_control.answer(&ask, &AskReply::AllowForTurn)),
+                RunEvent::Tool(_) if !said => said = person_control.say("22222222-2222-4222-8222-222222222222", "End your sentence with the word PINEAPPLE."),
+                RunEvent::Delta(d) => assert!(!d.contains("End your sentence"), "what was sent is not the answer"),
+                RunEvent::Heard(id) => heard.push(id),
+                _ => {}
+            }
+        }
+        heard
+    });
+    let done = execute_run_with_control(req, &Ledger::new(paths), Some(tx), &control).unwrap();
+    assert_eq!(person.join().unwrap().len(), 1);
+    assert_eq!(done.outcome, RunOutcome::Completed, "{}", done.reply);
+    assert!(done.reply.contains("PINEAPPLE"), "{}", done.reply);
+    println!("session {} · {:.1}s · {}", done.run.session_id, done.run.duration_secs, done.reply);
+}
+
 /// As above, by hand: `cargo test -p hearth-core --lib live_claude -- --ignored`. A conversation that began in a terminal,
 /// and says so, shows a picture once it goes on in Hearth.
 #[test]

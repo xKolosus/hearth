@@ -60,12 +60,14 @@ pub(crate) enum AskEvent {
     /// A request Hearth answers by itself. One it does not know gets a reply that says so: left unanswered, the turn
     /// would wait for ever.
     Reply(Value),
+    /// It took up the message with this id.
+    Heard(String),
     TurnOver,
 }
 
 pub(crate) fn event(line: &str) -> Option<AskEvent> {
-    // Most lines are text deltas; only these three kinds are worth a second parse.
-    if !["\"control_request\"", "\"control_cancel_request\"", "\"result\""].iter().any(|k| line.contains(k)) {
+    // Most lines are text deltas; only these kinds are worth a second parse.
+    if !["\"control_request\"", "\"control_cancel_request\"", "\"result\"", "\"isReplay\""].iter().any(|k| line.contains(k)) {
         return None;
     }
     let v: Value = serde_json::from_str(line.trim()).ok()?;
@@ -80,8 +82,14 @@ pub(crate) fn event(line: &str) -> Option<AskEvent> {
         }))),
         "control_cancel_request" => Some(AskEvent::Withdrawn(id())),
         "result" => Some(AskEvent::TurnOver),
+        "user" if v["isReplay"] == true => Some(AskEvent::Heard(v["uuid"].as_str()?.to_string())),
         _ => None,
     }
+}
+
+/// The line that sends a message into a running turn.
+pub(crate) fn said(id: &str, text: &str) -> String {
+    format!("{}\n", json!({ "type": "user", "uuid": id, "message": { "role": "user", "content": text } }))
 }
 
 /// The lines that start a turn: the handshake, then the prompt.

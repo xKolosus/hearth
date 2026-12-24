@@ -7,7 +7,11 @@
 
 #[allow(unused_imports)]
 use super::*;
+use super::turn_card::{render_turn, TurnCards};
 use hearth_core::openai_compat::ROLE_ERROR;
+
+/// The place of the card with what an answer changed; its time says which.
+pub(super) const ROLE_CHANGES: &str = "changes";
 
 pub(super) struct FeedItem<'a> {
     pub role: &'a str,
@@ -127,7 +131,9 @@ pub(super) fn render_feed_items(
     thumbs_ref: &Rc<RefCell<HashMap<PathBuf, Option<Rc<Image>>>>>,
     needed_thumbs: &mut Vec<PathBuf>,
     away: &[Option<f32>],
+    cards: &TurnCards<'_>,
 ) -> Vec<Id> {
+    ids.turn_buttons.clear();
     let list = ids.insp_messages_list;
     // Heights of another set of messages (one arrived during the drag) say nothing about these.
     let groups = (0..items.len()).filter(|&k| items[k].role != "tool" || k == 0 || items[k - 1].role != "tool").count();
@@ -170,6 +176,12 @@ pub(super) fn render_feed_items(
                         target_path,
                     },
                 );
+            }
+            ROLE_CHANGES => {
+                if let Some(turn) = cards.turns.iter().find(|t| Some(t.ended_at) == items[i].timestamp) {
+                    render_turn(ui, ids, p, cards, turn, feed_inner_w);
+                }
+                i += 1;
             }
             ROLE_ERROR => {
                 let began = i > 0 && items[i - 1].role == "assistant";

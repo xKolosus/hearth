@@ -273,6 +273,8 @@ pub struct Ids {
     pub question_scroll: Option<Id>,
     /// The answers to what a run asks leave for.
     pub ask_buttons: Vec<(Id, super::AskButton)>,
+    /// The buttons and lines of the cards under answers that changed files.
+    pub turn_buttons: Vec<(Id, super::TurnButton)>,
     pub queue_tray: Id,
     pub queue_edit_buttons: Vec<(Id, i64)>,
     pub queue_send_now_buttons: Vec<(Id, i64)>,
@@ -513,13 +515,21 @@ pub struct RelayUiState {
     pub own_worktree: bool,
     /// The message of a new session that never began, while its page was not open any more: the next new page has it.
     pub unsent: Option<String>,
-    /// In what order the sessions that work now began to, so that their lines keep their places while they write.
-    pub(super) began: HashMap<String, u64>,
-    pub(super) began_next: u64,
+    /// Where the lines of the sessions that worked since the window opened stand.
+    pub(super) places: HashMap<String, super::row_state::Place>,
+    pub(super) looked: bool,
+    /// The order the list keeps while the pointer is on it.
+    pub(super) list_held: Option<HashMap<String, usize>>,
+    /// The list changed while a line of it was pressed: it is drawn again once that is let go.
+    pub(super) list_waits: bool,
     /// The run that ended last in each session: its message and answer stay in view until the transcript holds them.
     pub landed: HashMap<String, crate::runs::ActiveRun>,
     /// The part that was written of the answers someone stopped.
     pub stopped: crate::stopped::StoppedAnswers,
+    /// What the answers changed.
+    pub turns: crate::turn_log::TurnLog,
+    /// The session whose work is on its way into its main branch, and how far.
+    pub bringing: Option<(String, super::LandState)>,
     /// When a run of Hearth's own last ended in each session (see [`WorkspaceSnapshot::settle`]).
     pub ended_here: HashMap<String, DateTime<Utc>>,
     /// The last message that got no answer in each session (none when it never began): who was asked, and why.
@@ -592,6 +602,8 @@ pub struct RelayUiState {
     pub(super) box_of: Option<Option<String>>,
     /// Sessions whose last answer failed while another one was open: their rows say so until they are opened.
     pub failed_unseen: HashSet<String>,
+    /// Sessions whose answer to a message from Hearth came while something else was open.
+    pub finished_unseen: HashSet<String>,
     pub message_queue: VecDeque<QueuedMessage>,
     /// What the person sent from Hearth to sessions open in another app (`HearthDb::person_messages`).
     /// The session whose "Continue here" was pressed once and waits for a yes.

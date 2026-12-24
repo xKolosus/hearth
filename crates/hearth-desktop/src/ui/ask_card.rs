@@ -27,7 +27,7 @@ pub(super) fn agent_name(provider: Provider) -> &'static str {
     }
 }
 
-fn answer_button(ui: &mut Ui, row: Id, text: &str, main: bool, p: &Palette) -> Id {
+pub(crate) fn answer_button(ui: &mut Ui, row: Id, text: &str, main: bool, p: &Palette) -> Id {
     let f = fonts();
     let label = if main {
         btn(text, f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover)

@@ -149,7 +149,7 @@ pub fn remove_worktree(repo: &Path, slug: &WorktreeSlug, force: bool) -> Result<
 }
 
 /// `git worktree list --porcelain`: blocks of `worktree <path>`, `HEAD <sha>`, `branch refs/heads/<name>`.
-fn parse_porcelain(text: &str) -> Vec<SessionWorktree> {
+pub(super) fn parse_porcelain(text: &str) -> Vec<SessionWorktree> {
     text.split("\n\n")
         .filter_map(|block| {
             let mut path = None;

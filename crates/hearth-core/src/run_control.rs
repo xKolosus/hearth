@@ -71,9 +71,23 @@ struct Shared {
     tree: Mutex<Option<ProcessTree>>,
     /// Someone is there to answer what the run asks.
     answers: bool,
-    /// The run's input while its turn is open.
-    input: Mutex<Option<ChildStdin>>,
+    input: Mutex<TurnInput>,
 }
+
+/// The run's input while its turn is open.
+#[derive(Default)]
+struct TurnInput {
+    pipe: Option<ChildStdin>,
+    /// Messages sent into the turn that the CLI has not taken up yet.
+    unheard: Vec<String>,
+}
+
+/// The longest message sent into a turn. It is written at once, so it must fit the pipe.
+const SAY_MAX_BYTES: usize = 32 * 1024;
+
+/// How long the input stays open after a turn's end for a message the CLI has not taken up. It then starts another turn
+/// with it, within seconds; closing late only costs that turn its questions.
+const UNHEARD_WAIT: Duration = Duration::from_secs(60);
 
 /// The run's top process and the job that holds everything it starts.
 struct ProcessTree {
@@ -114,14 +128,54 @@ impl RunControl {
 
     /// Keeps the run's input open and writes `first` to it, on its own thread: a prompt can be longer than the pipe.
     pub(crate) fn open_input(&self, stdin: ChildStdin, first: String) {
-        *self.input() = Some(stdin);
+        self.input().pipe = Some(stdin);
         let control = self.clone();
         std::thread::spawn(move || control.write_input(&first));
     }
 
-    /// The turn is over: the CLI ends once its input does.
+    /// The CLI ends once its input does.
     pub(crate) fn close_input(&self) {
-        self.input().take();
+        self.input().pipe.take();
+    }
+
+    /// The turn is over. A message that came too late for it begins another in the same run, so the input stays open.
+    pub(crate) fn turn_over(&self) {
+        let mut input = self.input();
+        if input.unheard.is_empty() {
+            input.pipe.take();
+            return;
+        }
+        let (control, late) = (self.clone(), input.unheard.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(UNHEARD_WAIT);
+            let mut input = control.input();
+            if late.iter().any(|id| input.unheard.contains(id)) {
+                input.pipe.take();
+            }
+        });
+    }
+
+    /// Sends a message into the running turn; the agent reads it between two steps. False when it can not take one, or
+    /// the turn just ended: then it is for the next.
+    pub fn say(&self, id: &str, text: &str) -> bool {
+        if text.len() > SAY_MAX_BYTES || self.is_stop_requested() {
+            return false;
+        }
+        let mut input = self.input();
+        let Some(pipe) = input.pipe.as_mut() else { return false };
+        if pipe.write_all(crate::runner::said(id, text).as_bytes()).and_then(|()| pipe.flush()).is_err() {
+            return false;
+        }
+        input.unheard.push(id.to_string());
+        true
+    }
+
+    /// The CLI took up the message with this id; false when it is none of [`RunControl::say`].
+    pub(crate) fn heard(&self, id: &str) -> bool {
+        let mut input = self.input();
+        let before = input.unheard.len();
+        input.unheard.retain(|u| u != id);
+        input.unheard.len() < before
     }
 
     /// Answers a request; false when the run is no longer there to hear it.
@@ -130,10 +184,10 @@ impl RunControl {
     }
 
     pub(crate) fn write_input(&self, text: &str) -> bool {
-        self.input().as_mut().is_some_and(|pipe| pipe.write_all(text.as_bytes()).and_then(|()| pipe.flush()).is_ok())
+        self.input().pipe.as_mut().is_some_and(|pipe| pipe.write_all(text.as_bytes()).and_then(|()| pipe.flush()).is_ok())
     }
 
-    fn input(&self) -> MutexGuard<'_, Option<ChildStdin>> {
+    fn input(&self) -> MutexGuard<'_, TurnInput> {
         self.shared.input.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -206,6 +260,27 @@ mod tests {
         assert_eq!(RunOutcome::Failed { exit_code: Some(3) }.ledger_status("SUCCESS"), "EXIT(3)");
         assert_eq!(RunOutcome::Failed { exit_code: None }.ledger_status("SUCCESS"), "EXIT(-1)");
         assert_eq!(RunOutcome::StoppedByUser.ledger_status("SUCCESS"), "STOPPED");
+    }
+
+    #[test]
+    fn a_message_that_came_too_late_keeps_the_input_open_until_it_is_taken_up() {
+        let control = RunControl::answering();
+        assert!(!control.say("a", "hello"), "no turn is open");
+        // Any program that reads its input until the end.
+        let mut child = std::process::Command::new(if cfg!(windows) { "findstr" } else { "cat" })
+            .args(cfg!(windows).then_some("zzz"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        control.open_input(child.stdin.take().unwrap(), "first\n".into());
+        assert!(control.say("a", "hello") && !control.say("b", &"x".repeat(SAY_MAX_BYTES + 1)));
+        control.turn_over();
+        assert!(control.say("c", "more"), "still open for it");
+        assert!(control.heard("a") && !control.heard("a") && control.heard("c"));
+        control.turn_over();
+        assert!(!control.say("d", "late"), "all was taken up: closed");
+        child.wait().unwrap();
     }
 
     #[test]

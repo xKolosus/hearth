@@ -7,6 +7,7 @@ mod diff_jobs;
 mod diff_key;
 mod diff_panel;
 mod diff_view;
+mod folder_box;
 mod format;
 mod links;
 mod logos;
@@ -38,6 +39,7 @@ mod stop_key;
 mod stopped;
 mod syntax;
 mod theme;
+mod turn_log;
 mod ui;
 mod site_view;
 mod web_preview;
@@ -329,6 +331,7 @@ impl HearthApp {
             self.state.drain_bg_tasks(ui, &mut self.ids);
             self.state.drain_lightbox(ui, &self.ids);
             self.diff_panel.poll(ui);
+            self.drain_turns(ui);
             self.state.tick_live_dots(ui, &self.ids);
             if self.fast_tick_counter.is_multiple_of(7) {
                 self.drain_runs(ui);
@@ -368,6 +371,7 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
         }
         self.diff_panel.poll(ui);
+        self.drain_turns(ui);
         self.expire_zoom_toast(ui);
         // Idle-friendly PR checks: poll whenever a batch is busy, otherwise tick once every 15 s.
         if self.pr_watch.is_busy() || self.tick_counter.is_multiple_of(15) {
@@ -405,6 +409,10 @@ impl HearthApp {
             Outcome::Ignored => {}
         }
         if self.on_setup_event(ui, ev) || self.on_projects_event(ui, ev) {
+            return;
+        }
+        if self.on_folder_event(ui, ev) {
+            self.sync_thumb_timer(ctx);
             return;
         }
         if self.diff_panel.handle(ui, ev) {
@@ -768,6 +776,8 @@ impl HearthApp {
                     }
                 } else if let Some((_, button)) = self.ids.ask_buttons.iter().find(|(bid, _)| *bid == id).copied() {
                     self.handle_ask_click(ui, button);
+                } else if let Some((_, button)) = self.ids.turn_buttons.iter().find(|(bid, _)| *bid == id).copied() {
+                    self.handle_turn_click(ui, button);
                 } else if self.ids.btn_question_submit == Some(id) {
                     self.handle_submit_questions(ui);
                 } else if id == self.ids.btn_handoff {
@@ -961,6 +971,7 @@ impl HearthApp {
     /// whatever the callback built to the zoom.
     fn settle(&mut self, ui: &mut Ui) {
         self.state.keep_drafts(ui, &mut self.ids);
+        self.state.hold_list(ui, &mut self.ids);
         self.close_covered_pickers(ui);
         self.state.rewrap_preview(ui, &self.ids);
         self.zoom_pass.sync(ui);

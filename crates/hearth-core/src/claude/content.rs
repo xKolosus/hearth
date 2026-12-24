@@ -22,11 +22,16 @@ pub(super) fn infer_claude_status(
 }
 
 /// A message the person typed while Claude was working, as the `user` record it would otherwise be: Claude Code keeps
-/// it as an `attachment` of type `queued_command`. One another agent queued (its `origin` is not a human) is not theirs.
+/// it as an `attachment` of type `queued_command`. One another agent queued (its `origin` is not a human) is not theirs; one
+/// that Hearth sent into the turn names no origin.
 pub(crate) fn queued_prompt(v: &Value) -> Option<Value> {
     let a = v.get("attachment").filter(|_| v.get("type").and_then(Value::as_str) == Some("attachment"))?;
     let is = |at: &str, want: &str| a.pointer(at).and_then(Value::as_str) == Some(want);
-    if !is("/type", "queued_command") || !is("/origin/kind", "human") {
+    let theirs = match a.get("origin").filter(|o| !o.is_null()) {
+        Some(_) => is("/origin/kind", "human"),
+        None => is("/commandMode", "prompt") && a.get("isMeta").and_then(Value::as_bool) != Some(true),
+    };
+    if !is("/type", "queued_command") || !theirs {
         return None;
     }
     let mut user = v.clone();

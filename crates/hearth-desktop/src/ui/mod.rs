@@ -41,6 +41,7 @@ mod plan_card;
 mod platforms;
 mod rich_text;
 mod settings;
+mod row_state;
 mod sidebar;
 mod site;
 mod subagents;
@@ -48,6 +49,7 @@ mod team_icons;
 mod team_inspector;
 mod team_tree;
 mod titlebar;
+mod turn_card;
 #[cfg(test)]
 mod tests_context_menus;
 #[cfg(test)]
@@ -60,6 +62,8 @@ mod tests_interactions;
 mod tests_render;
 #[cfg(test)]
 mod tests_ask;
+#[cfg(test)]
+mod tests_turns;
 #[cfg(test)]
 mod tests_chat;
 #[cfg(test)]
@@ -103,6 +107,8 @@ pub use context_menus_actions::{
 };
 #[allow(unused_imports)]
 pub use gallery::{canonical_gallery_stem, deduplicate_gallery};
+pub(crate) use ask_card::answer_button;
+pub use turn_card::{LandState, TurnButton};
 pub use titlebar::{TitlebarOutcome, TitlebarPopKind};
 pub use ids::{
     AuxSection, ChartData, Ids, LightboxData, ProviderUsageRow, QueuedMessage,
@@ -424,6 +430,7 @@ fn build_with_config_inner(
         btn_question_submit: None,
         question_scroll: None,
         ask_buttons: Vec::new(),
+        turn_buttons: Vec::new(),
         queue_tray: focus.queue_tray,
         queue_edit_buttons: Vec::new(),
         queue_send_now_buttons: Vec::new(),
@@ -626,10 +633,14 @@ fn build_with_config_inner(
         draft_folder: None,
         own_worktree: false,
         unsent: None,
-        began: HashMap::new(),
-        began_next: 0,
+        places: HashMap::new(),
+        looked: false,
+        list_held: None,
+        list_waits: false,
         landed: HashMap::new(),
         stopped: Default::default(),
+        turns: Default::default(),
+        bringing: None,
         ended_here: HashMap::new(),
         failures: HashMap::new(),
         quota_trouble: Vec::new(),
@@ -682,6 +693,7 @@ fn build_with_config_inner(
         drafts: HashMap::new(),
         box_of: None,
         failed_unseen: Default::default(),
+        finished_unseen: Default::default(),
         message_queue: VecDeque::new(),
         takeover_asked: None,
         sent_mail: Vec::new(),

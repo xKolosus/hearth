@@ -2,7 +2,7 @@
 //! base (committed and uncommitted work together), and the commits it made, newest first, so a panel can show the
 //! changes turn by turn.
 
-use super::run::git;
+use super::run::{git, git_with};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +30,7 @@ pub struct SessionChanges {
 /// The changes in the checkout at `worktree` since it left `base` (a branch such as `main`).
 pub fn session_changes(worktree: &Path, base: &str) -> Result<SessionChanges, String> {
     let fork_point = git(worktree, &["merge-base", base, "HEAD"])?;
-    let files = changed_files(worktree, &[&fork_point])?;
+    let files = changed_files(worktree, &[], &[&fork_point])?;
     let range = format!("{fork_point}..HEAD");
     let commits = parse_log(&git(worktree, &["log", "--format=%H%x1f%s", &range])?);
     Ok(SessionChanges { fork_point, files, commits })
@@ -38,7 +38,7 @@ pub fn session_changes(worktree: &Path, base: &str) -> Result<SessionChanges, St
 
 /// The full patch of one file (or of everything when `file` is `None`) since `fork_point`, for showing.
 pub fn session_patch(worktree: &Path, fork_point: &str, file: Option<&Path>) -> Result<String, String> {
-    shown_patch(worktree, &[fork_point], file)
+    shown_patch(worktree, &[], &[fork_point], file)
 }
 
 /// A line that says a file's line endings changed, as a note of the patch (git's own start the same way).
@@ -49,8 +49,8 @@ const ONLY_ENDINGS_NOTE: &str = "\\ Only the line endings changed in this file."
 /// changed, and says that the endings did.
 const IGNORE_ENDINGS: &str = "--ignore-cr-at-eol";
 
-fn changed_files(worktree: &Path, revs: &[&str]) -> Result<Vec<FileChange>, String> {
-    let list = |how: &[&str]| git(worktree, &[&["diff", "--numstat", "-z"], how, revs].concat()).map(|t| parse_numstat(&t));
+pub(super) fn changed_files(worktree: &Path, env: &[(&'static str, String)], revs: &[&str]) -> Result<Vec<FileChange>, String> {
+    let list = |how: &[&str]| git_with(worktree, &[&["diff", "--numstat", "-z"], how, revs].concat(), env, None).map(|t| parse_numstat(&t));
     let mut files = list(&[])?;
     // git leaves out a file of which only the endings changed.
     let real = list(&[IGNORE_ENDINGS])?;
@@ -61,10 +61,10 @@ fn changed_files(worktree: &Path, revs: &[&str]) -> Result<Vec<FileChange>, Stri
     Ok(files)
 }
 
-fn shown_patch(worktree: &Path, revs: &[&str], file: Option<&Path>) -> Result<String, String> {
+pub(super) fn shown_patch(worktree: &Path, env: &[(&'static str, String)], revs: &[&str], file: Option<&Path>) -> Result<String, String> {
     let named = file.map(|f| f.to_string_lossy().into_owned());
     let of: Vec<&str> = named.iter().flat_map(|f| ["--", f.as_str()]).collect();
-    let run = |how: &[&str]| git(worktree, &[&["diff"], how, revs, of.as_slice()].concat());
+    let run = |how: &[&str]| git_with(worktree, &[&["diff"], how, revs, of.as_slice()].concat(), env, None);
     let patch = run(&[IGNORE_ENDINGS])?;
     if file.is_none() || run(&["--numstat"])? == run(&["--numstat", IGNORE_ENDINGS])? {
         return Ok(patch);
@@ -78,13 +78,13 @@ fn shown_patch(worktree: &Path, revs: &[&str], file: Option<&Path>) -> Result<St
 /// The files one commit (one of the session's turns) changed against its parent, for a per-turn filter.
 pub fn commit_files(worktree: &Path, sha: &str) -> Result<Vec<FileChange>, String> {
     let parent = format!("{sha}^");
-    changed_files(worktree, &[&parent, sha])
+    changed_files(worktree, &[], &[&parent, sha])
 }
 
 /// One commit's patch of `file` (or all of it when `file` is `None`).
 pub fn commit_patch(worktree: &Path, sha: &str, file: Option<&Path>) -> Result<String, String> {
     let parent = format!("{sha}^");
-    shown_patch(worktree, &[&parent, sha], file)
+    shown_patch(worktree, &[], &[&parent, sha], file)
 }
 
 /// `git diff --numstat -z`: `added\tremoved\tpath\0` per file ("-" for binary). Renames give

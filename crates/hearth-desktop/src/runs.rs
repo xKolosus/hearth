@@ -43,6 +43,16 @@ pub enum StopRequest {
     AlreadyStopping,
 }
 
+/// A message sent into a running turn.
+#[derive(Debug, Clone)]
+pub struct Said {
+    pub id: String,
+    pub text: String,
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// The agent has read it.
+    pub heard: bool,
+}
+
 /// One run as the UI shows it.
 #[derive(Debug, Clone)]
 pub struct ActiveRun {
@@ -62,6 +72,8 @@ pub struct ActiveRun {
     pub last_tool: Option<String>,
     /// What it waits for its person to answer, oldest first.
     pub asks: Vec<Ask>,
+    /// What was sent into it while it worked, oldest first.
+    pub said: Vec<Said>,
     pub control: RunControl,
 }
 
@@ -100,6 +112,7 @@ impl ActiveRun {
             parts: Vec::new(),
             last_tool: None,
             asks: Vec::new(),
+            said: Vec::new(),
             control,
         }
     }
@@ -131,6 +144,7 @@ impl ActiveRun {
             }
             RunEvent::Asked(ask) => self.asks.push((**ask).clone()),
             RunEvent::AskWithdrawn(id) => self.asks.retain(|a| a.id != *id),
+            RunEvent::Heard(id) => self.said.iter_mut().filter(|s| s.id == *id).for_each(|s| s.heard = true),
             RunEvent::Finished { .. } | RunEvent::Failed(_) => {}
         }
     }
@@ -260,6 +274,8 @@ pub struct Drained {
     pub progressed: bool,
     /// Some run asked for something, or no longer waits for it.
     pub asks_changed: bool,
+    /// A run read what was sent into it.
+    pub heard: bool,
     /// A new session's run learned its session, so it now shows under that session.
     pub rekeyed: bool,
     /// New sessions' runs that learned their session id: the fresh key each started under, and the id. Listed even
@@ -323,6 +339,17 @@ impl Runs {
         }
     }
 
+    /// Sends `text` into the session's running turn; false when that turn takes nothing in, so it must wait.
+    pub fn say(&mut self, session_id: &str, text: &str) -> bool {
+        let Some(live) = self.live.get_mut(&RunKey::Session(session_id.to_string())) else { return false };
+        let (at, id) = (chrono::Utc::now(), message_id());
+        let sent = live.run.control.say(&id, text);
+        if sent {
+            live.run.said.push(Said { id, text: text.trim().to_string(), at, heard: false });
+        }
+        sent
+    }
+
     /// Answers `ask`; false when its run is gone. Either way it is off the card.
     pub fn answer(&mut self, ask: &Ask, reply: &AskReply) -> bool {
         let Some(live) = self.live.values_mut().find(|l| l.run.asks.iter().any(|a| a.id == ask.id)) else { return false };
@@ -383,6 +410,7 @@ impl Runs {
                             learned_session = Some(sid.clone());
                         }
                         drained.asks_changed |= matches!(event, RunEvent::Asked(_) | RunEvent::AskWithdrawn(_));
+                        drained.heard |= matches!(event, RunEvent::Heard(_));
                         live.run.apply(&event);
                         drained.progressed = true;
                     }
@@ -440,6 +468,14 @@ impl Runs {
         });
         preferred.or_else(|| queue.iter().find(|(_, sid)| startable(*sid)).map(|(id, _)| *id))
     }
+}
+
+/// A new id for a message, in the form of a UUID, as Claude Code expects.
+fn message_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let at = chrono::Utc::now().timestamp_micros();
+    format!("{n:08x}-{:04x}-4000-8000-{:012x}", std::process::id() & 0xffff, at & 0xffff_ffff_ffff)
 }
 
 #[cfg(test)]

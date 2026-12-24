@@ -9,6 +9,7 @@ pub mod panels;
 mod platforms;
 mod projects;
 mod setup;
+pub(crate) mod turns;
 mod workspace_ops;
 
 use crate::model_lists::ModelLists;
@@ -99,6 +100,7 @@ pub(crate) struct HearthApp {
     pub(crate) picker_rx: Option<Receiver<Vec<std::path::PathBuf>>>,
     /// The folder dialog that is open, and whether the message waits for it to be sent.
     pub(crate) folder_rx: Option<(Receiver<Option<std::path::PathBuf>>, bool)>,
+    pub(crate) folder_box: crate::folder_box::FolderBox,
     /// Pasted pictures still being saved.
     pub(crate) paste_rx: Vec<Receiver<Result<std::path::PathBuf, String>>>,
 
@@ -110,6 +112,8 @@ pub(crate) struct HearthApp {
     pub(crate) model_lists: ModelLists,
     /// What the selected session changed, over the window while open.
     pub(crate) diff_panel: DiffPanel,
+    /// What the turns under way change, and work on its way into a main branch.
+    pub(crate) turn_watch: turns::TurnWatch,
     /// Ctrl+K: every keymap command the desktop can run, searchable.
     pub(crate) palette: CommandPalette,
     pub(crate) projects: ProjectPicker,
@@ -200,6 +204,7 @@ impl HearthApp {
         let panels = panels::Panels::new(config.ui_sidebar_w, config.ui_inspector_w, config.ui_pages_w);
         let mut state = state;
         state.stopped = crate::stopped::StoppedAnswers::load(&paths.hearth_state_dir);
+        state.turns = crate::turn_log::TurnLog::load(&paths.hearth_state_dir);
         let palette = CommandPalette::new(state.palette);
         let projects = ProjectPicker::new(state.palette);
         let setup = SetupPage::new(state.palette);
@@ -246,12 +251,14 @@ impl HearthApp {
             lore_in_flight: false,
             picker_rx: None,
             folder_rx: None,
+            folder_box: Default::default(),
             paste_rx: Vec::new(),
             run_picker,
             picker_model: String::new(),
             run_choices: RunChoices::default(),
             model_lists,
             diff_panel,
+            turn_watch: Default::default(),
             palette,
             projects,
             setup,
@@ -409,7 +416,7 @@ impl HearthApp {
 
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
         // The diff panel's git answer is polled on this quick timer only while one is awaited.
-        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting();
+        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.turn_watch.waiting > 0;
         if need && !self.thumb_timer_active {
             ctx.set_timer(TIMER_THUMBS, THUMBS_TICK_MS);
             self.thumb_timer_active = true;
@@ -992,6 +999,9 @@ impl HearthApp {
         if any_ended || !drained.learned.is_empty() {
             self.spawn_snapshot_refresh();
         }
+        if drained.heard && self.state.view == ViewMode::Focus {
+            self.state.refresh_inspector(ui, &mut self.ids);
+        }
         if any_ended || drained.rekeyed || drained.asks_changed {
             self.refresh_run_views(ui);
             self.state.refresh_question_panel(ui, &mut self.ids);
@@ -1508,7 +1518,7 @@ mod tests {
         assert_eq!(order(&app), "a b c d");
         assert_eq!(app.state.running_sessions().len(), 3, "the title bar counts it");
         app.state.apply_snapshot(&mut ui, &mut app.ids, snap(&[("c", Waiting, 0), ("d", Idle, 0), ("b", Answering, 1), ("a", Idle, 200)]));
-        assert_eq!(order(&app), "c a b d", "what needs the person comes first");
+        assert_eq!(order(&app), "a b c d", "one that asks says so where it stands");
         drop(tx);
         app.drain_runs(&mut ui);
         assert!(app.state.runs.is_empty());
@@ -1580,7 +1590,7 @@ mod tests {
         assert!(ui.nodes[app.ids.insp_target_label].text().ends_with("choose its folder"));
         ui.set_field_text(app.ids.composer, "hello");
         app.handle_new_session(&mut ui, Provider::Anthropic);
-        assert!(matches!(app.folder_rx, Some((_, true))), "asked for first, and sent once there is one");
+        assert!(app.folder_box.said(&ui).is_some_and(|s| s.starts_with("Your message goes")), "asked for first, and sent once there is one");
         assert_eq!(ui.field_text(app.ids.composer), "hello");
         let answer = |app: &mut HearthApp, folder: Option<PathBuf>| {
             let (tx, rx) = mpsc::channel();
@@ -1595,6 +1605,25 @@ mod tests {
         assert!(!app.state.needs_folder());
         assert_eq!(ui.nodes[app.ids.insp_target_label].text(), "Starting new session in orchard with Claude");
         assert_eq!(ui.field_text(app.ids.composer), "hello");
+    }
+
+    #[test]
+    fn a_folder_is_typed_as_well_as_browsed_for() {
+        let tmp = TempStateDir::new("typed-folder");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::empty_snapshot(), 1020.0, 640.0);
+        app.state.open_new_page();
+        let folder = tmp.paths.hearth_state_dir.join("orchard");
+        app.choose_folder(&mut ui, false);
+        let mut write = |app: &mut HearthApp, text: &str| {
+            let enter = app.folder_box.write(&mut ui, text).unwrap();
+            assert!(app.on_folder_event(&mut ui, enter));
+            app.folder_box.said(&ui)
+        };
+        assert_eq!(write(&mut app, &folder.display().to_string()), Some(format!("There is no folder {}.", folder.display())));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(write(&mut app, &format!("\"{}\"", folder.display())), None, "it closes");
+        assert_eq!(app.state.active_repo_for_new_session(), ("orchard".to_string(), Some(folder)));
+        assert_eq!(app.config.kept_projects, ["orchard"]);
     }
 
     /// A project folder with git and one commit.
@@ -1649,6 +1678,88 @@ mod tests {
         assert!(app.state.toast.as_deref().unwrap().starts_with("Not sent"), "{:?}", app.state.toast);
         assert_eq!(ui.field_text(app.ids.composer), "Try");
         assert!(app.state.own_worktree);
+    }
+
+    #[test]
+    fn what_a_turn_never_read_waits_for_the_next_one() {
+        let tmp = TempStateDir::new("unheard");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 860.0);
+        let id = app.state.selected_session_id.clone().unwrap();
+        let mut run = crate::runs::ActiveRun::new(Provider::Anthropic, "tide".into(), Some(id.clone()), hearth_core::RunControl::new());
+        let said = |text: &str, heard| crate::runs::Said { id: text.into(), text: text.into(), at: chrono::Utc::now(), heard };
+        run.said = vec![said("Read", true), said("Not read", false)];
+        app.keep_unheard(&mut ui, Some(&id), &run);
+        let waiting: Vec<_> = app.state.message_queue.iter().map(|q| (q.prompt.as_str(), q.session_id.as_deref())).collect();
+        assert_eq!(waiting, [("Not read", Some(id.as_str()))]);
+    }
+
+    /// Takes in git's answers until none is on its way.
+    fn wait_for_git(ui: &mut Ui, app: &mut HearthApp) {
+        let until = Instant::now() + std::time::Duration::from_secs(30);
+        while app.turn_watch.waiting > 0 {
+            assert!(Instant::now() < until, "git did not answer");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.drain_turns(ui);
+        }
+    }
+
+    #[test]
+    fn a_worktrees_answer_gets_its_card_and_its_work_goes_into_main() {
+        use crate::ui::{LandState, TurnButton};
+        let tmp = TempStateDir::new("bring-in");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 860.0);
+        let id = app.state.selected_session_id.clone().unwrap();
+        let project = git_project(&tmp, "tide");
+        let g = |at: &Path, args: &[&str]| hearth_core::git::git(at, args).unwrap();
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("core.autocrlf", "false")] {
+            g(&project, &["config", k, v]);
+        }
+        let work = tmp.paths.hearth_state_dir.join("work");
+        g(&project, &["worktree", "add", "-q", "-b", "hearth/tide", work.to_str().unwrap()]);
+        let session = app.state.snapshot.all_sessions.iter_mut().find(|s| s.id == id).unwrap();
+        (session.cwd, session.status) = (Some(work.clone()), hearth_core::SessionStatus::Idle);
+        let turn = |ui: &mut Ui, app: &mut HearthApp, text: &str| {
+            let at = chrono::Utc::now();
+            app.turn_begins(at, Some(work.clone()));
+            // The agent writes a while after it was started.
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::fs::write(work.join("tide.txt"), text).unwrap();
+            app.turn_ended(at, Some(&id));
+            wait_for_git(ui, app);
+        };
+        let press = |ui: &mut Ui, app: &mut HearthApp, button| {
+            app.handle_turn_click(ui, button);
+            wait_for_git(ui, app);
+        };
+        let offered = |app: &HearthApp| app.ids.turn_buttons.iter().map(|b| b.1).collect::<Vec<_>>();
+
+        turn(&mut ui, &mut app, "high\n");
+        let kept = app.state.turns.of(&id).last().cloned().expect("the answer's changes");
+        assert_eq!((kept.total, kept.into.as_deref()), ((1, 1, 0), Some("main")));
+        assert_eq!(offered(&app), [TurnButton::See(kept.ended_at, None), TurnButton::Bring, TurnButton::See(kept.ended_at, Some(0))]);
+        press(&mut ui, &mut app, TurnButton::Bring);
+        assert!(offered(&app).contains(&TurnButton::Confirm));
+        assert!(!project.join("tide.txt").exists(), "nothing before the yes");
+        press(&mut ui, &mut app, TurnButton::Confirm);
+        assert!(matches!(&app.state.bringing, Some((s, LandState::Done(_))) if *s == id), "{:?}", app.state.bringing);
+        assert_eq!(std::fs::read_to_string(project.join("tide.txt")).unwrap(), "high\n");
+        press(&mut ui, &mut app, TurnButton::NotNow);
+        assert!(!offered(&app).contains(&TurnButton::Bring), "it is in main");
+
+        // Both sides change the same line.
+        turn(&mut ui, &mut app, "low\n");
+        std::fs::write(project.join("tide.txt"), "ebb\n").unwrap();
+        g(&project, &["commit", "-qam", "mine"]);
+        press(&mut ui, &mut app, TurnButton::Bring);
+        let offers = offered(&app);
+        assert!(offers.contains(&TurnButton::Solve) && !offers.contains(&TurnButton::Confirm), "{offers:?}");
+        press(&mut ui, &mut app, TurnButton::Confirm);
+        assert_eq!(std::fs::read_to_string(project.join("tide.txt")).unwrap(), "ebb\n");
+
+        // An answer that changed nothing gets no card.
+        let cards = app.state.turns.of(&id).count();
+        turn(&mut ui, &mut app, "low\n");
+        assert_eq!(app.state.turns.of(&id).count(), cards);
     }
 
     #[test]

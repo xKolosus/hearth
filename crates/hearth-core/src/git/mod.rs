@@ -5,13 +5,17 @@
 mod base;
 mod diff;
 mod github;
+mod land;
 mod run;
+mod turn;
 mod worktree;
 
 pub use base::{choose_base, default_branch};
 pub use diff::{commit_files, commit_patch, session_changes, session_patch, Commit, FileChange, SessionChanges};
 pub use github::{branch_pr, BranchPr, ChecksState, PrState};
+pub use land::{land, landing_branch, plan_landing, Landing};
 pub use run::git;
+pub use turn::{snapshot, turn_files, turn_patch};
 pub use worktree::{
     cleanup_worktree, create_task_worktree, create_worktree, is_worktree_dirty, list_worktrees, prune_repo_worktrees,
     remove_worktree, worktrees_root, SessionWorktree, WorktreeSlug, BRANCH_PREFIX,

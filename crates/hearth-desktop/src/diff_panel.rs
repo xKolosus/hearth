@@ -186,6 +186,11 @@ impl DiffPanel {
         self.view.show_file(path);
     }
 
+    /// Has the panel that was just opened show what one answer changed.
+    pub fn show_turn(&mut self, turn: crate::turn_log::TurnTrees) {
+        self.view.show_turn(turn);
+    }
+
     /// Closes the panel (its Close button; Esc and a press outside close it through [`DiffPanel::handle`]).
     pub fn close(&mut self, ui: &mut Ui) {
         if let Some(w) = &self.widgets {

@@ -27,6 +27,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 use stream::StreamAccumulator;
 
+pub(crate) use ask::said;
 pub use ask::{sample as sample_ask, Ask, AskKind, AskQuestion, AskReply};
 pub use boxed::{execute_boxed_agy_run, BoxedRunResult};
 
@@ -122,7 +123,7 @@ pub(crate) fn asking_cli_args(req: &RunRequest) -> Vec<String> {
     // The empty prompt after `-p`.
     args.remove(1);
     args.extend(pasted_args(req));
-    args.extend(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"].map(String::from));
+    args.extend(["--input-format", "stream-json", "--replay-user-messages", "--permission-prompt-tool", "stdio"].map(String::from));
     args
 }
 
@@ -143,6 +144,8 @@ pub enum RunEvent {
     Asked(Box<Ask>),
     /// It no longer waits for the request with this id.
     AskWithdrawn(String),
+    /// It took up the message sent into the turn with this id ([`RunControl::say`]).
+    Heard(String),
     /// The run ended: completed, failed with an exit code, or stopped by the user.
     Finished {
         run: LedgerRun,
@@ -541,7 +544,12 @@ fn run_cli(
             Some(ask::AskEvent::Reply(reply)) => {
                 control.write_input(&format!("{reply}\n"));
             }
-            Some(ask::AskEvent::TurnOver) => control.close_input(),
+            Some(ask::AskEvent::Heard(id)) => {
+                if control.heard(&id) {
+                    send(events, RunEvent::Heard(id));
+                }
+            }
+            Some(ask::AskEvent::TurnOver) => control.turn_over(),
             None => {}
         }
         if !stopped_for_mode && permission_mode_breaks(extras.require_permission_mode, acc.permission_mode.as_deref()) {

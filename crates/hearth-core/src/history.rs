@@ -563,6 +563,10 @@ mod tests {
         let with_image = read(line("human", r#"[{"type":"text","text":"see this"},{"type":"image"}]"#));
         assert_eq!(with_image[0].text, "see this");
         assert!(read(line("task-notification", r#""done""#)).is_empty());
+        // As Claude Code keeps one that came on its input (checked with 2.1.353).
+        let sent = |mode: &str| read(line("human", r#""and the tests""#).replace(r#","origin":{"kind":"human"}"#, "").replace(r#":"prompt","#, &format!(r#":"{mode}","#)).replace(r#":"prompt"}"#, &format!(r#":"{mode}"}}"#)));
+        assert_eq!(sent("prompt")[0].text, "and the tests");
+        assert!(sent("task-notification").is_empty());
     }
 
     #[test]

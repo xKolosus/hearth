@@ -22,7 +22,7 @@ fn fake_git(job: Job) -> Answer {
                 ],
             },
         })),
-        Job::CommitFiles { .. } => Answer::CommitFiles(Ok(vec![FileChange {
+        Job::CommitFiles { .. } | Job::TurnFiles { .. } => Answer::CommitFiles(Ok(vec![FileChange {
             path: "src/a.rs".into(),
             added: Some(1),
             removed: Some(0),

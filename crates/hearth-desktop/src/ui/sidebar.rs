@@ -1,4 +1,5 @@
 use super::ids::SidebarGrouping;
+use super::row_state::{is_within, RowState};
 #[allow(unused_imports)]
 use super::*;
 
@@ -223,12 +224,6 @@ impl RelayUiState {
         if primary_order.is_empty() {
             std::mem::swap(&mut primary_order, &mut other_order);
         }
-        // Float repos with live/active sessions cleanly to the top without duplicating any row.
-        primary_order.sort_by_key(|name| {
-            !groups
-                .get(name)
-                .is_some_and(|ss| ss.iter().any(|s| is_session_live(s, &self.runs)))
-        });
         (primary_order, other_order, groups)
     }
 
@@ -259,7 +254,7 @@ impl RelayUiState {
         let (primary_order, _, groups) = self.collect_repo_groups(&sidebar_sessions, !self.filtering());
         groups
             .get(repo_name)
-            .is_some_and(|ss| ss.iter().any(|s| is_session_live(s, &self.runs)))
+            .is_some_and(|ss| ss.iter().any(|s| self.keeps_open(s)))
             || primary_order.iter().take(4).any(|n| n == repo_name)
     }
 
@@ -351,11 +346,17 @@ impl RelayUiState {
             s.pinned.hash(&mut h);
             s.archived.hash(&mut h);
             (!s.notes.is_empty()).hash(&mut h);
-            self.runs.for_session(&s.id).map(|run| run.badge()).hash(&mut h);
+            self.row_state(s).hash(&mut h);
             self.pr_badges.for_session(s).map(|pr| pr.signature()).hash(&mut h);
         }
         let sig = h.finish().max(1);
         if sig == self.threads_sig && (!ids.thread_rows.is_empty() || !ids.repo_buttons.is_empty()) {
+            return;
+        }
+
+        // A line pressed now must still be there when it is let go.
+        if is_within(ui, ui.pressed, ids.sidebar_threads_list) {
+            self.list_waits = true;
             return;
         }
 
@@ -386,6 +387,8 @@ impl RelayUiState {
             let selected = self.selected_session_id.as_deref() == Some(s.id.as_str());
             let run = self.runs.for_session(&s.id);
             let live = s.status.is_active() || run.is_some();
+            // An agent under its session says it in its second line.
+            let says = self.row_state(s).filter(|_| row.depth == 0 || run.is_some());
             let is_sub = is_subagent_session(s);
             let nested = row.depth > 0;
             let effective_indent = indent_left + 18.0 * row.depth.min(3) as f32;
@@ -418,8 +421,6 @@ impl RelayUiState {
                     .radius(1.5)
                     .fill(if selected {
                         p.accent
-                    } else if live {
-                        p.green
                     } else {
                         Color::TRANSPARENT
                     }),
@@ -453,20 +454,6 @@ impl RelayUiState {
             if is_sub && !nested {
                 pill(ui, top, Tone::Neutral, "Agent", p);
             }
-            let dot_color = if let Some(run) = run {
-                Some(if run.asks.is_empty() { p.green } else { p.ember_bright })
-            } else {
-                match s.status {
-                    SessionStatus::Answering => Some(p.green),
-                    SessionStatus::ToolUse(_) => Some(p.amber),
-                    SessionStatus::Waiting => Some(p.ember_bright),
-                    SessionStatus::Error(_) => Some(p.red),
-                    SessionStatus::Idle => None,
-                }
-            };
-            if let Some(dc) = dot_color {
-                ui.column(top, Style::new().size(5.0, 5.0).radius(2.5).fill(dc));
-            }
             let raw_title = s.display_title();
             let title = if is_sub {
                 strip_sub_prefix(&raw_title).to_string()
@@ -479,16 +466,11 @@ impl RelayUiState {
                     &title,
                     if selected { f.sans_semi } else if nested { f.sans } else { f.sans_med },
                     TEXT_UI,
-                    if selected { p.ink } else { p.body },
+                    if selected || says.is_some() { p.ink } else { p.body },
                 )
                 .ellipsis(Ellipsis::End),
                 Style::new().w(Len::Fill(1.0)),
             );
-            if let Some(active_run) = run {
-                pill(ui, top, if active_run.asks.is_empty() { Tone::Green } else { Tone::Amber }, active_run.badge(), p);
-            } else if self.failed_unseen.contains(&s.id) {
-                pill(ui, top, Tone::Red, "Failed", p);
-            }
             if let Some(pr) = self.pr_badges.for_session(s) {
                 crate::pr_badge::add_chip(ui, top, pr, p);
             }
@@ -499,11 +481,14 @@ impl RelayUiState {
             }
 
             let repo = show_repo_prefix.then(|| s.repo.clone()).filter(|_| !nested);
-            let verb = Some(s.status.human_label()).filter(|v| live && run.is_none() && !v.is_empty());
-            let (branch, updated) = (format_branch_label(s.branch.as_deref()), s.updated_at);
+            let verb = Some(s.status.human_label()).filter(|v| live && run.is_none() && nested && !v.is_empty());
+            let branch = s.branch.as_deref().and_then(|b| b.trim().strip_prefix("hearth/")).map(|b| format!("worktree · {b}"));
+            let (branch, updated) = (branch.or_else(|| format_branch_label(s.branch.as_deref())), s.updated_at);
+            let works = matches!(says, Some(RowState::Works(_)));
             let state = nested.then(|| verb.clone().unwrap_or_else(|| if matches!(s.status, SessionStatus::Error(_)) { "Error" } else { "Done" }.to_string()));
             let meta = move |now: DateTime<Utc>| {
-                let ago = Some(compact_ago(updated, now));
+                // How long it works stands at the end of the line.
+                let ago = (!works).then(|| compact_ago(updated, now));
                 // Under its session the project and the branch are known: what it does comes first.
                 let parts = match &state {
                     Some(state) => [Some(state.clone()), ago, None, None],
@@ -532,6 +517,9 @@ impl RelayUiState {
                 folds_at.push((fold, agents_key(&s.id)));
             }
             clocks::keep(meta_label, now, meta);
+            if let Some(state) = says {
+                self.add_row_state(ui, inner_row, state, now);
+            }
 
             thread_rows.push((card, stripe, s.id.clone()));
             context_targets.insert(
@@ -626,7 +614,8 @@ impl RelayUiState {
                     let rows = self.list_rows(&sessions);
                     let own = rows.iter().filter(|r| r.depth == 0).count();
                     let selected = self.selected_repo.as_deref() == Some(repo_name);
-                    let any_active = sessions.iter().any(|s| is_session_live(s, &self.runs));
+                    // Nor does one fold by itself with an answer in it that was not read.
+                    let any_active = sessions.iter().any(|s| self.keeps_open(s));
                     let contains_selected = selected_session_repo == Some(repo_name);
                     let expanded = if searching {
                         true
@@ -678,12 +667,6 @@ impl RelayUiState {
                             .radius(4.0)
                             .clickable(),
                     );
-                    if any_active {
-                        ui.column(
-                            repo_select_btn,
-                            Style::new().size(5.0, 5.0).radius(2.5).fill(p.green),
-                        );
-                    }
                     ui.text(
                         repo_select_btn,
                         Label::new(
@@ -695,14 +678,9 @@ impl RelayUiState {
                         .ellipsis(Ellipsis::End),
                         Style::new().w(Len::Fill(1.0)),
                     );
-                    // The runs' own line says how many there are: "0" above it would read as an empty project.
-                    let count = if own == 0 && !runs.is_empty() { String::new() } else { own.to_string() };
-                    ui.text(
-                        repo_select_btn,
-                        Label::new(&count, f.tab, TEXT_SECONDARY, p.muted)
-                            .align(Align::End),
-                        Style::new(),
-                    );
+                    let said = self.add_project_states(ui, repo_select_btn, &sessions);
+                    let count = if own == 1 { "1 session".to_string() } else { format!("{own} sessions") };
+                    ui.set_name(repo_select_btn, &[vec![repo_name.to_string(), count], said].concat().join(", "));
                     let plus_btn = ui.button(
                         hdr_row,
                         ghost_btn("+", f.sans_med, TEXT_UI, p.muted, p),

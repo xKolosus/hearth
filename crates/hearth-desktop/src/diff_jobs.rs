@@ -3,8 +3,10 @@
 //! drops the wait for the one before.
 
 use hearth_core::git::{
-    commit_files, commit_patch, default_branch, git, session_changes, session_patch, FileChange, SessionChanges,
+    commit_files, commit_patch, default_branch, git, session_changes, session_patch, turn_files, turn_patch, FileChange,
+    SessionChanges,
 };
+use crate::turn_log::TurnTrees;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -16,6 +18,8 @@ pub enum Scope {
     Since(String),
     /// One commit, one of the session's turns: its sha.
     Commit(String),
+    /// What one answer changed.
+    Turn(TurnTrees),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +28,8 @@ pub enum Job {
     Changes { checkout: PathBuf },
     /// The files one commit changed.
     CommitFiles { checkout: PathBuf, sha: String },
+    /// The files one answer changed; answered as a commit's.
+    TurnFiles { checkout: PathBuf, turn: TurnTrees },
     /// One file's patch.
     Patch { checkout: PathBuf, scope: Scope, file: PathBuf },
 }
@@ -74,7 +80,7 @@ impl Job {
         const LOST: &str = "git ended without an answer";
         match self {
             Job::Changes { .. } => Answer::Changes(Err(Problem::Git(LOST.into()))),
-            Job::CommitFiles { .. } => Answer::CommitFiles(Err(LOST.into())),
+            Job::CommitFiles { .. } | Job::TurnFiles { .. } => Answer::CommitFiles(Err(LOST.into())),
             Job::Patch { .. } => Answer::Patch(Err(LOST.into())),
         }
     }
@@ -85,9 +91,11 @@ pub fn run(job: Job) -> Answer {
     match job {
         Job::Changes { checkout } => Answer::Changes(load_changes(&checkout)),
         Job::CommitFiles { checkout, sha } => Answer::CommitFiles(commit_files(&checkout, &sha)),
+        Job::TurnFiles { checkout, turn } => Answer::CommitFiles(turn_files(&checkout, &turn.store, &turn.before, &turn.after)),
         Job::Patch { checkout, scope, file } => Answer::Patch(match scope {
             Scope::Since(fork_point) => session_patch(&checkout, &fork_point, Some(file.as_path())),
             Scope::Commit(sha) => commit_patch(&checkout, &sha, Some(file.as_path())),
+            Scope::Turn(t) => turn_patch(&checkout, &t.store, &t.before, &t.after, &file),
         }),
     }
 }

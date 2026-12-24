@@ -117,6 +117,12 @@ impl RelayUiState {
     /// Each session keeps its own unsent words and files. Without this they would stay in the box when another session
     /// opens, and Enter would send them there. Runs after every event, so it follows the open session however it changed.
     pub fn keep_drafts(&mut self, ui: &mut Ui, ids: &mut Ids) {
+        // Only the conversation itself shows its answer, not the Board or another page.
+        let read = self.selected_session_id.as_ref().filter(|_| self.view == ViewMode::Focus);
+        if read.is_some_and(|id| self.finished_unseen.remove(id)) {
+            self.threads_sig = 0;
+            self.refresh_sidebar_threads(ui, ids);
+        }
         if self.box_of.as_ref() == Some(&self.selected_session_id) {
             return;
         }

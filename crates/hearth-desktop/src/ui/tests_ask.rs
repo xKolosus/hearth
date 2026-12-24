@@ -53,6 +53,39 @@ fn command(text: &str, suggestions: Value) -> Ask {
 }
 
 #[test]
+fn a_message_sent_into_the_turn_shows_at_once_and_says_whether_it_was_read() {
+    let (mut ui, mut ids, mut state, tx) = start();
+    assert!(!state.runs.say("s1", "And the tests"), "its program is not there to take it");
+    assert!(state.runs.for_session("s1").unwrap().said.is_empty());
+    let mut run = ActiveRun::new(Provider::Anthropic, "hearth".into(), Some("s1".into()), RunControl::answering());
+    let said = |id: &str, text: &str| crate::runs::Said { id: id.into(), text: text.into(), at: Utc::now(), heard: false };
+    run.prompt = "Fix the order".into();
+    run.said = vec![said("m1", "And the tests"), said("m2", "Then stop")];
+    let (tx2, rx) = mpsc::channel();
+    drop(tx);
+    state.runs.drain();
+    state.runs.start(run, rx);
+    let feed = |ui: &mut Ui, ids: &mut Ids, state: &mut RelayUiState| {
+        state.refresh_inspector(ui, ids);
+        let mut out = Vec::new();
+        texts(ui, ids.insp_messages_list, &mut out);
+        out.join(" | ")
+    };
+    let shown = feed(&mut ui, &mut ids, &mut state);
+    assert!(shown.find("And the tests").unwrap() < shown.find("Then stop").unwrap(), "{shown}");
+    assert_eq!(shown.matches("goes in at its next step").count(), 2, "{shown}");
+    tx2.send(RunEvent::Heard("m1".into())).unwrap();
+    assert!(state.runs.drain().heard);
+    let shown = feed(&mut ui, &mut ids, &mut state);
+    assert_eq!(shown.matches("goes in at its next step").count(), 1, "{shown}");
+    // To look at it: set HEARTH_ASK_PICTURES to a folder.
+    if let Some(dir) = std::env::var_os("HEARTH_ASK_PICTURES") {
+        let (_, picture) = render_offscreen(&mut ui, 2840, 1720, 2.0);
+        crate::platform_os::write_png(&Path::new(&dir).join("said.png"), picture.width(), picture.height(), picture.data()).unwrap();
+    }
+}
+
+#[test]
 fn a_command_is_shown_with_its_answers_and_the_card_goes_once_answered() {
     let (mut ui, mut ids, mut state, tx) = start();
     assert!(!ui.nodes[ids.question_panel].visible);

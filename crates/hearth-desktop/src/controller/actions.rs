@@ -2,6 +2,8 @@
 //! per-session queue dispatch, handoffs, permissions, questions, file picker,
 //! interactive terminal launch, and area claims / build lock coordination.
 
+use crate::folder_box::FolderAnswer;
+use std::path::PathBuf;
 use super::HearthApp;
 use crate::diff_view::DiffTarget;
 use crate::picker;
@@ -58,7 +60,11 @@ impl HearthApp {
         run.prompt = req.prompt.clone();
         if let Some(id) = &req.session_id {
             self.state.goes_on(id);
+            self.state.bringing.take_if(|(session, _)| session == id);
         }
+        let repo_path = || self.state.snapshot.repos.iter().find(|r| r.name == req.repo).and_then(|r| r.path.clone());
+        let folder = req.cwd.clone().or_else(repo_path);
+        self.turn_begins(run.sent_at, folder);
         // One that waited its turn does not take the page someone is writing on.
         let writing = req.tag.as_deref() == Some("hearth-queue") && !ui.field_text(self.ids.composer).trim().is_empty();
         let page = self.state.runs.page.clone();
@@ -146,6 +152,7 @@ impl HearthApp {
     pub(crate) fn on_run_ended(&mut self, ui: &mut Ui, ended: Ended) {
         self.run_choices.release(&ended.key);
         let session = ended.session_id().map(str::to_string);
+        self.turn_ended(ended.run.sent_at, session.as_deref());
         // The page this run was begun on is still open.
         let on_its_page = self.state.runs.page.as_ref() == Some(&ended.key);
         if let (Some(id), Ending::Finished { .. }) = (&session, &ended.ending) {
@@ -205,6 +212,11 @@ impl HearthApp {
                 self.state.failed_unseen.insert(id.to_string());
             }
         }
+        if let (Some(id), None, false) = (&session, &why, waits || (there && self.state.view == ViewMode::Focus)) {
+            if matches!(ended.ending, Ending::Finished { outcome: RunOutcome::Completed, .. }) {
+                self.state.finished_unseen.insert(id.clone());
+            }
+        }
         match why {
             Some(_) if session.is_none() && !on_its_page => {}
             Some(why) => drop(self.state.failures.insert(session.clone(), (ended.run.provider, why))),
@@ -231,6 +243,7 @@ impl HearthApp {
         }
         // The turn may have changed files: an open diff panel on this session reads them again, once.
         self.diff_panel.run_ended(ui, session.as_deref());
+        self.keep_unheard(ui, session.as_deref(), &ended.run);
         let next = {
             let queue = self.state.message_queue.iter().map(|q| (q.id, q.session_id.as_deref()));
             self.state.runs.next_queued(queue, session.as_deref())
@@ -291,7 +304,9 @@ impl HearthApp {
 
         // Only this session's own run makes a send wait; other sessions' runs never do.
         if self.state.runs.admit(Some(&sel.id)) == Admission::Queue {
-            let repo_label = sel.repo.clone();
+            if self.say_into_turn(ui, &sel.id, &format_prompt_with_attachments(&raw_prompt, &attachments)) {
+                return;
+            }
             self.persist_enqueue(
                 ui,
                 sel.provider,
@@ -302,15 +317,20 @@ impl HearthApp {
                 attachments,
             );
             self.state.toast = Some(format!(
-                "Queued follow-up for {} ({}) — edit or Send Now anytime.",
-                sel.provider.short(),
-                repo_label
+                "{} takes no message while it works: yours goes in when this turn ends.",
+                crate::ui::provider_display_short(sel.provider)
             ));
             self.state.refresh_banner(ui, &self.ids);
             return;
         }
 
-        let prompt = format_prompt_with_attachments(&raw_prompt, &attachments);
+        self.send_to(ui, &sel, format_prompt_with_attachments(&raw_prompt, &attachments));
+        self.state.show_newest(ui, &mut self.ids);
+    }
+
+    /// Sends a message to a session as its next turn.
+    pub(crate) fn send_to(&mut self, ui: &mut Ui, sel: &hearth_core::SessionRecord, prompt: String) {
+        let sel = sel.clone();
         let (choice, skip_permissions) = self.run_settings(sel.provider, Some(&sel.id));
         self.start_background_run(
             ui,
@@ -328,7 +348,26 @@ impl HearthApp {
                 handoff_from: None,
             },
         );
-        self.state.show_newest(ui, &mut self.ids);
+    }
+
+    /// What was sent into a turn that ended without reading it waits for the next one.
+    pub(crate) fn keep_unheard(&mut self, ui: &mut Ui, session: Option<&str>, run: &ActiveRun) {
+        let cwd = session.and_then(|id| self.state.snapshot.find_session(id)).and_then(|s| s.cwd.clone());
+        for said in run.said.iter().filter(|s| !s.heard) {
+            self.persist_enqueue(ui, run.provider, session.map(str::to_string), run.repo.clone(), cwd.clone(), said.text.clone(), Vec::new());
+        }
+    }
+
+    /// Sends a message into the turn that runs in `session`, if its assistant can take one.
+    fn say_into_turn(&mut self, ui: &mut Ui, session: &str, text: &str) -> bool {
+        let sent = self.state.runs.say(session, text);
+        if sent {
+            self.state.toast = None;
+            self.state.refresh_banner(ui, &self.ids);
+            self.state.refresh_inspector(ui, &mut self.ids);
+            self.state.show_newest(ui, &mut self.ids);
+        }
+        sent
     }
 
     pub(crate) fn handle_queue_explicit(&mut self, ui: &mut Ui) {
@@ -372,6 +411,13 @@ impl HearthApp {
             .find(|q| q.id == qid)
             .is_some_and(|q| self.state.runs.admit(q.session_id.as_deref()) == Admission::Queue);
         if session_busy {
+            let item = self.state.message_queue.iter().find(|q| q.id == qid);
+            let now = item.and_then(|q| Some((q.session_id.clone()?, format_prompt_with_attachments(&q.prompt, &q.attachments))));
+            if now.is_some_and(|(session, text)| self.say_into_turn(ui, &session, &text)) {
+                self.state.remove_queued(ui, &mut self.ids, qid);
+                self.delete_persisted_queue_id(qid);
+                return;
+            }
             // Its session is running: move it to the front so it runs as soon as that session is free.
             if let Some(pos) = self.state.message_queue.iter().position(|q| q.id == qid) {
                 if let Some(item) = self.state.message_queue.remove(pos) {
@@ -555,7 +601,28 @@ impl HearthApp {
     }
 
     /// Asks for a new session's folder in Windows' own dialog; `then_send` sends the message once there is one.
+    /// Asks which folder to work in, and sends what is written once it is chosen if `then_send`.
     pub(crate) fn choose_folder(&mut self, ui: &mut Ui, then_send: bool) {
+        if self.folder_rx.is_some() {
+            return;
+        }
+        let now = self.state.draft_folder.clone();
+        self.folder_box.open(ui, now.as_deref(), then_send, &self.state.palette);
+    }
+
+    pub(crate) fn on_folder_event(&mut self, ui: &mut Ui, ev: hyperpane::widgets::UiEvent) -> bool {
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+        match self.folder_box.handle(ui, ev, home.as_deref(), &self.state.palette) {
+            FolderAnswer::Ignored => return false,
+            FolderAnswer::Handled => {}
+            FolderAnswer::Browse => self.browse_folder(ui, self.folder_box.then_send),
+            FolderAnswer::Use(folder, then_send) => self.use_folder(ui, folder, then_send),
+        }
+        true
+    }
+
+    /// Windows' own dialog.
+    fn browse_folder(&mut self, ui: &mut Ui, then_send: bool) {
         if self.folder_rx.is_some() {
             return;
         }
@@ -581,7 +648,12 @@ impl HearthApp {
         self.folder_rx = None;
         self.state.toast = None;
         self.state.refresh_banner(ui, &self.ids);
-        let Some(folder) = chosen else { return };
+        if let Some(folder) = chosen {
+            self.use_folder(ui, folder, then_send);
+        }
+    }
+
+    fn use_folder(&mut self, ui: &mut Ui, folder: PathBuf, then_send: bool) {
         self.state.set_repo_filter(ui, &mut self.ids, None);
         if let Some(name) = folder.file_name() {
             self.keep_project(ui, &name.to_string_lossy());
