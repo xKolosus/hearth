@@ -1,3 +1,4 @@
+use super::doors::start;
 use super::job_projects::JobProjects;
 use super::*;
 use crate::anvil::{BudgetSummary, JobKind, Slot, SlotState, Weight};
@@ -61,7 +62,7 @@ fn any_port() -> SocketAddr {
 pub(super) fn up_with(tmp: &TempDir, source: Arc<dyn GatewaySource>) -> (SocketAddr, HearthPaths) {
     let p = paths(tmp);
     let gw = Gateway::new(store(&p), source);
-    (start(any_port(), gw).unwrap(), p)
+    (start(any_port(), gw, None).unwrap(), p)
 }
 
 pub(super) fn up(tmp: &TempDir) -> (SocketAddr, HearthPaths) {
@@ -458,23 +459,11 @@ fn old_config_loads_with_the_gateway_off() {
 }
 
 #[test]
-fn with_the_gateway_off_nothing_listens() {
+fn without_encryption_no_door_opens_on_a_network() {
     let tmp = TempDir::new().unwrap();
     let p = paths(&tmp);
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
-    let off = GatewayConfig { enabled: false, port, bind: Some("127.0.0.1".into()), tls: false };
-    assert_eq!(start_if_enabled(&off, &p, Arc::new(Fake)).unwrap(), None);
-    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
-    let on = |bind: &str| GatewayConfig { enabled: true, port: 0, bind: Some(bind.into()), tls: false };
-    assert!(start_if_enabled(&on("127.0.0.1"), &p, Arc::new(Fake)).unwrap().is_some());
-    // An address of the documentation's own network: binding it would fail, so what listens is this PC's own.
-    let old = start_if_enabled(&on("192.0.2.7"), &p, Arc::new(Fake)).unwrap().unwrap();
-    assert!(old.ip().is_loopback() && TcpStream::connect(old).is_ok());
     for open in ["0.0.0.0:0", "[::]:0", "192.0.2.7:0"] {
-        let refused = start(open.parse().unwrap(), Gateway::new(store(&p), Arc::new(Fake))).unwrap_err();
+        let refused = start(open.parse().unwrap(), Gateway::new(store(&p), Arc::new(Fake)), None).unwrap_err();
         assert!(refused.contains("not encrypted"), "{refused}");
     }
 }

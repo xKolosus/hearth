@@ -14,6 +14,7 @@ use crate::anvil::{
     ReleaseCheck, SchedError, Scheduler, SlotId, SlotRequest, SlotState, Usage,
 };
 use crate::db::HearthDb;
+use crate::gateway::QueueView;
 use crate::mailbox::{SenderCheck, SenderRegistry};
 use crate::os::random_token;
 use chrono::{DateTime, Duration, Utc};
@@ -350,6 +351,12 @@ impl Service {
             Request::Ping | Request::Shutdown => Response::Ok,
             // Answered by the scan board in the connection loop, so a long poll never holds the service.
             Request::Snapshot { .. } => Response::error("snapshot requests go to serve's scan board"),
+            // The loop answers these two as well: they ask for nothing that changes the queue.
+            Request::ReadQueue { all } => match self.read_queue(all, now) {
+                Some(queue) => Response::Queue { queue: Box::new(queue) },
+                None => Response::error("the queue cannot be read now"),
+            },
+            Request::Gateway { .. } => Response::error("the gateway is not the queue's"),
         }
     }
 
@@ -605,6 +612,13 @@ impl Service {
         }
     }
 
+    /// The queue for the gateway, read as [`Service::read_status`] does. Without `all`, only what tells whether it changed.
+    pub fn read_queue(&self, all: bool, now: DateTime<Utc>) -> Option<QueueView> {
+        let status = if all { Some(self.read_status(now)?) } else { None };
+        let live = self.sched.live().map(|slot| (slot.clone(), self.sched.position(slot.id))).collect();
+        Some(QueueView { status, live, folders: self.job_folders().ok()?.into_iter().collect() })
+    }
+
     /// Another number whenever a job joined, started, moved in line or ended, a focus was set or ended, or mail was
     /// sent or read.
     pub fn queue_stamp(&self) -> u64 {
@@ -617,13 +631,8 @@ impl Service {
         h.finish()
     }
 
-    /// The live jobs with their places in line, for a reader that may not see all of them.
-    pub fn live_jobs(&self) -> impl Iterator<Item = (&crate::anvil::Slot, Option<usize>)> {
-        self.sched.live().map(|slot| (slot, self.sched.position(slot.id)))
-    }
-
     /// The main folder of the repository each job runs in, where known: of the live jobs and the last finished ones.
-    pub fn job_folders(&self) -> Result<HashMap<SlotId, String>, String> {
+    fn job_folders(&self) -> Result<HashMap<SlotId, String>, String> {
         let mut folders = self.db.load_anvil_folders()?;
         folders.extend(self.sched.slots().iter().filter_map(|s| Some((s.id, self.sched.project(s.id).folder?))));
         Ok(folders)

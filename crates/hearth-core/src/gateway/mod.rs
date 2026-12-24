@@ -1,34 +1,47 @@
 //! The read-only gateway and device pairing: what a phone or another of the user's machines reads. Off unless
-//! `gateway.enabled`; a listener separate from serve's loopback control protocol, which it never widens.
+//! `gateway.enabled`; its listeners are apart from serve's loopback control protocol, which it never widens.
 //!
+//! - `switch`: on, off, a new certificate, a new phone: what the settings page and the command line call. `status`: how it
+//!   stands, in words. `offer`: what a QR code holds.
+//! - `program`: the hidden program that answers phones, which serve starts and watches. `doors`: where it listens.
+//!   `addresses`: which addresses those are.
 //! - `http`: the wire. `limits`: how much of it one caller may take. `wrong_codes`: tries at pairing that fail.
 //! - `certificate`: what encrypts the wire, and shows a phone that it talks to this PC.
 //! - `answers`: what is asked and answered. `live`: where the answers come from. `job_projects`: which
-//!   project a job of Anvil's belongs to.
+//!   project a job of Anvil's belongs to. `queue`: Anvil's queue, asked of serve.
 //! - `conversation`, `changes`, `usage`: one session's text, what changed since, what each plan has left.
 //! - `transcript`: reads a bounded part of a conversation's file.
 //! - `secrets`: hides keys in every text before it leaves.
 //! - `store`: codes, tokens and levels. `log`: what each phone asked. `machines`: the client side (`hearth machines`).
 
+mod addresses;
 mod answers;
 mod certificate;
 mod changes;
 mod conversation;
+mod doors;
 mod http;
 mod job_projects;
 mod limits;
 mod live;
 mod log;
 mod machines;
+mod offer;
+mod program;
+mod queue;
 mod secrets;
 mod sha256;
+mod status;
 mod store;
+mod switch;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_attack;
 #[cfg(test)]
 mod tests_measured;
+#[cfg(test)]
+mod tests_program;
 #[cfg(test)]
 mod tests_tls;
 #[cfg(test)]
@@ -40,15 +53,20 @@ mod wrong_codes;
 pub use answers::{Gateway, GatewaySource, MAX_PAIR_FAILURES};
 pub use certificate::{renew_certificate, Certificate};
 pub use changes::{Stamps, Thing};
-pub use http::{start, start_tls, MAX_REQUEST};
+pub use http::MAX_REQUEST;
 pub use log::{LogRec, MAX_LOG};
 pub use live::{gateway_env, session_page, session_rows, LiveSource};
 pub use machines::{add_machine, list_machines, probe, remove_machine, MachineEntry};
+pub use offer::PairOffer;
+pub use program::run_program;
+pub use queue::{QueueSource, QueueView, ServeLink};
 pub use sha256::{sha256, sha256_hex};
+pub use status::{Closed, GatewayStatus};
 pub(crate) use store::{migrate_v11, migrate_v6};
 pub use store::{clean_device, Caller, Level, Store, TokenRec, CODE_TTL_SECS, TOKEN_IDLE_SECS};
+pub use switch::{add_phone, new_pair_code, renew, status, turn_off, turn_on, turn_on_for_phones};
 
-use crate::key_vault::{self, Vault};
+use crate::key_vault::Vault;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -58,8 +76,9 @@ pub struct GatewayConfig {
     /// Off by default: nothing listens until the user turns it on.
     pub enabled: bool,
     pub port: u16,
-    /// The address to listen on; unset means this PC's own (127.0.0.1). Without `tls` only that one is used, whatever
-    /// is written here.
+    /// The address to listen on. Unset: with `tls`, every address of this PC on a private network, found by itself, and its
+    /// own (127.0.0.1); without `tls`, only its own, whatever is written here. An address written here is used only while
+    /// its network is private too.
     pub bind: Option<String>,
     /// Encrypts the connection with this PC's certificate, which is made when it is first needed. Off by default.
     pub tls: bool,
@@ -69,34 +88,6 @@ impl Default for GatewayConfig {
     fn default() -> Self {
         Self { enabled: false, port: 7480, bind: None, tls: false }
     }
-}
-
-/// Starts the listener only when the config turns it on; `Ok(None)` when off.
-pub fn start_if_enabled(
-    cfg: &GatewayConfig,
-    paths: &crate::paths::HearthPaths,
-    source: std::sync::Arc<dyn GatewaySource>,
-) -> Result<Option<SocketAddr>, String> {
-    start_if_enabled_in(cfg, paths, source, key_vault::vault())
-}
-
-/// With `tls` and no certificate that works, nothing listens: it never falls back to plain HTTP.
-fn start_if_enabled_in(
-    cfg: &GatewayConfig,
-    paths: &crate::paths::HearthPaths,
-    source: std::sync::Arc<dyn GatewaySource>,
-    vault: Option<&Vault>,
-) -> Result<Option<SocketAddr>, String> {
-    if !cfg.enabled {
-        return Ok(None);
-    }
-    let certificate = cfg.certificate(paths, vault)?;
-    let gw = Gateway::new(Store::open(paths)?, source);
-    match certificate {
-        Some(c) => start_tls(cfg.listen_addr(), gw, &c),
-        None => start(cfg.listen_addr(), gw),
-    }
-    .map(Some)
 }
 
 /// Where the gateway listens: this PC's own address, which no other device on the network can reach.
@@ -113,7 +104,7 @@ fn is_private_network(ip: IpAddr) -> bool {
 
 impl GatewayConfig {
     /// The certificate to show; `None` without `tls`.
-    fn certificate(&self, paths: &crate::paths::HearthPaths, vault: Option<&Vault>) -> Result<Option<Certificate>, String> {
+    fn certificate(&self, paths: &crate::paths::HearthPaths, vault: Option<&Vault>) -> Result<Option<Certificate>, Closed> {
         self.tls.then(|| certificate::certificate_in(paths, vault)).transpose()
     }
 
@@ -145,42 +136,11 @@ impl GatewayConfig {
         })
     }
 
-    /// Where to listen. A setting the gateway may not use leads to this PC's own address, never to the network.
+    /// The one address to listen on when none is looked for. A setting the gateway may not use leads to this PC's own
+    /// address, never to the network.
     pub fn listen_addr(&self) -> SocketAddr {
         SocketAddr::new(self.written_address().ok().flatten().unwrap_or(THIS_PC), self.port)
     }
-}
-
-/// What another device needs to pair with this PC. Its owner carries it over by eye or as a QR code, never through the
-/// connection it protects.
-pub struct PairOffer {
-    /// `host:port`.
-    pub address: String,
-    /// Works once. It is not put in a URL: it travels only in a request body.
-    pub code: String,
-    /// [`Certificate::fingerprint`]: the device talks to no machine with another one. `None` when the connection is not
-    /// encrypted.
-    pub fingerprint: Option<String>,
-}
-
-/// `hearth pair`: a one-time code and what goes with it.
-pub fn new_pair_code(
-    paths: &crate::paths::HearthPaths,
-    cfg: &GatewayConfig,
-    device: &str,
-) -> Result<PairOffer, String> {
-    new_pair_code_in(paths, cfg, device, key_vault::vault())
-}
-
-fn new_pair_code_in(
-    paths: &crate::paths::HearthPaths,
-    cfg: &GatewayConfig,
-    device: &str,
-    vault: Option<&Vault>,
-) -> Result<PairOffer, String> {
-    let fingerprint = cfg.certificate(paths, vault)?.map(|c| c.fingerprint);
-    let code = Store::open(paths)?.create_code(device, chrono::Utc::now().timestamp())?;
-    Ok(PairOffer { address: cfg.listen_addr().to_string(), code, fingerprint })
 }
 
 #[cfg(test)]

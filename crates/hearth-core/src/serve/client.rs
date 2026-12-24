@@ -18,19 +18,29 @@ pub struct Client {
 impl Client {
     /// Connects to the running serve, if any.
     pub fn connect(paths: &HearthPaths) -> Result<Client, String> {
-        let ep = Endpoint::read(paths).ok_or("hearth serve is not running")?;
-        let addr = SocketAddr::from(([127, 0, 0, 1], ep.port));
-        let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
-            .map_err(|e| format!("hearth serve does not answer: {e}"))?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-        let writer = stream.try_clone().map_err(|e| e.to_string())?;
-        let mut c = Client { reader: BufReader::new(stream), writer, token: ep.token };
+        Client::connect_within(paths, Duration::from_secs(30))
+    }
+
+    /// Connects to the running serve, which may take `reply_within` for each answer. After an answer that did not come in
+    /// time the connection is of no more use.
+    pub fn connect_within(paths: &HearthPaths, reply_within: Duration) -> Result<Client, String> {
+        let mut c = Client::at(&Endpoint::read(paths).ok_or("hearth serve is not running")?, reply_within)?;
         // A stale serve.json may point at a port someone else now uses: make sure serve answers.
         match c.call(Request::Ping)? {
             Response::Ok => Ok(c),
             Response::Error { message } => Err(format!("hearth serve refused: {message}")),
             other => Err(format!("unexpected reply to ping: {other:?}")),
         }
+    }
+
+    /// Connects to the serve at `ep`, and asks it nothing yet.
+    pub(crate) fn at(ep: &Endpoint, reply_within: Duration) -> Result<Client, String> {
+        let addr = SocketAddr::from(([127, 0, 0, 1], ep.port));
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
+            .map_err(|e| format!("hearth serve does not answer: {e}"))?;
+        let _ = stream.set_read_timeout(Some(reply_within));
+        let writer = stream.try_clone().map_err(|e| e.to_string())?;
+        Ok(Client { reader: BufReader::new(stream), writer, token: ep.token.clone() })
     }
 
     /// Connects, starting `hearth serve` hidden in the background if none answers.

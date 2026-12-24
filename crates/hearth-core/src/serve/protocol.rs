@@ -12,6 +12,7 @@ use crate::anvil::{
 use crate::mailbox::{AgentMessage, DeliveryRoute, NewMessage, SessionKey};
 use crate::model::Provider;
 use super::scan::Published;
+use crate::gateway::{GatewayStatus, QueueView};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -168,7 +169,23 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         queue: Option<u64>,
     },
+    /// The queue for the gateway's program, read without any side effect. Without `all`, only the live jobs.
+    ReadQueue { all: bool },
+    /// How the gateway for phones stands, once `order` is taken. Answered at once: what changes, changes after it. A
+    /// serve older than this answers "bad request".
+    Gateway { order: GatewayOrder },
     Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayOrder {
+    /// Only say how it stands.
+    Look,
+    /// Do as the settings say now.
+    Apply,
+    /// The same, and with the certificate there is now, though the settings are as before.
+    StartAnew,
 }
 
 /// A slot and, while queued, its place in line (1 = next).
@@ -249,6 +266,12 @@ pub enum Response {
         #[serde(default)]
         focus: Option<Focus>,
     },
+    Queue { queue: Box<QueueView> },
+    Gateway {
+        status: GatewayStatus,
+        /// The program that answers phones, while it runs.
+        pid: Option<u32>,
+    },
     Ok,
     Error { message: String },
 }
@@ -321,6 +344,18 @@ mod tests {
         assert!(ask.client_token.is_none());
         let requeue: Request = serde_json::from_str(r#"{"op":"requeue","id":9}"#).unwrap();
         assert_eq!(requeue, Request::Requeue { id: 9, secret: None });
+    }
+
+    #[test]
+    fn the_gateways_requests_travel() {
+        for (order, word) in [(GatewayOrder::Look, "look"), (GatewayOrder::Apply, "apply"), (GatewayOrder::StartAnew, "start_anew")] {
+            let line = serde_json::to_string(&Request::Gateway { order }).unwrap();
+            assert_eq!(line, format!(r#"{{"op":"gateway","order":"{word}"}}"#));
+            assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), Request::Gateway { order });
+        }
+        let on = GatewayStatus::On { addresses: vec!["192.168.1.20:7480".parse().unwrap()], encrypted: true };
+        let line = serde_json::to_string(&Response::Gateway { status: on, pid: Some(7) }).unwrap();
+        assert_eq!(line, r#"{"kind":"gateway","status":{"on":{"addresses":["192.168.1.20:7480"],"encrypted":true}},"pid":7}"#);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! `hearth gateway`, `hearth pair` and `hearth machines`: the read-only gateway's switch, device pairing, and
-//! the paired machines on the client side. Config and files only: nothing here starts a listener (serve does).
+//! the paired machines on the client side. Nothing here listens or starts serve, which runs the gateway.
 
 use super::{GatewayCmd, MachinesCmd, PairCmd};
-use hearth_core::gateway::{self, Store};
+use hearth_core::gateway::{self, Closed, GatewayStatus, PairOffer, Store};
 use hearth_core::{HearthConfig, HearthEngine};
 use std::io::Write;
 
@@ -14,39 +14,55 @@ fn io(e: std::io::Error) -> String {
     e.to_string()
 }
 
+/// How the gateway stands and what to do about it.
+fn say(status: &GatewayStatus, out: &mut impl Write) -> Result<(), String> {
+    writeln!(out, "gateway: {}", status.words()).map_err(io)?;
+    if let Some(then) = status.what_to_do() {
+        writeln!(out, "{then}").map_err(io)?;
+    }
+    if matches!(status, GatewayStatus::On { .. }) && !status.is_on_a_network() {
+        writeln!(out, "{REACHED_BY}").map_err(io)?;
+    }
+    Ok(())
+}
+
 pub(super) fn cmd_gateway(engine: &HearthEngine, action: GatewayCmd, out: &mut impl Write) -> Result<(), String> {
-    let mut config = HearthConfig::load_strict(&engine.paths.raw)?;
+    let paths = &engine.paths.raw;
     match action {
         GatewayCmd::Status => {
-            let g = &config.gateway;
-            let addr = g.listen_addr();
-            let place = if addr.ip().is_loopback() { "this PC only" } else { "your network" };
-            let encrypted = if g.tls { "encrypted" } else { "not encrypted" };
-            writeln!(out, "gateway: {} ({addr}, {place}; read only, {encrypted}, with a device token)", if g.enabled { "on" } else { "off" }).map_err(io)?;
-            if let Err(e) = g.check_address() {
-                writeln!(out, "Note: {e}").map_err(io)?;
-            }
-            let now = chrono::Utc::now().timestamp();
-            writeln!(out, "paired devices: {}", Store::open(&engine.paths.raw)?.list(now)?.len()).map_err(io)
+            say(&gateway::status(paths), out)?;
+            writeln!(out, "It only reads, and only for paired devices: {}.", Store::open(paths)?.list(chrono::Utc::now().timestamp())?.len()).map_err(io)
         }
-        GatewayCmd::On | GatewayCmd::Off => {
-            let on = matches!(action, GatewayCmd::On);
-            if on {
-                config.gateway.check_address()?;
+        GatewayCmd::On { phones } => {
+            let status = if phones { gateway::turn_on_for_phones(paths)? } else { gateway::turn_on(paths)? };
+            if status == GatewayStatus::Closed(Closed::ServiceOff) {
+                return writeln!(out, "gateway: turned on. It opens when Hearth's service starts.").map_err(io);
             }
-            config.gateway.enabled = on;
-            config.save(&engine.paths.raw)?;
-            writeln!(out, "gateway {}. Restart serve to apply: `hearth serve --stop`, then it starts again on next use.", if on { "on" } else { "off" }).map_err(io)?;
-            let addr = config.gateway.listen_addr();
-            if on && !addr.ip().is_loopback() {
-                writeln!(out, "It listens on {addr}, encrypted, for your network.").map_err(io)?;
-            } else if on {
-                let until = if config.gateway.tls { "" } else { ", until the connection is encrypted" };
-                writeln!(out, "It listens on {addr}, on this PC only{until}. {REACHED_BY}").map_err(io)?;
-            }
-            Ok(())
+            say(&status, out)
+        }
+        GatewayCmd::Off => say(&gateway::turn_off(paths)?, out),
+        GatewayCmd::Renew => {
+            let status = gateway::renew(paths)?;
+            writeln!(out, "This PC has a new certificate. Pair every phone again.").map_err(io)?;
+            say(&status, out)
         }
     }
+}
+
+/// What a device needs, for somebody who reads it.
+fn show(offer: &PairOffer, out: &mut impl Write) -> Result<(), String> {
+    let addresses: Vec<String> = offer.addresses.iter().map(|a| a.to_string()).collect();
+    writeln!(out, "address: {}", addresses.join(", ")).map_err(io)?;
+    writeln!(out, "code:    {}", offer.code).map_err(io)?;
+    if let Some(f) = &offer.fingerprint {
+        writeln!(out, "certificate (SHA-256): {f}").map_err(io)?;
+    }
+    if let Some(text) = offer.text() {
+        writeln!(out, "all in one, as in the QR code: {text}").map_err(io)?;
+    }
+    let is_for_cable = offer.addresses.iter().all(|a| a.ip().is_loopback());
+    let how = if is_for_cable { REACHED_BY } else { "The device must be on the same network, or in the same Tailscale network." };
+    writeln!(out, "One use, valid 10 minutes. {how}").map_err(io)
 }
 
 pub(super) fn cmd_pair(engine: &HearthEngine, name: Option<String>, action: Option<PairCmd>, out: &mut impl Write) -> Result<(), String> {
@@ -72,19 +88,13 @@ pub(super) fn cmd_pair(engine: &HearthEngine, name: Option<String>, action: Opti
             }
         }
         None => {
-            let config = HearthConfig::load(&engine.paths.raw);
-            let offer = gateway::new_pair_code(&engine.paths.raw, &config.gateway, name.as_deref().unwrap_or(""))?;
-            writeln!(out, "address: {}", offer.address).map_err(io)?;
-            writeln!(out, "code:    {}", offer.code).map_err(io)?;
-            if let Some(f) = &offer.fingerprint {
-                writeln!(out, "certificate (SHA-256): {f}").map_err(io)?;
+            let config = HearthConfig::load_strict(&engine.paths.raw)?;
+            show(&gateway::new_pair_code(&engine.paths.raw, &config.gateway, name.as_deref().unwrap_or(""))?, out)?;
+            match gateway::status(&engine.paths.raw) {
+                GatewayStatus::On { .. } => Ok(()),
+                GatewayStatus::Off => writeln!(out, "Note: the gateway is off. `hearth gateway on` turns it on.").map_err(io),
+                other => writeln!(out, "Note: {}", other.words()).map_err(io),
             }
-            let how = if config.gateway.listen_addr().ip().is_loopback() { REACHED_BY } else { "The device must be on the same network." };
-            writeln!(out, "One use, valid 10 minutes. {how}").map_err(io)?;
-            if !config.gateway.enabled {
-                writeln!(out, "Note: the gateway is off. `hearth gateway on` and restart serve first.").map_err(io)?;
-            }
-            Ok(())
         }
     }
 }
@@ -132,26 +142,39 @@ mod tests {
         let refused = run_cli(&engine, &["hearth", "gateway", "on"]).unwrap_err();
         assert!(refused.contains("192.168.1.42") && refused.contains("not before the connection is encrypted"), "{refused}");
         assert!(!HearthConfig::load(&engine.paths.raw).gateway.enabled);
-        // One that an older version turned on listens on this PC only, and says so.
-        config.gateway.enabled = true;
-        config.save(&engine.paths.raw).unwrap();
-        let status = run_cli(&engine, &["hearth", "gateway", "status"]).unwrap();
-        assert!(status.contains("on (127.0.0.1:7480, this PC only") && status.contains("Note: "), "{status}");
         let code = run_cli(&engine, &["hearth", "pair"]).unwrap();
         assert!(code.contains("address: 127.0.0.1:7480") && !code.contains("192.168"), "{code}");
+        assert!(code.contains("Note: the gateway is off"), "{code}");
     }
 
     #[test]
-    fn encrypted_it_says_so_and_pairs_nothing_without_the_encrypted_store() {
+    fn it_never_says_on_while_nothing_listens() {
         let tmp = tempfile::TempDir::new().unwrap();
         let engine = test_engine(&tmp);
+        let status = || run_cli(&engine, &["hearth", "gateway", "status"]).unwrap();
+        assert!(status().starts_with("gateway: Off."), "{}", status());
+        // No serve runs on this folder.
+        let on = run_cli(&engine, &["hearth", "gateway", "on"]).unwrap();
+        assert!(on.contains("opens when Hearth's service starts"), "{on}");
+        assert!(HearthConfig::load(&engine.paths.raw).gateway.enabled);
+        assert!(status().contains("no phone can reach it. Hearth's service does not run."), "{}", status());
+        assert!(run_cli(&engine, &["hearth", "gateway", "off"]).unwrap().starts_with("gateway: Off."));
+        assert!(!HearthConfig::load(&engine.paths.raw).gateway.enabled);
+    }
+
+    #[test]
+    fn nothing_is_paired_or_renewed_without_the_encrypted_store() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = test_engine(&tmp);
+        let on = run_cli(&engine, &["hearth", "gateway", "on", "--phones"]).unwrap();
+        assert!(on.contains("turned on") && HearthConfig::load(&engine.paths.raw).gateway.tls, "{on}");
         let mut config = HearthConfig::load(&engine.paths.raw);
-        (config.gateway.tls, config.gateway.bind) = (true, Some("192.168.1.42".into()));
+        config.gateway.bind = Some("127.0.0.1".into());
         config.save(&engine.paths.raw).unwrap();
-        let status = run_cli(&engine, &["hearth", "gateway", "status"]).unwrap();
-        assert!(status.contains("off (192.168.1.42:7480, your network; read only, encrypted,"), "{status}");
         // A test has no encrypted store, so there is no certificate to give with a code.
-        let refused = run_cli(&engine, &["hearth", "pair"]).unwrap_err();
-        assert!(refused.contains("encrypted store"), "{refused}");
+        for cmd in [vec!["hearth", "pair"], vec!["hearth", "gateway", "renew"]] {
+            let refused = run_cli(&engine, &cmd).unwrap_err();
+            assert!(refused.contains("encrypted store"), "{refused}");
+        }
     }
 }

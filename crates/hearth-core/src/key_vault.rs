@@ -34,8 +34,8 @@ pub fn vault() -> Option<&'static Vault> {
 }
 
 impl Vault {
-    /// A Hearth with a folder of its own has keys of its own too.
-    fn of(state_dir: Option<&OsStr>) -> Vault {
+    /// The entries of the Hearth that `HEARTH_STATE_DIR` names; one with a folder of its own has keys of its own too.
+    pub fn of(state_dir: Option<&OsStr>) -> Vault {
         let dir = state_dir.map(|d| d.to_string_lossy().trim().to_lowercase().replace('\\', "/")).unwrap_or_default();
         match dir.trim_end_matches('/') {
             "" => Vault("Hearth/".to_string()),

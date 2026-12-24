@@ -5,6 +5,7 @@
 use super::client::Client;
 use super::endpoint::Endpoint;
 use super::external_lock::{LockFile, LockSource};
+use super::gateway_keeper::GatewayKeeper;
 use super::protocol::{Envelope, Request, Response};
 use super::instance::claim_instance;
 use super::mail_waker;
@@ -59,18 +60,9 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     let endpoint = Endpoint { port, token: random_token()?, pid: std::process::id() };
     endpoint.write(paths)?;
 
-    // The read-only gateway: a separate listener, off unless `hearth gateway on`, and on loopback only unless it is
-    // encrypted. Serve's own control port above is not exposed through it. Hearth never touches firewall rules.
-    // On a thread of its own: reading its certificate can take seconds, and serve answers meanwhile.
-    if config.gateway.enabled {
-        let source = Arc::new(crate::gateway::LiveSource::new(paths.clone(), Arc::clone(&service)));
-        let (gateway, paths) = (config.gateway.clone(), paths.clone());
-        std::thread::spawn(move || match crate::gateway::start_if_enabled(&gateway, &paths, source) {
-            Ok(Some(addr)) => eprintln!("hearth gateway (read only) listening on {addr}"),
-            Ok(None) => {}
-            Err(e) => eprintln!("hearth gateway not started: {e}"),
-        });
-    }
+    // The read-only gateway for phones: a program of its own, off unless the settings turn it on. Serve's own control port
+    // above is not exposed through it. Hearth never touches firewall rules.
+    let gateway = GatewayKeeper::start(paths.clone(), std::env::current_exe().map_err(|e| e.to_string())?, port)?;
 
     ticker::start(Arc::clone(&service), Arc::clone(&bell), Arc::clone(&board));
     super::quota_refresh::start(paths.clone(), Arc::clone(&service));
@@ -84,8 +76,9 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
         let ep = endpoint.clone();
         let board = Arc::clone(&board);
         let bell = Arc::clone(&bell);
+        let gateway = Arc::clone(&gateway);
         std::thread::spawn(move || {
-            if serve_connection(stream, &token, &service, &board, &bell) {
+            if serve_connection(stream, &token, &service, &board, &bell, &gateway) {
                 ep.remove_if_mine(&paths);
                 std::process::exit(0);
             }
@@ -96,7 +89,14 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
 
 /// Answers one connection's requests; true when it asked serve to stop. Each answered request rings the ticker's
 /// bell, so a slot just asked for starts the ticking.
-fn serve_connection(stream: TcpStream, token: &str, service: &Mutex<Service>, board: &ScanBoard, bell: &Bell) -> bool {
+fn serve_connection(
+    stream: TcpStream,
+    token: &str,
+    service: &Mutex<Service>,
+    board: &ScanBoard,
+    bell: &Bell,
+    gateway: &GatewayKeeper,
+) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
     let Ok(mut writer) = stream.try_clone() else { return false };
     let mut reader = BufReader::new(stream);
@@ -109,10 +109,19 @@ fn serve_connection(stream: TcpStream, token: &str, service: &Mutex<Service>, bo
         }
         let (resp, stop) = match serde_json::from_str::<Envelope>(line.trim()) {
             Err(e) => (Response::error(format!("bad request: {e}")), false),
-            Ok(env) if !same_secret(&env.token, token) => (Response::error("bad token"), false),
+            Ok(env) if !same_secret(&env.token, token) && !gateway.may_ask(&env.token, &env.request) => (Response::error("bad token"), false),
             Ok(Envelope { request: Request::Snapshot { after, wait_secs, queue }, .. }) => {
                 let published = board.wait_past(after, queue, Duration::from_secs(u64::from(wait_secs)));
                 (Response::Snapshot { published }, false)
+            }
+            Ok(Envelope { request: Request::Gateway { order }, .. }) => {
+                let (status, pid) = gateway.take(order);
+                (Response::Gateway { status, pid }, false)
+            }
+            // It changes nothing, and comes every second while a phone waits: the ticker sleeps on.
+            Ok(Envelope { request: request @ Request::ReadQueue { .. }, .. }) => {
+                let resp = service.lock().map(|mut s| s.handle(request, Utc::now()));
+                (resp.unwrap_or_else(|_| Response::error("serve is in a bad state; restart it")), false)
             }
             Ok(env) => {
                 let stop = env.request == Request::Shutdown;

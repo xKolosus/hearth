@@ -1,8 +1,9 @@
-//! What the gateway answers. Read only: `GET /env`, `/sessions`, `/session`, `/changes`, `/anvil` and `/usage`, each
-//! behind a device token, and `POST /pair` (code in the JSON body) to trade a one-time code for that token. Nothing here
-//! can change state on the machine other than the gateway's own rows in hearth.db.
+//! What the gateway answers. Read only: `GET /env`, `/sessions`, `/session`, `/changes`, `/anvil`, `/usage` and
+//! `/addresses`, each behind a device token, and `POST /pair` (code in the JSON body) to trade a one-time code for that
+//! token. Nothing here can change state on the machine other than the gateway's own rows in hearth.db.
 
-use super::changes::{ChangeBoard, Stamps, LONGEST_WAIT};
+use super::addresses::to_tell;
+use super::changes::{ChangeBoard, Look, Stamps, Thing, LONGEST_WAIT};
 use super::http::Request;
 use super::limits::{Gate, Guest, Origin};
 use super::secrets::hide_all;
@@ -10,14 +11,20 @@ use super::log::LogRec;
 use super::store::{Caller, Level, Store};
 use super::wrong_codes::WrongCodes;
 use serde_json::{json, Value};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::hash::{Hash, Hasher};
+use std::net::SocketAddr;
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Wrong tries allowed on one open code, and from one address in a minute.
 pub const MAX_PAIR_FAILURES: usize = 5;
 /// A phone's waiting requests are logged once in this time.
 const WAITS_LOG_EVERY: Duration = Duration::from_secs(10 * 60);
+/// Log entries that wait to be written. Past it, new ones are dropped: a busy log holds up nobody.
+const LOG_QUEUE: usize = 64;
 /// The longest pairing code that is looked at.
 const MAX_CODE: usize = 64;
 /// The longest session id that is looked up.
@@ -58,14 +65,32 @@ impl Reply {
     }
 }
 
+type Addresses = Arc<Mutex<Vec<SocketAddr>>>;
+
 pub struct Gateway {
-    store: Store,
+    pub(super) store: Arc<Store>,
     source: Arc<dyn GatewaySource>,
     wrong_codes: Mutex<WrongCodes>,
     /// When each phone's waiting was last logged, by its key.
     waits_logged: Mutex<HashMap<String, Instant>>,
     pub(super) gate: Arc<Gate>,
-    changes: ChangeBoard,
+    changes: Arc<ChangeBoard>,
+    look: Look,
+    /// Where a phone reaches this PC now.
+    addresses: Addresses,
+    log: SyncSender<LogRec>,
+}
+
+/// Writes the log on a thread of its own, which ends with the gateway. A log that cannot be written stops nobody from
+/// reading.
+fn start_log(store: Arc<Store>) -> SyncSender<LogRec> {
+    let (log, entries) = sync_channel::<LogRec>(LOG_QUEUE);
+    let _ = std::thread::Builder::new().name("hearth-gateway-log".into()).spawn(move || {
+        for entry in entries {
+            let _ = store.write_log(&entry);
+        }
+    });
+    log
 }
 
 fn now_secs() -> i64 {
@@ -98,21 +123,44 @@ impl Gateway {
     pub fn new(store: Store, source: Arc<dyn GatewaySource>) -> Arc<Gateway> {
         // Which run of Hearth a mark belongs to. It guards nothing, so the clock is enough.
         let run = format!("{:x}", chrono::Utc::now().timestamp_micros());
+        let store = Arc::new(store);
+        let addresses = Addresses::default();
+        let look: Look = {
+            let (source, addresses) = (Arc::clone(&source), Arc::clone(&addresses));
+            Arc::new(move || {
+                let mut stamps = source.stamps();
+                let now = addresses.lock().unwrap_or_else(PoisonError::into_inner);
+                if !now.is_empty() {
+                    let mut h = DefaultHasher::new();
+                    now.hash(&mut h);
+                    stamps.insert(Thing::Addresses, h.finish());
+                }
+                stamps
+            })
+        };
         Arc::new(Gateway {
+            log: start_log(Arc::clone(&store)),
             store,
             source,
             wrong_codes: Mutex::default(),
             waits_logged: Mutex::default(),
             gate: Arc::default(),
-            changes: ChangeBoard::new(run),
+            changes: Arc::new(ChangeBoard::new(run)),
+            look,
+            addresses,
         })
+    }
+
+    /// What phones are told of where this PC can be reached: they learn a new address over the one they know.
+    pub(super) fn set_addresses(&self, listens: &[SocketAddr]) {
+        *self.addresses.lock().unwrap_or_else(PoisonError::into_inner) = to_tell(listens);
     }
 
     /// The whole policy, apart from the socket.
     pub fn respond(&self, guest: &mut Guest, req: &Request) -> Reply {
         let path = req.path.as_str();
         let allowed = match path {
-            "/env" | "/sessions" | "/session" | "/changes" | "/anvil" | "/usage" => "GET",
+            "/env" | "/sessions" | "/session" | "/changes" | "/anvil" | "/usage" | "/addresses" => "GET",
             "/pair" => "POST",
             _ => return not_found().into(),
         };
@@ -134,11 +182,11 @@ impl Gateway {
         }
     }
 
-    /// Writes what the log keeps of an answer that was sent: a busy store must not hold up the phone. A log that cannot
-    /// be written stops nobody from reading.
-    pub fn write_log(&self, reply: &Reply) {
-        if let Some(r) = &reply.log {
-            let _ = self.store.write_log(r);
+    /// Hands over what the log keeps of an answer that was sent. It never waits: while the log is busy for long, entries are
+    /// dropped.
+    pub fn note(&self, reply: Reply) {
+        if let Some(r) = reply.log {
+            let _ = self.log.try_send(r);
         }
     }
 
@@ -152,6 +200,7 @@ impl Gateway {
             "/session" => self.session(req),
             "/changes" => self.changes(guest, caller, req),
             "/usage" => (200, self.source.usage()),
+            "/addresses" => (200, json!({"addresses": *self.addresses.lock().unwrap_or_else(PoisonError::into_inner)})),
             _ => (200, self.source.anvil()),
         }
     }
@@ -182,7 +231,7 @@ impl Gateway {
             Err(_) => Some(unavailable()),
         };
         let until = Instant::now() + LONGEST_WAIT;
-        match self.changes.wait(req.query("since").as_deref(), until, || self.source.stamps(), ended) {
+        match self.changes.wait(req.query("since").as_deref(), until, &self.look, ended) {
             Ok(v) => (200, v),
             Err(refused) => refused,
         }

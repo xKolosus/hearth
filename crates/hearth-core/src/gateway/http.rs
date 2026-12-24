@@ -1,14 +1,13 @@
 //! The gateway's wire: a small hand-written HTTP/1.1 handler on `std::net`, inside TLS or, on this PC only, without it.
 //! One request per connection, one 5 s deadline for the TLS handshake and reading the request together, 8 KB request
-//! cap, JSON answers. What is asked and answered is in `answers`.
+//! cap, JSON answers. What is asked and answered is in `answers`, where it listens in `doors`.
 
 use super::answers::Gateway;
-use super::certificate::Certificate;
-use super::limits::{Guest, Origin};
+use super::limits::Guest;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -100,13 +99,20 @@ impl Read for Line {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Request {
     pub method: String,
     pub path: String,
     query: String,
     headers: Vec<(String, String)>,
     pub body: String,
+}
+
+/// Without the headers, the query and the body: they can hold a token, a code or an id.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request").field("method", &self.method).field("path", &self.path).finish_non_exhaustive()
+    }
 }
 
 impl Request {
@@ -193,7 +199,7 @@ fn send(line: &mut Line, code: u16, body: &Value) {
 }
 
 /// Reads one request, within the size cap and the line's deadline. Err carries the status to answer with.
-fn read_request(line: &mut impl Read) -> Result<Request, (u16, &'static str)> {
+pub(super) fn read_request(line: &mut impl Read) -> Result<Request, (u16, &'static str)> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let mut fill = |buf: &mut Vec<u8>| -> Result<(), (u16, &'static str)> {
@@ -236,7 +242,8 @@ fn read_request(line: &mut impl Read) -> Result<Request, (u16, &'static str)> {
     Ok(req)
 }
 
-fn handle(gw: &Gateway, stream: TcpStream, tls: Option<Arc<ServerConfig>>, mut guest: Guest) {
+/// Answers the one request of a connection.
+pub(super) fn handle(gw: &Gateway, stream: TcpStream, tls: Option<Arc<ServerConfig>>, mut guest: Guest) {
     let Ok(mut line) = Line::open(stream, tls, Instant::now() + DEADLINE) else { return };
     match read_request(&mut line) {
         Ok(req) => {
@@ -245,60 +252,8 @@ fn handle(gw: &Gateway, stream: TcpStream, tls: Option<Arc<ServerConfig>>, mut g
                 line.set_deadline(Instant::now() + PHONE_DEADLINE);
             }
             send(&mut line, reply.code, &reply.body);
-            // The phone has its answer and its place is free; the log may take its time.
-            drop((line, guest));
-            gw.write_log(&reply);
+            gw.note(reply);
         }
         Err((code, msg)) => send(&mut line, code, &json!({"error": msg})),
     }
-}
-
-/// Serves plain HTTP at `addr`; returns the bound address. Whoever can read the network would read the token and every
-/// text, so it refuses any address but this PC's own.
-pub fn start(addr: SocketAddr, gw: Arc<Gateway>) -> Result<SocketAddr, String> {
-    if !addr.ip().is_loopback() {
-        return Err(format!("{addr} is not this PC's own address, and the connection is not encrypted"));
-    }
-    listen(addr, gw, None)
-}
-
-/// Serves at `addr` inside TLS, with this PC's certificate; plain HTTP gets no answer there. Returns the bound address.
-pub fn start_tls(addr: SocketAddr, gw: Arc<Gateway>, certificate: &Certificate) -> Result<SocketAddr, String> {
-    listen(addr, gw, Some(Arc::clone(&certificate.tls)))
-}
-
-/// Binds `addr` and serves on background threads.
-fn listen(addr: SocketAddr, gw: Arc<Gateway>, tls: Option<Arc<ServerConfig>>) -> Result<SocketAddr, String> {
-    let listener = TcpListener::bind(addr).map_err(|e| format!("gateway bind {addr}: {e}"))?;
-    let local = listener.local_addr().map_err(|e| e.to_string())?;
-    std::thread::Builder::new().name("hearth-gateway".into()).spawn(move || {
-        let mut backoff = Duration::from_millis(50);
-        for stream in listener.incoming() {
-            match stream {
-                Ok(s) => {
-                    backoff = Duration::from_millis(50);
-                    receive(&gw, s, tls.clone());
-                }
-                Err(_) => {
-                    // A persistent accept error (out of handles, say) must not spin.
-                    std::thread::sleep(backoff);
-                    backoff = (backoff * 2).min(Duration::from_secs(2));
-                }
-            }
-        }
-    })
-    .map_err(|e| format!("gateway thread: {e}"))?;
-    Ok(local)
-}
-
-/// Gives a new connection its place and its thread. Without a second handle to close it by, it is dropped.
-fn receive(gw: &Arc<Gateway>, stream: TcpStream, tls: Option<Arc<ServerConfig>>) {
-    let (Ok(peer), Ok(ours), Ok(other)) = (stream.peer_addr(), stream.local_addr(), stream.try_clone()) else { return };
-    let close = Box::new(move || {
-        let _ = other.shutdown(Shutdown::Both);
-    });
-    let guest = gw.gate.arrive(Origin::new(peer.ip(), ours.ip()), close);
-    let gw = Arc::clone(gw);
-    // A failed spawn drops the closure, and with it the place and the connection.
-    let _ = std::thread::Builder::new().spawn(move || handle(&gw, stream, tls, guest));
 }

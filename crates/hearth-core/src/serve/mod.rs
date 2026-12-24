@@ -7,6 +7,7 @@ mod client;
 mod endpoint;
 mod external_lock;
 mod focus_notes;
+mod gateway_keeper;
 mod instance;
 mod job_tree;
 mod mail_away;
@@ -36,8 +37,9 @@ pub use build_lock::{lock_line, other_lock_held, remove_if_slot, slot_marker, tr
 pub use client::{hearth_exe, Client};
 pub use endpoint::{endpoint_path, Endpoint};
 pub use external_lock::{effective_build_lock, parse_lock_line, LockFile, LockSource};
+pub use gateway_keeper::{GatewayKeeper, GATEWAY_PROGRAM};
 pub use job_tree::{slot_job_name, JobTrees, SystemJobTrees, TreeEnd};
-pub use protocol::{Envelope, HoldAge, Request, Response, SlotAsk, SlotView, StatusView};
+pub use protocol::{Envelope, GatewayOrder, HoldAge, Request, Response, SlotAsk, SlotView, StatusView};
 pub use scan::{lock_state, LockState, Published, ScanBoard, MAX_WAIT};
 pub use server::serve;
 pub use service::{FreeRam, Service, SystemRam};

@@ -5,21 +5,21 @@ use super::changes::{Stamps, Thing};
 use super::conversation::{self, shown};
 use super::answers::GatewaySource;
 use super::job_projects::JobProjects;
+use super::queue::QueueSource;
 use super::secrets::hide;
 use super::usage;
-use crate::anvil::{Slot, SlotId, SlotState};
+use crate::anvil::{Slot, SlotState};
 use crate::config::HearthConfig;
 use crate::db::HearthDb;
 use crate::engine::Snapshot;
 use crate::machine::{self, MachineDescriptor, MachineProject, ProviderProbe};
 use crate::model::{LiveStatus, QuestionPrompt, SessionRecord, SessionStatus, WorkspaceSnapshot};
 use crate::paths::HearthPaths;
-use crate::serve::{Service, StatusView};
+use crate::serve::StatusView;
 use crate::HearthEngine;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -260,7 +260,7 @@ struct ProbeCache {
 pub struct LiveSource {
     paths: HearthPaths,
     engine: HearthEngine,
-    service: Arc<Mutex<Service>>,
+    queue: Box<dyn QueueSource>,
     /// Opened once, on first use, and kept: no migration per request.
     db: Mutex<Option<HearthDb>>,
     probes: Arc<Mutex<ProbeCache>>,
@@ -271,11 +271,11 @@ pub struct LiveSource {
 }
 
 impl LiveSource {
-    pub fn new(paths: HearthPaths, service: Arc<Mutex<Service>>) -> LiveSource {
+    pub fn new(paths: HearthPaths, queue: impl QueueSource + 'static) -> LiveSource {
         LiveSource {
             engine: HearthEngine::from_paths(paths.clone()),
             paths,
-            service,
+            queue: Box::new(queue),
             db: Mutex::new(None),
             probes: Arc::new(Mutex::new(ProbeCache::default())),
             env_cache: Cache::default(),
@@ -310,27 +310,12 @@ impl LiveSource {
         f(sessions, &HearthConfig::load(&self.paths).machine.projects)
     }
 
-    fn status(&self) -> Option<StatusView> {
-        self.service.lock().ok()?.read_status(chrono::Utc::now())
-    }
-
-    /// The live jobs with their places in line, and the folders they run in: taken together, so that no job is without
-    /// its folder.
-    fn live_jobs(&self) -> Option<(Vec<PlacedJob>, HashMap<SlotId, String>)> {
-        let service = self.service.lock().ok()?;
-        let jobs = service.live_jobs().map(|(slot, position)| (slot.clone(), position)).collect();
-        Some((jobs, service.job_folders().ok()?))
-    }
-
     /// The queue, and which of its jobs may be named. `None` when either cannot be read: without the folders a private
     /// job could be taken for another project's.
-    fn queue(&self) -> Option<Value> {
-        let (status, folders) = {
-            let service = self.service.lock().ok()?;
-            (service.read_status(Utc::now())?, service.job_folders().ok()?)
-        };
+    fn anvil_now(&self) -> Option<Value> {
+        let queue = self.queue.queue(true)?;
         let projects = HearthConfig::load(&self.paths).machine.projects;
-        Some(anvil_view(&status, &JobProjects::new(&projects, folders), Utc::now()))
+        Some(anvil_view(&queue.status?, &JobProjects::new(&projects, queue.folders.into_iter().collect()), Utc::now()))
     }
 
     /// What the probes found so far, and whether it is a result at all. A stale or missing result starts one refresh
@@ -419,7 +404,8 @@ impl GatewaySource for LiveSource {
             let (probes, ready) = self.probe_result();
             let mut snapshot = self.snapshot();
             snapshot.sessions.retain(|s| is_allowed(s.cwd.as_deref(), &s.repo_name, &config.machine.projects));
-            let d = machine::descriptor(&config, machine::local_os(), probes, &snapshot, self.status().as_ref());
+            let status = self.queue.queue(true).and_then(|q| q.status);
+            let d = machine::descriptor(&config, machine::local_os(), probes, &snapshot, status.as_ref());
             gateway_env(&d, ready)
         })
     }
@@ -433,7 +419,7 @@ impl GatewaySource for LiveSource {
     }
 
     fn anvil(&self) -> Value {
-        self.anvil_cache.get(ANVIL_TTL, || self.queue().unwrap_or_else(|| json!({"error": "anvil status unavailable"})))
+        self.anvil_cache.get(ANVIL_TTL, || self.anvil_now().unwrap_or_else(|| json!({"error": "anvil status unavailable"})))
     }
 
     fn usage(&self) -> Value {
@@ -447,8 +433,10 @@ impl GatewaySource for LiveSource {
         self.stored.forget();
         self.with_sessions(|sessions, projects| {
             let mut stamps = session_stamps(sessions, projects);
-            let queue = self.live_jobs().map(|(jobs, folders)| queue_stamp(&jobs, &JobProjects::new(projects, folders)));
-            stamps.insert(Thing::Anvil, queue.unwrap_or_default());
+            // A queue that cannot be read has no stamp. Once it can be read again it counts as changed.
+            if let Some(queue) = self.queue.queue(false) {
+                stamps.insert(Thing::Anvil, queue_stamp(&queue.live, &JobProjects::new(projects, queue.folders.into_iter().collect())));
+            }
             stamps
         })
     }

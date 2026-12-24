@@ -1,8 +1,11 @@
 //! The gateway inside TLS, over 127.0.0.1, read by a made-up phone that knows the certificate by its fingerprint.
 
-use super::certificate::{new_text, read, Certificate};
+use super::certificate::{certificate_in, new_text, read, Certificate};
+use super::doors::start;
+use super::switch::offer;
 use super::tests::{now, paths, raw, store, Fake};
 use super::*;
+use crate::key_vault::Vault;
 use crate::paths::HearthPaths;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
@@ -52,7 +55,7 @@ impl ServerCertVerifier for Pin {
     }
 }
 
-type Phone = StreamOwned<ClientConnection, TcpStream>;
+pub(super) type Phone = StreamOwned<ClientConnection, TcpStream>;
 
 /// Connects as a phone would, with these TLS versions and, if given, only these key exchanges.
 fn connect_with(
@@ -80,7 +83,7 @@ fn connect_with(
     Ok(StreamOwned::new(conn, tcp))
 }
 
-fn connect(addr: SocketAddr, fingerprint: &str) -> std::io::Result<Phone> {
+pub(super) fn connect(addr: SocketAddr, fingerprint: &str) -> std::io::Result<Phone> {
     connect_with(addr, fingerprint, &[&rustls::version::TLS13], None)
 }
 
@@ -96,7 +99,7 @@ fn ask(phone: &mut Phone, request: &str) -> (u16, Value) {
     (status, text.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str(b).ok()).unwrap_or(Value::Null))
 }
 
-fn get(addr: SocketAddr, fingerprint: &str, path: &str, token: &str) -> (u16, Value) {
+pub(super) fn get(addr: SocketAddr, fingerprint: &str, path: &str, token: &str) -> (u16, Value) {
     ask(&mut connect(addr, fingerprint).unwrap(), &format!("GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\r\n"))
 }
 
@@ -106,7 +109,7 @@ fn post_pair(addr: SocketAddr, fingerprint: &str, code: &str) -> (u16, Value) {
     ask(&mut connect(addr, fingerprint).unwrap(), &request)
 }
 
-fn paired(addr: SocketAddr, fingerprint: &str, p: &HearthPaths) -> String {
+pub(super) fn paired(addr: SocketAddr, fingerprint: &str, p: &HearthPaths) -> String {
     let code = store(p).create_code("phone", now()).unwrap();
     let (status, v) = post_pair(addr, fingerprint, &code);
     assert_eq!(status, 200, "{v}");
@@ -120,8 +123,19 @@ fn a_certificate() -> Certificate {
 /// A gateway inside TLS with a certificate of its own, which no store keeps.
 fn up(tmp: &TempDir) -> (SocketAddr, String, HearthPaths) {
     let (p, c) = (paths(tmp), a_certificate());
-    let addr = start_tls("127.0.0.1:0".parse().unwrap(), Gateway::new(store(&p), Arc::new(Fake)), &c).unwrap();
+    let addr = start("127.0.0.1:0".parse().unwrap(), Gateway::new(store(&p), Arc::new(Fake)), Some(&c)).unwrap();
     (addr, c.fingerprint, p)
+}
+
+/// A gateway inside TLS with the certificate that `vault` keeps.
+fn up_with(p: &HearthPaths, vault: Option<&Vault>) -> Result<SocketAddr, String> {
+    let c = certificate_in(p, vault)?;
+    start("127.0.0.1:0".parse().unwrap(), Gateway::new(store(p), Arc::new(Fake)), Some(&c))
+}
+
+/// What pairing gives a phone.
+fn offered(p: &HearthPaths, cfg: &GatewayConfig, vault: Option<&Vault>) -> Result<PairOffer, String> {
+    offer(p, cfg, vec![cfg.listen_addr()], "phone", vault)
 }
 
 /// What TLS itself says went wrong.
@@ -237,8 +251,8 @@ fn without_an_encrypted_store_nothing_listens_and_nothing_is_paired() {
     let p = paths(&tmp);
     let cfg = GatewayConfig { enabled: true, port: 0, bind: None, tls: true };
     for refused in [
-        start_if_enabled_in(&cfg, &p, Arc::new(Fake), None).unwrap_err(),
-        new_pair_code_in(&p, &cfg, "phone", None).map(|_| ()).unwrap_err(),
+        up_with(&p, None).unwrap_err(),
+        offered(&p, &cfg, None).unwrap_err(),
         renew_certificate(&p).unwrap_err(),
     ] {
         assert!(refused.contains("encrypted store"), "{refused}");
@@ -247,16 +261,15 @@ fn without_an_encrypted_store_nothing_listens_and_nothing_is_paired() {
 
 /// With the real encrypted store of Windows, under a name of the test's own.
 #[cfg(windows)]
-mod kept {
-    use super::super::certificate::{certificate_in, renew_certificate_in};
+pub(super) mod kept {
+    use super::super::certificate::renew_certificate_in;
     use super::*;
-    use crate::key_vault::Vault;
 
     /// Leaves nothing in the store, however the test ends.
-    struct OwnVault(Vault);
+    pub(in super::super) struct OwnVault(pub Vault);
 
     impl OwnVault {
-        fn new(name: &str) -> OwnVault {
+        pub fn new(name: &str) -> OwnVault {
             OwnVault(Vault::for_test(name))
         }
     }
@@ -296,16 +309,16 @@ mod kept {
     fn the_certificate_outlives_a_restart_and_is_what_pairing_gives() {
         let (tmp, vault) = (TempDir::new().unwrap(), OwnVault::new("gateway-restart"));
         let p = paths(&tmp);
-        let offer = new_pair_code_in(&p, &on(), "phone", Some(&vault.0)).unwrap();
+        let offer = offered(&p, &on(), Some(&vault.0)).unwrap();
         let pin = offer.fingerprint.unwrap();
         assert!(pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()), "{pin}");
-        let up = || start_if_enabled_in(&on(), &p, Arc::new(Fake), Some(&vault.0)).unwrap().unwrap();
+        let up = || up_with(&p, Some(&vault.0)).unwrap();
         let (status, v) = post_pair(up(), &pin, &offer.code);
         assert_eq!(status, 200, "{v}");
         // Another start of the gateway: the phone needs nothing new.
         assert_eq!(get(up(), &pin, "/env", v["token"].as_str().unwrap()).0, 200);
         let plain = GatewayConfig { tls: false, ..on() };
-        assert_eq!(new_pair_code_in(&p, &plain, "phone", Some(&vault.0)).unwrap().fingerprint, None);
+        assert_eq!(offered(&p, &plain, Some(&vault.0)).unwrap().fingerprint, None);
     }
 
     #[test]
@@ -357,7 +370,7 @@ mod kept {
         let mixed = format!("{} {}", good.expose().split_once(' ').unwrap().0, other.expose().split_once(' ').unwrap().1);
         let empty = OwnVault::new("gateway-empty");
         let refused_with = |vault: &OwnVault, why: &str| {
-            let e = start_if_enabled_in(&on(), &p, Arc::new(Fake), Some(&vault.0)).unwrap_err();
+            let e = up_with(&p, Some(&vault.0)).unwrap_err();
             assert!(e.contains(why) && e.contains("pair every phone again"), "{e}");
         };
         let refused = |why: &str| refused_with(&vault, why);
@@ -386,7 +399,7 @@ mod kept {
     fn a_new_certificate_makes_every_phone_pair_again() {
         let (tmp, vault) = (TempDir::new().unwrap(), OwnVault::new("gateway-renew"));
         let p = paths(&tmp);
-        let up = || start_if_enabled_in(&on(), &p, Arc::new(Fake), Some(&vault.0)).unwrap().unwrap();
+        let up = || up_with(&p, Some(&vault.0)).unwrap();
         let old_pin = certificate_in(&p, Some(&vault.0)).unwrap().fingerprint;
         let token = paired(up(), &old_pin, &p);
         let open_code = store(&p).create_code("tablet", now()).unwrap();

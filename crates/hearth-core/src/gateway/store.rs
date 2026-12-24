@@ -136,6 +136,11 @@ impl Store {
         f(&db.conn)
     }
 
+    /// The fingerprint of the certificate that phones may know.
+    pub(super) fn known_certificate(&self) -> Result<Option<String>, String> {
+        self.conn(super::certificate::known)
+    }
+
     pub(super) fn log_conn<R>(&self, f: impl FnOnce(&Connection) -> Result<R, String>) -> Result<R, String> {
         let db = self.log.lock().map_err(|_| "gateway log is in a bad state".to_string())?;
         f(&db.conn)

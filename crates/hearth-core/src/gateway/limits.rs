@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// Connections that have not shown a token.
 const MAX_STRANGERS: usize = 32;
@@ -13,6 +15,11 @@ const MAX_STRANGERS_PER_ADDRESS: usize = 4;
 const MAX_PER_PHONE: usize = 4;
 pub const MAX_WAITS_PER_PHONE: usize = 2;
 const MAX_WAITS: usize = 16;
+/// New connections of one address in [`WINDOW`]. A phone that opens the app makes about ten.
+pub(super) const MAX_NEW_PER_ADDRESS: usize = 60;
+const WINDOW: Duration = Duration::from_secs(2);
+/// Addresses whose new connections are counted at once.
+const MAX_COUNTED: usize = 1024;
 
 /// Where a connection comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +34,16 @@ impl Origin {
     pub fn new(peer: IpAddr, ours: IpAddr) -> Origin {
         let ip = peer.to_canonical();
         Origin { ip, shared: ip.is_loopback() || ip == ours.to_canonical() }
+    }
+
+    /// Who gives way together when there is no room: everybody of one IPv6 network, where one machine has as many
+    /// addresses as it likes. The other limits go by the address: at home all machines are in one such network, and
+    /// one of them could shut out the rest.
+    fn neighbours(self) -> Option<IpAddr> {
+        self.one_caller().map(|ip| match ip {
+            IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),
+            v4 => v4,
+        })
     }
 
     /// The address, when it stands for one caller. `None` when many may share it.
@@ -51,6 +68,8 @@ struct Places {
     phones: HashMap<String, usize>,
     /// Oldest first, for each phone.
     waits: HashMap<String, Vec<u64>>,
+    /// The new connections of each address, and when their counting began.
+    new: HashMap<IpAddr, (Instant, usize)>,
 }
 
 /// Every open connection's place.
@@ -71,18 +90,39 @@ pub struct Guest {
     id: u64,
     pub from: Origin,
     place: Place,
+    door_is_closed: Arc<AtomicBool>,
 }
 
 impl Gate {
-    /// A new connection. When there is no room the oldest stranger's is closed: a phone shows its token within
-    /// milliseconds, so only those who hold a connection open lose it.
+    /// Whether one more connection from there is looked at. Asked before anything is done for it. An address that many may
+    /// share has no such limit: strangers would keep a phone out with it.
+    pub fn may_come(&self, from: Origin) -> bool {
+        let Some(ip) = from.one_caller() else { return true };
+        let mut p = self.lock();
+        if p.new.len() >= MAX_COUNTED {
+            p.new.retain(|_, (began, _)| began.elapsed() < WINDOW);
+        }
+        if p.new.len() >= MAX_COUNTED && !p.new.contains_key(&ip) {
+            // Too many to count, so it can be a phone: the limit for all strangers together is left.
+            return true;
+        }
+        let (began, count) = p.new.entry(ip).or_insert_with(|| (Instant::now(), 0));
+        if began.elapsed() >= WINDOW {
+            (*began, *count) = (Instant::now(), 0);
+        }
+        *count += 1;
+        *count <= MAX_NEW_PER_ADDRESS
+    }
+
+    /// A new connection. When there is no room, whoever holds the most places loses the oldest of them: a phone shows its
+    /// token within milliseconds, so only those who hold connections open lose one.
     pub fn arrive(self: &Arc<Self>, from: Origin, close: Close) -> Guest {
         let mut p = self.lock();
         let from_here = p.strangers.iter().filter(|s| s.from == from).count();
         let out = if from.one_caller().is_some() && from_here >= MAX_STRANGERS_PER_ADDRESS {
             p.strangers.iter().position(|s| s.from == from)
         } else {
-            (p.strangers.len() >= MAX_STRANGERS).then_some(0)
+            (p.strangers.len() >= MAX_STRANGERS).then(|| oldest_of_the_most(&p.strangers))
         };
         let out = out.map(|n| p.strangers.remove(n));
         p.last_id += 1;
@@ -92,7 +132,7 @@ impl Gate {
         if let Some(old) = out {
             (old.close)();
         }
-        Guest { gate: Arc::clone(self), id, from, place: Place::Stranger }
+        Guest { gate: Arc::clone(self), id, from, place: Place::Stranger, door_is_closed: Arc::default() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Places> {
@@ -100,7 +140,27 @@ impl Gate {
     }
 }
 
+/// The place in the list of the oldest stranger among those of the caller who has the most. `all` is not empty.
+fn oldest_of_the_most(all: &[Stranger]) -> usize {
+    // Each caller with the place of its oldest and how many it has, in the order of their oldest.
+    let mut callers: Vec<(Option<IpAddr>, usize, usize)> = Vec::new();
+    for (n, s) in all.iter().enumerate() {
+        let who = s.from.neighbours();
+        match callers.iter_mut().find(|c| c.0 == who) {
+            Some(c) => c.2 += 1,
+            None => callers.push((who, n, 1)),
+        }
+    }
+    let most = callers.iter().map(|c| c.2).max();
+    callers.iter().find(|c| Some(c.2) == most).map_or(0, |c| c.1)
+}
+
 impl Guest {
+    /// The connection came in by a door; once that is closed, its waiting ends.
+    pub fn came_by(&mut self, is_closed: Arc<AtomicBool>) {
+        self.door_is_closed = is_closed;
+    }
+
     /// The connection showed the token of `phone`. False: that phone has too many requests open.
     pub fn is_phone(&mut self, phone: &str) -> bool {
         let gate = Arc::clone(&self.gate);
@@ -139,9 +199,10 @@ impl Guest {
         !matches!(self.place, Place::Stranger)
     }
 
-    /// Whether a waiting request still has its place.
+    /// Whether a waiting request still has its place, and its door is open.
     pub fn may_wait_on(&self) -> bool {
         match &self.place {
+            _ if self.door_is_closed.load(Ordering::SeqCst) => false,
             Place::Waiting(phone) => self.gate.lock().waits.get(phone).is_some_and(|w| w.contains(&self.id)),
             _ => false,
         }
@@ -176,7 +237,7 @@ impl Drop for Guest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     const OURS: &str = "192.168.1.2";
 
@@ -243,6 +304,53 @@ mod tests {
         assert!(phone("a").1);
         drop(waits);
         assert!(gate.lock().waits.is_empty() && gate.lock().phones.is_empty() && gate.lock().strangers.is_empty());
+    }
+
+    #[test]
+    fn one_address_that_comes_too_often_is_not_looked_at_and_the_others_are() {
+        let gate = Gate::default();
+        let times = |from: &str| (0..MAX_NEW_PER_ADDRESS + 5).filter(|_| gate.may_come(origin(from))).count();
+        assert_eq!(times("192.168.1.5"), MAX_NEW_PER_ADDRESS);
+        assert!(gate.may_come(origin("192.168.1.6")));
+        assert_eq!(times("127.0.0.1"), MAX_NEW_PER_ADDRESS + 5, "a tunnel has many callers");
+        // Its time is over: it may come again.
+        gate.lock().new.values_mut().for_each(|(began, _)| *began = began.checked_sub(WINDOW).unwrap());
+        assert!(gate.may_come(origin("192.168.1.5")));
+        for n in 0..MAX_COUNTED as u32 + 50 {
+            gate.may_come(origin(&std::net::Ipv4Addr::from(0x0A01_0000 + n).to_string()));
+        }
+        assert!(gate.lock().new.len() <= MAX_COUNTED);
+        assert!(gate.may_come(origin("192.168.1.77")), "nobody is refused because others are many");
+    }
+
+    #[test]
+    fn without_room_whoever_holds_the_most_loses_the_oldest() {
+        let (gate, closed) = (Arc::new(Gate::default()), Arc::new(AtomicUsize::new(0)));
+        let left = |gate: &Arc<Gate>| gate.lock().strangers.iter().map(|s| s.id).collect::<Vec<_>>();
+        // The oldest place is a phone's. One machine fills the rest from as many addresses as there are places.
+        let phone = come(&gate, "192.168.1.9", &closed);
+        let near = come(&gate, "fd00:1:2:4::1", &closed);
+        let many: Vec<Guest> = (0..MAX_STRANGERS - 2).map(|n| come(&gate, &format!("fd00:1:2:3::{n:x}"), &closed)).collect();
+        assert_eq!(closed.load(Ordering::SeqCst), 0);
+        let next = come(&gate, "192.168.1.10", &closed);
+        let now = left(&gate);
+        assert!(now.contains(&phone.id) && now.contains(&near.id) && now.contains(&next.id) && !now.contains(&many[0].id));
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        // One place each: the oldest of all.
+        let (gate, closed) = (Arc::new(Gate::default()), Arc::new(AtomicUsize::new(0)));
+        let each: Vec<Guest> = (0..=MAX_STRANGERS).map(|n| come(&gate, &format!("10.0.0.{}", n + 1), &closed)).collect();
+        assert!(!left(&gate).contains(&each[0].id) && left(&gate).contains(&each[1].id));
+    }
+
+    #[test]
+    fn a_closed_door_ends_the_waits_that_came_by_it() {
+        let (gate, closed) = (Arc::new(Gate::default()), Arc::new(AtomicUsize::new(0)));
+        let door = Arc::new(AtomicBool::new(false));
+        let mut guest = come(&gate, "192.168.1.9", &closed);
+        guest.came_by(Arc::clone(&door));
+        assert!(guest.is_phone("p") && guest.waits() && guest.may_wait_on());
+        door.store(true, Ordering::SeqCst);
+        assert!(!guest.may_wait_on());
     }
 
     #[test]

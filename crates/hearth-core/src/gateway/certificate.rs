@@ -6,25 +6,24 @@
 //! one is made only by [`renew_certificate`].
 
 use super::sha256::sha256;
+use super::status::Closed;
 use crate::db::HearthDb;
 use crate::key_store::SecretKey;
 use crate::key_vault::{self, Vault};
 use crate::paths::HearthPaths;
 use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair, PKCS_ECDSA_P256_SHA256};
-use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
-use rustls::crypto::aws_lc_rs::{default_provider, kx_group::X25519MLKEM768};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rustls::crypto::aws_lc_rs::{default_provider, kx_group::X25519MLKEM768, sign::any_ecdsa_type};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::NoServerSessionStorage;
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::ServerConfig;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Where `schema_meta` keeps the fingerprint.
 const KNOWN: &str = "gateway_certificate";
-/// What to do about a certificate that cannot be used.
-const RENEW: &str = "The gateway stays closed until you have a new certificate made. After that, pair every phone again.";
-
 /// How long a certificate that phones know may read as missing before it counts as gone. While several programs use
 /// Windows' store, an entry that is there can read as missing: for up to 5.6 s when it was measured (24 Dec 2026).
 const PATIENCE: Duration = Duration::from_secs(8);
@@ -44,71 +43,90 @@ impl std::fmt::Debug for Certificate {
 }
 
 /// This PC's certificate, made now if it never had one. It can take [`PATIENCE`] to say that one is gone.
-pub(super) fn certificate_in(paths: &HearthPaths, vault: Option<&Vault>) -> Result<Certificate, String> {
-    let vault = vault.ok_or_else(no_store)?;
+///
+/// The store is read and a key is made while the database is free; its lock is held only to check once more and write.
+pub(super) fn certificate_in(paths: &HearthPaths, vault: Option<&Vault>) -> Result<Certificate, Closed> {
+    let vault = vault.ok_or(Closed::NoStore)?;
+    let mut db = HearthDb::open(paths)?;
     let until = Instant::now() + PATIENCE;
-    // The database is free between two looks.
+    let mut differs_since = None;
     while Instant::now() < until {
-        if let Some(c) = change(paths, |tx| look(tx, vault))? {
-            return Ok(c);
+        let known = known(&db.conn)?;
+        let kept = vault.gateway_certificate().map_err(|e| format!("This PC's certificate cannot be read now: {e}."))?;
+        let Some(kept) = kept else {
+            if known.is_none() {
+                let text = new_text()?;
+                let made = read(&text)?;
+                if remember_if_none(&mut db, &made, || vault.save_gateway_certificate(text.expose()))? {
+                    return Ok(made);
+                }
+                // Another program was quicker: its certificate is read next.
+                continue;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            continue;
+        };
+        let kept = read(&kept).map_err(Closed::CertificateDamaged)?;
+        match known {
+            Some(k) if k == kept.fingerprint => return Ok(kept),
+            // One that is being replaced differs for a moment, until its fingerprint is written down too.
+            Some(_) if differs_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(1) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Some(_) => return Err(Closed::CertificateNotKnown),
+            None if remember_if_none(&mut db, &kept, || Ok(()))? => return Ok(kept),
+            None => {}
         }
-        std::thread::sleep(Duration::from_millis(250));
     }
-    Err(format!("this PC's certificate is gone from the encrypted store. {RENEW}"))
+    Err(Closed::CertificateGone)
 }
 
-/// `None` when phones know a certificate and the store shows none.
-fn look(tx: &Transaction, vault: &Vault) -> Result<Option<Certificate>, String> {
-    let known = known(tx)?;
-    let kept = vault.gateway_certificate().map_err(|e| format!("this PC's certificate cannot be read: {e}. {RENEW}"))?;
-    let Some(kept) = kept else {
-        return if known.is_some() { Ok(None) } else { make(tx, vault).map(Some) };
-    };
-    let kept = read(&kept).map_err(|e| format!("this PC's certificate is damaged: {e}. {RENEW}"))?;
-    match known {
-        None => remember(tx, &kept.fingerprint)?,
-        Some(k) if k != kept.fingerprint => {
-            return Err(format!("the certificate on this PC is not the one its phones know. {RENEW}"));
+/// Writes down that phones may know `certificate`, after `save`, unless one is written down already (false).
+fn remember_if_none(db: &mut HearthDb, certificate: &Certificate, save: impl FnOnce() -> Result<(), String>) -> Result<bool, String> {
+    change(db, |tx| {
+        if known(tx)?.is_some() {
+            return Ok(false);
         }
-        Some(_) => {}
-    }
-    Ok(Some(kept))
+        save()?;
+        remember(tx, &certificate.fingerprint)?;
+        Ok(true)
+    })
 }
 
 /// Makes a new certificate in the place of the one there is, and returns its fingerprint. Only for when the owner asks:
 /// no phone accepts the new one before it is paired again, so every phone and open code is removed too. A gateway that
-/// runs keeps the old certificate until `hearth serve` starts again.
+/// runs notices within seconds; [`super::renew`] tells it at once.
 pub fn renew_certificate(paths: &HearthPaths) -> Result<String, String> {
     renew_certificate_in(paths, key_vault::vault())
 }
 
 pub(super) fn renew_certificate_in(paths: &HearthPaths, vault: Option<&Vault>) -> Result<String, String> {
-    let vault = vault.ok_or_else(no_store)?;
-    change(paths, |tx| {
+    let vault = vault.ok_or(Closed::NoStore)?;
+    let text = new_text()?;
+    let made = read(&text)?;
+    change(&mut HearthDb::open(paths)?, |tx| {
         tx.execute_batch("DELETE FROM gateway_tokens; DELETE FROM gateway_codes;").map_err(db_error)?;
-        Ok(make(tx, vault)?.fingerprint)
-    })
-}
-
-fn no_store() -> String {
-    "the gateway cannot encrypt here: its private key needs the system's encrypted store, which Hearth cannot use".to_string()
+        vault.save_gateway_certificate(text.expose())?;
+        remember(tx, &made.fingerprint)
+    })?;
+    Ok(made.fingerprint)
 }
 
 fn db_error(e: rusqlite::Error) -> String {
     format!("gateway certificate: {e}")
 }
 
-/// One change at a time, also between programs: `hearth serve` and `hearth pair` must not each make a certificate.
-fn change<T>(paths: &HearthPaths, f: impl FnOnce(&Transaction) -> Result<T, String>) -> Result<T, String> {
-    let mut db = HearthDb::open(paths)?;
+/// One change at a time, also between programs: the gateway and `hearth pair` must not each keep a certificate.
+fn change<T>(db: &mut HearthDb, f: impl FnOnce(&Transaction) -> Result<T, String>) -> Result<T, String> {
     let tx = db.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
     let done = f(&tx)?;
     tx.commit().map_err(db_error)?;
     Ok(done)
 }
 
-fn known(tx: &Transaction) -> Result<Option<String>, String> {
-    tx.query_row("SELECT value FROM schema_meta WHERE key = ?1", params![KNOWN], |r| r.get(0)).optional().map_err(db_error)
+/// The fingerprint that phones may know.
+pub(super) fn known(conn: &Connection) -> Result<Option<String>, String> {
+    conn.query_row("SELECT value FROM schema_meta WHERE key = ?1", params![KNOWN], |r| r.get(0)).optional().map_err(db_error)
 }
 
 fn remember(tx: &Transaction, fingerprint: &str) -> Result<(), String> {
@@ -118,14 +136,6 @@ fn remember(tx: &Transaction, fingerprint: &str) -> Result<(), String> {
     )
     .map(|_| ())
     .map_err(db_error)
-}
-
-fn make(tx: &Transaction, vault: &Vault) -> Result<Certificate, String> {
-    let text = new_text()?;
-    let made = read(&text)?;
-    vault.save_gateway_certificate(text.expose())?;
-    remember(tx, &made.fingerprint)?;
-    Ok(made)
 }
 
 /// A new certificate and its private key as the encrypted store keeps them: both in hex, with a space between.
@@ -138,7 +148,12 @@ pub(super) fn new_text() -> Result<SecretKey, String> {
         about.distinguished_name = DistinguishedName::new();
         about.distinguished_name.push(DnType::CommonName, "Hearth");
         let certificate = about.self_signed(&key)?;
-        Ok(SecretKey::new(format!("{} {}", to_hex(certificate.der()), to_hex(&key.serialize_der()))))
+        // At its full length from the start, so that no part of the key stays behind where the text grew.
+        let mut text = String::with_capacity(4 * 1024);
+        push_hex(&mut text, certificate.der());
+        text.push(' ');
+        push_hex(&mut text, key.serialized_der());
+        Ok(SecretKey::new(text))
     };
     made().map_err(|e| format!("this PC's certificate could not be made: {e}"))
 }
@@ -146,28 +161,50 @@ pub(super) fn new_text() -> Result<SecretKey, String> {
 /// Refuses a certificate and a key that do not belong together.
 pub(super) fn read(text: &SecretKey) -> Result<Certificate, String> {
     let (certificate, key) = text.expose().split_once(' ').ok_or("it is incomplete")?;
-    let (certificate, key) = (from_hex(certificate).ok_or("it is not in hex")?, from_hex(key).ok_or("its key is not in hex")?);
+    let certificate = from_hex(certificate).ok_or("it is not in hex")?;
+    let mut key = from_hex(key).ok_or("its key is not in hex")?;
     let fingerprint = to_hex(&sha256(&certificate));
-    let tls = server_config(certificate, key).map_err(|e| e.to_string())?;
+    let tls = server_config(certificate, &key);
+    wipe(&mut key);
+    let tls = tls.map_err(|e| e.to_string())?;
     Ok(Certificate { tls: Arc::new(tls), fingerprint })
 }
 
 /// TLS 1.3 only, and only with the key exchange that also holds against a quantum computer: the one client is Hearth's
 /// own app, which has it.
-fn server_config(certificate: Vec<u8>, key: Vec<u8>) -> Result<ServerConfig, rustls::Error> {
+fn server_config(certificate: Vec<u8>, key: &[u8]) -> Result<ServerConfig, rustls::Error> {
+    let key = any_ecdsa_type(&PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)))?;
+    let shown = CertifiedKey::new(vec![CertificateDer::from(certificate)], key);
+    shown.keys_match()?;
     let provider = CryptoProvider { kx_groups: vec![X25519MLKEM768], ..default_provider() };
     let mut tls = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
-        .with_single_cert(vec![CertificateDer::from(certificate)], PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)))?;
+        .with_cert_resolver(Arc::new(SingleCertAndKey::from(shown)));
     // Each connection proves the key anew: no phone resumes one from before the certificate was replaced.
     tls.send_tls13_tickets = 0;
     tls.session_storage = Arc::new(NoServerSessionStorage {});
     Ok(tls)
 }
 
+/// Leaves nothing of a key in memory that is about to be free.
+fn wipe(bytes: &mut [u8]) {
+    bytes.fill(0);
+    std::hint::black_box(bytes);
+}
+
+fn push_hex(text: &mut String, bytes: &[u8]) {
+    for b in bytes {
+        for digit in [b >> 4, b & 15] {
+            text.push(char::from_digit(digit.into(), 16).unwrap_or('0'));
+        }
+    }
+}
+
 fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    let mut text = String::with_capacity(bytes.len() * 2);
+    push_hex(&mut text, bytes);
+    text
 }
 
 fn from_hex(text: &str) -> Option<Vec<u8>> {

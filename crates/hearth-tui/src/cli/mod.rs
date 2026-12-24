@@ -252,7 +252,7 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<EnvCmd>,
     },
-    /// The read-only gateway for a phone, on this PC only: `on`, `off`, `status` (restart serve to apply).
+    /// The read-only gateway for phones: `on`, `off`, `status` and `renew` its certificate. Each takes effect at once.
     Gateway {
         #[command(subcommand)]
         action: GatewayCmd,
@@ -283,6 +283,9 @@ pub enum Cmd {
     /// Holds one answer so that it goes on without Hearth's window. Hearth starts it by itself.
     #[command(hide = true)]
     Hold { id: String },
+    /// Answers phones while the gateway is on. `hearth serve` starts and ends it.
+    #[command(hide = true, name = "gateway-program")]
+    GatewayProgram,
     /// Run the Anvil queue and agent mailbox service (the one writer). Started automatically by `run` when needed.
     Serve {
         /// Another tool's lock file to count as a held slot (read only; remembered in ~/.hearth/anvil.json).
@@ -441,9 +444,17 @@ pub enum ArtifactsCmd {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
 pub enum GatewayCmd {
-    On,
+    On {
+        /// Encrypted, and for the phones on this PC's private networks and Tailscale. Without it: as the settings say.
+        #[arg(long)]
+        phones: bool,
+    },
     Off,
+    /// Whether a phone can reach this PC now, and if not, why.
     Status,
+    /// Make a new certificate, when the one there is was lost or may be known to somebody else. Every phone has to be
+    /// paired again.
+    Renew,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -608,6 +619,9 @@ pub fn execute(cli: Cli) -> Result<(), String> {
         // Nothing else is loaded: one of these runs for each answer.
         return hearth_core::holder::hold(&hearth_core::HearthPaths::discover(), id);
     }
+    if let Some(Cmd::GatewayProgram) = &cli.command {
+        return hearth_core::gateway::run_program(&hearth_core::HearthPaths::discover());
+    }
     let engine = HearthEngine::discover();
     execute_with_engine(cli, engine, &mut std::io::stdout())
 }
@@ -616,6 +630,7 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
     match cli.command.unwrap_or(Cmd::Tui) {
         Cmd::Tui => app::run_tui(engine, cli.demo),
         Cmd::Hold { id } => hearth_core::holder::hold(&engine.paths.raw, &id),
+        Cmd::GatewayProgram => hearth_core::gateway::run_program(&engine.paths.raw),
         Cmd::Serve { external_lock, stop } => {
             anvil_cmd::cmd_serve(&engine.paths.raw, external_lock, stop, out)
         }

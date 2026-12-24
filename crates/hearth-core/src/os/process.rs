@@ -37,6 +37,25 @@ pub fn end_process_tree(pid: u32) -> Result<(), String> {
     Err(format!("process {pid} did not end"))
 }
 
+/// Keeps this program's own input and output from the programs it starts. Whoever reads its output then sees the end the
+/// moment this program ends, whatever it started still runs.
+pub fn keep_handles_from_children() {
+    #[cfg(windows)]
+    {
+        const HANDLE_FLAG_INHERIT: u32 = 1;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetStdHandle(which: u32) -> *mut core::ffi::c_void;
+            fn SetHandleInformation(handle: *mut core::ffi::c_void, mask: u32, flags: u32) -> i32;
+        }
+        // Input, output and errors: -10, -11 and -12.
+        for which in [10u32, 11, 12].map(u32::wrapping_neg) {
+            // SAFETY: both calls take any handle; one that is missing or not real is refused.
+            unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
+
 /// Whether process `pid` runs; a pid that cannot be asked about reads as not running. See [`pid_state`].
 pub fn is_pid_alive(pid: u32) -> bool {
     pid_state(pid) == Some(true)
