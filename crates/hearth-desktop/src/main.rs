@@ -26,6 +26,7 @@ mod pr_badge;
 mod pr_jobs;
 mod pr_schedule;
 mod pr_watch;
+mod phone_code;
 mod project_picker;
 mod run_choices;
 mod run_menus;
@@ -104,6 +105,7 @@ impl HearthApp {
         self.diff_panel.close(ui);
         self.leave_setup(ui);
         self.leave_projects(ui);
+        self.leave_phone(ui);
         match req {
             DesktopRequest::OpenSession(sid) => self.state.open_session_in_focus(ui, &mut self.ids, sid),
             DesktopRequest::Compose => {
@@ -124,7 +126,7 @@ impl HearthApp {
         }
         // Typed text never comes here, so any key here cancels a half-done press-twice key.
         self.typed_keys.cancel();
-        if self.setup.is_open(ui) {
+        if self.setup.is_open(ui) || self.phone.code.is_open(ui) {
             // Its field, Esc, Tab and Space are Hyperpane's; no key reaches the window behind.
             return false;
         }
@@ -261,7 +263,7 @@ impl HearthApp {
     }
 
     fn on_text(&mut self, ui: &mut Ui, text: &str, ctx: &Ctx) {
-        if self.setup.is_open(ui) || self.projects.typed(ui, text) != project_picker::Outcome::Ignored {
+        if self.setup.is_open(ui) || self.phone.code.is_open(ui) || self.projects.typed(ui, text) != project_picker::Outcome::Ignored {
             return;
         }
         // Text the palette's search missed (its list had the keyboard) still goes to the search.
@@ -361,6 +363,7 @@ impl HearthApp {
         }
         self.drain_background(ui);
         self.drain_setup(ui);
+        self.tick_phone(ui);
         self.drain_page_engine(ui);
         self.reload_changed_page(ui);
         self.watch_setup(ui);
@@ -414,7 +417,7 @@ impl HearthApp {
             Outcome::Handled => return,
             Outcome::Ignored => {}
         }
-        if self.on_setup_event(ui, ev) || self.on_projects_event(ui, ev) {
+        if self.on_setup_event(ui, ev) || self.on_projects_event(ui, ev) || self.on_phone_event(ui, ev) {
             return;
         }
         if self.on_folder_event(ui, ev) {
@@ -672,6 +675,7 @@ impl HearthApp {
                     self.spawn_diagnostics_probe(ui, cfg, true);
                 } else if id == self.ids.btn_set_details {
                     self.state.toggle_settings_details(ui, &self.ids);
+                    self.show_phone_card(ui);
                 } else if id == self.ids.btn_set_setup {
                     self.open_setup(ui);
                 } else if let Some(&(_, provider)) = self.ids.set_key_buttons.iter().find(|(b, _)| *b == id) {

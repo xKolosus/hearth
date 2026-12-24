@@ -94,6 +94,7 @@ impl HearthApp {
         match outcome {
             Outcome::Ignored => return false,
             Outcome::Handled => {}
+            Outcome::Phone { off, adding } => self.keep_phone_projects(ui, &off, adding),
             Outcome::LookAgain => self.spawn_snapshot_refresh(),
             Outcome::Done(hidden) => {
                 self.show_workspace(ui, true);

@@ -47,6 +47,8 @@ pub enum Mode {
     First,
     /// Opened later: a dialog; Esc leaves everything as it was.
     Edit,
+    /// Which projects a phone shows. `adding`: the code to scan comes next.
+    Phone { adding: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +58,8 @@ pub enum Outcome {
     Handled,
     /// Closed: hide these projects (lowercase names) and show every other.
     Done(Vec<String>),
+    /// Closed: a phone shows every project but these (lowercase names).
+    Phone { off: Vec<String>, adding: bool },
     /// Closed on a first start with nothing to list: begin a session.
     StartSession,
     /// Look for sessions once more.
@@ -123,7 +127,7 @@ impl ProjectPicker {
     pub fn is_open(&self, ui: &Ui) -> bool {
         self.widgets.as_ref().is_some_and(|w| match self.mode {
             Mode::First => ui.nodes[w.root].visible,
-            Mode::Edit => ui.is_open(w.root),
+            Mode::Edit | Mode::Phone { .. } => ui.is_open(w.root),
         })
     }
 
@@ -151,30 +155,39 @@ impl ProjectPicker {
 
     /// The dialog, with what is hidden now unticked.
     pub fn open_edit(&mut self, ui: &mut Ui, projects: Vec<Project>, hidden: &HashSet<String>) {
+        self.open_dialog(ui, Mode::Edit, projects, hidden);
+    }
+
+    /// The same list for a phone. `off`: the projects without a tick, in lowercase.
+    pub fn open_phone(&mut self, ui: &mut Ui, projects: Vec<Project>, off: &HashSet<String>, adding: bool) {
+        self.open_dialog(ui, Mode::Phone { adding }, projects, off);
+    }
+
+    fn open_dialog(&mut self, ui: &mut Ui, mode: Mode, projects: Vec<Project>, hidden: &HashSet<String>) {
         if self.is_open(ui) {
             return;
         }
         let p = self.palette;
         let root = match &self.widgets {
-            Some(w) if self.mode == Mode::Edit => w.root,
+            Some(w) if self.mode != Mode::First => w.root,
             _ => {
                 let root = ui.overlay(
                     Overlay::dialog(),
                     Style::new().w(Len::Px(WIDTH + 2.0 * DIALOG_PAD)).pad_all(DIALOG_PAD).fill(p.surface).border(1.0, p.line).radius(RADII.card),
                 );
-                ui.set_name(root, "Choose your projects");
                 let body = ui.column(root, Style::new().w(Len::Fill(1.0)).gap(14.0));
                 self.widgets = Some(Widgets::empty(root, body));
                 root
             }
         };
-        self.mode = Mode::Edit;
+        self.mode = mode;
+        ui.set_name(root, self.title());
         self.looking = false;
         self.query.clear();
         self.projects = projects;
         self.hidden = hidden.clone();
         // A hidden folder is not left behind a closed line.
-        self.show_other = self.projects.iter().any(|q| q.other && self.is_hidden(&q.name));
+        self.show_other = self.projects.iter().any(|q| q.other && self.is_hidden(&q.name) == (mode == Mode::Edit));
         self.render(ui);
         ui.open(root);
         self.focus_first(ui);
@@ -200,7 +213,7 @@ impl ProjectPicker {
         let Some(w) = &self.widgets else { return };
         match self.mode {
             Mode::First => ui.set_visible(w.root, false),
-            Mode::Edit => ui.close(w.root),
+            Mode::Edit | Mode::Phone { .. } => ui.close(w.root),
         }
     }
 
@@ -208,11 +221,30 @@ impl ProjectPicker {
         self.hidden.contains(&name.to_lowercase())
     }
 
+    fn title(&self) -> &'static str {
+        match self.mode {
+            Mode::First => "Your projects are already here",
+            Mode::Edit => "Choose your projects",
+            Mode::Phone { .. } => "What should your phone show?",
+        }
+    }
+
     fn done(&mut self, ui: &mut Ui) -> Outcome {
+        // A phone that shows nothing is no use to anyone.
+        if self.mode == (Mode::Phone { adding: true }) && self.projects.iter().all(|q| self.is_hidden(&q.name)) {
+            if let Some(id) = self.widgets.as_ref().and_then(|w| w.summary) {
+                ui.set_text(id, "Tick at least one project for the phone to show.");
+                ui.set_color(id, self.palette.amber);
+            }
+            return Outcome::Handled;
+        }
         self.close(ui);
         let mut hidden: Vec<String> = self.hidden.iter().cloned().collect();
         hidden.sort_unstable();
-        Outcome::Done(hidden)
+        match self.mode {
+            Mode::Phone { adding } => Outcome::Phone { off: hidden, adding },
+            _ => Outcome::Done(hidden),
+        }
     }
 
     /// Arrows move between the rows; Enter opens Hearth from the search or a row, where it would otherwise untick.
@@ -428,11 +460,16 @@ impl ProjectPicker {
         }
         if let Some(id) = w.summary {
             ui.set_text(id, &summary);
+            ui.set_color(id, p.body);
         }
         ui.damage_all();
     }
 
     fn summary(&self) -> String {
+        if let Mode::Phone { .. } = self.mode {
+            let on = self.projects.iter().filter(|q| !self.is_hidden(&q.name)).count();
+            return format!("{on} of {} ticked. The phone reads their sessions and can change nothing.", self.projects.len());
+        }
         let projects: Vec<&Project> = self.projects.iter().filter(|q| !q.other).collect();
         let sessions = self.projects.iter().map(|q| q.sessions).sum();
         let found = format!("Hearth found {} in {}.", plural(sessions, "session"), plural(projects.len(), "project"));
@@ -477,8 +514,7 @@ impl ProjectPicker {
 
     fn render_projects(&mut self, ui: &mut Ui, body: Id) {
         let (p, f) = (self.palette, fonts());
-        let title = if self.mode == Mode::First { "Your projects are already here" } else { "Choose your projects" };
-        let summary = self.heading(ui, body, title, &self.summary());
+        let summary = self.heading(ui, body, self.title(), &self.summary());
         let mut tools = [None; 4];
         if self.projects.len() > FEW {
             let row = ui.row(body, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
@@ -511,11 +547,16 @@ impl ProjectPicker {
             Style::new().w(Len::Fill(1.0)).h(Len::Px(tall)).radius(10.0).fill(if self.mode == Mode::First { p.surface } else { p.bg }).border(1.0, p.line),
         );
         ui.set_name(list, "Projects");
-        let last = if self.mode == Mode::First { "You can change this later in Settings." } else { "Unticked projects stay out of your lists." };
-        let foot = self.footer(ui, body, [last, "Nothing is moved or deleted."]);
+        let lines = match self.mode {
+            Mode::First => ["You can change this later in Settings.", "Nothing is moved or deleted."],
+            Mode::Edit => ["Unticked projects stay out of your lists.", "Nothing is moved or deleted."],
+            Mode::Phone { .. } => ["You can change this later in Settings.", "Private projects are never shown."],
+        };
+        let foot = self.footer(ui, body, lines);
         let (cancel, go) = match self.mode {
             Mode::First => (None, primary_button(ui, foot, "Open Hearth", &p)),
-            Mode::Edit => (Some(plain_button(ui, foot, "Cancel", &p)), primary_button(ui, foot, "Done", &p)),
+            Mode::Phone { adding: true } => (Some(plain_button(ui, foot, "Cancel", &p)), primary_button(ui, foot, "Show the Code", &p)),
+            _ => (Some(plain_button(ui, foot, "Cancel", &p)), primary_button(ui, foot, "Done", &p)),
         };
         if let Some(w) = self.widgets.as_mut() {
             [w.search, w.all, w.none, w.recent] = tools;

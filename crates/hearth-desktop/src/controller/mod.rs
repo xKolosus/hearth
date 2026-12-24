@@ -6,6 +6,7 @@ mod actions;
 mod context_menu_dispatch;
 pub mod open_again;
 pub mod panels;
+mod phone;
 mod platforms;
 mod projects;
 mod setup;
@@ -117,6 +118,7 @@ pub(crate) struct HearthApp {
     /// Ctrl+K: every keymap command the desktop can run, searchable.
     pub(crate) palette: CommandPalette,
     pub(crate) projects: ProjectPicker,
+    pub(crate) phone: phone::PhoneSide,
     /// Signing in and adding keys, and what its background questions answer.
     pub(crate) setup: SetupPage,
     pub(crate) setup_tx: Sender<Answer>,
@@ -207,6 +209,7 @@ impl HearthApp {
         state.turns = crate::turn_log::TurnLog::load(&paths.hearth_state_dir);
         let palette = CommandPalette::new(state.palette);
         let projects = ProjectPicker::new(state.palette);
+        let phone = phone::PhoneSide::new(state.palette);
         let setup = SetupPage::new(state.palette);
         let (setup_tx, setup_rx) = mpsc::channel();
         let mut model_lists = ModelLists::new(&base_paths.hearth_state_dir);
@@ -262,6 +265,7 @@ impl HearthApp {
             palette,
             projects,
             setup,
+            phone,
             setup_tx,
             setup_look: std::sync::Arc::new(()),
             setup_rx,
@@ -443,6 +447,7 @@ impl HearthApp {
                 self.state.set_config_parse_error(ui, &self.ids, Some(err));
             }
         }
+        self.look_at_phones();
         // One that was missing or signed out may have been installed or signed in since, here or outside Hearth.
         let all_well = self.state.diagnostics_loaded && self.state.diagnostics.assistants_ready(&self.config);
         if all_well {
@@ -1154,12 +1159,12 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    struct TempStateDir {
-        paths: HearthPaths,
+    pub(super) struct TempStateDir {
+        pub(super) paths: HearthPaths,
     }
 
     impl TempStateDir {
-        fn new(tag: &str) -> Self {
+        pub(super) fn new(tag: &str) -> Self {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
@@ -1228,7 +1233,7 @@ mod tests {
     }
 
     /// A whole app over `snapshot`, its config.json in `tmp`, laid out in a `w`×`h` window.
-    fn test_app(tmp: &TempStateDir, snapshot: WorkspaceSnapshot, w: f32, h: f32) -> (Ui, HearthApp) {
+    pub(super) fn test_app(tmp: &TempStateDir, snapshot: WorkspaceSnapshot, w: f32, h: f32) -> (Ui, HearthApp) {
         let config = HearthConfig::default();
         config.save(&tmp.paths).expect("seed config");
         let diag = SystemDiagnostics::default();

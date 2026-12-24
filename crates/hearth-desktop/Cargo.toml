@@ -11,6 +11,7 @@ hyperpane-web = { path = "../../../hyperpane/hyperpane-web" }
 hearth-core = { path = "../hearth-core" }
 hearth-icon = { path = "../hearth-icon" }
 png = "0.18"
+qrcodegen = "=1.8.0"
 serde_json.workspace = true
 tree-sitter = "=0.27.1"
 tree-sitter-java = "=0.23.5"

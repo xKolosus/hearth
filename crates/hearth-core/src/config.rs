@@ -121,6 +121,8 @@ pub struct HearthConfig {
     pub machine: crate::machine::MachineConfig,
     /// The read-only LAN gateway: off by default.
     pub gateway: crate::gateway::GatewayConfig,
+    /// Which projects a phone sees.
+    pub phone: crate::gateway::PhoneConfig,
     /// Route picking: each role's ordered model/route list, quota floors and per-project overrides.
     pub routes: crate::route::RouteConfig,
 }
@@ -220,6 +222,7 @@ impl Default for HearthConfig {
             anvil_long_exclusive_minutes: crate::anvil::DEFAULT_LONG_EXCLUSIVE_MINUTES,
             machine: crate::machine::MachineConfig::default(),
             gateway: crate::gateway::GatewayConfig::default(),
+            phone: crate::gateway::PhoneConfig::default(),
             routes: crate::route::RouteConfig::default(),
         }
     }

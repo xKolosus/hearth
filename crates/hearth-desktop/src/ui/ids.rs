@@ -457,6 +457,7 @@ pub struct Ids {
     /// "Add key" on each of those rows, or "Change".
     pub set_key_buttons: Vec<(Id, Provider)>,
     pub platforms: super::platforms::PlatformForm,
+    pub phone: super::phone_card::PhoneCard,
     // Settings: Knowledge & Integrations
     pub set_lore_status_badge: Id,
     pub set_lore_detail_info: Id,

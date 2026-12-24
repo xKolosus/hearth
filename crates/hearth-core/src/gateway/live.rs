@@ -307,14 +307,14 @@ impl LiveSource {
     fn with_sessions<R>(&self, f: impl FnOnce(&[SessionRecord], &[MachineProject]) -> R) -> R {
         let stored = self.stored();
         let sessions = (*stored).as_ref().map_or(&[][..], |ws| ws.all_sessions.as_slice());
-        f(sessions, &HearthConfig::load(&self.paths).machine.projects)
+        f(sessions, &HearthConfig::load(&self.paths).phone_projects())
     }
 
     /// The queue, and which of its jobs may be named. `None` when either cannot be read: without the folders a private
     /// job could be taken for another project's.
     fn anvil_now(&self) -> Option<Value> {
         let queue = self.queue.queue(true)?;
-        let projects = HearthConfig::load(&self.paths).machine.projects;
+        let projects = HearthConfig::load(&self.paths).phone_projects();
         Some(anvil_view(&queue.status?, &JobProjects::new(&projects, queue.folders.into_iter().collect()), Utc::now()))
     }
 
@@ -400,7 +400,8 @@ impl GatewaySource for LiveSource {
 
     fn env(&self) -> Value {
         self.env_cache.get(ENV_TTL, || {
-            let config = HearthConfig::load(&self.paths);
+            let mut config = HearthConfig::load(&self.paths);
+            config.machine.projects = config.phone_projects();
             let (probes, ready) = self.probe_result();
             let mut snapshot = self.snapshot();
             snapshot.sessions.retain(|s| is_allowed(s.cwd.as_deref(), &s.repo_name, &config.machine.projects));

@@ -1,6 +1,6 @@
 # Hearth on the phone
 
-**Status: the PC's side is written, and it is off.** Hearth can answer a phone or another of your machines, read only. There is no phone app yet, no page in Settings and no tunnel. Hearth encrypts the connection itself once it is turned on for phones; without that it listens on this PC only.
+**Status: the PC's side is written, and it is off.** Hearth can answer a phone or another of your machines, read only. Settings has its page. There is no phone app yet and no tunnel. Hearth encrypts the connection itself once it is turned on for phones; without that it listens on this PC only.
 
 ## What a paired phone can ask
 
@@ -9,20 +9,26 @@ Every request carries the phone's token; the answers are JSON.
 | Request | Answer |
 |---|---|
 | `GET /env` | This machine: name, system, providers, projects by name |
-| `GET /sessions` | The sessions of the projects you allow: title, state, what each does now, whether a question waits |
+| `GET /sessions` | The sessions of the projects you ticked: title, state, what each does now, whether a question waits |
 | `GET /session?id=<id>&after=<cursor>` | One conversation: the newest 40 items, and after that only what is new |
 | `GET /changes?since=<mark>` | Waits up to 25 seconds and names what to read again |
 | `GET /anvil` | The build queue, without commands or folders. A job of a private or unknown project has no name |
 | `GET /usage` | What each plan has left, from the last saved reading |
 | `GET /addresses` | Where this PC can be reached now. `/changes` names it when that changes |
 
-A private project never appears; asking for one of its sessions gets the same answer as asking for one that does not exist.
+**Which projects a phone sees** is ticked in Settings, under Phone, before the first code is shown, and can be changed there at any time; the next answer follows it. The ticks are kept under `phone` in `~/.hearth/config.json`, apart from the projects of `hearth env project`: a tick lets no model work on anything. A project without a tick stays hidden also when its folder lies inside one with a tick. Until something is ticked, a phone sees the projects of `hearth env project` that are not private.
+
+A private project never appears, ticked or not; asking for one of its sessions gets the same answer as asking for one that does not exist.
 
 ## Turning it on and off
 
+**In Hearth:** Settings, Phone, Add a Phone. Tick the projects, press Show the Code, and scan it with the phone. That turns the connection on; if you close the code before a first phone has come, it goes off again. The same page shows whether a phone can reach this PC, lists the phones, and removes one.
+
+**In a terminal:**
+
 - `hearth gateway on --phones` turns it on for phones: encrypted, at the addresses Hearth finds by itself. `hearth gateway off` turns it off. Both take effect within two seconds; nothing is restarted.
 - `hearth gateway status` says whether a phone can reach this PC now, and if not, why and what to do: no private network, a port that another program uses, a certificate that is gone.
-- `hearth pair` prints a one-time code, the addresses and the certificate's fingerprint, and all of it in one line: what a QR code in Settings will hold.
+- `hearth pair` prints a one-time code, the addresses and the certificate's fingerprint, and all of it in one line: what the QR code in Settings holds.
 - `hearth gateway renew` makes a new certificate and removes every phone.
 
 **Where it listens.** On this PC's addresses on networks that Windows marks as *private*, on Tailscale's address if Tailscale is there, and on 127.0.0.1. Never on a network marked public, one Windows says nothing about, or all addresses (0.0.0.0). It looks every four seconds, so it follows a new address or a network that you mark differently within about five seconds: until then an address that this PC took along to another network stays open. When an address closes, the connections made over it end. If Windows stops answering, Hearth closes all but 127.0.0.1. `gateway.bind` in `~/.hearth/config.json` names one address in place of all those; it too is used only while its network is marked private.
@@ -53,7 +59,6 @@ A private project never appears; asking for one of its sessions gets the same an
 ## Planned
 
 - **From outside your home: Cloudflare Tunnel.** Cloudflare can technically read what passes through it, and Settings will say so. Tailscale is possible too: Hearth listens on its address by itself. It needs Tailscale on both devices and has not been tried yet.
-- **A page in Settings** with the switch, the QR code and the list of phones.
 - **`hearth machines add` over the encrypted connection.** Today it reaches only a gateway without encryption.
 - **Native apps for iPhone and Android,** built on Hyperpane (Rust) and sharing `hearth-core`. No web page.
 - **Answers, messages and stop from the phone,** only at the `full` level, over an encrypted connection, and after the phone's own unlock.

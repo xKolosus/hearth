@@ -39,6 +39,7 @@ pub(crate) mod nav_icons;
 mod navigation;
 mod pages;
 mod plan_card;
+mod phone_card;
 mod platforms;
 mod rich_text;
 mod settings;
@@ -117,6 +118,7 @@ pub use ids::{
 };
 #[allow(unused_imports)]
 #[cfg(test)]
+pub use phone_card::PhoneLook;
 pub use sidebar::is_other_repo;
 
 use ids::{AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
@@ -599,6 +601,7 @@ fn build_with_config_inner(
         set_api_provider_rows: settings.set_api_provider_rows,
         set_key_buttons: settings.set_key_buttons,
         platforms: settings.platforms,
+        phone: settings.phone,
     };
 
     let initial_view = match config.default_view {

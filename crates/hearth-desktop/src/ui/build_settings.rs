@@ -60,6 +60,7 @@ pub(super) struct SettingsPart {
     /// "Add key" on each of those rows, or "Change".
     pub set_key_buttons: Vec<(Id, Provider)>,
     pub platforms: super::platforms::PlatformForm,
+    pub phone: super::phone_card::PhoneCard,
 }
 
 pub(super) fn build_settings_view(
@@ -428,6 +429,8 @@ pub(super) fn build_settings_view(
     let integ_part =
         build_settings_api::build_knowledge_and_integrations_section(ui, settings_scroll, p, f);
 
+    let phone = super::phone_card::build_phone_card(ui, settings_scroll, p, f);
+
     // Section 2 — WORKSPACE & LIVE POLLING
     let card_ws = ui.column(
         settings_scroll,
@@ -708,5 +711,6 @@ pub(super) fn build_settings_view(
         set_api_provider_rows: api_part.set_api_provider_rows,
         set_key_buttons: api_part.set_key_buttons,
         platforms: api_part.platforms,
+        phone,
     }
 }

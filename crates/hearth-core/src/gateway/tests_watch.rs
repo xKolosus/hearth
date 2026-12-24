@@ -280,6 +280,23 @@ fn a_private_session_answers_word_for_word_like_one_that_does_not_exist() {
 }
 
 #[test]
+fn a_phone_sees_what_was_ticked_for_it_from_the_next_answer_on() {
+    let desk = Desk::new();
+    let path = desk.transcript("a.jsonl", &[("user", "hi")]);
+    desk.scanned(vec![session("seen", OPEN, &path), session("hush", PRIVATE, &path)]);
+    let tick = |path: &str, on| crate::gateway::Ticked { name: "x".into(), path: path.into(), on };
+    let save = |list: &[crate::gateway::Ticked]| {
+        let mut cfg = crate::HearthConfig::load(&desk.paths);
+        cfg.set_phone_projects(list);
+        cfg.save(&desk.paths).unwrap();
+    };
+    save(&[tick(OPEN, false)]);
+    assert_eq!((desk.get("/session?id=seen").0, desk.ok("/sessions").to_string().contains("seen")), (404, false));
+    save(&[tick(OPEN, true), tick(PRIVATE, true)]);
+    assert_eq!((desk.get("/session?id=seen").0, desk.get("/session?id=hush").0), (200, 404), "private stays private");
+}
+
+#[test]
 fn odd_ids_and_cursors_are_refused_and_never_become_a_path() {
     let desk = Desk::new();
     let path = desk.transcript("a.jsonl", &[("user", "hi")]);
