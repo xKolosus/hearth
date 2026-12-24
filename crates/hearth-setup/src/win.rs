@@ -19,6 +19,7 @@ use windows::Win32::UI::Shell::{
 #[link(name = "user32")]
 extern "system" {
     fn SendMessageTimeoutW(hwnd: *mut c_void, msg: u32, wp: usize, lp: *const u16, flags: u32, ms: u32, result: *mut usize) -> isize;
+    fn AllowSetForegroundWindow(pid: u32) -> i32;
     fn GetWindowRect(hwnd: *mut c_void, rect: *mut [i32; 4]) -> i32;
     fn SystemParametersInfoW(action: u32, param: u32, data: *mut c_void, notify: u32) -> i32;
     fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
@@ -98,6 +99,12 @@ pub fn pick_folder(owner: *mut c_void, title: &str, start: &Path) -> Option<Path
         Ok(path)
     })
     .ok()
+}
+
+/// Lets the program `pid` put its window in front, a right this one has while the person uses it.
+pub fn let_come_forward(pid: u32) {
+    // SAFETY: a number in, and a refusal changes nothing.
+    unsafe { AllowSetForegroundWindow(pid) };
 }
 
 /// Explorer and open terminals read the user's environment again when they hear this.

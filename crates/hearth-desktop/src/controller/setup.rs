@@ -174,7 +174,18 @@ impl HearthApp {
             if let Answer::SignIn(p, SignIn::In(_)) | Answer::SignInOver(p, SignIn::In(_)) | Answer::Seen(p, SignIn::In(_)) = &answer {
                 self.model_lists.signed_in(*p, &self.config);
             }
-            if matches!(answer, Answer::SignInOver(_, SignIn::In(_))) {
+            if matches!(answer, Answer::SignInOver(..)) {
+                // Settings shows who is signed in.
+                let cfg = self.config.clone();
+                self.spawn_diagnostics_probe(ui, cfg, false);
+            }
+            if let Answer::SignInOver(p, SignIn::In(_)) = &answer {
+                // The first session goes to the assistant that is ready.
+                if self.state.snapshot.all_sessions.is_empty() {
+                    self.state.draft_provider = *p;
+                    self.state.sync_draft_provider_ui(ui, &self.ids);
+                    self.run_picker.forget();
+                }
                 // What the new sign-in has left.
                 self.spawn_quota_refresh(ui);
             }

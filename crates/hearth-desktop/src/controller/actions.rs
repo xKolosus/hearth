@@ -794,6 +794,8 @@ impl HearthApp {
         self.state.refresh_aux_pane(ui, &mut self.ids);
         self.state.refresh_sidebar_threads(ui, &mut self.ids);
         self.state.refresh_topbar_breadcrumb(ui, &self.ids);
+        // An assistant may have been installed since, and be the one this session is for.
+        self.offer_what_is_set_up(ui);
         self.run_picker.forget();
         self.sync_run_picker(ui);
         ui.focus(Some(self.ids.composer), false);

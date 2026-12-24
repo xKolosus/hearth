@@ -434,6 +434,15 @@ pub struct SystemDiagnostics {
     pub config_exists: bool,
 }
 
+impl SystemDiagnostics {
+    /// Whether every assistant in use was found, and none says that its sign-in is over or ends soon.
+    pub fn assistants_ready(&self, cfg: &HearthConfig) -> bool {
+        let now = chrono::Utc::now();
+        let ready = |on: bool, health: &ProviderHealth| !on || (health.binary_found && health.login.as_ref().is_none_or(|l| l.problem(now).is_none()));
+        ready(cfg.google.enabled, &self.google) && ready(cfg.anthropic.enabled, &self.anthropic)
+    }
+}
+
 /// Zero-token read-only health check for subscriptions, OpenCode CLI, key files & local tooling.
 pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagnostics {
     let google_bin = resolve_binary(&cfg.google.binary_path);
@@ -444,6 +453,7 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
     let google_ver = google_bin.as_deref().and_then(|b| quick_version(b, &["--version"]));
     let claude_ver = claude_bin.as_deref().and_then(|b| quick_version(b, &["--version"]));
     let claude_login = claude_bin.as_deref().and_then(probe_claude_login);
+    let google_login = google_bin.as_deref().and_then(crate::model_lists::agy_signed_in).map(|signed_in| CliLogin { signed_in, expires: None });
     let opencode_ver = opencode_bin.as_ref().and_then(|_| crate::opencode::probe_opencode_version());
     let google_mcp = google_bin
         .as_deref()
@@ -474,7 +484,7 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
             data_dir_exists: paths.agy_brain_dir.is_dir(),
             data_dir: paths.agy_brain_dir.clone(),
             mcp_registered: google_mcp,
-            login: None,
+            login: google_login,
         },
         anthropic: ProviderHealth {
             provider_name: "Anthropic (Claude Code)".to_string(),
@@ -685,6 +695,23 @@ fn check_agy_mcp_registered(_agy_bin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_assistant_in_use_that_is_missing_or_signed_out_is_not_ready() {
+        let mut cfg = HearthConfig::default();
+        (cfg.google.enabled, cfg.anthropic.enabled) = (true, true);
+        let found = ProviderHealth { binary_found: true, ..Default::default() };
+        let login = |signed_in| Some(CliLogin { signed_in, expires: None });
+        let mut d = SystemDiagnostics { google: found.clone(), anthropic: ProviderHealth { login: login(true), ..found.clone() }, ..Default::default() };
+        assert!(d.assistants_ready(&cfg), "one that cannot say is taken to be");
+        d.anthropic.login = login(false);
+        assert!(!d.assistants_ready(&cfg));
+        d.anthropic.login = login(true);
+        d.google.binary_found = false;
+        assert!(!d.assistants_ready(&cfg));
+        cfg.google.enabled = false;
+        assert!(d.assistants_ready(&cfg), "one that is not used is nobody's trouble");
+    }
 
     #[test]
     fn a_run_uses_the_program_set_in_settings() {

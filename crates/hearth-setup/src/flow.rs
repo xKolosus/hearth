@@ -137,7 +137,7 @@ impl Flow {
 
     fn open(&mut self) -> Wish {
         let desktop = self.place.installed_folder().join(PROGRAMS[0]);
-        match self.place.outside.start(&desktop, &[]) {
+        match self.place.outside.show(&desktop) {
             Ok(()) => Wish::Close,
             Err(why) => {
                 if let State::Done { notes, .. } = &mut self.state {
@@ -319,7 +319,7 @@ pub mod tests {
         assert_eq!(registry::get(&t.place.environment_key, "Path"), Ok(None), "it was unticked");
         t.said();
         assert_eq!(f.act(Act::Open), Wish::Close);
-        assert_eq!(t.said(), ["start hearth-desktop.exe"]);
+        assert_eq!(t.said(), ["show hearth-desktop.exe"]);
 
         let mut f = flow(&t, "0.2.0");
         assert_eq!(f.page().title, "Update Hearth to 0.2.0");

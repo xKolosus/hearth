@@ -432,7 +432,9 @@ impl HearthApp {
                 self.state.set_config_parse_error(ui, &self.ids, Some(err));
             }
         }
-        if self.state.diagnostics_loaded {
+        // One that was missing or signed out may have been installed or signed in since, here or outside Hearth.
+        let all_well = self.state.diagnostics_loaded && self.state.diagnostics.assistants_ready(&self.config);
+        if all_well {
             self.spawn_lore_probe();
         } else {
             let cfg = self.config.clone();
@@ -909,6 +911,7 @@ impl HearthApp {
         }
         if let Some(diag) = latest_diag {
             self.state.apply_diagnostics(ui, &self.ids, diag);
+            self.offer_what_is_set_up(ui);
             if self
                 .state
                 .toast

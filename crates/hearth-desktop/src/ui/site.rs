@@ -346,7 +346,8 @@ impl RelayUiState {
             ui.text(t.said, Label::new("This page did not open", f.sans_med, TEXT_UI, p.ink), Style::new());
             super::anvil_page::prose(ui, t.said, &words.unwrap_or_else(|| sentence(why)), SAID_W, p);
         } else {
-            let label = Label::new("Opening the website…", f.sans, TEXT_UI, p.muted).align(Align::Center);
+            // A menu that reaches over an open page hides it for as long: nothing is being opened then.
+            let label = Label::new(if s.loading { "Opening the website…" } else { "" }, f.sans, TEXT_UI, p.muted).align(Align::Center);
             ui.text(t.said, label, Style::new().w(Len::Fill(1.0)));
         }
     }

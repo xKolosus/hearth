@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 /// Claude Code and agy answer in a second or two; one that hangs must not hold the installer.
 const COMMAND_LIMIT: Duration = Duration::from_secs(30);
+/// Hearth's window takes a tenth of a second; a slow PC gets this long before the installer closes anyway.
+const SHOWN_WITHIN: Duration = Duration::from_secs(8);
 
 /// Programs started and Windows told. Behind a trait so that a test can write down what would have been run.
 pub trait Outside: Send + Sync {
@@ -18,6 +20,8 @@ pub trait Outside: Send + Sync {
     fn run(&self, program: &Path, args: &[&str]) -> Result<(), String>;
     /// Starts `program` hidden and leaves it running.
     fn start(&self, program: &Path, args: &[&str]) -> Result<(), String>;
+    /// Starts a program that has a window and waits until that is there, a few seconds at most.
+    fn show(&self, program: &Path) -> Result<(), String>;
     /// Tells open programs that the user's environment changed, so new terminals see the new PATH.
     fn environment_changed(&self);
 }
@@ -89,16 +93,34 @@ impl Outside for System {
     }
 
     fn start(&self, program: &Path, args: &[&str]) -> Result<(), String> {
-        let mut cmd = hidden(program, args);
-        if let Some(dir) = program.parent() {
-            cmd.current_dir(dir);
+        command(program, args).spawn().map(drop).map_err(|e| format!("Could not start {}: {e}", program.display()))
+    }
+
+    /// Windows lets a new window come to the front only while the one that started it is there: closed too soon, whatever
+    /// lay behind it came forward instead, and covered Hearth.
+    fn show(&self, program: &Path) -> Result<(), String> {
+        let mut child = command(program, &[]).spawn().map_err(|e| format!("Could not start {}: {e}", program.display()))?;
+        win::let_come_forward(child.id());
+        let deadline = Instant::now() + SHOWN_WITHIN;
+        while Instant::now() < deadline && !crate::running::has_window(child.id()) && matches!(child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(30));
         }
-        cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop).map_err(|e| format!("Could not start {}: {e}", program.display()))
+        Ok(())
     }
 
     fn environment_changed(&self) {
         win::environment_changed();
     }
+}
+
+/// One that outlives the installer: in its own folder, with nowhere to write.
+fn command(program: &Path, args: &[&str]) -> Command {
+    let mut cmd = hidden(program, args);
+    if let Some(dir) = program.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    cmd
 }
 
 fn hidden(program: &Path, args: &[&str]) -> Command {
@@ -163,6 +185,9 @@ pub mod tests {
         }
         fn start(&self, program: &Path, args: &[&str]) -> Result<(), String> {
             self.note("start", program, args)
+        }
+        fn show(&self, program: &Path) -> Result<(), String> {
+            self.note("show", program, &[])
         }
         fn environment_changed(&self) {
             self.0.lock().unwrap().push("environment changed".into());

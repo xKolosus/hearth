@@ -60,6 +60,7 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     fn EnumWindows(each: WindowProc, data: isize) -> i32;
+    fn IsWindowVisible(hwnd: *mut c_void) -> i32;
     fn EnumPropsExW(hwnd: *mut c_void, each: PropProc, data: isize) -> i32;
     fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
     fn PostMessageW(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> i32;
@@ -343,6 +344,12 @@ fn windows_of(pids: &[u32]) -> Vec<TopWindow> {
             (thread != 0 && pids.contains(&pid)).then_some(TopWindow { hwnd, thread })
         })
         .collect()
+}
+
+/// Whether the program `pid` has a window on screen.
+pub fn has_window(pid: u32) -> bool {
+    // SAFETY: a stale handle is not visible.
+    windows_of(&[pid]).iter().any(|w| unsafe { IsWindowVisible(w.hwnd) } != 0)
 }
 
 /// The value of Hearth's mark on a window: the agents in it, plus one.

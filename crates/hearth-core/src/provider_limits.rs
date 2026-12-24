@@ -113,8 +113,14 @@ pub fn refresh_all(paths: &HearthPaths) -> Refreshed {
             crate::agy::fetch_agy_usage().inspect(|buckets| drop(crate::ledger::Ledger::new(paths.clone()).write_cached_quota(buckets)))
         });
         let claude = claude.map(|h| h.join().unwrap_or_else(|_| Err("asking Claude Code failed".to_string())));
-        Refreshed { agy, claude }
+        Refreshed { agy: agy.and_then(unless_absent), claude: claude.and_then(unless_absent) }
     })
+}
+
+/// An assistant that is not on this PC has no quota to read, which is no trouble to tell anyone about.
+fn unless_absent<T>(said: Result<T, String>) -> Option<Result<T, String>> {
+    let absent = said.as_ref().is_err_and(|why| why.contains("program not found"));
+    (!absent).then_some(said)
 }
 
 /// Asks the API-key providers that answer for themselves. One that cannot be reached keeps its last reading.
@@ -414,6 +420,15 @@ fn span(text: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_assistant_that_is_not_on_this_pc_is_no_trouble() {
+        // As Windows really says it.
+        let why = std::process::Command::new("hearth-no-such-assistant").spawn().unwrap_err();
+        assert_eq!(unless_absent::<()>(Err(format!("failed to run agy usage --json: {why}"))), None);
+        assert_eq!(unless_absent::<()>(Err("not signed in".into())), Some(Err("not signed in".into())));
+        assert_eq!(unless_absent(Ok(3)), Some(Ok(3)));
+    }
 
     #[test]
     fn an_opencode_key_with_no_plan_is_still_a_good_key() {

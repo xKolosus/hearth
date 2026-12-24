@@ -165,6 +165,9 @@ impl RelayUiState {
         if !self.diagnostics_loaded {
             ui.set_fill(ids.aside_agy_pip, Some(p.amber));
             set_pill(ui, ids.set_g_status_badge, Tone::Amber, "Checking…", p);
+        } else if d.google.login.as_ref().is_some_and(|l| !l.signed_in) {
+            ui.set_fill(ids.aside_agy_pip, Some(p.red));
+            set_pill(ui, ids.set_g_status_badge, Tone::Red, "Signed out", p);
         } else if d.google.binary_found {
             ui.set_fill(ids.aside_agy_pip, Some(p.green));
             set_pill(ui, ids.set_g_status_badge, Tone::Green, "Connected", p);
@@ -185,7 +188,7 @@ impl RelayUiState {
             }
         }
 
-        let g_bin_txt = self.program_line(&self.config.google.binary_path, d.google.resolved_binary.as_deref(), d.google.version_line.as_deref(), "");
+        let g_bin_txt = self.program_line(&self.config.google.binary_path, d.google.resolved_binary.as_deref(), d.google.version_line.as_deref(), signed_out(&d.google));
         ui.set_text(ids.set_g_bin_info, &g_bin_txt);
         let g_dir_str = if d.google.data_dir.as_os_str().is_empty() {
             "~/.gemini/antigravity/brain".to_string()
@@ -218,7 +221,7 @@ impl RelayUiState {
         }
 
         let login = match &d.anthropic.login {
-            Some(l) if !l.signed_in => "Not signed in: use Sign in".to_string(),
+            Some(l) if !l.signed_in => signed_out(&d.anthropic).to_string(),
             Some(hearth_core::CliLogin { expires: Some(at), .. }) => format!("Signed in until {}", at.with_timezone(&chrono::Local).format("%-d %b")),
             _ => String::new(),
         };
@@ -370,6 +373,14 @@ enum HookTone {
     Active,
     Partial,
     Missing,
+}
+
+/// What a card says of an assistant that is known to be signed out.
+fn signed_out(health: &hearth_core::config::ProviderHealth) -> &'static str {
+    match &health.login {
+        Some(l) if !l.signed_in => "Not signed in: use Sign in",
+        _ => "",
+    }
 }
 
 fn probe_hook_file(path: &Path) -> (bool, &'static str) {
