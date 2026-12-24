@@ -90,6 +90,13 @@ impl HearthApp {
                     self.setup.failed(ui, e);
                 }
             }
+            Ask::Install(provider) => {
+                let cfg = self.config.clone();
+                self.setup_work(move || {
+                    let done = hearth_core::install::install(provider, &cfg);
+                    Answer::Installed(provider, done.map(|()| hearth_core::sign_in::check(provider, &cfg)))
+                });
+            }
             Ask::Get(provider) => {
                 let page = hearth_core::sign_in::install_page(provider).ok_or_else(|| "It has no page".to_string());
                 if let Err(e) = page.and_then(crate::platform_os::open_in_browser) {
@@ -171,10 +178,21 @@ impl HearthApp {
     /// Shows what came back since the last tick.
     pub(crate) fn drain_setup(&mut self, ui: &mut Ui) {
         while let Ok(answer) = self.setup_rx.try_recv() {
-            if let Answer::SignIn(p, SignIn::In(_)) | Answer::SignInOver(p, SignIn::In(_)) | Answer::Seen(p, SignIn::In(_)) = &answer {
+            if let Answer::SignIn(p, SignIn::In(_)) | Answer::SignInOver(p, SignIn::In(_)) | Answer::Seen(p, SignIn::In(_)) | Answer::Installed(p, Ok(SignIn::In(_))) = &answer {
                 self.model_lists.signed_in(*p, &self.config);
             }
-            if matches!(answer, Answer::SignInOver(..)) {
+            if let Answer::Installed(p, said) = &answer {
+                self.offer_what_is_set_up(ui);
+                if !self.setup.is_open(ui) {
+                    let who = crate::setup_page::name(*p);
+                    self.state.toast = Some(match said {
+                        Ok(_) => format!("{who} is installed. Sign in to it in Settings."),
+                        Err(why) => format!("{who} was not installed. {why}"),
+                    });
+                    self.state.refresh_banner(ui, &self.ids);
+                }
+            }
+            if matches!(answer, Answer::SignInOver(..) | Answer::Installed(..)) {
                 // Settings shows who is signed in.
                 let cfg = self.config.clone();
                 self.spawn_diagnostics_probe(ui, cfg, false);

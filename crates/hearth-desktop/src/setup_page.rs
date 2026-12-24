@@ -7,6 +7,7 @@ use crate::project_picker::{plain_button, primary_button};
 use crate::theme::{fonts, ghost_btn, pill, Palette, Tone, RADII, TEXT_DISPLAY, TEXT_SECONDARY, TEXT_UI};
 use hearth_core::key_store::key_statuses;
 use hearth_core::key_vault;
+use hearth_core::install::install_site;
 use hearth_core::sign_in::{in_browser_only, install_command, SignIn, PROGRAMS};
 use hearth_core::{HearthConfig, Provider};
 use hyperpane::canvas::{Canvas, Rect};
@@ -30,7 +31,9 @@ enum ToolState {
     Checking,
     /// Its sign-in is open in a terminal: the person says when it is done.
     Waiting,
-    /// Its maker's page is open in the browser, to install it from.
+    /// Its maker's installer runs, out of sight.
+    Installing,
+    /// The person installs it: from its maker's page, or with the command when Hearth's own try failed.
     Getting,
     Known(SignIn),
 }
@@ -80,6 +83,8 @@ pub enum Ask {
     Handled,
     Check(Vec<Provider>),
     SignIn(Provider),
+    /// Run its maker's installer.
+    Install(Provider),
     /// Open the page to install it from.
     Get(Provider),
     /// Put the command that installs it on the clipboard.
@@ -113,6 +118,8 @@ pub enum Answer {
     SignInOver(Provider, SignIn),
     /// What a program says while the person installs it or signs in, asked without them.
     Seen(Provider, SignIn),
+    /// The installer is done: what the program says now, or why it is not there.
+    Installed(Provider, Result<SignIn, String>),
     /// What the provider said of a key, and whether it was one typed here.
     Key { provider: Provider, typed: bool, said: Result<String, String> },
     /// The same of a key of the folder; if it works, it is in the store too now.
@@ -122,6 +129,7 @@ pub enum Answer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Press {
     SignIn(Provider),
+    Install(Provider),
     Get(Provider),
     /// The maker's page, beside the command.
     Page(Provider),
@@ -154,6 +162,8 @@ struct Widgets {
 pub struct SetupPage {
     palette: Palette,
     first: bool,
+    /// What is being installed, also while the page is closed.
+    installing: Vec<Provider>,
     tools: Vec<Tool>,
     keys: Vec<KeyRow>,
     /// Empty when there is none.
@@ -178,6 +188,7 @@ impl SetupPage {
         SetupPage {
             palette,
             first: false,
+            installing: Vec::new(),
             tools: Vec::new(),
             keys: Vec::new(),
             folder: String::new(),
@@ -357,8 +368,21 @@ impl SetupPage {
             Answer::SignIn(provider, said) => {
                 // One whose sign-in is still open in the terminal keeps its "I'm done" button.
                 if let Some(t) = self.tools.iter_mut().find(|t| t.provider == provider && t.state == ToolState::Checking) {
-                    t.state = ToolState::Known(said);
+                    let runs = said == SignIn::NotInstalled && self.installing.contains(&provider);
+                    t.state = if runs { ToolState::Installing } else { ToolState::Known(said) };
                 }
+            }
+            Answer::Installed(provider, said) => {
+                self.installing.retain(|p| *p != provider);
+                self.told = None;
+                let Some(t) = self.tools.iter_mut().find(|t| t.provider == provider) else { return };
+                t.state = match said {
+                    Ok(said) => ToolState::Known(said),
+                    Err(why) => {
+                        self.problem = Some(format!("{} was not installed. {why}", name(provider)));
+                        ToolState::Getting
+                    }
+                };
             }
             Answer::SignInOver(provider, said) => {
                 if let Some(t) = self.tools.iter_mut().find(|t| t.provider == provider) {
@@ -482,13 +506,17 @@ impl SetupPage {
                 self.set_tool(p, ToolState::Waiting);
                 Ask::SignIn(p)
             }
+            Press::Install(p) => {
+                self.problem = None;
+                self.told = install_command(p).map(|c| format!("Running its maker's own installer: {c}"));
+                self.installing.push(p);
+                self.set_tool(p, ToolState::Installing);
+                Ask::Install(p)
+            }
             Press::Get(p) => {
                 self.problem = None;
                 self.set_tool(p, ToolState::Getting);
-                match install_command(p) {
-                    Some(_) => Ask::Handled,
-                    None => Ask::Get(p),
-                }
+                Ask::Get(p)
             }
             Press::Page(p) => {
                 self.problem = None;
@@ -505,8 +533,8 @@ impl SetupPage {
                 Ask::Check(vec![p])
             }
             Press::CheckAll => {
-                // One already being asked is not asked twice.
-                let ask: Vec<Provider> = self.tools.iter().filter(|t| t.state != ToolState::Checking).map(|t| t.provider).collect();
+                // One already being asked is not asked twice, and one being installed tells by itself.
+                let ask: Vec<Provider> = self.tools.iter().filter(|t| !matches!(t.state, ToolState::Checking | ToolState::Installing)).map(|t| t.provider).collect();
                 for p in &ask {
                     self.set_tool(*p, ToolState::Checking);
                 }
@@ -672,9 +700,14 @@ impl SetupPage {
                 self.detail(ui, row, &format!("Sign in in {place}."));
                 self.button(ui, w, row, "I'm done", &format!("{who}: I'm done signing in"), Press::Check(t.provider));
             }
+            ToolState::Installing => {
+                let from = install_site(t.provider).unwrap_or_default();
+                self.detail(ui, row, &format!("Installing it from {from}. This can take some minutes\u{2026}"));
+            }
             ToolState::Getting => {
                 if install_command(t.provider).is_some() {
-                    self.detail(ui, row, "Install it in PowerShell");
+                    self.detail(ui, row, "");
+                    self.button(ui, w, row, "Try again", &format!("Install {who} again"), Press::Install(t.provider));
                     self.button(ui, w, row, "Its page", &format!("Open {who}'s page in your browser"), Press::Page(t.provider));
                     self.button(ui, w, row, "Copy command", &format!("Copy the command that installs {who}"), Press::CopyCommand(t.provider));
                 } else {
@@ -683,8 +716,16 @@ impl SetupPage {
                 self.button(ui, w, row, "I'm done", &format!("{who}: I'm done installing"), Press::Check(t.provider));
             }
             ToolState::Known(SignIn::NotInstalled) => {
-                self.detail(ui, row, "Not on this PC");
-                self.button(ui, w, row, "Get it", &format!("Get {who}"), Press::Get(t.provider));
+                match install_site(t.provider) {
+                    Some(from) => {
+                        self.detail(ui, row, &format!("Not on this PC. Its installer is at {from}."));
+                        self.button(ui, w, row, "Install", &format!("Install {who} from {from}"), Press::Install(t.provider));
+                    }
+                    None => {
+                        self.detail(ui, row, "Not on this PC");
+                        self.button(ui, w, row, "Get it", &format!("Get {who}"), Press::Get(t.provider));
+                    }
+                }
             }
             ToolState::Known(SignIn::In(more)) => {
                 self.detail(ui, row, more);
@@ -783,7 +824,7 @@ impl SetupPage {
 }
 
 /// As the rest of the page's text says it: `Provider::label` puts the maker first.
-fn name(provider: Provider) -> &'static str {
+pub(crate) fn name(provider: Provider) -> &'static str {
     match provider {
         Provider::Anthropic => "Claude",
         Provider::Google => "Antigravity",
@@ -802,13 +843,16 @@ fn short(dir: &std::path::Path) -> String {
 
 #[cfg(test)]
 impl SetupPage {
-    /// No assistant yet, and Claude's command copied.
-    pub(crate) fn get_for_picture(&mut self, ui: &mut Ui) {
+    /// No assistant yet: Claude is being installed, and `failed` says Antigravity could not be.
+    pub(crate) fn get_for_picture(&mut self, ui: &mut Ui, failed: bool) {
         for p in PROGRAMS {
             self.answer(ui, Answer::SignIn(p, SignIn::NotInstalled));
         }
-        for press in [Press::Get(Provider::Anthropic), Press::CopyCommand(Provider::Anthropic), Press::Get(Provider::OpenCode)] {
-            self.press(ui, press);
+        self.press(ui, Press::Install(Provider::Anthropic));
+        if failed {
+            self.press(ui, Press::Install(Provider::Google));
+            let why = "antigravity.google did not answer. Look at the internet connection.";
+            self.answer(ui, Answer::Installed(Provider::Google, Err(why.to_string())));
         }
     }
 
@@ -921,7 +965,20 @@ mod tests {
         assert_eq!(ui.nodes[w(&page).what].text(), WHAT_FIRST);
         let claude = Provider::Anthropic;
         if let Some(command) = install_command(claude) {
-            assert_eq!(click(&mut ui, &mut page, Press::Get(claude)), Ask::Handled, "the command is enough");
+            assert_eq!(click(&mut ui, &mut page, Press::Install(claude)), Ask::Install(claude));
+            assert!(note(&ui, &page).contains(command), "what runs is shown");
+            assert!(!has(&page, Press::Install(claude)), "once is enough");
+            let rest = vec![Provider::Google, Provider::OpenCode];
+            assert_eq!(click(&mut ui, &mut page, Press::CheckAll), Ask::Check(rest));
+            // The page was closed and opened again meanwhile.
+            page.set_tool(claude, ToolState::Checking);
+            page.answer(&mut ui, Answer::SignIn(claude, SignIn::NotInstalled));
+            assert!(!has(&page, Press::Install(claude)), "it still runs");
+            page.answer(&mut ui, Answer::Installed(claude, Err("claude.ai did not answer.".into())));
+            assert_eq!(note(&ui, &page), "Claude was not installed. claude.ai did not answer.");
+            assert!(has(&page, Press::Install(claude)), "it can be tried again");
+            page.answer(&mut ui, Answer::SignIn(Provider::Google, SignIn::NotInstalled));
+            page.answer(&mut ui, Answer::SignIn(Provider::OpenCode, SignIn::NotInstalled));
             assert_eq!(click(&mut ui, &mut page, Press::Page(claude)), Ask::Get(claude));
             assert_eq!(click(&mut ui, &mut page, Press::CopyCommand(claude)), Ask::CopyCommand(claude));
             assert!(note(&ui, &page).contains(command), "what was copied is shown");

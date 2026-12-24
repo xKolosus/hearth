@@ -59,6 +59,7 @@ pub mod route;
 pub mod runner;
 pub mod serve;
 pub mod session_guard;
+pub mod install;
 pub mod sign_in;
 pub mod session_prefs;
 pub mod snapshot;

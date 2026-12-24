@@ -1749,7 +1749,7 @@ mod tests {
             app.config.keys_dir = Some(keys.to_string_lossy().into_owned());
             app.setup.open_first_for_picture(&mut ui, &app.config, file == "setup-key.png");
             if file == "setup-get.png" {
-                app.setup.get_for_picture(&mut ui);
+                app.setup.get_for_picture(&mut ui, true);
             }
             app.show_workspace(&mut ui, false);
             draw(&mut ui, &mut app, file, zoom);
