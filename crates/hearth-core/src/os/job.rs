@@ -75,6 +75,8 @@ mod imp {
     const JOB_OBJECT_BASIC_AND_IO_ACCOUNTING: i32 = 8;
     const JOB_OBJECT_EXTENDED_LIMIT: i32 = 9;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_LIMIT_PRIORITY_CLASS: u32 = 0x20;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
     const JOB_OBJECT_QUERY: u32 = 0x0004;
     const JOB_OBJECT_TERMINATE: u32 = 0x0008;
 
@@ -134,12 +136,24 @@ mod imp {
                 return Err("CreateJobObjectW failed".into());
             }
             let meter = JobMeter { handle };
+            meter.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0)?;
+            Ok(meter)
+        }
+
+        /// Everything in the job runs one step below normal priority, so the windows the person works in answer
+        /// first while the PC is busy. With nothing else to do it takes no longer.
+        pub fn windows_first(&self) -> Result<(), String> {
+            self.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS)
+        }
+
+        fn limit(&self, flags: u32, priority_class: u32) -> Result<(), String> {
             let mut info = ExtendedLimit::default();
-            info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.basic.limit_flags = flags;
+            info.basic.priority_class = priority_class;
             // SAFETY: `info` is a JOBOBJECT_EXTENDED_LIMIT_INFORMATION of the size passed.
             let ok = unsafe {
                 SetInformationJobObject(
-                    meter.handle,
+                    self.handle,
                     JOB_OBJECT_EXTENDED_LIMIT,
                     &mut info as *mut _ as *mut c_void,
                     std::mem::size_of::<ExtendedLimit>() as u32,
@@ -148,7 +162,7 @@ mod imp {
             if ok == 0 {
                 return Err("SetInformationJobObject failed".into());
             }
-            Ok(meter)
+            Ok(())
         }
 
         pub fn assign(&self, child: &std::process::Child) -> Result<(), String> {
@@ -261,6 +275,9 @@ mod imp {
         pub fn open(_name: &str) -> Option<Self> {
             None
         }
+        pub fn windows_first(&self) -> Result<(), String> {
+            Ok(())
+        }
         pub fn end_and_confirm(&self, _within: std::time::Duration) -> bool {
             false
         }
@@ -297,5 +314,27 @@ mod tests {
         child.wait().unwrap();
         let u = meter.usage().expect("job accounting");
         assert!(u.cpu_secs >= 0.0 && u.peak_ram_mb >= 0.0 && u.io_mb >= 0.0);
+    }
+
+    #[test]
+    fn a_job_that_lets_the_windows_go_first_runs_below_normal_and_still_dies_with_its_meter() {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetPriorityClass(process: *mut core::ffi::c_void) -> u32;
+        }
+        let meter = JobMeter::new().unwrap();
+        meter.windows_first().unwrap();
+        let mut cmd = std::process::Command::new("ping.exe");
+        cmd.args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null());
+        crate::model::hide_console_window(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        meter.assign(&child).unwrap();
+        // SAFETY: the child's handle is live until `child` is dropped.
+        assert_eq!(unsafe { GetPriorityClass(child.as_raw_handle() as *mut _) }, 0x4000);
+        drop(meter);
+        let closed = std::time::Instant::now();
+        child.wait().unwrap();
+        assert!(closed.elapsed().as_secs() < 30, "closing the job ended it, long before its 60 seconds");
     }
 }

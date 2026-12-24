@@ -619,6 +619,10 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
     if !w.exclusive && w.cores > 0 && std::env::var_os("CARGO_BUILD_JOBS").is_none() {
         cmd.env("CARGO_BUILD_JOBS", w.cores.to_string());
     }
+    // A job that runs alone keeps normal priority: it is often a measurement.
+    if let (false, Some(meter)) = (w.exclusive, &meter) {
+        let _ = meter.windows_first();
+    }
     let started = Instant::now();
     let cap = args.max_minutes.map(|m| Duration::from_secs(u64::from(m) * 60));
     // Under the machine's lock, a build outside the job could outlive its lock: if Windows refuses the
