@@ -1,120 +1,193 @@
+//! Settings on screen: the values in their controls, which section or search results are shown, and how the assistants,
+//! keys and tools are doing.
+
+use super::build_settings::{RESET, RESET_SURE};
+use super::settings_table::{read, usual, Key, Page, Part, Val};
 #[allow(unused_imports)]
 use super::*;
+use hearth_core::config::ProviderHealth;
+
+/// What a section's line on the left says.
+#[derive(Clone, Copy, PartialEq)]
+pub enum PageMark {
+    None,
+    Well,
+    Look,
+}
 
 impl RelayUiState {
+    /// Puts the config's values into every control.
     pub fn populate_settings_form(&mut self, ui: &mut Ui, ids: &Ids) {
-        let cfg = &self.config;
-        ui.set_toggle(ids.set_g_enabled, cfg.google.enabled);
-        ui.set_field_text(ids.set_g_binary, &cfg.google.binary_path);
-        ui.set_field_text(ids.set_g_model, &cfg.google.default_model);
-        let g_eff = EFFORT_LEVELS
-            .iter()
-            .position(|e| e.eq_ignore_ascii_case(&cfg.google.default_effort))
-            .unwrap_or(2);
-        self.pickers.set_selected(ui, ids.set_g_effort, g_eff);
-        ui.set_toggle(ids.set_g_skip_perms, cfg.google.skip_permissions_headless);
+        for opt in &ids.set.opts {
+            self.show_setting(ui, ids, opt.key);
+        }
+    }
 
-        ui.set_toggle(ids.set_a_enabled, cfg.anthropic.enabled);
-        ui.set_field_text(ids.set_a_binary, &cfg.anthropic.binary_path);
-        ui.set_field_text(ids.set_a_model, &cfg.anthropic.default_model);
-        let a_eff = EFFORT_LEVELS
-            .iter()
-            .position(|e| e.eq_ignore_ascii_case(&cfg.anthropic.default_effort))
-            .unwrap_or(2);
-        self.pickers.set_selected(ui, ids.set_a_effort, a_eff);
-        ui.set_toggle(ids.set_a_skip_perms, cfg.anthropic.skip_permissions_headless);
+    /// Puts one setting's value into its control, and the arrow beside it if it is not the usual one.
+    pub fn show_setting(&mut self, ui: &mut Ui, ids: &Ids, key: Key) {
+        let val = read(key, &self.config);
+        let opt = ids.set.opt(key);
+        let mut changed = val != usual(key);
+        match (&val, opt.sides) {
+            (Val::On(on), _) => {
+                ui.set_toggle(opt.control, *on);
+                // Turning it over again is as quick.
+                changed = false;
+            }
+            (Val::Pick(i), Some(sides)) => {
+                let p = &self.palette;
+                for (n, side) in sides.into_iter().enumerate() {
+                    ui.set_fill(side, (n == *i).then_some(p.surface_hover));
+                    ui.set_color(side, if n == *i { p.ink } else { p.muted });
+                }
+                changed = false;
+            }
+            (Val::Pick(i), None) => self.pickers.set_selected(ui, opt.control, *i),
+            (Val::Text(_), _) if matches!(key, Key::Of(_, Part::Model)) => {
+                if let Key::Of(provider, _) = key {
+                    self.show_model_choices(ui, ids, provider);
+                }
+            }
+            (Val::Text(text), _) => ui.set_field_text(opt.control, text),
+        }
+        ui.set_visible(opt.back, changed);
+    }
 
-        ui.set_field_text(ids.set_code_roots, &cfg.code_roots.join("; "));
-        let poll_idx = POLL_INTERVAL_SECS
-            .iter()
-            .position(|&s| s == cfg.poll_interval_secs)
-            .unwrap_or(1);
-        self.pickers.set_selected(ui, ids.set_poll_choice, poll_idx);
-        self.pickers.set_selected(ui, ids.set_default_view_choice, cfg.default_view.as_index());
-        self.pickers.set_selected(ui, ids.set_ui_zoom, crate::theme::zoom_index(cfg.ui_zoom));
-        ui.set_toggle(ids.set_auto_quota, cfg.auto_refresh_quota_on_startup);
-        ui.set_toggle(ids.set_check_websites, cfg.check_websites);
-        ui.set_toggle(ids.set_show_aux_default, cfg.show_aux_pane_by_default);
+    /// What the control of `key` holds now.
+    pub fn setting_in_control(&self, ui: &Ui, ids: &Ids, key: Key) -> Val {
+        let control = ids.set.opt(key).control;
+        match (read(key, &self.config), key) {
+            (Val::On(_), _) => Val::On(ui.toggle_on(control)),
+            (Val::Pick(i), _) => Val::Pick(if self.pickers.is_trigger(control) { self.pickers.selected(control) } else { i }),
+            (Val::Text(now), Key::Of(provider, Part::Model)) => {
+                let chosen = self.settings.models.get(&provider).and_then(|m| m.value_at(self.pickers.selected(control)));
+                Val::Text(chosen.map_or(now, |v| v.clone().unwrap_or_default()))
+            }
+            (Val::Text(_), _) => Val::Text(ui.field_text(control).to_string()),
+        }
+    }
 
-        self.pickers.set_selected(ui, ids.set_terminal_choice, cfg.terminal.as_index());
-        ui.set_field_text(ids.set_wezterm_path, &cfg.wezterm_path);
-        ui.set_field_text(
-            ids.set_keys_dir,
-            cfg.keys_dir.as_deref().unwrap_or(""),
-        );
+    fn show_model_choices(&mut self, ui: &mut Ui, ids: &Ids, provider: Provider) {
+        let now = self.config.provider(provider).default_model.clone();
+        let current = Some(now.trim()).filter(|m| !m.is_empty());
+        if let Some(menu) = self.settings.models.get(&provider) {
+            if let Some(i) = (0..).map_while(|i| menu.value_at(i)).position(|v| v.as_deref() == current) {
+                return self.pickers.set_selected(ui, ids.set.opt(Key::Of(provider, Part::Model)).control, i);
+            }
+        }
+        self.offer_models(ui, ids, provider, &[]);
+    }
+
+    /// The models `provider` lists now.
+    pub fn offer_models(&mut self, ui: &mut Ui, ids: &Ids, provider: Provider, listed: &[hearth_core::ModelOption]) {
+        let now = self.config.provider(provider).default_model.trim();
+        let menu = crate::run_menus::model_menu(provider, listed, Some(now).filter(|m| !m.is_empty()), None);
+        if self.settings.models.get(&provider) != Some(&menu) {
+            self.pickers.set_items(ui, ids.set.opt(Key::Of(provider, Part::Model)).control, menu.pick_items(), menu.selected());
+            self.settings.models.insert(provider, menu);
+        }
     }
 
     pub fn set_config_parse_error(&mut self, ui: &mut Ui, ids: &Ids, err: Option<String>) {
         self.config_parse_error = err;
-        ui.set_visible(ids.set_config_error_banner, self.config_parse_error.is_some());
-        if let Some(msg) = &self.config_parse_error {
-            ui.set_text(
-                ids.set_config_error_text,
-                &format!("Config parse error — saving disabled until fixed: {msg}"),
-            );
-        } else {
-            ui.set_text(ids.set_config_error_text, "");
-        }
+        ui.set_visible(ids.set.error_banner, self.config_parse_error.is_some());
+        let said = self.config_parse_error.as_ref().map(|msg| format!("Nothing is saved until this is put right in the settings file: {msg}"));
+        ui.set_text(ids.set.error_text, &said.unwrap_or_default());
         ui.damage_all();
     }
 
-    pub fn apply_settings_form_to(&self, ui: &Ui, ids: &Ids, target: &mut HearthConfig) {
-        target.google.enabled = ui.toggle_on(ids.set_g_enabled);
-        target.google.binary_path = ui.field_text(ids.set_g_binary).trim().to_string();
-        target.google.default_model = ui.field_text(ids.set_g_model).trim().to_string();
-        target.google.default_effort = EFFORT_LEVELS
-            .get(self.pickers.selected(ids.set_g_effort))
-            .copied()
-            .unwrap_or("high")
-            .to_string();
-        target.google.skip_permissions_headless = ui.toggle_on(ids.set_g_skip_perms);
-
-        target.anthropic.enabled = ui.toggle_on(ids.set_a_enabled);
-        target.anthropic.binary_path = ui.field_text(ids.set_a_binary).trim().to_string();
-        target.anthropic.default_model = ui.field_text(ids.set_a_model).trim().to_string();
-        target.anthropic.default_effort = EFFORT_LEVELS
-            .get(self.pickers.selected(ids.set_a_effort))
-            .copied()
-            .unwrap_or("high")
-            .to_string();
-        target.anthropic.skip_permissions_headless = ui.toggle_on(ids.set_a_skip_perms);
-
-        target.code_roots = ui
-            .field_text(ids.set_code_roots)
-            .split(';')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect();
-        target.poll_interval_secs = POLL_INTERVAL_SECS
-            .get(self.pickers.selected(ids.set_poll_choice))
-            .copied()
-            .unwrap_or(3);
-        target.default_view = DefaultView::from_index(self.pickers.selected(ids.set_default_view_choice));
-        target.ui_zoom = crate::theme::ZOOM_LEVELS
-            .get(self.pickers.selected(ids.set_ui_zoom))
-            .copied()
-            .unwrap_or(1.0);
-        target.auto_refresh_quota_on_startup = ui.toggle_on(ids.set_auto_quota);
-        target.check_websites = ui.toggle_on(ids.set_check_websites);
-        target.show_aux_pane_by_default = ui.toggle_on(ids.set_show_aux_default);
-
-        target.terminal = TerminalPreference::from_index(self.pickers.selected(ids.set_terminal_choice));
-        target.wezterm_path = ui.field_text(ids.set_wezterm_path).trim().to_string();
-        let kd = ui.field_text(ids.set_keys_dir).trim().to_string();
-        target.keys_dir = (!kd.is_empty()).then_some(kd);
+    /// Opens a section, as a click on its line does: the search is over.
+    pub fn open_settings_page(&mut self, ui: &mut Ui, ids: &Ids, page: Page) {
+        self.settings.page = page;
+        self.settings.query.clear();
+        ui.set_field_text(ids.set.search, "");
+        self.sync_settings_page(ui, ids);
+        set_list_scroll(ui, ids.set.list, 0.0);
     }
 
-    pub fn read_settings_form(&self, ui: &Ui, ids: &Ids) -> HearthConfig {
-        let mut cfg = self.config.clone();
-        self.apply_settings_form_to(ui, ids, &mut cfg);
-        cfg
+    pub fn search_settings(&mut self, ui: &mut Ui, ids: &Ids) {
+        self.settings.query = ui.field_text(ids.set.search).trim().to_lowercase();
+        self.sync_settings_page(ui, ids);
+        set_list_scroll(ui, ids.set.list, 0.0);
+    }
+
+    pub fn fold_assistant(&mut self, ui: &mut Ui, ids: &Ids, provider: Provider) {
+        match self.settings.open.iter().position(|p| *p == provider) {
+            Some(i) => drop(self.settings.open.remove(i)),
+            None => self.settings.open.push(provider),
+        }
+        self.sync_settings_page(ui, ids);
+    }
+
+    /// Shows the open section, or every row the search finds, whichever section it is in.
+    pub fn sync_settings_page(&self, ui: &mut Ui, ids: &Ids) {
+        let (set, p, now) = (&ids.set, &self.palette, &self.settings);
+        let asked: Vec<&str> = now.query.split_whitespace().collect();
+        let searching = !asked.is_empty();
+        let found = |cell: &CellIds| asked.iter().all(|word| cell.words.contains(word));
+        for a in &set.assistants {
+            a.open.set(searching || now.open.contains(&a.provider));
+            ui.mark_dirty(a.chevron);
+        }
+        let mut any = false;
+        for page in &set.pages {
+            let mut in_page = false;
+            for (group, (column, title)) in set.groups.iter().enumerate() {
+                let cells = || set.cells.iter().filter(|c| c.group == group && c.page == page.page);
+                if cells().next().is_none() {
+                    continue;
+                }
+                // An assistant's name stays above what is found on its card.
+                let any_found = cells().any(found);
+                let folds = cells().any(|c| c.fold.is_some());
+                let mut first = true;
+                for cell in cells() {
+                    let shown = match (searching, cell.fold) {
+                        (true, None) if folds => any_found,
+                        (true, _) => found(cell),
+                        (false, Some(of)) => now.open.contains(&of),
+                        (false, None) => true,
+                    };
+                    ui.set_visible(cell.cell, shown);
+                    ui.set_visible(cell.line, shown && !first);
+                    first &= !shown;
+                }
+                ui.set_visible(*column, !first);
+                if let Some(title) = title {
+                    ui.set_visible(*title, !first);
+                }
+                in_page |= !first;
+            }
+            let open = page.page == now.page && !searching;
+            ui.set_visible(page.column, open || (searching && in_page));
+            ui.set_visible(page.subtitle, !searching);
+            ui.set_fill(page.nav, open.then_some(p.surface_alt));
+            ui.set_color(page.nav_label, if open { p.ink } else { p.body });
+            any |= in_page;
+        }
+        ui.set_visible(set.nothing, searching && !any);
+        ui.set_text(set.nothing, &format!("Nothing here is called \u{201c}{}\u{201d}. Try another word.", now.query));
+        ui.damage_all();
+    }
+
+    pub fn mark_settings_page(&self, ui: &mut Ui, ids: &Ids, page: Page, mark: PageMark) {
+        if let Some(of) = ids.set.pages.iter().find(|p| p.page == page) {
+            ui.set_visible(of.dot, mark != PageMark::None);
+            ui.set_fill(of.dot, Some(if mark == PageMark::Well { self.palette.green } else { self.palette.amber }));
+        }
+    }
+
+    /// "Reset Every Setting" asks once more before it does.
+    pub fn ask_reset(&mut self, ui: &mut Ui, ids: &Ids, sure: bool) {
+        self.settings.reset_asked = sure;
+        ui.set_text(ids.set.reset, if sure { RESET_SURE } else { RESET });
+        ui.set_color(ids.set.reset, if sure { self.palette.red } else { self.palette.ink });
     }
 
     pub fn apply_diagnostics(&mut self, ui: &mut Ui, ids: &Ids, diagnostics: SystemDiagnostics) {
         // Said once per check, in the bottom bar too, so it is seen before a send fails.
         if let Some(problem) = diagnostics.anthropic.login.as_ref().and_then(|l| l.problem(chrono::Utc::now())) {
-            self.toast = Some(format!("Claude Code: {problem}. Settings \u{2192} Claude \u{2192} Sign In."));
+            self.toast = Some(format!("Claude Code: {problem}. Settings \u{2192} Assistants \u{2192} Sign In."));
             self.refresh_banner(ui, ids);
         }
         self.diagnostics = diagnostics;
@@ -123,249 +196,162 @@ impl RelayUiState {
         ui.damage_all();
     }
 
-    pub fn toggle_settings_details(&mut self, ui: &mut Ui, ids: &Ids) {
-        self.settings_details = !self.settings_details;
-        for id in &ids.set_details {
-            ui.set_visible(*id, self.settings_details);
+    fn health(&self, provider: Provider) -> &ProviderHealth {
+        match provider {
+            Provider::Google => &self.diagnostics.google,
+            Provider::OpenCode => &self.diagnostics.opencode,
+            _ => &self.diagnostics.anthropic,
         }
-        ui.set_text(ids.btn_set_details, if self.settings_details { "Hide details" } else { "Show details" });
-        self.refresh_settings_diagnostics(ui, ids);
-        ui.damage_all();
     }
 
-    /// One line on an assistant's program: whether it is here and signed in. With details, which file and version too.
-    fn program_line(&self, set: &str, found: Option<&str>, version: Option<&str>, login: &str) -> String {
+    /// How an assistant is doing: its pill, a few words, and the button that puts it right if one does.
+    fn standing(&self, provider: Provider) -> (Tone, &'static str, String, Option<&'static str>) {
         if !self.diagnostics_loaded {
-            return "Checking\u{2026}".into();
+            return (Tone::Amber, "Checking\u{2026}", "Looking for it on this PC".into(), None);
         }
-        let Some(file) = found else {
-            return if self.settings_details { format!("Not installed: there is no '{set}' on this PC") } else { "Not installed on this PC".into() };
-        };
-        let parts = if self.settings_details { [file, version.unwrap_or_default(), login] } else { ["", "", if login.is_empty() { "Installed" } else { login }] };
-        parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("  \u{b7}  ")
+        let health = self.health(provider);
+        if !health.binary_found {
+            let on_with_key = if provider == Provider::OpenCode { ". With a key its models still chat" } else { "" };
+            let tone = if provider == Provider::OpenCode { Tone::Idle } else { Tone::Red };
+            return (tone, "Not found", format!("Not installed on this PC{on_with_key}"), provider.is_subscription().then_some("Install"));
+        }
+        let until = |at: DateTime<Utc>| at.with_timezone(&chrono::Local).format("%-d %b").to_string();
+        match &health.login {
+            Some(l) if !l.signed_in => (Tone::Red, "Signed out", "Sign in to use it here".into(), Some("Sign In")),
+            Some(l) => match l.problem(Utc::now()) {
+                Some(problem) if problem.starts_with("sign-in ends") => (Tone::Amber, "Sign-in ending", sentence_case(&problem), Some("Sign In")),
+                Some(problem) => (Tone::Red, "Signed out", sentence_case(&problem), Some("Sign In")),
+                None => (Tone::Green, "Ready", l.expires.map_or("Signed in".into(), |at| format!("Signed in until {}", until(at))), None),
+            },
+            None => (Tone::Green, "Ready", "Installed".into(), None),
+        }
     }
 
     pub fn refresh_settings_diagnostics(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
         let d = &self.diagnostics;
-
-        // Config path subtitle in Settings header
-        let cfg_path_str = if d.config_path.as_os_str().is_empty() {
-            "~/.hearth/config.json".to_string()
-        } else {
-            d.config_path.display().to_string()
-        };
-        let cfg_status = if d.config_exists { "saved" } else { "using defaults" };
-        ui.set_text(
-            ids.set_config_path_label,
-            &format!("Config: {cfg_path_str} ({cfg_status})"),
-        );
-
-        // Google diagnostics + pinned aside pip
-        if !self.diagnostics_loaded {
-            ui.set_fill(ids.aside_agy_pip, Some(p.amber));
-            set_pill(ui, ids.set_g_status_badge, Tone::Amber, "Checking…", p);
-        } else if d.google.login.as_ref().is_some_and(|l| !l.signed_in) {
-            ui.set_fill(ids.aside_agy_pip, Some(p.red));
-            set_pill(ui, ids.set_g_status_badge, Tone::Red, "Signed out", p);
-        } else if d.google.binary_found {
-            ui.set_fill(ids.aside_agy_pip, Some(p.green));
-            set_pill(ui, ids.set_g_status_badge, Tone::Green, "Connected", p);
-        } else {
-            ui.set_fill(ids.aside_agy_pip, Some(p.red));
-            set_pill(ui, ids.set_g_status_badge, Tone::Red, "Not found", p);
-        }
-
-        match d.google.mcp_registered {
-            Some(true) => {
-                set_pill(ui, ids.set_g_mcp_badge, Tone::Green, "MCP linked", p);
+        let set = &ids.set;
+        let mut look = false;
+        for a in &set.assistants {
+            let (tone, short, words, fix) = self.standing(a.provider);
+            set_pill(ui, a.pill, tone, short, p);
+            ui.set_text(a.words, &words);
+            ui.set_visible(a.fix, fix.is_some());
+            if let Some(fix) = fix {
+                ui.set_text(a.fix, fix);
+                ui.set_name(a.fix, &format!("{fix}: {}", provider_display_name(a.provider)));
             }
-            Some(false) => {
-                set_pill(ui, ids.set_g_mcp_badge, Tone::Amber, "MCP not linked", p);
-            }
-            None => {
-                set_pill(ui, ids.set_g_mcp_badge, Tone::Idle, "MCP unknown", p);
-            }
+            let used = self.config.provider(a.provider).enabled;
+            look |= used && fix.is_some();
+            let health = self.health(a.provider);
+            let wanted = &self.config.provider(a.provider).binary_path;
+            let program = match (&health.resolved_binary, &health.version_line) {
+                _ if !self.diagnostics_loaded => "Checking\u{2026}".to_string(),
+                (Some(file), Some(version)) => format!("{version}  \u{b7}  {file}"),
+                (Some(file), None) => file.clone(),
+                (None, _) => format!("There is no \u{201c}{wanted}\u{201d} on this PC"),
+            };
+            ui.set_text(set.opt(Key::Of(a.provider, Part::Program)).help, &program);
+            let (all, folder) = (self.snapshot.total_count(a.provider), &health.data_dir);
+            let folder = if folder.as_os_str().is_empty() { String::new() } else { format!("  \u{b7}  {}", folder.display()) };
+            ui.set_text(a.sessions, &format!("{all} in Hearth{folder}"));
+        }
+        self.mark_settings_page(ui, ids, Page::Assistants, if look { PageMark::Look } else { PageMark::None });
+        for (provider, pip) in [(Provider::Google, ids.aside_agy_pip), (Provider::Anthropic, ids.aside_claude_pip)] {
+            let color = match self.standing(provider).0 {
+                Tone::Green => p.green,
+                Tone::Amber => p.amber,
+                _ => p.red,
+            };
+            ui.set_fill(pip, Some(color));
         }
 
-        let g_bin_txt = self.program_line(&self.config.google.binary_path, d.google.resolved_binary.as_deref(), d.google.version_line.as_deref(), signed_out(&d.google));
-        ui.set_text(ids.set_g_bin_info, &g_bin_txt);
-        let g_dir_str = if d.google.data_dir.as_os_str().is_empty() {
-            "~/.gemini/antigravity/brain".to_string()
-        } else {
-            d.google.data_dir.display().to_string()
-        };
-        ui.set_text(
-            ids.set_g_dir_info,
-            &format!(
-                "Brain dir: {g_dir_str} ({})",
-                if d.google.data_dir_exists { "found" } else { "missing" }
-            ),
-        );
-
-        // Anthropic diagnostics + pinned aside pip
-        if !self.diagnostics_loaded {
-            ui.set_fill(ids.aside_claude_pip, Some(p.amber));
-            set_pill(ui, ids.set_a_status_badge, Tone::Amber, "Checking…", p);
-        } else if let Some(problem) = d.anthropic.login.as_ref().and_then(|l| l.problem(chrono::Utc::now())) {
-            // The CLI is there but cannot work for long, or at all: Sign In fixes it.
-            let ended = !problem.starts_with("sign-in ends");
-            ui.set_fill(ids.aside_claude_pip, Some(if ended { p.red } else { p.amber }));
-            set_pill(ui, ids.set_a_status_badge, if ended { Tone::Red } else { Tone::Amber }, if ended { "Signed out" } else { "Sign-in ending" }, p);
-        } else if d.anthropic.binary_found {
-            ui.set_fill(ids.aside_claude_pip, Some(p.green));
-            set_pill(ui, ids.set_a_status_badge, Tone::Green, "Connected", p);
-        } else {
-            ui.set_fill(ids.aside_claude_pip, Some(p.red));
-            set_pill(ui, ids.set_a_status_badge, Tone::Red, "Not found", p);
-        }
-
-        let login = match &d.anthropic.login {
-            Some(l) if !l.signed_in => signed_out(&d.anthropic).to_string(),
-            Some(hearth_core::CliLogin { expires: Some(at), .. }) => format!("Signed in until {}", at.with_timezone(&chrono::Local).format("%-d %b")),
-            _ => String::new(),
-        };
-        let a_bin_txt = self.program_line(&self.config.anthropic.binary_path, d.anthropic.resolved_binary.as_deref(), d.anthropic.version_line.as_deref(), &login);
-        ui.set_text(ids.set_a_bin_info, &a_bin_txt);
-        let a_active = self.snapshot.active_count(Provider::Anthropic);
-        let a_total = self.snapshot.total_count(Provider::Anthropic);
-        let a_dir_str = if d.anthropic.data_dir.as_os_str().is_empty() {
-            "~/.claude/projects".to_string()
-        } else {
-            d.anthropic.data_dir.display().to_string()
-        };
-        ui.set_text(
-            ids.set_a_dir_info,
-            &format!(
-                "Projects dir: {a_dir_str} ({}) · {a_active} active / {a_total} sessions",
-                if d.anthropic.data_dir_exists { "found" } else { "missing" }
-            ),
-        );
-
-        // Terminal & state dir diagnostics
-        if d.wezterm_found {
-            set_pill(ui, ids.set_wezterm_badge, Tone::Green, "Found", p);
-        } else {
-            set_pill(ui, ids.set_wezterm_badge, Tone::Idle, "Not found", p);
-        }
-
-        let state_dir_str = d
-            .config_path
-            .parent()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "~/.hearth".to_string());
-        let mcp_part = match &d.hearth_mcp_bin {
-            Some(b) => format!("hearth-mcp: {}", b.display()),
-            None => "hearth-mcp: not on PATH".to_string(),
-        };
-        ui.set_text(
-            ids.set_state_dir_label,
-            &format!("State Directory: {state_dir_str}  ·  {mcp_part}"),
-        );
-
-        self.refresh_api_and_lore_diagnostics(ui, ids);
+        let place = if d.config_path.as_os_str().is_empty() { "~/.hearth/config.json".to_string() } else { d.config_path.display().to_string() };
+        ui.set_text(set.file, &if d.config_exists { place } else { format!("{place}, not made yet: everything is as usual") });
+        let found = if d.wezterm_found { "Found on this PC" } else { "Not found on this PC: PowerShell opens instead" };
+        ui.set_text(set.opt(Key::WezTerm).help, found);
+        self.refresh_keys(ui, ids);
+        self.refresh_agent_tools(ui, ids);
     }
 
-    /// Updates the API & OpenCode Providers card and Lore memory badge.
-    /// Strictly NEVER reads or displays any secret values from `.env` files!
-    pub fn refresh_api_and_lore_diagnostics(&self, ui: &mut Ui, ids: &Ids) {
-        let p = &self.palette;
-        let d = &self.diagnostics;
-
-        let effective_dir = self
-            .config
-            .effective_keys_dir()
-            .map(|pb| pb.display().to_string())
-            .unwrap_or_else(|| "none".to_string());
-        // Keys are never shown, only where each one is.
-        let info = match hearth_core::key_vault::vault() {
-            Some(_) => format!("Keys you add here are encrypted by {}. Key files are read from: {effective_dir}", hearth_core::key_vault::NAME),
-            None => format!("Key files are read from: {effective_dir}"),
+    /// The providers with a key. Never the key itself: whether there is one, and where it is.
+    fn refresh_keys(&self, ui: &mut Ui, ids: &Ids) {
+        let (set, d) = (&ids.set, &self.diagnostics);
+        let folder = self.config.effective_keys_dir().map(|dir| dir.display().to_string());
+        let info = match (folder, hearth_core::key_vault::vault()) {
+            (Some(dir), _) => format!("Read too: {dir}"),
+            (None, Some(_)) => "Optional: a key you add above is encrypted by Windows".to_string(),
+            (None, None) => "Optional".to_string(),
         };
-        ui.set_text(ids.set_keys_dir_info, &info);
-
-        // OpenCode CLI health badge
-        if !self.diagnostics_loaded {
-            set_pill(ui, ids.set_opencode_status_badge, Tone::Amber, "Checking…", p);
-        } else if d.opencode.binary_found {
-            set_pill(ui, ids.set_opencode_status_badge, Tone::Green, "Found", p);
-        } else {
-            set_pill(ui, ids.set_opencode_status_badge, Tone::Idle, "Not found", p);
-        }
-        let mut oc_bin_txt = self.program_line(&self.config.opencode.binary_path, d.opencode.resolved_binary.as_deref(), d.opencode.version_line.as_deref(), "");
-        if self.diagnostics_loaded && d.opencode.resolved_binary.is_none() {
-            oc_bin_txt.push_str(". With a key its models still chat");
-        }
-        ui.set_text(ids.set_opencode_bin_info, &oc_bin_txt);
-
-        // Lore memory status badge (truthful live reachability + MCP config)
-        let lore = &d.lore_status;
-        let lore_badge = sentence_case(&lore.summary_badge());
-        let lore_linked = lore.claude_mcp_linked || lore.agy_mcp_linked;
-        let lore_tone = match (lore.is_connected(), lore_linked) {
-            (true, true) => Tone::Green,
-            (false, false) if lore.binary_path.is_none() => Tone::Idle,
-            _ => Tone::Amber,
-        };
-        set_pill(ui, ids.set_lore_status_badge, lore_tone, &lore_badge, p);
-        let mut lore_parts: Vec<String> = Vec::new();
-        if lore.claude_mcp_linked {
-            lore_parts.push("Claude MCP".to_string());
-        }
-        if lore.agy_mcp_linked {
-            lore_parts.push("AGY MCP".to_string());
-        }
-        if lore.skills_installed > 0 {
-            lore_parts.push(format!("{} skill(s)", lore.skills_installed));
-        }
-        let mut lore_detail = match (lore_parts.is_empty(), &lore.binary_path) {
-            (false, _) => format!("Linked: {}", lore_parts.join(" · ")),
-            (true, Some(bin)) => format!("CLI: {}", bin.display()),
-            (true, None) => "Lore CLI & MCP not detected".to_string(),
-        };
-        // A stdio-only Lore has no server to report; a configured one that is down is worth saying.
-        match (lore.server_online, lore.server_url_configured) {
-            (true, _) => lore_detail.push_str(&format!(" · server online ({})", lore.server_addr)),
-            (false, true) => lore_detail.push_str(&format!(" · server offline ({})", lore.server_addr)),
-            (false, false) => {}
-        }
-        ui.set_text(ids.set_lore_detail_info, &lore_detail);
-
-        self.refresh_hooks_diagnostics(ui, ids);
-
-        // Compact provider rows: ONLY default model, where the key is, and a Key found pill or "Add key"!
-        for &(prov, model_id, env_file_id, pill_id) in &ids.set_api_provider_rows {
-            let model_str = self.config.provider(prov).default_model.as_str();
-            ui.set_text(
-                model_id,
-                if model_str.is_empty() { "chosen per session" } else { model_str },
-            );
-            let found = d.key_statuses.iter().find(|k| k.provider == prov && k.found);
-            ui.set_text(env_file_id, &found.map_or("—".to_string(), |k| k.place().to_string()));
-            let (tone, said) = if found.is_some() { (Tone::Green, "Key found") } else { (Tone::Idle, "Missing") };
-            set_pill(ui, pill_id, tone, said, p);
+        ui.set_text(set.opt(Key::KeysFolder).help, &info);
+        let mut keys = 0;
+        for &(provider, model, place, state) in &set.key_rows {
+            let chosen = self.config.provider(provider).default_model.as_str();
+            ui.set_text(model, if chosen.is_empty() { "Model: chosen in each session" } else { chosen });
+            let found = d.key_statuses.iter().find(|k| k.provider == provider && k.found);
+            keys += usize::from(found.is_some());
+            ui.set_text(place, &found.map_or(String::new(), |k| k.place().to_string()));
+            ui.set_visible(place, found.is_some());
+            set_pill(ui, state, if found.is_some() { Tone::Green } else { Tone::Idle }, if found.is_some() { "Key found" } else { "Missing" }, &self.palette);
             // With no key, the button says it.
-            ui.set_visible(pill_id, found.is_some());
-            if let Some((add, _)) = ids.set_key_buttons.iter().find(|(_, of)| *of == prov) {
-                ui.set_text(*add, if found.is_some() { "Change" } else { "Add key" });
-                ui.set_name(*add, &format!("{} key for {}", if found.is_some() { "Change the" } else { "Add a" }, prov.label()));
+            ui.set_visible(state, found.is_some());
+            if let Some((add, _)) = set.key_buttons.iter().find(|(_, of)| *of == provider) {
+                ui.set_text(*add, if found.is_some() { "Change" } else { "Add Key" });
+                ui.set_name(*add, &format!("{} key for {}", if found.is_some() { "Change the" } else { "Add a" }, provider.label()));
             }
+        }
+        if let Some(page) = set.pages.iter().find(|p| p.page == Page::Keys) {
+            ui.set_visible(page.count, keys > 0);
+            ui.set_text(page.count, &keys.to_string());
         }
     }
 
-    /// Updates the Agent Inbox Hooks health card using a fast read-only check of
-    /// `~/.gemini/config/hooks.json` and `~/.claude/settings.json` for `"hearth"` entries.
-    /// Never panics and never reads any secret keys.
-    pub fn refresh_hooks_diagnostics(&self, ui: &mut Ui, ids: &Ids) {
-        let p = &self.palette;
-        let (badge, detail, tone) = detect_agent_hooks();
-        let tone = match tone {
+    fn refresh_agent_tools(&self, ui: &mut Ui, ids: &Ids) {
+        let (set, d, p) = (&ids.set, &self.diagnostics, &self.palette);
+        let linked = d.google.mcp_registered;
+        let (tone, short, words) = match linked {
+            Some(true) => (Tone::Green, "Connected", "It can see the other agents, message them and use the build queue"),
+            Some(false) => (Tone::Amber, "Not connected", "Connect them so it can message the other agents and use the build queue"),
+            None => (Tone::Idle, "Unknown", "Antigravity's own settings were not found"),
+        };
+        set_pill(ui, set.mcp_pill, tone, short, p);
+        ui.set_text(set.mcp_words, words);
+        ui.set_visible(set.mcp_link, linked != Some(true));
+
+        let (badge, detail, hooks) = detect_agent_hooks();
+        let tone = match hooks {
             HookTone::Active => Tone::Green,
             HookTone::Partial => Tone::Amber,
             HookTone::Missing => Tone::Idle,
         };
-        set_pill(ui, ids.set_hooks_status_badge, tone, badge, p);
-        ui.set_text(ids.set_hooks_detail_info, &detail);
+        set_pill(ui, set.hooks_pill, tone, badge, p);
+        ui.set_text(set.hooks_words, &detail);
+
+        // Lore: whether it answers, and which agents have it.
+        let lore = &d.lore_status;
+        let anyone = lore.claude_mcp_linked || lore.agy_mcp_linked;
+        let tone = match (lore.is_connected(), anyone) {
+            (true, true) => Tone::Green,
+            (false, false) if lore.binary_path.is_none() => Tone::Idle,
+            _ => Tone::Amber,
+        };
+        set_pill(ui, set.lore_pill, tone, &sentence_case(&lore.summary_badge()), p);
+        let with: Vec<&str> = [(lore.claude_mcp_linked, "Claude"), (lore.agy_mcp_linked, "Antigravity")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
+        let mut words = match (with.is_empty(), &lore.binary_path) {
+            (false, _) => format!("What your team knows, for {}", with.join(" and ")),
+            (true, Some(_)) => "Installed, and no agent uses it yet".to_string(),
+            (true, None) => "Not on this PC".to_string(),
+        };
+        if lore.skills_installed > 0 {
+            words.push_str(&format!(", with {} skill{}", lore.skills_installed, if lore.skills_installed == 1 { "" } else { "s" }));
+        }
+        // A Lore with no server of its own has none to be down.
+        if !lore.server_online && lore.server_url_configured {
+            words.push_str(&format!(". Its server at {} does not answer", lore.server_addr));
+        }
+        ui.set_text(set.lore_words, &words);
+        let look = self.diagnostics_loaded && (linked == Some(false) && self.config.google.enabled || matches!(hooks, HookTone::Partial));
+        self.mark_settings_page(ui, ids, Page::Tools, if look { PageMark::Look } else { PageMark::None });
     }
 }
 
@@ -373,14 +359,6 @@ enum HookTone {
     Active,
     Partial,
     Missing,
-}
-
-/// What a card says of an assistant that is known to be signed out.
-fn signed_out(health: &hearth_core::config::ProviderHealth) -> &'static str {
-    match &health.login {
-        Some(l) if !l.signed_in => "Not signed in: use Sign in",
-        _ => "",
-    }
 }
 
 fn probe_hook_file(path: &Path) -> (bool, &'static str) {
@@ -408,7 +386,7 @@ fn detect_agent_hooks() -> (&'static str, String, HookTone) {
     else {
         return (
             "Not set",
-            "AGY hooks.json: home dir unset · Claude settings.json: home dir unset".to_string(),
+            "There is no home folder to look in".to_string(),
             HookTone::Missing,
         );
     };
@@ -418,13 +396,12 @@ fn detect_agent_hooks() -> (&'static str, String, HookTone) {
     let (agy_linked, agy_label) = probe_hook_file(&agy_path);
     let (claude_linked, claude_label) = probe_hook_file(&claude_path);
 
-    let (badge, tone) = match (agy_linked, claude_linked) {
-        (true, true) => ("Hooks active", HookTone::Active),
-        (true, false) => ("Only agy", HookTone::Partial),
-        (false, true) => ("Only Claude", HookTone::Partial),
-        (false, false) => ("Not set", HookTone::Missing),
+    let (badge, detail, tone) = match (agy_linked, claude_linked) {
+        (true, true) => ("On", "Claude and Antigravity read their messages while they work".to_string(), HookTone::Active),
+        (true, false) => ("Only Antigravity", format!("Claude's settings.json: {claude_label}"), HookTone::Partial),
+        (false, true) => ("Only Claude", format!("Antigravity's hooks.json: {agy_label}"), HookTone::Partial),
+        (false, false) => ("Off", format!("Claude's settings.json: {claude_label} \u{b7} Antigravity's hooks.json: {agy_label}"), HookTone::Missing),
     };
-    let detail = format!("AGY hooks.json: {agy_label} · Claude settings.json: {claude_label}");
     (badge, detail, tone)
 }
 

@@ -78,7 +78,7 @@ impl HearthApp {
         ui.damage_all();
     }
 
-    fn say(&mut self, ui: &mut Ui, text: String) {
+    pub(super) fn say(&mut self, ui: &mut Ui, text: String) {
         self.state.toast = Some(text);
         self.state.refresh_banner(ui, &self.ids);
         ui.damage_all();

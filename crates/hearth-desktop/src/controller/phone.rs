@@ -5,7 +5,7 @@ use super::{save_config_guarded, HearthApp};
 use crate::phone_code::{CodeBox, Said};
 use crate::project_picker::plural;
 use crate::theme::Palette;
-use crate::ui::{PhoneLook, ViewMode};
+use crate::ui::{PageMark, PhoneLook, SetPage, ViewMode};
 use hearth_core::gateway::{self, holds, GatewayStatus, Store, Tick, Ticked};
 use hearth_core::{HearthConfig, HearthPaths};
 use hyperpane::widgets::{Ui, UiEvent};
@@ -247,7 +247,13 @@ impl HearthApp {
 
     pub(crate) fn show_phone_card(&mut self, ui: &mut Ui) {
         if let Some(look) = &self.phone.look {
-            self.ids.phone.show(ui, look, self.state.settings_details, self.phone.renew_asked, &self.state.palette);
+            self.ids.phone.show(ui, look, self.phone.renew_asked, &self.state.palette);
+            let mark = match look.status {
+                GatewayStatus::On { .. } if look.status.is_on_a_network() => PageMark::Well,
+                GatewayStatus::Closed(_) => PageMark::Look,
+                _ => PageMark::None,
+            };
+            self.state.mark_settings_page(ui, &self.ids, SetPage::Phones, mark);
         }
     }
 
@@ -412,6 +418,8 @@ mod tests {
     fn the_dialog_names_the_phone_that_came_and_not_one_that_was_there() {
         let tmp = TempStateDir::new("phone-came");
         let (mut ui, mut app) = app_with(&tmp, &["orchard"]);
+        // No look of its own in between: it would find the connection off.
+        let _looking = app.phone.looking.clone();
         app.phone.code.open(&mut ui, 1);
         let send = |app: &mut HearthApp, ui: &mut Ui, answer| {
             app.phone.tx.send(answer).unwrap();
@@ -439,7 +447,7 @@ mod tests {
         let renew = app.ids.phone.renew;
         assert!(app.on_phone_event(&mut ui, UiEvent::Clicked(renew)));
         assert_eq!((ui.nodes[renew].text(), app.phone.look.as_ref().unwrap().status.clone()), ("Remove All Phones and Renew", on()));
-        assert!(!app.on_phone_event(&mut ui, UiEvent::Clicked(app.ids.btn_set_details)));
+        assert!(!app.on_phone_event(&mut ui, UiEvent::Clicked(app.ids.set.check)));
         assert_eq!(ui.nodes[renew].text(), "New Certificate\u{2026}");
     }
 
@@ -454,6 +462,7 @@ mod tests {
             app.state.switch_view(&mut ui, &mut app.ids, ViewMode::Settings);
             app.phone.look = Some(PhoneLook { status: on(), phones: vec![token("pixel-8", 1, 20), token("kitchen-tablet", 1, 90_000)] });
             app.show_phone_card(&mut ui);
+            app.state.open_settings_page(&mut ui, &app.ids, SetPage::Phones);
             let draw = |ui: &mut Ui, app: &mut HearthApp, file: &str| {
                 crate::theme::set_zoom(zoom);
                 app.zoom_pass.sync(ui);

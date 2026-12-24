@@ -9,6 +9,7 @@ pub mod panels;
 mod phone;
 mod platforms;
 mod projects;
+mod settings;
 mod setup;
 pub(crate) mod turns;
 mod workspace_ops;
@@ -306,6 +307,9 @@ impl HearthApp {
                 ui.focus(Some(self.ids.composer), false);
             }
             C::Search => {
+                if self.state.view == ViewMode::Settings {
+                    return ui.focus(Some(self.ids.set.search), true);
+                }
                 if !matches!(self.state.view, ViewMode::Focus | ViewMode::Fleet) {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
                 }
@@ -448,6 +452,7 @@ impl HearthApp {
             }
         }
         self.look_at_phones();
+        self.offer_models_in_settings(ui, true);
         // One that was missing or signed out may have been installed or signed in since, here or outside Hearth.
         let all_well = self.state.diagnostics_loaded && self.state.diagnostics.assistants_ready(&self.config);
         if all_well {
@@ -584,48 +589,6 @@ impl HearthApp {
         if self.run_picker.has_other_levels(self.model_lists.models(target.provider())) {
             self.run_picker.forget();
         }
-    }
-
-    pub(crate) fn handle_save_settings(&mut self, ui: &mut Ui) {
-        match save_config_guarded(&self.base_paths, |cfg| {
-            self.state.apply_settings_form_to(ui, &self.ids, cfg);
-        }) {
-            Ok((saved_cfg, saved_path)) => {
-                self.state.set_config_parse_error(ui, &self.ids, None);
-                self.paths = saved_cfg.apply_to_paths(&self.base_paths);
-                self.state.tasks_paths = Some(self.paths.clone());
-                self.ledger = Ledger::new(self.paths.clone());
-                self.db = HearthDb::open(&self.paths).ok();
-                self.fallback_poll_ticks = saved_cfg.poll_interval_secs.clamp(5, 60) as u32;
-                self.config = saved_cfg.clone();
-                self.state.config = saved_cfg.clone();
-                // Sessions without a saved choice follow the defaults, which may have changed.
-                self.run_picker.forget();
-                self.state.diagnostics.config_path = saved_path.clone();
-                self.state.diagnostics.config_exists = true;
-                self.state.toast = Some(format!("Saved settings to {}", saved_path.display()));
-                self.state.refresh_settings_diagnostics(ui, &self.ids);
-                self.state.refresh_platforms(ui, &mut self.ids);
-                self.state.refresh_banner(ui, &self.ids);
-                self.spawn_snapshot_refresh();
-                self.spawn_diagnostics_probe(ui, saved_cfg, false);
-            }
-            Err(err) => {
-                self.state.set_config_parse_error(ui, &self.ids, Some(err.clone()));
-                self.state.toast = Some(format!("Refused to save: {err}"));
-                self.state.refresh_banner(ui, &self.ids);
-            }
-        }
-    }
-
-    pub(crate) fn handle_reset_settings(&mut self, ui: &mut Ui) {
-        // The platforms are saved as they are added, not with the form.
-        let platforms = std::mem::take(&mut self.state.config.platforms);
-        self.state.config = HearthConfig { platforms, ..HearthConfig::default() };
-        self.state.populate_settings_form(ui, &self.ids);
-        self.state.toast = Some("Reset form to defaults — click Save Settings to persist.".into());
-        self.state.refresh_banner(ui, &self.ids);
-        ui.damage_all();
     }
 
     pub(crate) fn spawn_snapshot_refresh(&mut self) {
@@ -963,8 +926,7 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
         }
         if re_probe_after_mcp {
-            let cfg = self.state.read_settings_form(ui, &self.ids);
-            self.spawn_diagnostics_probe(ui, cfg, false);
+            self.spawn_diagnostics_probe(ui, self.config.clone(), false);
         }
 
         if matches!(self.quota_again, Ok(Some(at)) if std::time::Instant::now() >= at) {
@@ -1039,7 +1001,6 @@ impl HearthApp {
         let z = crate::theme::clamp_zoom(z);
         self.chosen_zoom = z;
         self.apply_zoom(ui);
-        self.state.pickers.set_selected(ui, self.ids.set_ui_zoom, crate::theme::zoom_index(z));
         let label = crate::theme::zoom_label(z);
         let in_force = crate::theme::zoom();
         let message = match save_config_guarded(&self.base_paths, |cfg| cfg.ui_zoom = z) {
@@ -1057,6 +1018,7 @@ impl HearthApp {
                 format!("Zoom {label} (not saved: config.json has a parse error)")
             }
         };
+        self.state.show_setting(ui, &self.ids, crate::ui::SetKey::Zoom);
         self.state.toast = Some(message.clone());
         self.zoom_toast = Some((message, std::time::Instant::now() + ZOOM_TOAST_FOR));
         self.state.refresh_banner(ui, &self.ids);
@@ -1325,10 +1287,9 @@ mod tests {
         }
         assert!(app.state.toast.as_deref().is_some_and(|t| t.contains("did not answer")), "{:?}", app.state.toast);
 
-        // Saving or resetting the page keeps it.
-        app.handle_save_settings(&mut ui);
+        // Resetting every setting keeps it.
+        app.reset_settings(&mut ui);
         assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().platforms.len(), 1);
-        app.handle_reset_settings(&mut ui);
         assert_eq!(app.state.config.platforms.len(), 1);
         app.remove_platform(&mut ui, provider);
         assert!(HearthConfig::load_strict(&tmp.paths).unwrap().platforms.is_empty() && app.ids.platforms.remove.is_empty());
@@ -1347,9 +1308,8 @@ mod tests {
         assert!(ui.nodes[app.ids.workspace_body].visible);
         assert!(app.state.is_hidden_project("Parrots"));
         assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().hidden_projects, ["parrots"]);
-        // Saving the settings page keeps it, and so does resetting its form.
-        app.handle_reset_settings(&mut ui);
-        app.handle_save_settings(&mut ui);
+        // Resetting every setting keeps it.
+        app.reset_settings(&mut ui);
         assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().hidden_projects, ["parrots"]);
         app.hide_project(&mut ui, "Lore");
         assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().hidden_projects, ["lore", "parrots"]);
@@ -1981,7 +1941,7 @@ mod tests {
         }
         // The last row too, which the list has to scroll to.
         for of in [Provider::OpenCode, Provider::Vercel] {
-            assert!(app.ids.set_key_buttons.iter().any(|(_, p)| *p == of));
+            assert!(app.ids.set.key_buttons.iter().any(|(_, p)| *p == of));
             app.open_setup_for_key(&mut ui, of);
             assert!(app.setup.is_open(&ui));
             let field = ui.focused.expect("the field waits for the key");

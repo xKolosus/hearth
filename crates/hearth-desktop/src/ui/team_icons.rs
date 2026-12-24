@@ -8,14 +8,14 @@ use hyperpane::canvas::Path;
 const KAPPA: f32 = 0.552_284_8;
 
 /// A scaled view of the 24-unit icon grid inside `r`.
-struct Grid {
+pub(super) struct Grid {
     x: f32,
     y: f32,
     s: f32,
 }
 
 impl Grid {
-    fn new(r: Rect) -> Grid {
+    pub(super) fn new(r: Rect) -> Grid {
         let side = r.w.min(r.h);
         Grid { x: r.x + (r.w - side) * 0.5, y: r.y + (r.h - side) * 0.5, s: side / 24.0 }
     }
@@ -25,10 +25,10 @@ impl Grid {
     fn py(&self, v: f32) -> f32 {
         self.y + v * self.s
     }
-    fn width(&self, w: f32) -> f32 {
+    pub(super) fn width(&self, w: f32) -> f32 {
         (w * self.s).max(1.0)
     }
-    fn circle(&self, cx: f32, cy: f32, r: f32) -> Path {
+    pub(super) fn circle(&self, cx: f32, cy: f32, r: f32) -> Path {
         let (cx, cy, r) = (self.px(cx), self.py(cy), r * self.s);
         let k = r * KAPPA;
         let mut p = Path::new();
@@ -41,7 +41,7 @@ impl Grid {
         p
     }
     /// An arc clockwise from `a0` to `a1` degrees (0 = 3 o'clock), at most 90 degrees per curve.
-    fn arc(&self, cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Path {
+    pub(super) fn arc(&self, cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Path {
         let (cx, cy, r) = (self.px(cx), self.py(cy), r * self.s);
         let pt = |a: f32| (cx + r * a.to_radians().cos(), cy + r * a.to_radians().sin());
         let mut p = Path::new();
@@ -59,7 +59,7 @@ impl Grid {
         }
         p
     }
-    fn polyline(&self, pts: &[(f32, f32)]) -> Path {
+    pub(super) fn polyline(&self, pts: &[(f32, f32)]) -> Path {
         let mut p = Path::new();
         for (i, &(x, y)) in pts.iter().enumerate() {
             if i == 0 {

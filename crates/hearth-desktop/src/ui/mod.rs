@@ -13,7 +13,6 @@ mod build_aux;
 mod build_focus;
 mod build_lightbox;
 mod build_settings;
-mod build_settings_api;
 mod build_shell;
 mod build_views;
 mod charts;
@@ -43,6 +42,8 @@ mod phone_card;
 mod platforms;
 mod rich_text;
 mod settings;
+mod settings_icons;
+mod settings_table;
 mod row_state;
 mod sidebar;
 mod site;
@@ -118,7 +119,10 @@ pub use ids::{
 };
 #[allow(unused_imports)]
 #[cfg(test)]
+pub use build_settings::{CellIds, OptIds};
 pub use phone_card::PhoneLook;
+pub use settings::PageMark;
+pub use settings_table::{read as read_setting, usual as usual_setting, write as write_setting, Key as SetKey, Page as SetPage, Part as SetPart, Val as SetVal};
 pub use sidebar::is_other_repo;
 
 use ids::{AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
@@ -546,60 +550,7 @@ fn build_with_config_inner(
         quota_gauges_canvas: views.quota_gauges_canvas,
         other_plans: views.other_plans,
         quota_freshness_label: views.quota_freshness_label,
-        set_config_path_label: settings.set_config_path_label,
-        set_config_error_banner: settings.set_config_error_banner,
-        set_config_error_text: settings.set_config_error_text,
-        btn_set_probe: settings.btn_set_probe,
-        btn_set_projects: settings.btn_set_projects,
-        btn_set_setup: settings.btn_set_setup,
-        btn_set_details: settings.btn_set_details,
-        set_details: settings.set_details,
-        btn_set_reset: settings.btn_set_reset,
-        btn_set_save: settings.btn_set_save,
-        set_g_status_badge: settings.set_g_status_badge,
-        set_g_mcp_badge: settings.set_g_mcp_badge,
-        set_g_bin_info: settings.set_g_bin_info,
-        set_g_dir_info: settings.set_g_dir_info,
-        set_g_enabled: settings.set_g_enabled,
-        set_g_binary: settings.set_g_binary,
-        set_g_model: settings.set_g_model,
-        set_g_effort: settings.set_g_effort,
-        set_g_skip_perms: settings.set_g_skip_perms,
-        btn_set_g_test: settings.btn_set_g_test,
-        btn_set_g_mcp: settings.btn_set_g_mcp,
-        btn_set_g_login: settings.btn_set_g_login,
-        set_a_status_badge: settings.set_a_status_badge,
-        set_a_bin_info: settings.set_a_bin_info,
-        set_a_dir_info: settings.set_a_dir_info,
-        set_a_enabled: settings.set_a_enabled,
-        set_a_binary: settings.set_a_binary,
-        set_a_model: settings.set_a_model,
-        set_a_effort: settings.set_a_effort,
-        set_a_skip_perms: settings.set_a_skip_perms,
-        btn_set_a_verify: settings.btn_set_a_verify,
-        btn_set_a_login: settings.btn_set_a_login,
-        set_code_roots: settings.set_code_roots,
-        set_poll_choice: settings.set_poll_choice,
-        set_default_view_choice: settings.set_default_view_choice,
-        set_ui_zoom: settings.set_ui_zoom,
-        set_auto_quota: settings.set_auto_quota,
-        set_check_websites: settings.set_check_websites,
-        set_show_aux_default: settings.set_show_aux_default,
-        set_terminal_choice: settings.set_terminal_choice,
-        set_wezterm_path: settings.set_wezterm_path,
-        set_wezterm_badge: settings.set_wezterm_badge,
-        set_state_dir_label: settings.set_state_dir_label,
-        btn_set_open_state_dir: settings.btn_set_open_state_dir,
-        set_keys_dir: settings.set_keys_dir,
-        set_keys_dir_info: settings.set_keys_dir_info,
-        set_opencode_status_badge: settings.set_opencode_status_badge,
-        set_opencode_bin_info: settings.set_opencode_bin_info,
-        set_lore_status_badge: settings.set_lore_status_badge,
-        set_lore_detail_info: settings.set_lore_detail_info,
-        set_hooks_status_badge: settings.set_hooks_status_badge,
-        set_hooks_detail_info: settings.set_hooks_detail_info,
-        set_api_provider_rows: settings.set_api_provider_rows,
-        set_key_buttons: settings.set_key_buttons,
+        set: settings.set,
         platforms: settings.platforms,
         phone: settings.phone,
     };
@@ -625,7 +576,7 @@ fn build_with_config_inner(
         config_parse_error: None,
         diagnostics,
         diagnostics_loaded,
-        settings_details: false,
+        settings: Default::default(),
         view: initial_view,
         show_aux_pane: initial_show_aux,
         pages: Default::default(),
@@ -777,6 +728,7 @@ fn build_with_config_inner(
     }
 
     state.populate_settings_form(&mut ui, &ids);
+    state.sync_settings_page(&mut ui, &ids);
     state.sync_all(&mut ui, &mut ids);
     (ui, ids, state)
 }

@@ -1,716 +1,514 @@
+//! Settings: sections on the left with a search, one section at a time beside them, and a row for every setting: what
+//! it is, a few words on it, and its control on the right. A change is kept at once; there is nothing to press.
+
+use super::settings_icons::{draw_back, draw_page_icon};
+use super::settings_table::{half_hour, Key, Page, Part, HALF_HOURS, KEEP_FREE, LONG_MINUTES};
 #[allow(unused_imports)]
 use super::*;
 
+const NAV_W: f32 = 212.0;
+/// Every section's width: a row's control stays near its words however wide the window is.
+const PAGE_W: f32 = 700.0;
+const FIELD_W: f32 = 300.0;
+
+/// A setting's nodes.
+pub struct OptIds {
+    pub key: Key,
+    pub control: Id,
+    /// A two-way switch's sides.
+    pub sides: Option<[Id; 2]>,
+    /// What is said under its name, for the ones that say how things are.
+    pub help: Id,
+    /// The arrow back to the usual, shown while it is something else.
+    pub back: Id,
+}
+
+/// A row, or a block that is found as one.
+pub struct CellIds {
+    pub page: Page,
+    pub group: usize,
+    pub cell: Id,
+    /// The hairline above it, not shown for the first one on its card.
+    pub line: Id,
+    /// What the search looks through, in lowercase.
+    pub words: String,
+    /// The assistant whose card it folds with.
+    pub fold: Option<Provider>,
+}
+
+pub struct PageIds {
+    pub page: Page,
+    pub column: Id,
+    pub subtitle: Id,
+    pub nav: Id,
+    pub nav_label: Id,
+    pub dot: Id,
+    pub count: Id,
+}
+
+pub struct AssistantIds {
+    pub provider: Provider,
+    /// The line with its name, that opens and closes its card.
+    pub head: Id,
+    pub chevron: Id,
+    pub open: Rc<Cell<bool>>,
+    pub words: Id,
+    pub pill: Id,
+    /// "Sign In" or "Install", while it cannot work yet.
+    pub fix: Id,
+    pub sign_in: Option<Id>,
+    pub sessions: Id,
+}
+
+pub struct SetIds {
+    pub search: Id,
+    pub list: Id,
+    pub nothing: Id,
+    pub error_banner: Id,
+    pub error_text: Id,
+    pub pages: Vec<PageIds>,
+    /// Each group's column and its title.
+    pub groups: Vec<(Id, Option<Id>)>,
+    pub cells: Vec<CellIds>,
+    pub opts: Vec<OptIds>,
+    pub assistants: Vec<AssistantIds>,
+    pub setup: Id,
+    pub check: Id,
+    pub projects: Id,
+    pub open_folder: Id,
+    pub file: Id,
+    pub reset: Id,
+    /// Each provider with a key: its model, where the key is, whether there is one.
+    pub key_rows: Vec<(Provider, Id, Id, Id)>,
+    /// "Add key" on each of those rows, or "Change".
+    pub key_buttons: Vec<(Id, Provider)>,
+    pub mcp_pill: Id,
+    pub mcp_words: Id,
+    pub mcp_link: Id,
+    pub hooks_pill: Id,
+    pub hooks_words: Id,
+    pub lore_pill: Id,
+    pub lore_words: Id,
+}
+
+impl SetIds {
+    pub fn opt(&self, key: Key) -> &OptIds {
+        self.opts.iter().find(|o| o.key == key).expect("every key has its row")
+    }
+
+    pub fn assistant(&self, provider: Provider) -> &AssistantIds {
+        self.assistants.iter().find(|a| a.provider == provider).expect("an assistant has its card")
+    }
+}
+
+/// Which assistants' cards start open, and the page and search that are on.
+pub struct SettingsState {
+    pub page: Page,
+    pub query: String,
+    pub open: Vec<Provider>,
+    /// Each assistant's models to choose from, as the picker shows them.
+    pub models: HashMap<Provider, crate::run_menus::Menu>,
+    /// A field that was typed in and is not saved yet.
+    pub typed: Option<Key>,
+    /// "Reset Every Setting" was pressed once.
+    pub reset_asked: bool,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        SettingsState { page: Page::General, query: String::new(), open: vec![Provider::Anthropic], models: HashMap::new(), typed: None, reset_asked: false }
+    }
+}
+
+enum Kind {
+    Switch,
+    Two([&'static str; 2]),
+    Pick(Vec<PickItem>),
+    /// A list whose rows come later, with room for a model's name.
+    Models,
+    Text(String),
+}
+
+struct Build<'a> {
+    ui: &'a mut Ui,
+    pickers: &'a mut Pickers,
+    p: Palette,
+    f: crate::theme::Fonts,
+    nav: Id,
+    content: Id,
+    page: Page,
+    page_words: String,
+    column: Id,
+    card: Id,
+    fold: Option<Provider>,
+    pages: Vec<PageIds>,
+    groups: Vec<(Id, Option<Id>)>,
+    cells: Vec<CellIds>,
+    opts: Vec<OptIds>,
+}
+
+fn wide() -> Style {
+    Style::new().w(Len::Fill(1.0))
+}
+
+impl Build<'_> {
+    fn nav_heading(&mut self, text: &str) {
+        let row = self.ui.row(self.nav, wide().h(Len::Px(30.0)).pad(10.0, 0.0, 0.0, 5.0).cross(Align::End));
+        self.ui.text(row, Label::new(text, self.f.sans_med, TEXT_SECONDARY, self.p.muted), Style::new());
+    }
+
+    /// Starts a section: its line on the left and its head. What follows goes into it. Gives the head's row.
+    fn page(&mut self, page: Page, title: &str, subtitle: &str) -> Id {
+        let (p, f) = (self.p, self.f);
+        let nav = self.ui.row(self.nav, wide().h(Len::Px(32.0)).pad(10.0, 0.0, 10.0, 0.0).gap(10.0).cross(Align::Center).radius(RADII.control).clickable());
+        self.ui.set_name(nav, &format!("Settings: {title}"));
+        self.ui.custom(nav, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_page_icon(c, r, page, p.muted)), Style::new().size(16.0, 16.0));
+        let nav_label = self.ui.text(nav, Label::new(title, f.sans_med, TEXT_UI, p.body).ellipsis(Ellipsis::End), wide());
+        let count = self.ui.text(nav, Label::new("", f.sans, TEXT_SECONDARY, p.muted), Style::new());
+        let dot = self.ui.column(nav, Style::new().size(7.0, 7.0).radius(3.5).fill(p.green));
+        self.ui.set_visible(count, false);
+        self.ui.set_visible(dot, false);
+
+        self.column = self.ui.column(self.content, wide().gap(18.0));
+        let head = self.ui.row(self.column, wide().gap(8.0).cross(Align::Center));
+        let words = self.ui.column(head, wide().gap(4.0));
+        self.ui.text(words, Label::new(title, f.sans_semi, crate::theme::TEXT_DISPLAY, p.ink), Style::new());
+        let subtitle_id = self.ui.text(words, Label::new(subtitle, f.sans, TEXT_UI, p.body), Style::new());
+        self.pages.push(PageIds { page, column: self.column, subtitle: subtitle_id, nav, nav_label, dot, count });
+        self.page = page;
+        self.page_words = title.to_lowercase();
+        head
+    }
+
+    /// Starts a card, with a title above it or none.
+    fn group(&mut self, title: Option<&str>) {
+        let (p, f) = (self.p, self.f);
+        let column = self.ui.column(self.column, wide().gap(8.0));
+        let title = title.map(|t| self.ui.text(column, Label::new(t, f.sans_semi, TEXT_UI, p.ink), Style::new()));
+        self.card = self.ui.column(column, wide().radius(RADII.card).fill(p.surface).border(1.0, p.line));
+        self.groups.push((column, title));
+        self.fold = None;
+    }
+
+    /// Room for one row on the card, found by `words`.
+    fn cell(&mut self, words: &str) -> Id {
+        let cell = self.ui.column(self.card, wide());
+        let line = self.ui.column(cell, wide().h(Len::Px(1.0)).fill(self.p.line));
+        let group = self.groups.len() - 1;
+        self.cells.push(CellIds { page: self.page, group, cell, line, words: format!("{} {}", self.page_words, words.to_lowercase()), fold: self.fold });
+        cell
+    }
+
+    /// A row's words on the left. Gives the row, for its control, and the words under its name.
+    fn row(&mut self, title: &str, help: &str, more: &str) -> (Id, Id) {
+        let cell = self.cell(&format!("{title} {help} {more}"));
+        self.row_in(cell, title, help)
+    }
+
+    fn row_in(&mut self, cell: Id, title: &str, help: &str) -> (Id, Id) {
+        let (p, f) = (self.p, self.f);
+        let row = self.ui.row(cell, wide().pad(16.0, 10.0, 16.0, 10.0).gap(12.0).cross(Align::Center));
+        let words = self.ui.column(row, wide().gap(2.0));
+        self.ui.text(words, Label::new(title, f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End), wide());
+        let help_id = self.ui.text(words, Label::new(help, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle), wide());
+        self.ui.set_visible(help_id, !help.is_empty());
+        (row, help_id)
+    }
+
+    fn button(&mut self, row: Id, text: &str, name: &str) -> Id {
+        let (p, f) = (self.p, self.f);
+        let id = self.ui.button(
+            row,
+            btn(text, f.sans_med, TEXT_UI, p.ink, p.surface_hover),
+            Style::new().h(Len::Px(CONTROL_H)).pad(12.0, 0.0, 12.0, 0.0).radius(RADII.control).fill(p.surface_alt).border(1.0, p.line),
+        );
+        self.ui.set_name(id, name);
+        id
+    }
+
+    fn opt(&mut self, key: Key, title: &str, help: &str, kind: Kind) {
+        let of = match key {
+            Key::Of(provider, _) => provider_display_name(provider),
+            _ => "",
+        };
+        let (row, help_id) = self.row(title, help, of);
+        self.control(row, key, title, help_id, kind);
+    }
+
+    fn control(&mut self, row: Id, key: Key, title: &str, help: Id, kind: Kind) {
+        let (p, f) = (self.p, self.f);
+        let name = match key {
+            Key::Of(provider, _) => format!("{}: {title}", provider_display_name(provider)),
+            _ => title.to_string(),
+        };
+        let back = self.ui.row(row, Style::new().size(24.0, 24.0).main(Align::Center).cross(Align::Center).radius(RADII.badge).clickable());
+        self.ui.custom(back, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_back(c, r, p.muted)), Style::new().size(14.0, 14.0));
+        self.ui.set_name(back, &format!("{name}: back to the usual"));
+        self.ui.set_visible(back, false);
+        let mut sides = None;
+        let control = match kind {
+            Kind::Switch => self.ui.toggle(row, Toggle { on: false, on_color: Some(p.accent), off_color: Some(p.hairline_strong) }, Style::new()),
+            Kind::Two(words) => {
+                let both = self.ui.row(row, Style::new().h(Len::Px(CONTROL_H)).pad(2.0, 2.0, 2.0, 2.0).gap(2.0).radius(RADII.control).fill(p.bg).border(1.0, p.line));
+                sides = Some(words.map(|word| {
+                    let side = self.ui.button(
+                        both,
+                        btn(word, f.sans_med, TEXT_UI, p.muted, p.surface_hover),
+                        Style::new().h(Len::Fill(1.0)).pad(11.0, 0.0, 11.0, 0.0).radius(RADII.badge),
+                    );
+                    self.ui.set_name(side, &format!("{name}: {word}"));
+                    side
+                }));
+                both
+            }
+            Kind::Pick(items) => {
+                let w = Pickers::fit_width(&items, 84.0, 260.0);
+                self.pickers.add(self.ui, row, items, 0, Len::Px(w), &name)
+            }
+            Kind::Models => self.pickers.add(self.ui, row, vec![PickItem::new("\u{2026}")], 0, Len::Px(210.0), &name),
+            Kind::Text(hint) => self.ui.field(
+                row,
+                Field::new("", f.sans, TEXT_UI, p.ink).placeholder(&hint, p.muted),
+                Style::new().w(Len::Px(FIELD_W)).h(Len::Px(CONTROL_H)).pad(9.0, 0.0, 9.0, 0.0).radius(RADII.control).fill(p.bg).border(1.0, p.line),
+            ),
+        };
+        self.ui.set_name(control, &name);
+        self.opts.push(OptIds { key, control, sides, help, back });
+    }
+
+    /// An assistant's card: one line that opens to the rest.
+    fn assistant(&mut self, provider: Provider) -> AssistantIds {
+        let (p, f) = (self.p, self.f);
+        let name = provider_display_name(provider);
+        self.group(None);
+        let cell = self.cell(&format!("{name} assistant sign in install"));
+        let head = self.ui.row(cell, wide().pad(16.0, 11.0, 12.0, 11.0).gap(12.0).cross(Align::Center).radius(RADII.card).clickable());
+        self.ui.set_name(head, &format!("{name}: more settings"));
+        self.ui.custom(head, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, provider)), Style::new().size(20.0, 20.0));
+        let said = self.ui.column(head, wide().gap(2.0));
+        self.ui.text(said, Label::new(name, f.sans_semi, TEXT_UI, p.ink), Style::new());
+        let words = self.ui.text(said, Label::new("Checking\u{2026}", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), wide());
+        let pill = pill(self.ui, head, Tone::Amber, "Checking\u{2026}", &p);
+        let fix = self.button(head, "Sign In", &format!("{name}: make it work"));
+        self.ui.set_visible(fix, false);
+        self.control(head, Key::Of(provider, Part::On), "Use it in Hearth", words, Kind::Switch);
+        let open = Rc::new(Cell::new(false));
+        let is_open = open.clone();
+        let chevron = self.ui.custom(
+            head,
+            Rc::new(move |c: &mut dyn Canvas, r: Rect| super::team_icons::draw_chevron(c, r, is_open.get(), p.muted)),
+            Style::new().size(14.0, 14.0),
+        );
+
+        self.fold = Some(provider);
+        let subscription = provider.is_subscription();
+        if subscription {
+            self.opt(Key::Of(provider, Part::Model), "Model", "For new sessions", Kind::Models);
+            self.opt(Key::Of(provider, Part::Effort), "Effort", "For new sessions: more thinks longer and uses more of your plan", Kind::Pick(effort_pick_items()));
+        }
+        self.opt(Key::Of(provider, Part::Ask), "Permission", "Before it changes files or runs commands", Kind::Two(["Ask me", "Never ask"]));
+        let sign_in = subscription.then(|| {
+            let (row, _) = self.row("Account", "", &format!("{name} sign in login"));
+            self.button(row, "Sign In Again", &format!("{name}: sign in again"))
+        });
+        self.opt(Key::Of(provider, Part::Program), "Program", "Checking\u{2026}", Kind::Text("Found by itself".into()));
+        let (_, sessions) = self.row("Its Sessions", "Checking\u{2026}", &format!("{name} folder"));
+        self.fold = None;
+        AssistantIds { provider, head, chevron, open, words, pill, fix, sign_in, sessions }
+    }
+
+    /// One provider with a key.
+    fn key_row(&mut self, provider: Provider) -> ((Provider, Id, Id, Id), (Id, Provider)) {
+        let (p, f) = (self.p, self.f);
+        let cell = self.cell(&format!("{} api key", provider.label()));
+        let row = self.ui.row(cell, wide().pad(16.0, 9.0, 16.0, 9.0).gap(12.0).cross(Align::Center));
+        self.ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, provider)), Style::new().size(16.0, 16.0));
+        self.ui.text(row, Label::new(provider.label(), f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Px(176.0)));
+        let small = |ink| Label::new("-", f.sans, TEXT_SECONDARY, ink).ellipsis(Ellipsis::End);
+        let model = self.ui.text(row, small(p.body), wide());
+        let place = self.ui.text(row, small(p.muted), Style::new());
+        let state = pill(self.ui, row, Tone::Idle, "Missing", &p);
+        let add = self.button(row, "Add Key", "Add a key");
+        ((provider, model, place, state), (add, provider))
+    }
+}
+
 pub(super) struct SettingsPart {
     pub view_settings: Id,
-    pub set_config_path_label: Id,
-    pub set_config_error_banner: Id,
-    pub set_config_error_text: Id,
-    pub btn_set_probe: Id,
-    pub btn_set_projects: Id,
-    pub btn_set_setup: Id,
-    pub btn_set_details: Id,
-    /// Shown only with "Show details": paths, versions and the wiring between programs.
-    pub set_details: Vec<Id>,
-    pub btn_set_reset: Id,
-    pub btn_set_save: Id,
-    pub set_g_status_badge: Id,
-    pub set_g_mcp_badge: Id,
-    pub set_g_bin_info: Id,
-    pub set_g_dir_info: Id,
-    pub set_g_enabled: Id,
-    pub set_g_binary: Id,
-    pub set_g_model: Id,
-    pub set_g_effort: Id,
-    pub set_g_skip_perms: Id,
-    pub btn_set_g_test: Id,
-    pub btn_set_g_mcp: Id,
-    pub btn_set_g_login: Id,
-    pub set_a_status_badge: Id,
-    pub set_a_bin_info: Id,
-    pub set_a_dir_info: Id,
-    pub set_a_enabled: Id,
-    pub set_a_binary: Id,
-    pub set_a_model: Id,
-    pub set_a_effort: Id,
-    pub set_a_skip_perms: Id,
-    pub btn_set_a_verify: Id,
-    pub btn_set_a_login: Id,
-    pub set_code_roots: Id,
-    pub set_poll_choice: Id,
-    pub set_default_view_choice: Id,
-    pub set_ui_zoom: Id,
-    pub set_auto_quota: Id,
-    pub set_check_websites: Id,
-    pub set_show_aux_default: Id,
-    pub set_terminal_choice: Id,
-    pub set_wezterm_path: Id,
-    pub set_wezterm_badge: Id,
-    pub set_state_dir_label: Id,
-    pub btn_set_open_state_dir: Id,
-    pub set_keys_dir: Id,
-    pub set_keys_dir_info: Id,
-    pub set_opencode_status_badge: Id,
-    pub set_opencode_bin_info: Id,
-    pub set_lore_status_badge: Id,
-    pub set_lore_detail_info: Id,
-    pub set_hooks_status_badge: Id,
-    pub set_hooks_detail_info: Id,
-    pub set_api_provider_rows: Vec<(Provider, Id, Id, Id)>,
-    /// "Add key" on each of those rows, or "Change".
-    pub set_key_buttons: Vec<(Id, Provider)>,
+    pub set: SetIds,
     pub platforms: super::platforms::PlatformForm,
     pub phone: super::phone_card::PhoneCard,
 }
 
-pub(super) fn build_settings_view(
-    ui: &mut Ui,
-    main_stage: Id,
-    p: Palette,
-    f: crate::theme::Fonts,
-    config: &HearthConfig,
-    pickers: &mut Pickers,
-) -> SettingsPart {
-    // -------------------------------------------------------------------------
-    // 4F. Settings & Subscriptions View (Ctrl+6 / Ctrl+,)
-    // -------------------------------------------------------------------------
-    let view_settings = ui.column(
-        main_stage,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Fill(1.0))
-            .fill(p.bg),
-    );
+pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: crate::theme::Fonts, config: &HearthConfig, pickers: &mut Pickers) -> SettingsPart {
+    let full = || Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0));
+    let view_settings = ui.row(main_stage, full().fill(p.bg));
     ui.set_visible(view_settings, false);
 
-    // Header bar
-    let set_hdr = ui.row(
-        view_settings,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(56.0))
-            .pad(20.0, 0.0, 20.0, 0.0)
-            .gap(10.0)
-            .cross(Align::Center)
-            .fill(p.surface),
+    let side = ui.column(view_settings, Style::new().w(Len::Px(NAV_W)).h(Len::Fill(1.0)).pad(10.0, 12.0, 10.0, 8.0).gap(8.0));
+    let search = ui.field(
+        side,
+        Field::new("", f.sans, TEXT_UI, p.ink).placeholder("Search settings\u{2026} (Ctrl+F)", p.muted),
+        wide().h(Len::Px(CONTROL_H)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.surface).border(1.0, p.line),
     );
-    let set_hdr_titles = ui.column(set_hdr, Style::new().w(Len::Fill(1.0)).gap(2.0));
-    ui.text(
-        set_hdr_titles,
-        Label::new("Settings", f.sans_semi, TEXT_TITLE, p.ink),
-        Style::new(),
-    );
-    let set_config_path_label = ui.text(
-        set_hdr_titles,
-        Label::new("Config: ~/.hearth/config.json", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let btn_set_setup = ui.button(
-        set_hdr,
-        btn("Sign In and Keys\u{2026}", f.sans_med, TEXT_UI, p.body, p.surface_hover),
-        Style::new().h(Len::Px(28.0)).pad(11.0, 0.0, 11.0, 0.0).radius(RADII.control).fill(p.surface_alt).border(1.0, p.line),
-    );
-    let btn_set_details = ui.button(
-        set_hdr,
-        btn("Show details", f.sans_med, TEXT_UI, p.muted, p.surface_hover),
-        Style::new().h(Len::Px(28.0)).pad(11.0, 0.0, 11.0, 0.0).radius(RADII.control).fill(p.surface_alt).border(1.0, p.line),
-    );
-    let btn_set_probe = ui.button(
-        set_hdr,
-        btn("Check again", f.sans_med, TEXT_UI, p.body, p.surface_hover),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(11.0, 0.0, 11.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
-    );
-    let btn_set_reset = ui.button(
-        set_hdr,
-        btn("Reset Defaults", f.sans_med, TEXT_UI, p.muted, p.surface_hover),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(11.0, 0.0, 11.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
-    );
-    let btn_set_save = ui.button(
-        set_hdr,
-        btn("Save Settings", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(14.0, 0.0, 14.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.accent),
-    );
-    ui.column(
-        view_settings,
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line),
-    );
+    ui.set_name(search, "Search settings");
+    let nav_list = ui.list(side, full());
+    ui.set_name(nav_list, "Settings sections");
+    let nav = ui.column(nav_list, wide().gap(2.0));
+    ui.text(side, Label::new("Changes are saved at once", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), wide());
+    ui.column(view_settings, Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line));
 
-    // One-line Calm Charcoal danger banner shown whenever config.json fails strict load/validation.
-    let set_config_error_banner = ui.row(
-        view_settings,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(20.0, 7.0, 20.0, 7.0)
-            .cross(Align::Center)
-            .fill(p.red_bg)
-            .border(1.0, p.red.alpha(90)),
-    );
-    let set_config_error_text = ui.text(
-        set_config_error_banner,
-        Label::new("", f.sans_med, TEXT_UI, p.red).ellipsis(Ellipsis::End),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    ui.set_visible(set_config_error_banner, false);
+    let stage = ui.column(view_settings, full());
+    // One line across the page while config.json cannot be read.
+    let error_banner = ui.row(stage, wide().pad(20.0, 7.0, 20.0, 7.0).cross(Align::Center).fill(p.red_bg).border(1.0, p.red.alpha(90)));
+    let error_text = ui.text(error_banner, Label::new("", f.sans_med, TEXT_UI, p.red).ellipsis(Ellipsis::End), wide());
+    ui.set_visible(error_banner, false);
+    let list = ui.list(stage, full().pad(24.0, 0.0, crate::theme::SCROLL_CLEARANCE, 0.0).fill(p.bg));
+    ui.set_name(list, "Settings");
+    let content = ui.column(list, Style::new().w(Len::Px(PAGE_W)).pad(0.0, 20.0, 0.0, 28.0).gap(28.0));
+    let nothing = ui.text(content, Label::new("", f.sans, TEXT_UI, p.body), Style::new());
+    ui.set_visible(nothing, false);
 
-    // Scrollable settings body
-    let settings_list = ui.list(
-        view_settings,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Fill(1.0))
-            .pad(20.0, 0.0, 22.0, 0.0)
-            .fill(p.bg),
-    );
-    ui.set_name(settings_list, "Settings sections");
-    let settings_scroll = ui.column(settings_list, Style::new().w(Len::Fill(1.0)).pad(0.0, 16.0, 0.0, 24.0).gap(14.0));
-
-    let make_set_field = |ui: &mut Ui, parent: Id, title: &str, ph: &str, w: Len| {
-        let col = ui.column(parent, Style::new().w(w).gap(4.0));
-        ui.text(col, Label::new(title, f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
-        ui.field(
-            col,
-            Field::new("", f.tab, TEXT_UI, p.ink).placeholder(ph, p.muted),
-            Style::new()
-                .w(Len::Fill(1.0))
-                .h(Len::Px(CONTROL_H))
-                .pad(8.0, 0.0, 8.0, 0.0)
-                .radius(RADII.control)
-                .fill(p.bg)
-                .border(1.0, p.line),
-        )
-    };
-    let make_set_toggle = |ui: &mut Ui, parent: Id, title: &str, on_color: Color| {
-        let row = ui.row(
-            parent,
-            Style::new()
-                .w(Len::Fill(1.0))
-                .gap(10.0)
-                .cross(Align::Center),
-        );
-        ui.text(
-            row,
-            Label::new(title, f.sans_med, TEXT_UI, p.body),
-            Style::new().w(Len::Fill(1.0)),
-        );
-        ui.toggle(
-            row,
-            Toggle {
-                on: false,
-                on_color: Some(on_color),
-                off_color: Some(p.line),
-            },
-            Style::new(),
-        )
+    let mut b = Build {
+        ui,
+        pickers,
+        p,
+        f,
+        nav,
+        content,
+        page: Page::General,
+        page_words: String::new(),
+        column: content,
+        card: content,
+        fold: None,
+        pages: Vec::new(),
+        groups: Vec::new(),
+        cells: Vec::new(),
+        opts: Vec::new(),
     };
 
-    // Section 1 — SUBSCRIPTIONS (Two side-by-side provider cards)
-    ui.text(
-        settings_scroll,
-        Label::new("ASSISTANTS", f.sans_semi, TEXT_HEADER, p.muted),
-        Style::new(),
-    );
-    let subs_row = ui.row(
-        settings_scroll,
-        Style::new().w(Len::Fill(1.0)).gap(14.0),
-    );
+    b.page(Page::General, "General", "How Hearth looks, starts and behaves.");
+    b.group(Some("Look"));
+    let zooms = crate::theme::ZOOM_LEVELS.iter().map(|&z| PickItem::new(crate::theme::zoom_label(z))).collect();
+    b.opt(Key::Zoom, "Zoom", "Ctrl+= and Ctrl+- change it too", Kind::Pick(zooms));
+    b.group(Some("Start"));
+    let views = vec![PickItem::new("Workspace").detail("One session and what it did"), PickItem::new("Board").detail("Every session side by side")];
+    b.opt(Key::OpenOn, "Open On", "", Kind::Pick(views));
+    b.opt(Key::SidePanel, "Show the Panel on the Right", "Plan, changes, pages and builds of the session", Kind::Switch);
 
-    // Left Card — GOOGLE · ANTIGRAVITY
-    let card_g = ui.column(
-        subs_row,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .radius(RADII.control)
-            .fill(p.surface)
-            .border(1.0, p.line),
-    );
-    let card_g_body = ui.column(
-        card_g,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(16.0, 12.0, 16.0, 14.0)
-            .gap(10.0),
-    );
-    let card_g_hdr = ui.row(
-        card_g_body,
-        Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center),
-    );
-    ui.custom(
-        card_g_hdr,
-        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-            draw_antigravity_logo(c, r);
-        }),
-        Style::new().size(18.0, 18.0),
-    );
-    // Provider hue lives only in the mark: the title is ink, the vendor muted.
-    ui.text(card_g_hdr, Label::new("Antigravity", f.sans_semi, TEXT_UI, p.ink), Style::new());
-    ui.text(card_g_hdr, Label::new("Google", f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
-    let set_g_mcp_badge = pill(ui, card_g_hdr, Tone::Idle, "MCP unknown", &p);
-    let set_g_status_badge = pill(ui, card_g_hdr, Tone::Amber, "Checking…", &p);
-    let card_g_diag = ui.column(
-        card_g_body,
-        Style::new().w(Len::Fill(1.0)).gap(3.0),
-    );
-    let set_g_bin_info = ui.text(
-        card_g_diag,
-        Label::new("Checking…", f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let set_g_dir_info = ui.text(
-        card_g_diag,
-        Label::new("Brain dir: -", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let set_g_enabled = make_set_toggle(ui, card_g_body, "Use Antigravity in Hearth", p.accent);
-    let set_g_binary = make_set_field(ui, card_g_body, "CLI Binary", "agy.exe", Len::Fill(1.0));
-    let g_model_row = ui.row(
-        card_g_body,
-        Style::new().w(Len::Fill(1.0)).gap(10.0).cross(Align::End),
-    );
-    let set_g_model = make_set_field(
-        ui,
-        g_model_row,
-        "Default Model",
-        "Antigravity's own default",
-        Len::Fill(1.0),
-    );
-    let g_eff_col = ui.column(g_model_row, Style::new().w(Len::Px(112.0)).gap(4.0));
-    ui.text(g_eff_col, Label::new("Default Effort", f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
-    let set_g_effort = pickers.add(ui, g_eff_col, effort_pick_items(), 2, Len::Fill(1.0), "Default Effort");
-    let set_g_skip_perms = make_set_toggle(
-        ui,
-        card_g_body,
-        "Let it act without asking (it skips every permission check)",
-        p.accent,
-    );
-    let g_actions = ui.row(
-        card_g_body,
-        Style::new().w(Len::Fill(1.0)).gap(6.0).cross(Align::Center),
-    );
-    let btn_set_g_test = ui.button(
-        g_actions,
-        btn("Check", f.sans_med, TEXT_UI, p.body, p.surface_hover),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
-    );
-    let btn_set_g_mcp = ui.button(
-        g_actions,
-        btn("Connect hearth-mcp", f.sans_med, TEXT_UI, p.body, p.surface_hover),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
-    );
-    let btn_set_g_login = ui.button(
-        g_actions,
-        btn("Sign in", f.sans_med, TEXT_UI, p.body, p.surface_hover),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
-    );
+    b.nav_heading("AI");
+    let head = b.page(Page::Assistants, "Assistants", "The AI tools that work in Hearth.");
+    let check = b.button(head, "Check Again", "Check the assistants again");
+    let setup = b.button(head, "Guided Setup\u{2026}", "Guided setup");
+    let assistants = [Provider::Anthropic, Provider::Google, Provider::OpenCode].map(|provider| b.assistant(provider)).into();
 
-    // Right Card — ANTHROPIC · CLAUDE
-    let card_a = ui.column(
-        subs_row,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .radius(RADII.control)
-            .fill(p.surface)
-            .border(1.0, p.line),
-    );
-    let card_a_body = ui.column(
-        card_a,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(16.0, 12.0, 16.0, 14.0)
-            .gap(10.0),
-    );
-    let card_a_hdr = ui.row(
-        card_a_body,
-        Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center),
-    );
-    ui.custom(
-        card_a_hdr,
-        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-            draw_claude_logo(c, r);
-        }),
-        Style::new().size(18.0, 18.0),
-    );
-    ui.text(card_a_hdr, Label::new("Claude", f.sans_semi, TEXT_UI, p.ink), Style::new());
-    ui.text(card_a_hdr, Label::new("Anthropic", f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
-    let set_a_status_badge = pill(ui, card_a_hdr, Tone::Amber, "Checking…", &p);
-    let card_a_diag = ui.column(
-        card_a_body,
-        Style::new().w(Len::Fill(1.0)).gap(3.0),
-    );
-    let set_a_bin_info = ui.text(
-        card_a_diag,
-        Label::new("Checking…", f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let set_a_dir_info = ui.text(
-        card_a_diag,
-        Label::new("Projects dir: -", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let set_a_enabled = make_set_toggle(ui, card_a_body, "Use Claude in Hearth", p.accent);
-    let set_a_binary = make_set_field(ui, card_a_body, "CLI Binary", "claude.exe", Len::Fill(1.0));
-    let a_model_row = ui.row(
-        card_a_body,
-        Style::new().w(Len::Fill(1.0)).gap(10.0).cross(Align::End),
-    );
-    let set_a_model = make_set_field(
-        ui,
-        a_model_row,
-        "Default Model",
-        "opus, sonnet or an exact id",
-        Len::Fill(1.0),
-    );
-    let a_eff_col = ui.column(a_model_row, Style::new().w(Len::Px(112.0)).gap(4.0));
-    ui.text(a_eff_col, Label::new("Default Effort", f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
-    let set_a_effort = pickers.add(ui, a_eff_col, effort_pick_items(), 2, Len::Fill(1.0), "Default Effort");
-    let set_a_skip_perms = make_set_toggle(
-        ui,
-        card_a_body,
-        "Let it act without asking (it skips every permission check)",
-        p.accent,
-    );
-    let a_actions = ui.row(
-        card_a_body,
-        Style::new().w(Len::Fill(1.0)).gap(6.0).cross(Align::Center),
-    );
-    let btn_set_a_verify = ui.button(
-        a_actions,
-        btn("Check", f.sans_med, TEXT_UI, p.body, p.surface_hover),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
-    );
-    let btn_set_a_login = ui.button(
-        a_actions,
-        btn("Sign in", f.sans_med, TEXT_UI, p.body, p.surface_hover),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
-    );
+    b.page(Page::Keys, "API Keys", "Services you pay by use, or their free models. A key is never shown again.");
+    b.group(Some("Providers"));
+    let (key_rows, key_buttons) = API_PROVIDERS.iter().map(|&provider| b.key_row(provider)).unzip();
+    b.group(Some("Other Platforms"));
+    let cell = b.cell("platform openai compatible address server local add");
+    let body = b.ui.column(cell, wide().pad(16.0, 12.0, 16.0, 14.0).gap(10.0));
+    let platforms = super::platforms::build_platform_form(b.ui, body, p, f);
+    b.group(Some("Advanced"));
+    b.opt(Key::KeysFolder, "Folder with Your Key Files", "Optional", Kind::Text("None".into()));
 
-    // Section 1B — API & OPENCODE PROVIDERS
-    let api_part = build_settings_api::build_api_section(ui, settings_scroll, p, f);
+    b.page(Page::Limits, "Usage Limits", "How much of each plan Hearth may use, and when it looks.");
+    b.group(None);
+    let shares = KEEP_FREE.iter().map(|n| PickItem::new(if *n == 0 { "Nothing".to_string() } else { format!("{n}%") })).collect();
+    b.opt(Key::KeepFree, "Keep Free on Every Plan", "Agents that pick a plan by themselves stop there", Kind::Pick(shares));
+    b.opt(Key::ReadLimits, "Read the Limits When Hearth Opens", "It asks each provider once", Kind::Switch);
 
-    // Section 1C — KNOWLEDGE & INTEGRATIONS
-    let integ_part =
-        build_settings_api::build_knowledge_and_integrations_section(ui, settings_scroll, p, f);
+    b.nav_heading("Work");
+    b.page(Page::Projects, "Projects", "Where your projects are, and which ones you see.");
+    b.group(None);
+    let (row, _) = b.row("Projects in Your Lists", "Hide the ones you don't want to see. Nothing is moved or deleted.", "show hidden choose");
+    let projects = b.button(row, "Choose\u{2026}", "Choose projects");
+    b.opt(Key::ProjectFolders, "Folders with Your Projects", "With ; between them", Kind::Text("Found from your sessions".into()));
 
-    let phone = super::phone_card::build_phone_card(ui, settings_scroll, p, f);
+    b.page(Page::Builds, "Builds and Tests", "How Anvil shares this PC between the jobs of your agents.");
+    b.group(Some("Night"));
+    let hours = || (0..HALF_HOURS).map(|i| PickItem::new(half_hour(i))).collect();
+    let minutes = LONG_MINUTES.iter().map(|n| PickItem::new(format!("{n} minutes"))).collect();
+    b.opt(Key::LongMeans, "Long Jobs Wait for the Night", "Those that need the whole PC for more than this", Kind::Pick(minutes));
+    b.opt(Key::NightStarts, "Night Starts", "", Kind::Pick(hours()));
+    b.opt(Key::NightEnds, "Night Ends", "", Kind::Pick(hours()));
 
-    // Section 2 — WORKSPACE & LIVE POLLING
-    let card_ws = ui.column(
-        settings_scroll,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .radius(RADII.control)
-            .fill(p.surface)
-            .border(1.0, p.line),
-    );
-    let card_ws_body = ui.column(
-        card_ws,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(16.0, 12.0, 16.0, 14.0)
-            .gap(10.0),
-    );
-    ui.text(
-        card_ws_body,
-        Label::new("PROJECTS AND WINDOW", f.sans_semi, TEXT_HEADER, p.muted),
-        Style::new(),
-    );
-    let set_code_roots = make_set_field(
-        ui,
-        card_ws_body,
-        "Folders with your projects (; between them)",
-        "Found from your sessions",
-        Len::Fill(1.0),
-    );
-    let projects_row = ui.row(card_ws_body, Style::new().w(Len::Fill(1.0)).gap(12.0).cross(Align::Center));
-    let projects_col = ui.column(projects_row, Style::new().w(Len::Fill(1.0)).gap(2.0));
-    ui.text(projects_col, Label::new("Projects in your lists", f.sans_med, TEXT_UI, p.ink), Style::new());
-    ui.text(
-        projects_col,
-        Label::new("Hide the ones you don't want to see. Nothing is moved or deleted.", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let btn_set_projects = ui.button(
-        projects_row,
-        btn("Choose Projects\u{2026}", f.sans_med, TEXT_UI, p.body, p.surface_hover),
-        Style::new().h(Len::Px(28.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.surface_alt).border(1.0, p.line),
-    );
-    let ws_choices = ui.row(
-        card_ws_body,
-        Style::new().w(Len::Fill(1.0)).gap(12.0).cross(Align::End),
-    );
-    let mut make_set_choice = |ui: &mut Ui, parent: Id, title: &str, opts: Vec<PickItem>, sel: usize| {
-        let col = ui.column(parent, Style::new().w(Len::Fill(1.0)).gap(4.0));
-        ui.text(col, Label::new(title, f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
-        pickers.add(ui, col, opts, sel, Len::Fill(1.0), title)
+    b.page(Page::Browser, "Browser and Terminal", "Pages and terminals that open from Hearth.");
+    b.group(Some("Browser"));
+    b.opt(Key::CheckWebsites, "Check Websites for Harm", "Their addresses go to Microsoft's list of harmful sites", Kind::Switch);
+    b.group(Some("Terminal"));
+    b.opt(Key::Terminal, "Open Terminals In", "", Kind::Pick(["Found by itself", "WezTerm", "PowerShell"].map(PickItem::new).into()));
+    b.opt(Key::WezTerm, "WezTerm's Program", "Checking\u{2026}", Kind::Text("Found by itself".into()));
+
+    b.nav_heading("Connected");
+    b.page(Page::Phones, "Phones", "Follow your sessions from your phone.");
+    b.group(None);
+    let cell = b.cell("phone add pair code connect remove projects certificate wifi network mobile android iphone");
+    let phone = super::phone_card::build_phone_card(b.ui, cell, p, f);
+
+    b.page(Page::Tools, "Agent Tools", "What Hearth and Lore give the agents to work with.");
+    b.group(None);
+    let link = |b: &mut Build, title: &str, more: &str| {
+        let (row, words) = b.row(title, "Checking\u{2026}", more);
+        (row, words, pill(b.ui, row, Tone::Idle, "Unknown", &p))
     };
-    let set_poll_choice = make_set_choice(
-        ui,
-        ws_choices,
-        "Auto-Refresh Interval",
-        POLL_INTERVAL_LABELS
-            .iter()
-            .zip(POLL_INTERVAL_DETAILS)
-            .map(|(l, d)| if d.is_empty() { PickItem::new(*l) } else { PickItem::new(*l).detail(*d) })
-            .collect(),
-        1,
-    );
-    let set_default_view_choice = make_set_choice(
-        ui,
-        ws_choices,
-        "Default Startup View",
-        vec![
-            PickItem::new("Workspace").detail("Thread and Inspector"),
-            PickItem::new("Board").detail("Side-by-side provider lanes"),
-        ],
-        0,
-    );
-    let set_ui_zoom = make_set_choice(
-        ui,
-        ws_choices,
-        "Interface Zoom",
-        crate::theme::ZOOM_LEVELS
-            .iter()
-            .map(|&z| {
-                let item = PickItem::new(crate::theme::zoom_label(z));
-                if z == 1.0 { item.detail("Default · Ctrl+0") } else { item }
-            })
-            .collect(),
-        crate::theme::zoom_index(crate::theme::zoom()),
-    );
-    let ws_toggles = ui.row(
-        card_ws_body,
-        Style::new().w(Len::Fill(1.0)).gap(24.0).cross(Align::Center),
-    );
-    let ws_t1_col = ui.column(ws_toggles, Style::new().w(Len::Fill(1.0)));
-    let set_auto_quota = make_set_toggle(
-        ui,
-        ws_t1_col,
-        "Read Antigravity's quota at startup",
-        p.accent,
-    );
-    let ws_t2_col = ui.column(ws_toggles, Style::new().w(Len::Fill(1.0)));
-    let set_show_aux_default = make_set_toggle(
-        ui,
-        ws_t2_col,
-        "Show the panel on the right at startup",
-        p.accent,
-    );
-    let set_check_websites = make_set_toggle(
-        ui,
-        card_ws_body,
-        "Check Websites Against Microsoft's List of Harmful Sites",
-        p.accent,
-    );
+    let (row, mcp_words, mcp_pill) = link(&mut b, "Hearth's Tools in Antigravity", "mcp connect");
+    let mcp_link = b.button(row, "Connect", "Connect Hearth's tools to Antigravity");
+    let (_, hooks_words, hooks_pill) = link(&mut b, "Messages During a Turn", "agent chat hooks mail");
+    let (_, lore_words, lore_pill) = link(&mut b, "Lore", "memory knowledge mcp skills");
 
-    // Section 3 — TERMINAL & SYSTEM GUARDRAILS
-    let card_sys = ui.column(
-        settings_scroll,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .radius(RADII.control)
-            .fill(p.surface)
-            .border(1.0, p.line),
-    );
-    let card_sys_body = ui.column(
-        card_sys,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(16.0, 12.0, 16.0, 14.0)
-            .gap(10.0),
-    );
-    ui.text(
-        card_sys_body,
-        Label::new("TERMINAL", f.sans_semi, TEXT_HEADER, p.muted),
-        Style::new(),
-    );
-    let sys_term_row = ui.row(
-        card_sys_body,
-        Style::new().w(Len::Fill(1.0)).gap(12.0).cross(Align::End),
-    );
-    let term_col = ui.column(sys_term_row, Style::new().w(Len::Px(220.0)).gap(4.0));
-    ui.text(term_col, Label::new("Open terminals in", f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
-    let set_terminal_choice =
-        pickers.add(ui, term_col, PickItem::plain(TerminalPreference::labels()), 0, Len::Fill(1.0), "Open terminals in");
-    let set_wezterm_path = make_set_field(
-        ui,
-        sys_term_row,
-        "WezTerm Executable",
-        "Found by itself",
-        Len::Fill(1.0),
-    );
-    let set_wezterm_badge = pill(ui, sys_term_row, Tone::Amber, "Not found", &p);
-    let state_dir_row = ui.row(
-        card_sys_body,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .pad(10.0, 8.0, 10.0, 8.0)
-            .gap(10.0)
-            .cross(Align::Center)
-            .radius(RADII.control)
-            .fill(p.bg)
-            .border(1.0, p.line),
-    );
-    let set_state_dir_label = ui.text(
-        state_dir_row,
-        Label::new("State Directory: ~/.hearth", f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    let btn_set_open_state_dir = ui.button(
-        state_dir_row,
-        btn("Open ~/.hearth Folder", f.sans_med, TEXT_UI, p.ink, p.surface_hover),
-        Style::new()
-            .h(Len::Px(26.0))
-            .pad(10.0, 0.0, 10.0, 0.0)
-            .radius(RADII.control)
-            .fill(p.surface_alt)
-            .border(1.0, p.line),
-    );
+    b.nav_heading("Hearth");
+    b.page(Page::About, "About", &format!("Hearth {}", env!("CARGO_PKG_VERSION")));
+    b.group(Some("This PC"));
+    b.opt(Key::PcName, "Name", "What your phone and other PCs see", Kind::Text(config.machine.effective_name()));
+    b.group(Some("Advanced"));
+    let (row, file) = b.row("Settings File", "~/.hearth/config.json", "folder config json state");
+    let open_folder = b.button(row, "Open Folder", "Open Hearth's folder");
+    let every = POLL_INTERVAL_LABELS.iter().zip(POLL_INTERVAL_DETAILS);
+    let every = every.map(|(l, d)| if d.is_empty() { PickItem::new(*l) } else { PickItem::new(*l).detail(*d) }).collect();
+    b.opt(Key::LookEvery, "Look for Changes Every", "Only while Hearth's background service is off", Kind::Pick(every));
+    let (row, _) = b.row("Reset Every Setting", "Your projects, keys, phones and sessions stay", "defaults");
+    let reset = b.button(row, RESET, RESET);
 
-    // Section 4: THIS MACHINE (read-only; edits go through `hearth env`). Read from the config when the view is built.
-    let card_machine = ui.column(
-        settings_scroll,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .radius(RADII.control)
-            .fill(p.surface)
-            .border(1.0, p.line),
-    );
-    let card_machine_body = ui.column(
-        card_machine,
-        Style::new().w(Len::Fill(1.0)).pad(16.0, 12.0, 16.0, 14.0).gap(6.0),
-    );
-    ui.text(
-        card_machine_body,
-        Label::new("THIS MACHINE", f.sans_semi, TEXT_HEADER, p.muted),
-        Style::new(),
-    );
-    for line in hearth_core::machine::card_lines(config) {
-        ui.text(
-            card_machine_body,
-            Label::new(&line, f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
-            Style::new().w(Len::Fill(1.0)),
-        );
-    }
-    ui.text(
-        card_machine_body,
-        Label::new("Edit with `hearth env project add|rm` and `hearth env name`.", f.sans, TEXT_SECONDARY, p.muted),
-        Style::new(),
-    );
-
-    let around = |ui: &Ui, field: Id| ui.nodes[field].parent.expect("a field stands in its column");
-    let mut set_details = vec![
-        set_config_path_label,
-        set_g_mcp_badge,
-        btn_set_g_mcp,
-        set_g_dir_info,
-        set_a_dir_info,
-        around(ui, set_g_binary),
-        around(ui, set_a_binary),
-        around(ui, set_wezterm_path),
-        set_wezterm_badge,
-        state_dir_row,
-        card_machine,
-    ];
-    set_details.extend(integ_part.section);
-    for id in &set_details {
-        ui.set_visible(*id, false);
-    }
-
-    SettingsPart {
-        view_settings,
-        btn_set_details,
-        set_details,
-        set_config_path_label,
-        set_config_error_banner,
-        set_config_error_text,
-        btn_set_probe,
-        btn_set_projects,
-        btn_set_setup,
-        btn_set_reset,
-        btn_set_save,
-        set_g_status_badge,
-        set_g_mcp_badge,
-        set_g_bin_info,
-        set_g_dir_info,
-        set_g_enabled,
-        set_g_binary,
-        set_g_model,
-        set_g_effort,
-        set_g_skip_perms,
-        btn_set_g_test,
-        btn_set_g_mcp,
-        btn_set_g_login,
-        set_a_status_badge,
-        set_a_bin_info,
-        set_a_dir_info,
-        set_a_enabled,
-        set_a_binary,
-        set_a_model,
-        set_a_effort,
-        set_a_skip_perms,
-        btn_set_a_verify,
-        btn_set_a_login,
-        set_code_roots,
-        set_poll_choice,
-        set_default_view_choice,
-        set_ui_zoom,
-        set_auto_quota,
-        set_check_websites,
-        set_show_aux_default,
-        set_terminal_choice,
-        set_wezterm_path,
-        set_wezterm_badge,
-        set_state_dir_label,
-        btn_set_open_state_dir,
-        set_keys_dir: api_part.set_keys_dir,
-        set_keys_dir_info: api_part.set_keys_dir_info,
-        set_opencode_status_badge: api_part.set_opencode_status_badge,
-        set_opencode_bin_info: api_part.set_opencode_bin_info,
-        set_lore_status_badge: integ_part.set_lore_status_badge,
-        set_lore_detail_info: integ_part.set_lore_detail_info,
-        set_hooks_status_badge: integ_part.set_hooks_status_badge,
-        set_hooks_detail_info: integ_part.set_hooks_detail_info,
-        set_api_provider_rows: api_part.set_api_provider_rows,
-        set_key_buttons: api_part.set_key_buttons,
-        platforms: api_part.platforms,
-        phone,
-    }
+    let set = SetIds {
+        search,
+        list,
+        nothing,
+        error_banner,
+        error_text,
+        pages: b.pages,
+        groups: b.groups,
+        cells: b.cells,
+        opts: b.opts,
+        assistants,
+        setup,
+        check,
+        projects,
+        open_folder,
+        file,
+        reset,
+        key_rows,
+        key_buttons,
+        mcp_pill,
+        mcp_words,
+        mcp_link,
+        hooks_pill,
+        hooks_words,
+        lore_pill,
+        lore_words,
+    };
+    SettingsPart { view_settings, set, platforms, phone }
 }
+
+pub(super) const RESET: &str = "Reset\u{2026}";
+pub(super) const RESET_SURE: &str = "Yes, Reset Everything";
+
+/// The providers with a key of the person's own.
+const API_PROVIDERS: &[Provider] = &[
+    Provider::OpenCode,
+    Provider::OpenRouter,
+    Provider::Mistral,
+    Provider::Groq,
+    Provider::GoogleApi,
+    Provider::Vercel,
+];

@@ -17,11 +17,8 @@ pub struct PlatformForm {
 
 pub(super) fn build_platform_form(ui: &mut Ui, body: Id, p: Palette, f: crate::theme::Fonts) -> PlatformForm {
     let control_h = Len::Px(crate::theme::CONTROL_H);
-    ui.column(body, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
-    let head = ui.column(body, Style::new().w(Len::Fill(1.0)).gap(3.0));
-    ui.text(head, Label::new("Other platforms", f.sans_med, TEXT_UI, p.ink), Style::new());
     ui.paragraph(
-        head,
+        body,
         Paragraph::new(
             "Any service with an OpenAI-compatible address works. A server on this PC needs no key.",
             f.sans,

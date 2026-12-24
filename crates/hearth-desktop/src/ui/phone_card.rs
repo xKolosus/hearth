@@ -30,18 +30,16 @@ pub struct PhoneCard {
 
 pub(super) fn build_phone_card(ui: &mut Ui, parent: Id, p: Palette, f: crate::theme::Fonts) -> PhoneCard {
     let wide = || Style::new().w(Len::Fill(1.0));
-    let card = ui.column(parent, wide().radius(RADII.control).fill(p.surface).border(1.0, p.line));
-    let body = ui.column(card, wide().pad(16.0, 12.0, 16.0, 14.0).gap(10.0));
-    let head = ui.row(body, wide().gap(8.0).cross(Align::Center));
-    ui.text(head, Label::new("PHONE", f.sans_semi, TEXT_HEADER, p.muted), wide());
+    let body = ui.column(parent, wide().pad(16.0, 14.0, 16.0, 14.0).gap(12.0));
+    let head = ui.row(body, wide().gap(12.0));
+    let told = ui.column(head, wide().gap(3.0));
     let pill = pill(ui, head, Tone::Idle, "Checking\u{2026}", &p);
-    let told = ui.column(body, wide().gap(3.0));
     let line = |ui: &mut Ui, ink| ui.paragraph(told, Paragraph::new("", f.sans, TEXT_UI, ink).leading(leading(f.sans, LINE_UI)), wide());
     let words = line(ui, p.body);
     let then = line(ui, p.muted);
     let list = ui.column(body, wide().gap(6.0));
     let row = ui.row(body, wide().gap(6.0).cross(Align::Center));
-    let small = || Style::new().h(Len::Px(28.0)).pad(11.0, 0.0, 11.0, 0.0).radius(RADII.control);
+    let small = || Style::new().h(Len::Px(CONTROL_H)).pad(12.0, 0.0, 12.0, 0.0).radius(RADII.control);
     let add = ui.button(row, btn("Add a Phone\u{2026}", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover), small().fill(p.accent));
     let mut plain = |text: &str| ui.button(row, btn(text, f.sans_med, TEXT_UI, p.body, p.surface_hover), small().fill(p.surface_alt).border(1.0, p.line));
     let projects = plain("Projects on Phones\u{2026}");
@@ -56,8 +54,8 @@ pub(super) fn build_phone_card(ui: &mut Ui, parent: Id, p: Palette, f: crate::th
 const RENEW: &str = "New Certificate\u{2026}";
 
 impl PhoneCard {
-    /// `details`: Settings shows them. `sure`: "New Certificate" was pressed once and waits for the second press.
-    pub fn show(&mut self, ui: &mut Ui, look: &PhoneLook, details: bool, sure: bool, p: &Palette) {
+    /// `sure`: "New Certificate" was pressed once and waits for the second press.
+    pub fn show(&mut self, ui: &mut Ui, look: &PhoneLook, sure: bool, p: &Palette) {
         let (status, any) = (&look.status, !look.phones.is_empty());
         let (tone, short) = match status {
             GatewayStatus::Off => (Tone::Idle, "Off"),
@@ -85,7 +83,7 @@ impl PhoneCard {
         ui.set_visible(self.projects, any || !off);
         ui.set_visible(self.switch, any || !off);
         ui.set_text(self.switch, if off { "Turn On" } else { "Turn Off" });
-        let renew = (details && !off) || matches!(status, GatewayStatus::Closed(why) if is_certificate(why));
+        let renew = !off || matches!(status, GatewayStatus::Closed(why) if is_certificate(why));
         ui.set_visible(self.renew, renew || sure);
         ui.set_text(self.renew, if sure { "Remove All Phones and Renew" } else { RENEW });
         self.show_phones(ui, &look.phones, p);

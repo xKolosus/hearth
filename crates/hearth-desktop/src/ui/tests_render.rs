@@ -673,63 +673,7 @@ fn settings_view_builds_and_renders_offscreen() {
     cfg.default_view = DefaultView::Focus;
     cfg.terminal = TerminalPreference::WezTerm;
 
-    let diag = SystemDiagnostics {
-        google: hearth_core::ProviderHealth {
-            provider_name: "Google (Antigravity)".into(),
-            binary_found: true,
-            resolved_binary: Some(r"D:\tools\agy\agy.exe".into()),
-            version_line: Some("agy 2.4.0".into()),
-            data_dir_exists: true,
-            data_dir: PathBuf::from(r"C:\Users\dev\.gemini\antigravity\brain"),
-            mcp_registered: Some(true),
-            login: None,
-        },
-        anthropic: hearth_core::ProviderHealth {
-            provider_name: "Anthropic (Claude Code)".into(),
-            binary_found: true,
-            resolved_binary: Some(r"C:\Users\dev\.local\bin\claude.exe".into()),
-            version_line: Some("2.1.40 (Claude Code)".into()),
-            data_dir_exists: true,
-            data_dir: PathBuf::from(r"C:\Users\dev\.claude\projects"),
-            mcp_registered: None,
-            login: None,
-        },
-        opencode: hearth_core::ProviderHealth {
-            provider_name: "OpenCode".into(),
-            binary_found: true,
-            resolved_binary: Some(r"C:\Users\dev\.local\bin\opencode.exe".into()),
-            version_line: Some("opencode 0.5.0".into()),
-            ..hearth_core::ProviderHealth::default()
-        },
-        key_statuses: vec![
-            hearth_core::KeyFileStatus {
-                provider: Provider::OpenRouter,
-                env_file: "openrouter.env".into(),
-                path: PathBuf::from(r"D:\tools\keys\openrouter.env"),
-                found: true,
-                env_var_hint: "OPENROUTER_API_KEY".into(),
-                in_vault: true,
-            },
-            hearth_core::KeyFileStatus {
-                provider: Provider::Groq,
-                env_file: "groq.env".into(),
-                path: PathBuf::from(r"D:\tools\keys\groq.env"),
-                found: false,
-                env_var_hint: "GROQ_API_KEY".into(),
-                in_vault: false,
-            },
-        ],
-        lore_status: hearth_core::LoreStatus {
-            binary_path: Some(PathBuf::from("lore.exe")),
-            claude_mcp_linked: true,
-            skills_installed: 3,
-            ..hearth_core::LoreStatus::default()
-        },
-        wezterm_found: true,
-        hearth_mcp_bin: Some(PathBuf::from(r"D:\tools\hearth\bin\hearth-mcp.exe")),
-        config_path: PathBuf::from(r"C:\Users\dev\.hearth\config.json"),
-        config_exists: true,
-    };
+    let diag = sample_diagnostics();
 
     let (mut ui, mut ids, mut state) =
         build_with_config(multi_repo_snapshot(), cfg, diag, true);
@@ -741,53 +685,32 @@ fn settings_view_builds_and_renders_offscreen() {
     assert!(!ui.nodes[ids.view_focus].visible);
     assert!(ui.nodes[ids.sidebar_threads_section].visible);
 
-    // Verify diagnostics badges and form roundtrip
-    assert_eq!(ui.nodes[ids.set_g_status_badge].text(), "Connected");
-    assert_eq!(ui.nodes[ids.set_g_mcp_badge].text(), "MCP linked");
-    assert_eq!(ui.nodes[ids.set_a_status_badge].text(), "Connected");
-    assert_eq!(ui.nodes[ids.set_wezterm_badge].text(), "Found");
-    assert_eq!(ui.nodes[ids.set_opencode_status_badge].text(), "Found");
-    assert_eq!(ui.nodes[ids.set_lore_status_badge].text(), "Lore linked");
-    assert!(ui.nodes[ids.set_lore_detail_info].text().contains("Claude MCP"));
-    assert!(ui.nodes[ids.set_lore_detail_info].text().contains("3 skill(s)"));
-    let hooks_badge = ui.nodes[ids.set_hooks_status_badge].text();
-    assert!(
-        matches!(hooks_badge, "Hooks active" | "Only agy" | "Only Claude" | "Not set"),
-        "unexpected hooks badge: {hooks_badge}"
-    );
-    let hooks_detail = ui.nodes[ids.set_hooks_detail_info].text();
-    assert!(hooks_detail.contains("hooks.json") && hooks_detail.contains("settings.json"));
-    let or_row = ids
-        .set_api_provider_rows
-        .iter()
-        .find(|(pr, _, _, _)| *pr == Provider::OpenRouter)
-        .expect("OpenRouter row");
-    assert_eq!(ui.nodes[or_row.2].text(), hearth_core::key_vault::NAME, "its key is in the encrypted store");
-    assert_eq!(ui.nodes[or_row.3].text(), "Key found");
-    let groq_row = ids
-        .set_api_provider_rows
-        .iter()
-        .find(|(pr, _, _, _)| *pr == Provider::Groq)
-        .expect("Groq row");
-    assert_eq!(ui.nodes[groq_row.3].text(), "Missing");
+    // How the assistants, the keys and the tools are doing.
+    let said = |id: Id| ui.nodes[id].text().to_string();
+    let program = |of| said(ids.set.opt(SetKey::Of(of, SetPart::Program)).help);
+    for of in [Provider::Google, Provider::Anthropic, Provider::OpenCode] {
+        assert_eq!(said(ids.set.assistant(of).pill), "Ready");
+        assert!(!ui.nodes[ids.set.assistant(of).fix].visible, "nothing to put right");
+    }
+    assert!(program(Provider::Anthropic).contains("claude.exe") && program(Provider::Anthropic).contains("2.1.40"));
+    assert_eq!(said(ids.set.mcp_pill), "Connected");
+    assert!(!ui.nodes[ids.set.mcp_link].visible);
+    assert_eq!(said(ids.set.opt(SetKey::WezTerm).help), "Found on this PC");
+    assert_eq!(said(ids.set.lore_pill), "Lore linked");
+    assert_eq!(said(ids.set.lore_words), "What your team knows, for Claude, with 3 skills");
+    let row = |of| ids.set.key_rows.iter().find(|(p, ..)| *p == of).unwrap();
+    assert_eq!((said(row(Provider::OpenRouter).2), said(row(Provider::OpenRouter).3)), (hearth_core::key_vault::NAME.to_string(), "Key found".to_string()));
+    assert!(!ui.nodes[row(Provider::Groq).3].visible, "with no key its button says so");
+    let keys = ids.set.pages.iter().find(|p| p.page == SetPage::Keys).unwrap();
+    assert_eq!(said(keys.count), "1");
 
-    let parsed = state.read_settings_form(&ui, &ids);
-    assert_eq!(parsed.google.default_model, "gemini-4-neon-high");
-    assert_eq!(parsed.google.default_effort, "xhigh");
-    assert_eq!(parsed.anthropic.default_model, "claude-opus-5-5");
-    assert!(parsed.anthropic.skip_permissions_headless);
-    assert_eq!(parsed.code_roots, vec![r"D:\code", r"D:\projects"]);
-    assert_eq!(parsed.poll_interval_secs, 5);
-    assert_eq!(parsed.terminal, TerminalPreference::WezTerm);
-
-    // Paths and wiring only when asked for.
-    let place = ui.nodes[ids.set_a_binary].parent.unwrap();
-    assert!(!ui.nodes[place].visible && !ui.nodes[ids.set_g_mcp_badge].visible && !ui.nodes[ids.set_state_dir_label].text().is_empty());
-    assert!(!ui.nodes[ids.set_a_bin_info].text().contains(".exe"), "{}", ui.nodes[ids.set_a_bin_info].text());
-    state.toggle_settings_details(&mut ui, &ids);
-    assert!(ui.nodes[place].visible && ui.nodes[ids.set_a_bin_info].text().contains("claude.exe"));
-    assert_eq!(ui.nodes[ids.btn_set_details].text(), "Hide details");
-    state.toggle_settings_details(&mut ui, &ids);
+    // Every control holds what the config says.
+    for opt in &ids.set.opts {
+        assert_eq!(state.setting_in_control(&ui, &ids, opt.key), read_setting(opt.key, &state.config), "{:?}", opt.key);
+    }
+    assert_eq!(read_setting(SetKey::Of(Provider::Google, SetPart::Effort), &state.config), SetVal::Pick(3));
+    assert_eq!(read_setting(SetKey::Of(Provider::Anthropic, SetPart::Ask), &state.config), SetVal::Pick(1));
+    assert_eq!(read_setting(SetKey::ProjectFolders, &state.config), SetVal::Text(r"D:\code; D:\projects".into()));
 
     let (_ms, pm) = render_offscreen(&mut ui, 1420, 860, 1.0);
     assert_eq!((pm.width(), pm.height()), (1420, 860));

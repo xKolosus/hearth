@@ -377,3 +377,64 @@ pub(crate) fn multi_repo_snapshot() -> WorkspaceSnapshot {
         gallery: Vec::new(),
     }
 }
+
+/// Every assistant installed, one key found and Lore linked.
+pub(crate) fn sample_diagnostics() -> SystemDiagnostics {
+    SystemDiagnostics {
+        google: hearth_core::ProviderHealth {
+            provider_name: "Google (Antigravity)".into(),
+            binary_found: true,
+            resolved_binary: Some(r"D:\tools\agy\agy.exe".into()),
+            version_line: Some("agy 2.4.0".into()),
+            data_dir_exists: true,
+            data_dir: PathBuf::from(r"C:\Users\dev\.gemini\antigravity\brain"),
+            mcp_registered: Some(true),
+            login: None,
+        },
+        anthropic: hearth_core::ProviderHealth {
+            provider_name: "Anthropic (Claude Code)".into(),
+            binary_found: true,
+            resolved_binary: Some(r"C:\Users\dev\.local\bin\claude.exe".into()),
+            version_line: Some("2.1.40 (Claude Code)".into()),
+            data_dir_exists: true,
+            data_dir: PathBuf::from(r"C:\Users\dev\.claude\projects"),
+            mcp_registered: None,
+            login: None,
+        },
+        opencode: hearth_core::ProviderHealth {
+            provider_name: "OpenCode".into(),
+            binary_found: true,
+            resolved_binary: Some(r"C:\Users\dev\.local\bin\opencode.exe".into()),
+            version_line: Some("opencode 0.5.0".into()),
+            ..hearth_core::ProviderHealth::default()
+        },
+        key_statuses: vec![
+            hearth_core::KeyFileStatus {
+                provider: Provider::OpenRouter,
+                env_file: "openrouter.env".into(),
+                path: PathBuf::from(r"D:\tools\keys\openrouter.env"),
+                found: true,
+                env_var_hint: "OPENROUTER_API_KEY".into(),
+                in_vault: true,
+            },
+            hearth_core::KeyFileStatus {
+                provider: Provider::Groq,
+                env_file: "groq.env".into(),
+                path: PathBuf::from(r"D:\tools\keys\groq.env"),
+                found: false,
+                env_var_hint: "GROQ_API_KEY".into(),
+                in_vault: false,
+            },
+        ],
+        lore_status: hearth_core::LoreStatus {
+            binary_path: Some(PathBuf::from("lore.exe")),
+            claude_mcp_linked: true,
+            skills_installed: 3,
+            ..hearth_core::LoreStatus::default()
+        },
+        wezterm_found: true,
+        hearth_mcp_bin: Some(PathBuf::from(r"D:\tools\hearth\bin\hearth-mcp.exe")),
+        config_path: PathBuf::from(r"C:\Users\dev\.hearth\config.json"),
+        config_exists: true,
+    }
+}

@@ -223,7 +223,7 @@ impl HearthApp {
         }
         self.config.keys_dir = Some(folder.clone());
         self.state.config.keys_dir = Some(folder.clone());
-        ui.set_field_text(self.ids.set_keys_dir, &folder);
+        self.state.show_setting(ui, &self.ids, crate::ui::SetKey::KeysFolder);
         self.setup.moved(ui, &self.config);
     }
 

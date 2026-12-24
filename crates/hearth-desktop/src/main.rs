@@ -54,7 +54,7 @@ use crate::palette::Outcome;
 use crate::pickers::PickerOutcome;
 use crate::palette_key::ACTION_PALETTE;
 use crate::platform_os::{
-    copy_to_clipboard, open_file_in_explorer, open_folder_in_explorer, quick_initial_diagnostics,
+    copy_to_clipboard, open_file_in_explorer, quick_initial_diagnostics,
     render_screenshots, spawn_hearth_tray_silently,
 };
 use crate::stop_key::ACTION_STOP_RUN;
@@ -453,11 +453,6 @@ impl HearthApp {
             return;
         }
         match self.state.pickers.handle(ui, &ev) {
-            PickerOutcome::Changed(trigger) if trigger == self.ids.set_ui_zoom => {
-                let level = self.state.pickers.selected(trigger);
-                self.set_ui_zoom(ui, crate::theme::ZOOM_LEVELS.get(level).copied().unwrap_or(1.0));
-                return;
-            }
             PickerOutcome::Changed(trigger) if trigger == self.ids.gallery_repo_choice => {
                 let i = self.state.pickers.selected(trigger);
                 let repo = i.checked_sub(1).and_then(|i| self.ids.gallery_repos.get(i).cloned());
@@ -466,6 +461,9 @@ impl HearthApp {
                 return;
             }
             PickerOutcome::Changed(trigger) => {
+                if self.on_setting_picked(ui, trigger) {
+                    return;
+                }
                 if let Some(choice) = self.run_picker.picked(&self.state.pickers, trigger) {
                     self.on_run_choice_edited(ui, choice);
                 }
@@ -484,6 +482,10 @@ impl HearthApp {
         }
         if let Some(choice) = self.run_picker.handle(ui, ev) {
             self.on_run_choice_edited(ui, choice);
+            self.sync_thumb_timer(ctx);
+            return;
+        }
+        if self.on_settings_event(ui, &ev) {
             self.sync_thumb_timer(ctx);
             return;
         }
@@ -666,53 +668,17 @@ impl HearthApp {
                     || id == self.ids.aside_sub_strip
                 {
                     self.open_settings(ui);
-                } else if id == self.ids.btn_set_save {
-                    self.handle_save_settings(ui);
-                } else if id == self.ids.btn_set_reset {
-                    self.handle_reset_settings(ui);
-                } else if id == self.ids.btn_set_probe || id == self.ids.btn_set_a_verify {
-                    let cfg = self.state.read_settings_form(ui, &self.ids);
-                    self.spawn_diagnostics_probe(ui, cfg, true);
-                } else if id == self.ids.btn_set_details {
-                    self.state.toggle_settings_details(ui, &self.ids);
-                    self.show_phone_card(ui);
-                } else if id == self.ids.btn_set_setup {
-                    self.open_setup(ui);
-                } else if let Some(&(_, provider)) = self.ids.set_key_buttons.iter().find(|(b, _)| *b == id) {
-                    self.open_setup_for_key(ui, provider);
-                } else if id == self.ids.btn_set_projects || id == self.ids.btn_hidden_projects {
+                } else if id == self.ids.btn_hidden_projects {
                     self.open_projects(ui);
                 } else if id == self.ids.hidden_ask {
                     let asking = self.state.hidden_asking().first().map(|s| s.id.clone());
                     if let Some(sid) = asking {
                         self.state.open_session_in_focus(ui, &mut self.ids, sid);
                     }
-                } else if id == self.ids.btn_set_g_test {
-                    let cfg = self.state.read_settings_form(ui, &self.ids);
-                    self.spawn_diagnostics_probe(ui, cfg, false);
-                    self.spawn_quota_refresh(ui);
-                } else if id == self.ids.btn_set_g_mcp {
-                    let cfg = self.state.read_settings_form(ui, &self.ids);
-                    self.spawn_mcp_registration(ui, cfg);
-                } else if id == self.ids.btn_set_g_login {
-                    let cfg = self.state.read_settings_form(ui, &self.ids);
-                    let said = self.sign_in(Provider::Google, cfg);
-                    self.state.toast = Some(said.map_or_else(|e| format!("The sign-in did not start: {e}"), str::to_string));
-                    self.state.refresh_banner(ui, &self.ids);
-                } else if id == self.ids.btn_set_a_login {
-                    let cfg = self.state.read_settings_form(ui, &self.ids);
-                    let said = self.sign_in(Provider::Anthropic, cfg);
-                    self.state.toast = Some(said.map_or_else(|e| format!("The sign-in did not start: {e}"), str::to_string));
-                    self.state.refresh_banner(ui, &self.ids);
                 } else if id == self.ids.platforms.add {
                     self.add_platform(ui);
                 } else if let Some(&(_, provider)) = self.ids.platforms.remove.iter().find(|(b, _)| *b == id) {
                     self.remove_platform(ui, provider);
-                } else if id == self.ids.btn_set_open_state_dir {
-                    if let Err(e) = open_folder_in_explorer(&self.paths.hearth_state_dir) {
-                        self.state.toast = Some(e);
-                        self.state.refresh_banner(ui, &self.ids);
-                    }
                 } else if id == self.ids.btn_toggle_sidebar {
                     self.state.toggle_sidebar_drawer(ui, &self.ids);
                 } else if id == self.ids.btn_toggle_aux {
@@ -993,6 +959,7 @@ impl HearthApp {
     /// the other panel's list) is closed, the message box holds the open session's words, then the zoom pass brings
     /// whatever the callback built to the zoom.
     fn settle(&mut self, ui: &mut Ui) {
+        self.save_typed_setting(ui);
         self.state.keep_drafts(ui, &mut self.ids);
         self.state.hold_list(ui, &mut self.ids);
         self.close_covered_pickers(ui);

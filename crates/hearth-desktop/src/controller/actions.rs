@@ -875,6 +875,7 @@ impl HearthApp {
 
     /// The lists the providers sent since the last tick take the place of the last ones, in an open list too.
     pub(crate) fn show_arrived_models(&mut self, ui: &mut Ui, listed: &[Provider]) {
+        self.offer_models_in_settings(ui, false);
         let looked = self.state.pickers.shown_owner();
         let shown = self.run_picker.target().is_some_and(|t| listed.contains(&t.provider()));
         if shown {

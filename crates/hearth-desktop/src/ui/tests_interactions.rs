@@ -1181,21 +1181,21 @@ fn artifacts_summary_counts_images_and_files() {
 fn settings_config_error_banner_shows_and_clears_parse_error() {
     let (mut ui, ids, mut state) = build(multi_repo_snapshot());
     assert!(state.config_parse_error.is_none());
-    assert!(!ui.nodes[ids.set_config_error_banner].visible);
+    assert!(!ui.nodes[ids.set.error_banner].visible);
 
     state.set_config_parse_error(&mut ui, &ids, Some("bad json".into()));
     assert_eq!(state.config_parse_error.as_deref(), Some("bad json"));
-    assert!(ui.nodes[ids.set_config_error_banner].visible);
+    assert!(ui.nodes[ids.set.error_banner].visible);
     assert!(
-        ui.nodes[ids.set_config_error_text].text().contains("bad json"),
+        ui.nodes[ids.set.error_text].text().contains("bad json"),
         "expected banner text to include error message, got: {}",
-        ui.nodes[ids.set_config_error_text].text()
+        ui.nodes[ids.set.error_text].text()
     );
 
     state.set_config_parse_error(&mut ui, &ids, None);
     assert!(state.config_parse_error.is_none());
-    assert!(!ui.nodes[ids.set_config_error_banner].visible);
-    assert_eq!(ui.nodes[ids.set_config_error_text].text(), "");
+    assert!(!ui.nodes[ids.set.error_banner].visible);
+    assert_eq!(ui.nodes[ids.set.error_text].text(), "");
 }
 
 #[test]
