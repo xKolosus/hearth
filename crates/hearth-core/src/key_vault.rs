@@ -1,4 +1,5 @@
-//! The API keys a person gives Hearth, in the operating system's encrypted store ([`crate::os::vault`]).
+//! The API keys a person gives Hearth, and the gateway's own key, in the operating system's encrypted store
+//! ([`crate::os::vault`]).
 //!
 //! It is off until a program turns it on with [`open`], in its `main`: tests never see the person's own keys. It keeps
 //! keys from other accounts, copied files and backups. A program that runs as the same person can still ask for them.
@@ -10,6 +11,9 @@ use std::ffi::OsStr;
 use std::sync::OnceLock;
 
 pub use crate::os::vault::NAME;
+
+/// The gateway's entry. No provider's key file has this name.
+const GATEWAY: &str = "gateway-certificate";
 
 static OPEN: OnceLock<Vault> = OnceLock::new();
 
@@ -66,6 +70,15 @@ impl Vault {
     /// Whether there was one.
     pub fn remove(&self, provider: Provider) -> Result<bool, String> {
         store::delete(&self.entry(provider)?)
+    }
+
+    /// The gateway's certificate with its private key, as `gateway::certificate` writes them.
+    pub(crate) fn gateway_certificate(&self) -> Result<Option<SecretKey>, String> {
+        Ok(store::get(&format!("{}{GATEWAY}", self.0))?.map(SecretKey::new))
+    }
+
+    pub(crate) fn save_gateway_certificate(&self, text: &str) -> Result<(), String> {
+        store::put(&format!("{}{GATEWAY}", self.0), text)
     }
 
     /// Removes every key of this Hearth's.

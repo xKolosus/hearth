@@ -80,7 +80,7 @@ mod store {
         if secret.len() > MAX_BYTES {
             return Err("the key is too long for Windows' store".to_string());
         }
-        let (mut target, mut comment, mut user) = (wide(name), wide("API key saved by Hearth"), wide("Hearth"));
+        let (mut target, mut comment, mut user) = (wide(name), wide("Saved by Hearth"), wide("Hearth"));
         let credential = Credential {
             flags: 0,
             kind: GENERIC,

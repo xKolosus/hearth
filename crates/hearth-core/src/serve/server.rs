@@ -59,15 +59,17 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     let endpoint = Endpoint { port, token: random_token()?, pid: std::process::id() };
     endpoint.write(paths)?;
 
-    // The read-only gateway: a separate listener, also on loopback only, off unless `hearth gateway on`. Serve's own
-    // control port above is not exposed through it. Hearth never touches firewall rules.
-    {
+    // The read-only gateway: a separate listener, off unless `hearth gateway on`, and on loopback only unless it is
+    // encrypted. Serve's own control port above is not exposed through it. Hearth never touches firewall rules.
+    // On a thread of its own: reading its certificate can take seconds, and serve answers meanwhile.
+    if config.gateway.enabled {
         let source = Arc::new(crate::gateway::LiveSource::new(paths.clone(), Arc::clone(&service)));
-        match crate::gateway::start_if_enabled(&config.gateway, paths, source) {
+        let (gateway, paths) = (config.gateway.clone(), paths.clone());
+        std::thread::spawn(move || match crate::gateway::start_if_enabled(&gateway, &paths, source) {
             Ok(Some(addr)) => eprintln!("hearth gateway (read only) listening on {addr}"),
             Ok(None) => {}
             Err(e) => eprintln!("hearth gateway not started: {e}"),
-        }
+        });
     }
 
     ticker::start(Arc::clone(&service), Arc::clone(&bell), Arc::clone(&board));

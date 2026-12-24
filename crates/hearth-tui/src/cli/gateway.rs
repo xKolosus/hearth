@@ -20,7 +20,9 @@ pub(super) fn cmd_gateway(engine: &HearthEngine, action: GatewayCmd, out: &mut i
         GatewayCmd::Status => {
             let g = &config.gateway;
             let addr = g.listen_addr();
-            writeln!(out, "gateway: {} ({addr}, this PC only; read only, not encrypted, with a device token)", if g.enabled { "on" } else { "off" }).map_err(io)?;
+            let place = if addr.ip().is_loopback() { "this PC only" } else { "your network" };
+            let encrypted = if g.tls { "encrypted" } else { "not encrypted" };
+            writeln!(out, "gateway: {} ({addr}, {place}; read only, {encrypted}, with a device token)", if g.enabled { "on" } else { "off" }).map_err(io)?;
             if let Err(e) = g.check_address() {
                 writeln!(out, "Note: {e}").map_err(io)?;
             }
@@ -35,8 +37,12 @@ pub(super) fn cmd_gateway(engine: &HearthEngine, action: GatewayCmd, out: &mut i
             config.gateway.enabled = on;
             config.save(&engine.paths.raw)?;
             writeln!(out, "gateway {}. Restart serve to apply: `hearth serve --stop`, then it starts again on next use.", if on { "on" } else { "off" }).map_err(io)?;
-            if on {
-                writeln!(out, "It listens on {}, on this PC only, until the connection is encrypted. {REACHED_BY}", config.gateway.listen_addr()).map_err(io)?;
+            let addr = config.gateway.listen_addr();
+            if on && !addr.ip().is_loopback() {
+                writeln!(out, "It listens on {addr}, encrypted, for your network.").map_err(io)?;
+            } else if on {
+                let until = if config.gateway.tls { "" } else { ", until the connection is encrypted" };
+                writeln!(out, "It listens on {addr}, on this PC only{until}. {REACHED_BY}").map_err(io)?;
             }
             Ok(())
         }
@@ -67,10 +73,14 @@ pub(super) fn cmd_pair(engine: &HearthEngine, name: Option<String>, action: Opti
         }
         None => {
             let config = HearthConfig::load(&engine.paths.raw);
-            let (addr, code) = gateway::new_pair_code(&engine.paths.raw, &config.gateway, name.as_deref().unwrap_or(""))?;
-            writeln!(out, "address: {addr}").map_err(io)?;
-            writeln!(out, "code:    {code}").map_err(io)?;
-            writeln!(out, "One use, valid 10 minutes. {REACHED_BY}").map_err(io)?;
+            let offer = gateway::new_pair_code(&engine.paths.raw, &config.gateway, name.as_deref().unwrap_or(""))?;
+            writeln!(out, "address: {}", offer.address).map_err(io)?;
+            writeln!(out, "code:    {}", offer.code).map_err(io)?;
+            if let Some(f) = &offer.fingerprint {
+                writeln!(out, "certificate (SHA-256): {f}").map_err(io)?;
+            }
+            let how = if config.gateway.listen_addr().ip().is_loopback() { REACHED_BY } else { "The device must be on the same network." };
+            writeln!(out, "One use, valid 10 minutes. {how}").map_err(io)?;
             if !config.gateway.enabled {
                 writeln!(out, "Note: the gateway is off. `hearth gateway on` and restart serve first.").map_err(io)?;
             }
@@ -129,5 +139,19 @@ mod tests {
         assert!(status.contains("on (127.0.0.1:7480, this PC only") && status.contains("Note: "), "{status}");
         let code = run_cli(&engine, &["hearth", "pair"]).unwrap();
         assert!(code.contains("address: 127.0.0.1:7480") && !code.contains("192.168"), "{code}");
+    }
+
+    #[test]
+    fn encrypted_it_says_so_and_pairs_nothing_without_the_encrypted_store() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = test_engine(&tmp);
+        let mut config = HearthConfig::load(&engine.paths.raw);
+        (config.gateway.tls, config.gateway.bind) = (true, Some("192.168.1.42".into()));
+        config.save(&engine.paths.raw).unwrap();
+        let status = run_cli(&engine, &["hearth", "gateway", "status"]).unwrap();
+        assert!(status.contains("off (192.168.1.42:7480, your network; read only, encrypted,"), "{status}");
+        // A test has no encrypted store, so there is no certificate to give with a code.
+        let refused = run_cli(&engine, &["hearth", "pair"]).unwrap_err();
+        assert!(refused.contains("encrypted store"), "{refused}");
     }
 }

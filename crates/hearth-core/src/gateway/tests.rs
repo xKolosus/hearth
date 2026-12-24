@@ -465,10 +465,10 @@ fn with_the_gateway_off_nothing_listens() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
-    let off = GatewayConfig { enabled: false, port, bind: Some("127.0.0.1".into()) };
+    let off = GatewayConfig { enabled: false, port, bind: Some("127.0.0.1".into()), tls: false };
     assert_eq!(start_if_enabled(&off, &p, Arc::new(Fake)).unwrap(), None);
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
-    let on = |bind: &str| GatewayConfig { enabled: true, port: 0, bind: Some(bind.into()) };
+    let on = |bind: &str| GatewayConfig { enabled: true, port: 0, bind: Some(bind.into()), tls: false };
     assert!(start_if_enabled(&on("127.0.0.1"), &p, Arc::new(Fake)).unwrap().is_some());
     // An address of the documentation's own network: binding it would fail, so what listens is this PC's own.
     let old = start_if_enabled(&on("192.0.2.7"), &p, Arc::new(Fake)).unwrap().unwrap();
