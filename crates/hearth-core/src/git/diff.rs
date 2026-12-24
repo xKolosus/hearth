@@ -30,7 +30,7 @@ pub struct SessionChanges {
 /// The changes in the checkout at `worktree` since it left `base` (a branch such as `main`).
 pub fn session_changes(worktree: &Path, base: &str) -> Result<SessionChanges, String> {
     let fork_point = git(worktree, &["merge-base", base, "HEAD"])?;
-    let files = parse_numstat(&git(worktree, &["diff", "--numstat", "-z", &fork_point])?);
+    let files = changed_files(worktree, &[&fork_point])?;
     let range = format!("{fork_point}..HEAD");
     let commits = parse_log(&git(worktree, &["log", "--format=%H%x1f%s", &range])?);
     Ok(SessionChanges { fork_point, files, commits })
@@ -38,29 +38,53 @@ pub fn session_changes(worktree: &Path, base: &str) -> Result<SessionChanges, St
 
 /// The full patch of one file (or of everything when `file` is `None`) since `fork_point`, for showing.
 pub fn session_patch(worktree: &Path, fork_point: &str, file: Option<&Path>) -> Result<String, String> {
-    let shown = file.map(|f| f.to_string_lossy().into_owned());
-    let mut args = vec!["diff", fork_point];
-    if let Some(f) = shown.as_deref() {
-        args.extend(["--", f]);
+    shown_patch(worktree, &[fork_point], file)
+}
+
+/// A line that says a file's line endings changed, as a note of the patch (git's own start the same way).
+const ENDINGS_NOTE: &str = "\\ The line endings changed in this file. Below are its other changes.";
+const ONLY_ENDINGS_NOTE: &str = "\\ Only the line endings changed in this file.";
+
+/// A file rewritten with other line endings has every line changed for git: here it counts, and shows, what else
+/// changed, and says that the endings did.
+const IGNORE_ENDINGS: &str = "--ignore-cr-at-eol";
+
+fn changed_files(worktree: &Path, revs: &[&str]) -> Result<Vec<FileChange>, String> {
+    let list = |how: &[&str]| git(worktree, &[&["diff", "--numstat", "-z"], how, revs].concat()).map(|t| parse_numstat(&t));
+    let mut files = list(&[])?;
+    // git leaves out a file of which only the endings changed.
+    let real = list(&[IGNORE_ENDINGS])?;
+    for f in files.iter_mut().filter(|f| f.added.is_some()) {
+        let other = real.iter().find(|r| r.path == f.path);
+        (f.added, f.removed) = other.map_or((Some(0), Some(0)), |r| (r.added, r.removed));
     }
-    git(worktree, &args)
+    Ok(files)
+}
+
+fn shown_patch(worktree: &Path, revs: &[&str], file: Option<&Path>) -> Result<String, String> {
+    let named = file.map(|f| f.to_string_lossy().into_owned());
+    let of: Vec<&str> = named.iter().flat_map(|f| ["--", f.as_str()]).collect();
+    let run = |how: &[&str]| git(worktree, &[&["diff"], how, revs, of.as_slice()].concat());
+    let patch = run(&[IGNORE_ENDINGS])?;
+    if file.is_none() || run(&["--numstat"])? == run(&["--numstat", IGNORE_ENDINGS])? {
+        return Ok(patch);
+    }
+    Ok(match patch.contains("\n@@") {
+        true => format!("{ENDINGS_NOTE}\n{patch}"),
+        false => ONLY_ENDINGS_NOTE.to_string(),
+    })
 }
 
 /// The files one commit (one of the session's turns) changed against its parent, for a per-turn filter.
 pub fn commit_files(worktree: &Path, sha: &str) -> Result<Vec<FileChange>, String> {
     let parent = format!("{sha}^");
-    Ok(parse_numstat(&git(worktree, &["diff", "--numstat", "-z", &parent, sha])?))
+    changed_files(worktree, &[&parent, sha])
 }
 
 /// One commit's patch of `file` (or all of it when `file` is `None`).
 pub fn commit_patch(worktree: &Path, sha: &str, file: Option<&Path>) -> Result<String, String> {
     let parent = format!("{sha}^");
-    let shown = file.map(|f| f.to_string_lossy().into_owned());
-    let mut args = vec!["diff", parent.as_str(), sha];
-    if let Some(f) = shown.as_deref() {
-        args.extend(["--", f]);
-    }
-    git(worktree, &args)
+    shown_patch(worktree, &[&parent, sha], file)
 }
 
 /// `git diff --numstat -z`: `added\tremoved\tpath\0` per file ("-" for binary). Renames give
@@ -104,6 +128,32 @@ mod tests {
         assert_eq!((got[0].added, got[0].removed), (Some(3), Some(1)));
         assert_eq!((got[1].added, got[1].removed), (None, None));
         assert_eq!(got[2].path, PathBuf::from("new.rs"));
+    }
+
+    #[test]
+    fn changed_line_endings_do_not_hide_the_real_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let g = |args: &[&str]| git(repo, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "core.autocrlf", "false"]);
+        for name in ["both.txt", "ends.txt", "plain.txt"] {
+            std::fs::write(repo.join(name), "one\ntwo\nthree\n").unwrap();
+        }
+        g(&["add", "."]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+        std::fs::write(repo.join("both.txt"), "one\r\nTWO\r\nthree\r\n").unwrap();
+        std::fs::write(repo.join("ends.txt"), "one\r\ntwo\r\nthree\r\n").unwrap();
+        std::fs::write(repo.join("plain.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        let changes = session_changes(repo, "main").unwrap();
+        let counts: Vec<_> = changes.files.iter().map(|f| (f.path.to_str().unwrap(), f.added, f.removed)).collect();
+        let n = Some;
+        assert_eq!(counts, [("both.txt", n(1), n(1)), ("ends.txt", n(0), n(0)), ("plain.txt", n(1), n(0))]);
+        let patch = |name: &str| session_patch(repo, &changes.fork_point, Some(Path::new(name))).unwrap();
+        let both = patch("both.txt");
+        assert!(both.starts_with(ENDINGS_NOTE) && both.contains("\n-two") && !both.contains("\n-one"), "{both}");
+        assert_eq!(patch("ends.txt"), ONLY_ENDINGS_NOTE);
+        assert!(patch("plain.txt").starts_with("diff "), "nothing to say of a file whose endings stayed");
     }
 
     #[test]
