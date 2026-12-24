@@ -14,6 +14,7 @@ use hearth_core::{
     build_handoff_prompt, execute_run_with_control, launch_interactive_terminal, Provider,
     RunChoice, RunControl, RunOutcome, RunRequest,
 };
+use hearth_core::holder::{held_runs, new_held_dir, start_held, HeldTask};
 use hyperpane::widgets::Ui;
 use std::sync::mpsc;
 use std::thread;
@@ -64,7 +65,10 @@ impl HearthApp {
         }
         let repo_path = || self.state.snapshot.repos.iter().find(|r| r.name == req.repo).and_then(|r| r.path.clone());
         let folder = req.cwd.clone().or_else(repo_path);
-        self.turn_begins(run.sent_at, folder);
+        // In a program of its own, so that quitting Hearth, a crash or an update does not end the answer.
+        let held = new_held_dir(self.ledger.paths());
+        self.turn_begins(run.sent_at, folder, held.as_deref().ok());
+        let task = HeldTask { request: req.clone(), answers: true, sent_at: run.sent_at, model_shown: run.model.clone() };
         // One that waited its turn does not take the page someone is writing on.
         let writing = req.tag.as_deref() == Some("hearth-queue") && !ui.field_text(self.ids.composer).trim().is_empty();
         let page = self.state.runs.page.clone();
@@ -83,9 +87,43 @@ impl HearthApp {
         }
 
         let ledger = self.ledger.clone();
-        thread::spawn(move || {
-            let _ = execute_run_with_control(req, &ledger, Some(tx), &control);
+        thread::spawn(move || match held {
+            Ok(dir) => start_held(&ledger, &dir, task, tx, &control),
+            Err(_) => drop(execute_run_with_control(req, &ledger, Some(tx), &control)),
         });
+    }
+
+    /// The answers that went on, or ended, while no window was open: shown as if it had been open all along.
+    pub(crate) fn take_up_held_runs(&mut self, ui: &mut Ui) {
+        let found = held_runs(self.ledger.paths());
+        if found.is_empty() {
+            return;
+        }
+        for held in found {
+            let (task, dir) = (held.task.clone(), held.dir().to_path_buf());
+            let req = task.request;
+            let control = RunControl::answering();
+            let mut run = ActiveRun::with_model(req.provider, task.model_shown, req.repo.clone(), req.session_id.clone(), control.clone());
+            run.prompt = req.prompt.clone();
+            run.sent_at = task.sent_at;
+            let gone_by = (chrono::Utc::now() - task.sent_at).to_std().unwrap_or_default();
+            run.started_at = Instant::now().checked_sub(gone_by).unwrap_or_else(Instant::now);
+            run.catch_up(&held.so_far);
+            let new_session = req.session_id.is_none().then(|| run.session_id.clone()).flatten();
+            let events = held.take_up(&control);
+            let page = self.state.runs.page.take();
+            let key = self.state.runs.start(run, events);
+            self.state.runs.page = page;
+            match (&new_session, self.db.as_ref()) {
+                // Its window may have ended before it could save the choice.
+                (Some(id), Some(db)) => drop(db.save_session_run_prefs(id, &RunChoice::of_request(&req), task.sent_at)),
+                _ => self.run_choices.hold_for_new_session(key, RunChoice::of_request(&req)),
+            }
+            self.turn_goes_on(task.sent_at, &dir);
+        }
+        self.refresh_run_views(ui);
+        self.state.refresh_question_panel(ui, &mut self.ids);
+        self.state.refresh_inspector(ui, &mut self.ids);
     }
 
     /// "Continue here": ends the session's process in the other app, then the composer sends to it as to any session.
@@ -151,6 +189,7 @@ impl HearthApp {
     /// queued send that may now run.
     pub(crate) fn on_run_ended(&mut self, ui: &mut Ui, ended: Ended) {
         self.run_choices.release(&ended.key);
+        ended.run.control.let_go();
         let session = ended.session_id().map(str::to_string);
         self.turn_ended(ended.run.sent_at, session.as_deref());
         // The page this run was begun on is still open.
@@ -185,6 +224,9 @@ impl HearthApp {
             }
             Ending::Failed(err) => format!("Run failed: {err}"),
         });
+        if ended.run.unanswered {
+            self.state.toast = Some(format!("The answer in {} was stopped: it asked you something and Hearth was closed for 12 hours.", ended.run.repo));
+        }
         if matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS)) {
             self.sync_sent_mail();
             self.state.refresh_inspector(ui, &mut self.ids);

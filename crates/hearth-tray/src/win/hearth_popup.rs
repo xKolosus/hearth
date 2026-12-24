@@ -1147,7 +1147,7 @@ fn draw_popup(hdc: Hdc, w: i32, h: i32, layout: &PopupLayout, fonts: &Fonts, hov
                 );
             }
             RowKind::Item => {
-                let is_quit = matches!(row.action, Some(MenuAction::Quit | MenuAction::QuitAnyway));
+                let is_quit = matches!(row.action, Some(MenuAction::Quit | MenuAction::QuitAnyway | MenuAction::QuitLetRun));
                 let is_hovered = hovered == Some(idx);
                 if is_hovered {
                     let fill = if is_quit { palette::DANGER_HOVER } else { palette::HOVER_ROW };

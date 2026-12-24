@@ -1,7 +1,7 @@
 //! Hearth's one window, as other processes see it. The desktop marks its window with a property (its title says what
 //! is open, so it cannot be found by that); the tray and a second `hearth-desktop.exe` find it by the mark, bring it
 //! forward, hand it a request (`desktop_request`) or ask it to close. The mark's value is one more than the number of
-//! agent runs living in that window, so the tray can ask before a quit cuts one off.
+//! agent runs that would end with that window, so the tray can ask before a quit cuts one off.
 
 use crate::desktop_request::{self, DesktopRequest, TIMER_ID};
 use chrono::Utc;
@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 const MARK: &str = "HearthDesktop";
 /// `WM_CLOSE`'s wParam for "close now": without it a window with an agent answering hides until the answer is in.
 pub const CLOSE_NOW: usize = 0x4845;
+/// "Close now if every agent goes on without this window": an update asks this. Otherwise it is an ordinary close.
+pub const CLOSE_IF_KEPT: usize = 0x4846;
 const LOCK_NAME: &str = "desktop.lock";
 /// How long a second start waits for the first one's window before opening its own after all.
 const HAND_OVER_WAIT: Duration = Duration::from_secs(5);
@@ -112,6 +114,11 @@ fn start_with(state_dir: &Path, wait: Duration, mut hand_over: impl FnMut() -> b
             Ok(None) | Err(_) => return Start::Open(None),
         }
     }
+}
+
+/// Whether a window of this state folder is open, shown or hidden.
+pub fn is_open(state_dir: &Path) -> bool {
+    matches!(claim(state_dir), Ok(None))
 }
 
 /// The lock on `desktop.lock`, or `None` while another desktop holds it. Windows drops it with the process.

@@ -4,6 +4,7 @@
 use hearth_core::{
     format_duration, Ask, AskReply, LedgerRun, Provider, RunControl, RunEvent, RunOutcome, SessionStatus,
 };
+use hearth_core::holder::Noted;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
@@ -74,6 +75,8 @@ pub struct ActiveRun {
     pub asks: Vec<Ask>,
     /// What was sent into it while it worked, oldest first.
     pub said: Vec<Said>,
+    /// It was stopped because it asked something and no window was open for hours.
+    pub unanswered: bool,
     pub control: RunControl,
 }
 
@@ -113,6 +116,7 @@ impl ActiveRun {
             last_tool: None,
             asks: Vec::new(),
             said: Vec::new(),
+            unanswered: false,
             control,
         }
     }
@@ -146,6 +150,21 @@ impl ActiveRun {
             RunEvent::AskWithdrawn(id) => self.asks.retain(|a| a.id != *id),
             RunEvent::Heard(id) => self.said.iter_mut().filter(|s| s.id == *id).for_each(|s| s.heard = true),
             RunEvent::Finished { .. } | RunEvent::Failed(_) => {}
+        }
+    }
+
+    /// Takes in what happened before this window took the run up.
+    pub fn catch_up(&mut self, so_far: &[Noted]) {
+        for line in so_far {
+            match line {
+                Noted::Event(event) => self.apply(event),
+                Noted::Said { id, text, at } => {
+                    self.said.push(Said { id: id.clone(), text: text.trim().to_string(), at: *at, heard: false });
+                }
+                Noted::Answered(id) => self.asks.retain(|a| a.id != *id),
+                Noted::Unanswered => self.unanswered = true,
+                Noted::StopAsked => {}
+            }
         }
     }
 
@@ -210,16 +229,6 @@ impl ActiveRun {
         }
     }
 
-    /// The sidebar's badge for a session with this run.
-    pub fn badge(&self) -> &'static str {
-        if self.is_stopping() {
-            "Stopping"
-        } else if !self.asks.is_empty() {
-            "Needs you"
-        } else {
-            "Running"
-        }
-    }
 }
 
 /// How a run ended.
@@ -371,6 +380,11 @@ impl Runs {
             0 => run.banner_text(),
             n => format!("{} · {n} more running", run.banner_text()),
         })
+    }
+
+    /// Runs that end when this program does.
+    pub fn ending_with_window(&self) -> usize {
+        self.live.values().filter(|live| !live.run.control.is_held()).count()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -579,7 +593,7 @@ pub(crate) mod tests {
         let (_k, tx) = start(&mut runs, Some("A"));
         assert_eq!(runs.for_session("A").unwrap().request_stop(), StopRequest::Sent);
         assert_eq!(runs.for_session("A").unwrap().request_stop(), StopRequest::AlreadyStopping);
-        assert_eq!(runs.for_session("A").unwrap().badge(), "Stopping");
+        assert!(runs.for_session("A").unwrap().is_stopping());
         tx.send(RunEvent::Finished { run: ledger_run("A"), outcome: RunOutcome::StoppedByUser }).unwrap();
         let drained = runs.drain();
         assert!(matches!(

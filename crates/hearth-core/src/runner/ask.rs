@@ -4,12 +4,13 @@
 
 use super::shown_in;
 use crate::history::basename_of;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// How much of a request the card shows. What is cut is said, so nobody allows what they cannot see.
 const DETAIL_CHARS: usize = 6_000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskQuestion {
     pub question: String,
     /// Each choice and what it means.
@@ -17,7 +18,7 @@ pub struct AskQuestion {
     pub multi: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AskKind {
     Permission,
     /// A plan (markdown) to approve before the agent starts on it.
@@ -26,7 +27,7 @@ pub enum AskKind {
 }
 
 /// One request that a turn waits on.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
     pub id: String,
     pub kind: AskKind,
@@ -40,7 +41,7 @@ pub struct Ask {
     input: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AskReply {
     Allow,
     /// Allow this and what [`Ask::turn_scope`] says, until the turn ends. Nothing is saved.

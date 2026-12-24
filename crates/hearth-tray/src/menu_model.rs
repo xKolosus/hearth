@@ -29,8 +29,9 @@ pub enum MenuAction {
     ToggleStartup,
     /// Close Hearth's window and the tray. Anvil's queue keeps going (`hearth serve` is left alone).
     Quit,
-    /// The two answers to `quit_menu`.
+    /// The answers to `quit_menu`.
     QuitAnyway,
+    QuitLetRun,
     KeepOpen,
 }
 
@@ -144,20 +145,27 @@ pub fn offline_menu(why: &str, startup_enabled: bool) -> Vec<MenuEntry> {
     out
 }
 
-/// Asked in the popup before a quit that would cut off agents answering in Hearth's window.
-pub fn quit_menu(runs: usize) -> Vec<MenuEntry> {
+/// Asked in the popup before a quit while agents answer: `ending` of them would end with Hearth's window, and `kept`
+/// go on without it unless they are stopped.
+pub fn quit_menu(ending: usize, kept: usize) -> Vec<MenuEntry> {
+    let runs = ending + kept;
     let (who, stop) = match runs {
         1 => ("1 agent is still answering".to_string(), "Quit and stop it"),
         n => (format!("{n} agents are still answering"), "Quit and stop them"),
     };
-    vec![
+    let let_run = MenuEntry::item(if runs == 1 { "Quit, let it finish" } else { "Quit, let them finish" }, MenuAction::QuitLetRun);
+    let mut out = vec![
         MenuEntry::heading("Quit Hearth?"),
         MenuEntry::note(&who),
         MenuEntry::note("Jobs in the queue keep going"),
         MenuEntry::Separator,
         MenuEntry::item("Keep Hearth open", MenuAction::KeepOpen),
-        MenuEntry::item(stop, MenuAction::QuitAnyway),
-    ]
+    ];
+    if ending == 0 {
+        out.push(let_run);
+    }
+    out.push(MenuEntry::item(stop, MenuAction::QuitAnyway));
+    out
 }
 
 fn push_actions(out: &mut Vec<MenuEntry>, startup_enabled: bool) {
@@ -272,7 +280,7 @@ mod tests {
 
     #[test]
     fn quitting_asks_first_when_it_would_cut_an_agent_off() {
-        let one = quit_menu(1);
+        let one = quit_menu(1, 0);
         assert_eq!(labels(&one), vec![
             "Quit Hearth?",
             "1 agent is still answering",
@@ -283,7 +291,11 @@ mod tests {
         ]);
         assert_eq!(one[4].action(), Some(&MenuAction::KeepOpen));
         assert_eq!(one[5].action(), Some(&MenuAction::QuitAnyway));
-        assert_eq!(labels(&quit_menu(3))[1], "3 agents are still answering");
+        assert_eq!(labels(&quit_menu(2, 1))[1], "3 agents are still answering");
+        let kept = quit_menu(0, 2);
+        assert_eq!(labels(&kept)[4..], ["Keep Hearth open", "Quit, let them finish", "Quit and stop them"]);
+        assert_eq!(kept[5].action(), Some(&MenuAction::QuitLetRun));
+        assert_eq!(quit_menu(1, 2).len(), 6, "no promise that one of them would not keep");
     }
 
     #[test]

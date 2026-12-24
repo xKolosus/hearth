@@ -6,7 +6,7 @@
 //! own list of running sessions and Hearth's index; an Antigravity run is counted but cannot be named.
 
 use hearth_core::claude::live::{same_session, scan_live};
-use hearth_core::desktop_window::CLOSE_NOW;
+use hearth_core::desktop_window::{CLOSE_IF_KEPT, CLOSE_NOW};
 use hearth_core::model::LiveStatus;
 use hearth_core::serve::{Client, Endpoint, Request};
 use hearth_core::{HearthDb, HearthPaths};
@@ -149,7 +149,7 @@ fn started_by(all: &[Process], pid: u32, roots: &[u32]) -> bool {
 /// How Hearth's window is asked to close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum How {
-    /// As its close button does: an agent that started meanwhile finishes first, and then this fails.
+    /// Only if every agent goes on without it: one that would end with the window finishes first, and then this fails.
     WhenIdle,
     /// Now, with any agent in it.
     Now,
@@ -180,7 +180,7 @@ pub fn stop_everything(folder: &Path, paths: &HearthPaths) -> Result<(), String>
 
 fn close_window(folder: &Path, how: How) -> Result<(), String> {
     let desktops = named(&processes(), folder, DESKTOP);
-    let wparam = if how == How::Now { CLOSE_NOW } else { 0 };
+    let wparam = if how == How::Now { CLOSE_NOW } else { CLOSE_IF_KEPT };
     for w in windows_of(&desktops).iter().filter(|w| mark(w.hwnd).is_some()) {
         // SAFETY: a plain message; a window that closed meanwhile only makes it fail.
         unsafe { PostMessageW(w.hwnd, WM_CLOSE, wparam, 0) };

@@ -74,13 +74,13 @@ use hyperpane::widgets::{Key, Mods, Ui, UiEvent};
 use std::sync::mpsc;
 
 impl HearthApp {
-    /// Marks the window as Hearth's, with how many agents answer in it (they end with it).
+    /// Marks the window as Hearth's, with how many agents would end with it.
     fn mark_window(&mut self, ctx: &Ctx) {
-        let runs = self.state.runs.len();
-        close_guard::set_running(runs, self.state.runs.waiting_asks());
-        if self.marked_runs != Some(runs) {
-            desktop_window::set_mark(ctx.hwnd(), runs);
-            self.marked_runs = Some(runs);
+        let own = self.state.runs.ending_with_window();
+        close_guard::set_running(self.state.runs.len(), self.state.runs.waiting_asks(), own);
+        if self.marked_runs != Some(own) {
+            desktop_window::set_mark(ctx.hwnd(), own);
+            self.marked_runs = Some(own);
         }
     }
 
@@ -292,6 +292,8 @@ impl HearthApp {
         if !self.timers_started {
             self.timers_started = true;
             close_guard::install(ctx.hwnd());
+            // Before anything can be sent: a session that is still being answered must be known as busy.
+            self.take_up_held_runs(ui);
             ctx.set_timer(TIMER_TICK, TICK_MS);
             // A tray click that came while this window was still starting.
             self.take_desktop_request(ui);

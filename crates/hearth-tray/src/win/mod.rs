@@ -18,6 +18,7 @@ use crate::trace;
 use crate::tray_state::IconState;
 use crate::view::TrayView;
 use hearth_core::desktop_window::{self, DesktopWindow};
+use hearth_core::holder::{held_count, stop_held};
 use hearth_core::serve::Client;
 use hearth_core::HearthPaths;
 use hearth_popup::HearthPopup;
@@ -169,16 +170,24 @@ impl App {
     fn on_action(&mut self, action: MenuAction) -> Flow {
         trace::log(|| format!("click: popup {action:?}"));
         match action {
-            MenuAction::Quit => match DesktopWindow::find().map_or(0, |w| w.runs) {
-                0 => self.quit(),
-                runs => {
+            MenuAction::Quit => match (DesktopWindow::find().map_or(0, |w| w.runs), held_count(&self.paths)) {
+                (0, 0) => self.quit(),
+                (ending, kept) => {
                     self.asking_to_quit = true;
-                    self.popup.set_entries(&menu_model::quit_menu(runs));
+                    self.popup.set_entries(&menu_model::quit_menu(ending, kept));
                     self.popup.show_again();
                     Flow::Continue
                 }
             },
-            MenuAction::QuitAnyway => self.quit(),
+            MenuAction::QuitLetRun => self.quit(),
+            MenuAction::QuitAnyway => {
+                if !stop_held(&self.paths, CLOSE_WAIT) {
+                    self.show_menu();
+                    self.notify(&Balloon { title: "Hearth is still open".into(), body: "An agent did not stop.".into() });
+                    return Flow::Continue;
+                }
+                self.quit()
+            }
             MenuAction::KeepOpen => {
                 self.show_menu();
                 Flow::Continue

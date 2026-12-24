@@ -8,7 +8,8 @@ use crate::ui::{LandState, TurnButton};
 use hearth_core::git::{land, landing_branch, plan_landing, snapshot, turn_files, Landing};
 
 use chrono::{DateTime, Utc};
-use std::path::PathBuf;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Reading the files before a turn takes a moment, while the agent starts. If it took longer than this, the agent may have
@@ -21,7 +22,14 @@ struct Begun {
     store: PathBuf,
     tree: Receiver<Option<String>>,
     shared: bool,
+    /// Where this is noted for a window that takes the run up later.
+    note: Option<PathBuf>,
 }
+
+/// What is noted of a [`Begun`].
+const BEFORE: &str = "before.json";
+/// Another session works in the same folder.
+const SHARED: &str = "shared";
 
 pub(crate) enum TurnNews {
     Changed(Option<Box<Turn>>),
@@ -63,19 +71,40 @@ fn changed(begun: Begun, session: String) -> Option<Turn> {
 
 impl HearthApp {
     /// A turn sent at `at` begins in `checkout`: remembers its files as they are now.
-    pub(crate) fn turn_begins(&mut self, at: DateTime<Utc>, checkout: Option<PathBuf>) {
+    pub(crate) fn turn_begins(&mut self, at: DateTime<Utc>, checkout: Option<PathBuf>, held: Option<&Path>) {
         let (Some(checkout), Some(store)) = (checkout, self.state.turns.store()) else { return };
         let mut shared = false;
         for other in self.turn_watch.begun.iter_mut().filter(|b| b.checkout == checkout) {
             (other.shared, shared) = (true, true);
+            if let Some(note) = &other.note {
+                let _ = std::fs::File::create(note.join(SHARED));
+            }
         }
         let (tx, tree) = mpsc::channel();
         let (folder, to) = (checkout.clone(), store.clone());
+        let note = held.map(Path::to_path_buf);
+        let to_note = note.clone();
         thread::spawn(move || {
             let began = Instant::now();
-            tx.send(snapshot(&folder, &to).ok().filter(|_| began.elapsed() < BEFORE_MAX))
+            let tree = snapshot(&folder, &to).ok().filter(|_| began.elapsed() < BEFORE_MAX);
+            if let (Some(note), Some(tree)) = (to_note, &tree) {
+                let _ = std::fs::write(note.join(BEFORE), json!({ "checkout": folder, "store": to, "tree": tree, "shared": shared }).to_string());
+            }
+            tx.send(tree)
         });
-        self.turn_watch.begun.push(Begun { at, checkout, store, tree, shared });
+        self.turn_watch.begun.push(Begun { at, checkout, store, tree, shared, note });
+    }
+
+    /// A turn that another window began: what that one noted of the files. Nothing noted, no card.
+    pub(crate) fn turn_goes_on(&mut self, at: DateTime<Utc>, held: &Path) {
+        let before: Value = std::fs::read(held.join(BEFORE)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        let text = |key: &str| before[key].as_str().map(str::to_string);
+        let (Some(checkout), Some(store), Some(noted)) = (text("checkout"), text("store"), text("tree")) else { return };
+        let (tx, tree) = mpsc::channel();
+        let _ = tx.send(Some(noted));
+        let shared = before["shared"] == true || held.join(SHARED).exists();
+        let note = Some(held.to_path_buf());
+        self.turn_watch.begun.push(Begun { at, checkout: checkout.into(), store: store.into(), tree, shared, note });
     }
 
     /// The turn sent at `at` ended: reads what it changed.

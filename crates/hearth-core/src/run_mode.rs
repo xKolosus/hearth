@@ -2,8 +2,9 @@
 //! (look and propose, change nothing). Each CLI spells them with its own flag, so the runner asks here.
 
 use crate::model::Provider;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum RunMode {
     /// Whatever the CLI does by default: no mode flag.
     /// A Claude turn the desktop app started asks its person (`runner::ask`); any other run has nobody to ask, so what

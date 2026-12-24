@@ -1720,7 +1720,7 @@ mod tests {
         (session.cwd, session.status) = (Some(work.clone()), hearth_core::SessionStatus::Idle);
         let turn = |ui: &mut Ui, app: &mut HearthApp, text: &str| {
             let at = chrono::Utc::now();
-            app.turn_begins(at, Some(work.clone()));
+            app.turn_begins(at, Some(work.clone()), None);
             // The agent writes a while after it was started.
             std::thread::sleep(std::time::Duration::from_millis(1500));
             std::fs::write(work.join("tide.txt"), text).unwrap();
@@ -1760,6 +1760,80 @@ mod tests {
         let cards = app.state.turns.of(&id).count();
         turn(&mut ui, &mut app, "low\n");
         assert_eq!(app.state.turns.of(&id).count(), cards);
+    }
+
+    #[test]
+    fn an_answer_goes_on_in_the_next_window_and_keeps_its_card() {
+        use hearth_core::holder::{new_held_dir, HeldTask, Noted};
+        use hearth_core::{RunEvent, RunRequest};
+        use std::io::Write;
+        let tmp = TempStateDir::new("held");
+        let snap = crate::ui::tests_fixtures::multi_repo_snapshot();
+        let project = git_project(&tmp, "tide");
+        std::fs::write(project.join("tide.txt"), "low\n").unwrap();
+        let (_ui, mut first) = test_app(&tmp, snap.clone(), 1400.0, 860.0);
+        let id = first.state.selected_session_id.clone().unwrap();
+
+        // The first window sends, and is gone while the agent answers.
+        let dir = new_held_dir(&tmp.paths).unwrap();
+        let sent_at = chrono::Utc::now();
+        first.turn_begins(sent_at, Some(project.clone()), Some(&dir));
+        let until = Instant::now() + std::time::Duration::from_secs(20);
+        while !dir.join("before.json").exists() {
+            assert!(Instant::now() < until, "the files were not noted");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(first);
+        let request = RunRequest {
+            provider: Provider::Anthropic,
+            session_id: Some(id.clone()),
+            repo: "tide".into(),
+            cwd: Some(project.clone()),
+            model: None,
+            effort: None,
+            mode: hearth_core::RunMode::Default,
+            tag: None,
+            prompt: "Raise the tide".into(),
+            skip_permissions: false,
+            handoff_from: None,
+        };
+        let task = HeldTask { request, answers: true, sent_at, model_shown: Some("Opus".into()) };
+        std::fs::write(dir.join("task.json"), serde_json::to_string(&task).unwrap()).unwrap();
+        let alive = std::fs::File::create(dir.join("alive.lock")).unwrap();
+        alive.try_lock().unwrap();
+        let mut log = std::fs::File::create(dir.join("log.jsonl")).unwrap();
+        let mut note = |event| writeln!(log, "{}", serde_json::to_string(&Noted::Event(event)).unwrap()).unwrap();
+        note(RunEvent::Delta("The tide ".into()));
+
+        // The next window shows it as if it had been there all along.
+        let (mut ui, mut app) = test_app(&tmp, snap, 1400.0, 860.0);
+        app.take_up_held_runs(&mut ui);
+        let run = app.state.runs.for_session(&id).expect("the answer that goes on");
+        assert_eq!((run.stream_text.as_str(), run.prompt.as_str(), run.sent_at), ("The tide ", "Raise the tide", sent_at));
+        assert!(run.control.is_held() && app.state.runs.ending_with_window() == 0);
+        assert!(app.state.runs.page.is_none(), "no page of a new session opens for it");
+
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(project.join("tide.txt"), "high\n").unwrap();
+        note(RunEvent::Delta("is high".into()));
+        let ledger = serde_json::from_value(serde_json::json!({
+            "run_id": "r", "timestamp": sent_at, "provider": Provider::Anthropic, "session_id": id, "repo": "tide", "tag": null,
+            "model": "m", "prompt": "Raise the tide", "response_preview": "", "status": "SUCCESS", "duration_secs": 2.0,
+            "tokens": hearth_core::TokenUsage::default(), "images": [],
+        }))
+        .unwrap();
+        note(RunEvent::Finished { run: ledger, outcome: hearth_core::RunOutcome::Completed });
+        while app.state.runs.for_session(&id).is_some() {
+            assert!(Instant::now() < until, "its end was not seen");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.drain_runs(&mut ui);
+        }
+        wait_for_git(&mut ui, &mut app);
+        assert_eq!(app.state.landed.get(&id).map(|r| r.stream_text.as_str()), Some("The tide is high"));
+        assert_eq!(app.state.turns.of(&id).last().map(|t| t.total), Some((1, 1, 1)));
+        drop((log, alive));
+        app.take_up_held_runs(&mut ui);
+        assert!(app.state.runs.is_empty(), "it was taken in once");
     }
 
     #[test]

@@ -280,6 +280,9 @@ pub enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Holds one answer so that it goes on without Hearth's window. Hearth starts it by itself.
+    #[command(hide = true)]
+    Hold { id: String },
     /// Run the Anvil queue and agent mailbox service (the one writer). Started automatically by `run` when needed.
     Serve {
         /// Another tool's lock file to count as a held slot (read only; remembered in ~/.hearth/anvil.json).
@@ -598,6 +601,10 @@ pub enum LockCmd {
 }
 
 pub fn execute(cli: Cli) -> Result<(), String> {
+    if let Some(Cmd::Hold { id }) = &cli.command {
+        // Nothing else is loaded: one of these runs for each answer.
+        return hearth_core::holder::hold(&hearth_core::HearthPaths::discover(), id);
+    }
     let engine = HearthEngine::discover();
     execute_with_engine(cli, engine, &mut std::io::stdout())
 }
@@ -605,6 +612,7 @@ pub fn execute(cli: Cli) -> Result<(), String> {
 fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> Result<(), String> {
     match cli.command.unwrap_or(Cmd::Tui) {
         Cmd::Tui => app::run_tui(engine, cli.demo),
+        Cmd::Hold { id } => hearth_core::holder::hold(&engine.paths.raw, &id),
         Cmd::Serve { external_lock, stop } => {
             anvil_cmd::cmd_serve(&engine.paths.raw, external_lock, stop, out)
         }

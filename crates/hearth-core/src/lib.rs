@@ -31,6 +31,7 @@ pub mod gallery;
 pub mod gateway;
 pub mod git;
 pub mod history;
+pub mod holder;
 pub mod key_store;
 pub mod key_vault;
 pub mod keymap;

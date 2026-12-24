@@ -20,6 +20,7 @@ use crate::run_mode::RunMode;
 use crate::session_guard::{self, SessionLock};
 use crate::stderr_tail::{drain_tail, STDERR_TAIL_BYTES};
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -31,7 +32,7 @@ pub(crate) use ask::said;
 pub use ask::{sample as sample_ask, Ask, AskKind, AskQuestion, AskReply};
 pub use boxed::{execute_boxed_agy_run, BoxedRunResult};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRequest {
     pub provider: Provider,
     pub session_id: Option<String>,
@@ -127,7 +128,7 @@ pub(crate) fn asking_cli_args(req: &RunRequest) -> Vec<String> {
     args
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RunEvent {
     Started {
         provider: Provider,

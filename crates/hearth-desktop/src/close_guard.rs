@@ -1,5 +1,5 @@
-//! Closing the window while an agent answers in it. The run is this process's child and ends with it, so the window
-//! only hides, and closes for real once the answers are in. Showing it again (the tray, a second start) calls that
+//! Closing the window while an agent answers in it. It only hides, and closes for real once the answers are in: a window
+//! that is still there can say so, and shows at once when it is opened again. Showing it again (the tray, a second start) calls that
 //! off. A run that waits for an answer from the user cannot finish hidden: then the window stays, or comes back.
 //!
 //! Hyperpane's window procedure closes at once on `WM_CLOSE`, so a small one in front of it decides. Both run on the
@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering::Relaxed}
 /// Runs in flight in this window, and how many of their questions wait for an answer.
 static RUNS: AtomicUsize = AtomicUsize::new(0);
 static ASKS: AtomicUsize = AtomicUsize::new(0);
+/// Those of the runs that would end with this window.
+static OWN: AtomicUsize = AtomicUsize::new(0);
 /// Hidden by a close, to be closed when the runs end.
 static CLOSING: AtomicBool = AtomicBool::new(false);
 /// A close was refused because an agent waits for an answer; the app says so.
@@ -52,7 +54,8 @@ fn while_hidden(runs: usize, asks: usize) -> WhileHidden {
 }
 
 /// Told after every frame and tick, so a close decides on what runs now.
-pub(crate) fn set_running(runs: usize, asks: usize) {
+pub(crate) fn set_running(runs: usize, asks: usize, own: usize) {
+    OWN.store(own, Relaxed);
     RUNS.store(runs, Relaxed);
     ASKS.store(asks, Relaxed);
 }
@@ -79,7 +82,7 @@ pub(crate) use sys::{install, take_keyboard};
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use hearth_core::desktop_window::CLOSE_NOW;
+    use hearth_core::desktop_window::{CLOSE_IF_KEPT, CLOSE_NOW};
 
     const WM_DESTROY: u32 = 0x0002;
     const WM_CLOSE: u32 = 0x0010;
@@ -123,7 +126,7 @@ mod sys {
 
     unsafe extern "system" fn guard(hwnd: *mut c_void, msg: u32, wp: usize, lp: isize) -> isize {
         match msg {
-            WM_CLOSE => match on_close(wp == CLOSE_NOW, RUNS.load(Relaxed), ASKS.load(Relaxed)) {
+            WM_CLOSE => match on_close(wp == CLOSE_NOW || (wp == CLOSE_IF_KEPT && OWN.load(Relaxed) == 0), RUNS.load(Relaxed), ASKS.load(Relaxed)) {
                 OnClose::Close => {}
                 OnClose::Hide => {
                     CLOSING.store(true, Relaxed);

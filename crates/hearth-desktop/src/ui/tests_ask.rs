@@ -98,7 +98,7 @@ fn a_command_is_shown_with_its_answers_and_the_card_goes_once_answered() {
     assert!(text.contains("Claude wants to run a command") && text.contains("cargo test") && text.contains("This turn: Bash(cargo test:*)"), "{text}");
     assert_eq!(ids.ask_buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AskButton::Allow, AskButton::AllowForTurn, AskButton::Deny]);
     assert_eq!(ui.nodes[ids.live_run_label].text(), "Waiting for your answer");
-    assert_eq!(state.shown_run().unwrap().badge(), "Needs you");
+    assert_eq!(state.shown_run().unwrap().asks.len(), 1);
     // This run has no process behind it: the answer goes nowhere, and the caller is told.
     assert!(!state.answer_live_ask(&mut ui, &mut ids, &AskReply::Allow));
     assert!(!ui.nodes[ids.question_panel].visible && ids.ask_buttons.is_empty() && state.live_ask().is_none());

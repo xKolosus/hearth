@@ -4,10 +4,12 @@
 
 use crate::os::JobMeter;
 use crate::runner::{Ask, AskReply};
+use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 /// The exit code a stopped tree is given (130, as a shell reports Ctrl+C).
@@ -17,7 +19,7 @@ const STOPPED_EXIT_CODE: u32 = 130;
 const WAIT_POLL: Duration = Duration::from_millis(50);
 
 /// How a run ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunOutcome {
     /// The CLI exited cleanly.
     Completed,
@@ -72,6 +74,8 @@ struct Shared {
     /// Someone is there to answer what the run asks.
     answers: bool,
     input: Mutex<TurnInput>,
+    /// The folder of the run, when a program of its own holds it (`crate::holder`): orders go there.
+    held: OnceLock<PathBuf>,
 }
 
 /// The run's input while its turn is open.
@@ -126,6 +130,32 @@ impl RunControl {
         self.shared.answers
     }
 
+    /// The run is in the hands of the holder of `dir` from now on.
+    pub(crate) fn hand_to(&self, dir: PathBuf) {
+        let _ = self.shared.held.set(dir);
+        // A stop that came while the holder was starting reached nobody.
+        if self.is_stop_requested() {
+            self.stop();
+        }
+    }
+
+    /// Whether the run goes on when this program ends.
+    pub fn is_held(&self) -> bool {
+        self.shared.held.get().is_some()
+    }
+
+    /// It was asked to stop before this window took it up.
+    pub(crate) fn mark_stopping(&self) {
+        self.shared.stop_requested.store(true, Ordering::SeqCst);
+    }
+
+    /// Its end has been taken in: what a held run wrote down is no longer needed.
+    pub fn let_go(&self) {
+        if let Some(dir) = self.shared.held.get() {
+            crate::holder::let_go(dir);
+        }
+    }
+
     /// Keeps the run's input open and writes `first` to it, on its own thread: a prompt can be longer than the pipe.
     pub(crate) fn open_input(&self, stdin: ChildStdin, first: String) {
         self.input().pipe = Some(stdin);
@@ -161,6 +191,9 @@ impl RunControl {
         if text.len() > SAY_MAX_BYTES || self.is_stop_requested() {
             return false;
         }
+        if let Some(dir) = self.shared.held.get() {
+            return crate::holder::say(dir, id, text);
+        }
         let mut input = self.input();
         let Some(pipe) = input.pipe.as_mut() else { return false };
         if pipe.write_all(crate::runner::said(id, text).as_bytes()).and_then(|()| pipe.flush()).is_err() {
@@ -180,7 +213,10 @@ impl RunControl {
 
     /// Answers a request; false when the run is no longer there to hear it.
     pub fn answer(&self, ask: &Ask, reply: &AskReply) -> bool {
-        self.write_input(&format!("{}\n", ask.response(reply)))
+        match self.shared.held.get() {
+            Some(dir) => crate::holder::answer(dir, &ask.id, reply),
+            None => self.write_input(&format!("{}\n", ask.response(reply))),
+        }
     }
 
     pub(crate) fn write_input(&self, text: &str) -> bool {
@@ -195,6 +231,11 @@ impl RunControl {
     /// soon as it is adopted. Stopping twice, or after the run ended, does nothing more.
     pub fn stop(&self) {
         self.shared.stop_requested.store(true, Ordering::SeqCst);
+        if let Some(dir) = self.shared.held.get().cloned() {
+            // A holder that does not answer is waited for a moment, and a window must not stand still.
+            std::thread::spawn(move || crate::holder::stop(&dir));
+            return;
+        }
         if let Some(tree) = self.lock().as_mut() {
             tree.end();
         }
