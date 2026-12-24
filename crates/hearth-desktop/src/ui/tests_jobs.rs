@@ -211,20 +211,21 @@ fn anvils_page_says_what_runs_what_waits_and_why() {
     let body = ids.anvil.body;
     let said = texts(&ui, body);
     for want in [
-        "Processor | 4 of 6 cores | 2 more are always kept free for you",
-        "Memory | 6 of 12 GB | 3 GB more are kept free for you",
-        "Disk | Busy",
-        "Tests: cargo-in.sh hearth all.log test --workspace | hearth · Fix the borders · 4 cores, 6 GB | 1m of about 3m",
+        "Running now | Tests: the whole project | hearth | 6 GB | 2 min left",
         "hearth-lead holds the build lock",
-        "Waiting · 2 | Needs | Waited | Starts around",
-        "Waits for the disk: another job is using it heavily | 4 cores, 6 GB | 1m",
-        "Measure the search page | hearth · someone-else | Runs alone, so the jobs before it have to end first | Whole PC",
+        "Waiting, in this order | 1 | Tests: the whole project | hearth | 6 GB | starts ",
+        "2 | Measure the search page | hearth | Whole PC | starts ",
         "Finished today · 2 | 1 didn't end well",
-        "hearth · Write the notes · exit code 1 | 4m · ",
+        "Tests: the whole project | hearth | 6 GB | failed · ",
+        "Tests: the whole project | hearth | 6 GB | 4m · ",
     ] {
         assert!(said.contains(want), "{want} is missing: {said}");
     }
-    assert!(!said.contains("Not known"), "the lengths are known: {said}");
+    assert!(!said.contains("not known"), "the lengths are known: {said}");
+    let page = texts(&ui, ids.anvil.view);
+    for want in ["1 job running, 2 waiting", "Your PC stays quick: 2 cores and 3 GB", "4 of 6 cores | yours", "Memory | 6 of 12 GB", "Disk | busy"] {
+        assert!(page.contains(want), "{want} is missing: {page}");
+    }
     assert!(ui.nodes[ids.anvil.help].visible, "it says how it works beside the queue");
     picture(&mut ui, "anvil");
 
@@ -235,8 +236,29 @@ fn anvils_page_says_what_runs_what_waits_and_why() {
     assert_eq!(ui.nodes[body].children, drawn);
     assert!(!said.contains(COMMAND));
     state.toggle_job(&mut ui, &mut ids, 10);
-    assert_eq!(texts(&ui, body).matches(COMMAND).count(), 1);
+    let said = texts(&ui, body);
+    assert_eq!(said.matches(COMMAND).count(), 1);
+    for want in [
+        "Started by | someone-else, in Claude",
+        "Needs | Whole PC",
+        "Waited | 1m, then takes about 3m",
+        "Because | Runs alone, so the jobs before it have to end first",
+    ] {
+        assert!(said.contains(want), "{want} is missing: {said}");
+    }
+    assert_eq!(ids.anvil.acts.iter().map(|a| a.1.clone()).collect::<Vec<_>>(), [JobAct::CopyCommand(COMMAND.into())], "nobody knows its session");
+    state.toggle_job(&mut ui, &mut ids, 7);
+    state.toggle_job(&mut ui, &mut ids, 6);
+    let said = texts(&ui, body);
+    for want in ["Running | 1m of about 3m", "Needs | 4 cores, 6 GB and the disk", "Result | failed: exit code 1", "Ran | 4m, from "] {
+        assert!(said.contains(want), "{want} is missing: {said}");
+    }
+    assert_eq!(ids.anvil.acts[0].1, JobAct::OpenSession("s1".into()));
     picture(&mut ui, "anvil-open");
+    for job in [6, 7, 10] {
+        state.toggle_job(&mut ui, &mut ids, job);
+    }
+    assert!(ids.anvil.acts.is_empty() && !texts(&ui, body).contains("Started by"), "closed again");
 
     // More ended today than the service lists.
     let count = hearth_core::anvil::FinishedCount { ended: 24, failed: 3 };
@@ -244,6 +266,94 @@ fn anvils_page_says_what_runs_what_waits_and_why() {
     state.refresh_anvil_view(&mut ui, &mut ids);
     let said = texts(&ui, body);
     assert!(said.contains("Finished today · 24 | 3 didn't end well") && said.contains("These are the last 2."), "{said}");
+}
+
+/// A busy afternoon: (project, name or command, kind, cores, MB, minutes from now it starts, minutes it takes).
+fn afternoon() -> Vec<SlotView> {
+    use JobKind::{Build, Other, Test};
+    use SlotState::{Done, Queued, Running};
+    let rows = [
+        ("shop", "Tests: Java, all modules", Test, 2, 2660, -3.0, 9.6, Running),
+        ("shop", "Tests: the basket", Test, 1, 1640, -2.4, 7.3, Running),
+        ("parrots", "Build the garage doors", Other, 2, 920, 0.0, 4.1, Queued),
+        ("hearth", "cargo test -p hearth-core --lib", Test, 1, 1540, 0.0, 4.4, Queued),
+        ("hearth", "cargo build --release --workspace", Build, 4, 6144, 0.0, 2.0, Queued),
+        ("hearth", "cargo build --release -p hearth-desktop", Build, 2, 1950, -8.3, 5.9, Done),
+        ("shop", "Tests: the basket", Test, 1, 1640, -8.9, 3.3, Done),
+        ("hearth", "Measure how fast each section opens", Test, 4, 4096, -14.0, 5.1, Done),
+        ("shop", "Tests: placing things on the map", Test, 2, 2760, -16.6, 2.6, Done),
+        ("hearth", "cargo test -p hearth-desktop", Test, 1, 2150, -30.3, 13.7, Done),
+    ];
+    let now = Utc::now();
+    let secs = |minutes: f64| Duration::seconds((minutes * 60.0) as i64);
+    let mut line = 0;
+    let made = rows.iter().enumerate().map(|(i, &(repo, what, kind, cores, mb, from, takes, state))| {
+        let mut v = job(100 - i as u64, "s1", state, None);
+        let s = &mut v.slot;
+        (s.repo, s.kind, s.weight) = (repo.into(), kind, Weight::new(cores, mb, DiskLoad::Light));
+        s.expected_secs = Some(secs(takes).num_seconds() as u32);
+        match what.starts_with("cargo") {
+            true => s.command = what.into(),
+            false => s.name = Some(what.into()),
+        }
+        (s.started_at, s.ended_at) = match state {
+            Queued => (None, None),
+            Running => (Some(now + secs(from)), None),
+            _ => (Some(now + secs(from)), Some(now + secs(from + takes))),
+        };
+        if state == Queued {
+            line += 1;
+            v.position = Some(line);
+        }
+        v
+    });
+    let mut all: Vec<SlotView> = made.collect();
+    all[2].waits_for = Some("waits for a second free core".into());
+    all[6].slot.failed = Some("exit code 101".into());
+    all
+}
+
+#[test]
+fn a_busy_afternoon_is_drawn_quickly_and_now_moves_on_by_itself() {
+    let (mut ui, mut ids, mut state) = start();
+    let status = state.anvil_status.as_mut().unwrap();
+    status.summary.budget = Budget { cores: 4, ram_mb: 13 * 1024 };
+    status.summary.in_use = Load { cores: 3, ram_mb: 4300, disk_heavy: 0, exclusive: false, running: 2 };
+    status.summary.free_ram_mb = 9012;
+    status.slots = afternoon();
+    status.summary.queued = 3;
+    state.snapshot.build_lock = None;
+    state.snapshot.overlaps.clear();
+    state.refresh_kpis(&mut ui, &ids);
+    state.config.ui_anvil_help = false;
+    state.switch_view(&mut ui, &mut ids, ViewMode::Anvil);
+    ui.layout();
+    state.sync_anvil_width(&mut ui, &mut ids);
+    picture(&mut ui, "anvil-day");
+    let said = texts(&ui, ids.anvil.view);
+    assert!(said.contains("2 jobs running, 3 waiting") && said.contains("7 min left") && said.contains("Build: the whole project"), "{said}");
+
+    state.toggle_job(&mut ui, &mut ids, 100);
+    picture(&mut ui, "anvil-day-open");
+    // Nothing is built again as time goes: the words and the pieces of the time line change where they stand.
+    let drawn = ui.nodes[ids.anvil.body].children.clone();
+    let now = Utc::now();
+    let started = std::time::Instant::now();
+    clocks::tick(&mut ui, now + Duration::minutes(2));
+    println!("a tick over the page: {:.2} ms", started.elapsed().as_secs_f64() * 1000.0);
+    assert!(texts(&ui, ids.anvil.body).contains("5 min left"));
+    assert_eq!(ui.nodes[ids.anvil.body].children, drawn);
+    let (ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);
+    println!("the whole page drawn: {ms:.1} ms");
+
+    // Half the width: the machine's figures stand over the lines, and nothing reaches past the window.
+    ui.size.0 = 760.0;
+    ui.layout();
+    state.sync_anvil_width(&mut ui, &mut ids);
+    picture(&mut ui, "anvil-day-narrow");
+    for (id, _, _) in ids.job_cards.iter().filter(|c| c.2 == ids.anvil.body) {
+        assert!(ui.nodes[*id].rect.right() <= 760.0 && ui.nodes[*id].rect.w > 300.0);
+    }
 }
 
 #[test]

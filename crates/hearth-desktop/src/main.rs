@@ -852,6 +852,19 @@ impl HearthApp {
                     self.handle_release_claim(ui, &cid);
                 } else if self.state.handle_aux_artifact_click(ui, &self.ids, id) {
                     // An Inspector ARTIFACTS thumbnail or file row: opened in-app.
+                } else if let Some((_, act)) = self.ids.anvil.acts.iter().find(|(button, _)| *button == id).cloned() {
+                    match act {
+                        crate::ui::JobAct::OpenSession(session) => {
+                            self.state.open_session_in_focus(ui, &mut self.ids, session);
+                        }
+                        crate::ui::JobAct::CopyCommand(command) => {
+                            self.state.toast = Some(match copy_to_clipboard(&command) {
+                                Ok(()) => "Copied the command.".into(),
+                                Err(e) => format!("Copy failed: {e}"),
+                            });
+                            self.state.refresh_banner(ui, &self.ids);
+                        }
+                    }
                 } else if let Some((_, job, _)) = self.ids.job_cards.iter().find(|c| c.0 == id).copied() {
                     self.state.toggle_job(ui, &mut self.ids, job);
                 } else if let Some((_, log)) = self

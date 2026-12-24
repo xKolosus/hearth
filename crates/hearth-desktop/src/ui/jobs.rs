@@ -54,6 +54,47 @@ pub(super) fn plain_command(command: &str) -> String {
     out.join(" ")
 }
 
+/// Words that say what `job_title` says already, or nothing.
+const FILLER: [&str; 10] = ["cargo", "test", "tests", "build", "run", "exec", "npm", "pnpm", "yarn", "python"];
+/// Options whose next word is their value.
+const TAKES_VALUE: [&str; 9] =
+    ["-j", "--jobs", "--target-dir", "--manifest-path", "--features", "--profile", "--target", "-C", "--log"];
+
+/// What `command` works on, in a few words: its packages if it names them, else what is left without options and logs.
+pub(super) fn short_command(command: &str) -> String {
+    let plain = plain_command(command);
+    let words: Vec<&str> = plain.split_whitespace().map(|w| w.trim_matches(['"', '\''])).filter(|w| !w.is_empty()).collect();
+    // What follows " -- " is for the program, not a package.
+    let own = words.split(|w| *w == "--").next().unwrap_or_default();
+    let mut packages: Vec<&str> = Vec::new();
+    for (i, word) in own.iter().enumerate() {
+        match word.split_once('=') {
+            Some(("--package" | "--bin" | "--test", name)) => packages.push(name),
+            None if matches!(*word, "-p" | "--package" | "--bin" | "--test") => packages.extend(own.get(i + 1)),
+            _ => {}
+        }
+    }
+    packages.dedup();
+    if !packages.is_empty() {
+        return packages.join(", ");
+    }
+    if own.iter().any(|w| matches!(*w, "--workspace" | "--all")) {
+        return "the whole project".to_string();
+    }
+    let mut left = Vec::new();
+    let mut words = own.iter();
+    while let Some(word) = words.next() {
+        if TAKES_VALUE.contains(word) {
+            words.next();
+        } else if !word.starts_with('-') && !word.contains(".log") && !FILLER.contains(&word.to_ascii_lowercase().as_str()) {
+            let script = [".sh", ".ps1", ".py", ".cmd", ".bat"].iter().find_map(|end| word.strip_suffix(end));
+            left.push(script.unwrap_or(word));
+        }
+    }
+    left.truncate(4);
+    left.join(" ")
+}
+
 fn job_name(slot: &Slot) -> &'static str {
     match (slot.kind, slot.state == SlotState::Running) {
         (JobKind::Build, true) => "Building",
@@ -138,13 +179,17 @@ pub(super) fn job_key(v: &SlotView) -> JobKey {
 }
 
 impl RelayUiState {
-    /// Who started a job, in words.
-    pub(super) fn job_starter(&self, slot: &Slot) -> String {
-        let session = self.snapshot.all_sessions.iter().find(|s| match &slot.session {
+    /// The session a job is of, when it says so.
+    pub(super) fn job_session(&self, slot: &Slot) -> Option<&SessionRecord> {
+        self.snapshot.all_sessions.iter().find(|s| match &slot.session {
             Some(id) => id == &s.id,
             None => slot.holder.eq_ignore_ascii_case(&s.id),
-        });
-        session.map_or_else(|| slot.holder.clone(), |s| s.display_title())
+        })
+    }
+
+    /// Who started a job, in words.
+    pub(super) fn job_starter(&self, slot: &Slot) -> String {
+        self.job_session(slot).map_or_else(|| slot.holder.clone(), |s| s.display_title())
     }
 
     /// The next page of the waiting jobs, under those that show.
@@ -408,6 +453,21 @@ fn fact_row(ui: &mut Ui, parent: Id, label: &str, value: &str, ink: Color, p: &P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_without_a_name_says_what_it_works_on() {
+        for (raw, short) in [
+            ("cargo test -p hearth-core --lib -- git:: runner", "hearth-core"),
+            ("cargo test -p hearth-core -p hearth-tui --target-dir D:/x/target", "hearth-core, hearth-tui"),
+            ("cargo build --release --package=hearth-desktop", "hearth-desktop"),
+            ("bash C:/s/cargo-in.sh D:/code/hearth D:/logs/a.log test --workspace", "the whole project"),
+            ("powershell -NoProfile -File D:\\tools\\install2.ps1 -j 4", "install2"),
+            ("npm run lint", "lint"),
+            ("cargo build", ""),
+        ] {
+            assert_eq!(short_command(raw), short, "{raw}");
+        }
+    }
 
     #[test]
     fn a_command_loses_its_shell_and_its_folders() {

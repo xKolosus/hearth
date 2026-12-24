@@ -6,6 +6,7 @@
 //! - Async Workers: `history`, `media`
 
 mod anvil_page;
+mod anvil_timeline;
 mod artifact_preview;
 mod ask_card;
 mod build_aux;
@@ -86,7 +87,7 @@ pub use artifact_preview::{
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, is_text_previewable, previewable_in_app,
     refresh_artifact_preview_modal, ArtifactPreviewIds, Engine, ArtifactPreviewState, PreviewAction, PreviewPlace,
 };
-pub use anvil_page::EndedToday;
+pub use anvil_page::{EndedToday, JobAct};
 pub use filters::{FilterIds, SessionShow};
 pub use ask_card::{draw_tick_box, AskButton};
 #[allow(unused_imports)]

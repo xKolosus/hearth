@@ -1,7 +1,10 @@
-//! Anvil's page: what the machine lends out, the jobs that run, wait and ended today, and how it all works. It is
-//! drawn from the status the service sends when the queue changes; the times on it move on by themselves.
+//! Anvil's page: what the machine lends out, the jobs that run, wait and ended today along the time, one line each,
+//! and how it all works. A click on a line opens what else is known of the job. It is drawn from the status the service sends when the queue changes; the times on it move on by themselves.
 
-use super::jobs::{is_live_job, is_lock_file, job_key, lock_name, plain_command, progress};
+use super::anvil_timeline::{core_squares, head as times, inks, piece, rule, Axis, Bar, Span};
+use super::ask_card::agent_name;
+use super::jobs::{is_live_job, is_lock_file, job_key, lock_name, short_command};
+use super::team_icons::draw_chevron;
 use super::*;
 use chrono::Local;
 use hearth_core::anvil::{expected_starts, FinishedCount, JobKind, Slot, SlotState, RESERVE_CORES, RESERVE_RAM_MB};
@@ -14,10 +17,21 @@ const ENDED_FEW: usize = 6;
 const HELP_W: f32 = 288.0;
 /// Below this width the page and its help do not fit side by side.
 const BOTH_FIT: f32 = 860.0;
-/// The columns of a waiting job.
-const NEEDS_W: f32 = 118.0;
-const WAITED_W: f32 = 72.0;
-const STARTS_W: f32 = 92.0;
+/// Below this width the machine's figures stand under the page's head, not in it.
+const HEAD_FITS: f32 = 960.0;
+/// A line's columns: its mark, its name, then the time line, how it goes, and the arrow that opens it.
+const MARK_W: f32 = 30.0;
+const NAME_W: [f32; 2] = [190.0, 300.0];
+const STATE_W: f32 = 118.0;
+const ARROW_W: f32 = 22.0;
+/// How high the lines are.
+const HEAD_H: f32 = 38.0;
+const GROUP_H: f32 = 30.0;
+const RUNNING_H: f32 = 60.0;
+const WAITING_H: f32 = 52.0;
+const ENDED_H: f32 = 44.0;
+/// More cores than this are a bar, not squares.
+const MOST_SQUARES: u32 = 8;
 /// A column's gap, and a row's inset.
 const GAP: f32 = 12.0;
 const INSET: f32 = 14.0;
@@ -37,6 +51,10 @@ const GOOD_TO_KNOW: [&str; 2] = [
 pub struct AnvilPageIds {
     pub view: Id,
     page: Id,
+    title: Id,
+    line: Id,
+    /// The machine's figures, when the head has room for them.
+    strip: Id,
     /// Everything under the page's head, scrolled as one.
     pub(super) body: Id,
     empty: Id,
@@ -48,8 +66,17 @@ pub struct AnvilPageIds {
     pub btn_open_help: Id,
     pub btn_close_help: Id,
     pub btn_all_ended: Option<Id>,
+    /// The buttons in open jobs.
+    pub acts: Vec<(Id, JobAct)>,
     /// What the page shows now, so the same is not drawn twice.
     drawn: Option<String>,
+}
+
+/// What an open job offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobAct {
+    OpenSession(String),
+    CopyCommand(String),
 }
 
 /// The jobs that ended on `day`, as counted in hearth.db after job `last` ended.
@@ -71,9 +98,11 @@ pub(super) fn build_anvil(ui: &mut Ui, stage: Id, p: Palette, f: crate::theme::F
     let head = ui.row(page, Style::new().w(Len::Fill(1.0)).pad(0.0, 0.0, clear, 0.0).gap(GAP).cross(Align::Center));
     ui.custom(head, Rc::new(crate::logos::draw_anvil_emblem), Style::new().size(40.0, 40.0));
     let words = ui.column(head, Style::new().w(Len::Fill(1.0)).gap(2.0));
-    ui.text(words, Label::new("Anvil", f.sans_semi, TEXT_TITLE, p.ink), Style::new());
-    let line = "Many agents, one PC. Anvil decides who builds next, so your computer stays usable.";
-    ui.text(words, Label::new(line, f.sans, TEXT_UI, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    let title = Label::new("", f.sans_semi, crate::theme::TEXT_DISPLAY, p.ink).ellipsis(Ellipsis::End);
+    let title = ui.text(words, title, Style::new().w(Len::Fill(1.0)));
+    let line = Label::new("", f.sans, TEXT_UI, p.muted).ellipsis(Ellipsis::End);
+    let line = ui.text(words, line, Style::new().w(Len::Fill(1.0)));
+    let strip = ui.row(head, Style::new().gap(22.0).cross(Align::Center).pad(0.0, 0.0, 10.0, 0.0));
     let btn_open_help = ui.button(
         head,
         ghost_btn("How it works", f.sans_med, TEXT_UI, p.body, &p),
@@ -96,10 +125,10 @@ pub(super) fn build_anvil(ui: &mut Ui, stage: Id, p: Palette, f: crate::theme::F
     let help_edge = ui.column(view, Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line));
     let help = ui.column(view, Style::new().w(Len::Px(HELP_W)).h(Len::Fill(1.0)).fill(p.bar));
     ui.set_name(help, "How Anvil works");
-    let title = ui.row(help, Style::new().w(Len::Fill(1.0)).h(Len::Px(44.0)).pad(16.0, 0.0, 8.0, 0.0).cross(Align::Center));
-    ui.text(title, Label::new("How it works", f.sans_semi, TEXT_UI, p.ink), Style::new().w(Len::Fill(1.0)));
+    let help_head = ui.row(help, Style::new().w(Len::Fill(1.0)).h(Len::Px(44.0)).pad(16.0, 0.0, 8.0, 0.0).cross(Align::Center));
+    ui.text(help_head, Label::new("How it works", f.sans_semi, TEXT_UI, p.ink), Style::new().w(Len::Fill(1.0)));
     let btn_close_help = ui.button(
-        title,
+        help_head,
         ghost_btn("×", f.sans_semi, TEXT_UI, p.body, &p),
         Style::new().size(CONTROL_H, CONTROL_H).radius(RADII.control),
     );
@@ -116,6 +145,9 @@ pub(super) fn build_anvil(ui: &mut Ui, stage: Id, p: Palette, f: crate::theme::F
     AnvilPageIds {
         view,
         page,
+        title,
+        line,
+        strip,
         body,
         empty,
         empty_title,
@@ -126,6 +158,7 @@ pub(super) fn build_anvil(ui: &mut Ui, stage: Id, p: Palette, f: crate::theme::F
         btn_open_help,
         btn_close_help,
         btn_all_ended: None,
+        acts: Vec::new(),
         drawn: None,
     }
 }
@@ -190,7 +223,7 @@ fn job_title(slot: &Slot) -> String {
         JobKind::Scan => "Scan",
         JobKind::Other => "Job",
     };
-    match plain_command(&slot.command) {
+    match short_command(&slot.command) {
         command if command.is_empty() => what.to_string(),
         command => format!("{what}: {command}"),
     }
@@ -204,6 +237,30 @@ fn run_time(started: DateTime<Utc>, expected: Option<u32>, now: DateTime<Utc>) -
         Some(usual) if run > usual => format!("{}, usually {}", short(run), short(usual)),
         // To the nearest minute, so a job of 95 seconds is not "1m of about 1m".
         Some(usual) => format!("{} of about {}", short(run), short(if usual < 60 { usual } else { usual + 30 })),
+    }
+}
+
+/// How long a running job still takes, by how long ones like it did. Whole minutes: it is an estimate.
+fn time_left(started: DateTime<Utc>, expected: Option<u32>, now: DateTime<Utc>) -> String {
+    let run = (now - started).num_seconds();
+    let Some(usual) = expected.map(i64::from) else { return format!("{} so far", short(run)) };
+    match usual - run {
+        left if left >= 3600 => format!("{} left", short(left)),
+        left if left > 0 => format!("{} min left", (left + 59) / 60),
+        over if over > -60 => "any minute".to_string(),
+        over => format!("{} over", short(-over)),
+    }
+}
+
+/// The page's title: what happens now.
+fn headline(running: usize, waiting: usize, locked: bool) -> String {
+    let jobs = |n: usize| format!("{n} job{}", if n == 1 { "" } else { "s" });
+    match (running, waiting) {
+        (0, 0) if locked => "The build lock is taken".to_string(),
+        (0, 0) => "Nothing is running".to_string(),
+        (0, w) => format!("{} waiting", jobs(w)),
+        (r, 0) => format!("{} running", jobs(r)),
+        (r, w) => format!("{} running, {w} waiting", jobs(r)),
     }
 }
 
@@ -222,14 +279,14 @@ fn reason(view: &SlotView) -> Option<String> {
 /// When a waiting job may start, in words.
 fn start_time(at: Option<DateTime<Utc>>, opens_at: Option<&str>, now: DateTime<Utc>) -> String {
     if let Some(opens) = opens_at {
-        return opens.to_string();
+        return format!("from {opens}");
     }
     match at {
-        None => "Not known".to_string(),
-        Some(at) if at - now <= chrono::Duration::seconds(60) => "Soon".to_string(),
+        None => "not known yet".to_string(),
+        Some(at) if at - now <= chrono::Duration::seconds(60) => "starts soon".to_string(),
         Some(at) => {
             let (at, now) = (at.with_timezone(&Local), now.with_timezone(&Local));
-            at.format(if at.date_naive() == now.date_naive() { "%H:%M" } else { "%a %H:%M" }).to_string()
+            at.format(if at.date_naive() == now.date_naive() { "starts %H:%M" } else { "%a %H:%M" }).to_string()
         }
     }
 }
@@ -260,51 +317,59 @@ fn hairline(ui: &mut Ui, parent: Id, p: &Palette) {
     ui.column(parent, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 }
 
-/// A section: its name, with room for columns at the right, and its card under it.
-fn section(ui: &mut Ui, body: Id, name: &str, p: &Palette) -> (Id, Id) {
-    let part = ui.column(body, Style::new().w(Len::Fill(1.0)).gap(6.0));
-    let head = ui.row(part, Style::new().w(Len::Fill(1.0)).pad(1.0, 0.0, INSET, 0.0).gap(GAP));
-    ui.text(head, Label::new(name, fonts().sans_med, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
-    let card = ui.column(part, Style::new().w(Len::Fill(1.0)).radius(RADII.card).fill(p.surface).border(1.0, p.line));
-    (head, card)
-}
-
-fn meter(ui: &mut Ui, row: Id, name: &str, value: &str, part: f32, note: &str, p: &Palette) {
-    let f = fonts();
-    let card = ui.column(
-        row,
-        Style::new().w(Len::Fill(1.0)).pad(INSET, 10.0, INSET, 10.0).gap(8.0).radius(RADII.card).fill(p.surface).border(1.0, p.line),
-    );
-    let top = ui.row(card, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
-    ui.text(top, Label::new(name, f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
-    ui.text(top, Label::new(value, f.tab, TEXT_UI, p.ink), Style::new());
-    let (bar, track) = (p.accent, p.surface_alt);
-    ui.custom(
-        card,
-        Rc::new(move |c: &mut dyn Canvas, r: Rect| super::team_icons::draw_gauge(c, r, part, bar, track)),
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(4.0)),
-    );
-    ui.text(card, Label::new(note, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-}
-
-fn meters(ui: &mut Ui, body: Id, status: &StatusView, p: &Palette) {
+/// The machine: how many cores jobs have, by project, the ones that are kept free, the memory and the disk.
+fn machine(ui: &mut Ui, row: Id, status: &StatusView, inks: &[(Color, u32)], p: &Palette) {
     let (budget, used) = (status.summary.budget, status.summary.in_use);
     // A job that runs alone has the whole machine, whatever its own figures say.
     let (cores, ram) = if used.exclusive { (budget.cores, budget.ram_mb) } else { (used.cores, used.ram_mb) };
-    let row = ui.row(body, Style::new().w(Len::Fill(1.0)).gap(GAP));
     let part = |used: u32, all: u32| used as f32 / all.max(1) as f32;
-    let kept = format!("{RESERVE_CORES} more are always kept free for you");
-    meter(ui, row, "Processor", &format!("{cores} of {} cores", budget.cores), part(cores, budget.cores), &kept, p);
-    // Other programs may have taken some of what jobs could use, and then a job waits though the bar has room.
-    let left = budget.ram_mb.saturating_sub(ram);
-    let note = if status.summary.free_ram_mb + 512 < left {
-        format!("Other programs use some: {} GB free for jobs now", gb(status.summary.free_ram_mb))
+    let f = fonts();
+    if budget.cores + RESERVE_CORES > MOST_SQUARES {
+        meter(ui, row, "Processor", &format!("{cores} of {} cores", budget.cores), part(cores, budget.cores), p);
     } else {
-        format!("{} GB more are kept free for you", gb(RESERVE_RAM_MB))
-    };
-    meter(ui, row, "Memory", &format!("{} of {} GB", gb(ram), gb(budget.ram_mb)), part(ram, budget.ram_mb), &note, p);
-    let (word, full) = if used.disk_heavy > 0 || used.exclusive { ("Busy", 1.0) } else { ("Free", 0.0) };
-    meter(ui, row, "Disk", word, full, "One heavy disk job at a time", p);
+        let said = ui.column(row, Style::new().gap(5.0));
+        let colours: Vec<Color> = inks.iter().flat_map(|&(ink, n)| std::iter::repeat_n(ink, n as usize)).collect();
+        let (jobs, kept, off, green, rest) = (budget.cores, RESERVE_CORES, p.surface_alt, p.green, p.muted);
+        let draw = move |c: &mut dyn Canvas, r: Rect| {
+            let z = crate::theme::zoom();
+            for i in 0..jobs + kept {
+                let apart = if i >= jobs { 7.0 * z } else { 0.0 };
+                let b = Rect::new(r.x + i as f32 * 23.0 * z + apart, r.y, 19.0 * z, 19.0 * z);
+                let round = 5.0 * z;
+                if i >= jobs {
+                    c.fill_round_rect(b, round, green.alpha(26));
+                    c.stroke_round_rect(b, round, green.alpha(120), z);
+                } else {
+                    let ink = if i < cores { colours.get(i as usize).copied().unwrap_or(rest) } else { off };
+                    c.fill_round_rect(b, round, ink);
+                }
+            }
+        };
+        let w = |n: u32| n as f32 * 23.0;
+        let squares = ui.custom(said, Rc::new(draw), Style::new().size(w(jobs + kept) + 3.0, 19.0));
+        ui.set_name(squares, &format!("{cores} of {jobs} cores in use, {kept} kept free for you"));
+        let words = ui.row(said, Style::new());
+        let busy = Label::new(&format!("{cores} of {jobs} cores"), f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End);
+        ui.text(words, busy, Style::new().w(Len::Px(w(jobs) + 7.0)));
+        ui.text(words, Label::new("yours", f.sans, TEXT_SECONDARY, p.green), Style::new());
+    }
+    meter(ui, row, "Memory", &format!("{} of {} GB", gb(ram), gb(budget.ram_mb)), part(ram, budget.ram_mb), p);
+    let (word, full) = if used.disk_heavy > 0 || used.exclusive { ("busy", 1.0) } else { ("free", 0.0) };
+    meter(ui, row, "Disk", word, full, p);
+}
+
+fn meter(ui: &mut Ui, row: Id, name: &str, value: &str, part: f32, p: &Palette) {
+    let f = fonts();
+    let said = ui.column(row, Style::new().w(Len::Px(if name == "Disk" { 76.0 } else { 136.0 })).gap(9.0));
+    let top = ui.row(said, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
+    ui.text(top, Label::new(name, f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
+    ui.text(top, Label::new(value, f.tab, TEXT_SECONDARY, p.ink), Style::new());
+    let (bar, track) = (p.accent, p.surface_alt);
+    ui.custom(
+        said,
+        Rc::new(move |c: &mut dyn Canvas, r: Rect| super::team_icons::draw_gauge(c, r, part, bar, track)),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(4.0)),
+    );
 }
 
 fn more_button(ui: &mut Ui, card: Id, words: &str, p: &Palette) -> Id {
@@ -316,14 +381,6 @@ fn more_button(ui: &mut Ui, card: Id, words: &str, p: &Palette) -> Id {
     )
 }
 
-/// A job's name in one line of a column that also says where it comes from.
-fn job_heading(ui: &mut Ui, top: Id, title: &str, p: &Palette) -> Id {
-    let said = ui.column(top, Style::new().w(Len::Fill(1.0)).gap(3.0));
-    let label = Label::new(title, fonts().sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End);
-    ui.text(said, label, Style::new().w(Len::Fill(1.0)));
-    said
-}
-
 /// A tick, or a cross.
 fn draw_outcome(c: &mut dyn Canvas, r: Rect, good: bool, ink: Color) {
     let s = r.w.min(r.h);
@@ -331,6 +388,71 @@ fn draw_outcome(c: &mut dyn Canvas, r: Rect, good: bool, ink: Color) {
         if good { &[[0.14, 0.54, 0.39, 0.79], [0.39, 0.79, 0.87, 0.25]] } else { &[[0.2, 0.2, 0.8, 0.8], [0.8, 0.2, 0.2, 0.8]] };
     for [x0, y0, x1, y1] in lines {
         c.line(r.x + x0 * s, r.y + y0 * s, r.x + x1 * s, r.y + y1 * s, ink, (s * 0.11).max(1.25));
+    }
+}
+
+type Words = Box<dyn Fn(DateTime<Utc>) -> String>;
+type Face = (hyperpane::text::Font, f32, Color);
+
+/// What tells the lines of a running, a waiting and an ended job apart.
+struct Look {
+    title: String,
+    h: f32,
+    face: Face,
+    span: Option<Span>,
+    note: String,
+    state: Words,
+    state_face: Face,
+}
+
+/// The card with all the lines, and what they share.
+struct Lines {
+    card: Id,
+    axis: Rc<Axis>,
+    inks: HashMap<String, Color>,
+    cores: u32,
+    row_w: f32,
+    name_w: f32,
+    now: DateTime<Utc>,
+    p: Palette,
+}
+
+impl Lines {
+    fn ink(&self, slot: &Slot) -> Color {
+        self.inks.get(&slot.repo.to_ascii_lowercase()).copied().unwrap_or(self.p.muted)
+    }
+
+    fn row(&self, ui: &mut Ui, h: f32) -> Id {
+        ui.row(self.card, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)).pad(INSET, 0.0, INSET, 0.0).cross(Align::Center))
+    }
+
+    /// The room before the time line, or after it.
+    fn edge(&self, ui: &mut Ui, row: Id, before: bool) -> Id {
+        let w = if before { MARK_W + self.name_w } else { STATE_W + ARROW_W };
+        ui.row(row, Style::new().w(Len::Px(w)).gap(10.0).cross(Align::Center))
+    }
+
+    fn group(&self, ui: &mut Ui, name: &str, ink: Color, failed: Option<String>) {
+        let row = self.row(ui, GROUP_H);
+        let said = self.edge(ui, row, true);
+        ui.text(said, Label::new(name, fonts().sans_med, TEXT_SECONDARY, ink), Style::new());
+        if let Some(words) = failed {
+            ui.text(said, Label::new(&words, fonts().sans_med, TEXT_SECONDARY, self.p.red), Style::new());
+        }
+        piece(ui, row, &self.axis, GROUP_H, None, self.now, self.p);
+        self.edge(ui, row, false);
+    }
+
+    /// The line between two rows, when there is one before.
+    fn rule(&self, ui: &mut Ui, between: bool) {
+        if !between {
+            return;
+        }
+        let row = self.row(ui, 1.0);
+        let line = Style::new().h(Len::Px(1.0)).fill(self.p.line);
+        ui.column(row, line.clone().w(Len::Px(MARK_W + self.name_w)));
+        rule(ui, row, &self.axis, self.now, self.p);
+        ui.column(row, line.w(Len::Px(STATE_W + ARROW_W)));
     }
 }
 
@@ -365,10 +487,29 @@ impl RelayUiState {
                 failed: ended.iter().filter(|v| went_wrong(&v.slot).is_some()).count() as u32,
             },
         };
+        let lock = running.iter().filter(|v| is_lock_file(&v.slot)).count();
+        ui.set_text(ids.anvil.title, &headline(running.len() - lock, waiting.len(), lock > 0));
+        // Other programs may have taken some of what jobs could use, and then a job waits though there seems to be room.
+        let (budget, used) = (status.summary.budget, status.summary.in_use);
+        let left = if used.exclusive { 0 } else { budget.ram_mb.saturating_sub(used.ram_mb) };
+        let line = if running.is_empty() && waiting.is_empty() {
+            "When your agents build or test, their jobs line up here.".to_string()
+        } else if status.summary.free_ram_mb + 512 < left {
+            format!("Other programs use some memory: {} GB is free for jobs now.", gb(status.summary.free_ram_mb))
+        } else {
+            format!("Your PC stays quick: {RESERVE_CORES} cores and {} GB are always kept for you.", gb(RESERVE_RAM_MB))
+        };
+        ui.set_text(ids.anvil.line, &line);
+
         let shown = &waiting[..waiting.len().min(self.jobs_shown)];
+        let few = if self.all_ended { ended.len() } else { ended.len().min(ENDED_FEW) };
         let body = ids.anvil.body;
         let wide = unzoom(ui.nodes[body].rect.w);
         let row_w = if wide > 200.0 { wide - crate::theme::SCROLL_CLEARANCE } else { 900.0 };
+        let ends = |v: &SlotView, from: DateTime<Utc>| from + chrono::Duration::seconds(v.slot.expected_secs.unwrap_or(0).into());
+        let ran = running.iter().filter_map(|v| v.slot.started_at.map(|at| (*v, at)));
+        let to_run = shown.iter().filter_map(|v| starts.get(&v.slot.id).map(|&at| (*v, at)));
+        let axis = Rc::new(Axis::holding(now, ran.chain(to_run).flat_map(|(v, at)| [at, ends(v, at)])));
 
         let open = |v: &SlotView| self.open_jobs.contains(&v.slot.id);
         let jobs: Vec<_> = running
@@ -377,7 +518,7 @@ impl RelayUiState {
             .map(|v| (job_key(v), open(v), self.job_starter(&v.slot), starts.get(&v.slot.id).map(|t| t.timestamp() / 60)))
             .collect();
         let over: Vec<_> = ended.iter().map(|v| (v.slot.id, open(v))).collect();
-        let key = format!("{jobs:?} {over:?} {} {count:?} {:?} {row_w:.0} {}", waiting.len(), status.summary, self.all_ended);
+        let key = format!("{jobs:?} {over:?} {} {count:?} {:?} {row_w:.0} {} {:?}", waiting.len(), status.summary, self.all_ended, axis.span());
         if ids.anvil.drawn.as_ref() == Some(&key) {
             return;
         }
@@ -388,33 +529,51 @@ impl RelayUiState {
         ids.btn_more_jobs = None;
         ids.anvil.btn_all_ended = None;
 
-        meters(ui, body, status, &p);
-        if running.is_empty() && waiting.is_empty() {
-            let (_, card) = section(ui, body, "Running and waiting", &p);
-            let line = ui.row(card, Style::new().w(Len::Fill(1.0)).pad(INSET, 12.0, INSET, 12.0));
-            let words = "Nothing now. When your agents build or test, their jobs line up here.";
-            ui.text(line, Label::new(words, fonts().sans, TEXT_UI, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-        }
+        ids.anvil.acts.clear();
+        ui.clear(ids.anvil.strip);
+
+        let repos = running.iter().chain(shown).chain(&ended[..few]).map(|v| v.slot.repo.as_str());
+        let list = Lines {
+            card: 0,
+            axis,
+            inks: inks(repos),
+            cores: budget.cores,
+            row_w,
+            name_w: (row_w * 0.26).clamp(NAME_W[0], NAME_W[1]),
+            now,
+            p,
+        };
+        let taken: Vec<(Color, u32)> = running
+            .iter()
+            .map(|v| (list.ink(&v.slot), if v.slot.weight.exclusive { budget.cores } else { v.slot.weight.cores }))
+            .collect();
+        let place = if row_w >= HEAD_FITS {
+            ids.anvil.strip
+        } else {
+            ui.row(body, Style::new().w(Len::Fill(1.0)).gap(22.0).cross(Align::Center))
+        };
+        machine(ui, place, status, &taken, &p);
+
+        let card = ui.column(body, Style::new().w(Len::Fill(1.0)).radius(RADII.card).fill(p.surface).border(1.0, p.line));
+        let list = Lines { card, ..list };
+        let row = list.row(ui, HEAD_H);
+        list.edge(ui, row, true);
+        times(ui, row, &list.axis, HEAD_H, now, p);
+        list.edge(ui, row, false);
+
         if !running.is_empty() {
-            let (_, card) = section(ui, body, "Running now", &p);
+            list.group(ui, "Running now", p.accent, None);
             for (i, view) in running.iter().enumerate() {
-                if i > 0 {
-                    hairline(ui, card, &p);
-                }
-                self.running_job(ui, ids, card, view, row_w, now);
+                list.rule(ui, i > 0);
+                self.running_job(ui, ids, &list, view);
             }
         }
         if !waiting.is_empty() {
-            let (head, card) = section(ui, body, &format!("Waiting · {}", waiting.len()), &p);
-            let columns = [("Needs", NEEDS_W, Align::Start), ("Waited", WAITED_W, Align::End), ("Starts around", STARTS_W, Align::End)];
-            for (name, w, align) in columns {
-                ui.text(head, Label::new(name, fonts().sans_med, TEXT_SECONDARY, p.muted).align(align), Style::new().w(Len::Px(w)));
-            }
+            list.rule(ui, !running.is_empty());
+            list.group(ui, "Waiting, in this order", p.muted, None);
             for (i, view) in shown.iter().enumerate() {
-                if i > 0 {
-                    hairline(ui, card, &p);
-                }
-                self.waiting_job(ui, ids, card, view, starts.get(&view.slot.id).copied(), row_w, now);
+                list.rule(ui, i > 0);
+                self.waiting_job(ui, ids, &list, view, starts.get(&view.slot.id).copied());
             }
             let left = waiting.len() - shown.len();
             if left > 0 {
@@ -423,17 +582,12 @@ impl RelayUiState {
             }
         }
         if !ended.is_empty() {
-            let (head, card) = section(ui, body, &format!("Finished today · {}", count.ended), &p);
-            if count.failed > 0 {
-                let words = format!("{} didn't end well", count.failed);
-                ui.text(head, Label::new(&words, fonts().sans_med, TEXT_SECONDARY, p.red), Style::new());
-            }
-            let few = if self.all_ended { ended.len() } else { ended.len().min(ENDED_FEW) };
+            list.rule(ui, !running.is_empty() || !waiting.is_empty());
+            let failed = (count.failed > 0).then(|| format!("{} didn't end well", count.failed));
+            list.group(ui, &format!("Finished today · {}", count.ended), p.muted, failed);
             for (i, view) in ended[..few].iter().enumerate() {
-                if i > 0 {
-                    hairline(ui, card, &p);
-                }
-                self.ended_job(ui, ids, card, &view.slot, row_w);
+                list.rule(ui, i > 0);
+                self.ended_job(ui, ids, &list, view);
             }
             if few < ended.len() {
                 ids.anvil.btn_all_ended = Some(more_button(ui, card, &format!("Show {} more", ended.len() - few), &p));
@@ -490,122 +644,186 @@ impl RelayUiState {
         }
     }
 
-    /// A job's row: a click opens it to show the whole command.
-    fn job_row(&self, ui: &mut Ui, ids: &mut Ids, card: Id, slot: &Slot, title: &str) -> Id {
-        let row = ui.column(
-            card,
-            Style::new().w(Len::Fill(1.0)).pad(INSET, 9.0, INSET, 9.0).gap(8.0).radius(RADII.card).clickable(),
+    /// A job's line: its mark is made by the caller, then its name, its bar and how it goes. A click opens it.
+    fn job_line(&self, ui: &mut Ui, ids: &mut Ids, list: &Lines, slot: &Slot, look: Look) -> (Id, Id) {
+        let (p, f) = (list.p, fonts());
+        let open = self.open_jobs.contains(&slot.id);
+        let row = ui.row(
+            list.card,
+            Style::new().w(Len::Fill(1.0)).h(Len::Px(look.h)).pad(INSET, 0.0, INSET, 0.0).cross(Align::Center).clickable(),
         );
-        let hint = if self.open_jobs.contains(&slot.id) { "hide the command" } else { "show the command" };
-        ui.set_name(row, &format!("{title}: {hint}"));
+        let hint = if open { "hide the details" } else { "show the details" };
+        ui.set_name(row, &format!("{}: {hint}", look.title));
         ids.job_cards.push((row, slot.id, ids.anvil.body));
-        ids.set_context_target(row, self.job_target(slot, title));
-        row
-    }
+        ids.set_context_target(row, self.job_target(slot, &look.title));
 
-    /// The provider's mark, then the project and who asked.
-    fn job_origin(&self, ui: &mut Ui, parent: Id, slot: &Slot, more: Option<&str>) {
-        let p = self.palette;
-        let row = ui.row(parent, Style::new().w(Len::Fill(1.0)).gap(6.0).cross(Align::Center));
-        if let Some(prov) = slot.provider {
-            let mark = Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov));
-            ui.custom(row, mark, Style::new().size(13.0, 13.0));
+        let mark = ui.row(row, Style::new().w(Len::Px(MARK_W)).cross(Align::Center));
+        let said = ui.column(row, Style::new().w(Len::Px(list.name_w)).pad(0.0, 0.0, GAP, 0.0).gap(3.0));
+        let (face, size, ink) = look.face;
+        ui.text(said, Label::new(&look.title, face, size, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        let from = ui.row(said, Style::new().w(Len::Fill(1.0)).gap(9.0).cross(Align::Center));
+        let own = list.ink(slot);
+        if !slot.repo.is_empty() {
+            ui.text(from, Label::new(&truncate_clean(&slot.repo, 22), f.sans_med, TEXT_SECONDARY, own), Style::new());
         }
-        let who = self.job_starter(slot);
-        let parts = [slot.repo.as_str(), who.as_str(), more.unwrap_or_default()];
-        let words = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-        let label = Label::new(&words, fonts().sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End);
-        ui.text(row, label, Style::new().w(Len::Fill(1.0)));
+        let w = slot.weight;
+        if w.exclusive {
+            ui.text(from, Label::new("Whole PC", f.sans, TEXT_SECONDARY, p.muted), Style::new());
+        } else {
+            if list.cores <= MOST_SQUARES {
+                core_squares(ui, from, w.cores, list.cores, own.alpha(210));
+            } else {
+                let cores = format!("{} core{}", w.cores, if w.cores == 1 { "" } else { "s" });
+                ui.text(from, Label::new(&cores, f.tab, TEXT_SECONDARY, p.muted), Style::new());
+            }
+            ui.text(from, Label::new(&format!("{} GB", gb(w.ram_mb)), f.tab, TEXT_SECONDARY, p.muted), Style::new());
+        }
+
+        let bar = Bar { span: look.span, ink: own, note: look.note };
+        piece(ui, row, &list.axis, look.h, Some(bar), list.now, p);
+        let (face, size, ink) = look.state_face;
+        let words = (look.state)(list.now);
+        let state = Label::new(&words, face, size, ink).align(Align::End).ellipsis(Ellipsis::End);
+        let state = ui.text(row, state, Style::new().w(Len::Px(STATE_W)));
+        clocks::keep(state, list.now, look.state);
+        let arrow = ui.row(row, Style::new().w(Len::Px(ARROW_W)).main(Align::End).cross(Align::Center));
+        let draw = move |c: &mut dyn Canvas, r: Rect| draw_chevron(c, r, open, p.muted);
+        ui.custom(arrow, Rc::new(draw), Style::new().size(12.0, 12.0));
+        (row, mark)
     }
 
-    fn running_job(&self, ui: &mut Ui, ids: &mut Ids, card: Id, view: &SlotView, row_w: f32, now: DateTime<Utc>) {
-        let p = self.palette;
+    fn running_job(&self, ui: &mut Ui, ids: &mut Ids, list: &Lines, view: &SlotView) {
+        let (p, f) = (list.p, fonts());
         let slot = &view.slot;
-        let title = lock_name(slot).map_or_else(|| job_title(slot), |who| format!("{who} holds the build lock"));
-        let row = self.job_row(ui, ids, card, slot, &title);
-        let top = ui.row(row, Style::new().w(Len::Fill(1.0)).gap(GAP).cross(Align::Center));
-        let said = job_heading(ui, top, &title, &p);
-        self.job_origin(ui, said, slot, Some(&needs(slot)));
-        let (started, expected) = (slot.started_at.unwrap_or(slot.created_at), slot.expected_secs);
-        let words = move |now| run_time(started, expected, now);
-        let clock = ui.text(top, Label::new(&words(now), fonts().tab, TEXT_UI, p.ink), Style::new());
-        clocks::keep(clock, now, words);
-        if let Some(expected) = expected {
-            let (bar, late, track) = (p.green, p.amber, p.surface_alt);
-            let gauge = ui.custom(
-                row,
-                Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-                    let part = progress(started, expected, Utc::now()).0;
-                    super::team_icons::draw_gauge(c, r, part.min(1.0), if part > 1.0 { late } else { bar }, track);
-                }),
-                Style::new().w(Len::Fill(1.0)).h(Len::Px(4.0)),
-            );
-            // A step of a 600th is about a pixel: nothing is painted for less.
-            clocks::repaint(gauge, now, move |now| ((progress(started, expected, now).0.min(1.01) * 600.0) as u32).to_string());
-        }
-        self.open_command(ui, row, slot, row_w);
+        let (from, expected) = (slot.started_at.unwrap_or(slot.created_at), slot.expected_secs);
+        let look = Look {
+            title: lock_name(slot).map_or_else(|| job_title(slot), |who| format!("{who} holds the build lock")),
+            h: RUNNING_H,
+            face: (f.sans_med, crate::theme::TEXT_PROSE, p.ink),
+            span: Some(Span::Running { from, end: expected.map(|secs| from + chrono::Duration::seconds(secs.into())) }),
+            note: String::new(),
+            state: Box::new(move |now| time_left(from, expected, now)),
+            state_face: (f.sans_semi, crate::theme::TEXT_PROSE, p.ink),
+        };
+        let (_, mark) = self.job_line(ui, ids, list, slot, look);
+        let ink = list.ink(slot);
+        let draw = move |c: &mut dyn Canvas, r: Rect| {
+            c.fill_round_rect(r, r.w / 2.0, ink.alpha(50));
+            let s = r.w * 0.44;
+            c.fill_round_rect(Rect::new(r.x + (r.w - s) / 2.0, r.y + (r.h - s) / 2.0, s, s), s / 2.0, ink);
+        };
+        ui.custom(mark, Rc::new(draw), Style::new().size(18.0, 18.0));
+        let time = move |now| run_time(from, expected, now);
+        self.details(ui, ids, list, slot, ("Running", Box::new(time)), None);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn waiting_job(
-        &self,
-        ui: &mut Ui,
-        ids: &mut Ids,
-        card: Id,
-        view: &SlotView,
-        at: Option<DateTime<Utc>>,
-        row_w: f32,
-        now: DateTime<Utc>,
-    ) {
-        let (p, f) = (self.palette, fonts());
+    fn waiting_job(&self, ui: &mut Ui, ids: &mut Ids, list: &Lines, view: &SlotView, at: Option<DateTime<Utc>>) {
+        let (p, f) = (list.p, fonts());
         let slot = &view.slot;
-        let title = job_title(slot);
-        let row = self.job_row(ui, ids, card, slot, &title);
-        let top = ui.row(row, Style::new().w(Len::Fill(1.0)).gap(GAP).cross(Align::Center));
-        let first = view.position == Some(1);
-        number(ui, top, view.position.unwrap_or(0), first, &p);
-        let said = job_heading(ui, top, &title, &p);
-        self.job_origin(ui, said, slot, None);
-        if let Some(why) = reason(view) {
-            let ink = if first { p.amber } else { p.body };
-            ui.text(said, Label::new(&why, f.sans, TEXT_SECONDARY, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-        }
-        ui.text(top, Label::new(&needs(slot), f.tab, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Px(NEEDS_W)));
-        let since = slot.created_at;
-        let waited = move |now: DateTime<Utc>| short((now - since).num_seconds());
-        let label = Label::new(&waited(now), f.tab, TEXT_SECONDARY, p.muted).align(Align::End);
-        let clock = ui.text(top, label, Style::new().w(Len::Px(WAITED_W)));
-        clocks::keep(clock, now, waited);
         let opens = view.deferred.as_ref().map(|d| d.opens_at.clone());
-        let starts = move |now| start_time(at, opens.as_deref(), now);
-        let label = Label::new(&starts(now), f.tab, TEXT_UI, p.ink).align(Align::End);
-        let clock = ui.text(top, label, Style::new().w(Len::Px(STARTS_W)));
-        clocks::keep(clock, now, starts);
-        self.open_command(ui, row, slot, row_w);
+        let usual = slot.expected_secs.map(i64::from);
+        let why = reason(view);
+        let look = Look {
+            title: job_title(slot),
+            h: WAITING_H,
+            face: (f.sans_med, TEXT_UI, p.ink),
+            span: at.map(|from| Span::Waiting { from, end: usual.map(|secs| from + chrono::Duration::seconds(secs)) }),
+            note: why.clone().unwrap_or_default(),
+            state: Box::new(move |now| start_time(at, opens.as_deref(), now)),
+            state_face: (f.sans_semi, TEXT_UI, if at.is_some() { p.ember_bright } else { p.muted }),
+        };
+        let (_, mark) = self.job_line(ui, ids, list, slot, look);
+        number(ui, mark, view.position.unwrap_or(0), true, &p);
+        let since = slot.created_at;
+        let time = move |now: DateTime<Utc>| {
+            let waited = short((now - since).num_seconds());
+            usual.map_or_else(|| waited.clone(), |secs| format!("{waited}, then takes about {}", short(if secs < 60 { secs } else { secs + 30 })))
+        };
+        self.details(ui, ids, list, slot, ("Waited", Box::new(time)), why.map(|why| ("Because", why, p.ember_bright)));
     }
 
-    fn ended_job(&self, ui: &mut Ui, ids: &mut Ids, card: Id, slot: &Slot, row_w: f32) {
-        let p = self.palette;
-        let title = job_title(slot);
-        let row = self.job_row(ui, ids, card, slot, &title);
-        let top = ui.row(row, Style::new().w(Len::Fill(1.0)).gap(GAP).cross(Align::Center));
+    fn ended_job(&self, ui: &mut Ui, ids: &mut Ids, list: &Lines, view: &SlotView) {
+        let (p, f) = (list.p, fonts());
+        let slot = &view.slot;
         let wrong = went_wrong(slot);
         let good = wrong.is_none();
         let ink = if good { p.green } else { p.red };
-        let mark = ui.custom(top, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_outcome(c, r, good, ink)), Style::new().size(14.0, 14.0));
+        let times = slot.started_at.zip(slot.ended_at);
+        let clock = |at: DateTime<Utc>| at.with_timezone(&Local).format("%H:%M").to_string();
+        let words = times.map_or_else(String::new, |(from, to)| match good {
+            true => format!("{} · {}", short((to - from).num_seconds()), clock(to)),
+            false => format!("failed · {}", clock(to)),
+        });
+        let look = Look {
+            title: job_title(slot),
+            h: ENDED_H,
+            face: (f.sans, TEXT_UI, p.body),
+            span: times.map(|(from, to)| Span::Ended { from, to, good }),
+            note: String::new(),
+            state: Box::new(move |_| words.clone()),
+            state_face: (f.tab, TEXT_UI, if good { p.muted } else { p.red }),
+        };
+        let (_, mark) = self.job_line(ui, ids, list, slot, look);
+        let draw = move |c: &mut dyn Canvas, r: Rect| draw_outcome(c, r, good, ink);
+        let mark = ui.custom(mark, Rc::new(draw), Style::new().size(14.0, 14.0));
         ui.set_name(mark, if good { "Ended well" } else { "Did not end well" });
-        let said = job_heading(ui, top, &title, &p);
-        self.job_origin(ui, said, slot, wrong.as_deref());
-        if let (Some(started), Some(end)) = (slot.started_at, slot.ended_at) {
-            let words = format!("{} · {}", short((end - started).num_seconds()), end.with_timezone(&Local).format("%H:%M"));
-            ui.text(top, Label::new(&words, fonts().tab, TEXT_SECONDARY, p.muted), Style::new());
-        }
-        self.open_command(ui, row, slot, row_w);
+        let ran = times.map_or_else(String::new, |(from, to)| {
+            format!("{}, from {} to {}", short((to - from).num_seconds()), clock(from), clock(to))
+        });
+        let how = ("Result", wrong.map_or_else(|| "ended well".to_string(), |why| format!("failed: {why}")), ink);
+        self.details(ui, ids, list, slot, ("Ran", Box::new(move |_| ran.clone())), Some(how));
     }
 
-    fn open_command(&self, ui: &mut Ui, row: Id, slot: &Slot, row_w: f32) {
-        if self.open_jobs.contains(&slot.id) {
-            super::jobs::command_box(ui, row, slot.command.trim(), row_w - 2.0 * INSET, &self.palette);
+    /// What an open job says under its line: who asked, what it takes, its times, why, and the whole command.
+    fn details(&self, ui: &mut Ui, ids: &mut Ids, list: &Lines, slot: &Slot, time: (&str, Words), why: Option<(&str, String, Color)>) {
+        if !self.open_jobs.contains(&slot.id) {
+            return;
+        }
+        let (p, f) = (list.p, fonts());
+        let left = INSET + MARK_W;
+        let all = ui.column(list.card, Style::new().w(Len::Fill(1.0)).pad(left, 2.0, INSET, 14.0).gap(6.0));
+        let fact = |ui: &mut Ui, name: &str, value: &str, ink: Color, mark: Option<Provider>| {
+            let row = ui.row(all, Style::new().w(Len::Fill(1.0)).gap(6.0).cross(Align::Center));
+            ui.text(row, Label::new(name, f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Px(84.0)));
+            if let Some(prov) = mark {
+                let draw = move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov);
+                ui.custom(row, Rc::new(draw), Style::new().size(13.0, 13.0));
+            }
+            let value = Label::new(value, f.sans_med, TEXT_SECONDARY, ink).ellipsis(Ellipsis::End);
+            ui.text(row, value, Style::new().w(Len::Fill(1.0)))
+        };
+        if let Some(name) = slot.name.as_ref().filter(|n| n.chars().count() > 30) {
+            fact(ui, "Job", name, p.ink, None);
+        }
+        let who = self.job_starter(slot);
+        let who = slot.provider.map_or_else(|| who.clone(), |prov| format!("{who}, in {}", agent_name(prov)));
+        fact(ui, "Started by", &who, p.body, slot.provider);
+        let disk = slot.weight.disk == hearth_core::anvil::DiskLoad::Heavy && !slot.weight.exclusive;
+        fact(ui, "Needs", &format!("{}{}", needs(slot), if disk { " and the disk" } else { "" }), p.body, None);
+        let (name, words) = time;
+        let clock = fact(ui, name, &words(list.now), p.body, None);
+        clocks::keep(clock, list.now, words);
+        if let Some((name, words, ink)) = why {
+            fact(ui, name, &words, ink, None);
+        }
+        let command = slot.command.trim();
+        super::jobs::command_box(ui, all, command, list.row_w - left - INSET, &p);
+
+        let mut offers = Vec::new();
+        if let Some(session) = self.job_session(slot) {
+            offers.push(("Open the session", JobAct::OpenSession(session.id.clone())));
+        }
+        if !command.is_empty() {
+            offers.push(("Copy the command", JobAct::CopyCommand(command.to_string())));
+        }
+        if offers.is_empty() {
+            return;
+        }
+        let row = ui.row(all, Style::new().pad(0.0, 4.0, 0.0, 0.0).gap(8.0));
+        for (words, act) in offers {
+            let style = Style::new().h(Len::Px(CONTROL_H)).pad(12.0, 0.0, 12.0, 0.0).radius(RADII.control).border(1.0, p.line);
+            let button = ui.button(row, ghost_btn(words, f.sans_med, TEXT_SECONDARY, p.body, &p), style);
+            ids.anvil.acts.push((button, act));
         }
     }
 
@@ -627,15 +845,20 @@ mod tests {
         assert_eq!([13 * 1024, 2253].map(gb), ["13", "2.2"]);
         let now = Local.with_ymd_and_hms(2026, 12, 22, 20, 20, 0).unwrap().with_timezone(&Utc);
         let later = |m: i64| now + chrono::Duration::minutes(m);
-        assert_eq!(start_time(Some(later(11)), None, now), "20:31");
-        assert_eq!(start_time(Some(later(1)), None, now), "Soon");
-        assert_eq!(start_time(Some(later(-5)), None, now), "Soon", "it should have started");
+        assert_eq!(start_time(Some(later(11)), None, now), "starts 20:31");
+        assert_eq!(start_time(Some(later(1)), None, now), "starts soon");
+        assert_eq!(start_time(Some(later(-5)), None, now), "starts soon", "it should have started");
         assert_eq!(start_time(Some(later(6 * 60)), None, now), "Wed 02:20");
-        assert_eq!(start_time(None, None, now), "Not known");
-        assert_eq!(start_time(None, Some("22:00"), now), "22:00");
+        assert_eq!(start_time(None, None, now), "not known yet");
+        assert_eq!(start_time(None, Some("22:00"), now), "from 22:00");
         assert_eq!(run_time(now, Some(540), later(7)), "7m of about 9m");
         assert_eq!(run_time(now, Some(540), later(12)), "12m, usually 9m");
         assert_eq!(run_time(now, Some(95), later(1)), "1m of about 2m");
         assert_eq!(run_time(now, None, later(12)), "12m");
+        let left = |usual: Option<u32>, m: i64| time_left(now, usual, later(m));
+        assert_eq!([left(Some(540), 2), left(Some(5400), 2), left(None, 2)], ["7 min left", "1h 28m left", "2m so far"]);
+        assert_eq!([left(Some(540), 9), left(Some(540), 12)], ["any minute", "3m over"]);
+        assert_eq!([headline(1, 0, false), headline(2, 3, true)], ["1 job running", "2 jobs running, 3 waiting"]);
+        assert_eq!([headline(0, 0, true), headline(0, 1, false)], ["The build lock is taken", "1 job waiting"]);
     }
 }
