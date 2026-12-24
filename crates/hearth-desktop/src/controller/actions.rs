@@ -182,7 +182,7 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
             return;
         };
-        self.diff_panel.open(ui, DiffTarget { session_id: sel.id.clone(), checkout });
+        self.diff_panel.open(ui, DiffTarget { session_id: sel.id.clone(), checkout, begun: sel.started_at });
     }
 
     /// What the app does when a run ends: say how, show a new session once it exists, and start the next

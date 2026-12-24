@@ -3,10 +3,11 @@
 //! drops the wait for the one before.
 
 use hearth_core::git::{
-    commit_files, commit_patch, default_branch, git, session_changes, session_patch, turn_files, turn_patch, FileChange,
+    commit_files, commit_patch, default_branch, git, head_at, session_changes, session_patch, turn_files, turn_patch, FileChange,
     SessionChanges,
 };
 use crate::turn_log::TurnTrees;
+use chrono::{DateTime, Local, Utc};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -24,8 +25,8 @@ pub enum Scope {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
-    /// The base, every changed file and the session's commits.
-    Changes { checkout: PathBuf },
+    /// The base, every changed file and the commits of the session that began at `begun`.
+    Changes { checkout: PathBuf, begun: Option<DateTime<Utc>> },
     /// The files one commit changed.
     CommitFiles { checkout: PathBuf, sha: String },
     /// The files one answer changed; answered as a commit's.
@@ -89,7 +90,7 @@ impl Job {
 /// Runs a job with git, on the calling thread.
 pub fn run(job: Job) -> Answer {
     match job {
-        Job::Changes { checkout } => Answer::Changes(load_changes(&checkout)),
+        Job::Changes { checkout, begun } => Answer::Changes(load_changes(&checkout, begun)),
         Job::CommitFiles { checkout, sha } => Answer::CommitFiles(commit_files(&checkout, &sha)),
         Job::TurnFiles { checkout, turn } => Answer::CommitFiles(turn_files(&checkout, &turn.store, &turn.before, &turn.after)),
         Job::Patch { checkout, scope, file } => Answer::Patch(match scope {
@@ -100,13 +101,18 @@ pub fn run(job: Job) -> Answer {
     }
 }
 
-fn load_changes(checkout: &Path) -> Result<Loaded, Problem> {
+fn load_changes(checkout: &Path, begun: Option<DateTime<Utc>>) -> Result<Loaded, Problem> {
     // A folder git does not know (or one that is gone) is said plainly, not as git's error.
     if git(checkout, &["rev-parse", "--is-inside-work-tree"]).is_err() {
         return Err(Problem::NotARepo);
     }
     let base = default_branch(checkout).ok_or(Problem::NoBase)?;
     let changes = session_changes(checkout, &base).map_err(Problem::Git)?;
+    // At work on the base itself, or its commits are in the base by now: what came since the session began says more.
+    let start = begun.filter(|_| changes.commits.is_empty()).and_then(|b| Some((b, head_at(checkout, b)?)));
+    let Some((begun, head)) = start else { return Ok(Loaded { base, changes }) };
+    let changes = session_changes(checkout, &head).map_err(Problem::Git)?;
+    let base = format!("the start of this session ({})", begun.with_timezone(&Local).format("%d %b %H:%M"));
     Ok(Loaded { base, changes })
 }
 
@@ -207,6 +213,41 @@ mod tests {
         worker.cancel();
         assert!(!worker.is_waiting());
         assert!(worker.poll().is_none());
+    }
+
+    #[test]
+    fn a_session_on_main_shows_what_came_since_it_began() {
+        let repo = std::env::temp_dir().join(format!("hearth-diff-since-{}", std::process::id()));
+        std::fs::create_dir_all(&repo).unwrap();
+        // git dates a commit, and its own note of it, by this variable.
+        let g = |at: i64, args: &[&str]| {
+            let mut cmd = std::process::Command::new("git");
+            cmd.arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args);
+            let done = cmd.env("GIT_COMMITTER_DATE", format!("{at} +0000")).output().unwrap();
+            assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        let start = 1_700_000_000;
+        g(start, &["init", "-q", "-b", "main"]);
+        for (n, name) in ["before", "after", "later"].into_iter().enumerate() {
+            std::fs::write(repo.join(format!("{name}.txt")), "x\n").unwrap();
+            g(start, &["add", "."]);
+            g(start + n as i64 * 3600, &["commit", "-q", "-m", name]);
+        }
+        std::fs::write(repo.join("not yet.txt"), "x\n").unwrap();
+        let load = |begun: Option<i64>| load_changes(&repo, begun.and_then(|b| DateTime::from_timestamp(b, 0))).unwrap();
+        let (unknown, begun) = (load(None), load(Some(start + 1800)));
+        g(start + 9000, &["checkout", "-q", "-b", "work"]);
+        g(start + 9000, &["commit", "-q", "--allow-empty", "-m", "on the branch"]);
+        let on_a_branch = load(Some(start + 1800));
+        let _ = std::fs::remove_dir_all(&repo);
+
+        let files = |l: &Loaded| l.changes.files.iter().map(|f| f.path.display().to_string()).collect::<Vec<_>>();
+        let commits = |l: &Loaded| l.changes.commits.iter().map(|c| c.subject.clone()).collect::<Vec<_>>();
+        assert_eq!((unknown.base.as_str(), files(&unknown)), ("main", vec!["not yet.txt".to_string()]));
+        assert!(begun.base.starts_with("the start of this session ("), "{}", begun.base);
+        assert_eq!(files(&begun), ["after.txt", "later.txt", "not yet.txt"]);
+        assert_eq!(commits(&begun), ["later", "after"]);
+        assert_eq!((on_a_branch.base.as_str(), commits(&on_a_branch)), ("main", vec!["on the branch".to_string()]));
     }
 
     #[test]

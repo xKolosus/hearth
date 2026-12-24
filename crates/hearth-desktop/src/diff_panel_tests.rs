@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 /// git as the tests see it: one session with two files and two turns.
 fn fake_git(job: Job) -> Answer {
     match job {
-        Job::Changes { checkout } if checkout.ends_with("plain-folder") => Answer::Changes(Err(Problem::NotARepo)),
+        Job::Changes { checkout, .. } if checkout.ends_with("plain-folder") => Answer::Changes(Err(Problem::NotARepo)),
         Job::Changes { .. } => Answer::Changes(Ok(Loaded {
             base: "main".into(),
             changes: SessionChanges {
@@ -39,7 +39,7 @@ fn panel() -> (Ui, DiffPanel) {
 }
 
 fn target(folder: &str) -> DiffTarget {
-    DiffTarget { session_id: "s-1".into(), checkout: PathBuf::from(folder) }
+    DiffTarget { session_id: "s-1".into(), checkout: PathBuf::from(folder), begun: None }
 }
 
 /// Polls until git has answered everything asked.

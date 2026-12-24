@@ -177,7 +177,7 @@ impl HearthApp {
             (TurnButton::See(at, file), now) => {
                 let turn = self.state.turns.of(&sel.id).find(|t| t.ended_at == at).cloned();
                 if let Some(turn) = turn {
-                    self.diff_panel.open(ui, DiffTarget { session_id: sel.id.clone(), checkout: turn.checkout.clone() });
+                    self.diff_panel.open(ui, DiffTarget { session_id: sel.id.clone(), checkout: turn.checkout.clone(), begun: sel.started_at });
                     self.diff_panel.show_turn(turn.trees);
                     if let Some(file) = file.and_then(|i| turn.files.get(i)) {
                         self.diff_panel.show_file(&turn.checkout.join(&file.path));
@@ -186,7 +186,7 @@ impl HearthApp {
                 now
             }
             (TurnButton::SeeClash, now) => {
-                self.diff_panel.open(ui, DiffTarget { session_id: sel.id.clone(), checkout: checkout.clone() });
+                self.diff_panel.open(ui, DiffTarget { session_id: sel.id.clone(), checkout: checkout.clone(), begun: sel.started_at });
                 if let Some(LandState::Planned(Landing { clashes, .. })) = &now {
                     if let Some(file) = clashes.first() {
                         self.diff_panel.show_file(&checkout.join(file));

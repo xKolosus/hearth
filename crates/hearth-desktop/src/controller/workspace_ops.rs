@@ -295,11 +295,13 @@ impl HearthApp {
                     Ok(out) if out.status.success() => {
                         self.state.toast = Some(format!("Reverted {}.", file.display()));
                         if let Some(sid) = self.state.selected_session_id.clone() {
+                            let begun = self.state.selected_session().and_then(|s| s.started_at);
                             self.diff_panel.open(
                                 ui,
                                 DiffTarget {
                                     session_id: sid,
                                     checkout,
+                                    begun,
                                 },
                             );
                         }

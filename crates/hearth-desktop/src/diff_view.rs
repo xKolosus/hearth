@@ -4,6 +4,7 @@
 use crate::diff_jobs::{Answer, Job, Loaded, Problem, Request, Scope};
 use crate::patch_lines::PatchView;
 use crate::turn_log::TurnTrees;
+use chrono::{DateTime, Utc};
 use hearth_core::git::{Commit, FileChange, SessionChanges};
 use std::path::{Path, PathBuf};
 
@@ -16,6 +17,8 @@ const SHORT_SHA: usize = 7;
 pub struct DiffTarget {
     pub session_id: String,
     pub checkout: PathBuf,
+    /// When the session began, where known.
+    pub begun: Option<DateTime<Utc>>,
 }
 
 /// A per-turn filter: everything the session changed, or what one of its commits did.
@@ -181,9 +184,9 @@ impl DiffView {
         target.checkout = hearth_core::git::top_of(&target.checkout);
         // The sequence carries on, so an answer meant for an earlier opening is never taken.
         *self = DiffView { seq: self.seq, ..DiffView::default() };
-        let checkout = target.checkout.clone();
+        let (checkout, begun) = (target.checkout.clone(), target.begun);
         self.target = Some(target);
-        self.request(Job::Changes { checkout })
+        self.request(Job::Changes { checkout, begun })
     }
 
     /// Opens on the file at `path` once the changes are read.
@@ -213,8 +216,8 @@ impl DiffView {
             _ => None,
         };
         self.keep_file = self.chosen_path();
-        let checkout = self.checkout()?;
-        Some(self.request(Job::Changes { checkout }))
+        let (checkout, begun) = (self.checkout()?, self.target.as_ref()?.begun);
+        Some(self.request(Job::Changes { checkout, begun }))
     }
 
     /// Chooses filter `index` (0 is All); the same file stays chosen if the new filter has it.
@@ -451,16 +454,16 @@ mod tests {
         std::fs::create_dir_all(top.join(".git")).unwrap();
         std::fs::create_dir_all(top.join("crates/core")).unwrap();
         let mut view = DiffView::default();
-        let first = view.open(DiffTarget { session_id: "s".into(), checkout: top.join("crates/core") });
+        let first = view.open(DiffTarget { session_id: "s".into(), checkout: top.join("crates/core"), begun: None });
         // Copying a file's path and reverting it go by the same folder.
         let shown = view.checkout();
         let _ = std::fs::remove_dir_all(&top);
-        assert_eq!(first.job, Job::Changes { checkout: top.clone() });
+        assert_eq!(first.job, Job::Changes { checkout: top.clone(), begun: None });
         assert_eq!(shown, Some(top));
     }
 
     fn target(session: &str) -> DiffTarget {
-        DiffTarget { session_id: session.into(), checkout: PathBuf::from("D:/code/demo") }
+        DiffTarget { session_id: session.into(), checkout: PathBuf::from("D:/code/demo"), begun: DateTime::from_timestamp(1_700_000_000, 0) }
     }
 
     fn file(path: &str, added: Option<u32>, removed: Option<u32>) -> FileChange {
@@ -509,7 +512,7 @@ mod tests {
         let mut view = DiffView::default();
         assert!(!view.is_open());
         let first = view.open(target("s-1"));
-        assert_eq!(first.job, Job::Changes { checkout: "D:/code/demo".into() });
+        assert_eq!(first.job, Job::Changes { checkout: "D:/code/demo".into(), begun: target("s-1").begun });
         assert!(view.is_open() && view.is_waiting());
         assert_eq!(view.notice().as_deref(), Some("Reading the session's changes\u{2026}"));
 
@@ -534,7 +537,7 @@ mod tests {
     fn opened_for_a_file_it_shows_that_file_or_says_it_has_no_changes() {
         let open_for = |path: &str| {
             let mut view = DiffView::default();
-            view.open(DiffTarget { session_id: "s".into(), checkout: "D:/code/demo/src".into() });
+            view.open(DiffTarget { session_id: "s".into(), checkout: "D:/code/demo/src".into(), begun: None });
             view.show_file(Path::new(path));
             view.files_arrived(vec![file("main.rs", Some(1), None), file("src/main.rs", Some(1), None)]);
             view
@@ -630,7 +633,7 @@ mod tests {
         let files = view.choose_filter(1).unwrap();
         view.take(files.seq, Answer::CommitFiles(Ok(vec![file("logo.png", None, None)])));
         let refresh = view.run_ended(Some("s-1")).unwrap();
-        assert_eq!(refresh.job, Job::Changes { checkout: "D:/code/demo".into() });
+        assert_eq!(refresh.job, Job::Changes { checkout: "D:/code/demo".into(), begun: target("s-1").begun });
         assert!(matches!(view.listing(), Listing::Ready(_)), "what is shown stays until the answer comes");
 
         let mut later = loaded();

@@ -3,6 +3,7 @@
 //! changes turn by turn.
 
 use super::run::{git, git_output, git_with};
+use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +70,12 @@ pub fn session_changes(worktree: &Path, base: &str) -> Result<SessionChanges, St
     let range = format!("{fork_point}..HEAD");
     let commits = parse_log(&git(worktree, &["log", "--format=%H%x1f%s", &range])?);
     Ok(SessionChanges { fork_point, files, commits })
+}
+
+/// The commit that this checkout stood on at `then`, as git itself noted it; the oldest it noted when that is later.
+pub fn head_at(worktree: &Path, then: DateTime<Utc>) -> Option<String> {
+    let at = format!("HEAD@{{{}}}", then.format("%Y-%m-%d %H:%M:%S +0000"));
+    git(worktree, &["rev-parse", "--verify", "--quiet", &at]).ok().filter(|sha| !sha.is_empty())
 }
 
 /// The full patch of one file (or of everything when `file` is `None`) since `fork_point`, for showing.

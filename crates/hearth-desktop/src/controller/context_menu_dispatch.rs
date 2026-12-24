@@ -208,6 +208,7 @@ impl HearthApp {
             DiffTarget {
                 session_id: sel.id.clone(),
                 checkout,
+                begun: sel.started_at,
             },
         );
     }
