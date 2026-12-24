@@ -1026,6 +1026,21 @@ pub(super) fn is_list_near_bottom(ui: &Ui, list_id: Id) -> bool {
     }
 }
 
+/// Scrolls a laid out list down until `item` is seen whole, or from its top when it is taller than the view.
+pub(super) fn show_whole(ui: &mut Ui, list: Id, item: Id) {
+    let (all, r, pad) = (ui.nodes[list].rect, ui.nodes[item].rect, ui.nodes[list].style.pad);
+    // A list shows its rows inside its padding only; that is in the design's pixels.
+    let scale = crate::theme::zoom();
+    let view = Rect::new(all.x, all.y + pad[1] * scale, all.w, (all.h - (pad[1] + pad[3]) * scale).max(0.0));
+    let hidden = r.bottom() - view.bottom();
+    if hidden <= 0.0 {
+        return;
+    }
+    let last = ui.nodes[list].children.last() == Some(&item);
+    let to = if last && r.h <= view.h { 1e9 } else { get_list_scroll(ui, list) + hidden.min(r.y - view.y).max(0.0) };
+    set_list_scroll(ui, list, to);
+}
+
 pub(super) fn set_list_scroll(ui: &mut Ui, list_id: Id, to: f32) {
     if let Kind::List { scroll, .. } = &mut ui.nodes[list_id].kind {
         *scroll = to.max(0.0);

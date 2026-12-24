@@ -12,8 +12,9 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::{
-    FOLDERID_Programs, FOLDERID_UserProgramFiles, FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, SHCreateItemFromParsingName,
-    SHGetKnownFolderPath, ShellLink, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KF_FLAG_DONT_VERIFY, SIGDN_FILESYSPATH,
+    FOLDERID_Programs, FOLDERID_UserProgramFiles, FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, SHChangeNotify,
+    SHCreateItemFromParsingName, SHGetKnownFolderPath, ShellLink, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KF_FLAG_DONT_VERIFY,
+    SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_FLUSHNOWAIT, SHCNF_IDLIST, SHCNF_PATHW, SIGDN_FILESYSPATH,
 };
 
 #[link(name = "user32")]
@@ -79,7 +80,20 @@ pub fn shortcut(link: &Path, target: &Path, says: &str) -> Result<(), String> {
         shell.SetDescription(&HSTRING::from(says))?;
         shell.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), true)
     })
-    .map_err(|e| format!("Could not write the shortcut {}: {}", link.display(), e.message()))
+    .map_err(|e| format!("Could not write the shortcut {}: {}", link.display(), e.message()))?;
+    look_again(&[target, link]);
+    Ok(())
+}
+
+/// Windows remembers a program's icon, and the taskbar kept showing the old one after an update.
+fn look_again(files: &[&Path]) {
+    for file in files {
+        let name = HSTRING::from(file.as_os_str());
+        // SAFETY: a NUL-terminated string that outlives the call, which copies it.
+        unsafe { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, Some(name.as_ptr() as *const c_void), None) };
+    }
+    // SAFETY: this event takes no data.
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 }
 
 /// Windows' own folder dialog over `owner`; `None` when it is cancelled. `start` is the nearest folder that exists.

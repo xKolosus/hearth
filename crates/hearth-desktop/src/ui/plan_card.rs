@@ -100,6 +100,12 @@ impl RelayUiState {
         self.selected_sig = 0;
         self.refresh_inspector(ui, ids);
         set_list_scroll(ui, ids.insp_messages_list, prev_scroll);
+        let card = ids.btn_toggle_plan.and_then(|header| ui.nodes[header].parent);
+        if let Some(card) = card.filter(|_| !open) {
+            // It is the last thing of the feed: its steps open below the edge of the window.
+            ui.layout();
+            show_whole(ui, ids.insp_messages_list, card);
+        }
         ui.damage_all();
     }
 
