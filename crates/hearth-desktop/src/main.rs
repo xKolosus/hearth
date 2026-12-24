@@ -331,6 +331,8 @@ impl HearthApp {
             if self.fast_tick_counter.is_multiple_of(7) {
                 self.drain_runs(ui);
                 self.state.tick_live_animation(ui, &self.ids);
+            } else if self.state.view == ViewMode::Focus && self.fast_tick_counter.is_multiple_of(2) {
+                self.state.draw_live_answer(ui, &self.ids);
             }
             self.sync_thumb_timer(ctx);
             return;

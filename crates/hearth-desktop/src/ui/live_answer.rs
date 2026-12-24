@@ -1,10 +1,84 @@
 //! The answer as it is written, at the end of the conversation, until the transcript holds it. Only this message is drawn
-//! again as words come, never the ones above it.
+//! again as words come, never the ones above it. Claude sends a whole answer within a second or two, a few letters at a
+//! time, and the runs are looked at five times a second: the words flow evenly between two looks, never in jumps.
 
 use super::focus_feed::{is_list_near_bottom, set_list_scroll};
 use super::message_render::{render_rich_blocks, FeedItem};
 use super::*;
 use std::time::{Duration, Instant};
+
+/// The words that came with one look at the runs are all on screen after this long, about when the next ones come.
+const FLOW: Duration = Duration::from_millis(240);
+
+/// How long after the first words of an answer the next are drawn.
+const FRAME: Duration = Duration::from_millis(60);
+
+/// How much of a run's answer is on screen, in bytes of all its parts.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Flow {
+    /// When the run was sent, which tells it from another.
+    run: Option<DateTime<Utc>>,
+    shown: usize,
+    /// How many there were at the last look, and how many of them were still to be shown then.
+    came: usize,
+    waiting: usize,
+}
+
+impl Flow {
+    /// The run's words so far, all at once: whoever opens a session sees what was written, not a replay of it.
+    fn of(self, run: DateTime<Utc>, came: usize) -> Flow {
+        if self.run == Some(run) { self } else { Flow { run: Some(run), shown: came, came, waiting: 0 } }
+    }
+
+    fn step(&mut self, came: usize, since: Duration) {
+        if came != self.came {
+            (self.came, self.waiting) = (came, came.saturating_sub(self.shown));
+        }
+        let part = since.as_secs_f64() / FLOW.as_secs_f64();
+        let more = (self.waiting as f64 * part).ceil() as usize;
+        self.shown = self.shown.saturating_add(more).min(came);
+    }
+}
+
+/// `parts` joined, up to the end of the word that byte `shown` is in.
+fn told_up_to(parts: &[String], shown: usize) -> String {
+    let (mut left, mut out) = (shown, String::new());
+    for part in parts {
+        if left == 0 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        let end = match part.char_indices().find(|(i, c)| *i >= left && c.is_whitespace()) {
+            Some((i, _)) if left < part.len() => i,
+            _ => part.len(),
+        };
+        out.push_str(&part[..end]);
+        left = left.saturating_sub(part.len());
+    }
+    out
+}
+
+/// Closes what the cut left open in the last line, so its marks never show: `**mou` is bold, not two stars.
+fn closed(mut text: String) -> String {
+    let fenced = text.lines().filter(|l| l.trim_start().starts_with("```")).count() % 2 == 1;
+    let last = text.rsplit('\n').next().unwrap_or_default();
+    let (bold, code) = (last.matches("**").count() % 2 == 1, last.matches('`').count() % 2 == 1);
+    if fenced {
+        return text;
+    }
+    if code {
+        text.push('`');
+    }
+    if bold {
+        match text.strip_suffix("**").map(str::len) {
+            Some(len) => text.truncate(len),
+            None => text.push_str("**"),
+        }
+    }
+    text
+}
 
 #[derive(Default)]
 pub struct LiveAnswer {
@@ -16,6 +90,7 @@ pub struct LiveAnswer {
     width: f32,
     at: Option<Instant>,
     took: Duration,
+    flow: Flow,
 }
 
 /// The first of `parts` that the transcript does not hold: how much of the answer it shows already.
@@ -41,14 +116,14 @@ impl RelayUiState {
 
     /// Gives the answer being written, from part `from` on, its place under the messages just drawn.
     pub(super) fn place_live_answer(&mut self, ui: &mut Ui, ids: &Ids, from: usize, width: f32) {
+        let flow = self.live_answer.flow;
         self.live_answer = LiveAnswer::default();
-        if self.shown_run().is_none() {
-            return;
-        }
+        let Some(run) = self.shown_run() else { return };
+        let flow = flow.of(run.sent_at, run.parts.iter().map(String::len).sum());
         let node = ui.column(ids.insp_messages_list, Style::new().w(Len::Fill(1.0)).pad(4.0, 6.0, 4.0, 10.0).gap(8.0));
         ui.set_name(node, "The answer so far");
         ui.set_visible(node, false);
-        self.live_answer = LiveAnswer { node: Some(node), from, width, ..LiveAnswer::default() };
+        self.live_answer = LiveAnswer { node: Some(node), from, width, flow, ..LiveAnswer::default() };
         self.draw_live_answer(ui, ids);
     }
 
@@ -56,13 +131,17 @@ impl RelayUiState {
     pub fn draw_live_answer(&mut self, ui: &mut Ui, ids: &Ids) {
         let live = &self.live_answer;
         let (Some(node), Some(run)) = (live.node, self.shown_run()) else { return };
-        let parts = run.parts.get(live.from..).unwrap_or_default();
-        let bytes = parts.iter().map(String::len).sum::<usize>();
-        if bytes == live.drawn || live.at.is_some_and(|at| at.elapsed() < live.took * 8) || ui.selecting_text() {
+        if live.at.is_some_and(|at| at.elapsed() < live.took * 8) || ui.selecting_text() {
             return;
         }
-        let text = parts.join("\n\n");
-        if text.trim().is_empty() {
+        let parts = run.parts.get(live.from..).unwrap_or_default();
+        let bytes = parts.iter().map(String::len).sum::<usize>();
+        let before = run.parts.iter().take(live.from).map(String::len).sum::<usize>();
+        let mut flow = live.flow;
+        flow.step(before + bytes, live.at.map_or(FRAME, |at| at.elapsed()));
+        let text = told_up_to(parts, flow.shown.saturating_sub(before));
+        if text.len() == live.drawn || text.trim().is_empty() {
+            (self.live_answer.flow, self.live_answer.at) = (flow, Some(Instant::now()));
             return;
         }
         let began = Instant::now();
@@ -74,14 +153,15 @@ impl RelayUiState {
         let head = ui.row(node, Style::new().w(Len::Fill(1.0)).h(Len::Px(22.0)).cross(Align::Center).gap(8.0));
         ui.custom(head, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(16.0, 16.0));
         ui.text(head, Label::new(&who, f.sans_semi, TEXT_UI, p.ink), Style::new().w(Len::Fill(1.0)));
-        let (h, n) = render_rich_blocks(ui, node, &p, &f, &parse_rich_message(&text).blocks, p.body, (width - 8.0).max(160.0));
+        let (h, n) = render_rich_blocks(ui, node, &p, &f, &parse_rich_message(&closed(text.clone())).blocks, p.body, (width - 8.0).max(160.0));
         ui.nodes[node].style.h = Len::Px(16.0 + 22.0 + h + 8.0 * n as f32);
         ui.set_visible(node, true);
         ui.mark_dirty(node);
         if follow {
             set_list_scroll(ui, ids.insp_messages_list, 1e9_f32);
         }
-        (self.live_answer.drawn, self.live_answer.took, self.live_answer.at) = (bytes, began.elapsed(), Some(Instant::now()));
+        let live = &mut self.live_answer;
+        (live.drawn, live.took, live.at, live.flow) = (text.len(), began.elapsed(), Some(Instant::now()), flow);
     }
 }
 
@@ -89,6 +169,70 @@ impl RelayUiState {
 mod tests {
     use super::*;
     use hearth_core::{RunControl, RunEvent};
+
+    #[test]
+    fn words_that_come_at_once_flow_in_evenly() {
+        let mut flow = Flow::default().of(Utc::now(), 0);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            flow.step(120, FRAME);
+            seen.push(flow.shown);
+        }
+        assert_eq!(seen, [30, 60, 90, 120], "a look's words take as long as it is to the next look");
+        // More come before the last are shown: nothing is lost, and it does not fall behind.
+        flow.step(320, FRAME);
+        flow.step(320, FLOW);
+        assert_eq!(flow.shown, 320);
+        let at = flow.run.unwrap();
+        assert_eq!(flow.of(at, 900).shown, 320, "the messages above were drawn again: it goes on where it was");
+        assert_eq!(flow.of(at + chrono::Duration::seconds(1), 900).shown, 900, "another run's words are not replayed");
+    }
+
+    #[test]
+    fn an_answer_is_cut_after_a_whole_word_only() {
+        let parts = ["Sí, está más alto.".to_string(), "It is done.".to_string()];
+        for shown in 0..=parts[0].len() + parts[1].len() + 5 {
+            let told = told_up_to(&parts, shown);
+            let whole = parts.join("\n\n");
+            assert!(whole.starts_with(&told));
+            assert!(told.is_empty() || whole.len() == told.len() || whole[told.len()..].starts_with(char::is_whitespace), "{told:?}");
+        }
+        assert_eq!(told_up_to(&parts, parts[0].len() + parts[1].len()), parts.join("\n\n"));
+    }
+
+    #[test]
+    fn marks_the_cut_left_open_are_closed() {
+        let said = |s: &str| closed(s.to_string());
+        assert_eq!(said("It is **very"), "It is **very**");
+        assert_eq!(said("It is **"), "It is ");
+        assert_eq!(said("Run `cargo"), "Run `cargo`");
+        assert_eq!(said("**a** and `b`"), "**a** and `b`");
+        assert_eq!(said("```rust\nlet a = 2 **"), "```rust\nlet a = 2 **", "code is left as it is");
+    }
+
+    /// `cargo test --release -- --ignored --nocapture what_a_long_answer_costs`: a frame of the longest answers.
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_a_long_answer_costs() {
+        let (mut ui, mut ids, mut state) = tests_jobs::start();
+        let id = state.selected_session_id.clone().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut run = crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), Some(id), RunControl::new());
+        run.sent_at = Utc::now();
+        state.runs.start(run, rx);
+        state.refresh_inspector(&mut ui, &mut ids);
+        ui.layout();
+        for n in 1..=8 {
+            tx.send(RunEvent::Delta("Some **words** of an answer, with `code` in it, and a list:\n\n- one\n- two\n\n".repeat(25))).unwrap();
+            state.runs.drain();
+            (state.live_answer.took, state.live_answer.at) = (Duration::ZERO, Some(Instant::now() - FLOW * 2));
+            let t = Instant::now();
+            state.draw_live_answer(&mut ui, &ids);
+            let drawn = t.elapsed();
+            ui.layout();
+            println!("{} letters: drawn {:.1} ms, laid out {:.1} ms", n * 25 * 82, drawn.as_secs_f64() * 1e3, (t.elapsed() - drawn).as_secs_f64() * 1e3);
+        }
+    }
 
     #[test]
     fn the_answer_grows_in_the_conversation_and_gives_way_to_the_transcript() {
@@ -106,7 +250,9 @@ mod tests {
         let say = |state: &mut RelayUiState, ui: &mut Ui, ev: RunEvent| {
             tx.send(ev).unwrap();
             state.runs.drain();
+            // Long enough ago for all of it to be there.
             state.live_answer.took = Duration::ZERO;
+            state.live_answer.at = Some(Instant::now() - FLOW * 2);
             state.draw_live_answer(ui, &ids);
         };
         say(&mut state, &mut ui, RunEvent::Delta("You are right: **mouse** to".into()));
