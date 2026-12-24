@@ -173,7 +173,7 @@ impl HearthApp {
             (TurnButton::Confirm, Some(LandState::Planned(plan))) if plan.is_ready() => {
                 let (session, store, title) = (sel.id.clone(), newest.trees.store.clone(), sel.display_title());
                 self.turn_watch.ask(move || TurnNews::Brought(session, land(&checkout, &store, &title)));
-                Some(LandState::Bringing(plan))
+                Some(LandState::Bringing)
             }
             (TurnButton::Solve, Some(LandState::Planned(plan))) => {
                 self.send_to(ui, &sel, ask_to_solve(&plan));

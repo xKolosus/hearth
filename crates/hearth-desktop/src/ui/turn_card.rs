@@ -32,7 +32,7 @@ pub enum TurnButton {
 pub enum LandState {
     Looking,
     Planned(Landing),
-    Bringing(Landing),
+    Bringing,
     Done(Landing),
     Failed(String),
 }
@@ -155,7 +155,7 @@ fn render_landing(ui: &mut Ui, ids: &mut Ids, parent: Id, p: &Palette, landing: 
     // The first button is the main one, if it does something.
     let (head, lines, buttons, main): (String, Vec<(Mark, String)>, Vec<(String, TurnButton)>, bool) = match landing {
         LandState::Looking => (format!("Looking at what {into} has\u{2026}"), vec![], vec![], false),
-        LandState::Bringing(_) => (format!("Bringing it into {into}\u{2026}"), vec![], vec![], false),
+        LandState::Bringing => (format!("Bringing it into {into}\u{2026}"), vec![], vec![], false),
         LandState::Failed(why) => ("Not brought in".into(), vec![(Bad, why.clone())], vec![close], false),
         LandState::Done(plan) => {
             let lines = vec![(Good, format!("{} on this PC. Nothing was sent to a server.", if plan.files.len() == 1 { "Its file is there now,".into() } else { format!("Its {} files are there now,", plan.files.len()) }))];
