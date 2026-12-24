@@ -112,6 +112,40 @@ fn a_conversation_shows_both_sides_and_who_read_what() {
 }
 
 #[test]
+fn a_line_says_who_wrote_last_and_a_terminals_message_is_not_shown_as_the_persons() {
+    let (_store, mut ui, mut ids, mut state) = start("clear");
+    let me = hearth_core::mailbox::shell_sender();
+    let id = say(db(&state), Some("s2"), "s1", "Can you look?");
+    db(&state).mark_messages_read("s1", &[id], Utc::now()).unwrap();
+    say(db(&state), Some(&me), "s2", "Go on");
+    state.snapshot.all_sessions[0].title = String::new();
+    show(&mut ui, &mut ids, &mut state);
+    let list = texts(&ui, ids.chat.threads);
+    assert!(list.contains("Write the notes") && list.contains("| to | Untitled session in hearth"), "{list}");
+    assert!(list.contains(&format!("Terminal ({me})")), "{list}");
+    assert!(texts(&ui, ids.chat.log).contains("an agent may have typed these"));
+
+    click(&mut ui, &mut ids, &mut state, &ChatClick::Unread);
+    let list = texts(&ui, ids.chat.threads);
+    assert!(list.contains("Go on") && !list.contains("Can you look?"), "only the unread: {list}");
+    click(&mut ui, &mut ids, &mut state, &ChatClick::Unread);
+    assert!(texts(&ui, ids.chat.threads).contains("Can you look?"));
+
+    // The other one starts working while its conversation is open: the hint follows, nothing is drawn again.
+    let hint = |ui: &Ui, ids: &Ids| ui.nodes[ids.chat.hint].text().to_string();
+    assert!(hint(&ui, &ids).starts_with("It is not working now") && hint(&ui, &ids).ends_with("of your own."), "{}", hint(&ui, &ids));
+    let built = state.chat.builds;
+    state.snapshot.all_sessions[1].status = SessionStatus::Answering;
+    state.refresh_chat(&mut ui, &mut ids);
+    assert!(hint(&ui, &ids).starts_with("It is working"), "{}", hint(&ui, &ids));
+    assert_eq!(state.chat.builds, built);
+    if let Some(dir) = std::env::var_os("HEARTH_JOB_PICTURES") {
+        let (_, picture) = render_offscreen(&mut ui, 1420, 860, 1.0);
+        crate::platform_os::write_png(&std::path::Path::new(&dir).join("chat.png"), picture.width(), picture.height(), picture.data()).unwrap();
+    }
+}
+
+#[test]
 fn a_message_of_yours_goes_to_the_chosen_session_and_shows() {
     let (_store, mut ui, mut ids, mut state) = start("send");
     say(db(&state), Some("s2"), "s1", "hello");

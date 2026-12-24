@@ -92,16 +92,15 @@ fn nothing_is_put_away_of_a_session_that_is_open_or_cannot_be_told() {
 }
 
 #[test]
-fn mail_for_a_session_that_is_gone_goes_and_mail_for_a_name_or_for_opencode_stays() {
+fn mail_for_a_session_that_is_gone_or_for_a_mere_name_goes_and_mail_for_opencode_stays() {
     let r = rig(&quiet());
     for to in [GONE, "cosmin", "ses_1"] {
         left(&r, to, 200);
     }
     let sessions = [session("ses_1", Provider::OpenCode, 9_000)];
-    assert_eq!(put_away(&r.paths, &r.db(), &sessions, &quiet(), now()), 1);
-    let mut left_over: Vec<String> = r.db().unread_message_counts().unwrap().into_iter().map(|(to, _)| to).collect();
-    left_over.sort();
-    assert_eq!(left_over, ["cosmin", "ses_1"]);
+    assert_eq!(put_away(&r.paths, &r.db(), &sessions, &quiet(), now()), 2);
+    let left_over: Vec<String> = r.db().unread_message_counts().unwrap().into_iter().map(|(to, _)| to).collect();
+    assert_eq!(left_over, ["ses_1"]);
 
     // Unlisted but open: an interactive agy that names no conversation could hold it.
     let probe = FakeProbe::lines(vec!["agy.exe".into()]);

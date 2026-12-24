@@ -45,8 +45,9 @@ fn closed(paths: &HearthPaths, sessions: &[SessionRecord], id: &str, probe: &dyn
     match sessions.iter().find(|s| s.id == id) {
         // OpenCode gives no sign of who has a session open.
         Some(s) => s.provider != Provider::OpenCode && is_closed(s.provider, s.source_path.as_deref()),
-        // Gone from Hearth's list, and by its id a Claude or an agy session: closed for both, or it stays. Mail to a
-        // name (a person's, say) stays: there is nothing to look at.
-        None => is_session_id(id) && is_closed(Provider::Anthropic, None) && is_closed(Provider::Google, None),
+        // A name no session goes by: nobody opens it.
+        None if !is_session_id(id) => true,
+        // Gone from Hearth's list, and by its id a Claude or an agy session: closed for both, or it stays.
+        None => is_closed(Provider::Anthropic, None) && is_closed(Provider::Google, None),
     }
 }

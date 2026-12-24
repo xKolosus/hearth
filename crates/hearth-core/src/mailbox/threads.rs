@@ -41,6 +41,8 @@ pub struct ChatThread {
     pub b_provider: Option<Provider>,
     pub count: u32,
     pub unread: u32,
+    /// Who wrote the newest message: one of the two.
+    pub last_from: String,
     /// The start of the newest message, and when it was sent.
     pub last: String,
     pub last_at: Option<DateTime<Utc>>,
@@ -66,7 +68,8 @@ impl HearthDb {
     /// The conversations, the one with the newest message first, at most `limit`.
     pub fn chat_threads(&self, limit: usize) -> Result<Vec<ChatThread>, String> {
         let sql = format!(
-            "SELECT g.a, g.b, g.n, g.unread, g.pa, g.pb, SUBSTR(m.body, 1, ?2), m.created_at
+            "SELECT g.a, g.b, g.n, g.unread, g.pa, g.pb, SUBSTR(m.body, 1, ?2), m.created_at,
+                    COALESCE(m.from_session_id, '')
              FROM (SELECT MIN(f, t) AS a, MAX(f, t) AS b, COUNT(*) AS n, SUM(w) AS unread, MAX(id) AS last,
                           MAX(CASE WHEN f <= t THEN fp ELSE tp END) AS pa,
                           MAX(CASE WHEN f <= t THEN tp ELSE fp END) AS pb
@@ -89,6 +92,7 @@ impl HearthDb {
                     b_provider: provider(r.get(5)?),
                     last: r.get(6)?,
                     last_at: parse_time(r.get(7)?),
+                    last_from: r.get(8)?,
                 })
             })
             .map_err(|e| format!("conversations: {e}"))?;
@@ -142,7 +146,8 @@ mod tests {
         let all = db.chat_threads(10).unwrap();
         assert_eq!(all.iter().map(|t| t.key.clone()).collect::<Vec<_>>(), [ChatKey::with_person("claude"), ChatKey::new("neon", "claude")]);
         let pair = &all[1];
-        assert_eq!((pair.count, pair.unread, pair.last.as_str()), (2, 2, "yes, done"));
+        assert_eq!((pair.count, pair.unread, pair.last.as_str(), pair.last_from.as_str()), (2, 2, "yes, done", "claude"));
+        assert_eq!(all[0].last_from, "", "the person");
         assert_eq!((pair.a_provider, pair.b_provider), (Some(Provider::Anthropic), Some(Provider::Google)));
 
         let said: Vec<String> = db.chat_messages(&pair.key, 10).unwrap().into_iter().map(|m| m.body).collect();

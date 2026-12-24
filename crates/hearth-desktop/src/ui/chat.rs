@@ -3,7 +3,7 @@
 
 use super::nav_icons::{draw_nav_icon, NavIcon};
 use super::*;
-use hearth_core::mailbox::{is_session_id, AgentMessage, ChatKey, ChatMark, ChatThread, NewMessage};
+use hearth_core::mailbox::{is_session_id, shell_sender, AgentMessage, ChatKey, ChatMark, ChatThread, NewMessage};
 use hearth_core::HearthDb;
 
 /// Conversations listed; older ones are a line.
@@ -15,6 +15,8 @@ const LONG_MESSAGE: usize = 900;
 const LIST_W: f32 = 280.0;
 const THREAD_H: f32 = 68.0;
 const MARK: f32 = 14.0;
+/// What a session without a name is called.
+const UNTITLED: &str = "Untitled session";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ChatClick {
@@ -23,18 +25,22 @@ pub(crate) enum ChatClick {
     WriteTo(String),
     Whole(i64),
     Earlier,
+    /// Only the conversations with something unread, or all again.
+    Unread,
     Send,
 }
 
 pub struct ChatIds {
     pub view: Id,
     count: Id,
+    unread: Id,
     pub(crate) threads: Id,
     head: Id,
     pub(crate) log: Id,
     pub(crate) dock: Id,
     pub field: Id,
     to: Id,
+    pub(crate) hint: Id,
     send: Id,
     /// What each row and button drawn now does.
     pub(crate) clicks: Vec<(Id, ChatClick)>,
@@ -48,6 +54,7 @@ pub struct ChatState {
     pub(crate) open: Option<ChatKey>,
     pub(crate) messages: Vec<AgentMessage>,
     shown: usize,
+    pub(crate) only_unread: bool,
     whole: HashSet<i64>,
     /// Which of the two parties the box writes to.
     pub(crate) to: Option<String>,
@@ -72,6 +79,11 @@ impl Party {
         self.id.is_empty()
     }
 
+    /// A terminal that did not say for whom it writes: its messages carry the account's name, whoever typed them.
+    fn is_terminal(&self) -> bool {
+        !self.listed && self.id == shell_sender()
+    }
+
     /// Every session gets its messages: Claude and Antigravity by a hook, OpenCode by its plugin, an API session with
     /// the next prompt it is sent.
     fn reads_messages(&self) -> bool {
@@ -88,10 +100,17 @@ pub(super) fn build_chat(ui: &mut Ui, stage: Id, p: Palette, f: crate::theme::Fo
     let left = ui.column(view, Style::new().w(Len::Px(LIST_W)).h(Len::Fill(1.0)));
     let title = ui.row(
         left,
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(44.0)).pad(18.0, 0.0, 24.0, 0.0).gap(8.0).cross(Align::Center),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(40.0)).pad(18.0, 0.0, 14.0, 0.0).gap(8.0).cross(Align::Center),
     );
     ui.text(title, Label::new("Agent chat", f.sans_semi, TEXT_TITLE, p.ink), Style::new().w(Len::Fill(1.0)));
     let count = ui.text(title, Label::new("", f.tab, TEXT_SECONDARY, p.muted), Style::new());
+    let unread = ui.button(
+        title,
+        ghost_btn("", f.sans_med, TEXT_SECONDARY, p.ember_bright, &p),
+        Style::new().h(Len::Px(CONTROL_H_SM)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.control),
+    );
+    let what = Label::new("Messages sent through Hearth", f.sans, TEXT_SECONDARY, p.muted);
+    ui.text(left, what, Style::new().w(Len::Fill(1.0)).h(Len::Px(24.0)).pad(18.0, 0.0, 18.0, 0.0));
     let threads = ui.list(
         left,
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(8.0, 0.0, crate::theme::SCROLL_CLEARANCE, 0.0).gap(2.0),
@@ -127,7 +146,12 @@ pub(super) fn build_chat(ui: &mut Ui, stage: Id, p: Palette, f: crate::theme::Fo
         btn("Send ↵", f.sans_semi, TEXT_UI, p.on_accent, p.accent_hover),
         Style::new().h(Len::Px(CONTROL_H)).pad(13.0, 0.0, 13.0, 0.0).radius(RADII.control).fill(p.accent),
     );
-    ChatIds { view, count, threads, head, log, dock, field, to, send, clicks: Vec::new() }
+    let hint = ui.text(
+        dock,
+        Label::new("", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(24.0)).pad(4.0, 6.0, 4.0, 0.0),
+    );
+    ChatIds { view, count, unread, threads, head, log, dock, field, to, hint, send, clicks: Vec::new() }
 }
 
 /// The start of a long message, cut at a line or a word; `None` when it is short enough to show whole.
@@ -193,9 +217,17 @@ impl RelayUiState {
             return Party { id: String::new(), name: "You".into(), provider: None, listed: false };
         }
         match self.snapshot.find_session(id) {
-            Some(s) => Party { id: id.into(), name: s.display_title(), provider: Some(s.provider), listed: true },
+            Some(s) => {
+                let name = Some(s.display_title()).filter(|t| t != UNTITLED || s.repo.is_empty());
+                let name = name.unwrap_or_else(|| format!("{UNTITLED} in {}", s.repo));
+                Party { id: id.into(), name, provider: Some(s.provider), listed: true }
+            }
             None => {
-                let name = if is_session_id(id) { format!("Session {}", &id[..8]) } else { id.to_string() };
+                let name = match id {
+                    _ if is_session_id(id) => format!("Session {}", &id[..8]),
+                    _ if id == shell_sender() => format!("Terminal ({id})"),
+                    _ => id.to_string(),
+                };
                 Party { id: id.into(), name, provider: said, listed: false }
             }
         }
@@ -220,6 +252,7 @@ impl RelayUiState {
     pub fn refresh_chat(&mut self, ui: &mut Ui, ids: &mut Ids) {
         let mark = self.chat.db.as_ref().and_then(|d| d.chat_mark().ok()).unwrap_or_default();
         if self.chat.sig == self.chat_sig(mark) {
+            self.sync_chat_hint(ui, ids);
             return;
         }
         let threads = self.chat.db.as_ref().and_then(|d| d.chat_threads(MAX_THREADS + 1).ok()).unwrap_or_default();
@@ -302,11 +335,16 @@ impl RelayUiState {
             n => n.to_string(),
         };
         ui.set_text(ids.chat.count, &count);
-        for t in threads.iter().take(MAX_THREADS) {
+        let waiting: u32 = threads.iter().take(MAX_THREADS).map(|t| t.unread).sum();
+        let only_unread = self.chat.only_unread && waiting > 0;
+        ui.set_text(ids.chat.unread, &if only_unread { "Show all".to_string() } else { format!("{waiting} unread") });
+        ui.set_visible(ids.chat.unread, waiting > 0);
+        ids.chat.clicks.push((ids.chat.unread, ChatClick::Unread));
+        for t in threads.iter().take(MAX_THREADS).filter(|t| !only_unread || t.unread > 0) {
             let (a, b) = self.chat_parties(t);
-            // A conversation of yours starts with who it is with.
-            let sides = if a.is_person() { [&b, &a] } else { [&a, &b] };
-            let name = format!("{} and {}, {} unread", sides[0].name, sides[1].name, t.unread);
+            // As a letter: who wrote last, and to whom.
+            let sides = if t.last_from == a.id { [&a, &b] } else { [&b, &a] };
+            let name = format!("{} to {}, {} unread", sides[0].name, sides[1].name, t.unread);
             let style = Style::new().w(Len::Fill(1.0)).h(Len::Px(THREAD_H)).radius(RADII.control);
             let row = row_button(ui, list, &name, style, p, &f);
             if self.chat.open.as_ref() == Some(&t.key) {
@@ -315,8 +353,11 @@ impl RelayUiState {
             let body = ui.column(row, Style::new().w(Len::Fill(1.0)).pad(10.0, 0.0, 10.0, 0.0).gap(3.0));
             for (i, side) in sides.into_iter().enumerate() {
                 let line = ui.row(body, Style::new().w(Len::Fill(1.0)).h(Len::Px(18.0)).gap(7.0).cross(Align::Center));
+                if i == 1 {
+                    ui.text(line, Label::new("to", f.sans, TEXT_SECONDARY, p.muted), Style::new());
+                }
                 mark(ui, line, side, p);
-                let ink = if side.is_person() { p.body } else { p.ink };
+                let ink = if i == 0 { p.ink } else { p.body };
                 ui.text(line, Label::new(&side.name, f.sans, TEXT_UI, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
                 if i == 0 {
                     let age = ui.text(line, Label::new(&format_ago(t.last_at, now), f.tab, TEXT_SECONDARY, p.muted), Style::new());
@@ -391,6 +432,23 @@ impl RelayUiState {
             ui.text(row, label.ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
             ids.chat.clicks.push((b, ChatClick::WriteTo(side.id.clone())));
         }
+        self.sync_chat_hint(ui, ids);
+    }
+
+    /// When the chosen session gets what is written here, as it starts and stops working.
+    fn sync_chat_hint(&self, ui: &mut Ui, ids: &Ids) {
+        let Some(s) = self.chat.to.as_deref().and_then(|id| self.snapshot.find_session(id)) else { return };
+        let when = if self.is_working(s) {
+            "It is working and gets your message at its next step."
+        } else {
+            "It is not working now and gets your message when it next runs."
+        };
+        let yours = self.chat.open.as_ref().is_some_and(|k| k.a.is_empty());
+        let hint = if yours { when.to_string() } else { format!("{when} It opens a conversation of your own.") };
+        if ui.nodes[ids.chat.hint].text() != hint {
+            ui.set_text(ids.chat.hint, &hint);
+            ui.damage_all();
+        }
     }
 
     fn draw_chat_log(&mut self, ui: &mut Ui, ids: &mut Ids, open: Option<&ChatThread>, parties: Option<&(Party, Party)>) {
@@ -416,6 +474,10 @@ impl RelayUiState {
             ui.text(empty, Label::new(what, f.sans, TEXT_UI, p.muted), Style::new());
             return;
         };
+        if a.is_terminal() || b.is_terminal() {
+            let what = "A terminal signs with your account's name: an agent may have typed these.";
+            ui.text(log, Label::new(what, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Px(inner)));
+        }
         let earlier = (open.count as usize).saturating_sub(self.chat.messages.len());
         if earlier > 0 {
             let row = ui.row(log, Style::new().w(Len::Fill(1.0)).main(Align::Center));
@@ -507,6 +569,11 @@ impl RelayUiState {
                 let to = list_height(ui, ids.chat.log) - from_end;
                 set_list_scroll(ui, ids.chat.log, to);
                 ui.damage_all();
+            }
+            ChatClick::Unread => {
+                self.chat.only_unread = !self.chat.only_unread;
+                self.redraw_chat_in_place(ui, ids);
+                set_list_scroll(ui, ids.chat.threads, 0.0);
             }
             ChatClick::Send => self.send_chat(ui, ids),
         }
