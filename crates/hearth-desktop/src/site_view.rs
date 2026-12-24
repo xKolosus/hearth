@@ -97,7 +97,8 @@ impl HearthApp {
                 }
                 OnlineEvent::Shown(_) => loaded = true,
                 OnlineEvent::Failed(why) => {
-                    s.failed = Some(why);
+                    s.engine = self.web.offer(&why);
+                    s.failed = Some(why.to_string());
                     s.loading = false;
                     self.site.focus = false;
                     // The page is hidden by the next frame, and would keep the keyboard.

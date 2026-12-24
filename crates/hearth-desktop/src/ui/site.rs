@@ -30,6 +30,8 @@ pub struct SiteState {
     pub back: bool,
     pub forward: bool,
     pub failed: Option<String>,
+    /// Whether the part of Windows that shows pages is why it failed.
+    pub engine: Engine,
     /// Addresses and windows it tried to open by itself.
     pub refused: usize,
     /// What is wrong with the typed address.
@@ -53,6 +55,8 @@ pub struct SiteIds {
     pub page: Id,
     /// Shown where the page is not: that it opens, or why it did not.
     pub(crate) said: Id,
+    /// Gets the part of Windows that shows pages.
+    pub btn_engine: Id,
     /// Covers the workspace while the site is large.
     pub(crate) overlay: Id,
 }
@@ -158,15 +162,18 @@ pub(super) fn build_site(ui: &mut Ui, view: Id, p: &Palette, f: &crate::theme::F
     );
     ui.set_visible(bar, false);
     ui.set_visible(note, false);
-    SiteIds { bar, btn_all, btn_back, btn_forward, btn_reload, btn_large, btn_browser, field_row, field, note, body: view, page: view, said: view, overlay: view }
+    SiteIds { bar, btn_all, btn_back, btn_forward, btn_reload, btn_large, btn_browser, field_row, field, note, body: view, page: view, said: view, btn_engine: view, overlay: view }
 }
 
-pub(super) fn build_body(ui: &mut Ui, view: Id, ids: &mut SiteIds, p: &Palette) {
+pub(super) fn build_body(ui: &mut Ui, view: Id, ids: &mut SiteIds, p: &Palette, f: &crate::theme::Fonts) {
     ids.body = ui.column(view, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
     ui.column(ids.body, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
-    ids.page = ui.column(ids.body, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).main(Align::Center).cross(Align::Center));
+    ids.page = ui.column(ids.body, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).main(Align::Center).cross(Align::Center).gap(14.0));
     ui.set_name(ids.page, "Website");
     ids.said = ui.column(ids.page, Style::new().w(Len::Px(SAID_W)).gap(5.0));
+    let style = Style::new().h(Len::Px(CONTROL_H)).pad(12.0, 0.0, 12.0, 0.0).radius(RADII.control).fill(p.accent);
+    ids.btn_engine = ui.button(ids.page, btn("", f.sans_med, TEXT_UI, p.on_accent, p.accent), style);
+    ui.set_visible(ids.btn_engine, false);
     ui.set_visible(ids.body, false);
 }
 
@@ -259,6 +266,33 @@ impl RelayUiState {
         ui.mark_dirty(ids.pages.site.bar);
     }
 
+    /// The part of Windows that shows pages is being got (`None`), or that ended. Whatever waits for it goes on.
+    pub(crate) fn engine_said(&mut self, ui: &mut Ui, ids: &Ids, said: Option<Result<(), String>>) {
+        let (next, there) = match said {
+            None => (Engine::Getting, false),
+            Some(Ok(())) => (Engine::Unasked, true),
+            Some(Err(why)) => (Engine::NotGot(why), false),
+        };
+        let getting = next == Engine::Getting;
+        let preview = &mut self.artifact_preview;
+        if getting || preview.engine == Engine::Getting {
+            preview.engine = next.clone();
+            if there {
+                preview.web_failed = None;
+            }
+            self.refresh_preview(ui, ids);
+        }
+        let waits = if getting { self.site.engine != Engine::Unasked } else { self.site.engine == Engine::Getting };
+        if waits {
+            self.site.engine = next;
+            if there {
+                (self.site.failed, self.site.loading) = (None, true);
+                self.site_act(ui, ids, SiteAct::Go(self.site.address.clone()));
+            }
+            self.sync_site(ui, ids);
+        }
+    }
+
     pub(super) fn handle_site_click(&mut self, ui: &mut Ui, ids: &Ids, id: Id) -> bool {
         let t = &ids.pages.site;
         if id == t.btn_all {
@@ -304,9 +338,13 @@ impl RelayUiState {
         ui.set_text(t.btn_large, if s.large { "Smaller · Esc" } else { "Larger" });
         ui.clear(t.said);
         let f = fonts();
+        let (words, button) = s.engine.words().unzip();
+        let button = button.flatten().filter(|_| s.failed.is_some());
+        ui.set_visible(t.btn_engine, button.is_some());
+        ui.set_text(t.btn_engine, button.unwrap_or_default());
         if let Some(why) = &s.failed {
             ui.text(t.said, Label::new("This page did not open", f.sans_med, TEXT_UI, p.ink), Style::new());
-            super::anvil_page::prose(ui, t.said, &sentence(why), SAID_W, p);
+            super::anvil_page::prose(ui, t.said, &words.unwrap_or_else(|| sentence(why)), SAID_W, p);
         } else {
             let label = Label::new("Opening the website…", f.sans, TEXT_UI, p.muted).align(Align::Center);
             ui.text(t.said, label, Style::new().w(Len::Fill(1.0)));
@@ -426,7 +464,22 @@ mod tests {
         assert!(!state.site_on_screen(), "the words are not covered");
         let said: Vec<&str> = ui.nodes[t.said].children.iter().map(|&c| ui.nodes[c].text()).collect();
         assert_eq!(said[0], "This page did not open");
+        assert!(!ui.nodes[t.btn_engine].visible, "no engine would help this address");
         picture(&mut ui, "site-failed");
+        state.site.engine = Engine::Missing;
+        state.sync_site(&mut ui, &ids);
+        ui.layout();
+        let said: Vec<&str> = ui.nodes[t.said].children.iter().map(|&c| ui.nodes[c].text()).collect();
+        assert!(said[1].starts_with("To show pages, Hearth uses WebView2"), "{said:?}");
+        assert!(ui.nodes[t.btn_engine].visible && ui.nodes[t.btn_engine].text() == "Get it from Microsoft");
+        picture(&mut ui, "site-no-engine");
+        state.engine_said(&mut ui, &ids, None);
+        assert!(!ui.nodes[t.btn_engine].visible && state.site.engine == Engine::Getting, "one download is enough");
+        state.engine_said(&mut ui, &ids, Some(Err("the download stopped".into())));
+        assert_eq!(ui.nodes[t.btn_engine].text(), "Try again");
+        state.engine_said(&mut ui, &ids, None);
+        state.engine_said(&mut ui, &ids, Some(Ok(())));
+        assert!(state.site.failed.is_none() && matches!(state.site.act, Some(SiteAct::Go(_))), "it opens by itself");
     }
 
     #[test]

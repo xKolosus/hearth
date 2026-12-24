@@ -99,7 +99,7 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f:
     let link_text = ui.text(link_row, label, Style::new().w(Len::Fill(1.0)));
     let style = Style::new().h(Len::Px(CONTROL_H)).pad(9.0, 0.0, 9.0, 0.0).radius(RADII.control).fill(p.surface);
     let btn_link = ui.button(link_row, ghost_btn("Open link", f.sans_med, TEXT_SECONDARY, p.body, p), style);
-    super::site::build_body(ui, view, &mut site, p);
+    super::site::build_body(ui, view, &mut site, p, f);
     ui.set_visible(link_row, false);
     ui.set_visible(view, false);
     ui.set_visible(open, false);

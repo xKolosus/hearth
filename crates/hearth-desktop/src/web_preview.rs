@@ -4,11 +4,11 @@
 
 use crate::controller::HearthApp;
 use crate::ui::{Engine, RelayUiState};
-use hearth_core::os::{get_page_engine, has_page_engine};
+use hearth_core::os::get_page_engine;
 use hearth_core::{bundle_html_artifact, is_excluded_artifact_path};
 use hyperpane::platform::Ctx;
 use hyperpane::widgets::{Key, Mods, Ui};
-use hyperpane_web::{Host, Options, Response, WebEvent, WebPage};
+use hyperpane_web::{Failure, Host, Options, Response, WebEvent, WebPage};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -75,13 +75,27 @@ fn written(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// Whether a page failed because the engine is not there. Windows gives the same "file not found" for one that it
-/// lists but cannot start.
-fn lacks_engine(why: &str) -> bool {
-    why.contains("0x80070002") || !has_page_engine()
+/// What to offer for a page that failed. `got`: the engine was installed since Hearth started.
+fn engine_after(why: &Failure, got: bool) -> Engine {
+    match why {
+        Failure::Other(_) => Engine::Unasked,
+        Failure::OldEngine { .. } if got => Engine::NotGot("This PC still starts an older one. Restarting the PC may help".into()),
+        _ if got => Engine::NotGot("It is there, but Windows does not start it. Restarting the PC may help".into()),
+        Failure::OldEngine { .. } => Engine::Old,
+        Failure::NoEngine | Failure::BrokenEngine { .. } => Engine::Missing,
+    }
 }
 
 impl WebPreview {
+    /// The same for a page and for a website: there is one engine, and one download of it.
+    pub(crate) fn offer(&self, why: &Failure) -> Engine {
+        match engine_after(why, self.got) {
+            Engine::Unasked => Engine::Unasked,
+            _ if self.getting.is_some() => Engine::Getting,
+            offer => offer,
+        }
+    }
+
     /// Follows the preview's state and its place in the window; runs after every layout.
     pub(crate) fn placed(&mut self, ui: &Ui, state: &RelayUiState, node: hyperpane::widgets::Id, data: &Path, ctx: &Ctx) {
         let want = state.artifact_preview.path.as_ref().filter(|_| state.page_wanted());
@@ -110,8 +124,7 @@ impl HearthApp {
             std::thread::spawn(move || tx.send(get_page_engine()));
             self.web.getting = Some(rx);
         }
-        self.state.artifact_preview.engine = Engine::Getting;
-        self.state.refresh_preview(ui, &self.ids);
+        self.state.engine_said(ui, &self.ids, None);
     }
 
     /// Opens the page again when its file was written since. While its agent works it stays: it may be written many times
@@ -134,18 +147,7 @@ impl HearthApp {
         let Some(said) = self.web.getting.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
         self.web.getting = None;
         self.web.got = said.is_ok();
-        let preview = &mut self.state.artifact_preview;
-        if preview.engine != Engine::Getting {
-            return;
-        }
-        match said {
-            Ok(()) => {
-                preview.engine = Engine::Unasked;
-                preview.web_failed = None;
-            }
-            Err(why) => preview.engine = Engine::NotGot(why),
-        }
-        self.state.refresh_preview(ui, &self.ids);
+        self.state.engine_said(ui, &self.ids, Some(said));
     }
 
     pub(crate) fn web_events(&mut self, ui: &mut Ui, ctx: &Ctx) {
@@ -160,13 +162,8 @@ impl HearthApp {
                 WebEvent::Failed(why) => {
                     self.web.page = None;
                     self.web.showing = None;
-                    self.state.artifact_preview.engine = match self.web.getting {
-                        Some(_) => Engine::Getting,
-                        None if !lacks_engine(&why) => Engine::Unasked,
-                        None if self.web.got => Engine::NotGot("It is there, but Windows does not start it. Restarting the PC may help".into()),
-                        None => Engine::Missing,
-                    };
-                    self.state.artifact_preview.web_failed = Some(why);
+                    self.state.artifact_preview.engine = self.web.offer(&why);
+                    self.state.artifact_preview.web_failed = Some(why.to_string());
                     crate::close_guard::take_keyboard(ctx.hwnd());
                     self.state.refresh_preview(ui, &self.ids);
                 }
@@ -269,6 +266,19 @@ fn percent_decode(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_engine_is_offered_only_when_a_new_one_would_help() {
+        let old = Failure::OldEngine { found: "99.0.1.1".into(), needs: "125.0.2535.41" };
+        let broken = Failure::BrokenEngine { found: "141.0.3537.71".into() };
+        assert_eq!(engine_after(&Failure::NoEngine, false), Engine::Missing);
+        assert_eq!(engine_after(&broken, false), Engine::Missing);
+        assert_eq!(engine_after(&old, false), Engine::Old);
+        for why in [Failure::NoEngine, broken, old] {
+            assert!(matches!(engine_after(&why, true), Engine::NotGot(_)), "not the same download over and over: {why}");
+        }
+        assert_eq!(engine_after(&Failure::Other("the page stopped working".into()), false), Engine::Unasked);
+    }
 
     #[test]
     fn a_clicked_link_is_not_an_address_that_was_blocked() {

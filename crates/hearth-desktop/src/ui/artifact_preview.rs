@@ -111,8 +111,25 @@ pub enum Engine {
     #[default]
     Unasked,
     Missing,
+    /// There, but older than the pages need.
+    Old,
     Getting,
     NotGot(String),
+}
+
+impl Engine {
+    /// What to say about it, and the button that helps. `None` when it is not the reason there is no page.
+    pub(crate) fn words(&self) -> Option<(String, Option<&'static str>)> {
+        const USES: &str = "To show pages, Hearth uses WebView2, a free part of Windows.";
+        const GET: &str = "Get it from Microsoft";
+        Some(match self {
+            Engine::Unasked => return None,
+            Engine::Missing => (format!("{USES} This PC does not have it, or it does not start."), Some(GET)),
+            Engine::Old => (format!("{USES} The one on this PC is too old. Windows updates it by itself in time."), Some(GET)),
+            Engine::Getting => ("Getting WebView2 from Microsoft. The page opens here when it is ready.".into(), None),
+            Engine::NotGot(why) => (format!("WebView2 was not installed: {why}."), Some("Try again")),
+        })
+    }
 }
 
 /// Where an open preview is.
@@ -745,15 +762,9 @@ pub fn refresh_artifact_preview_modal(
     }
 
     if state.is_html {
-        let (msg, button) = match (&state.web_failed, &state.engine) {
-            (Some(why), Engine::Unasked) => (format!("This page cannot be shown here: {why}. Your browser can show it."), None),
-            (Some(_), Engine::Missing) => (
-                "To show pages, Hearth uses WebView2, a free part of Windows. This PC does not have it, or it does not start.".to_string(),
-                Some("Get it from Microsoft"),
-            ),
-            (Some(_), Engine::Getting) => ("Getting WebView2 from Microsoft. The page opens here when it is ready.".to_string(), None),
-            (Some(_), Engine::NotGot(why)) => (format!("WebView2 was not installed: {why}."), Some("Try again")),
-            (None, _) => ("The page's source. Show page brings the live page back.".to_string(), None),
+        let (msg, button) = match &state.web_failed {
+            Some(why) => state.engine.words().unwrap_or_else(|| (format!("This page cannot be shown here: {why}. Your browser can show it."), None)),
+            None => ("The page's source. Show page brings the live page back.".to_string(), None),
         };
         let msg = msg.as_str();
         let para = Paragraph::new(msg, f.sans_med, TEXT_UI, p.ember_bright).leading(leading(f.sans_med, LINE_UI));
@@ -1203,6 +1214,9 @@ mod tests {
         state.engine = Engine::Missing;
         refresh_artifact_preview_modal(&mut ui, &ids, &mut state, &p, &f);
         assert_eq!(ui.nodes[state.btn_engine.unwrap()].text(), "Get it from Microsoft");
+        state.engine = Engine::Old;
+        refresh_artifact_preview_modal(&mut ui, &ids, &mut state, &p, &f);
+        assert_eq!(ui.nodes[state.btn_engine.unwrap()].text(), "Get it from Microsoft", "a new one mends an old one");
         state.engine = Engine::Getting;
         refresh_artifact_preview_modal(&mut ui, &ids, &mut state, &p, &f);
         assert!(state.btn_engine.is_none(), "one download is enough");

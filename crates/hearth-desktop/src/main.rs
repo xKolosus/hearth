@@ -549,7 +549,7 @@ impl HearthApp {
                     }
                     return;
                 }
-                if self.state.artifact_preview.btn_engine == Some(id) {
+                if self.state.artifact_preview.btn_engine == Some(id) || id == self.ids.pages.site.btn_engine {
                     self.get_page_engine(ui);
                     return;
                 }
