@@ -2,7 +2,7 @@
 //! base (committed and uncommitted work together), and the commits it made, newest first, so a panel can show the
 //! changes turn by turn.
 
-use super::run::{git, git_with};
+use super::run::{git, git_output, git_with};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,10 +27,45 @@ pub struct SessionChanges {
     pub commits: Vec<Commit>,
 }
 
+/// The top of the checkout that `folder` is in, or `folder` itself. git names a changed file from the top but looks for one
+/// from the folder it runs in, so a session at work in a subfolder needs the top for both.
+pub fn top_of(folder: &Path) -> PathBuf {
+    let top = folder.is_dir().then(|| folder.ancestors().find(|f| f.join(".git").exists())).flatten();
+    top.unwrap_or(folder).to_path_buf()
+}
+
+/// Files git does not know yet, a new one's lines all added. Past these limits a file is named without its count, and no more
+/// are listed: a build's output that nothing ignores would be read whole.
+const NEW_FILE_MAX: u64 = 4 * 1024 * 1024;
+const NEW_FILES_MAX: usize = 3_000;
+
+fn new_files(top: &Path) -> Result<Vec<FileChange>, String> {
+    let listed = git(top, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    // A folder with a repository of its own is listed with a slash at its end.
+    let files = listed.split('\0').filter(|f| !f.is_empty() && !f.ends_with('/')).take(NEW_FILES_MAX);
+    Ok(files.map(|f| {
+        let added = new_lines(&top.join(f));
+        FileChange { path: PathBuf::from(f), added, removed: added.map(|_| 0) }
+    }).collect())
+}
+
+/// The lines of a new file as git counts them; `None` for a binary or a very large one.
+fn new_lines(file: &Path) -> Option<u32> {
+    let small = std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.len() <= NEW_FILE_MAX);
+    let text = small.then(|| std::fs::read(file).ok()).flatten()?;
+    if text.iter().take(8_000).any(|b| *b == 0) {
+        return None;
+    }
+    let ends = text.iter().filter(|b| **b == b'\n').count();
+    Some((ends + usize::from(text.last().is_some_and(|b| *b != b'\n'))) as u32)
+}
+
 /// The changes in the checkout at `worktree` since it left `base` (a branch such as `main`).
 pub fn session_changes(worktree: &Path, base: &str) -> Result<SessionChanges, String> {
     let fork_point = git(worktree, &["merge-base", base, "HEAD"])?;
-    let files = changed_files(worktree, &[], &[&fork_point])?;
+    let mut files = changed_files(worktree, &[], &[&fork_point])?;
+    files.extend(new_files(worktree)?);
+    files.sort_by(|a, b| a.path.as_os_str().cmp(b.path.as_os_str()));
     let range = format!("{fork_point}..HEAD");
     let commits = parse_log(&git(worktree, &["log", "--format=%H%x1f%s", &range])?);
     Ok(SessionChanges { fork_point, files, commits })
@@ -38,7 +73,22 @@ pub fn session_changes(worktree: &Path, base: &str) -> Result<SessionChanges, St
 
 /// The full patch of one file (or of everything when `file` is `None`) since `fork_point`, for showing.
 pub fn session_patch(worktree: &Path, fork_point: &str, file: Option<&Path>) -> Result<String, String> {
-    shown_patch(worktree, &[], &[fork_point], file)
+    let patch = shown_patch(worktree, &[], &[fork_point], file)?;
+    match file {
+        Some(file) if patch.is_empty() => new_file_patch(worktree, file),
+        _ => Ok(patch),
+    }
+}
+
+/// The patch of a file git does not know yet; empty for one it knows.
+fn new_file_patch(top: &Path, file: &Path) -> Result<String, String> {
+    let name = file.to_string_lossy();
+    if git(top, &["ls-files", "--others", "--exclude-standard", "--", &format!(":(literal){name}")])?.is_empty() {
+        return Ok(String::new());
+    }
+    // Its exit code says that the two differ, so it is no failure.
+    let out = git_output(top, &["diff", "--no-index", "--", "/dev/null", &name], &[], None)?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
 /// A line that says a file's line endings changed, as a note of the patch (git's own start the same way).
@@ -176,6 +226,39 @@ mod tests {
         assert_eq!(changes.commits[0].subject, "turn 1");
         assert_eq!(changes.files, vec![FileChange { path: "a.txt".into(), added: Some(2), removed: Some(0) }]);
         assert!(session_patch(repo, &changes.fork_point, Some(Path::new("a.txt"))).unwrap().contains("+three"));
+    }
+
+    #[test]
+    fn a_new_file_is_a_change_and_a_subfolder_leads_to_the_top() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let g = |args: &[&str]| git(repo, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "core.autocrlf", "false"]);
+        std::fs::create_dir_all(repo.join("crates/core")).unwrap();
+        std::fs::write(repo.join(".gitignore"), "out\n").unwrap();
+        std::fs::write(repo.join("crates/core/a.rs"), "one\n").unwrap();
+        g(&["add", "."]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+        std::fs::write(repo.join("crates/core/a.rs"), "one\ntwo\n").unwrap();
+        std::fs::write(repo.join("crates/new file.rs"), "x\ny").unwrap();
+        std::fs::write(repo.join("crates/pic.png"), b"a\0b").unwrap();
+        std::fs::write(repo.join("crates/empty.txt"), "").unwrap();
+        std::fs::write(repo.join("out"), "left out\n").unwrap();
+
+        let top = top_of(&repo.join("crates/core"));
+        assert_eq!(top, repo);
+        assert_eq!(top_of(&repo.join("gone")), repo.join("gone"), "a folder that is gone is not taken for the one above it");
+        let changes = session_changes(&top, "main").unwrap();
+        let got: Vec<_> = changes.files.iter().map(|f| (f.path.to_str().unwrap(), f.added, f.removed)).collect();
+        let n = Some;
+        assert_eq!(got, [("crates/core/a.rs", n(1), n(0)), ("crates/empty.txt", n(0), n(0)), ("crates/new file.rs", n(2), n(0)), ("crates/pic.png", None, None)]);
+        let patch = |name: &str| session_patch(&top, &changes.fork_point, Some(Path::new(name))).unwrap();
+        assert!(patch("crates/core/a.rs").contains("+two"));
+        assert!(patch("crates/new file.rs").contains("+x\n+y"), "{}", patch("crates/new file.rs"));
+        assert!(patch("crates/pic.png").contains("Binary files"));
+        assert!(patch(".gitignore").is_empty(), "a file nobody changed has no patch");
+        assert!(git(repo, &["status", "--porcelain"]).unwrap().contains("?? "), "looking adds nothing to the repository");
     }
 
     #[test]

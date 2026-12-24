@@ -306,7 +306,10 @@ impl HearthApp {
                     }
                     Ok(out) => {
                         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                        self.state.toast = Some(format!("Revert failed: {err}"));
+                        self.state.toast = Some(match err.contains("did not match any file") {
+                            true => format!("{} is new, so there is nothing to go back to. Delete it if you do not want it.", file.display()),
+                            false => format!("Revert failed: {err}"),
+                        });
                     }
                     Err(e) => {
                         self.state.toast = Some(format!("Revert failed: {e}"));

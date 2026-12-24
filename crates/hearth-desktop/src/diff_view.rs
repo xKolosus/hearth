@@ -177,7 +177,8 @@ impl DiffView {
     }
 
     /// Opens on `target` and reads its changes afresh.
-    pub fn open(&mut self, target: DiffTarget) -> Request {
+    pub fn open(&mut self, mut target: DiffTarget) -> Request {
+        target.checkout = hearth_core::git::top_of(&target.checkout);
         // The sequence carries on, so an answer meant for an earlier opening is never taken.
         *self = DiffView { seq: self.seq, ..DiffView::default() };
         let checkout = target.checkout.clone();
@@ -442,6 +443,20 @@ mod tests {
             let patch = view.take(next.seq, Answer::CommitFiles(Ok(vec![file("a.rs", Some(1), Some(0)), file("src/b.rs", Some(1), Some(0))]))).unwrap();
             assert!(matches!(patch.job, Job::Patch { scope: Scope::Turn(_), file, .. } if file == Path::new("src/b.rs")));
         }
+    }
+
+    #[test]
+    fn a_session_in_a_subfolder_shows_the_whole_checkouts_changes() {
+        let top = std::env::temp_dir().join(format!("hearth-diff-top-{}", std::process::id()));
+        std::fs::create_dir_all(top.join(".git")).unwrap();
+        std::fs::create_dir_all(top.join("crates/core")).unwrap();
+        let mut view = DiffView::default();
+        let first = view.open(DiffTarget { session_id: "s".into(), checkout: top.join("crates/core") });
+        // Copying a file's path and reverting it go by the same folder.
+        let shown = view.checkout();
+        let _ = std::fs::remove_dir_all(&top);
+        assert_eq!(first.job, Job::Changes { checkout: top.clone() });
+        assert_eq!(shown, Some(top));
     }
 
     fn target(session: &str) -> DiffTarget {
