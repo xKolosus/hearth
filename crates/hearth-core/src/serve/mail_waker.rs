@@ -200,7 +200,8 @@ impl MailWaker {
         let probe = OncePerPass::new(machine.as_ref());
         for (session_id, _) in &unread {
             let Ok(mail) = self.db.read_inbox(session_id, false, false, now) else { continue };
-            if mail.is_empty() {
+            // The person's own mail waits for Hearth's window.
+            if mail.is_empty() || session_id.is_empty() {
                 continue;
             }
             // Mail for a session the snapshot does not know cannot be resumed anywhere: it waits for a reader.

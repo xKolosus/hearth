@@ -5,7 +5,7 @@ use super::format::{format_message, format_outbox};
 use crate::cli::CliProvider;
 use chrono::Utc;
 use clap::ValueEnum;
-use hearth_core::mailbox::{address_book, is_session_id, receiver_line, resolve, unknown_name, DeliveryRoute};
+use hearth_core::mailbox::{address_book, is_person, is_session_id, receiver_line, resolve, unknown_name, DeliveryRoute};
 use hearth_core::serve::{wait_for, KeptClient, Request, Response, WaitEnd, WaitPlan, WAIT_PAUSE};
 use hearth_core::{load_fast_snapshot, DelegationSource, HearthDb, HearthPaths, NeedsAction, NewMessage, Provider};
 use std::io::Write;
@@ -100,7 +100,7 @@ impl From<NeedsArg> for NeedsAction {
 }
 
 pub struct MsgArgs<'a> {
-    /// A full session id, or a short name from `hearth agents`.
+    /// A full session id, a short name from `hearth agents`, or `person`.
     pub to: &'a str,
     pub from: Option<&'a str>,
     pub provider: Option<CliProvider>,
@@ -121,7 +121,8 @@ pub fn cmd_msg(paths: &HearthPaths, a: MsgArgs<'_>, out: &mut impl Write) -> Res
         None => {
             let t = a.to.trim();
             let known = snapshot.as_ref().is_some_and(|s| s.all_sessions.iter().any(|r| r.id == t));
-            if !(known || is_session_id(t)) {
+            let person = !t.is_empty() && is_person(t);
+            if !(known || person || is_session_id(t)) {
                 return Err(unknown_name(&book, t));
             }
             t.to_string()

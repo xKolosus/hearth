@@ -73,6 +73,17 @@ impl HearthDb {
     /// session that read no mail lately) starts a chain at 0. The store sets this,
     /// not the sender, so no client can forget it. A message past the unread caps is refused.
     pub fn send_agent_message_as(&self, msg: NewMessage, sender: SenderCheck, now: DateTime<Utc>) -> Result<i64, MailError> {
+        self.store_message(msg, sender.db_value(), now)
+    }
+
+    /// Stores what the person wrote in Hearth's window. Only the window calls this. A program of this account that writes
+    /// into hearth.db by itself could still store such a row: the mark says who wrote through Hearth, no more.
+    pub fn send_person_message(&self, msg: NewMessage, now: DateTime<Utc>) -> Result<i64, MailError> {
+        let msg = NewMessage { from_provider: None, from_session_id: None, ..msg };
+        self.store_message(msg, super::access::WRITTEN_BY_PERSON, now)
+    }
+
+    fn store_message(&self, msg: NewMessage, sender: i64, now: DateTime<Utc>) -> Result<i64, MailError> {
         let m = msg.validated()?;
         let load = self.unread_load(&m.to_session_id).map_err(MailError::Store)?;
         admit(load, &m.to_session_id, m.body.chars().count())?;
@@ -100,14 +111,14 @@ impl HearthDb {
                     now.to_rfc3339(),
                     m.needs_action.db_text(),
                     i64::from(depth),
-                    sender.db_value(),
+                    sender,
                 ],
             )
             .map_err(|e| MailError::Store(format!("send message: {e}")))?;
         let id = self.conn.last_insert_rowid();
         self.mark_new_mail(&m.to_session_id);
         // Mail that asks for work hands it over: the sender leads the receiver. Failing to note it never fails the send.
-        if m.needs_action != NeedsAction::None {
+        if m.needs_action != NeedsAction::None && !m.to_session_id.is_empty() {
             if let Some(from) = m.from_session_id.as_deref().filter(|f| *f != m.to_session_id) {
                 let _ = self.record_delegation(&m.to_session_id, from, DelegationSource::Mail, now);
             }
@@ -297,6 +308,7 @@ pub(super) fn row_to_message(r: &Row<'_>) -> rusqlite::Result<AgentMessage> {
         needs_action: needs.as_deref().and_then(NeedsAction::from_db_text).unwrap_or_default(),
         depth: u32::try_from(depth.max(0)).unwrap_or(u32::MAX),
         sender: SenderCheck::from_db_value(checked),
+        from_person: checked == super::access::WRITTEN_BY_PERSON,
     })
 }
 
@@ -424,6 +436,36 @@ mod tests {
         assert_eq!(unread.iter().map(|m| m.id).collect::<Vec<_>>(), vec![b]);
         db.mark_messages_unread(&[a]).unwrap();
         assert_eq!(db.read_inbox("neon-1", false, false, t(5)).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_person_and_a_session_write_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = HearthDb::open_path(&dir.path().join("hearth.db")).unwrap();
+        let note = |from: Option<&str>, to: &str| NewMessage {
+            from_provider: None,
+            from_session_id: from.map(str::to_string),
+            to_provider: Some(Provider::Google),
+            to_session_id: to.into(),
+            repo: None,
+            body: "hello".into(),
+            needs_action: NeedsAction::Write,
+        };
+        // Whatever sender the message states, the window's is the person's.
+        let asked = db.send_person_message(note(Some("neon-1"), "claude-1"), t(0)).unwrap();
+        let asked = db.agent_message(asked, false, t(0)).unwrap().unwrap();
+        assert!(asked.from_person && asked.from_session_id.is_none() && asked.sender == SenderCheck::Unchecked);
+        let plain = db.send_agent_message(note(None, "claude-1"), t(0)).unwrap();
+        assert!(!db.agent_message(plain, false, t(0)).unwrap().unwrap().from_person, "no sender is not the person");
+
+        let answer = db.send_agent_message_as(note(Some("claude-1"), " Person "), SenderCheck::Checked, t(1)).unwrap();
+        let answer = db.agent_message(answer, false, t(1)).unwrap().unwrap();
+        assert!(answer.is_for_person() && answer.to_name() == "person" && !answer.from_person);
+        assert_eq!(answer.to_provider, None);
+        let key = crate::mailbox::ChatKey::with_person("claude-1");
+        assert_eq!(db.chat_messages(&key, 9).unwrap().len(), 3, "one conversation");
+        assert_eq!(db.mark_messages_read("", &[answer.id], t(2)).unwrap(), 1);
+        assert_eq!(db.send_agent_message(note(Some("claude-1"), "  "), t(3)), Err(MailError::NoRecipient));
     }
 
     #[test]

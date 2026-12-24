@@ -408,7 +408,7 @@ fn cli_parses_the_mail_hooks_flags_names_and_switch() {
     }
     assert!(matches!(
         Cli::try_parse_from(["hearth", "agents", "--json"]).unwrap().command,
-        Some(Cmd::Agents { json: true })
+        Some(Cmd::Agents { json: true, all: false })
     ));
 }
 

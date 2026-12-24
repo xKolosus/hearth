@@ -162,12 +162,71 @@ fn a_message_of_yours_goes_to_the_chosen_session_and_shows() {
     assert!(log.contains("You") && log.contains("Please stop after this step."), "{log}");
     let sent = &db(&state).read_inbox("s2", false, false, Utc::now()).unwrap()[0];
     assert_eq!((sent.from_session_id.as_deref(), sent.to_provider), (None, Some(Provider::Google)));
+    assert!(sent.from_person, "only the window says so");
 
     // Too long: refused, said, and the words are kept.
     ui.set_field_text(ids.chat.field, &"x".repeat(9_000));
     click(&mut ui, &mut ids, &mut state, &ChatClick::Send);
     assert!(state.toast.as_deref().is_some_and(|t| t.starts_with("Not sent: ")), "{:?}", state.toast);
     assert_eq!(ui.field_text(ids.chat.field).len(), 9_000);
+}
+
+#[test]
+fn an_agents_answer_to_you_is_unread_until_you_see_it() {
+    let (_store, mut ui, mut ids, mut state) = start("answer");
+    let asked = NewMessage {
+        from_provider: None,
+        from_session_id: None,
+        to_provider: None,
+        to_session_id: "s1".into(),
+        repo: None,
+        body: "Is it done?".into(),
+        needs_action: Default::default(),
+    };
+    db(&state).send_person_message(asked, Utc::now()).unwrap();
+    show(&mut ui, &mut ids, &mut state);
+    let waiting = |state: &RelayUiState| db(state).read_inbox("", false, false, Utc::now()).unwrap().len();
+    // The window is behind another one: nobody saw it.
+    state.chat.behind = true;
+    say(db(&state), Some("s1"), "person", "Yes, all of it.");
+    state.refresh_chat(&mut ui, &mut ids);
+    assert!(texts(&ui, ids.chat.log).contains("Yes, all of it.") && waiting(&state) == 1);
+    state.chat.behind = false;
+    state.refresh_chat(&mut ui, &mut ids);
+    assert_eq!(waiting(&state), 0);
+    let log = texts(&ui, ids.chat.log);
+    assert!(log.contains("Is it done?") && log.contains("Not read yet"), "both sides in one conversation: {log}");
+    assert!(!log.contains("| Read "), "an answer you look at needs no note: {log}");
+    assert_eq!(state.chat.threads.iter().map(|t| t.unread).sum::<u32>(), 1, "yours to the agent");
+    let built = state.chat.builds;
+    state.refresh_chat(&mut ui, &mut ids);
+    assert_eq!(state.chat.builds, built, "seen once");
+
+    // While another view shows, it waits.
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    say(db(&state), Some("s1"), "person", "One more thing.");
+    state.refresh_chat(&mut ui, &mut ids);
+    assert_eq!(waiting(&state), 1);
+}
+
+#[test]
+fn a_message_to_a_closed_session_says_what_it_waits_for() {
+    let (store, mut ui, mut ids, mut state) = start("closed");
+    std::fs::create_dir_all(store.0.join("claude").join("sessions")).unwrap();
+    state.tasks_paths = Some(hearth_core::HearthPaths {
+        agy_brain_dir: store.0.join("agy").join("brain"),
+        claude_projects_dir: store.0.join("claude").join("projects"),
+        hearth_state_dir: store.0.join("state"),
+        code_roots: vec![],
+    });
+    say(db(&state), Some("s2"), "s1", "Could you look?");
+    show(&mut ui, &mut ids, &mut state);
+    let log = texts(&ui, ids.chat.log);
+    assert!(log.contains("Closed, reads it when opened again") && !log.contains("Not read yet"), "{log}");
+    click(&mut ui, &mut ids, &mut state, &ChatClick::WriteTo("s1".into()));
+    let hint = ui.nodes[ids.chat.hint].text().to_string();
+    assert!(hint.starts_with("It is closed and gets your message when it is opened again."), "{hint}");
+    assert_inside(&ui, ids.chat.view);
 }
 
 #[test]

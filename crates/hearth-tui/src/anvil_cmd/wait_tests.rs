@@ -25,6 +25,7 @@ fn stop_message() -> AgentMessage {
         needs_action: NeedsAction::None,
         depth: 0,
         sender: SenderCheck::Checked,
+        from_person: false,
     }
 }
 

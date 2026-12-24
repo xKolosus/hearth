@@ -368,6 +368,10 @@ impl HearthApp {
         self.remember_open();
         self.mark_window(ctx);
         close_guard::tick(ctx.hwnd());
+        let behind = !picker::is_in_front(ctx.hwnd() as isize);
+        if std::mem::replace(&mut self.state.chat.behind, behind) && !behind && self.state.view == ViewMode::Chat {
+            self.state.refresh_chat(ui, &mut self.ids);
+        }
         if close_guard::take_refused() {
             self.state.toast = Some("Hearth stays open: an agent waits for your answer. Quit Hearth in the tray stops it.".into());
             self.state.refresh_banner(ui, &self.ids);

@@ -256,20 +256,22 @@ pub fn execute_run(
     ledger: &Ledger,
     events: Option<Sender<RunEvent>>,
 ) -> Result<LedgerRun, String> {
-    execute_run_with_control(req, ledger, events, &RunControl::new()).map(|result| result.run)
+    execute_run_guarded(req, ledger, events, &RunControl::new(), WhenOpen::Queue).map(|result| result.run)
 }
 
 /// What a run does when its session is open in another process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WhenOpen {
-    /// Queue the prompt in the session's inbox (Claude, agy), else refuse: a person's send.
+    /// Queue the prompt in the session's inbox (Claude, agy), else refuse: a send from a shell, by whoever typed there.
     Queue,
+    /// The same for what the person sends from Hearth's window: the message says it is theirs.
+    QueueAsPerson,
     /// Refuse only, after the mail check (`session_guard::Check::Mail`, the one serve's waker made): a woken turn,
     /// whose mail goes back in the inbox. `transcript` is the session's transcript, when known.
     Mail { transcript: Option<PathBuf> },
 }
 
-/// [`execute_run`] that `control` can stop from another thread; a stopped run ends with
+/// A run of Hearth's window, that `control` can stop from another thread; a stopped run ends with
 /// [`RunOutcome::StoppedByUser`]. A session open in another process is not resumed (see [`WhenOpen::Queue`]).
 pub fn execute_run_with_control(
     req: RunRequest,
@@ -277,7 +279,7 @@ pub fn execute_run_with_control(
     events: Option<Sender<RunEvent>>,
     control: &RunControl,
 ) -> Result<RunResult, String> {
-    execute_run_guarded(req, ledger, events, control, WhenOpen::Queue)
+    execute_run_guarded(req, ledger, events, control, WhenOpen::QueueAsPerson)
 }
 
 /// [`execute_run_with_control`], saying what to do when the session is open in another process: resuming it
@@ -354,7 +356,7 @@ fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: &WhenOpen) ->
     let Some(sid) = req.session_id.as_deref().filter(|s| !s.trim().is_empty()) else { return Ok(None) };
     validate_session_id(sid)?;
     let check = match when_open {
-        WhenOpen::Queue => session_guard::Check::Resume,
+        WhenOpen::Queue | WhenOpen::QueueAsPerson => session_guard::Check::Resume,
         WhenOpen::Mail { transcript } => session_guard::Check::Mail { transcript: transcript.as_deref() },
     };
     // One claim, one look at the process list whatever the signs ask.
@@ -363,9 +365,10 @@ fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: &WhenOpen) ->
         Ok(lock) => Ok(Some(lock)),
         Err(busy) => {
             // The app was never seen to read mail, so nothing is promised for it.
-            let queued = *when_open == WhenOpen::Queue
+            let by_person = *when_open == WhenOpen::QueueAsPerson;
+            let queued = !matches!(when_open, WhenOpen::Mail { .. })
                 && busy.holder != session_guard::Holder::AntigravityApp
-                && session_guard::deliver_to_inbox(paths, req.provider, sid, &req.repo, &req.prompt);
+                && session_guard::deliver_to_inbox(paths, req.provider, sid, &req.repo, &req.prompt, by_person);
             Err(busy.message(queued))
         }
     }

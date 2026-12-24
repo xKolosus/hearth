@@ -543,7 +543,7 @@ fn summarize(m: &AgentMessage, events: &[Event]) -> DeliveryRecord {
         id: m.id,
         from: m.from_session_id.clone(),
         from_provider: m.from_provider,
-        to: m.to_session_id.clone(),
+        to: m.to_name().to_string(),
         to_provider: m.to_provider,
         needs_action: m.needs_action,
         depth: m.depth,

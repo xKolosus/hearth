@@ -281,6 +281,7 @@ mod tests {
             needs_action: NeedsAction::None,
             depth: 0,
             sender: hearth_core::mailbox::SenderCheck::Checked,
+            from_person: false,
         }
     }
 

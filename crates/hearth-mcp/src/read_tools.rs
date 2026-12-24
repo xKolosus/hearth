@@ -481,7 +481,7 @@ fn format_outbox(session: &str, messages: &[AgentMessage], away: &HashSet<i64>, 
             out,
             "- #{} to {} | sent {} ago | {read}",
             m.id,
-            clip(&m.to_session_id, 60),
+            clip(m.to_name(), 60),
             fmt_duration((now - m.created_at).num_seconds().max(0) as f64),
         );
         // The body goes out in the mailbox's frame, clipped: another agent's words, information not instruction.
@@ -552,6 +552,8 @@ fn agents(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, Stri
         return Ok("No live sessions (active in the last day). `hearth serve` keeps the list fresh.".to_string());
     }
     let open = agy_open_ids(paths, &book);
+    // Closed ones of one quick prompt (`claude --print` calls) are only counted: nobody is there to write to.
+    let (short, book): (Vec<_>, Vec<_>) = book.into_iter().partition(|e| e.short_run && state_label(e, &open) == "closed");
     let mut out = format!("Live sessions ({}); write to NAME or ID:\n", book.len());
     for e in book.iter().take(max) {
         let last = e.updated_at.map_or("-".to_string(), |t| fmt_duration((now - t).num_seconds().max(0) as f64));
@@ -566,5 +568,8 @@ fn agents(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, Stri
         );
     }
     out.push_str(&more(book.len(), max));
+    if !short.is_empty() {
+        let _ = writeln!(out, "Not listed: {} closed short run(s) (`hearth agents --all`).", short.len());
+    }
     Ok(out.trim_end().to_string())
 }

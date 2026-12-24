@@ -146,7 +146,7 @@ pub fn format_log(turns: &[AutoTurn], now: DateTime<Utc>) -> String {
 }
 
 /// `hearth agents`: live sessions with the short names `hearth msg --to` accepts.
-pub fn cmd_agents(paths: &HearthPaths, json: bool, out: &mut impl Write) -> Result<(), String> {
+pub fn cmd_agents(paths: &HearthPaths, json: bool, all: bool, out: &mut impl Write) -> Result<(), String> {
     let now = Utc::now();
     let book = load_fast_snapshot(paths).map(|s| address_book(&s.all_sessions, now)).unwrap_or_default();
     if json {
@@ -154,7 +154,7 @@ pub fn cmd_agents(paths: &HearthPaths, json: bool, out: &mut impl Write) -> Resu
         return writeln!(out, "{text}").map_err(|e| e.to_string());
     }
     let open = agy_open_ids(paths, &book);
-    write!(out, "{}", format_agents(&book, &open, now)).map_err(|e| e.to_string())
+    write!(out, "{}", format_agents(&book, &open, all, now)).map_err(|e| e.to_string())
 }
 
 /// The agy sessions agy itself has open: an agy process holds the conversation's presence lock (the sign the resume
@@ -166,14 +166,16 @@ fn agy_open_ids(paths: &HearthPaths, book: &[AgentEntry]) -> HashSet<String> {
 
 /// One line per session. STATE: busy or idle from Claude's live registry; `open` when agy has the session open (agy
 /// says no more than that); `closed` when the provider's own sign says no process holds it; `—` for providers that
-/// give no such sign.
-pub fn format_agents(book: &[AgentEntry], open: &HashSet<String>, now: DateTime<Utc>) -> String {
+/// give no such sign. Closed sessions of one quick prompt are only counted, unless `all`.
+pub fn format_agents(book: &[AgentEntry], open: &HashSet<String>, all: bool, now: DateTime<Utc>) -> String {
     if book.is_empty() {
         return "No live sessions (active in the last day). `hearth serve` keeps the list fresh.\n".into();
     }
     let mut out = format!("{:<28} {:<7} {:<6} {:<38} {:>6}  {}\n", "NAME", "PROV", "STATE", "ID", "LAST", "TITLE");
     out.push_str(&format!("{}\n", "-".repeat(100)));
-    for e in book {
+    let folded = |e: &AgentEntry| !all && e.short_run && state_label(e, open) == "closed";
+    let short = book.iter().filter(|e| folded(e)).count();
+    for e in book.iter().filter(|e| !folded(e)) {
         let last = e.updated_at.map_or("—".to_string(), |t| fmt_duration((now - t).num_seconds().max(0) as f64));
         let state = state_label(e, open);
         out.push_str(&format!(
@@ -186,7 +188,11 @@ pub fn format_agents(book: &[AgentEntry], open: &HashSet<String>, now: DateTime<
             e.title.chars().take(40).collect::<String>(),
         ));
     }
-    if book.iter().any(|e| state_label(e, open) == "closed") {
+    if short > 0 {
+        let runs = if short == 1 { "1 short run, closed, is".to_string() } else { format!("{short} short runs, closed, are") };
+        out.push_str(&format!("{runs} not listed: `hearth agents --all` shows every one.\n"));
+    }
+    if book.iter().any(|e| !folded(e) && state_label(e, open) == "closed") {
         out.push_str("closed: no running process (stopped, or archived in its app); mail waits until it runs again\n");
     }
     if book.iter().any(|e| state_label(e, open) == "open") {
@@ -347,15 +353,25 @@ mod tests {
             title: "Neon".into(),
             updated_at: Some(t0() - Duration::minutes(3)),
             live: Some(LiveStatus::Busy),
+            short_run: false,
         }];
         let none = HashSet::new();
-        let text = format_agents(&book, &none, t0());
+        let text = format_agents(&book, &none, false, t0());
         assert!(text.contains("hearth-neon") && text.contains("agy") && text.contains("aaaa1111-x"), "{text}");
         assert!(text.contains("busy") && !text.contains("closed"), "{text}");
         let closed = [AgentEntry { live: None, ..book[0].clone() }];
-        let text = format_agents(&closed, &none, t0());
+        let text = format_agents(&closed, &none, false, t0());
         assert!(text.contains(" closed ") && text.contains("mail waits until it runs again"), "{text}");
-        assert!(format_agents(&[], &none, t0()).starts_with("No live sessions"));
+        // One quick prompt and closed: counted, and listed when asked. One that runs is listed anyway.
+        let quick = AgentEntry { name: "payments-refund".into(), short_run: true, ..closed[0].clone() };
+        let both = [quick.clone(), closed[0].clone(), quick.clone()];
+        let text = format_agents(&both, &none, false, t0());
+        assert!(text.contains("hearth-neon") && !text.contains("payments-refund") && text.contains("2 short runs, closed, are"), "{text}");
+        let text = format_agents(&both, &none, true, t0());
+        assert!(text.matches("payments-refund").count() == 2 && !text.contains("not listed"), "{text}");
+        let open: HashSet<String> = [quick.id.clone()].into();
+        assert!(format_agents(&both, &open, false, t0()).contains("payments-refund"), "agy has it open");
+        assert!(format_agents(&[], &none, false, t0()).starts_with("No live sessions"));
     }
 
     #[test]
@@ -370,13 +386,14 @@ mod tests {
             title: "Neon".into(),
             updated_at: Some(t0()),
             live: None,
+            short_run: false,
         };
         let open: HashSet<String> = [agy.id.clone()].into();
-        let text = format_agents(std::slice::from_ref(&agy), &open, t0());
+        let text = format_agents(std::slice::from_ref(&agy), &open, false, t0());
         assert!(text.contains(" open ") && !text.contains(" closed ") && text.contains("open: agy has it open"), "{text}");
         // A provider with no sign of its own says nothing rather than "closed".
         let oc = AgentEntry { provider: Provider::OpenCode, id: "oc-1".into(), ..agy.clone() };
-        let text = format_agents(std::slice::from_ref(&oc), &HashSet::new(), t0());
+        let text = format_agents(std::slice::from_ref(&oc), &HashSet::new(), false, t0());
         assert!(!text.contains("closed") && text.contains(" — "), "{text}");
     }
 
@@ -392,6 +409,7 @@ mod tests {
             title: "t".into(),
             updated_at: Some(t0()),
             live: None,
+            short_run: false,
         };
         // No presence lock, or one no process holds: not open.
         assert!(agy_open_ids(&paths, std::slice::from_ref(&e)).is_empty());

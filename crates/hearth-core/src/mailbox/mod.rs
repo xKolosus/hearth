@@ -38,7 +38,7 @@ mod threads;
 mod tool_look;
 mod wake_prompt;
 
-pub use access::{may_mark_read, sender_for, shell_sender, Caller, SenderCheck};
+pub use access::{is_person, may_mark_read, sender_for, shell_sender, Caller, SenderCheck, PERSON};
 pub use address_book::{address_book, is_session_id, resolve, unknown_name, AgentEntry};
 pub use auto_turns::{AutoTurn, NewAutoTurn, TurnOutcome, OPEN_TURN_SECS};
 pub use delivery_log::{
@@ -50,12 +50,12 @@ pub use delivery_policy::{
 };
 pub use caps::{UnreadLoad, MAX_UNREAD_CHARS, MAX_UNREAD_PER_RECIPIENT};
 pub use digest::{build_digest, subject, Digest, DIGEST_CAP, SUBJECT_CHARS};
-pub use frame::{framed, NOTICE, SHORT_NOTICE};
+pub use frame::{framed, NOTICE, PERSON_NOTICE, SHORT_NOTICE};
 pub use message::{AgentMessage, MailError, NewMessage, MAX_BODY_CHARS};
 pub use needs_action::NeedsAction;
 pub use put_away::{HELD_PUT_AWAY, PUT_AWAY_LABEL};
 pub use quota_view::quota_view;
-pub use receiver::receiver_line;
+pub use receiver::{receiver_line, RECEIVER_CLOSED};
 pub use sender_registry::{RegisterError, SenderRegistry, SessionKey};
 pub use session_owner::{
     command_args, file_holders, ownership, program_name, OpenBecause, Ownership, RunningProcess, SessionProbe, FRESH_TRANSCRIPT_SECS,

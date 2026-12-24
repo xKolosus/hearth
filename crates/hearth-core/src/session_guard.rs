@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use crate::db::HearthDb;
 use crate::mailbox::{
     command_args, ownership, HoldReason, NewMessage, OncePerPass, OpenBecause, Ownership, RunningProcess,
-    SessionProbe, SystemSessionProbe, MAX_BODY_CHARS,
+    shell_sender, SessionProbe, SystemSessionProbe, MAX_BODY_CHARS,
 };
 use crate::model::Provider;
 use crate::os::process_started_filetime;
@@ -552,21 +552,29 @@ pub fn check_open(paths: &HearthPaths, provider: Provider, session_id: &str) -> 
 }
 
 /// Queues `prompt` in the mailbox for the open session, for the agents whose hooks hand mail over (Claude, agy).
-/// True when it was queued.
-pub fn deliver_to_inbox(paths: &HearthPaths, provider: Provider, session_id: &str, repo: &str, prompt: &str) -> bool {
+/// True when it was queued. `by_person`: sent from Hearth's window; from a shell it is signed as `hearth msg` signs.
+pub fn deliver_to_inbox(
+    paths: &HearthPaths,
+    provider: Provider,
+    session_id: &str,
+    repo: &str,
+    prompt: &str,
+    by_person: bool,
+) -> bool {
     if !matches!(provider, Provider::Anthropic | Provider::Google) || prompt.chars().count() > MAX_BODY_CHARS {
         return false;
     }
     let msg = NewMessage {
         from_provider: None,
-        from_session_id: None,
+        from_session_id: (!by_person).then(shell_sender),
         to_provider: Some(provider),
         to_session_id: session_id.to_string(),
         repo: (!repo.is_empty()).then(|| repo.to_string()),
         body: prompt.to_string(),
         needs_action: Default::default(),
     };
-    HearthDb::open(paths).is_ok_and(|db| db.send_agent_message(msg, Utc::now()).is_ok())
+    let Ok(db) = HearthDb::open(paths) else { return false };
+    if by_person { db.send_person_message(msg, Utc::now()) } else { db.send_agent_message(msg, Utc::now()) }.is_ok()
 }
 
 fn short(session_id: &str) -> String {
@@ -1010,13 +1018,16 @@ mod tests {
     fn a_refused_send_is_queued_for_claude_and_agy_only() {
         let tmp = tempfile::tempdir().unwrap();
         let p = paths(tmp.path());
-        assert!(deliver_to_inbox(&p, Provider::Anthropic, ID, "hearth", "please look at the diff"));
-        assert!(!deliver_to_inbox(&p, Provider::Groq, ID, "hearth", "hello"), "API threads read no mailbox");
-        assert!(!deliver_to_inbox(&p, Provider::Anthropic, ID, "hearth", &"x".repeat(MAX_BODY_CHARS + 1)));
+        assert!(deliver_to_inbox(&p, Provider::Anthropic, ID, "hearth", "please look at the diff", true));
+        assert!(!deliver_to_inbox(&p, Provider::Groq, ID, "hearth", "hello", true), "API threads read no mailbox");
+        assert!(!deliver_to_inbox(&p, Provider::Anthropic, ID, "hearth", &"x".repeat(MAX_BODY_CHARS + 1), true));
+        assert!(deliver_to_inbox(&p, Provider::Anthropic, ID, "hearth", "from a shell", false));
         let db = HearthDb::open(&p).unwrap();
         let inbox = db.read_inbox(ID, false, false, Utc::now()).unwrap();
-        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox.len(), 2);
         assert_eq!(inbox[0].body, "please look at the diff");
+        assert!(inbox[0].from_person && inbox[0].from_session_id.is_none());
+        assert!(!inbox[1].from_person && inbox[1].from_session_id == Some(shell_sender()), "an agent has a shell too");
         assert_eq!(inbox[0].repo.as_deref(), Some("hearth"));
     }
 }

@@ -363,7 +363,7 @@ pub enum Cmd {
     },
     /// Leave a message in another live session's mailbox (never resumes its transcript).
     Msg {
-        /// The receiving session's full id, or its short name from `hearth agents`.
+        /// The receiving session's full id, its short name from `hearth agents`, or `person`: whoever uses Hearth's window.
         #[arg(long)]
         to: String,
         /// Your own session id (or short name), so the receiver can answer.
@@ -402,6 +402,9 @@ pub enum Cmd {
     Agents {
         #[arg(long)]
         json: bool,
+        /// Also the closed ones that were one quick prompt, such as `claude --print` calls.
+        #[arg(long)]
+        all: bool,
     },
     /// Mirror Claude Code statusLine rate_limits to ~/.hearth/claude-quota.json and forward stdin/stdout to a wrapped statusline command.
     StatuslineTee {
@@ -681,7 +684,7 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
             anvil_cmd::cmd_delegate(&engine.paths.raw, &to, from.as_deref(), end, out)
         }
         Cmd::Mail { action } => crate::mail_cmd::cmd_mail(&engine.paths.raw, action, out),
-        Cmd::Agents { json } => crate::mail_cmd::cmd_agents(&engine.paths.raw, json, out),
+        Cmd::Agents { json, all } => crate::mail_cmd::cmd_agents(&engine.paths.raw, json, all, out),
         Cmd::Status { quota, json, repo } => {
             status::cmd_status(&engine, cli.demo, quota, json, repo.as_deref(), out)
         }

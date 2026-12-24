@@ -625,7 +625,8 @@ pub(crate) fn build_running_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, ses
 /// Unread mail one session has: its title, its id and provider when Hearth lists it, and how many.
 pub(crate) struct UnreadMail {
     pub title: String,
-    pub session: Option<(String, Provider)>,
+    /// Whose conversation a click opens: a session's, or the person's own (the empty id).
+    pub session: Option<(String, Option<Provider>)>,
     pub count: u32,
 }
 
@@ -675,14 +676,14 @@ pub(crate) fn build_mail_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, mail: 
             None => ui.column(body, style),
         };
         let row = ui.row(holder, Style::new().w(Len::Fill(1.0)).h(Len::Px(MENU_ROW_H)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0).gap(8.0).cross(Align::Center));
-        let prov = m.session.as_ref().map(|s| s.1);
+        let prov = m.session.as_ref().and_then(|s| s.1);
         let mark = move |c: &mut dyn Canvas, r: Rect| {
             if let Some(prov) = prov {
                 draw_provider_logo(c, r, prov);
             }
         };
         ui.custom(row, Rc::new(mark), Style::new().size(MARK, MARK));
-        let ink = if prov.is_some() { p.ink } else { p.muted };
+        let ink = if m.session.is_some() { p.ink } else { p.muted };
         ui.text(row, Label::new(&m.title, f.sans, TEXT_UI, ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
         ui.text(row, Label::new(&m.count.to_string(), f.tab, TEXT_SECONDARY, p.body), Style::new());
     }
@@ -698,11 +699,14 @@ impl RelayUiState {
         let waiting = self.anvil_status.iter().flat_map(|s| &s.unread).filter(|(_, n)| *n > 0);
         let mut mail: Vec<UnreadMail> = waiting
             .map(|(to, count)| match self.snapshot.all_sessions.iter().find(|s| s.id.eq_ignore_ascii_case(to)) {
-                Some(s) => UnreadMail { title: s.display_title(), session: Some((s.id.clone(), s.provider)), count: *count },
+                Some(s) => UnreadMail { title: s.display_title(), session: Some((s.id.clone(), Some(s.provider))), count: *count },
+                None if to.is_empty() => UnreadMail { title: "You".into(), session: Some((String::new(), None)), count: *count },
                 None => UnreadMail { title: format!("{} (not in the list)", truncate_clean(to, 13)), session: None, count: *count },
             })
             .collect();
-        mail.sort_by_key(|m| (m.session.is_none(), std::cmp::Reverse(m.count)));
+        // What waits for the person first.
+        let is_you = |m: &UnreadMail| m.session.as_ref().is_some_and(|s| s.0.is_empty());
+        mail.sort_by_key(|m| (!is_you(m), m.session.is_none(), std::cmp::Reverse(m.count)));
         mail
     }
 

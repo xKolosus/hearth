@@ -2,6 +2,7 @@
 //! Only signs that are cheap and sure are read (Claude's live registry, agy's presence lock, Hearth's own lock; never the
 //! process list), and what they do not say is not said. Nothing is decided on this line: a resume asks `session_guard`.
 
+use super::access::is_person;
 use super::session_owner::SessionProbe;
 use super::session_probe::SystemSessionProbe;
 use crate::claude::live::read_live_with;
@@ -12,10 +13,12 @@ use crate::session_guard::{agy_presence_lock, claude_holder, held_by_hearth, loc
 const BUSY: &str = "It is busy; it sees this at its next step.";
 const IDLE: &str = "It is open and has finished its turn; it sees this at its next turn.";
 const OPEN: &str = "It is open; it sees this at its next step or turn.";
+pub const RECEIVER_CLOSED: &str = CLOSED;
 const CLOSED: &str = "It is closed; it sees this when it is opened again.";
 const BY_PROMPT: &str = "It sees this with the next prompt it is sent from Hearth.";
 const CANNOT_TELL: &str = "Hearth cannot tell whether it is open.";
 const NOT_KNOWN: &str = "Hearth knows no such session: check the id.";
+const THE_PERSON: &str = "The person sees it in Hearth's agent chat.";
 
 /// The line for a message just left for `id`. `sessions` are the ones Hearth knows; `provider` is what the sender said of
 /// a session that is not among them.
@@ -30,6 +33,9 @@ fn line_with(
     provider: Option<Provider>,
     probe: &dyn SessionProbe,
 ) -> String {
+    if is_person(id) {
+        return THE_PERSON.to_string();
+    }
     let known = sessions.iter().find(|s| s.id == id);
     if let Some(sub) = known.filter(|s| s.is_subagent) {
         let lead = sub.parent_session_id.as_deref().map_or(String::new(), |lead| format!(": {lead}"));
@@ -197,6 +203,7 @@ mod tests {
         assert_eq!(line_with(&p, &[], ID, None, &fake()), NOT_KNOWN);
         assert_eq!(line_with(&p, &[], ID, Some(Provider::Anthropic), &fake()), NOT_KNOWN);
         assert_eq!(line_with(&p, &[], "../../x", None, &fake()), NOT_KNOWN);
+        assert_eq!(line_with(&p, &[], "person", None, &fake()), THE_PERSON);
         assert_eq!(line_with(&p, &[], "new-session-0001", None, &fake()), BUSY, "its registry knows it first");
         assert!(!p.hearth_state_dir.exists());
     }

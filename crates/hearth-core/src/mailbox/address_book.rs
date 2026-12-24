@@ -10,6 +10,10 @@ use std::collections::HashMap;
 const TITLE_WORDS: usize = 2;
 /// Id characters added when two sessions would share a name.
 const ID_SUFFIX: usize = 6;
+/// A session with one prompt that was over this soon was a program's call (`claude --print`), not a session to talk to.
+const SHORT_RUN_SECS: i64 = 120;
+/// A session begun in Hearth has no process between two prompts: a quick first one is listed this long.
+const SHORT_RUN_SHOWN_SECS: i64 = 600;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentEntry {
@@ -22,6 +26,14 @@ pub struct AgentEntry {
     /// The process's state from the agent's live registry; `None` when no live process is known (closed, or
     /// archived in the agent's own app). Mail to a closed session waits until it runs again.
     pub live: Option<LiveStatus>,
+    /// One prompt, over within two minutes, some time ago, and no process: lists fold these away. Its name still resolves.
+    pub short_run: bool,
+}
+
+fn is_short_run(s: &SessionRecord, now: DateTime<Utc>) -> bool {
+    let over_soon = s.started_at.zip(s.updated_at).is_some_and(|(from, to)| (to - from).num_seconds() < SHORT_RUN_SECS);
+    let long_ago = s.updated_at.is_some_and(|t| (now - t).num_seconds() >= SHORT_RUN_SHOWN_SECS);
+    s.live.is_none() && !s.status.is_active() && s.turn_count <= 1 && over_soon && long_ago
 }
 
 /// Sessions worth writing to (active now or within a day), those with a live process first, then newest first,
@@ -48,6 +60,7 @@ pub fn address_book(sessions: &[SessionRecord], now: DateTime<Utc>) -> Vec<Agent
             title: s.title.clone(),
             updated_at: s.updated_at,
             live: s.live.as_ref().map(|l| l.status),
+            short_run: is_short_run(s, now),
         })
         .collect()
 }
@@ -172,6 +185,24 @@ mod tests {
         let sessions = [rec("1111aaaa-1", "hearth", "Review", 1), rec("2222bbbb-2", "hearth", "review!", 2)];
         let book = address_book(&sessions, now());
         assert_eq!(book.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["hearth-review-1111aa", "hearth-review-2222bb"]);
+    }
+
+    #[test]
+    fn one_quick_prompt_with_no_process_is_a_short_run() {
+        let short = |change: &dyn Fn(&mut SessionRecord)| {
+            let mut s = rec("p-1", "payments", "The refund is retried", 1);
+            s.started_at = s.updated_at.map(|t| t - Duration::seconds(40));
+            change(&mut s);
+            address_book(&[s], now())[0].short_run
+        };
+        assert!(short(&|_| ()));
+        assert!(!short(&|s| s.turn_count = 2));
+        assert!(!short(&|s| s.started_at = s.updated_at.map(|t| t - Duration::minutes(3))));
+        assert!(!short(&|s| s.started_at = None), "not known");
+        let just_now = |s: &mut SessionRecord| (s.started_at, s.updated_at) = (Some(now() - Duration::seconds(90)), Some(now() - Duration::seconds(50)));
+        assert!(!short(&just_now), "its second prompt may be on its way");
+        assert!(!short(&|s| s.live = Some(crate::model::LiveState { status: LiveStatus::Idle, since: None, name: None })));
+        assert!(!short(&|s| s.status = SessionStatus::Answering));
     }
 
     #[test]

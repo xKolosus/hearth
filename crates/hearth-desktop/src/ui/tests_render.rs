@@ -972,6 +972,7 @@ fn a_message_sent_from_hearth_shows_in_its_conversation_waiting_and_then_read() 
         needs_action: Default::default(),
         depth: 0,
         sender: Default::default(),
+        from_person: false,
     };
     let shown = |ui: &Ui, what: &str| (0..ui.nodes.len()).any(|id| ui.nodes[id].text().contains(what));
     state.set_sent_mail(vec![mail("another-session", false)]);

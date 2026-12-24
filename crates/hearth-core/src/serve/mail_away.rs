@@ -26,7 +26,8 @@ pub(super) fn put_away(
     // The process list is slow: read once for all, and only when some mail is old enough.
     let probe = OncePerPass::new(probe);
     let mut away = 0;
-    for (to, _) in db.unread_message_counts().unwrap_or_default() {
+    // What is for the person stays until they have seen it.
+    for (to, _) in db.unread_message_counts().unwrap_or_default().into_iter().filter(|(to, _)| !to.is_empty()) {
         let Ok(mail) = db.read_inbox(&to, false, false, now) else { continue };
         let old: Vec<i64> =
             mail.iter().filter(|m| now - m.created_at >= Duration::days(AWAY_AFTER_DAYS)).map(|m| m.id).collect();

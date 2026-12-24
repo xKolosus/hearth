@@ -225,6 +225,7 @@ mod tests {
             needs_action: NeedsAction::None,
             depth: 0,
             sender: SenderCheck::Checked,
+            from_person: false,
         };
         Response::Inbox { messages: (0..n).map(message).collect() }
     }

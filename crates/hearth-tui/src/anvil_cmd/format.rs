@@ -23,7 +23,7 @@ pub(super) fn format_outbox(messages: &[AgentMessage], away: &HashSet<i64>) -> S
         out.push_str(&format!(
             "{:<6} {:<24} {:>6} {:>9}  {}\n",
             m.id,
-            clip(&m.to_session_id, 24),
+            clip(m.to_name(), 24),
             local_clock(m.created_at),
             read,
             clip(&m.body.replace('\n', " "), 52),

@@ -1,9 +1,11 @@
 //! Agent chat: what the sessions write each other, one conversation for every two of them, and a box to write one of
-//! them yourself. Reading here marks nothing read: that is for the session a message is for.
+//! them yourself. Reading here marks only what is for the person as read: the rest is for the session it is for.
 
 use super::nav_icons::{draw_nav_icon, NavIcon};
 use super::*;
-use hearth_core::mailbox::{is_session_id, shell_sender, AgentMessage, ChatKey, ChatMark, ChatThread, NewMessage};
+use hearth_core::mailbox::{
+    is_session_id, receiver_line, shell_sender, AgentMessage, ChatKey, ChatMark, ChatThread, NewMessage, RECEIVER_CLOSED,
+};
 use hearth_core::HearthDb;
 
 /// Conversations listed; older ones are a line.
@@ -15,6 +17,8 @@ const LONG_MESSAGE: usize = 900;
 const LIST_W: f32 = 280.0;
 const THREAD_H: f32 = 68.0;
 const MARK: f32 = 14.0;
+/// How long what a receiver is doing is believed before it is asked again.
+const RECEIVER_KEPT: std::time::Duration = std::time::Duration::from_secs(5);
 /// What a session without a name is called.
 const UNTITLED: &str = "Untitled session";
 
@@ -58,6 +62,10 @@ pub struct ChatState {
     whole: HashSet<i64>,
     /// Which of the two parties the box writes to.
     pub(crate) to: Option<String>,
+    /// The window is not the one in front: what is shown then has not been seen.
+    pub behind: bool,
+    /// Of each session in the open conversation: when it was last asked about, and whether it is closed.
+    closed: HashMap<String, (Instant, bool)>,
     sig: u64,
     width: f32,
     #[cfg(test)]
@@ -164,10 +172,13 @@ fn shortened(text: &str) -> Option<String> {
     Some(format!("{}…", head[..cut].trim_end()))
 }
 
-/// When a message was read, or that it was not.
-fn read_note(m: &AgentMessage) -> String {
+/// When a message was read, or that it was not and what it waits for. Nothing for what the person got: they see it.
+fn read_note(m: &AgentMessage, closed: bool) -> String {
+    if m.is_for_person() {
+        return String::new();
+    }
     let Some(at) = m.read_at.map(|t| t.with_timezone(&chrono::Local)) else {
-        return "Not read yet".to_string();
+        return if closed { "Closed, reads it when opened again" } else { "Not read yet" }.to_string();
     };
     let today = at.date_naive() == chrono::Local::now().date_naive();
     format!("Read {}", at.format(if today { "%H:%M" } else { "%-d %b" }))
@@ -244,14 +255,56 @@ impl RelayUiState {
         for t in &self.chat.threads {
             self.chat_parties(t).hash(&mut h);
         }
+        if let Some(key) = &self.chat.open {
+            (self.is_closed(&key.a), self.is_closed(&key.b)).hash(&mut h);
+        }
         h.finish()
+    }
+
+    /// Whether the session was closed when last asked about.
+    fn is_closed(&self, id: &str) -> bool {
+        self.chat.closed.get(id).is_some_and(|(_, closed)| *closed)
+    }
+
+    /// Asks again what the sessions of the open conversation are doing, those not asked about lately.
+    fn ask_receivers(&mut self) {
+        let (Some(key), Some(paths)) = (&self.chat.open, &self.tasks_paths) else { return };
+        for id in [&key.a, &key.b] {
+            let kept = self.chat.closed.get(id).is_some_and(|(at, _)| at.elapsed() < RECEIVER_KEPT);
+            if kept || self.snapshot.find_session(id).is_none() {
+                continue;
+            }
+            let closed = receiver_line(paths, &self.snapshot.all_sessions, id, None) == RECEIVER_CLOSED;
+            self.chat.closed.insert(id.clone(), (Instant::now(), closed));
+        }
+    }
+
+    /// Marks what is for the person in the messages shown as read, when they can see it. True when there was any.
+    fn see_own_messages(&mut self) -> bool {
+        if self.view != ViewMode::Chat || self.chat.behind {
+            return false;
+        }
+        let now = Utc::now();
+        let mut seen = Vec::new();
+        for m in self.chat.messages.iter_mut().filter(|m| m.is_for_person() && m.read_at.is_none()) {
+            m.read_at = Some(now);
+            seen.push(m.id);
+        }
+        let (Some(db), false) = (&self.chat.db, seen.is_empty()) else { return false };
+        let _ = db.mark_messages_read("", &seen, now);
+        self.chat.threads = db.chat_threads(MAX_THREADS + 1).unwrap_or_default();
+        true
     }
 
     /// Reads the messages again and draws them when something changed: one came or was read, or a session got
     /// another name.
     pub fn refresh_chat(&mut self, ui: &mut Ui, ids: &mut Ids) {
-        let mark = self.chat.db.as_ref().and_then(|d| d.chat_mark().ok()).unwrap_or_default();
-        if self.chat.sig == self.chat_sig(mark) {
+        if self.view == ViewMode::Chat {
+            self.ask_receivers();
+        }
+        let mark = self.chat_mark();
+        let unseen = !self.chat.behind && self.chat.messages.iter().any(|m| m.is_for_person() && m.read_at.is_none());
+        if self.chat.sig == self.chat_sig(mark) && !unseen {
             self.sync_chat_hint(ui, ids);
             return;
         }
@@ -263,8 +316,10 @@ impl RelayUiState {
         if !kept {
             self.chat.shown = PAGE;
         }
-        self.chat.sig = self.chat_sig(mark);
         self.read_chat_messages();
+        self.ask_receivers();
+        let mark = if self.see_own_messages() { self.chat_mark() } else { mark };
+        self.chat.sig = self.chat_sig(mark);
         let scroll = get_list_scroll(ui, ids.chat.log);
         let at_end = !kept || is_list_near_bottom(ui, ids.chat.log);
         if ui.nodes[ids.chat.log].rect.w <= 0.0 {
@@ -273,6 +328,10 @@ impl RelayUiState {
         }
         self.draw_chat(ui, ids);
         set_list_scroll(ui, ids.chat.log, if at_end { 1e9 } else { scroll });
+    }
+
+    fn chat_mark(&self) -> ChatMark {
+        self.chat.db.as_ref().and_then(|d| d.chat_mark().ok()).unwrap_or_default()
     }
 
     fn read_chat_messages(&mut self) {
@@ -291,6 +350,9 @@ impl RelayUiState {
         }
         self.chat.open = Some(key);
         self.read_chat_messages();
+        self.ask_receivers();
+        self.see_own_messages();
+        self.chat.sig = self.chat_sig(self.chat_mark());
         self.draw_chat(ui, ids);
         set_list_scroll(ui, ids.chat.log, 1e9);
         ui.damage_all();
@@ -440,6 +502,8 @@ impl RelayUiState {
         let Some(s) = self.chat.to.as_deref().and_then(|id| self.snapshot.find_session(id)) else { return };
         let when = if self.is_working(s) {
             "It is working and gets your message at its next step."
+        } else if self.is_closed(&s.id) {
+            "It is closed and gets your message when it is opened again."
         } else {
             "It is not working now and gets your message when it next runs."
         };
@@ -506,7 +570,7 @@ impl RelayUiState {
             let label = Label::new(&side.name, f.sans_semi, TEXT_UI, p.ink).ellipsis(Ellipsis::End);
             ui.text(top, label, Style::new().w(Len::Fill(1.0)));
             let read_ink = if m.read_at.is_some() { p.muted } else { p.ember_bright };
-            ui.text(top, Label::new(&read_note(m), f.sans, TEXT_SECONDARY, read_ink), Style::new());
+            ui.text(top, Label::new(&read_note(m, self.is_closed(&m.to_session_id)), f.sans, TEXT_SECONDARY, read_ink), Style::new());
             let at = Some(m.created_at);
             let age = ui.text(top, Label::new(&format_ago(at, now), f.tab, TEXT_SECONDARY, p.muted), Style::new());
             clocks::keep_ago(age, at, now);
@@ -602,7 +666,7 @@ impl RelayUiState {
             needs_action: Default::default(),
         };
         let sent = match &self.chat.db {
-            Some(db) => db.send_agent_message(msg, Utc::now()).map_err(|e| e.to_string()),
+            Some(db) => db.send_person_message(msg, Utc::now()).map_err(|e| e.to_string()),
             None => Err("Hearth's message store is not open".to_string()),
         };
         match sent {

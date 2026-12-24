@@ -249,6 +249,27 @@ fn cold_start_reparses_rows_saved_before_title_events_were_tracked() {
 }
 
 #[test]
+fn of_two_transcripts_with_one_id_the_newest_is_the_session() {
+    let tmp = TempDir::new().unwrap();
+    let id = "4bef60c1-ff97-5158-ad16-d101579d3c79";
+    // The folder read last must not win: the newest file does, whichever folder it is in.
+    for (newest, oldest) in [("D--code-a", "D--code-b"), ("D--code-d", "D--code-c")] {
+        let root = tmp.path().join(newest);
+        for (folder, said, age) in [(newest, "the newest", 0), (oldest, "the oldest", 3)] {
+            let dir = root.join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(format!("{id}.jsonl"));
+            let line = format!(r#"{{"type":"user","sessionId":"{id}","timestamp":"2026-12-2{}T10:00:00Z","message":{{"role":"user","content":"{said}"}}}}"#, 4 - age);
+            std::fs::write(&file, line).unwrap();
+            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age * 86_400);
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+        }
+        let sessions = scan_claude_sessions(&root, &[], Utc::now());
+        assert_eq!(sessions.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["the newest"]);
+    }
+}
+
+#[test]
 fn finds_subagents_in_the_session_folder_layout() {
     let tmp = TempDir::new().unwrap();
     let now = Utc::now();

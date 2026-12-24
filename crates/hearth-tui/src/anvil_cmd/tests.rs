@@ -151,6 +151,7 @@ fn the_outbox_shows_who_got_what_and_when_it_was_read() {
         needs_action: NeedsAction::None,
         depth: 0,
         sender: hearth_core::mailbox::SenderCheck::Checked,
+        from_person: false,
     };
     let flagged = hearth_core::AgentMessage { needs_action: NeedsAction::Build, ..msg(3, None) };
     let one = format_message(&flagged, t0 + chrono::Duration::seconds(90));

@@ -4,7 +4,8 @@ use crate::model::{Provider, TokenUsage};
 use crate::agy_box::{self, BoxMode, BoxedRun};
 use crate::run_control::RunControl;
 use crate::runner::{
-    build_handoff_prompt, execute_boxed_agy_run, execute_run_with_control, launch_interactive_terminal, RunEvent, RunRequest,
+    build_handoff_prompt, execute_boxed_agy_run, execute_run_guarded, launch_interactive_terminal, RunEvent, RunRequest,
+    WhenOpen,
 };
 use crate::db::{DelegationSource, HearthDb};
 use std::path::PathBuf;
@@ -76,7 +77,7 @@ impl HearthEngine {
             skip_permissions: false,
             handoff_from: req.handoff_from.clone(),
         };
-        let done = execute_run_with_control(run_req, &self.ledger(), self.starter_link(req), &RunControl::new())?;
+        let done = execute_run_guarded(run_req, &self.ledger(), self.starter_link(req), &RunControl::new(), WhenOpen::Queue)?;
         let run = done.run;
         Ok(SendOutcome {
             error: run_error(&run.status, &run.response_preview),

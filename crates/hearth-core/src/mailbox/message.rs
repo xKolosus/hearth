@@ -1,7 +1,7 @@
 //! A message between sessions: what a sender writes ([`NewMessage`]) and what the store hands back
 //! ([`AgentMessage`]).
 
-use super::access::SenderCheck;
+use super::access::{is_person, SenderCheck, PERSON};
 use super::needs_action::NeedsAction;
 use crate::model::Provider;
 use chrono::{DateTime, Utc};
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// Longest body accepted: a mailbox is for notes and pointers, not file contents.
 pub const MAX_BODY_CHARS: usize = 8_000;
 
-/// A message to send. `to_session_id` is the receiving session's full id (Claude Code or Antigravity). Its reply
+/// A message to send. `to_session_id` is the receiving session's full id (Claude Code or Antigravity), or [`PERSON`]. Its reply
 /// depth is not the sender's to choose: the store sets it (see `HearthDb::send_agent_message`). Nor, through serve,
 /// is its sender: serve replaces `from_session_id` with the registered session (see `mailbox::access`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +45,21 @@ pub struct AgentMessage {
     /// Whether serve checked the sender (a registered session's key) or took it as stated (a shell).
     #[serde(default)]
     pub sender: SenderCheck,
+    /// The person wrote it in Hearth's window. A field of its own, not a third [`SenderCheck`]: an agent's older Hearth
+    /// server could not read that and would show no mail at all.
+    #[serde(default)]
+    pub from_person: bool,
+}
+
+impl AgentMessage {
+    pub fn is_for_person(&self) -> bool {
+        self.to_session_id.is_empty()
+    }
+
+    /// Who it is for, as a reader is told.
+    pub fn to_name(&self) -> &str {
+        if self.is_for_person() { PERSON } else { &self.to_session_id }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +86,9 @@ impl std::fmt::Display for MailError {
                 f,
                 "this agent is registered as session {registered}; it cannot send as {stated}"
             ),
+            MailError::InboxFull { to, unread } if is_person(to) => {
+                write!(f, "the person already has {unread} unread messages; wait until they have read some")
+            }
             MailError::InboxFull { to, unread } => {
                 write!(f, "{to} already has {unread} unread messages; wait until it has read some")
             }
@@ -89,6 +107,11 @@ impl NewMessage {
         self.body = self.body.trim().to_string();
         if self.to_session_id.is_empty() {
             return Err(MailError::NoRecipient);
+        }
+        if is_person(&self.to_session_id) {
+            // Stored as the empty id, which no session can have.
+            self.to_session_id.clear();
+            self.to_provider = None;
         }
         if self.body.is_empty() {
             return Err(MailError::EmptyBody);

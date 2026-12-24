@@ -12,6 +12,18 @@ pub fn shell_sender() -> String {
     if name.is_empty() { "me".to_string() } else { name }
 }
 
+/// What an agent writes to when it answers the person in Hearth's window.
+pub const PERSON: &str = "person";
+/// `sender_checked` of a message the person wrote in Hearth's window. Only [`crate::db::HearthDb::send_person_message`]
+/// stores it: no request to serve can ask for it. Older builds read it as "not checked".
+pub(super) const WRITTEN_BY_PERSON: i64 = 2;
+
+/// Whether `id` stands for the person: the name agents use, or the empty id it is stored as.
+pub fn is_person(id: &str) -> bool {
+    let id = id.trim();
+    id.is_empty() || id.eq_ignore_ascii_case(PERSON)
+}
+
 /// The caller behind a mailbox request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caller {
@@ -58,9 +70,9 @@ impl SenderCheck {
 }
 
 /// The sender serve stores for a message whose writer stated `stated_from`. A session may only send as itself;
-/// a shell sends as the session it names, or as Cosmin.
+/// a shell sends as the session it names, or under the account's name, never as the person: an agent has a shell too.
 pub fn sender_for(caller: &Caller, stated_from: Option<&str>) -> Result<(String, SenderCheck), MailError> {
-    let stated = stated_from.map(str::trim).filter(|s| !s.is_empty());
+    let stated = stated_from.map(str::trim).filter(|s| !is_person(s));
     match caller {
         Caller::Shell => Ok((stated.map_or_else(shell_sender, str::to_string), SenderCheck::Unchecked)),
         Caller::Session(me) => match stated {
@@ -73,10 +85,10 @@ pub fn sender_for(caller: &Caller, stated_from: Option<&str>) -> Result<(String,
 }
 
 /// Whether `caller` may mark `owner`'s mail read. Another session's inbox is peek-only, so no agent can swallow
-/// mail meant for someone else.
+/// mail meant for someone else. What is for the person counts as read only when Hearth's window shows it.
 pub fn may_mark_read(caller: &Caller, owner: &str) -> bool {
     match caller {
-        Caller::Shell => true,
+        Caller::Shell => !is_person(owner),
         Caller::Session(me) => me == owner.trim(),
     }
 }
@@ -101,6 +113,10 @@ mod tests {
         assert_eq!(sender_for(&Caller::Shell, Some(" neon-1 ")), Ok(("neon-1".to_string(), SenderCheck::Unchecked)));
         assert_eq!(sender_for(&Caller::Shell, None), Ok((shell_sender(), SenderCheck::Unchecked)));
         assert_eq!(sender_for(&Caller::Shell, Some("  ")), Ok((shell_sender(), SenderCheck::Unchecked)));
+        for name in ["person", " Person "] {
+            assert_eq!(sender_for(&Caller::Shell, Some(name)), Ok((shell_sender(), SenderCheck::Unchecked)), "not the person");
+            assert!(sender_for(&Caller::Session("claude-1".into()), Some(name)).is_ok_and(|s| s.0 == "claude-1"));
+        }
     }
 
     #[test]
@@ -109,6 +125,7 @@ mod tests {
         assert!(may_mark_read(&me, "claude-1"));
         assert!(!may_mark_read(&me, "neon-1"));
         assert!(may_mark_read(&Caller::Shell, "neon-1"), "Cosmin's own shell reads any inbox");
+        assert!(!may_mark_read(&Caller::Shell, "") && !may_mark_read(&Caller::Shell, "person"), "only the window does");
     }
 
     #[test]

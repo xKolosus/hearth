@@ -196,6 +196,17 @@ fn agents_names_live_sessions_states_ids_and_the_more_line() {
     assert!(!err, "{t}");
     assert_eq!(t.lines().filter(|l| l.starts_with("- ")).count(), 1, "{t}");
     assert!(t.contains("... and 1 more"), "{t}");
+
+    // A `claude --print` call of half an hour ago is counted, not listed.
+    let at = (chrono::Utc::now() - chrono::Duration::minutes(30)).to_rfc3339();
+    let line = format!(r#"{{"type":"user","sessionId":"cl-0000-prnt","timestamp":"{at}","message":{{"role":"user","content":"The refund is retried"}}}}"#);
+    let dir = fix.paths.claude_projects_dir.join("D--code-payments");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cl-0000-prnt.jsonl"), line).unwrap();
+    hearth_core::build_snapshot(&fix.paths);
+    let (t, err) = call_tool(&fix.paths, "hearth_agents", json!({}));
+    assert!(!err && t.starts_with("Live sessions (2)") && !t.contains("cl-0000-prnt"), "{t}");
+    assert!(t.ends_with("Not listed: 1 closed short run(s) (`hearth agents --all`)."), "{t}");
 }
 
 #[test]

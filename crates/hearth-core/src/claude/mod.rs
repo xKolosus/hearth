@@ -235,6 +235,9 @@ pub fn scan_claude_sessions(
         }
     }
     primary.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+    // A session that moved to another folder leaves its old transcript behind under the same id: the newest one is it.
+    let mut seen = std::collections::HashSet::new();
+    primary.retain(|c| seen.insert(c.stem.clone()));
     primary.truncate(120);
     subagents.sort_by(|a, b| b.mtime.cmp(&a.mtime));
     subagents.truncate(40);

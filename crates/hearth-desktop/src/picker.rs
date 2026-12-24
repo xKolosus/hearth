@@ -131,6 +131,17 @@ pub fn front_window() -> isize {
     unsafe { GetForegroundWindow() }
 }
 
+/// Whether `window` is the one the person has in front.
+pub fn is_in_front(window: isize) -> bool {
+    #[cfg(windows)]
+    return front_window() == window;
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        true
+    }
+}
+
 /// Windows' own folder dialog, over `owner`. Waits for the person: never on the UI thread. `None` when they cancel.
 #[cfg(windows)]
 pub fn pick_folder(owner: isize) -> Option<PathBuf> {
