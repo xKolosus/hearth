@@ -88,10 +88,11 @@ impl Recorder {
 }
 
 pub(super) struct Rig {
-    _dir: TempDir,
-    pub(super) paths: HearthPaths,
-    started: Recorder,
     pub(super) waker: MailWaker,
+    started: Recorder,
+    pub(super) paths: HearthPaths,
+    /// Last: Windows deletes a folder only once the database in it is closed.
+    _dir: TempDir,
 }
 
 fn rig(auto: AutoSwitch, lock: Option<&str>, command_lines: Vec<String>) -> Rig {
@@ -120,7 +121,7 @@ fn rig_boxed(auto: AutoSwitch, lock: Option<&str>, probe: Box<dyn SessionProbe>)
         probe,
         Box::new(started.clone()),
     );
-    Rig { _dir: dir, paths, started, waker }
+    Rig { waker, started, paths, _dir: dir }
 }
 
 impl Rig {
