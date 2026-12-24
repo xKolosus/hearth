@@ -13,12 +13,22 @@ type Ask = fn(Provider, &HearthConfig) -> Answer;
 /// How often a provider on screen is checked for a list gone old.
 const LOOK_EVERY: Duration = Duration::from_secs(3600);
 /// How soon a provider that has never listed anything is asked again: it may be installed or signed in to meanwhile.
+/// Each time without an answer doubles the wait, up to 16 minutes: asking starts its program.
 const RETRY: Duration = Duration::from_secs(60);
+const MOST_DOUBLINGS: u32 = 4;
 
 struct List {
     models: Vec<ModelOption>,
     asking: Option<Receiver<Answer>>,
     looked: Instant,
+    /// How often it was asked again without ever listing anything.
+    again: u32,
+}
+
+impl List {
+    fn next_look(&self) -> Duration {
+        if self.models.is_empty() { RETRY * 2u32.pow(self.again.min(MOST_DOUBLINGS)) } else { LOOK_EVERY }
+    }
 }
 
 pub struct ModelLists {
@@ -39,9 +49,11 @@ impl ModelLists {
 
     /// Reads `provider`'s list, and asks for a new one when it is missing or old. Cheap after the first call.
     pub fn want(&mut self, provider: Provider, config: &HearthConfig) {
-        if self.lists.get(&provider).is_some_and(|l| l.asking.is_some() || l.looked.elapsed() < if l.models.is_empty() { RETRY } else { LOOK_EVERY }) {
+        let last = self.lists.get(&provider);
+        if last.is_some_and(|l| l.asking.is_some() || l.looked.elapsed() < l.next_look()) {
             return;
         }
+        let again = last.filter(|l| l.models.is_empty()).map_or(0, |l| l.again + 1);
         let asking = models_are_old(&self.state_dir, provider, chrono::Utc::now()).then(|| {
             let (tx, rx) = mpsc::channel();
             let (ask, config, dir) = (self.ask, config.clone(), self.state_dir.clone());
@@ -56,7 +68,7 @@ impl ModelLists {
             rx
         });
         let models = saved_models(&self.state_dir, provider);
-        self.lists.insert(provider, List { models, asking, looked: Instant::now() });
+        self.lists.insert(provider, List { models, asking, looked: Instant::now(), again });
     }
 
     /// Asks at once a provider the person has just signed in to, unless it has listed its models already.
@@ -129,7 +141,7 @@ impl ModelLists {
 
     #[cfg(test)]
     pub fn set(&mut self, provider: Provider, models: Vec<ModelOption>) {
-        self.lists.insert(provider, List { models, asking: None, looked: Instant::now() });
+        self.lists.insert(provider, List { models, asking: None, looked: Instant::now(), again: 0 });
     }
 }
 
@@ -185,6 +197,25 @@ mod tests {
         l.signed_in(Provider::Anthropic, &config);
         assert_eq!(wait(&mut l), [Provider::Anthropic]);
         std::fs::remove_dir_all(&l.state_dir).unwrap();
+    }
+
+    #[test]
+    fn a_provider_that_never_answers_is_asked_less_and_less() {
+        let config = HearthConfig::default();
+        let mut l = lists("less", |_, _| Err("not signed in".into()));
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            l.want(Provider::Anthropic, &config);
+            wait(&mut l);
+            let list = l.lists.get_mut(&Provider::Anthropic).unwrap();
+            waits.push(list.next_look().as_secs() / 60);
+            list.looked = Instant::now().checked_sub(list.next_look()).expect("the PC has been on for that long");
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 16, 16]);
+        l.signed_in(Provider::Anthropic, &config);
+        assert_eq!(l.lists[&Provider::Anthropic].next_look(), RETRY, "a sign-in starts over");
+        wait(&mut l);
+        assert!(!l.state_dir.exists(), "nothing listed, nothing kept");
     }
 
     #[test]
