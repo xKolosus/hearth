@@ -35,7 +35,10 @@ impl RelayUiState {
         let who = provider_display_short(self.draft_provider);
         match self.needs_folder() {
             true => format!("New session with {who}: choose its folder"),
-            false => format!("Starting new session in {} with {who}", self.active_repo_for_new_session().0),
+            false => {
+                let of = if self.in_own_worktree() { "a worktree of " } else { "" };
+                format!("Starting new session in {of}{} with {who}", self.active_repo_for_new_session().0)
+            }
         }
     }
 
@@ -47,6 +50,11 @@ impl RelayUiState {
             None => Some(self.active_repo_for_new_session().1.unwrap_or_default()),
         };
         dir.is_none_or(|d| d.ancestors().any(|up| !up.as_os_str().is_empty() && up.join(".git").exists()))
+    }
+
+    /// Whether the session being written gets a worktree. A folder without git has none to give.
+    pub fn in_own_worktree(&self) -> bool {
+        self.own_worktree && self.selected_session().is_none() && self.in_git()
     }
 
     pub fn active_repo_for_new_session(&self) -> (String, Option<PathBuf>) {
@@ -144,6 +152,7 @@ impl RelayUiState {
         self.composing_new_session = true;
         self.selected_session_id = None;
         self.runs.page = None;
+        self.own_worktree = false;
         self.failures.remove(&None);
     }
 

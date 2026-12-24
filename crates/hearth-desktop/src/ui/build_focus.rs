@@ -36,6 +36,7 @@ pub(super) struct FocusPart {
     pub composer: Id,
     pub btn_attach: Id,
     pub btn_folder: Id,
+    pub btn_own_worktree: Id,
     pub btn_perm_mode: Id,
     pub btn_queue: Id,
     pub btn_send: Id,
@@ -127,7 +128,7 @@ pub(super) fn build_focus(
             .pad(6.0, 0.0, 6.0, 0.0)
             .radius(RADII.control),
     );
-    ui.set_name(btn_new_worktree, "Start a new git worktree session");
+    ui.set_name(btn_new_worktree, "New session in a worktree of its own");
     let btn_open_terminal = ui.button(
         hdr_row,
         ghost_btn("Terminal", f.sans_med, TEXT_SECONDARY, p.body, &p),
@@ -361,6 +362,11 @@ pub(super) fn build_focus(
         Style::new().h(Len::Px(CONTROL_H_SM)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.surface).border(1.0, p.line),
     );
     ui.set_name(btn_folder, "Choose the folder for the new session");
+    let btn_own_worktree = ui.button(
+        insp_target_pill,
+        btn("Worktree", f.sans_med, TEXT_SECONDARY, p.body, p.surface_hover),
+        Style::new().h(Len::Px(CONTROL_H_SM)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.surface).border(1.0, p.line),
+    );
     // Model, effort and plan mode for the target session: run_picker.rs fills this row.
     let run_picker_slot = ui.row(insp_target_pill, Style::new().gap(6.0).cross(Align::Center));
 
@@ -492,6 +498,7 @@ pub(super) fn build_focus(
         composer,
         btn_attach,
         btn_folder,
+        btn_own_worktree,
         btn_perm_mode,
         btn_queue,
         btn_send,

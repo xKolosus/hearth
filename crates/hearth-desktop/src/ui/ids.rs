@@ -287,6 +287,7 @@ pub struct Ids {
     pub btn_attach: Id,
     /// Chooses a new session's folder; there while no session is selected.
     pub btn_folder: Id,
+    pub btn_own_worktree: Id,
     pub btn_perm_mode: Id,
     pub btn_queue: Id,
     pub btn_send: Id,
@@ -508,6 +509,8 @@ pub struct RelayUiState {
     pub draft_provider: Provider,
     /// The folder chosen for new sessions; a project chosen in the sidebar takes its place.
     pub draft_folder: Option<PathBuf>,
+    /// The new session gets a worktree of its own, made when its first message is sent.
+    pub own_worktree: bool,
     /// The message of a new session that never began, while its page was not open any more: the next new page has it.
     pub unsent: Option<String>,
     /// In what order the sessions that work now began to, so that their lines keep their places while they write.

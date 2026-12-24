@@ -10,7 +10,7 @@ use crate::model::{
     extract_png_paths, normalize_model_name, safe_prefix, truncate_clean, MessagePreview, Provider,
     SessionRecord, SessionStatus, TokenUsage,
 };
-use crate::repo::{resolve_repo_name, KnownRepo};
+use crate::repo::{settled_repo_name, KnownRepo};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::fs::File;
@@ -487,10 +487,7 @@ pub(super) fn parse_agy_transcript_with_meta(
     } else {
         format!("{path_hints} {hint_buf}")
     };
-    let repo = st
-        .prev_repo
-        .filter(|r| !r.is_empty() && r != "unassigned")
-        .unwrap_or_else(|| resolve_repo_name(workspace_hint, Some(&combined_hints), known_repos));
+    let repo = settled_repo_name(st.prev_repo, workspace_hint, Some(&combined_hints), known_repos);
     let cwd = workspace_hint
         .map(Path::to_path_buf)
         .or(st.prev_cwd)

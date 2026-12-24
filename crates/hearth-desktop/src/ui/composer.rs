@@ -14,6 +14,14 @@ impl RelayUiState {
     pub fn sync_draft_provider_ui(&self, ui: &mut Ui, ids: &Ids) {
         let is_new = self.selected_session().is_none();
         ui.set_visible(ids.btn_folder, is_new);
+        ui.set_visible(ids.btn_own_worktree, is_new && self.in_git());
+        if is_new {
+            let (p, on) = (&self.palette, self.own_worktree);
+            ui.set_color(ids.btn_own_worktree, if on { p.ember_bright } else { p.body });
+            ui.set_fill(ids.btn_own_worktree, Some(if on { p.ember_soft } else { p.surface }));
+            ui.set_border(ids.btn_own_worktree, Some((1.0, if on { p.accent } else { p.line })));
+            ui.set_name(ids.btn_own_worktree, if on { "Worktree of its own: on" } else { "Worktree of its own: off" });
+        }
         ui.set_visible(ids.btn_header_new, !is_new && self.sidebar_hidden_manual);
         // One message to two assistants begins two sessions; a hand-off goes on from one.
         let both = [Provider::Google, Provider::Anthropic].iter().all(|p| self.set_up.as_ref().is_none_or(|s| s.contains(p)));

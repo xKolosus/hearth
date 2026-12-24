@@ -72,6 +72,20 @@ pub fn create_worktree(
     Ok(SessionWorktree { path, branch, head })
 }
 
+/// A worktree for a task called `title`. Work of the same name gets a number, and a title without a usable letter the
+/// time, so asking twice never fails.
+pub fn create_task_worktree(paths: &HearthPaths, repo: &Path, title: &str) -> Result<(WorktreeSlug, SessionWorktree), String> {
+    let base = WorktreeSlug::from_title(title).unwrap_or_else(|| WorktreeSlug(format!("task-{}", chrono::Utc::now().format("%H%M%S"))));
+    let taken = |slug: &WorktreeSlug| {
+        worktrees_root(paths, repo).join(slug.as_str()).exists()
+            || git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", slug.branch())]).is_ok()
+    };
+    let numbered = (2..100).map(|n| WorktreeSlug(format!("{}-{n}", base.as_str())));
+    let slug = std::iter::once(base.clone()).chain(numbered).find(|s| !taken(s)).ok_or("this name is used too often")?;
+    let made = create_worktree(paths, repo, &slug, None)?;
+    Ok((slug, made))
+}
+
 /// Hearth's worktrees of `repo` (branches under `hearth/`).
 pub fn list_worktrees(repo: &Path) -> Result<Vec<SessionWorktree>, String> {
     Ok(parse_porcelain(&git(repo, &["worktree", "list", "--porcelain"])?)
@@ -204,6 +218,29 @@ mod tests {
         assert!(!made.path.exists());
         assert!(list_worktrees(&repo).unwrap().is_empty());
         assert_eq!(g(&["branch", "--list", "hearth/try-a-thing"]).trim_start_matches(['*', ' ']), "hearth/try-a-thing");
+    }
+
+    #[test]
+    fn work_of_the_same_name_gets_a_worktree_of_its_own_each_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("demo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+        git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]).unwrap();
+        let paths = HearthPaths {
+            agy_brain_dir: tmp.path().join("agy"),
+            claude_projects_dir: tmp.path().join("claude"),
+            hearth_state_dir: tmp.path().join("state"),
+            code_roots: Vec::new(),
+        };
+        let make = |title: &str| create_task_worktree(&paths, &repo, title).unwrap();
+        let (first, second) = (make("Fix the tide"), make("Fix the tide"));
+        assert_eq!((first.0.as_str(), second.0.as_str()), ("fix-the-tide", "fix-the-tide-2"));
+        assert!(first.1.path != second.1.path && second.1.path.join(".git").exists());
+        // Its folder is gone and its branch stays: that name is still in use.
+        remove_worktree(&repo, &second.0, false).unwrap();
+        assert_eq!(make("Fix the tide").0.as_str(), "fix-the-tide-3");
+        assert!(make("???").0.as_str().starts_with("task-"));
     }
 
     #[test]

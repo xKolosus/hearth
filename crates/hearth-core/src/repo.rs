@@ -91,6 +91,17 @@ fn read_origin_remote(git_dir: &Path) -> Option<String> {
     None
 }
 
+/// The project of a session read before as one of `before`: that one while it is known, else a known one found now (a
+/// worktree's project), else what it was called.
+pub fn settled_repo_name(before: Option<String>, cwd: Option<&Path>, hint_text: Option<&str>, known: &[KnownRepo]) -> String {
+    let is_known = |name: &str| known.iter().any(|r| r.name == name);
+    match before.filter(|r| !r.is_empty() && r != "unassigned") {
+        Some(name) if is_known(&name) || cwd.is_none() => name,
+        Some(name) => Some(resolve_repo_name(cwd, None, known)).filter(|n| is_known(n)).unwrap_or(name),
+        None => resolve_repo_name(cwd, hint_text, known),
+    }
+}
+
 /// Map a working directory, encoded path, or prompt hint to one of the known repos.
 pub fn resolve_repo_name(
     cwd: Option<&Path>,
@@ -115,6 +126,16 @@ pub fn resolve_repo_name(
         }
         if let Some((name, _)) = best {
             return name.to_string();
+        }
+        // A worktree lies outside its repository (Hearth's, T3 Code's and Orca's do): it belongs to that project.
+        if let Some(main) = main_folder(dir) {
+            let main_norm = normalize_path_key(&main);
+            if let Some(repo) = known.iter().find(|r| normalize_path_key(&r.path) == main_norm) {
+                return repo.name.clone();
+            }
+            if let Some(name) = main.file_name().and_then(|n| n.to_str()) {
+                return name.to_string();
+            }
         }
         if let Some(leaf) = dir.file_name().and_then(|n| n.to_str()) {
             // Check if a worktree leaf starts with `<repo>-`
@@ -218,5 +239,15 @@ mod tests {
         fs::create_dir_all(&module).unwrap();
         fs::write(module.join(".git"), "gitdir: ../.git/modules/engine\n").unwrap();
         assert_eq!(main_folder(&module), Some(module.clone()));
+
+        // A session in a worktree is one of its project's, wherever another app put the worktree.
+        let known = [KnownRepo { name: "shop".into(), path: main.clone(), remote: None }];
+        assert_eq!(resolve_repo_name(Some(&tree), None, &known), "shop");
+        assert_eq!(resolve_repo_name(Some(&tree.join("src")), None, &[]), "shop", "also of one that is not listed");
+        // One read before under the worktree's own name moves there; what it is called stays once the folder is gone.
+        let settled = |before: &str, dir: &Path| settled_repo_name(Some(before.into()), Some(dir), None, &known);
+        assert_eq!(settled("till", &tree), "shop");
+        assert_eq!(settled("t3-68dd", &root.join("gone")), "t3-68dd");
+        assert_eq!(settled("shop", &root.join("gone")), "shop");
     }
 }

@@ -345,7 +345,7 @@ impl HearthApp {
             if self.state.needs_folder() {
                 return self.choose_folder(ui, false);
             }
-            let (r, c) = self.state.active_repo_for_new_session();
+            let Some((r, c)) = self.place_for_new(ui, self.state.draft_provider, &raw_prompt) else { return };
             (self.state.draft_provider, None, r, c)
         };
         ui.set_field_text(self.ids.composer, "");
@@ -587,7 +587,9 @@ impl HearthApp {
             self.keep_project(ui, &name.to_string_lossy());
         }
         self.state.draft_folder = Some(folder);
+        let own = self.state.own_worktree;
         self.state.open_new_page();
+        self.state.own_worktree = own;
         self.state.refresh_inspector(ui, &mut self.ids);
         if then_send {
             self.handle_new_session(ui, self.state.draft_provider);
@@ -803,6 +805,13 @@ impl HearthApp {
     }
 
     pub(crate) fn handle_new_session(&mut self, ui: &mut Ui, provider: Provider) {
+        if let Some(req) = self.new_session_request(ui, provider) {
+            self.start_background_run(ui, req);
+        }
+    }
+
+    /// What Send on a new session starts, taken out of its form. `None` when something is missing; the form says what.
+    pub(crate) fn new_session_request(&mut self, ui: &mut Ui, provider: Provider) -> Option<RunRequest> {
         self.state.draft_provider = provider;
         self.state.sync_draft_provider_ui(ui, &self.ids);
         let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
@@ -814,35 +823,34 @@ impl HearthApp {
             ));
             self.state.refresh_banner(ui, &self.ids);
             ui.focus(Some(self.ids.composer), true);
-            return;
+            return None;
         }
         // An assistant works in a folder: with none it would work in Hearth's own.
         if self.state.needs_folder() {
-            return self.choose_folder(ui, true);
+            self.choose_folder(ui, true);
+            return None;
         }
         let prompt = format_prompt_with_attachments(&raw_prompt, &attachments);
-        let (repo, cwd) = self.state.active_repo_for_new_session();
+        let own = self.state.in_own_worktree();
+        let (repo, cwd) = self.place_for_new(ui, provider, &raw_prompt)?;
         let (choice, skip_permissions) = self.run_settings(provider, None);
         // Its own page, whatever session was open.
         self.state.open_new_page();
         ui.set_field_text(self.ids.composer, "");
         self.state.clear_attachments(ui, &mut self.ids);
-        self.start_background_run(
-            ui,
-            RunRequest {
-                provider,
-                session_id: None,
-                repo,
-                cwd,
-                model: choice.model,
-                effort: choice.effort,
-                mode: choice.mode,
-                tag: Some("hearth-new".into()),
-                prompt,
-                skip_permissions,
-                handoff_from: None,
-            },
-        );
+        Some(RunRequest {
+            provider,
+            session_id: None,
+            repo,
+            cwd,
+            model: choice.model,
+            effort: choice.effort,
+            mode: choice.mode,
+            tag: Some(if own { "hearth-worktree" } else { "hearth-new" }.into()),
+            prompt,
+            skip_permissions,
+            handoff_from: None,
+        })
     }
 
     pub(crate) fn handle_open_terminal(&mut self, ui: &mut Ui) {

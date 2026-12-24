@@ -8,7 +8,7 @@ use crate::model::{
     extract_png_paths, normalize_model_name, safe_prefix, truncate_clean, MessagePreview, Provider,
     QuestionPrompt, SessionRecord, SessionStatus, TokenUsage,
 };
-use crate::repo::{resolve_repo_name, KnownRepo};
+use crate::repo::{settled_repo_name, KnownRepo};
 use crate::work::Work;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -597,10 +597,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "(untitled)".to_string());
 
-    let repo = st
-        .prev_repo
-        .filter(|r| !r.is_empty() && r != "unassigned")
-        .unwrap_or_else(|| resolve_repo_name(st.cwd.as_deref(), Some(&hint_buf), known_repos));
+    let repo = settled_repo_name(st.prev_repo, st.cwd.as_deref(), Some(&hint_buf), known_repos);
 
     // A subagent's lines carry its parent's `sessionId`: keep the file's own id and link the parent.
     let is_subagent = fallback_id.starts_with("agent-");

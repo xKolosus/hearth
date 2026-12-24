@@ -30,6 +30,8 @@ mod run_choices;
 mod run_menus;
 mod run_picker;
 mod runs;
+#[cfg(test)]
+mod section_times;
 mod serve_follow;
 mod setup_page;
 mod stop_key;
@@ -358,6 +360,7 @@ impl HearthApp {
         self.reload_changed_page(ui);
         self.watch_setup(ui);
         self.state.tick_clocks(ui, &self.ids);
+        self.remember_open();
         self.mark_window(ctx);
         close_guard::tick(ctx.hwnd());
         if close_guard::take_refused() {
@@ -775,7 +778,7 @@ impl HearthApp {
                     self.draft_session(ui);
                 } else if id == self.ids.btn_show_diff {
                     self.open_diff_panel(ui);
-                } else if id == self.ids.btn_new_worktree {
+                } else if id == self.ids.btn_new_worktree || id == self.ids.btn_own_worktree {
                     self.handle_new_worktree(ui);
                 } else if id == self.ids.btn_clean_worktree {
                     self.handle_clean_worktree(ui);
@@ -1106,6 +1109,9 @@ fn main() {
         build_with_config(initial, config.clone(), initial_diag, false);
     if config_parse_error.is_some() {
         state.set_config_parse_error(&mut ui, &ids, config_parse_error);
+    }
+    if !args.iter().any(|a| a == "--session" || a == "--compose") {
+        controller::open_again::open_last(&base_paths, &mut ui, &mut ids, &mut state);
     }
     if let Some(pos) = args.iter().position(|a| a == "--session") {
         if let Some(sid) = args.get(pos + 1).filter(|s| !s.is_empty()) {

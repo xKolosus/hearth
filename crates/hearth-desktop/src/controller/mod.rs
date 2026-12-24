@@ -4,6 +4,7 @@
 
 mod actions;
 mod context_menu_dispatch;
+pub mod open_again;
 pub mod panels;
 mod platforms;
 mod projects;
@@ -61,6 +62,8 @@ pub(crate) struct HearthApp {
     pub(crate) timers_started: bool,
     /// Where the window goes before it is first shown.
     pub(crate) opens_at: Option<crate::window_place::Place>,
+    /// The conversation noted as the one to open again.
+    pub(crate) remembered: Option<String>,
     pub(crate) thumb_timer_active: bool,
     pub(crate) fast_tick_counter: u32,
     pub(crate) tick_counter: u32,
@@ -216,6 +219,7 @@ impl HearthApp {
             state,
             timers_started: false,
             opens_at: None,
+            remembered: None,
             thumb_timer_active: false,
             fast_tick_counter: 0,
             tick_counter: 0,
@@ -1591,6 +1595,98 @@ mod tests {
         assert!(!app.state.needs_folder());
         assert_eq!(ui.nodes[app.ids.insp_target_label].text(), "Starting new session in orchard with Claude");
         assert_eq!(ui.field_text(app.ids.composer), "hello");
+    }
+
+    /// A project folder with git and one commit.
+    fn git_project(tmp: &TempStateDir, name: &str) -> PathBuf {
+        let dir = tmp.paths.hearth_state_dir.join("code").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| hearth_core::git::git(&dir, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]);
+        dir
+    }
+
+    #[test]
+    fn a_new_session_with_a_worktree_starts_in_it_and_never_in_the_shared_folder() {
+        let tmp = TempStateDir::new("own-worktree");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::empty_snapshot(), 1400.0, 860.0);
+        let project = git_project(&tmp, "tide");
+        app.state.open_new_page();
+        app.state.draft_folder = Some(project.clone());
+        app.state.refresh_inspector(&mut ui, &mut app.ids);
+        assert!(ui.nodes[app.ids.btn_own_worktree].visible);
+
+        // Pressed before anything is written: nothing is made yet, and the form says what will be.
+        app.handle_new_worktree(&mut ui);
+        assert_eq!(ui.nodes[app.ids.insp_target_label].text(), "Starting new session in a worktree of tide with Antigravity");
+        assert_eq!(ui.name(app.ids.btn_own_worktree), Some("Worktree of its own: on"));
+        assert!(!tmp.paths.hearth_state_dir.join("worktrees").exists());
+        let mut send = |app: &mut HearthApp, text: &str| {
+            app.state.draft_folder = Some(project.clone());
+            ui.set_field_text(app.ids.composer, text);
+            app.new_session_request(&mut ui, Provider::Anthropic)
+        };
+        let first = send(&mut app, "Fix the tide").unwrap();
+        let its = first.cwd.unwrap();
+        assert_eq!((first.repo.as_str(), its.file_name().unwrap().to_str()), ("tide", Some("fix-the-tide")));
+        assert_eq!(hearth_core::git::git(&its, &["branch", "--show-current"]).unwrap(), "hearth/fix-the-tide");
+        assert!(its.starts_with(&tmp.paths.hearth_state_dir) && its != project);
+
+        // It was for that session: the next one works in the project's folder, unless it is chosen again.
+        assert_eq!(send(&mut app, "Next").unwrap().cwd.as_ref(), Some(&project));
+        app.state.own_worktree = true;
+        let second = send(&mut app, "Fix the tide").unwrap().cwd.unwrap();
+        assert!(second.ends_with("fix-the-tide-2"), "the same words get a folder of their own: {}", second.display());
+
+        // One that can not be made: nothing starts, and what was written stays.
+        let broken = tmp.paths.hearth_state_dir.join("code").join("broken");
+        std::fs::create_dir_all(broken.join(".git")).unwrap();
+        app.state.draft_folder = Some(broken);
+        app.state.own_worktree = true;
+        ui.set_field_text(app.ids.composer, "Try");
+        assert!(app.new_session_request(&mut ui, Provider::Anthropic).is_none());
+        assert!(app.state.toast.as_deref().unwrap().starts_with("Not sent"), "{:?}", app.state.toast);
+        assert_eq!(ui.field_text(app.ids.composer), "Try");
+        assert!(app.state.own_worktree);
+    }
+
+    #[test]
+    fn worktree_on_a_conversation_opens_a_new_session_with_what_is_written() {
+        let tmp = TempStateDir::new("worktree-from");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 860.0);
+        let id = app.state.selected_session_id.clone().unwrap();
+        let project = git_project(&tmp, "tide");
+        app.state.snapshot.all_sessions.iter_mut().find(|s| s.id == id).unwrap().cwd = Some(project.clone());
+        app.state.keep_drafts(&mut ui, &mut app.ids);
+        ui.set_field_text(app.ids.composer, "Try it another way");
+        app.handle_new_worktree(&mut ui);
+        assert!(app.state.selected_session().is_none() && app.state.in_own_worktree());
+        assert_eq!(ui.field_text(app.ids.composer), "Try it another way");
+        app.handle_new_worktree(&mut ui);
+        assert!(!app.state.in_own_worktree(), "pressed again, it is off");
+        assert_eq!(app.state.active_repo_for_new_session().1, Some(project));
+    }
+
+    #[test]
+    fn the_window_opens_on_the_conversation_that_was_open_last() {
+        let tmp = TempStateDir::new("open-again");
+        let snap = crate::ui::tests_fixtures::multi_repo_snapshot();
+        let (mut ui, mut app) = test_app(&tmp, snap.clone(), 1400.0, 860.0);
+        let first = app.state.selected_session_id.clone();
+        let other = snap.all_sessions.iter().rev().map(|s| s.id.clone()).find(|id| Some(id) != first.as_ref()).unwrap();
+        app.state.open_session_in_focus(&mut ui, &mut app.ids, other.clone());
+        app.remember_open();
+        app.state.open_new_page();
+        app.remember_open();
+        let (mut ui, mut again) = test_app(&tmp, snap, 1400.0, 860.0);
+        open_again::open_last(&tmp.paths, &mut ui, &mut again.ids, &mut again.state);
+        assert_eq!(again.state.selected_session_id, Some(other));
+        // One that is gone leaves the window as it opens by itself.
+        std::fs::write(tmp.paths.hearth_state_dir.join("last-session.txt"), "gone").unwrap();
+        again.state.selected_session_id.clone_from(&first);
+        open_again::open_last(&tmp.paths, &mut ui, &mut again.ids, &mut again.state);
+        assert_eq!(again.state.selected_session_id, first);
     }
 
     #[test]

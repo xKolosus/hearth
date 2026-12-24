@@ -457,8 +457,7 @@ impl HearthApp {
         }
         match action_id {
             "repo_new_worktree" => {
-                self.state
-                    .set_repo_filter(ui, &mut self.ids, Some(repo.to_string()));
+                self.handle_quick_new_in_repo(ui, repo.to_string());
                 self.handle_new_worktree(ui);
             }
             "repo_copy_path" => {

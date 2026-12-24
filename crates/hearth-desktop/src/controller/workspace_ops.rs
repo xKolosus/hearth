@@ -1,5 +1,5 @@
 //! Orca / T3 Code workspace orchestration use cases for Hearth Desktop:
-//! - Isolated Git worktree creation per task (`handle_new_worktree`)
+//! - A worktree of its own for a new session (`handle_new_worktree`, `place_for_new`)
 //! - Cross-provider parallel prompt racing (`handle_race_both`)
 //! - Persistent custom session renaming (`handle_save_session_title`)
 //! - Per-repo quick session creation from the collapsible tree (`handle_quick_new_in_repo`)
@@ -9,9 +9,10 @@ use crate::diff_panel::DiffAction;
 use crate::diff_view::DiffTarget;
 use crate::platform_os::copy_to_clipboard;
 use crate::ui::{format_prompt_with_attachments, ViewMode};
-use hearth_core::git::{cleanup_worktree, create_worktree, WorktreeSlug, BRANCH_PREFIX};
+use hearth_core::git::{cleanup_worktree, create_task_worktree, WorktreeSlug, BRANCH_PREFIX};
 use hearth_core::{hide_console_window, Provider, RunRequest, TrackedWorktree, WorktreeStatus};
 use hyperpane::widgets::Ui;
+use std::path::PathBuf;
 use std::process::Command;
 
 impl HearthApp {
@@ -60,41 +61,50 @@ impl HearthApp {
         self.state.refresh_banner(ui, &self.ids);
     }
 
-    /// Creates an isolated Git worktree (`hearth/<slug>`) for the active repository and launches
-    /// a session (or prepares the composer) inside it so parallel agents never collide.
+    /// "Worktree": the new session gets one of its own, so agents never write in the same folder. Pressed again, it does
+    /// not. On a conversation it opens a new session, and what is written there goes along.
     pub(crate) fn handle_new_worktree(&mut self, ui: &mut Ui) {
-        let (repo, cwd_opt) = self.state.active_repo_for_new_session();
-        let Some(repo_root) = cwd_opt else {
-            self.state.toast = Some(format!(
-                "Repository '{repo}' has no local folder to create a worktree from."
-            ));
-            self.state.refresh_banner(ui, &self.ids);
-            return;
-        };
-        if !repo_root.ancestors().any(|up| up.join(".git").exists()) {
-            self.state.toast = Some(format!("{repo} has no git, and a worktree is a second copy that git keeps."));
-            self.state.refresh_banner(ui, &self.ids);
-            return;
+        let drafting = self.state.composing_new_session && self.state.selected_session().is_none();
+        if !drafting {
+            let text = ui.field_text(self.ids.composer).trim().to_string();
+            let files = std::mem::take(&mut self.state.pending_attachments);
+            ui.set_field_text(self.ids.composer, "");
+            self.draft_session(ui);
+            let waiting = ui.field_text(self.ids.composer).trim().to_string();
+            let both: Vec<&str> = [text.as_str(), waiting.as_str()].into_iter().filter(|t| !t.is_empty()).collect();
+            ui.set_field_text(self.ids.composer, &both.join("\n\n"));
+            self.state.pending_attachments.extend(files);
+            self.state.refresh_attachments_row(ui, &mut self.ids);
         }
-        let prompt_raw = ui.field_text(self.ids.composer).trim().to_string();
-        let slug_source = if !prompt_raw.is_empty() {
-            prompt_raw.clone()
+        let (repo, _) = self.state.active_repo_for_new_session();
+        self.state.toast = if self.state.needs_folder() {
+            Some("Choose the folder first: a worktree is a second copy of it.".into())
+        } else if !self.state.in_git() {
+            Some(format!("{repo} has no git, and a worktree is a second copy that git keeps."))
         } else {
-            format!("task-{}", chrono::Utc::now().format("%H%M%S"))
+            self.state.own_worktree = !self.state.own_worktree;
+            let on = format!("This session gets its own copy of {repo}, from its last commit, when you send.");
+            self.state.own_worktree.then_some(on)
         };
-        let slug = WorktreeSlug::from_title(&slug_source)
-            .or_else(|| WorktreeSlug::from_title(&format!("task-{}", chrono::Utc::now().format("%H%M%S"))))
-            .expect("timestamp worktree slug");
+        self.state.sync_draft_provider_ui(ui, &self.ids);
+        self.state.refresh_banner(ui, &self.ids);
+        ui.focus(Some(self.ids.composer), false);
+        ui.damage_all();
+    }
 
-        match create_worktree(&self.paths, &repo_root, &slug, None) {
-            Ok(wt) => {
-                let provider = self.state.active_composer_provider();
+    /// Where a new session works: its project's folder, or a worktree made for it now. `None` when that could not be
+    /// made: the status line says why, and nothing starts, least of all in the folder the others work in.
+    pub(crate) fn place_for_new(&mut self, ui: &mut Ui, provider: Provider, task: &str) -> Option<(String, Option<PathBuf>)> {
+        let (repo, dir) = self.state.active_repo_for_new_session();
+        let Some(root) = dir.clone().filter(|_| self.state.in_own_worktree()) else { return Some((repo, dir)) };
+        match create_task_worktree(&self.paths, &root, task) {
+            Ok((slug, made)) => {
                 if let Some(db) = self.db.as_ref() {
                     let _ = db.register_worktree(&TrackedWorktree {
-                        path: wt.path.clone(),
+                        path: made.path.clone(),
                         repo_name: repo.clone(),
-                        repo_root: repo_root.clone(),
-                        branch: wt.branch.clone(),
+                        repo_root: root,
+                        branch: made.branch,
                         slug: slug.as_str().to_string(),
                         session_id: None,
                         provider: Some(provider),
@@ -103,49 +113,15 @@ impl HearthApp {
                         cleaned_at: None,
                     });
                 }
-                if !prompt_raw.is_empty() {
-                    let prompt =
-                        format_prompt_with_attachments(&prompt_raw, &self.state.pending_attachments);
-                    let (choice, skip_permissions) = self.run_settings(provider, None);
-                    ui.set_field_text(self.ids.composer, "");
-                    self.state.clear_attachments(ui, &mut self.ids);
-                    self.state.toast = Some(format!(
-                        "Created worktree {} — launching {}…",
-                        wt.branch,
-                        provider.cli_name()
-                    ));
-                    self.start_background_run(
-                        ui,
-                        RunRequest {
-                            provider,
-                            session_id: None,
-                            repo,
-                            cwd: Some(wt.path),
-                            model: choice.model,
-                            effort: choice.effort,
-                            mode: choice.mode,
-                            tag: Some("hearth-worktree".into()),
-                            prompt,
-                            skip_permissions,
-                            handoff_from: None,
-                        },
-                    );
-                } else {
-                    self.state.toast = Some(format!(
-                        "Created worktree {} at {}. Type a prompt to run inside it.",
-                        wt.branch,
-                        wt.path.display()
-                    ));
-                    self.state.refresh_banner(ui, &self.ids);
-                    ui.focus(Some(self.ids.composer), false);
-                }
+                Some((repo, Some(made.path)))
             }
             Err(e) => {
                 self.state.toast = Some(match e.contains("program not found") {
-                    true => "A worktree needs git, and this PC does not have it.".to_string(),
-                    false => format!("The worktree was not made: {e}"),
+                    true => "Not sent: a worktree needs git, and this PC does not have it.".to_string(),
+                    false => format!("Not sent: the worktree was not made. {e}"),
                 });
                 self.state.refresh_banner(ui, &self.ids);
+                None
             }
         }
     }
@@ -165,11 +141,17 @@ impl HearthApp {
             return self.choose_folder(ui, false);
         }
         let prompt = format_prompt_with_attachments(&raw_prompt, &self.state.pending_attachments);
-        let (repo, cwd) = self.state.active_repo_for_new_session();
+        // Both places first: neither starts alone when the other's worktree could not be made.
+        let mut places = Vec::new();
+        for provider in [Provider::Google, Provider::Anthropic] {
+            let Some((_, cwd)) = self.place_for_new(ui, provider, &raw_prompt) else { return };
+            places.push((provider, cwd));
+        }
+        let (repo, _) = self.state.active_repo_for_new_session();
         ui.set_field_text(self.ids.composer, "");
         self.state.clear_attachments(ui, &mut self.ids);
 
-        for provider in [Provider::Google, Provider::Anthropic] {
+        for (provider, cwd) in places {
             let (choice, skip_permissions) = self.run_settings(provider, None);
             self.start_background_run(
                 ui,
@@ -177,7 +159,7 @@ impl HearthApp {
                     provider,
                     session_id: None,
                     repo: repo.clone(),
-                    cwd: cwd.clone(),
+                    cwd,
                     model: choice.model,
                     effort: choice.effort,
                     mode: choice.mode,
