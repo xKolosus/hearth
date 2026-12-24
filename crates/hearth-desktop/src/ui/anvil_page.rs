@@ -285,8 +285,9 @@ fn start_time(at: Option<DateTime<Utc>>, opens_at: Option<&str>, now: DateTime<U
         None => "not known yet".to_string(),
         Some(at) if at - now <= chrono::Duration::seconds(60) => "starts soon".to_string(),
         Some(at) => {
-            let (at, now) = (at.with_timezone(&Local), now.with_timezone(&Local));
-            at.format(if at.date_naive() == now.date_naive() { "starts %H:%M" } else { "%a %H:%M" }).to_string()
+            // The day only when the hour alone could be another one's: a night's hours are clear past midnight too.
+            let soon = at - now < chrono::Duration::hours(12);
+            at.with_timezone(&Local).format(if soon { "starts %H:%M" } else { "%a %H:%M" }).to_string()
         }
     }
 }
@@ -848,7 +849,8 @@ mod tests {
         assert_eq!(start_time(Some(later(11)), None, now), "starts 20:31");
         assert_eq!(start_time(Some(later(1)), None, now), "starts soon");
         assert_eq!(start_time(Some(later(-5)), None, now), "starts soon", "it should have started");
-        assert_eq!(start_time(Some(later(6 * 60)), None, now), "Wed 02:20");
+        assert_eq!(start_time(Some(later(6 * 60)), None, now), "starts 02:20", "past midnight");
+        assert_eq!(start_time(Some(later(14 * 60)), None, now), "Wed 10:20");
         assert_eq!(start_time(None, None, now), "not known yet");
         assert_eq!(start_time(None, Some("22:00"), now), "from 22:00");
         assert_eq!(run_time(now, Some(540), later(7)), "7m of about 9m");
