@@ -198,6 +198,12 @@ impl RunControl {
         self.input().between_turns = false;
     }
 
+    /// How many things in the background a turn that is over still waits for.
+    pub(crate) fn waits_for(&self) -> usize {
+        let input = self.input();
+        if input.between_turns { input.in_background } else { 0 }
+    }
+
     /// How many commands go on in the background. The end of the last one begins a turn, whose end closes the input;
     /// when none begins, the input closes by itself, or the run would never end.
     pub(crate) fn in_background(&self, going_on: usize) {

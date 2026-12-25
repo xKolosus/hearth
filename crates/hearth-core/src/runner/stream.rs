@@ -95,6 +95,10 @@ impl StreamAccumulator {
             }
         }
 
+        // Claude's `system` records speak of the program (`{"type":"system","subtype":"ui_toast","text":".."}` is a
+        // plugin's notice, `"status":"requesting"` its state), never the answer.
+        let about_program = v["type"] == "system";
+
         // Real-time Claude partial message stream events (`--include-partial-messages`)
         if v.get("type").and_then(|x| x.as_str()) == Some("stream_event") {
             if let Some(ev) = v.get("event") {
@@ -118,6 +122,8 @@ impl StreamAccumulator {
                             RunEvent::Status(SessionStatus::ToolUse(name.to_string())),
                         );
                     }
+                } else if ev_type == "content_block_start" && ev["content_block"]["type"] == "text" {
+                    self.new_words(events);
                 }
             }
         }
@@ -129,6 +135,7 @@ impl StreamAccumulator {
             .or_else(|| v.get("text"))
             .or_else(|| v.pointer("/content/text"))
             .and_then(|x| x.as_str())
+            .filter(|_| !about_program)
         {
             if !delta.is_empty() {
                 self.streamed_text.push_str(delta);
@@ -143,6 +150,7 @@ impl StreamAccumulator {
                 if kind == "text" {
                     if !self.saw_partial_delta {
                         if let Some(t) = item.get("text").and_then(|x| x.as_str()) {
+                            self.new_words(events);
                             self.streamed_text.push_str(t);
                             send(events, RunEvent::Delta(t.to_string()));
                         }
@@ -193,7 +201,7 @@ impl StreamAccumulator {
                 self.final_response = resp.to_string();
             }
         }
-        if let Some(st) = v.get("status").and_then(|x| x.as_str()) {
+        if let Some(st) = v.get("status").and_then(|x| x.as_str()).filter(|_| !about_program) {
             self.status_label = st.to_string();
         }
 
@@ -230,6 +238,14 @@ impl StreamAccumulator {
                 self.images.push(p);
             }
         }
+    }
+
+    /// A text of its own begins: it is not the rest of the one before.
+    fn new_words(&mut self, events: &Option<Sender<RunEvent>>) {
+        if !self.streamed_text.is_empty() && !self.streamed_text.ends_with('\n') {
+            self.streamed_text.push_str("\n\n");
+        }
+        send(events, RunEvent::NewWords);
     }
 
     /// Once the stream has ended: an error agy reported makes the run's status `ERROR` and leads its reply, so a

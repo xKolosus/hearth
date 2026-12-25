@@ -140,7 +140,11 @@ pub enum RunEvent {
     /// The CLI reported the active model name for this turn.
     Model(String),
     Delta(String),
+    /// The words that follow are a text of their own, not the rest of the one before.
+    NewWords,
     Tool(String),
+    /// The answer is over, but this many commands or helpers of its go on in the background; 0 once it works again.
+    WaitsFor(usize),
     /// The turn waits for an answer ([`RunControl::answer`]).
     Asked(Box<Ask>),
     /// It no longer waits for the request with this id.
@@ -540,6 +544,7 @@ fn run_cli(
         req.model.clone().unwrap_or_default(),
     );
     let mut stopped_for_mode = false;
+    let mut waits_for = 0;
     for line in reader.lines().map_while(Result::ok) {
         acc.ingest_line(&line, events);
         match asks.then(|| ask::event(&line)).flatten() {
@@ -557,6 +562,11 @@ fn run_cli(
             Some(ask::AskEvent::TurnBegins) => control.turn_begins(),
             Some(ask::AskEvent::Background(going_on)) => control.in_background(going_on),
             None => {}
+        }
+        let waits_now = control.waits_for();
+        if waits_now != waits_for {
+            waits_for = waits_now;
+            send(events, RunEvent::WaitsFor(waits_for));
         }
         if !stopped_for_mode && permission_mode_breaks(extras.require_permission_mode, acc.permission_mode.as_deref()) {
             // The run is not in the mode it must be: end it before it uses a tool.

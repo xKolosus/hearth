@@ -71,6 +71,10 @@ pub struct ActiveRun {
     /// The same words whole, one part for each stretch between tools, as a transcript keeps them.
     pub parts: Vec<String>,
     pub last_tool: Option<String>,
+    /// The next words begin a part of their own.
+    pub new_words: bool,
+    /// How many things in the background it waits for, its answer over.
+    pub waits_for: usize,
     /// What it waits for its person to answer, oldest first.
     pub asks: Vec<Ask>,
     /// What was sent into it while it worked, oldest first.
@@ -114,6 +118,8 @@ impl ActiveRun {
             stream_text: String::new(),
             parts: Vec::new(),
             last_tool: None,
+            new_words: false,
+            waits_for: 0,
             asks: Vec::new(),
             said: Vec::new(),
             unanswered: false,
@@ -136,10 +142,18 @@ impl ActiveRun {
                 }
             }
             RunEvent::Tool(name) => self.last_tool = Some(name.clone()),
+            RunEvent::NewWords => self.new_words = true,
+            RunEvent::WaitsFor(n) => self.waits_for = *n,
             RunEvent::Delta(chunk) => {
-                match self.parts.last_mut().filter(|_| self.last_tool.is_none()) {
+                let goes_on = self.last_tool.is_none() && !std::mem::take(&mut self.new_words);
+                match self.parts.last_mut().filter(|_| goes_on) {
                     Some(part) => part.push_str(chunk),
-                    None => self.parts.push(chunk.clone()),
+                    None => {
+                        if !self.stream_text.is_empty() {
+                            self.push_text("\n\n");
+                        }
+                        self.parts.push(chunk.clone());
+                    }
                 }
                 // Words again: the tool before them is done.
                 self.status = SessionStatus::Answering;
@@ -207,6 +221,9 @@ impl ActiveRun {
         if !self.asks.is_empty() {
             return format!("{actor} ({}) waits for your answer", self.repo);
         }
+        if self.waits_for > 0 {
+            return format!("{actor} ({}) waits for its work in the background", self.repo);
+        }
         let tool_part = self.last_tool.as_deref().map(|t| format!(" · {}", hearth_core::work::describe(t, None))).unwrap_or_default();
         format!(
             "Running {actor} ({}) · {}{tool_part}",
@@ -221,6 +238,9 @@ impl ActiveRun {
         let who = format!("{} ({})", self.display_actor(), self.repo);
         if self.is_stopping() {
             return format!("{who} is stopping…");
+        }
+        if self.waits_for > 0 {
+            return "Waiting for its work in the background".to_string();
         }
         match (&self.status, &self.last_tool) {
             (SessionStatus::ToolUse(t), _) | (_, Some(t)) if !t.is_empty() => hearth_core::work::describe(t, None),
@@ -522,6 +542,24 @@ pub(crate) mod tests {
         run.apply(&RunEvent::Delta("Done".into()));
         assert_eq!(run.parts, ["Three files", "Done"]);
         assert_eq!(run.strip_text(), "Writing", "the tool is done once words come");
+    }
+
+    #[test]
+    fn a_second_answer_is_a_part_of_its_own_and_a_wait_is_not_called_writing() {
+        let mut run = run_in(None);
+        let say = |run: &mut ActiveRun, words: &str| {
+            run.apply(&RunEvent::NewWords);
+            words.split_inclusive(' ').for_each(|w| run.apply(&RunEvent::Delta(w.into())));
+        };
+        say(&mut run, "It has started");
+        run.apply(&RunEvent::WaitsFor(1));
+        assert_eq!(run.strip_text(), "Waiting for its work in the background");
+        assert!(run.banner_text().ends_with("waits for its work in the background"), "{}", run.banner_text());
+        run.apply(&RunEvent::WaitsFor(0));
+        say(&mut run, "42");
+        assert_eq!(run.parts, ["It has started", "42"]);
+        assert_eq!(run.stream_text, "It has started\n\n42");
+        assert_eq!(run.strip_text(), "Writing");
     }
 
     pub(crate) fn ledger_run(session_id: &str) -> LedgerRun {

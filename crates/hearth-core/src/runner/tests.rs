@@ -541,3 +541,30 @@ fn live_claude_shows_a_picture_in_a_conversation_from_a_terminal() {
     println!("PAGE {}", page.reply);
     assert!(page.reply.contains(".html)"), "{}", page.reply);
 }
+
+/// The records of Claude Code 2.1.354 on a day its usage plugin had a notice to show.
+#[test]
+fn a_notice_of_claudes_program_is_no_part_of_the_answer_and_two_texts_stay_apart() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let events = Some(tx);
+    let mut acc = stream::StreamAccumulator::new(String::new(), String::new());
+    let begins = r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text","text":""}},"session_id":"s"}"#;
+    let words = |t: &str| format!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{t}"}}}},"session_id":"s"}}"#);
+    for line in [
+        r#"{"type":"system","subtype":"status","status":"requesting","session_id":"s"}"#,
+        r#"{"type":"system","subtype":"ui_toast","plugin":"usage-tracker","text":"7-day limit at 82%","timeout_ms":8000,"session_id":"s"}"#,
+        begins,
+        &words("STAR"),
+        &words("TED"),
+        r#"{"type":"system","subtype":"ui_status","text":"82%","session_id":"s"}"#,
+        begins,
+        &words("PLUM"),
+    ] {
+        acc.ingest_line(line, &events);
+    }
+    assert_eq!(acc.streamed_text, "STARTED\n\nPLUM");
+    assert_eq!(acc.status_label, "SUCCESS", "what the program does is not how the run went");
+    drop(events);
+    let said: Vec<String> = rx.iter().filter_map(|e| match e { RunEvent::Delta(t) => Some(t), RunEvent::NewWords => Some("|".into()), _ => None }).collect();
+    assert_eq!(said.concat(), "|STARTED|PLUM");
+}
