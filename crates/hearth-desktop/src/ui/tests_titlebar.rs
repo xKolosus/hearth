@@ -329,6 +329,31 @@ fn a_plan_below_its_route_floor_reads_red_and_says_so() {
 }
 
 #[test]
+fn a_plan_with_a_limit_for_each_family_shows_the_one_that_still_works() {
+    let mut buckets = six_provider_quota();
+    let mut agy: Vec<QuotaBucket> = buckets.iter().filter(|b| b.provider == Provider::Google).cloned().collect();
+    buckets.retain(|b| b.provider != Provider::Google);
+    let mut spent = agy.clone();
+    for b in &mut agy {
+        (b.group, b.remaining_fraction) = ("Gemini Models".into(), 0.95);
+    }
+    for b in &mut spent {
+        (b.group, b.remaining_fraction) = ("Claude & GPT Models".into(), 0.0);
+    }
+    let shown = |buckets: &[QuotaBucket]| {
+        let plans = plan_views(buckets, &hearth_core::route::RouteConfig::default(), Utc::now());
+        let agy = plans.iter().find(|p| p.provider == Provider::Google).unwrap();
+        (agy.summary.short_label(), agy.windows.len())
+    };
+    let both: Vec<QuotaBucket> = [buckets.clone(), agy.clone(), spent.clone()].concat();
+    assert_eq!(shown(&both), ("95%".into(), agy.len() + spent.len()), "Gemini goes on working; the pop-up lists both");
+    for b in &mut agy {
+        b.remaining_fraction = 0.0;
+    }
+    assert_eq!(shown(&[buckets, agy, spent].concat()).0, "0%", "nothing works");
+}
+
+#[test]
 fn a_window_behind_a_spent_week_waits_in_the_pop_up_too() {
     let mut buckets = six_provider_quota();
     for b in buckets.iter_mut().filter(|b| b.provider == Provider::Google) {

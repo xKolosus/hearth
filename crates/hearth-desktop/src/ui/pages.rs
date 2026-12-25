@@ -27,6 +27,7 @@ pub struct PagesIds {
     pub site: super::site::SiteIds,
     pub btn_all: Id,
     pub btn_large: Id,
+    pub btn_page: Id,
     pub btn_browser: Id,
     pub btn_close: Id,
     pub(crate) rows: Vec<(Id, PathBuf)>,
@@ -75,6 +76,7 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f:
     };
     // Words, not icons: they say what they do to anyone, and a screen reader reads the same.
     let btn_all = button(bar, "All pages", "Close this page and list all pages");
+    let btn_page = button(bar, "Show page", "Show the page again instead of its source");
     let btn_large = button(bar, "Larger", "Show this page large, in the centre");
     let btn_browser = button(bar, "In browser", "Open this page in your browser");
     let btn_close = button(bar, "×", "Close this page");
@@ -84,7 +86,7 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f:
         Style::new().w(Len::Fill(1.0)).pad(4.0, 0.0, 4.0, 0.0),
     );
     // Its place is second: after the way back, before what can be done with the page.
-    let last = ui.index_in_parent(name).unwrap_or(3);
+    let last = ui.index_in_parent(name).unwrap_or(4);
     ui.move_child(bar, last, 1);
     let note = ui.text(
         open,
@@ -104,7 +106,8 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f:
     ui.set_visible(view, false);
     ui.set_visible(open, false);
     ui.set_visible(note, false);
-    PagesIds { tab_session: tabs.0, tab_pages: tabs.1, view, list, open, name, note, slot, link_row, link_text, btn_link, site, btn_all, btn_large, btn_browser, btn_close, rows: Vec::new() }
+    ui.set_visible(btn_page, false);
+    PagesIds { tab_session: tabs.0, tab_pages: tabs.1, view, list, open, name, note, slot, link_row, link_text, btn_link, site, btn_all, btn_large, btn_page, btn_browser, btn_close, rows: Vec::new() }
 }
 
 /// Hangs `id` under another parent, as its child number `at`.
@@ -302,6 +305,9 @@ impl RelayUiState {
             self.show_pages_tab(ui, ids, false);
         } else if id == t.btn_large {
             self.place_page(ui, ids, false);
+        } else if id == t.btn_page {
+            self.artifact_preview.show_source = false;
+            self.refresh_preview(ui, ids);
         } else if let Some((_, path)) = t.rows.iter().find(|(row, _)| *row == id).cloned() {
             self.open_artifact_preview(ui, ids, &path);
         } else {
@@ -450,6 +456,9 @@ mod tests {
         state.rewrap_preview(&mut ui, &ids);
         fits(&mut ui);
         picture(&mut ui, "pages-code");
+        assert!(ui.nodes[ids.pages.btn_page].visible, "the notice names it");
+        assert!(state.handle_pages_click(&mut ui, &ids, ids.pages.btn_page));
+        assert!(!state.artifact_preview.show_source && !ui.nodes[ids.pages.btn_page].visible);
         state.artifact_preview.show_source = false;
         state.artifact_preview.web_failed = Some("x".into());
         state.artifact_preview.engine = Engine::Missing;

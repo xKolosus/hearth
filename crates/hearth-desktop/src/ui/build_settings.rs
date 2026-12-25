@@ -381,7 +381,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         wide().h(Len::Px(CONTROL_H)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).fill(p.surface).border(1.0, p.line),
     );
     ui.set_name(search, "Search settings");
-    let nav_list = ui.list(side, full());
+    let nav_list = ui.list(side, full().pad(0.0, 0.0, crate::theme::SCROLL_CLEARANCE, 0.0));
     ui.set_name(nav_list, "Settings sections");
     let nav = ui.column(nav_list, wide().gap(2.0));
     ui.text(side, Label::new("Changes are saved at once", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), wide());

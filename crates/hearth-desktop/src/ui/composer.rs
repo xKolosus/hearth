@@ -15,6 +15,8 @@ impl RelayUiState {
         let is_new = self.selected_session().is_none();
         ui.set_visible(ids.btn_folder, is_new);
         ui.set_visible(ids.btn_own_worktree, is_new && self.in_git());
+        // There is nothing yet that a first message could wait for.
+        ui.set_visible(ids.btn_queue, !is_new);
         if is_new {
             let (p, on) = (&self.palette, self.own_worktree);
             ui.set_color(ids.btn_own_worktree, if on { p.ember_bright } else { p.body });
@@ -59,12 +61,14 @@ impl RelayUiState {
         let prov = self.active_composer_provider();
         let auto = self.config.provider(prov).skip_permissions_headless;
         if auto {
-            ui.set_text(ids.btn_perm_mode, "Auto");
+            ui.set_text(ids.btn_perm_mode, "Never ask");
+            ui.set_name(ids.btn_perm_mode, "Never ask, in every session of this assistant");
             ui.set_color(ids.btn_perm_mode, p.amber);
             ui.set_fill(ids.btn_perm_mode, Some(p.amber_bg));
             ui.set_border(ids.btn_perm_mode, None);
         } else {
-            ui.set_text(ids.btn_perm_mode, "Ask");
+            ui.set_text(ids.btn_perm_mode, "Ask me");
+            ui.set_name(ids.btn_perm_mode, "Ask me first, in every session of this assistant");
             ui.set_color(ids.btn_perm_mode, p.muted);
             ui.set_fill(ids.btn_perm_mode, None);
             ui.set_border(ids.btn_perm_mode, None);

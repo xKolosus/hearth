@@ -369,7 +369,7 @@ fn anvils_page_with_nothing_to_show_says_how_it_works() {
     picture(&mut ui, "anvil-empty");
     state.anvil_status = None;
     state.refresh_anvil_view(&mut ui, &mut ids);
-    assert!(texts(&ui, ids.anvil.view).contains("Anvil isn't answering"));
+    assert!(texts(&ui, ids.anvil.view).contains("Waiting for Anvil"));
     picture(&mut ui, "anvil-off");
 }
 

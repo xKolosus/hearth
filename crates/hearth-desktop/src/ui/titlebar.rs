@@ -352,6 +352,22 @@ fn capitalized(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
+/// A plan's number. One that keeps a limit for each family of models (Antigravity: Gemini apart from Claude and GPT) goes
+/// on working while one of them has room, so the family with the most left speaks for it.
+fn roomiest_group(mine: &[&QuotaBucket], prov: Provider) -> ProviderQuotaSummary {
+    let mut groups: Vec<&str> = mine.iter().map(|b| short_group(&b.group)).collect();
+    groups.sort_unstable();
+    groups.dedup();
+    let of = |group: &str| {
+        let own: Vec<QuotaBucket> = mine.iter().filter(|b| short_group(&b.group) == group).map(|b| (*b).clone()).collect();
+        summarize_provider_quota(&own, prov)
+    };
+    // A guess never speaks over a number the provider gave.
+    let rank = |s: &ProviderQuotaSummary| (!s.is_estimate, s.remaining_fraction.unwrap_or(-1.0));
+    let better = |a: &ProviderQuotaSummary, b: &ProviderQuotaSummary| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1));
+    groups.into_iter().map(of).max_by(better).unwrap_or_else(|| summarize_provider_quota(&[], prov))
+}
+
 /// Every plan with a quota reading, the tightest first. Real data only: the providers in `buckets`.
 pub(crate) fn plan_views(buckets: &[QuotaBucket], routes: &hearth_core::route::RouteConfig, now: DateTime<Utc>) -> Vec<PlanView> {
     let mut plans: Vec<PlanView> = Provider::all_and(buckets.iter().map(|b| b.provider))
@@ -382,7 +398,7 @@ pub(crate) fn plan_views(buckets: &[QuotaBucket], routes: &hearth_core::route::R
                 provider: prov,
                 name: provider_display_name(prov).to_string(),
                 vendor: vendor_of(prov).map(str::to_string),
-                summary: summarize_provider_quota(buckets, prov),
+                summary: roomiest_group(&mine, prov),
                 floor: provider_floor_percent(routes, prov),
                 windows,
             })

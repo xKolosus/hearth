@@ -57,6 +57,37 @@ fn active_only_toggle_filters_and_restores_sessions() {
 }
 
 #[test]
+fn the_board_gives_no_room_to_an_assistant_without_sessions() {
+    let mut snap = multi_repo_snapshot();
+    snap.all_sessions.retain(|s| s.provider == Provider::Anthropic);
+    let (mut ui, mut ids, mut state) = build(snap);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    let shown = |ui: &Ui, ids: &Ids| [ids.col_google, ids.col_divider, ids.col_anthropic].map(|c| ui.nodes[c].visible);
+    assert_eq!(shown(&ui, &ids), [false, false, true]);
+    state.set_only(&mut ui, &mut ids, vec![Provider::Google]);
+    assert_eq!(shown(&ui, &ids), [true, false, false], "asked for: it says that there is nothing");
+}
+
+#[test]
+fn a_new_session_offers_no_queue_and_says_who_is_never_asked() {
+    let (mut ui, ids, mut state) = build(multi_repo_snapshot());
+    state.sync_draft_provider_ui(&mut ui, &ids);
+    assert_eq!(ui.nodes[ids.btn_queue].visible, state.selected_session().is_some());
+    state.selected_session_id = None;
+    state.sync_draft_provider_ui(&mut ui, &ids);
+    assert!(!ui.nodes[ids.btn_queue].visible && ui.nodes[ids.btn_send].visible);
+    let prov = state.active_composer_provider();
+    for (never, words) in [(true, "Never ask"), (false, "Ask me")] {
+        match prov {
+            Provider::Google => state.config.google.skip_permissions_headless = never,
+            _ => state.config.anthropic.skip_permissions_headless = never,
+        }
+        state.sync_perm_mode_button(&mut ui, &ids);
+        assert_eq!(ui.nodes[ids.btn_perm_mode].text(), words);
+    }
+}
+
+#[test]
 fn provider_filter_toggles_column_visibility() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
     state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);

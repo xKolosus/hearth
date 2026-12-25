@@ -174,8 +174,12 @@ impl RelayUiState {
 
     /// The Board has a column for each subscription and one for the rest.
     pub(super) fn sync_board_columns(&self, ui: &mut Ui, ids: &Ids) {
-        let show_g = self.shows_provider(Provider::Google);
-        let show_a = self.shows_provider(Provider::Anthropic);
+        // One with nothing in it would only take half the width, unless it was asked for or both are empty.
+        let has = |p: Provider| self.snapshot.all_sessions.iter().any(|s| s.provider == p && self.matches_session_filters(s, true));
+        let (has_g, has_a) = (has(Provider::Google), has(Provider::Anthropic));
+        let shows = |p: Provider, own: bool, other: bool| self.shows_provider(p) && (own || !other || self.only.contains(&p));
+        let show_g = shows(Provider::Google, has_g, has_a);
+        let show_a = shows(Provider::Anthropic, has_a, has_g);
         let other = |s: &&SessionRecord| !s.provider.is_subscription() && self.matches_session_filters(s, true);
         let show_o = self.only.iter().any(|p| !p.is_subscription()) || self.snapshot.all_sessions.iter().any(|s| other(&s));
         ui.set_visible(ids.col_google, show_g);

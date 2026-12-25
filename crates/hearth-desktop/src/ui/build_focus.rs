@@ -438,7 +438,7 @@ pub(super) fn build_focus(
     );
     let btn_perm_mode = ui.button(
         composer_actions,
-        ghost_btn("Ask", f.tab_med, TEXT_SECONDARY, p.muted, &p),
+        ghost_btn("Ask me", f.tab_med, TEXT_SECONDARY, p.muted, &p),
         Style::new()
             .h(Len::Px(28.0))
             .pad(8.0, 0.0, 8.0, 0.0)

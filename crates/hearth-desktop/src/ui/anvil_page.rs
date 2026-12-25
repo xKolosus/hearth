@@ -470,7 +470,7 @@ impl RelayUiState {
         if empty {
             let (title, line) = match status {
                 Some(_) => ("Nothing is waiting", "When your agents build or test, their jobs line up here."),
-                None => ("Anvil isn't answering", "It is part of Hearth's background service, which isn't running now."),
+                None => ("Waiting for Anvil", "It is part of Hearth's background service. This window starts it and keeps trying."),
             };
             ui.set_text(ids.anvil.empty_title, title);
             ui.set_text(ids.anvil.empty_line, line);
@@ -703,8 +703,26 @@ impl RelayUiState {
         let (p, f) = (list.p, fonts());
         let slot = &view.slot;
         let (from, expected) = (slot.started_at.unwrap_or(slot.created_at), slot.expected_secs);
+        if let Some(who) = lock_name(slot) {
+            // No job: it keeps others from building, and says who to ask.
+            let look = Look {
+                title: format!("{who} holds the build lock"),
+                h: WAITING_H,
+                face: (f.sans_med, TEXT_UI, p.body),
+                span: None,
+                note: "Other builds wait until it is given back".into(),
+                state: Box::new(move |now| format!("for {}", short((now - from).num_seconds()))),
+                state_face: (f.sans_semi, TEXT_UI, p.amber),
+            };
+            let (_, mark) = self.job_line(ui, ids, list, slot, look);
+            let ink = p.amber;
+            ui.custom(mark, Rc::new(move |c: &mut dyn Canvas, r: Rect| super::nav_icons::draw_nav_icon(c, r, super::nav_icons::NavIcon::Claims, ink)), Style::new().size(18.0, 18.0));
+            let time = move |now: DateTime<Utc>| short((now - from).num_seconds());
+            self.details(ui, ids, list, slot, ("Held for", Box::new(time)), None);
+            return;
+        }
         let look = Look {
-            title: lock_name(slot).map_or_else(|| job_title(slot), |who| format!("{who} holds the build lock")),
+            title: job_title(slot),
             h: RUNNING_H,
             face: (f.sans_med, crate::theme::TEXT_PROSE, p.ink),
             span: Some(Span::Running { from, end: expected.map(|secs| from + chrono::Duration::seconds(secs.into())) }),

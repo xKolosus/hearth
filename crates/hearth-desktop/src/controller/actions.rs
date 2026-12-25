@@ -506,9 +506,9 @@ impl HearthApp {
                 self.state.populate_settings_form(ui, &self.ids);
                 self.state.sync_perm_mode_button(ui, &self.ids);
                 self.state.toast = Some(format!(
-                    "{} permissions: {}",
-                    prov.short(),
-                    if next { "Auto-approve enabled" } else { "Ask before risky actions" }
+                    "{} {}, in every session",
+                    prov.label(),
+                    if next { "never asks you now" } else { "asks you first again" }
                 ));
                 self.state.refresh_banner(ui, &self.ids);
                 ui.damage_all();

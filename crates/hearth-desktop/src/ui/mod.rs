@@ -787,6 +787,7 @@ impl RelayUiState {
     pub fn refresh_preview(&mut self, ui: &mut Ui, ids: &Ids) {
         let f = fonts();
         refresh_artifact_preview_modal(ui, &ids.artifact_preview, &mut self.artifact_preview, &self.palette, &f);
+        ui.set_visible(ids.pages.btn_page, self.artifact_preview.show_source);
     }
 
     /// Closes the in-app Artifact Preview modal and restores the workspace body; a page that came from the Pages tab

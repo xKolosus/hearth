@@ -565,7 +565,7 @@ impl ProjectPicker {
             Mode::First => ["You can change this later in Settings.", "Nothing is moved or deleted."],
             Mode::Edit => ["Unticked projects stay out of your lists.", "Nothing is moved or deleted."],
             Mode::Phone { .. } => ["You can change this later in Settings.", "Private projects are never shown."],
-            Mode::Private => ["Your own plans still work there.", "Unticking lets no free model in."],
+            Mode::Private => ["Your own plans still work there.", "Free models may work in unticked ones."],
         };
         let foot = self.footer(ui, body, lines);
         let (cancel, go) = match self.mode {
