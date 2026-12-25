@@ -159,7 +159,7 @@ def phone():
     b.append(box(360, 172, 216, 116, "The door for phones", "off until you open it,", "hides keys, and projects", "you did not tick", tone="ember"))
     b.append(arrow([(300, 170), (330, 170), (330, 206), (360, 206)]))
     b.append(arrow([(300, 290), (330, 290), (330, 254), (360, 254)]))
-    b.append(box(900, 84, 340, 116, "Your phone", "follows sessions, queue and plans", "with your leave on the PC: answers,", "sends messages, stops an agent"))
+    b.append(box(900, 84, 340, 116, "Your phone", "follows sessions, queue and plans", "if you allow it on the PC: answers,", "sends messages, stops an agent"))
     b.append(box(900, 252, 340, 92, "Your other PC", "shows these sessions in its own list,", "and changes nothing here"))
     b.append(arrow([(576, 206), (740, 206), (740, 142), (900, 142)]))
     b.append(arrow([(576, 254), (740, 254), (740, 298), (900, 298)]))

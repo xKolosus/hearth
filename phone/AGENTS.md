@@ -29,7 +29,7 @@ From `phone/`:
 
 - `hearth run -k test --name "Tests for the phone app" --max-minutes 20 -- cargo test`. `HEARTH_PHONE_PICTURES=<folder>` also
   draws each screen: look at them after a change to one.
-- In a window on the PC: `cargo run --bin phone-window`, with `HEARTH_PHONE_DIR` set to a folder of its own.
+- In a window on the PC: `hearth run -k build -- cargo build --bin phone-window`, then start it from `target/debug`, with `HEARTH_PHONE_DIR` set to a folder of its own.
 - For a phone: `android/build.sh aarch64`; for the emulator: `x86_64`. It needs `ANDROID_HOME` and `JAVA_HOME`, no Gradle.
   Never give away a file built with `debug`: a computer on the cable can read the key to the PC in it.
 - By cable or in the emulator, PC and phone meet at `adb reverse tcp:7480 tcp:7480`.
