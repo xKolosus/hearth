@@ -459,7 +459,7 @@ fn triage(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, Stri
 fn outbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, String> {
     let session = match opt_str(args, "session_id")? {
         Some(named) => named.to_string(),
-        None => crate::identity::bind(None)?,
+        None => crate::identity::bind(paths, None)?,
     };
     let session = session.as_str();
     let max = limit(args)?;

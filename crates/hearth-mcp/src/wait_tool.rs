@@ -23,7 +23,7 @@ const LONGEST_MINUTES: u32 = 10;
 pub fn tool_def() -> Value {
     json!({
         "name": WAIT_TOOL,
-        "description": "Wait for a message to you (returned, marked read), for Anvil slot `slot` to end, or for `minutes`, whichever is first; never sleep. It holds up your chat: what the person writes waits too. If you can run a shell command in the background and are told when it ends, run `hearth wait 30m --session <your session id>` there instead (with `--slot <n>` for a job).",
+        "description": "Wait for a message to you (returned, marked read), for Anvil slot `slot` to end, or for `minutes`, whichever is first; never sleep. It holds up your chat: what the person writes waits too. If you can run a shell command in the background and are told when it ends, run `hearth wait 30m` there instead (`--slot <n>` for a job; outside Claude Code add `--session <your session id>`).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -62,9 +62,9 @@ pub(crate) fn wait(
         Some(other) => return Err(format!("Invalid until '{other}': expected started or ended.")),
     };
     let session = match opt_str(args, "session_id")? {
-        None => identity::current(),
+        None => identity::bind(paths, None).ok(),
         Some(named) => {
-            let me = identity::bind(Some(named))?;
+            let me = identity::bind(paths, Some(named))?;
             if me != named {
                 return Err(format!("This Hearth server speaks for session {me}; it cannot wait for {named}'s mail."));
             }
@@ -224,6 +224,8 @@ mod tests {
     #[test]
     fn it_says_how_to_wait_without_holding_up_the_chat() {
         let def = tool_def().to_string();
-        assert!(def.contains("in the background") && def.contains("hearth wait 30m --session"), "{def}");
+        assert!(def.contains("in the background") && def.contains("run `hearth wait 30m` there"), "{def}");
+        // Only Claude Code names its session to the commands it runs.
+        assert!(def.contains("outside Claude Code add `--session <your session id>`"), "{def}");
     }
 }

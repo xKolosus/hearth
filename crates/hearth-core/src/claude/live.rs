@@ -169,6 +169,14 @@ pub fn live_pids_of(dir: &Path, session: &str, holds: impl Fn(&EntryProcess) -> 
     pids
 }
 
+/// The session Claude Code's process `pid` is in now, as its own registry entry says.
+pub fn session_of_process(dir: &Path, pid: u32) -> Option<String> {
+    let (v, written) = read_json(&dir.join(format!("{pid}.json"))).ok()??;
+    let (session, started) = entry_of(&v)?;
+    let runs = session.pid == pid && process_runs(&EntryProcess { pid, proc_start: started, written });
+    runs.then_some(session.session_id)
+}
+
 /// One registry file: its JSON and when it was last written (a FILETIME, when known).
 type Read = Result<Option<(Value, Option<u64>)>, String>;
 

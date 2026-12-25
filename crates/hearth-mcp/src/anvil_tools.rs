@@ -274,7 +274,7 @@ fn send_message(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
     };
     // `from_session_id` is what this was called at first: conversations that began with that still send it.
     let stated = opt_str(args, "session_id")?.or(opt_str(args, "from_session_id")?);
-    let me = identity::bind(stated)?;
+    let me = identity::bind(paths, stated)?;
     if let Some(other) = stated.filter(|s| *s != me) {
         return Err(format!("This Hearth server speaks for session {me}; it cannot send as {other}."));
     }
@@ -309,7 +309,7 @@ fn read_inbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, 
     let id = opt_id(args)?;
     let wait = opt_u32(args, "wait_secs")?.unwrap_or(0).min(MAX_WAIT_SECS);
     let stated = opt_str(args, "session_id")?;
-    let me = identity::bind(stated)?;
+    let me = identity::bind(paths, stated)?;
     let session = stated.unwrap_or(&me);
     // Serve leaves someone else's mail unread whatever is asked; say so rather than let it look delivered.
     let foreign = session != me;

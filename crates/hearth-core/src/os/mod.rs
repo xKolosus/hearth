@@ -11,6 +11,7 @@ mod machine;
 mod networks;
 mod own_window;
 mod page_engine;
+mod parent;
 mod path_now;
 mod process;
 mod ready;
@@ -30,6 +31,7 @@ pub use machine::{computer_name, machine_totals, os_info, free_ram_mb, MachineTo
 pub use networks::{adapter_addresses, AdapterAddress, NetworkKind};
 pub use own_window::spawn_in_window;
 pub use page_engine::{get_page_engine, has_page_engine};
+pub use parent::parent_pid;
 pub use path_now::path_now;
 #[cfg(windows)]
 use path_now::{registry_text, CURRENT_USER};
