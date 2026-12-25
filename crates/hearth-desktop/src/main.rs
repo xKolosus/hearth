@@ -44,6 +44,9 @@ mod theme;
 mod turn_log;
 mod ui;
 mod site_view;
+mod emulator_link;
+mod phone_screen;
+mod phone_view;
 mod web_preview;
 mod window_place;
 mod zoom;
@@ -182,10 +185,13 @@ impl HearthApp {
             self.sync_thumb_timer(ctx);
             return true;
         }
+        if self.phone_key(ui, key, mods) {
+            return true;
+        }
         if self.state.view == ViewMode::Focus && !self.state.lightbox_open && !self.state.page_covers() {
-            let on_tab = ui.focused.is_some_and(|f| f == self.ids.pages.tab_session || f == self.ids.pages.tab_pages);
+            let on_tab = ui.focused.is_some_and(|f| [self.ids.pages.tab_session, self.ids.pages.tab_pages, self.ids.phone_tab.tab].contains(&f));
             if on_tab && mods == Mods::NONE && matches!(key, Key::Left | Key::Right) {
-                self.state.step_tabs(ui, &self.ids);
+                self.state.step_tabs(ui, &mut self.ids, key == Key::Right);
                 return true;
             }
             if mods.ctrl && mods.shift && !mods.alt && key == Key::Letter('P') {
@@ -281,6 +287,9 @@ impl HearthApp {
         if ui.top_overlay().is_some() || self.state.lightbox_open || self.state.page_covers() {
             return;
         }
+        if self.phone_text(ui, text) {
+            return;
+        }
         match self.typed_keys.press(text) {
             Typed::Run(command) => self.run_command(ui, command),
             Typed::Confirm(command) => {
@@ -354,6 +363,10 @@ impl HearthApp {
         }
         if id == web_preview::TIMER_WEB {
             self.web_events(ui, ctx);
+            return;
+        }
+        if id == phone_view::TIMER_PHONE {
+            self.phone_tick(ui, ctx);
             return;
         }
         if id == site_view::TIMER_SITE {
@@ -570,7 +583,11 @@ impl HearthApp {
                 if self.state.handle_chat_click(ui, &mut self.ids, id) {
                     return;
                 }
-                if self.state.handle_pages_click(ui, &self.ids, id) {
+                if id == self.ids.phone_tab.screen {
+                    self.phone_clicked(ui);
+                    return;
+                }
+                if self.state.handle_phone_tab_click(ui, &mut self.ids, id) || self.state.handle_pages_click(ui, &self.ids, id) {
                     self.fit_panels(ui);
                     return;
                 }
@@ -972,6 +989,7 @@ impl HearthApp {
         self.state.hold_list(ui, &mut self.ids);
         self.close_covered_pickers(ui);
         self.state.rewrap_preview(ui, &self.ids);
+        self.do_phone_acts();
         self.zoom_pass.sync(ui);
     }
 
@@ -1028,6 +1046,7 @@ impl App for HearthApp {
         let data = self.base_paths.hearth_state_dir.join("web");
         self.web.placed(ui, &self.state, self.ids.artifact_preview.page, &data, ctx);
         self.site.placed(ui, &mut self.state, self.ids.pages.site.page, &data, ctx);
+        self.phone_view.placed(ui, &self.state, self.ids.phone_tab.screen, ctx);
     }
 
     /// The window reset the text scale to the system's text size: put the zoom back on top of it.

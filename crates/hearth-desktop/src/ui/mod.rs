@@ -39,6 +39,7 @@ mod navigation;
 mod pages;
 mod plan_card;
 mod phone_card;
+pub(crate) mod phone_tab;
 mod platforms;
 mod rich_text;
 mod roles;
@@ -313,7 +314,8 @@ fn build_with_config_inner(
         &live_anim_phase,
     );
     let team = ids::TeamUiState::new();
-    let aux = build_aux::build_aux_pane(&mut ui, focus.view_focus, p, f, &aux_token_state, &team.aux_open);
+    let phone_shown = phone_tab::Shown::default();
+    let aux = build_aux::build_aux_pane(&mut ui, focus.view_focus, p, f, &aux_token_state, &team.aux_open, &phone_shown);
     let views = build_views::build_secondary_views(&mut ui, shell.main_stage, p, f, &chart_data, &mut pickers);
     let chat = chat::build_chat(&mut ui, shell.main_stage, p, f);
     let anvil = anvil_page::build_anvil(&mut ui, shell.main_stage, p, f);
@@ -508,6 +510,7 @@ fn build_with_config_inner(
         team_clicks: Vec::new(),
         context_targets: HashMap::new(),
         artifact_preview: artifact_preview_ids,
+        phone_tab: aux.phone_tab,
         col_google: views.col_google,
         col_google_count: views.col_google_count,
         list_google: views.list_google,
@@ -584,6 +587,7 @@ fn build_with_config_inner(
         view: initial_view,
         show_aux_pane: initial_show_aux,
         pages: Default::default(),
+        phone_tab: phone_tab::PhoneTab::new(phone_shown),
         site: Default::default(),
         sidebar_hidden_manual: false,
         show: SessionShow::Recent,

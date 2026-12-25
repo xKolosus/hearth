@@ -313,10 +313,10 @@ fn render_single_message(
                 },
             );
         }
-        "user" if crate::format::harness_notice(item.text).is_some() => {
+        "user" if hearth_core::harness_notice(item.text).is_some() => {
             // The harness's own notices (a background task ended, a reminder) come as user turns: one quiet line
             // in the tool cards' style, the whole text kept for Copy and the context menu.
-            let line = crate::format::harness_notice(item.text).unwrap_or_default();
+            let line = hearth_core::harness_notice(item.text).unwrap_or_default();
             let card = ui.row(
                 parent,
                 Style::new()

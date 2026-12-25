@@ -64,6 +64,9 @@ fn page() -> Value {
     ]})
 }
 
+/// How the phone names the first PC to itself.
+const KEY: &str = "one";
+
 struct Hand {
     ui: Ui,
     app: App,
@@ -73,7 +76,7 @@ struct Hand {
 impl Hand {
     fn new(pc: Option<&str>) -> Hand {
         stop_clock_at(NOW);
-        let (mut ui, mut app) = App::new(pc.map(str::to_string));
+        let (mut ui, mut app) = App::new(pc.iter().map(|n| (KEY.to_string(), n.to_string())).collect());
         ui.size = (412.0, 892.0);
         app.keep_clear(&mut ui, Insets { left: 0.0, top: 36.0, right: 0.0, bottom: 24.0, keyboard: 0.0 });
         let mut h = Hand { ui, app, t: 1.0 };
@@ -86,7 +89,10 @@ impl Hand {
         h
     }
     fn hear(&mut self, said: Vec<Said>) {
-        self.app.hear(&mut self.ui, said);
+        self.hear_from(KEY, said);
+    }
+    fn hear_from(&mut self, pc: &str, said: Vec<Said>) {
+        self.app.hear(&mut self.ui, pc, said);
         self.settle();
     }
     fn settle(&mut self) {
@@ -203,14 +209,14 @@ fn a_change_does_not_take_a_row_from_under_the_finger() {
     h.hear(vec![Said::Sessions(v)]);
     assert!(h.sees("Writing the answer"));
     h.up(at);
-    assert_eq!(h.app.asks(), [Ask::Talk(Some("s2".into()))]);
+    assert_eq!(h.app.asks(), [Ask::Talk(KEY.into(), Some("s2".into()))]);
 }
 
 #[test]
 fn a_conversation_opens_at_its_end_and_goes_on_by_itself() {
     let mut h = Hand::full();
     h.tap("Lamp timetable");
-    assert_eq!(h.app.asks(), [Ask::Talk(Some("s3".into()))]);
+    assert_eq!(h.app.asks(), [Ask::Talk(KEY.into(), Some("s3".into()))]);
     h.app.talk_number = 4;
     h.hear(vec![Said::Page(3, json!({"items": [{"who": "you", "text": "of another conversation"}]}))]);
     assert!(!h.sees("another conversation"));
@@ -221,7 +227,7 @@ fn a_conversation_opens_at_its_end_and_goes_on_by_itself() {
     h.hear(vec![Said::Page(4, more)]);
     assert!(h.sees("All 214 tests pass.") && h.sees("Nice. Run everything") && !h.sees("Running the tests"));
     assert!(h.app.back(&mut h.ui));
-    assert_eq!(h.app.asks(), [Ask::Talk(None)]);
+    assert_eq!(h.app.asks(), [Ask::Talk(KEY.into(), None)]);
     h.settle();
     assert!(h.sees("Needs you"));
 }
@@ -253,7 +259,7 @@ fn the_queue_and_the_plans_have_their_pages() {
     stop_clock_at(NOW);
     h.tap("Usage");
     h.picture("6-usage");
-    assert!(h.sees("Claude") && h.sees("5 hours") && !h.sees("Claude Models") && h.sees("71% left") && h.sees("Used up") && h.sees("Gemini Models, week") && h.sees("Starts again in 2h 10m"));
+    assert!(h.sees("Claude") && h.sees("5 hours") && !h.sees("Claude Models") && h.sees("71% left") && h.sees("Used up") && h.sees("Gemini, week") && h.sees("Starts again in 2h 10m"));
 }
 
 #[test]
@@ -294,12 +300,79 @@ fn it_connects_with_the_pcs_code_and_lets_go_again() {
     assert!(h.sees("demo-pc") && h.sees("Checkout page"));
     h.tap("Connected to demo-pc");
     assert!(h.sees("Watch only"));
-    h.tap("Connect to another PC");
+    h.tap("Connect another PC");
     assert!(h.sees("Connect to your PC") && h.app.asks().is_empty());
     assert!(h.app.back(&mut h.ui));
     h.settle();
     h.tap("Connected to demo-pc");
-    h.tap("Disconnect this phone");
-    assert_eq!(h.app.asks(), [Ask::Disconnect]);
+    h.tap("Disconnect demo-pc");
+    assert_eq!(h.app.asks(), [Ask::Disconnect(KEY.into())]);
     assert!(h.sees("Connect to your PC") && h.app.saved().is_none());
+}
+
+/// A second PC: one of its agents asks something, another works.
+fn second_pc() -> Value {
+    let mut v = sessions();
+    let all = v["sessions"].as_array_mut().unwrap();
+    all.truncate(1);
+    all[0]["title"] = json!("Backup every night");
+    let mut works = all[0].clone();
+    works["id"] = json!("s9");
+    works["title"] = json!("Label printer");
+    (works["needs_you"], works["question"], works["doing"]) = (json!(false), json!(false), json!("Editing print.rs"));
+    all.push(works);
+    v
+}
+
+#[test]
+fn several_pcs_are_watched_at_once_and_one_is_shown() {
+    let mut h = Hand::full();
+    h.hear_from("two", vec![Said::Paired("studio-pc".into()), Said::Sessions(second_pc()), Said::Reached]);
+    assert!(h.sees("Connected to studio-pc") && h.sees("Now, 2 waiting for you"));
+    h.tap("Connected to studio-pc");
+    assert!(h.sees("Your PCs") && h.sees("demo-pc, 1 needs you"));
+    h.picture("a-pcs");
+    h.tap("demo-pc, 1 needs you");
+    assert!(h.sees("Connected to demo-pc") && h.sees("Checkout page") && h.sees("Backup every night"));
+    assert!(h.sees("studio-pc · Waiting for your answer") && h.sees("studio-pc · Editing print.rs") && !h.sees("demo-pc · "));
+    h.picture("b-now-of-two");
+    h.tap("Sessions");
+    assert!(h.sees("Checkout page") && !h.sees("Backup every night"), "a list is of one PC");
+    // One that asks on the other PC opens there, and answers of the shown PC do not get into it.
+    h.tap("Now, 2 waiting");
+    h.tap("Backup every night");
+    let first = second_pc()["sessions"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(h.app.asks(), [Ask::Talk("two".into(), Some(first))]);
+    h.app.talk_number = 1;
+    h.hear(vec![Said::Page(1, json!({"items": [{"who": "agent", "text": "from the wrong PC"}]})), Said::Lost]);
+    h.hear_from("two", vec![Said::Page(1, json!({"items": [{"who": "agent", "text": "Shall I keep seven days?"}]}))]);
+    assert!(h.sees("Shall I keep seven days?") && !h.sees("wrong PC"));
+    stop_clock_at(NOW + 60);
+    h.app.tick(&mut h.ui);
+    h.settle();
+    assert!(!h.sees("Out of reach"), "it is the other PC that is gone");
+    assert!(h.app.back(&mut h.ui));
+    h.settle();
+    assert!(h.sees("Out of reach"));
+    stop_clock_at(NOW);
+}
+
+#[test]
+fn a_pc_that_goes_leaves_the_others_as_they_are() {
+    let mut h = Hand::full();
+    h.hear_from("two", vec![Said::Paired("studio-pc".into()), Said::Sessions(second_pc())]);
+    let kept = h.app.saved().unwrap();
+    let (mut ui, mut app) = App::new(vec![(KEY.into(), "demo-pc".into()), ("two".into(), "studio-pc".into())]);
+    app.restore(&mut ui, &kept);
+    (h.ui.size, ui.size) = ((412.0, 892.0), (412.0, 892.0));
+    (h.ui, h.app) = (ui, app);
+    h.settle();
+    assert!(h.sees("Connected to studio-pc") && h.sees("Checkout page") && h.sees("Backup every night"), "both are there at the next start");
+    h.tap("Sessions");
+    h.hear(vec![Said::PutOut]);
+    assert!(h.sees("Backup every night") && h.app.asks().is_empty(), "nothing moves on the screen");
+    h.tap("Connected to studio-pc");
+    assert!(h.sees("Your PC") && !h.sees("demo-pc"));
+    h.hear_from("two", vec![Said::PutOut]);
+    assert!(h.sees("studio-pc no longer knows this phone"));
 }

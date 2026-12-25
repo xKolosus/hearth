@@ -11,12 +11,12 @@ pub use here::start;
 #[cfg(any(windows, target_os = "android"))]
 mod here {
     use crate::app::{App as Screens, Ask};
-    use crate::link::{write_whole, Link};
+    use crate::link::{write_whole, Link, Said};
     use hyperpane::platform::{self, App, Ctx, Insets, Options, SystemSettings, TitleBar};
     #[cfg(windows)]
     use hyperpane::widgets::Style;
     use hyperpane::widgets::{Ui, UiEvent};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Instant;
 
     const TICK: usize = 1;
@@ -25,7 +25,10 @@ mod here {
 
     struct Hearth {
         screens: Screens,
-        link: Link,
+        /// One for each PC this phone knows.
+        links: Vec<Link>,
+        /// The one that is being connected.
+        new: Option<Link>,
         dir: PathBuf,
         second: Instant,
     }
@@ -34,13 +37,42 @@ mod here {
         fn ask(&mut self) {
             for ask in self.screens.asks() {
                 match ask {
-                    Ask::Pair(offer) => self.link.pair(offer, &phone_name(&self.dir)),
-                    Ask::Talk(id) => self.screens.talk_number = self.link.talk(id.as_deref()),
-                    Ask::Disconnect => {
-                        self.link.disconnect();
-                        let _ = std::fs::remove_file(self.dir.join("last.json"));
+                    Ask::Pair(offer) => self.new = Some(Link::pair(&self.dir, offer, &phone_name(&self.dir))),
+                    Ask::Talk(pc, id) => {
+                        if let Some(link) = self.links.iter_mut().find(|l| l.key == pc) {
+                            self.screens.talk_number = link.talk(id.as_deref());
+                        }
+                    }
+                    Ask::Disconnect(pc) => {
+                        if let Some(at) = self.links.iter().position(|l| l.key == pc) {
+                            self.links.remove(at).disconnect();
+                        }
+                        self.keep();
                     }
                 }
+            }
+        }
+        /// What is on the screen, for the next start.
+        fn keep(&self) {
+            let file = self.dir.join("last.json");
+            let _ = match self.screens.saved() {
+                Some(text) => write_whole(&file, &text),
+                None => std::fs::remove_file(&file),
+            };
+        }
+        fn hear(&mut self, ui: &mut Ui) {
+            for link in &self.links {
+                self.screens.hear(ui, &link.key, link.hear());
+            }
+            let Some(new) = &self.new else { return };
+            let said = new.hear();
+            let paired = said.iter().any(|s| matches!(s, Said::Paired(_)));
+            let over = paired || said.iter().any(|s| matches!(s, Said::NotPaired(_)));
+            self.screens.hear(ui, &new.key, said);
+            if let Some(new) = self.new.take_if(|_| over).filter(|_| paired) {
+                // A PC that was known already goes on over its new connection.
+                self.links.retain(|l| l.key != new.key);
+                self.links.push(new);
             }
         }
         /// What another app shared with this one, once.
@@ -62,8 +94,7 @@ mod here {
             if id != TICK {
                 return;
             }
-            let said = self.link.hear();
-            self.screens.hear(ui, said);
+            self.hear(ui);
             if self.second.elapsed().as_millis() >= 1_000 {
                 self.second = Instant::now();
                 self.screens.tick(ui);
@@ -80,9 +111,7 @@ mod here {
             self.screens.keep_clear(ui, insets);
         }
         fn left_screen(&mut self, _ui: &mut Ui, _ctx: &Ctx) {
-            if let Some(text) = self.screens.saved() {
-                let _ = write_whole(&self.dir.join("last.json"), &text);
-            }
+            self.keep();
         }
         /// Once before the first frame: from here on it listens.
         fn system_changed(&mut self, _ui: &mut Ui, _s: &SystemSettings, ctx: &Ctx) {
@@ -91,7 +120,7 @@ mod here {
     }
 
     /// The phone's name as its owner gave it, for the PC's list.
-    fn phone_name(dir: &std::path::Path) -> String {
+    fn phone_name(dir: &Path) -> String {
         let name = std::fs::read_to_string(dir.join("phone.txt")).unwrap_or_default();
         if name.trim().is_empty() { "Phone".into() } else { name.trim().to_string() }
     }
@@ -102,12 +131,10 @@ mod here {
         #[cfg(windows)]
         let dir = std::env::var_os("HEARTH_PHONE_DIR").map_or_else(|| std::env::temp_dir().join("hearth-phone"), PathBuf::from);
         let _ = std::fs::create_dir_all(&dir);
-        let link = Link::new(&dir);
-        let (mut ui, mut screens) = Screens::new(link.pc_name());
-        if link.pc_name().is_some() {
-            if let Ok(last) = std::fs::read_to_string(dir.join("last.json")) {
-                screens.restore(&mut ui, &last);
-            }
+        let links = Link::all(&dir);
+        let (mut ui, mut screens) = Screens::new(links.iter().filter_map(|l| Some((l.key.clone(), l.pc_name()?))).collect());
+        if let Ok(last) = std::fs::read_to_string(dir.join("last.json")) {
+            screens.restore(&mut ui, &last);
         }
         #[cfg(target_os = "android")]
         let bar = None::<TitleBar>;
@@ -120,7 +147,7 @@ mod here {
             TitleBar { height: 0.0, min: none, max: none, close: none }
         };
         let options = Options { title: "Hearth".into(), width: 412.0, height: 892.0, min_width: 320.0, min_height: 480.0, maximized: false };
-        let _code = platform::run(options, ui, bar, Box::new(Hearth { screens, link, dir, second: Instant::now() }));
+        let _code = platform::run(options, ui, bar, Box::new(Hearth { screens, links, new: None, dir, second: Instant::now() }));
         #[cfg(windows)]
         std::process::exit(_code);
     }

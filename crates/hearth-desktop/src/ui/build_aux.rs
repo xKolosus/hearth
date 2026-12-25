@@ -11,6 +11,7 @@ pub(super) struct AuxPanePart {
     pub aux_pane: Id,
     pub aux_list: Id,
     pub pages: pages::PagesIds,
+    pub phone_tab: phone_tab::PhoneTabIds,
     pub aux_status_badge: Id,
     pub aux_lifecycle_badge: Id,
     pub aux_turn_val: Id,
@@ -94,6 +95,7 @@ pub(super) fn build_aux_pane(
     f: crate::theme::Fonts,
     aux_token_state: &Rc<RefCell<TokenUsage>>,
     aux_open: &Rc<Cell<u8>>,
+    phone: &phone_tab::Shown,
 ) -> AuxPanePart {
     // Collapsible Right Auxiliary Inspector (on p.rail — borderless stacked architectural sections)
     let aux_divider = ui.splitter(view_focus, Split::Vertical, p.line);
@@ -103,10 +105,11 @@ pub(super) fn build_aux_pane(
         Style::new().w(Len::Px(crate::controller::panels::INSPECTOR.default)).h(Len::Fill(1.0)).fill(p.rail),
     );
     ui.set_name(aux_side, "Right auxiliary inspector pane");
-    let tabs = pages::build_tabs(ui, aux_side, &p, &f);
+    let (tabs, tab_phone) = pages::build_tabs(ui, aux_side, &p, &f);
     let aux_pane = ui.list(aux_side, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(0.0, 4.0, 0.0, 0.0).gap(0.0));
     ui.set_name(aux_pane, "About this session");
     let pages = pages::build_pages(ui, aux_side, tabs, &p, &f);
+    let phone_tab = phone_tab::build_phone(ui, aux_side, tab_phone, phone, &p, &f);
 
     let mut sections: Vec<AuxSectionIds> = Vec::new();
 
@@ -380,6 +383,7 @@ pub(super) fn build_aux_pane(
         aux_divider,
         aux_pane: aux_side,
         aux_list: aux_pane,
+        phone_tab,
         pages,
         aux_status_badge,
         aux_lifecycle_badge,

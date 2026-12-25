@@ -155,6 +155,8 @@ pub(crate) struct HearthApp {
     pub(crate) web: crate::web_preview::WebPreview,
     /// The website in the Pages tab.
     pub(crate) site: crate::site_view::SiteView,
+    /// The phone in the Phone tab.
+    pub(crate) phone_view: crate::phone_view::PhoneView,
 }
 
 /// The model a known session runs, when known exactly: the raw id at the end of its transcript, else its
@@ -287,6 +289,7 @@ impl HearthApp {
             marked_runs: None,
             web: Default::default(),
             site: Default::default(),
+            phone_view: Default::default(),
         }
     }
 

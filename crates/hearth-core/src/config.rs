@@ -165,6 +165,9 @@ pub struct HearthConfig {
     pub earlier_branch_prefixes: Vec<String>,
     /// Where those copies are kept. Blank: `worktrees` in Hearth's folder.
     pub copies_folder: String,
+    /// Where Android's own tools are, and its emulators. Blank: where they usually are.
+    pub android_sdk: String,
+    pub android_emulators: String,
     /// The editor code opens in, by name. Blank: what Windows has set, or one that is found.
     pub code_editor: String,
     /// This machine's identity: its name, the projects it offers and an optional session cap.
@@ -282,6 +285,8 @@ impl Default for HearthConfig {
             branch_prefix: String::new(),
             earlier_branch_prefixes: Vec::new(),
             copies_folder: String::new(),
+            android_sdk: String::new(),
+            android_emulators: String::new(),
             code_editor: String::new(),
             machine: crate::machine::MachineConfig::default(),
             gateway: crate::gateway::GatewayConfig::default(),

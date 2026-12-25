@@ -84,7 +84,10 @@ pub fn theme() -> Theme {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
     Tab(Tab),
-    Open(String),
+    /// A conversation: the PC it is on, and its id.
+    Open(String, String),
+    /// Shows another of the PCs.
+    Use(String),
     Back,
     Show(Filter),
     /// More rows of a long list.
@@ -138,18 +141,21 @@ pub enum Row {
     Queued { n: usize, next: String },
     Left { title: String, window: Window },
     Fact { name: String, value: String },
+    /// A PC to choose, and how it is there.
+    Pc { key: String, name: String, value: String, there: bool, shown: bool },
 }
 
 impl Row {
     /// What stays the same while the rest of the row changes.
     fn is_same_thing(&self, other: &Row) -> bool {
         match (self, other) {
-            (Row::Session(a), Row::Session(b)) => a.id == b.id,
+            (Row::Session(a), Row::Session(b)) => a.id == b.id && a.pc == b.pc,
             (Row::Running(a), Row::Running(b)) => a.who == b.who && (a.since - b.since).abs() < 5,
             (Row::Waiting(a), Row::Waiting(b)) => a.who == b.who && (a.since - b.since).abs() < 5,
             (Row::Queued { .. }, Row::Queued { .. }) => true,
             (Row::Left { title: a, .. }, Row::Left { title: b, .. }) => a == b,
             (Row::Fact { name: a, .. }, Row::Fact { name: b, .. }) => a == b,
+            (Row::Pc { key: a, .. }, Row::Pc { key: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -289,6 +295,7 @@ impl Pages {
                         // It begins where the words of the rows do.
                         let from = match row {
                             Row::Left { .. } | Row::Fact { .. } => 14.0,
+                            Row::Pc { .. } => 34.0,
                             _ => 58.0,
                         };
                         let line = ui.row(group, Style::new().w(ALL).pad(from, 0.0, 0.0, 0.0));
@@ -296,7 +303,8 @@ impl Pages {
                     }
                     let mut style = Style::new().w(ALL).radius(14.0).pad(14.0, 11.0, 14.0, 12.0).gap(12.0).cross(Align::Center);
                     let act = match row {
-                        Row::Session(s) => Some(Do::Open(s.id.clone())),
+                        Row::Session(s) => Some(Do::Open(s.pc.clone(), s.id.clone())),
+                        Row::Pc { key, .. } => Some(Do::Use(key.clone())),
                         Row::Queued { .. } => Some(Do::Tab(Tab::Queue)),
                         _ => None,
                     };
@@ -321,7 +329,7 @@ impl Pages {
             }
             Part::Press { text, act, main } => {
                 let around = ui.column(list, Style::new().w(ALL).pad(0.0, 16.0, 0.0, 0.0));
-                let (ink, fill, pressed) = if *main { (ON_ACCENT, ACCENT, ACCENT_PRESS) } else if *act == Do::Disconnect { (RED, SURFACE, HOVER) } else { (INK, SURFACE, HOVER) };
+                let (ink, fill, pressed) = if *main { (ON_ACCENT, ACCENT, ACCENT_PRESS) } else if matches!(act, Do::Disconnect) { (RED, SURFACE, HOVER) } else { (INK, SURFACE, HOVER) };
                 let b = ui.button(around, press(text, f.semi, 16.0, ink, pressed), Style::new().w(ALL).h(Len::Px(52.0)).radius(14.0).fill(fill));
                 self.acts.insert(b, act.clone());
                 around
@@ -391,17 +399,18 @@ impl Pages {
                 let text = ui.column(node, Style::new().w(ALL).gap(1.0));
                 ui.text(text, Label::new(&s.title, f.medium, 16.0, INK), Style::new().w(ALL));
                 let under = ui.row(text, Style::new().w(ALL).gap(7.0).cross(Align::Center));
+                let with_pc = |words: &str| s.on.iter().map(String::as_str).chain([words]).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
                 match &s.doing {
                     _ if s.needs_you => {
-                        ui.text(under, Label::new("Waiting for your answer", f.sans, 14.0, EMBER), Style::new().w(ALL));
+                        ui.text(under, Label::new(&with_pc("Waiting for your answer"), f.sans, 14.0, EMBER), Style::new().w(ALL));
                     }
                     Some(what) => {
                         dot(ui, under, ACCENT);
-                        ui.text(under, Label::new(what, f.sans, 14.0, BODY), Style::new().w(ALL));
+                        ui.text(under, Label::new(&with_pc(what), f.sans, 14.0, BODY), Style::new().w(ALL));
                     }
                     None => {
                         let of = [s.project.as_str(), crate::data::provider_name(&s.provider)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
-                        ui.text(under, Label::new(&of, f.sans, 14.0, MUTED), Style::new().w(ALL));
+                        ui.text(under, Label::new(&with_pc(&of), f.sans, 14.0, MUTED), Style::new().w(ALL));
                     }
                 }
                 self.moving(ui, node, Moves::Ago(s.last), f.sans, 14.0, MUTED, Style::new());
@@ -456,6 +465,12 @@ impl Pages {
                     }
                     _ => {}
                 }
+            }
+            Row::Pc { name, value, there, shown, .. } => {
+                ui.set_name(node, &format!("{name}, {value}"));
+                dot(ui, node, if *there { GREEN } else { AMBER });
+                ui.text(node, Label::new(name, if *shown { f.semi } else { f.sans }, 16.0, INK), Style::new().w(ALL).pad(0.0, 6.0, 0.0, 6.0));
+                ui.text(node, Label::new(value, f.sans, 15.0, MUTED), Style::new());
             }
             Row::Fact { name, value } => {
                 ui.text(node, Label::new(name, f.sans, 16.0, INK), Style::new().w(ALL).pad(0.0, 3.0, 0.0, 3.0));

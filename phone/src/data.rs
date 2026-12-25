@@ -5,6 +5,9 @@ use serde_json::Value;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
+    /// The PC it is on, as the phone keeps it; and its name, where that is worth saying.
+    pub pc: String,
+    pub on: Option<String>,
     pub id: String,
     pub title: String,
     pub project: String,
@@ -110,6 +113,8 @@ fn list<T>(v: &Value, key: &str, one: impl Fn(&Value) -> T) -> Vec<T> {
 /// Those that need you, then those at work, then by when something last happened.
 pub fn sessions(v: &Value) -> Vec<Session> {
     let mut all = list(v, "sessions", |s| Session {
+        pc: String::new(),
+        on: None,
         id: text(s, "id"),
         title: some_text(s, "title").unwrap_or_else(|| "Untitled".into()),
         project: text(s, "project"),
@@ -171,7 +176,9 @@ fn window_name(group: &str, window: &str) -> String {
         "week" => "Week",
         other => other,
     };
-    match group {
+    // "Claude and GPT models, week" does not fit beside what is left of it.
+    let words = group.len().checked_sub(7).filter(|n| group.get(*n..).is_some_and(|end| end.eq_ignore_ascii_case(" models")));
+    match words.map_or(group, |n| &group[..n]) {
         "" => window.to_string(),
         g if window.is_empty() || g.eq_ignore_ascii_case(window) => g.to_string(),
         g => format!("{g}, {}", window.to_lowercase()),

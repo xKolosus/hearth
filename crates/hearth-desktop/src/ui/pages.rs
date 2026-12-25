@@ -1,4 +1,4 @@
-//! The Inspector's two tabs: Session (its sections) and Pages, the HTML pages of the session and websites (`site`),
+//! The Inspector's tabs: Session (its sections), Phone (`phone_tab`) and Pages, the HTML pages of the session and websites (`site`),
 //! shown beside the conversation. A page can go large in the centre and back; it is the same view that moves, so nothing loads again.
 
 use super::inspector::AuxFileRow;
@@ -43,14 +43,14 @@ pub struct PagesState {
 }
 
 /// The tabs' row, above everything else in the Inspector.
-pub(super) fn build_tabs(ui: &mut Ui, side: Id, p: &Palette, f: &crate::theme::Fonts) -> (Id, Id) {
+pub(super) fn build_tabs(ui: &mut Ui, side: Id, p: &Palette, f: &crate::theme::Fonts) -> ((Id, Id), Id) {
     let row = ui.row(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(38.0)).pad(8.0, 0.0, 8.0, 0.0).gap(4.0).cross(Align::Center));
     ui.set_name(row, "Inspector tabs");
     let mut tab = |name: &str| {
         let style = Style::new().h(Len::Px(28.0)).pad(11.0, 0.0, 11.0, 0.0).radius(RADII.control);
         ui.button(row, ghost_btn(name, f.sans_med, TEXT_UI, p.body, p), style)
     };
-    let tabs = (tab("Session"), tab("Pages"));
+    let tabs = ((tab("Session"), tab("Pages")), tab("Phone"));
     ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
     tabs
 }
@@ -153,9 +153,10 @@ impl RelayUiState {
         self.view == ViewMode::Focus && unzoom(ui.size.0) - RAIL - 2.0 - side - CENTRE_MIN >= PAGES.min
     }
 
-    /// Shows one of the two tabs, and the Inspector when it is closed.
+    /// Shows Pages or Session, and the Inspector when it is closed.
     pub fn show_pages_tab(&mut self, ui: &mut Ui, ids: &Ids, on: bool) {
         self.pages.on = on;
+        self.phone_tab.on = false;
         if !self.show_aux_pane {
             self.toggle_aux_pane(ui, ids);
         }
@@ -163,11 +164,17 @@ impl RelayUiState {
         ui.damage_all();
     }
 
-    /// The other tab, for the arrow keys: it takes the keyboard too.
-    pub fn step_tabs(&mut self, ui: &mut Ui, ids: &Ids) {
-        let on = !self.pages.on;
-        self.show_pages_tab(ui, ids, on);
-        ui.focus(Some(if on { ids.pages.tab_pages } else { ids.pages.tab_session }), true);
+    /// The tab beside, for the arrow keys: it takes the keyboard too.
+    pub fn step_tabs(&mut self, ui: &mut Ui, ids: &mut Ids, right: bool) {
+        let tabs = [ids.pages.tab_session, ids.pages.tab_pages, ids.phone_tab.tab];
+        let now = if self.phone_tab.on { 2 } else { usize::from(self.pages.on) };
+        let to = (now + if right { 1 } else { 2 }) % 3;
+        if to == 2 {
+            self.show_phone_tab(ui, ids);
+        } else {
+            self.show_pages_tab(ui, ids, to == 1);
+        }
+        ui.focus(Some(tabs[to]), true);
     }
 
     /// Puts the open preview beside the conversation (`true`) or large in the centre.
@@ -196,12 +203,13 @@ impl RelayUiState {
         let count = self.pages.count;
         let pages = if count == 0 { "Pages".to_string() } else { format!("Pages {count}") };
         ui.set_text(t.tab_pages, &pages);
-        for (id, on, name) in [(t.tab_session, !self.pages.on, "Session"), (t.tab_pages, self.pages.on, pages.as_str())] {
+        for (id, on, name) in [(t.tab_session, !self.pages.on && !self.phone_tab.on, "Session"), (t.tab_pages, self.pages.on, pages.as_str())] {
             ui.set_fill(id, on.then_some(p.selection));
             ui.set_color(id, if on { p.ink } else { p.body });
             ui.set_name(id, &format!("{name} tab{}", if on { ", selected" } else { "" }));
         }
-        ui.set_visible(ids.aux_list, !self.pages.on);
+        ui.set_visible(ids.aux_list, !self.pages.on && !self.phone_tab.on);
+        self.sync_phone(ui, ids);
         ui.set_visible(t.view, self.pages.on || self.site.large);
         ui.set_visible(t.list, !beside && !self.site.open);
         ui.set_visible(t.site.field_row, !beside);

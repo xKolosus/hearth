@@ -521,6 +521,9 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     b.group(Some("Terminal"));
     b.opt(Key::Terminal, "Open Terminals In", "", Kind::Pick(["Found by itself", "WezTerm", "PowerShell"].map(PickItem::new).into()));
     b.opt(Key::WezTerm, "WezTerm's Program", "Checking\u{2026}", Kind::Text("Found by itself".into()));
+    b.group(Some("Android Phones, for the Phone Tab"));
+    b.opt(Key::AndroidSdk, "Android's Tools", "The Android SDK's folder", Kind::Text("Where Android Studio puts it".into()));
+    b.opt(Key::AndroidEmulators, "Emulators", "The folder with the phones you made", Kind::Text("Where Android Studio puts them".into()));
 
     b.nav_heading("Connected");
     b.page(Page::Phones, "Phones", "Follow your sessions from your phone.");

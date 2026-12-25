@@ -72,6 +72,8 @@ pub enum Key {
     Editor,
     Terminal,
     WezTerm,
+    AndroidSdk,
+    AndroidEmulators,
     PcName,
     LookEvery,
 }
@@ -79,7 +81,7 @@ pub enum Key {
 impl Key {
     /// Whether "Reset Every Setting" leaves it: it says where the person's own things are, or is not Hearth's to reset.
     pub fn is_theirs(self) -> bool {
-        matches!(self, Key::KeysFolder | Key::ProjectFolders | Key::CopiesFolder | Key::PcName | Key::StartUp)
+        matches!(self, Key::KeysFolder | Key::ProjectFolders | Key::CopiesFolder | Key::AndroidSdk | Key::AndroidEmulators | Key::PcName | Key::StartUp)
     }
 }
 
@@ -177,6 +179,8 @@ pub fn checked(key: Key, val: Val) -> Result<Val, String> {
     match (key, val) {
         (Key::BranchStart, Val::Text(said)) => hearth_core::git::branch_prefix(&said).map(Val::Text),
         (Key::CopiesFolder, Val::Text(said)) => hearth_core::git::copies_folder(&said).map(Val::Text),
+        (Key::AndroidSdk, Val::Text(said)) => crate::phone_screen::sdk_folder(&said).map(Val::Text),
+        (Key::AndroidEmulators, Val::Text(said)) => crate::phone_screen::emulators_folder(&said).map(Val::Text),
         (_, val) => Ok(val),
     }
 }
@@ -227,6 +231,8 @@ pub fn read(key: Key, cfg: &HearthConfig) -> Val {
         Key::KeepFreeOf(provider) => Val::Pick(cfg.routes.floors.get(plan(provider)).map_or(0, |n| nearest(&KEEP_FREE, *n) + 1)),
         Key::ShowAs => Val::Pick(usize::from(cfg.show_used)),
         Key::CopiesFolder => Val::Text(cfg.copies_folder.clone()),
+        Key::AndroidSdk => Val::Text(cfg.android_sdk.clone()),
+        Key::AndroidEmulators => Val::Text(cfg.android_emulators.clone()),
         Key::BranchStart => Val::Text(cfg.branch_prefix.clone()),
         // The first is "found by itself".
         Key::Editor => Val::Pick(crate::open_with::EDITORS.iter().position(|(name, _)| *name == cfg.code_editor).map_or(0, |i| i + 1)),
@@ -293,6 +299,8 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
         }
         Key::ShowAs => cfg.show_used = val.pick() == 1,
         Key::CopiesFolder => cfg.copies_folder = val.text(),
+        Key::AndroidSdk => cfg.android_sdk = val.text(),
+        Key::AndroidEmulators => cfg.android_emulators = val.text(),
         Key::BranchStart => cfg.set_branch_prefix(val.text()),
         Key::Editor => {
             let name = val.pick().checked_sub(1).and_then(|i| crate::open_with::EDITORS.get(i)).map(|(name, _)| *name);
@@ -345,6 +353,8 @@ mod tests {
             (KeepFreeOf(Provider::Anthropic), Val::Pick(1)),
             (ShowAs, Val::Pick(1)),
             (CopiesFolder, Val::Text("D:\\copies".into())),
+            (AndroidSdk, Val::Text("D:\\sdk".into())),
+            (AndroidEmulators, Val::Text("D:\\phones".into())),
             (BranchStart, Val::Text("cosmin/".into())),
             (Editor, Val::Pick(3)),
         ] {

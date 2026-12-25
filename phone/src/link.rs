@@ -108,6 +108,11 @@ impl Pc {
         Some(pc)
     }
 
+    /// Names the PC on this phone, whatever it is called and wherever it is.
+    fn key(&self) -> String {
+        self.fingerprint.chars().take(16).collect()
+    }
+
     fn save(&self, file: &Path) -> std::io::Result<()> {
         let addresses: Vec<String> = self.addresses.iter().map(SocketAddr::to_string).collect();
         write_whole(file, &json!({"fingerprint": self.fingerprint, "addresses": addresses, "token": self.token, "name": self.name}).to_string())
@@ -226,31 +231,49 @@ impl Shared {
     fn put_out(&self, round: u64) {
         let mut w = self.wanted();
         if w.round == round {
+            // Connected anew meanwhile, the file is the new connection's.
+            let own = Pc::saved(&self.file).zip(w.pc.as_ref()).is_some_and(|(kept, pc)| kept.token == pc.token);
             (w.round, w.pc, w.talk) = (round + 1, None, None);
-            let _ = std::fs::remove_file(&self.file);
+            if own {
+                let _ = std::fs::remove_file(&self.file);
+            }
             drop(w);
             self.say(Said::PutOut);
         }
     }
 }
 
+/// The connection to one PC. It ends when this is dropped; the phone still knows the PC the next time.
 pub struct Link {
+    pub key: String,
     shared: Arc<Shared>,
     said: Receiver<Said>,
     talks: u64,
 }
 
 impl Link {
-    /// `dir`: the app's own folder. It starts at once when a PC is known.
-    pub fn new(dir: &Path) -> Link {
+    fn new(key: String, file: PathBuf, pc: Option<Pc>) -> Link {
         let (say, said) = mpsc::channel();
-        let file = dir.join("pc.json");
-        let pc = Pc::saved(&file);
         let shared = Arc::new(Shared { wanted: Mutex::new(Wanted { pc: pc.clone(), ..Wanted::default() }), changed: Condvar::new(), say: Mutex::new(say), file });
         if let Some(pc) = pc {
             follow(&shared, pc, 0);
         }
-        Link { shared, said, talks: 0 }
+        Link { key, shared, said, talks: 0 }
+    }
+
+    /// Every PC that this phone knows, by name. `dir`: the app's own folder. They are followed from now on.
+    pub fn all(dir: &Path) -> Vec<Link> {
+        // The first app knew one PC only and had another name for its file.
+        let first = dir.join("pc.json");
+        if let Some(pc) = Pc::saved(&first) {
+            let file = dir.join(format!("pc-{}.json", pc.key()));
+            let _ = if file.exists() { std::fs::remove_file(&first) } else { std::fs::rename(&first, &file) };
+        }
+        let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+        let ours = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("pc-") && n.ends_with(".json"));
+        let mut known: Vec<(Pc, PathBuf)> = files.filter(ours).filter_map(|f| Some((Pc::saved(&f)?, f))).collect();
+        known.sort_by(|a, b| (a.0.name.to_lowercase(), a.0.key()).cmp(&(b.0.name.to_lowercase(), b.0.key())));
+        known.into_iter().map(|(pc, file)| Link::new(pc.key(), file, Some(pc))).collect()
     }
 
     pub fn pc_name(&self) -> Option<String> {
@@ -272,12 +295,15 @@ impl Link {
     }
 
     /// Trades the code for a token; [`Said::Paired`] or [`Said::NotPaired`] follows.
-    pub fn pair(&self, offer: Offer, phone: &str) {
-        let (shared, phone) = (self.shared.clone(), phone.to_string());
+    pub fn pair(dir: &Path, offer: Offer, phone: &str) -> Link {
+        let key: String = offer.fingerprint.to_lowercase().chars().take(16).collect();
+        let link = Link::new(key.clone(), dir.join(format!("pc-{key}.json")), None);
+        let (shared, phone) = (link.shared.clone(), phone.to_string());
         std::thread::spawn(move || match pair(&shared, offer, &phone) {
             Ok(name) => shared.say(Said::Paired(name)),
             Err(why) => shared.say(Said::NotPaired(why)),
         });
+        link
     }
 
     /// Forgets the PC. The PC goes on listing this phone until it is removed there.
@@ -295,6 +321,13 @@ impl Link {
         self.shared.wanted().talk = id.map(|id| Talk { id: id.to_string(), number: self.talks });
         self.shared.changed.notify_all();
         self.talks
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.shared.wanted().round += 1;
+        self.shared.changed.notify_all();
     }
 }
 

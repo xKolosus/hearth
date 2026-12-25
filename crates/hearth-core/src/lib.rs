@@ -30,6 +30,7 @@ pub mod engine;
 pub mod gallery;
 pub mod gateway;
 pub mod git;
+mod harness_notice;
 pub mod history;
 pub mod holder;
 pub mod key_store;
@@ -91,6 +92,7 @@ pub mod adapters {
     };
 }
 
+pub use harness_notice::harness_notice;
 pub use agy::{fetch_agy_usage, parse_agy_usage_json, scan_agy_sessions};
 pub use artifact_index::{
     artifacts_json, list_artifacts, reindex as reindex_artifacts, session_artifacts, ArtifactListing, PassReport,

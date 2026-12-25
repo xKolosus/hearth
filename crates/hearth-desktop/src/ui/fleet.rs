@@ -214,7 +214,7 @@ impl RelayUiState {
                     } else {
                         let said = truncate_clean(&crate::markdown::one_line(&s.last_message), 120);
                         match s.last_role.as_str() {
-                            "user" => match crate::format::harness_notice(&s.last_message) {
+                            "user" => match hearth_core::harness_notice(&s.last_message) {
                                 Some(notice) => notice,
                                 None => format!("You: {said}"),
                             },

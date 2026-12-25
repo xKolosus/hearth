@@ -418,6 +418,7 @@ pub struct Ids {
     pub context_targets: HashMap<Id, super::ContextMenuTarget>,
     /// Standalone Calm Charcoal in-app Artifact Preview modal widget IDs.
     pub artifact_preview: super::ArtifactPreviewIds,
+    pub phone_tab: super::phone_tab::PhoneTabIds,
 }
 
 impl Ids {
@@ -449,6 +450,7 @@ pub struct RelayUiState {
     pub view: ViewMode,
     pub show_aux_pane: bool,
     pub pages: super::pages::PagesState,
+    pub phone_tab: super::phone_tab::PhoneTab,
     pub site: super::site::SiteState,
     pub sidebar_hidden_manual: bool,
     /// Which sessions the list, the Board and the Gallery show, and whose; none is everyone's.

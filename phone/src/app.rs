@@ -27,9 +27,10 @@ const SOON: i64 = 4;
 #[derive(Debug, PartialEq)]
 pub enum Ask {
     Pair(Offer),
-    /// This conversation is on the screen, or none.
-    Talk(Option<String>),
-    Disconnect,
+    /// This conversation of this PC is on the screen, or none.
+    Talk(String, Option<String>),
+    /// Forgets this PC.
+    Disconnect(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,8 +41,51 @@ enum View {
     Pair,
 }
 
+/// What this phone knows of one PC.
+#[derive(Default)]
+struct Seen {
+    key: String,
+    name: String,
+    reached: bool,
+    /// Since when it is not. A moment without it, as when the phone changes networks, is not worth a word.
+    lost: i64,
+    /// When it was last heard.
+    heard: i64,
+    /// The last answers as they came, kept for the next start.
+    raw: [Value; 3],
+    sessions: Option<Vec<Session>>,
+    queue: Option<Queue>,
+    plans: Option<Vec<Plan>>,
+}
+
+impl Seen {
+    fn new(key: String, name: String) -> Seen {
+        Seen { key, name, reached: true, heard: now(), ..Seen::default() }
+    }
+
+    /// It answers, or has only just stopped.
+    fn is_there(&self) -> bool {
+        self.reached || now() - self.lost < SOON
+    }
+
+    fn take(&mut self, which: usize, v: Value, at: i64) {
+        match which {
+            0 => self.sessions = Some(data::sessions(&v).into_iter().map(|s| Session { pc: self.key.clone(), ..s }).collect()),
+            1 => self.queue = Some(data::queue(&v, at)),
+            _ => self.plans = Some(data::plans(&v)),
+        }
+        self.raw[which] = v;
+    }
+
+    fn need(&self) -> usize {
+        self.sessions.iter().flatten().filter(|s| s.needs_you).count()
+    }
+}
+
 #[derive(Default)]
 struct Talk {
+    /// The PC it is on.
+    pc: String,
     id: String,
     page: Page,
     items: Vec<Item>,
@@ -53,18 +97,11 @@ struct Talk {
 pub struct App {
     view: View,
     tab: Tab,
-    /// The PC this phone is connected to.
-    pc: Option<String>,
-    reached: bool,
-    /// Since when it is not. A moment without it, as when the phone changes networks, is not worth a word.
-    lost: i64,
-    /// When the PC was last heard.
-    heard: i64,
-    /// The last answers as they came, kept for the next start.
-    raw: [Value; 3],
-    sessions: Option<Vec<Session>>,
-    queue: Option<Queue>,
-    plans: Option<Vec<Plan>>,
+    /// The PCs this phone is connected to, and the one that is shown.
+    pcs: Vec<Seen>,
+    at: usize,
+    /// Stands for the shown one while there is none.
+    none: Seen,
     filter: Filter,
     search: String,
     rows: usize,
@@ -90,21 +127,17 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(pc: Option<String>) -> (Ui, App) {
+    /// `pcs`: the key and the name of each PC the phone knows.
+    pub fn new(pcs: Vec<(String, String)>) -> (Ui, App) {
         let mut ui = Ui::new(theme());
         let body = ui.column(ui.root, Style::new().w(ALL).h(ALL).fill(BG));
-        let view = if pc.is_some() { View::Tab(Tab::Now) } else { View::Pair };
+        let view = if !pcs.is_empty() { View::Tab(Tab::Now) } else { View::Pair };
         let mut app = App {
             view,
             tab: Tab::Now,
-            pc,
-            reached: true,
-            lost: 0,
-            heard: now(),
-            raw: [Value::Null, Value::Null, Value::Null],
-            sessions: None,
-            queue: None,
-            plans: None,
+            pcs: pcs.into_iter().map(|(key, name)| Seen::new(key, name)).collect(),
+            at: 0,
+            none: Seen::default(),
             filter: Filter::All,
             search: String::new(),
             rows: ROWS,
@@ -133,68 +166,89 @@ impl App {
         std::mem::take(&mut self.asks)
     }
 
-    /// What is on the screen, for the next start: it then shows at once, before the PC answers.
+    fn seen(&self) -> &Seen {
+        self.pcs.get(self.at).unwrap_or(&self.none)
+    }
+
+    /// The PC that the open page is about: a conversation can be on another one.
+    fn shown(&self) -> &Seen {
+        let of_talk = || self.pcs.iter().find(|p| p.key == self.talk.pc);
+        if self.view == View::Talk { of_talk().unwrap_or(&self.none) } else { self.seen() }
+    }
+
+    /// What is on the screen, for the next start: it then shows at once, before a PC answers.
     pub fn saved(&self) -> Option<String> {
-        self.pc.as_ref()?;
-        let [sessions, queue, usage] = &self.raw;
-        Some(json!({"at": self.heard, "sessions": sessions, "queue": queue, "usage": usage}).to_string())
+        let of = |p: &Seen| {
+            let [sessions, queue, usage] = &p.raw;
+            (p.key.clone(), json!({"at": p.heard, "sessions": sessions, "queue": queue, "usage": usage}))
+        };
+        let all: serde_json::Map<String, Value> = self.pcs.iter().map(of).collect();
+        (!all.is_empty()).then(|| json!({"shown": self.seen().key, "pcs": all}).to_string())
     }
 
     pub fn restore(&mut self, ui: &mut Ui, saved: &str) {
         let Ok(v) = serde_json::from_str::<Value>(saved) else { return };
-        let at = v["at"].as_i64().unwrap_or(0);
-        for (which, key) in ["sessions", "queue", "usage"].into_iter().enumerate() {
-            if v[key].is_object() {
-                self.take(which, v[key].clone(), at);
+        for p in &mut self.pcs {
+            let of = &v["pcs"][&p.key];
+            let Some(at) = of["at"].as_i64() else { continue };
+            for (which, key) in ["sessions", "queue", "usage"].into_iter().enumerate() {
+                if of[key].is_object() {
+                    p.take(which, of[key].clone(), at);
+                }
             }
+            p.heard = at;
         }
-        self.heard = at;
-        self.refresh(ui);
+        self.at = self.pcs.iter().position(|p| v["shown"] == p.key.as_str()).unwrap_or(0);
+        self.build(ui);
     }
 
-    fn take(&mut self, which: usize, v: Value, at: i64) {
-        match which {
-            0 => self.sessions = Some(data::sessions(&v)),
-            1 => self.queue = Some(data::queue(&v, at)),
-            _ => self.plans = Some(data::plans(&v)),
-        }
-        self.raw[which] = v;
-    }
-
-    /// Puts what the connection told on the screen.
-    pub fn hear(&mut self, ui: &mut Ui, all: Vec<Said>) {
+    /// Puts what the connection to one PC told on the screen.
+    pub fn hear(&mut self, ui: &mut Ui, key: &str, all: Vec<Said>) {
         if all.is_empty() {
             return;
         }
         let mut rebuild = false;
         for said in all {
             match said {
-                Said::Sessions(v) => self.take(0, v, now()),
-                Said::Queue(v) if v["error"].is_null() => self.take(1, v, now()),
-                Said::Queue(_) => {}
-                Said::Usage(v) => self.take(2, v, now()),
-                Said::Page(n, v) if n == self.talk_number => self.take_page(data::page(&v)),
-                Said::NoPage(n) if n == self.talk_number => self.talk.gone = true,
-                Said::Page(..) | Said::NoPage(_) => {}
-                Said::Reached => (self.reached, self.heard) = (true, now()),
-                Said::Lost if self.reached => (self.reached, self.lost) = (false, now()),
-                Said::Lost => {}
                 Said::Paired(name) => {
-                    (self.pc, self.pairing, self.reached, self.heard) = (Some(name), false, true, now());
+                    self.pcs.retain(|p| p.key != key);
+                    self.pcs.push(Seen::new(key.to_string(), name));
+                    self.at = self.pcs.len() - 1;
+                    (self.pairing, self.talk) = (false, Talk::default());
                     self.typed.clear();
-                    self.forget_data();
-                    self.view = View::Tab(Tab::Now);
-                    self.tab = Tab::Now;
+                    (self.view, self.tab) = (View::Tab(Tab::Now), Tab::Now);
                     rebuild = true;
+                    continue;
                 }
                 Said::NotPaired(why) => {
                     (self.pairing, self.pair_note) = (false, why);
                     rebuild |= self.view == View::Pair;
+                    continue;
                 }
                 Said::PutOut => {
-                    self.leave_pc("The PC no longer knows this phone. Connect it again.");
-                    rebuild = true;
+                    rebuild |= self.leave_pc(key, true);
+                    continue;
                 }
+                Said::Page(n, v) => {
+                    if n == self.talk_number && key == self.talk.pc {
+                        self.take_page(data::page(&v));
+                    }
+                    continue;
+                }
+                Said::NoPage(n) => {
+                    self.talk.gone |= n == self.talk_number && key == self.talk.pc;
+                    continue;
+                }
+                _ => {}
+            }
+            let Some(p) = self.pcs.iter_mut().find(|p| p.key == key) else { continue };
+            match said {
+                Said::Sessions(v) => p.take(0, v, now()),
+                Said::Queue(v) if v["error"].is_null() => p.take(1, v, now()),
+                Said::Usage(v) => p.take(2, v, now()),
+                Said::Reached => (p.reached, p.heard) = (true, now()),
+                Said::Lost if p.reached => (p.reached, p.lost) = (false, now()),
+                _ => {}
             }
         }
         if rebuild { self.build(ui) } else { self.refresh(ui) }
@@ -217,17 +271,24 @@ impl App {
         t.read = true;
     }
 
-    fn forget_data(&mut self) {
-        self.raw = [Value::Null, Value::Null, Value::Null];
-        (self.sessions, self.queue, self.plans) = (None, None, None);
-        self.talk = Talk::default();
-    }
-
-    fn leave_pc(&mut self, why: &str) {
-        self.pc = None;
-        self.pair_note = why.to_string();
-        self.forget_data();
-        self.view = View::Pair;
+    /// The PC is gone from this phone. True when the open page was about it.
+    fn leave_pc(&mut self, key: &str, put_out: bool) -> bool {
+        let Some(i) = self.pcs.iter().position(|p| p.key == key) else { return false };
+        let was_open = self.shown().key == key || self.at == i;
+        let name = self.pcs.remove(i).name;
+        if i < self.at || self.at == self.pcs.len() {
+            self.at = self.at.saturating_sub(1);
+        }
+        if self.talk.pc == key {
+            self.talk = Talk::default();
+        }
+        if self.pcs.is_empty() {
+            self.view = View::Pair;
+            self.pair_note = if put_out { format!("{name} no longer knows this phone. Connect it again.") } else { String::new() };
+        } else if was_open {
+            self.view = View::Pc;
+        }
+        was_open
     }
 
     /// A code that came from outside: another app shared it. The person still says Connect.
@@ -257,7 +318,7 @@ impl App {
     pub fn back(&mut self, ui: &mut Ui) -> bool {
         match self.view {
             View::Talk | View::Pc => self.go(ui, View::Tab(self.tab)),
-            View::Pair if self.pc.is_some() => self.go(ui, View::Tab(self.tab)),
+            View::Pair if !self.pcs.is_empty() => self.go(ui, View::Tab(self.tab)),
             View::Tab(Tab::Now) | View::Pair => return false,
             View::Tab(_) => {
                 self.tab = Tab::Now;
@@ -269,7 +330,7 @@ impl App {
 
     fn go(&mut self, ui: &mut Ui, view: View) {
         if self.view == View::Talk && view != View::Talk {
-            self.asks.push(Ask::Talk(None));
+            self.asks.push(Ask::Talk(std::mem::take(&mut self.talk.pc), None));
             self.talk = Talk::default();
         }
         self.view = view;
@@ -307,9 +368,14 @@ impl App {
                 self.tab = tab;
                 self.go(ui, View::Tab(tab));
             }
-            Do::Open(id) => {
-                self.asks.push(Ask::Talk(Some(id.clone())));
-                self.talk = Talk { id, ..Talk::default() };
+            Do::Use(key) => {
+                self.at = self.pcs.iter().position(|p| p.key == key).unwrap_or(self.at);
+                (self.search, self.rows, self.tab) = (String::new(), ROWS, Tab::Now);
+                self.go(ui, View::Tab(Tab::Now));
+            }
+            Do::Open(pc, id) => {
+                self.asks.push(Ask::Talk(pc.clone(), Some(id.clone())));
+                self.talk = Talk { pc, id, ..Talk::default() };
                 self.view = View::Talk;
                 self.build(ui);
             }
@@ -332,8 +398,9 @@ impl App {
                 self.refresh(ui);
             }
             Do::Disconnect => {
-                self.asks.push(Ask::Disconnect);
-                self.leave_pc("");
+                let key = self.seen().key.clone();
+                self.leave_pc(&key, false);
+                self.asks.push(Ask::Disconnect(key));
                 self.build(ui);
             }
             Do::Pair => {
@@ -390,14 +457,14 @@ impl App {
             View::Tab(Tab::Sessions) => "Sessions",
             View::Tab(Tab::Queue) => "Queue",
             View::Tab(Tab::Usage) => "Usage",
-            View::Pc => "Your PC",
+            View::Pc => if self.pcs.len() > 1 { "Your PCs" } else { "Your PC" },
             View::Talk | View::Pair => "",
         };
         if matches!(self.view, View::Tab(_)) {
             ui.text(row, Label::new(title, f.semi, 27.0, INK), Style::new().w(ALL));
             let link = ui.row(row, Style::new().h(Len::Px(TOUCH)).pad(10.0, 0.0, 10.0, 0.0).gap(8.0).radius(12.0).cross(Align::Center).clickable());
             self.dot = Some(dot(ui, link, GREEN));
-            let name = self.pc.clone().unwrap_or_default();
+            let name = self.seen().name.clone();
             ui.text(link, Label::new(&name, f.sans, 15.0, BODY), Style::new());
             ui.set_name(link, &format!("Connected to {name}"));
             self.acts.push((link, Do::Pc));
@@ -409,7 +476,7 @@ impl App {
             ui.text(row, Label::new(title, f.semi, 20.0, INK), Style::new().w(ALL));
             return;
         }
-        let known = self.sessions.iter().flatten().find(|s| s.id == self.talk.id).cloned().unwrap_or_default();
+        let known = self.shown().sessions.iter().flatten().find(|s| s.id == self.talk.id).cloned().unwrap_or_default();
         let text = ui.column(row, Style::new().w(ALL));
         ui.text(text, Label::new(&known.title, f.medium, 17.0, INK), Style::new().w(ALL));
         let of = [known.project.as_str(), data::provider_name(&known.provider)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -445,7 +512,7 @@ impl App {
 
     fn show_nav(&mut self, ui: &mut Ui) {
         let Some(nav) = self.nav else { return };
-        let need = self.sessions.iter().flatten().filter(|s| s.needs_you).count();
+        let need = self.pcs.iter().map(Seen::need).sum();
         if self.nav_shows == Some((self.tab, need)) {
             return;
         }
@@ -475,22 +542,24 @@ impl App {
 
     /// Whether the PC answers. Out of reach, what is on the screen says how old it is.
     fn show_link(&mut self, ui: &mut Ui) {
+        let p = self.shown();
+        let there = p.is_there();
+        let words = if there {
+            String::new()
+        } else if p.sessions.is_none() {
+            format!("{} is out of reach.", p.name)
+        } else {
+            let old = now() - p.heard;
+            format!("Out of reach. This is from {}.", if old < 60 { "a moment ago".into() } else { format!("{} ago", ago(old)) })
+        };
         if let Some(stale) = self.stale {
-            let old = now() - self.heard;
-            let words = if self.reached || now() - self.lost < SOON {
-                String::new()
-            } else if self.sessions.is_none() {
-                format!("{} is out of reach.", self.pc.as_deref().unwrap_or("Your PC"))
-            } else {
-                format!("Out of reach. This is from {}.", if old < 60 { "a moment ago".into() } else { format!("{} ago", ago(old)) })
-            };
             ui.set_visible(stale, !words.is_empty());
             if ui.nodes[stale].text() != words {
                 ui.set_text(stale, &words);
             }
         }
         if let Some(dot) = self.dot {
-            ui.set_fill(dot, Some(if self.reached || now() - self.lost < SOON { GREEN } else { AMBER }));
+            ui.set_fill(dot, Some(if there { GREEN } else { AMBER }));
         }
     }
 
@@ -524,9 +593,17 @@ impl App {
     }
 
     fn now_page(&self) -> Vec<Part> {
-        let Some(sessions) = &self.sessions else { return vec![calm("", "Reading from your PC…")] };
-        let need: Vec<Row> = sessions.iter().filter(|s| s.needs_you).cloned().map(Row::Session).collect();
-        let work: Vec<Row> = sessions.iter().filter(|s| s.works()).cloned().map(Row::Session).collect();
+        let here = self.seen();
+        if here.sessions.is_none() {
+            return vec![calm("", "Reading from your PC…")];
+        }
+        // What waits for the person is here from every PC, the shown one's first.
+        let others = self.pcs.iter().filter(|p| p.key != here.key);
+        let named = |p: &Seen, s: &Session| Row::Session(Session { on: (p.key != here.key).then(|| p.name.clone()), ..s.clone() });
+        let all: Vec<(&Seen, &Session)> = std::iter::once(here).chain(others).flat_map(|p| p.sessions.iter().flatten().map(move |s| (p, s))).collect();
+        let need: Vec<Row> = all.iter().filter(|(_, s)| s.needs_you).map(|(p, s)| named(p, s)).collect();
+        // One that is out of reach may have stopped working long ago.
+        let work: Vec<Row> = all.iter().filter(|(p, s)| s.works() && (p.key == here.key || p.is_there())).map(|(p, s)| named(p, s)).collect();
         let mut out = Vec::new();
         if need.is_empty() {
             let text = if work.is_empty() { "No agent is working right now.".to_string() } else { format!("{} working.", many(work.len(), "agent is", "agents are")) };
@@ -540,7 +617,7 @@ impl App {
             out.push(Part::Head { text: "Working".into(), more });
             out.push(group(work.into_iter().take(5).collect()));
         }
-        if let Some(q) = &self.queue {
+        if let Some(q) = &here.queue {
             out.push(Part::Head { text: "Build queue".into(), more: Some(("Open".into(), Do::Tab(Tab::Queue))) });
             let mut rows: Vec<Row> = q.jobs.iter().filter(|j| j.running).take(2).cloned().map(Row::Running).collect();
             if q.queued > 0 {
@@ -549,7 +626,7 @@ impl App {
             }
             out.push(if rows.is_empty() { calm("", "Nothing is running or waiting.") } else { group(rows) });
         }
-        let mut tight: Vec<(&Plan, &Window)> = self.plans.iter().flatten().flat_map(|p| p.windows.iter().map(move |w| (p, w))).filter(|(_, w)| !w.over).collect();
+        let mut tight: Vec<(&Plan, &Window)> = here.plans.iter().flatten().flat_map(|p| p.windows.iter().map(move |w| (p, w))).filter(|(_, w)| !w.over).collect();
         tight.sort_by_key(|(_, w)| w.left);
         if !tight.is_empty() {
             out.push(Part::Head { text: "Runs out first".into(), more: Some(("All usage".into(), Do::Tab(Tab::Usage))) });
@@ -559,7 +636,7 @@ impl App {
     }
 
     fn sessions_page(&self) -> Vec<Part> {
-        let Some(sessions) = &self.sessions else { return vec![calm("", "Reading from your PC…")] };
+        let Some(sessions) = &self.seen().sessions else { return vec![calm("", "Reading from your PC…")] };
         let words = self.search.trim().to_lowercase();
         let fits = |s: &&Session| {
             let shown = match self.filter {
@@ -604,7 +681,7 @@ impl App {
     }
 
     fn queue_page(&self) -> Vec<Part> {
-        let Some(q) = &self.queue else { return vec![calm("", "Reading from your PC…")] };
+        let Some(q) = &self.seen().queue else { return vec![calm("", "Reading from your PC…")] };
         let (run, wait): (Vec<_>, Vec<_>) = q.jobs.iter().cloned().partition(|j| j.running);
         let mut out = Vec::new();
         if run.is_empty() {
@@ -630,7 +707,7 @@ impl App {
     }
 
     fn usage_page(&self) -> Vec<Part> {
-        let Some(plans) = &self.plans else { return vec![calm("", "Reading from your PC…")] };
+        let Some(plans) = &self.seen().plans else { return vec![calm("", "Reading from your PC…")] };
         if plans.is_empty() {
             return vec![calm("No readings yet", "They appear once an agent on the PC reports what is left.")];
         }
@@ -680,22 +757,42 @@ impl App {
     }
 
     fn pc_page(&self) -> Vec<Part> {
+        let here = self.seen();
         let fact = |name: &str, value: &str| Row::Fact { name: name.into(), value: value.into() };
-        vec![
-            group(vec![fact("Name", self.pc.as_deref().unwrap_or("")), fact("Connection", if self.reached { "Encrypted, on your network" } else { "Out of reach" }), fact("This phone may", "Watch only")]),
+        let mut out = Vec::new();
+        if self.pcs.len() > 1 {
+            let row = |p: &Seen| {
+                let value = match p.need() {
+                    _ if !p.is_there() => "Out of reach".to_string(),
+                    0 if p.key == here.key => "Shown now".into(),
+                    0 => String::new(),
+                    1 => "1 needs you".into(),
+                    n => format!("{n} need you"),
+                };
+                Row::Pc { key: p.key.clone(), name: p.name.clone(), value, there: p.is_there(), shown: p.key == here.key }
+            };
+            out.extend([group(self.pcs.iter().map(row).collect()), head(&here.name)]);
+        }
+        let mut facts = vec![fact("Connection", if here.is_there() { "Encrypted, on your network" } else { "Out of reach" }), fact("This phone may", "Watch only")];
+        if self.pcs.len() == 1 {
+            facts.insert(0, fact("Name", &here.name));
+        }
+        out.extend([
+            group(facts),
             Part::Note("Which projects this phone sees is set on the PC, in Settings, Phones.".into()),
-            Part::Press { text: "Connect to another PC".into(), act: Do::Pair, main: false },
-            Part::Press { text: "Disconnect this phone".into(), act: Do::Disconnect, main: false },
-        ]
+            Part::Press { text: "Connect another PC".into(), act: Do::Pair, main: false },
+            Part::Press { text: format!("Disconnect {}", here.name), act: Do::Disconnect, main: false },
+        ]);
+        out
     }
 
     fn pair_page(&mut self, ui: &mut Ui) {
         let f = fonts();
-        if self.pc.is_some() {
+        if !self.pcs.is_empty() {
             let row = ui.row(self.body, Style::new().w(ALL).h(Len::Px(60.0)).pad(4.0, 6.0, 8.0, 4.0).cross(Align::Center));
             self.back_button(ui, row);
         }
-        let list = ui.list(self.body, Style::new().w(ALL).h(ALL).pad(24.0, if self.pc.is_some() { 8.0 } else { 56.0 }, 24.0, 24.0).gap(12.0));
+        let list = ui.list(self.body, Style::new().w(ALL).h(ALL).pad(24.0, if !self.pcs.is_empty() { 8.0 } else { 56.0 }, 24.0, 24.0).gap(12.0));
         self.list = list;
         let icon = Image::new(216, 216, hearth_icon::raster(216));
         ui.custom(list, Rc::new(move |c: &mut dyn Canvas, r: Rect| c.draw_image(&icon, r)), Style::new().size(72.0, 72.0));

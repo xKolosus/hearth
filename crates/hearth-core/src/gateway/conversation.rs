@@ -103,13 +103,16 @@ fn what_fits(items: Vec<Value>) -> Vec<Value> {
 
 /// `None` for what the phone does not show: the agent's thinking, and notes of a program.
 fn item(m: &HistoryMessage) -> Option<Value> {
+    let notice = (m.role == "user").then(|| crate::harness_notice(&m.text)).flatten();
     let who = match m.role.as_str() {
+        // The agent's own program says that a task ended: a step of the work, not the person's words.
+        "user" if notice.is_some() => "tool",
         "user" => "you",
         "assistant" => "agent",
         "tool" => "tool",
         _ => return None,
     };
-    let (text, cut) = shown(&m.text, MAX_ITEM_CHARS);
+    let (text, cut) = shown(notice.as_deref().unwrap_or(&m.text), MAX_ITEM_CHARS);
     let mut v = json!({"at": m.timestamp.map(|t| t.to_rfc3339()), "who": who, "text": text});
     if cut {
         v["cut"] = json!(true);
@@ -171,6 +174,16 @@ mod tests {
         let then = get(&path, Some(first.next));
         assert_eq!(texts(&then), ["new"]);
         assert!(get(&path, Some(then.next)).items.is_empty());
+    }
+
+    #[test]
+    fn a_program_s_notice_is_a_step_and_not_the_person_s_words() {
+        let tmp = TempDir::new().unwrap();
+        let note = "<task-notification><task-id>b1</task-id><status>completed</status><summary>Run the tests</summary></task-notification>";
+        let path = file(&tmp, &[line("user", "go on"), line("user", note)]);
+        let page = get(&path, None);
+        let said: Vec<_> = page.items.iter().map(|i| (i["who"].as_str().unwrap(), i["text"].as_str().unwrap())).collect();
+        assert_eq!(said, [("you", "go on"), ("tool", "Task finished: Run the tests · completed")]);
     }
 
     #[test]
