@@ -897,9 +897,11 @@ fn add_owner(ui: &mut Ui, rows: Id, provider: Provider, left: Option<f64>, shown
     ui.custom(inner, Rc::new(move |c: &mut dyn Canvas, r: Rect| crate::logos::draw_provider_logo(c, r, provider)), Style::new().size(15.0, 15.0));
     ui.text(inner, Label::new(name, f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
     if let Some(left) = left {
-        let percent = format!("{}%", (left * 100.0).round());
+        let (n, word) = crate::theme::plan_percent(left);
+        // Alone it is what is left, as everywhere; what is used says so.
+        let percent = if crate::theme::shows_used() { format!("{n}% {word}") } else { format!("{n}%") };
         ui.text(inner, Label::new(&percent, f.tab, TEXT_SECONDARY, crate::theme::quota_tone_color(left, false, p)), Style::new());
-        ui.set_name(row, &format!("{name}, {percent} left"));
+        ui.set_name(row, &format!("{name}, {n}% {word}"));
     }
     row
 }

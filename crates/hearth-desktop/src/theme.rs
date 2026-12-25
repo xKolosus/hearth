@@ -37,8 +37,10 @@ pub const RADII: Radii = Radii {
 
 // ── Type scale (logical px at 100% zoom; the UI zoom scales them with everything else) ──────────────────────
 
-/// Transcript prose and the composer input.
+/// Transcript prose and the composer input, until the person sets another size: see [`prose`].
 pub const TEXT_PROSE: f32 = 15.0;
+/// The sizes Settings offers for a conversation's text.
+pub const PROSE_SIZES: [f32; 4] = [14.0, TEXT_PROSE, 17.0, 19.0];
 /// A document's first-level heading in the artifact preview (the only text above the prose size).
 pub const TEXT_DISPLAY: f32 = 18.0;
 /// View and card titles, markdown headings (semibold, so they read above prose of the same size).
@@ -104,6 +106,48 @@ pub const ZOOM_STEP: f32 = 0.1;
 
 thread_local! {
     static ZOOM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    static PROSE: std::cell::Cell<f32> = const { std::cell::Cell::new(TEXT_PROSE) };
+    static SHOWS_USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The size of a conversation's text in force on this thread, at 100% zoom.
+pub fn prose() -> f32 {
+    PROSE.get()
+}
+
+pub fn set_prose(size: f32) {
+    PROSE.set(clamp_prose(size));
+}
+
+/// `size` as the layout can show it; what is no number is the usual size.
+pub fn clamp_prose(size: f32) -> f32 {
+    if size.is_finite() { size.clamp(PROSE_SIZES[0], PROSE_SIZES[PROSE_SIZES.len() - 1]) } else { TEXT_PROSE }
+}
+
+/// Whether plans say how much is used instead of how much is left.
+pub fn shows_used() -> bool {
+    SHOWS_USED.get()
+}
+
+pub fn set_shows_used(on: bool) {
+    SHOWS_USED.set(on);
+}
+
+/// The share of a plan to show, as a number and as a bar, for one that has `left` of it.
+pub fn plan_share(left: f64) -> f64 {
+    let left = left.clamp(0.0, 1.0);
+    if shows_used() { 1.0 - left } else { left }
+}
+
+/// "27% left", or "73% used". Both numbers are rounded from what is left, so they always make 100 together.
+pub fn plan_words(left: f64) -> String {
+    let (n, word) = plan_percent(left);
+    format!("{n}% {word}")
+}
+
+pub fn plan_percent(left: f64) -> (u32, &'static str) {
+    let left = (left.clamp(0.0, 1.0) * 100.0).round() as u32;
+    if shows_used() { (100 - left, "used") } else { (left, "left") }
 }
 
 /// The UI zoom in force on this thread (1.0 = 100%).

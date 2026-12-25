@@ -9,7 +9,7 @@ use crate::diff_panel::DiffAction;
 use crate::diff_view::DiffTarget;
 use crate::platform_os::copy_to_clipboard;
 use crate::ui::{format_prompt_with_attachments, ViewMode};
-use hearth_core::git::{cleanup_worktree, create_task_worktree, WorktreeSlug, BRANCH_PREFIX};
+use hearth_core::git::{cleanup_branch, create_task_worktree};
 use hearth_core::{hide_console_window, Provider, RunRequest, TrackedWorktree, WorktreeStatus};
 use hyperpane::widgets::Ui;
 use std::path::PathBuf;
@@ -97,7 +97,7 @@ impl HearthApp {
     pub(crate) fn place_for_new(&mut self, ui: &mut Ui, provider: Provider, task: &str) -> Option<(String, Option<PathBuf>)> {
         let (repo, dir) = self.state.active_repo_for_new_session();
         let Some(root) = dir.clone().filter(|_| self.state.in_own_worktree()) else { return Some((repo, dir)) };
-        match create_task_worktree(&self.paths, &root, task) {
+        match create_task_worktree(&self.config.copies_root(&self.paths), self.config.new_branch_prefix(), &root, task) {
             Ok((slug, made)) => {
                 if let Some(db) = self.db.as_ref() {
                     let _ = db.register_worktree(&TrackedWorktree {
@@ -205,15 +205,9 @@ impl HearthApp {
         let Some(sel) = self.state.selected_session().cloned() else {
             return;
         };
-        let Some(branch) = sel.branch.as_deref().filter(|b| b.starts_with(BRANCH_PREFIX)) else {
+        let Some(branch) = sel.branch.as_deref().filter(|b| self.config.is_own_branch(b)) else {
             self.state.toast = Some("This session is not running in a Hearth worktree.".into());
             self.state.refresh_banner(ui, &self.ids);
-            return;
-        };
-        let Some(slug_raw) = branch.strip_prefix(BRANCH_PREFIX) else {
-            return;
-        };
-        let Some(slug) = WorktreeSlug::from_title(slug_raw) else {
             return;
         };
         let Some(repo_root) = self
@@ -232,7 +226,7 @@ impl HearthApp {
             return;
         };
 
-        match cleanup_worktree(&repo_root, &slug, false, false) {
+        match cleanup_branch(&repo_root, branch, false, false) {
             Ok(gone) => {
                 if let Some(db) = self.db.as_ref() {
                     let _ = db.mark_worktree_status(&gone.path, WorktreeStatus::Cleaned);

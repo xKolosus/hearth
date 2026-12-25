@@ -37,7 +37,7 @@ pub struct AnvilSettings {
     /// head could start. Never past an exclusive head (a bench starts the moment the machine is free), and never
     /// beside an exclusive job. On an idle machine, a long head that is neither exclusive nor `--build-lock` may let
     /// one short job go first, once, while it has waited under 15 minutes. Off by default: the shared queue's policy
-    /// is the owners' call. Read when serve starts.
+    /// is the owners' call. A change is taken while serve runs.
     #[serde(default)]
     pub backfill: bool,
     /// What counts as short for backfill, in minutes of `--max-minutes`; held to 1..=15.
@@ -87,10 +87,31 @@ impl AnvilSettings {
             .unwrap_or_default()
     }
 
+    /// Like [`Self::load`], but a file that is there and cannot be read is an error, so nobody writes over it.
+    pub fn load_strict(paths: &HearthPaths) -> Result<Self, String> {
+        match std::fs::read_to_string(Self::path(paths)) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("anvil.json does not parse: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("anvil.json cannot be read: {e}")),
+        }
+    }
+
+    /// Lets short jobs go first or not, and leaves the rest of the file as it is. Gives what the file says now.
+    pub fn set_backfill(paths: &HearthPaths, on: bool) -> Result<bool, String> {
+        let mut now = Self::load_strict(paths)?;
+        if now.backfill != on {
+            now.backfill = on;
+            now.save(paths)?;
+        }
+        Ok(on)
+    }
+
     pub fn save(&self, paths: &HearthPaths) -> Result<(), String> {
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&paths.hearth_state_dir).map_err(|e| e.to_string())?;
-        std::fs::write(Self::path(paths), text).map_err(|e| e.to_string())
+        // In one step: serve reads it again as soon as it changes.
+        let (file, half) = (Self::path(paths), Self::path(paths).with_extension("json.tmp"));
+        std::fs::write(&half, text).and_then(|()| std::fs::rename(&half, &file)).map_err(|e| e.to_string())
     }
 }
 

@@ -117,7 +117,7 @@ impl RelayUiState {
             );
             ui.set_visible(
                 ids.btn_clean_worktree,
-                sel.branch.as_deref().is_some_and(|b| b.starts_with("hearth/")),
+                sel.branch.as_deref().is_some_and(|b| self.config.is_own_branch(b)),
             );
         } else {
             ui.set_visible(ids.btn_clean_worktree, false);

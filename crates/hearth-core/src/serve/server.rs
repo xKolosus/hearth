@@ -39,7 +39,7 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     let settings = AnvilSettings::load(paths);
     let sched = Scheduler::new(rules.now().budget, Policy::default())
         .with_night(rules.now().night)
-        .with_backfill(settings.backfill_rule());
+        .with_backfill(rules.now().backfill);
     let board = scan::start(paths.clone(), settings.external_lock.clone());
     // The waker reads anvil.json each pass: off (the default), it does nothing.
     let waker_lock = settings.external_lock.clone().map(|p| Box::new(LockFile(p)) as Box<dyn LockSource>);

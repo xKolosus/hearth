@@ -35,7 +35,7 @@ fn quota_texts(b: &QuotaBucket, waits: bool, now: DateTime<Utc>) -> [String; 2] 
         return ["Waits for the weekly limit", "Waiting"].map(String::from);
     }
     let left = b.remaining_fraction.clamp(0.0, 1.0);
-    let state = if left <= 0.0 { "Used up".to_string() } else { format!("{}% left", (left * 100.0).round()) };
+    let state = if left <= 0.0 { "Used up".to_string() } else { crate::theme::plan_words(left) };
     let reset = match b.reset_time {
         Some(at) if at <= now => " \u{b7} reset since".to_string(),
         Some(at) => format!(" \u{b7} resets in {}", format_until(Some(at), now)),
@@ -258,6 +258,8 @@ impl RelayUiState {
                     && (b.name.contains("Est.")
                         || b.description.as_deref().is_some_and(|d| d.contains("(est.)")))
             });
+        let used = crate::theme::shows_used();
+        ui.set_text(ids.quota_title, if used { "What Is Used With Each Provider" } else { "What Is Left With Each Provider" });
         let (freshness_text, freshness_stale) =
             format_quota_freshness(agy_mtime, claude_mtime, claude_is_estimated, now);
         ui.set_text(ids.quota_freshness_label, &freshness_text);
@@ -273,9 +275,9 @@ impl RelayUiState {
         others.retain(|pl| !matches!(pl.provider, Provider::Google | Provider::Anthropic));
         others.extend(self.quiet_plans());
         let mut d = self.chart_data.borrow_mut();
-        if d.other_plans != others {
+        if d.other_plans != others || d.other_plans_used != used {
             build_other_plans(ui, ids.other_plans, &others, &self.palette);
-            d.other_plans = others;
+            (d.other_plans, d.other_plans_used) = (others, used);
         }
     }
 }
@@ -300,10 +302,10 @@ fn build_other_plans(ui: &mut Ui, list: Id, plans: &[titlebar::PlanView], p: &Pa
         for w in &plan.windows {
             let cell = ui.row(row, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
             ui.text(cell, Label::new(&w.label, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Px(58.0)));
-            let frac = if w.waits { 0.0 } else { w.fraction as f32 };
+            let frac = if w.waits { 0.0 } else { crate::theme::plan_share(w.fraction) as f32 };
             let (bar, track) = (crate::theme::quota_tone_color(w.fraction, w.estimate, p), crate::theme::quota_track_color(w.fraction, w.estimate, p));
             ui.custom(cell, Rc::new(move |c: &mut dyn Canvas, r: Rect| crate::theme::draw_gauge(c, r, frac, bar, track)), Style::new().w(Len::Fill(1.0)).h(Len::Px(4.0)));
-            let left = if w.waits { "Waiting".to_string() } else { format!("{:.0}% left", w.fraction * 100.0) };
+            let left = if w.waits { "Waiting".to_string() } else { crate::theme::plan_words(w.fraction) };
             ui.text(cell, Label::new(&left, f.tab, TEXT_SECONDARY, p.body).align(Align::End), Style::new().w(Len::Px(60.0)));
         }
     }
@@ -632,7 +634,7 @@ fn draw_quota_column(
         (false, false, Some(_)) => (prov_ink, prov_soft),
         (false, false, None) => (p.muted, p.idle_bg),
     };
-    let pill_run = text::shape(f.tab_bold, TEXT_HEADER, if prov_buckets.is_empty() { "--" } else { summary.label.as_str() });
+    let pill_run = text::shape(f.tab_bold, TEXT_HEADER, if prov_buckets.is_empty() { "--".to_string() } else { super::titlebar::plan_label(&summary) }.as_str());
     let (pill_w, pill_x) = (pill_run.width + 12.0 * z, col.right() - (pill_run.width + 12.0 * z));
     if pill_x > col.x + 21.0 * z + title_run.width + 8.0 * z {
         c.fill_round_rect(Rect::new(pill_x, col.y + 2.0 * z, pill_w, 17.0 * z), 8.5 * z, pill_bg);
@@ -657,7 +659,7 @@ fn draw_quota_column(
         if y + 18.0 * z > col.bottom() + 2.0 * z {
             break;
         }
-        let frac = b.remaining_fraction.clamp(0.0, 1.0) as f32;
+        let frac = crate::theme::plan_share(b.remaining_fraction) as f32;
         let waits = waits_for_weekly(b, all_buckets);
         let label_run = truncate_to_width(&format_bucket_label(b), f.sans_med, TEXT_SECONDARY, (col.w * 0.56).max(80.0 * z));
         let text_y = if row_h >= 34.0 * z { y + 13.0 * z } else { y + 11.0 * z };
@@ -672,7 +674,7 @@ fn draw_quota_column(
         c.draw_text(&right_run, (col.right() - right_run.width).max(col.x + label_run.width + 10.0 * z), text_y, p.body);
 
         let (bar_y, bar_h) = if row_h >= 34.0 * z { (y + 19.0 * z, 10.0 * z) } else { (y + 15.0 * z, (row_h - 17.0 * z).clamp(7.0 * z, 10.0 * z)) };
-        // The bar is what is left. Used up keeps a red tip, so it does not look like a bar still to come. A window that
+        // The bar is what is left, or what is used if the person wants that. Used up keeps a red tip, so it does not look like a bar still to come. A window that
         // waits has no colour.
         let fill_w = if waits { 0.0 } else { (col.w * frac).max(6.0 * z) };
         let color = crate::theme::quota_tone_color(b.remaining_fraction, false, p);

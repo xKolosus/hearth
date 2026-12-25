@@ -198,6 +198,7 @@ impl HearthApp {
         mcp_rx: Receiver<Result<String, String>>,
     ) -> Self {
         let chosen_zoom = crate::theme::clamp_zoom(config.ui_zoom);
+        settings::look_as_set(&config);
         state.tasks_paths = Some(paths.clone());
         state.chat.db = db.is_some().then(|| HearthDb::open(&paths).ok()).flatten();
         let (lore_tx, lore_rx) = mpsc::channel();
@@ -382,7 +383,7 @@ impl HearthApp {
             .iter()
             .filter(|(card, _, _)| in_focus && !ui.nodes[*card].vis.is_empty())
             .filter_map(|(_, _, sid)| self.state.snapshot.find_session(sid));
-        checkouts_to_watch(self.state.selected_session().into_iter().chain(on_screen))
+        checkouts_to_watch(self.state.selected_session().into_iter().chain(on_screen), |b| self.config.is_own_branch(b))
     }
 
     /// What a link leads to; a relative path is one of the shown session's folder.
@@ -455,7 +456,7 @@ impl HearthApp {
         }
         self.look_at_phones();
         self.offer_models_in_settings(ui, true);
-        self.ask_about_start_up(ui);
+        self.ask_outside_config(ui);
         // One that was missing or signed out may have been installed or signed in since, here or outside Hearth.
         let all_well = self.state.diagnostics_loaded && self.state.diagnostics.assistants_ready(&self.config);
         if all_well {
@@ -1044,7 +1045,9 @@ impl HearthApp {
     /// the reader where they were. Does nothing (and allocates nothing) while the zoom in force stays the same.
     pub(crate) fn apply_zoom(&mut self, ui: &mut Ui) {
         let z = crate::theme::fit_zoom(self.chosen_zoom, ui.size);
-        if z == crate::theme::zoom() {
+        let prose = crate::theme::clamp_prose(self.config.ui_text);
+        let resized = prose != crate::theme::prose();
+        if z == crate::theme::zoom() && !resized {
             return;
         }
         let list = self.ids.insp_messages_list;
@@ -1052,6 +1055,16 @@ impl HearthApp {
         // A titlebar popover is placed in window pixels for one zoom: close it rather than leave it adrift.
         self.state.close_titlebar_popover(ui, &mut self.ids);
         crate::theme::set_zoom(z);
+        if resized {
+            crate::theme::set_prose(prose);
+            // What is written is as large as what is read.
+            for field in [self.ids.composer, self.ids.chat.field] {
+                if let hyperpane::widgets::Kind::Field(f) = &mut ui.nodes[field].kind {
+                    f.size = prose;
+                }
+            }
+            ui.text_scale_changed();
+        }
         crate::zoom::apply_text_scale(ui, self.system_text_scale);
         self.fit_panels(ui);
         // Lay out at the new zoom first, so the rebuild measures the feed's new width: built once, at the right

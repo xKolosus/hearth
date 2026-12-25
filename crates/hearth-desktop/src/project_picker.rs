@@ -49,6 +49,8 @@ pub enum Mode {
     Edit,
     /// Which projects a phone shows. `adding`: the code to scan comes next.
     Phone { adding: bool },
+    /// Which projects are private.
+    Private,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +62,8 @@ pub enum Outcome {
     Done(Vec<String>),
     /// Closed: a phone shows every project but these (lowercase names).
     Phone { off: Vec<String>, adding: bool },
+    /// Closed: every project is private but these (lowercase names).
+    Private { off: Vec<String> },
     /// Closed on a first start with nothing to list: begin a session.
     StartSession,
     /// Look for sessions once more.
@@ -127,7 +131,7 @@ impl ProjectPicker {
     pub fn is_open(&self, ui: &Ui) -> bool {
         self.widgets.as_ref().is_some_and(|w| match self.mode {
             Mode::First => ui.nodes[w.root].visible,
-            Mode::Edit | Mode::Phone { .. } => ui.is_open(w.root),
+            Mode::Edit | Mode::Phone { .. } | Mode::Private => ui.is_open(w.root),
         })
     }
 
@@ -161,6 +165,11 @@ impl ProjectPicker {
     /// The same list for a phone. `off`: the projects without a tick, in lowercase.
     pub fn open_phone(&mut self, ui: &mut Ui, projects: Vec<Project>, off: &HashSet<String>, adding: bool) {
         self.open_dialog(ui, Mode::Phone { adding }, projects, off);
+    }
+
+    /// The same list for the private marks. `off`: the projects without one, in lowercase.
+    pub fn open_private(&mut self, ui: &mut Ui, projects: Vec<Project>, off: &HashSet<String>) {
+        self.open_dialog(ui, Mode::Private, projects, off);
     }
 
     fn open_dialog(&mut self, ui: &mut Ui, mode: Mode, projects: Vec<Project>, hidden: &HashSet<String>) {
@@ -213,7 +222,7 @@ impl ProjectPicker {
         let Some(w) = &self.widgets else { return };
         match self.mode {
             Mode::First => ui.set_visible(w.root, false),
-            Mode::Edit | Mode::Phone { .. } => ui.close(w.root),
+            Mode::Edit | Mode::Phone { .. } | Mode::Private => ui.close(w.root),
         }
     }
 
@@ -226,6 +235,7 @@ impl ProjectPicker {
             Mode::First => "Your projects are already here",
             Mode::Edit => "Choose your projects",
             Mode::Phone { .. } => "What should your phone show?",
+            Mode::Private => "Which projects are private?",
         }
     }
 
@@ -243,6 +253,7 @@ impl ProjectPicker {
         hidden.sort_unstable();
         match self.mode {
             Mode::Phone { adding } => Outcome::Phone { off: hidden, adding },
+            Mode::Private => Outcome::Private { off: hidden },
             _ => Outcome::Done(hidden),
         }
     }
@@ -466,8 +477,11 @@ impl ProjectPicker {
     }
 
     fn summary(&self) -> String {
+        let on = self.projects.iter().filter(|q| !self.is_hidden(&q.name)).count();
+        if self.mode == Mode::Private {
+            return format!("{on} of {} ticked. No phone shows these, and no free model is given work there.", self.projects.len());
+        }
         if let Mode::Phone { .. } = self.mode {
-            let on = self.projects.iter().filter(|q| !self.is_hidden(&q.name)).count();
             return format!("{on} of {} ticked. The phone reads their sessions and can change nothing.", self.projects.len());
         }
         let projects: Vec<&Project> = self.projects.iter().filter(|q| !q.other).collect();
@@ -551,6 +565,7 @@ impl ProjectPicker {
             Mode::First => ["You can change this later in Settings.", "Nothing is moved or deleted."],
             Mode::Edit => ["Unticked projects stay out of your lists.", "Nothing is moved or deleted."],
             Mode::Phone { .. } => ["You can change this later in Settings.", "Private projects are never shown."],
+            Mode::Private => ["Your own plans still work there.", "Unticking lets no free model in."],
         };
         let foot = self.footer(ui, body, lines);
         let (cancel, go) = match self.mode {

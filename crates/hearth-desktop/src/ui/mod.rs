@@ -75,7 +75,7 @@ mod tests_plan;
 #[cfg(test)]
 mod tests_team;
 #[cfg(test)]
-mod tests_titlebar;
+pub(crate) mod tests_titlebar;
 #[cfg(test)]
 mod tests_many_rows;
 #[cfg(test)]
@@ -124,7 +124,7 @@ pub use build_settings::{CellIds, OptIds};
 pub use phone_card::PhoneLook;
 pub use roles::{left_of, set_entries, RoleAct};
 pub use settings::PageMark;
-pub use settings_table::{read as read_setting, usual as usual_setting, write as write_setting, Key as SetKey, Page as SetPage, Part as SetPart, Val as SetVal};
+pub use settings_table::{checked as checked_setting, read as read_setting, usual as usual_setting, write as write_setting, Key as SetKey, Page as SetPage, Part as SetPart, Val as SetVal};
 pub use sidebar::is_other_repo;
 
 use ids::{AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
@@ -551,6 +551,7 @@ fn build_with_config_inner(
         chart_sessions_by_provider: views.chart_sessions_by_provider,
         quota_gauges_canvas: views.quota_gauges_canvas,
         other_plans: views.other_plans,
+        quota_title: views.quota_title,
         quota_freshness_label: views.quota_freshness_label,
         set: settings.set,
         platforms: settings.platforms,

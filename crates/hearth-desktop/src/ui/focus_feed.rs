@@ -173,7 +173,7 @@ impl RelayUiState {
 
             ui.set_text(ids.insp_model, &sel.display_title());
             let (repo_label, repo_ink, repo_bg) = match sel.branch.as_deref() {
-                Some(br) if br.starts_with("hearth/") => {
+                Some(br) if self.config.is_own_branch(br) => {
                     (format!("⎇ {br}"), p.ember_bright, p.ember_soft)
                 }
                 Some(br) if !br.is_empty() => {

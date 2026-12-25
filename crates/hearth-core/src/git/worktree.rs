@@ -49,9 +49,55 @@ pub struct SessionWorktree {
     pub head: String,
 }
 
+/// Where worktrees go unless the person chose a folder.
+pub fn copies_root(paths: &HearthPaths) -> PathBuf {
+    paths.hearth_state_dir.join("worktrees")
+}
+
 pub fn worktrees_root(paths: &HearthPaths, repo: &Path) -> PathBuf {
-    let name = repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into());
-    paths.hearth_state_dir.join("worktrees").join(name)
+    in_root(&copies_root(paths), repo)
+}
+
+fn in_root(root: &Path, repo: &Path) -> PathBuf {
+    root.join(repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into()))
+}
+
+/// What the person wrote for the start of new branches, as it is used: with a "/" after a word. An error says why git
+/// would not take it.
+pub fn branch_prefix(said: &str) -> Result<String, String> {
+    let mut prefix = said.trim().to_string();
+    if prefix.is_empty() {
+        return Ok(prefix);
+    }
+    if prefix.ends_with(|c: char| c.is_ascii_alphanumeric()) {
+        prefix.push('/');
+    }
+    let known = |c: char| c.is_ascii_alphanumeric() || "/-_.".contains(c);
+    let part = |p: &str| !p.is_empty() && !p.starts_with(['.', '-']) && !p.ends_with('.') && !p.ends_with(".lock") && !p.contains("..");
+    // As the first part of a whole name: the last piece has the task's words after it.
+    if prefix.len() > 60 || !prefix.chars().all(known) || !format!("{prefix}x").split('/').all(part) {
+        return Err("a branch name takes letters, digits, - _ . and / between them".into());
+    }
+    Ok(prefix)
+}
+
+/// The person's own folder for copies, as it is used. An error says why it cannot be one.
+pub fn copies_folder(said: &str) -> Result<String, String> {
+    let folder = said.trim().trim_matches('"').trim();
+    let path = Path::new(folder);
+    if folder.is_empty() {
+        return Ok(String::new());
+    }
+    if !path.is_absolute() {
+        return Err("write the whole path, such as D:\\copies".into());
+    }
+    if path.is_file() {
+        return Err("that is a file".into());
+    }
+    match path.ancestors().find(|a| a.join(".git").exists()) {
+        Some(project) => Err(format!("it is inside the project {}, where every copy would show as a change", project.display())),
+        None => Ok(folder.to_string()),
+    }
 }
 
 /// Makes `hearth/<slug>` from `base` (the current HEAD when `None`) and checks it out in its own folder.
@@ -61,36 +107,53 @@ pub fn create_worktree(
     slug: &WorktreeSlug,
     base: Option<&str>,
 ) -> Result<SessionWorktree, String> {
-    let path = worktrees_root(paths, repo).join(slug.as_str());
+    make(&worktrees_root(paths, repo).join(slug.as_str()), repo, slug.branch(), base)
+}
+
+fn make(path: &Path, repo: &Path, branch: String, base: Option<&str>) -> Result<SessionWorktree, String> {
     if path.exists() {
         return Err(format!("{} already exists", path.display()));
     }
-    let branch = slug.branch();
     let target = path.to_string_lossy().into_owned();
     git(repo, &["worktree", "add", "-b", &branch, &target, base.unwrap_or("HEAD")])?;
-    let head = git(&path, &["rev-parse", "HEAD"])?;
-    Ok(SessionWorktree { path, branch, head })
+    let head = git(path, &["rev-parse", "HEAD"])?;
+    if !branch.starts_with(BRANCH_PREFIX) {
+        // Its name does not say whose it is; git forgets this with the branch.
+        git(repo, &["config", &own_key(&branch), "true"])?;
+    }
+    Ok(SessionWorktree { path: path.to_path_buf(), branch, head })
 }
 
-/// A worktree for a task called `title`. Work of the same name gets a number, and a title without a usable letter the
+fn own_key(branch: &str) -> String {
+    format!("branch.{branch}.hearth")
+}
+
+/// Whether Hearth made `branch`, whatever new ones are called now.
+pub fn is_own_branch(checkout: &Path, branch: &str) -> bool {
+    branch.starts_with(BRANCH_PREFIX) || git(checkout, &["config", "--get", &own_key(branch)]).is_ok_and(|v| v.trim() == "true")
+}
+
+/// A worktree for a task called `title`, in `root` and on a branch that starts with `prefix`. Work of the same name gets a number, and a title without a usable letter the
 /// time, so asking twice never fails.
-pub fn create_task_worktree(paths: &HearthPaths, repo: &Path, title: &str) -> Result<(WorktreeSlug, SessionWorktree), String> {
+pub fn create_task_worktree(root: &Path, prefix: &str, repo: &Path, title: &str) -> Result<(WorktreeSlug, SessionWorktree), String> {
+    let folder = in_root(root, repo);
+    let branch = |slug: &WorktreeSlug| format!("{prefix}{}", slug.as_str());
     let base = WorktreeSlug::from_title(title).unwrap_or_else(|| WorktreeSlug(format!("task-{}", chrono::Utc::now().format("%H%M%S"))));
     let taken = |slug: &WorktreeSlug| {
-        worktrees_root(paths, repo).join(slug.as_str()).exists()
-            || git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", slug.branch())]).is_ok()
+        folder.join(slug.as_str()).exists()
+            || git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", branch(slug))]).is_ok()
     };
     let numbered = (2..100).map(|n| WorktreeSlug(format!("{}-{n}", base.as_str())));
     let slug = std::iter::once(base.clone()).chain(numbered).find(|s| !taken(s)).ok_or("this name is used too often")?;
-    let made = create_worktree(paths, repo, &slug, None)?;
+    let made = make(&folder.join(slug.as_str()), repo, branch(&slug), None)?;
     Ok((slug, made))
 }
 
-/// Hearth's worktrees of `repo` (branches under `hearth/`).
+/// Hearth's worktrees of `repo`, whatever their branches are called.
 pub fn list_worktrees(repo: &Path) -> Result<Vec<SessionWorktree>, String> {
     Ok(parse_porcelain(&git(repo, &["worktree", "list", "--porcelain"])?)
         .into_iter()
-        .filter(|w| w.branch.starts_with(BRANCH_PREFIX))
+        .filter(|w| is_own_branch(repo, &w.branch))
         .collect())
 }
 
@@ -108,17 +171,18 @@ pub fn cleanup_worktree(
     delete_branch: bool,
     force: bool,
 ) -> Result<SessionWorktree, String> {
-    let branch = slug.branch();
-    let found = list_worktrees(repo)?
-        .into_iter()
-        .find(|w| w.branch == branch)
-        .ok_or_else(|| format!("no worktree on {branch}"))?;
+    cleanup_branch(repo, &slug.branch(), delete_branch, force)
+}
+
+/// [`cleanup_worktree`] by the branch's whole name.
+pub fn cleanup_branch(repo: &Path, branch: &str, delete_branch: bool, force: bool) -> Result<SessionWorktree, String> {
+    let found = on_branch(repo, branch)?;
     if !force && is_worktree_dirty(&found.path)? {
         return Err(
             "worktree has uncommitted changes; commit/stash first or pass force=true".into(),
         );
     }
-    remove_worktree(repo, slug, force)?;
+    remove(repo, &found, force)?;
     let _ = git(repo, &["worktree", "prune"]);
     if delete_branch {
         git(repo, &["branch", if force { "-D" } else { "-d" }, &found.branch])?;
@@ -133,19 +197,25 @@ pub fn prune_repo_worktrees(repo: &Path) -> Result<(), String> {
 
 /// Removes the worktree's folder and keeps its branch. Refuses one with uncommitted changes unless `force`.
 pub fn remove_worktree(repo: &Path, slug: &WorktreeSlug, force: bool) -> Result<SessionWorktree, String> {
-    let branch = slug.branch();
-    let found = list_worktrees(repo)?
-        .into_iter()
-        .find(|w| w.branch == branch)
-        .ok_or_else(|| format!("no worktree on {branch}"))?;
+    let found = on_branch(repo, &slug.branch())?;
+    remove(repo, &found, force)?;
+    Ok(found)
+}
+
+/// The worktree of a branch Hearth made; anyone else's is as if it were not there.
+fn on_branch(repo: &Path, branch: &str) -> Result<SessionWorktree, String> {
+    let all = parse_porcelain(&git(repo, &["worktree", "list", "--porcelain"])?);
+    all.into_iter().find(|w| w.branch == branch && is_own_branch(repo, branch)).ok_or_else(|| format!("no worktree on {branch}"))
+}
+
+fn remove(repo: &Path, found: &SessionWorktree, force: bool) -> Result<(), String> {
     let target = found.path.to_string_lossy().into_owned();
     let mut args = vec!["worktree", "remove"];
     if force {
         args.push("--force");
     }
     args.push(&target);
-    git(repo, &args)?;
-    Ok(found)
+    git(repo, &args).map(|_| ())
 }
 
 /// `git worktree list --porcelain`: blocks of `worktree <path>`, `HEAD <sha>`, `branch refs/heads/<name>`.
@@ -233,7 +303,7 @@ mod tests {
             hearth_state_dir: tmp.path().join("state"),
             code_roots: Vec::new(),
         };
-        let make = |title: &str| create_task_worktree(&paths, &repo, title).unwrap();
+        let make = |title: &str| create_task_worktree(&copies_root(&paths), BRANCH_PREFIX, &repo, title).unwrap();
         let (first, second) = (make("Fix the tide"), make("Fix the tide"));
         assert_eq!((first.0.as_str(), second.0.as_str()), ("fix-the-tide", "fix-the-tide-2"));
         assert!(first.1.path != second.1.path && second.1.path.join(".git").exists());
@@ -296,5 +366,48 @@ mod tests {
         assert_eq!(removed.branch, "hearth/clean-exit");
         assert!(!made.path.exists());
         assert!(g(&["branch", "--list", "hearth/clean-exit"]).trim().is_empty());
+    }
+
+    #[test]
+    fn a_copy_can_have_another_folder_and_branch_name_and_is_still_known_as_ours() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("demo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = |args: &[&str]| git(&repo, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]);
+        let root = tmp.path().join("copies");
+        let (_, made) = create_task_worktree(&root, "feature/", &repo, "Fix the tide").unwrap();
+        assert_eq!((made.path.clone(), made.branch.as_str()), (root.join("demo").join("fix-the-tide"), "feature/fix-the-tide"));
+        assert!(is_own_branch(&repo, "feature/fix-the-tide") && is_own_branch(&made.path, "feature/fix-the-tide"));
+        // Somebody's own worktree with a name like it is not Hearth's to clean.
+        let theirs = tmp.path().join("theirs");
+        g(&["worktree", "add", "-q", "-b", "feature/mine", theirs.to_str().unwrap()]);
+        assert!(!is_own_branch(&repo, "feature/mine"));
+        assert!(cleanup_branch(&repo, "feature/mine", false, true).unwrap_err().contains("no worktree"));
+        assert!(theirs.join(".git").exists());
+        assert_eq!(list_worktrees(&repo).unwrap().len(), 1, "listed as ours, and theirs is not");
+        assert_eq!(cleanup_branch(&repo, "feature/fix-the-tide", false, false).unwrap().path.file_name(), made.path.file_name());
+        assert!(!made.path.exists());
+    }
+
+    #[test]
+    fn a_branch_start_and_a_folder_are_checked_before_they_are_kept() {
+        for (said, used) in [("", ""), (" cosmin ", "cosmin/"), ("team/ui", "team/ui/"), ("wip-", "wip-"), ("a_b/", "a_b/")] {
+            assert_eq!(branch_prefix(said).as_deref(), Ok(used), "{said:?}");
+        }
+        for bad in ["/x", "a//b", "-x", "a b", "a..b", ".x", "x~", "a.lock/b", "\u{e9}t\u{e9}", &"a".repeat(80)] {
+            assert!(branch_prefix(bad).is_err(), "{bad:?}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let own = tmp.path().join("copies");
+        let said = format!(" \"{}\" ", own.display());
+        assert_eq!(copies_folder(&said).unwrap(), own.display().to_string(), "it need not be there yet");
+        assert_eq!(copies_folder("  ").unwrap(), "");
+        assert!(copies_folder("copies").is_err());
+        std::fs::create_dir_all(tmp.path().join("shop/.git")).unwrap();
+        assert!(copies_folder(tmp.path().join("shop/copies").to_str().unwrap()).unwrap_err().contains("inside the project"));
+        std::fs::write(tmp.path().join("note"), "x").unwrap();
+        assert!(copies_folder(tmp.path().join("note").to_str().unwrap()).is_err());
     }
 }

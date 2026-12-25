@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::markdown::{inline, is_plain, plain, ColumnAlign, Inline, Link, ListItem, Marker, Marks, Span};
-use crate::theme::{zoom, Fonts, TEXT_DISPLAY};
+use crate::theme::{prose, zoom, Fonts, TEXT_DISPLAY};
 use hyperpane::select::SelectText;
 use hyperpane::text::{shape, Font, TextRun};
 
@@ -36,7 +36,7 @@ struct Look {
 
 impl Look {
     fn new(f: &Fonts, p: &Palette, size: f32, ink: Color) -> Self {
-        let code_size = if size > TEXT_UI { TEXT_UI } else { TEXT_SECONDARY };
+        let code_size = if size > TEXT_UI { prose() - 2.0 } else { TEXT_SECONDARY };
         Look {
             font: f.sans,
             bold: f.sans_semi,
@@ -527,17 +527,22 @@ fn rich_node(ui: &mut Ui, parent: Id, spans: &[Span], links: Vec<Link>, look: Lo
 pub(super) fn code(ui: &mut Ui, parent: Id, lang: &str, code: &str, p: &Palette, f: &Fonts, width: f32) -> Option<f32> {
     let spans = crate::syntax::highlight_block(lang, code)?;
     let spans: Vec<Span> = spans.into_iter().map(|s| Span { text: s.text, marks: Marks { token: Some(s.kind), ..Marks::default() } }).collect();
-    let look = Look { font: f.tab, bold: f.tab, line: LINE_PROSE, ..Look::new(f, p, TEXT_SECONDARY, p.ink) };
+    let look = Look { font: f.tab, bold: f.tab, line: LINE_PROSE, ..Look::new(f, p, code_block_size(), p.ink) };
     Some(rich_node(ui, parent, &spans, Vec::new(), look, width, 4.0, 18.0).1)
+}
+
+/// Blocks of code are three steps smaller than the text around them.
+pub(super) fn code_block_size() -> f32 {
+    prose() - 3.0
 }
 
 /// A prose paragraph; returns its height.
 pub(super) fn paragraph(ui: &mut Ui, parent: Id, text: &str, p: &Palette, f: &Fonts, ink: Color, width: f32) -> f32 {
-    text_node(ui, parent, text, Look::new(f, p, TEXT_PROSE, ink), width, 4.0, 20.0, "")
+    text_node(ui, parent, text, Look::new(f, p, prose(), ink), width, 4.0, 20.0, "")
 }
 
 pub(super) fn heading(ui: &mut Ui, parent: Id, level: u8, text: &str, p: &Palette, f: &Fonts, width: f32) -> f32 {
-    let size = if level == 1 { TEXT_DISPLAY } else { TEXT_TITLE };
+    let size = if level == 1 { prose() + (TEXT_DISPLAY - TEXT_PROSE) } else { prose() };
     let look = Look { font: f.sans_semi, ..Look::new(f, p, size, p.ink) };
     let col = ui.column(parent, Style::new().w(Len::Fill(1.0)).pad(0.0, 4.0, 0.0, 0.0));
     let h = text_node(ui, col, text, look, width, 0.0, 0.0, "") + 4.0;
@@ -548,7 +553,7 @@ pub(super) fn heading(ui: &mut Ui, parent: Id, level: u8, text: &str, p: &Palett
 pub(super) fn quote(ui: &mut Ui, parent: Id, text: &str, p: &Palette, f: &Fonts, width: f32) -> f32 {
     let row = ui.row(parent, Style::new().w(Len::Fill(1.0)).gap(10.0));
     ui.column(row, Style::new().w(Len::Px(2.0)).h(Len::Fill(1.0)).radius(1.0).fill(p.line));
-    let h = text_node(ui, row, text, Look::new(f, p, TEXT_PROSE, p.muted), width - 12.0, 0.0, 0.0, "");
+    let h = text_node(ui, row, text, Look::new(f, p, prose(), p.muted), width - 12.0, 0.0, 0.0, "");
     ui.nodes[row].style.h = Len::Px(h);
     h
 }
@@ -561,12 +566,12 @@ pub(super) fn rule(ui: &mut Ui, parent: Id, p: &Palette) -> f32 {
 
 /// A list as one column; returns its height. Wrapped lines line up with their item's text.
 pub(super) fn list(ui: &mut Ui, parent: Id, items: &[ListItem], p: &Palette, f: &Fonts, ink: Color, width: f32) -> f32 {
-    let look = Look::new(f, p, TEXT_PROSE, ink);
+    let look = Look::new(f, p, prose(), ink);
     let line_h = look.line_px() / zoom();
     // Numbers share a column as wide as the widest, so "9." and "10." have their text on one line.
     let widest = items
         .iter()
-        .filter_map(|i| if let Marker::Number(n) = &i.marker { Some(unzoom(shape(f.tab, TEXT_PROSE, n).width)) } else { None })
+        .filter_map(|i| if let Marker::Number(n) = &i.marker { Some(unzoom(shape(f.tab, prose(), n).width)) } else { None })
         .fold(0.0, f32::max);
     let marker_w = |m: &Marker| if matches!(m, Marker::Number(_)) { widest.max(10.0) + 8.0 } else { INDENT };
     let col = ui.column(parent, Style::new().w(Len::Fill(1.0)).gap(ITEM_GAP));
@@ -577,8 +582,8 @@ pub(super) fn list(ui: &mut Ui, parent: Id, items: &[ListItem], p: &Palette, f: 
         let row = ui.row(col, Style::new().w(Len::Fill(1.0)).pad(indent, 0.0, 0.0, 0.0));
         let marker = item.marker.clone();
         let (muted, on, tab) = (p.muted, p.ink, f.tab);
-        let number = if let Marker::Number(n) = &marker { Some(shape(tab, TEXT_PROSE, n)) } else { None };
-        let (pad, ascent) = (((look.line_px() - look.font.line_height(TEXT_PROSE)) / 2.0).max(0.0), look.font.ascent(TEXT_PROSE));
+        let number = if let Marker::Number(n) = &marker { Some(shape(tab, prose(), n)) } else { None };
+        let (pad, ascent) = (((look.line_px() - look.font.line_height(prose())) / 2.0).max(0.0), look.font.ascent(prose()));
         let name = match &marker {
             Marker::Number(n) => n.clone(),
             Marker::Task(true) => "done".into(),
@@ -672,7 +677,7 @@ fn stacked(rows: &[Vec<String>]) -> Vec<Vec<String>> {
 pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<String>], p: &Palette, f: &Fonts, width: f32) -> f32 {
     let z = zoom();
     let (px, py) = (CELL_PAD.0 * z, CELL_PAD.1 * z);
-    let body = Look::new(f, p, TEXT_UI, p.body);
+    let body = Look::new(f, p, prose() - 2.0, p.body);
     let head = Look { font: f.sans_semi, ink: p.ink, ..body };
     let records = rows.iter().any(|r| r.len() == 1 && align.len() > 1);
     let whole = |row: usize| align.len() > 1 && rows[row].len() == 1;

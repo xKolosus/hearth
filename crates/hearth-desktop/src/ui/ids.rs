@@ -64,6 +64,8 @@ pub struct ChartData {
     pub quota: Vec<QuotaBucket>,
     /// The Usage view's rows below the two subscriptions, as last built.
     pub(crate) other_plans: Vec<titlebar::PlanView>,
+    /// Those rows say what is used, not what is left.
+    pub(crate) other_plans_used: bool,
     pub now: DateTime<Utc>,
 }
 
@@ -400,6 +402,7 @@ pub struct Ids {
     pub chart_sessions_by_provider: Id,
     pub quota_gauges_canvas: Id,
     pub other_plans: Id,
+    pub quota_title: Id,
     pub quota_freshness_label: Id,
 
     // Settings & Subscriptions view

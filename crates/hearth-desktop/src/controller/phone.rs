@@ -126,7 +126,7 @@ impl HearthApp {
     }
 
     /// Each project's folder: the one in the index, else the outermost its sessions ran in.
-    fn project_folders(&self) -> HashMap<String, String> {
+    pub(crate) fn project_folders(&self) -> HashMap<String, String> {
         let mut found = HashMap::new();
         for s in self.state.snapshot.all_sessions.iter() {
             let Some(cwd) = s.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()).filter(|c| !c.is_empty()) else { continue };

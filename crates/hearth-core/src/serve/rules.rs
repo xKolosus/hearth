@@ -1,6 +1,7 @@
 //! The settings Anvil works by, read again when their file changes, so a change in Settings needs no restart.
 
-use crate::anvil::{Budget, NightRule};
+use super::settings::AnvilSettings;
+use crate::anvil::{BackfillRule, Budget, NightRule};
 use crate::config::HearthConfig;
 use crate::os::MachineTotals;
 use crate::paths::HearthPaths;
@@ -12,34 +13,37 @@ pub(super) struct Rules {
     pub night: NightRule,
     pub budget: Budget,
     pub keep_ram_mb: u32,
+    /// From anvil.json, the others from config.json.
+    pub backfill: BackfillRule,
 }
 
 impl Rules {
-    pub fn of(cfg: &HearthConfig, totals: MachineTotals) -> Rules {
+    pub fn of(cfg: &HearthConfig, anvil: &AnvilSettings, totals: MachineTotals) -> Rules {
         Rules {
             night: NightRule::from_settings(&cfg.anvil_night_window, cfg.anvil_long_exclusive_minutes),
             budget: Budget::keeping(cfg.anvil_keep_cores, cfg.anvil_keep_ram_mb, totals.cores, totals.ram_mb),
             keep_ram_mb: cfg.anvil_keep_ram_mb,
+            backfill: anvil.backfill_rule(),
         }
     }
 }
 
-/// Watches config.json by its time and size: one look at the file's entry, and a read only when it changed.
+/// Watches the two files by their time and size: one look at each entry, and a read only when one changed.
 pub(super) struct RulesFile {
     paths: HearthPaths,
-    file: PathBuf,
+    files: [PathBuf; 2],
     totals: MachineTotals,
-    seen: Option<(SystemTime, u64)>,
+    seen: [Option<(SystemTime, u64)>; 2],
     now: Rules,
 }
 
 impl RulesFile {
     pub fn new(paths: &HearthPaths, totals: MachineTotals) -> RulesFile {
-        let file = HearthConfig::config_path(paths);
+        let files = [HearthConfig::config_path(paths), AnvilSettings::path(paths)];
         // The time first: a change made while reading is seen as one next time.
-        let seen = stamp(&file);
-        let now = Rules::of(&HearthConfig::load(paths), totals);
-        RulesFile { paths: paths.clone(), file, totals, seen, now }
+        let seen = files.each_ref().map(|f| stamp(f));
+        let now = Rules::of(&HearthConfig::load(paths), &AnvilSettings::load(paths), totals);
+        RulesFile { paths: paths.clone(), files, totals, seen, now }
     }
 
     pub fn now(&self) -> Rules {
@@ -48,13 +52,14 @@ impl RulesFile {
 
     /// The rules, if they are others than before. A file that cannot be read changes nothing.
     pub fn changed(&mut self) -> Option<Rules> {
-        let stamp = stamp(&self.file);
-        if stamp == self.seen {
+        let seen = self.files.each_ref().map(|f| stamp(f));
+        if seen == self.seen {
             return None;
         }
         let cfg = HearthConfig::load_strict(&self.paths).ok()?;
-        self.seen = stamp;
-        let rules = Rules::of(&cfg, self.totals);
+        let anvil = AnvilSettings::load_strict(&self.paths).ok()?;
+        self.seen = seen;
+        let rules = Rules::of(&cfg, &anvil, self.totals);
         (rules != std::mem::replace(&mut self.now, rules)).then_some(rules)
     }
 }
@@ -93,6 +98,19 @@ mod tests {
         std::fs::write(HearthConfig::config_path(&paths), "{ not json").unwrap();
         assert_eq!(file.changed(), None);
         assert_eq!(file.now().budget.cores, 2);
+        cfg.save(&paths).unwrap();
+        // Short jobs first is in Anvil's own file, whose other settings stay.
+        AnvilSettings { lock_handoff_secs: 7, short_job_minutes: 5, ..Default::default() }.save(&paths).unwrap();
+        file.changed();
+        assert!(!file.now().backfill.enabled);
+        AnvilSettings::set_backfill(&paths, true).unwrap();
+        assert_eq!(file.changed().unwrap().backfill, BackfillRule::on(5));
+        assert_eq!(AnvilSettings::load(&paths).lock_handoff_secs, 7);
+        std::fs::write(AnvilSettings::path(&paths), "{ not json").unwrap();
+        assert!(file.changed().is_none() && AnvilSettings::set_backfill(&paths, false).is_err());
+        assert_eq!(std::fs::read_to_string(AnvilSettings::path(&paths)).unwrap(), "{ not json", "never written over");
+        std::fs::remove_file(AnvilSettings::path(&paths)).unwrap();
+        file.changed();
         // Asked to keep everything, one core still works.
         cfg.anvil_keep_cores = 64;
         cfg.save(&paths).unwrap();

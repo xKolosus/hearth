@@ -412,6 +412,22 @@ pub(crate) fn quiet_plans(silent: Vec<(Provider, String)>) -> Vec<PlanView> {
         .collect()
 }
 
+/// A plan's tightest window in words, "Wk 27% left", or "Wk 73% used" for who wants that.
+pub(super) fn plan_label(s: &ProviderQuotaSummary) -> String {
+    match s.remaining_fraction {
+        Some(left) if crate::theme::shows_used() => s.label.replace(&format!("{}% left", (left * 100.0).round() as u32), &crate::theme::plan_words(left)),
+        _ => s.label.clone(),
+    }
+}
+
+/// The same as a number alone.
+fn chip_label(s: &ProviderQuotaSummary) -> String {
+    match s.remaining_fraction {
+        Some(left) if crate::theme::shows_used() => format!("{}{}%", if s.is_estimate { "~" } else { "" }, crate::theme::plan_percent(left).0),
+        _ => s.short_label(),
+    }
+}
+
 /// The chip's text colour for a plan: the tone of its tightest window, red below the route's floor.
 fn plan_ink(plan: &PlanView, p: &Palette) -> Color {
     let f = plan.summary.remaining_fraction.unwrap_or(1.0);
@@ -548,13 +564,13 @@ pub(crate) fn build_plans_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, plans
         for w in &plan.windows {
             let row = ui.row(body, Style::new().w(Len::Fill(1.0)).h(Len::Px(WIN_ROW_H)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0).gap(WIN_GAP).cross(Align::Center));
             ui.text(row, Label::new(&w.label, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_LABEL_W)));
-            let shown = if w.waits { 0.0 } else { w.fraction as f32 };
+            let shown = if w.waits { 0.0 } else { crate::theme::plan_share(w.fraction) as f32 };
             let (frac, bar, track) = (shown, quota_tone_color(w.fraction, w.estimate, p), crate::theme::quota_track_color(w.fraction, w.estimate, p));
             ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_gauge(c, r, frac, bar, track)), Style::new().w(Len::Fill(1.0)).h(Len::Px(GAUGE_H)));
-            let pct = (w.fraction * 100.0).round() as u32;
+            let (pct, word) = crate::theme::plan_percent(w.fraction);
             let (pct_text, pct_ink) = if w.waits {
                 ("Waiting".to_string(), p.muted)
-            } else if w.estimate { (format!("~{pct}%"), p.muted) } else { (format!("{pct}% left"), p.body) };
+            } else if w.estimate { (format!("~{pct}%"), p.muted) } else { (format!("{pct}% {word}"), p.body) };
             ui.text(row, Label::new(&pct_text, f.tab, TEXT_SECONDARY, pct_ink).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_PCT_W)));
             let reset = ui.text(row, Label::new(&w.reset, f.tab, TEXT_SECONDARY, p.muted).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_RESET_W)));
             if w.resets_at.is_some() {
@@ -812,10 +828,10 @@ impl RelayUiState {
             ui.set_visible(slot.row, true);
             let frac = plan.summary.remaining_fraction.unwrap_or(0.0);
             let ink = plan_ink(plan, p);
-            slot.paint.set(SlotPaint { provider: Some(plan.provider), fraction: frac as f32, bar: ink });
-            ui.set_text(slot.text, &plan.summary.short_label());
+            slot.paint.set(SlotPaint { provider: Some(plan.provider), fraction: if plan.summary.remaining_fraction.is_some() { crate::theme::plan_share(frac) as f32 } else { 0.0 }, bar: ink });
+            ui.set_text(slot.text, &chip_label(&plan.summary));
             ui.set_color(slot.text, ink);
-            ui.set_name(slot.row, &format!("{} {}", plan.name, plan.summary.label));
+            ui.set_name(slot.row, &format!("{} {}", plan.name, plan_label(&plan.summary)));
             ui.mark_dirty(slot.mark);
             ui.mark_dirty(slot.gauge);
         }

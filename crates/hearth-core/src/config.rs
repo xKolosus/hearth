@@ -153,6 +153,18 @@ pub struct HearthConfig {
     pub new_session_with: Option<Provider>,
     /// A message is sent with Ctrl+Enter, and Enter starts a new line.
     pub ctrl_enter_sends: bool,
+    /// The size of a conversation's text at 100% zoom, in pixels; the desktop keeps it within its limits.
+    pub ui_text: f32,
+    /// Plans say how much of them is used, not how much is left.
+    pub show_used: bool,
+    /// Days without use before a session goes to the archived ones.
+    pub archive_after_days: u32,
+    /// What the names of new branches start with, for sessions with a copy of their own. Blank: "hearth/".
+    pub branch_prefix: String,
+    /// Where those copies are kept. Blank: `worktrees` in Hearth's folder.
+    pub copies_folder: String,
+    /// The editor code opens in, by name. Blank: what Windows has set, or one that is found.
+    pub code_editor: String,
     /// This machine's identity: its name, the projects it offers and an optional session cap.
     pub machine: crate::machine::MachineConfig,
     /// The read-only LAN gateway: off by default.
@@ -262,6 +274,12 @@ impl Default for HearthConfig {
             notices: NoticeConfig::default(),
             new_session_with: None,
             ctrl_enter_sends: false,
+            ui_text: 15.0,
+            show_used: false,
+            archive_after_days: crate::model::ARCHIVE_AFTER_DAYS as u32,
+            branch_prefix: String::new(),
+            copies_folder: String::new(),
+            code_editor: String::new(),
             machine: crate::machine::MachineConfig::default(),
             gateway: crate::gateway::GatewayConfig::default(),
             phone: crate::gateway::PhoneConfig::default(),
@@ -312,6 +330,24 @@ impl HearthConfig {
         fs::rename(&tmp, &dest).map_err(|e| format!("rename {}: {e}", dest.display()))?;
         crate::platforms::learn(&self.platforms);
         Ok(dest)
+    }
+
+    /// What new branches start with.
+    pub fn new_branch_prefix(&self) -> &str {
+        Some(self.branch_prefix.trim()).filter(|p| !p.is_empty()).unwrap_or(crate::git::BRANCH_PREFIX)
+    }
+
+    /// Whether `branch` is named as Hearth names its own.
+    pub fn is_own_branch(&self, branch: &str) -> bool {
+        branch.starts_with(crate::git::BRANCH_PREFIX) || branch.starts_with(self.new_branch_prefix())
+    }
+
+    /// The folder new copies go in, one folder in it for each project.
+    pub fn copies_root(&self, paths: &HearthPaths) -> PathBuf {
+        match self.copies_folder.trim() {
+            "" => crate::git::copies_root(paths),
+            folder => PathBuf::from(folder),
+        }
     }
 
     pub fn provider(&self, provider: Provider) -> &ProviderConfig {

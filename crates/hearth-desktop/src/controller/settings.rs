@@ -1,8 +1,9 @@
 //! Settings: a change is saved as it is made and in force at once. There is no Save button.
 
 use super::{save_config_guarded, HearthApp};
-use crate::ui::{read_setting, set_entries, usual_setting, write_setting, RoleAct, SetKey, SetPart, SetVal};
+use crate::ui::{checked_setting, read_setting, set_entries, usual_setting, write_setting, RoleAct, SetKey, SetPart, SetVal};
 use hearth_core::route::{Route, RoleEntry};
+use hearth_core::serve::AnvilSettings;
 use hearth_core::{db::HearthDb, HearthConfig, Provider};
 use hyperpane::widgets::{Ui, UiEvent};
 
@@ -25,6 +26,12 @@ impl StartUp {
 
 /// The assistants whose models Settings offers.
 const WITH_MODELS: [Provider; 2] = [Provider::Anthropic, Provider::Google];
+
+/// Puts in force, on this thread, what every view looks up as it draws.
+pub(crate) fn look_as_set(config: &HearthConfig) {
+    crate::theme::set_shows_used(config.show_used);
+    hearth_core::model::set_archive_after_days(config.archive_after_days);
+}
 
 impl HearthApp {
     /// Takes an event if it is Settings' own. Lists are handled by [`Self::on_setting_picked`].
@@ -97,6 +104,8 @@ impl HearthApp {
             self.open_setup(ui);
         } else if id == set.projects {
             self.open_projects(ui);
+        } else if id == set.private {
+            self.open_private_projects(ui);
         } else if id == set.mcp_link {
             self.spawn_mcp_registration(ui, self.config.clone());
         } else if id == set.open_folder {
@@ -192,6 +201,20 @@ impl HearthApp {
             }
             return self.state.show_setting(ui, &self.ids, key);
         }
+        if let (SetKey::ShortFirst, &SetVal::On(on)) = (key, &val) {
+            match AnvilSettings::set_backfill(&self.base_paths, on) {
+                Ok(now) => self.state.settings.short_first = now,
+                Err(why) => self.say(ui, format!("Not saved: {why}")),
+            }
+            return self.state.show_setting(ui, &self.ids, key);
+        }
+        let val = match checked_setting(key, val) {
+            Ok(val) => val,
+            Err(why) => {
+                self.say(ui, format!("Not saved: {why}."));
+                return self.state.show_setting(ui, &self.ids, key);
+            }
+        };
         if val != read_setting(key, &self.config) {
             self.change_config(ui, &[key], |cfg| write_setting(key, cfg, val));
         }
@@ -207,6 +230,9 @@ impl HearthApp {
             cfg.routes.roles = HearthConfig::default().routes.roles;
         });
         self.show_roles(ui);
+        if self.state.settings.short_first {
+            self.put_setting(ui, SetKey::ShortFirst, usual_setting(SetKey::ShortFirst));
+        }
         self.set_ui_zoom(ui, self.config.ui_zoom);
         self.state.populate_settings_form(ui, &self.ids);
         if self.state.config_parse_error.is_none() {
@@ -234,6 +260,15 @@ impl HearthApp {
             self.run_picker.forget();
             self.state.sync_perm_mode_button(ui, &self.ids);
         }
+        if is(|k| matches!(k, SetKey::ShowAs | SetKey::ArchiveAfter)) {
+            look_as_set(&self.config);
+            self.state.sync_all(ui, &mut self.ids);
+            // More of the older sessions are read, or fewer.
+            self.spawn_snapshot_refresh();
+        }
+        if is(|k| matches!(k, SetKey::TextSize)) {
+            self.apply_zoom(ui);
+        }
         if is(|k| matches!(k, SetKey::LookEvery)) {
             self.fallback_poll_ticks = self.config.poll_interval_secs.clamp(5, 60) as u32;
         }
@@ -252,10 +287,12 @@ impl HearthApp {
         self.state.refresh_platforms(ui, &mut self.ids);
     }
 
-    /// The tray's menu changes it too.
-    pub(crate) fn ask_about_start_up(&mut self, ui: &mut Ui) {
+    /// The two settings that are not in Hearth's file: the tray's menu changes one too, and Anvil has the other.
+    pub(crate) fn ask_outside_config(&mut self, ui: &mut Ui) {
         self.state.settings.starts_up = (self.start_up.is)();
+        self.state.settings.short_first = AnvilSettings::load(&self.base_paths).backfill;
         self.state.show_setting(ui, &self.ids, SetKey::StartUp);
+        self.state.show_setting(ui, &self.ids, SetKey::ShortFirst);
     }
 
     /// Asks the assistants for their models, for the lists in Settings.
@@ -385,7 +422,7 @@ mod tests {
     fn the_search_finds_a_setting_in_whichever_section_it_is() {
         let tmp = TempStateDir::new("set-search");
         let (mut ui, mut app) = in_settings(&tmp);
-        assert_eq!(rows(&ui, &app), ["Zoom", "Start with Windows", "Open On", "Show the Panel on the Right", "Start New Sessions With", "Send Messages With", "Stay Awake While Agents Work"]);
+        assert_eq!(rows(&ui, &app), ["Zoom", "Conversation Text", "Start with Windows", "Open On", "Show the Panel on the Right", "Start New Sessions With", "Send Messages With", "Archive a Session After", "Stay Awake While Agents Work"]);
         let tools = app.ids.set.pages.iter().find(|p| p.page == SetPage::Assistants).unwrap().nav;
         assert!(app.on_settings_event(&mut ui, &UiEvent::Clicked(tools)));
         assert!(rows(&ui, &app).contains(&"Claude: Model".to_string()));
@@ -473,7 +510,7 @@ mod tests {
             },
         };
         let switch = app.ids.set.opt(SetKey::StartUp).control;
-        app.ask_about_start_up(&mut ui);
+        app.ask_outside_config(&mut ui);
         assert!(ui.toggle_on(switch));
         ui.set_toggle(switch, false);
         assert!(app.on_settings_event(&mut ui, &UiEvent::Changed(switch)));
@@ -509,6 +546,96 @@ mod tests {
         app.put_setting(&mut ui, SetKey::Of(Provider::Anthropic, SetPart::On), SetVal::On(false));
         app.start_with_the_last_used(&mut ui);
         assert_ne!(app.state.draft_provider, Provider::Anthropic);
+    }
+
+    #[test]
+    fn a_plan_says_what_is_used_and_the_text_grows_at_once() {
+        let tmp = TempStateDir::new("set-look");
+        let (mut ui, mut app) = in_settings(&tmp);
+        let left = crate::theme::plan_words(0.27);
+        app.put_setting(&mut ui, SetKey::ShowAs, SetVal::Pick(1));
+        assert_eq!((left.as_str(), crate::theme::plan_words(0.27).as_str()), ("27% left", "73% used"));
+        assert_eq!([0.0, 0.005, 1.0].map(crate::theme::plan_words), ["100% used", "99% used", "0% used"]);
+        assert!((crate::theme::plan_share(0.27) - 0.73).abs() < 1e-9, "the bar goes with the words");
+        app.put_setting(&mut ui, SetKey::ShowAs, SetVal::Pick(0));
+        assert_eq!(crate::theme::plan_words(0.27), "27% left");
+
+        let size = |ui: &Ui, id: hyperpane::widgets::Id| ui.field_ref(id).unwrap().size;
+        app.put_setting(&mut ui, SetKey::TextSize, SetVal::Pick(2));
+        assert_eq!((crate::theme::prose(), size(&ui, app.ids.composer), size(&ui, app.ids.chat.field)), (17.0, 17.0, 17.0));
+        app.put_setting(&mut ui, SetKey::TextSize, usual_setting(SetKey::TextSize));
+        assert_eq!((crate::theme::prose(), size(&ui, app.ids.composer)), (15.0, 15.0));
+
+        app.put_setting(&mut ui, SetKey::ArchiveAfter, SetVal::Pick(3));
+        assert_eq!((hearth_core::model::archive_after_days(), on_disk(&tmp).archive_after_days), (30, 30));
+        hearth_core::model::set_archive_after_days(7);
+    }
+
+    #[test]
+    fn a_folder_or_a_branch_name_that_cannot_be_used_is_not_kept_and_says_why() {
+        let tmp = TempStateDir::new("set-copies");
+        let (mut ui, mut app) = in_settings(&tmp);
+        let shown = |ui: &Ui, app: &HearthApp, key| ui.field_text(app.ids.set.opt(key).control).to_string();
+        app.put_setting(&mut ui, SetKey::BranchStart, SetVal::Text("cosmin".into()));
+        assert_eq!((on_disk(&tmp).branch_prefix.as_str(), shown(&ui, &app, SetKey::BranchStart).as_str()), ("cosmin/", "cosmin/"));
+        app.put_setting(&mut ui, SetKey::BranchStart, SetVal::Text("not a name".into()));
+        assert!(app.state.toast.as_deref().unwrap().starts_with("Not saved: a branch name takes"));
+        app.put_setting(&mut ui, SetKey::CopiesFolder, SetVal::Text("copies".into()));
+        assert!(app.state.toast.as_deref().unwrap().starts_with("Not saved: write the whole path"));
+        assert_eq!((shown(&ui, &app, SetKey::BranchStart).as_str(), shown(&ui, &app, SetKey::CopiesFolder).as_str()), ("cosmin/", ""));
+        assert_eq!(on_disk(&tmp).copies_folder, "");
+        let folder = tmp.paths.hearth_state_dir.join("copies").display().to_string();
+        app.put_setting(&mut ui, SetKey::CopiesFolder, SetVal::Text(folder.clone()));
+        assert_eq!(app.config.copies_root(&app.paths).display().to_string(), folder);
+        assert_eq!(app.config.new_branch_prefix(), "cosmin/");
+    }
+
+    #[test]
+    fn short_jobs_first_is_kept_in_anvils_own_file() {
+        let tmp = TempStateDir::new("set-short");
+        AnvilSettings { lock_handoff_secs: 9, backfill: true, ..Default::default() }.save(&tmp.paths).unwrap();
+        let (mut ui, mut app) = in_settings(&tmp);
+        app.ask_outside_config(&mut ui);
+        let switch = app.ids.set.opt(SetKey::ShortFirst).control;
+        assert!(ui.toggle_on(switch), "as the file has it");
+        app.put_setting(&mut ui, SetKey::ShortFirst, SetVal::On(false));
+        let file = AnvilSettings::load_strict(&tmp.paths).unwrap();
+        assert_eq!((file.backfill, file.lock_handoff_secs, ui.toggle_on(switch)), (false, 9, false));
+        std::fs::write(AnvilSettings::path(&tmp.paths), "{ broken").unwrap();
+        app.put_setting(&mut ui, SetKey::ShortFirst, SetVal::On(true));
+        assert!(app.state.toast.as_deref().unwrap().starts_with("Not saved") && !ui.toggle_on(switch));
+        assert_eq!(std::fs::read_to_string(AnvilSettings::path(&tmp.paths)).unwrap(), "{ broken");
+    }
+
+    #[test]
+    fn private_projects_are_ticked_and_unticked_from_settings() {
+        use crate::project_picker::Outcome;
+        let tmp = TempStateDir::new("set-private");
+        let (mut ui, mut app) = test_app(&tmp, private_ones(), 1420.0, 860.0);
+        let button = app.ids.set.private;
+        assert!(app.on_settings_event(&mut ui, &UiEvent::Clicked(button)));
+        assert!(app.projects.is_open(&ui));
+        let done = app.projects.key(&mut ui, hyperpane::widgets::Key::Enter, hyperpane::widgets::Mods::NONE);
+        assert_eq!(done, Outcome::Private { off: vec!["orchard".into(), "vault".into()] }, "none until somebody says so");
+        app.finish_projects(&mut ui, Outcome::Private { off: vec!["orchard".into()] });
+        let cfg = on_disk(&tmp);
+        assert!(cfg.is_private_folder("/work/vault") && !cfg.is_private_folder("/work/orchard"));
+        assert_eq!(app.state.toast.as_deref(), Some("1 project is private now."));
+        app.finish_projects(&mut ui, Outcome::Private { off: vec!["orchard".into(), "vault".into()] });
+        assert!(on_disk(&tmp).machine.projects.is_empty(), "and no free model gets it");
+    }
+
+    /// One session each in two projects.
+    fn private_ones() -> hearth_core::model::WorkspaceSnapshot {
+        let mut snap = multi_repo_snapshot();
+        snap.repos.clear();
+        snap.all_sessions.truncate(2);
+        for (s, name) in snap.all_sessions.iter_mut().zip(["orchard", "vault"]) {
+            s.repo = name.into();
+            s.cwd = Some(format!("/work/{name}").into());
+            s.is_subagent = false;
+        }
+        snap
     }
 
     /// "opus claude-plan" and so on, as the file has them.
@@ -630,5 +757,18 @@ mod tests {
         ui.set_field_text(app.ids.set.search, "program");
         app.state.search_settings(&mut ui, &app.ids);
         draw(&mut ui, &mut app, "21-search".into(), (1420, 860));
+        app.open_private_projects(&mut ui);
+        draw(&mut ui, &mut app, "22-private".into(), (1420, 860));
+        app.projects.close(&mut ui);
+        app.put_setting(&mut ui, SetKey::ShowAs, SetVal::Pick(1));
+        app.state.snapshot.quota = crate::ui::tests_titlebar::six_provider_quota();
+        app.state.sync_all(&mut ui, &mut app.ids);
+        app.state.switch_view(&mut ui, &mut app.ids, ViewMode::Charts);
+        draw(&mut ui, &mut app, "23-used".into(), (1420, 860));
+        app.state.switch_view(&mut ui, &mut app.ids, ViewMode::Focus);
+        for (n, size) in [(24, 1), (25, 3)] {
+            app.put_setting(&mut ui, SetKey::TextSize, SetVal::Pick(size));
+            draw(&mut ui, &mut app, format!("{n}-text"), (1420, 860));
+        }
     }
 }

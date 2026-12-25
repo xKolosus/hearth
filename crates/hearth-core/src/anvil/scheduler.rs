@@ -169,8 +169,8 @@ impl Scheduler {
 
     /// Takes the settings as they are now: the night and what is kept for the person. Running jobs go on; a waiting one
     /// that asks for more than there is now runs alone.
-    pub fn set_rules(&mut self, night: NightRule, budget: Budget, keep_ram_mb: u32) {
-        (self.night, self.budget, self.keep_ram_mb) = (night, budget, keep_ram_mb);
+    pub fn set_rules(&mut self, night: NightRule, budget: Budget, keep_ram_mb: u32, backfill: BackfillRule) {
+        (self.night, self.budget, self.keep_ram_mb, self.backfill) = (night, budget, keep_ram_mb, backfill);
     }
 
     pub fn night(&self) -> NightRule {

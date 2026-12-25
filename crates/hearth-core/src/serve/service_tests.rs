@@ -697,11 +697,11 @@ fn what_is_kept_for_the_person_can_change_while_jobs_run() {
     let state = |s: &mut Service, id| view_of(s.handle(Request::Heartbeat { id }, at(5))).slot.state;
     assert_eq!((state(&mut s, first), state(&mut s, second)), (SlotState::Running, SlotState::Queued), "4 cores for jobs");
     let less = crate::HearthConfig { anvil_keep_cores: 1, ..Default::default() };
-    s.follow(&Rules::of(&less, totals));
+    s.follow(&Rules::of(&less, &Default::default(), totals));
     s.tick(at(5));
     assert_eq!(state(&mut s, second), SlotState::Running, "5 cores for jobs");
     // Kept back again, what runs goes on and the next one waits.
-    s.follow(&Rules::of(&crate::HearthConfig { anvil_keep_cores: 5, ..Default::default() }, totals));
+    s.follow(&Rules::of(&crate::HearthConfig { anvil_keep_cores: 5, ..Default::default() }, &Default::default(), totals));
     s.tick(at(5));
     let third = view_of(s.handle(job(1), at(5))).slot.id;
     assert_eq!((state(&mut s, first), state(&mut s, third)), (SlotState::Running, SlotState::Queued));

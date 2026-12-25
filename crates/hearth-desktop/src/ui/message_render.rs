@@ -577,7 +577,7 @@ pub(super) fn render_rich_blocks(
             ContentBlock::Code { lang, code } => {
                 let code_w = (para_w - 38.0).max(120.0);
                 let lang_h = if lang.is_empty() { 0.0 } else { 15.0 + 4.0 };
-                let code_para = Paragraph::new(code, f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
+                let code_para = Paragraph::new(code, f.tab, rich_text::code_block_size(), p.ink).leading(leading(f.tab, LINE_PROSE));
                 let card = ui.column(
                     parent,
                     Style::new()

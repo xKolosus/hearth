@@ -33,8 +33,8 @@ impl QuotaView {
 /// means the provider has no quota to show (a local model): the UI says "free" and draws no gauge.
 pub(super) fn team_quota(buckets: &[QuotaBucket], provider: Provider) -> Option<QuotaView> {
     let s = summarize_provider_quota(buckets, provider);
-    let label = s.label.trim_end_matches(" left").to_string();
-    s.remaining_fraction.map(|f| QuotaView { fraction: f as f32, label, left: f, estimate: s.is_estimate })
+    let label = super::titlebar::plan_label(&s).trim_end_matches(" left").to_string();
+    s.remaining_fraction.map(|f| QuotaView { fraction: crate::theme::plan_share(f) as f32, label, left: f, estimate: s.is_estimate })
 }
 
 impl RelayUiState {

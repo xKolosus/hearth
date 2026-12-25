@@ -65,6 +65,38 @@ impl HearthApp {
         self.projects.open_edit(ui, list, &self.state.hidden_projects);
     }
 
+    /// The private marks, from Settings.
+    pub(crate) fn open_private_projects(&mut self, ui: &mut Ui) {
+        let folders = self.project_folders();
+        let listed: Vec<_> = self.project_list().into_iter().filter(|q| folders.contains_key(&q.name)).collect();
+        if listed.is_empty() {
+            self.state.toast = Some("Hearth has found no project yet. Start a session first.".into());
+            return self.state.refresh_banner(ui, &self.ids);
+        }
+        let private = |name: &str| self.config.is_private_folder(&folders[name]);
+        let off = listed.iter().filter(|q| !private(&q.name)).map(|q| q.name.to_lowercase()).collect();
+        self.projects.open_private(ui, listed, &off);
+    }
+
+    fn keep_private_projects(&mut self, ui: &mut Ui, off: &[String]) {
+        let folders = self.project_folders().into_iter();
+        let list: Vec<_> = folders.map(|(name, path)| hearth_core::gateway::Ticked { on: !off.contains(&name.to_lowercase()), name, path }).collect();
+        // One without a line in the list was not asked about.
+        let asked: HashSet<String> = self.project_list().into_iter().map(|q| q.name).collect();
+        let list: Vec<_> = list.into_iter().filter(|t| asked.contains(&t.name)).collect();
+        let private = list.iter().filter(|t| t.on).count();
+        let said = match save_config_guarded(&self.base_paths, |cfg| cfg.set_private_projects(&list)) {
+            Ok((cfg, _)) => {
+                self.state.config.machine = cfg.machine.clone();
+                self.config.machine = cfg.machine;
+                format!("{} private now.", match private { 0 => "No project is".into(), 1 => "1 project is".into(), n => format!("{n} projects are") })
+            }
+            Err(e) => format!("Your choice was not saved: {e}"),
+        };
+        self.state.toast = Some(said);
+        self.state.refresh_banner(ui, &self.ids);
+    }
+
     /// Fresh lists arrived: the first start's screen counts again.
     pub(crate) fn refresh_first_projects(&mut self, ui: &mut Ui) {
         if self.projects.is_first(ui) {
@@ -95,6 +127,7 @@ impl HearthApp {
             Outcome::Ignored => return false,
             Outcome::Handled => {}
             Outcome::Phone { off, adding } => self.keep_phone_projects(ui, &off, adding),
+            Outcome::Private { off } => self.keep_private_projects(ui, &off),
             Outcome::LookAgain => self.spawn_snapshot_refresh(),
             Outcome::Done(hidden) => {
                 self.show_workspace(ui, true);

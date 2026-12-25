@@ -134,7 +134,7 @@ impl Service {
 
     /// Takes the settings as they are now; the next tick grants by them.
     pub(super) fn follow(&mut self, rules: &super::rules::Rules) {
-        self.sched.set_rules(rules.night, rules.budget, rules.keep_ram_mb);
+        self.sched.set_rules(rules.night, rules.budget, rules.keep_ram_mb, rules.backfill);
     }
 
     /// Keeps a hand-written lock's hold `secs` after its file goes (serve passes anvil.json's `lock_handoff_secs`).

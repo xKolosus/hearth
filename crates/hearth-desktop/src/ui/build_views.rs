@@ -40,6 +40,7 @@ pub(super) struct ViewsPart {
     pub chart_sessions_by_provider: Id,
     pub quota_gauges_canvas: Id,
     pub other_plans: Id,
+    pub quota_title: Id,
     pub quota_freshness_label: Id,
 }
 
@@ -545,7 +546,7 @@ pub(super) fn build_secondary_views(
             .cross(Align::Center)
             .gap(8.0),
     );
-    ui.text(
+    let quota_title = ui.text(
         gauges_hdr,
         Label::new("What Is Left With Each Provider", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
@@ -608,6 +609,7 @@ pub(super) fn build_secondary_views(
         chart_sessions_by_provider,
         quota_gauges_canvas,
         other_plans,
+        quota_title,
         quota_freshness_label,
     }
 }

@@ -325,6 +325,12 @@ fn age_archives_a_session_after_a_week_but_never_one_that_waits_for_an_answer() 
     week.pending_questions.clear();
     week.status = SessionStatus::Answering;
     assert_eq!(week.lifecycle(now), SessionLifecycle::Live);
+    // The person's own number of days.
+    let month = sample_rec("month", 29);
+    crate::model::set_archive_after_days(30);
+    assert_eq!(month.lifecycle(now), SessionLifecycle::Stale);
+    crate::model::set_archive_after_days(3);
+    assert_eq!(six.lifecycle(now), SessionLifecycle::Archived);
 }
 
 #[test]
@@ -380,6 +386,10 @@ fn a_busy_day_of_subagents_does_not_push_a_conversation_out_of_the_list() {
     assert!(has("talk"), "a conversation of this week stays");
     assert!(!has("old-talk") && !has("run"), "older ones and single runs still make room");
     assert_eq!(shown.len(), 201);
+    // Kept longer by the settings, they are read too.
+    crate::HearthConfig { archive_after_days: 30, ..Default::default() }.save(&paths).unwrap();
+    let shown = db.load_fast_snapshot(&paths).unwrap().expect("a snapshot").all_sessions;
+    assert!(shown.iter().any(|s| s.id == "old-talk"));
 }
 
 fn empty_snapshot() -> WorkspaceSnapshot {

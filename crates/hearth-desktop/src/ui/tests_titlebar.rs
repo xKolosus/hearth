@@ -164,7 +164,7 @@ fn a_short_window_scrolls_the_plans_inside_the_popover() {
 }
 
 /// Quota readings for six providers, as agy and the API probes report them.
-fn six_provider_quota() -> Vec<QuotaBucket> {
+pub(crate) fn six_provider_quota() -> Vec<QuotaBucket> {
     let now = Utc::now();
     let mut out = Vec::new();
     for (i, prov) in [
@@ -258,6 +258,37 @@ fn a_provider_without_a_number_says_why() {
     let pop = ui.nodes[overlay].rect;
     assert!(all.iter().all(|&id| inside(ui.nodes[id].rect, pop, false)));
     reset_zoom();
+}
+
+#[test]
+fn every_plan_says_what_is_used_as_soon_as_it_is_asked_for() {
+    fn texts(ui: &Ui, id: hyperpane::widgets::Id, out: &mut Vec<String>) {
+        out.push(ui.nodes[id].text().to_string());
+        ui.nodes[id].children.iter().for_each(|&c| texts(ui, c, out));
+    }
+    let mut snap = super::tests_fixtures::multi_repo_snapshot();
+    snap.quota = six_provider_quota();
+    let (mut ui, ids, mut state) = build(snap);
+    let shown = |ui: &mut Ui, state: &mut RelayUiState| {
+        state.refresh_charts_view(ui, &ids);
+        state.refresh_titlebar_chips(ui, &ids);
+        let mut rows = Vec::new();
+        texts(ui, ids.other_plans, &mut rows);
+        let chips: Vec<_> = ids.titlebar.slots.iter().map(|s| ui.nodes[s.text].text().to_string()).collect();
+        (ui.nodes[ids.quota_title].text().to_string(), rows, chips)
+    };
+    let left = shown(&mut ui, &mut state);
+    crate::theme::set_shows_used(true);
+    let used = shown(&mut ui, &mut state);
+    crate::theme::set_shows_used(false);
+    let words = |rows: &[String], word: &str| rows.iter().filter(|t| t.ends_with(word)).count();
+    assert_eq!((left.0.as_str(), used.0.as_str()), ("What Is Left With Each Provider", "What Is Used With Each Provider"));
+    // The same readings as before, and yet the rows are new.
+    assert_eq!((words(&left.1, "% left"), words(&left.1, "% used")), (8, 0), "{:?}", left.1);
+    assert_eq!((words(&used.1, "% left"), words(&used.1, "% used")), (0, 8), "{:?}", used.1);
+    let n = |t: &String| t.trim_matches(['~', '%']).parse::<u32>().unwrap();
+    assert!(left.2.iter().zip(&used.2).all(|(l, u)| n(l) + n(u) == 100), "{:?} {:?}", left.2, used.2);
+    assert_eq!(shown(&mut ui, &mut state), left, "and back");
 }
 
 #[test]

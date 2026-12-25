@@ -14,8 +14,9 @@ const READ: [&str; 41] = [
 ];
 /// Whose editor is taken for code that has none set, in this order.
 const TEXT_TYPES: [&str; 3] = [".md", ".json", ".txt"];
-/// Editors looked for when none is set for text either: the name, and where it installs itself for a user.
-const EDITORS: [(&str, &str); 3] = [("VS Code", "Microsoft VS Code/Code.exe"), ("Cursor", "cursor/Cursor.exe"), ("Zed", "Zed/Zed.exe")];
+/// Editors that can be chosen for code, and are looked for when none is set for text either: the name, and where it
+/// installs itself.
+pub const EDITORS: [(&str, &str); 3] = [("VS Code", "Microsoft VS Code/Code.exe"), ("Cursor", "cursor/Cursor.exe"), ("Zed", "Zed/Zed.exe")];
 
 /// A program for a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,17 +36,24 @@ struct Editor {
 /// What Windows has set for a type: the program's name, and its file unless it is a Store app.
 type Set = (Option<String>, Option<PathBuf>);
 
-/// The program for `path`, if one is sure to show it and not run it.
-pub fn app_for(path: &Path) -> Option<App> {
-    let installed = || {
-        let programs = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs");
-        EDITORS.iter().map(|(name, exe)| (name.to_string(), programs.join(exe))).find(|(_, exe)| exe.is_file())
-    };
-    choose(path, &windows::set_for, &kind, &installed)
+/// Where the editor called `name` is, installed for this user or for everyone.
+pub fn find_editor(name: &str) -> Option<PathBuf> {
+    let (_, exe) = EDITORS.iter().find(|(n, _)| *n == name)?;
+    let mine = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs"));
+    let all = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    [mine, all].into_iter().flatten().map(|dir| dir.join(exe)).find(|exe| exe.is_file())
+}
+
+/// The program for `path`, if one is sure to show it and not run it. `editor`: the one chosen for code, or blank.
+pub fn app_for(path: &Path, editor: &str) -> Option<App> {
+    let installed = || EDITORS.iter().find_map(|(name, _)| Some((name.to_string(), find_editor(name)?)));
+    let chosen = || Some((editor.to_string(), find_editor(editor)?));
+    choose(path, &chosen, &windows::set_for, &kind, &installed)
 }
 
 fn choose(
     path: &Path,
+    chosen: &dyn Fn() -> Option<(String, PathBuf)>,
     set_for: &dyn Fn(&str) -> Set,
     kind: &dyn Fn(PathBuf) -> Option<Editor>,
     installed: &dyn Fn() -> Option<(String, PathBuf)>,
@@ -56,6 +64,14 @@ fn choose(
         _ => None,
     };
     let dotted = format!(".{ext}");
+    // Only for code: a page, a picture or a list keeps the program Windows has for it.
+    if !READ.contains(&ext.as_str()) && crate::ui::is_text_previewable(path) {
+        if let Some((name, exe)) = chosen() {
+            if let Some(editor) = kind(exe) {
+                return Some(App { name, editor: Some(editor) });
+            }
+        }
+    }
     if let Some(app) = editor_for(&dotted) {
         return Some(app);
     }
@@ -217,6 +233,10 @@ mod tests {
 
     /// The program for `path` on a PC with Zed set for text, or with only Notepad set for it and VS Code installed.
     fn name(path: &str, zed: bool) -> Option<String> {
+        name_with(path, zed, None)
+    }
+
+    fn name_with(path: &str, zed: bool, chosen: Option<&str>) -> Option<String> {
         let set = |ext: &str| {
             let (name, exe) = match ext {
                 ".md" | ".json" if zed => ("Zed", "Zed.exe"),
@@ -233,8 +253,8 @@ mod tests {
             };
             (Some(name.into()), Some(exe.into()))
         };
-        let kind = |exe: PathBuf| ["Zed.exe", "Devin.exe", "Code.exe"].iter().any(|e| exe == Path::new(e)).then_some(Editor { exe, flag: None });
-        choose(Path::new(path), &set, &kind, &|| Some(("VS Code".into(), "Code.exe".into()))).map(|a| a.name)
+        let kind = |exe: PathBuf| ["Zed.exe", "Devin.exe", "Code.exe", "Cursor.exe"].iter().any(|e| exe == Path::new(e)).then_some(Editor { exe, flag: None });
+        choose(Path::new(path), &|| chosen.map(|e| (e.into(), format!("{e}.exe").into())), &set, &kind, &|| Some(("VS Code".into(), "Code.exe".into()))).map(|a| a.name)
     }
 
     #[test]
@@ -259,5 +279,21 @@ mod tests {
         assert!(app.open(Path::new(r"\\host\share\a.md"), None).unwrap_err().starts_with("Refused"));
         assert!(app.open(Path::new("D:/no/such/file.md"), None).unwrap_err().starts_with("Not found"));
         assert!(choose_app(Path::new("//host/a.md")).is_err());
+    }
+
+    #[test]
+    fn the_editor_chosen_for_code_opens_code_and_nothing_else() {
+        for path in ["a.rs", "a.py", "a.go", "a.ps1"] {
+            assert_eq!(name_with(path, true, Some("Cursor")).as_deref(), Some("Cursor"), "{path}");
+        }
+        for (path, app) in [("a.md", "Zed"), ("a.pdf", "Brave"), ("a.json", "Zed"), ("a.png", "Fotos")] {
+            assert_eq!(name_with(path, true, Some("Cursor")).as_deref(), Some(app), "{path}");
+        }
+        for path in ["a.exe", "a.lnk", "a.jar"] {
+            assert_eq!(name_with(path, true, Some("Cursor")), None, "{path}");
+        }
+        // One that cannot be told a line, or is no longer there, is passed over.
+        assert_eq!(name_with("a.rs", true, Some("Other")).as_deref(), Some("Devin"));
+        assert_eq!(find_editor("Notepad"), None);
     }
 }

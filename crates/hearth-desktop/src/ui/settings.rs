@@ -25,7 +25,11 @@ impl RelayUiState {
 
     /// What `key` is set to, wherever that is kept.
     pub fn setting(&self, key: Key) -> Val {
-        if key == Key::StartUp { Val::On(self.settings.starts_up) } else { read(key, &self.config) }
+        match key {
+            Key::StartUp => Val::On(self.settings.starts_up),
+            Key::ShortFirst => Val::On(self.settings.short_first),
+            _ => read(key, &self.config),
+        }
     }
 
     /// Puts one setting's value into its control, and the arrow beside it if it is not the usual one.

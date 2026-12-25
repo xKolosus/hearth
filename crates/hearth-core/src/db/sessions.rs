@@ -404,7 +404,8 @@ impl HearthDb {
         let mut all_sessions: Vec<SessionRecord> = Vec::new();
         // The newest rows of any kind, and besides them every conversation of the last days: a busy day of subagents
         // and one-off runs would otherwise push those out of the list.
-        let recent = (now - chrono::Duration::days(crate::model::ARCHIVE_AFTER_DAYS)).to_rfc3339();
+        let days = crate::config::HearthConfig::load(paths).archive_after_days.clamp(1, 365);
+        let recent = (now - chrono::Duration::days(i64::from(days))).to_rfc3339();
         {
             let mut stmt = self
                 .conn

@@ -3,7 +3,7 @@
 //! checkouts the window shows are wanted, each is asked at most once a minute, and a `gh` that cannot answer (not
 //! installed, not logged in, offline) stops every question for ten minutes.
 
-use hearth_core::git::{BranchPr, BRANCH_PREFIX};
+use hearth_core::git::BranchPr;
 use hearth_core::SessionRecord;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -121,12 +121,12 @@ fn shown(known: &Option<Known>) -> Option<&BranchPr> {
 }
 
 /// The checkouts to watch for `sessions` (the selected one and the sidebar's visible rows): each session's
-/// folder, once. A session whose transcript names a branch outside `hearth/` is skipped without running
+/// folder, once. A session whose transcript names a branch that is not `own` (Hearth's) is skipped without running
 /// anything; one that names none (agy's never do) is looked at, and the worker asks git which branch it is on.
-pub fn checkouts_to_watch<'a>(sessions: impl IntoIterator<Item = &'a SessionRecord>) -> Vec<PathBuf> {
+pub fn checkouts_to_watch<'a>(sessions: impl IntoIterator<Item = &'a SessionRecord>, own: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for session in sessions {
-        let may_be_hearth = session.branch.as_deref().is_none_or(|b| b.is_empty() || b.starts_with(BRANCH_PREFIX));
+        let may_be_hearth = session.branch.as_deref().is_none_or(|b| b.is_empty() || own(b));
         if let Some(cwd) = session.cwd.as_ref().filter(|_| may_be_hearth) {
             if !out.contains(cwd) {
                 out.push(cwd.clone());
@@ -244,7 +244,12 @@ mod tests {
             test_session("3", Some("agy"), None),
             test_session("4", None, Some("hearth/x")),
             test_session("5", Some("wt/fix"), Some("hearth/fix")),
+            test_session("6", Some("wt/team"), Some("team/fix")),
         ];
-        assert_eq!(checkouts_to_watch(&sessions), [path("wt/fix"), path("agy")]);
+        let own = |b: &str| hearth_core::HearthConfig::default().is_own_branch(b);
+        assert_eq!(checkouts_to_watch(&sessions, own), [path("wt/fix"), path("agy")]);
+        // New branches start with something else now, and the ones made before still count.
+        let cfg = hearth_core::HearthConfig { branch_prefix: "team/".into(), ..Default::default() };
+        assert_eq!(checkouts_to_watch(&sessions, |b| cfg.is_own_branch(b)), [path("wt/fix"), path("agy"), path("wt/team")]);
     }
 }

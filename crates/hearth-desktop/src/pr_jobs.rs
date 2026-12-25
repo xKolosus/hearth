@@ -3,19 +3,19 @@
 //! panel's.
 
 use crate::pr_schedule::Checked;
-use hearth_core::git::{branch_pr, git, BRANCH_PREFIX};
+use hearth_core::git::{branch_pr, git, is_own_branch};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-/// Looks at one checkout, on the calling thread: its branch from git, then, only on a `hearth/` branch, its pull
+/// Looks at one checkout, on the calling thread: its branch from git, then, only on a branch Hearth made, its pull
 /// request from `gh`.
 pub fn check(checkout: &Path) -> Checked {
     let Ok(branch) = git(checkout, &["rev-parse", "--abbrev-ref", "HEAD"]) else {
         // Gone, or not a git checkout: there is no branch to ask about.
         return Checked::OtherBranch;
     };
-    if !branch.starts_with(BRANCH_PREFIX) {
+    if !is_own_branch(checkout, &branch) {
         return Checked::OtherBranch;
     }
     match branch_pr(checkout, &branch) {

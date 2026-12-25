@@ -459,8 +459,22 @@ pub fn hide_console_window(cmd: &mut std::process::Command) {
     }
 }
 
-/// How long a session may lie idle before lists treat it as archived. Its files are never touched.
+/// How long a session may lie idle before lists treat it as archived, unless the person set something else. Its files
+/// are never touched.
 pub const ARCHIVE_AFTER_DAYS: i64 = 7;
+
+thread_local! {
+    static ARCHIVE_AFTER: std::cell::Cell<i64> = const { std::cell::Cell::new(ARCHIVE_AFTER_DAYS) };
+}
+
+/// The days in force on this thread: a window sets its own as the settings say.
+pub fn archive_after_days() -> i64 {
+    ARCHIVE_AFTER.get()
+}
+
+pub fn set_archive_after_days(days: u32) {
+    ARCHIVE_AFTER.set(i64::from(days.clamp(1, 365)));
+}
 
 impl SessionRecord {
     pub fn short_id(&self) -> &str {
@@ -484,7 +498,7 @@ impl SessionRecord {
     /// Classifies a session's lifecycle state across all providers:
     /// - Explicitly archived (`archived == true`) -> `Archived`
     /// - Currently active -> `Live`
-    /// - Idle < 24h -> `Fresh`, < 3d -> `Warm`, < [`ARCHIVE_AFTER_DAYS`] -> `Stale`, then `Archived`
+    /// - Idle < 24h -> `Fresh`, < 3d -> `Warm`, < [`archive_after_days`] -> `Stale`, then `Archived`
     ///
     /// A session that still waits for an answer is never archived by its age.
     pub fn lifecycle(&self, now: DateTime<Utc>) -> SessionLifecycle {
@@ -502,7 +516,7 @@ impl SessionRecord {
             SessionLifecycle::Fresh
         } else if age_hours < 24 * 3 {
             SessionLifecycle::Warm
-        } else if age_hours < 24 * ARCHIVE_AFTER_DAYS || !self.pending_questions.is_empty() {
+        } else if age_hours < 24 * archive_after_days() || !self.pending_questions.is_empty() {
             SessionLifecycle::Stale
         } else {
             SessionLifecycle::Archived

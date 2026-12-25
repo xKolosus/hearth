@@ -35,12 +35,14 @@ pub enum Part {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     Zoom,
+    TextSize,
     OpenOn,
     SidePanel,
     /// Windows' own entry, not in Hearth's file.
     StartUp,
     NewWith,
     EnterSends,
+    ArchiveAfter,
     KeepAwake,
     TellNeeds,
     TellFailed,
@@ -55,11 +57,19 @@ pub enum Key {
     KeysFolder,
     ReadLimits,
     KeepFree,
+    /// A plan's own share, in place of the one for all.
+    KeepFreeOf(Provider),
+    ShowAs,
     ProjectFolders,
+    CopiesFolder,
+    BranchStart,
+    /// In Anvil's own file.
+    ShortFirst,
     LongMeans,
     NightStarts,
     NightEnds,
     CheckWebsites,
+    Editor,
     Terminal,
     WezTerm,
     PcName,
@@ -69,7 +79,7 @@ pub enum Key {
 impl Key {
     /// Whether "Reset Every Setting" leaves it: it says where the person's own things are, or is not Hearth's to reset.
     pub fn is_theirs(self) -> bool {
-        matches!(self, Key::KeysFolder | Key::ProjectFolders | Key::PcName | Key::StartUp)
+        matches!(self, Key::KeysFolder | Key::ProjectFolders | Key::CopiesFolder | Key::PcName | Key::StartUp)
     }
 }
 
@@ -94,6 +104,10 @@ impl Val {
     }
 }
 
+/// Days a session stays in the lists.
+pub const ARCHIVE_DAYS: [u32; 5] = [3, 7, 14, 30, 90];
+/// The plans with a limit of their own to keep.
+pub const PLANS: [Provider; 2] = [Provider::Anthropic, Provider::Google];
 pub const KEEP_FREE: [u32; 7] = [0, 5, 10, 15, 20, 30, 50];
 pub const LONG_MINUTES: [u32; 6] = [5, 10, 20, 30, 60, 120];
 /// Half hours in a day.
@@ -153,6 +167,20 @@ fn nearest(steps: &[u32], n: u32) -> usize {
     (0..steps.len()).min_by_key(|&i| steps[i].abs_diff(n)).unwrap_or(0)
 }
 
+/// The name in the file of a plan's own share.
+fn plan(provider: Provider) -> &'static str {
+    hearth_core::route::Route::of(provider).name()
+}
+
+/// What was typed, as it is kept; an error says why it cannot be.
+pub fn checked(key: Key, val: Val) -> Result<Val, String> {
+    match (key, val) {
+        (Key::BranchStart, Val::Text(said)) => hearth_core::git::branch_prefix(&said).map(Val::Text),
+        (Key::CopiesFolder, Val::Text(said)) => hearth_core::git::copies_folder(&said).map(Val::Text),
+        (_, val) => Ok(val),
+    }
+}
+
 fn slot(cfg: &mut HearthConfig, provider: Provider) -> &mut ProviderConfig {
     match provider {
         Provider::Google => &mut cfg.google,
@@ -164,10 +192,12 @@ fn slot(cfg: &mut HearthConfig, provider: Provider) -> &mut ProviderConfig {
 pub fn read(key: Key, cfg: &HearthConfig) -> Val {
     match key {
         Key::Zoom => Val::Pick(crate::theme::zoom_index(cfg.ui_zoom)),
+        Key::TextSize => Val::Pick(crate::theme::PROSE_SIZES.iter().position(|s| *s >= crate::theme::clamp_prose(cfg.ui_text)).unwrap_or(1)),
         Key::OpenOn => Val::Pick(cfg.default_view.as_index()),
         Key::SidePanel => Val::On(cfg.show_aux_pane_by_default),
-        // Asked of Windows, see `RelayUiState::setting`.
-        Key::StartUp => Val::On(false),
+        // Not in this file, see `RelayUiState::setting`.
+        Key::StartUp | Key::ShortFirst => Val::On(false),
+        Key::ArchiveAfter => Val::Pick(nearest(&ARCHIVE_DAYS, cfg.archive_after_days)),
         Key::NewWith => Val::Pick(NEW_WITH.iter().position(|p| *p == cfg.new_session_with).unwrap_or(0)),
         Key::EnterSends => Val::Pick(usize::from(cfg.ctrl_enter_sends)),
         Key::KeepAwake => Val::On(cfg.keep_awake),
@@ -193,6 +223,13 @@ pub fn read(key: Key, cfg: &HearthConfig) -> Val {
         Key::KeysFolder => Val::Text(cfg.keys_dir.clone().unwrap_or_default()),
         Key::ReadLimits => Val::On(cfg.auto_refresh_quota_on_startup),
         Key::KeepFree => Val::Pick(nearest(&KEEP_FREE, cfg.routes.default_floor_percent)),
+        // The first is "as the others".
+        Key::KeepFreeOf(provider) => Val::Pick(cfg.routes.floors.get(plan(provider)).map_or(0, |n| nearest(&KEEP_FREE, *n) + 1)),
+        Key::ShowAs => Val::Pick(usize::from(cfg.show_used)),
+        Key::CopiesFolder => Val::Text(cfg.copies_folder.clone()),
+        Key::BranchStart => Val::Text(cfg.branch_prefix.clone()),
+        // The first is "found by itself".
+        Key::Editor => Val::Pick(crate::open_with::EDITORS.iter().position(|(name, _)| *name == cfg.code_editor).map_or(0, |i| i + 1)),
         Key::ProjectFolders => Val::Text(cfg.code_roots.join("; ")),
         Key::LongMeans => Val::Pick(nearest(&LONG_MINUTES, cfg.anvil_long_exclusive_minutes)),
         Key::NightStarts => Val::Pick(night(cfg)[0]),
@@ -209,9 +246,11 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
     let some = |t: String| (!t.is_empty()).then_some(t);
     match key {
         Key::Zoom => cfg.ui_zoom = crate::theme::ZOOM_LEVELS.get(val.pick()).copied().unwrap_or(1.0),
+        Key::TextSize => cfg.ui_text = crate::theme::PROSE_SIZES.get(val.pick()).copied().unwrap_or(crate::theme::TEXT_PROSE),
         Key::OpenOn => cfg.default_view = DefaultView::from_index(val.pick()),
         Key::SidePanel => cfg.show_aux_pane_by_default = val.on(),
-        Key::StartUp => {}
+        Key::StartUp | Key::ShortFirst => {}
+        Key::ArchiveAfter => cfg.archive_after_days = ARCHIVE_DAYS.get(val.pick()).copied().unwrap_or(7),
         Key::NewWith => cfg.new_session_with = NEW_WITH.get(val.pick()).copied().flatten(),
         Key::EnterSends => cfg.ctrl_enter_sends = val.pick() == 1,
         Key::KeepAwake => cfg.keep_awake = val.on(),
@@ -244,6 +283,21 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
         Key::KeysFolder => cfg.keys_dir = some(val.text()),
         Key::ReadLimits => cfg.auto_refresh_quota_on_startup = val.on(),
         Key::KeepFree => cfg.routes.default_floor_percent = KEEP_FREE.get(val.pick()).copied().unwrap_or(15),
+        Key::KeepFreeOf(provider) => {
+            // Under any spelling of its name.
+            let route = hearth_core::route::Route::of(provider);
+            cfg.routes.floors.retain(|name, _| hearth_core::route::Route::parse(name) != Some(route));
+            if let Some(share) = val.pick().checked_sub(1).and_then(|i| KEEP_FREE.get(i)) {
+                cfg.routes.floors.insert(plan(provider).to_string(), *share);
+            }
+        }
+        Key::ShowAs => cfg.show_used = val.pick() == 1,
+        Key::CopiesFolder => cfg.copies_folder = val.text(),
+        Key::BranchStart => cfg.branch_prefix = val.text(),
+        Key::Editor => {
+            let name = val.pick().checked_sub(1).and_then(|i| crate::open_with::EDITORS.get(i)).map(|(name, _)| *name);
+            cfg.code_editor = name.unwrap_or_default().to_string();
+        }
         Key::ProjectFolders => cfg.code_roots = val.text().split(';').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
         Key::LongMeans => cfg.anvil_long_exclusive_minutes = LONG_MINUTES.get(val.pick()).copied().unwrap_or(20),
         Key::NightStarts | Key::NightEnds => {
@@ -285,11 +339,25 @@ mod tests {
             (QuietEnds, Val::Pick(15)),
             (KeepCores, Val::Pick(0)),
             (KeepMemory, Val::Pick(0)),
+            (TextSize, Val::Pick(3)),
+            (ArchiveAfter, Val::Pick(3)),
+            (KeepFreeOf(Provider::Google), Val::Pick(6)),
+            (KeepFreeOf(Provider::Anthropic), Val::Pick(1)),
+            (ShowAs, Val::Pick(1)),
+            (CopiesFolder, Val::Text("D:\\copies".into())),
+            (BranchStart, Val::Text("cosmin/".into())),
+            (Editor, Val::Pick(3)),
         ] {
             assert_ne!(read(key, &cfg), val, "{key:?} is something else until then");
             write(key, &mut cfg, val.clone());
             assert_eq!(read(key, &cfg), val, "{key:?}");
         }
+        use hearth_core::route::Route;
+        assert_eq!((cfg.ui_text, cfg.archive_after_days, cfg.code_editor.as_str()), (19.0, 30, "Zed"));
+        assert_eq!([Route::Agy, Route::ClaudePlan, Route::Groq].map(|r| cfg.routes.floor_percent(r)), [30, 0, 15]);
+        assert!(cfg.routes.validate().is_ok());
+        write(KeepFreeOf(Provider::Google), &mut cfg, Val::Pick(0));
+        assert_eq!(cfg.routes.floor_percent(Route::Agy), 15, "as the others again");
         assert_eq!(cfg.notices.quiet_hours, "23:00-07:30");
         assert_eq!((cfg.anvil_keep_cores, cfg.anvil_keep_ram_mb), (0, 1024));
         assert_eq!(cfg.anvil_night_window, HearthConfig::default().anvil_night_window, "the night of the jobs is its own");

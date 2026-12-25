@@ -630,7 +630,7 @@ impl HearthApp {
                         | crate::ui::PreviewAction::RevealInExplorer) => {
                             if let Some(p) = self.state.artifact_preview.path.clone() {
                                 let reveal = action == crate::ui::PreviewAction::RevealInExplorer;
-                                let opened = match open_with::app_for(&p).filter(|_| !reveal) {
+                                let opened = match open_with::app_for(&p, &self.config.code_editor).filter(|_| !reveal) {
                                     Some(app) => app.open(&p, None),
                                     None => open_file_in_explorer(&p),
                                 };

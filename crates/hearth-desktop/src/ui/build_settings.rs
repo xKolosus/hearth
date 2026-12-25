@@ -2,7 +2,7 @@
 //! it is, a few words on it, and its control on the right. A change is kept at once; there is nothing to press.
 
 use super::settings_icons::{draw_back, draw_page_icon};
-use super::settings_table::{half_hour, keepable, Key, Page, Part, HALF_HOURS, KEEP_FREE, LONG_MINUTES};
+use super::settings_table::{half_hour, keepable, Key, Page, Part, ARCHIVE_DAYS, HALF_HOURS, KEEP_FREE, LONG_MINUTES, PLANS};
 #[allow(unused_imports)]
 use super::*;
 
@@ -75,6 +75,7 @@ pub struct SetIds {
     pub setup: Id,
     pub check: Id,
     pub projects: Id,
+    pub private: Id,
     /// Who does what kind of work.
     pub roles: super::roles::RoleIds,
     pub open_folder: Id,
@@ -114,6 +115,8 @@ pub struct SettingsState {
     pub typed: Option<Key>,
     /// Windows starts Hearth, as Windows says.
     pub starts_up: bool,
+    /// Anvil lets short jobs go first, as its file says.
+    pub short_first: bool,
     /// "Reset Every Setting" was pressed once.
     pub reset_asked: bool,
     pub roles: super::roles::RolesState,
@@ -121,7 +124,7 @@ pub struct SettingsState {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { page: Page::General, query: String::new(), open: vec![Provider::Anthropic], models: HashMap::new(), typed: None, starts_up: false, reset_asked: false, roles: Default::default() }
+        SettingsState { page: Page::General, query: String::new(), open: vec![Provider::Anthropic], models: HashMap::new(), typed: None, starts_up: false, short_first: false, reset_asked: false, roles: Default::default() }
     }
 }
 
@@ -416,6 +419,8 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     b.group(Some("Look"));
     let zooms = crate::theme::ZOOM_LEVELS.iter().map(|&z| PickItem::new(crate::theme::zoom_label(z))).collect();
     b.opt(Key::Zoom, "Zoom", "Ctrl+= and Ctrl+- change it too", Kind::Pick(zooms));
+    let sizes = ["Small", "Normal", "Large", "Very large"].map(PickItem::new).into();
+    b.opt(Key::TextSize, "Conversation Text", "What you read in a session, and what you write", Kind::Pick(sizes));
     b.group(Some("Start"));
     b.opt(Key::StartUp, "Start with Windows", "Hearth waits by the clock and tells you when it needs you", Kind::Switch);
     let views = vec![PickItem::new("Workspace").detail("One session and what it did"), PickItem::new("Board").detail("Every session side by side")];
@@ -426,6 +431,8 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     let assistants = ["The one used last", "Claude", "Antigravity", "OpenCode"].map(PickItem::new).into();
     b.opt(Key::NewWith, "Start New Sessions With", "", Kind::Pick(assistants));
     b.opt(Key::EnterSends, "Send Messages With", "The other one starts a new line", Kind::Two(["Enter", "Ctrl+Enter"]));
+    let days = ARCHIVE_DAYS.iter().map(|n| PickItem::new(format!("{n} days"))).collect();
+    b.opt(Key::ArchiveAfter, "Archive a Session After", "This long without use. Nothing is deleted.", Kind::Pick(days));
     b.group(Some("This PC"));
     b.opt(Key::KeepAwake, "Stay Awake While Agents Work", "Uses more power: the PC does not sleep until they are done", Kind::Switch);
 
@@ -462,9 +469,15 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     let roles = super::roles::RoleIds { cards, rows: Vec::new() };
 
     b.page(Page::Limits, "Usage Limits", "How much of each plan Hearth may use, and when it looks.");
-    b.group(None);
-    let shares = KEEP_FREE.iter().map(|n| PickItem::new(if *n == 0 { "Nothing".to_string() } else { format!("{n}%") })).collect();
-    b.opt(Key::KeepFree, "Keep Free on Every Plan", "Agents that pick a plan by themselves stop there", Kind::Pick(shares));
+    b.group(Some("Keep Free for You"));
+    let shares = || KEEP_FREE.iter().map(|n| PickItem::new(if *n == 0 { "Nothing".to_string() } else { format!("{n}%") }));
+    b.opt(Key::KeepFree, "On Every Plan", "Agents that pick a plan by themselves stop there", Kind::Pick(shares().collect()));
+    for provider in PLANS {
+        let own = std::iter::once(PickItem::new("As every plan")).chain(shares()).collect();
+        b.opt(Key::KeepFreeOf(provider), &format!("On {}", provider_display_name(provider)), "", Kind::Pick(own));
+    }
+    b.group(Some("Reading Them"));
+    b.opt(Key::ShowAs, "Show Each Plan As", "The icon by the clock always says what is left", Kind::Two(["Left", "Used"]));
     b.opt(Key::ReadLimits, "Read the Limits When Hearth Opens", "It asks each provider once", Kind::Switch);
 
     b.nav_heading("Work");
@@ -472,7 +485,12 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     b.group(None);
     let (row, _) = b.row("Projects in Your Lists", "Hide the ones you don't want to see. Nothing is moved or deleted.", "show hidden choose");
     let projects = b.button(row, "Choose\u{2026}", "Choose projects");
+    let (row, _) = b.row("Private Projects", "Never on a phone, and no free model works there", "secret hide choose");
+    let private = b.button(row, "Choose\u{2026}", "Choose the private projects");
     b.opt(Key::ProjectFolders, "Folders with Your Projects", "With ; between them", Kind::Text("Found from your sessions".into()));
+    b.group(Some("Sessions with a Worktree of Their Own"));
+    b.opt(Key::CopiesFolder, "Keep Them In", "For new ones; those there now stay", Kind::Text("Hearth's own folder".into()));
+    b.opt(Key::BranchStart, "Branch Names Start With", "The task's words come after it", Kind::Text(hearth_core::git::BRANCH_PREFIX.into()));
 
     b.page(Page::Builds, "Builds and Tests", "How Anvil shares this PC between the jobs of your agents.");
     b.group(Some("Always Kept for You"));
@@ -481,15 +499,24 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     let memory = memory.iter().map(|n| PickItem::new(format!("{n} GB"))).collect();
     b.opt(Key::KeepCores, "Processor", "More kept: the PC stays quicker, and jobs take longer", Kind::Pick(cores));
     b.opt(Key::KeepMemory, "Memory", "More kept: other programs have room, and fewer jobs run at once", Kind::Pick(memory));
+    b.group(Some("Order"));
+    b.opt(Key::ShortFirst, "Let Short Jobs Go First", "Only while a long one waits, and if it would not start later for it", Kind::Switch);
     b.group(Some("Night"));
     let minutes = LONG_MINUTES.iter().map(|n| PickItem::new(format!("{n} minutes"))).collect();
     b.opt(Key::LongMeans, "Long Jobs Wait for the Night", "Those that need the whole PC for more than this", Kind::Pick(minutes));
     b.opt(Key::NightStarts, "Night Starts", "", Kind::Pick(hours()));
     b.opt(Key::NightEnds, "Night Ends", "", Kind::Pick(hours()));
 
-    b.page(Page::Browser, "Browser and Terminal", "Pages and terminals that open from Hearth.");
+    b.page(Page::Browser, "Browser and Programs", "Where pages, code and terminals open.");
     b.group(Some("Browser"));
     b.opt(Key::CheckWebsites, "Check Websites for Harm", "Their addresses go to Microsoft's list of harmful sites", Kind::Switch);
+    b.group(Some("Code"));
+    let editors = crate::open_with::EDITORS.iter().map(|(name, _)| {
+        let item = PickItem::new(*name);
+        if crate::open_with::find_editor(name).is_some() { item } else { item.detail("Not found on this PC") }
+    });
+    let editors = std::iter::once(PickItem::new("Found by itself")).chain(editors).collect();
+    b.opt(Key::Editor, "Open Code In", "Pages, pictures and documents open where Windows says", Kind::Pick(editors));
     b.group(Some("Terminal"));
     b.opt(Key::Terminal, "Open Terminals In", "", Kind::Pick(["Found by itself", "WezTerm", "PowerShell"].map(PickItem::new).into()));
     b.opt(Key::WezTerm, "WezTerm's Program", "Checking\u{2026}", Kind::Text("Found by itself".into()));
@@ -538,6 +565,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         setup,
         check,
         projects,
+        private,
         roles,
         open_folder,
         file,

@@ -86,7 +86,22 @@ impl HearthConfig {
         self.phone.projects = Some(kept);
     }
 
-    fn is_private_folder(&self, path: &str) -> bool {
+    /// Marks `list`'s projects private, or not. Taking a mark away never gives a project to the free models: it is then
+    /// one nobody said anything about.
+    pub fn set_private_projects(&mut self, list: &[Ticked]) {
+        for t in list {
+            let at = self.machine.projects.iter().position(|p| same_folder(&p.path, &t.path));
+            match (at, t.on) {
+                (Some(i), true) => self.machine.projects[i].private = true,
+                (Some(i), false) if self.machine.projects[i].private => drop(self.machine.projects.remove(i)),
+                (None, true) => self.machine.projects.push(MachineProject { path: t.path.clone(), private: true, ..Default::default() }),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether `path` itself is marked private, or lies in a project that is.
+    pub fn is_private_folder(&self, path: &str) -> bool {
         project_for_path(Path::new(path), &self.machine.projects).is_some_and(|p| p.private)
     }
 }
@@ -178,5 +193,22 @@ mod tests {
         cfg.set_phone_projects(&[row("/home/ada", true), row("/home/ada/diary", false)]);
         assert_eq!(read(&cfg).phone, cfg.phone);
         assert_eq!(serde_json::from_str::<HearthConfig>("{}").unwrap().phone.projects, None);
+    }
+
+    #[test]
+    fn a_private_mark_shuts_a_project_and_taking_it_away_opens_it_to_no_free_model() {
+        let mut cfg = HearthConfig::default();
+        cfg.machine.projects = vec![listed("/code/shop", false)];
+        cfg.set_phone_projects(&[row("/code/shop", true), row("/code/api", true)]);
+        cfg.set_private_projects(&[row("/code/shop", true), row("/code/api", true), row("/code/new", false)]);
+        assert_eq!(cfg.machine.projects.iter().map(|p| (p.path.as_str(), p.private)).collect::<Vec<_>>(), [("/code/shop", true), ("/code/api", true)]);
+        assert_eq!((seen(&cfg, "/code/shop"), cfg.phone_tick("/code/api")), (None, Tick::Private), "its tick for the phone does not count now");
+        cfg.set_private_projects(&[row("/code/shop", false), row("/code/api", true)]);
+        assert!(!cfg.is_private_folder("/code/shop") && cfg.is_private_folder("/code/api/src"));
+        assert!(cfg.machine.projects.iter().all(|p| p.private), "no project is open to the free models by it");
+        // One the free models may work on stays so while nobody marks it.
+        cfg.machine.projects = vec![listed("/code/shop", false)];
+        cfg.set_private_projects(&[row("/code/shop", false)]);
+        assert_eq!(cfg.machine.projects.len(), 1);
     }
 }

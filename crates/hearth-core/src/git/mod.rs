@@ -17,6 +17,6 @@ pub use land::{land, landing_branch, plan_landing, Landing};
 pub use run::git;
 pub use turn::{snapshot, turn_files, turn_patch};
 pub use worktree::{
-    cleanup_worktree, create_task_worktree, create_worktree, is_worktree_dirty, list_worktrees, prune_repo_worktrees,
+    branch_prefix, cleanup_branch, cleanup_worktree, copies_folder, copies_root, create_task_worktree, is_own_branch, create_worktree, is_worktree_dirty, list_worktrees, prune_repo_worktrees,
     remove_worktree, worktrees_root, SessionWorktree, WorktreeSlug, BRANCH_PREFIX,
 };

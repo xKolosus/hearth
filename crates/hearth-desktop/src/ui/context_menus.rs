@@ -282,7 +282,7 @@ pub fn build_entries(
             last_output,
             ..
         } => build_team_row(parent_id.is_some(), *has_children, *is_folded, *is_running, last_output),
-        ContextMenuTarget::InspectorArtifact { path, .. } => build_inspector_artifact(path),
+        ContextMenuTarget::InspectorArtifact { path, .. } => build_inspector_artifact(path, &state.config.code_editor),
         ContextMenuTarget::InspectorTask {
             path,
             command,
@@ -512,13 +512,13 @@ fn build_team_row(
 }
 
 /// A file's menu, wherever the file is named: a link or chip in a message, or the Inspector.
-fn build_inspector_artifact(path: &std::path::Path) -> Vec<MenuEntry> {
+fn build_inspector_artifact(path: &std::path::Path, editor: &str) -> Vec<MenuEntry> {
     let mut open = MenuItem::new("artifact_open", "Open File");
     if !super::previewable_in_app(path) {
         open = open.disabled("No in-app preview for this file type");
     }
     let mut entries = vec![MenuEntry::Item(open), MenuEntry::Item(MenuItem::new("artifact_diff", "Show Changes"))];
-    if let Some(app) = crate::open_with::app_for(path) {
+    if let Some(app) = crate::open_with::app_for(path, editor) {
         entries.push(MenuEntry::Item(MenuItem::new("artifact_open_app", format!("Open in {}", app.name))));
     }
     entries.extend([

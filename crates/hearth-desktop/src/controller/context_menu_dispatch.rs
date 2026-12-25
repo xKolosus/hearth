@@ -637,7 +637,7 @@ impl HearthApp {
                 self.diff_panel.show_file(path);
             }
             "artifact_open_app" | "artifact_open_with" => {
-                let app = crate::open_with::app_for(path).filter(|_| action_id == "artifact_open_app");
+                let app = crate::open_with::app_for(path, &self.config.code_editor).filter(|_| action_id == "artifact_open_app");
                 let opened = match app {
                     Some(app) => app.open(path, line),
                     None => crate::open_with::choose_app(path),
