@@ -2,6 +2,8 @@
 
 About ten minutes, on Windows. An agent can do it for you: see [setup-agent.md](setup-agent.md).
 
+For now you build Hearth yourself. An installer exists and has been tried on a clean Windows, but it is not published yet.
+
 ## What you need
 
 - [Rust](https://rustup.rs) (stable) and Git.
@@ -9,14 +11,18 @@ About ten minutes, on Windows. An agent can do it for you: see [setup-agent.md](
 
 ## 1. Build it
 
-Hearth expects its UI library in a folder beside it:
+Hearth expects its UI library in a folder beside it, at the commit it was tested with, which the file `hyperpane.rev` names:
 
 ```powershell
 git clone https://github.com/xKolosus/hyperpane
 git clone https://github.com/xKolosus/hearth
+git -C hyperpane checkout (Get-Content hearth\hyperpane.rev)
 cd hearth
 cargo build --release --workspace
 ```
+
+In a Bash shell the third line is `git -C hyperpane checkout $(cat hearth/hyperpane.rev)`. After you update Hearth, run it again.
+(The [phone app](remote-mobile.md#building-the-app) needs another branch.)
 
 This makes `hearth`, `hearth-desktop`, `hearth-tray` and `hearth-mcp` in `target\release`. Put them together in a folder
 that stays, for example `%LOCALAPPDATA%\Programs\Hearth`, and add it to your `PATH`.
@@ -36,11 +42,15 @@ setx HEARTH_CODE_ROOTS "C:\code"
 
 ## 3. Open it
 
-Start `hearth-desktop`. The first time, it lists the projects it found, all ticked: untick any you don't want to see, then
-**Open Hearth**. It only hides them, and **Settings** or a right click on a project changes it later. Your sessions are on the left, the conversation is in the middle, and the Inspector on the right
-shows the session's team, tokens and files. The tray icon starts with it and keeps the build queue and quota one click
+Start `hearth-desktop`. The first time, it shows which assistants are there and signed in, and takes API keys if you use any.
+It can also install Claude Code or Antigravity with its maker's own installer. Then it lists the projects it found, all ticked:
+untick any you don't want to see, then **Open Hearth**. It only hides them, and **Settings** or a right click on a project
+changes it later.
+
+Your sessions are on the left, the conversation is in the middle, and the panel on the right shows the session's team, tokens
+and files. The tray icon starts with it and keeps the build queue and quota one click
 away. Close the window and the icon stays; **Quit Hearth** in its menu (right-click) closes both. The build queue keeps
-going either way.
+going either way, and an answer that is still coming can too.
 
 ## 4. Let your agents hear from Hearth (recommended)
 
@@ -93,12 +103,21 @@ For OpenCode, in `~/.config/opencode/opencode.json`:
 }
 ```
 
-They can then show you the steps of their work, see each other, claim files, wait for a build slot and send mail.
+They can then show you the steps of their work, see each other, claim files, wait for a build slot and send messages. **Settings**,
+**Agent Tools** says what is connected.
+
+Three short [skills](../skills/README.md) teach them when to use all that. Copy their folders into `~/.claude/skills` for Claude
+Code, and into `~/.agents/skills` for Antigravity, OpenCode and Codex.
+
+## Which model does which work (optional)
+
+In **Settings**, **Who Does What** lists the models for each kind of work, best first. An agent that hands work to another asks
+Hearth, and gets the first one with room left on its plan. **Usage Limits** says how much of each plan stays free for you.
 
 ## Add another platform (optional)
 
 Any service with an OpenAI-compatible address works: a cloud platform such as NaN, or a server on this PC such as Ollama
-or LM Studio. Open **Settings**, find **Other platforms**, and give it a name, its address up to `/v1` and its key.
+or LM Studio. Open **Settings**, **API Keys**, find **Other Platforms**, and give it a name, its address up to `/v1` and its key.
 Hearth asks it for its models at once and tells you whether it answered.
 
 The address must start with `https`, except for a server on this PC, which needs no key.
@@ -106,32 +125,35 @@ The address must start with `https`, except for a server on this PC, which needs
 ## Where your API keys are
 
 Hearth tests a key you give it, then keeps it in Windows Credential Manager, which encrypts it for your account. It is
-never shown again and never written to `config.json`. In **Settings**, the setup page changes or removes it.
+never shown again and never written to `config.json`. **Settings**, **API Keys** changes or removes it.
 
 You can also keep keys as files in a folder of your choice and tell Hearth where it is: `groq.env`, or `groq.txt` with
 only the key in it. Those files are plain text, so anyone who can open the folder can read them. **Copy to Windows** on
-the setup page tests each one and copies it into Credential Manager; the files stay until you delete them.
+the setup page (**Settings**, **Assistants**, **Guided Setup**) tests each one and copies it into Credential Manager; the files stay until you delete them.
 
 Either way, a program that runs as you, an agent included, could ask for the keys too: set a spending limit on each one
 at its provider.
 
 ## Your first ten minutes
 
-- Pick a session and write to it. If it is open in another app, your message waits for its next turn; **Continue here**
+- Pick a session and write to it. If it is open in another app, your message waits for its next step there; **Continue here**
   ends it there and runs it from Hearth.
 - **Mode** in the composer decides what a run may do. In *Default* a Claude turn stops and
   asks you on a card; an Antigravity turn cannot ask, so there it is refused. *Auto* lets the agent's own safety check decide. *Plan* only looks and proposes.
+  Beside it, **Ask me** or **Never ask** holds for every session of that assistant: with *Never ask* it does anything without asking.
 - Run heavy commands through the queue so two agents never build at once: `hearth run -- cargo test`.
   Add `--name "Tests for the search page"` and the queue shows that instead of the command.
   It exits with the command's own code, and `hearth anvil` shows a job that failed or could not start as FAILED.
 - `hearth status`, `hearth usage` and `hearth anvil` show the same things in a terminal.
+- See it all from your phone: [remote-mobile.md](remote-mobile.md).
 
 ## When something is off
 
 | You see | Try |
 |---|---|
 | No sessions | `hearth doctor`; start one with `claude` or `agy` first |
-| A project missing from the lists | **Settings**, *Choose Projects…*: it may be unticked |
+| A project missing from the lists | **Settings**, **Projects**, *Choose…*: it may be unticked |
+| The build stops in Hyperpane, or warns about it | put Hyperpane at the commit in `hyperpane.rev` (step 1) |
 | A session listed under the wrong project | set `HEARTH_CODE_ROOTS` to the folders your projects are in |
 | "Rate / quota limit reached" | the plan is used up; the popover in the titlebar says when it is back |
 | Claude's quota shown with a "~" | an estimate from your own use; see `hearth quota --help` for a real reading |
@@ -139,4 +161,4 @@ at its provider.
 ## Removing it
 
 Take the hooks and the MCP entries out again (`claude mcp remove hearth`, `agy mcp remove hearth`), then delete the program
-folder and `~/.hearth`. Your agents' own conversations are not touched.
+folder and `~/.hearth`. Remove your keys on the **API Keys** page before that, or later in Windows' Credential Manager. Your agents' own conversations are not touched.

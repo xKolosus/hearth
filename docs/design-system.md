@@ -154,7 +154,7 @@ Hearth bundles two Figtree cuts in `crates/hearth-desktop/src/theme.rs`, falling
 
 ### Interface Zoom
 
-- `Ctrl+=` (or `Ctrl++`) zooms in, `Ctrl+-` out, `Ctrl+0` back to 100%; Settings → Workspace has the same control as a picker.
+- `Ctrl+=` (or `Ctrl++`) zooms in, `Ctrl+-` out, `Ctrl+0` back to 100%; Settings → General has the same control as a picker.
 - Steps of **10%**, from **80%** to **150%** (`ZOOM_MIN`, `ZOOM_MAX`, `ZOOM_STEP`, `ZOOM_LEVELS`), always on whole percents.
 - One factor scales text, spacing, radii and control heights together: text through Hyperpane's text scale (system text size × zoom), geometry through `zoom::ZoomPass`, which rescales fixed sizes, paddings, gaps, radii and virtual-list rows once per node after every callback. At 100% the pass returns immediately. Hairlines (1px borders) stay 1px.
 - Builders keep writing 100% values. A builder that turns a measured on-screen width into a fixed size divides it back with `theme::unzoom`, and a fixed-height paragraph takes its height from `theme::para_height`.
@@ -207,7 +207,7 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 │ G │ • Filter button  │ • Anvil: Build queue                  │              │
 │ A │ • Repos & threads│ • Claims: Territory + Build Lock      │ • Status     │
 │ C │                  │ • Usage: Tokens, Activity, Quota      │ • Tokens     │
-│ U │ Auto-hidden on   │ • Settings / Diagnostics              │ • Diffs      │
+│ U │ Auto-hidden on   │ • Agent chat, Settings                │ • Diffs      │
 │   │ Anvil, Claims,   │                                       │ • Artifacts  │
 │[◧]│ Usage, Gallery…  │                                       │              │
 │[⚙]│ (+216px canvas)  │                                       │              │
@@ -225,21 +225,23 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
    - **Plans popover**: `400px` wide, right-aligned to its chip `4px` below it, in the picker list's style (`POPOVER_BG`, `POPOVER_BORDER`, `RADII.card`, `5px` inset, `8px` at the bottom). A `30px` header ("PLANS AND QUOTA", "6 plans"); per plan a `30px` row (mark, name `TEXT_UI` SemiBold `ink`, vendor `muted`, state dot and text: "Reported" green, "Estimated" muted, "Below floor" red) and one `24px` row per window (label `118px` `muted` ellipsised, gauge filling the rest, "62% left" `60px` right-aligned, reset "in 4h 59m" `76px` right-aligned `muted`); then "Refresh quota" and "Usage and limits…" (`Ctrl+5`). Every width is fixed or a share of the popover's and every text is ellipsised, so nothing reaches outside it at 80–150%; a body taller than the window scrolls inside it with the 14px clearance (`ui/tests_titlebar.rs` lays out six plans with long names at 80, 100 and 150%). It closes on Esc, an outside click, a view switch and a zoom change.
    - The Inspector toggle is a `28×28` icon button (`selection` when the pane is open). F5 refreshes the snapshot; the plans popover's "Refresh quota" probes agy.
 2. **Far-Left `48px` Calm Charcoal Icon Rail (`#101114`)**:
-   - Primary destinations (top): **Workspace**, **Board**, **Gallery**, **Anvil**, **Claims**, **Usage** — active item signaled by a **`2px` `#E27D3E` ember bar**.
+   - Primary destinations (top): **Workspace**, **Board**, **Gallery**, **Anvil**, **Claims**, **Usage**, **Agent chat** — active item signaled by a **`2px` `#E27D3E` ember bar**.
    - Utility controls (bottom): **Toggle Drawer** (`Ctrl+B`) and **Settings** (`Ctrl+,`).
 3. **Collapsible Sessions Drawer** (`248px`, dragged by its edge from `220px` to `420px`): houses New session, search with the filter button beside it, repository index, and thread list. The button opens one panel (what to show, whose, how it is arranged); only the filters that are on show as chips under the search. The agents of a session are folded behind their number on its line, which a click opens. Auto-hides on utility pages (**Usage**, **Anvil**, **Claims**, **Gallery**, **Settings**) to yield **`+216px` net canvas width**.
-4. **Collapsible Right Inspector Rail** (`276px`, dragged from `240px` to `520px`; the centre always keeps `480px`. A double click on an edge resets it, a pull far past the minimum closes the panel): toggled via `Alt+I` (or panel controls with `Ctrl+B`), showing session status, token breakdown, diffs, and artifacts behind a `1px` `WHITE.alpha(16)` hairline. Two tabs head it: **Session** (all of that) and **Pages** (`Ctrl+Shift+P`), the HTML pages of the session. A page opens there beside the conversation, and the panel takes a width of its own (`560px`, `360px` to `1000px`); in a window without room for both it opens in the centre. *Larger* moves it to the centre and `Esc` brings it back, without loading it again. Pages stay offline: blocked addresses are counted in a line, and a link clicked in one shows its whole address and opens only with *Open link*. An address field heads the tab: it opens a **website** in the same place, with Back, Forward, Reload, *Larger* and *In browser*. A website reaches the internet but never this PC or the home network, keeps nothing (private mode), and takes no downloads or uploads. The field always shows the address the engine tells, from its beginning, never a page's title. Words are not searched: they get a hint. No agent opens a website.
+4. **Collapsible Right Inspector Rail** (`276px`, dragged from `240px` to `520px`; the centre always keeps `480px`. A double click on an edge resets it, a pull far past the minimum closes the panel): toggled via `Alt+I` (or panel controls with `Ctrl+B`), showing session status, token breakdown, diffs, and artifacts behind a `1px` `WHITE.alpha(16)` hairline. Three tabs head it: **Session** (all of that), **Phone** (an Android emulator or a phone by cable) and **Pages** (`Ctrl+Shift+P`), the HTML pages of the session. A page opens there beside the conversation, and the panel takes a width of its own (`560px`, `360px` to `1000px`); in a window without room for both it opens in the centre. *Larger* moves it to the centre and `Esc` brings it back, without loading it again. Pages stay offline: blocked addresses are counted in a line, and a link clicked in one shows its whole address and opens only with *Open link*. An address field heads the tab: it opens a **website** in the same place, with Back, Forward, Reload, *Larger* and *In browser*. A website reaches the internet but never this PC or the home network, keeps nothing (private mode), and takes no downloads or uploads. The field always shows the address the engine tells, from its beginning, never a page's title. Words are not searched: they get a hint. No agent opens a website.
 5. **Board cards**: neutral titles; a **2px status stripe on running cards only** (green answering, amber running a tool, ember waiting); provider marks, no provider tags.
    - **Plan card** (Conversation, the last thing in the feed before Team): `surface`, hairline, `RADII.card`, `6px` inset. A `28px` header (chevron, "Plan", "Step 2 of 4" or "1 of 3 done") and one `26px` row per step with the Team card's status icons: running with `ink` text, done `muted`, pending `body`. Open while the session works, one line when it is quiet, gone when it is finished.
    - **Live strip** (above the composer): the dots, what the session does now in words ("Run every test", "Thinking") and for how long, then the step it is on. It also shows for a session at work in another app, without a Stop button. A session that waits for an answer shows none.
    - **Ask card** (above the composer): `surface`, `accent` hairline, `RADII.card`. One line that says who wants what ("Claude wants to run a command"), the whole command, change or plan in a `code_bg` box that scrolls past `220px`, then one filled button (Allow, Approve, Send answer) and outlined ones (Allow for this turn, Deny). What "this turn" covers is always written beside the buttons. Choices are `30px` rows with a round mark, or a square one when several may be picked. Several requests wait in line, oldest first.
-6. **Anvil's page** (`ui/anvil_page.rs`): a fixed head (the mark at `40px`, one line on what it is for, "How it works"), then one scrolled column with `16px` between its parts.
-   - **Meters**: Processor, Memory, Disk; `accent` on `surface_alt`, `4px` thick. The note under each says what is kept free for the person.
-   - **Running now**: provider mark, name, project and session, needs; at the right "7m of about 9m"; under it a `green` bar, `amber` once it takes longer than usual.
-   - **Waiting**: place in line (the first in `ember`), name, why it waits (`amber` for the first), and the columns Needs, Waited, Starts around. A time is only shown when it can be worked out, else "Not known". `20` at a time.
-   - **Finished today**: a tick or a cross, how long it took and when; a failed one says why. `6` at first.
-   - A row opens on a click to show the whole command. A job shows the name its agent gave it, else its kind and command.
-   - **How it works** (`288px`, at the right, remembered): four steps and two facts. In a window too narrow for both it covers the page. With nothing to show, the steps stand in the middle of the page.
+6. **Anvil's page** (`ui/anvil_page.rs`, `ui/anvil_timeline.rs`): a head (the mark, one line on what it is for, "How it works"), then one card where every job is a line on the same time line.
+   - **The PC's figures**: processor as one square per core in the colours of the projects that hold them (a bar above `8` cores), memory, disk. They stand in the head from `960px` on, else under it.
+   - **A line**: mark, name (`190px` to `300px`), its bar on the time line, how it goes (`118px`), and an arrow. A click opens it: the whole command, what it needs, why it waits. The bar's colour is the project's.
+   - **Running now** (`60px` a line), **Waiting, in this order** (`52px`, `20` at a time, with why it waits), **Finished today** (`44px`, `6` at first; the title says how many didn't end well). A start that cannot be worked out is never guessed.
+   - A job shows the name its agent gave it, else its kind and command.
+   - **How it works** (`288px`, at the right, remembered): four steps and two facts. In a window narrower than `860px` it covers the page. With nothing to show, the steps stand in the middle of the page.
+7. **Settings** (`ui/build_settings.rs`, `ui/settings_table.rs`): sections on the left (`212px`) under a search (`Ctrl+F`), one section at a time beside them, never wider than `700px`. A row is a name, a few words, and its control at the right.
+   - A change is kept at once: there is no Save button. An arrow back to the usual shows only while a setting is something else.
+   - A new setting is a row in the table, not a layout of its own, so the search finds it.
 
 ### Hearth vs. Hyperpane Ownership
 - **`hyperpane::platform::TitleBar`** owns **OS hit-testing, Windows Snap Layouts, and caption button clicks only**.
@@ -249,7 +251,7 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 
 | Action | Desktop (`hearth-desktop`) | TUI (`hearth`) |
 |---|---|---|
-| Switch primary views | `Ctrl+1` Workspace · `Ctrl+2` Board · `Ctrl+3` Gallery · `Ctrl+4` Claims · `Ctrl+5` Usage · `Ctrl+6` Settings · `Ctrl+8` Anvil | `1` Camp · `2` Anthropic · `3` Google · `4` Loot · `5` Claims |
+| Switch primary views | `Ctrl+1` Workspace · `Ctrl+2` Board · `Ctrl+3` Gallery · `Ctrl+4` Claims · `Ctrl+5` Usage · `Ctrl+6` Settings · `Ctrl+7` Agent chat · `Ctrl+8` Anvil | `1` Camp · `2` Anthropic · `3` Google · `4` Loot · `5` Claims |
 | Open Command Palette | `Ctrl+K` | `?` or `Ctrl+P` or `/help` |
 | Open Settings / Preferences | `Ctrl+,` | CLI flags / config file |
 | Focus live session search | `Ctrl+F` | `/` (typeahead filter, `Esc` clear) |
@@ -259,7 +261,7 @@ Option A replaces the legacy v1 `42px` stacked tab bar (`Focus / Fleet / Charts`
 | In an open website: address, reload, back, forward | `Ctrl+L`, `F5`, `Alt+Left`, `Alt+Right` | — |
 | Toggle Right Inspector Rail | `Alt+I` | `b` (toggle Dossier / compact switcher) |
 | Toggle Diff panel | `d` (plain key when no field has keyboard focus) | — |
-| Send prompt from composer | `Ctrl+Enter` | `i` to compose, `Enter` to send |
+| Send prompt from composer | `Enter`, or `Ctrl+Enter` if Settings says so | `i` to compose, `Enter` to send |
 | Refresh sessions & live quota | `F5` | `r` (or `/usage`) |
 | Zoom in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | — |
 | New session | `Ctrl+N` (first button of the Sessions drawer) | — |

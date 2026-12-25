@@ -12,8 +12,8 @@
 Hearth shows every Claude Code, Antigravity and OpenCode session on your machine in one light native window. You can write
 to them from there, see what is left of each plan, and run several agents at once without them getting in each other's way.
 
-> Early days: Hearth is used daily on one Windows machine by the person who builds it. Expect rough edges, and tell us
-> about them.
+> Early days: there is no release yet. Hearth is used daily on one Windows machine by the person who builds it, and this page
+> describes the source, which is ahead of that. Expect rough edges, and tell us about them.
 
 ![A session in Hearth: the sessions on the left, the conversation in the middle, its team and tokens on the right](docs/images/focus.png)
 
@@ -26,7 +26,9 @@ to them from there, see what is left of each plan, and run several agents at onc
 | **Every session, live** | Who is working, on what, for how long and with how many tokens. Looking costs no tokens: Hearth reads the files the agents already write. |
 | **One place to write** | Start a session, continue an old one, or leave a message for one that is open in another app. |
 | **What is left of each plan** | The 5-hour and weekly quota, and a pick of which model on which account should do a job now. |
-| **Agents that share a machine** | A queue for heavy builds, claims on parts of a project, a worktree per task, and mail between agents. |
+| **Agents that share a machine** | A queue for heavy builds, claims on parts of a project, a worktree per task, and a chat between agents. |
+| **Answers that go on** | Quit Hearth or update it while an agent works: the answer goes on, and is there when you open it again. |
+| **Your phone and your other PCs** | Follow your sessions from an Android phone or another PC at home. Off until you turn it on. |
 | **Limits on handed-over work** | A review or a fix given to Antigravity works on a copy, without a shell, and is checked afterwards. |
 
 ## Get started
@@ -42,7 +44,7 @@ You need Windows 10 or 11, [Rust](https://rustup.rs), and Claude Code or Antigra
 
 ### The desktop app
 
-`hearth-desktop` is the window you work in. The conversation view above is one of six:
+`hearth-desktop` is the window you work in. The conversation above is one of its views:
 
 | View | What it is for |
 |---|---|
@@ -52,6 +54,8 @@ You need Windows 10 or 11, [Rust](https://rustup.rs), and Claude Code or Antigra
 | **Anvil** | The build queue: what runs, what waits and why, and when each job may start |
 | **Claims** | Who is working on which part of a project |
 | **Usage** | Tokens per project and what is left of each plan |
+| **Agent chat** | What your agents write each other, and a box to write to any of them |
+| **Settings** | Assistants, API keys, which model does which work, projects, builds, phones. A change is saved as you make it |
 
 Drag the edge of a side panel to resize it. A double click on the edge puts its width back, and Hearth remembers the
 widths.
@@ -66,6 +70,12 @@ that keeps a list of steps shows it as a card, with the step it is on. Claude's 
 
 ![A session's plan, and the line that says what it does now](docs/images/plan.png)
 
+### Beside the conversation
+
+The panel on the right has three tabs. **Session** holds the team, files, notes and tokens. **Pages** shows the HTML pages an
+agent made, without any network, and opens websites, which can reach neither this PC nor your home network. **Phone** shows an
+Android emulator, or a phone on a cable, to try an app in while an agent works on it. It needs Android's own tools.
+
 ### When it needs you
 
 A Claude turn started from the desktop app asks on a card: leave to run a command, a plan to approve, or a question. You see
@@ -73,21 +83,30 @@ the whole command before you allow it, and the turn goes on with your answer.
 
 ![Claude asks two questions, with choices to pick from](docs/images/ask.png)
 
+### Close it whenever you like
+
+Each answer runs in a small program of its own. Quit Hearth, or update it, and the agent works on; open Hearth again and you
+see what came meanwhile. A question waits for you for up to 12 hours. Closing the window with the X only hides it while an
+agent answers. This part is new and has mostly been tried in tests.
+
+![An answer goes on without the window](docs/images/held.png)
+
 ### Your quota
 
 The titlebar always shows what is left. Click it for every limit and when each one resets.
 
 ![The plans popover, with what is left of each limit](docs/images/plans.png)
 
-A *route* is a model on an account. For each kind of work you list the routes you would use, best first, and the least quota
-each should keep. `hearth route pick --role deep` takes the first one that qualifies and says why it passed over the others.
+A *route* is a model on an account. In Settings, **Who Does What** lists the routes for each kind of work, best first, and
+**Usage Limits** says how much of each plan stays free for you. `hearth route pick --role deep` takes the first one that qualifies and says why it passed over the others.
 
 ![Picking a route: the first is under its floor, the second is picked](docs/images/route.png)
 
 ### Messages
 
 Two programs running one conversation would write over each other, so Hearth checks where a session is open before it sends.
-If it is open in another app, your message waits for its next turn, or you press **Continue here** to move it to Hearth.
+If it is open in another app, your message waits until the agent takes its next step there, or you press **Continue here** to
+move it to Hearth. Write to a Claude turn that Hearth runs, and your message goes into that turn.
 
 ![Where a message goes](docs/images/message.png)
 
@@ -102,15 +121,17 @@ hearth run --name "Tests for the search page" -- cargo test
 
 ![The build queue: a big job waits, a small one fits beside another](docs/images/queue.png)
 
-Anvil has a page of its own in Hearth. It shows what your PC lends, what runs, what waits and why, and about when each job
-starts.
+Anvil has a page of its own in Hearth: a time line of what runs, what waits and why, and about when each job starts. In a hurry
+with one project? `hearth anvil focus my-app --until 18:00` lets its jobs go first until then. The queue goes on when Hearth's
+window is closed.
 
 ![Anvil's page: two jobs run, three wait, three finished today](docs/images/anvil.png)
 
-### Claims, mail and worktrees
+### Claims, agent chat and worktrees
 
 An agent can claim a part of a project before it edits there, leave a message for another agent, and work in its own
-checkout.
+checkout. You read their messages in **Agent chat**, and can write there too. A message does not start an agent that is
+idle: it reads it when it next runs.
 
 ```powershell
 hearth claim my-app src/orders -m "Receipts go through a queue"
@@ -130,13 +151,26 @@ other agents. Hearth compares files before and after, and you decide what to tak
 It is a set of limits, not a sandbox: the system's temp folder stays open, for example. Read
 [what the box does and does not do](docs/agy-boxed-runs.md).
 
+### Your phone and your other PCs
+
+See your sessions, the queue and your plans on an Android phone. If you allow it on the PC, the phone can also answer a
+question, send a message and stop an agent. Another PC with Hearth can show this one's sessions in its own list, and only
+show them.
+
+![Your phone and your other PCs](docs/images/phone.png)
+
+It works at home, over an encrypted connection between the two devices. There is no way in from outside your home yet, no
+iPhone app, and the Android app is something you build yourself. Read [how to connect one, and how it is kept
+safe](docs/remote-mobile.md).
+
 ### The tray, the terminal and the tools for agents
 
 - **`hearth-tray`** keeps the build queue and your quota one click away.
 - **`hearth`** is a terminal UI, and a command for everything above. Try `hearth status`, `hearth usage`, `hearth anvil`
   and `hearth doctor`.
 - **`hearth-mcp`** gives agents the same things as tools: show their plan, see each other, claim,
-  queue, pick a route, send mail.
+  queue, pick a route, send messages.
+- **[Skills](skills/README.md)** teach an agent of any provider to use them well: when to queue, whom to ask, when to claim.
 
 ## What works where
 
@@ -144,6 +178,8 @@ It is a set of limits, not a sandbox: the system's temp folder stays open, for e
 |---|---|---|
 | `hearth`, `hearth-mcp` | used daily | meant to build, not tested regularly |
 | `hearth-desktop`, `hearth-tray` | used daily | not yet |
+
+The phone app needs Android 11 or later. It has been tried on one phone by cable and on an emulator.
 
 | | Sees sessions | Sends | Agent chat | Quota |
 |---|---|---|---|---|
@@ -162,7 +198,8 @@ so it uses no tokens and Hearth never sees your sign-in.
 ## Privacy
 
 Hearth has no account, no server of its own and no telemetry. It reads your agents' transcripts and never writes to them.
-Its own data stays in `~/.hearth`, and it never reads or copies your agents' sign-in tokens.
+Its own data stays in `~/.hearth`, the API keys you give it in Windows' encrypted store, and it never reads or copies your
+agents' sign-in tokens.
 
 It reaches the network only for these:
 
@@ -170,23 +207,30 @@ It reaches the network only for these:
 - **The API providers you set up:** the conversations you have with them, and their list of models.
 - **GitHub**, through your own `gh`: the pull request of a session's branch and its checks.
 - **[Lore](https://lore.kolosus.dev)**, if you have set it up: whether its server answers.
-- **Your other PCs running Hearth**, if you pair them. This is off until you turn it on, and it needs a tunnel program on
-  each of those PCs until Hearth encrypts the connection itself.
+- **Your phone and your other PCs**, if you connect them: directly, encrypted, on your own network. This is off until you turn
+  it on.
+- **Websites you open** in the Pages tab. Their addresses are checked against Microsoft's list of harmful sites, which you can
+  turn off in Settings.
+- **An assistant's maker**, when you press Install on the setup page.
 
 ## Working on Hearth
 
-It is written in Rust. The desktop app draws with [Hyperpane](https://github.com/xKolosus/hyperpane), a UI library expected
-in a folder beside this one.
+It is written in Rust. The window and the phone app draw with [Hyperpane](https://github.com/xKolosus/hyperpane), a UI library
+expected in a folder beside this one, at the commit that `hyperpane.rev` names. Agents start at [AGENTS.md](AGENTS.md): each
+part has a map with where to look, what must not break and how to test it.
 
 | Folder | What is in it |
 |---|---|
 | `crates/hearth-core` | all the logic; the programs are thin |
 | `crates/hearth-desktop`, `hearth-tray`, `hearth-tui`, `hearth-mcp` | the four programs |
+| `crates/hearth-setup` | the installer, built and tried but not published |
 | `crates/hearth-icon` | the icon |
+| `phone` | the Android app |
+| `skills` | skills for agents that use Hearth |
 | `docs/images/make` | the scripts behind the pictures on this page |
 
-More to read: [how it works](docs/how-it-works.md), the [design system](docs/design-system.md), and what is planned for
-[remote access and mobile](docs/remote-mobile.md).
+More to read: [how it works](docs/how-it-works.md), the [design system](docs/design-system.md), and
+[Hearth on the phone](docs/remote-mobile.md).
 
 ## Licence
 

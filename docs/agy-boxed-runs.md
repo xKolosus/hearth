@@ -22,7 +22,8 @@ Every agy (Antigravity CLI) run that Hearth starts for an agent runs boxed. That
    The source is `--cwd`, or the repo under a code root. The worktree goes in
    `~/.hearth/worktrees/<repo>/agy-<mode>-...`, outside the source tree. Hearth applies the source's uncommitted
    changes to tracked files (`git diff --binary HEAD`) and stages them there, so a review sees the lead's work in
-   progress. Untracked files are not carried over. The runner refuses a boxed run whose cwd is not its own job
+   progress. Untracked files are not carried over: `git add` a new file that the run
+   must see, such as a long brief. The runner refuses a boxed run whose cwd is not its own job
    worktree.
 3. **A check after the run.** Hearth snapshots the job worktree and the source checkout before and after the run,
    using a temp `GIT_INDEX_FILE`, `git add -A` and `git write-tree`. The checkout's real index is never written.
@@ -56,6 +57,9 @@ branch, the verdict (`clean`, `changed`, `violated` or `unchecked`), the changed
 kept, both tree ids, the permission mode agy reported, and any notes. Older records have no `boxed` field and still
 read.
 
+A prompt can hold about 30,000 characters, because agy takes it only on its command line. Put a longer one in a file of the
+project, `git add` it, and name it in the prompt.
+
 Resuming a conversation (`-r`) is refused for a review or a fix for now: a conversation is tied to its own
 workspace.
 
@@ -80,9 +84,8 @@ An OS-level box, such as a restricted account or a restricted token, is a later 
 
 ## What the probes showed (21 Dec 2026, agy 1.6.1, claude-sonnet-5-5-low)
 
-The global `~/.gemini/antigravity-cli/settings.json` has `toolPermission: always-proceed`,
-`allowNonWorkspaceAccess: true` and six exact command allow rules. Before this change, every agy run Hearth
-started inherited always-proceed. `toolPermission` accepts `always-proceed`, `request-review` and `strict`.
+The PC's own `~/.gemini/antigravity-cli/settings.json` was the loosest there is: `toolPermission: always-proceed`,
+`allowNonWorkspaceAccess: true` and some command allow rules. Without the box, a run inherits what is written there. `toolPermission` accepts `always-proceed`, `request-review` and `strict`.
 
 Each run asked for one tool call, and the result was checked in the reply and on disk, in a normal folder:
 
