@@ -1636,6 +1636,8 @@ mod tests {
         app.handle_new_worktree(&mut ui);
         assert_eq!(ui.nodes[app.ids.insp_target_label].text(), "Starting new session in a worktree of tide with Antigravity");
         assert_eq!(ui.name(app.ids.btn_own_worktree), Some("Worktree of its own: on"));
+        let shown = |ui: &Ui| ui.nodes.iter().filter(|n| n.text().contains("own copy of tide")).map(|n| ui.nodes[n.parent.unwrap()].visible).collect::<Vec<_>>();
+        assert_eq!(shown(&ui), [true], "the message card says what it will be");
         assert!(!tmp.paths.hearth_state_dir.join("worktrees").exists());
         let mut send = |app: &mut HearthApp, text: &str| {
             app.state.draft_folder = Some(project.clone());

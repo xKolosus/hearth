@@ -103,6 +103,13 @@ impl PatchView {
         self.lines.is_empty()
     }
 
+    /// The patch of one file that git compares as a whole (a picture, a font): it only says that the two differ.
+    pub fn is_binary(&self) -> bool {
+        let headers = self.lines.iter().all(|l| l.kind == LineKind::FileHeader);
+        let files = self.lines.iter().filter(|l| l.text.starts_with("diff ")).count();
+        headers && files == 1 && self.lines.iter().any(|l| l.text.starts_with("Binary files "))
+    }
+
     /// Shows every line. True when that changed what is shown.
     pub fn show_all(&mut self) -> bool {
         std::mem::replace(&mut self.cut, false)
@@ -192,6 +199,14 @@ mod tests {
         assert!(!view.is_cut());
         assert_eq!(view.shown().len(), SHOWN_LINES);
         assert!(PatchView::new("").is_empty());
+    }
+
+    #[test]
+    fn a_picture_is_told_from_a_text_file() {
+        let picture = "diff --git a/logo.png b/logo.png\nindex 1..2 100644\nBinary files a/logo.png and b/logo.png differ";
+        assert!(PatchView::new(picture).is_binary());
+        assert!(!PatchView::new(PATCH).is_binary(), "a patch with lines shows them");
+        assert!(!PatchView::new("").is_binary());
     }
 
     #[test]

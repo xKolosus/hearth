@@ -382,3 +382,14 @@ fn an_agy_transcript_gives_the_plan_and_what_the_session_does_now() {
     let w = read();
     assert_eq!((w.plan.len(), w.doing), (2, None));
 }
+
+#[test]
+fn a_model_that_thinks_after_a_tool_is_still_at_work() {
+    let status = |kind: &str, tools: bool, quiet: i64| super::state::infer_agy_status(kind, "DONE", tools, Some("read_file"), quiet);
+    for quiet in [5, 80, 299] {
+        assert_eq!(status("GENERIC", false, quiet), SessionStatus::Answering, "{quiet} s after a tool's answer");
+        assert_eq!(status("PLANNER_RESPONSE", true, quiet), SessionStatus::ToolUse("read_file".into()), "a tool that runs {quiet} s");
+    }
+    assert_eq!(status("GENERIC", false, 301), SessionStatus::Idle, "a turn that was cut off does not stay for good");
+    assert_eq!(status("PLANNER_RESPONSE", false, 1), SessionStatus::Idle, "an answer without tools ends the turn");
+}

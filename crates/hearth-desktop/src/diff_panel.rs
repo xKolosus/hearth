@@ -405,6 +405,8 @@ impl DiffPanel {
         *self.active_lang.borrow_mut() = chosen_path.as_deref().map(detect_language).unwrap_or(SyntaxLang::Fallback);
 
         let (lines, cut_note) = match self.view.patch() {
+            // The notice says it in words; git's own lines about a picture say nothing more.
+            Patch::Ready(view) if view.is_binary() => (Vec::new(), None),
             Patch::Ready(view) => (view.shown().to_vec(), view.cut_note()),
             Patch::None | Patch::Loading | Patch::Failed(_) | Patch::Unchanged(_) => (Vec::new(), None),
         };

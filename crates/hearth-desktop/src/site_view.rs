@@ -101,9 +101,8 @@ impl HearthApp {
                     s.failed = Some(why.to_string());
                     s.loading = false;
                     self.site.focus = false;
-                    // The page is hidden by the next frame, and would keep the keyboard.
+                    // The page is hidden by the next frame.
                     ui.mark_dirty(self.ids.pages.site.page);
-                    crate::close_guard::take_keyboard(ctx.hwnd());
                 }
                 OnlineEvent::CanGo { back, forward } => (s.back, s.forward) = (back, forward),
                 OnlineEvent::Refused(_) => s.refused += 1,

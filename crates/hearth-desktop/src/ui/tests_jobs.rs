@@ -247,10 +247,12 @@ fn anvils_page_says_what_runs_what_waits_and_why() {
         assert!(said.contains(want), "{want} is missing: {said}");
     }
     assert_eq!(ids.anvil.acts.iter().map(|a| a.1.clone()).collect::<Vec<_>>(), [JobAct::CopyCommand(COMMAND.into())], "nobody knows its session");
+    // This one did not say which assistant asked: its session does.
+    state.anvil_status.as_mut().unwrap().slots.iter_mut().find(|v| v.slot.id == 7).unwrap().slot.provider = None;
     state.toggle_job(&mut ui, &mut ids, 7);
     state.toggle_job(&mut ui, &mut ids, 6);
     let said = texts(&ui, body);
-    for want in ["Running | 1m of about 3m", "Needs | 4 cores, 6 GB and the disk", "Result | failed: exit code 1", "Ran | 4m, from "] {
+    for want in ["Started by | Fix the borders, in Claude", "Running | 1m of about 3m", "Needs | 4 cores, 6 GB and the disk", "Result | failed: exit code 1", "Ran | 4m, from "] {
         assert!(said.contains(want), "{want} is missing: {said}");
     }
     assert_eq!(ids.anvil.acts[0].1, JobAct::OpenSession("s1".into()));

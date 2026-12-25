@@ -459,6 +459,8 @@ pub struct RelayUiState {
     pub draft_folder: Option<PathBuf>,
     /// The new session gets a worktree of its own, made when its first message is sent.
     pub own_worktree: bool,
+    /// Why a worktree can not be made for it, until it is tried again.
+    pub worktree_refused: Option<String>,
     /// The message of a new session that never began, while its page was not open any more: the next new page has it.
     pub unsent: Option<String>,
     /// Where the lines of the sessions that worked since the window opened stand.

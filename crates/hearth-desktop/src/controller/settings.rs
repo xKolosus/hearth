@@ -718,6 +718,18 @@ mod tests {
     }
 
     #[test]
+    fn a_model_that_is_added_is_not_one_the_list_has_under_another_name() {
+        let tmp = TempStateDir::new("set-roles-twice");
+        let (mut ui, mut app) = in_settings(&tmp);
+        with_role_models(&mut ui, &mut app);
+        app.change_config(&mut ui, &[], |cfg| set_entries(&mut cfg.routes, "lead", vec![RoleEntry::new("Gemini Neon", Route::Agy, None)]));
+        let add = app.ids.set.roles.cards.iter().find(|c| c.role == "lead").unwrap().add;
+        assert!(app.on_settings_event(&mut ui, &UiEvent::Clicked(add)));
+        let now = written(&tmp, "lead");
+        assert!(now.len() == 2 && now[1] != "Gemini Neon (High) agy", "{now:?}");
+    }
+
+    #[test]
     fn a_model_nobody_lists_is_said_and_kept() {
         let tmp = TempStateDir::new("set-roles-unlisted");
         let (mut ui, mut app) = in_settings(&tmp);

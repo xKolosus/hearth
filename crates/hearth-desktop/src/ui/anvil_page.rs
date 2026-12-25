@@ -803,8 +803,10 @@ impl RelayUiState {
             fact(ui, "Job", name, p.ink, None);
         }
         let who = self.job_starter(slot);
-        let who = slot.provider.map_or_else(|| who.clone(), |prov| format!("{who}, in {}", agent_name(prov)));
-        fact(ui, "Started by", &who, p.body, slot.provider);
+        // A job often does not say which assistant asked; its session does.
+        let assistant = slot.provider.or_else(|| self.job_session(slot).map(|s| s.provider));
+        let who = assistant.map_or_else(|| who.clone(), |prov| format!("{who}, in {}", agent_name(prov)));
+        fact(ui, "Started by", &who, p.body, assistant);
         let disk = slot.weight.disk == hearth_core::anvil::DiskLoad::Heavy && !slot.weight.exclusive;
         fact(ui, "Needs", &format!("{}{}", needs(slot), if disk { " and the disk" } else { "" }), p.body, None);
         let (name, words) = time;

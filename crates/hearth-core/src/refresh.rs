@@ -5,7 +5,7 @@
 //! store instead of transcripts: [`OpenCodeWatch`] notices when that store's files change, and a refresh naming the
 //! store reads its sessions again (one bounded read-only query pass, see [`crate::opencode_store`]).
 
-use crate::agy::parse_agy_transcript_with_workspace;
+use crate::agy::{noted_folder, parse_agy_transcript_with_workspace};
 use crate::claude::parse_claude_jsonl;
 use crate::db::HearthDb;
 use crate::model::{Provider, SessionRecord, WorkspaceSnapshot};
@@ -101,13 +101,15 @@ pub fn classify(paths: &HearthPaths, path: &Path) -> Option<Transcript> {
     None
 }
 
-/// Parses one transcript again. The session's last known working folder stands in for the hints a full walk
-/// computes (Claude's encoded project folder, agy's history file), so no other file is read.
+/// Parses one transcript again. For Claude the session's last known working folder stands in for the hint a full walk
+/// computes (the encoded project folder). For agy that one may be a guess, so what agy noted is asked for each time.
 fn reparse(t: &Transcript, previous: Option<&SessionRecord>, repos: &[KnownRepo], now: DateTime<Utc>) -> Option<SessionRecord> {
-    let hint = previous.and_then(|p| p.cwd.as_deref());
     match t {
-        Transcript::Claude { id, path } => parse_claude_jsonl(id, path, hint, repos, now),
-        Transcript::Agy { id, conv_dir, path } => parse_agy_transcript_with_workspace(id, conv_dir, path, hint, repos, now),
+        Transcript::Claude { id, path } => parse_claude_jsonl(id, path, previous.and_then(|p| p.cwd.as_deref()), repos, now),
+        Transcript::Agy { id, conv_dir, path } => {
+            let folder = conv_dir.parent().and_then(|brain| noted_folder(brain, id));
+            parse_agy_transcript_with_workspace(id, conv_dir, path, folder.as_deref(), repos, now)
+        }
     }
 }
 
@@ -221,6 +223,42 @@ mod tests {
         assert_eq!(after.all_sessions.len(), 2);
         assert_ne!(find(&after, "ref-a").updated_at, a0.updated_at, "the changed transcript was read again");
         assert_eq!(find(&after, "ref-b").updated_at, b0.updated_at, "the other one kept its record");
+    }
+
+    /// Seen on 25 December 2026: a run in Hearth's own folder stood under Hyperpane, a word of its first message, for good.
+    #[test]
+    fn a_guessed_project_gives_way_to_the_folder_agy_notes() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = HearthPaths {
+            agy_brain_dir: tmp.path().join("agy").join("brain"),
+            claude_projects_dir: tmp.path().join("projects"),
+            hearth_state_dir: tmp.path().join("state"),
+            code_roots: Vec::new(),
+        };
+        let repos: Vec<KnownRepo> = ["tideline", "harbour"]
+            .map(|n| KnownRepo { name: n.into(), path: tmp.path().join("code").join(n), remote: None })
+            .into();
+        let logs = p.agy_brain_dir.join("conv-guess").join(".system_generated").join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let transcript = logs.join("transcript.jsonl");
+        // Nothing to read yet: a transcript read once is not read again until it changes.
+        let before = crate::snapshot::walk_all(&p, None, Utc::now()).0;
+        let line = |kind: &str, n: u32| {
+            format!(r#"{{"index":{n},"type":"{kind}","status":"DONE","createdAt":"2026-12-25T09:00:0{n}Z","content":"It is built on Tideline"}}"#)
+        };
+        std::fs::write(&transcript, line("USER_INPUT", 0) + "\n").unwrap();
+        let now = Utc::now();
+        let read = |before: &WorkspaceSnapshot| refresh_files(&p, None, &repos, before, std::slice::from_ref(&transcript), now);
+        let first = read(&before);
+        assert_eq!(first.all_sessions[0].repo, "tideline", "all there is to go by");
+
+        let folder = repos[1].path.join("inner");
+        let noted = serde_json::json!({"conversationId": "conv-guess", "workspace": folder});
+        std::fs::write(tmp.path().join("agy").join("history.jsonl"), format!("{noted}\n")).unwrap();
+        writeln!(std::fs::OpenOptions::new().append(true).open(&transcript).unwrap(), "{}", line("GENERIC", 1)).unwrap();
+        let then = read(&first);
+        assert_eq!((then.all_sessions[0].repo.as_str(), then.all_sessions[0].cwd.as_ref()), ("harbour", Some(&folder)));
     }
 
     #[test]

@@ -335,7 +335,10 @@ impl DiffView {
             Patch::Loading => Some("Reading the patch\u{2026}".into()),
             Patch::Unchanged(name) => Some(format!("{name} has no changes. The files on the left do.")),
             Patch::Failed(e) => Some(format!("git could not read the patch: {e}")),
-            Patch::Ready(view) if view.is_empty() => Some("No lines to show (only the file's mode changed).".into()),
+            Patch::Ready(view) if view.is_empty() => Some("git shows no changed lines in this file.".into()),
+            Patch::Ready(view) if view.is_binary() => {
+                Some("This file changed, but it has no lines of text to show (a picture, for example).".into())
+            }
             Patch::Ready(_) => None,
         }
     }
@@ -660,6 +663,14 @@ mod tests {
         assert!(view.show_all());
         let Patch::Ready(shown) = view.patch() else { panic!("the patch is shown") };
         assert_eq!(shown.shown().len(), SHOWN_LINES + 1);
+    }
+
+    #[test]
+    fn a_picture_says_why_it_has_no_lines() {
+        let (mut view, patch) = ready();
+        let text = "diff --git a/p.png b/p.png\nindex 1..2 100644\nBinary files a/p.png and b/p.png differ";
+        view.take(patch.seq, Answer::Patch(Ok(text.into())));
+        assert!(view.patch_notice().unwrap().contains("no lines of text to show"));
     }
 
     #[test]

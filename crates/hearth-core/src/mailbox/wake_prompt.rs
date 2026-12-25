@@ -22,7 +22,7 @@ pub fn wake_prompt(session_id: &str, digest: &Digest, mode: TurnMode) -> String 
     format!(
         "[Hearth mailbox] Nobody is watching this turn: Hearth woke your session ({session_id}) because mail \
          arrived while it was idle.\n\n{}\n\n{NOTICE} Opening a message shows it in that frame.\n\n{rules}\nAnswer each message with hearth_send_message \
-         (to_session_id: the sender's id, from_session_id: {session_id}). When you have answered, end the turn.",
+         (to_session_id: the sender's id, session_id: {session_id}). When you have answered, end the turn.",
         digest.text.trim_end()
     )
 }
@@ -41,7 +41,7 @@ mod tests {
         assert!(p.contains("#4 from neon-1 (agy): hi"));
         assert!(p.contains("answers only"));
         assert!(p.contains("hearth_send_message"));
-        assert!(p.contains("from_session_id: claude-9"));
+        assert!(p.contains("id, session_id: claude-9"));
         assert!(!p.contains("dangerously"));
         assert!(p.contains(NOTICE), "the frame's notice: {p}");
     }

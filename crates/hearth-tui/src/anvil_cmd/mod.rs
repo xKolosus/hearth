@@ -175,9 +175,11 @@ impl RunArgs {
     }
 
     pub fn ask(&self, pid: u32) -> SlotAsk {
-        let repo = self.repo.clone().unwrap_or_else(current_folder_name);
+        let here = std::env::current_dir().ok();
+        let repo = self.repo.clone().unwrap_or_else(|| project_name(here.as_deref()));
         SlotAsk {
-            holder: self.holder.clone().unwrap_or_else(|| repo.clone()),
+            // Two worktrees of one project are two holders.
+            holder: self.holder.clone().or_else(|| self.repo.clone()).unwrap_or_else(|| folder_name(here.as_deref())),
             provider: self.provider.map(Provider::from),
             repo,
             command: self.command.join(" "),
@@ -194,8 +196,7 @@ impl RunArgs {
             client_token: None,
             session: session_asking(self.provider.map(Provider::from), std::env::var("CLAUDE_CODE_SESSION_ID").ok()),
             name: self.name.clone(),
-            folder: std::env::current_dir()
-                .ok()
+            folder: here
                 .and_then(|d| hearth_core::repo::main_folder(&d))
                 .map(|d| d.to_string_lossy().to_string()),
         }
@@ -492,11 +493,14 @@ pub fn build_lock_path(settings: &AnvilSettings, repo: &str) -> Result<PathBuf, 
     Ok(path)
 }
 
-fn current_folder_name() -> String {
-    std::env::current_dir()
-        .ok()
-        .and_then(|d| d.file_name().map(|n| n.to_string_lossy().to_lowercase()))
-        .unwrap_or_else(|| "unknown".into())
+fn folder_name(dir: Option<&Path>) -> String {
+    dir.and_then(|d| d.file_name()).map_or_else(|| "unknown".into(), |n| n.to_string_lossy().to_lowercase())
+}
+
+/// The project `dir` belongs to: its repository's own name also from a worktree, whose folder is called anything.
+fn project_name(dir: Option<&Path>) -> String {
+    let main = dir.and_then(hearth_core::repo::main_folder);
+    folder_name(main.as_deref().or(dir))
 }
 
 fn call(paths: &HearthPaths, req: Request) -> Result<Response, String> {

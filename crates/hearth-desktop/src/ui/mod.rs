@@ -591,6 +591,7 @@ fn build_with_config_inner(
         draft_provider: Provider::Google,
         draft_folder: None,
         own_worktree: false,
+        worktree_refused: None,
         unsent: None,
         places: HashMap::new(),
         looked: false,

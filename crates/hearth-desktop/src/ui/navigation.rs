@@ -153,6 +153,7 @@ impl RelayUiState {
         self.selected_session_id = None;
         self.runs.page = None;
         self.own_worktree = false;
+        self.worktree_refused = None;
         self.failures.remove(&None);
     }
 

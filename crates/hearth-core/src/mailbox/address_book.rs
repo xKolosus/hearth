@@ -1,6 +1,7 @@
 //! The address book: each live session gets a short name from its repo and title ("hearth-auto-inbox"), so agents
 //! and Cosmin can write to a name instead of a UUID. Pure: built from the snapshot's sessions.
 
+use super::access::is_person;
 use crate::model::{LiveStatus, Provider, SessionLifecycle, SessionRecord};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -71,6 +72,22 @@ pub fn resolve<'a>(book: &'a [AgentEntry], to: &str) -> Option<&'a AgentEntry> {
     book.iter()
         .find(|e| e.id == to)
         .or_else(|| book.iter().find(|e| e.name.eq_ignore_ascii_case(to)))
+}
+
+/// Who a message to `to` goes to: the id, and the assistant when Hearth knows the session. `to` is a short name, the id
+/// of a session Hearth knows, one shaped like an id, or the person. Anything else is refused: a message stored under a
+/// name that is no longer one would never reach anyone.
+pub fn receiver(sessions: &[SessionRecord], to: &str, now: DateTime<Utc>) -> Result<(String, Option<Provider>), String> {
+    let to = to.trim();
+    let book = address_book(sessions, now);
+    if let Some(e) = resolve(&book, to) {
+        return Ok((e.id.clone(), Some(e.provider)));
+    }
+    let known = sessions.iter().find(|s| s.id == to).map(|s| s.provider);
+    if known.is_some() || (!to.is_empty() && is_person(to)) || is_session_id(to) {
+        return Ok((to.to_string(), known));
+    }
+    Err(unknown_name(&book, to))
 }
 
 /// Whether `s` has a session id's shape (a UUID: 8-4-4-4-12 hex digits), so it may be sent to as it is.
@@ -178,6 +195,20 @@ mod tests {
         assert_eq!(resolve(&book, "HEARTH-NEON-THE").unwrap().id, "aaaa1111-x");
         assert_eq!(resolve(&book, " aaaa1111-x ").unwrap().name, "hearth-neon-the");
         assert!(resolve(&book, "nobody").is_none());
+    }
+
+    #[test]
+    fn a_message_goes_to_a_name_an_id_or_the_person_and_never_to_a_name_nobody_has() {
+        let sessions = [rec("aaaa1111-x", "hearth", "Neon: the auto inbox plan", 2), rec("cccc3333-z", "hearth", "old work", 48)];
+        let to = |to: &str| receiver(&sessions, to, now());
+        let known = Some(sessions[0].provider);
+        assert_eq!(to("Hearth-Neon-The"), Ok(("aaaa1111-x".into(), known)));
+        assert_eq!(to(" cccc3333-z "), Ok(("cccc3333-z".into(), known)), "too old for a name, its id still works");
+        assert_eq!(to("person"), Ok(("person".into(), None)));
+        let new = "0e0e0e0e-1111-4222-8333-444455556666";
+        assert_eq!(to(new), Ok((new.into(), None)), "a session Hearth has not listed yet");
+        assert!(to("hearth-old-plan").unwrap_err().contains("try hearth-neon-the"));
+        assert!(to(" ").is_err());
     }
 
     #[test]

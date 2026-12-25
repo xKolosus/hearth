@@ -152,6 +152,10 @@ pub(super) fn extract_ask_questions(tc: &Value, out: &mut Vec<QuestionPrompt>) {
     }
 }
 
+/// How long a turn that has not ended may write nothing before it counts as stopped. A tool's answer is followed by the
+/// model's thinking, of which nothing is written until it is done: over a minute on High.
+pub(super) const QUIET_TURN_SECS: i64 = 5 * 60;
+
 pub(super) fn infer_agy_status(
     last_type: &str,
     last_status: &str,
@@ -172,7 +176,7 @@ pub(super) fn infer_agy_status(
         }
         return SessionStatus::Answering;
     }
-    if age_secs <= 25 {
+    if age_secs <= QUIET_TURN_SECS {
         if last_type == "USER_INPUT" || last_type == "GENERIC" {
             return SessionStatus::Answering;
         }

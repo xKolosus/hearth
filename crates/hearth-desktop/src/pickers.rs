@@ -471,12 +471,14 @@ impl Pickers {
         let count = lines.len();
         let lines = Rc::new(RefCell::new(lines));
         let lit = Rc::new(Cell::new(None));
+        let side_w = if owned { OWNED_W - 1.0 - POP_PAD * 2.0 } else { pop_w } - POP_PAD * 2.0;
+        let room = side_w - ROW_PAD_X * 2.0 - CHECK_W - ROW_GAP * 2.0 - crate::theme::SCROLL_CLEARANCE;
         let list = ui.virtual_list(
             side,
             count,
             MENU_ROW_H,
             make_line(p),
-            bind_line(lines.clone(), lit.clone(), p.surface_hover),
+            bind_line(lines.clone(), lit.clone(), p.surface_hover, room),
             Style::new().w(Len::Fill(1.0)).h(Len::Px(list_h)).pad(0.0, 0.0, crate::theme::SCROLL_CLEARANCE, 0.0),
         );
         ui.set_name(list, &name);
@@ -525,7 +527,10 @@ impl Pickers {
         ui.refresh_virtual(list);
         ui.set_visible(list, count > 0);
         ui.set_visible(notice, count == 0);
-        ui.set_text(notice, &format!("Nothing matches \u{201c}{query}\u{201d}."));
+        let said = if query.is_empty() { "Nothing listed yet.".to_string() } else { format!("Nothing matches \u{201c}{query}\u{201d}.") };
+        ui.set_text(notice, &said);
+        // Never the hidden one: what a screen reader is sent to has to be there, or the program stops.
+        ui.set_controls(long.search, if count > 0 { list } else { notice });
         if let Kind::List { scroll, .. } = &mut ui.nodes[list].kind {
             *scroll = 0.0;
         }
@@ -674,6 +679,10 @@ impl Pickers {
                         self.open(ui, id);
                     }
                     return PickerOutcome::Consumed;
+                }
+                // The mouse closes the list before it presses anything else. A screen reader presses without a mouse.
+                if self.open_overlay().is_some_and(|list| !is_in(ui, id, list)) {
+                    self.close(ui);
                 }
                 PickerOutcome::Ignored
             }
@@ -846,11 +855,23 @@ fn make_line(p: Palette) -> RowMake {
         let ink = p.accent;
         ui.custom(slot, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_check(c, r, ink)), Style::new().size(CHECK_W, CHECK_W));
         ui.text(inner, Label::new("", f.sans, TEXT_UI, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-        ui.text(inner, Label::new("", f.sans, TEXT_SECONDARY, p.muted), Style::new());
+        ui.text(inner, Label::new("", f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new());
     })
 }
 
-fn bind_line(lines: Rc<RefCell<Vec<Line>>>, lit: Rc<Cell<Option<usize>>>, fill: Color) -> RowBind {
+/// How wide the words beside a name are, in what a name of `label_w` leaves of `room`: the name comes first, and few
+/// words are better none.
+fn beside(room: f32, label_w: f32, about_w: f32) -> Option<Len> {
+    let left = room - label_w;
+    if about_w <= left {
+        Some(Len::Auto)
+    } else {
+        (left >= 60.0).then_some(Len::Px(left))
+    }
+}
+
+/// `room`: for a name and the words beside it.
+fn bind_line(lines: Rc<RefCell<Vec<Line>>>, lit: Rc<Cell<Option<usize>>>, fill: Color, room: f32) -> RowBind {
     Rc::new(move |ui: &mut Ui, row: Id, at: usize| {
         let lines = lines.borrow();
         let Some(line) = lines.get(at) else { return };
@@ -868,8 +889,12 @@ fn bind_line(lines: Rc<RefCell<Vec<Line>>>, lit: Rc<Cell<Option<usize>>>, fill: 
                 }
                 ui.set_name(hit, label);
                 ui.set_text(text, label);
+                let f = fonts();
+                let width = |font, size, s: &str| crate::theme::unzoom(shape(font, size, s).width);
+                let fits = detail.as_deref().and_then(|d| beside(room, width(f.sans, TEXT_UI, label), width(f.sans, TEXT_SECONDARY, d)));
                 ui.set_text(about, detail.as_deref().unwrap_or(""));
-                ui.set_visible(about, detail.is_some());
+                ui.nodes[about].style.w = fits.unwrap_or(Len::Auto);
+                ui.set_visible(about, fits.is_some());
             }
         }
     })
@@ -948,6 +973,11 @@ fn add_row(ui: &mut Ui, list: Id, item: &PickItem, current: bool, p: &Palette) -
         }
     }
     row
+}
+
+/// Whether `id` is `within` or something in it.
+fn is_in(ui: &Ui, id: Id, within: Id) -> bool {
+    std::iter::successors(Some(id), |&i| ui.nodes.get(i).and_then(|n| n.parent)).any(|i| i == within)
 }
 
 /// The trigger's chevron, pointing down.
@@ -1306,5 +1336,51 @@ mod tests {
         pickers.forget(&mut ui, trigger);
         assert!(pickers.open_trigger().is_none());
         assert!(!pickers.is_trigger(trigger));
+    }
+
+    /// Whatever one part says it controls has to be in the tree a screen reader is given: it stops the program if not.
+    fn controlled_parts_are_there(ui: &Ui) -> bool {
+        let tree = hyperpane::access::tree_update(ui, 1.0, "Hearth");
+        let mut said = tree.nodes.iter().flat_map(|(_, n)| n.controls()).peekable();
+        assert!(said.peek().is_some(), "the open list is one");
+        said.all(|id| tree.nodes.iter().any(|(at, _)| at == id))
+    }
+
+    #[test]
+    fn a_list_with_nothing_to_show_does_not_stop_the_program_for_a_screen_reader() {
+        let (mut ui, mut pickers, trigger) = setup(many(40), 0);
+        pickers.open(&mut ui, trigger);
+        ui.layout();
+        assert!(controlled_parts_are_there(&ui));
+        type_in(&mut ui, &mut pickers, "nothing like it");
+        assert!(controlled_parts_are_there(&ui));
+        type_in(&mut ui, &mut pickers, "");
+        assert!(controlled_parts_are_there(&ui));
+        // Another provider that has said nothing yet.
+        pickers.show_items(&mut ui, 0, Vec::new(), 0);
+        ui.layout();
+        assert!(controlled_parts_are_there(&ui));
+        let notice = pickers.open.as_ref().unwrap().long.as_ref().unwrap().notice;
+        assert_eq!(ui.nodes[notice].text(), "Nothing listed yet.");
+    }
+
+    #[test]
+    fn a_press_elsewhere_without_the_mouse_closes_the_list() {
+        let (mut ui, mut pickers, trigger) = setup(many(40), 0);
+        let elsewhere = ui.column(ui.root, Style::new());
+        pickers.open(&mut ui, trigger);
+        ui.layout();
+        let search = pickers.open.as_ref().unwrap().long.as_ref().unwrap().search;
+        assert_eq!(pickers.handle(&mut ui, &UiEvent::Clicked(search)), PickerOutcome::Ignored);
+        assert_eq!(pickers.open_trigger(), Some(trigger), "a press in the list keeps it");
+        assert_eq!(pickers.handle(&mut ui, &UiEvent::Clicked(elsewhere)), PickerOutcome::Ignored, "still a press for others");
+        assert_eq!(pickers.open_trigger(), None);
+    }
+
+    #[test]
+    fn a_name_is_never_cut_for_the_words_beside_it() {
+        assert_eq!(beside(200.0, 90.0, 100.0), Some(Len::Auto));
+        assert_eq!(beside(200.0, 90.0, 150.0), Some(Len::Px(110.0)));
+        assert_eq!(beside(200.0, 180.0, 150.0), None);
     }
 }

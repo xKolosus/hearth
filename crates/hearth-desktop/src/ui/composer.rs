@@ -22,6 +22,7 @@ impl RelayUiState {
             ui.set_border(ids.btn_own_worktree, Some((1.0, if on { p.accent } else { p.line })));
             ui.set_name(ids.btn_own_worktree, if on { "Worktree of its own: on" } else { "Worktree of its own: off" });
         }
+        self.refresh_elsewhere(ui, ids);
         ui.set_visible(ids.btn_header_new, !is_new && self.sidebar_hidden_manual);
         // One message to two assistants begins two sessions; a hand-off goes on from one.
         let both = [Provider::Google, Provider::Anthropic].iter().all(|p| self.set_up.as_ref().is_none_or(|s| s.contains(p)));

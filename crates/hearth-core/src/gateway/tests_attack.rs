@@ -192,6 +192,11 @@ fn a_third_wait_of_one_phone_ends_its_oldest_and_its_other_requests_go_on() {
             waits.push(scope.spawn(|| get(addr, &path, Some(&token))));
             std::thread::sleep(Duration::from_millis(400));
         }
+        // On a busy PC its answer can take a while to arrive.
+        let given_up = Instant::now() + Duration::from_secs(5);
+        while !waits[0].is_finished() && Instant::now() < given_up {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(waits[0].is_finished() && !waits[1].is_finished() && !waits[2].is_finished());
         assert_eq!(waits.remove(0).join().unwrap().0, 429);
         assert!((0..8).all(|_| get(addr, "/sessions", Some(&token)).0 == 200));

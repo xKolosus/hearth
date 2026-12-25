@@ -341,7 +341,7 @@ fn an_idle_closed_session_is_woken_once_to_answer_only_and_its_mail_is_delivered
     assert!(!req.skip_permissions, "never always-proceed");
     assert_eq!(req.cwd, Some(PathBuf::from(r"D:\code\hearth")), "in its own folder");
     assert!(req.prompt.contains(&format!("#{id} from {CLAUDE}")), "{}", req.prompt);
-    assert!(req.prompt.contains(&format!("from_session_id: {NEON}")));
+    assert!(req.prompt.contains(&format!("id, session_id: {NEON}")));
     assert_eq!(started[0].message_ids, vec![id]);
 
     let db = r.db();

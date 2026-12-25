@@ -11,8 +11,8 @@ use crate::HearthConfig;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-/// How long a change is waited for. A certificate that seems gone takes longer: then the answer is "changing" still.
-const SETTLED_WITHIN: Duration = Duration::from_secs(4);
+/// How long a change is waited for: past the time a certificate that seems gone is looked for. Mostly it is an instant.
+const SETTLED_WITHIN: Duration = Duration::from_secs(key_vault::PATIENCE.as_secs() + 2);
 const SERVE_WITHIN: Duration = Duration::from_secs(2);
 
 /// How the gateway stands now.

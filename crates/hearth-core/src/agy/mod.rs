@@ -190,6 +190,13 @@ pub fn scan_agy_sessions(
     sessions
 }
 
+/// The folder agy itself noted for the conversation `id` under `brain_dir`; `None` until it has (a conversation's first
+/// moments). Both files it notes them in are read again only when they changed.
+pub fn noted_folder(brain_dir: &Path, id: &str) -> Option<PathBuf> {
+    let from_history = load_agy_history_workspaces(brain_dir).remove(id);
+    from_history.or_else(|| load_agy_summaries(brain_dir).remove(id)?.workspace)
+}
+
 /// Overlays agy's own summary row: its generated title, else a subagent's agent name, and the parent link.
 /// agy names clones of the parent agent `self`, which says nothing, so those keep their transcript title.
 fn apply_summary_meta(record: &mut SessionRecord, meta: &AgySummaryMeta) {

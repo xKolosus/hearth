@@ -91,11 +91,14 @@ fn read_origin_remote(git_dir: &Path) -> Option<String> {
     None
 }
 
+/// What stands for the project of a session that has none Hearth can tell.
+const NO_PROJECT: &str = "(unassigned)";
+
 /// The project of a session read before as one of `before`: that one while it is known, else a known one found now (a
 /// worktree's project), else what it was called.
 pub fn settled_repo_name(before: Option<String>, cwd: Option<&Path>, hint_text: Option<&str>, known: &[KnownRepo]) -> String {
     let is_known = |name: &str| known.iter().any(|r| r.name == name);
-    match before.filter(|r| !r.is_empty() && r != "unassigned") {
+    match before.filter(|r| !r.is_empty() && r != NO_PROJECT) {
         Some(name) if is_known(&name) || cwd.is_none() => name,
         Some(name) => Some(resolve_repo_name(cwd, None, known)).filter(|n| is_known(n)).unwrap_or(name),
         None => resolve_repo_name(cwd, hint_text, known),
@@ -191,7 +194,7 @@ pub fn resolve_repo_name(
         }
     }
 
-    "(unassigned)".to_string()
+    NO_PROJECT.to_string()
 }
 
 pub fn normalize_path_key(p: &Path) -> String {

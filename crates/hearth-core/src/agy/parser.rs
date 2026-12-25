@@ -10,7 +10,7 @@ use crate::model::{
     extract_png_paths, normalize_model_name, safe_prefix, truncate_clean, MessagePreview, Provider,
     SessionRecord, SessionStatus, TokenUsage,
 };
-use crate::repo::{settled_repo_name, KnownRepo};
+use crate::repo::{resolve_repo_name, settled_repo_name, KnownRepo};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::fs::File;
@@ -487,7 +487,12 @@ pub(super) fn parse_agy_transcript_with_meta(
     } else {
         format!("{path_hints} {hint_buf}")
     };
-    let repo = settled_repo_name(st.prev_repo, workspace_hint, Some(&combined_hints), known_repos);
+    // Until agy notes the folder, the project is a guess from the words of the conversation: the folder's own project
+    // takes the guess's place as soon as it is known.
+    let of_folder = workspace_hint
+        .map(|dir| resolve_repo_name(Some(dir), None, known_repos))
+        .filter(|name| known_repos.iter().any(|r| r.name == *name));
+    let repo = of_folder.unwrap_or_else(|| settled_repo_name(st.prev_repo, workspace_hint, Some(&combined_hints), known_repos));
     let cwd = workspace_hint
         .map(Path::to_path_buf)
         .or(st.prev_cwd)

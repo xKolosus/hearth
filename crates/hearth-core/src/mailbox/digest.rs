@@ -94,7 +94,7 @@ fn footer(me: &str, listed: &[AgentMessage]) -> String {
     let first = listed.first().map_or(0, |m| m.id);
     format!(
         "Open one: `hearth inbox --id {first}` (or hearth_read_inbox with \"id\"). \
-         Reply: hearth_send_message to {to}, with from_session_id {me}."
+         Reply: hearth_send_message to {to}, with session_id {me}."
     )
 }
 
@@ -158,7 +158,7 @@ mod tests {
         assert!(d.text.contains("#12 from neon-1 (agy) [write]: Anvil read helpers landed\n"), "{}", d.text);
         assert!(!d.text.contains("more detail"), "only the subject");
         assert!(d.text.contains("`hearth inbox --id 12`"));
-        assert!(d.text.ends_with("Reply: hearth_send_message to neon-1, with from_session_id me-1."), "{}", d.text);
+        assert!(d.text.ends_with("Reply: hearth_send_message to neon-1, with session_id me-1."), "{}", d.text);
     }
 
     #[test]

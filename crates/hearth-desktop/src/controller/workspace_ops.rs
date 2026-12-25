@@ -77,14 +77,15 @@ impl HearthApp {
             self.state.refresh_attachments_row(ui, &mut self.ids);
         }
         let (repo, _) = self.state.active_repo_for_new_session();
-        self.state.toast = if self.state.needs_folder() {
+        // The message card says it, where the person looks: the line at the foot of the window went unseen.
+        self.state.toast = None;
+        self.state.worktree_refused = if self.state.needs_folder() {
             Some("Choose the folder first: a worktree is a second copy of it.".into())
         } else if !self.state.in_git() {
             Some(format!("{repo} has no git, and a worktree is a second copy that git keeps."))
         } else {
             self.state.own_worktree = !self.state.own_worktree;
-            let on = format!("This session gets its own copy of {repo}, from its last commit, when you send.");
-            self.state.own_worktree.then_some(on)
+            None
         };
         self.state.sync_draft_provider_ui(ui, &self.ids);
         self.state.refresh_banner(ui, &self.ids);
@@ -97,6 +98,7 @@ impl HearthApp {
     pub(crate) fn place_for_new(&mut self, ui: &mut Ui, provider: Provider, task: &str) -> Option<(String, Option<PathBuf>)> {
         let (repo, dir) = self.state.active_repo_for_new_session();
         let Some(root) = dir.clone().filter(|_| self.state.in_own_worktree()) else { return Some((repo, dir)) };
+        self.state.worktree_refused = None;
         match create_task_worktree(&self.config.copies_root(&self.paths), self.config.new_branch_prefix(), &root, task) {
             Ok((slug, made)) => {
                 if let Some(db) = self.db.as_ref() {
@@ -116,11 +118,14 @@ impl HearthApp {
                 Some((repo, Some(made.path)))
             }
             Err(e) => {
-                self.state.toast = Some(match e.contains("program not found") {
+                let why = match e.contains("program not found") {
                     true => "Not sent: a worktree needs git, and this PC does not have it.".to_string(),
                     false => format!("Not sent: the worktree was not made. {e}"),
-                });
+                };
+                self.state.toast = Some(why.clone());
+                self.state.worktree_refused = Some(why);
                 self.state.refresh_banner(ui, &self.ids);
+                self.state.refresh_elsewhere(ui, &self.ids);
                 None
             }
         }

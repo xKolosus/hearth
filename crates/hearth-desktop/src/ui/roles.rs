@@ -143,7 +143,7 @@ fn menu_of(provider: Provider, listed: &[ModelOption], entry: Option<&RoleEntry>
         }
         if level_in_id(provider) && !listed.is_empty() {
             let id = with_effort(listed, &value, None).unwrap_or_else(|| value.clone());
-            item.detail = (name_to_follow(listed, &id) != id).then(|| "Newest: a newer version takes its place".to_string());
+            item.detail = (name_to_follow(listed, &id) != id).then(|| "Always the newest".to_string());
         }
         items.push(item);
         values.push(value);
@@ -419,10 +419,16 @@ impl RelayUiState {
             let blank = blank.clone();
             menu_of(provider, listed, None).values.into_iter().map(move |v| with_model(&blank, provider, listed, &v))
         });
-        let new = free.find(|e| !all.iter().any(|a| a.model == e.model && a.route == e.route))?;
+        let new = free.find(|e| !all.iter().any(|a| is_same(a, e, lists)))?;
         all.push(new);
         Some((role, all))
     }
+}
+
+/// Whether both stand for one model now: "Gemini Neon" and "Gemini Neon (High)" can.
+fn is_same(a: &RoleEntry, b: &RoleEntry, lists: &ModelLists) -> bool {
+    let now = |e: &RoleEntry| Route::parse(&e.route).and_then(Route::provider).and_then(|p| newest_model(lists.models(p), &e.model, e.effort.as_deref()));
+    a.route == b.route && (a.model == b.model || now(a).is_some_and(|id| now(b) == Some(id)))
 }
 
 #[cfg(test)]

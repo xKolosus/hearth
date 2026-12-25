@@ -5,7 +5,7 @@ use super::format::{format_message, format_outbox};
 use crate::cli::CliProvider;
 use chrono::Utc;
 use clap::ValueEnum;
-use hearth_core::mailbox::{address_book, is_person, is_session_id, receiver_line, resolve, unknown_name, DeliveryRoute};
+use hearth_core::mailbox::{address_book, is_session_id, receiver, receiver_line, resolve, unknown_name, DeliveryRoute};
 use hearth_core::serve::{wait_for, KeptClient, Request, Response, WaitEnd, WaitPlan, WAIT_PAUSE};
 use hearth_core::{load_fast_snapshot, DelegationSource, HearthDb, HearthPaths, NeedsAction, NewMessage, Provider};
 use std::io::Write;
@@ -115,26 +115,15 @@ pub fn cmd_msg(paths: &HearthPaths, a: MsgArgs<'_>, out: &mut impl Write) -> Res
     // like a session id. A stale name stored as the recipient would never reach anyone, so it is refused.
     let snapshot = load_fast_snapshot(paths);
     let book = snapshot.as_ref().map(|s| address_book(&s.all_sessions, Utc::now())).unwrap_or_default();
-    let to = resolve(&book, a.to);
-    let to_id = match to {
-        Some(e) => e.id.clone(),
-        None => {
-            let t = a.to.trim();
-            let known = snapshot.as_ref().is_some_and(|s| s.all_sessions.iter().any(|r| r.id == t));
-            let person = !t.is_empty() && is_person(t);
-            if !(known || person || is_session_id(t)) {
-                return Err(unknown_name(&book, t));
-            }
-            t.to_string()
-        }
-    };
+    let known = snapshot.as_ref().map_or(&[][..], |s| &s.all_sessions);
+    let (to_id, to_provider) = receiver(known, a.to, Utc::now())?;
     let from = a
         .from
         .map(|f| resolve(&book, f).map_or_else(|| f.trim().to_string(), |e| e.id.clone()));
     let message = NewMessage {
         from_provider: a.provider.map(Provider::from),
         from_session_id: from,
-        to_provider: a.to_provider.map(Provider::from).or(to.map(|e| e.provider)),
+        to_provider: a.to_provider.map(Provider::from).or(to_provider),
         to_session_id: to_id.clone(),
         repo: a.repo.map(str::to_string),
         body: a.body.to_string(),
@@ -144,7 +133,6 @@ pub fn cmd_msg(paths: &HearthPaths, a: MsgArgs<'_>, out: &mut impl Write) -> Res
     let to_provider = message.to_provider;
     match call(paths, Request::Send { message, key: None })? {
         Response::Sent { id } => {
-            let known = snapshot.as_ref().map_or(&[][..], |s| &s.all_sessions);
             let doing = receiver_line(paths, known, &to_id, to_provider);
             writeln!(out, "Message #{id} left for {named}. {doing}").map_err(|e| e.to_string())
         }

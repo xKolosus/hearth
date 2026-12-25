@@ -39,7 +39,7 @@ mod tool_look;
 mod wake_prompt;
 
 pub use access::{is_person, may_mark_read, sender_for, shell_sender, Caller, SenderCheck, PERSON};
-pub use address_book::{address_book, is_session_id, resolve, unknown_name, AgentEntry};
+pub use address_book::{address_book, is_session_id, receiver, resolve, unknown_name, AgentEntry};
 pub use auto_turns::{AutoTurn, NewAutoTurn, TurnOutcome, OPEN_TURN_SECS};
 pub use delivery_log::{
     format_record, held_label, parse_since, DeliveryFilter, DeliveryRecord, DeliveryRoute, DeliveryState, HeldNote,

@@ -520,6 +520,23 @@ fn a_deferred_slot_shows_what_it_waits_for_and_a_skipped_window_is_named() {
 }
 
 #[test]
+fn a_job_from_a_worktree_goes_under_its_projects_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (shop, tree) = (dir.path().join("Shop"), dir.path().join("festive-bardeen-85bf0c"));
+    let own = shop.join(".git").join("worktrees").join("festive");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::create_dir_all(tree.join("src")).unwrap();
+    std::fs::write(own.join("commondir"), "../..").unwrap();
+    std::fs::write(tree.join(".git"), format!("gitdir: {}", own.display())).unwrap();
+    assert_eq!(project_name(Some(&tree.join("src"))), "shop");
+    assert_eq!(project_name(Some(&shop)), "shop");
+    assert_eq!(folder_name(Some(&tree)), "festive-bardeen-85bf0c", "who holds it stays apart");
+    let plain = dir.path().join("Notes");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert_eq!((project_name(Some(&plain)).as_str(), project_name(None).as_str()), ("notes", "unknown"));
+}
+
+#[test]
 fn a_job_names_the_claude_session_that_asked_unless_it_is_another_providers() {
     let id = || Some("abc-1".to_string());
     assert_eq!(session_asking(None, id()), id());

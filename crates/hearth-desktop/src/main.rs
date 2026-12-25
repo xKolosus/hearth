@@ -3,6 +3,7 @@
 mod close_guard;
 mod command_dispatch;
 mod controller;
+mod crash_note;
 mod diff_jobs;
 mod diff_key;
 mod diff_panel;
@@ -1044,6 +1045,7 @@ impl App for HearthApp {
 fn main() {
     hearth_core::key_vault::open();
     let base_paths = HearthPaths::discover();
+    crash_note::watch(&base_paths);
     let (config, config_parse_error) = match HearthConfig::load_strict(&base_paths) {
         Ok(cfg) => (cfg, None),
         Err(err) => (HearthConfig::default(), Some(err)),
@@ -1176,6 +1178,10 @@ fn main() {
     );
     app.opens_at = Some(opening.place);
     app.start_with_the_last_used(&mut ui);
+    if let Some(note) = crash_note::untold(&app.base_paths.hearth_state_dir) {
+        app.state.toast = Some(format!("Hearth stopped last time because of a fault of its own. What happened is in {}", note.display()));
+        app.state.refresh_banner(&mut ui, &app.ids);
+    }
     if first_start {
         app.open_first_setup(&mut ui);
     }

@@ -54,7 +54,8 @@ pub fn plan_landing(worktree: &Path, store: &Path) -> Result<Landing, String> {
     let (into, branch) = landing_branch(worktree)?;
     let count = |range: String| git(worktree, &["rev-list", "--count", &range]).map(|n| n.parse::<usize>().unwrap_or(0));
     let (commits, newer) = (count(format!("{into}..HEAD"))?, count(format!("HEAD..{into}"))?);
-    let changed = names_of_status(&git_with(worktree, &["status", "--porcelain", "-z", "--untracked-files=all"], &[], None)?);
+    let status = git_with(worktree, &["status", "--porcelain", "-z", "--untracked-files=all"], &[], None)?;
+    let changed = names_of_status(&status);
 
     // The work as it would be once all of it is committed.
     let mut env = store_env(worktree, store)?;
@@ -67,7 +68,13 @@ pub fn plan_landing(worktree: &Path, store: &Path) -> Result<Landing, String> {
         false => git_with(worktree, &["commit-tree", &snapshot(worktree, store)?, "-p", "HEAD", "-m", "work"], &env, None)?,
     };
     let fork = git(worktree, &["merge-base", &into, "HEAD"])?;
-    let files = changed_files(worktree, &env, &[&fork, &work])?;
+    let mut files = changed_files(worktree, &env, &[&fork, &work])?;
+    // A snapshot leaves out very large new files. The commit takes them, so they are named here too, without a count.
+    for new in status.split('\0').filter_map(|line| line.strip_prefix("?? ")).map(PathBuf::from) {
+        if !files.iter().any(|f| f.path == new) {
+            files.push(FileChange { path: new, added: None, removed: None });
+        }
+    }
     let clashes = clashes(worktree, &env, &into, &work)?;
 
     let folder = parse_porcelain(&git(worktree, &["worktree", "list", "--porcelain"])?).into_iter().find(|w| w.branch == into).map(|w| w.path);
@@ -206,6 +213,18 @@ mod tests {
     fn commit(at: &Path, message: &str) {
         git(at, &["add", "-A"]).unwrap();
         git(at, &["commit", "-q", "-m", message]).unwrap();
+    }
+
+    /// Found by a review on 25 December 2026: it went into the main branch without a word.
+    #[test]
+    fn a_very_large_new_file_is_named_before_it_goes_in() {
+        let t = two();
+        std::fs::write(t.work.join("film.bin"), vec![7u8; 5 * 1024 * 1024]).unwrap();
+        let plan = plan_landing(&t.work, &t.store).unwrap();
+        let named: Vec<_> = plan.files.iter().map(|f| (f.path.to_str().unwrap(), f.added)).collect();
+        assert_eq!((named, plan.uncommitted), (vec![("film.bin", None)], 1));
+        land(&t.work, &t.store, "A film").unwrap();
+        assert!(t.main.join("film.bin").exists());
     }
 
     fn read(at: &Path, name: &str) -> String {
