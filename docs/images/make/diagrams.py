@@ -66,6 +66,7 @@ def parts():
     for y, t in ((96, "Claude Code"), (172, "Antigravity"), (248, "OpenCode")):
         b.append(box(970, y, 270, 58, t))
     b.append(box(970, 392, 270, 76, "Their own transcripts", "one file per conversation"))
+    b.append(arrow([(970, 277), (910, 277), (910, 134), (780, 134)]))
     b.append(arrow([(970, 201), (910, 201), (910, 134), (780, 134)]))
     b.append(arrow([(970, 134), (780, 134)], "tools and mail", (846, 124)))
     b.append(arrow([(630, 172), (630, 214)]))
@@ -79,10 +80,10 @@ def message():
     b = [heading("Where a message goes")]
     b.append(box(40, 178, 200, 76, "You press Send", "in Hearth"))
     b.append(box(320, 178, 240, 76, "Is it open elsewhere?", "Hearth checks first"))
-    b.append(box(690, 84, 260, 86, "Hearth runs the turn", "the reply streams in", tone="ember"))
+    b.append(box(690, 84, 260, 86, "Hearth runs the turn", "or adds to one it runs", tone="ember"))
     b.append(box(1010, 84, 230, 86, "A normal message", "saved like any other"))
     b.append(box(690, 270, 260, 86, "It waits in the inbox", "shown as waiting"))
-    b.append(box(1010, 270, 230, 86, "Read at its next turn", "shown as read"))
+    b.append(box(1010, 270, 230, 86, "Read at its next step", "shown as read"))
     b.append(arrow([(240, 216), (320, 216)]))
     b.append(arrow([(560, 200), (620, 200), (620, 127), (690, 127)], "no", (606, 160), anchor="end"))
     b.append(arrow([(560, 232), (620, 232), (620, 313), (690, 313)], "yes", (606, 282), anchor="end"))
@@ -149,6 +150,68 @@ def boxed():
     return 1280, 350, "".join(b)
 
 
+def phone():
+    b = [heading("Your phone and your other PCs")]
+    b.append(f'<rect x="40" y="76" width="560" height="284" rx="14" fill="none" stroke="{LINE}"/>')
+    b.append(text(64, 106, "This PC", 15, BODY, 600))
+    b.append(box(64, 124, 236, 92, "Your agents", "sessions, queue,", "what each plan has left"))
+    b.append(box(64, 244, 236, 92, "Settings, Phones", "who may connect,", "which projects they see"))
+    b.append(box(360, 172, 216, 116, "The door for phones", "off until you open it,", "hides keys, and projects", "you did not tick", tone="ember"))
+    b.append(arrow([(300, 170), (330, 170), (330, 206), (360, 206)]))
+    b.append(arrow([(300, 290), (330, 290), (330, 254), (360, 254)]))
+    b.append(box(900, 84, 340, 116, "Your phone", "follows sessions, queue and plans", "with your leave on the PC: answers,", "sends messages, stops an agent"))
+    b.append(box(900, 252, 340, 92, "Your other PC", "shows these sessions in its own list,", "and changes nothing here"))
+    b.append(arrow([(576, 206), (740, 206), (740, 142), (900, 142)]))
+    b.append(arrow([(576, 254), (740, 254), (740, 298), (900, 298)]))
+    b.append(text(666, 172, "encrypted,", 14, MUTED, 500, "middle") + text(666, 191, "on your network", 14, MUTED, 500, "middle"))
+    return 1280, 396, "".join(b)
+
+
+def pairing():
+    b = [heading("Connecting a phone")]
+    steps = [
+        (40, "1. Tick projects", "on the PC: what the", "phone will see"),
+        (350, "2. Show the code", "works once,", "for ten minutes"),
+        (660, "3. Give it to the phone", "it now knows this PC", "by its certificate"),
+        (970, "4. It watches", "that is all it can do", "until you say more"),
+    ]
+    for x, title, *lines in steps:
+        b.append(box(x, 74, 270, 96, title, *lines, tone="ember" if x == 970 else None))
+    for x in (310, 620, 930):
+        b.append(arrow([(x, 122), (x + 40, 122)]))
+    heads = (("See your sessions", 350), ("See the queue and plans", 560), ("Answer, send, stop", 810), ("See a private project", 1030))
+    b += [text(x, 226, s, 14.5, MUTED, 500) for s, x in heads]
+    rows = [
+        ("A phone that watches", (("Yes", "green"), ("Yes", "green"), ("No", "idle"), ("Never", "red"))),
+        ("A phone you let answer", (("Yes", "green"), ("Yes", "green"), ("Yes", "green"), ("Never", "red"))),
+        ("Another PC", (("Yes", "green"), ("No", "idle"), ("No", "idle"), ("Never", "red"))),
+    ]
+    for i, (who, cells) in enumerate(rows):
+        y = 242 + i * 50
+        b.append(f'<line x1="40" y1="{y}" x2="1240" y2="{y}" stroke="{LINE}"/>')
+        b.append(text(40, y + 32, who, 16, INK, 600))
+        b += [pill(x, y + 13, word, tone) for (word, tone), (_, x) in zip(cells, heads)]
+    b.append(text(40, 424, "You change this, or remove a phone, on the PC at any time. A removed one is cut off at once.", 15, BODY))
+    return 1280, 454, "".join(b)
+
+
+def held():
+    b = [heading("An answer goes on without the window")]
+    b.append(box(40, 84, 270, 92, "Hearth's window", "you send a message,", "and read the answer"))
+    b.append(box(500, 84, 300, 92, "A small hidden program", "one for each answer: it holds", "the agent and notes all it says", tone="ember"))
+    b.append(box(990, 84, 250, 92, "The agent", "works as always"))
+    b.append(arrow([(310, 130), (500, 130)], "starts it, then follows", (404, 118)))
+    b.append(arrow([(800, 130), (990, 130)], "runs", (894, 118)))
+    b.append(box(40, 256, 270, 92, "The window goes away", "you quit, it crashes,", "or Hearth is updated"))
+    b.append(box(500, 256, 300, 92, "The answer goes on", "a question to you waits", "for up to 12 hours"))
+    b.append(box(990, 256, 250, 92, "You open Hearth again", "it shows what came", "and follows on"))
+    b.append(arrow([(175, 176), (175, 256)], dash=True))
+    b.append(arrow([(310, 302), (500, 302)]))
+    b.append(arrow([(800, 302), (990, 302)]))
+    b.append(arrow([(650, 176), (650, 256)]))
+    return 1280, 384, "".join(b)
+
+
 def banner():
     shot = (OUT / "focus.png").as_uri()
     icon = (OUT.parent / "brand" / "hearth.svg").as_uri()
@@ -189,7 +252,7 @@ def page(w, h, body):
 def main():
     browser = sys.argv[1]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for name, draw in (("banner", banner), ("parts", parts), ("message", message), ("queue", queue), ("route", route), ("boxed-run", boxed)):
+        for name, draw in (("banner", banner), ("parts", parts), ("message", message), ("queue", queue), ("route", route), ("boxed-run", boxed), ("phone", phone), ("pairing", pairing), ("held", held)):
             w, h, body = draw()
             src = pathlib.Path(tmp, name + ".html")
             src.write_text(page(w, h, body), encoding="utf-8")
