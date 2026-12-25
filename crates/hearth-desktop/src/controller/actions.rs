@@ -941,6 +941,10 @@ impl HearthApp {
     }
 
     pub(crate) fn handle_new_session(&mut self, ui: &mut Ui, provider: Provider) {
+        // The message box is out of sight, and may hold what was written for another session.
+        if self.state.other_talk().is_some() {
+            return;
+        }
         if let Some(req) = self.new_session_request(ui, provider) {
             self.start_background_run(ui, req);
         }

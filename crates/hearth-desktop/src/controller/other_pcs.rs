@@ -355,6 +355,10 @@ mod tests {
         app.handle_send_selected(&mut ui);
         app.handle_queue_explicit(&mut ui);
         app.handle_race_both(&mut ui);
+        app.handle_new_session(&mut ui, Provider::Anthropic);
+        ui.focus(None, false);
+        app.run_command(&mut ui, hearth_core::keymap::Command::Compose);
+        assert_ne!(ui.focused, Some(app.ids.composer), "nobody writes in a box that does not show");
         assert_eq!((ui.field_text(app.ids.composer), app.state.runs.banner_run(None).is_none()), ("send me", true));
         ui.set_field_text(app.ids.composer, "");
         // More comes under it.

@@ -163,6 +163,10 @@ fn nonsense_is_refused_and_a_flood_ends() {
 
 /// The real source: one session the phone may see, one of a private project.
 fn desk() -> Pc {
+    desk_with(|_| {})
+}
+
+fn desk_with(change: impl Fn(&mut crate::model::SessionRecord)) -> Pc {
     Pc::new(|p| {
         let mut cfg = crate::HearthConfig::default();
         let mut vault = project("D:\\code\\vault", "vault");
@@ -170,7 +174,9 @@ fn desk() -> Pc {
         cfg.machine.projects = vec![project(OPEN, "open"), vault];
         no_probes(&mut cfg);
         cfg.save(p).unwrap();
-        let all_sessions = vec![rec("s-open", Some(OPEN), "open"), rec("s-vault", Some("D:\\code\\vault"), "vault")];
+        let mut open = rec("s-open", Some(OPEN), "open");
+        change(&mut open);
+        let all_sessions = vec![open, rec("s-vault", Some("D:\\code\\vault"), "vault")];
         let snap = WorkspaceSnapshot {
             generated_at: chrono::Utc::now(),
             repos: Vec::new(),
@@ -230,6 +236,21 @@ fn a_question_is_answered_from_the_phone_once() {
     assert!(told.matches("\"behavior\":\"allow\"").count() == 1 && told.contains("and the docs"), "{told}");
     assert_eq!(hidden.told(), "", "nothing reached the private one");
     assert_eq!(pc.post("/stop", json!({"id": "s-open", "mark": "9"})).0, 409);
+}
+
+#[test]
+fn what_was_stopped_no_longer_looks_at_work() {
+    // The record ends with the person's words, which reads like a turn that goes on.
+    let pc = desk_with(|s| s.status = crate::model::SessionStatus::Answering);
+    let run = StandIn::new(&pc.p, "s-open");
+    until("the turn", || pc.page("s-open")["runs_here"] == true);
+    assert_eq!(pc.page("s-open")["doing"], "Thinking");
+    assert_eq!(pc.post("/stop", json!({"id": "s-open", "mark": "1"})).0, 200);
+    drop(run);
+    until("its end", || pc.page("s-open")["runs_here"] == false);
+    assert_eq!(pc.page("s-open")["doing"], Value::Null);
+    let list = get_tls(pc.addr, &pc.pin, "/sessions", &pc.token).1;
+    assert_eq!(list["sessions"][0]["doing"], Value::Null, "{list}");
 }
 
 #[test]

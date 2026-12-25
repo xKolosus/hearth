@@ -19,9 +19,9 @@ const PHONE_DEADLINE: Duration = Duration::from_secs(20);
 
 /// The bytes of a connection. Each read and write gets only the time left until `deadline`, counted anew, so a slow
 /// other side gets no more: inside a TLS handshake too.
-struct Wire {
-    tcp: TcpStream,
-    deadline: Instant,
+pub(super) struct Wire {
+    pub(super) tcp: TcpStream,
+    pub(super) deadline: Instant,
 }
 
 impl Wire {

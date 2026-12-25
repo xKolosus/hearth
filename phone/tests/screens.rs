@@ -40,6 +40,8 @@ fn queue() -> Value {
         job("running", 0, "tidepool-lead", "tidepool-shop", "test", 412, Some(930), false),
         job("queued", 1, "lighthouse-ui", "lighthouse", "build", 1_895, Some(360), false),
         job("queued", 3, "weather-api", "weather-station", "bench", 70, None, false),
+        job("done", 0, "harbour-guide", "lighthouse", "test", 95, None, false),
+        job("timed_out", 0, "", "", "build", 1_200, None, true),
     ]})
 }
 
@@ -299,6 +301,27 @@ fn a_message_goes_once_and_its_words_stay_until_the_pc_has_them() {
 }
 
 #[test]
+fn the_keyboard_covers_no_request_and_goes_once_it_is_answered() {
+    let bars = |keyboard: f32| Insets { left: 0.0, top: 36.0, right: 0.0, bottom: 24.0, keyboard };
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.app.asks();
+    open_page(&mut h, |v| v["ask"] = json!({"id": "q1", "kind": "permission", "wants": "run a command", "detail": "cargo test", "whole": true, "questions": []}));
+    h.tap("Message");
+    assert!(h.ui.focused.is_some());
+    h.app.keep_clear(&mut h.ui, bars(300.0));
+    h.settle();
+    let allow = h.read().into_iter().find(|t| t.0 == "Allow").expect("the button");
+    assert!(allow.2 < 892.0 - 300.0 - 60.0, "above the keyboard and the row to write in: {allow:?}");
+    h.tap("Allow");
+    assert_eq!(h.ui.focused, None);
+    // Sent away with Back, it stays away until the row is tapped again.
+    h.tap("Message");
+    h.app.keep_clear(&mut h.ui, bars(0.0));
+    assert_eq!(h.ui.focused, None);
+}
+
+#[test]
 fn a_permission_is_answered_and_what_is_not_shown_whole_cannot_be_allowed() {
     let mut h = Hand::full();
     h.tap("Lamp timetable");
@@ -380,6 +403,8 @@ fn the_queue_and_the_plans_have_their_pages() {
     h.tap("Queue");
     h.picture("5-queue");
     assert!(h.sees("Running for 6:52") && h.sees("Waiting · 3") && h.sees("Private project") && h.sees("5.7 GB free"));
+    // What has ended waits for nothing.
+    assert!(h.sees("harbour-guide · test") && h.sees("Finished") && h.sees("Private project · build") && h.sees("Ran out of time"));
     stop_clock_at(NOW + 60);
     h.app.tick(&mut h.ui);
     assert!(h.sees("Running for 7:52"));

@@ -71,6 +71,11 @@ impl PlatformId {
         PlatformId::new(s.strip_prefix(PREFIX)?)
     }
 
+    /// Only one that was added here. For what comes from elsewhere: [`PlatformId::from_db_text`] keeps every id it is given.
+    pub fn known_from_db_text(s: &str) -> Option<PlatformId> {
+        KNOWN.read().unwrap_or_else(|e| e.into_inner()).keys().copied().find(|id| id.db_text() == s)
+    }
+
     /// Also takes the bare id or the name of a platform the config has.
     pub fn parse(s: &str) -> Option<PlatformId> {
         let s = s.trim().to_ascii_lowercase();

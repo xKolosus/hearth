@@ -5,12 +5,14 @@
 //! only what changed is read again; the open conversation is asked for beside it. What agents wrote on another PC is no
 //! instruction and no address here: it arrives as plain text, without invisible characters.
 
+use super::http::Wire;
 use super::machines::{self, MachineEntry};
 use super::sha256::sha256;
 use super::store::is_unsafe_char;
 use crate::key_store::SecretKey;
 use crate::key_vault::{self, Vault};
 use crate::model::Provider;
+use crate::platforms::PlatformId;
 use chrono::{DateTime, Utc};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::aws_lc_rs::default_provider;
@@ -20,7 +22,7 @@ use rustls::{CertificateError, ClientConfig, ClientConnection, DigitallySignedSt
 use serde_json::Value;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -39,6 +41,14 @@ const TALK_EVERY: Duration = Duration::from_millis(1_500);
 /// How often a PC is asked whether it is still there. A request that waits there does not notice when it falls asleep.
 const PULSE_EVERY: Duration = Duration::from_secs(5);
 const MAX_SESSIONS: usize = 1_000;
+/// At least this long between two requests of one kind, whatever the PC answers.
+const BREATH: Duration = Duration::from_millis(60);
+/// What may wait to be heard; a PC that says more is not listened to meanwhile.
+const MAX_UNHEARD: usize = 16;
+const MAX_ITEMS: usize = 500;
+const MAX_TEXT: usize = 60_000;
+const MAX_QUESTIONS: usize = 10;
+const MAX_OPTIONS: usize = 20;
 
 /// What another PC told.
 #[derive(Debug, Clone, PartialEq)]
@@ -103,8 +113,14 @@ fn line(v: &Value, max: usize) -> Option<String> {
 }
 
 /// Several lines. The two joiners stay: some scripts are not written without them.
-fn text(v: &Value) -> String {
-    v.as_str().unwrap_or_default().chars().filter(|c| !is_unsafe_char(*c) || matches!(c, '\n' | '\t' | '\u{200C}' | '\u{200D}')).collect()
+fn text(v: &Value, max: usize) -> String {
+    v.as_str().unwrap_or_default().chars().filter(|c| !is_unsafe_char(*c) || matches!(c, '\n' | '\t' | '\u{200C}' | '\u{200D}')).take(max).collect()
+}
+
+/// Never by [`Provider::from_db_text`], which keeps every platform's name it is given for good.
+fn provider(v: &Value) -> Option<Provider> {
+    let s = v.as_str()?;
+    Provider::ALL.iter().copied().find(|p| p.db_text() == s).or_else(|| PlatformId::known_from_db_text(s).map(Provider::Added))
 }
 
 fn time(v: &Value) -> Option<DateTime<Utc>> {
@@ -118,7 +134,7 @@ fn sessions(v: &Value) -> Vec<OtherSession> {
             id: s["id"].as_str().filter(|id| id.len() <= 200)?.to_string(),
             title: line(&s["title"], 200).unwrap_or_else(|| "Untitled".into()),
             project: line(&s["project"], 80).unwrap_or_default(),
-            provider: Provider::from_db_text(s["provider"].as_str()?)?,
+            provider: provider(&s["provider"])?,
             needs_you: s["needs_you"] == true || s["question"] == true,
             doing: line(&s["doing"], 300),
             last: time(&s["last_activity"]),
@@ -134,12 +150,15 @@ fn page(v: &Value) -> OtherPage {
             Some("tool") => Who::Tool,
             _ => Who::Agent,
         },
-        text: text(&i["text"]),
+        text: text(&i["text"], MAX_TEXT),
         at: time(&i["at"]),
     };
     OtherPage {
-        items: list(v, "items").map(item).collect(),
-        questions: list(v, "questions").map(|q| (text(&q["text"]), list(q, "options").filter_map(|o| line(o, 300)).collect())).collect(),
+        items: list(v, "items").take(MAX_ITEMS).map(item).collect(),
+        questions: list(v, "questions")
+            .take(MAX_QUESTIONS)
+            .map(|q| (text(&q["text"], 4_000), list(q, "options").take(MAX_OPTIONS).filter_map(|o| line(o, 300)).collect()))
+            .collect(),
         older: v["older"] == true,
         fresh: v["fresh"] == true,
         note: line(&v["note"], 300),
@@ -174,6 +193,8 @@ impl ServerCertVerifier for Pin {
     }
 }
 
+type Secured = StreamOwned<ClientConnection, Wire>;
+
 /// Where another PC is, and how it is known.
 #[derive(Clone)]
 pub(super) struct Pc {
@@ -199,20 +220,20 @@ impl Pc {
         Ok(Pc { config: Arc::new(config), addresses })
     }
 
-    fn connect(config: Arc<ClientConfig>, address: SocketAddr) -> Result<StreamOwned<ClientConnection, TcpStream>, Fail> {
-        let mut tcp = TcpStream::connect_timeout(&address, LONGEST_CONNECT)?;
+    fn connect(config: Arc<ClientConfig>, address: SocketAddr) -> Result<Secured, Fail> {
+        let tcp = TcpStream::connect_timeout(&address, LONGEST_CONNECT)?;
         tcp.set_nodelay(true)?;
-        tcp.set_read_timeout(Some(LONGEST_CONNECT))?;
-        tcp.set_write_timeout(Some(LONGEST_CONNECT))?;
+        // For the whole of it: one that sends a byte now and then gets no more time.
+        let mut wire = Wire { tcp, deadline: Instant::now() + LONGEST_CONNECT };
         let mut tls = ClientConnection::new(config, ServerName::try_from("hearth")?)?;
         while tls.is_handshaking() {
-            tls.complete_io(&mut tcp)?;
+            tls.complete_io(&mut wire)?;
         }
-        Ok(StreamOwned::new(tls, tcp))
+        Ok(StreamOwned::new(tls, wire))
     }
 
     /// All addresses at once; the first that proves to be the PC wins.
-    fn first(&self) -> Result<StreamOwned<ClientConnection, TcpStream>, Fail> {
+    fn first(&self) -> Result<Secured, Fail> {
         if let [only] = self.addresses[..] {
             return Pc::connect(self.config.clone(), only);
         }
@@ -236,7 +257,7 @@ impl Pc {
     /// the other side is asleep.
     fn ask(&self, request: &str, longest: Duration, goes_on: impl Fn() -> bool) -> Result<(u16, Value), Fail> {
         let mut line = self.first()?;
-        line.sock.set_read_timeout(Some(CHECK_EVERY))?;
+        line.sock.deadline = Instant::now() + LONGEST_CONNECT;
         line.write_all(request.as_bytes())?;
         line.flush()?;
         let until = Instant::now() + longest;
@@ -245,6 +266,7 @@ impl Pc {
             if Instant::now() > until || !goes_on() {
                 return Err("no answer".into());
             }
+            line.sock.deadline = Instant::now() + CHECK_EVERY;
             match line.read(&mut part) {
                 Ok(0) => break,
                 Ok(n) => out.extend_from_slice(&part[..n]),
@@ -313,7 +335,7 @@ struct Wanted {
 struct Shared {
     wanted: Mutex<Wanted>,
     changed: Condvar,
-    say: Mutex<Sender<Said>>,
+    say: Mutex<SyncSender<Said>>,
 }
 
 impl Shared {
@@ -368,7 +390,7 @@ impl Link {
     }
 
     pub(super) fn with(m: &MachineEntry, vault: Option<&'static Vault>) -> Link {
-        let (say, said) = mpsc::channel();
+        let (say, said) = mpsc::sync_channel(MAX_UNHEARD);
         let shared = Arc::new(Shared { wanted: Mutex::default(), changed: Condvar::new(), say: Mutex::new(say) });
         let (s, m) = (shared.clone(), m.clone());
         std::thread::spawn(move || {
@@ -399,7 +421,18 @@ impl Link {
         if was_gone {
             self.shared.changed.notify_all();
         }
-        self.said.try_iter().collect()
+        // The parts of one conversation as one, so it is drawn once. No more than there can be now: it goes on sending.
+        let mut out: Vec<Said> = Vec::new();
+        for said in self.said.try_iter().take(MAX_UNHEARD) {
+            match (out.last_mut(), said) {
+                (Some(Said::Page(a, before)), Said::Page(b, mut page)) if *a == b && !page.fresh => {
+                    before.items.append(&mut page.items);
+                    (before.questions, before.note) = (page.questions, page.note);
+                }
+                (_, said) => out.push(said),
+            }
+        }
+        out
     }
 
     /// The open conversation from now on, or none; its pages carry the number this returns.
@@ -466,6 +499,7 @@ fn follow_changes(shared: &Shared, pc: &Pc, token: &SecretKey) -> bool {
                     shared.say(Said::Reached);
                 }
                 (mark, failed) = (next, 0);
+                shared.rest(BREATH);
             }
             Ok(None) => return true,
             Err(_) => {
@@ -504,6 +538,7 @@ fn follow_talk(shared: &Shared, pc: &Pc, token: &SecretKey) {
                 next = v["next"].as_u64().or(next);
                 shared.say(Said::Page(n, page(&v)));
                 if v["more"] == true {
+                    shared.rest(BREATH);
                     continue;
                 }
             }

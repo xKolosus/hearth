@@ -313,12 +313,34 @@ fn nothing_is_spent_or_overwritten_when_it_cannot_be_kept() {
     assert_eq!(mine.add(&code).unwrap(), "Workshop", "the code is still good");
 }
 
+/// One that sends a byte now and then never lets a single wait run out.
+#[test]
+fn a_connection_that_only_trickles_is_given_up() {
+    let there = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = there.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let Ok((mut line, _)) = there.accept() else { return };
+        let long_record = [22, 3, 3, 0x40, 0].into_iter().chain(std::iter::repeat(0));
+        for byte in long_record.take(100) {
+            if line.write_all(&[byte]).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
+    let t = Instant::now();
+    assert!(super::other_pc::Pc::new(&"ab".repeat(32), vec![addr]).unwrap().post("/pair", &json!({})).is_err());
+    assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
+}
+
 #[test]
 fn what_the_other_pc_says_arrives_without_characters_that_deceive() {
     let (theirs, mine) = (Theirs::new("ev\u{202e}il\u{7} PC"), Mine::new());
     *theirs.board.sessions.lock().unwrap() = vec![
         row("one", "Pay\u{202e}fdp.\u{1b}[31m\nnow", false),
         json!({"id": "two", "provider": "of-another-time"}),
+        // A platform that was never added here: its name would be kept for good.
+        json!({"id": "three", "title": "T", "provider": "api-of-the-other-pc"}),
         json!({"title": 7}),
     ];
     theirs.board.said.lock().unwrap().push("a\u{202e}b\n\u{1b}]8;;x\u{7}c");

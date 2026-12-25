@@ -366,7 +366,7 @@ impl RelayUiState {
             .collect();
         let other_count = self.message_queue.len().saturating_sub(scoped.len());
 
-        if scoped.is_empty() {
+        if scoped.is_empty() || self.other_talk().is_some() {
             ui.set_visible(ids.queue_tray, false);
             return;
         }

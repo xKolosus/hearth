@@ -348,16 +348,16 @@ impl RichText {
         let mut out = Vec::with_capacity(self.lines.len());
         for (i, line) in self.lines.iter().enumerate() {
             if line.pieces.is_empty() && i > 0 {
-                at += text[at..].find('\n').map_or(0, |n| n + 1);
+                // A line of which only a tab was left has no newline of its own: words may come before the next one.
+                at += text[at..].find('\n').filter(|n| text[at..at + n].trim().is_empty()).map_or(0, |n| n + 1);
             }
             let mut starts = Vec::with_capacity(line.pieces.len());
             for p in &line.pieces {
-                while !text[at..].starts_with(p.run.text.as_str()) {
-                    let Some(c) = text[at..].chars().next().filter(|c| c.is_whitespace()) else { break };
-                    at += c.len_utf8();
-                }
+                let found = text[at..].find(p.run.text.as_str());
+                at += found.unwrap_or(0);
                 starts.push(at);
-                at = (at + p.run.text.len()).min(text.len());
+                // Never past what matched: that could be the middle of a character.
+                at += found.map_or(0, |_| p.run.text.len());
             }
             out.push((starts.first().copied().unwrap_or(at), starts));
         }
@@ -445,7 +445,11 @@ impl SelectText for Selectable {
         let piece = line.pieces.iter().zip(starts).min_by(|(a, _), (b, _)| {
             away(a.x, a.x + a.run.width, x).total_cmp(&away(b.x, b.x + b.run.width, x))
         });
-        p.from + piece.map_or(*start, |(piece, at)| at + piece.run.byte_at(x - piece.x))
+        let mut at = (p.from + piece.map_or(*start, |(piece, at)| at + piece.run.byte_at(x - piece.x))).min(self.text.len());
+        while !self.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
     }
 
     fn rects(&self, r: Rect, from: usize, to: usize) -> Vec<Rect> {
@@ -830,6 +834,27 @@ mod tests {
                     assert!(s.rects(r, 3, 3).is_empty());
                 }
             });
+        }
+    }
+
+    /// A tab that is all that is left of a line made the places after it wrong, up to the middle of a letter.
+    #[test]
+    fn a_place_in_wrapped_text_is_never_inside_a_letter() {
+        let texts = ["x **a\n\t\u{a0}b**\néé", "**\t\t\u{a0}\u{a0}b c**\nñandú é", "a\t\tb\n\n\té\n\u{a0}\u{3000}日本 **é\t**é"];
+        for text in texts {
+            let said = plain(&inline(text).spans);
+            for w in 4..90 {
+                let s = selectable(RichText::new(&inline(text).spans, look(), w as f32), said.clone(), w as f32);
+                for (line, (_, starts)) in s.parts[0].rich.lines.iter().zip(s.offsets(&s.parts[0])) {
+                    for (piece, &at) in line.pieces.iter().zip(starts) {
+                        assert!(said[at..].starts_with(piece.run.text.as_str()), "{:?} at {at} of {said:?}, {w} wide", piece.run.text);
+                    }
+                }
+                let r = Rect::new(0.0, 0.0, w as f32, s.parts[0].rich.height());
+                for y in 0..r.h as usize / 8 {
+                    assert!(said.is_char_boundary(s.byte_at(r, w as f32 * 0.6, y as f32 * 8.0)));
+                }
+            }
         }
     }
 

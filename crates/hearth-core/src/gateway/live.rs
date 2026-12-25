@@ -332,7 +332,12 @@ pub struct LiveSource {
     held: Mutex<HeldLook>,
     /// Sessions whose turn a phone started a moment ago.
     starting: Mutex<HashSet<String>>,
+    /// Sessions whose turn a phone stopped, and when.
+    stopped: Mutex<HashMap<String, Instant>>,
 }
+
+/// A record that ends in the middle of a turn counts as work for this long (`infer_claude_status`).
+const LOOKS_AT_WORK: Duration = Duration::from_secs(30);
 
 /// How long a phone waits to hear that its turn began.
 const BEGINS_WITHIN: Duration = Duration::from_secs(8);
@@ -350,6 +355,7 @@ impl LiveSource {
             anvil_cache: Cache::default(),
             held: Mutex::default(),
             starting: Mutex::default(),
+            stopped: Mutex::default(),
         }
     }
 
@@ -382,6 +388,12 @@ impl LiveSource {
     /// The runs in programs of their own that go on now.
     fn held(&self) -> Vec<HeldNow> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner).now(&self.paths)
+    }
+
+    fn was_stopped(&self, id: &str) -> bool {
+        let mut stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
+        stopped.retain(|_, at| at.elapsed() < LOOKS_AT_WORK);
+        stopped.contains_key(id)
     }
 
     fn starting(&self) -> MutexGuard<'_, HashSet<String>> {
@@ -442,6 +454,7 @@ impl LiveSource {
         match (act, run) {
             (Act::Stop, Some(run)) => {
                 holder::stop(&run.dir);
+                self.stopped.lock().unwrap_or_else(PoisonError::into_inner).insert(s.id.clone(), Instant::now());
                 Ok(None)
             }
             (Act::Stop, None) => Err((409, "Nothing that Hearth started works there now.".into())),
@@ -583,7 +596,12 @@ impl GatewaySource for LiveSource {
         let mut v = self.with_sessions(|all, projects| session_rows(all, projects, Utc::now()));
         let held = self.held();
         for row in v["sessions"].as_array_mut().into_iter().flatten() {
-            let Some(run) = held.iter().find(|r| row["id"] == r.session.as_str()) else { continue };
+            let Some(run) = held.iter().find(|r| row["id"] == r.session.as_str()) else {
+                if row["id"].as_str().is_some_and(|id| self.was_stopped(id)) {
+                    row["doing"] = Value::Null;
+                }
+                continue;
+            };
             row["active"] = json!(true);
             if !run.asks.is_empty() {
                 (row["needs_you"], row["doing"]) = (json!(true), json!("Waiting for your answer"));
@@ -605,6 +623,8 @@ impl GatewaySource for LiveSource {
             } else if v["doing"].is_null() {
                 v["doing"] = json!("Thinking");
             }
+        } else if self.was_stopped(id) {
+            v["doing"] = Value::Null;
         }
         Some(v)
     }

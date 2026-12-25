@@ -64,6 +64,10 @@ impl HearthApp {
     /// "Worktree": the new session gets one of its own, so agents never write in the same folder. Pressed again, it does
     /// not. On a conversation it opens a new session, and what is written there goes along.
     pub(crate) fn handle_new_worktree(&mut self, ui: &mut Ui) {
+        // Beside a conversation of another PC the message box is out of sight: a new session's page comes first.
+        if self.state.other_talk().is_some() {
+            self.draft_session(ui);
+        }
         let drafting = self.state.composing_new_session && self.state.selected_session().is_none();
         if !drafting {
             let text = ui.field_text(self.ids.composer).trim().to_string();

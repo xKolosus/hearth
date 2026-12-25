@@ -361,6 +361,12 @@ impl App {
 
     /// The colour goes on under the phone's own bars; what is tapped stays clear of them and of its keyboard.
     pub fn keep_clear(&mut self, ui: &mut Ui, i: Insets) {
+        let moved = i.keyboard != self.insets.keyboard;
+        let follows = moved && self.view == View::Talk && is_at_end(ui, self.list);
+        // Sent away with Back, it would come up again at a touch anywhere while a field has the focus.
+        if moved && i.keyboard == 0.0 {
+            ui.focus(None, false);
+        }
         self.insets = i;
         let low = i.bottom.max(i.keyboard);
         let writes = self.writer.is_some_and(|w| ui.nodes[w.0].visible);
@@ -372,6 +378,10 @@ impl App {
         if let Some(nav) = self.nav {
             ui.set_visible(nav, i.keyboard == 0.0);
             ui.set_pad(nav, [0.0, 0.0, 0.0, i.bottom]);
+        }
+        if follows {
+            self.show_end(ui);
+            self.show_top_of_want(ui);
         }
     }
 
@@ -426,6 +436,10 @@ impl App {
     }
 
     fn act(&mut self, ui: &mut Ui, act: Do) {
+        // The answer is what one wants to see next, so the keyboard goes.
+        if matches!(act, Do::Send | Do::Stop | Do::Allow(_) | Do::Deny(_)) {
+            ui.focus(None, false);
+        }
         match act {
             Do::Tab(tab) => {
                 if tab == Tab::Sessions && self.tab != tab {
@@ -816,15 +830,19 @@ impl App {
         self.pages.show(ui, self.list, parts);
         // Someone reading further up is left where they are.
         if follows {
-            ui.layout();
-            if let Some(&last) = ui.nodes[self.list].children.last() {
-                ui.scroll_into_view(last);
-            }
+            self.show_end(ui);
             if self.talk.new_want {
                 self.show_top_of_want(ui);
             }
         }
         self.talk.new_want = false;
+    }
+
+    fn show_end(&self, ui: &mut Ui) {
+        ui.layout();
+        if let Some(&last) = ui.nodes[self.list].children.last() {
+            ui.scroll_into_view(last);
+        }
     }
 
     /// A card higher than the screen would show its buttons first, and not what they allow.
@@ -946,9 +964,13 @@ impl App {
                 out.push(Part::Note(format!("{hidden} more waiting")));
             }
         }
+        let fact = |name: &str, value: String| Row::Fact { name: name.into(), value };
+        if !q.ended.is_empty() {
+            out.push(head("Ended lately"));
+            out.push(group(q.ended.iter().map(|(job, how)| fact(job, how.to_string())).collect()));
+        }
         if let (Some(cores), Some(mb)) = (q.free_cores, q.free_ram_mb) {
             out.push(head("Room on the PC"));
-            let fact = |name: &str, value: String| Row::Fact { name: name.into(), value };
             out.push(group(vec![fact("Processor", format!("{} free", many(cores as usize, "core", "cores"))), fact("Memory", format!("{:.1} GB free", mb as f32 / 1024.0))]));
         }
         out

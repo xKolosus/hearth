@@ -40,7 +40,10 @@ pub struct Job {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Queue {
+    /// Those that run or wait.
     pub jobs: Vec<Job>,
+    /// The last ones that ended: whose, and how it went.
+    pub ended: Vec<(String, &'static str)>,
     pub queued: usize,
     pub free_cores: Option<u64>,
     pub free_ram_mb: Option<u64>,
@@ -162,9 +165,11 @@ pub fn sessions(v: &Value) -> Vec<Session> {
 
 /// `now`: the job's times are ages at the moment of the answer.
 pub fn queue(v: &Value, now: i64) -> Queue {
-    let mut jobs = list(v, "jobs", |j| {
+    let mut ended = Vec::new();
+    let mut jobs = Vec::new();
+    for j in v["jobs"].as_array().into_iter().flatten() {
         let private = j["private"] == true;
-        Job {
+        let job = Job {
             running: j["state"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("running")),
             position: j["position"].as_u64().unwrap_or(0),
             who: if private { "Private project".into() } else { some_text(j, "who").unwrap_or_else(|| "A job".into()) },
@@ -173,10 +178,21 @@ pub fn queue(v: &Value, now: i64) -> Queue {
             since: now - j["secs"].as_i64().unwrap_or(0),
             expected: j["expected"].as_i64().filter(|e| *e > 0),
             tonight: j["tonight"] == true,
-        }
-    });
+        };
+        let how = match j["state"].as_str().unwrap_or_default() {
+            "queued" | "running" => {
+                jobs.push(job);
+                continue;
+            }
+            "done" => "Finished",
+            "cancelled" => "Cancelled",
+            "timed_out" => "Ran out of time",
+            _ => "Stopped",
+        };
+        ended.push((format!("{} · {}", job.who, job.kind), how));
+    }
     jobs.sort_by_key(|j| (!j.running, j.position));
-    Queue { queued: v["queued"].as_u64().unwrap_or(0) as usize, jobs, free_cores: v["free_cores"].as_u64(), free_ram_mb: v["free_ram_mb"].as_u64() }
+    Queue { queued: v["queued"].as_u64().unwrap_or(0) as usize, jobs, ended, free_cores: v["free_cores"].as_u64(), free_ram_mb: v["free_ram_mb"].as_u64() }
 }
 
 pub fn plans(v: &Value) -> Vec<Plan> {

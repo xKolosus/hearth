@@ -311,6 +311,7 @@ impl HearthApp {
                 self.context_menus.close(ui);
                 self.palette.open(ui)
             }
+            C::Compose if self.state.view == ViewMode::Focus && self.state.other_talk().is_some() => {}
             C::Compose => {
                 if self.state.view != ViewMode::Focus {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
