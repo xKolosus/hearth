@@ -230,7 +230,7 @@ fn needs_you_line(ui: &mut Ui, body: Id, p: &Palette, f: &crate::theme::Fonts, t
     ui.set_name(row, "Team needs you");
     let pal = *p;
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, RowStatus::Needs, &pal)), Style::new().size(15.0, 15.0));
-    let text = format!("{} needs you · {}", asking.len(), truncate_clean(&first.display_title(), 80));
+    let text = format!("{} needs you · {}", asking.len(), truncate_clean(&row_title(first), 80));
     ui.text(row, Label::new(&text, f.sans, TEXT_SECONDARY, p.red).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
 }
 
@@ -243,11 +243,12 @@ fn render_inspector_active_row(
     s: &SessionRecord,
     status: RowStatus,
 ) {
+    let title = row_title(s);
     let row = ui.row(
         ids.aux_team_body,
         Style::new().w(Len::Fill(1.0)).h(Len::Px(28.0)).pad(6.0, 0.0, 6.0, 0.0).radius(RADII.badge).cross(Align::Center).gap(6.0).clickable(),
     );
-    ui.set_name(row, &format!("Inspector team {}", s.display_title()));
+    ui.set_name(row, &format!("Inspector team {title}"));
     ids.subagent_open_buttons.push((row, s.id.clone()));
     ids.set_context_target(
         row,
@@ -264,7 +265,7 @@ fn render_inspector_active_row(
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, status, &pal)), Style::new().size(13.0, 13.0));
     let prov = s.provider;
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(13.0, 13.0));
-    ui.text(row, Label::new(&row_title(s), f.sans_med, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    ui.text(row, Label::new(&title, f.sans_med, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
     let ago = compact_ago(s.updated_at, now);
     let tok = s.tokens.total();
     let meta = match (ago.is_empty(), tok > 0) {
@@ -286,11 +287,12 @@ fn render_inspector_completed_row(
     now: DateTime<Utc>,
     s: &SessionRecord,
 ) {
+    let title = row_title(s);
     let row = ui.row(
         ids.aux_team_body,
         Style::new().w(Len::Fill(1.0)).h(Len::Px(26.0)).pad(6.0, 0.0, 6.0, 0.0).radius(RADII.badge).cross(Align::Center).gap(6.0).clickable(),
     );
-    ui.set_name(row, &format!("Inspector completed {}", s.display_title()));
+    ui.set_name(row, &format!("Inspector completed {title}"));
     ids.subagent_open_buttons.push((row, s.id.clone()));
     ids.set_context_target(
         row,
@@ -307,7 +309,7 @@ fn render_inspector_completed_row(
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_status_icon(c, r, RowStatus::Done, &pal)), Style::new().size(12.0, 12.0));
     let prov = s.provider;
     ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(12.0, 12.0));
-    ui.text(row, Label::new(&row_title(s), f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+    ui.text(row, Label::new(&title, f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
     let ago = compact_ago(s.updated_at, now);
     if !ago.is_empty() {
         ui.text(row, Label::new(&ago, f.tab, TEXT_SECONDARY, p.muted), Style::new());

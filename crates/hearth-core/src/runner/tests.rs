@@ -84,7 +84,7 @@ fn model_effort_and_resume_reach_each_cli() {
     assert!(has_pair(&claude, "--effort", "high"));
 
     let agy = args(&request(Provider::Google, RunMode::Default, false));
-    assert_eq!(&agy[..4], &["-p", "hello", "--output-format", "stream-json"]);
+    assert_eq!(&agy[..3], &["--prompt=hello", "--output-format", "stream-json"]);
     assert!(has_pair(&agy, "-r", "sid-1"));
     assert!(has_pair(&agy, "--model", "opus"));
     assert!(has_pair(&agy, "--effort", "high"));

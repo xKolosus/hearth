@@ -463,7 +463,7 @@ pub(super) fn build_secondary_views(
     let ch1_hdr = ui.row(card_ch1, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(8.0));
     ui.text(
         ch1_hdr,
-        Label::new("Tokens by Repository", f.sans_semi, TEXT_UI, p.ink),
+        Label::new("Tokens by project", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.google));
@@ -471,7 +471,7 @@ pub(super) fn build_secondary_views(
     ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.anthropic));
     ui.text(ch1_hdr, Label::new("Claude", f.sans, TEXT_SECONDARY, p.muted), Style::new());
     ui.column(ch1_hdr, Style::new().size(8.0, 8.0).radius(RADII.control).fill(p.opencode));
-    ui.text(ch1_hdr, Label::new("API/OC", f.sans, TEXT_HEADER, p.muted), Style::new());
+    ui.text(ch1_hdr, Label::new("Other", f.sans, TEXT_HEADER, p.muted), Style::new());
     let cd1 = chart_data.clone();
     let th1 = theme_for(&p);
     let chart_tokens_by_repo = ui.custom(
@@ -479,7 +479,7 @@ pub(super) fn build_secondary_views(
         Rc::new(move |c: &mut dyn Canvas, r: Rect| {
             let d = cd1.borrow();
             if d.repo_tokens.is_empty() {
-                let run = text::shape(th1.font, TEXT_UI, "No repository token usage recorded yet.");
+                let run = text::shape(th1.font, TEXT_UI, "No project token usage yet.");
                 c.draw_text(&run, r.x + 12.0 * crate::theme::zoom(), r.y + 28.0 * crate::theme::zoom(), th1.muted);
                 return;
             }
@@ -496,7 +496,7 @@ pub(super) fn build_secondary_views(
         }),
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)),
     );
-    ui.set_name(chart_tokens_by_repo, "Tokens by repository bar chart");
+    ui.set_name(chart_tokens_by_repo, "Tokens by project bar chart");
 
     // Chart 2: All-7-Providers Activity & Token Breakdown
     let card_ch2 = ui.column(
@@ -513,7 +513,7 @@ pub(super) fn build_secondary_views(
     let ch2_hdr = ui.row(card_ch2, Style::new().w(Len::Fill(1.0)).cross(Align::Center).gap(8.0));
     ui.text(
         ch2_hdr,
-        Label::new("All Providers · Activity & Tokens", f.sans_semi, TEXT_UI, p.ink),
+        Label::new("Providers · activity and tokens", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     ui.text(ch2_hdr, Label::new(&format!("{} providers", Provider::ALL.len()), f.tab, TEXT_SECONDARY, p.muted), Style::new());
@@ -526,7 +526,7 @@ pub(super) fn build_secondary_views(
         }),
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)),
     );
-    ui.set_name(chart_sessions_by_provider, "All providers activity and token breakdown");
+    ui.set_name(chart_sessions_by_provider, "Providers activity and token breakdown");
 
     // Bottom card: what is left with each provider, the two subscriptions in columns and the others in rows.
     let card_gauges = ui.column(
@@ -548,12 +548,12 @@ pub(super) fn build_secondary_views(
     );
     let quota_title = ui.text(
         gauges_hdr,
-        Label::new("What Is Left With Each Provider", f.sans_semi, TEXT_UI, p.ink),
+        Label::new("What is left with each provider", f.sans_semi, TEXT_UI, p.ink),
         Style::new().w(Len::Fill(1.0)),
     );
     let quota_freshness_label = ui.text(
         gauges_hdr,
-        Label::new("Checking freshness…", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
+        Label::new("Checking readings…", f.tab, TEXT_SECONDARY, p.muted).align(Align::End),
         Style::new(),
     );
     let cd3 = chart_data.clone();

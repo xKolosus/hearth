@@ -298,6 +298,7 @@ impl Gateway {
         }
         let crowded = self.wrong_codes().too_many_in_all();
         if crowded && !self.store.resembles_an_open_code(code, now).map_err(|_| unavailable())? {
+            self.wrong_codes().add(from);
             return Err(wrong_code());
         }
         if code.is_empty() || code.len() > MAX_CODE {

@@ -313,3 +313,45 @@ fn long_conversations_open_at_their_end_and_grow_a_page_at_a_time() {
     click(&mut ui, &mut ids, &mut state, &ChatClick::Earlier);
     assert!(!texts(&ui, log).contains("Show earlier"));
 }
+
+#[test]
+fn very_long_session_titles_use_ellipsis_and_stay_inside_their_rows() {
+    fn title_labels(ui: &Ui, id: Id, target: &str, out: &mut Vec<bool>) {
+        if !ui.nodes[id].visible {
+            return;
+        }
+        if let Kind::Text(label) = &ui.nodes[id].kind {
+            if ui.nodes[id].text() == target {
+                out.push(matches!(label.ellipsis, Ellipsis::End));
+            }
+        }
+        for &c in &ui.nodes[id].children {
+            title_labels(ui, c, target, out);
+        }
+    }
+
+    let (_store, mut ui, mut ids, mut state) = start("long_titles");
+    let long_custom = format!("Custom{}", " title".repeat(30));
+    let long_title = format!("Plain{}", " title".repeat(30));
+    assert!(long_custom.chars().count() > 160 && long_title.chars().count() > 160);
+    state.snapshot.all_sessions[0].custom_title = Some(long_custom.clone());
+    state.snapshot.all_sessions[1].title = long_title;
+    let expected_title = state.snapshot.all_sessions[1].display_title();
+    say(db(&state), Some("s2"), "s1", "First message.");
+    say(db(&state), Some("s1"), "s2", "Reply with unread badge.");
+    show(&mut ui, &mut ids, &mut state);
+
+    for size in [(1420.0, 860.0), (1020.0, 640.0)] {
+        ui.size = size;
+        ui.layout();
+        state.sync_feed_width_if_resized(&mut ui, &mut ids);
+        ui.layout();
+        assert_inside(&ui, ids.chat.view);
+        for target in [long_custom.as_str(), expected_title.as_str()] {
+            let mut found = Vec::new();
+            title_labels(&ui, ids.chat.view, target, &mut found);
+            assert_eq!(found.len(), 4, "{size:?}: expected 4 labels for {target}");
+            assert!(found.iter().all(|&ok| ok), "{size:?}: missing Ellipsis::End for {target}: {found:?}");
+        }
+    }
+}

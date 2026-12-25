@@ -125,7 +125,7 @@ impl Ask {
         Ask {
             id,
             wants: wants(tool, &input),
-            detail: shown(&detail(tool, &input)),
+            detail: shown(&(detail(tool, &input) + &the_rest(tool, &input))),
             turn_scope: (!scopes.is_empty()).then(|| scopes.join(", ")),
             turn_rules,
             kind,
@@ -133,12 +133,12 @@ impl Ask {
         }
     }
 
-    /// The line that answers this request.
     /// The detail is not all of it.
     pub(crate) fn is_cut(&self) -> bool {
         self.detail.ends_with(NOT_SHOWN)
     }
 
+    /// The line that answers this request.
     pub(crate) fn response(&self, reply: &AskReply) -> Value {
         let body = match reply {
             AskReply::Allow => json!({ "behavior": "allow", "updatedInput": self.input }),
@@ -252,6 +252,24 @@ fn detail(tool: &str, input: &Value) -> String {
     }
 }
 
+/// What else the request carries, such as a command that asks to run outside its sandbox: allowing it allows that too.
+fn the_rest(tool: &str, input: &Value) -> String {
+    let told: &[&str] = match tool {
+        // How long it may take and what it is for change nothing.
+        "Bash" | "PowerShell" => &["command", "description", "timeout"],
+        "Edit" => &["file_path", "old_string", "new_string"],
+        "Write" => &["file_path", "content"],
+        "WebFetch" => &["url"],
+        "WebSearch" => &["query"],
+        "ExitPlanMode" => &["plan", "planFilePath"],
+        _ => return String::new(),
+    };
+    let says_something = |v: &Value| !v.is_null() && *v != json!(false) && *v != json!("");
+    let rest = input.as_object().into_iter().flatten().filter(|(k, v)| !told.contains(&k.as_str()) && says_something(v));
+    let lines: String = rest.map(|(k, v)| format!("\n{k}: {}", v.as_str().map_or_else(|| v.to_string(), str::to_string))).collect();
+    if lines.is_empty() { lines } else { format!("\n{lines}") }
+}
+
 fn shown(text: &str) -> String {
     let text = text.trim_end();
     let total = text.chars().count();
@@ -268,8 +286,7 @@ fn visible(s: &str) -> String {
         .chars()
         .map(|c| match c {
             '\n' | '\t' => c,
-            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' => '\u{FFFD}',
-            c if c.is_control() => '\u{FFFD}',
+            c if crate::gateway::is_unsafe_char(c) => '\u{FFFD}',
             c => c,
         })
         .collect()

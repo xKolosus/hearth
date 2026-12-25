@@ -30,7 +30,7 @@ pub struct TokenRec {
 pub enum Level {
     /// Reading only: how every phone starts.
     Watch,
-    /// Reserved for answers, messages and stop. Nothing asks for it yet.
+    /// Answers, messages and stop too ([`super::acts`]).
     Full,
 }
 
@@ -109,7 +109,7 @@ fn head_of(code: &str) -> &str {
 /// name read as something else.
 pub(crate) fn is_unsafe_char(c: char) -> bool {
     c.is_control()
-        || matches!(c as u32, 0xAD | 0x61C | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF)
+        || matches!(c as u32, 0xAD | 0x61C | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xE0000..=0xE007F)
 }
 
 /// "Cosmin's Laptop" becomes "cosmin's-laptop"; empty is refused.

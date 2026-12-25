@@ -14,11 +14,13 @@ use crate::config::HearthConfig;
 use crate::db::HearthDb;
 use crate::engine::Snapshot;
 use crate::machine::{self, MachineDescriptor, MachineProject, ProviderProbe};
-use crate::model::{LiveStatus, QuestionPrompt, SessionRecord, SessionStatus, WorkspaceSnapshot};
+use crate::model::{LiveStatus, Provider, QuestionPrompt, SessionRecord, SessionStatus, WorkspaceSnapshot};
 use crate::holder::{self, HeldLook, HeldNow, HeldTask};
 use crate::ledger::Ledger;
 use crate::paths::HearthPaths;
 use crate::run_control::RunControl;
+use crate::path_key::{canonical_path, is_within, path_parts};
+use crate::run_mode::RunMode;
 use crate::runner::{Ask, AskKind, AskReply, RunEvent, RunRequest};
 use crate::serve::StatusView;
 use crate::session_guard;
@@ -27,10 +29,10 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::Path;
-use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The descriptor as the gateway shows it: no project path anywhere, and no word of a private project.
@@ -60,13 +62,42 @@ pub fn gateway_env(d: &MachineDescriptor, probes_ready: bool) -> Value {
 /// The project a folder belongs to, unless that is private: by whole path components, never a string prefix, and the
 /// longest project path wins (the shared matcher in `path_key`). A project with no path has no folders.
 fn allowed_by_folder<'a>(dir: &Path, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
-    crate::path_key::project_for_path(dir, projects).filter(|p| !p.private)
+    crate::path_key::project_for_path(dir, projects).filter(|p| !p.private && !leads_into_a_private_one(dir, projects))
+}
+
+/// Whether the folder is really in a private project, by a link in its path or in the one the settings name.
+fn leads_into_a_private_one(dir: &Path, projects: &[MachineProject]) -> bool {
+    if projects.iter().all(|p| !p.private) {
+        return false;
+    }
+    let dir = real_parts(dir);
+    let real = projects.iter().filter(|p| !p.path.is_empty()).map(|p| (real_parts(Path::new(&p.path)), p.private));
+    real.filter(|(root, _)| is_within(&dir, root)).max_by_key(|(root, private)| (root.len(), *private)).is_some_and(|(_, private)| private)
+}
+
+/// The folder a path leads to, looked up once a minute: every answer asks for those of all sessions.
+fn real_parts(path: &Path) -> Arc<Vec<String>> {
+    type Known = HashMap<PathBuf, (Instant, Arc<Vec<String>>)>;
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, parts)) = known.get(path) {
+        if at.elapsed() < Duration::from_secs(60) {
+            return Arc::clone(parts);
+        }
+    }
+    if known.len() > 5_000 {
+        known.clear();
+    }
+    let parts = Arc::new(path_parts(&canonical_path(path)));
+    known.insert(path.to_path_buf(), (Instant::now(), Arc::clone(&parts)));
+    parts
 }
 
 /// The project with that name, unless a private one has it too: a name alone does not tell which of them is meant.
 fn allowed_by_name<'a>(name: &str, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
     let name = name.trim().to_lowercase();
-    let mut same = projects.iter().filter(|p| p.display_name().to_lowercase() == name);
+    let folder = |p: &MachineProject| Path::new(&p.path).file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == name);
+    let mut same = projects.iter().filter(|p| p.display_name().to_lowercase() == name || (p.private && folder(p)));
     let first = same.next().filter(|p| !p.private)?;
     same.all(|p| !p.private).then_some(first)
 }
@@ -360,14 +391,19 @@ impl LiveSource {
     /// The session's next turn, with the model, effort and mode it has in Hearth. It never skips the checks, whatever the
     /// PC's own settings say: what it wants to do, it asks.
     fn start_turn(&self, s: &SessionRecord, text: String) -> Done {
+        let not_started = |code| Err((code, "The PC could not start it. Look there.".to_string()));
         let probe = crate::mailbox::OncePerPass::new(&crate::mailbox::SystemSessionProbe);
         match session_guard::claim_checked(&self.paths, s.provider, &s.id, &session_guard::Check::Resume, &probe, Utc::now()) {
             // The run takes it again.
             Ok(lock) => drop(lock),
-            Err(busy) => {
+            Err(_) => {
                 let waits = session_guard::deliver_to_inbox(&self.paths, s.provider, &s.id, &s.repo, &text, true);
-                return if waits { Ok(Some("It is open in another app. Your message waits there for its next step.".into())) } else { Err((409, busy.message(false))) };
+                return if waits { Ok(Some("It is open in another app. Your message waits there for its next step.".into())) } else { Err((409, "It is in use on the PC.".into())) };
             }
+        }
+        // Only Claude asks before it acts when nobody sits at the PC.
+        if s.provider != Provider::Anthropic {
+            return Err((409, "From a phone, only Claude can begin a new turn for now.".into()));
         }
         let own = self.with_db(|db| {
             let runs = s.source_path.as_deref().and_then(crate::transcript_model_id);
@@ -382,19 +418,19 @@ impl LiveSource {
             cwd: s.cwd.clone(),
             model: own.model,
             effort: own.effort,
-            mode: own.mode,
-            tag: Some("hearth-phone".into()),
+            mode: if own.mode == RunMode::Plan { RunMode::Plan } else { RunMode::Default },
+            tag: Some(crate::runner::PHONE_TAG.into()),
             prompt: text,
             skip_permissions: false,
             handoff_from: None,
         };
-        let dir = holder::new_held_dir(&self.paths).map_err(|e| (503, e))?;
+        let Ok(dir) = holder::new_held_dir(&self.paths) else { return not_started(503) };
         let task = HeldTask { request, answers: true, sent_at: Utc::now(), model_shown: None };
         let ledger = Ledger::new(self.paths.clone());
         let (tx, events) = channel();
         std::thread::spawn(move || holder::start_held(&ledger, &dir, task, tx, &RunControl::answering()));
         match events.recv_timeout(BEGINS_WITHIN) {
-            Ok(RunEvent::Failed(why)) => Err((409, why)),
+            Ok(RunEvent::Failed(_)) => not_started(409),
             // It goes on in its own program; nobody listens here.
             _ => Ok(None),
         }
@@ -423,6 +459,7 @@ impl LiveSource {
                 if holder::answer(&run.dir, &ask, &reply) { Ok(None) } else { gone() }
             }
             (Act::Answer { .. }, None) => gone(),
+            (Act::Say(_), Some(run)) if !run.asks_first => Err((409, "It works there without asking first. Write to it on the PC.".into())),
             (Act::Say(text), Some(run)) => {
                 let mark = format!("phone-{:x}", Utc::now().timestamp_micros());
                 match holder::say(&run.dir, &mark, &text) {

@@ -40,9 +40,11 @@ impl Transcript {
     /// request reads it anyway.
     fn last_line_end(&mut self, len: u64) -> std::io::Result<u64> {
         let stop = len.saturating_sub(MAX_LINE);
-        let mut end = len;
+        // Nearly always the file ends with its last line, and a phone asks again and again.
+        let (mut end, mut step) = (len, 1_024);
         while end > stop {
-            let start = end.saturating_sub(STEP).max(stop);
+            let start = end.saturating_sub(step).max(stop);
+            step = STEP;
             if let Some(n) = self.bytes(start, end)?.iter().rposition(|b| *b == b'\n') {
                 return Ok(start + n as u64 + 1);
             }

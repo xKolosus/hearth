@@ -398,7 +398,7 @@ fn the_new_requests_need_a_token_and_only_read() {
         let post = format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\n\r\n");
         assert_eq!(raw(addr, post.as_bytes()).0, 405, "{path}");
     }
-    assert_eq!(get(addr, "/session?after=7&id=one&id=two", Some(&token)).1, json!({"id": "one", "next": 7}));
+    assert_eq!(get(addr, "/session?after=7&id=one&id=two", Some(&token)).1, json!({"id": "one", "next": 7, "may_act": false}));
 }
 
 #[test]

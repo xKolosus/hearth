@@ -583,7 +583,7 @@ impl RelayUiState {
             crate::pr_badge::show_header(ui, &ids.pr_header, None, &p);
             ui.set_text(ids.insp_meta, hint);
             ui.set_text(ids.btn_handoff, "Hand off →");
-            ui.set_fill(ids.btn_handoff, None);
+            ui.set_fill(ids.btn_handoff, Some(p.surface_alt));
             ui.set_border(ids.btn_handoff, Some((1.0, p.line)));
             ui.set_color(ids.btn_handoff, p.muted);
             let landing = self.landing(None).map(|r| (r.provider, r.prompt.clone(), r.sent_at, r.parts.clone(), r.kind));

@@ -287,6 +287,10 @@ impl HearthApp {
             self.phone.renew_asked = true;
         } else if id == card.renew {
             self.change_phones(ui, move || gateway::renew(&paths).map(drop));
+        } else if let Some(device) = card.level.iter().find(|(b, _)| *b == id).map(|(_, d)| d.clone()) {
+            let now = self.phone.look.iter().flat_map(|l| &l.phones).find(|t| t.device == device).map(|t| t.level);
+            let next = if now == Some(gateway::Level::Watch) { gateway::Level::Full } else { gateway::Level::Watch };
+            self.change_phones(ui, move || Store::open(&paths)?.set_level(&device, next).map(drop));
         } else if let Some(device) = card.remove.iter().find(|(b, _)| *b == id).map(|(_, d)| d.clone()) {
             self.change_phones(ui, move || Store::open(&paths)?.revoke(&device).map(drop));
         } else {
@@ -452,6 +456,27 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_only_watches_until_the_person_lets_it_answer_here() {
+        let tmp = TempStateDir::new("phone-level");
+        let (mut ui, mut app) = app_with(&tmp, &["orchard"]);
+        app.state.switch_view(&mut ui, &mut app.ids, ViewMode::Settings);
+        let mut full = token("pixel-8", 1, 20);
+        full.level = Level::Full;
+        let show = |ui: &mut Ui, app: &mut HearthApp, phones: Vec<TokenRec>| {
+            app.phone.look = Some(PhoneLook { status: on(), phones });
+            app.show_phone_card(ui);
+            let button = app.ids.phone.level[0].0;
+            (button, ui.nodes[button].text().to_string())
+        };
+        let (button, words) = show(&mut ui, &mut app, vec![token("pixel-8", 1, 20)]);
+        assert_eq!(words, "Let It Answer");
+        // The same button says the other thing once the PC has changed it, so the keyboard keeps its place.
+        assert_eq!(show(&mut ui, &mut app, vec![full]), (button, "Only Watch".to_string()));
+        assert!(app.on_phone_event(&mut ui, UiEvent::Clicked(button)));
+        assert_eq!(app.phone.look.as_ref().unwrap().status, GatewayStatus::Changing);
+    }
+
+    #[test]
     fn phone_pictures() {
         let Some(dir) = std::env::var_os("HEARTH_PHONE_PICTURES").map(std::path::PathBuf::from) else { return };
         std::fs::create_dir_all(&dir).unwrap();
@@ -460,7 +485,7 @@ mod tests {
             let tmp = TempStateDir::new("phone-pictures");
             let (mut ui, mut app) = app_with(&tmp, &names);
             app.state.switch_view(&mut ui, &mut app.ids, ViewMode::Settings);
-            app.phone.look = Some(PhoneLook { status: on(), phones: vec![token("pixel-8", 1, 20), token("kitchen-tablet", 1, 90_000)] });
+            app.phone.look = Some(PhoneLook { status: on(), phones: vec![TokenRec { level: Level::Full, ..token("pixel-8", 1, 20) }, token("kitchen-tablet", 1, 90_000)] });
             app.show_phone_card(&mut ui);
             app.state.open_settings_page(&mut ui, &app.ids, SetPage::Phones);
             let draw = |ui: &mut Ui, app: &mut HearthApp, file: &str| {

@@ -165,6 +165,7 @@ fn a_stop_and_an_answer_reach_the_agent_and_only_with_the_secret() {
     assert_eq!(held_runs(&paths)[0].so_far.len(), noted, "answered once");
 
     control.stop();
+    assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(RunEvent::AskWithdrawn(id)) if id == ask.id), "every window hears of it");
     assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(RunEvent::Finished { outcome: RunOutcome::StoppedByUser, .. })));
     holding.join().unwrap().unwrap();
 }
@@ -260,8 +261,12 @@ pub(crate) struct StandIn {
 
 impl StandIn {
     pub(crate) fn new(paths: &HearthPaths, session: &str) -> StandIn {
+        StandIn::in_mode(paths, session, RunMode::Default)
+    }
+
+    pub(crate) fn in_mode(paths: &HearthPaths, session: &str, mode: RunMode) -> StandIn {
         let dir = new_held_dir(paths).unwrap();
-        let request = RunRequest { session_id: Some(session.into()), ..request() };
+        let request = RunRequest { session_id: Some(session.into()), mode, ..request() };
         let task = HeldTask { request, answers: true, sent_at: Utc::now(), model_shown: None };
         std::fs::write(dir.join(OFFERED), serde_json::to_string(&task).unwrap()).unwrap();
         let id = dir.file_name().unwrap().to_string_lossy().to_string();

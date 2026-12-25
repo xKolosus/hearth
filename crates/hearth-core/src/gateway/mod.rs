@@ -70,6 +70,7 @@ pub use sha256::{sha256, sha256_hex};
 pub use status::{Closed, GatewayStatus};
 pub(crate) use store::{migrate_v11, migrate_v6};
 pub use store::{clean_device, Caller, Level, Store, TokenRec, CODE_TTL_SECS, TOKEN_IDLE_SECS};
+pub(crate) use store::is_unsafe_char;
 pub use switch::{add_phone, new_pair_code, renew, status, turn_off, turn_on, turn_on_for_phones};
 
 use crate::key_vault::Vault;

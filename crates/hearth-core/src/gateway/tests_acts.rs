@@ -255,6 +255,49 @@ fn what_the_phone_cannot_show_whole_is_not_allowed_there() {
 }
 
 #[test]
+fn a_turn_that_does_not_ask_first_takes_no_words_from_a_phone() {
+    let pc = desk();
+    let run = StandIn::in_mode(&pc.p, "s-open", crate::run_mode::RunMode::Auto);
+    let (code, v) = pc.post("/say", json!({"id": "s-open", "mark": "1", "text": "delete the rest"}));
+    assert!(code == 409 && v["error"].as_str().unwrap().contains("without asking"), "{code} {v}");
+    // To end it is always allowed.
+    assert_eq!(pc.post("/stop", json!({"id": "s-open", "mark": "2"})).0, 200);
+    assert_eq!(run.told(), "");
+}
+
+#[test]
+fn what_a_request_allows_besides_is_shown_with_it() {
+    let pc = desk();
+    let run = StandIn::new(&pc.p, "s-open");
+    let ask = sample_ask("Bash", json!({"command": "ls", "description": "List", "dangerouslyDisableSandbox": true, "run_in_background": false}), json!([]));
+    run.say.send(RunEvent::Asked(Box::new(ask))).unwrap();
+    until("the question", || pc.page("s-open")["ask"]["whole"] == true);
+    assert_eq!(pc.page("s-open")["ask"]["detail"], "ls\n\ndangerouslyDisableSandbox: true");
+    pc.post("/stop", json!({"id": "s-open", "mark": "1"}));
+    run.told();
+}
+
+/// A link inside a project the phone may see, to the private one.
+#[cfg(windows)]
+#[test]
+fn a_link_into_a_private_project_opens_no_way_there() {
+    let tmp = TempDir::new().unwrap();
+    let (open, vault) = (tmp.path().join("open"), tmp.path().join("vault"));
+    std::fs::create_dir_all(&open).unwrap();
+    std::fs::create_dir_all(vault.join("notes")).unwrap();
+    let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).args([open.join("in"), vault.clone()]).output().unwrap();
+    assert!(made.status.success());
+    let text = |p: &std::path::Path| p.to_string_lossy().to_string();
+    let mut private = project(&text(&vault), "vault");
+    private.private = true;
+    let projects = [project(&text(&open), "open"), private];
+    let all = [rec("s1", Some(&text(&open)), "open"), rec("s2", Some(&text(&open.join("in").join("notes"))), "open"), rec("s3", None, "vault")];
+    let rows = session_rows(&all, &projects, chrono::Utc::now());
+    let seen: Vec<&str> = rows["sessions"].as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(seen, ["s1"]);
+}
+
+#[test]
 fn a_session_in_use_elsewhere_gets_the_message_in_its_inbox() {
     let pc = desk();
     // Another Hearth run has it.

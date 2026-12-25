@@ -9,6 +9,20 @@ fn provider_mode_tag(provider: Provider) -> &'static str {
     }
 }
 
+fn display_mode_tag(tag: &str) -> &str {
+    match tag {
+        "SUB" => "Plan",
+        other => other,
+    }
+}
+
+fn other_plan_empty_text(vendor: Option<&str>) -> &str {
+    vendor
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("No reading yet")
+}
+
 /// A provider's name where there is little room.
 pub(crate) fn provider_display_short(provider: Provider) -> &'static str {
     match provider {
@@ -259,7 +273,7 @@ impl RelayUiState {
                         || b.description.as_deref().is_some_and(|d| d.contains("(est.)")))
             });
         let used = crate::theme::shows_used();
-        ui.set_text(ids.quota_title, if used { "What Is Used With Each Provider" } else { "What Is Left With Each Provider" });
+        ui.set_text(ids.quota_title, if used { "What is used with each provider" } else { "What is left with each provider" });
         let (freshness_text, freshness_stale) =
             format_quota_freshness(agy_mtime, claude_mtime, claude_is_estimated, now);
         ui.set_text(ids.quota_freshness_label, &freshness_text);
@@ -296,7 +310,7 @@ fn build_other_plans(ui: &mut Ui, list: Id, plans: &[titlebar::PlanView], p: &Pa
         ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| crate::logos::draw_provider_logo(c, r, prov)), Style::new().size(14.0, 14.0));
         ui.text(row, Label::new(&plan.name, f.sans_semi, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Px(92.0)));
         if plan.windows.is_empty() {
-            let why = plan.vendor.as_deref().unwrap_or_default();
+            let why = other_plan_empty_text(plan.vendor.as_deref());
             ui.text(row, Label::new(why, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
         }
         for w in &plan.windows {
@@ -509,7 +523,7 @@ pub(super) fn draw_provider_breakdown(c: &mut dyn Canvas, r: Rect, rows: &[Provi
         return;
     }
     if rows.is_empty() {
-        c.draw_text(&text::shape(f.sans, TEXT_SECONDARY, "No provider usage recorded yet."), r.x + 4.0 * z, r.y + 22.0 * z, p.muted);
+        c.draw_text(&text::shape(f.sans, TEXT_SECONDARY, "No provider usage yet."), r.x + 4.0 * z, r.y + 22.0 * z, p.muted);
         return;
     }
     let (mut primary, mut idle_api) = (Vec::new(), Vec::new());
@@ -536,7 +550,7 @@ pub(super) fn draw_provider_breakdown(c: &mut dyn Canvas, r: Rect, rows: &[Provi
         let name_run = text::shape(f.sans_med, TEXT_SECONDARY, provider_display_short(row.provider));
         c.draw_text(&name_run, name_x, y + 14.0 * z, p.ink);
 
-        let tag_run = text::shape(f.tab_bold, TEXT_HEADER, row.mode_tag);
+        let tag_run = text::shape(f.tab_bold, TEXT_HEADER, display_mode_tag(row.mode_tag));
         let (pill_w, pill_x) = (tag_run.width + 8.0 * z, name_x + name_run.width + 6.0 * z);
         let tok_total = row.tokens.total();
         let tok_run = text::shape(f.tab_bold, TEXT_SECONDARY, &format_tokens(tok_total));
@@ -549,13 +563,14 @@ pub(super) fn draw_provider_breakdown(c: &mut dyn Canvas, r: Rect, rows: &[Provi
         let (sess_x, sess_avail) = (pill_x + pill_w + 8.0 * z, tok_x - (pill_x + pill_w + 8.0 * z) - 10.0 * z);
         if sess_avail >= 42.0 * z {
             let dot_pad = if row.active > 0 { 9.0 * z } else { 0.0 };
+            let noun = if row.sessions == 1 { "session" } else { "sessions" };
             let full_sess = match row.active > 0 {
-                true => format!("{} sess · {} live", row.sessions, row.active),
-                false => format!("{} sess", row.sessions),
+                true => format!("{} {noun} · {} active", row.sessions, row.active),
+                false => format!("{} {noun}", row.sessions),
             };
             let mut sess_run = text::shape(f.tab, TEXT_HEADER, &full_sess);
             if sess_run.width + dot_pad > sess_avail && row.active > 0 {
-                sess_run = text::shape(f.tab, TEXT_HEADER, &format!("{} live", row.active));
+                sess_run = text::shape(f.tab, TEXT_HEADER, &format!("{} active", row.active));
             }
             if sess_run.width + dot_pad <= sess_avail {
                 if row.active > 0 {
@@ -611,7 +626,6 @@ fn draw_quota_column(
     col: Rect,
     provider: Provider,
     title: &str,
-    empty_hint: (&str, &str),
     all_buckets: &[QuotaBucket],
     prov_buckets: &[&QuotaBucket],
     now: DateTime<Utc>,
@@ -627,29 +641,27 @@ fn draw_quota_column(
     let title_run = text::shape(f.sans_semi, TEXT_SECONDARY, title);
     c.draw_text(&title_run, col.x + 21.0 * z, col.y + 14.5 * z, prov_ink);
 
-    let summary = summarize_provider_quota(all_buckets, provider);
-    let (pill_ink, pill_bg) = match (summary.is_blocked, summary.is_estimate, summary.remaining_fraction) {
-        (true, _, _) => (p.red, p.red_bg),
-        (false, true, _) => (p.amber, p.amber_bg),
-        (false, false, Some(_)) => (prov_ink, prov_soft),
-        (false, false, None) => (p.muted, p.idle_bg),
-    };
-    let pill_run = text::shape(f.tab_bold, TEXT_HEADER, if prov_buckets.is_empty() { "--".to_string() } else { super::titlebar::plan_label(&summary) }.as_str());
-    let (pill_w, pill_x) = (pill_run.width + 12.0 * z, col.right() - (pill_run.width + 12.0 * z));
-    if pill_x > col.x + 21.0 * z + title_run.width + 8.0 * z {
-        c.fill_round_rect(Rect::new(pill_x, col.y + 2.0 * z, pill_w, 17.0 * z), 8.5 * z, pill_bg);
-        c.draw_text(&pill_run, pill_x + 6.0 * z, col.y + 14.0 * z, pill_ink);
+    if !prov_buckets.is_empty() {
+        let summary = summarize_provider_quota(all_buckets, provider);
+        let (pill_ink, pill_bg) = match (summary.is_blocked, summary.is_estimate, summary.remaining_fraction) {
+            (true, _, _) => (p.red, p.red_bg),
+            (false, true, _) => (p.amber, p.amber_bg),
+            (false, false, Some(_)) => (prov_ink, prov_soft),
+            (false, false, None) => (p.muted, p.idle_bg),
+        };
+        let pill_text = super::titlebar::plan_label(&summary);
+        let pill_run = text::shape(f.tab_bold, TEXT_HEADER, pill_text.as_str());
+        let (pill_w, pill_x) = (pill_run.width + 12.0 * z, col.right() - (pill_run.width + 12.0 * z));
+        if pill_x > col.x + 21.0 * z + title_run.width + 8.0 * z {
+            c.fill_round_rect(Rect::new(pill_x, col.y + 2.0 * z, pill_w, 17.0 * z), 8.5 * z, pill_bg);
+            c.draw_text(&pill_run, pill_x + 6.0 * z, col.y + 14.0 * z, pill_ink);
+        }
     }
 
     let (list_y, list_h) = (col.y + 28.0 * z, (col.bottom() - col.y - 28.0 * z).max(0.0));
     if prov_buckets.is_empty() {
-        let one_line = text::shape(f.sans, TEXT_SECONDARY, &format!("{} {}", empty_hint.0, empty_hint.1));
-        if one_line.width <= col.w {
-            c.draw_text(&one_line, col.x + 2.0 * z, list_y + 18.0 * z, p.muted);
-        } else {
-            c.draw_text(&truncate_to_width(empty_hint.0, f.sans, TEXT_SECONDARY, col.w - 4.0 * z), col.x + 2.0 * z, list_y + 16.0 * z, p.muted);
-            c.draw_text(&truncate_to_width(empty_hint.1, f.sans, TEXT_SECONDARY, col.w - 4.0 * z), col.x + 2.0 * z, list_y + 32.0 * z, p.muted);
-        }
+        let run = text::shape(f.sans, TEXT_SECONDARY, "No reading yet");
+        c.draw_text(&run, col.x + 2.0 * z, list_y + 18.0 * z, p.muted);
         return;
     }
 
@@ -696,23 +708,34 @@ pub(super) fn draw_quota_gauges(
     }
     let google: Vec<&QuotaBucket> = buckets.iter().filter(|b| b.provider == Provider::Google && !is_bucket_disabled(b)).collect();
     let claude: Vec<&QuotaBucket> = buckets.iter().filter(|b| b.provider == Provider::Anthropic && !is_bucket_disabled(b)).collect();
-    let g_hint = ("No reading yet —", "Refresh quota in the titlebar's plans asks for it.");
-    let c_hint = ("No Claude sessions yet —", "local 5h/7d estimate appears automatically");
 
-    if r.w >= 680.0 * z {
-        let col_w = ((r.w - 26.0 * z) * 0.5).max(1.0);
-        let mid_x = (r.x + col_w + 13.0 * z).round() + 0.5;
-        c.line(mid_x, r.y + 4.0 * z, mid_x, r.bottom() - 4.0 * z, p.line, 1.0);
-        draw_quota_column(c, Rect::new(r.x, r.y, col_w, r.h), Provider::Google, "Google Antigravity", g_hint, buckets, &google, now, p);
-        draw_quota_column(c, Rect::new(r.x + col_w + 26.0 * z, r.y, col_w, r.h), Provider::Anthropic, "Anthropic Claude", c_hint, buckets, &claude, now, p);
-    } else {
-        let (gw, cw) = (google.len().max(1) as f32 + 0.8, claude.len().max(1) as f32 + 0.8);
-        let avail_h = (r.h - 14.0 * z).max(2.0 * z);
-        let top_h = avail_h * (gw / (gw + cw));
-        let div_y = (r.y + top_h + 7.0 * z).round() + 0.5;
-        c.line(r.x, div_y, r.right(), div_y, p.line, 1.0);
-        draw_quota_column(c, Rect::new(r.x, r.y, r.w, top_h), Provider::Google, "Google Antigravity", g_hint, buckets, &google, now, p);
-        draw_quota_column(c, Rect::new(r.x, r.y + top_h + 14.0 * z, r.w, (avail_h - top_h).max(1.0)), Provider::Anthropic, "Anthropic Claude", c_hint, buckets, &claude, now, p);
+    match (google.is_empty(), claude.is_empty()) {
+        (true, true) => {
+            let run = text::shape(fonts().sans, TEXT_SECONDARY, "No reading yet");
+            c.draw_text(&run, r.x + 2.0 * z, r.y + 24.0 * z, p.muted);
+        }
+        (false, true) => {
+            draw_quota_column(c, r, Provider::Google, "Google Antigravity", buckets, &google, now, p);
+        }
+        (true, false) => {
+            draw_quota_column(c, r, Provider::Anthropic, "Anthropic Claude", buckets, &claude, now, p);
+        }
+        (false, false) if r.w >= 680.0 * z => {
+            let col_w = ((r.w - 26.0 * z) * 0.5).max(1.0);
+            let mid_x = (r.x + col_w + 13.0 * z).round() + 0.5;
+            c.line(mid_x, r.y + 4.0 * z, mid_x, r.bottom() - 4.0 * z, p.line, 1.0);
+            draw_quota_column(c, Rect::new(r.x, r.y, col_w, r.h), Provider::Google, "Google Antigravity", buckets, &google, now, p);
+            draw_quota_column(c, Rect::new(r.x + col_w + 26.0 * z, r.y, col_w, r.h), Provider::Anthropic, "Anthropic Claude", buckets, &claude, now, p);
+        }
+        (false, false) => {
+            let (gw, cw) = (google.len().max(1) as f32 + 0.8, claude.len().max(1) as f32 + 0.8);
+            let avail_h = (r.h - 14.0 * z).max(2.0 * z);
+            let top_h = avail_h * (gw / (gw + cw));
+            let div_y = (r.y + top_h + 7.0 * z).round() + 0.5;
+            c.line(r.x, div_y, r.right(), div_y, p.line, 1.0);
+            draw_quota_column(c, Rect::new(r.x, r.y, r.w, top_h), Provider::Google, "Google Antigravity", buckets, &google, now, p);
+            draw_quota_column(c, Rect::new(r.x, r.y + top_h + 14.0 * z, r.w, (avail_h - top_h).max(1.0)), Provider::Anthropic, "Anthropic Claude", buckets, &claude, now, p);
+        }
     }
 }
 
@@ -749,5 +772,79 @@ mod quota_tests {
         for (left, color) in [(1.0, p.green), (0.51, p.green), (0.45, p.amber), (0.2, p.amber), (0.1, p.red), (0.0, p.red)] {
             assert_eq!(quota_tone_color(left, false, &p), color, "{left}");
         }
+    }
+
+    #[test]
+    fn empty_plans_show_plain_no_reading_without_box_and_active_plan_uses_full_width() {
+        assert_eq!(other_plan_empty_text(None), "No reading yet");
+        assert_eq!(other_plan_empty_text(Some("")), "No reading yet");
+        assert_eq!(other_plan_empty_text(Some("   ")), "No reading yet");
+        assert_eq!(other_plan_empty_text(Some("No limit, $3.20 this month")), "No limit, $3.20 this month");
+
+        assert_eq!(display_mode_tag("SUB"), "Plan");
+        assert_eq!(display_mode_tag("CLI"), "CLI");
+        assert_eq!(display_mode_tag("API"), "API");
+
+        let now = Utc::now();
+        let (p, bg) = (DARK, DARK.surface);
+        let bucket = |provider, id: &str, window: &str, frac: f64| QuotaBucket {
+            provider,
+            group: "Plan".into(),
+            id: id.into(),
+            name: format!("{window} limit"),
+            window: window.into(),
+            remaining_fraction: frac,
+            reset_time: Some(now + chrono::Duration::hours(2)),
+            description: None,
+        };
+        let count_non_bg = |buckets: Vec<QuotaBucket>, x0: u32, y0: u32, x1: u32, y1: u32| -> usize {
+            let mut th = theme_for(&p);
+            th.bg = bg;
+            let mut ui = Ui::new(th);
+            ui.custom(
+                ui.root,
+                Rc::new(move |c, r| draw_quota_gauges(c, r, &buckets, now, &p)),
+                Style::new().size(900.0, 210.0),
+            );
+            let (_ms, pm) = hyperpane::skia::render_offscreen(&mut ui, 900, 210, 1.0);
+            let (pw, data) = (pm.width(), pm.data());
+            (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| ((y * pw + x) * 4) as usize))
+                .filter(|&i| data[i] != bg.r || data[i + 1] != bg.g || data[i + 2] != bg.b)
+                .count()
+        };
+
+        assert!(count_non_bg(vec![], 0, 0, 250, 50) > 0, "empty state renders message");
+        assert_eq!(count_non_bg(vec![], 450, 0, 900, 210), 0, "no second column or empty pill");
+        assert_eq!(count_non_bg(vec![], 0, 60, 900, 210), 0, "no empty bar area");
+
+        for prov in [Provider::Google, Provider::Anthropic] {
+            let one = vec![
+                bucket(prov, "a", "5h", 0.8),
+                bucket(prov, "b", "weekly", 0.6),
+            ];
+            assert!(count_non_bg(one.clone(), 0, 0, 440, 210) > 500, "{prov:?} left half");
+            assert!(count_non_bg(one, 500, 0, 900, 210) > 100, "{prov:?} uses full width");
+        }
+
+        let empty_col_right = {
+            let mut th = theme_for(&p);
+            th.bg = bg;
+            let mut ui = Ui::new(th);
+            ui.custom(
+                ui.root,
+                Rc::new(move |c, r| {
+                    draw_quota_column(c, r, Provider::Google, "Google Antigravity", &[], &[], now, &p)
+                }),
+                Style::new().size(900.0, 210.0),
+            );
+            let (_ms, pm) = hyperpane::skia::render_offscreen(&mut ui, 900, 210, 1.0);
+            let (pw, data) = (pm.width(), pm.data());
+            (0..210u32)
+                .flat_map(|y| (450..900u32).map(move |x| ((y * pw + x) * 4) as usize))
+                .filter(|&i| data[i] != bg.r || data[i + 1] != bg.g || data[i + 2] != bg.b)
+                .count()
+        };
+        assert_eq!(empty_col_right, 0, "empty column draws no '--' pill");
     }
 }

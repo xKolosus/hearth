@@ -41,7 +41,10 @@ pub fn blocks(text: &str) -> Vec<Block> {
             open = true;
         } else {
             match out.last_mut() {
-                Some(Block::Text(s) | Block::Point(_, s)) if open => *s = format!("{s} {}", plain(t)),
+                Some(Block::Text(s) | Block::Point(_, s)) if open => {
+                    s.push(' ');
+                    s.push_str(&plain(t));
+                }
                 _ => out.push(Block::Text(plain(t))),
             }
             open = true;

@@ -3,6 +3,7 @@
 use super::follow::{is_end, LogReader};
 use super::{held_dir, is_alive, HeldTask, Noted, DONE, TASK};
 use crate::paths::HearthPaths;
+use crate::run_mode::RunMode;
 use crate::runner::{Ask, RunEvent};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ struct Seen {
     log: LogReader,
     session: Option<String>,
     asks: Vec<Ask>,
+    asks_first: bool,
     ended: bool,
 }
 
@@ -27,6 +29,8 @@ pub struct HeldNow {
     pub session: String,
     /// What it waits for, the oldest first.
     pub asks: Vec<Ask>,
+    /// It asks before it acts: it was not started to go ahead on its own.
+    pub asks_first: bool,
 }
 
 impl HeldLook {
@@ -42,7 +46,8 @@ impl HeldLook {
     fn look(&mut self, dir: PathBuf) -> Option<HeldNow> {
         let seen = self.seen.entry(dir.clone()).or_insert_with(|| {
             let task = std::fs::read(dir.join(TASK)).ok().and_then(|t| serde_json::from_slice::<HeldTask>(&t).ok());
-            Seen { log: LogReader::new(&dir), session: task.and_then(|t| t.request.session_id), asks: Vec::new(), ended: false }
+            let asks_first = task.as_ref().is_some_and(|t| t.answers && !t.request.skip_permissions && t.request.mode != RunMode::Auto);
+            Seen { log: LogReader::new(&dir), session: task.and_then(|t| t.request.session_id), asks: Vec::new(), asks_first, ended: false }
         });
         for line in seen.log.read() {
             match line {
@@ -54,6 +59,6 @@ impl HeldLook {
             }
         }
         let goes_on = !seen.ended && is_alive(&dir);
-        seen.session.clone().filter(|_| goes_on).map(|session| HeldNow { dir, session, asks: seen.asks.clone() })
+        seen.session.clone().filter(|_| goes_on).map(|session| HeldNow { dir, session, asks: seen.asks.clone(), asks_first: seen.asks_first })
     }
 }

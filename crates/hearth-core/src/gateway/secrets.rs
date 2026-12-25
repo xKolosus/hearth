@@ -19,6 +19,8 @@ const KEY_STARTS: &[(&str, usize)] = &[
     ("ghr_", 8),
     ("github_pat_", 8),
     ("glpat-", 8),
+    ("glrt-", 8),
+    ("gldt-", 8),
     ("xoxa-", 8),
     ("xoxb-", 8),
     ("xoxp-", 8),
@@ -27,6 +29,8 @@ const KEY_STARTS: &[(&str, usize)] = &[
     ("xoxe", 12),
     ("xoxr-", 8),
     ("shpat_", 8),
+    ("shpss_", 8),
+    ("shpca_", 8),
     ("whsec_", 8),
     ("dop_v1_", 8),
     ("lin_api_", 8),
@@ -40,6 +44,8 @@ const KEY_STARTS: &[(&str, usize)] = &[
     ("pplx-", 20),
     ("r8_", 20),
     ("ya29.", 20),
+    ("hvs.", 12),
+    ("hvb.", 12),
     ("1//0", 20),
     ("SG.", 20),
     ("AQ.", 20),
@@ -99,8 +105,11 @@ pub fn hide_all(v: Value) -> Value {
 fn find_at(text: &str, at: usize) -> Option<Span> {
     let c = text.as_bytes()[at];
     let found = match c {
-        b'-' => private_key(text, at),
+        b'-' => private_key(text, at).or_else(|| curl_user(text, at)),
         b':' => password_in_url(text, at),
+        b'c' => crates_key(text, at),
+        b'H' => pairing_code(text, at),
+        b's' | b'S' | b'E' => assigned(text, at),
         _ => None,
     };
     found
@@ -194,15 +203,126 @@ fn key_by_start(text: &str, at: usize) -> Option<Span> {
     is_key.then(|| Span { from: at, to: run(text, after, is_key_char) })
 }
 
-fn bearer(text: &str, at: usize) -> Option<Span> {
-    if !starts_word(text, at) || !starts_with_ignoring_case(text, at, "bearer") {
+fn crates_key(text: &str, at: usize) -> Option<Span> {
+    if !starts_word(text, at) || !text[at..].starts_with("cio") {
         return None;
     }
-    let word = at + "bearer".len();
-    let from = skip_blanks(text, word);
-    let to = run(text, from, is_key_char);
-    let secret = looks_random(&text[from..to]) || (to > from && is_cut(text, to));
-    (from > word && secret).then_some(Span { from, to })
+    let after = at + 3;
+    let to = first_of(text, after, |b| b.is_ascii_alphanumeric());
+    let len = to - after;
+    let is_key = len >= 32 || (len > 0 && is_cut(text, to) && has_digit(&text[after..to]));
+    is_key.then(|| Span { from: at, to: run(text, after, |b| b.is_ascii_alphanumeric()) })
+}
+
+/// `HEARTH1/<52-char fingerprint>/<code>/...`
+fn pairing_code(text: &str, at: usize) -> Option<Span> {
+    if !starts_word(text, at) || !text[at..].starts_with("HEARTH1/") {
+        return None;
+    }
+    let fp = at + "HEARTH1/".len();
+    let fp_end = first_of(text, fp, |b| b.is_ascii_alphanumeric());
+    let fp_len = fp_end - fp;
+    if fp_len != 52 && !(fp_len > 0 && is_cut(text, fp_end)) {
+        return None;
+    }
+    let to = run(text, fp_end, |b| b.is_ascii_alphanumeric() || b"/+.:".contains(&b));
+    if fp_len == 52 && (text.as_bytes().get(fp_end) != Some(&b'/') || to <= fp_end + 1) {
+        return None;
+    }
+    Some(Span { from: at, to })
+}
+
+/// `curl -u user:pass` and `curl --user user:pass`, checking only back to the last command separator.
+fn curl_user(text: &str, at: usize) -> Option<Span> {
+    if at > 0 && is_name_char(text.as_bytes()[at - 1]) {
+        return None;
+    }
+    let flag = if text[at..].starts_with("--user") {
+        6
+    } else if text[at..].starts_with("-u") {
+        2
+    } else {
+        return None;
+    };
+    let val = skip_blanks(text, at + flag);
+    if val == at + flag || !has_curl_before(text, at) {
+        return None;
+    }
+    let b = text.as_bytes();
+    let opening = run(text, val, |c| c == b'\\');
+    let quote = b.get(opening).copied().filter(|c| b"\"'".contains(c));
+    let start = quote.map_or(opening, |_| opening + 1);
+    let end = match quote {
+        Some(q) => closing_quote(text, start, q, opening - val),
+        None => text[start..].find(|c: char| c.is_whitespace() || "\"'`;)|&<>…".contains(c)).map_or(text.len(), |n| start + n),
+    };
+    let colon = start + text[start..end].find(':')?;
+    let from = colon + 1;
+    (from < end).then_some(Span { from, to: end })
+}
+
+fn has_curl_before(text: &str, at: usize) -> bool {
+    let bytes = text.as_bytes();
+    let start = at.saturating_sub(LOOK);
+    let before = &bytes[start..at];
+    let seg = before.iter().rposition(|&b| matches!(b, b'\n' | b';' | b'|' | b'&')).map_or(before, |n| &before[n + 1..]);
+    seg.windows(4).enumerate().any(|(i, w)| {
+        w.eq_ignore_ascii_case(b"curl")
+            && (i == 0 || !is_name_char(seg[i - 1]))
+            && (i + 4 == seg.len() || !is_name_char(seg[i + 4]))
+    })
+}
+
+/// `setx API_KEY x` (including `setx /M API_KEY x`) and Dockerfile `ENV API_KEY x`.
+fn assigned(text: &str, at: usize) -> Option<Span> {
+    if at > 0 && is_name_char(text.as_bytes()[at - 1]) {
+        return None;
+    }
+    let cmd = if starts_with_ignoring_case(text, at, "setx") {
+        4
+    } else if text[at..].starts_with("ENV") {
+        3
+    } else {
+        return None;
+    };
+    let mut name_at = skip_blanks(text, at + cmd);
+    if name_at == at + cmd {
+        return None;
+    }
+    if cmd == 4 && starts_with_ignoring_case(text, name_at, "/m") {
+        let after = skip_blanks(text, name_at + 2);
+        if after > name_at + 2 {
+            name_at = after;
+        }
+    }
+    let name_end = run(text, name_at, is_name_char);
+    let name = secret_name(&text[name_at..name_end])?;
+    let val = skip_blanks(text, name_end);
+    if val == name_end {
+        return None;
+    }
+    value(text, val, name, &Link { equals: false, spaced: true, flag: true })
+}
+
+fn bearer(text: &str, at: usize) -> Option<Span> {
+    if !matches!(text.as_bytes()[at], b'b' | b'B') || !starts_word(text, at) {
+        return None;
+    }
+    if starts_with_ignoring_case(text, at, "bearer") {
+        let word = at + "bearer".len();
+        let from = skip_blanks(text, word);
+        let to = run(text, from, is_key_char);
+        let secret = looks_random(&text[from..to]) || (to > from && is_cut(text, to));
+        return (from > word && secret).then_some(Span { from, to });
+    }
+    if starts_with_ignoring_case(text, at, "basic") {
+        let word = at + "basic".len();
+        let from = skip_blanks(text, word);
+        let to = run(text, from, |b| b.is_ascii_alphanumeric() || b"+/=".contains(&b));
+        let secret = to - from >= 16 || (to > from && is_cut(text, to) && has_digit(&text[from..to]));
+        return (from > word && secret).then_some(Span { from, to });
+    }
+    None
 }
 
 /// `scheme://user:password@host`, or a long word alone before the `@`. Where the text was cut before the `@`, whatever
@@ -236,17 +356,22 @@ enum Name {
 
 fn secret_name(raw: &str) -> Option<Name> {
     let name = raw.trim_start_matches('-');
-    let low = name.to_ascii_lowercase();
-    if low.ends_with("authorization") {
+    let ends = |all: &[&str]| all.iter().any(|e| name.len() >= e.len() && name.as_bytes()[name.len() - e.len()..].eq_ignore_ascii_case(e.as_bytes()));
+    if ends(&["authorization"]) {
         return Some(Name::Authorization);
     }
-    if low == "cookie" || low == "set-cookie" {
+    if name.eq_ignore_ascii_case("cookie") || name.eq_ignore_ascii_case("set-cookie") {
         return Some(Name::Cookie);
     }
-    let ends = |all: &[&str]| all.iter().any(|e| low.ends_with(e));
-    let password = ends(&["password", "passwd", "passphrase", "pwd"]);
-    let key = ends(&["_key", "-key", "apikey"]) || name == "KEY" || (name.ends_with("Key") && name.len() > 3);
-    if !password && !key && !ends(&["token", "secret", "credentials"]) {
+    let has_sep = name.contains(['_', '-']);
+    let has_part = |all: &[&str]| name.split(['_', '-']).any(|p| all.iter().any(|w| p.eq_ignore_ascii_case(w)));
+    let password = has_part(&["password", "passwd", "passphrase", "pwd", "pass"]) || ends(&["password", "passwd", "passphrase", "pwd"]);
+    let key = has_part(&["apikey"])
+        || (has_sep && has_part(&["key"]))
+        || ends(&["apikey"])
+        || name == "KEY"
+        || (name.ends_with("Key") && name.len() > 3);
+    if !password && !key && !has_part(&["token", "secret", "credentials"]) && !ends(&["token", "secret", "credentials"]) {
         return None;
     }
     let shouted = name.bytes().any(|b| b.is_ascii_uppercase()) && !name.bytes().any(|b| b.is_ascii_lowercase());
@@ -276,14 +401,93 @@ fn named(text: &str, at: usize) -> Option<Span> {
     let (link, from) = match text.as_bytes().get(before) {
         Some(b'=' | b':') => {
             let equals = text.as_bytes()[before] == b'=';
+            if !equals && text.as_bytes().get(before + 1) != Some(&b'=') {
+                let after_colon = skip_blanks(text, before + 1);
+                if let Some(s) = yaml_value(text, at, after_colon) {
+                    return Some(s);
+                }
+                if let Some(after) = after_type(text, after_colon, name) {
+                    return value(text, after, name, &Link { equals: true, spaced: true, flag: false });
+                }
+            }
             let sep = run(text, before, |b| b"=:>".contains(&b));
             let from = skip_blanks(text, sep);
             (Link { equals, spaced: before > closed || from > sep, flag: false }, from)
         }
-        Some(_) if before > closed && text[at..].starts_with("--") => (Link { equals: false, spaced: true, flag: true }, before),
+        Some(_) if before > closed && text[at..].starts_with('-') => (Link { equals: false, spaced: true, flag: true }, before),
         _ => return None,
     };
     value(text, from, name, &link)
+}
+
+fn line_indent(text: &str, at: usize) -> usize {
+    let line_start = text.as_bytes()[..at].iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1);
+    run(text, line_start, |b| b == b' ' || b == b'\t') - line_start
+}
+
+/// YAML value on the next, more indented line (`password:\n  x` or `api_key: |\n  x`).
+fn yaml_value(text: &str, at: usize, from: usize) -> Option<Span> {
+    let b = text.as_bytes();
+    let mut p = from;
+    if matches!(b.get(p), Some(b'|' | b'>')) {
+        p = run(text, p + 1, |c| matches!(c, b'-' | b'+' | b'1'..=b'9'));
+        p = skip_blanks(text, p);
+    }
+    if b.get(p) == Some(&b'\r') {
+        p += 1;
+    }
+    if b.get(p) != Some(&b'\n') {
+        return None;
+    }
+    let indent = line_indent(text, at);
+    let mut line = p + 1;
+    let mut start = None;
+    let mut end = 0;
+    while line < b.len() {
+        let after_indent = run(text, line, |c| c == b' ' || c == b'\t');
+        let next_nl = b[after_indent..].iter().position(|&c| c == b'\n').map_or(b.len(), |n| after_indent + n);
+        let content_end = if next_nl > after_indent && b[next_nl - 1] == b'\r' { next_nl - 1 } else { next_nl };
+        if after_indent < content_end {
+            if after_indent - line <= indent {
+                break;
+            }
+            if start.is_none() {
+                start = Some(after_indent);
+            }
+            end = content_end;
+        }
+        line = if next_nl < b.len() { next_nl + 1 } else { b.len() };
+    }
+    let from = start?;
+    let to = if text[from..].starts_with(BEGIN) { key_block_end(text, from) } else { end };
+    Some(Span { from, to })
+}
+
+/// Past a type annotation (`: &str =`, `: str =`, `: dict[str, str] =`) to the value after `=`.
+fn after_type(text: &str, from: usize, name: Name) -> Option<usize> {
+    if matches!(name, Name::Authorization | Name::Cookie) {
+        return None;
+    }
+    let b = text.as_bytes();
+    let mut end = from;
+    let mut depth = 0usize;
+    for &c in &b[from..b.len().min(from + LOOK)] {
+        match c {
+            b'[' | b'<' => depth += 1,
+            b']' | b'>' if depth > 0 => depth -= 1,
+            b',' if depth > 0 => {}
+            c if c.is_ascii_alphanumeric() || b" \t_&'.|".contains(&c) => {}
+            _ => break,
+        }
+        end += 1;
+    }
+    if end == from || b.get(end) != Some(&b'=') || b.get(end + 1) == Some(&b'=') {
+        return None;
+    }
+    let after = skip_blanks(text, end + 1);
+    let quoted = matches!(b.get(after), Some(b'"' | b'\'' | b'`'));
+    let spaced = matches!(b[end - 1], b' ' | b'\t') || matches!(b.get(end + 1), Some(b' ' | b'\t'));
+    (after < b.len() && (quoted || spaced)).then_some(after)
 }
 
 /// The value after a secret name. One that holds the first line of a key is hidden to that key's last line.
@@ -322,11 +526,14 @@ fn closing_quote(text: &str, from: usize, quote: u8, depth: usize) -> usize {
 fn bare_value(text: &str, from: usize, name: Name, link: &Link) -> Option<Span> {
     if name == Name::Cookie {
         let pair = first_of(text, from, |b| !b"\n\"'=".contains(&b));
-        if text.as_bytes().get(pair) != Some(&b'=') {
-            return None;
+        if text.as_bytes().get(pair) == Some(&b'=') {
+            let to = text[from..].find(['\n', '"', '\'']).map_or(text.len(), |n| from + n);
+            return Some(Span { from, to });
         }
-        let to = text[from..].find(['\n', '"', '\'']).map_or(text.len(), |n| from + n);
-        return Some(Span { from, to });
+        if link.equals && !link.spaced {
+            return Some(Span { from, to: value_end(text, from, name) });
+        }
+        return None;
     }
     let to = value_end(text, from, name);
     let v = &text[from..to];
@@ -504,6 +711,96 @@ mod tests {
             });
             let took = quickest.min().unwrap();
             assert!(took < std::time::Duration::from_millis(200), "{start}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn newly_added_secret_shapes_are_hidden() {
+        let cio = ["cio", "Ab3dEf6h", "Ij9kLm2n", "Op5qRs8t", "Uv1wXy4z"].concat();
+        let basic = format!("Basic {}{}", "YWJjZGVm", "Z2hpamts");
+        let basic_pad = format!("Basic {}{}==", "AbCdEfGh", "IjKlMn");
+        let fp = ["MFRGGZDF", "MZTWQ2LK", "NNWG23TP", "MFRGGZDF", "MZTWQ2LK", "NNWG23TP", "MFRG"].concat();
+        let code = ["0F3A", "55AA", "00FF", "11EE", "22DD"].concat();
+        let offer = format!("HEARTH1/{fp}/{code}/7480/192.168.1.20");
+        let cases = [
+            ("cmd -Password fake123".to_string(), "cmd -Password [hidden]".to_string()),
+            ("cmd -Token x".to_string(), "cmd -Token [hidden]".to_string()),
+            ("cmd -ApiKey x".to_string(), "cmd -ApiKey [hidden]".to_string()),
+            ("cmd -Secret x".to_string(), "cmd -Secret [hidden]".to_string()),
+            ("curl -u alice:fake_pw https://x".to_string(), "curl -u alice:[hidden] https://x".to_string()),
+            ("curl -s -u \"alice:fake pw\" https://x".to_string(), "curl -s -u \"alice:[hidden]\" https://x".to_string()),
+            ("curl --user alice:fake_pw".to_string(), "curl --user alice:[hidden]".to_string()),
+            ("setx API_KEY fakeval".to_string(), "setx API_KEY [hidden]".to_string()),
+            ("setx /M API_KEY fakeval".to_string(), "setx /M API_KEY [hidden]".to_string()),
+            ("ENV API_KEY fakeval".to_string(), "ENV API_KEY [hidden]".to_string()),
+            ("ENV api_key x".to_string(), "ENV api_key [hidden]".to_string()),
+            ("password:\n  x".to_string(), "password:\n  [hidden]".to_string()),
+            ("api_key: |\n  x".to_string(), "api_key: |\n  [hidden]".to_string()),
+            ("api_key: |-\n  ab\n  cd\nother: 1".to_string(), "api_key: |-\n  [hidden]\nother: 1".to_string()),
+            ("  password:\r\n    x\r\n  user: me".to_string(), "  password:\r\n    [hidden]\r\n  user: me".to_string()),
+            ("API_KEY_PROD=x".to_string(), "API_KEY_PROD=[hidden]".to_string()),
+            ("api_key_prod=x".to_string(), "api_key_prod=[hidden]".to_string()),
+            ("DB_PASS=x".to_string(), "DB_PASS=[hidden]".to_string()),
+            ("db_pass=x".to_string(), "db_pass=[hidden]".to_string()),
+            ("AUTH_TOKEN_V2=x".to_string(), "AUTH_TOKEN_V2=[hidden]".to_string()),
+            ("auth_token_v2=x".to_string(), "auth_token_v2=[hidden]".to_string()),
+            (r#"const API_KEY: &str = "x";"#.to_string(), r#"const API_KEY: &str = "[hidden]";"#.to_string()),
+            (r#"const API_KEY: &'static str = "x";"#.to_string(), r#"const API_KEY: &'static str = "[hidden]";"#.to_string()),
+            (r#"token: str = "x""#.to_string(), r#"token: str = "[hidden]""#.to_string()),
+            (r#"api_key: Optional[str] = "x""#.to_string(), r#"api_key: Optional[str] = "[hidden]""#.to_string()),
+            (r#"password: str | None = "x""#.to_string(), r#"password: str | None = "[hidden]""#.to_string()),
+            (format!("Header {basic} end"), "Header Basic [hidden] end".to_string()),
+            (basic_pad, "Basic [hidden]".to_string()),
+            ("COOKIE=x".to_string(), "COOKIE=[hidden]".to_string()),
+            ("COOKIE=abc123 next".to_string(), "COOKIE=[hidden] next".to_string()),
+            (format!("scan {offer} now"), "scan [hidden] now".to_string()),
+            (format!("scan HEARTH1/{}…", &fp[..10]), "scan [hidden]…".to_string()),
+            (format!("scan HEARTH1/{fp}/{}…", &code[..4]), "scan [hidden]…".to_string()),
+            (format!("cargo login {cio}"), "cargo login [hidden]".to_string()),
+            (format!("t {}", fake("hvs.")), "t [hidden]".to_string()),
+            (format!("t {}", fake("hvb.")), "t [hidden]".to_string()),
+            (format!("t {}", fake("glrt-")), "t [hidden]".to_string()),
+            (format!("t {}", fake("gldt-")), "t [hidden]".to_string()),
+            (format!("t {}", fake("shpss_")), "t [hidden]".to_string()),
+            (format!("t {}", fake("shpca_")), "t [hidden]".to_string()),
+        ];
+        for (text, seen) in cases {
+            let got = hide(&text);
+            assert_eq!(got, seen, "{text}");
+            assert_eq!(hide(&got), got, "idempotent: {text}");
+        }
+    }
+
+    #[test]
+    fn ordinary_names_and_new_forms_without_secrets_stay() {
+        for text in [
+            "keyboard = us; tokenizer: bpe; passage: ok; monkey = banana",
+            "bypass: true; compass: north; passthrough = on",
+            "Basic authentication; Basic auth123",
+            "docker run -u 1000:1000 app",
+            "echo curl && docker run -u 1000:1000 app",
+            "curl -u alice",
+            "curl -u alice:",
+            "ENV NODE_ENV production",
+            "The env token is fine.",
+            "setx PATH C:\\bin",
+            "cmd -Password -Verbose",
+            "password:\nuser: me",
+            "  password:\n  user: me",
+            "password:\n\nuser: me",
+            "cookie: plain text",
+            "let cookie = req.cookie();",
+            "token: str = next_token()",
+            "token: Option<String> = None",
+            "HEARTH1/short/0F3A/7480/192.168.1.20",
+            "cioAb3dEf6hIj9kLm",
+            "ciotokens_and_some_long_identifier_name_here",
+            "cioccolato…",
+            "hvs.config_path",
+            "let pass = true;",
+            "key: value",
+        ] {
+            assert_eq!(hide(text), text, "{text}");
         }
     }
 

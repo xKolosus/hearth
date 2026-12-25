@@ -2,6 +2,32 @@ use super::sidebar::format_branch_label;
 #[allow(unused_imports)]
 use super::*;
 
+fn board_row_title(s: &SessionRecord) -> String {
+    let title = s.display_title();
+    let trimmed = title.trim();
+    let untitled = trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("(untitled)")
+        || trimmed.eq_ignore_ascii_case("untitled")
+        || trimmed.eq_ignore_ascii_case("untitled session");
+    if !untitled {
+        return title;
+    }
+    let clean = |text: &str| -> Option<String> {
+        let t = text.trim();
+        if t.is_empty() {
+            return None;
+        }
+        let line = hearth_core::harness_notice(t)
+            .unwrap_or_else(|| truncate_clean(&crate::markdown::one_line(t), 120));
+        (!line.is_empty()).then_some(line)
+    };
+    s.recent_messages
+        .iter()
+        .find_map(|m| clean(&m.text))
+        .or_else(|| clean(&s.last_message))
+        .unwrap_or_else(|| "New session".to_string())
+}
+
 impl RelayUiState {
     pub fn refresh_fleet_view(&self, ui: &mut Ui, ids: &mut Ids) {
         let p = &self.palette;
@@ -144,7 +170,7 @@ impl RelayUiState {
                     }),
                     Style::new().size(14.0, 14.0),
                 );
-                let title = s.display_title();
+                let title = board_row_title(s);
                 ui.text(
                     r1,
                     Label::new(&title, f.sans_semi, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
@@ -266,4 +292,133 @@ impl RelayUiState {
         set_list_scroll(ui, ids.list_other, prev_o);
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hearth_core::MessagePreview;
+
+    fn msg(text: &str) -> MessagePreview {
+        MessagePreview {
+            role: "user".into(),
+            text: text.into(),
+            timestamp: None,
+            tool_name: None,
+        }
+    }
+
+    fn session(title: &str, recent: Vec<MessagePreview>, last: &str) -> SessionRecord {
+        let mut s = tests_fixtures::make_session(
+            "test-session",
+            Provider::Google,
+            "hearth",
+            "Gemini 4 Neon",
+            title,
+            last,
+            SessionStatus::Idle,
+            60,
+        );
+        s.recent_messages = recent;
+        s
+    }
+
+    #[test]
+    fn board_row_title_keeps_real_and_custom_titles() {
+        let real = session("Fix wind shader", vec![msg("First message")], "Last message");
+        assert_eq!(board_row_title(&real), "Fix wind shader");
+
+        let mut custom = session("(untitled)", vec![msg("First message")], "Last message");
+        custom.custom_title = Some("Custom label".into());
+        assert_eq!(board_row_title(&custom), "Custom label");
+    }
+
+    #[test]
+    fn board_row_title_uses_first_message_for_untitled_variants() {
+        for title in ["(untitled)", "untitled", "", "Untitled session"] {
+            let s = session(
+                title,
+                vec![msg("   "), msg("## Check **build**\nplease"), msg("Second message")],
+                "Last message",
+            );
+            assert_eq!(board_row_title(&s), "Check build please", "for title {title:?}");
+        }
+
+        let notice = session(
+            "(untitled)",
+            vec![msg("<task-notification><status>completed</status><summary>Quota report</summary></task-notification>")],
+            "",
+        );
+        assert_eq!(board_row_title(&notice), "Task finished: Quota report · completed");
+    }
+
+    #[test]
+    fn board_row_title_falls_back_to_last_message_then_new_session() {
+        let from_last = session("(untitled)", Vec::new(), "Audit **search** ranking");
+        assert_eq!(board_row_title(&from_last), "Audit search ranking");
+
+        let blank_recent = session("Untitled session", vec![msg("  "), msg("###")], "Fallback message");
+        assert_eq!(board_row_title(&blank_recent), "Fallback message");
+
+        let empty = session("(untitled)", vec![msg("  ")], "  ");
+        assert_eq!(board_row_title(&empty), "New session");
+
+        let none = session("", Vec::new(), "");
+        assert_eq!(board_row_title(&none), "New session");
+    }
+
+    fn collect_texts(ui: &Ui, id: Id, out: &mut Vec<String>) {
+        if matches!(ui.nodes[id].kind, Kind::Text(_)) {
+            out.push(ui.nodes[id].text().to_string());
+        }
+        for &child in &ui.nodes[id].children {
+            collect_texts(ui, child, out);
+        }
+    }
+
+    #[test]
+    fn fleet_view_renders_fallback_titles_on_board_cards() {
+        let mut snap = tests_fixtures::multi_repo_snapshot();
+        for s in &mut snap.all_sessions {
+            match s.id.as_str() {
+                "agy-lore-0002" => {
+                    s.title = "(untitled)".into();
+                    s.recent_messages = vec![msg("First prompt in lore")];
+                    s.last_message = "Later reply".into();
+                }
+                "claude-scratch-0004" => {
+                    s.title = "Untitled session".into();
+                    s.recent_messages.clear();
+                    s.last_message.clear();
+                }
+                _ => {}
+            }
+        }
+
+        let (mut ui, mut ids, mut state) = build(snap);
+        state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+        assert_eq!(ids.session_cards.len(), 4);
+
+        let card_texts = |session_id: &str| {
+            let &(card, _) = ids
+                .session_cards
+                .iter()
+                .find(|(_, id)| id == session_id)
+                .expect("board card present");
+            let mut out = Vec::new();
+            collect_texts(&ui, card, &mut out);
+            out
+        };
+
+        let real = card_texts("agy-parrots-0001");
+        assert!(real.iter().any(|t| t == "Paint plaza foliage"), "{real:?}");
+
+        let lore = card_texts("agy-lore-0002");
+        assert!(lore.iter().any(|t| t == "First prompt in lore"), "{lore:?}");
+        assert!(!lore.iter().any(|t| t.eq_ignore_ascii_case("(untitled)")), "{lore:?}");
+
+        let scratch = card_texts("claude-scratch-0004");
+        assert!(scratch.iter().any(|t| t == "New session"), "{scratch:?}");
+        assert!(!scratch.iter().any(|t| t.eq_ignore_ascii_case("untitled session")), "{scratch:?}");
+    }
 }

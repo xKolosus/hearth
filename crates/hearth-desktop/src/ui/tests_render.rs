@@ -338,6 +338,45 @@ fn quota_gauges_render_both_columns_and_all_seven_provider_rows() {
     assert!(pm_b.data().chunks_exact(4).filter(|px| px[0] != bg.r || px[1] != bg.g || px[2] != bg.b).count() > 500);
 }
 
+#[test]
+fn usage_view_uses_plain_wording_and_handles_empty_quota() {
+    fn texts(ui: &Ui, id: Id, out: &mut Vec<String>) {
+        out.push(ui.nodes[id].text().to_string());
+        ui.nodes[id].children.iter().for_each(|&c| texts(ui, c, out));
+    }
+    let mut snap = multi_repo_snapshot();
+    snap.quota.clear();
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1280.0, 760.0);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Charts);
+    let mut labels = Vec::new();
+    texts(&ui, ids.view_charts, &mut labels);
+    for expected in [
+        "Tokens by project",
+        "Other",
+        "Providers · activity and tokens",
+    ] {
+        assert!(labels.iter().any(|t| t == expected), "missing {expected:?} in {labels:?}");
+    }
+    for stale in [
+        "Tokens by Repository",
+        "API/OC",
+        "All Providers · Activity & Tokens",
+        "What Is Left With Each Provider",
+        "What Is Used With Each Provider",
+        "Checking freshness…",
+    ] {
+        assert!(!labels.iter().any(|t| t == stale), "unexpected {stale:?} in {labels:?}");
+    }
+    let title = ui.nodes[ids.quota_title].text();
+    assert!(
+        title == "What is left with each provider" || title == "What is used with each provider",
+        "unexpected quota title: {title:?}"
+    );
+    let (_ms, pm) = render_offscreen(&mut ui, 1280, 760, 1.0);
+    assert!(pm.data().iter().any(|&b| b != 0));
+}
+
 // Minimal valid 1x1 baseline grayscale JPEG (160 bytes)
 const TINY_JPEG: &[u8] = &[
     0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,

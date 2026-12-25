@@ -328,8 +328,87 @@ fn render_title_line(ui: &mut Ui, ids: &mut Ids, body: Id, p: &Palette, f: &crat
 }
 
 pub(super) fn row_title(s: &SessionRecord) -> String {
-    let raw = s.display_title();
-    raw.strip_prefix("[sub] ").or_else(|| raw.strip_prefix("[sub]")).unwrap_or(&raw).trim().to_string()
+    if let Some(title) = s.custom_title.as_deref() {
+        let cleaned = collapse_one_line(title);
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+    }
+    if let Some(name) = s.live.as_ref().and_then(|l| l.name.as_deref()) {
+        let cleaned = collapse_one_line(name);
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+    }
+    let cleaned = strip_sub_and_noise(&s.title);
+    let first_line = cleaned.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+    let sentence = collapse_one_line(first_sentence(first_line));
+    hearth_core::clean_session_title(&sentence)
+}
+
+fn collapse_one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_sub_and_noise(raw: &str) -> &str {
+    let is_xml_tag = |inner: &str| {
+        !inner.is_empty()
+            && inner
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '/'))
+    };
+    const SLASH_PREFIXES: &[&str] = &["/plan ", "/goal ", "/boost ", "/grill-me ", "/teamwork "];
+    let mut s = raw.trim();
+    loop {
+        if s.starts_with("<task-notification>") {
+            return "";
+        }
+        if let Some(rest) = s.strip_prefix("[sub] ").or_else(|| s.strip_prefix("[sub]")) {
+            s = rest.trim_start();
+            continue;
+        }
+        if let Some(rest) = s.strip_prefix('<') {
+            if let Some(end) = rest.find('>') {
+                if is_xml_tag(&rest[..end]) {
+                    s = rest[end + 1..].trim_start();
+                    continue;
+                }
+            }
+        }
+        if let Some(prefix) = SLASH_PREFIXES
+            .iter()
+            .copied()
+            .find(|&p| s.get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p)))
+        {
+            s = s[prefix.len()..].trim_start();
+            continue;
+        }
+        break;
+    }
+    while let Some(head) = s.strip_suffix('>') {
+        if let Some(start) = head.rfind('<') {
+            if head[start + 1..].starts_with('/') && is_xml_tag(&head[start + 1..]) {
+                s = head[..start].trim_end();
+                continue;
+            }
+        }
+        break;
+    }
+    s
+}
+
+fn first_sentence(text: &str) -> &str {
+    let mut chars = text.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if matches!(ch, '.' | '!' | '?') {
+            match chars.peek() {
+                None => return &text[..=idx],
+                Some(&(_, next)) if next.is_whitespace() => return &text[..=idx],
+                _ => {}
+            }
+        }
+    }
+    text
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -384,5 +463,73 @@ mod tests {
         assert_eq!(shown_subagents_count(15, false), (12, 3));
         assert_eq!(shown_subagents_count(15, true), (15, 0));
         assert_eq!(shown_subagents_count(30, false), (12, 18));
+    }
+
+    fn helper_session(title: &str) -> SessionRecord {
+        let mut s = crate::ui::tests_fixtures::make_session(
+            "sub-1",
+            hearth_core::Provider::Anthropic,
+            "hearth",
+            "Helium",
+            title,
+            "working",
+            hearth_core::SessionStatus::Idle,
+            5,
+        );
+        s.is_subagent = true;
+        s
+    }
+
+    #[test]
+    fn row_title_prefers_custom_title_then_live_name() {
+        let mut s = helper_session("Long prompt. Second sentence.");
+        s.custom_title = Some("  Short\n  helper  ".into());
+        s.live = Some(hearth_core::LiveState {
+            status: hearth_core::LiveStatus::Busy,
+            since: None,
+            name: Some("Live name".into()),
+        });
+        assert_eq!(row_title(&s), "Short helper");
+
+        s.custom_title = Some("   ".into());
+        s.live = Some(hearth_core::LiveState {
+            status: hearth_core::LiveStatus::Busy,
+            since: None,
+            name: Some("  Live\n  worker  ".into()),
+        });
+        assert_eq!(row_title(&s), "Live worker");
+
+        s.live = Some(hearth_core::LiveState {
+            status: hearth_core::LiveStatus::Busy,
+            since: None,
+            name: Some("   ".into()),
+        });
+        assert_eq!(row_title(&s), "Long prompt.");
+    }
+
+    #[test]
+    fn row_title_strips_sub_prefix_xml_and_slash_noise() {
+        assert_eq!(row_title(&helper_session("[sub] Fix alignment. Ignore later.")), "Fix alignment.");
+        assert_eq!(row_title(&helper_session("[sub]Fix alignment")), "Fix alignment");
+        assert_eq!(row_title(&helper_session("<tag>[sub] /plan Inspect chat.rs.\nDetails</tag>")), "Inspect chat.rs.");
+        assert_eq!(row_title(&helper_session("[sub] <task-notification>ignored</task-notification>")), "Untitled session");
+        assert_eq!(row_title(&helper_session("[sub]   ")), "Untitled session");
+    }
+
+    #[test]
+    fn row_title_takes_first_non_empty_line_and_first_sentence() {
+        assert_eq!(row_title(&helper_session("\n\n  First line. Second sentence.\nThird line.")), "First line.");
+        assert_eq!(row_title(&helper_session("First line\nSecond line. Third.")), "First line");
+        assert_eq!(row_title(&helper_session("Line one\r\nLine two")), "Line one");
+        assert_eq!(row_title(&helper_session("Check this! Then stop.")), "Check this!");
+        assert_eq!(row_title(&helper_session("Is it ready? Report back.")), "Is it ready?");
+        assert_eq!(row_title(&helper_session("Single line without punctuation")), "Single line without punctuation");
+    }
+
+    #[test]
+    fn row_title_keeps_dotted_filenames_intact() {
+        assert_eq!(row_title(&helper_session("[sub] Fix layout in chat.rs. Add tests in tests_team.rs.")), "Fix layout in chat.rs.");
+        assert_eq!(row_title(&helper_session("Update v1.2.3 parser in crates/foo/bar.rs")), "Update v1.2.3 parser in crates/foo/bar.rs");
+        assert_eq!(row_title(&helper_session("Inspect mod.rs! Then verify.")), "Inspect mod.rs!");
     }
 }

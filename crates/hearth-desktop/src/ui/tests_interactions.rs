@@ -1473,3 +1473,34 @@ fn a_question_from_a_hidden_project_shows_one_line_until_it_is_answered() {
     state.apply_snapshot(&mut ui, &mut ids, snap);
     assert!(!ui.nodes[ids.hidden_ask].visible);
 }
+
+#[test]
+fn composer_quick_actions_use_quiet_button_chrome_in_both_states() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let p = state.palette;
+    let assert_quiet_button = |ui: &Ui, id: Id, label: &str| {
+        match &ui.nodes[id].kind {
+            Kind::Button(b) => {
+                assert_eq!(b.hover_fill, p.surface_hover, "{label} hover_fill");
+                assert_eq!(b.press_fill, p.selection, "{label} press_fill");
+                assert_eq!(b.hover_ink, Some(p.ink), "{label} hover_ink");
+                assert!(b.focusable, "{label} focusable");
+            }
+            _ => panic!("{label} must be Kind::Button"),
+        }
+        assert_eq!(ui.nodes[id].style.fill, Some(p.surface_alt), "{label} resting fill");
+        assert_eq!(ui.nodes[id].style.border, Some((1.0, p.line)), "{label} resting border");
+    };
+
+    state.select_session(&mut ui, &mut ids, "agy-parrots-0001".into());
+    assert_quiet_button(&ui, ids.btn_race_both, "Ask both (selected)");
+    assert_quiet_button(&ui, ids.btn_handoff, "Hand off (selected)");
+    assert_eq!(ui.nodes[ids.btn_handoff].text(), "Hand off → Claude");
+
+    state.selected_session_id = None;
+    state.refresh_inspector(&mut ui, &mut ids);
+    assert_quiet_button(&ui, ids.btn_race_both, "Ask both (new)");
+    assert_quiet_button(&ui, ids.btn_handoff, "Hand off (new)");
+    assert_eq!(ui.nodes[ids.btn_race_both].text(), "Ask both");
+    assert_eq!(ui.nodes[ids.btn_handoff].text(), "Hand off →");
+}

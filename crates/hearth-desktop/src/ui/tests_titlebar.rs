@@ -282,7 +282,7 @@ fn every_plan_says_what_is_used_as_soon_as_it_is_asked_for() {
     let used = shown(&mut ui, &mut state);
     crate::theme::set_shows_used(false);
     let words = |rows: &[String], word: &str| rows.iter().filter(|t| t.ends_with(word)).count();
-    assert_eq!((left.0.as_str(), used.0.as_str()), ("What Is Left With Each Provider", "What Is Used With Each Provider"));
+    assert_eq!((left.0.as_str(), used.0.as_str()), ("What is left with each provider", "What is used with each provider"));
     // The same readings as before, and yet the rows are new.
     assert_eq!((words(&left.1, "% left"), words(&left.1, "% used")), (8, 0), "{:?}", left.1);
     assert_eq!((words(&used.1, "% left"), words(&used.1, "% used")), (0, 8), "{:?}", used.1);

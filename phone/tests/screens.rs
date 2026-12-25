@@ -247,6 +247,133 @@ fn steps_fold_out_and_a_question_says_where_to_answer_it() {
     assert!(h.sees("Shall guests") && h.sees("No") && h.sees("Answer it on the PC"));
 }
 
+/// The conversation, as a PC gives it to a phone that may answer.
+fn open_page(h: &mut Hand, change: impl FnOnce(&mut Value)) {
+    let mut v = page();
+    v["may_act"] = json!(true);
+    change(&mut v);
+    h.hear(vec![Said::Page(0, v)]);
+}
+
+fn write(h: &mut Hand, text: &str) {
+    h.tap("Message");
+    for e in h.ui.insert_text(text) {
+        h.app.event(&mut h.ui, e);
+    }
+    h.settle();
+}
+
+/// The only thing asked of the PC: where, its mark, and what it says.
+fn act(h: &mut Hand) -> (&'static str, String, Value) {
+    match &h.app.asks()[..] {
+        [Ask::Act { pc, path, mark, body }] if pc == KEY => (path, mark.clone(), body.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_message_goes_once_and_its_words_stay_until_the_pc_has_them() {
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.app.asks();
+    h.hear(vec![Said::Page(0, page())]);
+    assert!(!h.sees("Message") && !h.sees("Send"), "a phone that only watches has nothing to write in");
+    open_page(&mut h, |v| v["runs_here"] = json!(true));
+    write(&mut h, "Use the winter hours");
+    h.picture("7-message");
+    h.tap("Send");
+    h.tap("Send");
+    let (path, mark, body) = act(&mut h);
+    assert_eq!((path, &body["id"], &body["text"]), ("/say", &json!("s3"), &json!("Use the winter hours")));
+    h.hear(vec![Said::Acted(mark.clone(), Err("The PC does not answer.".into()))]);
+    assert!(h.sees("The PC does not answer.") && h.sees("Use the winter hours"));
+    h.tap("Send");
+    assert_eq!(act(&mut h).1, mark, "the PC can tell that it is the same one");
+    h.hear(vec![Said::Acted(mark.clone(), Ok(Some("It reads this at its next step.".into())))]);
+    assert!(h.sees("It reads this at its next step.") && !h.sees("Use the winter hours"));
+    write(&mut h, "And the summer ones");
+    h.tap("Send");
+    assert_ne!(act(&mut h).1, mark);
+    h.tap("Stop");
+    assert!(h.app.asks().is_empty(), "one thing at a time");
+}
+
+#[test]
+fn a_permission_is_answered_and_what_is_not_shown_whole_cannot_be_allowed() {
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.app.asks();
+    let ask = |whole: bool| json!({"id": "q1", "kind": "permission", "wants": "run a command", "detail": "cargo test -p guide", "whole": whole, "questions": []});
+    open_page(&mut h, |v| v["ask"] = ask(true));
+    assert!(h.sees("It wants to run a command") && h.sees("cargo test -p guide"));
+    h.picture("8-permission");
+    h.tap("Allow");
+    let (path, mark, body) = act(&mut h);
+    assert_eq!((path, &body["ask"], &body["reply"]), ("/answer", &json!("q1"), &json!("allow")));
+    assert!(!h.sees("Do not allow"), "it is on its way");
+    h.hear(vec![Said::Acted(mark, Ok(None))]);
+    assert!(!h.sees("It wants to"));
+    open_page(&mut h, |v| v["ask"] = ask(false));
+    assert!(h.sees("Allow it on the PC") && h.sees("Do not allow"));
+    assert!(!h.read().iter().any(|t| t.0 == "Allow"));
+    write(&mut h, "Only the guide's tests");
+    h.tap("Do not allow");
+    let (_, _, body) = act(&mut h);
+    assert_eq!((&body["reply"], &body["text"]), (&json!("deny"), &json!("Only the guide's tests")));
+    // Another request takes its place under the finger: what is tapped then was meant for the first.
+
+    let second = |id: &str| json!({"id": id, "kind": "permission", "wants": "run a command", "detail": "del /s x", "whole": true, "questions": []});
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.app.asks();
+    open_page(&mut h, |v| v["ask"] = ask(true));
+    open_page(&mut h, |v| v["ask"] = second("q9"));
+    h.tap("Allow");
+    assert!(h.app.asks().is_empty(), "not read yet");
+    std::thread::sleep(std::time::Duration::from_millis(750));
+    h.tap("Allow");
+    assert_eq!(act(&mut h).2["ask"], "q9");
+    // A long one is read from its top.
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.app.asks();
+    open_page(&mut h, |_| {});
+    open_page(&mut h, |v| {
+        v["ask"] = second("long");
+        v["ask"]["detail"] = json!(format!("first line\n{}last line", "echo x\n".repeat(80)));
+    });
+    assert!(h.sees("It wants to run a command") && !h.read().iter().any(|t| t.0 == "Allow"));
+    // Told only to watch from now on, it can answer nothing.
+    let mut v = page();
+    v["ask"] = ask(true);
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.hear(vec![Said::Page(0, v)]);
+    assert!(h.sees("this phone may only watch") && !h.sees("Do not allow"));
+}
+
+#[test]
+fn a_question_is_answered_with_its_options_or_with_own_words() {
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.app.asks();
+    let two = json!({"id": "q2", "kind": "questions", "wants": "", "detail": "", "whole": true, "questions": [
+        {"text": "Which hours?", "multi": false, "options": [{"label": "Winter", "means": "10:00 to 16:00"}, {"label": "Summer", "means": "09:30 to 19:00"}]},
+        {"text": "Where?", "multi": true, "options": [{"label": "Front page", "means": ""}, {"label": "Guide", "means": ""}]},
+    ]});
+    open_page(&mut h, |v| v["ask"] = two);
+    h.tap("Winter");
+    h.tap("Summer");
+    h.picture("9-questions");
+    h.tap("Send the answer");
+    assert!(h.app.asks().is_empty() && h.sees("Choose an answer for each question"));
+    h.tap("Guide");
+    h.tap("Front page");
+    h.tap("Send the answer");
+    let (path, _, body) = act(&mut h);
+    assert_eq!((path, &body["reply"], &body["answers"]), ("/answer", &json!("answers"), &json!(["Summer", "Front page, Guide"])));
+}
+
 #[test]
 fn the_queue_and_the_plans_have_their_pages() {
     let mut h = Hand::full();
@@ -314,6 +441,7 @@ fn it_connects_with_the_pcs_code_and_lets_go_again() {
 fn second_pc() -> Value {
     let mut v = sessions();
     let all = v["sessions"].as_array_mut().unwrap();
+    all.remove(0);
     all.truncate(1);
     all[0]["title"] = json!("Backup every night");
     let mut works = all[0].clone();

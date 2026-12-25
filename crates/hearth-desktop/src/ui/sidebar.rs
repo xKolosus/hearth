@@ -27,14 +27,6 @@ fn is_subagent_session(s: &SessionRecord) -> bool {
     s.is_subagent
 }
 
-fn strip_sub_prefix(title: &str) -> &str {
-    title
-        .strip_prefix("[sub] ")
-        .or_else(|| title.strip_prefix("[sub]"))
-        .map(str::trim)
-        .unwrap_or(title)
-}
-
 fn list_parent<'a>(s: &'a SessionRecord, started: &'a HashMap<String, String>) -> Option<&'a str> {
     if is_subagent_session(s) {
         s.parent_session_id.as_deref()
@@ -454,11 +446,10 @@ impl RelayUiState {
             if is_sub && !nested {
                 pill(ui, top, Tone::Neutral, "Agent", p);
             }
-            let raw_title = s.display_title();
             let title = if is_sub {
-                strip_sub_prefix(&raw_title).to_string()
+                super::subagents::row_title(s)
             } else {
-                raw_title
+                s.display_title()
             };
             ui.text(
                 top,

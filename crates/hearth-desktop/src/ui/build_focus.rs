@@ -402,25 +402,29 @@ pub(super) fn build_focus(
     // Secondary quick-launch / handoff strip so primary Send/Queue always fit at 1020x640
     let composer_quick_row = ui.row(
         composer_card,
-        Style::new().w(Len::Fill(1.0)).gap(1.0).cross(Align::Center),
+        Style::new().w(Len::Fill(1.0)).gap(6.0).cross(Align::Center),
     );
     ui.column(composer_quick_row, Style::new().w(Len::Fill(1.0)));
     let btn_race_both = ui.button(
         composer_quick_row,
         ghost_btn("Ask both", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
-            .h(Len::Px(24.0))
-            .pad(5.0, 0.0, 5.0, 0.0)
-            .radius(RADII.control),
+            .h(Len::Px(CONTROL_H_SM))
+            .pad(9.0, 0.0, 9.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
     );
     ui.set_name(btn_race_both, "Send this prompt to both Gemini and Claude in parallel");
     let btn_handoff = ui.button(
         composer_quick_row,
         ghost_btn("Hand off →", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
-            .h(Len::Px(24.0))
-            .pad(6.0, 0.0, 6.0, 0.0)
-            .radius(RADII.control),
+            .h(Len::Px(CONTROL_H_SM))
+            .pad(9.0, 0.0, 9.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface_alt)
+            .border(1.0, p.line),
     );
 
     // Primary composer action row (always fits inside narrow 1020px min-width)

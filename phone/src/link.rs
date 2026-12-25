@@ -26,8 +26,11 @@ const LONGEST_CONNECT: Duration = Duration::from_secs(3);
 const MAX_ANSWER: u64 = 4 << 20;
 /// The screens tell every moment that they are there; after this long without a word the app is off the screen.
 const GONE_AFTER: Duration = Duration::from_secs(3);
-/// How often the open conversation and the plans are asked for.
+/// How often the open conversation is asked for while something works in it. Each time costs a connection.
 const TALK_EVERY: Duration = Duration::from_millis(1_500);
+/// While nothing does: the PC tells of a change by itself, so this is only for what it missed.
+const QUIET_TALK_EVERY: Duration = Duration::from_secs(10);
+/// How often the plans are asked for.
 const USAGE_EVERY: Duration = Duration::from_secs(60);
 
 /// What the connection tells the screens.
@@ -190,6 +193,8 @@ struct Wanted {
     round: u64,
     seen: Option<Instant>,
     talk: Option<Talk>,
+    /// The PC told of something new in the open conversation, or was asked to do something in it.
+    talk_moved: bool,
 }
 
 struct Talk {
@@ -327,6 +332,7 @@ impl Link {
                 Err(_) => Err("The PC does not answer. Try again: it is never done twice.".into()),
             };
             shared.say(Said::Acted(mark, done));
+            shared.wanted().talk_moved = true;
             shared.changed.notify_all();
         });
     }
@@ -394,6 +400,13 @@ fn follow_changes(shared: &Shared, pc: &Pc, round: u64) {
             let path = if mark.is_empty() { "/changes".into() } else { format!("/changes?since={mark}") };
             let Answer::Ok(v) = pc.get(&path)? else { return Ok(None) };
             let changed = |what: &str| v["read"].as_array().is_some_and(|a| a.iter().any(|x| x == what));
+            {
+                let mut w = shared.wanted();
+                if w.talk.as_ref().is_some_and(|t| mark.is_empty() || changed(&t.id)) {
+                    w.talk_moved = true;
+                    shared.changed.notify_all();
+                }
+            }
             let usage = Instant::now() >= usage_due;
             let wanted = [("/sessions", changed("sessions")), ("/anvil", changed("anvil")), ("/usage", usage)];
             let read = |path: &'static str| pc.get(path);
@@ -429,7 +442,11 @@ fn follow_changes(shared: &Shared, pc: &Pc, round: u64) {
                 }
                 // What happened meanwhile is not known: all is read again.
                 mark.clear();
-                shared.rest(Duration::from_millis(if failed < 20 { 300 } else { 2_000 }));
+                shared.rest(Duration::from_millis(match failed {
+                    0..20 => 300,
+                    20..100 => 2_000,
+                    _ => 5_000,
+                }));
             }
         }
     }
@@ -438,7 +455,11 @@ fn follow_changes(shared: &Shared, pc: &Pc, round: u64) {
 fn follow_talk(shared: &Shared, pc: &Pc, round: u64) {
     let (mut number, mut next) = (0, None::<u64>);
     while shared.on_screen(round) {
-        let talk = shared.wanted().talk.as_ref().map(|t| (t.id.clone(), t.number));
+        let talk = {
+            let mut w = shared.wanted();
+            w.talk_moved = false;
+            w.talk.as_ref().map(|t| (t.id.clone(), t.number))
+        };
         let Some((id, n)) = talk else {
             shared.rest(Duration::from_secs(60));
             continue;
@@ -448,10 +469,14 @@ fn follow_talk(shared: &Shared, pc: &Pc, round: u64) {
         }
         let id: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
         let after = next.map_or_else(String::new, |n| format!("&after={n}"));
+        let mut every = QUIET_TALK_EVERY;
         match pc.get(&format!("/session?id={id}{after}")) {
             Ok(Answer::Ok(v)) => {
                 next = v["next"].as_u64().or(next);
                 let more = v["more"] == true;
+                if !v["doing"].is_null() || v["items"].as_array().is_some_and(|a| !a.is_empty()) {
+                    every = TALK_EVERY;
+                }
                 shared.say(Said::Page(n, v));
                 if more {
                     continue;
@@ -463,7 +488,7 @@ fn follow_talk(shared: &Shared, pc: &Pc, round: u64) {
         }
         // Another conversation is asked for at once.
         let w = shared.wanted();
-        let same = |w: &mut Wanted| w.round == round && w.talk.as_ref().is_some_and(|t| t.number == n);
-        let _ = shared.changed.wait_timeout_while(w, TALK_EVERY, same);
+        let same = |w: &mut Wanted| w.round == round && !w.talk_moved && w.talk.as_ref().is_some_and(|t| t.number == n);
+        let _ = shared.changed.wait_timeout_while(w, every, same);
     }
 }

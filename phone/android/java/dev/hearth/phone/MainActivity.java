@@ -24,6 +24,14 @@ public class MainActivity extends HyperpaneActivity {
             take(getIntent());
         }
         super.onCreate(saved);
+        // A tap on Allow must be a tap on what the person sees.
+        getWindow().getDecorView().setFilterTouchesWhenObscured(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getWindow().setHideOverlayWindows(true);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false);
+        }
     }
 
     @Override
@@ -37,7 +45,7 @@ public class MainActivity extends HyperpaneActivity {
             return;
         }
         String text = intent.getStringExtra(Intent.EXTRA_TEXT);
-        if (text != null && text.length() <= MOST) {
+        if (text != null && text.length() <= MOST && text.strip().startsWith("HEARTH1/")) {
             put("shared.txt", text);
         }
     }

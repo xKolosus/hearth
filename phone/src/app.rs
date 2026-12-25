@@ -8,7 +8,7 @@ use crate::offer::{self, Offer};
 use crate::parts::{dot, fonts, ink::*, press, sign, theme, Do, Filter, Pages, Part, Row, Tab, ALL, SIDE, TOUCH};
 use crate::prose::blocks;
 use crate::words::{ago, many, now};
-use hyperpane::canvas::{Canvas, Image, Rect};
+use hyperpane::canvas::{Canvas, Color, Image, Rect};
 use hyperpane::platform::Insets;
 use hyperpane::text::shape;
 use hyperpane::widgets::{Align, Field, Id, Kind, Label, Len, Paragraph, Style, Ui, UiEvent};
@@ -104,6 +104,10 @@ struct Talk {
     said: Option<Result<String, String>>,
     /// The options chosen so far, for each question, and for which request.
     picked: (String, Vec<Vec<usize>>),
+    /// When a request took the place of another one, in microseconds.
+    replaced: Option<u128>,
+    /// A request came: its card is to be read from its top.
+    new_want: bool,
 }
 
 /// Words that were written and not sent, and the mark they were last sent with.
@@ -146,8 +150,8 @@ pub struct App {
     stale: Option<Id>,
     dot: Option<Id>,
     field: Option<Id>,
-    /// The row to write in, the button that stops, and what the row says while it is empty.
-    writer: Option<(Id, Id, Id)>,
+    /// The row to write in, and its button that stops.
+    writer: Option<(Id, Id)>,
 }
 
 impl App {
@@ -234,7 +238,8 @@ impl App {
         if all.is_empty() {
             return;
         }
-        let mut rebuild = false;
+        // Most answers say that nothing changed: those draw nothing again.
+        let (mut rebuild, mut news) = (false, false);
         for said in all {
             match said {
                 Said::Paired(name) => {
@@ -262,21 +267,24 @@ impl App {
                         if let Some(p) = self.pcs.iter_mut().find(|p| p.key == key) {
                             p.may_act = page.may_act;
                         }
-                        self.take_page(page);
+                        news |= self.take_page(page);
                     }
                     continue;
                 }
                 Said::Acted(mark, done) => {
                     self.acted(ui, &mark, done);
+                    news = true;
                     continue;
                 }
                 Said::NoPage(n) => {
                     self.talk.gone |= n == self.talk_number && key == self.talk.pc;
+                    news = true;
                     continue;
                 }
                 _ => {}
             }
             let Some(p) = self.pcs.iter_mut().find(|p| p.key == key) else { continue };
+            news |= !matches!(said, Said::Reached) || !p.reached;
             match said {
                 Said::Sessions(v) => p.take(0, v, now()),
                 Said::Queue(v) if v["error"].is_null() => p.take(1, v, now()),
@@ -286,24 +294,37 @@ impl App {
                 _ => {}
             }
         }
-        if rebuild { self.build(ui) } else { self.refresh(ui) }
+        if rebuild {
+            self.build(ui);
+        } else if news {
+            self.refresh(ui);
+        }
     }
 
-    fn take_page(&mut self, page: Page) {
+    /// False when it holds nothing that was not there.
+    fn take_page(&mut self, page: Page) -> bool {
         let t = &mut self.talk;
+        let as_before = |p: &Page| Page { items: Vec::new(), older: t.page.older, next: None, more: false, ..p.clone() } == Page { next: None, more: false, ..t.page.clone() };
+        let news = !t.read || page.fresh || !page.items.is_empty() || !as_before(&page);
         if page.fresh || !t.read {
             t.items.clear();
             t.opened.clear();
         }
         let older = if page.fresh || !t.read { page.older } else { t.page.older };
         t.items.extend(page.items.iter().cloned());
+        if let Some(new) = page.want.as_ref().filter(|w| t.page.want.as_ref().is_none_or(|old| old.id != w.id)) {
+            t.replaced = t.page.want.is_some().then(crate::words::moment);
+            t.new_want = !new.detail.is_empty() || matches!(new.kind, WantKind::Questions(_));
+        }
         t.page = Page { items: Vec::new(), older, ..page };
         if t.items.len() > MOST_ITEMS {
-            t.items.drain(..t.items.len() - MOST_ITEMS);
+            // Some more than needed: each time, the whole page is drawn again.
+            t.items.drain(..t.items.len() - MOST_ITEMS + MOST_ITEMS / 6);
             t.opened.clear();
             t.page.older = true;
         }
         t.read = true;
+        news
     }
 
     /// The PC is gone from this phone. True when the open page was about it.
@@ -341,8 +362,13 @@ impl App {
     /// The colour goes on under the phone's own bars; what is tapped stays clear of them and of its keyboard.
     pub fn keep_clear(&mut self, ui: &mut Ui, i: Insets) {
         self.insets = i;
-        let under = if self.nav.is_some() && i.keyboard == 0.0 { 0.0 } else { i.bottom.max(i.keyboard) };
+        let low = i.bottom.max(i.keyboard);
+        let writes = self.writer.is_some_and(|w| ui.nodes[w.0].visible);
+        let under = if writes || self.nav.is_some() && i.keyboard == 0.0 { 0.0 } else { low };
         ui.set_pad(self.body, [i.left, i.top, i.right, under]);
+        if let Some((row, ..)) = self.writer {
+            ui.set_pad(row, [12.0, 8.0, 8.0, 8.0 + low]);
+        }
         if let Some(nav) = self.nav {
             ui.set_visible(nav, i.keyboard == 0.0);
             ui.set_pad(nav, [0.0, 0.0, 0.0, i.bottom]);
@@ -439,13 +465,14 @@ impl App {
             }
             Do::Send => self.send(ui),
             Do::Stop => self.tell(ui, "/stop", json!({}), false),
-            Do::Allow => match self.talk.page.want.as_ref().map(|w| &w.kind) {
+            Do::Allow(id) | Do::Deny(id) if !self.may_answer(&id) => {}
+            Do::Allow(_) => match self.talk.page.want.as_ref().map(|w| &w.kind) {
                 Some(WantKind::Questions(_)) => self.send(ui),
                 Some(_) => self.reply(ui, json!({"reply": "allow"}), false),
                 None => {}
             },
             // What is written says what to do instead.
-            Do::Deny => {
+            Do::Deny(_) => {
                 let text = self.draft().text.trim().to_string();
                 self.reply(ui, json!({"reply": "deny", "text": text}), true);
             }
@@ -499,6 +526,12 @@ impl App {
 
     fn draft(&mut self) -> &mut Draft {
         self.drafts.entry((self.talk.pc.clone(), self.talk.id.clone())).or_default()
+    }
+
+    /// The request on the screen is the one the button was drawn for, and it did not just take another one's place under
+    /// the finger.
+    fn may_answer(&self, id: &str) -> bool {
+        self.talk.page.want.as_ref().is_some_and(|w| w.id == id) && self.talk.replaced.is_none_or(|t| crate::words::moment() > t + 700_000)
     }
 
     /// The written words: an answer while a question waits, a message otherwise.
@@ -592,7 +625,7 @@ impl App {
         let stop = round(ui, Sign::Stop, RED, "Stop");
         let send = round(ui, Sign::Send, ACCENT, "Send");
         self.acts.extend([(stop, Do::Stop), (send, Do::Send)]);
-        self.writer = Some((row, stop, send));
+        self.writer = Some((row, stop));
         self.show_writer(ui);
         self.fit_writer(ui);
     }
@@ -608,10 +641,14 @@ impl App {
         }
     }
 
-    fn show_writer(&self, ui: &mut Ui) {
-        let Some((row, stop, _)) = self.writer else { return };
-        ui.set_visible(row, self.talk.read && !self.talk.gone && self.talk.page.may_act);
+    fn show_writer(&mut self, ui: &mut Ui) {
+        let Some((row, stop)) = self.writer else { return };
         ui.set_visible(stop, self.talk.page.runs_here);
+        let writes = self.talk.read && !self.talk.gone && self.talk.page.may_act;
+        if ui.nodes[row].visible != writes {
+            ui.set_visible(row, writes);
+            self.keep_clear(ui, self.insets);
+        }
     }
 
     // ---- The frame around a page.
@@ -783,6 +820,23 @@ impl App {
             if let Some(&last) = ui.nodes[self.list].children.last() {
                 ui.scroll_into_view(last);
             }
+            if self.talk.new_want {
+                self.show_top_of_want(ui);
+            }
+        }
+        self.talk.new_want = false;
+    }
+
+    /// A card higher than the screen would show its buttons first, and not what they allow.
+    fn show_top_of_want(&self, ui: &mut Ui) {
+        let Some(card) = self.pages.wanting() else { return };
+        ui.layout();
+        let (list, card) = (ui.nodes[self.list].rect, ui.nodes[card].rect);
+        if card.y < list.y {
+            if let Kind::List { scroll, .. } = &mut ui.nodes[self.list].kind {
+                *scroll = (*scroll - (list.y - card.y)).max(0.0);
+            }
+            ui.layout();
         }
     }
 

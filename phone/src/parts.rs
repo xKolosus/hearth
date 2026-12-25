@@ -100,8 +100,9 @@ pub enum Do {
     Send,
     /// Ends what works in the conversation.
     Stop,
-    Allow,
-    Deny,
+    /// Each with the id of the request it was drawn for: another one may have taken its place since.
+    Allow(String),
+    Deny(String),
     /// An option of a question, by their numbers.
     Pick(usize, usize),
     /// Folds the steps that begin at this item out or in.
@@ -207,6 +208,11 @@ pub struct Pages {
 impl Pages {
     pub fn act(&self, id: Id) -> Option<&Do> {
         self.acts.get(&id)
+    }
+
+    /// The card of what a turn waits for.
+    pub fn wanting(&self) -> Option<Id> {
+        self.shown.iter().rev().find(|(part, _)| matches!(part, Part::Want { .. })).map(|s| s.1)
     }
 
     /// The list was cleared or is another one.
@@ -431,25 +437,23 @@ impl Pages {
                         }
                     }
                 }
-                buttons.push(("Send the answer", Do::Allow, true));
+                buttons.push(("Send the answer", Do::Allow(want.id.clone()), true));
             }
             kind => {
                 let is_plan = *kind == WantKind::Plan;
                 let says = if is_plan { "It has a plan and asks to start on it.".to_string() } else { format!("It wants to {}", want.wants) };
                 ui.paragraph(box_, Paragraph::new(&says, f.medium, 16.0, INK).leading(1.3), Style::new().w(ALL));
-                if is_plan {
-                    for b in crate::prose::blocks(&want.detail) {
-                        prose(ui, box_, &b);
-                    }
-                } else if !want.detail.is_empty() {
-                    ui.paragraph(box_, Paragraph::new(&want.detail, f.mono, 13.5, BODY).leading(1.35), Style::new().w(ALL).pad(12.0, 10.0, 12.0, 10.0).radius(10.0).fill(CODE));
+                // As it was written, a plan too: a link's target or a dropped line can be what matters.
+                if !want.detail.is_empty() {
+                    let (font, size) = if is_plan { (f.sans, 15.0) } else { (f.mono, 13.5) };
+                    ui.paragraph(box_, Paragraph::new(&want.detail, font, size, BODY).leading(1.35), Style::new().w(ALL).pad(12.0, 10.0, 12.0, 10.0).radius(10.0).fill(CODE));
                 }
                 if want.whole {
-                    buttons.push((if is_plan { "Start" } else { "Allow" }, Do::Allow, true));
+                    buttons.push((if is_plan { "Start" } else { "Allow" }, Do::Allow(want.id.clone()), true));
                 } else {
                     ui.paragraph(box_, Paragraph::new("Not all of it can be shown here. Allow it on the PC.", f.sans, 14.0, BODY).leading(1.3), Style::new().w(ALL));
                 }
-                buttons.push((if is_plan { "Not yet" } else { "Do not allow" }, Do::Deny, false));
+                buttons.push((if is_plan { "Not yet" } else { "Do not allow" }, Do::Deny(want.id.clone()), false));
             }
         }
         if !may_act {
@@ -460,6 +464,8 @@ impl Pages {
             ui.text(box_, Label::new("Sending…", f.medium, 15.0, BODY), Style::new().w(ALL).pad(0.0, 14.0, 0.0, 14.0));
             return around;
         }
+        let says = if matches!(want.kind, WantKind::Questions(_)) { "Or write your own answer below." } else { "What you write below goes along with a no." };
+        ui.paragraph(box_, Paragraph::new(says, f.sans, 14.0, BODY).leading(1.3), Style::new().w(ALL));
         let row = ui.row(box_, Style::new().w(ALL).gap(10.0));
         for (words, act, main) in buttons {
             let (ink, fill, pressed) = if main { (ON_ACCENT, ACCENT, ACCENT_PRESS) } else { (INK, HOVER, SURFACE) };

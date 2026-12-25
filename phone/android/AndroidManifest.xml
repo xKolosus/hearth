@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.hearth.phone" android:versionCode="2" android:versionName="0.2.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.hearth.phone" android:versionCode="3" android:versionName="0.3.0">
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="37" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- From Android 17 on, talking to a machine on the same network needs the person's yes. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- No other app may draw over what is allowed or refused here. -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <!-- Nothing of it is backed up or copied to another phone: the pairing is this phone's alone. -->
     <application android:label="Hearth" android:icon="@mipmap/icon" android:hasCode="true" android:extractNativeLibs="false" android:allowBackup="false" android:dataExtractionRules="@xml/nothing_leaves" android:usesCleartextTraffic="false" android:theme="@style/App">
         <activity android:name="dev.hearth.phone.MainActivity" android:exported="true" android:launchMode="singleTask"

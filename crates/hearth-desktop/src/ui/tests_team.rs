@@ -494,3 +494,68 @@ fn a_providers_line_keeps_its_last_word_inside_however_big_its_counts() {
         assert!(ui.nodes[id].rect.right() <= body.right() + 0.5, "{} ends at {} of {}", ui.nodes[id].text(), ui.nodes[id].rect.right(), body.right());
     }
 }
+
+#[test]
+fn team_and_inspector_rows_show_short_name_or_first_sentence() {
+    let png = std::env::temp_dir().join("hearth_desktop_test_team_titles.png");
+    let mut snap = sample_snapshot(png);
+    snap.build_lock = None;
+    let lead = make_session("lead", Provider::Anthropic, "hearth", "Claude Opus", "Hearth lead", "hello", SessionStatus::Answering, 5);
+
+    let mut prompt_sub = make_session(
+        "prompt",
+        Provider::Anthropic,
+        "hearth",
+        "Helium",
+        "[sub] Fix spacing in chat.rs. Also audit sidebar.rs.\nIgnore this second line.",
+        "working",
+        SessionStatus::ToolUse("Edit".into()),
+        10,
+    );
+    prompt_sub.parent_session_id = Some("lead".into());
+    prompt_sub.is_subagent = true;
+    prompt_sub.pending_questions = vec![QuestionPrompt { question: "keep padding?".into(), options: vec![], is_multi_select: false }];
+
+    let mut custom_sub = sub("custom", Provider::Anthropic, "lead", SessionStatus::Answering, 15);
+    custom_sub.title = "Long raw prompt that should not show. Extra sentence.".into();
+    custom_sub.custom_title = Some("Short custom name".into());
+
+    let mut live_sub = sub("live", Provider::Google, "lead", SessionStatus::Answering, 20);
+    live_sub.title = "Another raw prompt. Extra sentence.".into();
+    live_sub.live = Some(hearth_core::LiveState {
+        status: hearth_core::LiveStatus::Busy,
+        since: None,
+        name: Some("Live\nhelper".into()),
+    });
+
+    let mut done_sub = make_session(
+        "done",
+        Provider::Anthropic,
+        "hearth",
+        "Helium",
+        "[sub] Review model.rs! Check tests too.\nSecond line.",
+        "done",
+        SessionStatus::Idle,
+        3600,
+    );
+    done_sub.parent_session_id = Some("lead".into());
+    done_sub.is_subagent = true;
+
+    snap.all_sessions = vec![lead, prompt_sub, custom_sub, live_sub, done_sub];
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1420.0, 860.0);
+    state.selected_session_id = Some("lead".into());
+    redraw(&mut ui, &mut ids, &mut state);
+
+    let names = team_row_names(&ui);
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert!(names.contains(&"Team row Fix spacing in chat.rs.".to_string()), "{names:?}");
+    assert!(names.contains(&"Team row Short custom name".to_string()), "{names:?}");
+    assert!(names.contains(&"Team row Live helper".to_string()), "{names:?}");
+    assert!(node_named(&ui, "Inspector team Fix spacing in chat.rs.").is_some());
+    assert!(node_named(&ui, "Inspector team Short custom name").is_some());
+    assert!(node_named(&ui, "Inspector team Live helper").is_some());
+    assert!(node_named(&ui, "Inspector completed Review model.rs!").is_some());
+    let team_texts = all_texts(&ui, ids.aux_team_body);
+    assert!(team_texts.contains(&"1 needs you · Fix spacing in chat.rs.".to_string()), "{team_texts:?}");
+}

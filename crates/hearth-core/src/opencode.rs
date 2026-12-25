@@ -65,7 +65,7 @@ pub fn probe_opencode_version() -> Option<String> {
     crate::os::first_line_capped(cmd, crate::config::VERSION_PROBE_CAP)
 }
 
-/// Wraps `.cmd` via `cmd.exe /C` and `.ps1` via `powershell.exe` on Windows.
+/// Runs a `.cmd` as it is, so that Rust quotes each argument the way batch files read them, and a `.ps1` via `powershell.exe` on Windows.
 /// The command never opens a console window, whichever caller spawns it.
 pub(crate) fn command_for_script_or_bin(bin: &str) -> Command {
     let mut c = script_or_bin_command(bin);
@@ -77,11 +77,6 @@ fn script_or_bin_command(bin: &str) -> Command {
     #[cfg(windows)]
     {
         let lower = bin.to_ascii_lowercase();
-        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
-            let mut c = Command::new("cmd.exe");
-            c.args(["/C", bin]);
-            return c;
-        }
         if lower.ends_with(".ps1") {
             let mut c = Command::new("powershell.exe");
             c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", bin]);
@@ -91,7 +86,8 @@ fn script_or_bin_command(bin: &str) -> Command {
     Command::new(bin)
 }
 
-/// Builds CLI arguments for `opencode run --format json`.
+/// Builds CLI arguments for `opencode run --format json`. The prompt is not among them: it goes in on the input, where
+/// no shell and no option parser reads it.
 pub fn build_opencode_args(req: &RunRequest) -> Vec<String> {
     let mut args = vec!["run".to_string(), "--format".to_string(), "json".to_string()];
     if let Some(m) = req.model.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -112,7 +108,6 @@ pub fn build_opencode_args(req: &RunRequest) -> Vec<String> {
     if req.skip_permissions && req.mode.allows_skip_permissions() {
         args.push("--auto".to_string());
     }
-    args.push(req.prompt.clone());
     args
 }
 
@@ -275,7 +270,7 @@ pub fn execute_opencode_run(
     if let Some((name, config)) = crate::runner::shown_in::opencode_config(&paths.hearth_state_dir) {
         cmd.env(name, config);
     }
-    cmd.stdin(Stdio::null())
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     hide_console_window(&mut cmd);
@@ -283,6 +278,10 @@ pub fn execute_opencode_run(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to launch opencode ({bin}): {e}"))?;
+    if let Some(mut input) = child.stdin.take() {
+        let prompt = req.prompt.clone();
+        std::thread::spawn(move || drop(std::io::Write::write_all(&mut input, prompt.as_bytes())));
+    }
     let stdout = child.stdout.take();
     let stderr_tail = child
         .stderr
@@ -429,11 +428,26 @@ mod tests {
         #[cfg(windows)]
         {
             let (prog, args) = program(r"C:\npm\opencode.CMD");
-            assert_eq!(prog, "cmd.exe");
-            assert_eq!(args, ["/C", r"C:\npm\opencode.CMD"]);
+            assert_eq!(prog, r"C:\npm\opencode.CMD");
+            assert!(args.is_empty());
             let (prog, args) = program(r"C:\npm\opencode.ps1");
             assert_eq!(prog, "powershell.exe");
             assert_eq!(args.last().map(String::as_str), Some(r"C:\npm\opencode.ps1"));
+        }
+    }
+
+    /// What would be a second command to a shell, handed on by a script as npm writes them.
+    #[cfg(windows)]
+    #[test]
+    fn an_argument_of_a_script_stays_one_argument() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("say.cmd");
+        std::fs::write(&script, "@echo off\r\necho %*\r\n").unwrap();
+        let made = tmp.path().join("made.txt");
+        for quote in ["", "\""] {
+            let odd = format!("a{quote} & echo x> {} & {quote}b", made.display());
+            let out = command_for_script_or_bin(&script.to_string_lossy()).arg(&odd).output().unwrap();
+            assert!(out.status.success() && !made.exists(), "{}", String::from_utf8_lossy(&out.stdout));
         }
     }
 
@@ -460,7 +474,7 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-s", "oc-123"]));
         assert!(args.windows(2).any(|w| w == ["--dir", r"D:\code\hearth"]));
         assert!(args.contains(&"--auto".to_string()));
-        assert_eq!(args.last().map(String::as_str), Some("Summarize diff"));
+        assert!(!args.iter().any(|a| a.contains("Summarize")), "the prompt goes in on the input");
 
         let mut plan_req = req;
         plan_req.mode = RunMode::Plan;

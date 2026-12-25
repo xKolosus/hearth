@@ -2,6 +2,7 @@
 //! The cursor is a place in the transcript, always after a whole line, so one file is read from where it was left.
 
 use super::secrets::hide;
+use super::store::is_unsafe_char;
 use super::transcript::{Transcript, MAX_BACK};
 use crate::history::HistoryMessage;
 use crate::model::Provider;
@@ -125,6 +126,9 @@ pub fn shown(text: &str, max: usize) -> (String, bool) {
     let was_cut = text.ends_with('…') && text.chars().count() >= HISTORY_CUT;
     let whole = if was_cut { text.rfind(char::is_whitespace).map_or("", |n| &text[..n]) } else { text };
     let clean = hide(whole);
+    // What a person cannot see can make the rest read as something else.
+    let odd = |c: char| !matches!(c, '\n' | '\t' | '\r') && is_unsafe_char(c);
+    let clean = if clean.contains(odd) { clean.replace(odd, "\u{FFFD}") } else { clean };
     match clean.char_indices().nth(max) {
         Some((end, _)) => (format!("{}…", &clean[..end]), true),
         None => (clean, was_cut),

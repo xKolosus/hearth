@@ -70,11 +70,36 @@ pub fn validate_session_id(id: &str) -> Result<(), String> {
 /// of Windows's 32,767-character CreateProcess command-line limit (S8).
 const STDIN_PROMPT_THRESHOLD: usize = 12_000;
 
+/// Marks a turn that a phone began. It is asked about everything the CLI asks about, whatever mode the settings of the
+/// CLI name, and its words open no folder.
+pub(crate) const PHONE_TAG: &str = "hearth-phone";
+
+fn from_phone(req: &RunRequest) -> bool {
+    req.tag.as_deref() == Some(PHONE_TAG)
+}
+
+/// A long prompt, and one that the CLI would read as an option of its own. agy takes none on its input.
+fn via_stdin(req: &RunRequest) -> bool {
+    req.provider != Provider::Google && (req.prompt.len() > STDIN_PROMPT_THRESHOLD || req.prompt.starts_with('-'))
+}
+
+/// What fits on a command line beside the other arguments, in the units Windows counts.
+const MOST_ON_A_LINE: usize = 30_000;
+
+/// Why this prompt cannot be handed to the CLI at all.
+fn too_long(req: &RunRequest) -> Option<String> {
+    let size = req.prompt.encode_utf16().count() + req.prompt.matches('"').count();
+    (req.provider == Provider::Google && size > MOST_ON_A_LINE)
+        .then(|| format!("This message is too long for Antigravity: it takes about {MOST_ON_A_LINE} characters. Put the text in a file of the project and name the file."))
+}
+
 /// The arguments a run passes to its provider's CLI, after the binary: the prompt in `stream-json` print mode, the
 /// session to resume, model, effort, mode, and whether to skip permission prompts.
 pub(crate) fn cli_args(req: &RunRequest) -> Vec<String> {
-    let via_stdin = req.prompt.len() > STDIN_PROMPT_THRESHOLD;
-    let mut args: Vec<String> = if via_stdin {
+    let mut args: Vec<String> = if req.provider == Provider::Google {
+        // In one piece with its flag, whatever it starts with.
+        vec![format!("--prompt={}", req.prompt), "--output-format".into(), "stream-json".into()]
+    } else if via_stdin(req) {
         vec!["-p".into(), "--output-format".into(), "stream-json".into()]
     } else {
         vec!["-p".into(), req.prompt.clone(), "--output-format".into(), "stream-json".into()]
@@ -111,7 +136,7 @@ pub(crate) fn cli_args(req: &RunRequest) -> Vec<String> {
 /// Lets Claude open a picture pasted into this message: it lies outside the project, so Claude would ask first.
 fn pasted_args(req: &RunRequest) -> Vec<String> {
     let dir = crate::pasted_dir().display().to_string();
-    if req.provider == Provider::Anthropic && req.prompt.contains(&dir) {
+    if req.provider == Provider::Anthropic && !from_phone(req) && req.prompt.contains(&dir) {
         vec!["--add-dir".into(), dir]
     } else {
         Vec::new()
@@ -124,6 +149,9 @@ pub(crate) fn asking_cli_args(req: &RunRequest) -> Vec<String> {
     // The empty prompt after `-p`.
     args.remove(1);
     args.extend(pasted_args(req));
+    if from_phone(req) && req.mode == RunMode::Default {
+        args.extend(["--permission-mode", "default"].map(String::from));
+    }
     args.extend(["--input-format", "stream-json", "--replay-user-messages", "--permission-prompt-tool", "stdio"].map(String::from));
     args
 }
@@ -493,6 +521,9 @@ fn run_cli(
     );
     send(events, RunEvent::Status(SessionStatus::Answering));
 
+    if let Some(why) = too_long(&req) {
+        return Err(why);
+    }
     let mut cmd = Command::new(crate::config::assistant_binary(req.provider));
     let asks = control.can_answer() && req.provider == Provider::Anthropic;
     cmd.args(if asks { asking_cli_args(&req) } else { cli_args(&req) });
@@ -503,7 +534,7 @@ fn run_cli(
             cmd.current_dir(dir);
         }
     }
-    let via_stdin = req.prompt.len() > STDIN_PROMPT_THRESHOLD;
+    let via_stdin = via_stdin(&req);
     cmd.stdin(if via_stdin || asks { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

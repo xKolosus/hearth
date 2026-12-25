@@ -3,7 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 use chrono::DateTime;
-use hearth_core::gateway::{Closed, GatewayStatus, TokenRec};
+use hearth_core::gateway::{Closed, GatewayStatus, Level, TokenRec};
 use hearth_core::model::format_ago;
 
 /// What the gateway and its store said last.
@@ -22,6 +22,8 @@ pub struct PhoneCard {
     pub projects: Id,
     pub switch: Id,
     pub renew: Id,
+    /// What lets each phone answer and send, or takes it back.
+    pub level: Vec<(Id, String)>,
     /// The remove button of each phone.
     pub remove: Vec<(Id, String)>,
     /// When each phone was last here. The rows are built again only for other phones, so the keyboard keeps its place.
@@ -48,7 +50,7 @@ pub(super) fn build_phone_card(ui: &mut Ui, parent: Id, p: Palette, f: crate::th
     for id in [then, list, projects, switch, renew] {
         ui.set_visible(id, false);
     }
-    PhoneCard { pill, words, then, list, add, projects, switch, renew, remove: Vec::new(), last: Vec::new() }
+    PhoneCard { pill, words, then, list, add, projects, switch, renew, level: Vec::new(), remove: Vec::new(), last: Vec::new() }
 }
 
 const RENEW: &str = "New Certificate\u{2026}";
@@ -92,19 +94,24 @@ impl PhoneCard {
     fn show_phones(&mut self, ui: &mut Ui, phones: &[TokenRec], p: &Palette) {
         let now = Utc::now();
         // The store writes it down once a minute.
-        let last = |t: &TokenRec| match now.timestamp() - t.last_used {
-            ..=120 => "Here now".to_string(),
-            _ => format!("Last here {}", format_ago(DateTime::from_timestamp(t.last_used, 0), now)),
+        let last = |t: &TokenRec| {
+            let here = match now.timestamp() - t.last_used {
+                ..=120 => "Here now".to_string(),
+                _ => format!("Last here {}", format_ago(DateTime::from_timestamp(t.last_used, 0), now)),
+            };
+            format!("{} \u{b7} {here}", if t.level == Level::Full { "May answer" } else { "Watches only" })
         };
         if phones.iter().map(|t| &t.device).eq(self.remove.iter().map(|(_, device)| device)) {
-            for (id, t) in self.last.iter().zip(phones) {
+            for ((id, (level, _)), t) in self.last.iter().zip(&self.level).zip(phones) {
                 ui.set_text(*id, &last(t));
+                show_level(ui, *level, t);
             }
             return;
         }
         let f = fonts();
         ui.clear(self.list);
         self.remove.clear();
+        self.level.clear();
         self.last.clear();
         ui.set_visible(self.list, !phones.is_empty());
         for t in phones {
@@ -115,7 +122,10 @@ impl PhoneCard {
             );
             ui.text(row, Label::new(device, f.sans_med, TEXT_UI, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
             self.last.push(ui.text(row, Label::new(&last(t), f.sans, TEXT_SECONDARY, p.muted), Style::new()));
-            let remove = ui.button(row, ghost_btn("Remove", f.sans_med, TEXT_SECONDARY, p.body, p), Style::new().h(Len::Px(24.0)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.badge));
+            let mut quiet = |words: &str| ui.button(row, ghost_btn(words, f.sans_med, TEXT_SECONDARY, p.body, p), Style::new().h(Len::Px(24.0)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.badge));
+            let (level, remove) = (quiet("Let It Answer"), quiet("Remove"));
+            show_level(ui, level, t);
+            self.level.push((level, device.clone()));
             ui.set_name(remove, &format!("Remove {device}"));
             self.remove.push((remove, device.clone()));
         }
@@ -125,6 +135,15 @@ impl PhoneCard {
     pub fn said(&self, ui: &Ui) -> (String, String) {
         (ui.nodes[self.pill].text().to_string(), ui.nodes[self.words].text().to_string())
     }
+}
+
+fn show_level(ui: &mut Ui, button: Id, t: &TokenRec) {
+    let (words, name) = match t.level {
+        Level::Watch => ("Let It Answer", format!("Let {} answer, send messages and stop agents", t.device)),
+        Level::Full => ("Only Watch", format!("Let {} only watch", t.device)),
+    };
+    ui.set_text(button, words);
+    ui.set_name(button, &name);
 }
 
 fn is_certificate(why: &Closed) -> bool {
