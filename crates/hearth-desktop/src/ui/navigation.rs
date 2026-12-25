@@ -151,6 +151,7 @@ impl RelayUiState {
     pub fn open_new_page(&mut self) {
         self.composing_new_session = true;
         self.selected_session_id = None;
+        self.close_other_talk();
         self.runs.page = None;
         self.own_worktree = false;
         self.worktree_refused = None;
@@ -350,12 +351,17 @@ impl RelayUiState {
         true
     }
 
+    /// The Inspector tells about a session of this PC, so beside another PC's conversation it stays away.
+    pub(super) fn aux_shows(&self) -> bool {
+        self.show_aux_pane && self.other_talk().is_none()
+    }
+
     pub(super) fn sync_aux_pane_visibility(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
         let in_focus = self.view == ViewMode::Focus;
-        ui.set_visible(ids.btn_toggle_aux, in_focus);
-        ui.set_visible(ids.aux_divider, self.show_aux_pane);
-        ui.set_visible(ids.aux_pane, self.show_aux_pane);
+        ui.set_visible(ids.btn_toggle_aux, in_focus && self.other_talk().is_none());
+        ui.set_visible(ids.aux_divider, self.aux_shows());
+        ui.set_visible(ids.aux_pane, self.aux_shows());
         ui.set_border(ids.btn_toggle_aux, None);
         // The icon button holds one row with the ink icon and the muted one: the open pane shows the ink one on a
         // `selection` fill.
@@ -599,6 +605,9 @@ impl RelayUiState {
 
     /// Cycles to the next visible filtered session (`Alt+Down`).
     pub fn select_next_session(&mut self, ui: &mut Ui, ids: &mut Ids) -> Option<String> {
+        if self.step_other(ui, ids, false) {
+            return None;
+        }
         let visible: Vec<String> = self
             .filtered_sessions()
             .into_iter()
@@ -622,6 +631,9 @@ impl RelayUiState {
 
     /// Cycles to the previous visible filtered session (`Alt+Up`).
     pub fn select_prev_session(&mut self, ui: &mut Ui, ids: &mut Ids) -> Option<String> {
+        if self.step_other(ui, ids, true) {
+            return None;
+        }
         let visible: Vec<String> = self
             .filtered_sessions()
             .into_iter()

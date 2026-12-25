@@ -331,6 +331,10 @@ impl HearthApp {
     }
 
     pub(crate) fn handle_send_selected(&mut self, ui: &mut Ui) {
+        // Its message box does not show, so nothing in it is meant to go anywhere.
+        if self.state.other_talk().is_some() {
+            return;
+        }
         let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
         let attachments = self.state.pending_attachments.clone();
         if raw_prompt.is_empty() && attachments.is_empty() {
@@ -425,6 +429,9 @@ impl HearthApp {
     }
 
     pub(crate) fn handle_queue_explicit(&mut self, ui: &mut Ui) {
+        if self.state.other_talk().is_some() {
+            return;
+        }
         let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
         let attachments = self.state.pending_attachments.clone();
         if raw_prompt.is_empty() && attachments.is_empty() {

@@ -144,7 +144,7 @@ impl RelayUiState {
 
     /// Whether that page is on screen now.
     pub fn page_on_screen(&self) -> bool {
-        self.page_wanted() && !self.lightbox_open && (!self.artifact_preview.in_tab() || (self.show_aux_pane && self.pages.on))
+        self.page_wanted() && !self.lightbox_open && (!self.artifact_preview.in_tab() || (self.aux_shows() && self.pages.on))
     }
 
     /// The window has room for a page beside the conversation.

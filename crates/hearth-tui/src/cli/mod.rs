@@ -265,7 +265,7 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<PairCmd>,
     },
-    /// Paired machines with online/offline and latency; `add <host:port> <code>` pairs one, `rm <name>` forgets one.
+    /// The other PCs this one watches, and whether each answers; `add <code>` connects one, `rm <name>` forgets one.
     Machines {
         #[command(subcommand)]
         action: Option<MachinesCmd>,
@@ -467,10 +467,9 @@ pub enum PairCmd {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum MachinesCmd {
-    /// Trade a pairing code for a token and remember the machine: `add <host:port> <code>` as `hearth pair`
-    /// printed them (the token is never printed).
-    Add { addr: String, code: String },
-    /// Forget a machine.
+    /// Connect to another PC with the code it shows in Settings, Phones, Add a Phone (`HEARTH1/...`).
+    Add { code: String },
+    /// Forget a PC.
     Rm { name: String },
 }
 

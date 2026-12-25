@@ -103,6 +103,8 @@ impl RelayUiState {
             ViewMode::Focus => {
                 if let Some(sel) = self.selected_session() {
                     (format!("{} / {}", sel.repo, sel.display_title()), p.body)
+                } else if let Some(title) = self.other_title() {
+                    (title, p.body)
                 } else {
                     (if self.composing_new_session { "New session" } else { "Workspace" }.to_string(), p.muted)
                 }

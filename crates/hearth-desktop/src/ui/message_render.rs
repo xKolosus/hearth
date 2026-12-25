@@ -221,7 +221,7 @@ pub(super) fn render_error(ui: &mut Ui, ids: &Ids, p: &Palette, f: &crate::theme
     ui.nodes[card].style.h = Len::Px(42.0 + h + 4.0 * n as f32);
 }
 
-fn render_tool_group_pill(
+pub(super) fn render_tool_group_pill(
     ui: &mut Ui,
     parent: Id,
     p: &Palette,

@@ -1,24 +1,31 @@
-//! The client side: `~/.hearth/machines.json` holds each paired machine's name, address and device token.
-//! The token is never printed.
+//! The other PCs this one watches: `~/.hearth/machines.json` holds each one's name, addresses and certificate's
+//! fingerprint. The token that proves this PC to it is in the encrypted store ([`crate::key_vault`]) and nowhere else.
+//! [`super::other_pc`] talks to them.
 
+use super::certificate;
+use super::offer::PairOffer;
+use super::other_pc::Pc;
+use crate::db::HearthDb;
+use crate::key_store::SecretKey;
+use crate::key_vault::{self, Vault};
 use crate::paths::HearthPaths;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+const NO_STORE: &str = "The key to another PC is kept only in the encrypted store of Windows, and this program has none.";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MachineEntry {
     pub name: String,
-    /// `host:port`.
-    pub addr: String,
-    pub token: String,
-}
-
-impl std::fmt::Debug for MachineEntry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MachineEntry").field("name", &self.name).field("addr", &self.addr).field("token", &"<hidden>").finish()
-    }
+    #[serde(default)]
+    pub addresses: Vec<SocketAddr>,
+    /// SHA-256 of its certificate, in hex. `None` for one from before the connection was encrypted: it has to be
+    /// connected again.
+    #[serde(default)]
+    pub fingerprint: Option<String>,
 }
 
 fn file(paths: &HearthPaths) -> PathBuf {
@@ -26,13 +33,29 @@ fn file(paths: &HearthPaths) -> PathBuf {
 }
 
 /// Missing file: empty. A file that cannot be read or parsed is an error, never "empty": the next save would
-/// overwrite the user's tokens.
+/// overwrite what the user has. A token that an earlier version kept in it is removed now.
 pub fn list_machines(paths: &HearthPaths) -> Result<Vec<MachineEntry>, String> {
-    match std::fs::read_to_string(file(paths)) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{} is damaged ({e}); fix or remove it", file(paths).display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("read {}: {e}", file(paths).display())),
+    let (list, had_token) = read(paths)?;
+    if had_token {
+        let _lock = ListLock::take(paths)?;
+        save(paths, &read(paths)?.0)?;
     }
+    Ok(list)
+}
+
+/// The list, and whether the file holds a token.
+fn read(paths: &HearthPaths) -> Result<(Vec<MachineEntry>, bool), String> {
+    let text = match std::fs::read_to_string(file(paths)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), false)),
+        Err(e) => return Err(format!("read {}: {e}", file(paths).display())),
+    };
+    // What serde says of a wrong value quotes it, and an old file holds tokens.
+    let damaged = || format!("{} is damaged; fix or remove it", file(paths).display());
+    let raw: Vec<Value> = serde_json::from_str(&text).map_err(|_| damaged())?;
+    let had_token = raw.iter().any(|m| m.get("token").is_some());
+    let list = raw.into_iter().map(|m| serde_json::from_value(m).map_err(|_| damaged())).collect::<Result<_, _>>()?;
+    Ok((list, had_token))
 }
 
 /// A lock file around read-modify-write: created with `create_new`, removed on drop, and taken over when older
@@ -82,28 +105,34 @@ fn save(paths: &HearthPaths, list: &[MachineEntry]) -> Result<(), String> {
     })
 }
 
+/// Forgets it: the token first, so that none stays behind without its entry. That PC goes on listing this one until it is
+/// removed there. It can take seconds when the store is busy.
 pub fn remove_machine(paths: &HearthPaths, name: &str) -> Result<(), String> {
-    let _lock = ListLock::take(paths)?;
-    let mut list = list_machines(paths)?;
-    let before = list.len();
-    list.retain(|m| !m.name.eq_ignore_ascii_case(name));
-    if list.len() == before {
-        return Err(format!("no machine named {name}"));
+    remove_machine_in(paths, key_vault::vault(), name)
+}
+
+pub(super) fn remove_machine_in(paths: &HearthPaths, vault: Option<&Vault>, name: &str) -> Result<(), String> {
+    let named = |m: &MachineEntry| m.name.eq_ignore_ascii_case(name);
+    let gone = list_machines(paths)?.into_iter().find(named).ok_or_else(|| format!("no PC named {name}"))?;
+    if let (Some(vault), Some(fingerprint)) = (vault, &gone.fingerprint) {
+        vault.remove_other_pc(fingerprint).map_err(|e| format!("The key to {name} could not be removed: {e}"))?;
     }
+    let _lock = ListLock::take(paths)?;
+    let mut list = read(paths)?.0;
+    list.retain(|m| *m != gone);
     save(paths, &list)
 }
 
-fn agent(secs: u64) -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(secs))).http_status_as_error(false).build().new_agent()
+pub(super) fn token(vault: Option<&Vault>, fingerprint: &str) -> Result<Option<SecretKey>, String> {
+    vault.map_or(Ok(None), |v| v.other_pc(fingerprint))
 }
 
-/// `host:port` (a leading `http://` and a trailing `/` are tolerated).
-fn parse_addr(raw: &str) -> Result<String, String> {
-    let a = raw.trim().strip_prefix("http://").unwrap_or(raw.trim()).trim_end_matches('/');
-    if a.is_empty() || !a.contains(':') || a.contains(['/', '?', '@', ' ']) {
-        return Err("give the address as host:port, as `hearth pair` printed it".into());
+/// Removes this token, unless the PC was connected again meanwhile and has another.
+pub(super) fn forget_token(vault: Option<&Vault>, fingerprint: &str, old: &SecretKey) {
+    let Some(vault) = vault else { return };
+    if vault.other_pc(fingerprint).is_ok_and(|kept| kept.is_some_and(|k| k.expose() == old.expose())) {
+        let _ = vault.remove_other_pc(fingerprint);
     }
-    Ok(a.to_string())
 }
 
 /// A server-supplied name: printable, no invisible or direction-changing characters, at most 40 characters; the
@@ -114,48 +143,51 @@ pub(crate) fn sanitize_name(raw: &str, fallback: &str) -> String {
     if n.is_empty() { clean(fallback) } else { n }
 }
 
-/// Trades the code for a device token (sent in the request body) and saves the machine. Returns the saved name
-/// (never the token).
-pub fn add_machine(paths: &HearthPaths, addr: &str, code: &str, my_name: &str) -> Result<String, String> {
-    let addr = parse_addr(addr)?;
-    let url = format!("http://{addr}/pair");
-    let mut resp = agent(10)
-        .post(&url)
-        .send_json(serde_json::json!({"code": code.trim(), "name": my_name}))
-        .map_err(|e| format!("cannot reach {addr}: {e}"))?;
-    let status = resp.status().as_u16();
-    let text = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_str(&text).map_err(|_| format!("{addr} did not answer like a Hearth gateway"))?;
-    if status != 200 {
-        let why = v.get("error").and_then(|e| e.as_str()).unwrap_or("refused");
-        return Err(format!("pairing refused ({status}): {why}"));
-    }
-    let token = v.get("token").and_then(|t| t.as_str()).ok_or("no token in the answer")?.to_string();
-    let name = sanitize_name(v.get("machine").and_then(|m| m.as_str()).unwrap_or(""), &addr);
-    let _lock = ListLock::take(paths)?;
-    let mut list = list_machines(paths)?;
-    if list.iter().any(|m| m.name.eq_ignore_ascii_case(&name) && m.addr != addr) {
-        return Err(format!("a different machine at another address is already saved as {name}; `hearth machines rm {name}` first"));
-    }
-    list.retain(|m| !m.name.eq_ignore_ascii_case(&name));
-    list.push(MachineEntry { name: name.clone(), addr, token });
-    save(paths, &list)?;
-    Ok(name)
+/// Trades the code that another PC shows for a token, and keeps that PC. Returns its name here. It takes seconds when the
+/// PC does not answer.
+pub fn add_machine(paths: &HearthPaths, code: &str, my_name: &str) -> Result<String, String> {
+    add_machine_in(paths, key_vault::vault(), code, my_name)
 }
 
-/// `GET /env` on a paired machine: the descriptor and how long the round trip took.
-pub fn probe(m: &MachineEntry) -> Result<(Value, Duration), String> {
-    let t = Instant::now();
-    let mut resp = agent(3)
-        .get(&format!("http://{}/env", m.addr))
-        .header("Authorization", &format!("Bearer {}", m.token))
-        .call()
-        .map_err(|e| e.to_string())?;
-    let status = resp.status().as_u16();
-    let text = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
-    let took = t.elapsed();
-    if status != 200 {
-        return Err(format!("HTTP {status}"));
+pub(super) fn add_machine_in(paths: &HearthPaths, vault: Option<&Vault>, code: &str, my_name: &str) -> Result<String, String> {
+    // It may have been copied with line breaks.
+    let code: String = code.split_whitespace().collect();
+    let offer = PairOffer::read(&code)?;
+    let fingerprint = offer.fingerprint.ok_or("This code does not say how to know the PC.")?;
+    // A code works once: whatever could go wrong here is asked before it is spent.
+    let vault = vault.ok_or(NO_STORE)?;
+    list_machines(paths)?;
+    if is_this_pc(paths, &fingerprint) {
+        return Err("This code is from this PC. Show one on the other PC and paste it here.".into());
     }
-    Ok((serde_json::from_str(&text).map_err(|e| e.to_string())?, took))
+    let pc = Pc::new(&fingerprint, offer.addresses.clone())?;
+    let (status, v) = pc
+        .post("/pair", &json!({"code": offer.code, "name": my_name}))
+        .map_err(|_| "The other PC does not answer. Both must be on, and on the same network.")?;
+    let token = v["token"].as_str().filter(|_| status == 200).ok_or("This code no longer works. Have the other PC show a new one.")?;
+    let said = sanitize_name(v["machine"].as_str().unwrap_or_default(), "Other PC");
+
+    vault.save_other_pc(&fingerprint, token).map_err(|e| format!("The key to {said} could not be kept: {e}"))?;
+    let kept = || -> Result<String, String> {
+        let _lock = ListLock::take(paths)?;
+        let mut list = read(paths)?.0;
+        // Also one of that name from before the connection was encrypted: this is the same PC, connected again.
+        list.retain(|m| m.fingerprint.as_ref().map_or(!m.name.eq_ignore_ascii_case(&said), |f| *f != fingerprint));
+        let is_free = |name: &String| !list.iter().any(|m| m.name.eq_ignore_ascii_case(name));
+        let numbered = (2..).map(|n| format!("{said} {n}"));
+        let name = std::iter::once(said.clone()).chain(numbered).find(is_free).unwrap_or_default();
+        list.push(MachineEntry { name: name.clone(), addresses: offer.addresses, fingerprint: Some(fingerprint.clone()) });
+        save(paths, &list)?;
+        Ok(name)
+    }();
+    if kept.is_err() {
+        let _ = vault.remove_other_pc(&fingerprint);
+    }
+    kept
+}
+
+fn is_this_pc(paths: &HearthPaths, fingerprint: &str) -> bool {
+    // A look must not be what makes the store.
+    let own = || certificate::known(&HearthDb::open(paths).ok()?.conn).ok()?;
+    paths.hearth_state_dir.join("hearth.db").is_file() && own().is_some_and(|own| own == fingerprint)
 }

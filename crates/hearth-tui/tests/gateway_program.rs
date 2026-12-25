@@ -7,6 +7,7 @@ use hearth_core::key_vault::Vault;
 use hearth_core::os::{end_process_tree, is_pid_alive};
 use hearth_core::serve::{Client, GatewayOrder, Request, Response};
 use hearth_core::{HearthConfig, HearthPaths};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -73,6 +74,15 @@ impl Serve {
 
     fn listens(&self) -> bool {
         TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_millis(500)).is_ok()
+    }
+
+    /// Sends one request that is not encrypted, and gives the answer's body.
+    fn ask(&self, request: &str) -> serde_json::Value {
+        let mut line = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        line.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        line.read_to_string(&mut answer).unwrap();
+        serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
     }
 
     /// Runs a command of the real program and gives what it printed.
@@ -195,12 +205,11 @@ fn a_paired_device_reads_serves_queue_through_the_gateway() {
     let serve = Serve::start(true, false);
     until("on", 20, || serve.is_on());
     let code = Store::open(&serve.paths).unwrap().create_code("laptop", chrono::Utc::now().timestamp()).unwrap();
-    let elsewhere = TempDir::new().unwrap();
-    let theirs = HearthPaths { hearth_state_dir: elsewhere.path().join("state"), ..serve.paths.clone() };
-    gateway::add_machine(&theirs, &format!("127.0.0.1:{}", serve.port), &code, "laptop").unwrap();
-    let machine = gateway::list_machines(&theirs).unwrap().remove(0);
-    let (env, took) = gateway::probe(&machine).unwrap();
-    println!("MEASURED first /env in {took:?}");
+    let t = Instant::now();
+    let body = format!(r#"{{"code": "{code}", "name": "laptop"}}"#);
+    let paired = serve.ask(&format!("POST /pair HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+    let env = serve.ask(&format!("GET /env HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n", paired["token"].as_str().unwrap()));
+    println!("MEASURED paired, and the first /env, in {:?}", t.elapsed());
     assert_eq!(env["anvil"], serde_json::json!({"running": 0, "queued": 0, "deferred": 0}), "{env}");
 }
 

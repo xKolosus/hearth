@@ -101,10 +101,10 @@ pub(super) fn cmd_pair(engine: &HearthEngine, name: Option<String>, action: Opti
 
 pub(super) fn cmd_machines(engine: &HearthEngine, action: Option<MachinesCmd>, out: &mut impl Write) -> Result<(), String> {
     match action {
-        Some(MachinesCmd::Add { addr, code }) => {
+        Some(MachinesCmd::Add { code }) => {
             let me = HearthConfig::load(&engine.paths.raw).machine.effective_name();
-            let name = gateway::add_machine(&engine.paths.raw, &addr, &code, &me)?;
-            writeln!(out, "paired with {name}").map_err(io)
+            let name = gateway::add_machine(&engine.paths.raw, &code, &me)?;
+            writeln!(out, "connected to {name}").map_err(io)
         }
         Some(MachinesCmd::Rm { name }) => {
             gateway::remove_machine(&engine.paths.raw, &name)?;
@@ -113,12 +113,12 @@ pub(super) fn cmd_machines(engine: &HearthEngine, action: Option<MachinesCmd>, o
         None => {
             let list = gateway::list_machines(&engine.paths.raw)?;
             if list.is_empty() {
-                return writeln!(out, "no machines paired (hearth machines add <host:port> <code>)").map_err(io);
+                return writeln!(out, "no other PC is connected (hearth machines add <code>)").map_err(io);
             }
             for m in list {
                 match gateway::probe(&m) {
-                    Ok((_, took)) => writeln!(out, "{}  {}  online  {} ms", m.name, m.addr, took.as_millis()),
-                    Err(e) => writeln!(out, "{}  {}  offline  ({e})", m.name, m.addr),
+                    Ok(took) => writeln!(out, "{}  online  {} ms", m.name, took.as_millis()),
+                    Err(e) => writeln!(out, "{}  offline  ({e})", m.name),
                 }
                 .map_err(io)?;
             }
@@ -160,6 +160,18 @@ mod tests {
         assert!(status().contains("no phone can reach it. Hearth's service does not run."), "{}", status());
         assert!(run_cli(&engine, &["hearth", "gateway", "off"]).unwrap().starts_with("gateway: Off."));
         assert!(!HearthConfig::load(&engine.paths.raw).gateway.enabled);
+    }
+
+    #[test]
+    fn another_pc_is_connected_with_its_whole_code_only() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let engine = test_engine(&tmp);
+        assert!(run_cli(&engine, &["hearth", "machines"]).unwrap().contains("no other PC is connected"));
+        let add = |code: &str| run_cli(&engine, &["hearth", "machines", "add", code]).unwrap_err();
+        assert!(add("192.168.1.20:7480").contains("no code of Hearth's"));
+        // A test has no encrypted store: the code is not spent.
+        let code = format!("HEARTH1/{}/0F3A0F3A0F3A0F3A0F3A/7480/192.168.1.20", "A".repeat(52));
+        assert!(add(&code).contains("encrypted store"), "{}", add(&code));
     }
 
     #[test]

@@ -32,6 +32,7 @@ pub(super) struct FocusPart {
     pub insp_target_icon: Id,
     pub insp_target_label: Id,
     pub elsewhere: super::elsewhere::ElsewhereRow,
+    pub other_note: super::other_pcs::OtherNote,
     pub run_picker_slot: Id,
     pub composer: Id,
     pub btn_attach: Id,
@@ -331,6 +332,7 @@ pub(super) fn build_focus(
             .border(1.0, p.hairline_strong),
     );
 
+    let other_note = super::other_pcs::build_note(ui, composer_wrap, composer_card, &p);
     let elsewhere = super::elsewhere::build(ui, composer_card, &p);
     let insp_target_pill = ui.row(
         composer_card,
@@ -498,6 +500,7 @@ pub(super) fn build_focus(
         insp_target_icon,
         insp_target_label,
         elsewhere,
+        other_note,
         run_picker_slot,
         composer,
         btn_attach,

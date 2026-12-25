@@ -195,6 +195,8 @@ pub struct Ids {
     pub sidebar_threads_section: Id,
     pub sidebar_threads_list: Id,
     pub thread_rows: Vec<(Id, Id, String)>,
+    /// The sessions of the other PC in the list.
+    pub other_rows: Vec<(Id, String)>,
     pub aside_sub_strip: Id,
     pub aside_agy_pip: Id,
     pub aside_claude_pip: Id,
@@ -286,6 +288,7 @@ pub struct Ids {
     pub insp_target_icon: Id,
     pub insp_target_label: Id,
     pub elsewhere: super::elsewhere::ElsewhereRow,
+    pub other_note: super::other_pcs::OtherNote,
     pub run_picker_slot: Id,
     pub composer: Id,
     pub btn_attach: Id,
@@ -409,6 +412,7 @@ pub struct Ids {
     pub set: super::build_settings::SetIds,
     pub platforms: super::platforms::PlatformForm,
     pub phone: super::phone_card::PhoneCard,
+    pub other_card: super::other_pc_card::OtherPcCard,
     /// The collapsible sections of the right pane, top to bottom, and the TEAM section's own body.
     pub aux_sections: Vec<AuxSectionIds>,
     pub aux_team_body: Id,
@@ -456,6 +460,7 @@ pub struct RelayUiState {
     /// Which sessions the list, the Board and the Gallery show, and whose; none is everyone's.
     pub show: super::filters::SessionShow,
     pub only: Vec<Provider>,
+    pub other: super::other_pcs::OtherPcs,
     pub draft_provider: Provider,
     /// The folder chosen for new sessions; a project chosen in the sidebar takes its place.
     pub draft_folder: Option<PathBuf>,

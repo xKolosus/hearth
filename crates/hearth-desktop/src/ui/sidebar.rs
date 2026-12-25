@@ -14,7 +14,7 @@ pub(super) fn format_branch_label(branch: Option<&str>) -> Option<String> {
     }
 }
 
-fn compact_ago(ts: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+pub(super) fn compact_ago(ts: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     let ago = format_ago(ts, now);
     ago.strip_suffix(" ago").unwrap_or(&ago).to_string()
 }
@@ -83,7 +83,7 @@ impl RelayUiState {
         };
         ui.set_text(ids.sidebar_repos_count, &repo_count_label);
 
-        if other.is_empty() {
+        if other.is_empty() || self.other_pc().is_some() {
             ui.set_visible(ids.btn_toggle_other_repos, false);
         } else {
             ui.set_visible(ids.btn_toggle_other_repos, true);
@@ -292,6 +292,9 @@ impl RelayUiState {
 
     pub fn refresh_sidebar_threads(&mut self, ui: &mut Ui, ids: &mut Ids) {
         self.sync_hidden_lines(ui, ids);
+        if self.other_pc().is_some() {
+            return self.refresh_other_list(ui, ids);
+        }
         let p = &self.palette;
         let f = fonts();
         let now = Utc::now();
@@ -363,6 +366,7 @@ impl RelayUiState {
         ui.clear(ids.sidebar_threads_list);
         ids.prune_context_targets(ui);
         ids.thread_rows.clear();
+        ids.other_rows.clear();
         ids.repo_chevron_buttons.clear();
         ids.repo_buttons.clear();
         ids.repo_new_buttons.clear();
@@ -870,7 +874,7 @@ pub(super) fn more_key(repo: &str) -> String {
 }
 
 /// A muted line that stands for rows not shown, and opens them.
-fn fold_row(ui: &mut Ui, list: Id, label: &str, open: bool, p: &crate::theme::Palette) -> Id {
+pub(super) fn fold_row(ui: &mut Ui, list: Id, label: &str, open: bool, p: &crate::theme::Palette) -> Id {
     let text = format!("{} {label}", if open { "\u{25be}" } else { "\u{25b8}" });
     let mut line = ghost_btn(&text, fonts().sans, TEXT_SECONDARY, p.muted, p);
     line.label = line.label.align(Align::Start);

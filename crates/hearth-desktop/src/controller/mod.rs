@@ -6,6 +6,7 @@ mod actions;
 mod context_menu_dispatch;
 pub mod open_again;
 pub mod panels;
+mod other_pcs;
 mod phone;
 mod platforms;
 mod projects;
@@ -122,6 +123,7 @@ pub(crate) struct HearthApp {
     pub(crate) palette: CommandPalette,
     pub(crate) projects: ProjectPicker,
     pub(crate) phone: phone::PhoneSide,
+    pub(crate) others: other_pcs::OtherSide,
     /// Signing in and adding keys, and what its background questions answer.
     pub(crate) setup: SetupPage,
     pub(crate) setup_tx: Sender<Answer>,
@@ -274,6 +276,7 @@ impl HearthApp {
             projects,
             setup,
             phone,
+            others: other_pcs::OtherSide::new(),
             setup_tx,
             setup_look: std::sync::Arc::new(()),
             setup_rx,

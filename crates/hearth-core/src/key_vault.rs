@@ -1,4 +1,4 @@
-//! The API keys a person gives Hearth, and the gateway's own key, in the operating system's encrypted store
+//! The API keys a person gives Hearth, the gateway's own key and the ones to other PCs, in the operating system's encrypted store
 //! ([`crate::os::vault`]).
 //!
 //! It is off until a program turns it on with [`open`], in its `main`: tests never see the person's own keys. It keeps
@@ -209,6 +209,31 @@ impl Vault {
 
     pub(crate) fn save_gateway_certificate(&self, text: &str) -> Result<(), String> {
         self.write(GATEWAY, text)
+    }
+
+    /// The entry of another PC, by its certificate's fingerprint.
+    fn other_pc_id(fingerprint: &str) -> String {
+        format!("other-pc-{fingerprint}")
+    }
+
+    /// What proves this PC to another one. It can take [`PATIENCE`] to say that a known one is gone.
+    pub(crate) fn other_pc(&self, fingerprint: &str) -> Result<Option<SecretKey>, String> {
+        let id = Self::other_pc_id(fingerprint);
+        self.patiently(&id, || self.read(&id))
+    }
+
+    pub(crate) fn save_other_pc(&self, fingerprint: &str, token: &str) -> Result<(), String> {
+        let id = Self::other_pc_id(fingerprint);
+        self.write(&id, token)?;
+        self.mark(&id, true);
+        Ok(())
+    }
+
+    pub(crate) fn remove_other_pc(&self, fingerprint: &str) -> Result<(), String> {
+        let id = Self::other_pc_id(fingerprint);
+        self.patiently(&id, || Ok(self.delete(&id)?.then_some(())))?;
+        self.mark(&id, false);
+        Ok(())
     }
 
     /// Removes every key of this Hearth's, also the known ones that seem gone at first.

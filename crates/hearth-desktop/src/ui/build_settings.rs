@@ -367,6 +367,7 @@ pub(super) struct SettingsPart {
     pub set: SetIds,
     pub platforms: super::platforms::PlatformForm,
     pub phone: super::phone_card::PhoneCard,
+    pub other_card: super::other_pc_card::OtherPcCard,
 }
 
 pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: crate::theme::Fonts, config: &HearthConfig, pickers: &mut Pickers) -> SettingsPart {
@@ -526,10 +527,13 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     b.opt(Key::AndroidEmulators, "Emulators", "The folder with the phones you made", Kind::Text("Where Android Studio puts them".into()));
 
     b.nav_heading("Connected");
-    b.page(Page::Phones, "Phones", "Follow your sessions from your phone.");
+    b.page(Page::Phones, "Phones", "Follow your sessions from your phone, and other PCs from here.");
     b.group(None);
     let cell = b.cell("phone add pair code connect remove projects certificate wifi network mobile android iphone");
     let phone = super::phone_card::build_phone_card(b.ui, cell, p, f);
+    b.group(Some("Other PCs"));
+    let cell = b.cell("other pcs computer laptop connect code watch remove machines");
+    let other_card = super::other_pc_card::build_other_pc_card(b.ui, cell, p, f);
 
     b.page(Page::Tools, "Agent Tools", "What Hearth and Lore give the agents to work with.");
     b.group(None);
@@ -584,7 +588,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         lore_pill,
         lore_words,
     };
-    SettingsPart { view_settings, set, platforms, phone }
+    SettingsPart { view_settings, set, platforms, phone, other_card }
 }
 
 pub(super) const RESET: &str = "Reset\u{2026}";

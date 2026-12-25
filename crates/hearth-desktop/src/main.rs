@@ -380,6 +380,7 @@ impl HearthApp {
         self.drain_setup(ui);
         self.tick_phone(ui);
         self.take_up_new_runs(ui);
+        self.tick_other_pcs(ui);
         self.drain_page_engine(ui);
         self.reload_changed_page(ui);
         self.watch_setup(ui);
@@ -433,7 +434,7 @@ impl HearthApp {
             Outcome::Handled => return,
             Outcome::Ignored => {}
         }
-        if self.on_setup_event(ui, ev) || self.on_projects_event(ui, ev) || self.on_phone_event(ui, ev) {
+        if self.on_setup_event(ui, ev) || self.on_projects_event(ui, ev) || self.on_phone_event(ui, ev) || self.on_other_event(ui, ev) {
             return;
         }
         if self.on_folder_event(ui, ev) {

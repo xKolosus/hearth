@@ -469,45 +469,6 @@ fn without_encryption_no_door_opens_on_a_network() {
 }
 
 #[test]
-fn machines_add_stores_the_token_and_probe_works() {
-    let tmp = TempDir::new().unwrap();
-    let (addr, p) = up(&tmp);
-    let code = store(&p).create_code("", now()).unwrap();
-    let mine = TempDir::new().unwrap();
-    let mp = paths(&mine);
-    let name = add_machine(&mp, &addr.to_string(), &code, "Client PC").unwrap();
-    assert_eq!(name, "test-box");
-    let list = list_machines(&mp).unwrap();
-    assert_eq!(list.len(), 1);
-    assert!(!format!("{:?}", list[0]).contains(&list[0].token));
-    let (env, _) = probe(&list[0]).unwrap();
-    assert_eq!(env["name"], "test-box");
-    assert_eq!(store(&p).list(now()).unwrap()[0].device, "client-pc");
-    // The same name (any case) from a different address is refused, not silently replaced.
-    let (addr2, p2) = up(&TempDir::new().unwrap());
-    let code2 = store(&p2).create_code("x", now()).unwrap();
-    let err = add_machine(&mp, &addr2.to_string(), &code2, "Client PC").unwrap_err();
-    assert!(err.contains("already saved"), "{err}");
-    remove_machine(&mp, "TEST-BOX").unwrap();
-    assert!(list_machines(&mp).unwrap().is_empty());
-}
-
-#[test]
-fn a_damaged_machines_file_is_an_error_not_an_empty_list() {
-    let tmp = TempDir::new().unwrap();
-    let (addr, p) = up(&tmp);
-    let mine = TempDir::new().unwrap();
-    let mp = paths(&mine);
-    std::fs::create_dir_all(&mp.hearth_state_dir).unwrap();
-    std::fs::write(mp.hearth_state_dir.join("machines.json"), "{ not json").unwrap();
-    assert!(list_machines(&mp).is_err());
-    let code = store(&p).create_code("", now()).unwrap();
-    assert!(add_machine(&mp, &addr.to_string(), &code, "me").is_err());
-    assert_eq!(std::fs::read_to_string(mp.hearth_state_dir.join("machines.json")).unwrap(), "{ not json");
-    assert!(remove_machine(&mp, "x").is_err());
-}
-
-#[test]
 fn the_code_is_taken_from_the_body_never_the_url() {
     let tmp = TempDir::new().unwrap();
     let (addr, p) = up(&tmp);
@@ -542,29 +503,6 @@ fn machine_names_from_a_server_are_cleaned() {
 
 fn machines_sanitize(raw: &str, fb: &str) -> String {
     super::machines::sanitize_name(raw, fb)
-}
-
-/// Run once with `--ignored --nocapture`: loopback numbers for the report.
-#[test]
-#[ignore]
-fn measured_pairing_and_latency() {
-    let tmp = TempDir::new().unwrap();
-    let (addr, p) = up(&tmp);
-    let t = Instant::now();
-    let code = store(&p).create_code("bench", now()).unwrap();
-    let mine = TempDir::new().unwrap();
-    let mp = paths(&mine);
-    add_machine(&mp, &addr.to_string(), &code, "bench-client").unwrap();
-    let pairing = t.elapsed();
-    let m = list_machines(&mp).unwrap().remove(0);
-    let mut times: Vec<f64> = (0..200).map(|_| probe(&m).unwrap().1.as_secs_f64() * 1000.0).collect();
-    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    println!(
-        "MEASURED pairing {:.1} ms; GET /env x200 p50 {:.2} ms p95 {:.2} ms",
-        pairing.as_secs_f64() * 1000.0,
-        times[100],
-        times[190]
-    );
 }
 
 /// A job of `shop` that waits since 30 minutes, runs since 10, or ended 4 minutes ago.

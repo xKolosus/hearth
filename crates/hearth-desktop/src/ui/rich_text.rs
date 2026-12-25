@@ -479,11 +479,32 @@ impl SelectText for Selectable {
     }
 }
 
+thread_local! {
+    static TEXT_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What `draw` adds has no link, whatever its text says: for what another PC sent.
+pub(super) fn without_links<R>(draw: impl FnOnce() -> R) -> R {
+    TEXT_ONLY.set(true);
+    let done = draw();
+    TEXT_ONLY.set(false);
+    done
+}
+
+fn read(text: &str) -> Inline {
+    let mut read = inline(text);
+    if TEXT_ONLY.get() {
+        read.links.clear();
+        read.spans.iter_mut().for_each(|s| s.marks.link = false);
+    }
+    read
+}
+
 /// Adds `text` as a paragraph filling its parent, wrapped at `width`, and returns its height, both in 100% units: the
 /// text's own and `below` it, `at_least` in all. `lead` goes before it when it is copied as an item of a list. Text with no marks is a plain Hyperpane paragraph.
 #[allow(clippy::too_many_arguments)]
 fn text_node(ui: &mut Ui, parent: Id, text: &str, look: Look, width: f32, below: f32, at_least: f32, lead: &str) -> f32 {
-    let Inline { spans, links, .. } = inline(text);
+    let Inline { spans, links, .. } = read(text);
     if is_plain(&spans) {
         let said = plain(&spans);
         let para = Paragraph::new(&said, look.font, look.size, look.ink).leading(leading(look.font, look.line));
@@ -682,7 +703,7 @@ pub(super) fn table(ui: &mut Ui, parent: Id, align: &[ColumnAlign], rows: &[Vec<
     let records = rows.iter().any(|r| r.len() == 1 && align.len() > 1);
     let whole = |row: usize| align.len() > 1 && rows[row].len() == 1;
     let look = |row: usize| if whole(row) || row == 0 && !records { head } else { body };
-    let read: Vec<Vec<Inline>> = rows.iter().map(|r| r.iter().map(|c| inline(c)).collect()).collect();
+    let read: Vec<Vec<Inline>> = rows.iter().map(|r| r.iter().map(|c| read(c)).collect()).collect();
     let mut natural = vec![0.0f32; align.len()];
     for (r, row) in read.iter().enumerate().filter(|(r, _)| !whole(*r)) {
         for (w, cell) in natural.iter_mut().zip(row) {
@@ -858,6 +879,15 @@ mod tests {
             }
         }
         assert_eq!(seen, [None, Some("https://a.b/docs".to_string()), Some("https://c.d".to_string())]);
+    }
+
+    #[test]
+    fn what_another_pc_sent_has_no_link() {
+        let text = "[report](file:///c:/x.md) and https://example.com and `src/main.rs:3`";
+        let bare = without_links(|| read(text));
+        assert!(bare.links.is_empty() && bare.spans.iter().all(|s| !s.marks.link));
+        assert_eq!(plain(&bare.spans), plain(&inline(text).spans));
+        assert!(!read(text).links.is_empty(), "only there");
     }
 
     #[test]

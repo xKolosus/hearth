@@ -52,6 +52,8 @@ pub enum FilterAct {
     Show(SessionShow),
     Assistant(Provider),
     Arrange(SidebarGrouping),
+    /// The sessions of another PC, or of this one.
+    Pc(Option<u64>),
     /// The chosen project no longer limits the list.
     AllProjects,
     Clear,
@@ -173,6 +175,7 @@ impl RelayUiState {
         self.expanded_repos.remove(super::sidebar::MORE_KEY);
         self.threads_sig = 0;
         self.sync_filters(ui, ids);
+        self.refresh_repo_sidebar(ui, ids);
         self.refresh_sidebar_threads(ui, ids);
         match self.view {
             ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
@@ -190,6 +193,7 @@ impl RelayUiState {
         if matches!(self.show, SessionShow::Working | SessionShow::Waiting) && !self.fits_show(session, self.show, Utc::now()) {
             self.show = SessionShow::Recent;
         }
+        self.other.shown = None;
     }
 
     fn act_on_filter(&mut self, ui: &mut Ui, ids: &mut Ids, act: FilterAct) {
@@ -208,10 +212,12 @@ impl RelayUiState {
                 }
             },
             FilterAct::Arrange(grouping) => self.sidebar_grouping = grouping,
+            FilterAct::Pc(key) => self.other.shown = key,
             FilterAct::AllProjects => return self.set_repo_filter(ui, ids, None),
             FilterAct::Clear => {
                 self.show = SessionShow::Recent;
                 self.only.clear();
+                self.other.shown = None;
                 if self.repo_limits_list() {
                     self.set_repo_filter(ui, ids, None);
                 }
@@ -222,7 +228,7 @@ impl RelayUiState {
 
     /// By project the tree marks the chosen one; the list by time shows only that project's.
     fn repo_limits_list(&self) -> bool {
-        self.sidebar_grouping == SidebarGrouping::Inbox && self.selected_repo.is_some()
+        self.sidebar_grouping == SidebarGrouping::Inbox && self.selected_repo.is_some() && self.other.shown.is_none()
     }
 
     /// The assistants this PC can use, and any other that has a session here.
@@ -233,6 +239,11 @@ impl RelayUiState {
                 found.push(s.provider);
             }
         }
+        for s in self.other_pc().iter().flat_map(|pc| &pc.sessions) {
+            if !found.contains(&s.provider) {
+                found.push(s.provider);
+            }
+        }
         found
     }
 
@@ -240,7 +251,8 @@ impl RelayUiState {
     pub fn sync_filters(&self, ui: &mut Ui, ids: &mut Ids) {
         let p = &self.palette;
         let f = fonts();
-        let mut on: Vec<(String, FilterAct)> = self.only.iter().map(|p| (provider_display_short(*p).to_string(), FilterAct::Assistant(*p))).collect();
+        let mut on: Vec<(String, FilterAct)> = self.other_pc().map(|pc| (pc.name.clone(), FilterAct::Pc(None))).into_iter().collect();
+        on.extend(self.only.iter().map(|p| (provider_display_short(*p).to_string(), FilterAct::Assistant(*p))));
         if self.show != SessionShow::Recent {
             on.push((self.show.label().to_string(), FilterAct::Show(SessionShow::Recent)));
         }
@@ -319,7 +331,10 @@ impl RelayUiState {
         // Beside the drawer, level with its button, and inside a small window too.
         let left = (at.right() + 18.0 * z).min(ui.size.0 - (POP_W + 8.0) * z).max(4.0 * z);
         let providers = self.filter_providers();
-        let content_h = HEAD_H * 3.0 + MENU_ROW_H * (SessionShow::ALL.len() + providers.len() + 1) as f32 + SEP_H * 2.0 + 4.0;
+        // Only somebody who watches another PC has a choice there.
+        let pcs: Vec<(u64, String)> = self.connected_pcs().map(|pc| (pc.key, pc.name.clone())).collect();
+        let pcs_h = if pcs.is_empty() { 0.0 } else { HEAD_H + MENU_ROW_H * (pcs.len() + 1) as f32 + SEP_H };
+        let content_h = pcs_h + HEAD_H * 3.0 + MENU_ROW_H * (SessionShow::ALL.len() + providers.len() + 1) as f32 + SEP_H * 2.0 + 4.0;
         let max_h = (ui.size.1 - at.y) / z - 8.0 - 15.0;
         let overlay = pop_overlay(ui, (left, at.y), POP_W, "Filters");
         let (body, _) = pop_body(ui, overlay, content_h, max_h);
@@ -345,11 +360,16 @@ impl RelayUiState {
         // Each number is what the list would hold with that choice.
         let mut by_show = [0usize; SessionShow::ALL.len()];
         let mut by_provider: HashMap<Provider, usize> = HashMap::new();
+        let mut here = 0;
         for s in &self.snapshot.all_sessions {
             if self.is_hidden_project(&s.repo) {
                 continue;
             }
             let listed = |show| if s.is_subagent { self.alone_for(s, show, now) } else { self.fits_show(s, show, now) };
+            here += usize::from(self.shows_provider(s.provider) && listed(self.show));
+            if self.other_pc().is_some() {
+                continue;
+            }
             if self.shows_provider(s.provider) {
                 for (n, show) in by_show.iter_mut().zip(SessionShow::ALL) {
                     *n += usize::from(listed(show));
@@ -359,7 +379,26 @@ impl RelayUiState {
                 *by_provider.entry(s.provider).or_default() += 1;
             }
         }
+        for s in self.other_pc().iter().flat_map(|pc| &pc.sessions) {
+            if self.shows_provider(s.provider) {
+                for (n, show) in by_show.iter_mut().zip(SessionShow::ALL) {
+                    *n += usize::from(self.other_fits(s, show));
+                }
+            }
+            if self.other_fits(s, self.show) {
+                *by_provider.entry(s.provider).or_default() += 1;
+            }
+        }
         let mut rows = Vec::new();
+        if !pcs.is_empty() {
+            head(ui, "PC");
+            rows.push((option(ui, "This PC", here, self.other.shown.is_none(), None), FilterAct::Pc(None)));
+            for pc in self.connected_pcs() {
+                let n = pc.sessions.iter().filter(|s| self.shows_provider(s.provider) && self.other_fits(s, self.show)).count();
+                rows.push((option(ui, &pc.name, n, self.other.shown == Some(pc.key), None), FilterAct::Pc(Some(pc.key))));
+            }
+            pop_sep(ui, body, &p);
+        }
         head(ui, "Show");
         for (n, show) in by_show.into_iter().zip(SessionShow::ALL) {
             rows.push((option(ui, show.label(), n, self.show == show, None), FilterAct::Show(show)));

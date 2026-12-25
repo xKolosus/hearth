@@ -12,7 +12,8 @@
 //! - `conversation`, `changes`, `usage`: one session's text, what changed since, what each plan has left.
 //! - `transcript`: reads a bounded part of a conversation's file.
 //! - `secrets`: hides keys in every text before it leaves.
-//! - `store`: codes, tokens and levels. `log`: what each phone asked. `machines`: the client side (`hearth machines`).
+//! - `store`: codes, tokens and levels. `log`: what each phone asked.
+//! - `machines`: the other PCs this one watches (`hearth machines`). `other_pc`: how it reads them.
 
 mod acts;
 mod addresses;
@@ -28,6 +29,7 @@ mod live;
 mod log;
 mod machines;
 mod offer;
+mod other_pc;
 mod phone_projects;
 mod program;
 mod queue;
@@ -45,6 +47,8 @@ mod tests_acts;
 #[cfg(test)]
 mod tests_measured;
 #[cfg(test)]
+mod tests_other_pc;
+#[cfg(test)]
 mod tests_program;
 #[cfg(test)]
 mod tests_tls;
@@ -61,8 +65,9 @@ pub use changes::{Stamps, Thing};
 pub use http::MAX_REQUEST;
 pub use log::{LogRec, MAX_LOG};
 pub use live::{gateway_env, session_page, session_rows, LiveSource};
-pub use machines::{add_machine, list_machines, probe, remove_machine, MachineEntry};
+pub use machines::{add_machine, list_machines, remove_machine, MachineEntry};
 pub use offer::PairOffer;
+pub use other_pc::{probe, Link, OtherItem, OtherPage, OtherSession, Said, Who};
 pub use phone_projects::{holds, PhoneConfig, PhoneProject, Tick, Ticked};
 pub use program::run_program;
 pub use queue::{QueueSource, QueueView, ServeLink};

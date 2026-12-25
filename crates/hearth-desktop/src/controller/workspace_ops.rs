@@ -134,6 +134,9 @@ impl HearthApp {
     /// Orca-style prompt racing: fans out the current composer prompt to BOTH Gemini (Antigravity)
     /// and Claude (Anthropic) simultaneously so you can watch both run and compare outputs/diffs.
     pub(crate) fn handle_race_both(&mut self, ui: &mut Ui) {
+        if self.state.other_talk().is_some() {
+            return;
+        }
         let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
         if raw_prompt.is_empty() && self.state.pending_attachments.is_empty() {
             self.state.toast =

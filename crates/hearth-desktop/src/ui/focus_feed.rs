@@ -123,7 +123,7 @@ impl RelayUiState {
             actual_feed_w
         } else {
             // Never laid out yet: what the panels will leave it, or all of it is wrapped twice.
-            let aux_w = if self.show_aux_pane { self.config.ui_inspector_w + 1.0 } else { 0.0 };
+            let aux_w = if self.aux_shows() { self.config.ui_inspector_w + 1.0 } else { 0.0 };
             let side_w = if self.sidebar_hidden_manual { 0.0 } else { self.config.ui_sidebar_w + 1.0 };
             let win_w = if ui.size.0 > 400.0 { unzoom(ui.size.0) } else { 1420.0 };
             (win_w - crate::controller::panels::RAIL - side_w - aux_w).max(320.0)
@@ -160,6 +160,19 @@ impl RelayUiState {
         ids.btn_subagents_show_all = None;
         ids.feed_thumb_canvases.clear();
         ids.image_preview_buttons.clear();
+
+        self.sync_other_note(ui, ids);
+        if self.other_talk().is_some() {
+            self.feed_items = self.render_other_talk(ui, ids, feed_inner_w);
+            self.restore_feed_selection(ui, ids);
+            set_list_scroll(ui, ids.insp_messages_list, if was_near_bottom { 1e9_f32 } else { prev_scroll });
+            // Of this PC's sessions none is open, so all of these go.
+            self.refresh_live_strip(ui, ids);
+            self.refresh_queue_tray(ui, ids);
+            self.refresh_permission_bar(ui, ids);
+            self.refresh_question_panel(ui, ids);
+            return;
+        }
 
         let sel_opt = self.selected_session().cloned();
         if let Some(sel) = sel_opt {

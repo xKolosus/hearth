@@ -37,6 +37,8 @@ mod message_render;
 pub(crate) mod nav_icons;
 mod navigation;
 mod pages;
+mod other_pc_card;
+mod other_pcs;
 mod plan_card;
 mod phone_card;
 pub(crate) mod phone_tab;
@@ -93,6 +95,8 @@ pub use artifact_preview::{
 };
 pub use anvil_page::{EndedToday, JobAct};
 pub use filters::{FilterIds, SessionShow};
+#[cfg(test)]
+pub use filters::FilterAct;
 pub use ask_card::{draw_tick_box, AskButton};
 #[allow(unused_imports)]
 pub use charts::format_quota_compact;
@@ -122,6 +126,7 @@ pub use ids::{
 #[allow(unused_imports)]
 #[cfg(test)]
 pub use build_settings::{CellIds, OptIds};
+pub use other_pcs::{OtherPc, PcState};
 pub use phone_card::PhoneLook;
 pub use roles::{left_of, set_entries, RoleAct};
 pub use settings::PageMark;
@@ -376,6 +381,7 @@ fn build_with_config_inner(
         sidebar_threads_section: shell.sidebar_threads_section,
         sidebar_threads_list: shell.sidebar_threads_list,
         thread_rows: Vec::new(),
+        other_rows: Vec::new(),
         aside_sub_strip: shell.aside_sub_strip,
         aside_agy_pip: shell.aside_agy_pip,
         aside_claude_pip: shell.aside_claude_pip,
@@ -452,6 +458,7 @@ fn build_with_config_inner(
         insp_target_icon: focus.insp_target_icon,
         insp_target_label: focus.insp_target_label,
         elsewhere: focus.elsewhere,
+        other_note: focus.other_note,
         run_picker_slot: focus.run_picker_slot,
         composer: focus.composer,
         btn_attach: focus.btn_attach,
@@ -560,6 +567,7 @@ fn build_with_config_inner(
         set: settings.set,
         platforms: settings.platforms,
         phone: settings.phone,
+        other_card: settings.other_card,
     };
 
     let initial_view = match config.default_view {
@@ -592,6 +600,7 @@ fn build_with_config_inner(
         sidebar_hidden_manual: false,
         show: SessionShow::Recent,
         only: Vec::new(),
+        other: Default::default(),
         draft_provider: Provider::Google,
         draft_folder: None,
         own_worktree: false,
@@ -713,6 +722,7 @@ fn build_with_config_inner(
         ids.lock_repo_field,
         ids.lock_cmd_field,
         ids.chat.field,
+        ids.other_card.field,
     ] {
         ids.set_context_target(
             field_id,
