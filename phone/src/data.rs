@@ -1,0 +1,217 @@
+//! What the PC said, in the form the screens need. Whatever is missing or odd in an answer is left out, never a reason to fail.
+
+use crate::words::seconds;
+use serde_json::Value;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub provider: String,
+    pub needs_you: bool,
+    /// What it does now, or nothing when it rests.
+    pub doing: Option<String>,
+    pub last: i64,
+}
+
+impl Session {
+    pub fn works(&self) -> bool {
+        self.doing.is_some() && !self.needs_you
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Job {
+    pub running: bool,
+    pub position: u64,
+    pub who: String,
+    pub project: String,
+    pub kind: String,
+    /// When it began to run or to wait.
+    pub since: i64,
+    /// How long such a job usually takes, in seconds.
+    pub expected: Option<i64>,
+    pub tonight: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Queue {
+    pub jobs: Vec<Job>,
+    pub queued: usize,
+    pub free_cores: Option<u64>,
+    pub free_ram_mb: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    pub provider: String,
+    pub name: String,
+    pub windows: Vec<Window>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Window {
+    pub name: String,
+    /// Percent.
+    pub left: u32,
+    pub resets: Option<i64>,
+    /// It began anew since the reading: `left` no longer holds.
+    pub over: bool,
+}
+
+/// One thing said or done in a conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub who: Who,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    You,
+    Agent,
+    Tool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Question {
+    pub text: String,
+    pub options: Vec<String>,
+}
+
+/// An answer about one conversation: all that is new since `next` of the one before, or all of its end when `fresh`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Page {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub provider: String,
+    pub doing: Option<String>,
+    pub questions: Vec<Question>,
+    pub items: Vec<Item>,
+    pub next: Option<u64>,
+    pub more: bool,
+    pub older: bool,
+    pub fresh: bool,
+    pub note: Option<String>,
+}
+
+fn text(v: &Value, key: &str) -> String {
+    v[key].as_str().unwrap_or_default().to_string()
+}
+fn some_text(v: &Value, key: &str) -> Option<String> {
+    v[key].as_str().filter(|s| !s.is_empty()).map(str::to_string)
+}
+fn list<T>(v: &Value, key: &str, one: impl Fn(&Value) -> T) -> Vec<T> {
+    v[key].as_array().map_or_else(Vec::new, |a| a.iter().map(one).collect())
+}
+
+/// Those that need you, then those at work, then by when something last happened.
+pub fn sessions(v: &Value) -> Vec<Session> {
+    let mut all = list(v, "sessions", |s| Session {
+        id: text(s, "id"),
+        title: some_text(s, "title").unwrap_or_else(|| "Untitled".into()),
+        project: text(s, "project"),
+        provider: text(s, "provider"),
+        needs_you: s["needs_you"] == true || s["question"] == true,
+        doing: some_text(s, "doing"),
+        last: s["last_activity"].as_str().and_then(seconds).unwrap_or(0),
+    });
+    all.sort_by_key(|s| (!s.needs_you, !s.works(), -s.last));
+    all
+}
+
+/// `now`: the job's times are ages at the moment of the answer.
+pub fn queue(v: &Value, now: i64) -> Queue {
+    let mut jobs = list(v, "jobs", |j| {
+        let private = j["private"] == true;
+        Job {
+            running: j["state"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("running")),
+            position: j["position"].as_u64().unwrap_or(0),
+            who: if private { "Private project".into() } else { some_text(j, "who").unwrap_or_else(|| "A job".into()) },
+            project: text(j, "project"),
+            kind: text(j, "kind"),
+            since: now - j["secs"].as_i64().unwrap_or(0),
+            expected: j["expected"].as_i64().filter(|e| *e > 0),
+            tonight: j["tonight"] == true,
+        }
+    });
+    jobs.sort_by_key(|j| (!j.running, j.position));
+    Queue { queued: v["queued"].as_u64().unwrap_or(0) as usize, jobs, free_cores: v["free_cores"].as_u64(), free_ram_mb: v["free_ram_mb"].as_u64() }
+}
+
+pub fn plans(v: &Value) -> Vec<Plan> {
+    list(v, "plans", |p| Plan {
+        provider: text(p, "provider"),
+        name: match text(p, "provider") {
+            id if provider_name(&id) != id => provider_name(&id).to_string(),
+            _ => text(p, "name"),
+        },
+        windows: list(p, "windows", |w| Window {
+            name: window_name(if one_group(p) { "" } else { w["group"].as_str().unwrap_or("") }, &text(w, "window")),
+            left: w["left_percent"].as_u64().unwrap_or(0).min(100) as u32,
+            resets: w["resets_at"].as_str().and_then(seconds),
+            over: w["over"] == true,
+        }),
+    })
+}
+
+/// A plan with one group of models needs no name for it.
+fn one_group(plan: &Value) -> bool {
+    let mut groups = plan["windows"].as_array().into_iter().flatten().map(|w| w["group"].as_str().unwrap_or(""));
+    let first = groups.next();
+    groups.all(|g| Some(g) == first)
+}
+
+/// `5h` and `week` as the PC's Usage page calls them, after the group when the plan has several.
+fn window_name(group: &str, window: &str) -> String {
+    let window = match window {
+        "5h" => "5 hours",
+        "week" => "Week",
+        other => other,
+    };
+    match group {
+        "" => window.to_string(),
+        g if window.is_empty() || g.eq_ignore_ascii_case(window) => g.to_string(),
+        g => format!("{g}, {}", window.to_lowercase()),
+    }
+}
+
+pub fn page(v: &Value) -> Page {
+    Page {
+        id: text(v, "id"),
+        title: some_text(v, "title").unwrap_or_else(|| "Untitled".into()),
+        project: text(v, "project"),
+        provider: text(v, "provider"),
+        doing: some_text(v, "doing"),
+        questions: list(v, "questions", |q| Question { text: text(q, "text"), options: list(q, "options", |o| o.as_str().unwrap_or_default().to_string()) }),
+        items: list(v, "items", |i| Item {
+            who: match i["who"].as_str() {
+                Some("you") => Who::You,
+                Some("tool") => Who::Tool,
+                _ => Who::Agent,
+            },
+            text: text(i, "text"),
+        }),
+        next: v["next"].as_u64(),
+        more: v["more"] == true,
+        older: v["older"] == true,
+        fresh: v["fresh"] == true,
+        note: some_text(v, "note"),
+    }
+}
+
+pub fn provider_name(id: &str) -> &str {
+    match id {
+        "anthropic" => "Claude",
+        "google" => "Antigravity",
+        "opencode" => "OpenCode",
+        "openrouter" => "OpenRouter",
+        "mistral" => "Mistral",
+        "groq" => "Groq",
+        "google_api" => "Google AI Studio",
+        "vercel" => "Vercel",
+        other => other,
+    }
+}

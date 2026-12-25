@@ -1,0 +1,35 @@
+# Hearth on the phone. A workspace of its own: the PC's programs never build it, and it builds none of theirs.
+[package]
+name = "hearth-phone"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "hearth_phone"
+crate-type = ["cdylib", "rlib"]
+
+# The app in a window on the PC, for working on it.
+[[bin]]
+name = "phone-window"
+path = "src/main.rs"
+
+[dependencies]
+hyperpane = { path = "../../hyperpane" }
+hearth-icon = { path = "../crates/hearth-icon" }
+serde_json = "1"
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+
+[dev-dependencies]
+png = "0.18"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

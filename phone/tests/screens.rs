@@ -1,0 +1,305 @@
+//! The app as a person uses it: a finger on what is there, with made-up answers of a PC. `HEARTH_PHONE_PICTURES=<folder>`
+//! also draws each screen into it, at the size of a common phone.
+
+use hearth_phone::app::{App, Ask};
+use hearth_phone::link::Said;
+use hearth_phone::words::stop_clock_at;
+use hyperpane::platform::Insets;
+use hyperpane::widgets::Ui;
+use serde_json::{json, Value};
+
+const NOW: i64 = 1_798_225_200;
+
+fn at(ago: i64) -> String {
+    // Every time of these tests is written as an offset from one second, so no calendar is needed here.
+    let t = NOW - ago;
+    let (day, s) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    let first = 1_798_156_800 / 86_400; // 25 December 2026
+    format!("2026-12-{:02}T{:02}:{:02}:{:02}+00:00", 25 + day - first, s / 3_600, s / 60 % 60, s % 60)
+}
+
+fn session(id: &str, title: &str, project: &str, provider: &str, doing: Option<&str>, needs: bool, ago: i64) -> Value {
+    json!({"id": id, "title": title, "project": project, "provider": provider, "state": "", "active": doing.is_some(), "needs_you": needs, "last_activity": at(ago), "doing": doing, "question": needs})
+}
+
+fn sessions() -> Value {
+    json!({"sessions": [
+        session("s4", "Prices with and without tax", "tidepool-shop", "anthropic", None, false, 7_500),
+        session("s1", "Checkout page for guests", "tidepool-shop", "anthropic", Some("Waiting for your answer"), true, 240),
+        session("s2", "Export a month of orders", "tidepool-shop", "google", Some("Editing orders_csv.rs"), false, 12),
+        session("s3", "Lamp timetable in the harbour visitors' guide", "lighthouse", "anthropic", Some("Running the tests"), false, 5),
+        session("s5", "Rain radar tiles load twice", "weather-station", "opencode", None, false, 100_000),
+        session("s6", "A smaller picture for the front page", "lighthouse", "groq", None, false, 800_000),
+    ]})
+}
+
+fn queue() -> Value {
+    let job = |state: &str, position: u64, who: &str, project: &str, kind: &str, secs: u64, expected: Option<u64>, private: bool| json!({"id": position, "state": state, "position": position, "who": who, "project": project, "private": private, "kind": kind, "secs": secs, "expected": expected, "tonight": false});
+    json!({"running": 1, "queued": 3, "free_cores": 1, "free_ram_mb": 5_800, "jobs": [
+        job("queued", 2, "", "", "test", 610, None, true),
+        job("running", 0, "tidepool-lead", "tidepool-shop", "test", 412, Some(930), false),
+        job("queued", 1, "lighthouse-ui", "lighthouse", "build", 1_895, Some(360), false),
+        job("queued", 3, "weather-api", "weather-station", "bench", 70, None, false),
+    ]})
+}
+
+fn usage() -> Value {
+    let w = |group: &str, window: &str, left: u32, to_go: i64, over: bool| json!({"group": group, "window": window, "left_percent": left, "resets_at": at(-to_go), "over": over});
+    json!({"plans": [
+        {"provider": "anthropic", "name": "Anthropic (Claude)", "windows": [w("Claude Models", "5h", 71, 7_800, false), w("Claude Models", "week", 38, 310_000, false)]},
+        {"provider": "google", "name": "Antigravity", "windows": [w("Gemini Models", "5h", 92, 15_000, false), w("Gemini Models", "week", 64, 400_000, false), w("Claude & GPT", "week", 0, 187_000, false)]},
+    ]})
+}
+
+fn page() -> Value {
+    let i = |who: &str, text: &str| json!({"at": at(60), "who": who, "text": text});
+    json!({"id": "s3", "title": "Lamp timetable", "project": "lighthouse", "provider": "anthropic", "state": "", "doing": "Running the tests", "questions": [],
+        "next": 900, "more": false, "older": true, "fresh": true, "items": [
+        i("you", "The timetable on the guide's second page is from last winter. Put this year's in, and check that the hours fit the phone."),
+        i("agent", "I'll look at where the hours come from first."),
+        i("tool", "Read guide/pages/visit.md"), i("tool", "Searched for \"opening hours\""), i("tool", "Ran cargo test -p guide"),
+        i("agent", "## What was wrong\nThe page had its **own copy** of the hours. It now reads them from `hours.toml`, as the front page does:\n\n- winter: 10:00 to 16:00\n- from March on: 09:30 to 19:00\n\n```\n[winter]\nopen = \"10:00\"\n```\nOn a phone the table fits without scrolling sideways."),
+        i("you", "Nice. Run everything once more?"),
+        i("tool", "Ran cargo test"),
+    ]})
+}
+
+struct Hand {
+    ui: Ui,
+    app: App,
+    t: f64,
+}
+
+impl Hand {
+    fn new(pc: Option<&str>) -> Hand {
+        stop_clock_at(NOW);
+        let (mut ui, mut app) = App::new(pc.map(str::to_string));
+        ui.size = (412.0, 892.0);
+        app.keep_clear(&mut ui, Insets { left: 0.0, top: 36.0, right: 0.0, bottom: 24.0, keyboard: 0.0 });
+        let mut h = Hand { ui, app, t: 1.0 };
+        h.settle();
+        h
+    }
+    fn full() -> Hand {
+        let mut h = Hand::new(Some("demo-pc"));
+        h.hear(vec![Said::Sessions(sessions()), Said::Queue(queue()), Said::Usage(usage()), Said::Reached]);
+        h
+    }
+    fn hear(&mut self, said: Vec<Said>) {
+        self.app.hear(&mut self.ui, said);
+        self.settle();
+    }
+    fn settle(&mut self) {
+        for _ in 0..1000 {
+            for e in self.ui.take_events() {
+                self.app.event(&mut self.ui, e);
+            }
+            self.ui.layout();
+            self.t += 1.0 / 60.0;
+            if !self.ui.touch_frame(self.t) {
+                return;
+            }
+        }
+        panic!("it never rests");
+    }
+    fn down(&mut self, words: &str) -> (f32, f32) {
+        let (x, y) = self.find(words);
+        self.t += 1.0;
+        self.ui.touch_down(x, y, self.t);
+        (x, y)
+    }
+    fn up(&mut self, (x, y): (f32, f32)) {
+        self.t += 0.05;
+        if let Some(e) = self.ui.touch_up(x, y, self.t) {
+            self.app.event(&mut self.ui, e);
+        }
+        self.settle();
+    }
+    fn tap(&mut self, words: &str) {
+        let at = self.down(words);
+        self.up(at);
+    }
+    /// All that can be read on the screen, from the top.
+    fn read(&self) -> Vec<(String, f32, f32)> {
+        let (mut out, mut stack) = (Vec::new(), vec![self.ui.root]);
+        while let Some(id) = stack.pop() {
+            let n = &self.ui.nodes[id];
+            if !n.visible {
+                continue;
+            }
+            let v = n.vis;
+            let text = if n.text().is_empty() { self.ui.name(id).unwrap_or_default() } else { n.text() };
+            if !text.is_empty() && v.w > 1.0 && v.h > 1.0 {
+                out.push((text.to_string(), v.x + v.w / 2.0, v.y + v.h / 2.0));
+            }
+            stack.extend(n.children.iter().rev());
+        }
+        out
+    }
+    fn find(&self, words: &str) -> (f32, f32) {
+        let all = self.read();
+        let hit = all.iter().find(|t| t.0 == words).or_else(|| all.iter().find(|t| t.0.contains(words)));
+        hit.map(|t| (t.1, t.2)).unwrap_or_else(|| panic!("no {words:?} in {all:#?}"))
+    }
+    fn sees(&self, words: &str) -> bool {
+        self.read().iter().any(|t| t.0.contains(words))
+    }
+    fn picture(&mut self, name: &str) {
+        let Some(dir) = std::env::var_os("HEARTH_PHONE_PICTURES") else { return };
+        let scale = 2.0;
+        let (_, picture) = hyperpane::skia::render_offscreen(&mut self.ui, (412.0 * scale) as u32, (892.0 * scale) as u32, scale);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::create(std::path::Path::new(&dir).join(format!("app-{name}.png"))).unwrap();
+        let mut png = png::Encoder::new(std::io::BufWriter::new(file), picture.width(), picture.height());
+        png.set_color(png::ColorType::Rgba);
+        png.write_header().unwrap().write_image_data(picture.data()).unwrap();
+        self.settle();
+    }
+}
+
+#[test]
+fn now_says_first_what_needs_you_then_who_works_and_what_runs() {
+    let mut h = Hand::full();
+    h.picture("1-now");
+    let order = ["Needs you", "Checkout page for guests", "Working", "Lamp timetable", "Export a month", "Build queue", "tidepool-lead"];
+    let ys: Vec<f32> = order.iter().map(|w| h.find(w).1).collect();
+    assert!(ys.windows(2).all(|y| y[0] < y[1]), "{ys:?}");
+    assert!(!h.sees("Prices with"), "one that rests is no news");
+    assert!(h.sees("Now, 1 waiting for you"), "the badge says so on every page");
+}
+
+#[test]
+fn with_nothing_to_do_it_says_so() {
+    let mut h = Hand::new(Some("demo-pc"));
+    assert!(h.sees("Reading from your PC"));
+    h.hear(vec![Said::Sessions(json!({"sessions": []})), Said::Queue(json!({"jobs": [], "queued": 0}))]);
+    assert!(h.sees("Nothing needs you") && h.sees("No agent is working") && h.sees("Nothing is running or waiting"));
+    h.picture("7-calm");
+}
+
+#[test]
+fn sessions_can_be_searched_and_filtered() {
+    let mut h = Hand::full();
+    h.tap("Sessions");
+    h.picture("2-sessions");
+    assert!(h.sees("Open now") && h.sees("Last 24 hours") && h.sees("This week") && h.sees("Earlier"));
+    h.tap("Needs you");
+    assert!(h.sees("Checkout page") && !h.sees("Export a month"));
+    h.tap("All");
+    h.tap("Search sessions");
+    for e in h.ui.insert_text("weather") {
+        h.app.event(&mut h.ui, e);
+    }
+    h.settle();
+    assert!(h.sees("Rain radar") && !h.sees("Checkout page"));
+}
+
+#[test]
+fn a_change_does_not_take_a_row_from_under_the_finger() {
+    let mut h = Hand::full();
+    let at = h.down("Export a month of orders");
+    let mut v = sessions();
+    v["sessions"][3]["doing"] = json!("Writing the answer");
+    h.hear(vec![Said::Sessions(v)]);
+    assert!(h.sees("Writing the answer"));
+    h.up(at);
+    assert_eq!(h.app.asks(), [Ask::Talk(Some("s2".into()))]);
+}
+
+#[test]
+fn a_conversation_opens_at_its_end_and_goes_on_by_itself() {
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    assert_eq!(h.app.asks(), [Ask::Talk(Some("s3".into()))]);
+    h.app.talk_number = 4;
+    h.hear(vec![Said::Page(3, json!({"items": [{"who": "you", "text": "of another conversation"}]}))]);
+    assert!(!h.sees("another conversation"));
+    h.hear(vec![Said::Page(4, page())]);
+    h.picture("3-conversation");
+    assert!(h.sees("Running the tests") && h.sees("Nice. Run everything") && h.sees("Ran cargo test"));
+    let more = json!({"doing": null, "next": 990, "fresh": false, "items": [{"who": "agent", "text": "All 214 tests pass."}]});
+    h.hear(vec![Said::Page(4, more)]);
+    assert!(h.sees("All 214 tests pass.") && h.sees("Nice. Run everything") && !h.sees("Running the tests"));
+    assert!(h.app.back(&mut h.ui));
+    assert_eq!(h.app.asks(), [Ask::Talk(None)]);
+    h.settle();
+    assert!(h.sees("Needs you"));
+}
+
+#[test]
+fn steps_fold_out_and_a_question_says_where_to_answer_it() {
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    let mut v = page();
+    v["items"] = json!([{"who": "tool", "text": "Read a.rs"}, {"who": "tool", "text": "Read b.rs"}, {"who": "agent", "text": "Which one?"}]);
+    v["questions"] = json!([{"text": "Shall guests get an account?", "options": ["Yes, after they paid", "No"]}]);
+    h.hear(vec![Said::Page(0, v)]);
+    assert!(h.sees("2 steps") && !h.sees("Read a.rs"));
+    h.tap("2 steps");
+    assert!(h.sees("Read a.rs"));
+    h.picture("4-question");
+    assert!(h.sees("Shall guests") && h.sees("No") && h.sees("Answer it on the PC"));
+}
+
+#[test]
+fn the_queue_and_the_plans_have_their_pages() {
+    let mut h = Hand::full();
+    h.tap("Queue");
+    h.picture("5-queue");
+    assert!(h.sees("Running for 6:52") && h.sees("Waiting · 3") && h.sees("Private project") && h.sees("5.7 GB free"));
+    stop_clock_at(NOW + 60);
+    h.app.tick(&mut h.ui);
+    assert!(h.sees("Running for 7:52"));
+    stop_clock_at(NOW);
+    h.tap("Usage");
+    h.picture("6-usage");
+    assert!(h.sees("Claude") && h.sees("5 hours") && !h.sees("Claude Models") && h.sees("71% left") && h.sees("Used up") && h.sees("Gemini Models, week") && h.sees("Starts again in 2h 10m"));
+}
+
+#[test]
+fn out_of_reach_it_shows_what_was_there_and_how_old_it_is() {
+    let h = Hand::full();
+    let kept = h.app.saved().unwrap();
+    let mut h = Hand::new(Some("demo-pc"));
+    h.app.restore(&mut h.ui, &kept);
+    h.settle();
+    assert!(h.sees("Checkout page for guests"), "at once, before the PC answers");
+    h.hear(vec![Said::Lost]);
+    assert!(!h.sees("Out of reach"), "the phone only changes networks");
+    stop_clock_at(NOW + 300);
+    h.app.tick(&mut h.ui);
+    h.settle();
+    assert!(h.sees("Out of reach. This is from 5m ago."));
+    h.picture("8-out-of-reach");
+    h.hear(vec![Said::Reached]);
+    assert!(!h.sees("Out of reach"));
+    stop_clock_at(NOW);
+}
+
+#[test]
+fn it_connects_with_the_pcs_code_and_lets_go_again() {
+    let mut h = Hand::new(None);
+    h.picture("9-connect");
+    h.tap("The PC's code");
+    for e in h.ui.insert_text("hello") {
+        h.app.event(&mut h.ui, e);
+    }
+    h.tap("Connect");
+    assert!(h.sees("no code of Hearth's") && h.app.asks().is_empty());
+    h.app.offered(&mut h.ui, &format!("HEARTH1/{}/0F3A0F3A0F3A0F3A0F3A/7480/192.168.1.20\n", "A".repeat(52)));
+    h.settle();
+    h.tap("Connect");
+    assert!(matches!(&h.app.asks()[..], [Ask::Pair(o)] if o.addresses.len() == 1));
+    h.hear(vec![Said::Paired("demo-pc".into()), Said::Sessions(sessions())]);
+    assert!(h.sees("demo-pc") && h.sees("Checkout page"));
+    h.tap("Connected to demo-pc");
+    assert!(h.sees("Watch only"));
+    h.tap("Connect to another PC");
+    assert!(h.sees("Connect to your PC") && h.app.asks().is_empty());
+    assert!(h.app.back(&mut h.ui));
+    h.settle();
+    h.tap("Connected to demo-pc");
+    h.tap("Disconnect this phone");
+    assert_eq!(h.app.asks(), [Ask::Disconnect]);
+    assert!(h.sees("Connect to your PC") && h.app.saved().is_none());
+}

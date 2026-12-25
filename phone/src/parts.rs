@@ -1,0 +1,565 @@
+//! What a page is made of, and how each part is drawn.
+//!
+//! A page is a list of [`Part`]s. When new data comes, [`Pages::show`] compares the parts with those on the screen and
+//! touches only what differs: a finger on a row, and the place the list was scrolled to, are not disturbed.
+
+use crate::data::{Job, Question, Session, Window};
+use crate::marks::{self, Sign};
+use crate::prose::Block;
+use crate::words::{ago, many, now, running, to_go};
+use hyperpane::canvas::{Canvas, Color, Path, Rect};
+use hyperpane::text::{register_font, shape, Font};
+use hyperpane::theme::Theme;
+use hyperpane::widgets::{Align, Button, Id, Label, Len, Paragraph, Style, Ui};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+pub const ALL: Len = Len::Fill(1.0);
+pub const SIDE: f32 = 16.0;
+/// The least a finger needs.
+pub const TOUCH: f32 = 48.0;
+
+/// Hearth's colours, as in the window on the PC (`theme.rs`, `DARK`). Muted text is a step lighter: a phone is read outdoors.
+pub mod ink {
+    use hyperpane::canvas::Color;
+    pub const BG: Color = Color::hex(0x141518);
+    pub const BAR: Color = Color::hex(0x101114);
+    pub const SURFACE: Color = Color::hex(0x1B1C21);
+    pub const ALT: Color = Color::hex(0x22242B);
+    pub const HOVER: Color = Color::hex(0x292C34);
+    pub const CODE: Color = Color::hex(0x0F1014);
+    pub const LINE: Color = Color::WHITE.alpha(20);
+    pub const INK: Color = Color::hex(0xE6E7EC);
+    pub const BODY: Color = Color::hex(0xB4B8C5);
+    pub const MUTED: Color = Color::hex(0x9499A8);
+    pub const ACCENT: Color = Color::hex(0xE27D3E);
+    pub const ACCENT_PRESS: Color = Color::hex(0xEE8E52);
+    pub const ON_ACCENT: Color = Color::hex(0x111215);
+    pub const EMBER_SOFT: Color = Color::hex(0x281D17);
+    pub const EMBER: Color = Color::hex(0xF0AE62);
+    pub const GREEN: Color = Color::hex(0x4CC88E);
+    pub const AMBER: Color = Color::hex(0xE5B45B);
+    pub const AMBER_BG: Color = Color::hex(0x272015);
+    pub const RED: Color = Color::hex(0xE56F72);
+}
+use ink::*;
+
+#[derive(Clone, Copy)]
+pub struct Fonts {
+    pub sans: Font,
+    pub medium: Font,
+    pub semi: Font,
+    /// Its digits are all as wide: for what counts.
+    pub digits: Font,
+    /// Every letter as wide, for code: the system's own, else as other text.
+    pub mono: Font,
+}
+
+pub fn fonts() -> Fonts {
+    static F: OnceLock<Fonts> = OnceLock::new();
+    *F.get_or_init(|| {
+        let r = |b: &'static [u8]| register_font(b).expect("a font of the app");
+        let sans = r(include_bytes!("../../../hyperpane/assets/fonts/figtree/Figtree-Regular.ttf"));
+        let mono = ["/system/fonts/DroidSansMono.ttf", "C:/Windows/Fonts/consola.ttf"].into_iter().find_map(|p| std::fs::read(p).ok()).and_then(|b| register_font(b.leak()));
+        Fonts {
+            mono: mono.unwrap_or(sans),
+            sans,
+            medium: r(include_bytes!("../../../hyperpane/assets/fonts/figtree/Figtree-Medium.ttf")),
+            semi: r(include_bytes!("../../../hyperpane/assets/fonts/figtree/Figtree-SemiBold.ttf")),
+            digits: r(include_bytes!("../../../hyperpane/assets/fonts/figtree-tab/FigtreeTab-Medium.ttf")),
+        }
+    })
+}
+
+pub fn theme() -> Theme {
+    let mut t = Theme::dark(fonts().sans);
+    (t.bg, t.ink, t.muted, t.accent) = (BG, INK, MUTED, ACCENT);
+    // A finger moves the page itself, so nothing at its side is needed.
+    t.scrollbar = Color::hex(0x9AA0A8).alpha(0);
+    t
+}
+
+/// What a tap does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Do {
+    Tab(Tab),
+    Open(String),
+    Back,
+    Show(Filter),
+    /// More rows of a long list.
+    More,
+    /// The page about the PC.
+    Pc,
+    Pair,
+    Disconnect,
+    /// Folds the steps that begin at this item out or in.
+    Steps(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Now,
+    Sessions,
+    Queue,
+    Usage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Working,
+    NeedsYou,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    Head { text: String, more: Option<(String, Do)> },
+    Group { rows: Vec<Row>, ember: bool },
+    Calm { title: String, text: String },
+    Press { text: String, act: Do, main: bool },
+    Plan { provider: String, name: String },
+    Mine(String),
+    Prose(Block),
+    /// What the agent did between two answers; `first` is the number of its first item.
+    Steps { first: usize, all: Vec<String>, open: bool },
+    Doing(String),
+    /// Room under the last part of a page.
+    End,
+    Asks(Question),
+    Note(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    Session(Session),
+    Running(Job),
+    Waiting(Job),
+    Queued { n: usize, next: String },
+    Left { title: String, window: Window },
+    Fact { name: String, value: String },
+}
+
+impl Row {
+    /// What stays the same while the rest of the row changes.
+    fn is_same_thing(&self, other: &Row) -> bool {
+        match (self, other) {
+            (Row::Session(a), Row::Session(b)) => a.id == b.id,
+            (Row::Running(a), Row::Running(b)) => a.who == b.who && (a.since - b.since).abs() < 5,
+            (Row::Waiting(a), Row::Waiting(b)) => a.who == b.who && (a.since - b.since).abs() < 5,
+            (Row::Queued { .. }, Row::Queued { .. }) => true,
+            (Row::Left { title: a, .. }, Row::Left { title: b, .. }) => a == b,
+            (Row::Fact { name: a, .. }, Row::Fact { name: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// A text that moves with the time.
+#[derive(Clone, Copy)]
+enum Moves {
+    Ago(i64),
+    ToGo(i64),
+    RunningFor(i64),
+    WaitingFor(i64),
+    /// A drawing.
+    Drawn,
+}
+
+impl Moves {
+    fn say(self) -> String {
+        match self {
+            Moves::Ago(t) => ago(now() - t),
+            Moves::ToGo(t) => format!("Starts again in {}", to_go(t - now())),
+            Moves::RunningFor(t) => format!("Running for {}", running(now() - t)),
+            Moves::WaitingFor(t) => ago(now() - t),
+            Moves::Drawn => String::new(),
+        }
+    }
+}
+
+/// The parts on the screen, and what a tap on each of their nodes does.
+#[derive(Default)]
+pub struct Pages {
+    shown: Vec<(Part, Id)>,
+    acts: HashMap<Id, Do>,
+    moves: HashMap<Id, Moves>,
+}
+
+impl Pages {
+    pub fn act(&self, id: Id) -> Option<&Do> {
+        self.acts.get(&id)
+    }
+
+    /// The list was cleared or is another one.
+    pub fn forget(&mut self) {
+        *self = Pages::default();
+    }
+
+    /// The times on the screen, as they are now.
+    pub fn tick(&self, ui: &mut Ui) {
+        for (&id, m) in &self.moves {
+            let text = m.say();
+            if text.is_empty() {
+                ui.mark_dirty(id);
+            } else if ui.nodes[id].text() != text {
+                ui.set_text(id, &text);
+            }
+        }
+    }
+
+    /// Puts `parts` into `list`, which only this function fills.
+    pub fn show(&mut self, ui: &mut Ui, list: Id, parts: Vec<Part>) {
+        let mut parts = parts.into_iter().chain([Part::End]);
+        let mut kept = 0;
+        for part in parts.by_ref() {
+            let same = match self.shown.get(kept) {
+                Some((old, node)) => {
+                    let node = *node;
+                    *old == part || self.update(ui, kept, node, &part)
+                }
+                None => false,
+            };
+            if !same {
+                self.cut(ui, kept);
+                self.add(ui, list, part);
+            }
+            kept += 1;
+        }
+        self.cut(ui, kept);
+    }
+
+    /// Changes the rows of a group that differ, when it holds the same things in the same order.
+    fn update(&mut self, ui: &mut Ui, at: usize, node: Id, part: &Part) -> bool {
+        let (Part::Group { rows: old, ember: a }, Part::Group { rows: new, ember: b }) = (&self.shown[at].0, part) else { return false };
+        if a != b || old.len() != new.len() || !old.iter().zip(new).all(|(a, b)| a.is_same_thing(b)) {
+            return false;
+        }
+        let changed: Vec<usize> = (0..new.len()).filter(|&i| old[i] != new[i]).collect();
+        for i in changed {
+            // Rows alternate with the lines between them.
+            let row = ui.nodes[node].children[i * 2];
+            for child in ui.nodes[row].children.clone() {
+                self.drop_node(ui, child);
+            }
+            self.fill_row(ui, row, &new[i], *b);
+        }
+        self.shown[at].0 = part.clone();
+        true
+    }
+
+    fn cut(&mut self, ui: &mut Ui, from: usize) {
+        for (_, node) in self.shown.split_off(from.min(self.shown.len())) {
+            self.drop_node(ui, node);
+        }
+    }
+
+    fn drop_node(&mut self, ui: &mut Ui, node: Id) {
+        let mut all = vec![node];
+        while let Some(n) = all.pop() {
+            self.acts.remove(&n);
+            self.moves.remove(&n);
+            all.extend(&ui.nodes[n].children);
+        }
+        ui.remove(node);
+    }
+
+    fn moving(&mut self, ui: &mut Ui, parent: Id, m: Moves, font: Font, size: f32, color: Color, style: Style) -> Id {
+        let id = ui.text(parent, Label::new(&m.say(), font, size, color), style);
+        self.moves.insert(id, m);
+        id
+    }
+
+    fn add(&mut self, ui: &mut Ui, list: Id, part: Part) {
+        let f = fonts();
+        let node = match &part {
+            Part::Head { text, more } => {
+                let row = ui.row(list, Style::new().w(ALL).pad(4.0, if self.shown.is_empty() { 4.0 } else { 22.0 }, 0.0, 8.0).cross(Align::Center));
+                ui.text(row, Label::new(text, f.medium, 14.0, MUTED), Style::new().w(ALL));
+                if let Some((words, act)) = more {
+                    let b = ui.button(row, press(words, f.medium, 14.0, BODY, HOVER), Style::new().pad(10.0, 6.0, 10.0, 6.0).radius(10.0));
+                    self.acts.insert(b, act.clone());
+                }
+                row
+            }
+            Part::Group { rows, ember } => {
+                let group = ui.column(list, Style::new().w(ALL).radius(14.0).fill(if *ember { EMBER_SOFT } else { SURFACE }));
+                for (i, row) in rows.iter().enumerate() {
+                    if i > 0 {
+                        // It begins where the words of the rows do.
+                        let from = match row {
+                            Row::Left { .. } | Row::Fact { .. } => 14.0,
+                            _ => 58.0,
+                        };
+                        let line = ui.row(group, Style::new().w(ALL).pad(from, 0.0, 0.0, 0.0));
+                        ui.column(line, Style::new().w(ALL).h(Len::Px(1.0)).fill(LINE));
+                    }
+                    let mut style = Style::new().w(ALL).radius(14.0).pad(14.0, 11.0, 14.0, 12.0).gap(12.0).cross(Align::Center);
+                    let act = match row {
+                        Row::Session(s) => Some(Do::Open(s.id.clone())),
+                        Row::Queued { .. } => Some(Do::Tab(Tab::Queue)),
+                        _ => None,
+                    };
+                    if act.is_some() {
+                        style = style.clickable();
+                    }
+                    let node = ui.row(group, style);
+                    if let Some(act) = act {
+                        self.acts.insert(node, act);
+                    }
+                    self.fill_row(ui, node, row, *ember);
+                }
+                group
+            }
+            Part::Calm { title, text } => {
+                let box_ = ui.column(list, Style::new().w(ALL).radius(14.0).fill(SURFACE).pad_all(16.0).gap(2.0));
+                if !title.is_empty() {
+                    ui.text(box_, Label::new(title, f.medium, 16.0, INK), Style::new().w(ALL));
+                }
+                ui.paragraph(box_, Paragraph::new(text, f.sans, 15.0, BODY).leading(1.3), Style::new().w(ALL));
+                box_
+            }
+            Part::Press { text, act, main } => {
+                let around = ui.column(list, Style::new().w(ALL).pad(0.0, 16.0, 0.0, 0.0));
+                let (ink, fill, pressed) = if *main { (ON_ACCENT, ACCENT, ACCENT_PRESS) } else if *act == Do::Disconnect { (RED, SURFACE, HOVER) } else { (INK, SURFACE, HOVER) };
+                let b = ui.button(around, press(text, f.semi, 16.0, ink, pressed), Style::new().w(ALL).h(Len::Px(52.0)).radius(14.0).fill(fill));
+                self.acts.insert(b, act.clone());
+                around
+            }
+            Part::Plan { provider, name } => {
+                let row = ui.row(list, Style::new().w(ALL).pad(0.0, if self.shown.is_empty() { 4.0 } else { 24.0 }, 0.0, 10.0).gap(12.0).cross(Align::Center));
+                mark(ui, row, provider, name, ALT);
+                ui.text(row, Label::new(name, f.medium, 17.0, INK), Style::new().w(ALL));
+                row
+            }
+            Part::Mine(text) => {
+                let row = ui.row(list, Style::new().w(ALL).pad(0.0, 14.0, 0.0, 6.0).main(Align::End));
+                let most = (ui.size.0 - 2.0 * SIDE).max(200.0) * 0.86;
+                let one_line = if text.len() > 120 || text.contains('\n') { most } else { shape(f.sans, 16.0, text).width.ceil() + 29.0 };
+                ui.paragraph(row, Paragraph::new(text, f.sans, 16.0, INK).leading(1.3), Style::new().w(Len::Px(one_line.min(most))).pad(14.0, 9.0, 14.0, 10.0).radius(18.0).fill(ALT));
+                row
+            }
+            Part::Prose(block) => prose(ui, list, block),
+            Part::Steps { first, all, open } => {
+                let box_ = ui.column(list, Style::new().w(ALL).pad(0.0, 4.0, 0.0, 4.0));
+                let head = ui.row(box_, Style::new().w(ALL).pad(0.0, 8.0, 0.0, 8.0).gap(10.0).cross(Align::Center).clickable());
+                self.acts.insert(head, Do::Steps(*first));
+                let turned = *open;
+                ui.custom(head, Rc::new(move |c: &mut dyn Canvas, r: Rect| chevron(c, r, turned)), Style::new().size(12.0, 12.0));
+                let words = if *open || all.len() > 1 { many(all.len(), "step", "steps") } else { first_line(&all[0]).to_string() };
+                ui.text(head, Label::new(&words, f.medium, 14.0, MUTED), Style::new().w(if *open || all.len() == 1 { ALL } else { Len::Auto }));
+                if !*open && all.len() > 1 {
+                    ui.text(head, Label::new(first_line(all.last().expect("a step")), f.sans, 14.0, MUTED), Style::new().w(ALL));
+                }
+                if *open {
+                    let steps = ui.column(box_, Style::new().w(ALL).pad(22.0, 0.0, 0.0, 6.0).gap(8.0));
+                    for step in all {
+                        ui.paragraph(steps, Paragraph::new(&up_to(step, 400), f.sans, 14.0, BODY).leading(1.3), Style::new().w(ALL));
+                    }
+                }
+                box_
+            }
+            Part::Doing(what) => {
+                let row = ui.row(list, Style::new().w(ALL).pad(0.0, 14.0, 0.0, 6.0).gap(9.0).cross(Align::Center));
+                dot(ui, row, ACCENT);
+                ui.text(row, Label::new(what, f.medium, 15.0, BODY), Style::new().w(ALL));
+                row
+            }
+            Part::Asks(q) => {
+                let around = ui.column(list, Style::new().w(ALL).pad(0.0, 14.0, 0.0, 0.0));
+                let box_ = ui.column(around, Style::new().w(ALL).radius(14.0).fill(EMBER_SOFT).pad_all(16.0).gap(10.0));
+                ui.text(box_, Label::new("Waiting for your answer", f.medium, 14.0, EMBER), Style::new().w(ALL));
+                ui.paragraph(box_, Paragraph::new(&q.text, f.medium, 16.0, INK).leading(1.3), Style::new().w(ALL));
+                for o in &q.options {
+                    point(ui, box_, "•", o);
+                }
+                ui.paragraph(box_, Paragraph::new("Answer it on the PC: this phone can only watch for now.", f.sans, 14.0, BODY).leading(1.3), Style::new().w(ALL));
+                around
+            }
+            Part::End => ui.column(list, Style::new().w(ALL).h(Len::Px(24.0))),
+            Part::Note(text) => ui.paragraph(list, Paragraph::new(text, f.sans, 14.0, MUTED).leading(1.3), Style::new().w(ALL).pad(4.0, 14.0, 4.0, 6.0)),
+        };
+        self.shown.push((part, node));
+    }
+
+    fn fill_row(&mut self, ui: &mut Ui, node: Id, row: &Row, ember: bool) {
+        let f = fonts();
+        match row {
+            Row::Session(s) => {
+                ui.set_name(node, &s.title);
+                mark(ui, node, &s.provider, crate::data::provider_name(&s.provider), if ember { ACCENT.alpha(43) } else { ALT });
+                let text = ui.column(node, Style::new().w(ALL).gap(1.0));
+                ui.text(text, Label::new(&s.title, f.medium, 16.0, INK), Style::new().w(ALL));
+                let under = ui.row(text, Style::new().w(ALL).gap(7.0).cross(Align::Center));
+                match &s.doing {
+                    _ if s.needs_you => {
+                        ui.text(under, Label::new("Waiting for your answer", f.sans, 14.0, EMBER), Style::new().w(ALL));
+                    }
+                    Some(what) => {
+                        dot(ui, under, ACCENT);
+                        ui.text(under, Label::new(what, f.sans, 14.0, BODY), Style::new().w(ALL));
+                    }
+                    None => {
+                        let of = [s.project.as_str(), crate::data::provider_name(&s.provider)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+                        ui.text(under, Label::new(&of, f.sans, 14.0, MUTED), Style::new().w(ALL));
+                    }
+                }
+                self.moving(ui, node, Moves::Ago(s.last), f.sans, 14.0, MUTED, Style::new());
+            }
+            Row::Running(j) => {
+                let (since, expected) = (j.since, j.expected);
+                let ring = ui.custom(node, Rc::new(move |c: &mut dyn Canvas, r: Rect| job_ring(c, r, since, expected)), Style::new().size(76.0, 76.0));
+                ui.set_name(ring, &format!("{} runs", j.who));
+                self.moves.insert(ring, Moves::Drawn);
+                let text = ui.column(node, Style::new().w(ALL).pad(4.0, 0.0, 0.0, 0.0).gap(1.0));
+                ui.text(text, Label::new(&j.who, f.medium, 17.0, INK), Style::new().w(ALL));
+                ui.text(text, Label::new(&of_job(j), f.sans, 14.0, MUTED), Style::new().w(ALL));
+                self.moving(ui, text, Moves::RunningFor(j.since), f.digits, 14.0, MUTED, Style::new().w(ALL));
+            }
+            Row::Waiting(j) => {
+                number(ui, node, &if j.position > 0 { j.position.to_string() } else { "–".into() });
+                let text = ui.column(node, Style::new().w(ALL).gap(1.0));
+                ui.text(text, Label::new(&j.who, f.medium, 16.0, INK), Style::new().w(ALL));
+                ui.text(text, Label::new(&of_job(j), f.sans, 14.0, MUTED), Style::new().w(ALL));
+                self.moving(ui, node, Moves::WaitingFor(j.since), f.sans, 14.0, MUTED, Style::new());
+            }
+            Row::Queued { n, next } => {
+                ui.set_name(node, "The build queue");
+                number(ui, node, &n.to_string());
+                let text = ui.column(node, Style::new().w(ALL).gap(1.0));
+                ui.text(text, Label::new(if *n == 1 { "job waiting" } else { "jobs waiting" }, f.medium, 16.0, INK), Style::new().w(ALL));
+                if !next.is_empty() {
+                    ui.text(text, Label::new(&format!("Next: {next}"), f.sans, 14.0, MUTED), Style::new().w(ALL));
+                }
+            }
+            Row::Left { title, window: w } => {
+                let column = ui.column(node, Style::new().w(ALL).pad(0.0, 3.0, 0.0, 3.0).gap(8.0));
+                let top = ui.row(column, Style::new().w(ALL).gap(12.0).cross(Align::Center));
+                ui.text(top, Label::new(title, f.medium, 16.0, INK), Style::new().w(ALL));
+                // The same steps as the gauges on the PC: amber from half used, red for the last 15 %.
+                let tone = if w.over { MUTED } else if w.left > 50 { GREEN } else if w.left > 15 { AMBER } else { RED };
+                let words = if w.over { "Not read yet".to_string() } else if w.left == 0 { "Used up".to_string() } else { format!("{}% left", w.left) };
+                ui.text(top, Label::new(&words, f.digits, 15.0, if tone == GREEN { INK } else { tone }), Style::new());
+                let part = if w.over { 0.0 } else if w.left == 0 { 1.0 } else { w.left as f32 / 100.0 };
+                ui.custom(column, Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+                    c.fill_round_rect(r, 3.0, HOVER);
+                    if part > 0.0 {
+                        c.fill_round_rect(Rect::new(r.x, r.y, (r.w * part).max(6.0), r.h), 3.0, tone);
+                    }
+                }), Style::new().w(ALL).h(Len::Px(6.0)));
+                match w.resets {
+                    Some(t) if !w.over => {
+                        self.moving(ui, column, Moves::ToGo(t), f.sans, 14.0, MUTED, Style::new().w(ALL));
+                    }
+                    _ if w.over => {
+                        ui.text(column, Label::new("It has started again since the last reading", f.sans, 14.0, MUTED), Style::new().w(ALL));
+                    }
+                    _ => {}
+                }
+            }
+            Row::Fact { name, value } => {
+                ui.text(node, Label::new(name, f.sans, 16.0, INK), Style::new().w(ALL).pad(0.0, 3.0, 0.0, 3.0));
+                ui.text(node, Label::new(value, f.sans, 15.0, MUTED), Style::new());
+            }
+        }
+    }
+}
+
+pub fn press(label: &str, font: Font, size: f32, ink: Color, pressed: Color) -> Button {
+    Button { label: Label::new(label, font, size, ink).align(Align::Center), icon: None, hover_fill: pressed, press_fill: pressed, hover_ink: None, focusable: true }
+}
+
+pub fn dot(ui: &mut Ui, parent: Id, color: Color) -> Id {
+    ui.column(parent, Style::new().size(8.0, 8.0).radius(4.0).fill(color))
+}
+
+pub fn sign(ui: &mut Ui, parent: Id, what: Sign, ink: Color, size: f32) -> Id {
+    ui.custom(parent, Rc::new(move |c: &mut dyn Canvas, r: Rect| marks::sign(c, r, what, ink)), Style::new().size(size, size))
+}
+
+/// Who a thing is of: the provider's logo, or the first letter of its name.
+fn mark(ui: &mut Ui, parent: Id, provider: &str, name: &str, tile: Color) {
+    let (provider, letter) = (provider.to_string(), name.chars().next().unwrap_or('?').to_uppercase().to_string());
+    let id = ui.custom(parent, Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+        c.fill_round_rect(r, 9.0, tile);
+        if !marks::provider(c, r.inset(7.0, 7.0, 7.0, 7.0), &provider) {
+            centred(c, r, &letter, fonts().semi, 15.0, BODY, 0.0);
+        }
+    }), Style::new().size(32.0, 32.0));
+    ui.set_name(id, name);
+}
+
+fn number(ui: &mut Ui, parent: Id, text: &str) {
+    ui.text(parent, Label::new(text, fonts().digits, 15.0, BODY).align(Align::Center), Style::new().size(32.0, 32.0).radius(9.0).fill(ALT));
+}
+
+fn centred(c: &mut dyn Canvas, r: Rect, text: &str, font: Font, size: f32, ink: Color, down: f32) {
+    let run = shape(font, size, text);
+    c.draw_text(&run, r.x + (r.w - run.width) / 2.0, r.y + (r.h - font.line_height(size)) / 2.0 + font.ascent(size) + down, ink);
+}
+
+fn of_job(j: &Job) -> String {
+    let tonight = if j.tonight { "tonight" } else { "" };
+    [j.project.as_str(), j.kind.as_str(), tonight].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+/// How far a job is by what such a job usually takes. Over that time it turns amber: it may still be right.
+fn job_ring(c: &mut dyn Canvas, r: Rect, since: i64, expected: Option<i64>) {
+    let secs = (now() - since).max(0);
+    let (part, ink, big, small) = match expected {
+        Some(e) if secs > e => (1.0, AMBER, format!("+{}", ((secs - e) / 60).max(1)), "min over"),
+        Some(e) => (secs as f32 / e as f32, ACCENT, ((e - secs + 59) / 60).max(1).to_string(), "min left"),
+        None => (0.25, ACCENT, ago(secs), "so far"),
+    };
+    marks::ring(c, r, part, HOVER, ink);
+    centred(c, r, &big, fonts().digits, 20.0, INK, -6.0);
+    centred(c, r, small, fonts().sans, 11.0, MUTED, 11.0);
+}
+
+fn chevron(c: &mut dyn Canvas, r: Rect, open: bool) {
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let mut p = Path::new();
+    if open {
+        p.move_to(x - 4.0, y - 2.0).line_to(x, y + 2.0).line_to(x + 4.0, y - 2.0);
+    } else {
+        p.move_to(x - 2.0, y - 4.0).line_to(x + 2.0, y).line_to(x - 2.0, y + 4.0);
+    }
+    c.stroke_path(&p, MUTED, 1.6);
+}
+
+fn point(ui: &mut Ui, parent: Id, sign: &str, text: &str) -> Id {
+    let row = ui.row(parent, Style::new().w(ALL).gap(8.0));
+    let leading = Paragraph::new(sign, fonts().sans, 16.0, MUTED).leading(1.35);
+    ui.paragraph(row, leading, Style::new().w(Len::Px(if sign.len() > 3 { 28.0 } else { 18.0 })));
+    ui.paragraph(row, Paragraph::new(text, fonts().sans, 16.0, INK).leading(1.35), Style::new().w(ALL));
+    row
+}
+
+fn prose(ui: &mut Ui, list: Id, block: &Block) -> Id {
+    let f = fonts();
+    match block {
+        Block::Text(t) => ui.paragraph(list, Paragraph::new(t, f.sans, 16.0, INK).leading(1.35), Style::new().w(ALL).pad(0.0, 6.0, 0.0, 6.0)),
+        Block::Heading(t) => ui.paragraph(list, Paragraph::new(t, f.semi, 17.0, INK).leading(1.25), Style::new().w(ALL).pad(0.0, 14.0, 0.0, 4.0)),
+        Block::Point(sign, t) => {
+            let around = ui.column(list, Style::new().w(ALL).pad(0.0, 3.0, 0.0, 3.0));
+            point(ui, around, sign, t);
+            around
+        }
+        Block::Code(t) => {
+            let around = ui.column(list, Style::new().w(ALL).pad(0.0, 6.0, 0.0, 6.0));
+            ui.paragraph(around, Paragraph::new(t, f.mono, 13.5, BODY).leading(1.35), Style::new().w(ALL).pad(12.0, 10.0, 12.0, 10.0).radius(10.0).fill(CODE));
+            around
+        }
+    }
+}
+
+fn first_line(t: &str) -> &str {
+    t.lines().find(|l| !l.trim().is_empty()).unwrap_or(t).trim()
+}
+
+fn up_to(t: &str, most: usize) -> String {
+    match t.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", &t[..end]),
+        None => t.to_string(),
+    }
+}

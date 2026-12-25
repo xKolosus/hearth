@@ -461,52 +461,6 @@ fn vec_angle(ux: f64, uy: f64, vx: f64, vy: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::logos::{
-        AISTUDIO_FRAME_SVG_D, AISTUDIO_SPARK_SVG_D, ANTIGRAVITY_SVG_D, CLAUDE_SVG_D, GROQ_SVG_D,
-        OPENROUTER_SVG_D,
-    };
-
-    fn assert_segs_in_bounds(name: &str, d: &str, min_x: f32, min_y: f32, max_x: f32, max_y: f32) {
-        let segs = parse_svg_segments(d);
-        assert!(
-            segs.len() >= 4,
-            "{name}: expected >=4 parsed segments, got {}",
-            segs.len()
-        );
-        let mut saw_close = false;
-        let check = |x: f32, y: f32| {
-            assert!(
-                x.is_finite() && y.is_finite(),
-                "{name}: non-finite coord ({x}, {y})"
-            );
-            assert!(
-                x >= min_x && x <= max_x && y >= min_y && y <= max_y,
-                "{name}: coord ({x}, {y}) outside [{min_x}..{max_x}, {min_y}..{max_y}]"
-            );
-        };
-        for seg in &segs {
-            match *seg {
-                SvgSeg::Move(x, y) | SvgSeg::Line(x, y) => check(x, y),
-                SvgSeg::Cubic(x1, y1, x2, y2, x, y) => {
-                    check(x1, y1);
-                    check(x2, y2);
-                    check(x, y);
-                }
-                SvgSeg::Close => saw_close = true,
-            }
-        }
-        assert!(saw_close, "{name}: expected closing Z/z segment");
-    }
-
-    #[test]
-    fn parses_all_official_brand_svg_paths_in_viewbox() {
-        assert_segs_in_bounds("claude", CLAUDE_SVG_D, -0.5, -0.5, 24.5, 24.5);
-        assert_segs_in_bounds("antigravity", ANTIGRAVITY_SVG_D, 9.0, 10.0, 102.0, 99.0);
-        assert_segs_in_bounds("openrouter", OPENROUTER_SVG_D, -0.5, -0.5, 24.5, 24.5);
-        assert_segs_in_bounds("groq", GROQ_SVG_D, -0.5, -0.5, 24.5, 24.5);
-        assert_segs_in_bounds("aistudio_frame", AISTUDIO_FRAME_SVG_D, -0.5, -0.5, 24.5, 24.5);
-        assert_segs_in_bounds("aistudio_spark", AISTUDIO_SPARK_SVG_D, -0.5, -0.5, 24.5, 24.5);
-    }
 
     #[test]
     fn handles_compact_arc_flags_and_smooth_curves() {
