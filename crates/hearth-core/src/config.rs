@@ -161,6 +161,8 @@ pub struct HearthConfig {
     pub archive_after_days: u32,
     /// What the names of new branches start with, for sessions with a copy of their own. Blank: "hearth/".
     pub branch_prefix: String,
+    /// What they started with before, so branches made then are still known as Hearth's.
+    pub earlier_branch_prefixes: Vec<String>,
     /// Where those copies are kept. Blank: `worktrees` in Hearth's folder.
     pub copies_folder: String,
     /// The editor code opens in, by name. Blank: what Windows has set, or one that is found.
@@ -278,6 +280,7 @@ impl Default for HearthConfig {
             show_used: false,
             archive_after_days: crate::model::ARCHIVE_AFTER_DAYS as u32,
             branch_prefix: String::new(),
+            earlier_branch_prefixes: Vec::new(),
             copies_folder: String::new(),
             code_editor: String::new(),
             machine: crate::machine::MachineConfig::default(),
@@ -337,9 +340,19 @@ impl HearthConfig {
         Some(self.branch_prefix.trim()).filter(|p| !p.is_empty()).unwrap_or(crate::git::BRANCH_PREFIX)
     }
 
-    /// Whether `branch` is named as Hearth names its own.
+    /// New branches start with `prefix` from now on; those there are stay known.
+    pub fn set_branch_prefix(&mut self, prefix: String) {
+        let before = std::mem::replace(&mut self.branch_prefix, prefix);
+        self.earlier_branch_prefixes.retain(|p| !p.is_empty() && *p != before && *p != self.branch_prefix);
+        if !before.is_empty() && before != self.branch_prefix {
+            self.earlier_branch_prefixes.push(before);
+        }
+    }
+
+    /// Whether `branch` is named as Hearth names its own, now or before.
     pub fn is_own_branch(&self, branch: &str) -> bool {
-        branch.starts_with(crate::git::BRANCH_PREFIX) || branch.starts_with(self.new_branch_prefix())
+        let earlier = self.earlier_branch_prefixes.iter().map(String::as_str);
+        [crate::git::BRANCH_PREFIX, self.new_branch_prefix()].into_iter().chain(earlier).any(|p| !p.is_empty() && branch.starts_with(p))
     }
 
     /// The folder new copies go in, one folder in it for each project.
@@ -854,5 +867,15 @@ mod tests {
 
         let applied = loaded.apply_to_paths(&paths);
         assert_eq!(applied.code_roots, vec![tmp.path().join("custom")]);
+    }
+
+    #[test]
+    fn branches_made_under_an_earlier_name_are_still_known() {
+        let mut cfg = HearthConfig::default();
+        for prefix in ["cosmin/", "team/", "cosmin/", ""] {
+            cfg.set_branch_prefix(prefix.into());
+        }
+        assert_eq!((cfg.new_branch_prefix(), cfg.earlier_branch_prefixes.join(" ").as_str()), ("hearth/", "team/ cosmin/"));
+        assert!(["hearth/a", "team/a", "cosmin/a"].iter().all(|b| cfg.is_own_branch(b)) && !cfg.is_own_branch("main"));
     }
 }

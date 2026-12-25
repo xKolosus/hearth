@@ -160,7 +160,7 @@ impl RelayUiState {
             let body: Vec<Id> = ui.nodes[sec.card].children.iter().copied().skip(1).collect();
             for id in body {
                 let own = id == ids.btn_clean_worktree;
-                let show = open && (!own || sel.and_then(|s| s.branch.as_deref()).is_some_and(|b| b.starts_with("hearth/")));
+                let show = open && (!own || sel.and_then(|s| s.branch.as_deref()).is_some_and(|b| self.config.is_own_branch(b)));
                 ui.set_visible(id, show);
             }
             match sec.kind {

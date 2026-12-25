@@ -293,7 +293,7 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
         }
         Key::ShowAs => cfg.show_used = val.pick() == 1,
         Key::CopiesFolder => cfg.copies_folder = val.text(),
-        Key::BranchStart => cfg.branch_prefix = val.text(),
+        Key::BranchStart => cfg.set_branch_prefix(val.text()),
         Key::Editor => {
             let name = val.pick().checked_sub(1).and_then(|i| crate::open_with::EDITORS.get(i)).map(|(name, _)| *name);
             cfg.code_editor = name.unwrap_or_default().to_string();
