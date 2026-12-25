@@ -75,6 +75,8 @@ pub struct BudgetSummary {
 #[derive(Debug, Clone)]
 pub struct Scheduler {
     pub(super) budget: Budget,
+    /// Memory that must stay free whatever took the rest.
+    keep_ram_mb: u32,
     policy: Policy,
     pub(super) slots: Vec<Slot>,
     next_id: SlotId,
@@ -135,6 +137,7 @@ impl Scheduler {
         let next_id = slots.last().map_or(1, |s| s.id + 1);
         Self {
             budget,
+            keep_ram_mb: super::budget::RESERVE_RAM_MB,
             policy,
             slots,
             next_id,
@@ -162,6 +165,12 @@ impl Scheduler {
     pub fn with_night(mut self, night: NightRule) -> Self {
         self.night = night;
         self
+    }
+
+    /// Takes the settings as they are now: the night and what is kept for the person. Running jobs go on; a waiting one
+    /// that asks for more than there is now runs alone.
+    pub fn set_rules(&mut self, night: NightRule, budget: Budget, keep_ram_mb: u32) {
+        (self.night, self.budget, self.keep_ram_mb) = (night, budget, keep_ram_mb);
     }
 
     pub fn night(&self) -> NightRule {
@@ -400,7 +409,7 @@ impl Scheduler {
     fn grant(&mut self, now: DateTime<Utc>, free_ram_mb: Option<u32>) -> Vec<Event> {
         let mut room = Room {
             load: Load::of(self.running().map(|s| &s.weight)),
-            spare_ram: free_ram_mb.map(|f| f.saturating_sub(super::budget::RESERVE_RAM_MB)),
+            spare_ram: free_ram_mb.map(|f| f.saturating_sub(self.keep_ram_mb)),
         };
         self.expire_focus(now);
         // Deferred to the night, a job holds no place: the ones behind it are admitted as if it were absent.

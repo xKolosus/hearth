@@ -7,10 +7,9 @@ mod balloon;
 pub mod ffi;
 mod hearth_popup;
 mod launcher;
-mod startup;
 mod tray_icons;
 
-use crate::feed::Feed;
+use crate::feed::{at_work, Feed};
 use crate::follow;
 use crate::menu_model::{self, MenuAction};
 use crate::notices::{self, Balloon, NoticeTracker};
@@ -18,6 +17,8 @@ use crate::trace;
 use crate::tray_state::IconState;
 use crate::view::TrayView;
 use hearth_core::desktop_window::{self, DesktopWindow};
+use hearth_core::os::startup;
+use hearth_core::{HearthConfig, NoticeConfig};
 use hearth_core::holder::{held_count, stop_held};
 use hearth_core::serve::Client;
 use hearth_core::HearthPaths;
@@ -72,6 +73,7 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
         tracker: NoticeTracker::default(),
         launcher: Launcher::new(paths.hearth_state_dir.clone()),
         startup_enabled,
+        awake: false,
         feed: None,
         paths,
         ui_thread,
@@ -120,6 +122,8 @@ struct App {
     launcher: Launcher,
     /// Whether the tray's Run value is set, as the "Start with Windows" row shows it.
     startup_enabled: bool,
+    /// The PC is being kept from sleeping.
+    awake: bool,
     /// The newest feed, so the popup can be rebuilt when a setting changes; `None` before the first one.
     feed: Option<Feed>,
     paths: HearthPaths,
@@ -151,6 +155,9 @@ impl App {
             Feed::Live(obs) => self.tracker.observe(&obs.sessions),
             Feed::ServeDown => Vec::new(),
         };
+        // Read each time: a change in Settings counts from the next news on.
+        let config = HearthConfig::load(&self.paths);
+        self.stay_awake(config.keep_awake && at_work(&feed));
         let view = TrayView::of_with_startup(&feed, self.startup_enabled);
         self.feed = Some(feed);
         if view.icon != self.icon && self.tray.set_icon(Some(self.icons.get(view.icon))).is_ok() {
@@ -162,8 +169,16 @@ impl App {
         if !self.asking_to_quit {
             self.popup.set_entries(&view.menu);
         }
-        if let Some(b) = notices::balloon(&told) {
-            self.notify(&b);
+        if let Some(b) = notices::balloon(&notices::wanted(told, &config.notices, chrono::Local::now().time())) {
+            self.show_notice(&b, &config.notices);
+        }
+    }
+
+    /// Tells Windows once when it may not, and once when it may, sleep by itself.
+    fn stay_awake(&mut self, awake: bool) {
+        if awake != self.awake {
+            self.awake = awake;
+            ffi::keep_awake(awake);
         }
     }
 
@@ -218,7 +233,7 @@ impl App {
     }
 
     fn toggle_startup(&mut self) {
-        match startup::toggle(self.startup_enabled) {
+        match startup::set(!self.startup_enabled) {
             Ok(now) => self.startup_enabled = now,
             Err(why) => {
                 // Read back what the registry holds, so the row never claims a state it is not in.
@@ -283,8 +298,10 @@ impl App {
                 position,
                 ..
             } => {
-                // A question left unanswered is dropped: the icon always opens the usual menu.
-                if self.asking_to_quit {
+                // A question left unanswered is dropped: the icon always opens the usual menu. Settings may have changed
+                // whether Hearth starts with Windows.
+                let startup = startup::is_enabled();
+                if self.asking_to_quit || std::mem::replace(&mut self.startup_enabled, startup) != startup {
                     self.show_menu();
                 }
                 self.popup.toggle_at(position.x as i32, position.y as i32);
@@ -307,6 +324,10 @@ impl App {
     }
 
     fn notify(&self, b: &Balloon) {
-        balloon::show(self.tray.window_handle() as *mut std::ffi::c_void, b);
+        self.show_notice(b, &NoticeConfig::default());
+    }
+
+    fn show_notice(&self, b: &Balloon, how: &NoticeConfig) {
+        balloon::show(self.tray.window_handle() as *mut std::ffi::c_void, b, how.sound);
     }
 }

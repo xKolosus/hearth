@@ -2,9 +2,9 @@
 
 use super::weight::Weight;
 
-/// Cores always left for the desktop, the editors and the AI sessions themselves.
+/// Cores left, unless the settings say otherwise, for the desktop, the editors and the AI sessions themselves.
 pub const RESERVE_CORES: u32 = 2;
-/// RAM always left free (3 GB on this 16 GB PC).
+/// RAM left free, unless the settings say otherwise.
 pub const RESERVE_RAM_MB: u32 = 3 * 1024;
 
 /// The share of the machine jobs may use: its totals less the reserve.
@@ -15,12 +15,17 @@ pub struct Budget {
 }
 
 impl Budget {
-    /// The budget of a machine with these totals. Never below one core and 512 MB, so a tiny machine still runs
-    /// one job at a time.
+    /// The budget of a machine with these totals and the usual reserve.
     pub fn for_machine(total_cores: u32, total_ram_mb: u32) -> Self {
+        Self::keeping(RESERVE_CORES, RESERVE_RAM_MB, total_cores, total_ram_mb)
+    }
+
+    /// The budget of a machine that keeps `cores` and `ram_mb` for the person. Never below one core and 512
+    /// MB, so a tiny machine still runs one job at a time.
+    pub fn keeping(cores: u32, ram_mb: u32, total_cores: u32, total_ram_mb: u32) -> Self {
         Self {
-            cores: total_cores.saturating_sub(RESERVE_CORES).max(1),
-            ram_mb: total_ram_mb.saturating_sub(RESERVE_RAM_MB).max(512),
+            cores: total_cores.saturating_sub(cores).max(1),
+            ram_mb: total_ram_mb.saturating_sub(ram_mb).max(512),
         }
     }
 

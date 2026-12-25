@@ -226,17 +226,18 @@ impl HearthApp {
             ui.focus(None, false);
             return true;
         }
-        // Enter sends immediately from the composer; Shift+Enter inserts a newline.
+        // Enter, or Ctrl+Enter as Settings has it, sends from the composer; the others insert a newline.
         if ui.focused == Some(self.ids.composer)
             && key == Key::Enter
             && !mods.shift
             && !mods.alt
+            && (mods.ctrl || !self.config.ctrl_enter_sends)
         {
             self.handle_send_selected(ui);
             self.sync_thumb_timer(ctx);
             return true;
         }
-        if ui.focused == Some(self.ids.chat.field) && key == Key::Enter && !mods.shift && !mods.alt {
+        if ui.focused == Some(self.ids.chat.field) && key == Key::Enter && !mods.shift && !mods.alt && (mods.ctrl || !self.config.ctrl_enter_sends) {
             self.state.send_chat(ui, &mut self.ids);
             return true;
         }
@@ -461,7 +462,7 @@ impl HearthApp {
                 return;
             }
             PickerOutcome::Changed(trigger) => {
-                if self.on_setting_picked(ui, trigger) {
+                if self.on_setting_picked(ui, trigger) || self.on_role_picked(ui, trigger, None) {
                     return;
                 }
                 if let Some(choice) = self.run_picker.picked(&self.state.pickers, trigger) {
@@ -470,14 +471,20 @@ impl HearthApp {
                 self.sync_thumb_timer(ctx);
                 return;
             }
+            PickerOutcome::Owner(trigger, i) if self.look_at_role(ui, trigger, i) => return,
             PickerOutcome::Owner(_, i) => return self.look_at_provider(ui, i),
+            PickerOutcome::ChangedOwner(trigger, _, item) if self.on_role_picked(ui, trigger, Some(item)) => {
+                self.sync_thumb_timer(ctx);
+                return;
+            }
             PickerOutcome::ChangedOwner(_, _, item) => {
                 self.pick_provider(ui, item);
                 self.sync_thumb_timer(ctx);
                 return;
             }
             PickerOutcome::More(_) => return self.open_setup(ui),
-            PickerOutcome::Consumed => return,
+            // A list that closed: what arrived meanwhile is shown now.
+            PickerOutcome::Consumed => return self.show_roles(ui),
             PickerOutcome::Ignored => {}
         }
         if let Some(choice) = self.run_picker.handle(ui, ev) {

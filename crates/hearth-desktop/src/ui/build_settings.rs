@@ -2,7 +2,7 @@
 //! it is, a few words on it, and its control on the right. A change is kept at once; there is nothing to press.
 
 use super::settings_icons::{draw_back, draw_page_icon};
-use super::settings_table::{half_hour, Key, Page, Part, HALF_HOURS, KEEP_FREE, LONG_MINUTES};
+use super::settings_table::{half_hour, keepable, Key, Page, Part, HALF_HOURS, KEEP_FREE, LONG_MINUTES};
 #[allow(unused_imports)]
 use super::*;
 
@@ -75,6 +75,8 @@ pub struct SetIds {
     pub setup: Id,
     pub check: Id,
     pub projects: Id,
+    /// Who does what kind of work.
+    pub roles: super::roles::RoleIds,
     pub open_folder: Id,
     pub file: Id,
     pub reset: Id,
@@ -110,13 +112,16 @@ pub struct SettingsState {
     pub models: HashMap<Provider, crate::run_menus::Menu>,
     /// A field that was typed in and is not saved yet.
     pub typed: Option<Key>,
+    /// Windows starts Hearth, as Windows says.
+    pub starts_up: bool,
     /// "Reset Every Setting" was pressed once.
     pub reset_asked: bool,
+    pub roles: super::roles::RolesState,
 }
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { page: Page::General, query: String::new(), open: vec![Provider::Anthropic], models: HashMap::new(), typed: None, reset_asked: false }
+        SettingsState { page: Page::General, query: String::new(), open: vec![Provider::Anthropic], models: HashMap::new(), typed: None, starts_up: false, reset_asked: false, roles: Default::default() }
     }
 }
 
@@ -226,6 +231,29 @@ impl Build<'_> {
         id
     }
 
+    /// The arrow back to the usual, not shown yet.
+    fn back(&mut self, row: Id, name: &str) -> Id {
+        let ink = self.p.muted;
+        let back = self.ui.row(row, Style::new().size(24.0, 24.0).main(Align::Center).cross(Align::Center).radius(RADII.badge).clickable());
+        self.ui.custom(back, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_back(c, r, ink)), Style::new().size(14.0, 14.0));
+        self.ui.set_name(back, &format!("{name}: back to the usual"));
+        self.ui.set_visible(back, false);
+        back
+    }
+
+    /// A kind of work's card: what it is, and under it the models that do it, which come later.
+    fn role(&mut self, role: String) -> super::roles::RoleCard {
+        let (title, help) = super::roles::role_words(&role);
+        self.group(None);
+        let words = format!("{title} {help} {role} model effort order role agents");
+        let cell = self.cell(&words);
+        let (row, _) = self.row_in(cell, &title, help);
+        let back = self.back(row, &title);
+        let add = self.button(row, "Add a Model", &format!("{title}: add a model"));
+        let list = self.ui.column(cell, wide());
+        super::roles::RoleCard { role, list, add, back }
+    }
+
     fn opt(&mut self, key: Key, title: &str, help: &str, kind: Kind) {
         let of = match key {
             Key::Of(provider, _) => provider_display_name(provider),
@@ -241,10 +269,7 @@ impl Build<'_> {
             Key::Of(provider, _) => format!("{}: {title}", provider_display_name(provider)),
             _ => title.to_string(),
         };
-        let back = self.ui.row(row, Style::new().size(24.0, 24.0).main(Align::Center).cross(Align::Center).radius(RADII.badge).clickable());
-        self.ui.custom(back, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_back(c, r, p.muted)), Style::new().size(14.0, 14.0));
-        self.ui.set_name(back, &format!("{name}: back to the usual"));
-        self.ui.set_visible(back, false);
+        let back = self.back(row, &name);
         let mut sides = None;
         let control = match kind {
             Kind::Switch => self.ui.toggle(row, Toggle { on: false, on_color: Some(p.accent), off_color: Some(p.hairline_strong) }, Style::new()),
@@ -392,9 +417,29 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     let zooms = crate::theme::ZOOM_LEVELS.iter().map(|&z| PickItem::new(crate::theme::zoom_label(z))).collect();
     b.opt(Key::Zoom, "Zoom", "Ctrl+= and Ctrl+- change it too", Kind::Pick(zooms));
     b.group(Some("Start"));
+    b.opt(Key::StartUp, "Start with Windows", "Hearth waits by the clock and tells you when it needs you", Kind::Switch);
     let views = vec![PickItem::new("Workspace").detail("One session and what it did"), PickItem::new("Board").detail("Every session side by side")];
     b.opt(Key::OpenOn, "Open On", "", Kind::Pick(views));
     b.opt(Key::SidePanel, "Show the Panel on the Right", "Plan, changes, pages and builds of the session", Kind::Switch);
+
+    b.group(Some("Sessions"));
+    let assistants = ["The one used last", "Claude", "Antigravity", "OpenCode"].map(PickItem::new).into();
+    b.opt(Key::NewWith, "Start New Sessions With", "", Kind::Pick(assistants));
+    b.opt(Key::EnterSends, "Send Messages With", "The other one starts a new line", Kind::Two(["Enter", "Ctrl+Enter"]));
+    b.group(Some("This PC"));
+    b.opt(Key::KeepAwake, "Stay Awake While Agents Work", "Uses more power: the PC does not sleep until they are done", Kind::Switch);
+
+    let hours = || (0..HALF_HOURS).map(|i| PickItem::new(half_hour(i))).collect();
+    b.page(Page::Notifications, "Notifications", "What Windows tells you when you are doing something else.");
+    b.group(Some("Tell Me When"));
+    b.opt(Key::TellNeeds, "An Agent Needs Me", "It asks something, or wants your permission", Kind::Switch);
+    b.opt(Key::TellFailed, "An Agent Stops with an Error", "", Kind::Switch);
+    b.opt(Key::TellFinished, "An Agent Finishes", "", Kind::Switch);
+    b.group(Some("How"));
+    b.opt(Key::Sound, "Play a Sound", "Windows' own sound for notifications", Kind::Switch);
+    b.opt(Key::Quiet, "Quiet Hours", "Nothing pops up. The icon by the clock still shows who waits for you.", Kind::Switch);
+    b.opt(Key::QuietStarts, "Quiet From", "", Kind::Pick(hours()));
+    b.opt(Key::QuietEnds, "Quiet Until", "", Kind::Pick(hours()));
 
     b.nav_heading("AI");
     let head = b.page(Page::Assistants, "Assistants", "The AI tools that work in Hearth.");
@@ -412,6 +457,10 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     b.group(Some("Advanced"));
     b.opt(Key::KeysFolder, "Folder with Your Key Files", "Optional", Kind::Text("None".into()));
 
+    b.page(Page::Roles, "Who Does What", "For work that one agent hands to another: the first model on the list with room left on its plan.");
+    let cards = super::roles::role_names(&config.routes).into_iter().map(|role| b.role(role)).collect();
+    let roles = super::roles::RoleIds { cards, rows: Vec::new() };
+
     b.page(Page::Limits, "Usage Limits", "How much of each plan Hearth may use, and when it looks.");
     b.group(None);
     let shares = KEEP_FREE.iter().map(|n| PickItem::new(if *n == 0 { "Nothing".to_string() } else { format!("{n}%") })).collect();
@@ -426,8 +475,13 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     b.opt(Key::ProjectFolders, "Folders with Your Projects", "With ; between them", Kind::Text("Found from your sessions".into()));
 
     b.page(Page::Builds, "Builds and Tests", "How Anvil shares this PC between the jobs of your agents.");
+    b.group(Some("Always Kept for You"));
+    let [cores, memory] = keepable();
+    let cores = cores.iter().map(|n| PickItem::new(match n { 0 => "None".into(), 1 => "1 core".into(), n => format!("{n} cores") })).collect();
+    let memory = memory.iter().map(|n| PickItem::new(format!("{n} GB"))).collect();
+    b.opt(Key::KeepCores, "Processor", "More kept: the PC stays quicker, and jobs take longer", Kind::Pick(cores));
+    b.opt(Key::KeepMemory, "Memory", "More kept: other programs have room, and fewer jobs run at once", Kind::Pick(memory));
     b.group(Some("Night"));
-    let hours = || (0..HALF_HOURS).map(|i| PickItem::new(half_hour(i))).collect();
     let minutes = LONG_MINUTES.iter().map(|n| PickItem::new(format!("{n} minutes"))).collect();
     b.opt(Key::LongMeans, "Long Jobs Wait for the Night", "Those that need the whole PC for more than this", Kind::Pick(minutes));
     b.opt(Key::NightStarts, "Night Starts", "", Kind::Pick(hours()));
@@ -484,6 +538,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         setup,
         check,
         projects,
+        roles,
         open_folder,
         file,
         reset,

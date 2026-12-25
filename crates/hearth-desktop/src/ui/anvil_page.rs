@@ -7,7 +7,7 @@ use super::jobs::{is_live_job, is_lock_file, job_key, lock_name, short_command};
 use super::team_icons::draw_chevron;
 use super::*;
 use chrono::Local;
-use hearth_core::anvil::{expected_starts, FinishedCount, JobKind, Slot, SlotState, RESERVE_CORES, RESERVE_RAM_MB};
+use hearth_core::anvil::{expected_starts, FinishedCount, JobKind, Slot, SlotState};
 use hearth_core::serve::{SlotView, StatusView};
 
 /// How many waiting jobs a long queue shows at first, and how many more each time.
@@ -319,18 +319,18 @@ fn hairline(ui: &mut Ui, parent: Id, p: &Palette) {
 }
 
 /// The machine: how many cores jobs have, by project, the ones that are kept free, the memory and the disk.
-fn machine(ui: &mut Ui, row: Id, status: &StatusView, inks: &[(Color, u32)], p: &Palette) {
+fn machine(ui: &mut Ui, row: Id, status: &StatusView, kept: u32, inks: &[(Color, u32)], p: &Palette) {
     let (budget, used) = (status.summary.budget, status.summary.in_use);
     // A job that runs alone has the whole machine, whatever its own figures say.
     let (cores, ram) = if used.exclusive { (budget.cores, budget.ram_mb) } else { (used.cores, used.ram_mb) };
     let part = |used: u32, all: u32| used as f32 / all.max(1) as f32;
     let f = fonts();
-    if budget.cores + RESERVE_CORES > MOST_SQUARES {
+    if budget.cores + kept > MOST_SQUARES {
         meter(ui, row, "Processor", &format!("{cores} of {} cores", budget.cores), part(cores, budget.cores), p);
     } else {
         let said = ui.column(row, Style::new().gap(5.0));
         let colours: Vec<Color> = inks.iter().flat_map(|&(ink, n)| std::iter::repeat_n(ink, n as usize)).collect();
-        let (jobs, kept, off, green, rest) = (budget.cores, RESERVE_CORES, p.surface_alt, p.green, p.muted);
+        let (jobs, kept, off, green, rest) = (budget.cores, kept, p.surface_alt, p.green, p.muted);
         let draw = move |c: &mut dyn Canvas, r: Rect| {
             let z = crate::theme::zoom();
             for i in 0..jobs + kept {
@@ -498,7 +498,13 @@ impl RelayUiState {
         } else if status.summary.free_ram_mb + 512 < left {
             format!("Other programs use some memory: {} GB is free for jobs now.", gb(status.summary.free_ram_mb))
         } else {
-            format!("Your PC stays quick: {RESERVE_CORES} cores and {} GB are always kept for you.", gb(RESERVE_RAM_MB))
+            {
+                let (cores, memory) = (self.config.anvil_keep_cores, gb(self.config.anvil_keep_ram_mb));
+                match cores {
+                    0 => format!("{memory} GB of memory is always kept for you."),
+                    n => format!("Your PC stays quick: {n} core{} and {memory} GB are always kept for you.", if n == 1 { "" } else { "s" }),
+                }
+            }
         };
         ui.set_text(ids.anvil.line, &line);
 
@@ -553,7 +559,7 @@ impl RelayUiState {
         } else {
             ui.row(body, Style::new().w(Len::Fill(1.0)).gap(22.0).cross(Align::Center))
         };
-        machine(ui, place, status, &taken, &p);
+        machine(ui, place, status, self.config.anvil_keep_cores, &taken, &p);
 
         let card = ui.column(body, Style::new().w(Len::Fill(1.0)).radius(RADII.card).fill(p.surface).border(1.0, p.line));
         let list = Lines { card, ..list };

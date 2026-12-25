@@ -41,6 +41,7 @@ mod plan_card;
 mod phone_card;
 mod platforms;
 mod rich_text;
+mod roles;
 mod settings;
 mod settings_icons;
 mod settings_table;
@@ -121,6 +122,7 @@ pub use ids::{
 #[cfg(test)]
 pub use build_settings::{CellIds, OptIds};
 pub use phone_card::PhoneLook;
+pub use roles::{left_of, set_entries, RoleAct};
 pub use settings::PageMark;
 pub use settings_table::{read as read_setting, usual as usual_setting, write as write_setting, Key as SetKey, Page as SetPage, Part as SetPart, Val as SetVal};
 pub use sidebar::is_other_repo;

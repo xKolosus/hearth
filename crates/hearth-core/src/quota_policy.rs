@@ -75,18 +75,7 @@ pub fn tightest_window<'a>(buckets: &[&'a QuotaBucket]) -> Option<&'a QuotaBucke
 
 /// The quota floor (percent) of the route that runs on `provider`: `routes.floors` for it, else the default.
 pub fn provider_floor_percent(routes: &crate::route::RouteConfig, provider: Provider) -> u32 {
-    use crate::route::Route;
-    let route = match provider {
-        Provider::Anthropic => Route::ClaudePlan,
-        Provider::Google => Route::Agy,
-        Provider::GoogleApi => Route::GoogleApi,
-        Provider::Vercel => Route::Vercel,
-        Provider::Added(p) => Route::Added(p),
-        Provider::OpenRouter => Route::OpenRouter,
-        Provider::Groq => Route::Groq,
-        Provider::Mistral => Route::Mistral,
-        Provider::OpenCode => Route::OpenCode,
-    };
+    let route = crate::route::Route::of(provider);
     u32::try_from(routes.floor_percent(route).clamp(0, 100)).unwrap_or(0)
 }
 

@@ -1,9 +1,27 @@
 //! Settings: a change is saved as it is made and in force at once. There is no Save button.
 
 use super::{save_config_guarded, HearthApp};
-use crate::ui::{read_setting, usual_setting, write_setting, SetKey, SetPart, SetVal};
+use crate::ui::{read_setting, set_entries, usual_setting, write_setting, RoleAct, SetKey, SetPart, SetVal};
+use hearth_core::route::{Route, RoleEntry};
 use hearth_core::{db::HearthDb, HearthConfig, Provider};
 use hyperpane::widgets::{Ui, UiEvent};
+
+/// Windows' entry that starts Hearth: read, and set.
+#[derive(Clone, Copy)]
+pub(crate) struct StartUp {
+    pub is: fn() -> bool,
+    pub set: fn(bool) -> Result<bool, String>,
+}
+
+impl StartUp {
+    /// The entry itself; a test's window has one of its own.
+    pub fn of_windows() -> StartUp {
+        #[cfg(all(windows, not(test)))]
+        return StartUp { is: hearth_core::os::startup::is_enabled, set: hearth_core::os::startup::set };
+        #[cfg(any(not(windows), test))]
+        StartUp { is: || false, set: |_| Err("not on this system".into()) }
+    }
+}
 
 /// The assistants whose models Settings offers.
 const WITH_MODELS: [Provider; 2] = [Provider::Anthropic, Provider::Google];
@@ -64,6 +82,15 @@ impl HearthApp {
                 let said = self.sign_in(provider, self.config.clone());
                 self.say(ui, said.map_or_else(|e| format!("The sign-in did not start: {e}"), str::to_string));
             }
+        } else if let Some((role, entries, to)) = self.state.role_pressed(&self.ids, id) {
+            self.put_role(ui, &role, entries);
+            // The keyboard goes along with the model that moved.
+            if let Some((place, act)) = to {
+                let row = self.ids.set.roles.rows.iter().find(|r| r.role == role && r.place == place);
+                ui.focus(row.map(|r| match act { RoleAct::Up => r.up, RoleAct::Down => r.down, RoleAct::Remove => r.remove }), false);
+            }
+        } else if set.roles.cards.iter().any(|c| c.add == id) {
+            self.add_to_role(ui, id);
         } else if id == set.check {
             self.spawn_diagnostics_probe(ui, self.config.clone(), true);
         } else if id == set.setup {
@@ -98,6 +125,47 @@ impl HearthApp {
         key.is_some()
     }
 
+    /// Shows who does what, once the models or the settings have changed.
+    pub(crate) fn show_roles(&mut self, ui: &mut Ui) {
+        self.state.show_roles(ui, &mut self.ids, &self.model_lists);
+    }
+
+    fn put_role(&mut self, ui: &mut Ui, role: &str, entries: Vec<RoleEntry>) {
+        self.change_config(ui, &[], |cfg| set_entries(&mut cfg.routes, role, entries));
+        self.show_roles(ui);
+    }
+
+    /// One more model for a kind of work, with its list open to choose another.
+    fn add_to_role(&mut self, ui: &mut Ui, add: hyperpane::widgets::Id) {
+        let Some((role, entries)) = self.state.role_added(&self.ids, add, &self.model_lists) else {
+            return self.say(ui, "No assistant has listed its models yet. Set one up first, under Assistants.".into());
+        };
+        self.put_role(ui, &role, entries);
+        if let Some(model) = self.ids.set.roles.rows.iter().rfind(|r| r.role == role).and_then(|r| r.model) {
+            self.state.pickers.open(ui, model);
+        }
+    }
+
+    /// Another provider's models are looked at in a list of "Who Does What": true when it is one of those lists.
+    pub(crate) fn look_at_role(&mut self, ui: &mut Ui, trigger: hyperpane::widgets::Id, owner: usize) -> bool {
+        let looked = self.state.look_at_role_provider(ui, &self.ids, trigger, owner, &self.model_lists);
+        if let Some(provider) = looked {
+            self.model_lists.want(provider, &self.config);
+            // Read from the disk just now.
+            self.state.look_at_role_provider(ui, &self.ids, trigger, owner, &self.model_lists);
+        }
+        looked.is_some()
+    }
+
+    /// A choice in "Who Does What", `item` of another provider's models or in the list's own: true when it was there.
+    pub(crate) fn on_role_picked(&mut self, ui: &mut Ui, trigger: hyperpane::widgets::Id, item: Option<usize>) -> bool {
+        let ours = self.ids.set.roles.rows.iter().any(|r| [r.model, r.effort, r.keep].contains(&Some(trigger)));
+        if let Some((role, entries)) = self.state.role_picked(&self.ids, trigger, item, &self.model_lists) {
+            self.put_role(ui, &role, entries);
+        }
+        ours
+    }
+
     /// Saves the field that was typed in once the keyboard is somewhere else. Called after every event.
     pub(crate) fn save_typed_setting(&mut self, ui: &mut Ui) {
         if let Some(key) = self.state.settings.typed {
@@ -117,6 +185,13 @@ impl HearthApp {
         if let (SetKey::Zoom, SetVal::Pick(level)) = (key, &val) {
             return self.set_ui_zoom(ui, crate::theme::ZOOM_LEVELS.get(*level).copied().unwrap_or(1.0));
         }
+        if let (SetKey::StartUp, &SetVal::On(on)) = (key, &val) {
+            match (self.start_up.set)(on) {
+                Ok(now) => self.state.settings.starts_up = now,
+                Err(why) => self.say(ui, format!("Windows did not change it: {why}")),
+            }
+            return self.state.show_setting(ui, &self.ids, key);
+        }
         if val != read_setting(key, &self.config) {
             self.change_config(ui, &[key], |cfg| write_setting(key, cfg, val));
         }
@@ -127,7 +202,11 @@ impl HearthApp {
     pub(crate) fn reset_settings(&mut self, ui: &mut Ui) {
         let keys: Vec<SetKey> = self.ids.set.opts.iter().map(|o| o.key).filter(|k| !k.is_theirs()).collect();
         self.state.settings.typed = None;
-        self.change_config(ui, &keys, |cfg| keys.iter().for_each(|&key| write_setting(key, cfg, usual_setting(key))));
+        self.change_config(ui, &keys, |cfg| {
+            keys.iter().for_each(|&key| write_setting(key, cfg, usual_setting(key)));
+            cfg.routes.roles = HearthConfig::default().routes.roles;
+        });
+        self.show_roles(ui);
         self.set_ui_zoom(ui, self.config.ui_zoom);
         self.state.populate_settings_form(ui, &self.ids);
         if self.state.config_parse_error.is_none() {
@@ -173,6 +252,12 @@ impl HearthApp {
         self.state.refresh_platforms(ui, &mut self.ids);
     }
 
+    /// The tray's menu changes it too.
+    pub(crate) fn ask_about_start_up(&mut self, ui: &mut Ui) {
+        self.state.settings.starts_up = (self.start_up.is)();
+        self.state.show_setting(ui, &self.ids, SetKey::StartUp);
+    }
+
     /// Asks the assistants for their models, for the lists in Settings.
     pub(crate) fn offer_models_in_settings(&mut self, ui: &mut Ui, ask: bool) {
         for provider in WITH_MODELS.into_iter().filter(|p| self.config.provider(*p).enabled) {
@@ -181,6 +266,15 @@ impl HearthApp {
             }
             self.state.offer_models(ui, &self.ids, provider, self.model_lists.models(provider));
         }
+        if ask {
+            let named = self.config.routes.roles.iter().flat_map(|l| &l.entries).filter_map(|e| Route::parse(&e.route)?.provider());
+            for provider in named.collect::<std::collections::HashSet<_>>() {
+                if self.config.provider(provider).enabled {
+                    self.model_lists.want(provider, &self.config);
+                }
+            }
+        }
+        self.show_roles(ui);
     }
 }
 
@@ -291,7 +385,7 @@ mod tests {
     fn the_search_finds_a_setting_in_whichever_section_it_is() {
         let tmp = TempStateDir::new("set-search");
         let (mut ui, mut app) = in_settings(&tmp);
-        assert_eq!(rows(&ui, &app), ["Zoom", "Open On", "Show the Panel on the Right"]);
+        assert_eq!(rows(&ui, &app), ["Zoom", "Start with Windows", "Open On", "Show the Panel on the Right", "Start New Sessions With", "Send Messages With", "Stay Awake While Agents Work"]);
         let tools = app.ids.set.pages.iter().find(|p| p.page == SetPage::Assistants).unwrap().nav;
         assert!(app.on_settings_event(&mut ui, &UiEvent::Clicked(tools)));
         assert!(rows(&ui, &app).contains(&"Claude: Model".to_string()));
@@ -366,13 +460,159 @@ mod tests {
     }
 
     #[test]
+    fn starting_with_windows_shows_what_windows_says() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        static ENTRY: AtomicBool = AtomicBool::new(true);
+        let tmp = TempStateDir::new("set-startup");
+        let (mut ui, mut app) = in_settings(&tmp);
+        app.start_up = StartUp {
+            is: || ENTRY.load(SeqCst),
+            set: |on| {
+                ENTRY.store(on, SeqCst);
+                Ok(on)
+            },
+        };
+        let switch = app.ids.set.opt(SetKey::StartUp).control;
+        app.ask_about_start_up(&mut ui);
+        assert!(ui.toggle_on(switch));
+        ui.set_toggle(switch, false);
+        assert!(app.on_settings_event(&mut ui, &UiEvent::Changed(switch)));
+        assert!(!ENTRY.load(SeqCst));
+        app.reset_settings(&mut ui);
+        assert!(!ENTRY.load(SeqCst) && !ui.toggle_on(switch), "resetting Hearth leaves Windows' entry");
+        app.start_up.set = |_| Err("no".into());
+        ui.set_toggle(switch, true);
+        app.on_settings_event(&mut ui, &UiEvent::Changed(switch));
+        assert!(!ui.toggle_on(switch), "refused, the switch goes back");
+    }
+
+    #[test]
+    fn what_a_new_session_starts_with_and_what_sends_can_be_set() {
+        let tmp = TempStateDir::new("set-new");
+        let (mut ui, mut app) = in_settings(&tmp);
+        let hint = |ui: &Ui, id: hyperpane::widgets::Id| match &ui.nodes[id].kind {
+            hyperpane::widgets::Kind::Field(f) => f.placeholder.as_ref().unwrap().text.clone(),
+            _ => unreachable!(),
+        };
+        assert!(hint(&ui, app.ids.composer).ends_with("(Enter to send)"));
+        app.put_setting(&mut ui, SetKey::EnterSends, SetVal::Pick(1));
+        assert!(on_disk(&tmp).ctrl_enter_sends);
+        assert!(hint(&ui, app.ids.composer).ends_with("(Ctrl+Enter to send)") && hint(&ui, app.ids.chat.field).ends_with("(Ctrl+Enter to send)"));
+
+        app.state.set_up = Some(vec![Provider::Anthropic, Provider::Google, Provider::OpenCode]);
+        for (pick, starts) in [(2, Provider::Google), (3, Provider::OpenCode), (1, Provider::Anthropic)] {
+            app.put_setting(&mut ui, SetKey::NewWith, SetVal::Pick(pick));
+            app.start_with_the_last_used(&mut ui);
+            assert_eq!(app.state.draft_provider, starts);
+        }
+        // Turned off, it is not the one to start with.
+        app.put_setting(&mut ui, SetKey::Of(Provider::Anthropic, SetPart::On), SetVal::On(false));
+        app.start_with_the_last_used(&mut ui);
+        assert_ne!(app.state.draft_provider, Provider::Anthropic);
+    }
+
+    /// "opus claude-plan" and so on, as the file has them.
+    fn written(tmp: &TempStateDir, role: &str) -> Vec<String> {
+        on_disk(tmp).routes.entries_for(role, None).unwrap().iter().map(|e| format!("{} {}", e.model, e.route)).collect()
+    }
+
+    fn with_role_models(ui: &mut Ui, app: &mut HearthApp) {
+        let option = ModelOption::new;
+        app.state.show_set_up(ui, &app.ids, vec![Provider::Google, Provider::Anthropic]);
+        app.model_lists.set(Provider::Anthropic, vec![option("default", "Default"), option("fable", "Fable 9"), option("opus", "Opus 9"), option("sonnet", "Sonnet 9"), option("haiku", "Haiku 9")]);
+        let agy = [("gemini-9-neon-high", "Gemini 9 Neon (High)"), ("gemini-9-neon-low", "Gemini 9 Neon (Low)"), ("gemini-helium-high", "Gemini Helium (High)"), ("claude-opus-8-high", "Claude Opus 8 (High)"), ("claude-opus-9-high", "Claude Opus 9 (High)"), ("claude-sonnet-9-high", "Claude Sonnet 9 (High)")];
+        app.model_lists.set(Provider::Google, agy.map(|(id, name)| option(id, name)).into());
+        app.offer_models_in_settings(ui, false);
+    }
+
+    #[test]
+    fn who_does_what_is_ordered_changed_and_put_back_by_hand() {
+        let tmp = TempStateDir::new("set-roles");
+        let (mut ui, mut app) = in_settings(&tmp);
+        with_role_models(&mut ui, &mut app);
+        let row = |app: &HearthApp, role: &str, place: usize| app.ids.set.roles.rows.iter().position(|r| r.role == role && r.place == place).unwrap();
+        let click = |ui: &mut Ui, app: &mut HearthApp, id| assert!(app.on_settings_event(ui, &UiEvent::Clicked(id)));
+        let usual = written(&tmp, "deep");
+        assert_eq!(usual, ["fable claude-plan", "opus claude-plan", "Claude Opus agy"]);
+
+        let down = app.ids.set.roles.rows[row(&app, "deep", 0)].down;
+        click(&mut ui, &mut app, down);
+        assert_eq!(written(&tmp, "deep"), ["opus claude-plan", "fable claude-plan", "Claude Opus agy"]);
+        let now = app.ids.set.roles.rows[row(&app, "deep", 1)].down;
+        assert_eq!(ui.focused, Some(now), "the same model can be moved on at once");
+        let remove = app.ids.set.roles.rows[row(&app, "deep", 2)].remove;
+        click(&mut ui, &mut app, remove);
+        assert_eq!(written(&tmp, "deep"), ["opus claude-plan", "fable claude-plan"]);
+
+        // An effort, and more of the plan kept.
+        let r = &app.ids.set.roles.rows[row(&app, "deep", 0)];
+        let (effort, keep) = (r.effort.unwrap(), r.keep.unwrap());
+        app.state.pickers.set_selected(&mut ui, effort, 1);
+        assert!(app.on_role_picked(&mut ui, effort, None));
+        let keep = app.ids.set.roles.rows[row(&app, "deep", 0)].keep.filter(|k| *k != keep).unwrap();
+        app.state.pickers.set_selected(&mut ui, keep, 6);
+        assert!(app.on_role_picked(&mut ui, keep, None));
+        let first = on_disk(&tmp).routes.entries_for("deep", None).unwrap()[0].clone();
+        assert_eq!((first.effort.as_deref(), first.floor_percent), (Some("low"), Some(30)));
+        assert_eq!(written(&tmp, "lead"), ["opus claude-plan", "Gemini Neon agy"], "the others stay as they are");
+
+        let back = app.ids.set.roles.cards.iter().find(|c| c.role == "deep").unwrap().back;
+        assert!(ui.nodes[back].visible);
+        click(&mut ui, &mut app, back);
+        assert_eq!(written(&tmp, "deep"), usual);
+        let back = app.ids.set.roles.cards.iter().find(|c| c.role == "deep").unwrap().back;
+        assert!(!ui.nodes[back].visible);
+    }
+
+    #[test]
+    fn work_is_given_to_a_model_of_another_provider() {
+        use crate::pickers::PickerOutcome;
+        let tmp = TempStateDir::new("set-roles-other");
+        let (mut ui, mut app) = in_settings(&tmp);
+        with_role_models(&mut ui, &mut app);
+        let add = app.ids.set.roles.cards.iter().find(|c| c.role == "chores").unwrap().add;
+        assert!(app.on_settings_event(&mut ui, &UiEvent::Clicked(add)));
+        assert_eq!(written(&tmp, "chores").len(), 3);
+        let model = app.ids.set.roles.rows.iter().rfind(|r| r.role == "chores").unwrap().model.unwrap();
+        ui.layout();
+        let (owners, _) = app.state.pickers.owner_rows();
+        let shown = app.state.pickers.shown_owner().expect("its list is open");
+        let other = 1 - shown;
+        assert_eq!(app.state.pickers.handle(&mut ui, &UiEvent::Clicked(owners[other])), PickerOutcome::Owner(model, other));
+        assert!(app.look_at_role(&mut ui, model, other));
+        assert_eq!(written(&tmp, "chores").len(), 3, "looking changes nothing");
+        let wanted = if app.state.offered_providers()[other] == Provider::Google { ("neon", "Gemini Neon (High) agy") } else { ("sonnet", "sonnet claude-plan") };
+        app.state.pickers.typed(&mut ui, wanted.0);
+        let search = ui.focused.unwrap();
+        let PickerOutcome::ChangedOwner(_, _, item) = app.state.pickers.handle(&mut ui, &UiEvent::Submit(search)) else { panic!("not picked") };
+        assert!(app.on_role_picked(&mut ui, model, Some(item)));
+        assert_eq!(written(&tmp, "chores")[2], wanted.1);
+        assert_eq!(written(&tmp, "chores")[..2], ["haiku claude-plan", "Gemini Helium agy"]);
+    }
+
+    #[test]
+    fn a_model_nobody_lists_is_said_and_kept() {
+        let tmp = TempStateDir::new("set-roles-unlisted");
+        let (mut ui, mut app) = in_settings(&tmp);
+        app.change_config(&mut ui, &[], |cfg| set_entries(&mut cfg.routes, "docs", vec![RoleEntry::new("Gemini Pro", Route::Agy, None), RoleEntry::new("qwen", Route::Local, None)]));
+        with_role_models(&mut ui, &mut app);
+        let texts: Vec<String> = ui.nodes.iter().map(|n| n.text().to_string()).collect();
+        assert!(texts.iter().any(|t| t == "Antigravity does not list this model now. Choose another one."));
+        assert!(texts.iter().any(|t| t == "qwen (local)"));
+        assert_eq!(written(&tmp, "docs"), ["Gemini Pro agy", "qwen local"], "showing it writes nothing");
+        // Another level of a model that is not there is no choice; the order still is.
+        let up = app.ids.set.roles.rows.iter().find(|r| r.role == "docs" && r.place == 1).unwrap().up;
+        assert!(app.on_settings_event(&mut ui, &UiEvent::Clicked(up)));
+        assert_eq!(written(&tmp, "docs"), ["qwen local", "Gemini Pro agy"]);
+    }
+
+    #[test]
     fn settings_pictures() {
         let Some(dir) = std::env::var_os("HEARTH_SETTINGS_PICTURES").map(std::path::PathBuf::from) else { return };
         std::fs::create_dir_all(&dir).unwrap();
         let tmp = TempStateDir::new("set-pictures");
         let (mut ui, mut app) = in_settings(&tmp);
-        app.model_lists.set(Provider::Anthropic, vec![ModelOption::new("default", "Default"), ModelOption::new("opus", "Opus 9")]);
-        app.offer_models_in_settings(&mut ui, false);
+        with_role_models(&mut ui, &mut app);
         app.put_setting(&mut ui, SetKey::NightStarts, SetVal::Pick(46));
         let pages: Vec<_> = app.ids.set.pages.iter().map(|p| p.page).collect();
         let draw = |ui: &mut Ui, app: &mut HearthApp, name: String, (w, h): (u32, u32)| {

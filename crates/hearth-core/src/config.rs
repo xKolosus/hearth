@@ -73,6 +73,32 @@ pub struct ProviderConfig {
     pub skip_permissions_headless: bool,
 }
 
+/// What Windows tells about the sessions, from the tray.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoticeConfig {
+    pub needs_you: bool,
+    pub failed: bool,
+    pub finished: bool,
+    pub sound: bool,
+    /// Nothing is told between `quiet_hours`, "HH:MM-HH:MM" in local time (may wrap past midnight).
+    pub quiet: bool,
+    pub quiet_hours: String,
+}
+
+impl Default for NoticeConfig {
+    fn default() -> Self {
+        Self { needs_you: true, failed: true, finished: true, sound: true, quiet: false, quiet_hours: "22:00-08:00".into() }
+    }
+}
+
+impl NoticeConfig {
+    /// Whether `time` is in the quiet hours. Hours that cannot be read are none.
+    pub fn is_quiet(&self, time: chrono::NaiveTime) -> bool {
+        self.quiet && crate::anvil::NightWindow::parse(&self.quiet_hours).is_some_and(|hours| hours.contains(time))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HearthConfig {
@@ -117,6 +143,16 @@ pub struct HearthConfig {
     pub anvil_night_window: String,
     /// An exclusive job expected to run longer than this many minutes waits for the night window.
     pub anvil_long_exclusive_minutes: u32,
+    /// Cores and memory Anvil's jobs never get: they stay for the person.
+    pub anvil_keep_cores: u32,
+    pub anvil_keep_ram_mb: u32,
+    /// The tray keeps the PC from sleeping by itself while an agent or a job works.
+    pub keep_awake: bool,
+    pub notices: NoticeConfig,
+    /// The assistant a new session starts with; `None`: the one used last.
+    pub new_session_with: Option<Provider>,
+    /// A message is sent with Ctrl+Enter, and Enter starts a new line.
+    pub ctrl_enter_sends: bool,
     /// This machine's identity: its name, the projects it offers and an optional session cap.
     pub machine: crate::machine::MachineConfig,
     /// The read-only LAN gateway: off by default.
@@ -220,6 +256,12 @@ impl Default for HearthConfig {
             ui_anvil_help: true,
             anvil_night_window: crate::anvil::DEFAULT_NIGHT_WINDOW.to_string(),
             anvil_long_exclusive_minutes: crate::anvil::DEFAULT_LONG_EXCLUSIVE_MINUTES,
+            anvil_keep_cores: crate::anvil::RESERVE_CORES,
+            anvil_keep_ram_mb: crate::anvil::RESERVE_RAM_MB,
+            keep_awake: false,
+            notices: NoticeConfig::default(),
+            new_session_with: None,
+            ctrl_enter_sends: false,
             machine: crate::machine::MachineConfig::default(),
             gateway: crate::gateway::GatewayConfig::default(),
             phone: crate::gateway::PhoneConfig::default(),
@@ -726,6 +768,29 @@ mod tests {
         assert!(!binary_in(&cfg, Provider::Google).contains("no-such"), "one that is gone gives way to the one found");
     }
     use tempfile::TempDir;
+
+    #[test]
+    fn a_file_from_before_an_option_keeps_what_hearth_did_then() {
+        let old: HearthConfig = serde_json::from_str(r#"{"poll_interval_secs": 5}"#).unwrap();
+        assert_eq!((old.anvil_keep_cores, old.anvil_keep_ram_mb, old.keep_awake), (2, 3 * 1024, false));
+        assert_eq!((old.new_session_with, old.ctrl_enter_sends), (None, false));
+        assert_eq!(old.notices, NoticeConfig::default());
+        assert!(old.notices.needs_you && old.notices.failed && old.notices.finished && old.notices.sound && !old.notices.quiet);
+        let some: HearthConfig = serde_json::from_str(r#"{"notices": {"sound": false}, "new_session_with": "anthropic"}"#).unwrap();
+        assert!(!some.notices.sound && some.notices.finished);
+        assert_eq!(some.new_session_with, Some(Provider::Anthropic));
+    }
+
+    #[test]
+    fn quiet_hours_hold_only_when_on_and_readable() {
+        let at = |h, m| chrono::NaiveTime::from_hms_opt(h, m, 0).unwrap();
+        let mut n = NoticeConfig { quiet_hours: "23:00-07:30".into(), ..NoticeConfig::default() };
+        assert!(!n.is_quiet(at(3, 0)), "off");
+        n.quiet = true;
+        assert!(n.is_quiet(at(23, 0)) && n.is_quiet(at(7, 29)) && !n.is_quiet(at(7, 30)) && !n.is_quiet(at(12, 0)));
+        n.quiet_hours = "late".into();
+        assert!(!n.is_quiet(at(3, 0)), "a notice too many is better than one missed");
+    }
 
     #[test]
     fn config_roundtrip_and_path_override() {

@@ -23,9 +23,14 @@ impl RelayUiState {
         }
     }
 
+    /// What `key` is set to, wherever that is kept.
+    pub fn setting(&self, key: Key) -> Val {
+        if key == Key::StartUp { Val::On(self.settings.starts_up) } else { read(key, &self.config) }
+    }
+
     /// Puts one setting's value into its control, and the arrow beside it if it is not the usual one.
     pub fn show_setting(&mut self, ui: &mut Ui, ids: &Ids, key: Key) {
-        let val = read(key, &self.config);
+        let val = self.setting(key);
         let opt = ids.set.opt(key);
         let mut changed = val != usual(key);
         match (&val, opt.sides) {
@@ -50,7 +55,21 @@ impl RelayUiState {
             }
             (Val::Text(text), _) => ui.set_field_text(opt.control, text),
         }
+        if key == Key::EnterSends {
+            self.say_how_to_send(ui, ids);
+        }
         ui.set_visible(opt.back, changed);
+    }
+
+    /// The hint in an empty message field.
+    fn say_how_to_send(&self, ui: &mut Ui, ids: &Ids) {
+        let by = if self.config.ctrl_enter_sends { "Ctrl+Enter" } else { "Enter" };
+        for (field, what) in [(ids.composer, "Message this session"), (ids.chat.field, "Write a message")] {
+            if let Kind::Field(f) = &mut ui.nodes[field].kind {
+                f.placeholder = Some(hyperpane::text::shape(f.font, f.size, &format!("{what}\u{2026} ({by} to send)")));
+            }
+            ui.mark_dirty(field);
+        }
     }
 
     /// What the control of `key` holds now.
@@ -406,7 +425,7 @@ fn detect_agent_hooks() -> (&'static str, String, HookTone) {
 }
 
 /// "LORE: ONLINE (UNLINKED)" → "Lore online (unlinked)": pills are sentence case (see docs/design-system.md).
-fn sentence_case(s: &str) -> String {
+pub(super) fn sentence_case(s: &str) -> String {
     let lower = s.replace(": ", " ").to_lowercase();
     let mut c = lower.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()

@@ -15,6 +15,7 @@ mod mail_desk;
 mod mail_waker;
 mod protocol;
 mod quota_refresh;
+mod rules;
 mod scan;
 mod server;
 mod service;

@@ -306,6 +306,14 @@ fn local_is_skipped_until_it_has_a_probe() {
 }
 
 #[test]
+fn a_provider_and_its_route_name_each_other() {
+    for route in Route::ALL.iter().copied().filter(|r| *r != Route::Local) {
+        assert_eq!(Route::of(route.provider().unwrap()), route);
+    }
+    assert_eq!(Route::Local.provider(), None);
+}
+
+#[test]
 fn an_unverified_model_is_picked_but_marked() {
     let mut f = healthy();
     f.unknown_models.push("Gemini Helium".into());

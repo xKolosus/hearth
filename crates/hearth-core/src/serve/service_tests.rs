@@ -5,7 +5,7 @@ use super::job_tree::{JobTrees, TreeEnd};
 use super::protocol::{Request, Response, SlotAsk};
 use super::service::{FreeRam, Service};
 use super::tree_ender::EndOn;
-use crate::anvil::{Budget, JobKind, Policy, ProcessProbe, Scheduler, SlotState, Usage};
+use crate::anvil::{Budget, JobKind, Policy, ProcessProbe, Scheduler, SlotState, Usage, Weight};
 use crate::db::HearthDb;
 use crate::mailbox::{NeedsAction, NewMessage, SenderCheck, SessionKey};
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -677,6 +677,34 @@ fn night_service(dir: &TempDir) -> Service {
     Service::new(sched, db, Box::new(Alive), Box::new(Unknown), None)
         .unwrap()
         .with_job_trees(Box::new(FakeTrees::new(TreeEnd::Gone)))
+}
+
+#[test]
+fn what_is_kept_for_the_person_can_change_while_jobs_run() {
+    use super::rules::Rules;
+    let dir = TempDir::new().unwrap();
+    let mut s = night_service(&dir);
+    let totals = crate::os::MachineTotals { cores: 6, ram_mb: 16 * 1024 };
+    let job = |cores| {
+        let Request::RequestSlot { mut ask } = ask("one", JobKind::Test, "cargo test") else { unreachable!() };
+        ask.weight = Some(Weight::new(cores, 1024, crate::anvil::DiskLoad::Light));
+        Request::RequestSlot { ask }
+    };
+    let first = view_of(s.handle(job(3), day(12, 0))).slot.id;
+    let second = view_of(s.handle(job(2), day(12, 0))).slot.id;
+    // Seconds apart: a job that is not heard of for longer is over.
+    let at = |secs| day(12, 0) + Duration::seconds(secs);
+    let state = |s: &mut Service, id| view_of(s.handle(Request::Heartbeat { id }, at(5))).slot.state;
+    assert_eq!((state(&mut s, first), state(&mut s, second)), (SlotState::Running, SlotState::Queued), "4 cores for jobs");
+    let less = crate::HearthConfig { anvil_keep_cores: 1, ..Default::default() };
+    s.follow(&Rules::of(&less, totals));
+    s.tick(at(5));
+    assert_eq!(state(&mut s, second), SlotState::Running, "5 cores for jobs");
+    // Kept back again, what runs goes on and the next one waits.
+    s.follow(&Rules::of(&crate::HearthConfig { anvil_keep_cores: 5, ..Default::default() }, totals));
+    s.tick(at(5));
+    let third = view_of(s.handle(job(1), at(5))).slot.id;
+    assert_eq!((state(&mut s, first), state(&mut s, third)), (SlotState::Running, SlotState::Queued));
 }
 
 /// 2026-12-14 at h:m on the wall (the rule reads UTC as local here).

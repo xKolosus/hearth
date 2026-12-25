@@ -265,7 +265,7 @@ fn is_placeholder(provider: Provider, shown: &str) -> bool {
         || s.contains(" + ")
 }
 
-fn effort_label(cli: &str) -> String {
+pub fn effort_label(cli: &str) -> String {
     match cli {
         "none" => "None".to_string(),
         "low" => "Low".to_string(),

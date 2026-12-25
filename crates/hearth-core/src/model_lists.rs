@@ -320,6 +320,19 @@ pub fn newest_model(models: &[ModelOption], name: &str, effort: Option<&str>) ->
     best.map(|(_, m)| m.id.clone())
 }
 
+/// What to write down for the listed model `id` so that a newer version takes its place by itself: its family and tier
+/// ("Claude Opus (High)"). The id as it is when it is not the newest, or [`newest_model`] would read it as another.
+pub fn name_to_follow(models: &[ModelOption], id: &str) -> String {
+    let title = |w: &String| w[..1].to_ascii_uppercase() + &w[1..];
+    let (tier, family): (Vec<String>, Vec<String>) =
+        words_of(id).into_iter().filter(|w| !w.chars().all(|c| c.is_ascii_digit())).partition(|w| Effort::is_level(w));
+    let mut name = family.iter().map(title).collect::<Vec<_>>().join(" ");
+    if let Some(tier) = tier.first() {
+        name += &format!(" ({})", title(tier));
+    }
+    if newest_model(models, &name, None).as_deref() == Some(id) { name } else { id.to_string() }
+}
+
 fn words_of(s: &str) -> Vec<String> {
     s.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
 }
@@ -327,6 +340,24 @@ fn words_of(s: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_of_a_family_is_written_down_by_name_and_an_older_one_by_id() {
+        let models = agy();
+        for (id, name) in [
+            ("claude-opus-5-6-high", "Claude Opus (High)"),
+            ("claude-opus-5-6-low", "Claude Opus (Low)"),
+            ("claude-opus-5-5-high", "claude-opus-5-5-high"),
+            ("gemini-helium-xhigh", "Gemini Helium (Xhigh)"),
+            ("gemini-pro-orchestrator", "Gemini Pro Orchestrator"),
+        ] {
+            assert_eq!(name_to_follow(&models, id), name);
+        }
+        for m in &models {
+            assert_eq!(newest_model(&models, &name_to_follow(&models, &m.id), None).as_ref(), Some(&m.id), "it stands for the same model today");
+        }
+        assert_eq!(name_to_follow(&[], "g-9"), "g-9");
+    }
 
     fn agy() -> Vec<ModelOption> {
         ["gemini-4-neon-high", "gemini-4-neon-low", "gemini-helium-high", "gemini-helium-xhigh", "gemini-pro-orchestrator",

@@ -17,6 +17,7 @@ mod tests;
 pub use config::{ClaudeWithoutReading, RoleEntry, RoleList, RouteConfig};
 pub use live::{pick_live, LiveSources};
 
+use crate::Provider;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -68,6 +69,37 @@ impl Route {
     pub fn parse(s: &str) -> Option<Route> {
         let s = s.trim().to_ascii_lowercase();
         Route::ALL.iter().copied().find(|r| r.name() == s).or_else(|| crate::platforms::PlatformId::parse(&s).map(Route::Added))
+    }
+
+    /// The route that pays for `provider`'s models.
+    pub fn of(provider: Provider) -> Route {
+        match provider {
+            Provider::Anthropic => Route::ClaudePlan,
+            Provider::Google => Route::Agy,
+            Provider::GoogleApi => Route::GoogleApi,
+            Provider::Vercel => Route::Vercel,
+            Provider::Added(p) => Route::Added(p),
+            Provider::OpenRouter => Route::OpenRouter,
+            Provider::Groq => Route::Groq,
+            Provider::Mistral => Route::Mistral,
+            Provider::OpenCode => Route::OpenCode,
+        }
+    }
+
+    /// Whose models this route runs; `None` for the ones of this PC.
+    pub fn provider(self) -> Option<Provider> {
+        Some(match self {
+            Route::ClaudePlan => Provider::Anthropic,
+            Route::Agy => Provider::Google,
+            Route::GoogleApi => Provider::GoogleApi,
+            Route::OpenRouter => Provider::OpenRouter,
+            Route::Groq => Provider::Groq,
+            Route::Mistral => Provider::Mistral,
+            Route::OpenCode => Provider::OpenCode,
+            Route::Vercel => Provider::Vercel,
+            Route::Added(p) => Provider::Added(p),
+            Route::Local => return None,
+        })
     }
 
     /// The provider name `hearth env` lists for this route (E0's `ProviderProbe::provider`). `local` has no probe.

@@ -3,7 +3,8 @@
 //! each session's change is told once.
 
 use crate::tray_state::{needs_you_phrase, Activity, Ask, LastSpeaker, SessionView};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveTime, Utc};
+use hearth_core::NoticeConfig;
 use std::collections::HashMap;
 
 /// Lines listed in one notice that tells of several changes.
@@ -115,6 +116,20 @@ fn change(before: Option<Activity>, now: &SessionView) -> Option<NoticeKind> {
     }
 }
 
+/// The ones the settings ask for; none in the quiet hours. Nothing is told later: the icon still shows who waits.
+pub fn wanted(mut told: Vec<Notice>, set: &NoticeConfig, time: NaiveTime) -> Vec<Notice> {
+    let quiet = set.is_quiet(time);
+    told.retain(|n| {
+        !quiet
+            && match n.kind {
+                NoticeKind::NeedsYou => set.needs_you,
+                NoticeKind::RunFailed => set.failed,
+                NoticeKind::RunFinished => set.finished,
+            }
+    });
+    told
+}
+
 /// One notice for everything one observation brought: Windows shows one balloon at a time, and a new one replaces
 /// the last, so several changes are told together.
 pub fn balloon(notices: &[Notice]) -> Option<Balloon> {
@@ -207,6 +222,23 @@ mod tests {
         let mut quiet = at(view("b", Activity::Idle), 1);
         quiet.last_speaker = LastSpeaker::Tool;
         assert!(t.observe(&[quiet]).is_empty());
+    }
+
+    #[test]
+    fn only_the_notices_asked_for_are_told_and_none_in_the_quiet_hours() {
+        let mut t = NoticeTracker::default();
+        t.observe(&["n", "f", "d"].map(|id| at(view(id, Activity::Working), 0)));
+        let next = [("n", Activity::NeedsYou(Ask::Question)), ("f", Activity::Failed), ("d", Activity::Idle)];
+        let told = t.observe(&next.map(|(id, a)| at(view(id, a), 5)));
+        let clock = |h| NaiveTime::from_hms_opt(h, 0, 0).unwrap();
+        let ids = |set: &NoticeConfig, h| kinds(&wanted(told.clone(), set, clock(h))).iter().map(|(_, id)| id.to_string()).collect::<Vec<_>>();
+        let all = NoticeConfig::default();
+        assert_eq!(ids(&all, 3), ["n", "f", "d"], "as it always was");
+        assert_eq!(ids(&NoticeConfig { finished: false, ..all.clone() }, 3), ["n", "f"]);
+        assert_eq!(ids(&NoticeConfig { needs_you: false, failed: false, ..all.clone() }, 3), ["d"]);
+        let night = NoticeConfig { quiet: true, ..all };
+        assert!(ids(&night, 3).is_empty());
+        assert_eq!(ids(&night, 12), ["n", "f", "d"]);
     }
 
     #[test]

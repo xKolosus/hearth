@@ -28,6 +28,12 @@ pub(super) fn draw_page_icon(c: &mut dyn Canvas, r: Rect, page: Page, ink: Color
             lines(&[(16.0, 8.0), (19.0, 11.0)]);
             c.stroke_path(&g.circle(8.0, 16.0, 4.3), ink, w);
         }
+        Page::Roles => {
+            for y in [6.0, 12.0, 18.0] {
+                lines(&[(9.0, y), (20.0, y)]);
+                lines(&[(4.0, y), (5.2, y)]);
+            }
+        }
         Page::Limits => {
             c.stroke_path(&g.arc(12.0, 14.5, 8.5, 180.0, 360.0), ink, w);
             c.stroke_path(&g.polyline(&[(12.0, 14.5), (15.8, 9.8)]), ink, w);
@@ -56,6 +62,14 @@ pub(super) fn draw_page_icon(c: &mut dyn Canvas, r: Rect, page: Page, ink: Color
         }
         Page::General | Page::Assistants | Page::Builds => {}
     }
+}
+
+/// An arrow up or down: earlier or later on a list.
+pub(super) fn draw_step(c: &mut dyn Canvas, r: Rect, up: bool, ink: Color) {
+    let g = Grid::new(r);
+    let y = |y: f32| if up { y } else { 24.0 - y };
+    c.stroke_path(&g.polyline(&[(12.0, y(19.0)), (12.0, y(5.5))]), ink, g.width(2.0));
+    c.stroke_path(&g.polyline(&[(6.5, y(11.0)), (12.0, y(5.5)), (17.5, y(11.0))]), ink, g.width(2.0));
 }
 
 /// An arrow going round to the left: back to what the setting was.

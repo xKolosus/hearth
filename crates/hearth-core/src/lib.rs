@@ -105,7 +105,7 @@ pub use artifact_scan::{
 pub use claude::{compute_claude_usage_buckets, scan_claude_sessions};
 pub use config::{
     launch_provider_login, probe_diagnostics, register_hearth_mcp_in_agy, DefaultView,
-    CliLogin, HearthConfig, ProviderConfig, ProviderHealth, SystemDiagnostics, TerminalPreference,
+    CliLogin, HearthConfig, NoticeConfig, ProviderConfig, ProviderHealth, SystemDiagnostics, TerminalPreference,
 };
 pub use db::{ArtifactQuery, DelegationSource, HearthDb, IndexedArtifact, ProjectRow, SessionFiles, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};
 pub use engine::{
@@ -123,7 +123,7 @@ pub use model::*;
 pub use model_catalog::{
     by_effort, is_model_id, parse_agy_models, split_effort, with_effort, transcript_model_id, Effort, ModelOption,
 };
-pub use model_lists::{fetch_models, models_are_old, newest_model, save_models, saved_models};
+pub use model_lists::{fetch_models, models_are_old, name_to_follow, newest_model, save_models, saved_models};
 pub use openai_compat::preset_for;
 pub use paths::{pasted_dir, HearthPaths};
 pub use quota_policy::{

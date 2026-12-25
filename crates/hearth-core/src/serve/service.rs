@@ -132,6 +132,11 @@ impl Service {
         })
     }
 
+    /// Takes the settings as they are now; the next tick grants by them.
+    pub(super) fn follow(&mut self, rules: &super::rules::Rules) {
+        self.sched.set_rules(rules.night, rules.budget, rules.keep_ram_mb);
+    }
+
     /// Keeps a hand-written lock's hold `secs` after its file goes (serve passes anvil.json's `lock_handoff_secs`).
     pub fn with_lock_handoff(mut self, secs: u32) -> Self {
         self.lock_handoff = Duration::seconds(i64::from(secs));

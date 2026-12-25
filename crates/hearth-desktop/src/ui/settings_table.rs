@@ -9,10 +9,10 @@ use hearth_core::{DefaultView, HearthConfig, Provider, TerminalPreference};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     General,
-    #[allow(dead_code)]
     Notifications,
     Assistants,
     Keys,
+    Roles,
     Limits,
     Projects,
     Builds,
@@ -37,6 +37,20 @@ pub enum Key {
     Zoom,
     OpenOn,
     SidePanel,
+    /// Windows' own entry, not in Hearth's file.
+    StartUp,
+    NewWith,
+    EnterSends,
+    KeepAwake,
+    TellNeeds,
+    TellFailed,
+    TellFinished,
+    Sound,
+    Quiet,
+    QuietStarts,
+    QuietEnds,
+    KeepCores,
+    KeepMemory,
     Of(Provider, Part),
     KeysFolder,
     ReadLimits,
@@ -53,9 +67,9 @@ pub enum Key {
 }
 
 impl Key {
-    /// Whether "Reset Every Setting" leaves it: it says where the person's own things are.
+    /// Whether "Reset Every Setting" leaves it: it says where the person's own things are, or is not Hearth's to reset.
     pub fn is_theirs(self) -> bool {
-        matches!(self, Key::KeysFolder | Key::ProjectFolders | Key::PcName)
+        matches!(self, Key::KeysFolder | Key::ProjectFolders | Key::PcName | Key::StartUp)
     }
 }
 
@@ -89,8 +103,39 @@ pub fn half_hour(i: usize) -> String {
     format!("{:02}:{:02}", i / 2, i % 2 * 30)
 }
 
-/// The night's two ends, each as the half hour it falls in.
+/// Cores and gigabytes that can be kept from jobs, as far as this PC has more than that.
+const KEEP_CORES: [u32; 9] = [0, 1, 2, 3, 4, 6, 8, 12, 16];
+const KEEP_GB: [u32; 9] = [1, 2, 3, 4, 6, 8, 12, 16, 32];
+
+/// What there is to keep on this PC: cores, and gigabytes. At least one core and a gigabyte stay for the jobs.
+pub fn keepable() -> [&'static [u32]; 2] {
+    let pc = hearth_core::os::machine_totals();
+    [some_of(&KEEP_CORES, pc.cores), some_of(&KEEP_GB, pc.ram_mb / 1024)]
+}
+
+fn some_of(steps: &[u32], all: u32) -> &[u32] {
+    &steps[..steps.iter().filter(|&&n| n < all).count().max(1)]
+}
+
+/// Assistants a new session can always start with; none of them is the one used last.
+pub const NEW_WITH: [Option<Provider>; 4] = [None, Some(Provider::Anthropic), Some(Provider::Google), Some(Provider::OpenCode)];
+
 fn night(cfg: &HearthConfig) -> [usize; 2] {
+    half_hours(&cfg.anvil_night_window, hearth_core::anvil::DEFAULT_NIGHT_WINDOW)
+}
+
+fn quiet(cfg: &HearthConfig) -> [usize; 2] {
+    half_hours(&cfg.notices.quiet_hours, hearth_core::anvil::DEFAULT_NIGHT_WINDOW)
+}
+
+/// `window` with one end moved; `None` if it would end as it starts: that is no time at all, or all day.
+fn moved(mut ends: [usize; 2], end: bool, to: usize) -> Option<String> {
+    ends[usize::from(end)] = to;
+    (ends[0] != ends[1]).then(|| format!("{}-{}", half_hour(ends[0]), half_hour(ends[1])))
+}
+
+/// The two ends of "22:00-08:00", each as the half hour it falls in.
+fn half_hours(window: &str, or: &str) -> [usize; 2] {
     let ends = |window: &str| -> Option<[usize; 2]> {
         let (from, to) = window.split_once('-')?;
         let at = |t: &str| -> Option<usize> {
@@ -100,7 +145,7 @@ fn night(cfg: &HearthConfig) -> [usize; 2] {
         };
         Some([at(from)?, at(to)?])
     };
-    ends(&cfg.anvil_night_window).or_else(|| ends(hearth_core::anvil::DEFAULT_NIGHT_WINDOW)).unwrap_or([44, 16])
+    ends(window).or_else(|| ends(or)).unwrap_or([44, 16])
 }
 
 /// The nearest of `steps`, for a number set by hand in the file.
@@ -121,6 +166,20 @@ pub fn read(key: Key, cfg: &HearthConfig) -> Val {
         Key::Zoom => Val::Pick(crate::theme::zoom_index(cfg.ui_zoom)),
         Key::OpenOn => Val::Pick(cfg.default_view.as_index()),
         Key::SidePanel => Val::On(cfg.show_aux_pane_by_default),
+        // Asked of Windows, see `RelayUiState::setting`.
+        Key::StartUp => Val::On(false),
+        Key::NewWith => Val::Pick(NEW_WITH.iter().position(|p| *p == cfg.new_session_with).unwrap_or(0)),
+        Key::EnterSends => Val::Pick(usize::from(cfg.ctrl_enter_sends)),
+        Key::KeepAwake => Val::On(cfg.keep_awake),
+        Key::TellNeeds => Val::On(cfg.notices.needs_you),
+        Key::TellFailed => Val::On(cfg.notices.failed),
+        Key::TellFinished => Val::On(cfg.notices.finished),
+        Key::Sound => Val::On(cfg.notices.sound),
+        Key::Quiet => Val::On(cfg.notices.quiet),
+        Key::QuietStarts => Val::Pick(quiet(cfg)[0]),
+        Key::QuietEnds => Val::Pick(quiet(cfg)[1]),
+        Key::KeepCores => Val::Pick(nearest(keepable()[0], cfg.anvil_keep_cores)),
+        Key::KeepMemory => Val::Pick(nearest(keepable()[1], cfg.anvil_keep_ram_mb / 1024)),
         Key::Of(provider, part) => {
             let of = cfg.provider(provider);
             match part {
@@ -152,6 +211,22 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
         Key::Zoom => cfg.ui_zoom = crate::theme::ZOOM_LEVELS.get(val.pick()).copied().unwrap_or(1.0),
         Key::OpenOn => cfg.default_view = DefaultView::from_index(val.pick()),
         Key::SidePanel => cfg.show_aux_pane_by_default = val.on(),
+        Key::StartUp => {}
+        Key::NewWith => cfg.new_session_with = NEW_WITH.get(val.pick()).copied().flatten(),
+        Key::EnterSends => cfg.ctrl_enter_sends = val.pick() == 1,
+        Key::KeepAwake => cfg.keep_awake = val.on(),
+        Key::TellNeeds => cfg.notices.needs_you = val.on(),
+        Key::TellFailed => cfg.notices.failed = val.on(),
+        Key::TellFinished => cfg.notices.finished = val.on(),
+        Key::Sound => cfg.notices.sound = val.on(),
+        Key::Quiet => cfg.notices.quiet = val.on(),
+        Key::QuietStarts | Key::QuietEnds => {
+            if let Some(hours) = moved(quiet(cfg), key == Key::QuietEnds, val.pick()) {
+                cfg.notices.quiet_hours = hours;
+            }
+        }
+        Key::KeepCores => cfg.anvil_keep_cores = keepable()[0].get(val.pick()).copied().unwrap_or(2),
+        Key::KeepMemory => cfg.anvil_keep_ram_mb = keepable()[1].get(val.pick()).copied().unwrap_or(3) * 1024,
         Key::Of(provider, part) => {
             let of = slot(cfg, provider);
             match part {
@@ -172,11 +247,8 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
         Key::ProjectFolders => cfg.code_roots = val.text().split(';').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
         Key::LongMeans => cfg.anvil_long_exclusive_minutes = LONG_MINUTES.get(val.pick()).copied().unwrap_or(20),
         Key::NightStarts | Key::NightEnds => {
-            let mut ends = night(cfg);
-            ends[usize::from(key == Key::NightEnds)] = val.pick();
-            // A night that ends as it starts would be no night, or all day.
-            if ends[0] != ends[1] {
-                cfg.anvil_night_window = format!("{}-{}", half_hour(ends[0]), half_hour(ends[1]));
+            if let Some(hours) = moved(night(cfg), key == Key::NightEnds, val.pick()) {
+                cfg.anvil_night_window = hours;
             }
         }
         Key::CheckWebsites => cfg.check_websites = val.on(),
@@ -190,4 +262,47 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
 /// What it is until somebody changes it.
 pub fn usual(key: Key) -> Val {
     read(key, &HearthConfig::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_new_option_reads_back_what_was_written() {
+        use Key::*;
+        let mut cfg = HearthConfig::default();
+        for (key, val) in [
+            (NewWith, Val::Pick(1)),
+            (EnterSends, Val::Pick(1)),
+            (KeepAwake, Val::On(true)),
+            (TellNeeds, Val::On(false)),
+            (TellFailed, Val::On(false)),
+            (TellFinished, Val::On(false)),
+            (Sound, Val::On(false)),
+            (Quiet, Val::On(true)),
+            (QuietStarts, Val::Pick(46)),
+            (QuietEnds, Val::Pick(15)),
+            (KeepCores, Val::Pick(0)),
+            (KeepMemory, Val::Pick(0)),
+        ] {
+            assert_ne!(read(key, &cfg), val, "{key:?} is something else until then");
+            write(key, &mut cfg, val.clone());
+            assert_eq!(read(key, &cfg), val, "{key:?}");
+        }
+        assert_eq!(cfg.notices.quiet_hours, "23:00-07:30");
+        assert_eq!((cfg.anvil_keep_cores, cfg.anvil_keep_ram_mb), (0, 1024));
+        assert_eq!(cfg.anvil_night_window, HearthConfig::default().anvil_night_window, "the night of the jobs is its own");
+        // Quiet from half past seven to half past seven would be all day: not taken.
+        write(QuietStarts, &mut cfg, Val::Pick(15));
+        assert_eq!(cfg.notices.quiet_hours, "23:00-07:30");
+    }
+
+    #[test]
+    fn what_can_be_kept_leaves_the_jobs_something() {
+        assert_eq!(some_of(&KEEP_CORES, 6), [0, 1, 2, 3, 4]);
+        assert_eq!(some_of(&KEEP_GB, 16), [1, 2, 3, 4, 6, 8, 12]);
+        assert_eq!(some_of(&KEEP_CORES, 1), [0]);
+        assert_eq!(some_of(&KEEP_GB, 1), [1], "a list is never empty");
+    }
 }

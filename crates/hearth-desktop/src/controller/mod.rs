@@ -136,6 +136,7 @@ pub(crate) struct HearthApp {
     pub(crate) menu_link: Option<String>,
     /// Scales the tree's fixed geometry to the UI zoom after every callback (free at 100%).
     pub(crate) zoom_pass: crate::zoom::ZoomPass,
+    pub(crate) start_up: settings::StartUp,
     /// The system's text size (Windows: Accessibility, Text size); the zoom multiplies it.
     pub(crate) system_text_scale: f32,
     /// The zoom the user chose (Ctrl+= / Ctrl+- / Settings); the one in force may be lower to fit the window.
@@ -275,6 +276,7 @@ impl HearthApp {
             context_menus: ContextMenuState::default(),
             menu_link: None,
             zoom_pass: crate::zoom::ZoomPass::default(),
+            start_up: settings::StartUp::of_windows(),
             system_text_scale: 1.0,
             chosen_zoom,
             zoom_toast: None,
@@ -453,6 +455,7 @@ impl HearthApp {
         }
         self.look_at_phones();
         self.offer_models_in_settings(ui, true);
+        self.ask_about_start_up(ui);
         // One that was missing or signed out may have been installed or signed in since, here or outside Hearth.
         let all_well = self.state.diagnostics_loaded && self.state.diagnostics.assistants_ready(&self.config);
         if all_well {
@@ -556,9 +559,7 @@ impl HearthApp {
         if is_new {
             let offered = self.state.offered_providers();
             let quota = &self.state.snapshot.quota;
-            // An estimate is no reason to choose another provider.
-            let left = |p| Some(hearth_core::summarize_provider_quota(quota, p)).filter(|s| !s.is_estimate).and_then(|s| s.remaining_fraction);
-            self.run_picker.offer(&mut self.state.pickers, offered, left);
+            self.run_picker.offer(&mut self.state.pickers, offered, |p| crate::ui::left_of(quota, p));
         }
         true
     }

@@ -12,6 +12,7 @@ const TRAY_ICON_UID: u32 = 1;
 const NIM_MODIFY: u32 = 0x0000_0001;
 const NIF_INFO: u32 = 0x0000_0010;
 const NIIF_INFO: u32 = 0x0000_0001;
+const NIIF_NOSOUND: u32 = 0x0000_0010;
 /// Held back while the user is in quiet hours or presenting.
 const NIIF_RESPECT_QUIET_TIME: u32 = 0x0000_0080;
 
@@ -42,7 +43,7 @@ extern "system" {
 }
 
 /// Shows `balloon` from the tray icon whose hidden window is `hwnd`. False if the shell refused it.
-pub fn show(hwnd: *mut c_void, balloon: &Balloon) -> bool {
+pub fn show(hwnd: *mut c_void, balloon: &Balloon, sound: bool) -> bool {
     // SAFETY: all-zero is a valid NOTIFYICONDATAW (null handles, empty strings).
     let mut nid: NotifyIconData = unsafe { std::mem::zeroed() };
     nid.cb_size = size_of::<NotifyIconData>() as u32;
@@ -51,7 +52,7 @@ pub fn show(hwnd: *mut c_void, balloon: &Balloon) -> bool {
     nid.flags = NIF_INFO;
     fill(&mut nid.info_title, &balloon.title);
     fill(&mut nid.info, &balloon.body);
-    nid.info_flags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    nid.info_flags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME | if sound { 0 } else { NIIF_NOSOUND };
     // SAFETY: a fully initialised struct of the size it says, read during the call only.
     unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) != 0 }
 }

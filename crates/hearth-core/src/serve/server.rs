@@ -7,13 +7,14 @@ use super::endpoint::Endpoint;
 use super::external_lock::{LockFile, LockSource};
 use super::gateway_keeper::GatewayKeeper;
 use super::protocol::{Envelope, Request, Response};
+use super::rules::RulesFile;
 use super::instance::claim_instance;
 use super::mail_waker;
 use super::scan::{self, ScanBoard};
 use super::service::{Service, SystemRam};
 use super::settings::AnvilSettings;
 use super::ticker::{self, Bell};
-use crate::anvil::{Budget, NightRule, Policy, Scheduler};
+use crate::anvil::{Policy, Scheduler};
 use crate::db::HearthDb;
 use crate::os::{machine_totals, random_token, same_secret, SystemProbe};
 use crate::paths::HearthPaths;
@@ -34,12 +35,10 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     // Held until serve exits: a second serve started at the same moment stops here.
     let _instance = claim_instance(paths)?;
     let db = HearthDb::open(paths)?;
-    let totals = machine_totals();
-    let config = crate::config::HearthConfig::load(paths);
-    let night = NightRule::from_settings(&config.anvil_night_window, config.anvil_long_exclusive_minutes);
+    let rules = RulesFile::new(paths, machine_totals());
     let settings = AnvilSettings::load(paths);
-    let sched = Scheduler::new(Budget::for_machine(totals.cores, totals.ram_mb), Policy::default())
-        .with_night(night)
+    let sched = Scheduler::new(rules.now().budget, Policy::default())
+        .with_night(rules.now().night)
         .with_backfill(settings.backfill_rule());
     let board = scan::start(paths.clone(), settings.external_lock.clone());
     // The waker reads anvil.json each pass: off (the default), it does nothing.
@@ -51,8 +50,9 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     }
     let lock: Option<Box<dyn LockSource>> =
         settings.external_lock.map(|p| Box::new(LockFile(p)) as Box<dyn LockSource>);
-    let service = Service::new(sched, db, Box::new(SystemProbe), Box::new(SystemRam), lock)?
+    let mut service = Service::new(sched, db, Box::new(SystemProbe), Box::new(SystemRam), lock)?
         .with_lock_handoff(settings.lock_handoff_secs);
+    service.follow(&rules.now());
     let service = Arc::new(Mutex::new(service));
 
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind loopback: {e}"))?;
@@ -64,7 +64,7 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     // above is not exposed through it. Hearth never touches firewall rules.
     let gateway = GatewayKeeper::start(paths.clone(), std::env::current_exe().map_err(|e| e.to_string())?, port)?;
 
-    ticker::start(Arc::clone(&service), Arc::clone(&bell), Arc::clone(&board));
+    ticker::start(Arc::clone(&service), Arc::clone(&bell), Arc::clone(&board), rules);
     super::quota_refresh::start(paths.clone(), Arc::clone(&service));
     super::artifact_refresh::start(paths.clone(), Arc::clone(&service));
 

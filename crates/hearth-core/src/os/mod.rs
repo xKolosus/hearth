@@ -16,6 +16,8 @@ mod process;
 mod ready;
 mod secret;
 mod shell;
+#[cfg(windows)]
+pub mod startup;
 pub mod vault;
 mod watch;
 
@@ -29,6 +31,8 @@ pub use networks::{adapter_addresses, AdapterAddress, NetworkKind};
 pub use own_window::spawn_in_window;
 pub use page_engine::{get_page_engine, has_page_engine};
 pub use path_now::path_now;
+#[cfg(windows)]
+use path_now::{registry_text, CURRENT_USER};
 pub use process::{end_process_tree, is_pid_alive, keep_handles_from_children, pid_state, process_started_filetime, SystemProbe};
 pub use ready::wait_for_connection;
 pub use secret::{random_token, same_secret};

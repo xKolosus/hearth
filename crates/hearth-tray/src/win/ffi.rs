@@ -41,6 +41,7 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentThreadId() -> u32;
+    fn SetThreadExecutionState(state: u32) -> u32;
     fn GetCurrentProcess() -> *mut c_void;
     fn SetProcessWorkingSetSize(process: *mut c_void, min: usize, max: usize) -> i32;
 }
@@ -128,6 +129,15 @@ pub fn light_taskbar() -> bool {
     // SAFETY: both names end in 0, and `light` has the four bytes asked for.
     let failed = unsafe { RegGetValueW(CURRENT_USER, key.as_ptr(), value.as_ptr(), NUMBER_ONLY, null_mut(), &mut light, &mut bytes) };
     failed == 0 && light != 0
+}
+
+/// Keeps the PC from sleeping by itself, or lets it again. The screen may still go off, and closing the lid or pressing
+/// Sleep still works. It holds for the thread that asks, so it ends with the tray.
+pub fn keep_awake(awake: bool) {
+    const CONTINUOUS: u32 = 0x8000_0000;
+    const SYSTEM_REQUIRED: u32 = 0x0000_0001;
+    // SAFETY: flags only.
+    unsafe { SetThreadExecutionState(if awake { CONTINUOUS | SYSTEM_REQUIRED } else { CONTINUOUS }) };
 }
 
 pub fn error_box(caption: &str, text: &str) {
