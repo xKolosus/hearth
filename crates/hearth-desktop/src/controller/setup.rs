@@ -130,10 +130,7 @@ impl HearthApp {
                     });
                 }
             }
-            Ask::RemoveKey(provider) => match forget_key(provider) {
-                Ok(_) => self.setup.removed(ui, provider, &self.config),
-                Err(e) => self.setup.failed(ui, e),
-            },
+            Ask::RemoveKey(provider) => self.forget_key_of(provider, false),
             Ask::Folder(folder) => self.set_keys_folder(ui, folder),
         }
     }
@@ -150,6 +147,11 @@ impl HearthApp {
             }
         });
         Ok("Sign in in your browser.")
+    }
+
+    /// Takes a key out of the store, off the window's thread: a busy Windows can take seconds to find it.
+    pub(super) fn forget_key_of(&self, provider: Provider, platform: bool) {
+        self.setup_work(move || Answer::Forgot { provider, platform, said: forget_key(provider) });
     }
 
     fn setup_work(&self, work: impl FnOnce() -> Answer + Send + 'static) {
@@ -178,6 +180,20 @@ impl HearthApp {
     /// Shows what came back since the last tick.
     pub(crate) fn drain_setup(&mut self, ui: &mut Ui) {
         while let Ok(answer) = self.setup_rx.try_recv() {
+            let answer = match answer {
+                Answer::Forgot { provider, platform: true, said } => {
+                    self.platform_key_forgotten(ui, provider, said);
+                    continue;
+                }
+                Answer::Forgot { provider, said, .. } => {
+                    match said {
+                        Ok(_) => self.setup.removed(ui, provider, &self.config),
+                        Err(e) => self.setup.failed(ui, e),
+                    }
+                    continue;
+                }
+                answer => answer,
+            };
             if let Answer::SignIn(p, SignIn::In(_)) | Answer::SignInOver(p, SignIn::In(_)) | Answer::Seen(p, SignIn::In(_)) | Answer::Installed(p, Ok(SignIn::In(_))) = &answer {
                 self.model_lists.signed_in(*p, &self.config);
             }

@@ -1307,6 +1307,13 @@ mod tests {
         assert_eq!(app.state.config.platforms.len(), 1);
         app.remove_platform(&mut ui, provider);
         assert!(HearthConfig::load_strict(&tmp.paths).unwrap().platforms.is_empty() && app.ids.platforms.remove.is_empty());
+        // Its key goes in the background, and what came of it is said.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.state.toast.as_deref().is_some_and(|t| t.contains("its key file if it has one")) {
+            assert!(std::time::Instant::now() < until, "{:?}", app.state.toast);
+            app.drain_setup(&mut ui);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert!(keys.join("desk-test.env").is_file(), "its key file is left alone");
     }
 

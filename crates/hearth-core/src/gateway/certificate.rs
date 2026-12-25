@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 const KNOWN: &str = "gateway_certificate";
 /// How long a certificate that phones know may read as missing before it counts as gone. While several programs use
 /// Windows' store, an entry that is there can read as missing: for up to 5.6 s when it was measured (24 Dec 2026).
-const PATIENCE: Duration = Duration::from_secs(8);
+const PATIENCE: Duration = key_vault::PATIENCE;
 
 /// This PC's certificate, ready to use. The private key is only inside `tls`, which never shows it.
 #[derive(Clone)]

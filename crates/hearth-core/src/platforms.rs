@@ -255,15 +255,11 @@ pub fn keep_key(provider: Provider, cfg: &crate::HearthConfig, key: &str) -> Res
 }
 
 fn keep_in(vault: &Vault, provider: Provider, key: &str) -> Result<(), String> {
-    let key = looks_like_a_key(key)?;
-    vault.save(provider, key)?;
-    match vault.get(provider)? {
-        Some(kept) if kept.expose() == key => Ok(()),
-        _ => Err("it did not read back the same".to_string()),
-    }
+    vault.save(provider, looks_like_a_key(key)?)
 }
 
-/// Takes the key out of the encrypted store. A key file is the person's own and stays. Whether there was one.
+/// Takes the key out of the encrypted store. A key file is the person's own and stays. Whether there was one. It can take
+/// some seconds while the PC is busy, so never on a window's thread.
 pub fn forget_key(provider: Provider) -> Result<bool, String> {
     key_vault::vault().map_or(Ok(false), |v| v.remove(provider))
 }

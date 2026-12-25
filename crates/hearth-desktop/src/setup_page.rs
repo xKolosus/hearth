@@ -124,6 +124,8 @@ pub enum Answer {
     Key { provider: Provider, typed: bool, said: Result<String, String> },
     /// The same of a key of the folder; if it works, it is in the store too now.
     Copied { provider: Provider, said: Result<String, String> },
+    /// A key was to be taken out of the store: whether there was one. `platform`: together with the platform it was for.
+    Forgot { provider: Provider, platform: bool, said: Result<bool, String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,6 +429,8 @@ impl SetupPage {
                     Err(text) => row.state = KeyState::Failed(text),
                 }
             }
+            // The window takes it before: `HearthApp::drain_setup`.
+            Answer::Forgot { .. } => return,
             Answer::Copied { provider, said } => {
                 let Some(row) = self.keys.iter_mut().find(|k| k.provider == provider) else { return };
                 let worked = said.is_ok();

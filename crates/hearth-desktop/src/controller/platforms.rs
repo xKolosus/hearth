@@ -1,7 +1,7 @@
 //! Adding and removing a platform from Settings. The config keeps its name and address; its key goes where keys go.
 
 use super::{save_config_guarded, HearthApp};
-use hearth_core::platforms::{forget_key, keep_key, PlatformConfig};
+use hearth_core::platforms::{keep_key, PlatformConfig};
 use hearth_core::{HearthConfig, Provider};
 use hyperpane::widgets::Ui;
 
@@ -47,15 +47,20 @@ impl HearthApp {
         match saved {
             Ok((cfg, _)) => {
                 self.take_platforms(ui, cfg);
-                let text = match forget_key(provider) {
-                    Ok(true) => format!("{} is removed, and its key too. Its conversations stay.", provider.label()),
-                    Ok(false) => format!("{} is removed. Its conversations stay, and its key file if it has one.", provider.label()),
-                    Err(e) => format!("{} is removed, but not its key: {e}", provider.label()),
-                };
-                self.say(ui, text);
+                self.say(ui, format!("{} is removed. Its conversations stay.", provider.label()));
+                self.forget_key_of(provider, true);
             }
             Err(e) => self.say(ui, format!("{} was not removed: {e}", provider.label())),
         }
+    }
+
+    pub(super) fn platform_key_forgotten(&mut self, ui: &mut Ui, provider: Provider, said: Result<bool, String>) {
+        let text = match said {
+            Ok(true) => format!("{} is removed, and its key too. Its conversations stay.", provider.label()),
+            Ok(false) => format!("{} is removed. Its conversations stay, and its key file if it has one.", provider.label()),
+            Err(e) => format!("{} is removed, but not its key: {e}", provider.label()),
+        };
+        self.say(ui, text);
     }
 
     /// What a platform just added answered when asked for its models.
