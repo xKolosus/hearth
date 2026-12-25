@@ -125,6 +125,7 @@ pub use phone_card::PhoneLook;
 pub use roles::{left_of, set_entries, RoleAct};
 pub use settings::PageMark;
 pub use settings_table::{checked as checked_setting, read as read_setting, usual as usual_setting, write as write_setting, Key as SetKey, Page as SetPage, Part as SetPart, Val as SetVal};
+#[cfg(test)]
 pub use sidebar::is_other_repo;
 
 use ids::{AuxSectionIds, TeamClick, DecodedThumb, HistoryLoadMode, HistoryRequest, HistoryResponse, LightboxResponse};
@@ -158,7 +159,7 @@ use hearth_core::{
     fmt_bytes, format_ago, format_duration, format_tokens, format_until, read_history_after,
     read_history_before, summarize_provider_quota, truncate_clean, DefaultView, GalleryImage,
     HearthConfig, HistoryMessage, HistoryPage, PersistedQueuedMessage, Provider, QuotaBucket,
-    SessionLifecycle, SessionRecord, SessionStatus, SystemDiagnostics, TerminalPreference,
+    SessionLifecycle, SessionRecord, SessionStatus, SystemDiagnostics,
     TokenUsage, WorkspaceSnapshot,
 };
 use hyperpane::canvas::{Canvas, Color, Image, Rect};

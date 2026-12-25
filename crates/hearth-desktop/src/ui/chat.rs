@@ -7,6 +7,7 @@ use hearth_core::mailbox::{
     is_session_id, receiver_line, shell_sender, AgentMessage, ChatKey, ChatMark, ChatThread, NewMessage, RECEIVER_CLOSED,
 };
 use hearth_core::HearthDb;
+use std::time::Instant;
 
 /// Conversations listed; older ones are a line.
 const MAX_THREADS: usize = 200;

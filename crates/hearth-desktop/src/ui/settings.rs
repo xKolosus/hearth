@@ -1,7 +1,7 @@
 //! Settings on screen: the values in their controls, which section or search results are shown, and how the assistants,
 //! keys and tools are doing.
 
-use super::build_settings::{RESET, RESET_SURE};
+use super::build_settings::{CellIds, RESET, RESET_SURE};
 use super::settings_table::{read, usual, Key, Page, Part, Val};
 #[allow(unused_imports)]
 use super::*;

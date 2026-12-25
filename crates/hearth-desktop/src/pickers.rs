@@ -291,7 +291,6 @@ impl Pickers {
     }
 
     /// Whether `id` is a picker's trigger.
-    #[cfg(test)]
     pub fn is_trigger(&self, id: Id) -> bool {
         self.entries.contains_key(&id)
     }

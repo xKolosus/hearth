@@ -671,7 +671,7 @@ fn settings_view_builds_and_renders_offscreen() {
     cfg.code_roots = vec![r"D:\code".into(), r"D:\projects".into()];
     cfg.poll_interval_secs = 5;
     cfg.default_view = DefaultView::Focus;
-    cfg.terminal = TerminalPreference::WezTerm;
+    cfg.terminal = hearth_core::TerminalPreference::WezTerm;
 
     let diag = sample_diagnostics();
 

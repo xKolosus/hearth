@@ -99,6 +99,7 @@ impl SetIds {
         self.opts.iter().find(|o| o.key == key).expect("every key has its row")
     }
 
+    #[cfg(test)]
     pub fn assistant(&self, provider: Provider) -> &AssistantIds {
         self.assistants.iter().find(|a| a.provider == provider).expect("an assistant has its card")
     }
