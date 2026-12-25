@@ -1,0 +1,35 @@
+# The phone app: map
+
+Android app in Rust, drawn by Hyperpane, with a small Java layer. A workspace of its own: the PC's programs never build it,
+so `cargo test --workspace` at the root does not test it. It needs Hyperpane's branch `claude/phone` in `../hyperpane`.
+
+| To change | Start at |
+|---|---|
+| A screen | `src/app.rs` (`App`); its building blocks and how they are drawn: `src/parts.rs` |
+| What the PC said | `src/data.rs`; the PC's side: `crates/hearth-core/src/gateway/` ([map](../crates/hearth-core/src/gateway/AGENTS.md)) |
+| Asking, waiting, reconnecting | `src/link.rs` (threads; `Said` tells the screens) |
+| The code of a PC | `src/offer.rs` |
+| Agents' Markdown | `src/prose.rs` |
+| Starting the app, a code shared to it | `android/java/dev/hearth/phone/` |
+
+`app.rs` knows nothing of the system: the tests press and draw it as it is.
+
+## Must never break
+
+- It talks to no PC whose certificate is not the one in the code.
+- A request to an agent can be answered only when it is shown whole, has been on the screen for a moment (`UNREAD`), and the
+  tap began on that button. Text that hides something is not text the person has read.
+- Only what differs is touched when news comes (`Pages::show`): a finger on a row and the scroll position stay.
+- It asks for nothing while it is off the screen, and draws only when something changed.
+- What is missing or odd in an answer is left out. It never makes the app fail, however large the answer.
+
+## Build and test
+
+From `phone/`:
+
+- `hearth run -k test --name "Tests for the phone app" --max-minutes 20 -- cargo test`. `HEARTH_PHONE_PICTURES=<folder>` also
+  draws each screen: look at them after a change to one.
+- In a window on the PC: `cargo run --bin phone-window`, with `HEARTH_PHONE_DIR` set to a folder of its own.
+- For a phone: `android/build.sh aarch64`; for the emulator: `x86_64`. It needs `ANDROID_HOME` and `JAVA_HOME`, no Gradle.
+  Never give away a file built with `debug`: a computer on the cable can read the key to the PC in it.
+- By cable or in the emulator, PC and phone meet at `adb reverse tcp:7480 tcp:7480`.
