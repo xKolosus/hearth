@@ -64,11 +64,18 @@ pub(crate) enum AskEvent {
     /// It took up the message with this id.
     Heard(String),
     TurnOver,
+    /// A turn begins, the first or one more in the same run.
+    TurnBegins,
+    /// This many commands go on in the background. Claude ends its turn meanwhile and begins another when one ends.
+    Background(usize),
 }
+
+const KINDS: [&str; 6] =
+    ["\"control_request\"", "\"control_cancel_request\"", "\"result\"", "\"isReplay\"", "\"background_tasks_changed\"", "\"init\""];
 
 pub(crate) fn event(line: &str) -> Option<AskEvent> {
     // Most lines are text deltas; only these kinds are worth a second parse.
-    if !["\"control_request\"", "\"control_cancel_request\"", "\"result\"", "\"isReplay\""].iter().any(|k| line.contains(k)) {
+    if !KINDS.iter().any(|k| line.contains(k)) {
         return None;
     }
     let v: Value = serde_json::from_str(line.trim()).ok()?;
@@ -83,6 +90,8 @@ pub(crate) fn event(line: &str) -> Option<AskEvent> {
         }))),
         "control_cancel_request" => Some(AskEvent::Withdrawn(id())),
         "result" => Some(AskEvent::TurnOver),
+        "system" if v["subtype"] == "init" => Some(AskEvent::TurnBegins),
+        "system" if v["subtype"] == "background_tasks_changed" => Some(AskEvent::Background(v["tasks"].as_array()?.len())),
         "user" if v["isReplay"] == true => Some(AskEvent::Heard(v["uuid"].as_str()?.to_string())),
         _ => None,
     }
@@ -328,6 +337,10 @@ mod tests {
     #[test]
     fn other_lines_end_the_turn_withdraw_a_request_or_mean_nothing() {
         assert_eq!(event(r#"{"type":"result","subtype":"success"}"#), Some(AskEvent::TurnOver));
+        assert_eq!(event(r#"{"type":"system","subtype":"init","model":"m"}"#), Some(AskEvent::TurnBegins));
+        let tasks = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash"}]}"#;
+        assert_eq!(event(tasks), Some(AskEvent::Background(1)));
+        assert_eq!(event(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#), Some(AskEvent::Background(0)));
         assert_eq!(event(r#"{"type":"control_cancel_request","request_id":"r9"}"#), Some(AskEvent::Withdrawn("r9".into())));
         assert_eq!(event(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"the \"result\" is in"}]}}"#), None);
         assert_eq!(event("not json \"result\""), None);

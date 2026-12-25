@@ -163,7 +163,7 @@ pub(crate) fn tool_result(text: impl Into<String>, is_error: bool) -> Value {
 }
 
 /// Clients show this to the agent when it connects: a tool nobody knows of is never called.
-const INSTRUCTIONS: &str = "For work of three steps or more, show the person your plan with hearth_plan, unless you already keep one with a plan or todo tool of your own.";
+const INSTRUCTIONS: &str = "For work of three steps or more, show the person your plan with hearth_plan, unless you already keep one with a plan or todo tool of your own. To talk with another session: hearth_agents lists them, hearth_send_message writes, hearth_wait brings the answer.";
 
 fn handle_initialize(params: &Value) -> Value {
     let requested = params
@@ -275,7 +275,7 @@ pub(crate) fn opt_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Opt
 
 /// The provider names the tools take: the built-in ones, then the platforms added in Settings.
 pub(crate) fn provider_slugs() -> Vec<&'static str> {
-    let mut all = vec!["google", "anthropic", "opencode", "openrouter", "mistral", "groq", "google-api", "vercel"];
+    let mut all = vec!["agy", "claude", "opencode", "openrouter", "mistral", "groq", "google-api", "vercel"];
     let config = hearth_core::HearthConfig::load(&hearth_core::HearthPaths::discover());
     all.extend(config.platforms.iter().filter_map(|p| Some(p.provider()?.cli_name())));
     all
@@ -285,7 +285,7 @@ fn parse_provider(raw: &str) -> Result<Provider, String> {
     let trimmed = raw.trim();
     Provider::parse_cli(trimmed).ok_or_else(|| {
         format!(
-            "Invalid provider '{trimmed}': expected one of google (agy), anthropic (claude), opencode (oc), openrouter (or), mistral, groq, google-api (aistudio), vercel, or a platform added in Settings (api-its-name)."
+            "Invalid provider '{trimmed}': expected one of agy, claude, opencode, openrouter, mistral, groq, google-api, vercel, or a platform added in Settings (api-its-name)."
         )
     })
 }

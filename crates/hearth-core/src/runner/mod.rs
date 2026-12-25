@@ -554,6 +554,8 @@ fn run_cli(
                 }
             }
             Some(ask::AskEvent::TurnOver) => control.turn_over(),
+            Some(ask::AskEvent::TurnBegins) => control.turn_begins(),
+            Some(ask::AskEvent::Background(going_on)) => control.in_background(going_on),
             None => {}
         }
         if !stopped_for_mode && permission_mode_breaks(extras.require_permission_mode, acc.permission_mode.as_deref()) {

@@ -23,14 +23,14 @@ const LONGEST_MINUTES: u32 = 10;
 pub fn tool_def() -> Value {
     json!({
         "name": WAIT_TOOL,
-        "description": "Wait with this, never with sleep: it ends after `minutes`, when Anvil slot `slot` ends, or when a message for you arrives (returned, marked read), whichever is first.",
+        "description": "Wait for a message to you (returned, marked read), for Anvil slot `slot` to end, or for `minutes`, whichever is first; never sleep. It holds up your chat: what the person writes waits too. If you can run a shell command in the background and are told when it ends, run `hearth wait 30m --session <your session id>` there instead (with `--slot <n>` for a job).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "minutes": { "type": "integer", "minimum": 1, "maximum": LONGEST_MINUTES, "description": "Default 10." },
                 "slot": { "type": "integer" },
                 "until": { "type": "string", "enum": ["started", "ended"] },
-                "session_id": { "type": "string", "description": "Your session id; without it no message ends the wait." }
+                "session_id": { "type": "string", "description": identity::SESSION_ID }
             }
         }
     })
@@ -61,13 +61,17 @@ pub(crate) fn wait(
         Some("started") => SlotEvent::Started,
         Some(other) => return Err(format!("Invalid until '{other}': expected started or ended.")),
     };
-    let session = opt_str(args, "session_id")?;
-    if let Some(named) = session {
-        let me = identity::bind(session)?;
-        if me != named {
-            return Err(format!("This Hearth server speaks for session {me}; it cannot wait for {named}'s mail."));
+    let session = match opt_str(args, "session_id")? {
+        None => identity::current(),
+        Some(named) => {
+            let me = identity::bind(Some(named))?;
+            if me != named {
+                return Err(format!("This Hearth server speaks for session {me}; it cannot wait for {named}'s mail."));
+            }
+            Some(me)
         }
-    }
+    };
+    let session = session.as_deref();
 
     let mut client = KeptClient::new(paths);
     let mut last: Option<SlotView> = None;
@@ -95,7 +99,7 @@ pub(crate) fn wait(
         }),
         WaitEnd::SlotGone(id) => Ok(format!("Slot {id} ended.")),
         WaitEnd::TimeUp => {
-            let deaf = if session.is_none() { " (No session_id was given, so no message could end this.)" } else { "" };
+            let deaf = if session.is_none() { " (Hearth does not know your session_id yet, so no message could end this.)" } else { "" };
             Ok(format!("{minutes} min passed{still}.{deaf}"))
         }
         // Called off just now: the mail stays unread.
@@ -186,7 +190,7 @@ mod tests {
     fn a_wait_for_time_alone_needs_no_serve_and_says_no_message_could_end_it() {
         let dir = TempDir::new().unwrap();
         let text = wait(&paths(&dir), &args(json!({ "minutes": 3 })), Duration::from_millis(5), &|| false).unwrap();
-        assert!(text.starts_with("3 min passed.") && text.contains("No session_id"), "{text}");
+        assert!(text.starts_with("3 min passed.") && text.contains("does not know your session_id"), "{text}");
         assert!(!dir.path().join("state").exists());
         let text = wait(&paths(&dir), &args(json!({ "minutes": 500 })), Duration::from_millis(1), &|| false).unwrap();
         assert!(text.starts_with("10 min passed"), "ten at most: {text}");
@@ -214,6 +218,12 @@ mod tests {
     #[test]
     fn the_tools_text_stays_small() {
         let chars = tool_def().to_string().chars().count();
-        assert!(chars < 700, "every conversation carries it: {chars} characters");
+        assert!(chars < 850, "every conversation carries it: {chars} characters");
+    }
+
+    #[test]
+    fn it_says_how_to_wait_without_holding_up_the_chat() {
+        let def = tool_def().to_string();
+        assert!(def.contains("in the background") && def.contains("hearth wait 30m --session"), "{def}");
     }
 }

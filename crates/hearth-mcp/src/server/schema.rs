@@ -22,7 +22,7 @@ pub(super) fn tool_definitions() -> Value {
                     "properties": {
                         "repo": { "type": "string" },
                         "area": { "type": "string", "description": "Path prefix or '*'." },
-                        "provider": { "type": "string", "enum": super::provider_slugs(), "description": "Provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
+                        "provider": { "type": "string", "enum": super::provider_slugs() },
                         "purpose": { "type": "string" },
                         "session_id": { "type": "string" }
                     }
@@ -67,7 +67,7 @@ pub(super) fn tool_definitions() -> Value {
                         "repo": { "type": "string" },
                         "command": { "type": "string" },
                         "holder": { "type": "string" },
-                        "provider": { "type": "string", "enum": super::provider_slugs(), "description": "Provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
+                        "provider": { "type": "string", "enum": super::provider_slugs() },
                         "pid": { "type": "integer", "description": "Caller PID, or 0 for advisory lock (default 0)." }
                     }
                 }

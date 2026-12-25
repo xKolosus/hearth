@@ -32,7 +32,7 @@ fn tools_list_describes_the_seven_read_views() {
         assert_eq!(t["inputSchema"]["type"], "object");
     }
     let outbox = tools.iter().find(|t| t["name"] == "hearth_outbox").unwrap();
-    assert_eq!(outbox["inputSchema"]["required"], json!(["session_id"]));
+    assert_eq!(outbox["inputSchema"].get("required"), None, "yours is the default");
 }
 
 #[test]

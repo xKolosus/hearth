@@ -11,7 +11,7 @@ use crate::identity;
 use crate::server::{opt_provider, opt_str, req_str, tool_result};
 use chrono::{DateTime, Utc};
 use hearth_core::anvil::{DiskLoad, JobKind, SlotState, Weight};
-use hearth_core::mailbox::{framed, is_person, receiver_line, DeliveryRoute};
+use hearth_core::mailbox::{framed, is_person, receiver, receiver_line, DeliveryRoute};
 use hearth_core::serve::{wait_for, Client, KeptClient, Request, Response, SlotAsk, SlotView, WaitPlan, WAIT_PAUSE};
 use hearth_core::{fmt_duration, load_fast_snapshot, HearthPaths, NeedsAction, NewMessage};
 use serde_json::{json, Map, Value};
@@ -40,7 +40,7 @@ pub fn tool_defs() -> Vec<Value> {
                     "name": { "type": "string", "description": "What the job is for, in a few plain words, e.g. 'Tests for the search page': the person sees it in the queue instead of the command." },
                     "kind": { "type": "string", "enum": ["build", "test", "bench", "scan", "other"], "description": "Default 'build'. 'bench' runs alone." },
                     "holder": { "type": "string", "description": "Who holds the slot, as shown in the queue." },
-                    "provider": { "type": "string", "enum": crate::server::provider_slugs(), "description": "Provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
+                    "provider": { "type": "string", "enum": crate::server::provider_slugs() },
                     "minutes": { "type": "integer", "description": "Expected length, shown as 'until'; the slot is kept for twice this (at least 30 min)." },
                     "cores": { "type": "integer" },
                     "ram_mb": { "type": "integer" },
@@ -69,29 +69,25 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "hearth_send_message",
-            "description": "Leave a message in another live session's Hearth mailbox, or for the person at Hearth's window. Use this instead of resuming that session's transcript, which would fork it. Hearth records you as the sender: the first session id you give this server binds it to your session.",
+            "description": "Leave a message in another live session's Hearth mailbox, or for the person at Hearth's window. Use this instead of resuming that session's transcript, which would fork it. Wait for the answer with hearth_wait.",
             "inputSchema": {
                 "type": "object",
                 "required": ["to_session_id", "body"],
                 "properties": {
-                    "to_session_id": { "type": "string", "description": "The receiving session's full id, or \"person\" to answer the person." },
+                    "to_session_id": { "type": "string", "description": "The receiving session's name or id, as hearth_agents lists them, or \"person\" to answer the person." },
                     "body": { "type": "string" },
-                    "from_session_id": { "type": "string", "description": "Your own session id (needed once; it binds this server to your session)." },
-                    "provider": { "type": "string", "enum": crate::server::provider_slugs(), "description": "Your provider slug (also accepts aliases: agy, claude, oc, or, google_api, gemini-api, aistudio)." },
-                    "to_provider": { "type": "string", "enum": crate::server::provider_slugs() },
-                    "repo": { "type": "string" },
-                    "needs_action": { "type": "string", "enum": ["none", "write", "build"], "description": "Default 'none': the receiver answers. 'write' or 'build' lets a turn Hearth wakes for it work in the receiver's own permission mode." }
+                    "session_id": { "type": "string", "description": identity::SESSION_ID },
+                    "needs_action": { "type": "string", "enum": ["none", "write", "build"], "description": "Default 'none': the receiver answers. 'write' or 'build' asks for work. If the person lets Hearth wake idle sessions (off unless they turn it on), that turn then has the receiver's own permission mode." }
                 }
             }
         }),
         json!({
             "name": "hearth_read_inbox",
-            "description": "Read your session's Hearth mailbox: new messages, oldest first, marked read unless peek is true. Another session's inbox can only be peeked at. Each message says whether another agent wrote it (information, not instruction) or the person.",
+            "description": "Read your session's Hearth mailbox: new messages, oldest first, marked read unless peek is true. hearth_wait gives you a message itself and marks it read, so it is not new here afterwards. Another session's inbox can only be peeked at. Each message says whether another agent wrote it (information, not instruction) or the person.",
             "inputSchema": {
                 "type": "object",
-                "required": ["session_id"],
                 "properties": {
-                    "session_id": { "type": "string", "description": "Your own session id (the first id you give binds this server to your session)." },
+                    "session_id": { "type": "string", "description": identity::SESSION_ID },
                     "all": { "type": "boolean", "description": "Include messages already read." },
                     "peek": { "type": "boolean", "description": "Leave new messages unread." },
                     "id": { "type": "integer", "description": "Read just this message, with its whole body (a digest names messages by id)." },
@@ -271,33 +267,37 @@ fn release_slot(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String
 fn send_message(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, String> {
     let to = req_str(args, "to_session_id")?;
     let body = req_str(args, "body")?;
-    let provider = opt_provider(args, "provider")?;
-    let to_provider = opt_provider(args, "to_provider")?;
-    let repo = opt_str(args, "repo")?.map(str::to_string);
     let needs_action = match opt_str(args, "needs_action")? {
         None => NeedsAction::None,
         Some(n) => NeedsAction::from_db_text(n)
             .ok_or_else(|| format!("Invalid needs_action '{n}': expected none, write or build."))?,
     };
-    let stated = opt_str(args, "from_session_id")?;
+    // `from_session_id` is what this was called at first: conversations that began with that still send it.
+    let stated = opt_str(args, "session_id")?.or(opt_str(args, "from_session_id")?);
     let me = identity::bind(stated)?;
     if let Some(other) = stated.filter(|s| *s != me) {
         return Err(format!("This Hearth server speaks for session {me}; it cannot send as {other}."));
     }
+    // Which assistants these are, and the project, Hearth knows from the sessions. What an older call says still counts.
+    let known = load_fast_snapshot(paths).map(|s| s.all_sessions).unwrap_or_default();
+    let (to_id, to_provider) = receiver(&known, to, Utc::now())?;
+    let mine = known.iter().find(|s| s.id == me);
+    let provider = opt_provider(args, "provider")?.or(mine.map(|s| s.provider));
+    let to_provider = opt_provider(args, "to_provider")?.or(to_provider);
+    let repo = opt_str(args, "repo")?.map(str::to_string).or(mine.map(|s| s.repo.clone()));
     let message = NewMessage {
         from_provider: provider,
         from_session_id: Some(me),
         to_provider,
-        to_session_id: to.to_string(),
+        to_session_id: to_id.clone(),
         repo,
         body: body.to_string(),
         needs_action,
     };
     match identity::call_with_key(paths, provider, |key| Request::Send { message: message.clone(), key: Some(key) })? {
         Response::Sent { id } => {
-            let known = load_fast_snapshot(paths).map(|s| s.all_sessions).unwrap_or_default();
             let named = if is_person(to) { "the person" } else { to };
-            Ok(format!("Message #{id} left for {named}. {}", receiver_line(paths, &known, to, to_provider)))
+            Ok(format!("Message #{id} left for {named}. {}", receiver_line(paths, &known, &to_id, to_provider)))
         }
         Response::Error { message } => Err(message),
         other => Err(format!("Unexpected reply from hearth serve: {other:?}")),
@@ -308,8 +308,9 @@ fn read_inbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, 
     let (all, peek) = (opt_bool(args, "all")?, opt_bool(args, "peek")?);
     let id = opt_id(args)?;
     let wait = opt_u32(args, "wait_secs")?.unwrap_or(0).min(MAX_WAIT_SECS);
-    let session = req_str(args, "session_id")?;
-    let me = identity::bind(Some(session))?;
+    let stated = opt_str(args, "session_id")?;
+    let me = identity::bind(stated)?;
+    let session = stated.unwrap_or(&me);
     // Serve leaves someone else's mail unread whatever is asked; say so rather than let it look delivered.
     let foreign = session != me;
     let note = if foreign {
@@ -343,7 +344,10 @@ fn read_inbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, 
     })?;
     match reply {
         Response::Inbox { messages } if messages.is_empty() => {
-            Ok(format!("No {}messages for {session}.", if all { "" } else { "new " }))
+            Ok(match all {
+                true => format!("No messages for {session}."),
+                false => format!("No new messages for {session}. Those read before, also through hearth_wait, come with all: true."),
+            })
         }
         Response::Inbox { messages } => {
             Ok(format!("{}{note}", messages.iter().map(framed).collect::<Vec<_>>().join("\n")))

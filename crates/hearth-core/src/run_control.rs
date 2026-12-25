@@ -84,6 +84,10 @@ struct TurnInput {
     pipe: Option<ChildStdin>,
     /// Messages sent into the turn that the CLI has not taken up yet.
     unheard: Vec<String>,
+    /// Commands the CLI runs in the background: it waits for them after its turn, and takes messages meanwhile.
+    in_background: usize,
+    /// The last turn ended and no other began.
+    between_turns: bool,
 }
 
 /// The longest message sent into a turn. It is written at once, so it must fit the pipe.
@@ -168,9 +172,14 @@ impl RunControl {
         self.input().pipe.take();
     }
 
-    /// The turn is over. A message that came too late for it begins another in the same run, so the input stays open.
+    /// The turn is over. A message that came too late for it begins another in the same run, so the input stays open;
+    /// so it does while a command goes on in the background, or what the person writes would wait for that command.
     pub(crate) fn turn_over(&self) {
         let mut input = self.input();
+        input.between_turns = true;
+        if input.in_background > 0 {
+            return;
+        }
         if input.unheard.is_empty() {
             input.pipe.take();
             return;
@@ -180,6 +189,32 @@ impl RunControl {
             std::thread::sleep(UNHEARD_WAIT);
             let mut input = control.input();
             if late.iter().any(|id| input.unheard.contains(id)) {
+                input.pipe.take();
+            }
+        });
+    }
+
+    pub(crate) fn turn_begins(&self) {
+        self.input().between_turns = false;
+    }
+
+    /// How many commands go on in the background. The end of the last one begins a turn, whose end closes the input;
+    /// when none begins, the input closes by itself, or the run would never end.
+    pub(crate) fn in_background(&self, going_on: usize) {
+        self.background_changed(going_on, UNHEARD_WAIT);
+    }
+
+    fn background_changed(&self, going_on: usize, patience: Duration) {
+        let mut input = self.input();
+        input.in_background = going_on;
+        if going_on > 0 || !input.between_turns {
+            return;
+        }
+        let control = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(patience);
+            let mut input = control.input();
+            if input.between_turns && input.in_background == 0 {
                 input.pipe.take();
             }
         });
@@ -303,17 +338,55 @@ mod tests {
         assert_eq!(RunOutcome::StoppedByUser.ledger_status("SUCCESS"), "STOPPED");
     }
 
-    #[test]
-    fn a_message_that_came_too_late_keeps_the_input_open_until_it_is_taken_up() {
-        let control = RunControl::answering();
-        assert!(!control.say("a", "hello"), "no turn is open");
-        // Any program that reads its input until the end.
-        let mut child = std::process::Command::new(if cfg!(windows) { "findstr" } else { "cat" })
+    /// Any program that reads its input until the end.
+    fn reader() -> Child {
+        std::process::Command::new(if cfg!(windows) { "findstr" } else { "cat" })
             .args(cfg!(windows).then_some("zzz"))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .spawn()
-            .unwrap();
+            .unwrap()
+    }
+
+    #[test]
+    fn a_message_goes_in_while_a_command_runs_in_the_background() {
+        let control = RunControl::answering();
+        let mut child = reader();
+        control.open_input(child.stdin.take().unwrap(), "first\n".into());
+        control.turn_begins();
+        control.background_changed(1, Duration::ZERO);
+        control.turn_over();
+        assert!(control.say("a", "are you there?"), "the turn ended, but the command goes on");
+        control.turn_begins();
+        assert!(control.heard("a"));
+        control.turn_over();
+        // The command ends and begins a turn: only that one's end closes the input.
+        control.background_changed(0, Duration::from_millis(300));
+        control.turn_begins();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(control.say("b", "go on") && control.heard("b"));
+        control.turn_over();
+        assert!(!control.say("c", "late"), "nothing goes on: closed");
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_command_that_ends_and_begins_no_turn_leaves_no_run_open_for_ever() {
+        let control = RunControl::answering();
+        let mut child = reader();
+        control.open_input(child.stdin.take().unwrap(), "first\n".into());
+        control.background_changed(1, Duration::ZERO);
+        control.turn_over();
+        control.background_changed(0, Duration::from_millis(50));
+        child.wait().unwrap();
+        assert!(!control.say("a", "late"));
+    }
+
+    #[test]
+    fn a_message_that_came_too_late_keeps_the_input_open_until_it_is_taken_up() {
+        let control = RunControl::answering();
+        assert!(!control.say("a", "hello"), "no turn is open");
+        let mut child = reader();
         control.open_input(child.stdin.take().unwrap(), "first\n".into());
         assert!(control.say("a", "hello") && !control.say("b", &"x".repeat(SAY_MAX_BYTES + 1)));
         control.turn_over();
