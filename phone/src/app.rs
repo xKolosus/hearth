@@ -15,11 +15,18 @@ use hyperpane::widgets::{Align, Field, Id, Kind, Label, Len, Paragraph, Style, U
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Rows of Sessions at first, and with every "Show more".
 const ROWS: usize = 40;
 /// The most of a conversation that is kept on the phone.
 const MOST_ITEMS: usize = 300;
+/// And of its text, in bytes: all of it is measured whenever the page is laid out.
+const MOST_TEXT: usize = 400_000;
+/// The most sessions Now lists under "Needs you".
+const MOST_NEEDS: usize = 20;
+/// A request this new was not read yet: what is tapped or sent then was meant for what was there before.
+const UNREAD: Duration = Duration::from_millis(700);
 /// The height of the row to write in at most.
 const MOST_WRITER: f32 = 150.0;
 /// Seconds without the PC until the app says so.
@@ -104,8 +111,8 @@ struct Talk {
     said: Option<Result<String, String>>,
     /// The options chosen so far, for each question, and for which request.
     picked: (String, Vec<Vec<usize>>),
-    /// When a request took the place of another one, in microseconds.
-    replaced: Option<u128>,
+    /// When the request on the screen came.
+    want_since: Option<Instant>,
     /// A request came: its card is to be read from its top.
     new_want: bool,
 }
@@ -313,13 +320,19 @@ impl App {
         let older = if page.fresh || !t.read { page.older } else { t.page.older };
         t.items.extend(page.items.iter().cloned());
         if let Some(new) = page.want.as_ref().filter(|w| t.page.want.as_ref().is_none_or(|old| old.id != w.id)) {
-            t.replaced = t.page.want.is_some().then(crate::words::moment);
+            t.want_since = Some(Instant::now());
             t.new_want = !new.detail.is_empty() || matches!(new.kind, WantKind::Questions(_));
         }
         t.page = Page { items: Vec::new(), older, ..page };
-        if t.items.len() > MOST_ITEMS {
+        let mut bytes = 0;
+        let fits = t.items.iter().rev().take(MOST_ITEMS).take_while(|i| {
+            bytes += i.text.len();
+            bytes <= MOST_TEXT
+        });
+        let kept = fits.count().max(1);
+        if t.items.len() > kept {
             // Some more than needed: each time, the whole page is drawn again.
-            t.items.drain(..t.items.len() - MOST_ITEMS + MOST_ITEMS / 6);
+            t.items.drain(..t.items.len() - (kept - kept / 6));
             t.opened.clear();
             t.page.older = true;
         }
@@ -349,7 +362,17 @@ impl App {
 
     /// A code that came from outside: another app shared it. The person still says Connect.
     pub fn offered(&mut self, ui: &mut Ui, text: &str) {
-        (self.typed, self.pair_note) = (text.trim().to_string(), String::new());
+        self.typed = text.trim().to_string();
+        self.pair_note = match offer::read(&self.typed) {
+            Err(why) => why,
+            Ok(o) if o.addresses.iter().any(|a| a.ip().is_loopback()) => {
+                "Another app handed over this code, and it leads to this phone itself. That is right only while a cable connects it to your PC. Otherwise do not connect.".into()
+            }
+            Ok(o) => {
+                let to: Vec<String> = o.addresses.iter().map(|a| a.ip().to_string()).collect();
+                format!("Another app handed over this code. It leads to {}. Connect only if you have just read it from your own PC.", to.join(" or "))
+            }
+        };
         self.go(ui, View::Pair);
     }
 
@@ -496,7 +519,9 @@ impl App {
                 if self.talk.picked.0 != *id {
                     self.talk.picked = (id.clone(), vec![Vec::new(); all.len()]);
                 }
-                let picked = &mut self.talk.picked.1[q];
+                let chosen = &mut self.talk.picked.1;
+                chosen.resize(all.len().max(chosen.len()), Vec::new());
+                let Some(picked) = chosen.get_mut(q) else { return };
                 match picked.iter().position(|p| *p == o) {
                     Some(at) => drop(picked.remove(at)),
                     None => {
@@ -542,10 +567,9 @@ impl App {
         self.drafts.entry((self.talk.pc.clone(), self.talk.id.clone())).or_default()
     }
 
-    /// The request on the screen is the one the button was drawn for, and it did not just take another one's place under
-    /// the finger.
+    /// The request on the screen is the one the button was drawn for, and it did not just appear under the finger.
     fn may_answer(&self, id: &str) -> bool {
-        self.talk.page.want.as_ref().is_some_and(|w| w.id == id) && self.talk.replaced.is_none_or(|t| crate::words::moment() > t + 700_000)
+        self.talk.page.want.as_ref().is_some_and(|w| w.id == id) && self.talk.want_since.is_none_or(|t| t.elapsed() > UNREAD)
     }
 
     /// The written words: an answer while a question waits, a message otherwise.
@@ -557,6 +581,10 @@ impl App {
             }
             return;
         };
+        // Written before the question was there, the words are no answer to it.
+        if !self.may_answer(&id) {
+            return;
+        }
         let none = Vec::new();
         let chosen = |q: usize| if self.talk.picked.0 == id { self.talk.picked.1.get(q).unwrap_or(&none) } else { &none };
         let answers: Vec<String> = all
@@ -875,8 +903,9 @@ impl App {
             let text = if work.is_empty() { "No agent is working right now.".to_string() } else { format!("{} working.", many(work.len(), "agent is", "agents are")) };
             out.push(calm("Nothing needs you", &text));
         } else {
-            out.push(head(&if need.len() == 1 { "Needs you".into() } else { format!("Needs you · {}", need.len()) }));
-            out.push(Part::Group { rows: need, ember: true });
+            let more = (need.len() > MOST_NEEDS).then(|| ("All".into(), Do::Show(Filter::NeedsYou)));
+            out.push(Part::Head { text: if need.len() == 1 { "Needs you".into() } else { format!("Needs you · {}", need.len()) }, more });
+            out.push(Part::Group { rows: need.into_iter().take(MOST_NEEDS).collect(), ember: true });
         }
         if !work.is_empty() {
             let more = (work.len() > 5).then(|| (format!("All {}", work.len()), Do::Show(Filter::Working)));

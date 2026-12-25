@@ -136,19 +136,28 @@ pub struct Page {
     pub want: Option<Want>,
 }
 
+/// More than Hearth ever sends: a PC that sends more is not let to fill the phone.
+const MOST_SESSIONS: usize = 3_000;
+const MOST_IN_A_LIST: usize = 100;
+const MOST_OPTIONS: usize = 20;
+const MOST_CHARS: usize = 10_000;
+
+fn cut(s: &str) -> &str {
+    s.char_indices().nth(MOST_CHARS).map_or(s, |(end, _)| &s[..end])
+}
 fn text(v: &Value, key: &str) -> String {
-    v[key].as_str().unwrap_or_default().to_string()
+    cut(v[key].as_str().unwrap_or_default()).to_string()
 }
 fn some_text(v: &Value, key: &str) -> Option<String> {
-    v[key].as_str().filter(|s| !s.is_empty()).map(str::to_string)
+    Some(text(v, key)).filter(|s| !s.is_empty())
 }
-fn list<T>(v: &Value, key: &str, one: impl Fn(&Value) -> T) -> Vec<T> {
-    v[key].as_array().map_or_else(Vec::new, |a| a.iter().map(one).collect())
+fn list<T>(v: &Value, key: &str, most: usize, one: impl Fn(&Value) -> T) -> Vec<T> {
+    v[key].as_array().map_or_else(Vec::new, |a| a.iter().take(most).map(one).collect())
 }
 
 /// Those that need you, then those at work, then by when something last happened.
 pub fn sessions(v: &Value) -> Vec<Session> {
-    let mut all = list(v, "sessions", |s| Session {
+    let mut all = list(v, "sessions", MOST_SESSIONS, |s| Session {
         pc: String::new(),
         on: None,
         id: text(s, "id"),
@@ -167,7 +176,7 @@ pub fn sessions(v: &Value) -> Vec<Session> {
 pub fn queue(v: &Value, now: i64) -> Queue {
     let mut ended = Vec::new();
     let mut jobs = Vec::new();
-    for j in v["jobs"].as_array().into_iter().flatten() {
+    for j in v["jobs"].as_array().into_iter().flatten().take(MOST_IN_A_LIST) {
         let private = j["private"] == true;
         let job = Job {
             running: j["state"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("running")),
@@ -196,13 +205,13 @@ pub fn queue(v: &Value, now: i64) -> Queue {
 }
 
 pub fn plans(v: &Value) -> Vec<Plan> {
-    list(v, "plans", |p| Plan {
+    list(v, "plans", MOST_IN_A_LIST, |p| Plan {
         provider: text(p, "provider"),
         name: match text(p, "provider") {
             id if provider_name(&id) != id => provider_name(&id).to_string(),
             _ => text(p, "name"),
         },
-        windows: list(p, "windows", |w| Window {
+        windows: list(p, "windows", MOST_OPTIONS, |w| Window {
             name: window_name(if one_group(p) { "" } else { w["group"].as_str().unwrap_or("") }, &text(w, "window")),
             left: w["left_percent"].as_u64().unwrap_or(0).min(100) as u32,
             resets: w["resets_at"].as_str().and_then(seconds),
@@ -241,8 +250,8 @@ pub fn page(v: &Value) -> Page {
         project: text(v, "project"),
         provider: text(v, "provider"),
         doing: some_text(v, "doing"),
-        questions: list(v, "questions", |q| Question { text: text(q, "text"), options: list(q, "options", |o| o.as_str().unwrap_or_default().to_string()) }),
-        items: list(v, "items", |i| Item {
+        questions: list(v, "questions", MOST_OPTIONS, |q| Question { text: text(q, "text"), options: list(q, "options", MOST_OPTIONS, |o| cut(o.as_str().unwrap_or_default()).to_string()) }),
+        items: list(v, "items", 5 * MOST_IN_A_LIST, |i| Item {
             who: match i["who"].as_str() {
                 Some("you") => Who::You,
                 Some("tool") => Who::Tool,
@@ -263,13 +272,14 @@ pub fn page(v: &Value) -> Page {
 
 fn want(v: &Value) -> Want {
     let option = |o: &Value| (text(o, "label"), text(o, "means"));
-    let choice = |q: &Value| Choice { text: text(q, "text"), options: list(q, "options", option), multi: q["multi"] == true };
+    let choice = |q: &Value| Choice { text: text(q, "text"), options: list(q, "options", MOST_OPTIONS, option), multi: q["multi"] == true };
     let kind = match v["kind"].as_str() {
-        Some("questions") => WantKind::Questions(list(v, "questions", choice)),
+        Some("questions") => WantKind::Questions(list(v, "questions", MOST_OPTIONS, choice)),
         Some("plan") => WantKind::Plan,
         _ => WantKind::Permission,
     };
-    Want { id: text(v, "id"), kind, wants: text(v, "wants"), detail: text(v, "detail"), whole: v["whole"] == true }
+    let all_of = |key: &str| v[key].as_str().is_none_or(|s| cut(s).len() == s.len());
+    Want { id: text(v, "id"), kind, wants: text(v, "wants"), detail: text(v, "detail"), whole: v["whole"] == true && all_of("wants") && all_of("detail") }
 }
 
 pub fn provider_name(id: &str) -> &str {

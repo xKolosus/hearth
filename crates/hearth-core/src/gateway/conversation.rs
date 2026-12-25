@@ -129,10 +129,47 @@ pub fn shown(text: &str, max: usize) -> (String, bool) {
     // What a person cannot see can make the rest read as something else.
     let odd = |c: char| !matches!(c, '\n' | '\t' | '\r') && is_unsafe_char(c);
     let clean = if clean.contains(odd) { clean.replace(odd, "\u{FFFD}") } else { clean };
+    let clean = without_long_gaps(clean);
     match clean.char_indices().nth(max) {
         Some((end, _)) => (format!("{}…", &clean[..end]), true),
         None => (clean, was_cut),
     }
+}
+
+/// Nothing for screens on end hides what comes after it: a long gap is told instead of shown.
+fn without_long_gaps(text: String) -> String {
+    const LINES: usize = 6;
+    const SPACES: usize = 200;
+    let mut out = String::new();
+    let mut done = 0;
+    let mut from = None;
+    for (i, c) in text.char_indices().chain([(text.len(), 'x')]) {
+        match (c.is_whitespace(), from) {
+            (true, None) => from = Some(i),
+            (false, Some(start)) => {
+                let gap = &text[start..i];
+                let lines = gap.matches('\n').count();
+                let told = match lines {
+                    LINES.. => format!("\n… {} empty lines …\n", lines - 1),
+                    _ if gap.chars().count() > SPACES => " … a long gap … ".to_string(),
+                    _ => String::new(),
+                };
+                // At its end there is nothing left to hide.
+                if !told.is_empty() && i < text.len() {
+                    out.push_str(&text[done..start]);
+                    out.push_str(&told);
+                    done = i;
+                }
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    if done == 0 {
+        return text;
+    }
+    out.push_str(&text[done..]);
+    out
 }
 
 #[cfg(test)]
@@ -154,6 +191,19 @@ mod tests {
 
     fn add(path: &Path, text: &str) {
         std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn a_gap_that_would_hide_what_follows_is_told() {
+        let lines = |n: usize| "\n".repeat(n);
+        let hidden = format!("npm test{}del /s x{}echo done", lines(1_900), " ".repeat(900));
+        let (seen, cut) = shown(&hidden, 4_000);
+        assert_eq!((seen.as_str(), cut), ("npm test\n… 1899 empty lines …\ndel /s x … a long gap … echo done", false));
+        // Spaces, tabs and returns between the lines make no difference.
+        assert!(shown(&format!("a{}b", "\r\n \t ".repeat(50)), 4_000).0.starts_with("a\n… 49 empty lines"));
+        for usual in ["fn a() {}\n\n\n    fn b() {}\n", "\n\nx", "é\n\u{a0}日本", ""] {
+            assert_eq!(shown(usual, 4_000).0, usual);
+        }
     }
 
     fn texts(p: &Page) -> Vec<&str> {

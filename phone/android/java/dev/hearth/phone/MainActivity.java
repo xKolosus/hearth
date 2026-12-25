@@ -4,6 +4,8 @@ import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.MotionEvent;
+import android.view.WindowManager;
 import dev.hyperpane.HyperpaneActivity;
 import java.io.File;
 import java.io.IOException;
@@ -31,7 +33,20 @@ public class MainActivity extends HyperpaneActivity {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setRecentsScreenshotEnabled(false);
+        } else {
+            // Older ones have only this, which also refuses screenshots.
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
+    }
+
+    /** Android 11 cannot hide other apps' windows: while one lies over any part of this one, no tap counts. */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        boolean covered = (e.getFlags() & (MotionEvent.FLAG_WINDOW_IS_OBSCURED | MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED)) != 0;
+        if (covered && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            return true;
+        }
+        return super.dispatchTouchEvent(e);
     }
 
     @Override
@@ -44,7 +59,13 @@ public class MainActivity extends HyperpaneActivity {
         if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) {
             return;
         }
-        String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        String text;
+        try {
+            text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        } catch (RuntimeException e) {
+            // What another app put in it cannot be read.
+            return;
+        }
         if (text != null && text.length() <= MOST && text.strip().startsWith("HEARTH1/")) {
             put("shared.txt", text);
         }

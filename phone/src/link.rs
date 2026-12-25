@@ -12,7 +12,7 @@ use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, Error, SignatureScheme, StreamOwned};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 /// The PC answers a waiting request after 25 s at the latest.
 const LONGEST_ANSWER: Duration = Duration::from_secs(35);
 const LONGEST_CONNECT: Duration = Duration::from_secs(3);
+/// Parts of a conversation that are read one after another without a rest, and the breath between them.
+const PARTS_AT_ONCE: u32 = 20;
+const BREATH: Duration = Duration::from_millis(40);
 /// Larger than any answer of the PC's.
 const MAX_ANSWER: u64 = 4 << 20;
 /// The screens tell every moment that they are there; after this long without a word the app is off the screen.
@@ -55,7 +58,41 @@ pub enum Said {
 }
 
 type Fail = Box<dyn std::error::Error + Send + Sync>;
-type Line = StreamOwned<ClientConnection, TcpStream>;
+type Line = StreamOwned<ClientConnection, Wire>;
+
+/// The connection, with one moment by which all must be over: a byte now and then does not keep it going.
+struct Wire {
+    tcp: TcpStream,
+    until: Instant,
+}
+
+impl Wire {
+    fn left(&self) -> io::Result<Duration> {
+        self.until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or_else(|| ErrorKind::TimedOut.into())
+    }
+}
+
+/// A time that ran out is called "would block" here, which TLS takes for "ask again".
+fn timed_out(e: io::Error) -> io::Error {
+    if e.kind() == ErrorKind::WouldBlock { ErrorKind::TimedOut.into() } else { e }
+}
+
+impl Read for Wire {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.tcp.set_read_timeout(Some(self.left()?))?;
+        self.tcp.read(buf).map_err(timed_out)
+    }
+}
+
+impl Write for Wire {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tcp.set_write_timeout(Some(self.left()?))?;
+        self.tcp.write(buf).map_err(timed_out)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
 
 /// This one certificate, and proof that the other side holds its key.
 #[derive(Debug)]
@@ -124,16 +161,15 @@ impl Pc {
     }
 
     fn connect(config: Arc<ClientConfig>, address: SocketAddr) -> Result<Line, Fail> {
-        let mut tcp = TcpStream::connect_timeout(&address, LONGEST_CONNECT)?;
+        let tcp = TcpStream::connect_timeout(&address, LONGEST_CONNECT)?;
         tcp.set_nodelay(true)?;
-        tcp.set_read_timeout(Some(LONGEST_CONNECT))?;
-        tcp.set_write_timeout(Some(LONGEST_CONNECT))?;
+        let mut wire = Wire { tcp, until: Instant::now() + LONGEST_CONNECT };
         let mut c = ClientConnection::new(config, ServerName::try_from("hearth")?)?;
         while c.is_handshaking() {
-            c.complete_io(&mut tcp)?;
+            c.complete_io(&mut wire)?;
         }
-        tcp.set_read_timeout(Some(LONGEST_ANSWER))?;
-        Ok(StreamOwned::new(c, tcp))
+        wire.until = Instant::now() + LONGEST_ANSWER;
+        Ok(StreamOwned::new(c, wire))
     }
 
     /// All addresses at once; the first that proves to be the PC wins.
@@ -144,7 +180,8 @@ impl Pc {
         let (tx, rx) = mpsc::channel();
         for &a in &self.addresses {
             let (tx, config) = (tx.clone(), self.config.clone());
-            std::thread::spawn(move || tx.send(Pc::connect(config, a)));
+            // Without room for one more thread the app would end; this way only this address is left out.
+            let _ = std::thread::Builder::new().spawn(move || tx.send(Pc::connect(config, a)));
         }
         drop(tx);
         let mut last = "no address".into();
@@ -453,7 +490,7 @@ fn follow_changes(shared: &Shared, pc: &Pc, round: u64) {
 }
 
 fn follow_talk(shared: &Shared, pc: &Pc, round: u64) {
-    let (mut number, mut next) = (0, None::<u64>);
+    let (mut number, mut next, mut parts) = (0, None::<u64>, 0);
     while shared.on_screen(round) {
         let talk = {
             let mut w = shared.wanted();
@@ -472,13 +509,16 @@ fn follow_talk(shared: &Shared, pc: &Pc, round: u64) {
         let mut every = QUIET_TALK_EVERY;
         match pc.get(&format!("/session?id={id}{after}")) {
             Ok(Answer::Ok(v)) => {
+                let before = next;
                 next = v["next"].as_u64().or(next);
-                let more = v["more"] == true;
+                let more = v["more"] == true && next != before && parts < PARTS_AT_ONCE;
+                parts = if more { parts + 1 } else { 0 };
                 if !v["doing"].is_null() || v["items"].as_array().is_some_and(|a| !a.is_empty()) {
                     every = TALK_EVERY;
                 }
                 shared.say(Said::Page(n, v));
                 if more {
+                    std::thread::sleep(BREATH);
                     continue;
                 }
             }
@@ -490,5 +530,30 @@ fn follow_talk(shared: &Shared, pc: &Pc, round: u64) {
         let w = shared.wanted();
         let same = |w: &mut Wanted| w.round == round && !w.talk_moved && w.talk.as_ref().is_some_and(|t| t.number == n);
         let _ = shared.changed.wait_timeout_while(w, every, same);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// Whoever has the PC's address on another network, or stands between, and says a byte now and then.
+    #[test]
+    fn one_that_only_trickles_is_given_up() {
+        let there = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = there.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut line, _) = there.accept().unwrap();
+            for byte in [22, 3, 3, 0x40, 0].into_iter().chain(std::iter::repeat_n(0, 60)) {
+                if line.write_all(&[byte]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+        let t = Instant::now();
+        assert!(Pc::new(&"ab".repeat(32), vec![address]).unwrap().get("/sessions").is_err());
+        assert!(t.elapsed() < LONGEST_CONNECT + Duration::from_secs(2), "{:?}", t.elapsed());
     }
 }

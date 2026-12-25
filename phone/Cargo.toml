@@ -25,6 +25,10 @@ aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"]
 [dev-dependencies]
 png = "0.18"
 
+# The tests lay out and draw real pages: that takes many times longer with a drawing library that is not optimised.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "thin"

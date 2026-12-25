@@ -257,6 +257,11 @@ fn open_page(h: &mut Hand, change: impl FnOnce(&mut Value)) {
     h.hear(vec![Said::Page(0, v)]);
 }
 
+/// As long as a person needs at least before a request can be answered.
+fn read_it() {
+    std::thread::sleep(std::time::Duration::from_millis(750));
+}
+
 fn write(h: &mut Hand, text: &str) {
     h.tap("Message");
     for e in h.ui.insert_text(text) {
@@ -311,6 +316,7 @@ fn the_keyboard_covers_no_request_and_goes_once_it_is_answered() {
     assert!(h.ui.focused.is_some());
     h.app.keep_clear(&mut h.ui, bars(300.0));
     h.settle();
+    read_it();
     let allow = h.read().into_iter().find(|t| t.0 == "Allow").expect("the button");
     assert!(allow.2 < 892.0 - 300.0 - 60.0, "above the keyboard and the row to write in: {allow:?}");
     h.tap("Allow");
@@ -331,6 +337,9 @@ fn a_permission_is_answered_and_what_is_not_shown_whole_cannot_be_allowed() {
     assert!(h.sees("It wants to run a command") && h.sees("cargo test -p guide"));
     h.picture("8-permission");
     h.tap("Allow");
+    assert!(h.app.asks().is_empty(), "it just came");
+    read_it();
+    h.tap("Allow");
     let (path, mark, body) = act(&mut h);
     assert_eq!((path, &body["ask"], &body["reply"]), ("/answer", &json!("q1"), &json!("allow")));
     assert!(!h.sees("Do not allow"), "it is on its way");
@@ -340,6 +349,7 @@ fn a_permission_is_answered_and_what_is_not_shown_whole_cannot_be_allowed() {
     assert!(h.sees("Allow it on the PC") && h.sees("Do not allow"));
     assert!(!h.read().iter().any(|t| t.0 == "Allow"));
     write(&mut h, "Only the guide's tests");
+    read_it();
     h.tap("Do not allow");
     let (_, _, body) = act(&mut h);
     assert_eq!((&body["reply"], &body["text"]), (&json!("deny"), &json!("Only the guide's tests")));
@@ -355,7 +365,27 @@ fn a_permission_is_answered_and_what_is_not_shown_whole_cannot_be_allowed() {
     assert!(h.app.asks().is_empty(), "not read yet");
     std::thread::sleep(std::time::Duration::from_millis(750));
     h.tap("Allow");
-    assert_eq!(act(&mut h).2["ask"], "q9");
+    let (_, mark, body) = act(&mut h);
+    assert_eq!(body["ask"], "q9");
+    // The next one may come right after an answer, where the finger still is.
+    h.hear(vec![Said::Acted(mark, Ok(None))]);
+    open_page(&mut h, |v| v["ask"] = second("q10"));
+    h.tap("Allow");
+    assert!(h.app.asks().is_empty(), "a second tap was for the one before");
+    // It comes while a finger rests there, and the finger leaves long after.
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.app.asks();
+    open_page(&mut h, |v| v["ask"] = second("q11"));
+    let place = h.find("Allow");
+    open_page(&mut h, |_| {});
+    h.ui.touch_down(place.0, place.1, 10.0);
+    open_page(&mut h, |v| v["ask"] = second("q12"));
+    read_it();
+    if let Some(e) = h.ui.touch_up(place.0, place.1, 11.0) {
+        h.app.event(&mut h.ui, e);
+    }
+    assert!(h.app.asks().is_empty(), "the finger came down on something else");
     // A long one is read from its top.
     let mut h = Hand::full();
     h.tap("Lamp timetable");
@@ -384,7 +414,12 @@ fn a_question_is_answered_with_its_options_or_with_own_words() {
         {"text": "Which hours?", "multi": false, "options": [{"label": "Winter", "means": "10:00 to 16:00"}, {"label": "Summer", "means": "09:30 to 19:00"}]},
         {"text": "Where?", "multi": true, "options": [{"label": "Front page", "means": ""}, {"label": "Guide", "means": ""}]},
     ]});
-    open_page(&mut h, |v| v["ask"] = two);
+    open_page(&mut h, |v| v["ask"] = two.clone());
+    write(&mut h, "Go on");
+    h.tap("Send");
+    assert!(h.app.asks().is_empty(), "written before the question was read, it is no answer");
+    read_it();
+    h.app.asks();
     h.tap("Winter");
     h.tap("Summer");
     h.picture("9-questions");
@@ -446,6 +481,7 @@ fn it_connects_with_the_pcs_code_and_lets_go_again() {
     assert!(h.sees("no code of Hearth's") && h.app.asks().is_empty());
     h.app.offered(&mut h.ui, &format!("HEARTH1/{}/0F3A0F3A0F3A0F3A0F3A/7480/192.168.1.20\n", "A".repeat(52)));
     h.settle();
+    assert!(h.sees("Another app handed over this code. It leads to 192.168.1.20."));
     h.tap("Connect");
     assert!(matches!(&h.app.asks()[..], [Ask::Pair(o)] if o.addresses.len() == 1));
     h.hear(vec![Said::Paired("demo-pc".into()), Said::Sessions(sessions())]);
@@ -528,4 +564,49 @@ fn a_pc_that_goes_leaves_the_others_as_they_are() {
     assert!(h.sees("Your PC") && !h.sees("demo-pc"));
     h.hear_from("two", vec![Said::PutOut]);
     assert!(h.sees("studio-pc no longer knows this phone"));
+}
+
+/// A PC that turned bad, or a fault in it: the app stays usable and is so after the next start.
+#[test]
+fn a_pc_that_sends_far_too_much_does_not_stop_the_app() {
+    let mut h = Hand::full();
+    let start = std::time::Instant::now();
+    let mark = |what: &str| eprintln!("MEASURED {what} after {:?}", start.elapsed());
+    let one = |i: usize| session(&format!("x{i}"), "Lots", "p", "anthropic", None, true, 5);
+    h.hear(vec![
+        Said::Sessions(json!({"sessions": (0..50_000).map(one).collect::<Vec<_>>()})),
+        Said::Queue(json!({"queued": 9, "jobs": vec![json!({"state": "queued", "who": "w", "project": "p", "kind": "test", "secs": 1}); 20_000]})),
+    ]);
+    mark("a flood of sessions");
+    assert!(h.sees("Needs you · 3000") && h.ui.nodes.len() < 2_000, "{} parts", h.ui.nodes.len());
+    h.tap("Sessions");
+    h.tap("Lots");
+    h.app.asks();
+    // Questions that grow under the same number.
+    let ask = |n: usize| json!({"id": "q", "kind": "questions", "wants": "", "detail": "", "whole": true, "questions": vec![json!({"text": "Which?", "multi": false, "options": [{"label": "This", "means": ""}]}); n]});
+    open_page(&mut h, |v| v["ask"] = ask(1));
+    h.tap("This");
+    open_page(&mut h, |v| v["ask"] = ask(3));
+    let last = h.read().into_iter().filter(|t| t.0 == "This").last().expect("an option");
+    h.up((last.1, last.2));
+    mark("questions");
+    // An endless conversation is kept by its end, and laying it out again costs little.
+    let long = "word and another ".repeat(450);
+    for i in 0..12 {
+        open_page(&mut h, |v| {
+            v["fresh"] = json!(i == 0);
+            v["items"] = json!((0..40).map(|k| json!({"who": "agent", "text": format!("{i} {k} {long}")})).collect::<Vec<_>>());
+        });
+        mark("a long part");
+    }
+    let mut times: Vec<_> = (0..7)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            h.ui.layout();
+            t.elapsed()
+        })
+        .collect();
+    times.sort();
+    println!("MEASURED a layout of the longest conversation: {:?}", times[3]);
+    assert!(times[3].as_millis() < 60, "{times:?}");
 }

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Builds the app (.apk) with the Android SDK's own tools, without Gradle: android/build.sh <aarch64|x86_64>
+# Builds the app (.apk) with the Android SDK's own tools, without Gradle: android/build.sh <aarch64|x86_64> [debug]
 #
 # Needs ANDROID_HOME, JAVA_HOME and Hyperpane beside this repository, as for the window on the PC. The result is
 # <target>/android/hearth-<arch>.apk, signed with a debug key made here the first time: for trying it, not for a store.
+# With "debug" a computer on the cable can read what the app keeps, its key to the PC included: never give that one away.
 set -euo pipefail
 arch=$1
+case ${2:-} in debug) debug=--debug-mode ;; '') debug='' ;; *) echo "unknown: $2" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."
 hyperpane=../../hyperpane/android/java
 newest() { ls -d "$1"/* | sort -V | tail -1; }
@@ -36,9 +38,10 @@ key=$out/debug.keystore
 [ -f "$key" ] || "$JAVA_HOME/bin/keytool$exe" -genkeypair -keystore "$key" -storepass android -keypass android -alias debug -keyalg EC -validity 10000 -dname "CN=Hearth debug" 2> /dev/null
 
 "$tools/aapt2$exe" compile --dir android/res -o "$work/res.zip"
-"$tools/aapt2$exe" link --debug-mode -o "$work/bare.apk" -I "$platform" --manifest android/AndroidManifest.xml "$work/res.zip"
+"$tools/aapt2$exe" link $debug -o "$work/bare.apk" -I "$platform" --manifest android/AndroidManifest.xml "$work/res.zip"
 (cd "$work/apk" && "$JAVA_HOME/bin/jar$exe" --update --no-compress --no-manifest --file ../bare.apk classes.dex lib)
 "$tools/zipalign$exe" -P 16 -f 4 "$work/bare.apk" "$work/aligned.apk"
 "$tools/apksigner$bat" sign --ks "$key" --ks-pass pass:android --out "$out/hearth-$arch.apk" "$work/aligned.apk"
 "$tools/apksigner$bat" verify "$out/hearth-$arch.apk"
+[ -n "$debug" ] || ! "$tools/aapt2$exe" dump badging "$out/hearth-$arch.apk" | grep -q application-debuggable || { echo "a computer could read what it keeps" >&2; exit 1; }
 echo "$out/hearth-$arch.apk"
