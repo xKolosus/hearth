@@ -7,6 +7,11 @@ thread_local! {
     static FIXED: Cell<i64> = const { Cell::new(0) };
 }
 
+/// Another number each time, for telling one act from the next.
+pub fn moment() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros())
+}
+
 /// Seconds since 1970.
 pub fn now() -> i64 {
     match FIXED.get() {

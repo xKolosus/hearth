@@ -9,9 +9,10 @@
 mod door;
 mod follow;
 mod launch;
+mod look;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::ledger::Ledger;
 use crate::paths::HearthPaths;
@@ -26,9 +27,10 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use follow::{held_count, held_runs, stop_held, HeldRun};
+pub use follow::{held_count, held_runs, held_since, stop_held, HeldRun};
 pub(crate) use follow::{answer, let_go, say, stop};
 pub use launch::{new_held_dir, start_held};
+pub use look::{HeldLook, HeldNow};
 
 const TASK: &str = "task.json";
 /// The task's name until a holder takes it. Renaming it decides who runs the task: the holder, or a window that gave up

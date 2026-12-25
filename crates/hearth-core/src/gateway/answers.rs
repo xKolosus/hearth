@@ -1,7 +1,9 @@
-//! What the gateway answers. Read only: `GET /env`, `/sessions`, `/session`, `/changes`, `/anvil`, `/usage` and
+//! What the gateway answers. Reading: `GET /env`, `/sessions`, `/session`, `/changes`, `/anvil`, `/usage` and
 //! `/addresses`, each behind a device token, and `POST /pair` (code in the JSON body) to trade a one-time code for that
-//! token. Nothing here can change state on the machine other than the gateway's own rows in hearth.db.
+//! token. `POST /say`, `/answer` and `/stop` are in `acts`; nothing else here can change state on the machine other than
+//! the gateway's own rows in hearth.db.
 
+use super::acts::{is_act, Act, Acts, Done};
 use super::addresses::to_tell;
 use super::changes::{ChangeBoard, Look, Stamps, Thing, LONGEST_WAIT};
 use super::http::Request;
@@ -41,6 +43,10 @@ pub trait GatewaySource: Send + Sync {
     fn anvil(&self) -> Value;
     fn usage(&self) -> Value;
     fn stamps(&self) -> Stamps;
+    /// Carries out what a phone that may do so wants of a session. A session that is not for the phone is not found.
+    fn act(&self, _id: &str, _act: Act) -> Done {
+        Err((404, "not found".into()))
+    }
 }
 
 type Answer = (u16, Value);
@@ -79,6 +85,7 @@ pub struct Gateway {
     /// Where a phone reaches this PC now.
     addresses: Addresses,
     log: SyncSender<LogRec>,
+    acts: Acts,
 }
 
 /// Writes the log on a thread of its own, which ends with the gateway. A log that cannot be written stops nobody from
@@ -148,6 +155,7 @@ impl Gateway {
             changes: Arc::new(ChangeBoard::new(run)),
             look,
             addresses,
+            acts: Acts::default(),
         })
     }
 
@@ -161,7 +169,7 @@ impl Gateway {
         let path = req.path.as_str();
         let allowed = match path {
             "/env" | "/sessions" | "/session" | "/changes" | "/anvil" | "/usage" | "/addresses" => "GET",
-            "/pair" => "POST",
+            "/pair" | "/say" | "/answer" | "/stop" => "POST",
             _ => return not_found().into(),
         };
         if req.method != allowed {
@@ -174,6 +182,9 @@ impl Gateway {
             Ok(c) => c,
             Err(refused) => return refused.into(),
         };
+        if is_act(path) {
+            return self.act(guest, &caller, req);
+        }
         let (code, body) = self.answer(guest, &caller, req);
         let reply = Reply::from((code, hide_all(body)));
         match self.asked(&caller, req, code) {
@@ -197,7 +208,7 @@ impl Gateway {
         match req.path.as_str() {
             "/env" => (200, self.source.env()),
             "/sessions" => (200, self.source.sessions()),
-            "/session" => self.session(req),
+            "/session" => self.session(caller, req),
             "/changes" => self.changes(guest, caller, req),
             "/usage" => (200, self.source.usage()),
             "/addresses" => (200, json!({"addresses": *self.addresses.lock().unwrap_or_else(PoisonError::into_inner)})),
@@ -205,19 +216,39 @@ impl Gateway {
         }
     }
 
+    fn act(&self, guest: &mut Guest, caller: &Caller, req: &Request) -> Reply {
+        if !guest.is_phone(&caller.key) {
+            return error(429, "too many requests at once").into();
+        }
+        let mut of = String::new();
+        let (code, body) = self.acts.take(caller, req, |id, act| {
+            let done = self.source.act(id, act);
+            // An id is a phone's own words until a session was found by it.
+            if !matches!(done, Err((404, _))) {
+                of = format!(" {id}");
+            }
+            done
+        });
+        Reply::from((code, hide_all(body))).logged(&caller.device, &format!("{}{of}", req.path))
+    }
+
     fn caller(&self, req: &Request) -> Result<Caller, Answer> {
         let token = req.bearer().filter(|t| !t.is_empty()).ok_or_else(unauthorized)?;
         self.store.caller(&token, now_secs()).map_err(|_| unavailable())?.ok_or_else(unauthorized)
     }
 
-    fn session(&self, req: &Request) -> Answer {
+    fn session(&self, caller: &Caller, req: &Request) -> Answer {
         let after = match req.query("after").filter(|a| !a.is_empty()).map(|a| a.parse::<u64>()) {
             None => None,
             Some(Ok(n)) => Some(n),
             Some(Err(_)) => return error(400, "after is not a cursor"),
         };
         let id = req.query("id").filter(|id| !id.is_empty() && id.len() <= MAX_ID);
-        id.and_then(|id| self.source.session(&id, after)).map_or_else(not_found, |v| (200, v))
+        id.and_then(|id| self.source.session(&id, after)).map_or_else(not_found, |mut v| {
+            // What this phone may do with it; the PC can change that at any time.
+            v["may_act"] = json!(caller.level == Level::Full && req.encrypted);
+            (200, v)
+        })
     }
 
     fn changes(&self, guest: &mut Guest, caller: &Caller, req: &Request) -> Answer {

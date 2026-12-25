@@ -1,6 +1,7 @@
 //! The gateway's real data source: this machine's descriptor without paths, the sessions of the allow-listed projects
 //! and their conversations, Anvil's status read without side effects, and what each plan has left.
 
+use super::acts::{Act, Done};
 use super::changes::{Stamps, Thing};
 use super::conversation::{self, shown};
 use super::answers::GatewaySource;
@@ -14,15 +15,22 @@ use crate::db::HearthDb;
 use crate::engine::Snapshot;
 use crate::machine::{self, MachineDescriptor, MachineProject, ProviderProbe};
 use crate::model::{LiveStatus, QuestionPrompt, SessionRecord, SessionStatus, WorkspaceSnapshot};
+use crate::holder::{self, HeldLook, HeldNow, HeldTask};
+use crate::ledger::Ledger;
 use crate::paths::HearthPaths;
+use crate::run_control::RunControl;
+use crate::runner::{Ask, AskKind, AskReply, RunEvent, RunRequest};
 use crate::serve::StatusView;
+use crate::session_guard;
 use crate::HearthEngine;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::collections::HashSet;
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The descriptor as the gateway shows it: no project path anywhere, and no word of a private project.
@@ -158,6 +166,28 @@ pub fn session_page(
     Some(v)
 }
 
+/// What a run waits for, as the phone shows it. `whole`: nothing of it is hidden or cut, so it can be allowed from there.
+fn ask_view(ask: &Ask) -> Value {
+    let (detail, was_cut) = shown(&ask.detail, 4_000);
+    let kind = match &ask.kind {
+        AskKind::Permission => "permission",
+        AskKind::Plan => "plan",
+        AskKind::Questions(_) => "questions",
+    };
+    let questions: Vec<Value> = match &ask.kind {
+        AskKind::Questions(all) => all
+            .iter()
+            .map(|q| {
+                let options: Vec<Value> = q.options.iter().take(MAX_OPTIONS).map(|(label, means)| json!({"label": shown(label, 200).0, "means": shown(means, 300).0})).collect();
+                json!({"text": shown(&q.question, 1_000).0, "options": options, "multi": q.multi})
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let whole = !was_cut && detail == ask.detail && !ask.is_cut() && shown(&ask.wants, 300).0 == ask.wants;
+    json!({"id": ask.id, "kind": kind, "wants": shown(&ask.wants, 300).0, "detail": detail, "whole": whole, "questions": questions})
+}
+
 fn stamp_of(of: impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
     of.hash(&mut h);
@@ -268,7 +298,13 @@ pub struct LiveSource {
     /// The scan serve stored last; empty when there is none.
     stored: Cache<Arc<Option<WorkspaceSnapshot>>>,
     anvil_cache: Cache<Value>,
+    held: Mutex<HeldLook>,
+    /// Sessions whose turn a phone started a moment ago.
+    starting: Mutex<HashSet<String>>,
 }
+
+/// How long a phone waits to hear that its turn began.
+const BEGINS_WITHIN: Duration = Duration::from_secs(8);
 
 impl LiveSource {
     pub fn new(paths: HearthPaths, queue: impl QueueSource + 'static) -> LiveSource {
@@ -281,6 +317,8 @@ impl LiveSource {
             env_cache: Cache::default(),
             stored: Cache::default(),
             anvil_cache: Cache::default(),
+            held: Mutex::default(),
+            starting: Mutex::default(),
         }
     }
 
@@ -308,6 +346,99 @@ impl LiveSource {
         let stored = self.stored();
         let sessions = (*stored).as_ref().map_or(&[][..], |ws| ws.all_sessions.as_slice());
         f(sessions, &HearthConfig::load(&self.paths).phone_projects())
+    }
+
+    /// The runs in programs of their own that go on now.
+    fn held(&self) -> Vec<HeldNow> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).now(&self.paths)
+    }
+
+    fn starting(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.starting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The session's next turn, with the model, effort and mode it has in Hearth. It never skips the checks, whatever the
+    /// PC's own settings say: what it wants to do, it asks.
+    fn start_turn(&self, s: &SessionRecord, text: String) -> Done {
+        let probe = crate::mailbox::OncePerPass::new(&crate::mailbox::SystemSessionProbe);
+        match session_guard::claim_checked(&self.paths, s.provider, &s.id, &session_guard::Check::Resume, &probe, Utc::now()) {
+            // The run takes it again.
+            Ok(lock) => drop(lock),
+            Err(busy) => {
+                let waits = session_guard::deliver_to_inbox(&self.paths, s.provider, &s.id, &s.repo, &text, true);
+                return if waits { Ok(Some("It is open in another app. Your message waits there for its next step.".into())) } else { Err((409, busy.message(false))) };
+            }
+        }
+        let own = self.with_db(|db| {
+            let runs = s.source_path.as_deref().and_then(crate::transcript_model_id);
+            let listed = crate::saved_models(&self.paths.hearth_state_dir, s.provider);
+            db.session_run_prefs_now(&s.id, runs.as_deref(), &listed).ok().flatten()
+        });
+        let own = own.flatten().unwrap_or_default();
+        let request = RunRequest {
+            provider: s.provider,
+            session_id: Some(s.id.clone()),
+            repo: s.repo.clone(),
+            cwd: s.cwd.clone(),
+            model: own.model,
+            effort: own.effort,
+            mode: own.mode,
+            tag: Some("hearth-phone".into()),
+            prompt: text,
+            skip_permissions: false,
+            handoff_from: None,
+        };
+        let dir = holder::new_held_dir(&self.paths).map_err(|e| (503, e))?;
+        let task = HeldTask { request, answers: true, sent_at: Utc::now(), model_shown: None };
+        let ledger = Ledger::new(self.paths.clone());
+        let (tx, events) = channel();
+        std::thread::spawn(move || holder::start_held(&ledger, &dir, task, tx, &RunControl::answering()));
+        match events.recv_timeout(BEGINS_WITHIN) {
+            Ok(RunEvent::Failed(why)) => Err((409, why)),
+            // It goes on in its own program; nobody listens here.
+            _ => Ok(None),
+        }
+    }
+
+    fn act_on(&self, s: &SessionRecord, act: Act) -> Done {
+        let run = self.held().into_iter().find(|r| r.session == s.id);
+        let gone = || Err((409, "It no longer waits for this.".to_string()));
+        match (act, run) {
+            (Act::Stop, Some(run)) => {
+                holder::stop(&run.dir);
+                Ok(None)
+            }
+            (Act::Stop, None) => Err((409, "Nothing that Hearth started works there now.".into())),
+            (Act::Answer { ask, reply }, Some(run)) => {
+                let Some(asked) = run.asks.iter().find(|a| a.id == ask) else { return gone() };
+                match (&asked.kind, &reply) {
+                    (AskKind::Questions(all), AskReply::Answers(given)) if all.len() == given.len() => {}
+                    (AskKind::Permission | AskKind::Plan, AskReply::Deny(_)) => {}
+                    (AskKind::Permission | AskKind::Plan, AskReply::Allow) if ask_view(asked)["whole"] == true => {}
+                    (AskKind::Permission | AskKind::Plan, AskReply::Allow) => {
+                        return Err((409, "Not all of it can be shown here. Allow it on the PC.".into()));
+                    }
+                    _ => return Err((400, "This does not answer what it asks.".into())),
+                }
+                if holder::answer(&run.dir, &ask, &reply) { Ok(None) } else { gone() }
+            }
+            (Act::Answer { .. }, None) => gone(),
+            (Act::Say(text), Some(run)) => {
+                let mark = format!("phone-{:x}", Utc::now().timestamp_micros());
+                match holder::say(&run.dir, &mark, &text) {
+                    true => Ok(Some("It reads this at its next step.".into())),
+                    false => Err((409, "It takes no message while it works. Send it when it has finished.".into())),
+                }
+            }
+            (Act::Say(text), None) => {
+                if !self.starting().insert(s.id.clone()) {
+                    return Err((409, "Another message is on its way there.".into()));
+                }
+                let done = self.start_turn(s, text);
+                self.starting().remove(&s.id);
+                done
+            }
+        }
     }
 
     /// The queue, and which of its jobs may be named. `None` when either cannot be read: without the folders a private
@@ -412,11 +543,39 @@ impl GatewaySource for LiveSource {
     }
 
     fn sessions(&self) -> Value {
-        self.with_sessions(|all, projects| session_rows(all, projects, Utc::now()))
+        let mut v = self.with_sessions(|all, projects| session_rows(all, projects, Utc::now()));
+        let held = self.held();
+        for row in v["sessions"].as_array_mut().into_iter().flatten() {
+            let Some(run) = held.iter().find(|r| row["id"] == r.session.as_str()) else { continue };
+            row["active"] = json!(true);
+            if !run.asks.is_empty() {
+                (row["needs_you"], row["doing"]) = (json!(true), json!("Waiting for your answer"));
+            } else if row["doing"].is_null() {
+                row["doing"] = json!("Thinking");
+            }
+        }
+        v
     }
 
     fn session(&self, id: &str, after: Option<u64>) -> Option<Value> {
-        self.with_sessions(|all, projects| session_page(all, projects, id, after))
+        let mut v = self.with_sessions(|all, projects| session_page(all, projects, id, after))?;
+        let run = self.held().into_iter().find(|r| r.session == id);
+        v["runs_here"] = json!(run.is_some());
+        if let Some(run) = run {
+            if let Some(ask) = run.asks.first() {
+                v["ask"] = ask_view(ask);
+                v["questions"] = json!([]);
+            } else if v["doing"].is_null() {
+                v["doing"] = json!("Thinking");
+            }
+        }
+        Some(v)
+    }
+
+    fn act(&self, id: &str, act: Act) -> Done {
+        let found = self.with_sessions(|all, projects| all.iter().find(|s| s.id == id).filter(|s| on_allow_list(s, projects)).cloned());
+        let s = found.ok_or((404, "not found".to_string()))?;
+        self.act_on(&s, act)
     }
 
     fn anvil(&self) -> Value {
@@ -432,8 +591,17 @@ impl GatewaySource for LiveSource {
     fn stamps(&self) -> Stamps {
         self.anvil_cache.forget();
         self.stored.forget();
+        let held = self.held();
         self.with_sessions(|sessions, projects| {
             let mut stamps = session_stamps(sessions, projects);
+            for run in &held {
+                let of = stamp_of((&run.session, run.asks.iter().map(|a| &a.id).collect::<Vec<_>>()));
+                // Only one that the phone may see is in there.
+                if let Some(own) = stamps.get_mut(&Thing::Session(run.session.clone())) {
+                    *own ^= of;
+                    *stamps.entry(Thing::Sessions).or_default() ^= of;
+                }
+            }
             // A queue that cannot be read has no stamp. Once it can be read again it counts as changed.
             if let Some(queue) = self.queue.queue(false) {
                 stamps.insert(Thing::Anvil, queue_stamp(&queue.live, &JobProjects::new(projects, queue.folders.into_iter().collect())));

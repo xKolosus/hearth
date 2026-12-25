@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 /// How much of a request the card shows. What is cut is said, so nobody allows what they cannot see.
 const DETAIL_CHARS: usize = 6_000;
+const NOT_SHOWN: &str = " more characters are not shown.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskQuestion {
@@ -133,6 +134,11 @@ impl Ask {
     }
 
     /// The line that answers this request.
+    /// The detail is not all of it.
+    pub(crate) fn is_cut(&self) -> bool {
+        self.detail.ends_with(NOT_SHOWN)
+    }
+
     pub(crate) fn response(&self, reply: &AskReply) -> Value {
         let body = match reply {
             AskReply::Allow => json!({ "behavior": "allow", "updatedInput": self.input }),
@@ -251,7 +257,7 @@ fn shown(text: &str) -> String {
     let total = text.chars().count();
     let mut out: String = visible(&text.chars().take(DETAIL_CHARS).collect::<String>());
     if total > DETAIL_CHARS {
-        out.push_str(&format!("\n\n… {} more characters are not shown.", total - DETAIL_CHARS));
+        out.push_str(&format!("\n\n… {}{NOT_SHOWN}", total - DETAIL_CHARS));
     }
     out
 }

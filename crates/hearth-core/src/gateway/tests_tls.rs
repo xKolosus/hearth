@@ -88,7 +88,7 @@ pub(super) fn connect(addr: SocketAddr, fingerprint: &str) -> std::io::Result<Ph
 }
 
 /// Sends one request and reads to the end of the answer, which must be a proper end. Status 0: no answer.
-fn ask(phone: &mut Phone, request: &str) -> (u16, Value) {
+pub(super) fn ask(phone: &mut Phone, request: &str) -> (u16, Value) {
     let _ = phone.write_all(request.as_bytes()).and_then(|_| phone.flush());
     let mut out = Vec::new();
     if phone.read_to_end(&mut out).is_err() {
@@ -116,7 +116,7 @@ pub(super) fn paired(addr: SocketAddr, fingerprint: &str, p: &HearthPaths) -> St
     v["token"].as_str().unwrap().to_string()
 }
 
-fn a_certificate() -> Certificate {
+pub(super) fn a_certificate() -> Certificate {
     read(&new_text().unwrap()).unwrap()
 }
 

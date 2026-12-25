@@ -4,6 +4,7 @@ use super::{door, held_dir, is_alive, HeldTask, Noted, Order, DONE, LOG, OFFERED
 use crate::paths::HearthPaths;
 use crate::run_control::RunControl;
 use crate::runner::RunEvent;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -48,7 +49,7 @@ impl LogReader {
     }
 }
 
-fn is_end(event: &RunEvent) -> bool {
+pub(super) fn is_end(event: &RunEvent) -> bool {
     matches!(event, RunEvent::Finished { .. } | RunEvent::Failed(_))
 }
 
@@ -67,7 +68,12 @@ pub(super) fn follow(dir: &Path, mut log: LogReader, events: &Sender<RunEvent>) 
             heard = Instant::now();
         }
         for line in lines {
-            let Noted::Event(event) = line else { continue };
+            let event = match line {
+                Noted::Event(event) => event,
+                // Perhaps from a phone.
+                Noted::Answered(id) => RunEvent::AskWithdrawn(id),
+                _ => continue,
+            };
             let end = is_end(&event);
             if events.send(event).is_err() || end {
                 return;
@@ -117,6 +123,13 @@ pub fn held_runs(paths: &HearthPaths) -> Vec<HeldRun> {
     let mut found: Vec<HeldRun> = folders(paths).into_iter().filter_map(|dir| read_run(&dir)).collect();
     found.sort_by_key(|run| run.task.sent_at);
     found
+}
+
+/// The held runs that began elsewhere while this window was open, as from a phone. `known`: the folders it has already.
+pub fn held_since(paths: &HearthPaths, known: &HashSet<PathBuf>) -> Vec<HeldRun> {
+    // One whose task nobody took yet is its starter's still.
+    let taken = |dir: &PathBuf| !known.contains(dir) && dir.join(TASK).exists() && !dir.join(DONE).exists();
+    folders(paths).into_iter().filter(taken).filter_map(|dir| read_run(&dir)).collect()
 }
 
 fn folders(paths: &HearthPaths) -> Vec<PathBuf> {

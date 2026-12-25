@@ -379,6 +379,7 @@ impl HearthApp {
         self.drain_background(ui);
         self.drain_setup(ui);
         self.tick_phone(ui);
+        self.take_up_new_runs(ui);
         self.drain_page_engine(ui);
         self.reload_changed_page(ui);
         self.watch_setup(ui);

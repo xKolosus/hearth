@@ -1,7 +1,7 @@
 //! The screens: Now, Sessions, Queue, Usage, one conversation, the PC, and connecting to it. No system in here: the tests
 //! drive and draw them as they are.
 
-use crate::data::{self, Item, Page, Plan, Queue, Session, Who, Window};
+use crate::data::{self, Item, Page, Plan, Queue, Session, Want, WantKind, Who, Window};
 use crate::link::Said;
 use crate::marks::{self, Sign};
 use crate::offer::{self, Offer};
@@ -13,13 +13,15 @@ use hyperpane::platform::Insets;
 use hyperpane::text::shape;
 use hyperpane::widgets::{Align, Field, Id, Kind, Label, Len, Paragraph, Style, Ui, UiEvent};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Rows of Sessions at first, and with every "Show more".
 const ROWS: usize = 40;
 /// The most of a conversation that is kept on the phone.
 const MOST_ITEMS: usize = 300;
+/// The height of the row to write in at most.
+const MOST_WRITER: f32 = 150.0;
 /// Seconds without the PC until the app says so.
 const SOON: i64 = 4;
 
@@ -29,6 +31,8 @@ pub enum Ask {
     Pair(Offer),
     /// This conversation of this PC is on the screen, or none.
     Talk(String, Option<String>),
+    /// Has this PC do something.
+    Act { pc: String, path: &'static str, mark: String, body: Value },
     /// Forgets this PC.
     Disconnect(String),
 }
@@ -56,6 +60,8 @@ struct Seen {
     sessions: Option<Vec<Session>>,
     queue: Option<Queue>,
     plans: Option<Vec<Plan>>,
+    /// As the PC last said.
+    may_act: bool,
 }
 
 impl Seen {
@@ -92,6 +98,19 @@ struct Talk {
     opened: HashSet<usize>,
     read: bool,
     gone: bool,
+    /// What is on its way to the PC: its mark, and whether it takes the written words along.
+    sending: Option<(String, bool)>,
+    /// What became of the last one: a word about it, or why it was not done.
+    said: Option<Result<String, String>>,
+    /// The options chosen so far, for each question, and for which request.
+    picked: (String, Vec<Vec<usize>>),
+}
+
+/// Words that were written and not sent, and the mark they were last sent with.
+#[derive(Default)]
+struct Draft {
+    text: String,
+    mark: Option<String>,
 }
 
 pub struct App {
@@ -108,10 +127,13 @@ pub struct App {
     talk: Talk,
     /// Pages with another number answer an earlier request.
     pub talk_number: u64,
+    /// By the PC and the conversation.
+    drafts: HashMap<(String, String), Draft>,
     pairing: bool,
     pair_note: String,
     typed: String,
     asks: Vec<Ask>,
+    marks: u32,
     insets: Insets,
 
     body: Id,
@@ -124,6 +146,8 @@ pub struct App {
     stale: Option<Id>,
     dot: Option<Id>,
     field: Option<Id>,
+    /// The row to write in, the button that stops, and what the row says while it is empty.
+    writer: Option<(Id, Id, Id)>,
 }
 
 impl App {
@@ -143,10 +167,12 @@ impl App {
             rows: ROWS,
             talk: Talk::default(),
             talk_number: 0,
+            drafts: HashMap::new(),
             pairing: false,
             pair_note: String::new(),
             typed: String::new(),
             asks: Vec::new(),
+            marks: 0,
             insets: Insets::default(),
             body,
             list: body,
@@ -157,6 +183,7 @@ impl App {
             stale: None,
             dot: None,
             field: None,
+            writer: None,
         };
         app.build(&mut ui);
         (ui, app)
@@ -231,8 +258,16 @@ impl App {
                 }
                 Said::Page(n, v) => {
                     if n == self.talk_number && key == self.talk.pc {
-                        self.take_page(data::page(&v));
+                        let page = data::page(&v);
+                        if let Some(p) = self.pcs.iter_mut().find(|p| p.key == key) {
+                            p.may_act = page.may_act;
+                        }
+                        self.take_page(page);
                     }
+                    continue;
+                }
+                Said::Acted(mark, done) => {
+                    self.acted(ui, &mark, done);
                     continue;
                 }
                 Said::NoPage(n) => {
@@ -349,12 +384,17 @@ impl App {
                 let text = ui.field_text(id).to_string();
                 if self.view == View::Pair {
                     self.typed = text;
+                } else if self.view == View::Talk {
+                    // Other words are another message.
+                    *self.draft() = Draft { text, mark: None };
+                    self.fit_writer(ui);
                 } else {
                     (self.search, self.rows) = (text, ROWS);
                     self.refresh(ui);
                 }
             }
             UiEvent::Submit(id) if Some(id) == self.field && self.view == View::Pair => self.act(ui, Do::Pair),
+            UiEvent::Submit(id) if Some(id) == self.field && self.view == View::Talk => self.act(ui, Do::Send),
             _ => {}
         }
     }
@@ -397,6 +437,37 @@ impl App {
                 }
                 self.refresh(ui);
             }
+            Do::Send => self.send(ui),
+            Do::Stop => self.tell(ui, "/stop", json!({}), false),
+            Do::Allow => match self.talk.page.want.as_ref().map(|w| &w.kind) {
+                Some(WantKind::Questions(_)) => self.send(ui),
+                Some(_) => self.reply(ui, json!({"reply": "allow"}), false),
+                None => {}
+            },
+            // What is written says what to do instead.
+            Do::Deny => {
+                let text = self.draft().text.trim().to_string();
+                self.reply(ui, json!({"reply": "deny", "text": text}), true);
+            }
+            Do::Pick(q, o) => {
+                let Some(Want { id, kind: WantKind::Questions(all), .. }) = &self.talk.page.want else { return };
+                let Some(choice) = all.get(q) else { return };
+                if self.talk.picked.0 != *id {
+                    self.talk.picked = (id.clone(), vec![Vec::new(); all.len()]);
+                }
+                let picked = &mut self.talk.picked.1[q];
+                match picked.iter().position(|p| *p == o) {
+                    Some(at) => drop(picked.remove(at)),
+                    None => {
+                        if !choice.multi {
+                            picked.clear();
+                        }
+                        picked.push(o);
+                        picked.sort();
+                    }
+                }
+                self.refresh(ui);
+            }
             Do::Disconnect => {
                 let key = self.seen().key.clone();
                 self.leave_pc(&key, false);
@@ -424,13 +495,132 @@ impl App {
         }
     }
 
+    // ---- What the person sends.
+
+    fn draft(&mut self) -> &mut Draft {
+        self.drafts.entry((self.talk.pc.clone(), self.talk.id.clone())).or_default()
+    }
+
+    /// The written words: an answer while a question waits, a message otherwise.
+    fn send(&mut self, ui: &mut Ui) {
+        let text = self.draft().text.trim().to_string();
+        let Some(Want { id, kind: WantKind::Questions(all), .. }) = self.talk.page.want.clone() else {
+            if !text.is_empty() {
+                self.tell(ui, "/say", json!({"text": text}), true);
+            }
+            return;
+        };
+        let none = Vec::new();
+        let chosen = |q: usize| if self.talk.picked.0 == id { self.talk.picked.1.get(q).unwrap_or(&none) } else { &none };
+        let answers: Vec<String> = all
+            .iter()
+            .enumerate()
+            .map(|(q, c)| match chosen(q).as_slice() {
+                [] => text.clone(),
+                some => some.iter().filter_map(|&o| Some(c.options.get(o)?.0.as_str())).collect::<Vec<_>>().join(", "),
+            })
+            .collect();
+        if answers.iter().any(String::is_empty) {
+            self.talk.said = Some(Err("Choose an answer for each question, or write one below.".into()));
+            self.refresh(ui);
+            return;
+        }
+        let with_words = (0..all.len()).any(|q| chosen(q).is_empty());
+        self.reply(ui, json!({"reply": "answers", "answers": answers}), with_words);
+    }
+
+    fn reply(&mut self, ui: &mut Ui, mut body: Value, with_words: bool) {
+        let Some(want) = &self.talk.page.want else { return };
+        body["ask"] = json!(want.id);
+        self.tell(ui, "/answer", body, with_words);
+    }
+
+    /// One thing at a time. The same words after an answer that never came go with the same mark.
+    fn tell(&mut self, ui: &mut Ui, path: &'static str, mut body: Value, with_words: bool) {
+        if self.talk.sending.is_some() || !self.talk.page.may_act {
+            return;
+        }
+        body["id"] = json!(self.talk.id);
+        self.marks += 1;
+        let new = format!("{:x}-{}", crate::words::moment(), self.marks);
+        let mark = if path == "/say" { self.draft().mark.get_or_insert(new).clone() } else { new };
+        (self.talk.sending, self.talk.said) = (Some((mark.clone(), with_words)), None);
+        self.asks.push(Ask::Act { pc: self.talk.pc.clone(), path, mark, body });
+        self.refresh(ui);
+    }
+
+    fn acted(&mut self, ui: &mut Ui, mark: &str, done: Result<Option<String>, String>) {
+        // Its page may be closed by now: the words that went are no longer waiting to be sent.
+        if done.is_ok() {
+            self.drafts.retain(|_, d| d.mark.as_deref() != Some(mark));
+        }
+        let Some((_, with_words)) = self.talk.sending.take_if(|s| s.0 == mark) else { return };
+        if done.is_ok() {
+            if with_words {
+                self.draft().text.clear();
+                if let Some(field) = self.field.filter(|_| self.view == View::Talk) {
+                    ui.set_field_text(field, "");
+                }
+                self.fit_writer(ui);
+            }
+            if self.talk.page.want.is_some() {
+                self.talk.page.want = None;
+            }
+        }
+        self.talk.said = match done {
+            Ok(note) => note.map(Ok),
+            Err(why) => Some(Err(why)),
+        };
+    }
+
+    /// The row to write in, under a conversation.
+    fn writer(&mut self, ui: &mut Ui) {
+        let f = fonts();
+        let row = ui.row(self.body, Style::new().w(ALL).fill(BAR).pad(12.0, 8.0, 8.0, 8.0).gap(4.0).cross(Align::End));
+        let text = self.draft().text.clone();
+        let mut field = Field::new(&text, f.sans, 16.0, INK).placeholder("Message", MUTED).multiline();
+        field.focus_ring = false;
+        let field = ui.field(row, field, Style::new().w(ALL).pad(16.0, 13.0, 16.0, 13.0).radius(20.0).fill(SURFACE));
+        ui.set_name(field, "Message");
+        self.field = Some(field);
+        let round = |ui: &mut Ui, what: Sign, ink: Color, name: &str| {
+            let b = ui.row(row, Style::new().size(TOUCH, TOUCH).radius(24.0).cross(Align::Center).main(Align::Center).clickable());
+            sign(ui, b, what, ink, 24.0);
+            ui.set_name(b, name);
+            b
+        };
+        let stop = round(ui, Sign::Stop, RED, "Stop");
+        let send = round(ui, Sign::Send, ACCENT, "Send");
+        self.acts.extend([(stop, Do::Stop), (send, Do::Send)]);
+        self.writer = Some((row, stop, send));
+        self.show_writer(ui);
+        self.fit_writer(ui);
+    }
+
+    /// It grows with its words up to a few lines, then scrolls.
+    fn fit_writer(&self, ui: &mut Ui) {
+        let Some(field) = self.field.filter(|_| self.view == View::Talk) else { return };
+        ui.nodes[field].style.h = Len::Auto;
+        ui.layout();
+        if ui.nodes[field].rect.h > MOST_WRITER {
+            ui.nodes[field].style.h = Len::Px(MOST_WRITER);
+            ui.layout();
+        }
+    }
+
+    fn show_writer(&self, ui: &mut Ui) {
+        let Some((row, stop, _)) = self.writer else { return };
+        ui.set_visible(row, self.talk.read && !self.talk.gone && self.talk.page.may_act);
+        ui.set_visible(stop, self.talk.page.runs_here);
+    }
+
     // ---- The frame around a page.
 
     fn build(&mut self, ui: &mut Ui) {
         ui.clear(self.body);
         self.pages.forget();
         self.acts.clear();
-        (self.nav, self.nav_shows, self.stale, self.dot, self.field) = (None, None, None, None, None);
+        (self.nav, self.nav_shows, self.stale, self.dot, self.field, self.writer) = (None, None, None, None, None, None);
         if self.view == View::Pair {
             self.pair_page(ui);
         } else {
@@ -441,6 +631,9 @@ impl App {
                 self.finder(ui);
             }
             self.list = ui.list(self.body, Style::new().w(ALL).h(ALL).pad(SIDE, 6.0, SIDE, 0.0));
+            if self.view == View::Talk {
+                self.writer(ui);
+            }
             if let View::Tab(_) = self.view {
                 self.nav = Some(ui.column(self.body, Style::new().w(ALL).fill(BAR)));
             }
@@ -572,6 +765,7 @@ impl App {
         }
         self.show_link(ui);
         self.show_nav(ui);
+        self.show_writer(ui);
         let parts = match self.view {
             View::Tab(Tab::Now) => self.now_page(),
             View::Tab(Tab::Sessions) => self.sessions_page(),
@@ -747,12 +941,23 @@ impl App {
             i += 1;
         }
         out.extend(t.page.note.clone().map(Part::Note));
-        out.extend(t.page.questions.iter().cloned().map(Part::Asks));
-        if let (Some(doing), true) = (&t.page.doing, t.page.questions.is_empty()) {
+        let may_act = t.page.may_act;
+        out.extend(t.page.questions.iter().map(|q| Part::Asks { question: q.clone(), may_act }));
+        if let Some(want) = &t.page.want {
+            let picked = if t.picked.0 == want.id { t.picked.1.clone() } else { Vec::new() };
+            out.push(Part::Want { want: want.clone(), picked, may_act, sending: t.sending.is_some() });
+        }
+        if let (Some(doing), true) = (&t.page.doing, t.page.questions.is_empty() && t.page.want.is_none()) {
             out.push(Part::Doing(doing.clone()));
         } else if t.items.is_empty() && t.page.note.is_none() {
             out.push(Part::Note("Nothing has been said here yet.".into()));
         }
+        out.extend(match &t.said {
+            _ if t.sending.is_some() && t.page.want.is_none() => Some(Part::Note("Sending…".into())),
+            Some(Ok(note)) => Some(Part::Note(note.clone())),
+            Some(Err(why)) => Some(Part::Failed(why.clone())),
+            None => None,
+        });
         out
     }
 
@@ -773,7 +978,7 @@ impl App {
             };
             out.extend([group(self.pcs.iter().map(row).collect()), head(&here.name)]);
         }
-        let mut facts = vec![fact("Connection", if here.is_there() { "Encrypted, on your network" } else { "Out of reach" }), fact("This phone may", "Watch only")];
+        let mut facts = vec![fact("Connection", if here.is_there() { "Encrypted, on your network" } else { "Out of reach" }), fact("This phone may", if here.may_act { "Watch, answer and send" } else { "Watch only" })];
         if self.pcs.len() == 1 {
             facts.insert(0, fact("Name", &here.name));
         }
@@ -810,7 +1015,7 @@ impl App {
         if !self.pair_note.is_empty() {
             ui.paragraph(list, Paragraph::new(&self.pair_note, f.sans, 15.0, AMBER).leading(1.3), Style::new().w(ALL));
         }
-        ui.paragraph(list, Paragraph::new("The connection is encrypted and stays between this phone and your PC. For now this phone only watches: it can change nothing there.", f.sans, 14.0, MUTED).leading(1.35), Style::new().w(ALL).pad(0.0, 6.0, 0.0, 0.0));
+        ui.paragraph(list, Paragraph::new("The connection is encrypted and stays between this phone and your PC. At first this phone only watches. Whether it may also answer and send is set on the PC.", f.sans, 14.0, MUTED).leading(1.35), Style::new().w(ALL).pad(0.0, 6.0, 0.0, 0.0));
     }
 }
 

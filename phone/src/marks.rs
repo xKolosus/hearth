@@ -52,6 +52,8 @@ pub enum Sign {
     Usage,
     Back,
     Find,
+    Send,
+    Stop,
 }
 
 /// Drawn on a square of 24.
@@ -62,6 +64,8 @@ pub fn sign(c: &mut dyn Canvas, r: Rect, sign: Sign, ink: Color) {
         Sign::Queue => "M4 5.5h16v4H4zM4 13h10M4 18.5h10M18 13v5.5M15.8 16.4 18 18.6l2.2-2.2",
         Sign::Usage => "M5.6 18.4a9 9 0 1 1 12.8 0M12 12l4-4",
         Sign::Back => "m14.5 5.5-6.5 6.5 6.5 6.5",
+        Sign::Send => "M12 19V5.5M6 11.5l6-6 6 6",
+        Sign::Stop => "M7 7h10v10H7z",
         Sign::Find => "M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.8 15.8 20 20",
     };
     let path = build_path_from_segs(&parse_svg_segments(d), (0.0, 0.0, 24.0, 24.0), r);

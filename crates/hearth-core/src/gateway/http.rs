@@ -106,6 +106,8 @@ pub struct Request {
     query: String,
     headers: Vec<(String, String)>,
     pub body: String,
+    /// It came inside TLS.
+    pub encrypted: bool,
 }
 
 /// Without the headers, the query and the body: they can hold a token, a code or an id.
@@ -145,7 +147,7 @@ impl Request {
             .filter_map(|l| l.split_once(':'))
             .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
             .collect();
-        Some(Request { method: method.to_string(), path: path.to_string(), query: query.to_string(), headers, body: String::new() })
+        Some(Request { method: method.to_string(), path: path.to_string(), query: query.to_string(), headers, body: String::new(), encrypted: false })
     }
 }
 
@@ -179,6 +181,7 @@ fn reason(code: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        409 => "Conflict",
         413 => "Payload Too Large",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
@@ -244,9 +247,11 @@ pub(super) fn read_request(line: &mut impl Read) -> Result<Request, (u16, &'stat
 
 /// Answers the one request of a connection.
 pub(super) fn handle(gw: &Gateway, stream: TcpStream, tls: Option<Arc<ServerConfig>>, mut guest: Guest) {
+    let encrypted = tls.is_some();
     let Ok(mut line) = Line::open(stream, tls, Instant::now() + DEADLINE) else { return };
     match read_request(&mut line) {
         Ok(req) => {
+            let req = Request { encrypted, ..req };
             let reply = gw.respond(&mut guest, &req);
             if guest.is_known() {
                 line.set_deadline(Instant::now() + PHONE_DEADLINE);

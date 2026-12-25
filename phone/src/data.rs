@@ -83,6 +83,34 @@ pub struct Question {
     pub options: Vec<String>,
 }
 
+/// What a turn waits for, and can be answered from here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Want {
+    pub id: String,
+    pub kind: WantKind,
+    /// To follow "wants to".
+    pub wants: String,
+    pub detail: String,
+    /// All of it is shown: only then it can be allowed from here.
+    pub whole: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum WantKind {
+    #[default]
+    Permission,
+    Plan,
+    Questions(Vec<Choice>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choice {
+    pub text: String,
+    /// Each option, and what it means.
+    pub options: Vec<(String, String)>,
+    pub multi: bool,
+}
+
 /// An answer about one conversation: all that is new since `next` of the one before, or all of its end when `fresh`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Page {
@@ -98,6 +126,11 @@ pub struct Page {
     pub older: bool,
     pub fresh: bool,
     pub note: Option<String>,
+    /// The PC lets this phone answer and send.
+    pub may_act: bool,
+    /// Hearth itself runs what works there, so it can be stopped from here.
+    pub runs_here: bool,
+    pub want: Option<Want>,
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -206,7 +239,21 @@ pub fn page(v: &Value) -> Page {
         older: v["older"] == true,
         fresh: v["fresh"] == true,
         note: some_text(v, "note"),
+        may_act: v["may_act"] == true,
+        runs_here: v["runs_here"] == true,
+        want: v["ask"].is_object().then(|| want(&v["ask"])),
     }
+}
+
+fn want(v: &Value) -> Want {
+    let option = |o: &Value| (text(o, "label"), text(o, "means"));
+    let choice = |q: &Value| Choice { text: text(q, "text"), options: list(q, "options", option), multi: q["multi"] == true };
+    let kind = match v["kind"].as_str() {
+        Some("questions") => WantKind::Questions(list(v, "questions", choice)),
+        Some("plan") => WantKind::Plan,
+        _ => WantKind::Permission,
+    };
+    Want { id: text(v, "id"), kind, wants: text(v, "wants"), detail: text(v, "detail"), whole: v["whole"] == true }
 }
 
 pub fn provider_name(id: &str) -> &str {

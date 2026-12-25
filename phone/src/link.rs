@@ -45,6 +45,8 @@ pub enum Said {
     NoPage(u64),
     Reached,
     Lost,
+    /// What became of the act with this mark: a word about it, or why it was not done.
+    Acted(String, Result<Option<String>, String>),
     /// The PC no longer knows this phone.
     PutOut,
 }
@@ -304,6 +306,29 @@ impl Link {
             Err(why) => shared.say(Said::NotPaired(why)),
         });
         link
+    }
+
+    /// Has the PC do something. `mark` names it: the PC does what carries the same mark once, so it can be sent again
+    /// after an answer that never came.
+    pub fn act(&self, path: &'static str, mark: String, mut body: Value) {
+        let shared = self.shared.clone();
+        let Some(pc) = shared.wanted().pc.clone() else { return };
+        body["mark"] = json!(mark);
+        std::thread::spawn(move || {
+            let body = body.to_string();
+            let head = format!("POST {path} HTTP/1.1\r\nHost: hearth\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n", pc.token, body.len());
+            let request = head + &body;
+            let answer = pc.ask(&request).or_else(|_| pc.ask(&request));
+            let done = match answer {
+                Ok((200, v)) => Ok(v["note"].as_str().map(str::to_string)),
+                Ok((401, _)) => Err("The PC no longer knows this phone.".into()),
+                Ok((404, _)) => Err("The PC does not show this conversation to this phone, or its Hearth is older.".into()),
+                Ok((_, v)) => Err(v["error"].as_str().unwrap_or("The PC did not do it.").to_string()),
+                Err(_) => Err("The PC does not answer. Try again: it is never done twice.".into()),
+            };
+            shared.say(Said::Acted(mark, done));
+            shared.changed.notify_all();
+        });
     }
 
     /// Forgets the PC. The PC goes on listing this phone until it is removed there.

@@ -3,7 +3,7 @@
 //! A page is a list of [`Part`]s. When new data comes, [`Pages::show`] compares the parts with those on the screen and
 //! touches only what differs: a finger on a row, and the place the list was scrolled to, are not disturbed.
 
-use crate::data::{Job, Question, Session, Window};
+use crate::data::{Job, Question, Session, Want, WantKind, Window};
 use crate::marks::{self, Sign};
 use crate::prose::Block;
 use crate::words::{ago, many, now, running, to_go};
@@ -96,6 +96,14 @@ pub enum Do {
     Pc,
     Pair,
     Disconnect,
+    /// Sends what is written.
+    Send,
+    /// Ends what works in the conversation.
+    Stop,
+    Allow,
+    Deny,
+    /// An option of a question, by their numbers.
+    Pick(usize, usize),
     /// Folds the steps that begin at this item out or in.
     Steps(usize),
 }
@@ -129,8 +137,12 @@ pub enum Part {
     Doing(String),
     /// Room under the last part of a page.
     End,
-    Asks(Question),
+    Asks { question: Question, may_act: bool },
+    /// What a turn waits for, answered here. `picked`: the options chosen so far, for each question.
+    Want { want: Want, picked: Vec<Vec<usize>>, may_act: bool, sending: bool },
     Note(String),
+    /// Why something was not done.
+    Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -373,7 +385,9 @@ impl Pages {
                 ui.text(row, Label::new(what, f.medium, 15.0, BODY), Style::new().w(ALL));
                 row
             }
-            Part::Asks(q) => {
+            Part::Failed(text) => ui.paragraph(list, Paragraph::new(text, f.sans, 15.0, AMBER).leading(1.3), Style::new().w(ALL).pad(4.0, 14.0, 4.0, 6.0)),
+            Part::Want { want, picked, may_act, sending } => self.want(ui, list, want, picked, *may_act, *sending),
+            Part::Asks { question: q, may_act } => {
                 let around = ui.column(list, Style::new().w(ALL).pad(0.0, 14.0, 0.0, 0.0));
                 let box_ = ui.column(around, Style::new().w(ALL).radius(14.0).fill(EMBER_SOFT).pad_all(16.0).gap(10.0));
                 ui.text(box_, Label::new("Waiting for your answer", f.medium, 14.0, EMBER), Style::new().w(ALL));
@@ -381,13 +395,78 @@ impl Pages {
                 for o in &q.options {
                     point(ui, box_, "•", o);
                 }
-                ui.paragraph(box_, Paragraph::new("Answer it on the PC: this phone can only watch for now.", f.sans, 14.0, BODY).leading(1.3), Style::new().w(ALL));
+                ui.paragraph(box_, Paragraph::new(if *may_act { "It asks this in another app on the PC. Answer it there." } else { "Answer it on the PC: this phone may only watch." }, f.sans, 14.0, BODY).leading(1.3), Style::new().w(ALL));
                 around
             }
             Part::End => ui.column(list, Style::new().w(ALL).h(Len::Px(24.0))),
             Part::Note(text) => ui.paragraph(list, Paragraph::new(text, f.sans, 14.0, MUTED).leading(1.3), Style::new().w(ALL).pad(4.0, 14.0, 4.0, 6.0)),
         };
         self.shown.push((part, node));
+    }
+
+    /// The card of what a turn waits for.
+    fn want(&mut self, ui: &mut Ui, list: Id, want: &Want, picked: &[Vec<usize>], may_act: bool, sending: bool) -> Id {
+        let f = fonts();
+        let around = ui.column(list, Style::new().w(ALL).pad(0.0, 14.0, 0.0, 0.0));
+        let box_ = ui.column(around, Style::new().w(ALL).radius(14.0).fill(EMBER_SOFT).pad_all(16.0).gap(12.0));
+        ui.text(box_, Label::new("Waiting for your answer", f.medium, 14.0, EMBER), Style::new().w(ALL));
+        let mut buttons = vec![];
+        match &want.kind {
+            WantKind::Questions(all) => {
+                for (q, choice) in all.iter().enumerate() {
+                    ui.paragraph(box_, Paragraph::new(&choice.text, f.medium, 16.0, INK).leading(1.3), Style::new().w(ALL));
+                    for (o, (label, means)) in choice.options.iter().enumerate() {
+                        let on = picked.get(q).is_some_and(|p| p.contains(&o));
+                        let style = Style::new().w(ALL).radius(12.0).pad(14.0, 12.0, 14.0, 12.0).gap(12.0).cross(Align::Center).fill(if on { HOVER } else { SURFACE });
+                        let row = ui.row(box_, if may_act { style.clickable() } else { style });
+                        ui.set_name(row, &if on { format!("{label}, chosen") } else { label.clone() });
+                        dot(ui, row, if on { ACCENT } else { LINE });
+                        let words = ui.column(row, Style::new().w(ALL).gap(2.0));
+                        ui.paragraph(words, Paragraph::new(label, f.medium, 15.5, INK).leading(1.25), Style::new().w(ALL));
+                        if !means.is_empty() {
+                            ui.paragraph(words, Paragraph::new(means, f.sans, 14.0, BODY).leading(1.3), Style::new().w(ALL));
+                        }
+                        if may_act {
+                            self.acts.insert(row, Do::Pick(q, o));
+                        }
+                    }
+                }
+                buttons.push(("Send the answer", Do::Allow, true));
+            }
+            kind => {
+                let is_plan = *kind == WantKind::Plan;
+                let says = if is_plan { "It has a plan and asks to start on it.".to_string() } else { format!("It wants to {}", want.wants) };
+                ui.paragraph(box_, Paragraph::new(&says, f.medium, 16.0, INK).leading(1.3), Style::new().w(ALL));
+                if is_plan {
+                    for b in crate::prose::blocks(&want.detail) {
+                        prose(ui, box_, &b);
+                    }
+                } else if !want.detail.is_empty() {
+                    ui.paragraph(box_, Paragraph::new(&want.detail, f.mono, 13.5, BODY).leading(1.35), Style::new().w(ALL).pad(12.0, 10.0, 12.0, 10.0).radius(10.0).fill(CODE));
+                }
+                if want.whole {
+                    buttons.push((if is_plan { "Start" } else { "Allow" }, Do::Allow, true));
+                } else {
+                    ui.paragraph(box_, Paragraph::new("Not all of it can be shown here. Allow it on the PC.", f.sans, 14.0, BODY).leading(1.3), Style::new().w(ALL));
+                }
+                buttons.push((if is_plan { "Not yet" } else { "Do not allow" }, Do::Deny, false));
+            }
+        }
+        if !may_act {
+            ui.paragraph(box_, Paragraph::new("Answer it on the PC: this phone may only watch.", f.sans, 14.0, BODY).leading(1.3), Style::new().w(ALL));
+            return around;
+        }
+        if sending {
+            ui.text(box_, Label::new("Sending…", f.medium, 15.0, BODY), Style::new().w(ALL).pad(0.0, 14.0, 0.0, 14.0));
+            return around;
+        }
+        let row = ui.row(box_, Style::new().w(ALL).gap(10.0));
+        for (words, act, main) in buttons {
+            let (ink, fill, pressed) = if main { (ON_ACCENT, ACCENT, ACCENT_PRESS) } else { (INK, HOVER, SURFACE) };
+            let b = ui.button(row, press(words, f.semi, 16.0, ink, pressed), Style::new().w(ALL).h(Len::Px(TOUCH)).radius(12.0).fill(fill));
+            self.acts.insert(b, act);
+        }
+        around
     }
 
     fn fill_row(&mut self, ui: &mut Ui, node: Id, row: &Row, ember: bool) {

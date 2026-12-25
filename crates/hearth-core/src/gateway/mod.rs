@@ -14,6 +14,7 @@
 //! - `secrets`: hides keys in every text before it leaves.
 //! - `store`: codes, tokens and levels. `log`: what each phone asked. `machines`: the client side (`hearth machines`).
 
+mod acts;
 mod addresses;
 mod answers;
 mod certificate;
@@ -40,6 +41,8 @@ mod tests;
 #[cfg(test)]
 mod tests_attack;
 #[cfg(test)]
+mod tests_acts;
+#[cfg(test)]
 mod tests_measured;
 #[cfg(test)]
 mod tests_program;
@@ -51,6 +54,7 @@ mod transcript;
 mod usage;
 mod wrong_codes;
 
+pub use acts::{Act, Done};
 pub use answers::{Gateway, GatewaySource, MAX_PAIR_FAILURES};
 pub use certificate::{renew_certificate, Certificate};
 pub use changes::{Stamps, Thing};

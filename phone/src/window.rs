@@ -43,6 +43,11 @@ mod here {
                             self.screens.talk_number = link.talk(id.as_deref());
                         }
                     }
+                    Ask::Act { pc, path, mark, body } => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.act(path, mark, body);
+                        }
+                    }
                     Ask::Disconnect(pc) => {
                         if let Some(at) = self.links.iter().position(|l| l.key == pc) {
                             self.links.remove(at).disconnect();

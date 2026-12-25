@@ -251,3 +251,80 @@ fn everything_a_run_reports_can_be_written_down_and_read_again() {
         assert_eq!(format!("{again:?}"), format!("{noted:?}"));
     }
 }
+
+/// A run of `session` whose agent does what the test sends. What it is told comes out at the end.
+pub(crate) struct StandIn {
+    pub(crate) say: Sender<RunEvent>,
+    holding: std::thread::JoinHandle<String>,
+}
+
+impl StandIn {
+    pub(crate) fn new(paths: &HearthPaths, session: &str) -> StandIn {
+        let dir = new_held_dir(paths).unwrap();
+        let request = RunRequest { session_id: Some(session.into()), ..request() };
+        let task = HeldTask { request, answers: true, sent_at: Utc::now(), model_shown: None };
+        std::fs::write(dir.join(OFFERED), serde_json::to_string(&task).unwrap()).unwrap();
+        let id = dir.file_name().unwrap().to_string_lossy().to_string();
+        let (say, script): (Sender<RunEvent>, Receiver<RunEvent>) = channel();
+        let paths = paths.clone();
+        let holding = std::thread::spawn(move || {
+            let mut told = String::new();
+            hold_with(&paths, &id, |_, events, control| {
+                // Gives back every line it is given.
+                let mut agent = std::process::Command::new("findstr");
+                agent.arg("^").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+                crate::model::hide_console_window(&mut agent);
+                let mut agent = agent.spawn().unwrap();
+                control.open_input(agent.stdin.take().unwrap(), String::new());
+                while !control.is_stop_requested() {
+                    match script.recv_timeout(Duration::from_millis(5)) {
+                        Ok(event) => drop(events.send(event)),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(_) => break,
+                    }
+                }
+                control.close_input();
+                std::io::Read::read_to_string(&mut agent.stdout.take().unwrap(), &mut told).unwrap();
+                let _ = agent.wait();
+                let _ = events.send(finished(RunOutcome::StoppedByUser));
+            })
+            .unwrap();
+            told
+        });
+        wait_for("its door", || dir.join(DOOR).exists());
+        StandIn { say, holding }
+    }
+
+    /// Everything the agent was told, once it has ended.
+    pub(crate) fn told(self) -> String {
+        drop(self.say);
+        self.holding.join().unwrap()
+    }
+}
+
+#[test]
+fn whoever_only_looks_changes_nothing_and_sees_each_question_come_and_go() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = paths(tmp.path());
+    let mut look = HeldLook::default();
+    let (waits, _) = offered(&paths);
+    assert!(look.now(&paths).is_empty() && waits.join(OFFERED).exists(), "it is its starter's still");
+    let run = StandIn::new(&paths, "s1");
+    assert_eq!(look.now(&paths)[0].session, "s1");
+    let ask = crate::runner::sample_ask("Bash", serde_json::json!({ "command": "ls" }), serde_json::json!([]));
+    run.say.send(RunEvent::Asked(Box::new(ask.clone()))).unwrap();
+    wait_for("the question", || look.now(&paths)[0].asks == [ask.clone()]);
+
+    // A window that is open takes it up, and learns of an answer given elsewhere.
+    let known = std::collections::HashSet::new();
+    let mut found = held_since(&paths, &known);
+    assert_eq!(found.len(), 1, "not the one that waits for its starter");
+    let events = found.remove(0).take_up(&RunControl::answering());
+    let dir = look.now(&paths).remove(0).dir;
+    assert!(held_since(&paths, &[dir.clone()].into()).is_empty());
+    assert!(answer(&dir, &ask.id, &AskReply::Allow));
+    assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(RunEvent::AskWithdrawn(id)) if id == ask.id));
+    assert!(look.now(&paths)[0].asks.is_empty());
+    assert!(run.told().contains("\"behavior\":\"allow\""));
+    assert!(look.now(&paths).is_empty() && !waits.join(DONE).exists());
+}

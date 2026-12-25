@@ -14,7 +14,7 @@ use hearth_core::{
     build_handoff_prompt, execute_run_with_control, launch_interactive_terminal, Provider,
     RunChoice, RunControl, RunOutcome, RunRequest,
 };
-use hearth_core::holder::{held_runs, new_held_dir, start_held, HeldTask};
+use hearth_core::holder::{held_runs, held_since, new_held_dir, start_held, HeldRun, HeldTask};
 use hyperpane::widgets::Ui;
 use std::sync::mpsc;
 use std::thread;
@@ -67,6 +67,7 @@ impl HearthApp {
         let folder = req.cwd.clone().or_else(repo_path);
         // In a program of its own, so that quitting Hearth, a crash or an update does not end the answer.
         let held = new_held_dir(self.ledger.paths());
+        self.held_known.extend(held.iter().cloned());
         self.turn_begins(run.sent_at, folder, held.as_deref().ok());
         let task = HeldTask { request: req.clone(), answers: true, sent_at: run.sent_at, model_shown: run.model.clone() };
         // One that waited its turn does not take the page someone is writing on.
@@ -96,11 +97,22 @@ impl HearthApp {
     /// The answers that went on, or ended, while no window was open: shown as if it had been open all along.
     pub(crate) fn take_up_held_runs(&mut self, ui: &mut Ui) {
         let found = held_runs(self.ledger.paths());
+        self.take_up(ui, found);
+    }
+
+    /// The answers that began outside this window, from a phone: they show here as they come.
+    pub(crate) fn take_up_new_runs(&mut self, ui: &mut Ui) {
+        let found = held_since(self.ledger.paths(), &self.held_known);
+        self.take_up(ui, found);
+    }
+
+    fn take_up(&mut self, ui: &mut Ui, found: Vec<HeldRun>) {
         if found.is_empty() {
             return;
         }
         for held in found {
             let (task, dir) = (held.task.clone(), held.dir().to_path_buf());
+            self.held_known.insert(dir.clone());
             let req = task.request;
             let control = RunControl::answering();
             let mut run = ActiveRun::with_model(req.provider, task.model_shown, req.repo.clone(), req.session_id.clone(), control.clone());

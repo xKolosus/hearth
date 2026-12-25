@@ -116,6 +116,8 @@ pub(crate) struct HearthApp {
     pub(crate) diff_panel: DiffPanel,
     /// What the turns under way change, and work on its way into a main branch.
     pub(crate) turn_watch: turns::TurnWatch,
+    /// The runs in programs of their own that this window knows.
+    pub(crate) held_known: std::collections::HashSet<PathBuf>,
     /// Ctrl+K: every keymap command the desktop can run, searchable.
     pub(crate) palette: CommandPalette,
     pub(crate) projects: ProjectPicker,
@@ -267,6 +269,7 @@ impl HearthApp {
             model_lists,
             diff_panel,
             turn_watch: Default::default(),
+            held_known: Default::default(),
             palette,
             projects,
             setup,
