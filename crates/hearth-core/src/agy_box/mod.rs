@@ -207,6 +207,41 @@ pub struct BoxedJob {
     pub cleaned: Vec<String>,
 }
 
+impl BoxedJob {
+    /// `task` with every full path into the source leading into the copy instead: agents name files by their full path,
+    /// and the box refuses to read outside the copy.
+    pub fn in_copy(&self, task: &str) -> String {
+        // Same length in bytes as what it was made from, so a place in one is a place in the other.
+        let flat = |s: &str| s.to_ascii_lowercase().replace('\\', "/");
+        let source = self.source.to_string_lossy();
+        let source = flat(source.trim_start_matches(r"\\?\").trim_end_matches(['/', '\\']));
+        // Git Bash writes `D:/code` as `/d/code`.
+        let in_bash = source.split_once(":/").map(|(drive, rest)| format!("/{drive}/{rest}"));
+        let copy = self.worktree.to_string_lossy();
+        let text = flat(task);
+        let ends_name = |rest: &str| {
+            let mut next = rest.chars();
+            match next.next() {
+                Some('.') => !next.next().is_some_and(char::is_alphanumeric),
+                Some(c) => !(c.is_alphanumeric() || c == '-' || c == '_'),
+                None => true,
+            }
+        };
+        let (mut out, mut done) = (String::new(), 0);
+        for (at, _) in task.char_indices() {
+            if at < done || task[..at].ends_with(|c: char| c.is_alphanumeric() || c == '/' || c == '\\') {
+                continue;
+            }
+            let found = [Some(&source), in_bash.as_ref()].into_iter().flatten().find(|s| text[at..].starts_with(s.as_str()));
+            let Some(len) = found.map(|s| s.len()).filter(|len| ends_name(&text[at + len..])) else { continue };
+            out.push_str(&task[done..at]);
+            out.push_str(&copy);
+            done = at + len;
+        }
+        out + &task[done..]
+    }
+}
+
 /// The source checkout a send names: its `cwd`, else `<code root>/<repo>`.
 pub fn source_checkout(paths: &HearthPaths, cwd: Option<&Path>, repo: &str) -> Result<PathBuf, String> {
     if let Some(dir) = cwd {
@@ -356,7 +391,15 @@ pub fn denial_notes(stderr: &str) -> Vec<String> {
         .lines()
         .map(str::trim)
         .filter(|l| l.starts_with("jetski:") || l.to_ascii_lowercase().contains("no output produced"))
-        .map(|l| format!("agy: {l} (a tool the box does not allow was denied; the reply is the streamed text)"))
+        .map(|l| {
+            // What follows is agy's advice to switch its permissions off, which no agent should take.
+            let said = l.find("\" permission").map_or(l, |end| &l[..end + "\" permission".len()]);
+            let why = match said.contains("\"read_file\"") {
+                true => "it may read only its own copy of the project: name files by their path inside the project",
+                false => "a tool the box does not allow was denied; the reply is the streamed text",
+            };
+            format!("agy: {said} ({why})")
+        })
         .collect()
 }
 

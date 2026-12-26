@@ -128,7 +128,7 @@ impl HearthEngine {
             effort: None,
             mode: crate::run_mode::RunMode::Default,
             tag: Some(format!("agy-{}", mode.as_str())),
-            prompt: req.prompt.clone(),
+            prompt: job.in_copy(&req.prompt),
             skip_permissions: false,
             handoff_from: req.handoff_from.clone(),
         };

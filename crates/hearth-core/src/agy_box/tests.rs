@@ -536,3 +536,19 @@ fn a_removal_git_stopped_halfway_is_finished_by_the_next_clean() {
     assert_eq!(report.removed.len(), 1, "{report:?}");
     assert!(!job.worktree.exists() && g(&f.repo, &["branch", "--list", &job.branch]).is_empty());
 }
+
+#[test]
+fn full_paths_of_the_project_lead_into_the_copy_and_a_refused_read_says_why() {
+    let f = fix();
+    let mut job = prepare(&f.paths, &f.repo, BoxMode::Review).unwrap();
+    discard(&job);
+    job.source = PathBuf::from("D:/code/pear");
+    job.worktree = PathBuf::from("E:/copy");
+    let task = r"Read D:\code\pear\src\a.rs, d:/Code/pear/é.md and /d/code/pear. Not D:\code\pear-two\b.rs or D:/code/pear.wiki/c.md.";
+    let there = r"Read E:/copy\src\a.rs, E:/copy/é.md and E:/copy. Not D:\code\pear-two\b.rs or D:/code/pear.wiki/c.md.";
+    assert_eq!(job.in_copy(task), there);
+
+    let said = "jetski: no output produced \u{2014} a tool required the \"read_file\" permission; run with --dangerously-skip-permissions";
+    let note = denial_notes(said).remove(0);
+    assert!(note.contains("path inside the project") && !note.contains("dangerously"), "{note}");
+}
