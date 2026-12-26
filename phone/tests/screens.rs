@@ -516,7 +516,7 @@ fn out_of_reach_it_shows_what_was_there_and_how_old_it_is() {
 }
 
 #[test]
-fn a_code_the_camera_read_connects_by_itself_except_to_the_phone_itself() {
+fn a_code_from_a_link_asks_to_confirm_before_connecting() {
     let link = |ip: &str| format!("hearth://HEARTH1/{}/0F3A0F3A0F3A0F3A0F3A/7480/{ip}", "A".repeat(52));
     let mut h = Hand::new(None);
     h.app.scanned(&mut h.ui, &link("127.0.0.1"));
@@ -527,6 +527,8 @@ fn a_code_the_camera_read_connects_by_itself_except_to_the_phone_itself() {
     assert!(h.app.asks().is_empty() && h.sees("outside your network"));
     h.app.scanned(&mut h.ui, &link("192.168.1.20"));
     h.settle();
+    assert!(h.app.asks().is_empty() && h.sees("192.168.1.20") && h.sees("Connect only if"));
+    h.tap("Connect");
     assert!(matches!(&h.app.asks()[..], [Ask::Pair(_)]) && h.sees("Connecting…"));
     h.hear(vec![Said::Paired("demo-pc".into()), Said::Sessions(sessions())]);
     assert!(h.sees("Checkout page"), "straight to what the PC does");

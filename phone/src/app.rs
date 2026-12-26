@@ -378,21 +378,13 @@ impl App {
         was_open
     }
 
-    /// The camera read a PC's code: it connects at once. Any app can open such a link, but it leads no further than the
-    /// networks this phone is on; one that leads to the phone itself is shown first.
+    /// A `hearth://` link opened the app (camera scan or another app). Android cannot tell them apart, so the address is
+    /// shown and the person still taps Connect.
     pub fn scanned(&mut self, ui: &mut Ui, text: &str) {
         if self.pairing {
             return;
         }
-        match offer::read(text) {
-            Ok(o) if !o.addresses.iter().any(|a| a.ip().is_loopback()) => {
-                self.typed = text.trim().to_string();
-                self.asks.push(Ask::Pair(o));
-                (self.pairing, self.pair_note) = (true, String::new());
-                self.go(ui, View::Pair);
-            }
-            _ => self.offered(ui, text),
-        }
+        self.offered(ui, text);
     }
 
     /// A code that came from outside: another app shared it. The person still says Connect.

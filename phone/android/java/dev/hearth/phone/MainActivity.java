@@ -56,7 +56,7 @@ public class MainActivity extends HyperpaneActivity {
     }
 
     private void take(Intent intent) {
-        if (intent == null) {
+        if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
             return;
         }
         if (Intent.ACTION_VIEW.equals(intent.getAction())) {
