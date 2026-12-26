@@ -359,6 +359,11 @@ mod guard {
         let inbox = HearthDb::open(&p).unwrap().read_inbox(sid, false, false, Utc::now()).unwrap();
         assert_eq!(inbox.len(), 1, "only the person's send was queued");
         assert_eq!(inbox[0].body, "look at the diff");
+        // Another agent's task is not put there as if the person had written it.
+        let task = RunRequest { tag: Some(HAND_OVER_TAG.into()), ..resume(Some(sid)) };
+        assert_eq!((sent_by(&task), sent_by(&resume(Some(sid)))), (WhenOpen::Refuse, WhenOpen::QueueAsPerson));
+        assert!(guarded(task, &p, None, WhenOpen::Refuse, never_runs).unwrap_err().ends_with("not sent"));
+        assert_eq!(HearthDb::open(&p).unwrap().read_inbox(sid, false, false, Utc::now()).unwrap().len(), 1);
     }
 
     #[test]

@@ -24,9 +24,11 @@ Call `hearth_hand_over` with the task. It returns at once; the answer comes to y
   person; do not go around it. `provider` and `model` name one instead.
 - It only reads, unless you give `write`: then it works in a copy of the last commit, and the answer says where. What you
   have not committed is not in that copy. Look at its changes before you bring them in.
-- `agy` has no shell, web or other agents there: put test output it needs into the task. While it reads, change nothing in
-  that folder: any change fails the review.
-- A Claude agent asks its person in Hearth's window when it needs a permission, so it can stand still until someone answers.
+- `agy` that only reads has no shell, web or other agents: put test output it needs into the task. While it reads, change
+  nothing in that folder: any change fails the review.
+- Claude, and `agy` when it writes, ask the person in Hearth's window before they act, so they can stand still until someone
+  answers. They work without asking only when you do.
+- One more task for the same agent: `again` with its name or session. It still knows the first. Not for `agy` that only reads.
 
 Without the tool: `hearth route pick --role <role>`, then in the background
 `hearth send -p agy -m "<model>" --mode review --cwd <folder> "<task>"` (`--mode fix` also writes, in a copy).

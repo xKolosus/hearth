@@ -183,3 +183,24 @@ fn a_handed_over_task_goes_to_the_named_model_and_its_answer_to_the_asker() {
     assert!(plan(json!({"task": "x", "provider": "claude", "for": "deep"})).is_err());
     assert!(plan(json!({"provider": "claude"})).is_err());
 }
+
+#[test]
+fn a_second_task_goes_to_an_agent_the_asker_gave_one_before() {
+    let fix = setup_fixture();
+    let plan = |v: Value| crate::hand_over::plan(&fix.paths, v.as_object().unwrap());
+    let child = "5747cee4-ef4c-4285-b84d-27dcefa0b650";
+    let refused = plan(json!({"task": "Go on", "again": child, "session_id": "asker-1"})).unwrap_err();
+    assert!(refused.contains("gave that agent no task"), "{refused}");
+
+    let kept = fix.paths.hearth_state_dir.join("hand-overs");
+    std::fs::create_dir_all(&kept).unwrap();
+    let place = fix.paths.hearth_state_dir.to_string_lossy().into_owned();
+    let note = json!({"provider": "google", "model": "m-1", "effort": null, "task": "", "write": true, "folder": place, "repo": "parrots",
+        "asker": "asker-1", "unasked": true, "earlier": {"session": child, "place": place, "branch": "hearth/x"}});
+    std::fs::write(kept.join(format!("{child}.json")), note.to_string()).unwrap();
+    let (h, _) = plan(json!({"task": "Go on", "again": child})).unwrap();
+    assert_eq!((h.provider, h.task.as_str(), h.earlier.unwrap().session.as_str()), (Provider::Google, "Go on", child));
+    assert!(h.write && !h.unasked, "its leave is what the asker has now");
+    let both = plan(json!({"task": "Go on", "again": child, "write": true})).unwrap_err();
+    assert!(both.contains("leave out `write`"), "{both}");
+}

@@ -213,35 +213,8 @@ impl BoxedJob {
     /// `task` with every full path into the source leading into the copy instead: agents name files by their full path,
     /// and the box refuses to read outside the copy.
     pub fn in_copy(&self, task: &str) -> String {
-        // Same length in bytes as what it was made from, so a place in one is a place in the other.
-        let flat = |s: &str| s.to_ascii_lowercase().replace('\\', "/");
-        let source = self.source.to_string_lossy();
-        let source = flat(source.trim_start_matches(r"\\?\").trim_end_matches(['/', '\\']));
-        // Git Bash writes `D:/code` as `/d/code`.
-        let in_bash = source.split_once(":/").map(|(drive, rest)| format!("/{drive}/{rest}"));
-        let copy = self.worktree.to_string_lossy();
-        let text = flat(task);
-        let ends_name = |rest: &str| {
-            let mut next = rest.chars();
-            match next.next() {
-                Some('.') => !next.next().is_some_and(char::is_alphanumeric),
-                Some(c) => !(c.is_alphanumeric() || c == '-' || c == '_'),
-                None => true,
-            }
-        };
-        let (mut out, mut done) = (String::new(), 0);
-        for (at, _) in task.char_indices() {
-            if at < done || task[..at].ends_with(|c: char| c.is_alphanumeric() || c == '/' || c == '\\') {
-                continue;
-            }
-            let found = [Some(&source), in_bash.as_ref()].into_iter().flatten().find(|s| text[at..].starts_with(s.as_str()));
-            let Some(len) = found.map(|s| s.len()).filter(|len| ends_name(&text[at + len..])) else { continue };
-            out.push_str(&task[done..at]);
-            out.push_str(&copy);
-            done = at + len;
-        }
         let missing = self.left_out_words().map(|words| format!("\n\n({words})")).unwrap_or_default();
-        out + &task[done..] + &missing
+        led_into(task, &self.source, &self.worktree) + &missing
     }
 
     fn left_out_words(&self) -> Option<String> {
@@ -254,6 +227,38 @@ impl BoxedJob {
         let why = "New files not in the copy, for their name, place or size; `git add` one that is needed";
         (!names.is_empty()).then(|| format!("{why}: {names}{more}"))
     }
+}
+
+/// `task` with every full path into `source` leading into `copy` instead.
+pub(crate) fn led_into(task: &str, source: &Path, copy: &Path) -> String {
+    // Same length in bytes as what it was made from, so a place in one is a place in the other.
+    let flat = |s: &str| s.to_ascii_lowercase().replace('\\', "/");
+    let source = source.to_string_lossy();
+    let source = flat(source.trim_start_matches(r"\\?\").trim_end_matches(['/', '\\']));
+    // Git Bash writes `D:/code` as `/d/code`.
+    let in_bash = source.split_once(":/").map(|(drive, rest)| format!("/{drive}/{rest}"));
+    let copy = copy.to_string_lossy();
+    let text = flat(task);
+    let ends_name = |rest: &str| {
+        let mut next = rest.chars();
+        match next.next() {
+            Some('.') => !next.next().is_some_and(char::is_alphanumeric),
+            Some(c) => !(c.is_alphanumeric() || c == '-' || c == '_'),
+            None => true,
+        }
+    };
+    let (mut out, mut done) = (String::new(), 0);
+    for (at, _) in task.char_indices() {
+        if at < done || task[..at].ends_with(|c: char| c.is_alphanumeric() || c == '/' || c == '\\') {
+            continue;
+        }
+        let found = [Some(&source), in_bash.as_ref()].into_iter().flatten().find(|s| text[at..].starts_with(s.as_str()));
+        let Some(len) = found.map(|s| s.len()).filter(|len| ends_name(&text[at + len..])) else { continue };
+        out.push_str(&task[done..at]);
+        out.push_str(&copy);
+        done = at + len;
+    }
+    out + &task[done..]
 }
 
 /// The source checkout a send names: its `cwd`, else `<code root>/<repo>`.

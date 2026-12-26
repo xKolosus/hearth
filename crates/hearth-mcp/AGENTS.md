@@ -5,7 +5,7 @@ Hearth's tools for agents, over MCP on stdin and stdout. One process per agent s
 | To change | Start at |
 |---|---|
 | Status and claims | the schema in `src/server/schema.rs`, the work in `src/server/tools.rs` |
-| Giving a task to a new agent | `src/hand_over.rs`; the run itself is `hearth-core/src/hand_over.rs` |
+| Giving a task to a new agent, or one more to the same (`again`) | `src/hand_over.rs`; the run itself is `hearth-core/src/hand_over.rs` |
 | Slots, sending and reading mail | `src/anvil_tools.rs` |
 | Read-only views (queue, quota, agents) | `src/read_tools.rs` |
 | Waiting | `src/wait_tool.rs`, the same loop as `hearth wait` (`hearth-core/src/serve/wait.rs`) |

@@ -74,6 +74,9 @@ const STDIN_PROMPT_THRESHOLD: usize = 12_000;
 /// CLI name, and its words open no folder.
 pub(crate) const PHONE_TAG: &str = "hearth-phone";
 
+/// Marks a task that one agent gave to another (`crate::hand_over`).
+pub(crate) const HAND_OVER_TAG: &str = "hand-over";
+
 fn from_phone(req: &RunRequest) -> bool {
     req.tag.as_deref() == Some(PHONE_TAG)
 }
@@ -300,6 +303,8 @@ pub enum WhenOpen {
     Queue,
     /// The same for what the person sends from Hearth's window: the message says it is theirs.
     QueueAsPerson,
+    /// Refuse only: a task from another agent, whose words must not pass for the person's.
+    Refuse,
     /// Refuse only, after the mail check (`session_guard::Check::Mail`, the one serve's waker made): a woken turn,
     /// whose mail goes back in the inbox. `transcript` is the session's transcript, when known.
     Mail { transcript: Option<PathBuf> },
@@ -313,7 +318,12 @@ pub fn execute_run_with_control(
     events: Option<Sender<RunEvent>>,
     control: &RunControl,
 ) -> Result<RunResult, String> {
-    execute_run_guarded(req, ledger, events, control, WhenOpen::QueueAsPerson)
+    let when_open = sent_by(&req);
+    execute_run_guarded(req, ledger, events, control, when_open)
+}
+
+fn sent_by(req: &RunRequest) -> WhenOpen {
+    if req.tag.as_deref() == Some(HAND_OVER_TAG) { WhenOpen::Refuse } else { WhenOpen::QueueAsPerson }
 }
 
 /// [`execute_run_with_control`], saying what to do when the session is open in another process: resuming it
@@ -390,7 +400,7 @@ fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: &WhenOpen) ->
     let Some(sid) = req.session_id.as_deref().filter(|s| !s.trim().is_empty()) else { return Ok(None) };
     validate_session_id(sid)?;
     let check = match when_open {
-        WhenOpen::Queue | WhenOpen::QueueAsPerson => session_guard::Check::Resume,
+        WhenOpen::Queue | WhenOpen::QueueAsPerson | WhenOpen::Refuse => session_guard::Check::Resume,
         WhenOpen::Mail { transcript } => session_guard::Check::Mail { transcript: transcript.as_deref() },
     };
     // One claim, one look at the process list whatever the signs ask.
@@ -400,7 +410,7 @@ fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: &WhenOpen) ->
         Err(busy) => {
             // The app was never seen to read mail, so nothing is promised for it.
             let by_person = *when_open == WhenOpen::QueueAsPerson;
-            let queued = !matches!(when_open, WhenOpen::Mail { .. })
+            let queued = !matches!(when_open, WhenOpen::Mail { .. } | WhenOpen::Refuse)
                 && busy.holder != session_guard::Holder::AntigravityApp
                 && session_guard::deliver_to_inbox(paths, req.provider, sid, &req.repo, &req.prompt, by_person);
             Err(busy.message(queued))
@@ -465,6 +475,10 @@ fn run_to_end(
                 events,
                 Some(control.clone()),
             );
+        }
+        // One that only reads runs boxed and never comes here.
+        Provider::Google if req.tag.as_deref() == Some(HAND_OVER_TAG) => {
+            return crate::acp::run(&crate::config::assistant_binary(req.provider), req, ledger, &events, control);
         }
         Provider::Google | Provider::Anthropic => {}
     }

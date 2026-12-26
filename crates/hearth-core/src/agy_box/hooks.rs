@@ -53,29 +53,36 @@ const DENY: &str = r#"{"decision":"deny","reason":"not available in this boxed r
 
 /// Writes the job's hooks into its worktree, and the script they run into Hearth's state folder.
 pub(super) fn install(worktree: &Path, mode: BoxMode, state: &Path) -> Result<(), String> {
-    let write = |path: &Path, text: &str| -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        }
-        // Never rewritten in place: another job's hook may be reading the script, and an empty one denies nothing.
-        if std::fs::read_to_string(path).is_ok_and(|now| now == text) {
-            return Ok(());
-        }
-        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&temp, text).map_err(|e| format!("write {}: {e}", temp.display()))?;
-        std::fs::rename(&temp, path).map_err(|e| format!("write {}: {e}", path.display()))
-    };
+    let command = answer_script(&jobs::jobs_dir(state), "deny-tool", DENY)?;
+    write(&worktree.join(".agents").join("hooks.json"), &hooks_json(mode, &command))
+}
+
+/// Writes the script of a hook that always gives `answer` (JSON without a quote mark of the shell's); returns the command
+/// that runs it.
+pub(crate) fn answer_script(dir: &Path, name: &str, answer: &str) -> Result<String, String> {
     let (name, script) = if cfg!(windows) {
-        ("deny-tool.cmd", format!("@echo off\r\necho {DENY}\r\n"))
+        (format!("{name}.cmd"), format!("@echo off\r\necho {answer}\r\n"))
     } else {
-        ("deny-tool.sh", format!("echo '{DENY}'\n"))
+        (format!("{name}.sh"), format!("echo '{answer}'\n"))
     };
-    let path = jobs::jobs_dir(state).join(name);
+    let path = dir.join(name);
     write(&path, &script)?;
     let path = path.to_string_lossy().replace('\\', "/");
     let quoted = if path.contains(' ') { format!("\"{path}\"") } else { path };
-    let command = if cfg!(windows) { quoted } else { format!("sh {quoted}") };
-    write(&worktree.join(".agents").join("hooks.json"), &hooks_json(mode, &command))
+    Ok(if cfg!(windows) { quoted } else { format!("sh {quoted}") })
+}
+
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    // Never rewritten in place: another job's hook may be reading the script, and an empty one denies nothing.
+    if std::fs::read_to_string(path).is_ok_and(|now| now == text) {
+        return Ok(());
+    }
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&temp, text).map_err(|e| format!("write {}: {e}", temp.display()))?;
+    std::fs::rename(&temp, path).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 pub(super) fn hooks_json(mode: BoxMode, command: &str) -> String {
