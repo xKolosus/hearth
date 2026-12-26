@@ -238,7 +238,7 @@ impl HearthApp {
         let message = match self.state.runs.for_session(session_id) {
             None => "Nothing is running in this session.".to_string(),
             Some(run) => {
-                let who = format!("{} ({})", run.provider.short(), run.repo);
+                let who = format!("{} ({})", crate::ui::provider_display_name(run.provider), run.repo);
                 match run.request_stop() {
                     StopRequest::Sent => format!("Stopping {who} and everything it started…"),
                     StopRequest::AlreadyStopping => format!("{who} is already stopping."),

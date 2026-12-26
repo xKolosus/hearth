@@ -164,7 +164,7 @@ pub fn model_menu(provider: Provider, models: &[ModelOption], current: Option<&s
     });
     if current.is_none() && !provider.is_api_key() {
         let at = menu.selected;
-        menu.items[at].detail = Some(format!("The one set in {}", cli_name(provider)));
+        menu.items[at].detail = Some(format!("Set in {}", cli_name(provider)));
         // Not the same: the account's own is run even if Claude Code is set to another.
         if let Some(account) = menu.items.iter_mut().find(|i| i.value.as_deref() == Some("default")) {
             account.label = "Your account's model".to_string();
@@ -430,7 +430,7 @@ mod tests {
         let menu = model_menu(Provider::Anthropic, &claude(), None, None);
         assert_eq!(menu.labels()[..3], ["Default model", "Your account's model", "Claude Opus 9.1"]);
         let details: Vec<_> = menu.items()[..2].iter().map(|i| i.detail.as_deref()).collect();
-        assert_eq!(details, [Some("The one set in Claude Code"), Some("Claude Opus 9.1")]);
+        assert_eq!(details, [Some("Set in Claude Code"), Some("Claude Opus 9.1")]);
         assert_eq!(effort_menu(Provider::Anthropic, None, None, None).labels()[0], "Default effort");
     }
 

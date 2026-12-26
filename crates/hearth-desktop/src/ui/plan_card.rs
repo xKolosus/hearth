@@ -11,6 +11,8 @@ const HEADER_H: f32 = 28.0;
 const STEP_H: f32 = 26.0;
 /// How much of what the session does fits in the header.
 const STATE_CHARS: usize = 32;
+/// And in the Inspector, where the state shares its line with the section's name; a longer one is "Working" there.
+const PANEL_CHARS: usize = 22;
 /// One pulse of the live strip's dots.
 const PULSE_MS: i64 = 1_400;
 
@@ -131,9 +133,10 @@ impl RelayUiState {
         let shown = if word.is_some() && !sel.status.is_active() { &SessionStatus::Answering } else { &sel.status };
         let (ink, fill) = calm_status_colors(shown, &self.palette);
         let word = truncate_clean(&word.unwrap_or_else(|| sel.status.human_label()), STATE_CHARS);
-        for badge in [ids.insp_status_badge, ids.aux_status_badge] {
+        let brief = if word.chars().count() > PANEL_CHARS { "Working" } else { &word };
+        for (badge, word) in [(ids.insp_status_badge, word.as_str()), (ids.aux_status_badge, brief)] {
             ui.set_visible(badge, !word.is_empty());
-            ui.set_text(badge, &word);
+            ui.set_text(badge, word);
             ui.set_color(badge, ink);
             ui.set_fill(badge, Some(fill));
         }

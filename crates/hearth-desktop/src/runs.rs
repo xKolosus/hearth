@@ -245,9 +245,8 @@ impl ActiveRun {
 
     /// What the Focus view's live strip says of this run while its transcript says nothing yet; the time stands beside it.
     pub fn strip_text(&self) -> String {
-        let who = format!("{} ({})", self.display_actor(), self.repo);
         if self.is_stopping() {
-            return format!("{who} is stopping…");
+            return "Stopping…".to_string();
         }
         if self.waits_for > 0 {
             return "Waiting for its work in the background".to_string();

@@ -1074,7 +1074,7 @@ pub(super) fn get_list_scroll(ui: &Ui, list_id: Id) -> f32 {
     }
 }
 
-pub(super) fn is_list_near_bottom(ui: &Ui, list_id: Id) -> bool {
+pub(crate) fn is_list_near_bottom(ui: &Ui, list_id: Id) -> bool {
     let view_h = ui.nodes[list_id].rect.h;
     match ui.nodes[list_id].kind {
         Kind::List { scroll, content, .. } => {

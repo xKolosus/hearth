@@ -142,7 +142,8 @@ use charts::{
     draw_colored_bar_chart, draw_provider_breakdown, draw_quota_gauges,
     draw_token_stacked_bar, selected_session_signature, snapshot_signature,
 };
-use focus_feed::{calm_status_colors, get_list_scroll, is_list_near_bottom, set_list_scroll, show_whole};
+pub(crate) use focus_feed::is_list_near_bottom;
+use focus_feed::{calm_status_colors, get_list_scroll, set_list_scroll, show_whole};
 #[allow(unused_imports)]
 use media::{decode_image_any, decode_lightbox_bytes, decode_thumbnail_bytes};
 pub(crate) use focus_feed::{FeedPlace, FeedText};

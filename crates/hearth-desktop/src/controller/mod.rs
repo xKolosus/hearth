@@ -2796,6 +2796,31 @@ mod tests {
     }
 
     #[test]
+    fn the_message_box_grows_with_its_text_and_leaves_room_for_the_conversation() {
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("box-grows");
+        for (w, h) in [(1500.0, 900.0), (1020.0, 640.0)] {
+            let (mut ui, mut app) = panels_app(&tmp, 30, w, h);
+            app.state.restore_feed_place(&mut ui, &app.ids, crate::ui::FeedPlace::Bottom);
+            let mut tall = |ui: &mut Ui, text: &str| {
+                ui.set_field_text(app.ids.composer, text);
+                for _ in 0..3 {
+                    ui.layout();
+                    app.follow_feed_size(ui);
+                }
+                let feed = ui.nodes[app.ids.insp_messages_list].rect;
+                assert!(feed.h >= 139.0, "{w}: the conversation keeps {}", feed.h);
+                assert!(ui.nodes[app.ids.composer_wrap].rect.bottom() <= h, "{w}: the box stays in the window");
+                assert!(crate::ui::is_list_near_bottom(ui, app.ids.insp_messages_list), "{w}: the end stays in view");
+                ui.nodes[app.ids.composer].rect.h
+            };
+            let (short, five, endless) = (tall(&mut ui, "hello"), tall(&mut ui, "1\n2\n3\n4\n5"), tall(&mut ui, &"many words ".repeat(900)));
+            assert!(short == 60.0 && five > 80.0 && endless >= five && endless <= 240.0, "{w}: {short}, {five}, {endless}");
+            assert_eq!(tall(&mut ui, ""), short, "and it goes back once the text is sent");
+        }
+    }
+
+    #[test]
     fn a_smaller_window_keeps_the_end_of_a_conversation_in_view_and_a_reader_at_their_message() {
         use crate::ui::FeedPlace;
         crate::theme::set_zoom(1.0);

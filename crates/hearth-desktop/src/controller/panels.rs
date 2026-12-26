@@ -2,9 +2,9 @@
 //! 100% units, so they follow the zoom.
 
 use super::{save_config_guarded, HearthApp};
-use crate::theme::unzoom;
+use crate::theme::{fonts, para_height, prose, unzoom};
 use crate::ui::{FeedPlace, ViewMode};
-use hyperpane::widgets::{Len, Ui, UiEvent};
+use hyperpane::widgets::{Len, Paragraph, Ui, UiEvent};
 
 /// How narrow and how wide a panel can be, and its width when nothing was chosen.
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +23,10 @@ pub const DIFF_FILES: Limits = Limits { min: 200.0, default: 300.0, max: 480.0 }
 pub const CENTRE_MIN: f32 = 480.0;
 /// The icon rail and its line.
 pub const RAIL: f32 = 49.0;
+/// How tall the message box's text is when there is little of it, and at most; the conversation above keeps `FEED_MIN`.
+const COMPOSER_H: f32 = 60.0;
+const COMPOSER_MAX_H: f32 = 240.0;
+const FEED_MIN: f32 = 140.0;
 
 impl Limits {
     /// `w` within the limits, in whole units; the default for a width that is none (a config edited by hand).
@@ -76,11 +80,22 @@ pub(crate) struct Panels {
     moved: Option<(Panel, f32)>,
     /// The conversation's width and height in the last frame, and where the reader was in it.
     seen: Option<([f32; 2], FeedPlace)>,
+    /// The message box's height, and what it was last measured for.
+    composer_h: f32,
+    written: Option<Written>,
+}
+
+/// A text in the message box and how tall it stands at a width and a letter size.
+#[derive(Debug)]
+struct Written {
+    text: String,
+    at: [f32; 2],
+    h: f32,
 }
 
 impl Panels {
     pub(crate) fn new(sidebar: f32, inspector: f32, page: f32) -> Panels {
-        Panels { chosen: [SIDEBAR.clamp(sidebar), INSPECTOR.clamp(inspector), PAGES.clamp(page)], shown: [SIDEBAR.default, INSPECTOR.default], grab: None, moved: None, seen: None }
+        Panels { chosen: [SIDEBAR.clamp(sidebar), INSPECTOR.clamp(inspector), PAGES.clamp(page)], shown: [SIDEBAR.default, INSPECTOR.default], grab: None, moved: None, seen: None, composer_h: COMPOSER_H, written: None }
     }
 }
 
@@ -208,6 +223,7 @@ impl HearthApp {
     /// After each frame: a conversation that got another size, with the window or by what opened under it, is wrapped for it
     /// and keeps the reader where they were. At its end, that is still its end.
     pub(crate) fn follow_feed_size(&mut self, ui: &mut Ui) {
+        self.fit_composer(ui);
         let wrapped = self.state.sync_feed_width_if_resized(ui, &mut self.ids);
         let list = self.ids.insp_messages_list;
         let size = [ui.nodes[list].rect.w, ui.nodes[list].rect.h];
@@ -226,6 +242,34 @@ impl HearthApp {
             ui.damage_all();
         }
         self.panels.seen = Some((size, self.state.feed_place(ui, &self.ids)));
+    }
+
+    /// The message box grows with what is written in it.
+    fn fit_composer(&mut self, ui: &mut Ui) {
+        let (field, list) = (self.ids.composer, self.ids.insp_messages_list);
+        let (wide, feed) = (unzoom(ui.nodes[field].rect.w) - 10.0, unzoom(ui.nodes[list].rect.h));
+        if self.state.view != ViewMode::Focus || wide < 60.0 {
+            return;
+        }
+        let text = ui.field_text(field);
+        let known = self.panels.written.as_ref().is_some_and(|w| w.text == text && w.at == [wide, prose()]);
+        if !known {
+            // So much text fills the box whatever its width.
+            let h = if text.len() > 8000 { COMPOSER_MAX_H } else { para_height(&Paragraph::new(text, fonts().sans, prose(), self.state.palette.ink), wide) };
+            self.panels.written = Some(Written { text: text.to_string(), at: [wide, prose()], h: h.ceil() + 4.0 });
+        }
+        let now = self.panels.composer_h;
+        let most = (feed + now - FEED_MIN).clamp(COMPOSER_H, COMPOSER_MAX_H);
+        let want = self.panels.written.as_ref().map_or(COMPOSER_H, |w| w.h).clamp(COMPOSER_H, most).round();
+        if (want - now).abs() < 1.0 {
+            return;
+        }
+        self.panels.composer_h = want;
+        ui.nodes[field].style.h = Len::Px(want);
+        ui.mark_dirty(field);
+        self.zoom_pass.sync(ui);
+        ui.layout();
+        ui.damage_all();
     }
 
     /// Lays the window out and wraps the conversation at its new width, with the reader kept at `place`. During a drag
