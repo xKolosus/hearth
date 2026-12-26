@@ -185,7 +185,7 @@ impl ActiveRun {
     fn display_actor(&self) -> String {
         match self.model.as_deref().filter(|m| !m.trim().is_empty()) {
             Some(m) => hearth_core::normalize_model_name(m),
-            None => self.provider.short().to_string(),
+            None => crate::ui::provider_display_name(self.provider).to_string(),
         }
     }
 
@@ -526,6 +526,12 @@ pub(crate) mod tests {
     fn start(runs: &mut Runs, session: Option<&str>) -> (RunKey, Sender<RunEvent>) {
         let (tx, rx) = mpsc::channel();
         (runs.start(run_in(session), rx), tx)
+    }
+
+    #[test]
+    fn a_run_with_no_model_told_yet_goes_by_its_assistant_s_everyday_name() {
+        let run = ActiveRun::new(Provider::Google, "tide".into(), None, RunControl::new());
+        assert!(run.banner_text().starts_with("Running Antigravity (tide)"), "{}", run.banner_text());
     }
 
     #[test]

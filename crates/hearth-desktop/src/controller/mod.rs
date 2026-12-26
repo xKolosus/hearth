@@ -1844,6 +1844,51 @@ mod tests {
     }
 
     #[test]
+    fn a_new_session_s_first_answer_is_open_again_in_the_next_window() {
+        use hearth_core::holder::{new_held_dir, HeldTask, Noted};
+        let tmp = TempStateDir::new("held-first");
+        let snap = crate::ui::tests_fixtures::multi_repo_snapshot();
+        let dir = new_held_dir(&tmp.paths).unwrap();
+        let request = hearth_core::RunRequest {
+            provider: Provider::Google,
+            session_id: None,
+            repo: "tide".into(),
+            cwd: Some(dir.clone()),
+            model: None,
+            effort: None,
+            mode: hearth_core::RunMode::Default,
+            tag: None,
+            prompt: "Raise the tide".into(),
+            skip_permissions: false,
+            handoff_from: None,
+        };
+        let task = HeldTask { request, answers: true, sent_at: chrono::Utc::now(), model_shown: None };
+        std::fs::write(dir.join("task.json"), serde_json::to_string(&task).unwrap()).unwrap();
+        let alive = std::fs::File::create(dir.join("alive.lock")).unwrap();
+        alive.try_lock().unwrap();
+        let word = Noted::Event(hearth_core::RunEvent::Delta("The tide ".into()));
+        std::fs::write(dir.join("log.jsonl"), format!("{}\n", serde_json::to_string(&word).unwrap())).unwrap();
+
+        // Someone who read another conversation when the window ended finds that one again.
+        let (mut ui, mut app) = test_app(&tmp, snap.clone(), 1400.0, 860.0);
+        app.remember_open();
+        let other = app.state.selected_session_id.clone();
+        app.take_up_held_runs(&mut ui);
+        assert!(other.is_some() && app.state.selected_session_id == other && app.state.runs.page.is_none());
+
+        // Someone who was on its page finds its page, and the window notes that by itself.
+        app.state.open_new_page();
+        app.state.runs.page = Some(crate::runs::RunKey::Fresh(1));
+        app.remember_open();
+        drop(app);
+        let (mut ui, mut app) = test_app(&tmp, snap, 1400.0, 860.0);
+        app.take_up_held_runs(&mut ui);
+        assert_eq!((app.state.selected_session_id.clone(), app.state.draft_provider), (None, Provider::Google));
+        assert_eq!(app.state.runs.shown_for(None).map(|r| r.stream_text.as_str()), Some("The tide "));
+        drop(alive);
+    }
+
+    #[test]
     fn worktree_on_a_conversation_opens_a_new_session_with_what_is_written() {
         let tmp = TempStateDir::new("worktree-from");
         let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 860.0);
@@ -2278,6 +2323,37 @@ mod tests {
             ui.layout();
             assert_eq!(app.state.feed_unwrapped_count(), 0);
         }
+    }
+
+    #[test]
+    fn a_smaller_window_keeps_the_end_of_a_conversation_in_view_and_a_reader_at_their_message() {
+        use crate::ui::FeedPlace;
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("window-smaller");
+        let (mut ui, mut app) = panels_app(&tmp, 30, 1920.0, 1040.0);
+        app.state.restore_feed_place(&mut ui, &app.ids, FeedPlace::Bottom);
+        ui.layout();
+        app.follow_feed_size(&mut ui);
+        for (w, h) in [(1500.0, 900.0), (1100.0, 700.0), (1920.0, 1040.0)] {
+            ui.size = (w, h);
+            ui.layout();
+            app.fit_panels(&mut ui);
+            app.follow_feed_size(&mut ui);
+            let list = &ui.nodes[app.ids.insp_messages_list];
+            let last = list.children.iter().map(|&c| &ui.nodes[c]).filter(|n| n.visible && n.rect.h > 0.0).last().unwrap().rect;
+            let list = list.rect;
+            assert!(last.bottom() <= list.bottom() + 1.0 && last.bottom() > list.bottom() - 80.0, "{w}: {last:?} in {list:?}");
+        }
+        app.state.restore_feed_place(&mut ui, &app.ids, FeedPlace::Scrolled(700.0));
+        ui.layout();
+        app.follow_feed_size(&mut ui);
+        let FeedPlace::At { item, .. } = app.state.feed_place(&ui, &app.ids) else { panic!("scrolled into a message") };
+        ui.size = (1100.0, 700.0);
+        ui.layout();
+        app.fit_panels(&mut ui);
+        app.follow_feed_size(&mut ui);
+        let FeedPlace::At { item: now, .. } = app.state.feed_place(&ui, &app.ids) else { panic!("still there") };
+        assert_eq!(now, item);
     }
 
     #[test]

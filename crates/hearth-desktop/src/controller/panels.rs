@@ -3,7 +3,7 @@
 
 use super::{save_config_guarded, HearthApp};
 use crate::theme::unzoom;
-use crate::ui::FeedPlace;
+use crate::ui::{FeedPlace, ViewMode};
 use hyperpane::widgets::{Len, Ui, UiEvent};
 
 /// How narrow and how wide a panel can be, and its width when nothing was chosen.
@@ -74,11 +74,13 @@ pub(crate) struct Panels {
     grab: Option<Grab>,
     /// Where the pointer has taken an edge since the last frame.
     moved: Option<(Panel, f32)>,
+    /// The conversation's width and height in the last frame, and where the reader was in it.
+    seen: Option<([f32; 2], FeedPlace)>,
 }
 
 impl Panels {
     pub(crate) fn new(sidebar: f32, inspector: f32, page: f32) -> Panels {
-        Panels { chosen: [SIDEBAR.clamp(sidebar), INSPECTOR.clamp(inspector), PAGES.clamp(page)], shown: [SIDEBAR.default, INSPECTOR.default], grab: None, moved: None }
+        Panels { chosen: [SIDEBAR.clamp(sidebar), INSPECTOR.clamp(inspector), PAGES.clamp(page)], shown: [SIDEBAR.default, INSPECTOR.default], grab: None, moved: None, seen: None }
     }
 }
 
@@ -201,6 +203,29 @@ impl HearthApp {
             self.state.refresh_aux_pane(ui, &mut self.ids);
         }
         self.rewrap(ui, place);
+    }
+
+    /// After each frame: a conversation that got another size, with the window or by what opened under it, is wrapped for it
+    /// and keeps the reader where they were. At its end, that is still its end.
+    pub(crate) fn follow_feed_size(&mut self, ui: &mut Ui) {
+        let wrapped = self.state.sync_feed_width_if_resized(ui, &mut self.ids);
+        let list = self.ids.insp_messages_list;
+        let size = [ui.nodes[list].rect.w, ui.nodes[list].rect.h];
+        if self.state.view != ViewMode::Focus || size[1] < 1.0 {
+            self.panels.seen = None;
+            return;
+        }
+        let before = self.panels.seen.filter(|(was, _)| *was != size && self.panels.grab.is_none());
+        if let Some((_, place)) = before {
+            if wrapped {
+                self.zoom_pass.sync(ui);
+                ui.layout();
+            }
+            self.state.restore_feed_place(ui, &self.ids, place);
+            ui.layout();
+            ui.damage_all();
+        }
+        self.panels.seen = Some((size, self.state.feed_place(ui, &self.ids)));
     }
 
     /// Lays the window out and wraps the conversation at its new width, with the reader kept at `place`. During a drag

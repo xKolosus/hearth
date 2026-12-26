@@ -321,8 +321,7 @@ impl HearthApp {
         // A resize may let a capped zoom grow back, or need it capped (cheap compare otherwise).
         self.apply_zoom(ui);
         self.fit_panels(ui);
-        // Re-wrap pre-sized message paragraphs ONLY if the feed width changed (e.g. window resize).
-        self.state.sync_feed_width_if_resized(ui, &mut self.ids);
+        self.follow_feed_size(ui);
         self.state.sync_anvil_width(ui, &mut self.ids);
         // After every frame, so the picker follows the selection whichever way it changed.
         let rebuilt = self.sync_run_picker(ui);

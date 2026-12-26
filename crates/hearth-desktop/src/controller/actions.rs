@@ -4,10 +4,11 @@
 
 use crate::folder_box::FolderAnswer;
 use std::path::PathBuf;
+use super::open_again::FirstAnswer;
 use super::HearthApp;
 use crate::diff_view::DiffTarget;
 use crate::picker;
-use crate::runs::{ActiveRun, Admission, Ended, Ending, RunKind, StopRequest};
+use crate::runs::{ActiveRun, Admission, Ended, Ending, RunKey, RunKind, StopRequest};
 use crate::ui::{format_prompt_with_attachments, AskButton, QueuedMessage, ViewMode};
 use hearth_core::{
     AskReply,
@@ -97,7 +98,11 @@ impl HearthApp {
     /// The answers that went on, or ended, while no window was open: shown as if it had been open all along.
     pub(crate) fn take_up_held_runs(&mut self, ui: &mut Ui) {
         let found = held_runs(self.ledger.paths());
-        self.take_up(ui, found);
+        if let Some(first_answer) = self.take_up(ui, found) {
+            self.open_first_answer(ui, first_answer);
+            self.refresh_run_views(ui);
+            self.state.refresh_inspector(ui, &mut self.ids);
+        }
     }
 
     /// The answers that began outside this window, from a phone: they show here as they come.
@@ -106,10 +111,12 @@ impl HearthApp {
         self.take_up(ui, found);
     }
 
-    fn take_up(&mut self, ui: &mut Ui, found: Vec<HeldRun>) {
+    /// The newest of them that is a new session's first answer, if any.
+    fn take_up(&mut self, ui: &mut Ui, found: Vec<HeldRun>) -> Option<FirstAnswer> {
         if found.is_empty() {
-            return;
+            return None;
         }
+        let mut first_answer = None;
         for held in found {
             let (task, dir) = (held.task.clone(), held.dir().to_path_buf());
             self.held_known.insert(dir.clone());
@@ -126,6 +133,9 @@ impl HearthApp {
             let page = self.state.runs.page.take();
             let key = self.state.runs.start(run, events);
             self.state.runs.page = page;
+            if matches!(key, RunKey::Fresh(_)) {
+                first_answer = Some((key.clone(), req.provider, req.cwd.clone()));
+            }
             match (&new_session, self.db.as_ref()) {
                 // Its window may have ended before it could save the choice.
                 (Some(id), Some(db)) => drop(db.save_session_run_prefs(id, &RunChoice::of_request(&req), task.sent_at)),
@@ -136,6 +146,7 @@ impl HearthApp {
         self.refresh_run_views(ui);
         self.state.refresh_question_panel(ui, &mut self.ids);
         self.state.refresh_inspector(ui, &mut self.ids);
+        first_answer
     }
 
     /// "Continue here": ends the session's process in the other app, then the composer sends to it as to any session.
