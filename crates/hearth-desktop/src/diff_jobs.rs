@@ -108,11 +108,12 @@ fn load_changes(checkout: &Path, begun: Option<DateTime<Utc>>) -> Result<Loaded,
     }
     let base = default_branch(checkout).ok_or(Problem::NoBase)?;
     // A branch whose history was written anew shares no commit with the base: then the session's own start is all there is.
-    let related = git(checkout, &["merge-base", &base, "HEAD"]).is_ok();
+    let shares = |with: &str| git(checkout, &["merge-base", with, "HEAD"]).is_ok();
+    let related = shares(&base);
     let mut changes = session_changes(checkout, if related { &base } else { "HEAD" }).map_err(Problem::Git)?;
     let base = if related { base } else { "the last commit".into() };
     // At work on the base itself, or its commits are in the base by now: what came since the session began says more.
-    let start = begun.filter(|_| changes.commits.is_empty()).and_then(|b| Some((b, head_at(checkout, b)?)));
+    let start = begun.filter(|_| changes.commits.is_empty()).and_then(|b| Some((b, head_at(checkout, b)?))).filter(|(_, head)| shares(head));
     let base = match start {
         None => base,
         Some((begun, head)) => {
@@ -253,9 +254,14 @@ mod tests {
         std::fs::write(repo.join("not yet.txt"), "x\n").unwrap();
         let begun = load_changes(&repo, DateTime::from_timestamp(start + 1800, 0));
         let unknown = load_changes(&repo, None);
+        // The session itself wrote the history anew: its start is in no history either.
+        g(start + 9000, &["checkout", "-q", "--orphan", "anew-again"]);
+        g(start + 9000, &["commit", "-q", "-m", "all in one"]);
+        let rewritten = load_changes(&repo, DateTime::from_timestamp(start + 1800, 0));
         let _ = std::fs::remove_dir_all(&repo);
         let files = |l: &Loaded| l.changes.files.iter().map(|f| f.path.display().to_string()).collect::<Vec<_>>();
-        let (begun, unknown) = (begun.unwrap(), unknown.unwrap());
+        let (begun, unknown, rewritten) = (begun.unwrap(), unknown.unwrap(), rewritten.unwrap());
+        assert_eq!((rewritten.base.as_str(), files(&rewritten)), ("the last commit", vec!["not yet.txt".to_string()]));
         assert_eq!(files(&begun), ["after.txt", "not yet.txt"]);
         assert!(begun.base.starts_with("the start of this session ("), "{}", begun.base);
         assert_eq!((unknown.base.as_str(), files(&unknown)), ("the last commit", vec!["not yet.txt".to_string()]));

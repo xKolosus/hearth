@@ -5,7 +5,7 @@ use crate::db::HearthDb;
 use crate::ledger::Ledger;
 use crate::path_key::{is_within, path_parts, strip_verbatim};
 use crate::paths::HearthPaths;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 /// What is left of a file in a removed copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,8 +27,17 @@ pub fn look_up(paths: &HearthPaths, file: &Path) -> Option<Gone> {
     let rest: PathBuf = file.components().skip(copy.components().count()).collect();
     // A folder called "C:" would lead out of the project once joined to it.
     let inside = rest.components().all(|c| matches!(c, Component::Normal(_)));
-    let there = project.filter(|_| inside).map(|p| p.join(rest)).filter(|p| p.exists());
+    let there = project.filter(|p| inside && is_on_this_pc(p)).map(|p| p.join(rest)).filter(|p| p.exists());
     Some(there.map_or(Gone::Nowhere, Gone::InProject))
+}
+
+/// On a drive of this PC. The ledger beside a copy may be anyone's, and only asking for a file on a network share signs in
+/// there.
+fn is_on_this_pc(folder: &Path) -> bool {
+    match folder.components().next() {
+        Some(Component::Prefix(p)) => matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+        first => cfg!(not(windows)) && first == Some(Component::RootDir),
+    }
 }
 
 /// The boxed run's copy `file` is in, and its project when the ledger still says. The copy's own place names the state
@@ -139,6 +148,14 @@ mod tests {
         }
         for other in ["D:/my state/worktrees/pear/agy-review-1-abc/a.rs", "D:/code/b.rs, 100% é", "D:/my state/worktrees/pear", ""] {
             assert_eq!(home(other), other);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_project_on_a_network_share_is_never_asked_for() {
+        for (folder, ours) in [(r"C:\code", true), (r"\\?\C:\code", true), (r"\\host\share\code", false), (r"\\?\UNC\host\share", false), (r"\\.\pipe\x", false), ("code", false)] {
+            assert_eq!(is_on_this_pc(Path::new(folder)), ours, "{folder}");
         }
     }
 
