@@ -63,23 +63,54 @@ impl HearthPaths {
         Some(cli.with_file_name("antigravity").join("brain")).filter(|p| p.is_dir())
     }
 
-    /// Every folder Antigravity's conversations are in: agy's, then the app's when it is here.
+    /// T3 Code's Antigravity ACP brain folders (`~/.t3/userdata/providers/antigravity/<hash>/antigravity-acp/brain`),
+    /// derived from `agy_brain_dir` so tests with custom paths never touch the real home folder.
+    pub fn t3_agy_brain_dirs(&self) -> Vec<PathBuf> {
+        let Some(cli) = self.agy_brain_dir.parent().filter(|p| p.file_name().is_some_and(|n| n == "antigravity-cli")) else {
+            return Vec::new();
+        };
+        let Some(home) = cli.parent().filter(|p| p.file_name().is_some_and(|n| n == ".gemini")).and_then(Path::parent) else {
+            return Vec::new();
+        };
+        let root = home.join(".t3").join("userdata").join("providers").join("antigravity");
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path().join("antigravity-acp").join("brain"))
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    /// Every folder Antigravity's conversations are in: agy's, the app's, and T3 Code's ACP dirs when present.
     pub fn agy_brain_dirs(&self) -> Vec<PathBuf> {
-        std::iter::once(self.agy_brain_dir.clone()).chain(self.agy_app_brain_dir()).collect()
+        std::iter::once(self.agy_brain_dir.clone())
+            .chain(self.agy_app_brain_dir())
+            .chain(self.t3_agy_brain_dirs())
+            .collect()
     }
 
-    /// Whether conversation `id` is the Antigravity app's: agy would not find it under its own folder.
+    /// Whether conversation `id` belongs to the Antigravity app or T3 Code's ACP host: agy CLI would not find it under its own folder.
     pub fn is_agy_app_session(&self, id: &str) -> bool {
-        let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        plain && !self.agy_brain_dir.join(id).is_dir() && self.agy_app_brain_dir().is_some_and(|app| app.join(id).is_dir())
+        is_plain_session_id(id)
+            && !self.agy_brain_dir.join(id).is_dir()
+            && self
+                .agy_app_brain_dir()
+                .into_iter()
+                .chain(self.t3_agy_brain_dirs())
+                .any(|dir| dir.join(id).is_dir())
     }
 
-    /// The folder of Antigravity conversation `id`, whichever of the two keeps it.
+    /// The folder of Antigravity conversation `id`, whichever brain folder keeps it.
     pub fn agy_session_dir(&self, id: &str) -> PathBuf {
-        match self.agy_app_brain_dir() {
-            Some(app) if self.is_agy_app_session(id) => app.join(id),
-            _ => self.agy_brain_dir.join(id),
+        if is_plain_session_id(id) {
+            if let Some(dir) = self.agy_brain_dirs().into_iter().find(|d| d.join(id).is_dir()) {
+                return dir.join(id);
+            }
         }
+        self.agy_brain_dir.join(id)
     }
 
     /// Claude Code's live registry (`~/.claude/sessions`), beside its projects folder.
@@ -175,6 +206,10 @@ fn code_root_of(dir: &Path) -> Option<PathBuf> {
 /// Overrides [`HearthPaths::opencode_db_path`] (tests, unusual installs).
 pub const OPENCODE_DB_ENV: &str = "HEARTH_OPENCODE_DB";
 
+fn is_plain_session_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +260,35 @@ mod tests {
         let app_has = ["in-app", "in-agy", "nowhere", "../brain/in-app", ""].map(|id| p.is_agy_app_session(id));
         assert_eq!(app_has, [true, false, false, false, false]);
         // A folder named by hand (HEARTH_AGY_BRAIN) stands alone.
+        p.agy_brain_dir = tmp.path().join("elsewhere").join("brain");
+        assert_eq!(p.agy_brain_dirs().len(), 1);
+    }
+
+    #[test]
+    fn t3_antigravity_acp_conversations_are_discovered_under_agy_home_only() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut p = HearthPaths {
+            agy_brain_dir: tmp.path().join(".gemini").join("antigravity-cli").join("brain"),
+            claude_projects_dir: tmp.path().join("claude"),
+            hearth_state_dir: tmp.path().join("hearth"),
+            code_roots: Vec::new(),
+        };
+        let t3_root = tmp.path().join(".t3").join("userdata").join("providers").join("antigravity");
+        let b1 = t3_root.join("aaa").join("antigravity-acp").join("brain");
+        let b2 = t3_root.join("bbb").join("antigravity-acp").join("brain");
+        std::fs::create_dir_all(p.agy_brain_dir.join("in-cli")).unwrap();
+        std::fs::create_dir_all(b2.join("in-t3-b")).unwrap();
+        std::fs::create_dir_all(b1.join("in-t3-a")).unwrap();
+        std::fs::create_dir_all(t3_root.join("no-acp")).unwrap();
+
+        assert_eq!(p.agy_brain_dirs(), [p.agy_brain_dir.clone(), b1.clone(), b2.clone()]);
+        assert_eq!(p.agy_session_dir("in-t3-a"), b1.join("in-t3-a"));
+        assert_eq!(p.agy_session_dir("in-t3-b"), b2.join("in-t3-b"));
+        assert!(p.is_agy_app_session("in-t3-a"));
+        assert!(!p.is_agy_app_session("in-cli"));
+        assert!(!p.is_agy_app_session("../in-t3-a"));
+
+        // A custom HEARTH_AGY_BRAIN stands alone and never walks ~/.t3.
         p.agy_brain_dir = tmp.path().join("elsewhere").join("brain");
         assert_eq!(p.agy_brain_dirs().len(), 1);
     }

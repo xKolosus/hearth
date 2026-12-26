@@ -225,14 +225,71 @@ pub(super) fn extract_system_task_title(raw: &str) -> String {
 }
 
 pub fn extract_user_request(raw: &str) -> String {
-    if let Some(start) = raw.find("<USER_REQUEST>") {
+    let body = if let Some(start) = raw.find("<USER_REQUEST>") {
         let after = &raw[start + "<USER_REQUEST>".len()..];
-        if let Some(end) = after.find("</USER_REQUEST>") {
-            return after[..end].trim().to_string();
+        match after.rfind("</USER_REQUEST>") {
+            Some(end) => &after[..end],
+            None => after,
         }
-        return after.trim().to_string();
+    } else {
+        raw
+    };
+    let trimmed = body.trim();
+    if trimmed.starts_with("<t3_code_instructions>") {
+        if let Some(instr_end) = trimmed.find("</t3_code_instructions>") {
+            let tail = &trimmed[instr_end + "</t3_code_instructions>".len()..];
+            if let Some(start) = tail.find("<user_request>") {
+                let after = &tail[start + "<user_request>".len()..];
+                return match after.rfind("</user_request>") {
+                    Some(end) => after[..end].trim().to_string(),
+                    None => after.trim().to_string(),
+                };
+            }
+        }
     }
-    raw.trim().to_string()
+    trimmed.to_string()
+}
+
+/// Extracts an explicit local workspace path from the metadata tail after `</USER_REQUEST>` (e.g.
+/// `Active Workspaces:\n- D:\code\hearth` or `Workspace: D:\code\hearth`) when Antigravity has no summary/history
+/// entry for the session. Rejects non-local/UNC paths so a transcript can never trigger a network probe.
+pub(super) fn extract_prompt_workspace(raw: &str) -> Option<PathBuf> {
+    let tail = raw.rsplit_once("</USER_REQUEST>")?.1;
+    let mut in_active = false;
+    for line in tail.lines() {
+        let t = line.trim();
+        if in_active {
+            if let Some(rest) = t.strip_prefix("- ") {
+                if let Some(p) = local_abs_path(rest.trim()) {
+                    return Some(p);
+                }
+            }
+            if !t.is_empty() {
+                in_active = false;
+            }
+        }
+        if t.eq_ignore_ascii_case("Active Workspaces:") {
+            in_active = true;
+        } else if let Some(rest) = t.strip_prefix("Workspace:") {
+            if let Some(p) = local_abs_path(rest.trim()) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn local_abs_path(s: &str) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    if s.is_empty() {
+        return None;
+    }
+    let p = Path::new(s);
+    let ok = match p.components().next() {
+        Some(Component::Prefix(pre)) => matches!(pre.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+        first => cfg!(not(windows)) && first == Some(Component::RootDir),
+    };
+    ok.then(|| p.to_path_buf())
 }
 
 fn is_image_ext(p: &Path) -> bool {

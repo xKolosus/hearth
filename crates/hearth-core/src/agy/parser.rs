@@ -1,7 +1,7 @@
 use super::state::{extract_ask_questions, infer_agy_status, AgyParseState};
 use super::workspace::{
-    collect_dir_pngs, extract_system_sender_id, extract_system_task_title, extract_user_request,
-    push_recent,
+    collect_dir_pngs, extract_prompt_workspace, extract_system_sender_id,
+    extract_system_task_title, extract_user_request, push_recent,
 };
 use super::{agy_cache, CachedAgy};
 use crate::db::system_time_to_ns;
@@ -214,6 +214,7 @@ pub(super) fn parse_agy_transcript_with_meta(
     let mut st = AgyParseState::from_base(incremental_base);
     let mut hint_buf = String::new();
     let mut path_hints = String::new();
+    let mut prompt_workspace: Option<PathBuf> = None;
 
     for line in lines_to_parse {
         if line == "__HEARTH_GAP__" {
@@ -277,7 +278,7 @@ pub(super) fn parse_agy_transcript_with_meta(
                     st.images.push(p);
                 }
             }
-            if hint_buf.len() < 4096 {
+            if step_type != "USER_INPUT" && hint_buf.len() < 4096 {
                 hint_buf.push(' ');
                 hint_buf.push_str(safe_prefix(content, 600));
             }
@@ -288,8 +289,15 @@ pub(super) fn parse_agy_transcript_with_meta(
                 st.saw_user_input = true;
                 st.pending_questions.clear();
                 st.work.asked(ts);
+                if prompt_workspace.is_none() && st.prev_cwd.is_none() {
+                    prompt_workspace = extract_prompt_workspace(content);
+                }
                 let req = extract_user_request(content);
                 if !req.is_empty() {
+                    if hint_buf.len() < 4096 {
+                        hint_buf.push(' ');
+                        hint_buf.push_str(safe_prefix(&req, 600));
+                    }
                     if st.first_user_text.is_none() {
                         st.first_user_text = Some(req.clone());
                     }
@@ -489,11 +497,12 @@ pub(super) fn parse_agy_transcript_with_meta(
     };
     // Until agy notes the folder, the project is a guess from the words of the conversation: the folder's own project
     // takes the guess's place as soon as it is known.
-    let of_folder = workspace_hint
+    let effective_ws = workspace_hint.or(prompt_workspace.as_deref());
+    let of_folder = effective_ws
         .map(|dir| resolve_repo_name(Some(dir), None, known_repos))
         .filter(|name| known_repos.iter().any(|r| r.name == *name));
-    let repo = of_folder.unwrap_or_else(|| settled_repo_name(st.prev_repo, workspace_hint, Some(&combined_hints), known_repos));
-    let cwd = workspace_hint
+    let repo = of_folder.unwrap_or_else(|| settled_repo_name(st.prev_repo, effective_ws, Some(&combined_hints), known_repos));
+    let cwd = effective_ws
         .map(Path::to_path_buf)
         .or(st.prev_cwd)
         .or_else(|| known_repos.iter().find(|r| r.name == repo).map(|r| r.path.clone()));

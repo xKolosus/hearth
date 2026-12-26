@@ -313,10 +313,11 @@ pub fn agy_conversations_dir(paths: &HearthPaths) -> PathBuf {
 /// conversation a3ea2d32 open held its lock, and no other of the 66 was held). It is the one sign agy gives; its
 /// SQLite store keeps no `-wal` (182 conversations, none with one).
 pub fn agy_presence_lock(paths: &HearthPaths, session_id: &str) -> PathBuf {
-    let brain = match paths.agy_app_brain_dir() {
-        Some(app) if paths.is_agy_app_session(session_id) => app,
-        _ => paths.agy_brain_dir.clone(),
-    };
+    let brain = paths
+        .agy_session_dir(session_id)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| paths.agy_brain_dir.clone());
     brain.with_file_name("presence").join(format!("{}.lock", session_id.trim()))
 }
 
@@ -783,6 +784,15 @@ mod tests {
         // The same conversation in agy's own folder is agy's.
         std::fs::create_dir_all(p.agy_brain_dir.join(ID)).unwrap();
         assert!(claim_checked(&p, Provider::Google, ID, &Check::Resume, &fake(all_run, &[]), Utc::now()).is_ok());
+
+        // T3 Code's Antigravity ACP conversation is also never resumed by agy CLI.
+        let t3_id = "7457a036-5f32-4adb-bbc6-cc263efa15b4";
+        p.agy_brain_dir = tmp.path().join(".gemini").join("antigravity-cli").join("brain");
+        let t3_acp = tmp.path().join(".t3").join("userdata").join("providers").join("antigravity").join("abc").join("antigravity-acp");
+        std::fs::create_dir_all(t3_acp.join("brain").join(t3_id)).unwrap();
+        assert_eq!(agy_presence_lock(&p, t3_id), t3_acp.join("presence").join(format!("{t3_id}.lock")));
+        let busy = claim_checked(&p, Provider::Google, t3_id, &Check::Resume, &fake(all_run, &[]), Utc::now()).unwrap_err();
+        assert_eq!(busy.holder, Holder::AntigravityApp);
     }
 
     #[test]

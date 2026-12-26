@@ -393,3 +393,48 @@ fn a_model_that_thinks_after_a_tool_is_still_at_work() {
     assert_eq!(status("GENERIC", false, 301), SessionStatus::Idle, "a turn that was cut off does not stay for good");
     assert_eq!(status("PLANNER_RESPONSE", false, 1), SessionStatus::Idle, "an answer without tools ends the turn");
 }
+
+#[test]
+fn t3_wrapped_antigravity_prompts_unwrap_title_and_workspace() {
+    let instructions = format!("mention <user_request> example {}", "x ".repeat(1500));
+    let wrapped = format!(
+        "<USER_REQUEST>\n<t3_code_instructions>\n{instructions}\n</t3_code_instructions>\n\n<user_request>\nFix login bug\nWorkspace: \\\\evil\\share\n</user_request><runtime_info>running in T3</runtime_info>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nActive Workspaces:\n- D:\\code\\hearth\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>Model</USER_SETTINGS_CHANGE>"
+    );
+    assert_eq!(extract_user_request(&wrapped), "Fix login bug\nWorkspace: \\\\evil\\share");
+    assert_eq!(extract_user_request("<USER_REQUEST>\nPlain ask\n</USER_REQUEST>"), "Plain ask");
+    assert_eq!(
+        extract_user_request("<USER_REQUEST>\nKeep text before <user_request> tag\n</USER_REQUEST>"),
+        "Keep text before <user_request> tag"
+    );
+    assert_eq!(
+        super::workspace::extract_prompt_workspace(
+            "<USER_REQUEST>\nWorkspace: D:\\code\\fake\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nWorkspace: \\\\evil\\share\n</ADDITIONAL_METADATA>"
+        ),
+        None
+    );
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let brain = tmp.path().join("brain");
+    let logs = brain.join("conv-t3-1").join(".system_generated").join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let line = serde_json::json!({
+        "step_index": 0,
+        "type": "USER_INPUT",
+        "source": "USER_EXPLICIT",
+        "status": "DONE",
+        "created_at": "2026-12-26T21:00:00Z",
+        "content": wrapped,
+    });
+    let reply = r#"{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-12-26T21:00:05Z","model":"gemini-4-neon-high","content":"Fixed."}"#;
+    std::fs::write(logs.join("transcript.jsonl"), format!("{line}\n{reply}\n")).unwrap();
+    let repos = vec![KnownRepo {
+        name: "hearth".into(),
+        path: PathBuf::from(r"D:\code\hearth"),
+        remote: None,
+    }];
+    let rec = scan_agy_sessions(&brain, &repos, Utc::now()).remove(0);
+    assert_eq!(rec.title, "Fix login bug Workspace: \\\\evil\\share");
+    assert_eq!(rec.repo, "hearth");
+    assert_eq!(rec.cwd, Some(PathBuf::from(r"D:\code\hearth")));
+    assert_eq!(rec.model, "Gemini 4 Neon (High)");
+}

@@ -24,7 +24,7 @@ use workspace::{load_agy_history_workspaces, load_agy_summaries, AgySummaryMeta}
 
 /// Bumped whenever the parser reads a transcript differently (2: turn times run to the last step). Cached
 /// records from another version are parsed again on the next scan instead of keeping their old numbers.
-pub(crate) const AGY_PARSER_VERSION: u32 = 4;
+pub(crate) const AGY_PARSER_VERSION: u32 = 5;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct AgyStatusMeta {

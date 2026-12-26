@@ -772,4 +772,13 @@ mod tests {
         let msgs = parse_history_line(Provider::Anthropic, quoted, 0, quoted.len() as u64, true);
         assert_eq!(msgs.len(), 1, "a user message that mentions the phrase stays");
     }
+
+    #[test]
+    fn agy_history_unwraps_t3_code_user_request() {
+        let line = r#"{"type":"USER_INPUT","status":"DONE","created_at":"2026-12-26T21:00:00Z","content":"<USER_REQUEST>\n<t3_code_instructions>rules</t3_code_instructions>\n<user_request>\nStabilize hearth\n</user_request><runtime_info>info</runtime_info>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA>"}"#;
+        let msgs = parse_history_line(Provider::Google, line, 0, line.len() as u64, true);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[0].text, "Stabilize hearth");
+    }
 }
