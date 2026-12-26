@@ -70,6 +70,11 @@ does not exist.
 
 **Where it listens.** On this PC's addresses on networks that Windows marks as *private*, on Tailscale's address if Tailscale is there, and on 127.0.0.1. Never on a network marked public, one Windows says nothing about, or all addresses (0.0.0.0). It looks every four seconds, so it follows a new address or a network that you mark differently within about five seconds: until then an address that this PC took along to another network stays open. When an address closes, the connections made over it end. If Windows stops answering, Hearth closes all but 127.0.0.1. `gateway.bind` in `~/.hearth/config.json` names one address in place of all those; it too is used only while its network is marked private.
 
+**When this PC gets another address.** The app reads this PC's addresses after each connection and keeps up to eight. If none
+answers and the phone is on the same home network (Wi-Fi or cable, never mobile data), it looks for the PC at that network's
+other addresses, on the same port: for 8 seconds, only while the app is on the screen, at most every five minutes or when
+"Try again" is pressed. Its token goes only to the machine that shows this PC's certificate.
+
 **A program of its own.** `hearth serve` starts a second, hidden `hearth` that answers phones, and ends it with itself. If that one crashes, the build queue goes on and serve starts it again.
 
 **By cable or in the emulator:** `adb reverse tcp:7480 tcp:7480`, and the phone reaches the PC at 127.0.0.1:7480.
