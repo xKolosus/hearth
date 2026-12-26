@@ -630,9 +630,10 @@ fn chevron(c: &mut dyn Canvas, r: Rect, open: bool) {
 fn point(ui: &mut Ui, parent: Id, sign: &str, text: &str) -> Id {
     let row = ui.row(parent, Style::new().w(ALL).gap(8.0));
     let leading = Paragraph::new(sign, fonts().sans, 16.0, MUTED).leading(1.35);
-    // Numbers up to 99 take the same room, so that their texts stand in one line.
+    // Numbers with as many digits take the same room, and those up to 99 too, so that their texts stand in one line.
+    let eights: String = sign.chars().map(|c| if c.is_ascii_digit() { '8' } else { c }).collect();
     let wide = |s: &str| shape(fonts().sans, 16.0, s).width.ceil() + 1.0;
-    let room = if sign == "•" { 18.0 } else { wide("88.").max(wide(sign)) };
+    let room = if sign == "•" { 18.0 } else { wide("88.").max(wide(&eights)) };
     ui.paragraph(row, leading, Style::new().w(Len::Px(room)));
     ui.paragraph(row, Paragraph::new(text, fonts().sans, 16.0, INK).leading(1.35), Style::new().w(ALL));
     row
