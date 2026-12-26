@@ -249,6 +249,25 @@ fn steps_fold_out_and_a_question_says_where_to_answer_it() {
     assert!(h.sees("Shall guests") && h.sees("No") && h.sees("Answer it on the PC"));
 }
 
+#[test]
+fn a_long_list_keeps_each_number_on_one_line() {
+    for scale in [1.0, 1.6] {
+        hyperpane::text::set_text_scale(scale);
+        let mut h = Hand::full();
+        h.tap("Lamp timetable");
+        let list: String = (1..=120).map(|n| format!("{n}. lamp\n")).collect();
+        let mut v = page();
+        v["items"] = json!([{"who": "agent", "text": list}]);
+        h.hear(vec![Said::Page(0, v)]);
+        let tall = |sign: &str| h.ui.nodes.iter().find(|n| n.text() == sign).unwrap_or_else(|| panic!("no {sign}")).rect.h;
+        for sign in ["10.", "88.", "120."] {
+            assert_eq!(tall(sign), tall("1."), "{sign} at text size {scale}");
+        }
+        h.picture(if scale == 1.0 { "c-list" } else { "c-list-large" });
+    }
+    hyperpane::text::set_text_scale(1.0);
+}
+
 /// The conversation, as a PC gives it to a phone that may answer.
 fn open_page(h: &mut Hand, change: impl FnOnce(&mut Value)) {
     let mut v = page();
