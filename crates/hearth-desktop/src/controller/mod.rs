@@ -92,6 +92,9 @@ pub(crate) struct HearthApp {
     pub(crate) opens_at: Option<crate::window_place::Place>,
     /// The conversation noted as the one to open again.
     pub(crate) remembered: Option<String>,
+    /// What is written and not sent, kept on disk, and as it was last handed to that file.
+    pub(crate) draft_file: std::sync::Arc<crate::drafts::DraftFile>,
+    pub(crate) drafts_noted: crate::drafts::Unsent,
     pub(crate) thumb_timer_active: bool,
     pub(crate) fast_tick_counter: u32,
     pub(crate) tick_counter: u32,
@@ -240,6 +243,9 @@ impl HearthApp {
         let panels = panels::Panels::new(config.ui_sidebar_w, config.ui_inspector_w, config.ui_pages_w);
         let mut state = state;
         state.stopped = crate::stopped::StoppedAnswers::load(&paths.hearth_state_dir);
+        let draft_file = std::sync::Arc::new(crate::drafts::DraftFile::new(&paths.hearth_state_dir));
+        let drafts_noted = draft_file.load();
+        (state.drafts, state.unsent) = drafts_noted.clone();
         state.turns = crate::turn_log::TurnLog::load(&paths.hearth_state_dir);
         let palette = CommandPalette::new(state.palette);
         let projects = ProjectPicker::new(state.palette);
@@ -262,6 +268,8 @@ impl HearthApp {
             timers_started: false,
             opens_at: None,
             remembered: None,
+            draft_file,
+            drafts_noted,
             thumb_timer_active: false,
             fast_tick_counter: 0,
             tick_counter: 0,
@@ -1084,6 +1092,14 @@ impl HearthApp {
             if its_page && self.state.composing_new_session && self.state.selected_session_id.is_none() {
                 self.state.page_became(session_id);
                 self.state.runs.page = None;
+            }
+            if let Some(run) = self.state.runs.for_session(session_id).cloned() {
+                self.state.session_begins(session_id, &run);
+                if its_page && self.state.view == ViewMode::Focus {
+                    self.state.refresh_inspector(ui, &mut self.ids);
+                    self.state.refresh_aux_pane(ui, &mut self.ids);
+                    self.state.refresh_topbar_breadcrumb(ui, &self.ids);
+                }
             }
             if let Err(e) = self.run_choices.session_learned(self.db.as_ref(), key, session_id) {
                 self.state.toast = Some(format!("Could not keep the new session's model choice: {e}"));
@@ -2051,6 +2067,100 @@ mod tests {
         app.keep_unheard(&mut ui, Some(&id), &run);
         let waiting: Vec<_> = app.state.message_queue.iter().map(|q| (q.prompt.as_str(), q.session_id.as_deref())).collect();
         assert_eq!(waiting, [("Not read", Some(id.as_str()))]);
+    }
+
+    #[test]
+    fn after_a_stop_or_a_refusal_nothing_starts_and_no_word_is_lost() {
+        use hearth_core::RunOutcome::{Failed, StoppedByUser};
+        for (outcome, sent_into_it) in [(StoppedByUser, true), (Failed { exit_code: Some(1) }, false)] {
+            let tmp = TempStateDir::new("nothing-starts");
+            let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 860.0);
+            let id = app.state.selected_session_id.clone().unwrap();
+            app.persist_enqueue(&mut ui, Provider::Anthropic, Some(id.clone()), "tide".into(), None, "Queued".into(), Vec::new());
+            ui.set_field_text(app.ids.composer, "Half a thought");
+            let mut run = crate::runs::ActiveRun::new(Provider::Anthropic, "tide".into(), Some(id.clone()), hearth_core::RunControl::new());
+            run.prompt = "Asked".into();
+            if sent_into_it {
+                run.said = vec![crate::runs::Said { id: "1".into(), text: "Sent into it".into(), at: chrono::Utc::now(), heard: false }];
+            }
+            let ledger = hearth_core::LedgerRun { response_preview: "Your limit is reached.".into(), ..crate::runs::tests::ledger_run(&id) };
+            let ending = crate::runs::Ending::Finished { ledger, outcome };
+            app.on_run_ended(&mut ui, crate::runs::Ended { key: crate::runs::RunKey::Session(id.clone()), run, ending });
+            assert!(app.state.runs.is_empty(), "nothing starts by itself");
+            let waiting: Vec<_> = app.state.message_queue.iter().map(|q| q.prompt.as_str()).collect();
+            assert_eq!(waiting, ["Queued"]);
+            let head = ui.nodes[ui.nodes[app.ids.queue_tray].children[0]].text().to_string();
+            let (back, says) = match sent_into_it {
+                true => ("Asked\n\nSent into it\n\nHalf a thought", "Send Now sends it"),
+                false => ("Asked\n\nHalf a thought", "not sent: Your limit is reached."),
+            };
+            assert_eq!(ui.field_text(app.ids.composer), back);
+            assert!(head.contains(says), "{head}");
+        }
+    }
+
+    #[test]
+    fn a_new_session_is_in_the_list_and_open_as_soon_as_it_has_a_name() {
+        let tmp = TempStateDir::new("at-once");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
+        let before = app.state.snapshot.clone();
+        app.run_command(&mut ui, keymap::Command::NewSession);
+        assert!(ui.nodes[app.ids.btn_folder].visible);
+        let (tx, rx) = mpsc::channel();
+        let mut run = crate::runs::ActiveRun::new(Provider::Anthropic, "tide".into(), None, hearth_core::RunControl::new());
+        run.prompt = "count the apples".into();
+        app.state.runs.start(run, rx);
+        app.state.refresh_inspector(&mut ui, &mut app.ids);
+        let choices = |ui: &Ui, app: &HearthApp| [app.ids.btn_folder, app.ids.btn_own_worktree, app.ids.btn_race_both].map(|b| ui.nodes[b].visible);
+        assert_eq!(choices(&ui, &app), [false; 3], "sent: nothing is left to choose");
+        assert_eq!(ui.nodes[app.ids.insp_target_label].text(), "tide · starting with Claude");
+        tx.send(hearth_core::RunEvent::SessionKnown("s-new".into())).unwrap();
+        app.drain_runs(&mut ui);
+        let listed = |app: &HearthApp| app.ids.thread_rows.iter().any(|(_, _, id)| id == "s-new");
+        assert!(listed(&app));
+        assert_eq!(app.state.selected_session().map(|s| s.title.as_str()), Some("count the apples"));
+        assert_eq!(choices(&ui, &app), [false; 3]);
+        // A look at the disk that began before its transcript was there.
+        app.state.apply_snapshot(&mut ui, &mut app.ids, before);
+        assert!(listed(&app) && app.state.selected_session_id.as_deref() == Some("s-new"));
+    }
+
+    #[test]
+    fn what_is_not_sent_is_there_when_hearth_opens_again() {
+        let tmp = TempStateDir::new("kept-drafts");
+        let snapshot = crate::ui::tests_fixtures::multi_repo_snapshot();
+        let (a, b) = (snapshot.all_sessions[0].id.clone(), snapshot.all_sessions[1].id.clone());
+        let file = tmp.paths.hearth_state_dir.join("unsent.json");
+        let begin = |on: &str| {
+            let (mut ui, mut app) = test_app(&tmp, snapshot.clone(), 1400.0, 900.0);
+            app.state.select_session(&mut ui, &mut app.ids, on.to_string());
+            app.state.keep_drafts(&mut ui, &mut app.ids);
+            (ui, app)
+        };
+        let (mut ui, mut app) = begin(&a);
+        ui.set_field_text(app.ids.composer, "for the first");
+        app.state.pending_attachments.push("plum.png".into());
+        app.run_command(&mut ui, keymap::Command::NewSession);
+        ui.set_field_text(app.ids.composer, "for a new one");
+        app.save_drafts_now(&ui);
+        drop((ui, app));
+
+        let (mut ui, mut app) = begin(&a);
+        assert_eq!((ui.field_text(app.ids.composer).as_ref(), app.state.pending_attachments.clone()), ("for the first", vec![PathBuf::from("plum.png")]));
+        app.state.select_session(&mut ui, &mut app.ids, b.clone());
+        app.state.keep_drafts(&mut ui, &mut app.ids);
+        assert_eq!(ui.field_text(app.ids.composer), "");
+        app.run_command(&mut ui, keymap::Command::NewSession);
+        assert_eq!(ui.field_text(app.ids.composer), "for a new one");
+        // Sent or cleared, nothing of it stays on the disk.
+        ui.set_field_text(app.ids.composer, "");
+        app.state.select_session(&mut ui, &mut app.ids, a.clone());
+        app.state.keep_drafts(&mut ui, &mut app.ids);
+        ui.set_field_text(app.ids.composer, "");
+        app.state.clear_attachments(&mut ui, &mut app.ids);
+        assert!(file.is_file());
+        app.save_drafts_now(&ui);
+        assert!(!file.exists());
     }
 
     /// Takes in git's answers until none is on its way.

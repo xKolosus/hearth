@@ -60,6 +60,8 @@ pub struct ActiveRun {
     pub provider: Provider,
     pub model: Option<String>,
     pub repo: String,
+    /// The folder it works in, when known.
+    pub cwd: Option<std::path::PathBuf>,
     pub session_id: Option<String>,
     pub kind: RunKind,
     pub status: SessionStatus,
@@ -75,6 +77,8 @@ pub struct ActiveRun {
     pub new_words: bool,
     /// How many things in the background it waits for, its answer over.
     pub waits_for: usize,
+    /// Its provider does not answer and it tries again: why.
+    pub retrying: Option<String>,
     /// What it waits for its person to answer, oldest first.
     pub asks: Vec<Ask>,
     /// What was sent into it while it worked, oldest first.
@@ -109,6 +113,7 @@ impl ActiveRun {
             provider,
             model,
             repo,
+            cwd: None,
             session_id,
             kind,
             status: SessionStatus::Answering,
@@ -120,6 +125,7 @@ impl ActiveRun {
             last_tool: None,
             new_words: false,
             waits_for: 0,
+            retrying: None,
             asks: Vec::new(),
             said: Vec::new(),
             unanswered: false,
@@ -144,6 +150,7 @@ impl ActiveRun {
             RunEvent::Tool(name) => self.last_tool = Some(name.clone()),
             RunEvent::NewWords => self.new_words = true,
             RunEvent::WaitsFor(n) => self.waits_for = *n,
+            RunEvent::Retrying(why) => self.retrying.clone_from(why),
             RunEvent::Delta(chunk) => {
                 let goes_on = self.last_tool.is_none() && !std::mem::take(&mut self.new_words);
                 match self.parts.last_mut().filter(|_| goes_on) {
@@ -224,6 +231,9 @@ impl ActiveRun {
         if self.waits_for > 0 {
             return format!("{actor} ({}) waits for its work in the background", self.repo);
         }
+        if let Some(why) = &self.retrying {
+            return format!("{actor} ({}) · {why}", self.repo);
+        }
         let tool_part = self.last_tool.as_deref().map(|t| format!(" · {}", hearth_core::work::describe(t, None))).unwrap_or_default();
         format!(
             "Running {actor} ({}) · {}{tool_part}",
@@ -241,6 +251,9 @@ impl ActiveRun {
         }
         if self.waits_for > 0 {
             return "Waiting for its work in the background".to_string();
+        }
+        if let Some(why) = &self.retrying {
+            return why.clone();
         }
         match (&self.status, &self.last_tool) {
             (SessionStatus::ToolUse(t), _) | (_, Some(t)) if !t.is_empty() => hearth_core::work::describe(t, None),
@@ -488,19 +501,15 @@ impl Runs {
         }
     }
 
-    /// Which queued send to start next, given the queue in order as (id, session): the first one for
-    /// `prefer` (the session whose run just ended), else the first that may start now.
+    /// Which queued send to start next, given the queue in order as (id, session): the first one for `ended`, the session
+    /// whose run just ended. What waits in another session waits for that one's own end.
     pub fn next_queued<'a>(
         &self,
         queue: impl IntoIterator<Item = (i64, Option<&'a str>)>,
-        prefer: Option<&str>,
+        ended: Option<&str>,
     ) -> Option<i64> {
-        let queue: Vec<(i64, Option<&str>)> = queue.into_iter().collect();
-        let startable = |sid: Option<&str>| self.admit(sid) == Admission::Start;
-        let preferred = prefer.and_then(|want| {
-            queue.iter().find(|(_, sid)| *sid == Some(want) && startable(*sid)).map(|(id, _)| *id)
-        });
-        preferred.or_else(|| queue.iter().find(|(_, sid)| startable(*sid)).map(|(id, _)| *id))
+        let ended = ended.filter(|sid| self.admit(Some(sid)) == Admission::Start)?;
+        queue.into_iter().find(|(_, sid)| *sid == Some(ended)).map(|(id, _)| id)
     }
 }
 
@@ -548,6 +557,11 @@ pub(crate) mod tests {
         run.apply(&RunEvent::Delta("Done".into()));
         assert_eq!(run.parts, ["Three files", "Done"]);
         assert_eq!(run.strip_text(), "Writing", "the tool is done once words come");
+        run.apply(&RunEvent::Retrying(Some("Claude is overloaded, trying again (2 of 10)".into())));
+        assert_eq!(run.strip_text(), "Claude is overloaded, trying again (2 of 10)");
+        assert!(run.banner_text().ends_with("trying again (2 of 10)"));
+        run.apply(&RunEvent::Retrying(None));
+        assert_eq!(run.strip_text(), "Writing");
     }
 
     #[test]
@@ -708,14 +722,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_queue_prefers_the_session_that_just_ended_and_skips_busy_ones() {
+    fn a_waiting_message_goes_only_when_its_own_session_s_answer_ends() {
         let mut runs = Runs::default();
         let _b = start(&mut runs, Some("B"));
         let queue = [(1, Some("B")), (2, Some("A")), (3, Some("C"))];
         assert_eq!(runs.next_queued(queue, Some("A")), Some(2));
-        assert_eq!(runs.next_queued(queue, Some("Z")), Some(2), "B is busy, so A goes first");
-        assert_eq!(runs.next_queued([(1, Some("B"))], None), None);
-        assert_eq!(runs.next_queued([(4, None)], None), Some(4));
+        assert_eq!(runs.next_queued(queue, Some("Z")), None, "the others wait for their own");
+        assert_eq!(runs.next_queued(queue, Some("B")), None, "it works again already");
+        assert_eq!(runs.next_queued([(4, None)], None), None);
     }
 
     #[test]

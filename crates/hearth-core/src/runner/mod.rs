@@ -171,6 +171,8 @@ pub enum RunEvent {
     /// The words that follow are a text of their own, not the rest of the one before.
     NewWords,
     Tool(String),
+    /// The provider did not answer and the CLI tries again: why, in words. `None` once it answers.
+    Retrying(Option<String>),
     /// The answer is over, but this many commands or helpers of its go on in the background; 0 once it works again.
     WaitsFor(usize),
     /// The turn waits for an answer ([`RunControl::answer`]).
@@ -467,10 +469,28 @@ fn run_to_end(
         Provider::Google | Provider::Anthropic => {}
     }
     let tell = req.provider == Provider::Anthropic && control.can_answer() && shown_in::must_tell(ledger.paths(), req.session_id.as_deref());
-    let cli = run_cli(req, &CliExtras { tell, ..CliExtras::default() }, &events, control)?;
+    let mut cli = run_cli(req, &CliExtras { tell, ..CliExtras::default() }, &events, control)?;
+    fail_if_unanswered(&mut cli);
     let _ = ledger.append_run(&cli.run);
     send(&events, RunEvent::Finished { run: cli.run.clone(), outcome: cli.outcome });
     Ok(RunResult { run: cli.run, outcome: cli.outcome, reply: cli.reply })
+}
+
+/// agy ends a turn whose tool its own settings refused as if all were well, only without an answer. That is no success.
+fn fail_if_unanswered(cli: &mut CliRun) {
+    if cli.run.provider != Provider::Google || cli.outcome != RunOutcome::Completed || cli.agy_finished {
+        return;
+    }
+    cli.outcome = RunOutcome::Failed { exit_code: None };
+    // An error that agy named itself is said already.
+    if cli.run.status != "ERROR" {
+        cli.run.status = "ERROR".into();
+        // After the tool's name agy only advises to switch its permissions off.
+        let last = cli.stderr.lines().map(str::trim).rfind(|l| !l.is_empty());
+        let said = last.map(|l| l.find("\" permission").map_or(l, |end| &l[..end + "\" permission".len()]));
+        let why = said.map_or("Its own settings may not allow what it wanted to do.".to_string(), |s| format!("It says: {s}"));
+        cli.run.response_preview = truncate_clean(&format!("Antigravity ended without an answer. {why}"), 400);
+    }
 }
 
 /// What a run adds to its CLI's usual arguments, and the permission mode its stream must report.

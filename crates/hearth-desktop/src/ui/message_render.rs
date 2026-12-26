@@ -12,6 +12,8 @@ use hearth_core::openai_compat::ROLE_ERROR;
 
 /// The place of the card with what an answer changed; its time says which.
 pub(super) const ROLE_CHANGES: &str = "changes";
+/// Where the person stopped an answer.
+pub(super) const ROLE_STOPPED: &str = "stopped";
 
 pub(super) struct FeedItem<'a> {
     pub role: &'a str,
@@ -181,6 +183,11 @@ pub(super) fn render_feed_items(
                 if let Some(turn) = cards.turns.iter().find(|t| Some(t.ended_at) == items[i].timestamp) {
                     render_turn(ui, ids, p, cards, turn, feed_inner_w);
                 }
+                i += 1;
+            }
+            ROLE_STOPPED => {
+                let line = Label::new("Stopped", f.sans_med, TEXT_SECONDARY, p.muted);
+                ui.text(list, line, Style::new().w(Len::Fill(1.0)).h(Len::Px(20.0)).pad(4.0, 0.0, 4.0, 0.0));
                 i += 1;
             }
             ROLE_ERROR => {

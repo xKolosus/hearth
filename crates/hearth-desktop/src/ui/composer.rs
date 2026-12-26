@@ -13,8 +13,10 @@ impl RelayUiState {
 
     pub fn sync_draft_provider_ui(&self, ui: &mut Ui, ids: &Ids) {
         let is_new = self.selected_session().is_none();
-        ui.set_visible(ids.btn_folder, is_new);
-        ui.set_visible(ids.btn_own_worktree, is_new && self.in_git());
+        // Once its first message is sent there is nothing left to choose.
+        let open = is_new && self.shown_run().is_none();
+        ui.set_visible(ids.btn_folder, open);
+        ui.set_visible(ids.btn_own_worktree, open && self.in_git());
         // There is nothing yet that a first message could wait for.
         ui.set_visible(ids.btn_queue, !is_new);
         if is_new {
@@ -28,9 +30,9 @@ impl RelayUiState {
         ui.set_visible(ids.btn_header_new, !is_new && self.sidebar_hidden_manual);
         // One message to two assistants begins two sessions; a hand-off goes on from one.
         let both = [Provider::Google, Provider::Anthropic].iter().all(|p| self.set_up.as_ref().is_none_or(|s| s.contains(p)));
-        ui.set_visible(ids.btn_race_both, is_new && both);
+        ui.set_visible(ids.btn_race_both, open && both);
         ui.set_visible(ids.btn_handoff, !is_new);
-        ui.set_visible(ids.composer_quick_row, !is_new || both);
+        ui.set_visible(ids.composer_quick_row, !is_new || (open && both));
         if is_new {
             self.insp_provider_state.set(Some(self.draft_provider));
             ui.set_text(ids.insp_target_label, &self.new_session_line());
@@ -67,8 +69,12 @@ impl RelayUiState {
             ui.set_fill(ids.btn_perm_mode, Some(p.amber_bg));
             ui.set_border(ids.btn_perm_mode, None);
         } else {
-            ui.set_text(ids.btn_perm_mode, "Ask me");
-            ui.set_name(ids.btn_perm_mode, "Ask me first, in every session of this assistant");
+            let (text, name) = match prov {
+                Provider::Google => ("Its own rules", "Antigravity cannot ask you in Hearth: its own settings decide, in every session"),
+                _ => ("Ask me", "Ask me first, in every session of this assistant"),
+            };
+            ui.set_text(ids.btn_perm_mode, text);
+            ui.set_name(ids.btn_perm_mode, name);
             ui.set_color(ids.btn_perm_mode, p.muted);
             ui.set_fill(ids.btn_perm_mode, None);
             ui.set_border(ids.btn_perm_mode, None);
@@ -136,16 +142,91 @@ impl RelayUiState {
             self.threads_sig = 0;
             self.refresh_sidebar_threads(ui, ids);
         }
-        let Some(before) = self.box_of.replace(now.clone()) else { return };
+        let before = self.box_of.replace(now.clone());
         let left = Draft { text: ui.field_text(ids.composer).to_string(), files: std::mem::take(&mut self.pending_attachments) };
-        let here = self.drafts.remove(&now).unwrap_or_default();
+        let mut here = self.drafts.remove(&now).unwrap_or_default();
+        if before.is_none() {
+            // The window has just opened: what is kept from the last time comes back into the box.
+            here = here.before(&left);
+        }
         if left != here {
             ui.set_field_text(ids.composer, &here.text);
-            self.pending_attachments = here.files;
-            self.refresh_attachments_row(ui, ids);
         }
-        if !left.is_empty() {
+        self.pending_attachments = here.files;
+        self.refresh_attachments_row(ui, ids);
+        if let Some(before) = before.filter(|_| !left.is_empty()) {
             self.drafts.insert(before, left);
+        }
+    }
+
+    /// Puts words back into the message box, before what is written there.
+    pub fn put_back(&mut self, ui: &mut Ui, ids: &Ids, text: &str) {
+        let both = in_front(text, ui.field_text(ids.composer));
+        ui.set_field_text(ids.composer, &both);
+    }
+
+    /// The new session that `run` began has its name: it is in the list, and open, before its transcript is found.
+    pub fn session_begins(&mut self, id: &str, run: &ActiveRun) {
+        self.begun.push(SessionRecord {
+            id: id.to_string(),
+            provider: run.provider,
+            model: run.model.clone().unwrap_or_default(),
+            title: truncate_clean(&run.prompt, 80),
+            repo: run.repo.clone(),
+            cwd: run.cwd.clone(),
+            branch: None,
+            status: SessionStatus::Answering,
+            last_role: String::new(),
+            last_message: String::new(),
+            recent_messages: Vec::new(),
+            started_at: Some(run.sent_at),
+            updated_at: Some(run.sent_at),
+            last_turn_secs: None,
+            active_secs: 0.0,
+            turn_count: 1,
+            tokens: TokenUsage::default(),
+            images: Vec::new(),
+            source_path: None,
+            is_subagent: false,
+            pending_questions: Vec::new(),
+            archived: false,
+            pinned: false,
+            notes: String::new(),
+            parent_session_id: None,
+            custom_title: None,
+            live: None,
+            work: Default::default(),
+        });
+        self.list_begun();
+        if self.selected_session().is_some() {
+            self.composing_new_session = false;
+        }
+    }
+
+    /// Keeps the sessions that just began in the list while it is read without them: a look that started earlier.
+    pub(super) fn list_begun(&mut self) {
+        let (now, runs) = (Utc::now(), &self.runs);
+        self.begun.retain(|s| runs.is_running(&s.id) || s.updated_at.is_some_and(|t| now - t < chrono::Duration::seconds(60)));
+        for s in &self.begun {
+            if !self.snapshot.all_sessions.iter().any(|known| known.id == s.id) {
+                self.snapshot.all_sessions.push(s.clone());
+            }
+        }
+    }
+
+    /// The first turn of a session that began here is over. `came_to_nothing`: its message is back in the box of its page,
+    /// so with no transcript either there is no session, and the page is a new one again.
+    pub fn begun_ended(&mut self, id: &str, came_to_nothing: bool) {
+        let Some(at) = self.begun.iter().position(|s| s.id == id) else { return };
+        if !came_to_nothing {
+            (self.begun[at].status, self.begun[at].updated_at) = (SessionStatus::Idle, Some(Utc::now()));
+            return;
+        }
+        self.begun.remove(at);
+        // Only the line that stands in has nobody's words.
+        self.snapshot.all_sessions.retain(|s| s.id != id || !s.last_role.is_empty());
+        if self.selected_session_id.as_deref() == Some(id) && self.selected_session().is_none() {
+            self.composing_new_session = true;
         }
     }
 
@@ -155,12 +236,10 @@ impl RelayUiState {
         self.box_of = Some(self.selected_session_id.clone());
     }
 
-    /// Gives an unsent message back to a session that is not open, unless other words wait there.
+    /// Gives an unsent message back to a session that is not open, before what waits there.
     pub fn give_back(&mut self, session: &str, text: &str) {
         let there = self.drafts.entry(Some(session.to_string())).or_default();
-        if there.text.trim().is_empty() {
-            there.text = text.to_string();
-        }
+        there.text = in_front(text, &there.text);
     }
 
     pub fn clear_attachments(&mut self, ui: &mut Ui, ids: &mut Ids) {
@@ -336,8 +415,10 @@ impl RelayUiState {
         let Some(item) = self.take_queued_by_id(ui, ids, qid) else {
             return false;
         };
-        ui.set_field_text(ids.composer, &item.prompt);
-        self.pending_attachments = item.attachments;
+        let written = Draft { text: ui.field_text(ids.composer).to_string(), files: std::mem::take(&mut self.pending_attachments) };
+        let both = Draft { text: item.prompt, files: item.attachments }.before(&written);
+        ui.set_field_text(ids.composer, &both.text);
+        self.pending_attachments = both.files;
         self.refresh_attachments_row(ui, ids);
         ui.focus(Some(ids.composer), true);
         ui.damage_all();
@@ -377,17 +458,20 @@ impl RelayUiState {
         } else {
             String::new()
         };
+        let when = match self.failures.get(&self.selected_session_id) {
+            _ if self.shown_run().is_some() => "sends when this turn finishes".to_string(),
+            Some((_, why)) => format!("not sent: {}", truncate_clean(why, 160)),
+            None => "not sent yet, Send Now sends it".to_string(),
+        };
         ui.text(
             ids.queue_tray,
             Label::new(
-                &format!(
-                    "QUEUED FOR THIS SESSION ({}) · sends when this turn finishes{other_note}",
-                    scoped.len()
-                ),
+                &format!("QUEUED FOR THIS SESSION ({}) · {when}{other_note}", scoped.len()),
                 f.sans_semi,
                 TEXT_SECONDARY,
                 p.muted,
-            ),
+            )
+            .ellipsis(Ellipsis::End),
             Style::new().w(Len::Fill(1.0)),
         );
 
@@ -470,8 +554,28 @@ pub struct Draft {
 }
 
 impl Draft {
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.files.is_empty()
+    }
+
+    /// This one and then `later`, in one message.
+    fn before(mut self, later: &Draft) -> Draft {
+        self.text = in_front(&self.text, &later.text);
+        for file in &later.files {
+            if !self.files.contains(file) {
+                self.files.push(file.clone());
+            }
+        }
+        self
+    }
+}
+
+/// `text` and then what is `written` already, a line apart.
+pub fn in_front(text: &str, written: &str) -> String {
+    match (text.trim().is_empty(), written.trim().is_empty()) {
+        (true, _) => written.to_string(),
+        (_, true) => text.to_string(),
+        _ => format!("{}\n\n{written}", text.trim_end()),
     }
 }
 

@@ -102,7 +102,7 @@ pub use filters::FilterAct;
 pub use ask_card::{draw_tick_box, AskButton};
 #[allow(unused_imports)]
 pub use charts::format_quota_compact;
-pub use composer::format_prompt_with_attachments;
+pub use composer::{format_prompt_with_attachments, in_front, Draft};
 pub use context_menus::{
     handoff_provider_for_action, old_sessions_of, ContextMenuState, ContextMenuTarget, MenuEventOutcome,
 };
@@ -605,6 +605,7 @@ fn build_with_config_inner(
         own_worktree: false,
         worktree_refused: None,
         unsent: None,
+        begun: Vec::new(),
         places: HashMap::new(),
         looked: false,
         list_held: None,

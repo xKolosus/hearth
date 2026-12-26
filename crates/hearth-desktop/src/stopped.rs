@@ -1,5 +1,5 @@
-//! Answers stopped halfway. Claude Code writes none of their words in its transcript, so Hearth keeps them: they stay in
-//! the conversation after the next message, and after Hearth is opened again.
+//! Answers the person stopped. Claude Code writes in its transcript neither their words nor that they were stopped, so
+//! Hearth keeps both: they stay in the conversation after the next message, and after Hearth is opened again.
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -14,6 +14,8 @@ pub struct StoppedAnswer {
     pub session: String,
     /// When its question was sent.
     pub sent_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    /// What was written until then; nothing when it was stopped before the first word.
     pub parts: Vec<String>,
 }
 
@@ -39,7 +41,7 @@ impl StoppedAnswers {
         self.list.push(answer);
         self.list.drain(..self.list.len().saturating_sub(KEPT));
         let Some(file) = &self.file else { return Ok(()) };
-        let all: Vec<Value> = self.list.iter().map(|s| json!({"session": s.session, "sent_at": s.sent_at.to_rfc3339(), "parts": s.parts})).collect();
+        let all: Vec<Value> = self.list.iter().map(|s| json!({"session": s.session, "sent_at": s.sent_at.to_rfc3339(), "ended_at": s.ended_at.to_rfc3339(), "parts": s.parts})).collect();
         let new = file.with_extension("json.new");
         let written = std::fs::write(&new, Value::from(all).to_string()).and_then(|()| std::fs::rename(&new, file));
         written.map_err(|e| format!("The stopped answer is not saved: {e}"))
@@ -47,9 +49,13 @@ impl StoppedAnswers {
 }
 
 fn read(v: &Value) -> Option<StoppedAnswer> {
+    let time = |key: &str| Some(DateTime::parse_from_rfc3339(v[key].as_str()?).ok()?.with_timezone(&Utc));
+    let sent_at = time("sent_at")?;
     Some(StoppedAnswer {
         session: v["session"].as_str()?.to_string(),
-        sent_at: DateTime::parse_from_rfc3339(v["sent_at"].as_str()?).ok()?.with_timezone(&Utc),
+        sent_at,
+        // One kept by an older Hearth does not say.
+        ended_at: time("ended_at").unwrap_or(sent_at + chrono::Duration::seconds(2)),
         parts: v["parts"].as_array()?.iter().filter_map(|p| p.as_str().map(str::to_string)).collect(),
     })
 }
@@ -62,7 +68,7 @@ mod tests {
     fn they_are_there_again_after_a_restart_and_the_oldest_go() {
         let dir = std::env::temp_dir().join(format!("hearth-stopped-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let answer = |n: usize| StoppedAnswer { session: format!("s{}", n % 2), sent_at: Utc::now(), parts: vec![format!("Once {n}")] };
+        let answer = |n: usize| StoppedAnswer { session: format!("s{}", n % 2), sent_at: Utc::now(), ended_at: Utc::now(), parts: vec![format!("Once {n}")] };
         let mut all = StoppedAnswers::load(&dir);
         let first = answer(1);
         all.keep(first.clone()).unwrap();

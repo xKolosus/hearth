@@ -335,7 +335,11 @@ impl Build<'_> {
             self.opt(Key::Of(provider, Part::Model), "Model", "For new sessions", Kind::Models);
             self.opt(Key::Of(provider, Part::Effort), "Effort", "For new sessions: more thinks longer and uses more of your plan", Kind::Pick(effort_pick_items()));
         }
-        self.opt(Key::Of(provider, Part::Ask), "Permission", "Before it changes files or runs commands", Kind::Two(["Ask me", "Never ask"]));
+        let (about, asks) = match provider {
+            Provider::Google => ("It cannot ask you in Hearth: its own settings decide what it may do", "Its own rules"),
+            _ => ("Before it changes files or runs commands", "Ask me"),
+        };
+        self.opt(Key::Of(provider, Part::Ask), "Permission", about, Kind::Two([asks, "Never ask"]));
         let sign_in = subscription.then(|| {
             let (row, _) = self.row("Account", "", &format!("{name} sign in login"));
             self.button(row, "Sign In Again", &format!("{name}: sign in again"))

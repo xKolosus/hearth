@@ -117,6 +117,7 @@ impl RelayUiState {
         match self.shown_run() {
             Some(run) if run.is_stopping() => Some(run.strip_text()),
             Some(run) if !run.asks.is_empty() => Some("Waiting for your answer".to_string()),
+            Some(run) if run.retrying.is_some() => Some(run.strip_text()),
             Some(run) => Some(doing.unwrap_or_else(|| run.strip_text())),
             None => self.working_elsewhere().map(|_| doing.unwrap_or_else(|| "Thinking".to_string())),
         }

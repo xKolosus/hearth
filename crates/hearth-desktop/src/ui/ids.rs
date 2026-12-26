@@ -472,6 +472,8 @@ pub struct RelayUiState {
     pub worktree_refused: Option<String>,
     /// The message of a new session that never began, while its page was not open any more: the next new page has it.
     pub unsent: Option<String>,
+    /// Sessions that began in this window, as they stand in the list until their transcripts are found.
+    pub(super) begun: Vec<SessionRecord>,
     /// Where the lines of the sessions that worked since the window opened stand.
     pub(super) places: HashMap<String, super::row_state::Place>,
     pub(super) looked: bool,
@@ -558,9 +560,9 @@ pub struct RelayUiState {
     pub live_anim_phase: Rc<Cell<f32>>,
     pub pending_attachments: Vec<PathBuf>,
     /// What was written and not sent, by session (`None`: the new-session page), while another one is open.
-    pub(super) drafts: HashMap<Option<String>, super::composer::Draft>,
+    pub(crate) drafts: HashMap<Option<String>, super::composer::Draft>,
     /// Whose words the message box holds now; `None` until the window has run once.
-    pub(super) box_of: Option<Option<String>>,
+    pub(crate) box_of: Option<Option<String>>,
     /// Sessions whose last answer failed while another one was open: their rows say so until they are opened.
     pub failed_unseen: HashSet<String>,
     /// Sessions whose answer to a message from Hearth came while something else was open.

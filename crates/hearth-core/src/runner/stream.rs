@@ -23,6 +23,8 @@ pub(super) struct StreamAccumulator {
     /// agy's last record said SUCCESS and held a reply: its answer is whole. A denied tool leaves that reply empty.
     pub(super) agy_finished: bool,
     saw_partial_delta: bool,
+    /// Claude got no answer and tries again.
+    retrying: bool,
 }
 
 impl StreamAccumulator {
@@ -40,6 +42,7 @@ impl StreamAccumulator {
             refused_tools: Vec::new(),
             agy_finished: false,
             saw_partial_delta: false,
+            retrying: false,
         }
     }
 
@@ -57,6 +60,22 @@ impl StreamAccumulator {
         // Claude repeats what its person sent once it takes it up: not a word of the answer.
         if v["isReplay"] == true {
             return;
+        }
+        // A helper's own lines come on the same stream. What it does shows; its model and its words are not the answer's.
+        if v["parent_tool_use_id"].is_string() {
+            for name in v["message"]["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "tool_use").filter_map(|c| c["name"].as_str()) {
+                send(events, RunEvent::Tool(name.to_string()));
+                send(events, RunEvent::Status(SessionStatus::ToolUse(name.to_string())));
+            }
+            self.keep_images(trimmed);
+            return;
+        }
+        if v["type"] == "system" && v["subtype"] == "api_retry" {
+            self.retrying = true;
+            send(events, RunEvent::Retrying(Some(retry_words(&v))));
+        } else if self.retrying && ["stream_event", "assistant", "result"].iter().any(|t| v["type"] == *t) {
+            self.retrying = false;
+            send(events, RunEvent::Retrying(None));
         }
         let (v, agy_kind) = unwrap_agy_envelope(v);
         if let Some(e) = agy_kind.as_deref().and_then(|kind| agy_error(kind, &v)) {
@@ -233,7 +252,11 @@ impl StreamAccumulator {
             }
         }
 
-        for p in extract_png_paths(trimmed) {
+        self.keep_images(trimmed);
+    }
+
+    fn keep_images(&mut self, line: &str) {
+        for p in extract_png_paths(line) {
             if !self.images.contains(&p) {
                 self.images.push(p);
             }
@@ -262,6 +285,20 @@ impl StreamAccumulator {
             };
         }
     }
+}
+
+/// What Claude's `api_retry` record says, for a person.
+fn retry_words(v: &Value) -> String {
+    let why = match v["error"].as_str().unwrap_or_default() {
+        "overloaded" => "Claude is overloaded",
+        "rate_limit" => "Claude's limit is reached",
+        "authentication_failed" | "oauth_org_not_allowed" => "Claude refused the sign-in",
+        // No answer at all: the connection is gone, or was never there.
+        _ if v["error_status"].is_null() => "No connection to Claude",
+        _ => "Claude gave an error",
+    };
+    let count = v["attempt"].as_u64().zip(v["max_retries"].as_u64()).map(|(n, of)| format!(" ({n} of {of})")).unwrap_or_default();
+    format!("{why}, trying again{count}")
 }
 
 /// agy's `stream-json` wraps each record in an envelope named by its `event`: `{"event":"init","conversation_id":..,

@@ -9,7 +9,7 @@ use super::HearthApp;
 use crate::diff_view::DiffTarget;
 use crate::picker;
 use crate::runs::{ActiveRun, Admission, Ended, Ending, RunKey, RunKind, StopRequest};
-use crate::ui::{format_prompt_with_attachments, AskButton, QueuedMessage, ViewMode};
+use crate::ui::{format_prompt_with_attachments, in_front, AskButton, QueuedMessage, ViewMode};
 use hearth_core::{
     AskReply,
     build_handoff_prompt, execute_run_with_control, launch_interactive_terminal, Provider,
@@ -66,6 +66,7 @@ impl HearthApp {
         }
         let repo_path = || self.state.snapshot.repos.iter().find(|r| r.name == req.repo).and_then(|r| r.path.clone());
         let folder = req.cwd.clone().or_else(repo_path);
+        run.cwd.clone_from(&folder);
         // In a program of its own, so that quitting Hearth, a crash or an update does not end the answer.
         let held = new_held_dir(self.ledger.paths());
         self.held_known.extend(held.iter().cloned());
@@ -87,6 +88,8 @@ impl HearthApp {
             // The message shows at once, before the assistant has written a word.
             self.state.refresh_inspector(ui, &mut self.ids);
         }
+        // What waits there goes with the end of this turn again.
+        self.state.refresh_queue_tray(ui, &mut self.ids);
 
         let ledger = self.ledger.clone();
         thread::spawn(move || match held {
@@ -124,6 +127,7 @@ impl HearthApp {
             let control = RunControl::answering();
             let mut run = ActiveRun::with_model(req.provider, task.model_shown, req.repo.clone(), req.session_id.clone(), control.clone());
             run.prompt = req.prompt.clone();
+            run.cwd.clone_from(&req.cwd);
             run.sent_at = task.sent_at;
             let gone_by = (chrono::Utc::now() - task.sent_at).to_std().unwrap_or_default();
             run.started_at = Instant::now().checked_sub(gone_by).unwrap_or_else(Instant::now);
@@ -133,6 +137,9 @@ impl HearthApp {
             let page = self.state.runs.page.take();
             let key = self.state.runs.start(run, events);
             self.state.runs.page = page;
+            if let Some((id, run)) = new_session.as_ref().and_then(|id| Some((id, self.state.runs.for_session(id)?.clone()))) {
+                self.state.session_begins(id, &run);
+            }
             if matches!(key, RunKey::Fresh(_)) {
                 first_answer = Some((key.clone(), req.provider, req.cwd.clone()));
             }
@@ -226,7 +233,7 @@ impl HearthApp {
             Ending::Finished { ledger, outcome } => {
                 let detail = match outcome {
                     RunOutcome::Failed { exit_code } => {
-                        format!(" (exit {})", exit_code.map_or("?".to_string(), |c| c.to_string()))
+                        exit_code.map(|c| format!(" (exit {c})")).unwrap_or_default()
                     }
                     RunOutcome::Completed | RunOutcome::StoppedByUser => String::new(),
                 };
@@ -241,7 +248,7 @@ impl HearthApp {
             // Not a failure: the session is open in another app, and the message is on its way there.
             Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS) => err.clone(),
             Ending::Failed(err) if session.is_none() && !on_its_page => {
-                self.state.unsent = Some(ended.run.prompt.clone());
+                self.state.unsent = Some(in_front(self.state.unsent.as_deref().unwrap_or_default(), &ended.run.prompt));
                 let first = hearth_core::model::truncate_clean(&ended.run.prompt, 40);
                 format!("\u{201c}{first}\u{201d} did not start: {err}. New session has it ready to send again.")
             }
@@ -261,17 +268,28 @@ impl HearthApp {
             self.state.page_became(session.as_deref().unwrap_or_default());
         }
         let waits = matches!(&ended.ending, Ending::Failed(err) if err.contains(hearth_core::session_guard::WAITS));
+        let by_person = matches!(ended.ending, Ending::Finished { outcome: RunOutcome::StoppedByUser, .. });
         // Not a word came back: what was written returns to where it was written, to send again or to another model.
-        let stopped = matches!(ended.ending, Ending::Finished { outcome: RunOutcome::StoppedByUser, .. }) && ended.run.last_tool.is_none();
+        let stopped = by_person && ended.run.last_tool.is_none();
         let why = if waits { None } else { ended.why_it_failed() };
         let refused = (stopped || (why.is_some() && ended.run.last_tool.is_none())) && ended.run.stream_text.is_empty();
         let there = if session.is_none() { on_its_page } else { session == self.state.selected_session_id };
-        if refused && there && ui.field_text(self.ids.composer).trim().is_empty() {
-            ui.set_field_text(self.ids.composer, &ended.run.prompt);
+        // Stop stops: what the answer had not taken up yet comes back too, and nothing starts by itself. A stop that came as
+        // the answer ended is still a stop.
+        let halted = by_person || ended.run.is_stopping();
+        let unheard = ended.run.said.iter().filter(|s| halted && !s.heard).map(|s| s.text.as_str());
+        let back = refused.then_some(ended.run.prompt.as_str()).into_iter().chain(unheard).collect::<Vec<_>>().join("\n\n");
+        if there && !back.is_empty() {
+            self.state.put_back(ui, &self.ids, &back);
+        } else if session.is_none() && by_person && !back.is_empty() {
+            self.state.unsent = Some(in_front(self.state.unsent.as_deref().unwrap_or_default(), &back));
+        }
+        if let Some(id) = &session {
+            self.state.begun_ended(id, refused && there);
         }
         if let Some(id) = session.as_deref().filter(|_| !there) {
-            if refused {
-                self.state.give_back(id, &ended.run.prompt);
+            if !back.is_empty() {
+                self.state.give_back(id, &back);
             }
             if why.is_some() {
                 self.state.failed_unseen.insert(id.to_string());
@@ -282,6 +300,7 @@ impl HearthApp {
                 self.state.finished_unseen.insert(id.clone());
             }
         }
+        let failed = why.is_some();
         match why {
             Some(_) if session.is_none() && !on_its_page => {}
             Some(why) => drop(self.state.failures.insert(session.clone(), (ended.run.provider, why))),
@@ -295,9 +314,8 @@ impl HearthApp {
             if !waits && !(stopped && refused) {
                 self.state.landed.insert(id.clone(), crate::runs::ActiveRun { session_id: session.clone(), ..ended.run.clone() });
             }
-            let halfway = matches!(ended.ending, Ending::Finished { outcome: RunOutcome::StoppedByUser, .. });
-            if halfway && !ended.run.stream_text.trim().is_empty() {
-                let part = crate::stopped::StoppedAnswer { session: id.clone(), sent_at: ended.run.sent_at, parts: ended.run.parts.clone() };
+            if let Ending::Finished { ledger, outcome: RunOutcome::StoppedByUser } = &ended.ending {
+                let part = crate::stopped::StoppedAnswer { session: id.clone(), sent_at: ended.run.sent_at, ended_at: ledger.timestamp, parts: ended.run.parts.clone() };
                 if let Err(why) = self.state.stopped.keep(part) {
                     self.state.toast = Some(why);
                 }
@@ -308,7 +326,16 @@ impl HearthApp {
         }
         // The turn may have changed files: an open diff panel on this session reads them again, once.
         self.diff_panel.run_ended(ui, session.as_deref());
+        if halted {
+            self.state.refresh_queue_tray(ui, &mut self.ids);
+            return;
+        }
         self.keep_unheard(ui, session.as_deref(), &ended.run);
+        // The next one would fail as this one did. It waits, and the person sends it once that is mended.
+        if failed {
+            self.state.refresh_queue_tray(ui, &mut self.ids);
+            return;
+        }
         let next = {
             let queue = self.state.message_queue.iter().map(|q| (q.id, q.session_id.as_deref()));
             self.state.runs.next_queued(queue, session.as_deref())
@@ -443,6 +470,11 @@ impl HearthApp {
         if self.state.other_talk().is_some() {
             return;
         }
+        // With no turn to wait for it goes now.
+        let sel = self.state.selected_session().cloned();
+        let Some(sel) = sel.filter(|s| self.state.runs.admit(Some(&s.id)) == Admission::Queue) else {
+            return self.handle_send_selected(ui);
+        };
         let raw_prompt = ui.field_text(self.ids.composer).trim().to_string();
         let attachments = self.state.pending_attachments.clone();
         if raw_prompt.is_empty() && attachments.is_empty() {
@@ -450,15 +482,7 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
             return;
         }
-        let (provider, session_id, repo, cwd) = if let Some(sel) = self.state.selected_session() {
-            (sel.provider, Some(sel.id.clone()), sel.repo.clone(), sel.cwd.clone())
-        } else {
-            if self.state.needs_folder() {
-                return self.choose_folder(ui, false);
-            }
-            let Some((r, c)) = self.place_for_new(ui, self.state.draft_provider, &raw_prompt) else { return };
-            (self.state.draft_provider, None, r, c)
-        };
+        let (provider, session_id, repo, cwd) = (sel.provider, Some(sel.id), sel.repo, sel.cwd);
         ui.set_field_text(self.ids.composer, "");
         self.state.clear_attachments(ui, &mut self.ids);
         let repo_label = repo.clone();
@@ -535,11 +559,12 @@ impl HearthApp {
                 self.state.config = saved_cfg;
                 self.state.populate_settings_form(ui, &self.ids);
                 self.state.sync_perm_mode_button(ui, &self.ids);
-                self.state.toast = Some(format!(
-                    "{} {}, in every session",
-                    prov.label(),
-                    if next { "never asks you now" } else { "asks you first again" }
-                ));
+                let does = match (next, prov) {
+                    (true, _) => "never asks you now",
+                    (false, Provider::Google) => "goes by its own settings again",
+                    (false, _) => "asks you first again",
+                };
+                self.state.toast = Some(format!("{} {does}, in every session", prov.label()));
                 self.state.refresh_banner(ui, &self.ids);
                 ui.damage_all();
             }

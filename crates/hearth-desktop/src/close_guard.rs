@@ -130,8 +130,8 @@ mod sys {
                     return 0;
                 }
             },
-            WM_DESTROY => crate::window_place::save(hwnd),
-            WM_ENDSESSION if wp != 0 => crate::window_place::save(hwnd),
+            WM_DESTROY => save(hwnd),
+            WM_ENDSESSION if wp != 0 => save(hwnd),
             WM_SHOWWINDOW if wp != 0 => CLOSING.store(false, Relaxed),
             _ => {}
         }
@@ -139,6 +139,12 @@ mod sys {
             0 => DefWindowProcW(hwnd, msg, wp, lp),
             next => CallWindowProcW(next, hwnd, msg, wp, lp),
         }
+    }
+
+    /// The last moment: the window goes, or Windows does.
+    fn save(hwnd: *mut c_void) {
+        crate::window_place::save(hwnd);
+        crate::drafts::save_last();
     }
 
     pub(super) fn close(hwnd: *mut c_void) {

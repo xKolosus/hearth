@@ -1,6 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
-use super::message_render::ROLE_CHANGES;
+use super::message_render::{ROLE_CHANGES, ROLE_STOPPED};
 use super::turn_card::TurnCards;
 use hearth_core::openai_compat::ROLE_ERROR;
 
@@ -61,15 +61,29 @@ fn add_said<'a>(items: &mut Vec<FeedItem<'a>>, said: &'a [crate::runs::Said]) {
     }
 }
 
+/// Where a stopped turn ends among `items`: before the next message of the person. `None` on a page of older or newer
+/// messages, where its question is not.
+fn end_of_stopped(items: &[FeedItem<'_>], s: &crate::stopped::StoppedAnswer) -> Option<usize> {
+    let asked = |from: DateTime<Utc>| items.iter().position(|i| i.role == "user" && i.timestamp.is_some_and(|t| t >= from && t <= s.ended_at));
+    let question = asked(s.sent_at).or_else(|| asked(s.sent_at - chrono::Duration::seconds(2)))?;
+    let next = |i: &FeedItem| i.role == "user" && i.timestamp.is_none_or(|t| t > s.ended_at);
+    Some(items[question + 1..].iter().position(next).map_or(items.len(), |k| question + 1 + k))
+}
+
+/// Says "Stopped" where each stopped answer ends.
+fn mark_stopped<'a>(items: &mut Vec<FeedItem<'a>>, stopped: impl Iterator<Item = &'a crate::stopped::StoppedAnswer>) {
+    for s in stopped {
+        if let Some(at) = end_of_stopped(items, s) {
+            items.insert(at, FeedItem { role: ROLE_STOPPED, text: "", timestamp: Some(s.sent_at), tool_name: None, note: None });
+        }
+    }
+}
+
 /// Puts the written part of the answers someone stopped where they were written: before the next message.
 fn add_stopped<'a>(items: &mut Vec<FeedItem<'a>>, stopped: impl Iterator<Item = &'a crate::stopped::StoppedAnswer>) {
     for s in stopped {
         let missing = super::live_answer::first_untold(items, s.sent_at, &s.parts);
-        let next = s.sent_at + chrono::Duration::seconds(2);
-        let question = items.iter().rposition(|i| i.role == "user" && i.timestamp.is_some_and(|t| t <= next));
-        // On a page of older or newer messages its question is not there, nor is it.
-        let Some(question) = question.filter(|&q| items[q].timestamp.is_some_and(|t| t >= s.sent_at - chrono::Duration::seconds(2))) else { continue };
-        let at = items[question + 1..].iter().position(|i| i.role == "user").map_or(items.len(), |k| question + 1 + k);
+        let Some(at) = end_of_stopped(items, s) else { continue };
         let part = |text| FeedItem { role: "assistant", text, timestamp: Some(s.sent_at), tool_name: None, note: None };
         items.splice(at..at, s.parts[missing..].iter().filter(|p| !p.trim().is_empty()).map(|p| part(p)));
     }
@@ -422,6 +436,7 @@ impl RelayUiState {
                 add_said(&mut items, said);
             }
             drop_repeats(&mut items);
+            mark_stopped(&mut items, self.stopped.of(&sel.id));
             let rendered_count = items.len();
             let live_from = self.live_parts_told(&items);
             let at_end = page.is_none_or(|h| !h.has_newer);
@@ -1106,7 +1121,7 @@ mod tests {
         let t = |s: i64| DateTime::<Utc>::from_timestamp(1_800_000_000 + s, 0).unwrap();
         let item = |role, text, s| FeedItem { role, text, timestamp: Some(t(s)), tool_name: None, note: None };
         let told = |items: &[FeedItem]| items.iter().map(|i| format!("{}: {}", i.role, i.text)).collect::<Vec<_>>();
-        let half = StoppedAnswer { session: "s".into(), sent_at: t(10), parts: vec!["Once upon".into()] };
+        let half = StoppedAnswer { session: "s".into(), sent_at: t(10), ended_at: t(14), parts: vec!["Once upon".into()] };
         let mut items = vec![
             item("user", "Hi", 0),
             item("assistant", "Hello", 1),
@@ -1122,6 +1137,14 @@ mod tests {
         // Drawn again, or the transcript holds it after all.
         add_stopped(&mut items, std::iter::once(&half));
         assert_eq!(told(&items), whole);
+        // It says that it was stopped, also when no word had come, however long the assistant took to begin.
+        mark_stopped(&mut items, std::iter::once(&half));
+        assert_eq!(told(&items)[3..5], ["assistant: Once upon", "stopped: "]);
+        let mute = StoppedAnswer { parts: Vec::new(), ..half.clone() };
+        let mut alone = vec![item("user", "Hi", 0), item("user", "A story", 13)];
+        add_stopped(&mut alone, std::iter::once(&mute));
+        mark_stopped(&mut alone, std::iter::once(&mute));
+        assert_eq!(told(&alone), ["user: Hi", "user: A story", "stopped: "]);
         // A page of older messages, without its question.
         let mut older = vec![item("user", "Hi", 0), item("assistant", "Hello", 1)];
         add_stopped(&mut older, std::iter::once(&half));

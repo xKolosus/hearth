@@ -39,6 +39,10 @@ impl RelayUiState {
 
     /// "Starting new session in orchard with Claude".
     pub fn new_session_line(&self) -> String {
+        // Its first message is on its way: nothing is left to choose.
+        if let Some(run) = self.shown_run().filter(|r| r.kind == crate::runs::RunKind::NewSession) {
+            return format!("{} · starting with {}", run.repo, provider_display_short(run.provider));
+        }
         let who = provider_display_short(self.draft_provider);
         match self.needs_folder() {
             true => format!("New session with {who}: choose its folder"),
@@ -170,6 +174,7 @@ impl RelayUiState {
     /// A session that runs from this window works, however long its transcript is quiet, and waits when it asks. Then
     /// puts the sessions in order.
     pub fn sync_running(&mut self) {
+        self.list_begun();
         for s in &mut self.snapshot.all_sessions {
             let Some(run) = self.runs.for_session(&s.id) else { continue };
             let asked = matches!(s.status, SessionStatus::Waiting) && s.pending_questions.is_empty();

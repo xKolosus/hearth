@@ -8,6 +8,7 @@ mod diff_jobs;
 mod diff_key;
 mod diff_panel;
 mod diff_view;
+mod drafts;
 mod folder_box;
 mod format;
 mod links;
@@ -305,6 +306,7 @@ impl HearthApp {
         if !self.timers_started {
             self.timers_started = true;
             close_guard::install(ctx.hwnd());
+            self.draft_file.save_at_close();
             // Before anything can be sent: a session that is still being answered must be known as busy.
             self.take_up_held_runs(ui);
             ctx.set_timer(TIMER_TICK, TICK_MS);
@@ -387,6 +389,7 @@ impl HearthApp {
         self.watch_setup(ui);
         self.state.tick_clocks(ui, &self.ids);
         self.remember_open();
+        self.draft_file.save_soon();
         self.mark_window(ctx);
         close_guard::tick(ctx.hwnd());
         let behind = !picker::is_in_front(ctx.hwnd() as isize);
@@ -989,6 +992,7 @@ impl HearthApp {
     fn settle(&mut self, ui: &mut Ui) {
         self.save_typed_setting(ui);
         self.state.keep_drafts(ui, &mut self.ids);
+        self.note_drafts(ui);
         self.state.hold_list(ui, &mut self.ids);
         self.close_covered_pickers(ui);
         self.state.rewrap_preview(ui, &self.ids);

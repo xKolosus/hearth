@@ -568,3 +568,61 @@ fn a_notice_of_claudes_program_is_no_part_of_the_answer_and_two_texts_stay_apart
     let said: Vec<String> = rx.iter().filter_map(|e| match e { RunEvent::Delta(t) => Some(t), RunEvent::NewWords => Some("|".into()), _ => None }).collect();
     assert_eq!(said.concat(), "|STARTED|PLUM");
 }
+
+#[test]
+fn a_helpers_lines_change_neither_the_model_nor_the_answer() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let events = Some(tx);
+    let mut acc = StreamAccumulator::new("s".into(), String::new());
+    acc.ingest_line(r#"{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-opus-9","content":[{"type":"text","text":"I ask a helper."}]}}"#, &events);
+    let model = acc.model.clone();
+    rx.try_iter().for_each(drop);
+    acc.ingest_line(r#"{"type":"assistant","parent_tool_use_id":"t1","message":{"model":"claude-haiku-9","content":[{"type":"text","text":"Mine"},{"type":"tool_use","name":"Read"}]}}"#, &events);
+    assert_eq!((acc.model.as_str(), acc.streamed_text.as_str()), (model.as_str(), "I ask a helper."));
+    let told: Vec<RunEvent> = rx.try_iter().collect();
+    assert!(matches!(&told[..], [RunEvent::Tool(t), RunEvent::Status(_)] if t == "Read"), "{told:?}");
+}
+
+#[test]
+fn a_retry_is_told_with_its_reason_until_claude_answers() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let events = Some(tx);
+    let mut acc = StreamAccumulator::new("s".into(), String::new());
+    let mut said = |line: &str| {
+        acc.ingest_line(line, &events);
+        rx.try_iter().filter_map(|e| if let RunEvent::Retrying(why) = e { Some(why) } else { None }).collect::<Vec<_>>()
+    };
+    let retry = |status: &str, error: &str| format!(r#"{{"type":"system","subtype":"api_retry","attempt":3,"max_retries":10,"retry_delay_ms":900,"error_status":{status},"error":"{error}","session_id":"s"}}"#);
+    assert_eq!(said(&retry("null", "unknown")), [Some("No connection to Claude, trying again (3 of 10)".to_string())]);
+    assert_eq!(said(&retry("529", "overloaded")), [Some("Claude is overloaded, trying again (3 of 10)".to_string())]);
+    assert!(said(r#"{"type":"system","subtype":"status","status":"requesting"}"#).is_empty());
+    assert_eq!(said(r#"{"type":"stream_event","event":{"type":"message_start"}}"#), [None]);
+    assert!(said(r#"{"type":"stream_event","event":{"type":"message_stop"}}"#).is_empty());
+}
+
+#[test]
+fn an_antigravity_turn_without_an_answer_failed_and_says_why() {
+    let ended = |agy_finished: bool, stderr: &str| {
+        let run = serde_json::from_value(serde_json::json!({
+            "run_id": "r", "timestamp": Utc::now(), "provider": Provider::Google, "session_id": "s", "repo": "tide", "tag": null, "model": "m",
+            "prompt": "p", "response_preview": "", "status": "SUCCESS", "duration_secs": 1.0, "tokens": crate::model::TokenUsage::default(), "images": [],
+        }))
+        .unwrap();
+        let mut cli = CliRun {
+            run,
+            outcome: RunOutcome::Completed,
+            reply: String::new(),
+            stderr: stderr.into(),
+            permission_mode: None,
+            stopped_for_mode: false,
+            refused_tools: Vec::new(),
+            agy_finished,
+        };
+        fail_if_unanswered(&mut cli);
+        (cli.outcome, cli.run.response_preview)
+    };
+    assert_eq!(ended(true, "").0, RunOutcome::Completed);
+    let (outcome, why) = ended(false, "jetski: no output produced: a tool required the \"command\" permission; pass --dangerous\n");
+    assert_eq!(outcome, RunOutcome::Failed { exit_code: None });
+    assert_eq!(why, "Antigravity ended without an answer. It says: jetski: no output produced: a tool required the \"command\" permission");
+}
