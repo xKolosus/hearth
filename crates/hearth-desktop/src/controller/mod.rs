@@ -1829,6 +1829,7 @@ mod tests {
         }))
         .unwrap();
         note(RunEvent::Finished { run: ledger, outcome: hearth_core::RunOutcome::Completed });
+        let until = Instant::now() + std::time::Duration::from_secs(20);
         while app.state.runs.for_session(&id).is_some() {
             assert!(Instant::now() < until, "its end was not seen");
             std::thread::sleep(std::time::Duration::from_millis(5));
