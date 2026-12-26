@@ -559,7 +559,7 @@ fn summarize(m: &AgentMessage, events: &[Event]) -> DeliveryRecord {
     }
 }
 
-/// One line per record, as `hearth mail log` and `hearth_mail_log` show it:
+/// One line per record, as `hearth mail log` shows it:
 /// `#12 claude-9→neon-123 sent 09:00 · tool hook +45s · read +2m 03s · answered +5m 00s (#14)`.
 pub fn format_record(r: &DeliveryRecord, now: DateTime<Utc>) -> String {
     let short = |s: &str| s.chars().take(8).collect::<String>();

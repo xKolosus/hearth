@@ -1,76 +1,22 @@
-//! The read views (hearth_anvil, hearth_quota, hearth_route_list, hearth_triage, hearth_outbox, hearth_agents,
-//! hearth_mail_log):
+//! The read views (hearth_anvil, hearth_quota, hearth_agents):
 //! each against a temp state dir, never the real ~/.hearth.
 
 use super::handle_request;
 use super::tests::{call_tool, setup_fixture};
 use hearth_core::serve::{Client, Request, Response};
-use super::tests::TestFixture;
-use hearth_core::{HearthConfig, Ledger, NeedsAction, NewMessage, Provider, QuotaBucket};
-use serde_json::json;
+use hearth_core::{Ledger, Provider, QuotaBucket};
+use serde_json::{json, Value};
 use std::time::Duration;
 
-/// A second Claude session in the fixture's repo: `id` and `title` as given, last entry a user turn just now
-/// (so it reads as ANSWERING, urgency below the fixture's mid-tool-call session).
-fn add_claude_session(fix: &TestFixture, id: &str, title: &str) {
-    let parrots = fix.paths.code_roots[0].join("parrots");
-    let cwd = parrots.to_string_lossy().replace('\\', "\\\\");
-    let t = (chrono::Utc::now() - chrono::Duration::seconds(2)).to_rfc3339();
-    let line = format!(
-        "{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"{cwd}\",\"gitBranch\":\"main\",\"timestamp\":\"{t}\",\"message\":{{\"role\":\"user\",\"content\":\"{title}\"}}}}\n"
-    );
-    std::fs::write(fix.paths.claude_projects_dir.join("D--code-parrots").join(format!("{id}.jsonl")), line).unwrap();
-}
-
 #[test]
-fn tools_list_describes_the_seven_read_views() {
+fn tools_list_describes_the_read_views() {
     let resp = handle_request(&setup_fixture().paths, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    for name in ["hearth_anvil", "hearth_quota", "hearth_route_list", "hearth_triage", "hearth_outbox", "hearth_agents", "hearth_mail_log"] {
+    for name in ["hearth_anvil", "hearth_quota", "hearth_agents"] {
         let t = tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("missing {name}"));
         assert!(t["description"].as_str().unwrap().len() > 40);
         assert_eq!(t["inputSchema"]["type"], "object");
     }
-    let outbox = tools.iter().find(|t| t["name"] == "hearth_outbox").unwrap();
-    assert_eq!(outbox["inputSchema"].get("required"), None, "yours is the default");
-}
-
-#[test]
-fn mail_log_gives_one_line_per_message_without_bodies_and_takes_its_filters() {
-    let fix = setup_fixture();
-    let (t, err) = call_tool(&fix.paths, "hearth_mail_log", json!({}));
-    assert!(!err && t == "No mail matches.", "{t}");
-    // Read-only: where there is no database, none is made.
-    let empty = tempfile::tempdir().unwrap();
-    let mut bare = fix.paths.clone();
-    bare.hearth_state_dir = empty.path().join("state");
-    let (t, err) = call_tool(&bare, "hearth_mail_log", json!({}));
-    assert!(!err && t == "No mail matches." && !bare.db_path().exists(), "{t}");
-    let db = hearth_core::HearthDb::open(&fix.paths).unwrap();
-    let now = chrono::Utc::now();
-    let note = |to: &str| NewMessage {
-        from_provider: None,
-        from_session_id: Some("claude-7".into()),
-        to_provider: None,
-        to_session_id: to.into(),
-        repo: None,
-        body: "secret plan body".into(),
-        needs_action: NeedsAction::None,
-    };
-    let a = db.send_agent_message(note("neon-2"), now - chrono::Duration::hours(3)).unwrap();
-    let b = db.send_agent_message(note("neon-3"), now).unwrap();
-    db.mark_delivered("neon-3", &[b], Some(hearth_core::mailbox::DeliveryRoute::Mcp), true, now).unwrap();
-    let (t, err) = call_tool(&fix.paths, "hearth_mail_log", json!({"limit": 5}));
-    assert!(!err && t.starts_with("Mail (2, newest first):"), "{t}");
-    assert!(t.contains(&format!("- #{b} claude-7→neon-3")) && t.contains("mcp read +") && t.contains("read +"), "{t}");
-    assert!(t.contains(&format!("- #{a} claude-7→neon-2")) && t.contains("waiting"), "{t}");
-    assert!(!t.contains("secret plan body"), "no bodies: {t}");
-    let (t, _) = call_tool(&fix.paths, "hearth_mail_log", json!({"since": "1h"}));
-    assert!(t.contains(&format!("#{b} ")) && !t.contains(&format!("#{a} ")), "{t}");
-    let (t, _) = call_tool(&fix.paths, "hearth_mail_log", json!({"session_id": "neon-2"}));
-    assert!(t.contains(&format!("#{a} ")) && !t.contains(&format!("#{b} ")), "{t}");
-    let (t, err) = call_tool(&fix.paths, "hearth_mail_log", json!({"since": "yesterday-ish"}));
-    assert!(err && t.contains("--since"), "{t}");
 }
 
 #[test]
@@ -113,65 +59,6 @@ fn quota_reports_the_cache_age_flags_reset_windows_and_gives_the_repo_breakdown_
 }
 
 #[test]
-fn route_list_is_the_cli_text_and_validates_role_and_project_like_pick() {
-    let fix = setup_fixture();
-    HearthConfig::default().save(&fix.paths).unwrap();
-    let (t, err) = call_tool(&fix.paths, "hearth_route_list", json!({"role": "lead"}));
-    assert!(!err, "{t}");
-    let want = hearth_core::route::live::list_live(&fix.paths, Some("lead"), None).unwrap();
-    assert_eq!(t, want.trim_end());
-    assert!(t.starts_with("lead\n") && t.contains("claude-plan quota source:"), "{t}");
-    let (t, err) = call_tool(&fix.paths, "hearth_route_list", json!({}));
-    assert!(!err && t.contains("lead\n") && t.contains("chores\n"), "every role: {t}");
-    assert!(t.contains(hearth_core::agy_box::AGY_BOX_NOTE), "chores routes to agy: {t}");
-    let (t, err) = call_tool(&fix.paths, "hearth_route_list", json!({"role": "wizard"}));
-    assert!(err && t.contains("wizard"), "{t}");
-    let (t, err) = call_tool(&fix.paths, "hearth_route_list", json!({"role": "  "}));
-    assert!(err && t.contains("role must not be empty"), "{t}");
-    let (t, err) = call_tool(&fix.paths, "hearth_route_list", json!({"project": ""}));
-    assert!(err && t.contains("project must not be empty"), "{t}");
-    let (t, err) = call_tool(&fix.paths, "hearth_route_list", json!({"project": 3}));
-    assert!(err && t.contains("must be a string"), "{t}");
-    let (t, err) = call_tool(&fix.paths, "hearth_route_list", json!({"project": "nope"}));
-    assert!(err && t.contains("not on this machine's list"), "{t}");
-}
-
-#[test]
-fn triage_lists_sessions_by_urgency_overlaps_and_the_lock_within_the_limit() {
-    let fix = setup_fixture();
-    let (t, err) = call_tool(&fix.paths, "hearth_triage", json!({}));
-    assert!(!err && t.starts_with("HEARTH TRIAGE |") && t.contains("lock FREE"), "{t}");
-    assert!(t.contains("SESSIONS:") && t.contains("TOOL:Edit"), "the fixture's Claude session is mid tool call: {t}");
-
-    // A newer ANSWERING session with a non-ASCII id and a long non-ASCII title: lower urgency, so it lists after.
-    let long = "\u{f1}and\u{fa} ".repeat(30);
-    add_claude_session(&fix, "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}-session", &long);
-    let ledger = Ledger::new(fix.paths.clone());
-    ledger.add_claim("parrots", "src/", Provider::Anthropic, None, "a").unwrap();
-    ledger.add_claim("parrots", "src/ui", Provider::Google, None, "b").unwrap();
-    ledger.add_claim("parrots", "src/ui/x", Provider::OpenCode, None, "c").unwrap();
-    ledger.acquire_build_lock("tester", Some(Provider::Anthropic), "parrots", &"cargo test ".repeat(30), 0).unwrap();
-
-    let (t, err) = call_tool(&fix.paths, "hearth_triage", json!({}));
-    assert!(!err, "{t}");
-    assert!(t.contains("2 attention session(s)") && t.contains("lock HELD") && t.contains("BUILD LOCK HELD: tester"), "{t}");
-    let tool = t.find("TOOL:Edit").expect("tool-use session");
-    let answering = t.find("ANSWERING").expect("answering session");
-    assert!(tool < answering, "most urgent first, though the other is newer: {t}");
-    assert!(t.contains("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9} ANSWERING"), "short id is eight characters: {t}");
-    assert!(!t.contains(&"cargo test ".repeat(10)), "lock command is clipped: {t}");
-
-    let (t, err) = call_tool(&fix.paths, "hearth_triage", json!({"limit": 1}));
-    assert!(!err, "{t}");
-    assert!(t.contains("TOOL:Edit") && !t.contains("ANSWERING"), "one session only: {t}");
-    assert!(t.matches("... and 1 more").count() >= 1, "{t}");
-    let overlaps = t.lines().filter(|l| l.trim_start().starts_with("! ")).count();
-    assert_eq!(overlaps, 1, "overlaps are capped by the limit too: {t}");
-    let (t, err) = call_tool(&fix.paths, "hearth_triage", json!({"limit": "x"}));
-    assert!(err && t.contains("limit"), "{t}");
-}
-
-#[test]
 fn agents_names_live_sessions_states_ids_and_the_more_line() {
     let fix = setup_fixture();
     // The list comes from the stored snapshot: nothing stored yet.
@@ -210,13 +97,11 @@ fn agents_names_live_sessions_states_ids_and_the_more_line() {
 }
 
 #[test]
-fn anvil_and_outbox_never_start_serve() {
+fn anvil_never_starts_serve() {
     let fix = setup_fixture();
     let (t, err) = call_tool(&fix.paths, "hearth_anvil", json!({}));
     assert!(!err && t.starts_with("hearth serve is not running: nothing queued or running"), "{t}");
-    let (t, err) = call_tool(&fix.paths, "hearth_outbox", json!({"session_id": "claude-7"}));
-    assert!(!err && t.contains("has sent nothing yet"), "the mailbox is read directly: {t}");
-    for tool in ["hearth_quota", "hearth_triage", "hearth_agents"] {
+    for tool in ["hearth_quota", "hearth_agents"] {
         let (_, err) = call_tool(&fix.paths, tool, json!({}));
         assert!(!err, "{tool}");
     }
@@ -224,9 +109,8 @@ fn anvil_and_outbox_never_start_serve() {
     assert!(!fix.paths.hearth_state_dir.join("serve.json").exists(), "no serve was started");
 }
 
-/// Anvil reads through a real serve; outbox reads the database it writes.
 #[test]
-fn anvil_and_outbox_read_a_running_serve_and_its_mailbox() {
+fn anvil_reads_a_running_serve() {
     let fix = setup_fixture();
     let p = fix.paths.clone();
     let serve_paths = p.clone();
@@ -283,29 +167,19 @@ fn anvil_and_outbox_read_a_running_serve_and_its_mailbox() {
     let (t, err) = call_tool(&p, "hearth_anvil", json!({"limit": -1}));
     assert!(err && t.contains("limit"), "{t}");
 
-    let (t, err) = call_tool(&p, "hearth_outbox", json!({"session_id": "claude-7"}));
-    assert!(!err && t.contains("has sent nothing yet"), "{t}");
-    let note = NewMessage {
-        from_provider: None,
-        from_session_id: Some("claude-7".into()),
-        to_provider: None,
-        to_session_id: "neon-2".into(),
-        repo: None,
-        body: "please review".into(),
-        needs_action: NeedsAction::None,
-    };
-    Client::connect(&p).unwrap().call(Request::Send { message: note, key: None }).unwrap();
-    let (t, err) = call_tool(&p, "hearth_outbox", json!({"session_id": "claude-7"}));
-    assert!(!err && t.contains("to neon-2") && t.contains("unread"), "{t}");
-    let db = hearth_core::HearthDb::open(&p).unwrap();
-    let ids: Vec<i64> = db.sent_messages("claude-7", 5).unwrap().iter().map(|m| m.id).collect();
-    db.note_held("neon-2", &ids, hearth_core::mailbox::HELD_PUT_AWAY, None, chrono::Utc::now()).unwrap();
-    let (away, _) = call_tool(&p, "hearth_outbox", json!({"session_id": "claude-7"}));
-    assert!(away.contains("| put away: the session stayed closed") && !away.contains("| unread"), "{away}");
-    assert!(t.contains(hearth_core::mailbox::NOTICE) && t.contains("<<< Hearth message #") && t.contains("please review"), "framed: {t}");
-    let (t, err) = call_tool(&p, "hearth_outbox", json!({}));
-    assert!(err && t.contains("session_id"), "{t}");
-
     // No Shutdown: serve exits the whole process on it (it is built for a daemon), which would end the test binary.
     // The thread dies with the test process; its state dir is temporary.
+}
+
+#[test]
+fn a_handed_over_task_goes_to_the_named_model_and_its_answer_to_the_asker() {
+    let fix = setup_fixture();
+    let folder = fix.paths.hearth_state_dir.to_string_lossy().into_owned();
+    std::fs::create_dir_all(&folder).unwrap();
+    let plan = |v: Value| crate::hand_over::plan(&fix.paths, v.as_object().unwrap());
+    let (h, who) = plan(json!({"task": "Review it", "provider": "claude", "model": "m-1", "folder": folder, "session_id": "asker-1"})).unwrap();
+    assert_eq!((h.provider, h.model.as_deref(), h.asker.as_str()), (Provider::Anthropic, Some("m-1"), "asker-1"));
+    assert!(!h.write && !h.unasked && who.contains("m-1"), "it only reads, and asks: {h:?}");
+    assert!(plan(json!({"task": "x", "provider": "claude", "for": "deep"})).is_err());
+    assert!(plan(json!({"provider": "claude"})).is_err());
 }

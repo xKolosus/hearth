@@ -70,13 +70,8 @@ fn tools_list_exposes_every_tool_by_name_and_count() {
         "hearth_claim",
         "hearth_unclaim",
         "hearth_claims",
-        "hearth_lock_status",
-        "hearth_lock_acquire",
-        "hearth_lock_release",
-        "hearth_handoff_context",
-        "hearth_gallery",
-        "hearth_route_pick",
-        "hearth_artifacts",
+        "hearth_hand_over",
+        "hearth_plan",
         "hearth_request_slot",
         "hearth_release_slot",
         "hearth_renew_slot",
@@ -85,16 +80,11 @@ fn tools_list_exposes_every_tool_by_name_and_count() {
         "hearth_wait",
         "hearth_anvil",
         "hearth_quota",
-        "hearth_route_list",
-        "hearth_triage",
-        "hearth_outbox",
         "hearth_agents",
-        "hearth_mail_log",
-        "hearth_quota_report",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
-    assert_eq!(tools.len(), 26);
+    assert_eq!(tools.len(), 15);
 }
 
 #[test]
@@ -279,7 +269,7 @@ fn tools_call_rejects_missing_name_bad_params_and_unknown_tool() {
             "jsonrpc": "2.0",
             "id": 20,
             "method": "tools/call",
-            "params": { "name": "hearth_lock_status" }
+            "params": { "name": "hearth_claims" }
         }),
     )
     .expect("omitted arguments response");
@@ -288,7 +278,7 @@ fn tools_call_rejects_missing_name_bad_params_and_unknown_tool() {
     assert!(no_args["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
-        .contains("FREE"));
+        .contains("No active claims"));
 }
 
 #[test]
@@ -318,7 +308,7 @@ fn process_stream_handles_multi_message_stdio_roundtrip_and_framing() {
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}}"#,
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hearth_lock_status","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hearth_claims","arguments":{}}}"#,
         "{not valid json at all",
         r#"{"jsonrpc":"2.0","id":"final-ping","method":"ping"}"#,
         "",
@@ -350,15 +340,15 @@ fn process_stream_handles_multi_message_stdio_roundtrip_and_framing() {
 
     // 2. tools/list (notifications/initialized produced no line)
     assert_eq!(resps[1]["id"], 2);
-    assert_eq!(resps[1]["result"]["tools"].as_array().unwrap().len(), 26, "11 hearth tools, 5 Anvil tools, the wait, 7 read views, the quota report and the plan");
+    assert_eq!(resps[1]["result"]["tools"].as_array().unwrap().len(), 15);
 
-    // 3. tools/call -> hearth_lock_status
+    // 3. tools/call -> hearth_claims
     assert_eq!(resps[2]["id"], 3);
     assert_eq!(resps[2]["result"]["isError"], false);
     assert!(resps[2]["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
-        .contains("Build lock is FREE."));
+        .contains("No active claims"));
 
     // 4. invalid JSON line -> -32700 parse error
     assert!(resps[3]["id"].is_null());

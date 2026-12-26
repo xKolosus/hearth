@@ -10,25 +10,26 @@ Do it yourself if it takes a handful of calls: a new agent starts without what y
 | You want | Do |
 |---|---|
 | Something from a session that is open | `hearth agents`, then `hearth msg --to <name> --from <your session id> "…"` |
-| A review or a small fix from a new agent | pick a model, then `hearth send` |
+| A review, a search or a change from a new agent | the tool `hearth_hand_over` |
 | Another provider to go on from a session's last output | `hearth handoff --from <session id> --to <provider> "<what to do>"` |
 
 Never resume a session that is open somewhere (`--resume`, `-r`): that makes a second copy of it.
 
 ## A new agent
 
-1. `hearth route pick --role <role>`: `chores` or `docs` for simple work, `implementer-easy`, `implementer-hard`, `deep`
-   for a hard review. It names the model and the route, or says why none is free. Then do the work yourself or tell the
-   person; do not go around it.
-2. Start it in the background, route `claude-plan` as `-p claude`:
-   `hearth send -p agy -m "<model>" --mode review --cwd <checkout> "<brief>"`
-3. The answer comes with its token count, and for `agy` with what was changed.
+Call `hearth_hand_over` with the task. It returns at once; the answer comes to you as a message, also when it failed.
 
-- `agy` works in a fresh copy without a shell, web or other agents: `--mode review` only reads, `--mode fix` also writes there.
-  Put test output it needs into the brief. Files that git does not track are not in the copy.
-- During a review, change nothing in that checkout: any change fails the review.
-- Other providers have nobody to ask for permission: give them work that only reads.
-- A project's private code goes only to providers its owner agreed to. `--project <name>` on `route pick` checks it.
+- `for` says what kind of work it is, and the person's settings pick the model: `chores` or `docs` for simple work,
+  `implementer-easy`, `implementer-hard`, `deep` for a hard review. When none is free, do the work yourself or tell the
+  person; do not go around it. `provider` and `model` name one instead.
+- It only reads, unless you give `write`: then it works in a copy of the last commit, and the answer says where. What you
+  have not committed is not in that copy. Look at its changes before you bring them in.
+- `agy` has no shell, web or other agents there: put test output it needs into the task. While it reads, change nothing in
+  that folder: any change fails the review.
+- A Claude agent asks its person in Hearth's window when it needs a permission, so it can stand still until someone answers.
+
+Without the tool: `hearth route pick --role <role>`, then in the background
+`hearth send -p agy -m "<model>" --mode review --cwd <folder> "<task>"` (`--mode fix` also writes, in a copy).
 
 ## The brief
 

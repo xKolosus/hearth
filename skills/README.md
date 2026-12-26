@@ -6,7 +6,7 @@ assistant that reads the [Agent Skills](https://agentskills.io) format: Claude C
 | Skill | For | Always loaded | When used |
 |---|---|---|---|
 | [hearth-run-build-or-test](hearth-run-build-or-test/SKILL.md) | Builds and tests through the queue, waiting at no cost | ~56 | ~406 |
-| [hearth-ask-another-agent](hearth-ask-another-agent/SKILL.md) | A question, a review or a hand-over, on the cheapest model that will do | ~60 | ~516 |
+| [hearth-ask-another-agent](hearth-ask-another-agent/SKILL.md) | A question, a review or a hand-over, on the cheapest model that will do | ~65 | ~586 |
 | [hearth-edit-beside-others](hearth-edit-beside-others/SKILL.md) | Claims and worktrees, so that two agents don't edit the same files | ~54 | ~349 |
 
 Tokens, estimated as characters divided by four. *Always loaded* is the name and description, which most assistants show the

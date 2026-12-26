@@ -8,11 +8,7 @@ mod tests_core;
 #[cfg(test)]
 mod tests_protocol;
 #[cfg(test)]
-mod tests_quota_report;
-#[cfg(test)]
 mod tests_read;
-#[cfg(test)]
-mod tests_route;
 
 use crate::wait_tool::Waits;
 use hearth_core::{HearthPaths, Provider};
@@ -163,7 +159,7 @@ pub(crate) fn tool_result(text: impl Into<String>, is_error: bool) -> Value {
 }
 
 /// Clients show this to the agent when it connects: a tool nobody knows of is never called.
-const INSTRUCTIONS: &str = "For work of three steps or more, show the person your plan with hearth_plan, unless you already keep one with a plan or todo tool of your own. To talk with another session: hearth_agents lists them, hearth_send_message writes, hearth_wait brings the answer.";
+const INSTRUCTIONS: &str = "For work of three steps or more, show the person your plan with hearth_plan, unless you already keep one with a plan or todo tool of your own. To give a task to another model: hearth_hand_over. To talk with another session: hearth_agents lists them, hearth_send_message writes, hearth_wait brings the answer.";
 
 fn handle_initialize(params: &Value) -> Value {
     let requested = params
@@ -228,16 +224,9 @@ fn handle_tools_call(paths: &HearthPaths, id: Value, params: &Value, stopped: &d
         "hearth_claim" => tools::tool_claim(paths, args),
         "hearth_unclaim" => tools::tool_unclaim(paths, args),
         "hearth_claims" => tools::tool_claims(paths, args),
-        "hearth_lock_status" => tools::tool_lock_status(paths),
-        "hearth_lock_acquire" => tools::tool_lock_acquire(paths, args),
-        "hearth_lock_release" => tools::tool_lock_release(paths),
-        "hearth_handoff_context" => tools::tool_handoff_context(paths, args),
-        "hearth_gallery" => tools::tool_gallery(paths, args),
-        "hearth_route_pick" => tools::tool_route_pick(paths, args),
-        "hearth_artifacts" => tools::tool_artifacts(paths, args),
         other => match crate::anvil_tools::call(paths, other, args)
             .or_else(|| crate::read_tools::call(paths, other, args))
-            .or_else(|| crate::quota_report::call(paths, other, args))
+            .or_else(|| crate::hand_over::call(paths, other, args))
             .or_else(|| crate::plan_tool::call(other, args))
             .or_else(|| crate::wait_tool::call(paths, other, args, stopped))
         {

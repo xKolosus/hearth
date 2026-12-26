@@ -283,6 +283,9 @@ pub enum Cmd {
     /// Holds one answer so that it goes on without Hearth's window. Hearth starts it by itself.
     #[command(hide = true)]
     Hold { id: String },
+    /// Sees a handed-over task through. The tool `hearth_hand_over` starts it.
+    #[command(hide = true, name = "hand-over-program")]
+    HandOverProgram,
     /// Answers phones while the gateway is on. `hearth serve` starts and ends it.
     #[command(hide = true, name = "gateway-program")]
     GatewayProgram,
@@ -630,6 +633,10 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         Cmd::Tui => app::run_tui(engine, cli.demo),
         Cmd::Hold { id } => hearth_core::holder::hold(&engine.paths.raw, &id),
         Cmd::GatewayProgram => hearth_core::gateway::run_program(&engine.paths.raw),
+        Cmd::HandOverProgram => {
+            let task = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| format!("read the task: {e}"))?;
+            hearth_core::hand_over::run(&engine, &task)
+        }
         Cmd::Serve { external_lock, stop } => {
             anvil_cmd::cmd_serve(&engine.paths.raw, external_lock, stop, out)
         }

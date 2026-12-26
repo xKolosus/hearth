@@ -129,7 +129,7 @@ pub(crate) fn opt_u32(args: &Map<String, Value>, key: &str) -> Result<Option<u32
     }
 }
 
-fn opt_bool(args: &Map<String, Value>, key: &str) -> Result<bool, String> {
+pub(crate) fn opt_bool(args: &Map<String, Value>, key: &str) -> Result<bool, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(false),
         Some(Value::Bool(b)) => Ok(*b),

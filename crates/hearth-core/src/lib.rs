@@ -30,6 +30,7 @@ pub mod engine;
 pub mod gallery;
 pub mod gateway;
 pub mod git;
+pub mod hand_over;
 mod harness_notice;
 pub mod history;
 pub mod holder;
