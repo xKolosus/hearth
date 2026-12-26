@@ -4,8 +4,9 @@ use super::{save_config_guarded, HearthApp};
 use crate::ui::{checked_setting, read_setting, set_entries, usual_setting, write_setting, RoleAct, SetKey, SetPart, SetVal};
 use hearth_core::route::{Route, RoleEntry};
 use hearth_core::serve::AnvilSettings;
-use hearth_core::{db::HearthDb, HearthConfig, Provider};
+use hearth_core::{db::HearthDb, split_effort, with_effort, HearthConfig, Provider};
 use hyperpane::widgets::{Ui, UiEvent};
+use std::collections::HashSet;
 
 /// Windows' entry that starts Hearth: read, and set.
 #[derive(Clone, Copy)]
@@ -140,7 +141,19 @@ impl HearthApp {
     }
 
     fn put_role(&mut self, ui: &mut Ui, role: &str, entries: Vec<RoleEntry>) {
-        self.change_config(ui, &[], |cfg| set_entries(&mut cfg.routes, role, entries));
+        let written = |cfg: &HearthConfig| cfg.routes.entries_for(role, None).map(<[RoleEntry]>::to_vec);
+        let shown = written(&self.config);
+        let mut other = false;
+        self.change_config(ui, &[], |cfg| {
+            // `entries` was made from the list on screen: over another one it would undo what somebody wrote since.
+            other = written(cfg) != shown;
+            if !other {
+                set_entries(&mut cfg.routes, role, entries);
+            }
+        });
+        if other {
+            self.say(ui, "Not changed: this list was changed outside this window. It is up to date now: make your change again.".into());
+        }
         self.show_roles(ui);
     }
 
@@ -208,6 +221,18 @@ impl HearthApp {
             }
             return self.state.show_setting(ui, &self.ids, key);
         }
+        if let Some((model, _)) = split_effort(&self.config.google.default_model).filter(|_| key == SetKey::Of(Provider::Google, SetPart::Effort)) {
+            // The level is part of the model's name: the same model at the other level.
+            let mut with = self.config.clone();
+            write_setting(key, &mut with, val);
+            return match with_effort(self.model_lists.models(Provider::Google), model, Some(&with.google.default_effort)) {
+                Some(id) => self.put_setting(ui, SetKey::Of(Provider::Google, SetPart::Model), SetVal::Text(id)),
+                None => {
+                    self.say(ui, "Not changed: Antigravity has not listed this model's levels. Choose the model again.".into());
+                    self.state.show_setting(ui, &self.ids, key);
+                }
+            };
+        }
         let val = match checked_setting(key, val) {
             Ok(val) => val,
             Err(why) => {
@@ -219,6 +244,9 @@ impl HearthApp {
             self.change_config(ui, &[key], |cfg| write_setting(key, cfg, val));
         }
         self.state.show_setting(ui, &self.ids, key);
+        if key == SetKey::Of(Provider::Google, SetPart::Model) {
+            self.state.show_setting(ui, &self.ids, SetKey::Of(Provider::Google, SetPart::Effort));
+        }
     }
 
     /// Puts every setting back to the usual, except where the person's own things are.
@@ -250,10 +278,29 @@ impl HearthApp {
             }
         };
         self.state.set_config_parse_error(ui, &self.ids, None);
-        self.config = saved.clone();
-        self.state.config = saved;
         self.state.diagnostics.config_path = path;
         self.state.diagnostics.config_exists = true;
+        self.put_in_force(ui, saved, keys);
+        self.state.refresh_settings_diagnostics(ui, &self.ids);
+        self.state.refresh_platforms(ui, &mut self.ids);
+    }
+
+    /// Makes `config` the one in force: `keys` were set, and whatever else is other than before was changed in the file
+    /// by something else.
+    pub(crate) fn put_in_force(&mut self, ui: &mut Ui, config: HearthConfig, keys: &[SetKey]) {
+        let all = self.ids.set.opts.iter().map(|o| o.key);
+        let keys: Vec<SetKey> = all.filter(|k| keys.contains(k) || read_setting(*k, &config) != read_setting(*k, &self.config)).collect();
+        self.config = config.clone();
+        self.state.config = config;
+        let hidden: HashSet<String> = self.config.hidden_projects.iter().map(|n| n.to_lowercase()).collect();
+        if hidden != self.state.hidden_projects {
+            self.state.set_hidden_projects(ui, &mut self.ids, hidden);
+        }
+        for key in &keys {
+            if let SetKey::Of(provider, SetPart::Model | SetPart::Effort) = *key {
+                self.run_choices.follow_defaults(&self.config, provider);
+            }
+        }
         let is = |f: fn(&SetKey) -> bool| keys.iter().any(f);
         if is(|k| matches!(k, SetKey::Of(..))) {
             // Sessions without a choice of their own follow these.
@@ -266,8 +313,14 @@ impl HearthApp {
             // More of the older sessions are read, or fewer.
             self.spawn_snapshot_refresh();
         }
-        if is(|k| matches!(k, SetKey::TextSize)) {
+        if is(|k| matches!(k, SetKey::Zoom)) {
+            self.chosen_zoom = crate::theme::clamp_zoom(self.config.ui_zoom);
+        }
+        if is(|k| matches!(k, SetKey::TextSize | SetKey::Zoom)) {
             self.apply_zoom(ui);
+        }
+        if is(|k| matches!(k, SetKey::SidePanel)) && self.state.show_aux_pane != self.config.show_aux_pane_by_default {
+            self.state.toggle_aux_pane(ui, &self.ids);
         }
         if is(|k| matches!(k, SetKey::LookEvery)) {
             self.fallback_poll_ticks = self.config.poll_interval_secs.clamp(5, 60) as u32;
@@ -283,8 +336,8 @@ impl HearthApp {
         if places || is(|k| matches!(k, SetKey::Of(_, SetPart::On | SetPart::Program) | SetKey::WezTerm)) {
             self.spawn_diagnostics_probe(ui, self.config.clone(), false);
         }
-        self.state.refresh_settings_diagnostics(ui, &self.ids);
-        self.state.refresh_platforms(ui, &mut self.ids);
+        // Which plans show, their numbers and their colours go by the settings.
+        self.state.refresh_kpis(ui, &self.ids);
     }
 
     /// The two settings that are not in Hearth's file: the tray's menu changes one too, and Anvil has the other.
@@ -305,7 +358,7 @@ impl HearthApp {
         }
         if ask {
             let named = self.config.routes.roles.iter().flat_map(|l| &l.entries).filter_map(|e| Route::parse(&e.route)?.provider());
-            for provider in named.collect::<std::collections::HashSet<_>>() {
+            for provider in named.collect::<HashSet<_>>() {
                 if self.config.provider(provider).enabled {
                     self.model_lists.want(provider, &self.config);
                 }
@@ -459,6 +512,60 @@ mod tests {
         assert!(app.on_setting_picked(&mut ui, list));
         assert_eq!(on_disk(&tmp).anthropic.default_model, "sonnet");
         assert_eq!(app.state.pickers.selected(list), at);
+    }
+
+    #[test]
+    fn antigravitys_effort_changes_the_level_its_model_runs_at() {
+        let tmp = TempStateDir::new("set-agy-effort");
+        let (mut ui, mut app) = in_settings(&tmp);
+        with_role_models(&mut ui, &mut app);
+        let (model, effort) = (SetKey::Of(Provider::Google, SetPart::Model), SetKey::Of(Provider::Google, SetPart::Effort));
+        app.put_setting(&mut ui, model, SetVal::Text("gemini-9-neon-low".into()));
+        let shown = |app: &HearthApp| app.state.pickers.selected(app.ids.set.opt(effort).control);
+        assert_eq!((on_disk(&tmp).google.default_effort.as_str(), shown(&app)), ("low", 0), "the model names its level");
+        app.put_setting(&mut ui, effort, SetVal::Pick(2));
+        let now = on_disk(&tmp).google;
+        assert_eq!((now.default_model.as_str(), now.default_effort.as_str(), shown(&app)), ("gemini-9-neon-high", "high", 2));
+    }
+
+    #[test]
+    fn new_defaults_are_followed_by_the_next_session_though_another_was_picked() {
+        let tmp = TempStateDir::new("set-draft");
+        let (mut ui, mut app) = in_settings(&tmp);
+        with_role_models(&mut ui, &mut app);
+        let target = crate::run_choices::PickerTarget::NewSession(Provider::Anthropic);
+        let next = |app: &HearthApp| app.run_choices.shown_for(None, &app.config, &target, None, &[]).model;
+        let mut picked = crate::run_choices::RunChoices::defaults(&app.config, Provider::Anthropic);
+        picked.model = Some("opus".into());
+        app.run_choices.edited(None, &target, picked, None).unwrap();
+        assert_eq!(next(&app).as_deref(), Some("opus"));
+        app.put_setting(&mut ui, SetKey::Of(Provider::Anthropic, SetPart::Model), SetVal::Text("sonnet".into()));
+        assert_eq!(next(&app).as_deref(), Some("sonnet"));
+    }
+
+    #[test]
+    fn what_something_else_wrote_shows_on_opening_settings_and_is_not_undone() {
+        let tmp = TempStateDir::new("set-outside");
+        let (mut ui, mut app) = in_settings(&tmp);
+        with_role_models(&mut ui, &mut app);
+        app.put_setting(&mut ui, SetKey::SidePanel, SetVal::On(true));
+        assert!(app.state.show_aux_pane);
+        save_config_guarded(&tmp.paths, |cfg| cfg.show_aux_pane_by_default = false).unwrap();
+        app.read_config_again(&mut ui);
+        assert!(!ui.toggle_on(app.ids.set.opt(SetKey::SidePanel).control) && !app.state.show_aux_pane, "shown, and in force");
+
+        // A list of "Who Does What" that was changed while this one was on screen.
+        save_config_guarded(&tmp.paths, |cfg| {
+            let mut entries = cfg.routes.entries_for("deep", None).unwrap().to_vec();
+            entries.truncate(1);
+            set_entries(&mut cfg.routes, "deep", entries);
+        })
+        .unwrap();
+        let down = app.ids.set.roles.rows.iter().find(|r| r.role == "deep" && r.place == 0).unwrap().down;
+        assert!(app.on_settings_event(&mut ui, &UiEvent::Clicked(down)));
+        assert_eq!(written(&tmp, "deep"), ["fable claude-plan"], "theirs stays");
+        assert_eq!(app.ids.set.roles.rows.iter().filter(|r| r.role == "deep").count(), 1, "and is shown");
+        assert!(app.state.toast.as_deref().unwrap().starts_with("Not changed: this list"));
     }
 
     #[test]

@@ -62,6 +62,49 @@ pub fn is_estimated_bucket(bucket: &QuotaBucket) -> bool {
     name_l.contains("est.") || name_l.contains("(est)") || desc_l.contains("(est.)")
 }
 
+/// Whether the window started over since it was read: its number says nothing about now. An estimate is made anew each
+/// time, so it is never past.
+pub fn reset_passed(bucket: &QuotaBucket, now: DateTime<Utc>) -> bool {
+    !is_estimated_bucket(bucket) && bucket.reset_time.is_some_and(|t| t <= now)
+}
+
+/// "gemini-4-neon-high" and "Gemini Pro" are both the "gemini" family; agy's quota groups are per family.
+pub(crate) fn family(model: &str) -> String {
+    model.to_ascii_lowercase().split(['-', ' ', '_']).next().unwrap_or_default().to_string()
+}
+
+/// The windows that say what is left of each plan, those that started over since left out. A plan that keeps a limit for
+/// each family of models (Antigravity: Gemini apart from Claude and GPT) is spoken for by the family of `model_of`, the
+/// model in use there. With none known, by the family with the most left: the plan works while one of them has room.
+pub fn counting_windows(buckets: &[QuotaBucket], model_of: impl Fn(Provider) -> Option<String>, now: DateTime<Utc>) -> Vec<QuotaBucket> {
+    let mut out = Vec::new();
+    for provider in Provider::all_and(buckets.iter().map(|b| b.provider)) {
+        let mine = || buckets.iter().filter(move |b| b.provider == provider);
+        let live = |group: &str| -> Vec<QuotaBucket> { mine().filter(|b| b.group == group && !reset_passed(b, now)).cloned().collect() };
+        let mut groups: Vec<&str> = mine().map(|b| b.group.as_str()).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        let family = model_of(provider).map(|m| family(&m)).filter(|f| !f.is_empty());
+        let own = family.and_then(|f| groups.iter().find(|g| g.to_ascii_lowercase().contains(&f)));
+        out.extend(match own {
+            Some(group) if groups.len() > 1 => live(group),
+            _ => {
+                // A guess never speaks over a number the provider gave.
+                let rank = |of: &Vec<QuotaBucket>| {
+                    let s = summarize_provider_quota(of, provider);
+                    (!s.is_estimate, s.remaining_fraction.unwrap_or(-1.0))
+                };
+                let better = |a: &Vec<QuotaBucket>, b: &Vec<QuotaBucket>| {
+                    let (a, b) = (rank(a), rank(b));
+                    a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+                };
+                groups.iter().map(|g| live(g)).max_by(better).unwrap_or_default()
+            }
+        });
+    }
+    out
+}
+
 /// The window with the least left among `buckets`: reported windows first, estimates only when nothing was
 /// reported. Ties keep the first in source order.
 pub fn tightest_window<'a>(buckets: &[&'a QuotaBucket]) -> Option<&'a QuotaBucket> {
@@ -178,6 +221,26 @@ fn est_mark(bucket: &QuotaBucket) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_is_spoken_for_by_the_family_of_the_model_in_use() {
+        let now = Utc::now();
+        let of = |group: &str, window: &str, left, reset_in_hours| QuotaBucket {
+            group: group.into(),
+            reset_time: Some(now + chrono::Duration::hours(reset_in_hours)),
+            ..bucket(Provider::Google, window, window, window, left, None)
+        };
+        let all = [of("Gemini Models", "5h", 0.9, 2), of("Gemini Models", "weekly", 0.67, 50), of("Claude & GPT Models", "weekly", 0.0, 50)];
+        let left = |all: &[QuotaBucket], model: Option<&str>| {
+            summarize_provider_quota(&counting_windows(all, |_| model.map(String::from), now), Provider::Google).remaining_fraction
+        };
+        assert_eq!(left(&all, Some("gemini-4-neon-high")), Some(0.67));
+        assert_eq!(left(&all, Some("claude-opus-5-5-high")), Some(0.0));
+        assert_eq!(left(&all, None), Some(0.67), "not known: the one that still works");
+        // A window that started over counts no more, and no other family speaks for it.
+        let over = [of("Gemini Models", "weekly", 0.8, 9), of("Claude & GPT Models", "5h", 0.0, -1)];
+        assert_eq!(left(&over, Some("gpt-9")), None);
+    }
 
     fn bucket(
         provider: Provider,

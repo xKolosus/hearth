@@ -84,11 +84,6 @@ impl Menu {
     }
 }
 
-/// What "no flag" is called: the CLI picks the model or effort itself.
-fn cli_default_label(provider: Provider) -> String {
-    format!("{} default", cli_name(provider))
-}
-
 fn cli_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Google => "Antigravity",
@@ -165,8 +160,17 @@ pub fn model_menu(provider: Provider, models: &[ModelOption], current: Option<&s
         Some(id) if provider == Provider::Anthropic => claude_name(id),
         Some(id) => model_display_name(id),
         None if provider.is_api_key() => "Choose a model".to_string(),
-        None => cli_default_label(provider),
+        None => "Default model".to_string(),
     });
+    if current.is_none() && !provider.is_api_key() {
+        let at = menu.selected;
+        menu.items[at].detail = Some(format!("The one set in {}", cli_name(provider)));
+        // Not the same: the account's own is run even if Claude Code is set to another.
+        if let Some(account) = menu.items.iter_mut().find(|i| i.value.as_deref() == Some("default")) {
+            account.label = "Your account's model".to_string();
+            account.detail = account.detail.take().and_then(|d| d.strip_prefix("Your account's model: ").map(str::to_string));
+        }
+    }
     if models.is_empty() && provider.is_subscription() {
         let at = menu.selected;
         menu.items[at].detail = Some(format!("Asking {} for its models", cli_name(provider)));
@@ -295,7 +299,7 @@ pub fn effort_menu(provider: Provider, levels: Option<&[String]>, current: Optio
     }
     Menu::with_current(items, current, |c| match c {
         Some(v) => effort_label(v),
-        None => cli_default_label(provider),
+        None => "Default effort".to_string(),
     })
 }
 
@@ -416,9 +420,18 @@ mod tests {
     #[test]
     fn no_model_shows_as_the_cli_default_and_passes_no_flag() {
         let menu = model_menu(Provider::Google, &agy(), None, None);
-        assert_eq!(menu.labels()[0], "Antigravity default");
+        assert_eq!(menu.labels()[0], "Default model");
         assert_eq!(menu.value_at(0), Some(&None));
         assert_eq!(menu.selected(), 0);
+    }
+
+    #[test]
+    fn with_nothing_chosen_the_two_boxes_and_the_two_first_models_read_apart() {
+        let menu = model_menu(Provider::Anthropic, &claude(), None, None);
+        assert_eq!(menu.labels()[..3], ["Default model", "Your account's model", "Claude Opus 9.1"]);
+        let details: Vec<_> = menu.items()[..2].iter().map(|i| i.detail.as_deref()).collect();
+        assert_eq!(details, [Some("The one set in Claude Code"), Some("Claude Opus 9.1")]);
+        assert_eq!(effort_menu(Provider::Anthropic, None, None, None).labels()[0], "Default effort");
     }
 
     #[test]

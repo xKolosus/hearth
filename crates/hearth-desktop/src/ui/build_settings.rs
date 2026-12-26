@@ -2,7 +2,7 @@
 //! it is, a few words on it, and its control on the right. A change is kept at once; there is nothing to press.
 
 use super::settings_icons::{draw_back, draw_page_icon};
-use super::settings_table::{half_hour, keepable, Key, Page, Part, ARCHIVE_DAYS, HALF_HOURS, KEEP_FREE, LONG_MINUTES, PLANS};
+use super::settings_table::{half_hour, keepable, Key, Page, Part, ARCHIVE_DAYS, HALF_HOURS, KEEP_FREE, LONG_MINUTES, PLANS, POLL_INTERVAL_SECS};
 #[allow(unused_imports)]
 use super::*;
 
@@ -480,7 +480,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     }
     b.group(Some("Reading Them"));
     b.opt(Key::ShowAs, "Show Each Plan As", "The icon by the clock always says what is left", Kind::Two(["Left", "Used"]));
-    b.opt(Key::ReadLimits, "Read the Limits When Hearth Opens", "It asks each provider once", Kind::Switch);
+    b.opt(Key::ReadLimits, "Read the Limits by Itself", "When Hearth opens, then every 10 minutes. Off: only when you ask.", Kind::Switch);
 
     b.nav_heading("Work");
     b.page(Page::Projects, "Projects", "Where your projects are, and which ones you see.");
@@ -511,7 +511,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
 
     b.page(Page::Browser, "Browser and Programs", "Where pages, code and terminals open.");
     b.group(Some("Browser"));
-    b.opt(Key::CheckWebsites, "Check Websites for Harm", "Their addresses go to Microsoft's list of harmful sites", Kind::Switch);
+    b.opt(Key::CheckWebsites, "Check Websites for Harm", "Their addresses go to Microsoft. A website already open follows once you close it.", Kind::Switch);
     b.group(Some("Code"));
     let editors = crate::open_with::EDITORS.iter().map(|(name, _)| {
         let item = PickItem::new(*name);
@@ -553,8 +553,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     b.group(Some("Advanced"));
     let (row, file) = b.row("Settings File", "~/.hearth/config.json", "folder config json state");
     let open_folder = b.button(row, "Open Folder", "Open Hearth's folder");
-    let every = POLL_INTERVAL_LABELS.iter().zip(POLL_INTERVAL_DETAILS);
-    let every = every.map(|(l, d)| if d.is_empty() { PickItem::new(*l) } else { PickItem::new(*l).detail(*d) }).collect();
+    let every = POLL_INTERVAL_SECS.iter().map(|n| PickItem::new(format!("{n} seconds"))).collect();
     b.opt(Key::LookEvery, "Look for Changes Every", "Only while Hearth's background service is off", Kind::Pick(every));
     let (row, _) = b.row("Reset Every Setting", "Your projects, keys, phones and sessions stay", "defaults");
     let reset = b.button(row, RESET, RESET);

@@ -48,10 +48,13 @@ fn quota_texts(b: &QuotaBucket, waits: bool, now: DateTime<Utc>) -> [String; 2] 
     if waits {
         return ["Waits for the weekly limit", "Waiting"].map(String::from);
     }
+    if hearth_core::reset_passed(b, now) {
+        // What was left before says nothing about now.
+        return ["Reset since the last reading", "Reset since"].map(String::from);
+    }
     let left = b.remaining_fraction.clamp(0.0, 1.0);
     let state = if left <= 0.0 { "Used up".to_string() } else { crate::theme::plan_words(left) };
     let reset = match b.reset_time {
-        Some(at) if at <= now => " \u{b7} reset since".to_string(),
         Some(at) => format!(" \u{b7} resets in {}", format_until(Some(at), now)),
         None => String::new(),
     };
@@ -108,7 +111,7 @@ fn format_bucket_label(b: &QuotaBucket) -> String {
 
 const QUOTA_STALE_SECS: i64 = 15 * 60;
 
-fn fmt_freshness_age(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub(super) fn fmt_freshness_age(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let secs = (now - ts).num_seconds().max(0);
     if secs < 60 {
         "just now".to_string()
@@ -227,7 +230,7 @@ impl RelayUiState {
         {
             let mut d = self.chart_data.borrow_mut();
             d.now = now;
-            d.quota = self.snapshot.quota.clone();
+            (d.quota, d.counting) = (self.quota_in_use(), self.counting_quota());
 
             let mut repos_sorted: Vec<_> = self.snapshot.repos.iter().filter(|r| r.total_tokens() > 0).collect();
             repos_sorted.sort_by(|a, b| b.total_tokens().cmp(&a.total_tokens()));
@@ -285,7 +288,7 @@ impl RelayUiState {
         ui.mark_dirty(ids.chart_sessions_by_provider);
         ui.mark_dirty(ids.quota_gauges_canvas);
 
-        let mut others = titlebar::plan_views(&self.snapshot.quota, &self.config.routes, now);
+        let mut others = self.plans(now);
         others.retain(|pl| !matches!(pl.provider, Provider::Google | Provider::Anthropic));
         others.extend(self.quiet_plans());
         let mut d = self.chart_data.borrow_mut();
@@ -316,11 +319,11 @@ fn build_other_plans(ui: &mut Ui, list: Id, plans: &[titlebar::PlanView], p: &Pa
         for w in &plan.windows {
             let cell = ui.row(row, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
             ui.text(cell, Label::new(&w.label, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Px(58.0)));
-            let frac = if w.waits { 0.0 } else { crate::theme::plan_share(w.fraction) as f32 };
+            let frac = if w.waits || w.over { 0.0 } else { crate::theme::plan_share(w.fraction) as f32 };
             let (bar, track) = (crate::theme::quota_tone_color(w.fraction, w.estimate, p), crate::theme::quota_track_color(w.fraction, w.estimate, p));
             ui.custom(cell, Rc::new(move |c: &mut dyn Canvas, r: Rect| crate::theme::draw_gauge(c, r, frac, bar, track)), Style::new().w(Len::Fill(1.0)).h(Len::Px(4.0)));
-            let left = if w.waits { "Waiting".to_string() } else { crate::theme::plan_words(w.fraction) };
-            ui.text(cell, Label::new(&left, f.tab, TEXT_SECONDARY, p.body).align(Align::End), Style::new().w(Len::Px(60.0)));
+            let left = if w.over { "Reset since".to_string() } else if w.waits { "Waiting".to_string() } else { crate::theme::plan_words(w.fraction) };
+            ui.text(cell, Label::new(&left, f.tab, TEXT_SECONDARY, p.body).align(Align::End), Style::new().w(Len::Px(68.0)));
         }
     }
 }
@@ -331,7 +334,11 @@ pub(super) fn snapshot_signature(snap: &WorkspaceSnapshot) -> u64 {
     snap.claims.len().hash(&mut h);
     snap.overlaps.len().hash(&mut h);
     snap.build_lock.as_ref().map(|l| (&l.repo, l.pid)).hash(&mut h);
-    snap.quota.len().hash(&mut h);
+    for b in &snap.quota {
+        // An estimate's end moves with the clock: no news.
+        let ends = b.reset_time.filter(|_| !hearth_core::is_estimated_bucket(b)).map(|t| t.timestamp());
+        (b.provider, &b.id, (b.remaining_fraction * 1000.0).round() as i64, ends).hash(&mut h);
+    }
     snap.gallery.len().hash(&mut h);
     for s in snap.all_sessions.iter().take(40) {
         s.id.hash(&mut h);
@@ -626,7 +633,7 @@ fn draw_quota_column(
     col: Rect,
     provider: Provider,
     title: &str,
-    all_buckets: &[QuotaBucket],
+    counting: &[QuotaBucket],
     prov_buckets: &[&QuotaBucket],
     now: DateTime<Utc>,
     p: &Palette,
@@ -642,7 +649,7 @@ fn draw_quota_column(
     c.draw_text(&title_run, col.x + 21.0 * z, col.y + 14.5 * z, prov_ink);
 
     if !prov_buckets.is_empty() {
-        let summary = summarize_provider_quota(all_buckets, provider);
+        let summary = summarize_provider_quota(counting, provider);
         let (pill_ink, pill_bg) = match (summary.is_blocked, summary.is_estimate, summary.remaining_fraction) {
             (true, _, _) => (p.red, p.red_bg),
             (false, true, _) => (p.amber, p.amber_bg),
@@ -665,6 +672,7 @@ fn draw_quota_column(
         return;
     }
 
+    let live: Vec<&QuotaBucket> = prov_buckets.iter().copied().filter(|b| !hearth_core::reset_passed(b, now)).collect();
     let row_h = (list_h / prov_buckets.len() as f32).min(42.0 * z).max(22.0 * z);
     for (i, b) in prov_buckets.iter().enumerate() {
         let y = list_y + i as f32 * row_h;
@@ -672,7 +680,8 @@ fn draw_quota_column(
             break;
         }
         let frac = crate::theme::plan_share(b.remaining_fraction) as f32;
-        let waits = waits_for_weekly(b, all_buckets);
+        let over = hearth_core::reset_passed(b, now);
+        let waits = !over && waits_for_weekly(b, &live);
         let label_run = truncate_to_width(&format_bucket_label(b), f.sans_med, TEXT_SECONDARY, (col.w * 0.56).max(80.0 * z));
         let text_y = if row_h >= 34.0 * z { y + 13.0 * z } else { y + 11.0 * z };
         c.draw_text(&label_run, col.x, text_y, p.ink);
@@ -688,7 +697,7 @@ fn draw_quota_column(
         let (bar_y, bar_h) = if row_h >= 34.0 * z { (y + 19.0 * z, 10.0 * z) } else { (y + 15.0 * z, (row_h - 17.0 * z).clamp(7.0 * z, 10.0 * z)) };
         // The bar is what is left, or what is used if the person wants that. Used up keeps a red tip, so it does not look like a bar still to come. A window that
         // waits has no colour.
-        let fill_w = if waits { 0.0 } else { (col.w * frac).max(6.0 * z) };
+        let fill_w = if waits || over { 0.0 } else { (col.w * frac).max(6.0 * z) };
         let color = crate::theme::quota_tone_color(b.remaining_fraction, false, p);
         draw_pill_bar(c, Rect::new(col.x, bar_y, col.w, bar_h), fill_w, color, p);
     }
@@ -699,6 +708,7 @@ pub(super) fn draw_quota_gauges(
     c: &mut dyn Canvas,
     r: Rect,
     buckets: &[QuotaBucket],
+    counting: &[QuotaBucket],
     now: DateTime<Utc>,
     p: &Palette,
 ) {
@@ -715,17 +725,17 @@ pub(super) fn draw_quota_gauges(
             c.draw_text(&run, r.x + 2.0 * z, r.y + 24.0 * z, p.muted);
         }
         (false, true) => {
-            draw_quota_column(c, r, Provider::Google, "Google Antigravity", buckets, &google, now, p);
+            draw_quota_column(c, r, Provider::Google, "Google Antigravity", counting, &google, now, p);
         }
         (true, false) => {
-            draw_quota_column(c, r, Provider::Anthropic, "Anthropic Claude", buckets, &claude, now, p);
+            draw_quota_column(c, r, Provider::Anthropic, "Anthropic Claude", counting, &claude, now, p);
         }
         (false, false) if r.w >= 680.0 * z => {
             let col_w = ((r.w - 26.0 * z) * 0.5).max(1.0);
             let mid_x = (r.x + col_w + 13.0 * z).round() + 0.5;
             c.line(mid_x, r.y + 4.0 * z, mid_x, r.bottom() - 4.0 * z, p.line, 1.0);
-            draw_quota_column(c, Rect::new(r.x, r.y, col_w, r.h), Provider::Google, "Google Antigravity", buckets, &google, now, p);
-            draw_quota_column(c, Rect::new(r.x + col_w + 26.0 * z, r.y, col_w, r.h), Provider::Anthropic, "Anthropic Claude", buckets, &claude, now, p);
+            draw_quota_column(c, Rect::new(r.x, r.y, col_w, r.h), Provider::Google, "Google Antigravity", counting, &google, now, p);
+            draw_quota_column(c, Rect::new(r.x + col_w + 26.0 * z, r.y, col_w, r.h), Provider::Anthropic, "Anthropic Claude", counting, &claude, now, p);
         }
         (false, false) => {
             let (gw, cw) = (google.len().max(1) as f32 + 0.8, claude.len().max(1) as f32 + 0.8);
@@ -733,8 +743,8 @@ pub(super) fn draw_quota_gauges(
             let top_h = avail_h * (gw / (gw + cw));
             let div_y = (r.y + top_h + 7.0 * z).round() + 0.5;
             c.line(r.x, div_y, r.right(), div_y, p.line, 1.0);
-            draw_quota_column(c, Rect::new(r.x, r.y, r.w, top_h), Provider::Google, "Google Antigravity", buckets, &google, now, p);
-            draw_quota_column(c, Rect::new(r.x, r.y + top_h + 14.0 * z, r.w, (avail_h - top_h).max(1.0)), Provider::Anthropic, "Anthropic Claude", buckets, &claude, now, p);
+            draw_quota_column(c, Rect::new(r.x, r.y, r.w, top_h), Provider::Google, "Google Antigravity", counting, &google, now, p);
+            draw_quota_column(c, Rect::new(r.x, r.y + top_h + 14.0 * z, r.w, (avail_h - top_h).max(1.0)), Provider::Anthropic, "Anthropic Claude", counting, &claude, now, p);
         }
     }
 }
@@ -760,7 +770,7 @@ mod quota_tests {
         let weekly = bucket(Provider::Anthropic, "weekly", 0.08, Some("92% used, reported by hub"), 5);
         assert!(quota_texts(&weekly, false, now)[0].starts_with("8% left \u{b7} reported by hub \u{b7} resets in "));
         let old = bucket(Provider::Anthropic, "5h", 0.98, None, -1);
-        assert_eq!(quota_texts(&old, false, now)[0], "98% left \u{b7} reset since");
+        assert_eq!(quota_texts(&old, false, now)[0], "Reset since the last reading");
 
         let spent = bucket(Provider::Google, "weekly", 0.0, Some("You have hit your weekly limit."), 5);
         let five = bucket(Provider::Google, "5h", 1.0, None, 5);
@@ -803,7 +813,7 @@ mod quota_tests {
             let mut ui = Ui::new(th);
             ui.custom(
                 ui.root,
-                Rc::new(move |c, r| draw_quota_gauges(c, r, &buckets, now, &p)),
+                Rc::new(move |c, r| draw_quota_gauges(c, r, &buckets, &buckets, now, &p)),
                 Style::new().size(900.0, 210.0),
             );
             let (_ms, pm) = hyperpane::skia::render_offscreen(&mut ui, 900, 210, 1.0);

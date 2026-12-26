@@ -15,7 +15,7 @@
 #[allow(unused_imports)]
 use super::*;
 use crate::theme::{draw_gauge, quota_tone_color, Tone, CHIP_H, MENU_ROW_H, POPOVER_BG, POPOVER_BORDER};
-use hearth_core::{is_estimated_bucket, provider_floor_percent, window_name, ProviderQuotaSummary};
+use hearth_core::{counting_windows, is_estimated_bucket, provider_floor_percent, reset_passed, window_name, ProviderQuotaSummary};
 use hyperpane::canvas::Path;
 use hyperpane::widgets::{Overlay, UiEvent};
 
@@ -285,7 +285,7 @@ pub(super) fn build_titlebar_chips(ui: &mut Ui, bar: Id, p: Palette) -> Titlebar
 fn until_reset(at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     match format_until(at, now).as_str() {
         "-" => String::new(),
-        "now" => "now".to_string(),
+        "now" => "reset since".to_string(),
         t => format!("in {t}"),
     }
 }
@@ -300,7 +300,9 @@ pub(crate) struct WindowRow {
     pub estimate: bool,
     /// The plan's weekly limit is used up, so what this window has left can't be used.
     pub waits: bool,
-    /// "in 4h 59m", "now", "estimate" or nothing.
+    /// It started over since the reading: its number no longer holds.
+    pub over: bool,
+    /// "in 4h 59m", "reset since", "estimate" or nothing.
     pub reset: String,
 }
 
@@ -315,12 +317,14 @@ pub(crate) struct PlanView {
     /// Its route's floor, percent.
     pub floor: u32,
     pub windows: Vec<WindowRow>,
+    /// When it last said so; the pop-up tells.
+    pub read_at: Option<DateTime<Utc>>,
 }
 
 impl PlanView {
     /// The plan's state, right-aligned in its header: below its route's floor, read from the provider, or a guess.
     pub fn state(&self) -> (&'static str, Tone) {
-        if self.windows.is_empty() {
+        if self.summary.remaining_fraction.is_none() {
             ("No number", Tone::Idle)
         } else if self.summary.below_floor(self.floor) {
             // Low enough that Hearth gives it no new work by itself.
@@ -352,24 +356,9 @@ fn capitalized(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-/// A plan's number. One that keeps a limit for each family of models (Antigravity: Gemini apart from Claude and GPT) goes
-/// on working while one of them has room, so the family with the most left speaks for it.
-fn roomiest_group(mine: &[&QuotaBucket], prov: Provider) -> ProviderQuotaSummary {
-    let mut groups: Vec<&str> = mine.iter().map(|b| short_group(&b.group)).collect();
-    groups.sort_unstable();
-    groups.dedup();
-    let of = |group: &str| {
-        let own: Vec<QuotaBucket> = mine.iter().filter(|b| short_group(&b.group) == group).map(|b| (*b).clone()).collect();
-        summarize_provider_quota(&own, prov)
-    };
-    // A guess never speaks over a number the provider gave.
-    let rank = |s: &ProviderQuotaSummary| (!s.is_estimate, s.remaining_fraction.unwrap_or(-1.0));
-    let better = |a: &ProviderQuotaSummary, b: &ProviderQuotaSummary| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1));
-    groups.into_iter().map(of).max_by(better).unwrap_or_else(|| summarize_provider_quota(&[], prov))
-}
-
-/// Every plan with a quota reading, the tightest first. Real data only: the providers in `buckets`.
-pub(crate) fn plan_views(buckets: &[QuotaBucket], routes: &hearth_core::route::RouteConfig, now: DateTime<Utc>) -> Vec<PlanView> {
+/// Every plan with a quota reading, the tightest first. Real data only: the providers in `buckets`. `counting`: those of
+/// them that say what is left of each (`counting_windows`).
+pub(crate) fn plan_views(buckets: &[QuotaBucket], counting: &[QuotaBucket], routes: &hearth_core::route::RouteConfig, now: DateTime<Utc>) -> Vec<PlanView> {
     let mut plans: Vec<PlanView> = Provider::all_and(buckets.iter().map(|b| b.provider))
         .into_iter()
         .filter_map(|prov| {
@@ -378,6 +367,7 @@ pub(crate) fn plan_views(buckets: &[QuotaBucket], routes: &hearth_core::route::R
                 return None;
             }
             let groups: HashSet<&str> = mine.iter().map(|b| short_group(&b.group)).filter(|g| !g.is_empty()).collect();
+            let live: Vec<&QuotaBucket> = mine.iter().copied().filter(|b| !reset_passed(b, now)).collect();
             let windows = mine
                 .iter()
                 .map(|b| {
@@ -390,17 +380,19 @@ pub(crate) fn plan_views(buckets: &[QuotaBucket], routes: &hearth_core::route::R
                     };
                     let reset = if estimate { "estimate".to_string() } else { until_reset(b.reset_time, now) };
                     let resets_at = b.reset_time.filter(|_| !estimate);
-                    let waits = super::charts::waits_for_weekly(b, &mine);
-                    WindowRow { waits, label, fraction: b.remaining_fraction.clamp(0.0, 1.0), estimate, reset, resets_at }
+                    let over = reset_passed(b, now);
+                    let waits = !over && super::charts::waits_for_weekly(b, &live);
+                    WindowRow { waits, over, label, fraction: b.remaining_fraction.clamp(0.0, 1.0), estimate, reset, resets_at }
                 })
                 .collect();
             Some(PlanView {
                 provider: prov,
                 name: provider_display_name(prov).to_string(),
                 vendor: vendor_of(prov).map(str::to_string),
-                summary: roomiest_group(&mine, prov),
+                summary: summarize_provider_quota(counting, prov),
                 floor: provider_floor_percent(routes, prov),
                 windows,
+                read_at: None,
             })
         })
         .collect();
@@ -424,6 +416,7 @@ pub(crate) fn quiet_plans(silent: Vec<(Provider, String)>) -> Vec<PlanView> {
             summary: none.clone(),
             floor: 0,
             windows: Vec::new(),
+            read_at: None,
         })
         .collect()
 }
@@ -446,7 +439,7 @@ fn chip_label(s: &ProviderQuotaSummary) -> String {
 
 /// The chip's text colour for a plan: the tone of its tightest window, red below the route's floor.
 fn plan_ink(plan: &PlanView, p: &Palette) -> Color {
-    let f = plan.summary.remaining_fraction.unwrap_or(1.0);
+    let Some(f) = plan.summary.remaining_fraction else { return p.muted };
     if plan.summary.below_floor(plan.floor) {
         p.red
     } else {
@@ -563,13 +556,24 @@ pub(crate) fn build_plans_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, plans
         let (state, tone) = plan.state();
         let (state_ink, _) = tone.colors(p);
         let state_w = text_w(f.sans, TEXT_SECONDARY, state) + 11.0;
-        let vendor_w = plan.vendor.as_deref().map_or(0.0, |v| text_w(f.sans, TEXT_SECONDARY, v) + 6.0);
+        // Whose it is, and how old what it says: a provider that can't be asked keeps its last numbers.
+        let (vendor, read_at) = (plan.vendor.clone(), plan.read_at);
+        let who = move |now| {
+            let read = read_at.map(|at| format!("read {}", super::charts::fmt_freshness_age(at, now)));
+            let parts: Vec<String> = vendor.clone().into_iter().chain(read).collect();
+            (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
+        };
+        let vendor = who(Utc::now());
+        let vendor_w = vendor.as_deref().map_or(0.0, |v| text_w(f.sans, TEXT_SECONDARY, v) + 6.0);
         // The name keeps its whole width when it fits; a long one is cut before the vendor and the state.
         let room = (inner_w - MARK - 6.0 - 6.0 - state_w - vendor_w - 12.0).max(40.0);
         let name_w = text_w(f.sans_semi, TEXT_UI, &plan.name).min(room);
         ui.text(hdr, Label::new(&plan.name, f.sans_semi, TEXT_UI, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Px(name_w)));
-        if let Some(v) = &plan.vendor {
-            ui.text(hdr, Label::new(v, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        if let Some(v) = &vendor {
+            let said = ui.text(hdr, Label::new(v, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+            if read_at.is_some() {
+                clocks::keep(said, Utc::now(), move |now| who(now).unwrap_or_default());
+            }
         } else {
             ui.column(hdr, Style::new().w(Len::Fill(1.0)));
         }
@@ -580,11 +584,13 @@ pub(crate) fn build_plans_popover(ui: &mut Ui, at: (f32, f32), max_h: f32, plans
         for w in &plan.windows {
             let row = ui.row(body, Style::new().w(Len::Fill(1.0)).h(Len::Px(WIN_ROW_H)).pad(ROW_PAD_X, 0.0, ROW_PAD_X, 0.0).gap(WIN_GAP).cross(Align::Center));
             ui.text(row, Label::new(&w.label, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_LABEL_W)));
-            let shown = if w.waits { 0.0 } else { crate::theme::plan_share(w.fraction) as f32 };
+            let shown = if w.waits || w.over { 0.0 } else { crate::theme::plan_share(w.fraction) as f32 };
             let (frac, bar, track) = (shown, quota_tone_color(w.fraction, w.estimate, p), crate::theme::quota_track_color(w.fraction, w.estimate, p));
             ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_gauge(c, r, frac, bar, track)), Style::new().w(Len::Fill(1.0)).h(Len::Px(GAUGE_H)));
             let (pct, word) = crate::theme::plan_percent(w.fraction);
-            let (pct_text, pct_ink) = if w.waits {
+            let (pct_text, pct_ink) = if w.over {
+                (String::new(), p.muted)
+            } else if w.waits {
                 ("Waiting".to_string(), p.muted)
             } else if w.estimate { (format!("~{pct}%"), p.muted) } else { (format!("{pct}% {word}"), p.body) };
             ui.text(row, Label::new(&pct_text, f.tab, TEXT_SECONDARY, pct_ink).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(WIN_PCT_W)));
@@ -835,7 +841,7 @@ impl RelayUiState {
         ui.mark_dirty(t.mail_glyph);
 
         // Plans: the three tightest, then "+N".
-        let plans = plan_views(&self.snapshot.quota, &self.config.routes, now);
+        let plans = self.plans(now);
         for (i, slot) in t.slots.iter().enumerate() {
             let Some(plan) = plans.get(i) else {
                 ui.set_visible(slot.row, false);
@@ -883,7 +889,12 @@ impl RelayUiState {
         let p = self.palette;
         let (overlay, actions) = match kind {
             TitlebarPopKind::Plans => {
-                let mut plans = plan_views(&self.snapshot.quota, &self.config.routes, Utc::now());
+                let now = Utc::now();
+                let mut plans = self.plans(now);
+                for plan in plans.iter_mut().filter(|plan| !plan.summary.is_estimate) {
+                    let paths = self.tasks_paths.as_ref();
+                    plan.read_at = paths.and_then(|paths| hearth_core::provider_limits::read_at(paths, plan.provider, now));
+                }
                 plans.extend(self.quiet_plans());
                 build_plans_popover(ui, (left, top), max_h, &plans, &p)
             }
@@ -912,12 +923,29 @@ impl RelayUiState {
         }
     }
 
+    /// The readings of the providers in use: one that was turned off shows nothing.
+    pub(super) fn quota_in_use(&self) -> Vec<QuotaBucket> {
+        self.snapshot.quota.iter().filter(|b| self.config.provider(b.provider).enabled).cloned().collect()
+    }
+
+    /// Those that say what is left of each plan, by the model picked beside the composer or else the one new sessions
+    /// start with. Every number of a plan comes from these, so all of them agree.
+    pub(crate) fn counting_quota(&self) -> Vec<QuotaBucket> {
+        let usual = |p: Provider| Some(self.config.provider(p).default_model.clone()).filter(|m| !m.trim().is_empty());
+        counting_windows(&self.quota_in_use(), |p| self.chosen_models.get(&p).cloned().or_else(|| usual(p)), Utc::now())
+    }
+
+    pub(super) fn plans(&self, now: DateTime<Utc>) -> Vec<PlanView> {
+        plan_views(&self.quota_in_use(), &self.counting_quota(), &self.config.routes, now)
+    }
+
     /// Every provider in use that has no number; none until the app knows its folders.
     pub(super) fn quiet_plans(&self) -> Vec<PlanView> {
         let silent = |paths| hearth_core::provider_limits::silent(paths, &self.config, Utc::now());
         let mut quiet = self.tasks_paths.as_ref().map(silent).unwrap_or_default();
         let read = |p: Provider| self.snapshot.quota.iter().any(|b| b.provider == p);
-        quiet.splice(0..0, self.quota_trouble.iter().filter(|(p, _)| !read(*p)).cloned());
+        let used = |p: Provider| self.config.provider(p).enabled;
+        quiet.splice(0..0, self.quota_trouble.iter().filter(|(p, _)| used(*p) && !read(*p)).cloned());
         quiet_plans(quiet)
     }
 

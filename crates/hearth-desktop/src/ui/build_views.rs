@@ -561,7 +561,7 @@ pub(super) fn build_secondary_views(
         card_gauges,
         Rc::new(move |c: &mut dyn Canvas, r: Rect| {
             let d = cd3.borrow();
-            draw_quota_gauges(c, r, &d.quota, d.now, &p);
+            draw_quota_gauges(c, r, &d.quota, &d.counting, d.now, &p);
         }),
         Style::new().w(Len::Fill(1.0)).h(Len::Px(210.0)),
     );

@@ -11,6 +11,7 @@ use crate::config::{resolve_binary, HearthConfig};
 use crate::model::{Provider, QuotaBucket};
 use crate::model_catalog::ModelOption;
 use crate::paths::HearthPaths;
+use crate::quota_policy::family;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::path::Path;
@@ -112,11 +113,6 @@ fn read_agy(paths: &HearthPaths, now: DateTime<Utc>) -> Option<AgyReading> {
         .collect::<Vec<_>>();
     let age_minutes = age_minutes(now, at)?;
     (!buckets.is_empty()).then(|| AgyReading { age_minutes, buckets })
-}
-
-/// "gemini-4-neon-high" and "Gemini Pro" are both the "gemini" family; agy's quota groups are per family.
-fn family(model: &str) -> String {
-    model.to_ascii_lowercase().split(['-', ' ', '_']).next().unwrap_or_default().to_string()
 }
 
 fn route_provider(route: Route) -> Option<Provider> {

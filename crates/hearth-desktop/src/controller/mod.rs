@@ -452,20 +452,7 @@ impl HearthApp {
     /// Opens Settings, probing diagnostics the first time and re-probing Lore after that, so its badge is current.
     pub(crate) fn open_settings(&mut self, ui: &mut Ui) {
         self.state.switch_view(ui, &mut self.ids, ViewMode::Settings);
-        let had_error = self.state.config_parse_error.is_some();
-        match HearthConfig::load_strict(&self.base_paths) {
-            Ok(disk_cfg) => {
-                self.state.set_config_parse_error(ui, &self.ids, None);
-                if had_error {
-                    self.config = disk_cfg.clone();
-                    self.state.config = disk_cfg;
-                    self.state.populate_settings_form(ui, &self.ids);
-                }
-            }
-            Err(err) => {
-                self.state.set_config_parse_error(ui, &self.ids, Some(err));
-            }
-        }
+        self.read_config_again(ui);
         self.look_at_phones();
         self.offer_models_in_settings(ui, true);
         self.ask_outside_config(ui);
@@ -476,6 +463,20 @@ impl HearthApp {
         } else {
             let cfg = self.config.clone();
             self.spawn_diagnostics_probe(ui, cfg, false);
+        }
+    }
+
+    /// Takes over what something else changed in config.json since it was read.
+    pub(crate) fn read_config_again(&mut self, ui: &mut Ui) {
+        match HearthConfig::load_strict(&self.base_paths) {
+            Ok(disk_cfg) => {
+                self.state.set_config_parse_error(ui, &self.ids, None);
+                self.put_in_force(ui, disk_cfg, &[]);
+                self.state.populate_settings_form(ui, &self.ids);
+            }
+            Err(err) => {
+                self.state.set_config_parse_error(ui, &self.ids, Some(err));
+            }
         }
     }
 
@@ -569,11 +570,36 @@ impl HearthApp {
         let defaults = RunChoices::defaults(&self.config, target.provider());
         let is_new = matches!(target, PickerTarget::NewSession(_));
         self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &listed);
+        self.follow_chosen_models(ui);
         if is_new {
             let offered = self.state.offered_providers();
-            let quota = &self.state.snapshot.quota;
-            self.run_picker.offer(&mut self.state.pickers, offered, |p| crate::ui::left_of(quota, p));
+            let quota = self.state.counting_quota();
+            self.run_picker.offer(&mut self.state.pickers, offered, |p| crate::ui::left_of(&quota, p));
         }
+        true
+    }
+
+    /// What each provider has left, as the model list says it.
+    fn lefts(&self) -> Vec<Option<f64>> {
+        let quota = self.state.counting_quota();
+        self.state.offered_providers().into_iter().map(|p| crate::ui::left_of(&quota, p)).collect()
+    }
+
+    /// The plans' numbers are those of the models picked beside the composer. True when that changed one.
+    fn follow_chosen_models(&mut self, ui: &mut Ui) -> bool {
+        let mut chosen = self.run_choices.picked_models();
+        if let Some((target, RunChoice { model: Some(model), .. })) = self.run_picker.current() {
+            chosen.insert(target.provider(), model.clone());
+        }
+        if chosen == self.state.chosen_models {
+            return false;
+        }
+        let before = self.lefts();
+        self.state.chosen_models = chosen;
+        if self.lefts() == before {
+            return false;
+        }
+        self.state.refresh_kpis(ui, &self.ids);
         true
     }
 
@@ -600,7 +626,8 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
         }
         // Another model may take other effort levels: the next frame shows its own.
-        if self.run_picker.has_other_levels(self.model_lists.models(target.provider())) {
+        let other_number = self.follow_chosen_models(ui);
+        if other_number || self.run_picker.has_other_levels(self.model_lists.models(target.provider())) {
             self.run_picker.forget();
         }
     }
@@ -793,10 +820,12 @@ impl HearthApp {
     pub(crate) fn drain_background(&mut self, ui: &mut Ui) {
         let mut latest_snap = None;
         let mut latest_anvil = None;
+        let mut gone = false;
         while let Ok(ev) = self.serve_rx.try_recv() {
             match ev {
                 ServeEvent::Update { snapshot, anvil } => {
                     self.serve_connected = true;
+                    gone = false;
                     if let Some(st) = anvil {
                         latest_anvil = Some(st);
                     }
@@ -806,6 +835,7 @@ impl HearthApp {
                 }
                 ServeEvent::Disconnected => {
                     self.serve_connected = false;
+                    (latest_anvil, gone) = (None, true);
                 }
             }
         }
@@ -813,11 +843,14 @@ impl HearthApp {
             latest_snap = Some(s);
             self.snapshot_in_flight = false;
         }
-        if let Some(anvil) = latest_anvil {
+        // Without the service nobody knows how its jobs go on: none is shown as running.
+        if latest_anvil.is_some() || (gone && self.state.anvil_status.is_some()) {
             let before = self.state.inspector_queue_key();
-            self.state.anvil_status = Some(anvil);
+            self.state.anvil_status = latest_anvil;
             self.count_ended_today();
             if latest_snap.is_none() {
+                // The job that held the lock may have ended.
+                self.state.snapshot.build_lock = hearth_core::serve::effective_build_lock(&self.paths, self.ledger.read_build_lock());
                 if let Some(ref st) = self.state.anvil_status {
                     crate::serve_follow::overlay_anvil_status(&mut self.state.snapshot, st);
                 }
@@ -841,7 +874,12 @@ impl HearthApp {
             self.state.set_started(self.db.as_ref().and_then(|d| d.started_sessions().ok()).unwrap_or_default());
             self.sync_sent_mail();
             self.model_lists.name_sessions(&mut snap.all_sessions);
+            let before = self.lefts();
             self.state.apply_snapshot(ui, &mut self.ids, snap);
+            // The model list names what each provider has left; an open one is left alone.
+            if self.lefts() != before && self.state.pickers.shown_owner().is_none() {
+                self.run_picker.forget();
+            }
             self.refresh_first_projects(ui);
         }
 
@@ -1273,6 +1311,65 @@ mod tests {
         app.drain_background(&mut ui);
         let shown: Vec<_> = app.state.snapshot.quota.iter().map(|b| (b.id.as_str(), (b.remaining_fraction * 100.0).round())).collect();
         assert_eq!(shown, [("agy", 50.0), ("claude-5h", 64.0), ("claude-weekly", 84.0)]);
+    }
+
+    #[test]
+    fn a_lock_goes_with_its_job_and_the_queue_with_the_service() {
+        use hearth_core::anvil::{Budget, BudgetSummary, Load};
+        let tmp = TempStateDir::new("lock-ends");
+        // The snapshot names a holder whose job has ended since.
+        let snap = crate::ui::tests_fixtures::sample_snapshot(tmp.paths.hearth_state_dir.join("x.png"));
+        assert!(snap.build_lock.is_some());
+        let (mut ui, mut app) = test_app(&tmp, snap, 1400.0, 900.0);
+        let (tx, rx) = mpsc::channel();
+        app.serve_rx = rx;
+        let status = hearth_core::serve::StatusView {
+            summary: BudgetSummary {
+                budget: Budget { cores: 4, ram_mb: 8192 },
+                in_use: Load { cores: 0, ram_mb: 0, disk_heavy: 0, exclusive: false, running: 0 },
+                queued: 0,
+                free_cores: 4,
+                free_ram_mb: 8192,
+            },
+            slots: Vec::new(),
+            unread: Vec::new(),
+            holds: Vec::new(),
+        };
+        tx.send(ServeEvent::Update { snapshot: None, anvil: Some(status) }).unwrap();
+        app.drain_background(&mut ui);
+        assert!(app.state.snapshot.build_lock.is_none() && app.state.anvil_status.is_some());
+        tx.send(ServeEvent::Disconnected).unwrap();
+        app.drain_background(&mut ui);
+        assert!(app.state.anvil_status.is_none(), "its last list is no news of now");
+    }
+
+    #[test]
+    fn the_title_bar_and_the_model_list_say_the_same_of_a_plan() {
+        let tmp = TempStateDir::new("same-number");
+        let bucket = |group: &str, left| hearth_core::QuotaBucket {
+            provider: Provider::Google,
+            group: group.into(),
+            id: group.into(),
+            name: group.into(),
+            window: "weekly".into(),
+            remaining_fraction: left,
+            reset_time: None,
+            description: None,
+        };
+        let mut snap = crate::ui::tests_fixtures::multi_repo_snapshot();
+        snap.quota = vec![bucket("Gemini Models", 0.67), bucket("Claude & GPT Models", 0.1)];
+        let (mut ui, mut app) = test_app(&tmp, snap, 1400.0, 900.0);
+        app.state.show_set_up(&mut ui, &app.ids, vec![Provider::Google]);
+        app.state.selected_session_id = None;
+        app.state.draft_provider = Provider::Google;
+        for (model, left) in [("gemini-9-neon-high", 0.67), ("claude-opus-9-high", 0.1)] {
+            let choice = RunChoice { model: Some(model.into()), ..RunChoices::defaults(&app.config, Provider::Google) };
+            app.run_choices.edited(None, &PickerTarget::NewSession(Provider::Google), choice, None).unwrap();
+            app.run_picker.forget();
+            app.sync_run_picker(&mut ui);
+            assert_eq!(app.lefts(), [Some(left)]);
+            assert_eq!(ui.nodes[app.ids.titlebar.slots[0].text].text(), format!("{}%", (left * 100.0_f64).round()));
+        }
     }
 
     #[test]

@@ -50,6 +50,7 @@ fn six_plans() -> Vec<PlanView> {
                     WindowRow {
                         resets_at: None,
                         waits: false,
+                        over: false,
                         label: "Gemini Pro and Flash · five-hour rolling window".into(),
                         fraction: f,
                         estimate: i == 1,
@@ -58,12 +59,14 @@ fn six_plans() -> Vec<PlanView> {
                     WindowRow {
                         resets_at: None,
                         waits: false,
+                        over: false,
                         label: "Week".into(),
                         fraction: 1.0 - f,
                         estimate: false,
                         reset: "in 6d 23h 59m".into(),
                     },
                 ],
+                read_at: None,
             }
         })
         .collect()
@@ -209,7 +212,7 @@ fn the_plans_chip_shows_the_three_tightest_and_opens_the_plans() {
     assert_eq!(ui.nodes[ids.titlebar.plans_more].text(), "+3");
     assert!(!ui.nodes[ids.titlebar.plans_empty].visible);
 
-    let plans = plan_views(&state.snapshot.quota, &state.config.routes, Utc::now());
+    let plans = state.plans(Utc::now());
     assert_eq!(plans.len(), 6);
     assert_eq!(plans[0].provider, Provider::Groq);
     assert_eq!(plans[0].windows[0].label, "5h");
@@ -313,6 +316,54 @@ fn the_usage_view_has_a_row_for_every_other_provider() {
     assert!(!ui.nodes[ids.other_plans].visible);
 }
 
+/// With no model known.
+fn counting(buckets: &[QuotaBucket]) -> Vec<QuotaBucket> {
+    hearth_core::counting_windows(buckets, |_| None, Utc::now())
+}
+
+#[test]
+fn a_limit_that_started_over_shows_no_old_number() {
+    let mut buckets = six_provider_quota();
+    for b in buckets.iter_mut().filter(|b| b.provider == Provider::Google) {
+        (b.remaining_fraction, b.reset_time) = (0.0, Some(Utc::now() - Duration::hours(1)));
+    }
+    let plans = plan_views(&buckets, &counting(&buckets), &hearth_core::route::RouteConfig::default(), Utc::now());
+    let agy = plans.iter().find(|p| p.provider == Provider::Google).unwrap();
+    assert_eq!((agy.summary.short_label().as_str(), agy.state().0), ("--", "No number"));
+    assert!(agy.windows.iter().all(|w| w.over && !w.waits && w.reset == "reset since"));
+    let (ui, overlay, _) = lay_out_plans(1.0, 1420.0, 860.0, std::slice::from_ref(agy));
+    let mut all = Vec::new();
+    descendants(&ui, overlay, &mut all);
+    assert!(!all.iter().any(|&id| ui.nodes[id].text().contains('%')));
+    reset_zoom();
+}
+
+#[test]
+fn an_assistant_that_was_turned_off_shows_no_plan() {
+    let mut snap = multi_repo_snapshot();
+    snap.quota = six_provider_quota();
+    let (_ui, _ids, mut state) = build(snap);
+    assert!(state.plans(Utc::now()).iter().any(|p| p.provider == Provider::Google));
+    state.config.google.enabled = false;
+    assert!(!state.plans(Utc::now()).iter().any(|p| p.provider == Provider::Google));
+}
+
+#[test]
+fn a_new_reading_is_drawn_though_nothing_else_changed() {
+    let mut snap = multi_repo_snapshot();
+    snap.quota = six_provider_quota();
+    let (mut ui, mut ids, mut state) = build(snap.clone());
+    state.switch_view(&mut ui, &mut ids, ViewMode::Charts);
+    let groq = |state: &RelayUiState| state.chart_data.borrow().other_plans.iter().find(|p| p.provider == Provider::Groq).unwrap().summary.short_label();
+    let before = groq(&state);
+    for b in snap.quota.iter_mut().filter(|b| b.provider == Provider::Groq) {
+        b.remaining_fraction = 0.02;
+    }
+    state.apply_snapshot(&mut ui, &mut ids, snap);
+    assert_ne!(groq(&state), before);
+    assert_eq!(groq(&state), "2%");
+}
+
 #[test]
 fn a_plan_below_its_route_floor_reads_red_and_says_so() {
     let mut buckets = six_provider_quota();
@@ -321,7 +372,7 @@ fn a_plan_below_its_route_floor_reads_red_and_says_so() {
             b.remaining_fraction = 0.04;
         }
     }
-    let plans = plan_views(&buckets, &hearth_core::route::RouteConfig::default(), Utc::now());
+    let plans = plan_views(&buckets, &counting(&buckets), &hearth_core::route::RouteConfig::default(), Utc::now());
     let agy = plans.iter().find(|p| p.provider == Provider::Google).unwrap();
     assert_eq!(agy.summary.short_label(), "4%");
     assert_eq!(agy.state().0, "Almost out");
@@ -341,7 +392,7 @@ fn a_plan_with_a_limit_for_each_family_shows_the_one_that_still_works() {
         (b.group, b.remaining_fraction) = ("Claude & GPT Models".into(), 0.0);
     }
     let shown = |buckets: &[QuotaBucket]| {
-        let plans = plan_views(buckets, &hearth_core::route::RouteConfig::default(), Utc::now());
+        let plans = plan_views(buckets, &counting(buckets), &hearth_core::route::RouteConfig::default(), Utc::now());
         let agy = plans.iter().find(|p| p.provider == Provider::Google).unwrap();
         (agy.summary.short_label(), agy.windows.len())
     };
@@ -359,7 +410,7 @@ fn a_window_behind_a_spent_week_waits_in_the_pop_up_too() {
     for b in buckets.iter_mut().filter(|b| b.provider == Provider::Google) {
         b.remaining_fraction = if b.window == "weekly" { 0.0 } else { 1.0 };
     }
-    let plans = plan_views(&buckets, &hearth_core::route::RouteConfig::default(), Utc::now());
+    let plans = plan_views(&buckets, &counting(&buckets), &hearth_core::route::RouteConfig::default(), Utc::now());
     let agy = plans.iter().find(|p| p.provider == Provider::Google).unwrap();
     assert!(agy.windows.iter().any(|w| w.waits), "100% that can't be used");
     assert!(agy.windows.iter().all(|w| w.waits == (w.fraction == 1.0)));

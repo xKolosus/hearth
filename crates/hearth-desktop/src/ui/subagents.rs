@@ -193,7 +193,7 @@ fn render_header(
                 ui.set_name(g, &format!("{} quota {}", prov.short_tag(), q.label));
             }
             None => {
-                ui.text(stat, Label::new("free", f.sans, TEXT_SECONDARY, p.muted), Style::new());
+                ui.text(stat, Label::new(super::team_inspector::no_number(prov), f.sans, TEXT_SECONDARY, p.muted), Style::new());
             }
         }
     }

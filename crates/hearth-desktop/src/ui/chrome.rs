@@ -196,9 +196,10 @@ impl RelayUiState {
         // The Usage view's gauges draw from the shared chart state: keep its quota in step.
         {
             let mut d = self.chart_data.borrow_mut();
-            d.quota = self.snapshot.quota.clone();
+            (d.quota, d.counting) = (self.quota_in_use(), self.counting_quota());
             d.now = Utc::now();
         }
+        ui.mark_dirty(ids.quota_gauges_canvas);
         self.refresh_titlebar_chips(ui, ids);
         self.refresh_running_chip(ui, ids);
     }

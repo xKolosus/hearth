@@ -19,11 +19,41 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long the loop waits for a notification before asking the planner again (the lock or the clock may have
 /// moved on without one).
 const LISTEN: Duration = Duration::from_millis(500);
+
+/// How often the quota's files are looked at for a new reading.
+const QUOTA_LOOK: Duration = Duration::from_secs(10);
+
+/// Notices a new quota reading, whoever wrote it: no transcript changes then, so nothing else would show it.
+struct QuotaWatch {
+    files: [PathBuf; 4],
+    seen: [Option<SystemTime>; 4],
+    looked: Instant,
+}
+
+impl QuotaWatch {
+    fn new(paths: &HearthPaths, now: Instant) -> Self {
+        let files = crate::provider_limits::reading_files(paths);
+        QuotaWatch { seen: Self::times(&files), files, looked: now }
+    }
+
+    fn times(files: &[PathBuf; 4]) -> [Option<SystemTime>; 4] {
+        files.each_ref().map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
+    }
+
+    fn changed(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.looked) < QUOTA_LOOK {
+            return false;
+        }
+        self.looked = now;
+        let times = Self::times(&self.files);
+        std::mem::replace(&mut self.seen, times) != times
+    }
+}
 
 /// Starts the scanner on its own thread; slots, leases and messages never wait on it.
 pub fn start(paths: HearthPaths, lock_file: Option<PathBuf>) -> Arc<ScanBoard> {
@@ -43,6 +73,7 @@ fn run(paths: HearthPaths, lock: Option<LockFile>, board: &ScanBoard) {
     let mut live = LiveRecheck::new();
     // OpenCode's sessions live in one SQLite store, not in watched transcript folders.
     let mut opencode = OpenCodeWatch::new(&paths);
+    let mut quota = QuotaWatch::new(&paths, Instant::now());
     let mut scanner = Scanner::open(paths);
     loop {
         listen(&rx, &mut planner);
@@ -53,7 +84,12 @@ fn run(paths: HearthPaths, lock: Option<LockFile>, board: &ScanBoard) {
         if live.due(changed, Instant::now()) && scanner.sync_live() {
             board.publish(Utc::now(), None);
         }
-        let step = planner.next(current_lock(lock.as_ref()), Instant::now(), || scanner.active());
+        let held = current_lock(lock.as_ref());
+        let mut step = planner.next(held, Instant::now(), || scanner.active());
+        if step == Step::Wait && held != LockState::Timed && quota.changed(Instant::now()) {
+            // No transcript is read: the rest is put together again, with the new numbers.
+            step = Step::Files(Vec::new());
+        }
         if step == Step::Wait {
             continue;
         }
@@ -140,5 +176,60 @@ impl Scanner {
                 true
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Provider, QuotaBucket};
+
+    #[test]
+    fn a_new_reading_reaches_the_stored_result_and_an_ended_plan_leaves_it() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let paths = HearthPaths {
+            agy_brain_dir: tmp.path().join("brain"),
+            claude_projects_dir: tmp.path().join("home").join(".claude").join("projects"),
+            hearth_state_dir: tmp.path().join("state"),
+            code_roots: Vec::new(),
+        };
+        let bucket = |id: &str, left| QuotaBucket {
+            provider: Provider::Google,
+            group: "Gemini Models".into(),
+            id: id.into(),
+            name: id.into(),
+            window: "weekly".into(),
+            remaining_fraction: left,
+            reset_time: None,
+            description: None,
+        };
+        let ledger = crate::ledger::Ledger::new(paths.clone());
+        ledger.write_cached_quota(&[bucket("a", 0.9), bucket("b", 0.5)]).unwrap();
+        let (start, now) = (Instant::now(), Utc::now());
+        let mut quota = QuotaWatch::new(&paths, start);
+        let mut scanner = Scanner::open(paths.clone());
+        let nothing = Step::Files(Vec::new());
+        scanner.last.get_or_insert(crate::model::WorkspaceSnapshot {
+            generated_at: now,
+            repos: Vec::new(),
+            all_sessions: Vec::new(),
+            quota: Vec::new(),
+            claims: Vec::new(),
+            overlaps: Vec::new(),
+            build_lock: None,
+            ledger_runs: Vec::new(),
+            gallery: Vec::new(),
+        });
+        assert!(scanner.apply(&nothing, now));
+        assert!(!quota.changed(start + QUOTA_LOOK), "nothing new");
+
+        std::thread::sleep(Duration::from_millis(20));
+        ledger.write_cached_quota(&[bucket("a", 0.4)]).unwrap();
+        assert!(!quota.changed(start + QUOTA_LOOK), "not looked at every half second");
+        assert!(quota.changed(start + QUOTA_LOOK * 2));
+        assert!(!quota.changed(start + QUOTA_LOOK * 3), "once");
+        assert!(scanner.apply(&nothing, now));
+        let stored = scanner.db.as_ref().unwrap().load_fast_snapshot(&paths).unwrap().unwrap().quota;
+        assert_eq!(stored, [bucket("a", 0.4)]);
     }
 }

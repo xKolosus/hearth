@@ -502,7 +502,7 @@ impl RelayUiState {
                 &subagents::TeamParams {
                     tree: &tree,
                     anvil: self.anvil_status.as_ref(),
-                    quota: &self.snapshot.quota,
+                    quota: &self.counting_quota(),
                     folded: &self.team.folded,
                     finished_open: &self.team.finished_open,
                     feed_w: feed_inner_w,

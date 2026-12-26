@@ -232,7 +232,8 @@ fn keep_words(n: u32) -> String {
     if n == 0 { "Use it all".to_string() } else { format!("Keep {n}%") }
 }
 
-/// How much `provider` has left (0 to 1), where it says so itself: an estimate is no reason to choose another.
+/// How much `provider` has left (0 to 1) by the windows that count (`counting_quota`), where it says so
+/// itself: an estimate is no reason to choose another.
 pub fn left_of(quota: &[hearth_core::QuotaBucket], provider: Provider) -> Option<f64> {
     Some(hearth_core::summarize_provider_quota(quota, provider)).filter(|s| !s.is_estimate).and_then(|s| s.remaining_fraction)
 }
@@ -288,10 +289,11 @@ impl RelayUiState {
             }
         });
         ui.custom(row, mark, Style::new().size(16.0, 16.0));
+        let counting = self.counting_quota();
         let model = view.menu.as_ref().map(|menu| {
             let id = self.pickers.add(ui, row, menu.items.clone(), menu.selected, Len::Fill(1.0), &name("model"));
             let current = view.offered.iter().position(|o| *o == menu.provider).unwrap_or(0);
-            self.pickers.set_owners(id, Owners { left: view.offered.iter().map(|o| left_of(&self.snapshot.quota, *o)).collect(), providers: view.offered.clone(), current });
+            self.pickers.set_owners(id, Owners { left: view.offered.iter().map(|o| left_of(&counting, *o)).collect(), providers: view.offered.clone(), current });
             id
         });
         if model.is_none() {

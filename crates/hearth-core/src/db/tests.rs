@@ -150,6 +150,7 @@ fn sqlite_sync_preserves_user_prefs_persists_queue_and_loads_fast_snapshot() {
         bucket(Provider::Google, "pro", 1),
         bucket(Provider::Anthropic, "weekly", 7),
     ];
+    snap.quota[1].description = Some("3 sess (est.)".into());
     db.sync_snapshot(&snap, &meta).expect("gallery and quota");
     let before = total(&db);
     // The next scan's Anthropic estimate resets "7 days from now" again: that is no change.
@@ -165,6 +166,13 @@ fn sqlite_sync_preserves_user_prefs_persists_queue_and_loads_fast_snapshot() {
     let before = total(&db);
     db.sync_snapshot(&snap, &meta).expect("quota moved");
     assert_eq!(total(&db) - before, 1, "a real quota change is written");
+    // The same share of a new week, as the provider says it: its reset is news.
+    snap.quota[1].description = Some("50% used".into());
+    db.sync_snapshot(&snap, &meta).expect("reported");
+    snap.quota[1].reset_time = Some(Utc::now() + chrono::Duration::days(14));
+    let before = total(&db);
+    db.sync_snapshot(&snap, &meta).expect("a new week");
+    assert_eq!(total(&db) - before, 1, "or the week would look over for good");
     let mut moved = snap.clone();
     moved.all_sessions[1].last_message = "a new turn".into();
     let before = total(&db);

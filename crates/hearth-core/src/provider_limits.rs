@@ -82,6 +82,21 @@ pub fn silent(paths: &HearthPaths, cfg: &HearthConfig, now: DateTime<Utc>) -> Ve
         .collect()
 }
 
+/// The files a reading may arrive in, whoever writes it.
+pub(crate) fn reading_files(paths: &HearthPaths) -> [PathBuf; 4] {
+    let state = &paths.hearth_state_dir;
+    [paths.quota_cache_path(), file(paths), state.join(crate::claude::STATUSLINE_READING_FILE), state.join(crate::claude::PLAN_READING_FILE)]
+}
+
+/// When `provider` last said what is left.
+pub fn read_at(paths: &HearthPaths, provider: Provider, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    match provider {
+        Provider::Google => std::fs::metadata(paths.quota_cache_path()).and_then(|m| m.modified()).ok().map(DateTime::from),
+        Provider::Anthropic => crate::route::live::read_claude(&paths.hearth_state_dir, now).map(|r| r.captured),
+        _ => load(paths).get(provider.db_text()).map(|r| r.at),
+    }
+}
+
 /// Keeps what `provider` last said: its windows, or why there are none.
 fn keep(paths: &HearthPaths, provider: Provider, buckets: Vec<QuotaBucket>, note: Option<String>, now: DateTime<Utc>) -> Result<(), String> {
     let path = file(paths);

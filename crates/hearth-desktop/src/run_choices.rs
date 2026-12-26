@@ -134,6 +134,19 @@ impl RunChoices {
         self.fresh.remove(key);
     }
 
+    /// The defaults of `provider` were changed in Settings: its next new session follows them, whatever was picked before.
+    pub fn follow_defaults(&mut self, config: &HearthConfig, provider: Provider) {
+        if let Some(draft) = self.drafts.get_mut(&provider) {
+            let mode = draft.mode;
+            *draft = RunChoice { mode, ..Self::defaults(config, provider) };
+        }
+    }
+
+    /// The model picked for each provider's next new session.
+    pub fn picked_models(&self) -> HashMap<Provider, String> {
+        self.drafts.iter().filter_map(|(p, c)| Some((*p, c.model.clone()?))).collect()
+    }
+
     fn draft(&self, config: &HearthConfig, provider: Provider) -> RunChoice {
         self.drafts.get(&provider).cloned().unwrap_or_else(|| Self::defaults(config, provider))
     }

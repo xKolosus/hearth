@@ -228,9 +228,6 @@ const HISTORY_WINDOW_MAX: usize = 60;
 const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 /// What the effort pickers show for [`EFFORT_LEVELS`].
 const EFFORT_LABELS: &[&str] = &["Low", "Medium", "High", "Extra high", "Max"];
-const POLL_INTERVAL_DETAILS: &[&str] = &["Fastest, most disk reads", "", "", "Quietest", "Only F5 refreshes"];
-const POLL_INTERVAL_LABELS: &[&str] = &["2 s", "3 s", "5 s", "10 s", "Manual"];
-const POLL_INTERVAL_SECS: &[u64] = &[2, 3, 5, 10, 0];
 
 /// The effort pickers' rows, by name.
 fn effort_pick_items() -> Vec<PickItem> {
@@ -619,6 +616,7 @@ fn build_with_config_inner(
         ended_here: HashMap::new(),
         failures: HashMap::new(),
         quota_trouble: Vec::new(),
+        chosen_models: HashMap::new(),
         set_up: None,
         sidebar_grouping: SidebarGrouping::ByRepo,
         expanded_repos: HashSet::new(),

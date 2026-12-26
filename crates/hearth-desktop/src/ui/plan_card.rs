@@ -157,8 +157,12 @@ impl RelayUiState {
         clocks::tick(ui, now);
         self.refresh_banner(ui, ids);
         let drawn = self.chart_data.borrow().now;
-        if self.view == ViewMode::Charts && now.timestamp() / 60 != drawn.timestamp() / 60 {
-            self.refresh_charts_view(ui, ids);
+        if now.timestamp() / 60 != drawn.timestamp() / 60 {
+            // A limit may have started over since.
+            self.refresh_kpis(ui, ids);
+            if self.view == ViewMode::Charts {
+                self.refresh_charts_view(ui, ids);
+            }
         }
     }
 

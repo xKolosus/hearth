@@ -62,6 +62,8 @@ pub struct ChartData {
     pub repo_colors: Vec<Color>,
     pub provider_rows: Vec<ProviderUsageRow>,
     pub quota: Vec<QuotaBucket>,
+    /// Those of them that say what is left of each plan (`counting_windows`).
+    pub counting: Vec<QuotaBucket>,
     /// The Usage view's rows below the two subscriptions, as last built.
     pub(crate) other_plans: Vec<titlebar::PlanView>,
     /// Those rows say what is used, not what is left.
@@ -491,6 +493,8 @@ pub struct RelayUiState {
     pub failures: HashMap<Option<String>, (Provider, String)>,
     /// The subscriptions whose quota could not be read, and why.
     pub quota_trouble: Vec<(Provider, String)>,
+    /// The model picked beside the composer, where one is: a plan with a limit for each family is spoken for by its own.
+    pub chosen_models: HashMap<Provider, String>,
     /// The providers this PC can use; `None` before that was looked up.
     pub set_up: Option<Vec<Provider>>,
     pub sidebar_grouping: SidebarGrouping,

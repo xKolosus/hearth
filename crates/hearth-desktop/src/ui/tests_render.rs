@@ -294,7 +294,7 @@ fn quota_gauges_render_both_columns_and_all_seven_provider_rows() {
     th.bg = bg;
     let mut ui = Ui::new(th);
     let b_ref = buckets.clone();
-    ui.custom(ui.root, Rc::new(move |c, r| draw_quota_gauges(c, r, &b_ref, now, &p)), Style::new().size(900.0, 210.0));
+    ui.custom(ui.root, Rc::new(move |c, r| draw_quota_gauges(c, r, &b_ref, &b_ref, now, &p)), Style::new().size(900.0, 210.0));
     let (_ms, pm) = render_offscreen(&mut ui, 900, 210, 1.0);
     let (pm_w, pm_h, pm_data) = (pm.width(), pm.height(), pm.data());
     let non_bg = |x0: u32, x1: u32| -> usize {
@@ -310,7 +310,7 @@ fn quota_gauges_render_both_columns_and_all_seven_provider_rows() {
     th_n.bg = bg;
     let mut ui_n = Ui::new(th_n);
     let g_only: Vec<_> = buckets.into_iter().filter(|b| b.provider == Provider::Google).collect();
-    ui_n.custom(ui_n.root, Rc::new(move |c, r| draw_quota_gauges(c, r, &g_only, now, &p)), Style::new().size(540.0, 210.0));
+    ui_n.custom(ui_n.root, Rc::new(move |c, r| draw_quota_gauges(c, r, &g_only, &g_only, now, &p)), Style::new().size(540.0, 210.0));
     let (_ms, pm_n) = render_offscreen(&mut ui_n, 540, 210, 1.0);
     assert!(pm_n.data().iter().any(|&b| b != 0));
 
@@ -786,7 +786,7 @@ fn quota_gauges_place_their_rows_at_the_zoom() {
         let mut ui = Ui::new(th);
         let (w, h) = ((900.0 * z).round(), (210.0 * z).round());
         let b = buckets.clone();
-        ui.custom(ui.root, Rc::new(move |c, r| draw_quota_gauges(c, r, &b, now, &p)), Style::new().size(w, h));
+        ui.custom(ui.root, Rc::new(move |c, r| draw_quota_gauges(c, r, &b, &b, now, &p)), Style::new().size(w, h));
         let (_ms, pm) = render_offscreen(&mut ui, w as u32, h as u32, 1.0);
         let (pw, ph, d) = (pm.width(), pm.height(), pm.data());
         let painted = |y: u32| (0..pw / 2 - 20).any(|x| {

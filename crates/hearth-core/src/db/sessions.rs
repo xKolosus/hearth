@@ -357,6 +357,18 @@ impl HearthDb {
             }
         }
 
+        // What the scan no longer has is gone: a plan that ended, a window that is over, a provider taken away. A scan
+        // with no plan at all could not read them: that takes nothing away.
+        if !snap.quota.is_empty() {
+            let mut stored = tx.prepare("SELECT provider, bucket_id FROM quota_snapshots").map_err(|e| format!("query quota: {e}"))?;
+            let rows = stored.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| format!("map quota: {e}"))?;
+            for (provider, id) in rows.flatten().collect::<Vec<_>>() {
+                if !snap.quota.iter().any(|b| b.id == id && provider_to_str(b.provider) == provider) {
+                    tx.execute("DELETE FROM quota_snapshots WHERE provider = ?1 AND bucket_id = ?2", params![provider, id])
+                        .map_err(|e| format!("delete quota: {e}"))?;
+                }
+            }
+        }
         if !snap.quota.is_empty() {
             let mut q_stmt = tx
                 .prepare(
@@ -377,7 +389,7 @@ impl HearthDb {
                         OR quota_snapshots.window IS NOT excluded.window
                         OR quota_snapshots.remaining_fraction IS NOT excluded.remaining_fraction
                         OR quota_snapshots.description IS NOT excluded.description
-                        OR (quota_snapshots.provider <> 'anthropic' AND quota_snapshots.reset_time IS NOT excluded.reset_time)",
+                        OR (IFNULL(excluded.description, '') NOT LIKE '%(est.)%' AND quota_snapshots.reset_time IS NOT excluded.reset_time)",
                 )
                 .map_err(|e| format!("prepare quota: {e}"))?;
             for b in &snap.quota {

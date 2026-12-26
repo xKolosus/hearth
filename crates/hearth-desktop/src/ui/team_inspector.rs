@@ -37,6 +37,11 @@ pub(super) fn team_quota(buckets: &[QuotaBucket], provider: Provider) -> Option<
     s.remaining_fraction.map(|f| QuotaView { fraction: crate::theme::plan_share(f) as f32, label, left: f, estimate: s.is_estimate })
 }
 
+/// What stands where a provider has no number: a plan has limits though none of its readings holds now.
+pub(super) fn no_number(provider: Provider) -> &'static str {
+    if matches!(provider, Provider::Google | Provider::Anthropic) { "--" } else { "free" }
+}
+
 impl RelayUiState {
     /// The selected session with everything under it, or `None` when nothing is selected.
     pub(super) fn selected_team(&self) -> Option<LeadTree<'_>> {
@@ -82,6 +87,7 @@ impl RelayUiState {
             format!("{} completed", tree.descendants())
         };
         ui.set_text(team.summary, &summary);
+        let counting = self.counting_quota();
         for tot in &tree.totals {
             let prov = tot.provider;
             let row = ui.row(ids.aux_team_body, Style::new().w(Len::Fill(1.0)).h(Len::Px(30.0)).cross(Align::Center).gap(8.0));
@@ -90,12 +96,12 @@ impl RelayUiState {
             let rest = format!("of {} · {}", tot.agents, format_tokens(tot.tokens));
             // The counts give way, so the gauges line up and the last word stays inside.
             ui.text(row, Label::new(&rest, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-            let quota = team_quota(&self.snapshot.quota, prov);
+            let quota = team_quota(&counting, prov);
             if let Some(q) = &quota {
                 let (frac, fill, track) = (q.fraction, q.ink(&p), p.surface_alt);
                 ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_gauge(c, r, frac, fill, track)), Style::new().size(44.0, 4.0));
             }
-            let label = quota.map_or_else(|| "free".to_string(), |q| q.label);
+            let label = quota.map_or_else(|| no_number(prov).to_string(), |q| q.label);
             ui.text(row, Label::new(&label, f.sans, TEXT_SECONDARY, p.muted.alpha(190)).align(Align::End).ellipsis(Ellipsis::End), Style::new().w(Len::Px(52.0)));
         }
         needs_you_line(ui, ids.aux_team_body, &p, &f, &tree);

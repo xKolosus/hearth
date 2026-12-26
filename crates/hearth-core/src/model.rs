@@ -551,7 +551,7 @@ impl SessionRecord {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuotaBucket {
     pub provider: Provider,
     pub group: String,

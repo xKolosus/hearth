@@ -1,9 +1,9 @@
 //! What can be set: every option of Settings by its key, read from the config and written back to it. The page is
 //! built from these, a change is saved through them, and "back to the usual" is the same read on a fresh config.
 
-use super::{EFFORT_LEVELS, POLL_INTERVAL_SECS};
+use super::EFFORT_LEVELS;
 use hearth_core::config::ProviderConfig;
-use hearth_core::{DefaultView, HearthConfig, Provider, TerminalPreference};
+use hearth_core::{split_effort, DefaultView, HearthConfig, Provider, TerminalPreference};
 
 /// A section on the left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -112,6 +112,8 @@ pub const ARCHIVE_DAYS: [u32; 5] = [3, 7, 14, 30, 90];
 pub const PLANS: [Provider; 2] = [Provider::Anthropic, Provider::Google];
 pub const KEEP_FREE: [u32; 7] = [0, 5, 10, 15, 20, 30, 50];
 pub const LONG_MINUTES: [u32; 6] = [5, 10, 20, 30, 60, 120];
+/// Seconds between two looks while the service is off: the window never looks more often than every 5.
+pub const POLL_INTERVAL_SECS: [u32; 2] = [5, 10];
 /// Half hours in a day.
 pub const HALF_HOURS: usize = 48;
 
@@ -185,6 +187,13 @@ pub fn checked(key: Key, val: Val) -> Result<Val, String> {
     }
 }
 
+/// The effort new sessions of `provider` start with. An Antigravity model names its own level.
+fn effort_of(cfg: &HearthConfig, provider: Provider) -> &str {
+    let of = cfg.provider(provider);
+    let named = split_effort(&of.default_model).filter(|_| provider == Provider::Google);
+    named.map_or(of.default_effort.as_str(), |(_, level)| level)
+}
+
 fn slot(cfg: &mut HearthConfig, provider: Provider) -> &mut ProviderConfig {
     match provider {
         Provider::Google => &mut cfg.google,
@@ -219,7 +228,7 @@ pub fn read(key: Key, cfg: &HearthConfig) -> Val {
             match part {
                 Part::On => Val::On(of.enabled),
                 Part::Model => Val::Text(of.default_model.clone()),
-                Part::Effort => Val::Pick(EFFORT_LEVELS.iter().position(|e| e.eq_ignore_ascii_case(&of.default_effort)).unwrap_or(2)),
+                Part::Effort => Val::Pick(EFFORT_LEVELS.iter().position(|e| e.eq_ignore_ascii_case(effort_of(cfg, provider))).unwrap_or(2)),
                 Part::Ask => Val::Pick(usize::from(of.skip_permissions_headless)),
                 Part::Program => Val::Text(of.binary_path.clone()),
             }
@@ -244,7 +253,7 @@ pub fn read(key: Key, cfg: &HearthConfig) -> Val {
         Key::Terminal => Val::Pick(cfg.terminal.as_index()),
         Key::WezTerm => Val::Text(cfg.wezterm_path.clone()),
         Key::PcName => Val::Text(cfg.machine.name.clone().unwrap_or_default()),
-        Key::LookEvery => Val::Pick(POLL_INTERVAL_SECS.iter().position(|&s| s == cfg.poll_interval_secs).unwrap_or(1)),
+        Key::LookEvery => Val::Pick(nearest(&POLL_INTERVAL_SECS, u32::try_from(cfg.poll_interval_secs).unwrap_or(u32::MAX))),
     }
 }
 
@@ -276,7 +285,12 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
             let of = slot(cfg, provider);
             match part {
                 Part::On => of.enabled = val.on(),
-                Part::Model => of.default_model = val.text(),
+                Part::Model => {
+                    of.default_model = val.text();
+                    if let Some((_, level)) = split_effort(&of.default_model).filter(|_| provider == Provider::Google) {
+                        of.default_effort = level.to_string();
+                    }
+                }
                 Part::Effort => of.default_effort = EFFORT_LEVELS.get(val.pick()).copied().unwrap_or("high").to_string(),
                 Part::Ask => of.skip_permissions_headless = val.pick() == 1,
                 // Blank: the program's usual name, found by itself.
@@ -317,7 +331,7 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
         Key::Terminal => cfg.terminal = TerminalPreference::from_index(val.pick()),
         Key::WezTerm => cfg.wezterm_path = val.text(),
         Key::PcName => cfg.machine.name = some(val.text()),
-        Key::LookEvery => cfg.poll_interval_secs = POLL_INTERVAL_SECS.get(val.pick()).copied().unwrap_or(3),
+        Key::LookEvery => cfg.poll_interval_secs = POLL_INTERVAL_SECS.get(val.pick()).copied().unwrap_or(5).into(),
     }
 }
 
