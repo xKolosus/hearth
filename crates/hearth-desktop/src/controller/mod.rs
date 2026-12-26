@@ -2339,6 +2339,8 @@ mod tests {
             ui.layout();
             app.fit_panels(&mut ui);
             app.follow_feed_size(&mut ui);
+            // The next frame.
+            ui.layout();
             let list = &ui.nodes[app.ids.insp_messages_list];
             let last = list.children.iter().map(|&c| &ui.nodes[c]).filter(|n| n.visible && n.rect.h > 0.0).last().unwrap().rect;
             let list = list.rect;
