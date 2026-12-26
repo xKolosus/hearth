@@ -417,9 +417,10 @@ fn the_inspector_times_a_turn_by_hearths_run_when_the_transcript_saw_less_of_it(
     // The transcript stamped the first reply 2 s in; Hearth's run took 45 s and ended after the last step.
     let run = ledger_run("t", "Claude Opus 5.5", now, 45.0);
     assert_eq!(super::inspector::session_times(&s, std::slice::from_ref(&run)), (Some(45.0), 45.0));
-    // A run that ended before the transcript's last step is an older turn: the transcript's own times stand.
+    // A run that ended before the transcript's last step is an older turn: the last turn is the transcript's. It was
+    // stopped, so the transcript knows nothing of its time.
     let old = ledger_run("t", "Claude Opus 5.5", now - chrono::Duration::minutes(10), 45.0);
-    assert_eq!(super::inspector::session_times(&s, &[old]), (Some(2.0), 2.0));
+    assert_eq!(super::inspector::session_times(&s, &[old]), (Some(2.0), 45.0));
     // A transcript that saw the whole turn keeps its own figure.
     s.last_turn_secs = Some(50.0);
     s.active_secs = 80.0;

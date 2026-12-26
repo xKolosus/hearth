@@ -1,6 +1,6 @@
 mod parser;
 mod quota;
-mod state;
+pub(crate) mod state;
 mod workspace;
 
 #[cfg(test)]

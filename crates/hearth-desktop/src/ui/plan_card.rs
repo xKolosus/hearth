@@ -9,6 +9,8 @@ use hearth_core::work::{StepState, Work};
 
 const HEADER_H: f32 = 28.0;
 const STEP_H: f32 = 26.0;
+/// How much of what the session does fits in the header.
+const STATE_CHARS: usize = 32;
 /// One pulse of the live strip's dots.
 const PULSE_MS: i64 = 1_400;
 
@@ -109,22 +111,41 @@ impl RelayUiState {
         ui.damage_all();
     }
 
+    /// What the selected session does now, while it is in a turn.
+    fn state_word(&self) -> Option<String> {
+        let doing = self.selected_session().and_then(|s| s.work.doing.clone());
+        match self.shown_run() {
+            Some(run) if run.is_stopping() => Some(run.strip_text()),
+            Some(run) if !run.asks.is_empty() => Some("Waiting for your answer".to_string()),
+            Some(run) => Some(doing.unwrap_or_else(|| run.strip_text())),
+            None => self.working_elsewhere().map(|_| doing.unwrap_or_else(|| "Thinking".to_string())),
+        }
+    }
+
+    /// The state in the conversation's header and in the Inspector: the words of the strip above the composer, while it shows.
+    pub(super) fn refresh_state_word(&self, ui: &mut Ui, ids: &Ids) {
+        let Some(sel) = self.selected_session() else { return };
+        let word = self.state_word();
+        // Another app's session may be at work while its transcript is quiet.
+        let shown = if word.is_some() && !sel.status.is_active() { &SessionStatus::Answering } else { &sel.status };
+        let (ink, fill) = calm_status_colors(shown, &self.palette);
+        let word = truncate_clean(&word.unwrap_or_else(|| sel.status.human_label()), STATE_CHARS);
+        for badge in [ids.insp_status_badge, ids.aux_status_badge] {
+            ui.set_visible(badge, !word.is_empty());
+            ui.set_text(badge, &word);
+            ui.set_color(badge, ink);
+            ui.set_fill(badge, Some(fill));
+        }
+    }
+
     /// The strip above the composer: what the session does now, for how long, and the step of its plan that is for.
     pub fn refresh_live_strip(&self, ui: &mut Ui, ids: &Ids) {
+        self.refresh_state_word(ui, ids);
         let run = self.shown_run();
-        let elsewhere = self.working_elsewhere();
-        ui.set_visible(ids.live_run_strip, run.is_some() || elsewhere.is_some());
-        if run.is_none() && elsewhere.is_none() {
-            return;
-        }
+        let word = self.state_word();
+        ui.set_visible(ids.live_run_strip, word.is_some());
+        let Some(label) = word else { return };
         let work = self.selected_session().map(|s| &s.work);
-        let doing = work.and_then(|w| w.doing.as_deref());
-        let label = match run {
-            Some(run) if run.is_stopping() => run.strip_text(),
-            Some(run) if !run.asks.is_empty() => "Waiting for your answer".to_string(),
-            Some(run) => doing.map(str::to_string).unwrap_or_else(|| run.strip_text()),
-            None => doing.unwrap_or("Thinking").to_string(),
-        };
         ui.set_text(ids.live_run_label, &label);
         // A run of Hearth's own counts from the moment its message was sent, whatever it does meanwhile.
         let waits = run.is_some_and(|r| r.is_stopping() || !r.asks.is_empty());

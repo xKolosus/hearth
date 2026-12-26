@@ -322,7 +322,7 @@ impl RelayUiState {
         true
     }
 
-    fn open_filters(&mut self, ui: &mut Ui, ids: &mut Ids) {
+    pub(super) fn open_filters(&mut self, ui: &mut Ui, ids: &mut Ids) {
         let p = self.palette;
         let f = fonts();
         let now = Utc::now();

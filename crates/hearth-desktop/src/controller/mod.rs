@@ -125,6 +125,8 @@ pub(crate) struct HearthApp {
     pub(crate) lore_in_flight: bool,
 
     pub(crate) picker_rx: Option<Receiver<Vec<std::path::PathBuf>>>,
+    /// The older conversations, while they are read.
+    pub(crate) older_rx: Option<Receiver<Vec<hearth_core::SessionRecord>>>,
     /// The folder dialog that is open, and whether the message waits for it to be sent.
     pub(crate) folder_rx: Option<(Receiver<Option<std::path::PathBuf>>, bool)>,
     pub(crate) folder_box: crate::folder_box::FolderBox,
@@ -285,6 +287,7 @@ impl HearthApp {
             lore_rx,
             lore_in_flight: false,
             picker_rx: None,
+            older_rx: None,
             folder_rx: None,
             folder_box: Default::default(),
             paste_rx: Vec::new(),
@@ -460,7 +463,7 @@ impl HearthApp {
 
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
         // The diff panel's git answer is polled on this quick timer only while one is awaited.
-        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.turn_watch.waiting > 0
+        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.older_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.turn_watch.waiting > 0
             // Hidden or minimised, it goes on with the first slow tick after the window is back.
             || (self.state.strip_moves() && crate::picker::is_on_screen(ctx.hwnd() as isize));
         if need && !self.thumb_timer_active {
@@ -663,9 +666,34 @@ impl HearthApp {
         let paths = self.paths.clone();
         let tx = self.snapshot_tx.clone();
         thread::spawn(move || {
-            let snap = build_snapshot(&paths);
-            let _ = tx.send(snap);
+            let _ = tx.send(scan(&paths));
         });
+    }
+
+    /// While the person searches, or looks at the filters or the archive: reads the conversations the list leaves out.
+    pub(crate) fn look_further(&mut self, ui: &mut Ui) {
+        if !self.state.looks_further(&self.ids) {
+            (self.state.older, self.older_rx) = (None, None);
+            return;
+        }
+        if self.state.older.is_some() {
+            return;
+        }
+        let paths = &self.paths;
+        let rx = self.older_rx.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::channel();
+            let paths = paths.clone();
+            thread::spawn(move || tx.send(HearthDb::open(&paths).and_then(|db| db.all_conversations()).unwrap_or_default()));
+            rx
+        });
+        let mut found = match rx.try_recv() {
+            Ok(found) => found,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.older_rx = None;
+        self.model_lists.name_sessions(&mut found);
+        self.state.add_older(ui, &mut self.ids, found);
     }
 
     pub(crate) fn spawn_quota_refresh(&mut self, ui: &mut Ui) {
@@ -1088,6 +1116,13 @@ impl HearthApp {
     }
 }
 
+/// Reads the transcripts, then gives the list as `hearth serve` gives it: the walk alone knows only the newest ones, and not
+/// which are open in another app.
+fn scan(paths: &HearthPaths) -> WorkspaceSnapshot {
+    let walked = build_snapshot(paths);
+    hearth_core::load_fast_snapshot(paths).unwrap_or(walked)
+}
+
 impl HearthApp {
     /// Ctrl+= (or Ctrl++), Ctrl+- and Ctrl+0: zoom in, out, and back to 100%.
     pub(crate) fn zoom_key(&mut self, ui: &mut Ui, key: hyperpane::widgets::Key, mods: hyperpane::widgets::Mods) -> bool {
@@ -1333,6 +1368,69 @@ mod tests {
             quota_tx, quota_rx, false, diag_tx, diag_rx, mcp_tx, mcp_rx,
         );
         (ui, app)
+    }
+
+    #[test]
+    fn a_search_and_the_archive_reach_conversations_that_the_list_leaves_out() {
+        let tmp = TempStateDir::new("look-further");
+        let mut snap = crate::ui::tests_fixtures::multi_repo_snapshot();
+        let mut old = snap.all_sessions[0].clone();
+        (old.id, old.title) = ("months-ago".into(), "The lighthouse plan".into());
+        old.updated_at = Some(chrono::Utc::now() - chrono::Duration::days(60));
+        snap.all_sessions.push(old);
+        HearthDb::open(&tmp.paths).unwrap().sync_snapshot(&snap, &Default::default()).unwrap();
+        snap.all_sessions.pop();
+        let (mut ui, mut app) = test_app(&tmp, snap.clone(), 1420.0, 860.0);
+        let listed = |app: &HearthApp| app.ids.thread_rows.iter().any(|r| r.2 == "months-ago");
+        let read = |ui: &mut Ui, app: &mut HearthApp| {
+            let until = Instant::now() + std::time::Duration::from_secs(10);
+            app.look_further(ui);
+            while app.older_rx.is_some() && Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                app.look_further(ui);
+            }
+        };
+        read(&mut ui, &mut app);
+        assert!(app.state.older.is_none(), "nothing is read before someone looks for it");
+        app.state.set_search_query(&mut ui, &mut app.ids, "lighthouse".into());
+        read(&mut ui, &mut app);
+        assert!(listed(&app));
+        // The next list leaves it out again: it stays while the search is on.
+        app.state.apply_snapshot(&mut ui, &mut app.ids, snap.clone());
+        assert!(listed(&app));
+        app.state.set_search_query(&mut ui, &mut app.ids, String::new());
+        read(&mut ui, &mut app);
+        // Searched again before the next list came.
+        app.state.set_search_query(&mut ui, &mut app.ids, "lighthouse".into());
+        read(&mut ui, &mut app);
+        app.state.apply_snapshot(&mut ui, &mut app.ids, snap.clone());
+        assert!(listed(&app));
+        app.state.set_search_query(&mut ui, &mut app.ids, String::new());
+        read(&mut ui, &mut app);
+        app.state.apply_snapshot(&mut ui, &mut app.ids, snap.clone());
+        assert!(!listed(&app) && app.state.snapshot.find_session("months-ago").is_none());
+        app.state.set_show(&mut ui, &mut app.ids, SessionShow::Archived);
+        read(&mut ui, &mut app);
+        assert!(listed(&app));
+    }
+
+    #[test]
+    fn older_conversations_stay_in_the_list_when_an_answer_ends() {
+        let tmp = TempStateDir::new("scan-older");
+        let folder = tmp.paths.claude_projects_dir.join("D--code-tide");
+        fs::create_dir_all(&folder).unwrap();
+        let talk = |n: usize, minutes: i64| {
+            let id = format!("00000000-0000-4000-8000-{n:012}");
+            let at = (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
+            let line = |role: &str| format!(r#"{{"type":"{role}","sessionId":"{id}","timestamp":"{at}","message":{{"role":"{role}","content":"hello"}}}}"#) + "\n";
+            fs::write(folder.join(format!("{id}.jsonl")), [line("user"), line("assistant")].concat().repeat(2)).unwrap();
+        };
+        talk(0, 600);
+        assert_eq!(scan(&tmp.paths).all_sessions.len(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        (1..=125).for_each(|n| talk(n, 5));
+        let listed = scan(&tmp.paths).all_sessions;
+        assert!(listed.iter().any(|s| s.id.ends_with("-000000000000")), "{} listed", listed.len());
     }
 
     #[test]

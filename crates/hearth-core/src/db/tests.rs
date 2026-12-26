@@ -278,6 +278,7 @@ fn live_states_are_kept_apart_from_scans_written_only_on_change_and_cleared() {
     let mut db = HearthDb::open(&paths).expect("open sqlite");
     // An answering session whose transcript went quiet a minute ago, and an idle one.
     let mut quiet = sample_rec("busy-1", 0);
+    quiet.provider = Provider::Anthropic;
     quiet.status = SessionStatus::ToolUse("Bash".into());
     quiet.updated_at = Some(Utc::now() - chrono::Duration::seconds(60));
     let idle = sample_rec("idle-2", 0);
@@ -318,8 +319,23 @@ fn live_states_are_kept_apart_from_scans_written_only_on_change_and_cleared() {
     assert_eq!(loaded.find_session("idle-2").unwrap().live, None, "a stale live state is ignored");
     db.set_live_sessions(&live[1..]).unwrap();
     assert!(db.load_fast_snapshot(&paths).unwrap().unwrap().find_session("idle-2").unwrap().live.is_some());
+    // One whose transcript was stored as idle is at work while its program says so, and no longer.
+    let status = |db: &HearthDb, id: &str| db.load_fast_snapshot(&paths).unwrap().unwrap().find_session(id).unwrap().status.clone();
+    db.set_live_sessions(&[("idle-2".to_string(), state(LiveStatus::Busy))]).unwrap();
+    assert_eq!(status(&db, "idle-2"), SessionStatus::Answering);
+    db.set_live_sessions(&live[1..]).unwrap();
+    assert_eq!(status(&db, "idle-2"), SessionStatus::Idle);
+    // Its last line is a tool call of a moment ago, but its program waits for the next message.
+    quiet.updated_at = Some(Utc::now() - chrono::Duration::seconds(5));
+    // Antigravity has no such list of programs: a quiet minute is not its end yet.
+    let mut agy = sample_rec("agy", 0);
+    (agy.status, agy.updated_at) = (SessionStatus::Answering, Some(Utc::now() - chrono::Duration::seconds(60)));
+    db.sync_snapshot(&WorkspaceSnapshot { all_sessions: vec![quiet, agy], ..snap }, &HashMap::new()).unwrap();
+    assert!(status(&db, "busy-1").is_active() && status(&db, "agy").is_active());
+    db.set_live_sessions(&[("busy-1".to_string(), state(LiveStatus::Idle)), live[1].clone()]).unwrap();
+    assert_eq!(status(&db, "busy-1"), SessionStatus::Idle);
     // A live session hearth.db has no row for yet changes nothing.
-    assert_eq!(db.set_live_sessions(&[("unknown".to_string(), state(LiveStatus::Busy))]).unwrap(), 1, "idle-2 cleared");
+    assert_eq!(db.set_live_sessions(&[("unknown".to_string(), state(LiveStatus::Busy))]).unwrap(), 2, "both cleared");
 }
 
 #[test]
@@ -394,6 +410,10 @@ fn a_busy_day_of_subagents_does_not_push_a_conversation_out_of_the_list() {
     assert!(has("talk"), "a conversation of this week stays");
     assert!(!has("old-talk") && !has("run"), "older ones and single runs still make room");
     assert_eq!(shown.len(), 201);
+    // A search and the archive reach them.
+    let all = db.all_conversations().unwrap();
+    assert_eq!(all.iter().map(|s| s.id.as_str()).filter(|id| *id != "old-talk").count(), 2);
+    assert!(all.iter().any(|s| s.id == "old-talk"));
     // Kept longer by the settings, they are read too.
     crate::HearthConfig { archive_after_days: 30, ..Default::default() }.save(&paths).unwrap();
     let shown = db.load_fast_snapshot(&paths).unwrap().expect("a snapshot").all_sessions;

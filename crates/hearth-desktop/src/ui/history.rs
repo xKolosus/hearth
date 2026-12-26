@@ -43,10 +43,20 @@ impl RelayUiState {
         self.history_res_rx = Some(res_rx);
     }
 
+    /// Whether the open conversation has new lines below what is shown. Someone who went back to an older page, or reads
+    /// further up while new ones come (`near_end` is false), hears of them once: by the bar at the end.
+    pub(super) fn tail_grew(&self, near_end: bool) -> bool {
+        self.active_history.as_ref().is_some_and(|h| {
+            // Only new lines are missing below, no page that was let go.
+            let only_new = h.end_offset >= h.file_len;
+            (!h.has_newer || (near_end && only_new)) && !h.loading && std::fs::metadata(&h.source_path).is_ok_and(|m| m.len() != h.file_len)
+        })
+    }
+
     /// Ensures the bounded history state matches the currently selected session.
     /// Immediately drops the previous session's history window on session switch so RAM stays O(1).
     /// Returns `true` when switching to a newly selected session.
-    pub(super) fn ensure_history_loaded_or_queued(&mut self) -> bool {
+    pub(super) fn ensure_history_loaded_or_queued(&mut self, near_end: bool) -> bool {
         let Some(sel) = self.selected_session() else {
             self.active_history = None;
             self.history_pending_req = None;
@@ -61,19 +71,14 @@ impl RelayUiState {
         let sel_id = sel.id.clone();
         let sel_prov = sel.provider;
 
-        if let Some(hist) = self.active_history.as_ref() {
+        let grew = self.tail_grew(near_end);
+        if let Some(hist) = self.active_history.as_mut() {
             if hist.session_id == sel_id && hist.source_path == source_path {
-                // If user is at the live tail and the file grew on disk, quietly refresh tail
-                if !hist.has_newer && !hist.loading {
-                    let disk_len = std::fs::metadata(&source_path).map(|m| m.len()).unwrap_or(0);
-                    if disk_len != hist.file_len {
-                        self.dispatch_history_request(
-                            sel_id,
-                            source_path,
-                            sel_prov,
-                            HistoryLoadMode::Latest,
-                        );
-                    }
+                // At the end the new lines are read. Further up they would take the place of what is being read.
+                if grew && near_end {
+                    self.dispatch_history_request(sel_id, source_path, sel_prov, HistoryLoadMode::Latest);
+                } else if grew {
+                    hist.has_newer = true;
                 }
                 return false;
             }
@@ -189,8 +194,9 @@ impl RelayUiState {
                             combined.truncate(HISTORY_WINDOW_MAX);
                             hist.end_offset =
                                 combined.last().map(|m| m.byte_end).unwrap_or(hist.end_offset);
-                            hist.has_newer = hist.end_offset < hist.file_len;
                         }
+                        // Lines may have come since the page below was read.
+                        hist.has_newer = hist.end_offset < hist.file_len;
                         combined.shrink_to(HISTORY_WINDOW_MAX);
                         hist.messages = combined;
                         hist.start_offset = page.start_offset;

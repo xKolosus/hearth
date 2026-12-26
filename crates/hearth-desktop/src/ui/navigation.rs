@@ -5,6 +5,13 @@ use super::*;
 /// The project name of a session that has none.
 const NO_PROJECT: &str = "general";
 
+/// Adds those of `more` that are not in `sessions`.
+fn add_missing(sessions: &mut Vec<SessionRecord>, mut more: Vec<SessionRecord>) {
+    let here: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+    more.retain(|s| !here.contains(s.id.as_str()));
+    sessions.append(&mut more);
+}
+
 impl RelayUiState {
     pub fn selected_session(&self) -> Option<&SessionRecord> {
         let id = self.selected_session_id.as_deref()?;
@@ -90,7 +97,10 @@ impl RelayUiState {
         if (include_subagent_gate && s.is_subagent && !self.stands_alone(s)) || self.is_hidden_project(&s.repo) {
             return false;
         }
-        if !self.fits_show(s, self.show, Utc::now()) && !self.stays_listed(s) {
+        let query = self.search_query.trim().to_ascii_lowercase();
+        // A search looks through the archive too.
+        let anywhere = self.show == SessionShow::Recent && !query.is_empty();
+        if !anywhere && !self.fits_show(s, self.show, Utc::now()) && !self.stays_listed(s) {
             return false;
         }
         if include_provider && !self.shows_provider(s.provider) {
@@ -104,7 +114,6 @@ impl RelayUiState {
         if !repo_ok {
             return false;
         }
-        let query = self.search_query.trim().to_ascii_lowercase();
         if !query.is_empty() {
             let hay_match = s.repo.to_ascii_lowercase().contains(&query)
                 || s.title.to_ascii_lowercase().contains(&query)
@@ -173,6 +182,24 @@ impl RelayUiState {
         self.order_sessions();
     }
 
+    /// Whether the person looks for something that may be older than the list.
+    pub fn looks_further(&self, ids: &Ids) -> bool {
+        !self.search_query.trim().is_empty() || self.show == SessionShow::Archived || ids.filters.open.is_some()
+    }
+
+    /// Adds the conversations that the list left out.
+    pub fn add_older(&mut self, ui: &mut Ui, ids: &mut Ids, found: Vec<SessionRecord>) {
+        // All of them, also those still here from an earlier search: the next list may leave them out.
+        self.older = Some(found.iter().map(|s| s.id.clone()).collect());
+        add_missing(&mut self.snapshot.all_sessions, found);
+        self.order_sessions();
+        // Its numbers count them.
+        if self.close_filters(ui, ids) {
+            self.open_filters(ui, ids);
+        }
+        self.filters_changed(ui, ids);
+    }
+
     /// A new turn begins in `session`: its line goes before the others.
     pub fn goes_on(&mut self, session: &str) {
         self.places.remove(session);
@@ -180,6 +207,12 @@ impl RelayUiState {
     }
 
     pub fn apply_snapshot(&mut self, ui: &mut Ui, ids: &mut Ids, mut snapshot: WorkspaceSnapshot) {
+        // The open conversation stays until the person opens another, also when the new list leaves it out.
+        // So do the older ones while a search or the archive shows them.
+        let open = self.selected_session().map(|s| s.id.clone());
+        let mut kept = std::mem::take(&mut self.snapshot.all_sessions);
+        kept.retain(|s| open.as_ref() == Some(&s.id) || self.older.as_ref().is_some_and(|o| o.contains(&s.id)));
+        add_missing(&mut snapshot.all_sessions, kept);
         self.ended_here.retain(|id, at| snapshot.settle(id, *at));
         self.snapshot = snapshot;
         self.sync_running();
@@ -188,13 +221,8 @@ impl RelayUiState {
         if self.composing_new_session && self.selected_session().is_some() {
             self.composing_new_session = false;
         }
-        if !self.composing_new_session
-            && self
-                .selected_session_id
-                .as_deref()
-                .and_then(|id| self.snapshot.find_session(id))
-                .is_none()
-        {
+        // Nothing was open yet, and nothing is being written.
+        if !self.composing_new_session && self.selected_session_id.is_none() && ui.field_text(ids.composer).trim().is_empty() {
             self.selected_session_id = self
                 .snapshot
                 .all_sessions
@@ -206,15 +234,8 @@ impl RelayUiState {
         let new_sel_sig =
             selected_session_signature(&self.snapshot, self.selected_session_id.as_deref());
 
-        let tail_grew = self.view == ViewMode::Focus
-            && self.active_history.as_ref().is_some_and(|h| {
-                !h.has_newer
-                    && !h.loading
-                    && std::fs::metadata(&h.source_path)
-                        .map(|m| m.len())
-                        .unwrap_or(0)
-                        != h.file_len
-            });
+        let near_end = is_list_near_bottom(ui, ids.insp_messages_list);
+        let tail_grew = self.view == ViewMode::Focus && self.tail_grew(near_end);
 
         self.sync_sidebar_visibility(ui, ids);
 
@@ -243,7 +264,7 @@ impl RelayUiState {
         match self.view {
             ViewMode::Focus => {
                 // Its new lines are being read: the conversation is drawn once, with them in it (`drain_history`).
-                if tail_grew && !self.ensure_history_loaded_or_queued() && self.has_pending_history() {
+                if tail_grew && !self.ensure_history_loaded_or_queued(near_end) && self.has_pending_history() {
                     self.refresh_permission_bar(ui, ids);
                     self.refresh_question_panel(ui, ids);
                     self.refresh_aux_pane(ui, ids);

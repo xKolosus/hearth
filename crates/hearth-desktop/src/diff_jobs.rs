@@ -3,8 +3,8 @@
 //! drops the wait for the one before.
 
 use hearth_core::git::{
-    commit_files, commit_patch, default_branch, git, head_at, session_changes, session_patch, turn_files, turn_patch, FileChange,
-    SessionChanges,
+    commit_files, commit_patch, default_branch, git, head_at, leave_out_older, oldest_note, session_changes, session_patch, turn_files,
+    turn_patch, FileChange, SessionChanges,
 };
 use crate::turn_log::TurnTrees;
 use chrono::{DateTime, Local, Utc};
@@ -107,12 +107,24 @@ fn load_changes(checkout: &Path, begun: Option<DateTime<Utc>>) -> Result<Loaded,
         return Err(Problem::NotARepo);
     }
     let base = default_branch(checkout).ok_or(Problem::NoBase)?;
-    let changes = session_changes(checkout, &base).map_err(Problem::Git)?;
+    let mut changes = session_changes(checkout, &base).map_err(Problem::Git)?;
     // At work on the base itself, or its commits are in the base by now: what came since the session began says more.
     let start = begun.filter(|_| changes.commits.is_empty()).and_then(|b| Some((b, head_at(checkout, b)?)));
-    let Some((begun, head)) = start else { return Ok(Loaded { base, changes }) };
-    let changes = session_changes(checkout, &head).map_err(Problem::Git)?;
-    let base = format!("the start of this session ({})", begun.with_timezone(&Local).format("%d %b %H:%M"));
+    let base = match start {
+        None => base,
+        Some((begun, head)) => {
+            changes = session_changes(checkout, &head).map_err(Problem::Git)?;
+            // The session may be older than what git remembers of this folder.
+            let (what, at) = match oldest_note(checkout).filter(|oldest| *oldest > begun) {
+                Some(oldest) => ("the oldest state git remembers here", oldest),
+                None => ("the start of this session", begun),
+            };
+            format!("{what} ({})", at.with_timezone(&Local).format("%d %b %H:%M"))
+        }
+    };
+    if let Some(begun) = begun {
+        leave_out_older(checkout, &mut changes, begun).map_err(Problem::Git)?;
+    }
     Ok(Loaded { base, changes })
 }
 
@@ -235,7 +247,7 @@ mod tests {
         }
         std::fs::write(repo.join("not yet.txt"), "x\n").unwrap();
         let load = |begun: Option<i64>| load_changes(&repo, begun.and_then(|b| DateTime::from_timestamp(b, 0))).unwrap();
-        let (unknown, begun) = (load(None), load(Some(start + 1800)));
+        let (unknown, begun, older) = (load(None), load(Some(start + 1800)), load(Some(start - 86_400)));
         g(start + 9000, &["checkout", "-q", "-b", "work"]);
         g(start + 9000, &["commit", "-q", "--allow-empty", "-m", "on the branch"]);
         let on_a_branch = load(Some(start + 1800));
@@ -246,8 +258,34 @@ mod tests {
         assert_eq!((unknown.base.as_str(), files(&unknown)), ("main", vec!["not yet.txt".to_string()]));
         assert!(begun.base.starts_with("the start of this session ("), "{}", begun.base);
         assert_eq!(files(&begun), ["after.txt", "later.txt", "not yet.txt"]);
+        assert!(older.base.starts_with("the oldest state git remembers here ("), "{}", older.base);
         assert_eq!(commits(&begun), ["later", "after"]);
         assert_eq!((on_a_branch.base.as_str(), commits(&on_a_branch)), ("main", vec!["on the branch".to_string()]));
+    }
+
+    #[test]
+    fn what_lay_there_before_the_session_is_not_its_work() {
+        let repo = std::env::temp_dir().join(format!("hearth-diff-older-{}", std::process::id()));
+        std::fs::create_dir_all(repo.join("moved")).unwrap();
+        let g = |args: &[&str]| git(&repo, &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat()).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+        ["edited.txt", "saved.txt", "goes.txt"].iter().for_each(|f| write(f, &format!("{f}\n")));
+        g(&["add", "."]);
+        g(&["commit", "-q", "-m", "first"]);
+        // The person's own, from before.
+        ["edited.txt", "saved.txt", "note.txt", "grows.txt"].iter().for_each(|f| write(f, "mine\n"));
+        std::thread::sleep(Duration::from_millis(1_100));
+        let begun = Utc::now();
+        std::thread::sleep(Duration::from_millis(1_100));
+        write("grows.txt", "mine\nand its\n");
+        write("new.txt", "its\n");
+        std::fs::rename(repo.join("goes.txt"), repo.join("moved/goes.txt")).unwrap();
+        g(&["commit", "-q", "-m", "it saves what was there", "--", "saved.txt"]);
+        let loaded = load_changes(&repo, Some(begun));
+        let _ = std::fs::remove_dir_all(&repo);
+        let files: Vec<_> = loaded.unwrap().changes.files.iter().map(|f| f.path.display().to_string()).collect();
+        assert_eq!(files, ["goes.txt", "grows.txt", "moved/goes.txt", "new.txt", "saved.txt"]);
     }
 
     #[test]

@@ -323,6 +323,7 @@ impl HearthApp {
         self.fit_panels(ui);
         self.follow_feed_size(ui);
         self.state.sync_anvil_width(ui, &mut self.ids);
+        self.look_further(ui);
         // After every frame, so the picker follows the selection whichever way it changed.
         let rebuilt = self.sync_run_picker(ui);
         self.fit_run_picker(ui, rebuilt);
@@ -339,6 +340,7 @@ impl HearthApp {
         if id == TIMER_THUMBS {
             self.fast_tick_counter = self.fast_tick_counter.wrapping_add(1);
             self.drain_picker(ui);
+            self.look_further(ui);
             self.drain_pasted(ui);
             self.state.drain_thumbnails(ui, &self.ids);
             self.state.drain_history(ui, &mut self.ids);

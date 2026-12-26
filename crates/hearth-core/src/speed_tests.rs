@@ -90,7 +90,7 @@ fn store(p: &HearthPaths, n: usize, now: DateTime<Utc>) -> (HearthDb, Vec<Sessio
     let meta: HashMap<PathBuf, SessionSyncMeta> = sessions
         .iter()
         .map(|s| {
-            let kept = r#"{"last_entry_type":"assistant","last_stop_reason":"end_turn","last_tool_name":null,"open_turn_start":null,"summary_event":"A title","title_events_v":1,"plan_read":true,"own_title_read":true}"#;
+            let kept = r#"{"last_entry_type":"assistant","last_stop_reason":"end_turn","last_tool_name":null,"open_turn_start":null,"summary_event":"A title","title_events_v":1,"plan_read":true,"own_title_read":true,"stopped_turns_timed":true}"#;
             (s.source_path.clone().unwrap(), SessionSyncMeta { file_len: 1000, mtime_ns: 1, last_meta_json: kept.into() })
         })
         .collect();

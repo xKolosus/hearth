@@ -613,6 +613,7 @@ fn build_with_config_inner(
         stopped: Default::default(),
         turns: Default::default(),
         bringing: None,
+        older: None,
         ended_here: HashMap::new(),
         failures: HashMap::new(),
         quota_trouble: Vec::new(),

@@ -487,6 +487,8 @@ pub struct RelayUiState {
     pub turns: crate::turn_log::TurnLog,
     /// The session whose work is on its way into its main branch, and how far.
     pub bringing: Option<(String, super::LandState)>,
+    /// The older conversations read for a search or the archive, once they are (see [`RelayUiState::add_older`]).
+    pub older: Option<HashSet<String>>,
     /// When a run of Hearth's own last ended in each session (see [`WorkspaceSnapshot::settle`]).
     pub ended_here: HashMap<String, DateTime<Utc>>,
     /// The last message that got no answer in each session (none when it never began): who was asked, and why.

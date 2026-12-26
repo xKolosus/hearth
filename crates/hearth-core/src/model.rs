@@ -684,7 +684,8 @@ pub struct WorkspaceSnapshot {
 
 /// A session's last turn and active time, as every view shows them (the desktop's Inspector and Board). The transcript gives them, but when Hearth ran the last
 /// turn itself its run ledger has the wall-clock time the user waited (the CLI starting, signing in and writing
-/// out included), which the transcript cannot see: that wins when it is longer.
+/// out included), which the transcript cannot see: that wins when it is longer. A stopped turn may leave nothing at all in
+/// the transcript, so the active time is never less than Hearth's own runs took.
 pub fn session_times(sel: &SessionRecord, ledger_runs: &[LedgerRun]) -> (Option<f64>, f64) {
     let transcript_turn = sel.last_turn_secs;
     let latest_run = ledger_runs
@@ -696,13 +697,15 @@ pub fn session_times(sel: &SessionRecord, ledger_runs: &[LedgerRun]) -> (Option<
     let covers_last_turn = |r: &&LedgerRun| {
         sel.updated_at.is_none_or(|u| r.timestamp >= u - chrono::Duration::seconds(5))
     };
-    match latest_run.filter(covers_last_turn) {
+    let in_hearth: f64 = ledger_runs.iter().filter(|r| r.session_id == sel.id).map(|r| r.duration_secs.max(0.0)).sum();
+    let (turn, active) = match latest_run.filter(covers_last_turn) {
         Some(run) if run.duration_secs > transcript_turn.unwrap_or(0.0) => {
             let extra = run.duration_secs - transcript_turn.unwrap_or(0.0);
             (Some(run.duration_secs), sel.active_secs + extra)
         }
         _ => (transcript_turn, sel.active_secs),
-    }
+    };
+    (turn, active.max(in_hearth))
 }
 
 impl WorkspaceSnapshot {

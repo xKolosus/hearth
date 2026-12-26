@@ -52,6 +52,16 @@ impl RelayUiState {
             ui.set_visible(row.cancel, false);
             return;
         }
+        let gone = |s: &&SessionRecord| s.source_path.as_ref().is_some_and(|p| !p.exists());
+        if self.selected_session().filter(gone).is_some() && self.shown_run().is_none() {
+            let row = ids.elsewhere;
+            ui.set_text(row.text, "This conversation is no longer on this PC. You can read what is here, but it cannot go on.");
+            ui.set_color(row.text, self.palette.amber);
+            ui.set_visible(row.row, true);
+            ui.set_visible(row.go, false);
+            ui.set_visible(row.cancel, false);
+            return;
+        }
         let sel = self.selected_session().filter(|s| s.provider == Provider::Anthropic && self.shown_run().is_none());
         let live = sel.and_then(|s| s.live.as_ref());
         let row = ids.elsewhere;

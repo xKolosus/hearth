@@ -435,6 +435,88 @@ fn bounded_sliding_window_history_pages_evicts_and_drops_on_session_switch() {
 }
 
 #[test]
+fn the_open_session_stays_when_a_new_list_leaves_it_out() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let open = "claude-parrots-0003";
+    state.select_session(&mut ui, &mut ids, open.into());
+    state.keep_drafts(&mut ui, &mut ids);
+    ui.set_field_text(ids.composer, "half a sentence");
+    let without = || {
+        let mut snap = multi_repo_snapshot();
+        snap.all_sessions.retain(|s| s.id != open);
+        snap
+    };
+    let says_gone = |ui: &Ui| (0..ui.nodes.len()).any(|n| ui.nodes[n].text().starts_with("This conversation is no longer on this PC"));
+    for _ in 0..2 {
+        state.apply_snapshot(&mut ui, &mut ids, without());
+        state.keep_drafts(&mut ui, &mut ids);
+        assert_eq!(state.selected_session().map(|s| s.id.as_str()), Some(open));
+        assert_eq!(ui.field_text(ids.composer), "half a sentence");
+        assert_eq!(ui.nodes[ids.insp_model].text(), "Fix wind shader");
+        assert!(!says_gone(&ui));
+    }
+    // Its file is gone: it says so, and stays.
+    let s = state.snapshot.all_sessions.iter_mut().find(|s| s.id == open).unwrap();
+    s.source_path = Some(std::env::temp_dir().join("hearth-no-such-transcript.jsonl"));
+    state.selected_sig = 0;
+    state.apply_snapshot(&mut ui, &mut ids, without());
+    assert!(says_gone(&ui) && state.selected_session().is_some());
+    // Another one opened by the person: the old one goes from the list.
+    state.select_session(&mut ui, &mut ids, "agy-lore-0002".into());
+    state.apply_snapshot(&mut ui, &mut ids, without());
+    assert!(state.snapshot.find_session(open).is_none() && !ui.nodes[ui.nodes[ids.elsewhere.go].parent.unwrap()].visible);
+}
+
+/// Someone reads further up while the agent writes its next lines.
+#[test]
+fn what_is_read_further_up_stays_while_the_agent_works() {
+    let path = std::env::temp_dir().join(format!("hearth-reading-{}.jsonl", std::process::id()));
+    let line = |i: usize| {
+        let text = "A line of the conversation. ".repeat(12);
+        format!(r#"{{"type":"user","sessionId":"r","timestamp":"2026-12-12T10:{:02}:{:02}Z","message":{{"role":"user","content":"Number {i:03}. {text}"}}}}"#, i / 60, i % 60) + "\n"
+    };
+    std::fs::write(&path, (0..80).map(line).collect::<String>()).unwrap();
+    let grow = |i: usize| std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&path).unwrap(), line(i).as_bytes()).unwrap();
+    let snap = || {
+        let mut snap = multi_repo_snapshot();
+        snap.all_sessions.iter_mut().find(|s| s.id == "claude-parrots-0003").unwrap().source_path = Some(path.clone());
+        snap
+    };
+    let (mut ui, mut ids, mut state) = build(snap());
+    ui.size = (1420.0, 860.0);
+    state.select_session(&mut ui, &mut ids, "claude-parrots-0003".into());
+    let list = ids.insp_messages_list;
+    // What the reader has at the top of the page.
+    let seen = |ui: &mut Ui, state: &RelayUiState| {
+        ui.layout();
+        let top = ui.nodes[list].rect.y;
+        let item = state.feed_items.iter().position(|&id| ui.nodes[id].rect.bottom() > top).unwrap();
+        (state.active_history.as_ref().unwrap().messages[0].text.clone(), item, (ui.nodes[state.feed_items[item]].rect.y - top).round())
+    };
+    for older in [false, true] {
+        if older {
+            state.load_older_history(&mut ui, &mut ids);
+        }
+        ui.layout();
+        set_list_scroll(&mut ui, list, 300.0);
+        let before = seen(&mut ui, &state);
+        for i in 0..3 {
+            grow(80 + i + if older { 3 } else { 0 });
+            state.apply_snapshot(&mut ui, &mut ids, snap());
+            assert_eq!(seen(&mut ui, &state), before, "older pages: {older}, new line {i}");
+        }
+    }
+    // Back at the end, the next lines show by themselves again.
+    state.show_newest(&mut ui, &mut ids);
+    ui.layout();
+    grow(90);
+    state.apply_snapshot(&mut ui, &mut ids, snap());
+    let shown = state.active_history.as_ref().unwrap();
+    assert!(!shown.has_newer && shown.messages.last().unwrap().text.starts_with("Number 090"));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn queued_messages_support_enqueue_edit_send_now_and_attachments() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
     assert!(!ui.nodes[ids.queue_tray].visible);

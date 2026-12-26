@@ -109,7 +109,7 @@ impl RelayUiState {
         {
             self.feed_builds += 1;
         }
-        let session_switched = self.ensure_history_loaded_or_queued();
+        let session_switched = self.ensure_history_loaded_or_queued(is_list_near_bottom(ui, ids.insp_messages_list));
         if session_switched {
             self.subagents_expanded = None;
             self.subagents_show_all = false;
@@ -201,23 +201,14 @@ impl RelayUiState {
             ui.set_color(ids.insp_repo_badge, repo_ink);
             ui.set_fill(ids.insp_repo_badge, Some(repo_bg));
 
-            let status_label = sel.status.human_label();
-            if status_label.is_empty() {
-                ui.set_visible(ids.insp_status_badge, false);
-            } else {
-                let (st_ink, st_bg) = calm_status_colors(&sel.status, &p);
-                ui.set_visible(ids.insp_status_badge, true);
-                ui.set_text(ids.insp_status_badge, &status_label);
-                ui.set_color(ids.insp_status_badge, st_ink);
-                ui.set_fill(ids.insp_status_badge, Some(st_bg));
-            }
+            self.refresh_state_word(ui, ids);
             crate::pr_badge::show_header(ui, &ids.pr_header, self.pr_badges.for_session(&sel), &p);
 
             let meta_line = format!(
                 "{} · {} · {} active",
                 truncate_clean(&crate::run_menus::model_display_name(&sel.model), 32),
                 crate::project_picker::plural(sel.turn_count as usize, "turn"),
-                format_duration(sel.active_secs),
+                format_duration(super::inspector::session_times(&sel, &self.snapshot.ledger_runs).1),
             );
             ui.set_text(ids.insp_meta, &meta_line);
 

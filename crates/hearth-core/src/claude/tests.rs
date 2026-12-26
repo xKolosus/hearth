@@ -225,7 +225,7 @@ fn cold_start_reparses_rows_saved_before_title_events_were_tracked() {
     };
     let legacy = r#"{"last_entry_type":"user","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null}"#;
     let unread = r#"{"last_entry_type":"user","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null,"title_events_v":1}"#;
-    let current = r#"{"last_entry_type":"user","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null,"title_events_v":1,"own_title_read":true}"#;
+    let current = r#"{"last_entry_type":"user","last_stop_reason":null,"last_tool_name":null,"open_turn_start":null,"title_events_v":1,"own_title_read":true,"stopped_turns_timed":true}"#;
     let unread_row = tmp.path().join("seed-unread.jsonl");
     std::fs::write(&unread_row, content).unwrap();
     let entries: HashMap<_, _> = [row(&old_row, legacy), row(&unread_row, unread), row(&new_row, current)].into_iter().collect();
@@ -603,6 +603,29 @@ fn a_long_sessions_saved_row_gains_its_plan_and_keeps_its_totals() {
     let r = read();
     assert_eq!((step(&r), r.tokens.input, r.turn_count), (Some(2), 900_007, 263));
     assert_eq!(step(&read()), Some(2), "an unchanged file is not applied twice");
+}
+
+#[test]
+fn a_stopped_turn_counts_in_the_active_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("timed-1.jsonl");
+    let line = |role: &str, at: &str, stop: &str| {
+        format!(r#"{{"type":"{role}","sessionId":"timed-1","timestamp":"2026-12-26T{at}Z","message":{{"role":"{role}","content":"words","stop_reason":{stop}}}}}"#) + "\n"
+    };
+    let done = r#""end_turn""#;
+    let mut text = line("user", "10:00:00", "null") + &line("assistant", "10:00:03", done);
+    // Stopped after 12 s, and the next one an hour later: the hour between is nobody's work.
+    text += &(line("user", "10:01:00", "null") + &line("assistant", "10:01:12", "null"));
+    let read = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        let r = parse_claude_jsonl("timed-1", &path, None, &[], Utc::now()).unwrap();
+        (r.active_secs, r.last_turn_secs)
+    };
+    assert_eq!(read(&text), (15.0, Some(12.0)));
+    text += &(line("user", "11:01:12", "null") + &line("assistant", "11:01:20", "null"));
+    assert_eq!(read(&text), (23.0, Some(8.0)), "read on from where it was");
+    text += &line("assistant", "11:01:29", done);
+    assert_eq!(read(&text), (32.0, Some(17.0)), "the open turn is not counted twice");
 }
 
 #[test]

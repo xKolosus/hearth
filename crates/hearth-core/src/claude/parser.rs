@@ -30,6 +30,11 @@ pub fn parse_claude_jsonl(
     parse_claude_jsonl_with_meta(fallback_id, path, None, fallback_cwd, known_repos, now)
 }
 
+/// The time of a turn from its first line to its last; a longer one counts as an hour, since the PC may have slept.
+fn turn_secs(start: Option<DateTime<Utc>>, end: Option<DateTime<Utc>>) -> Option<f64> {
+    Some(((end? - start?).num_milliseconds().max(0) as f64 / 1000.0).min(3600.0))
+}
+
 fn refresh_cached_claude(hit: &CachedClaude, now: DateTime<Utc>) -> SessionRecord {
     let mut rec = hit.record.clone();
     let age_secs = rec
@@ -168,6 +173,9 @@ struct ClaudeParseState {
     started_at: Option<DateTime<Utc>>,
     updated_at: Option<DateTime<Utc>>,
     turn_start: Option<DateTime<Utc>>,
+    /// The last line of the turn that is open. A stopped turn never says that it ended.
+    turn_end: Option<DateTime<Utc>>,
+    /// Of the turns before the open one.
     active_secs: f64,
     last_turn_secs: Option<f64>,
     turn_count: usize,
@@ -207,7 +215,8 @@ impl ClaudeParseState {
                 started_at: r.started_at,
                 updated_at: r.updated_at,
                 turn_start: base.open_turn_start,
-                active_secs: r.active_secs,
+                turn_end: base.open_turn_end,
+                active_secs: (r.active_secs - turn_secs(base.open_turn_start, base.open_turn_end).unwrap_or(0.0)).max(0.0),
                 last_turn_secs: r.last_turn_secs,
                 turn_count: r.turn_count,
                 last_entry_type: base.last_entry_type,
@@ -237,6 +246,7 @@ impl ClaudeParseState {
                 started_at: None,
                 updated_at: None,
                 turn_start: None,
+                turn_end: None,
                 active_secs: 0.0,
                 last_turn_secs: None,
                 turn_count: 0,
@@ -248,6 +258,14 @@ impl ClaudeParseState {
                 work: Work::default(),
                 prev_repo: None,
             }
+        }
+    }
+
+    /// Counts the open turn, if there is one, up to its last line.
+    fn close_turn(&mut self) {
+        if let Some(secs) = turn_secs(self.turn_start.take(), self.turn_end.take()) {
+            self.active_secs += secs;
+            self.last_turn_secs = Some(secs);
         }
     }
 }
@@ -301,7 +319,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
 
     for line in lines_to_parse {
         if line == "__HEARTH_GAP__" {
-            st.turn_start = None;
+            (st.turn_start, st.turn_end) = (None, None);
             continue;
         }
         let trimmed = line.trim();
@@ -436,12 +454,14 @@ pub(super) fn parse_claude_jsonl_with_meta(
                 }
                 if !mid_turn {
                     st.work.idle(ts);
+                    st.close_turn();
                     st.turn_start = ts;
                     st.turn_count += 1;
                     st.last_stop_reason = None;
                     st.last_tool_name = None;
                 }
             }
+            st.turn_end = ts.or(st.turn_end);
         } else {
             if let Some(m) = msg.and_then(|m| m.get("model")).and_then(|x| x.as_str()) {
                 let trimmed = m.trim();
@@ -474,6 +494,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
             if is_stand_in(&v) {
                 continue;
             }
+            st.turn_end = ts.or(st.turn_end);
 
             let (text, tool_names) =
                 extract_claude_assistant_blocks(msg.and_then(|m| m.get("content")));
@@ -548,13 +569,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
             }
 
             if stop_reason.as_deref() == Some("end_turn") {
-                if let (Some(start), Some(end)) = (st.turn_start.take(), ts) {
-                    let secs = (end - start).num_milliseconds().max(0) as f64 / 1000.0;
-                    if secs <= 3600.0 {
-                        st.active_secs += secs;
-                        st.last_turn_secs = Some(secs);
-                    }
-                }
+                st.close_turn();
             }
         }
     }
@@ -576,6 +591,8 @@ pub(super) fn parse_claude_jsonl_with_meta(
         status = SessionStatus::Waiting;
     }
 
+    let open_secs = turn_secs(st.turn_start, st.turn_end);
+    st.last_turn_secs = open_secs.or(st.last_turn_secs);
     if status.is_active() {
         if let Some(start) = st.turn_start {
             st.last_turn_secs = Some((now - start).num_milliseconds().max(0) as f64 / 1000.0);
@@ -622,7 +639,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
         started_at: st.started_at,
         updated_at: updated,
         last_turn_secs: st.last_turn_secs,
-        active_secs: st.active_secs,
+        active_secs: st.active_secs + open_secs.unwrap_or(0.0),
         turn_count: st.turn_count,
         tokens: st.tokens,
         images: st.images,
@@ -657,6 +674,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
                 last_stop_reason: st.last_stop_reason,
                 last_tool_name: st.last_tool_name,
                 open_turn_start: st.turn_start,
+                open_turn_end: st.turn_end,
                 custom_title_event: st.custom_title_event,
                 agent_name_event: st.agent_name_event,
                 summary_event: st.summary_event,

@@ -26,16 +26,7 @@ impl RelayUiState {
 
         // 1. Session Telemetry + 2. Token Breakdown
         if let Some(sel) = &sel_cloned {
-            let status_label = sel.status.human_label();
-            if status_label.is_empty() {
-                ui.set_visible(ids.aux_status_badge, false);
-            } else {
-                let (st_ink, st_bg) = calm_status_colors(&sel.status, &p);
-                ui.set_visible(ids.aux_status_badge, true);
-                ui.set_text(ids.aux_status_badge, &status_label);
-                ui.set_color(ids.aux_status_badge, st_ink);
-                ui.set_fill(ids.aux_status_badge, Some(st_bg));
-            }
+            self.refresh_state_word(ui, ids);
 
             match (sel.pinned, sel.lifecycle(now)) {
                 (true, _) => {

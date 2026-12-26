@@ -4,6 +4,7 @@
 
 use super::run::{git, git_output, git_with};
 use chrono::{DateTime, Utc};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +77,46 @@ pub fn session_changes(worktree: &Path, base: &str) -> Result<SessionChanges, St
 pub fn head_at(worktree: &Path, then: DateTime<Utc>) -> Option<String> {
     let at = format!("HEAD@{{{}}}", then.format("%Y-%m-%d %H:%M:%S +0000"));
     git(worktree, &["rev-parse", "--verify", "--quiet", &at]).ok().filter(|sha| !sha.is_empty())
+}
+
+/// When git first noted where this checkout stands; what was before that, it cannot tell.
+pub fn oldest_note(worktree: &Path) -> Option<DateTime<Utc>> {
+    let notes = git(worktree, &["log", "-g", "--date=unix", "--format=%gd", "HEAD"]).ok()?;
+    let secs = notes.lines().last()?.split_once("@{")?.1.trim_end_matches('}').parse().ok()?;
+    DateTime::from_timestamp(secs, 0)
+}
+
+/// Takes out of `changes` what lay there, unsaved in git, before `begun`: new files and edits that nobody wrote to since.
+pub fn leave_out_older(top: &Path, changes: &mut SessionChanges, begun: DateTime<Utc>) -> Result<(), String> {
+    let list = |args: &[&str]| git(top, args).map(|t| t.split('\0').filter(|f| !f.is_empty()).map(PathBuf::from).collect::<HashSet<_>>());
+    let untouched = |f: &PathBuf| {
+        let Ok(meta) = std::fs::symlink_metadata(top.join(f)) else { return false };
+        // A copy keeps the time its text was written, but it was made now.
+        let made = meta.created().ok().is_some_and(|t| DateTime::<Utc>::from(t) >= begun);
+        !made && meta.modified().is_ok_and(|t| DateTime::<Utc>::from(t) < begun)
+    };
+    let mut new = list(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    new.retain(untouched);
+    let moved = moved_here(top, &changes.fork_point, &new)?;
+    let edited = list(&["diff", "--name-only", "--diff-filter=AM", "-z", "HEAD"])?;
+    let committed = list(&["diff", "--name-only", "-z", &changes.fork_point, "HEAD"])?;
+    changes.files.retain(|f| {
+        let older = new.contains(&f.path) || (edited.contains(&f.path) && !committed.contains(&f.path) && untouched(&f.path));
+        !older || moved.contains(&f.path)
+    });
+    Ok(())
+}
+
+/// Those of `new` that are a file git misses elsewhere: moving a file changes none of its times.
+fn moved_here(top: &Path, fork_point: &str, new: &HashSet<PathBuf>) -> Result<HashSet<PathBuf>, String> {
+    let gone = git(top, &["diff", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=D", "-z", fork_point])?;
+    let gone: HashSet<&str> = gone.split('\0').filter(|f| f.starts_with(':')).filter_map(|f| f.split(' ').nth(2)).collect();
+    if gone.is_empty() || new.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let names: String = new.iter().map(|f| format!("{}\n", f.to_string_lossy())).collect();
+    let texts = git_with(top, &["hash-object", "--stdin-paths"], &[], Some(&names))?;
+    Ok(new.iter().zip(texts.lines()).filter(|(_, text)| gone.contains(text)).map(|(f, _)| f.clone()).collect())
 }
 
 /// The full patch of one file (or of everything when `file` is `None`) since `fork_point`, for showing.

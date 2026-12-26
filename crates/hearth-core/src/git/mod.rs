@@ -12,7 +12,7 @@ mod turn;
 mod worktree;
 
 pub use base::{choose_base, default_branch};
-pub use diff::{commit_files, commit_patch, head_at, session_changes, session_patch, top_of, Commit, FileChange, SessionChanges};
+pub use diff::{commit_files, commit_patch, head_at, leave_out_older, oldest_note, session_changes, session_patch, top_of, Commit, FileChange, SessionChanges};
 pub use github::{branch_pr, BranchPr, ChecksState, PrState};
 pub use land::{land, landing_branch, plan_landing, Landing};
 pub(crate) use guard::guard;

@@ -171,7 +171,7 @@ impl RelayUiState {
             }
             match sec.kind {
                 AuxSection::Session => {
-                    ui.set_text(sec.summary, &session_summary(sel));
+                    ui.set_text(sec.summary, &session_summary(sel, &self.snapshot.ledger_runs));
                     // The status badge would crowd the summary out of a closed header.
                     if !open {
                         ui.set_visible(ids.aux_status_badge, false);
@@ -211,8 +211,8 @@ impl RelayUiState {
     }
 }
 
-fn session_summary(sel: Option<&SessionRecord>) -> String {
-    sel.map_or_else(String::new, |s| format!("{} · {} active", crate::project_picker::plural(s.turn_count as usize, "turn"), format_duration(s.active_secs)))
+fn session_summary(sel: Option<&SessionRecord>, runs: &[hearth_core::LedgerRun]) -> String {
+    sel.map_or_else(String::new, |s| format!("{} · {} active", crate::project_picker::plural(s.turn_count as usize, "turn"), format_duration(super::inspector::session_times(s, runs).1)))
 }
 
 fn notes_summary(sel: Option<&SessionRecord>) -> String {

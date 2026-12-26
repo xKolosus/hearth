@@ -414,6 +414,37 @@ impl HearthDb {
         Ok(())
     }
 
+    /// Every conversation kept, the newest first, for a search or the archive: the list itself leaves the older ones out.
+    pub fn all_conversations(&self) -> Result<Vec<SessionRecord>, String> {
+        let old = Utc::now() - chrono::Duration::days(1);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, provider, model, title, repo_name, cwd, branch, status_json,
+                        last_role, last_message, recent_messages_json, started_at, updated_at,
+                        last_turn_secs, active_secs, turn_count, tokens_json, images_json,
+                        source_path, source_len, source_mtime_ns, is_subagent, parent_session_id,
+                        last_meta_json, archived, pinned, notes, pending_questions_json, custom_title,
+                        NULL AS live_json, work_json
+                 FROM sessions WHERE is_subagent = 0 ORDER BY updated_at DESC LIMIT 3000",
+            )
+            .map_err(|e| format!("query conversations: {e}"))?;
+        let rows = stmt.query_map([], row_to_session_record).map_err(|e| format!("map conversations: {e}"))?;
+        Ok(rows
+            .flatten()
+            .map(|mut s| {
+                // What was going on, or was asked, when it was last read is long over.
+                if s.updated_at.is_none_or(|at| at < old) {
+                    s.pending_questions.clear();
+                    if s.status.is_active() {
+                        s.status = SessionStatus::Idle;
+                    }
+                }
+                s
+            })
+            .collect())
+    }
+
     /// Reads the last indexed `WorkspaceSnapshot` straight out of SQLite in < 15 ms for instant
     /// cold startup (zero transcript parsing on startup!).
     pub fn load_fast_snapshot(&self, paths: &HearthPaths) -> Result<Option<WorkspaceSnapshot>, String> {
@@ -452,12 +483,18 @@ impl HearthDb {
                 }
                 // A quiet transcript whose process says it is busy is in a long tool call, not idle.
                 let busy = s.live.as_ref().is_some_and(|l| l.status == LiveStatus::Busy);
+                if busy && s.status == SessionStatus::Idle {
+                    s.status = SessionStatus::Answering;
+                }
                 if s.status.is_active() && !busy {
                     let age_secs = s
                         .updated_at
                         .map(|t| (now - t).num_seconds().max(0))
                         .unwrap_or(9999);
-                    if age_secs > 45 && !matches!(s.status, SessionStatus::Waiting) {
+                    // Its program says that the turn is over, whatever the last line was.
+                    let over = s.live.as_ref().and_then(|l| l.since).is_some_and(|at| s.updated_at.is_none_or(|u| at >= u));
+                    let quiet_max = if s.provider == Provider::Google { crate::agy::state::QUIET_TURN_SECS } else { 45 };
+                    if (over || age_secs > quiet_max) && !matches!(s.status, SessionStatus::Waiting) {
                         s.status = SessionStatus::Idle;
                     }
                 }

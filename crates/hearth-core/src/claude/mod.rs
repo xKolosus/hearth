@@ -41,6 +41,8 @@ struct ClaudeStatusMeta {
     last_tool_name: Option<String>,
     open_turn_start: Option<DateTime<Utc>>,
     #[serde(default)]
+    open_turn_end: Option<DateTime<Utc>>,
+    #[serde(default)]
     custom_title_event: Option<String>,
     #[serde(default)]
     agent_name_event: Option<String>,
@@ -55,6 +57,9 @@ struct ClaudeStatusMeta {
     /// Whether Claude's own title (`ai-title`) was looked for; older builds passed it by.
     #[serde(default)]
     own_title_read: bool,
+    /// Whether stopped turns count in the active time; older builds left them out.
+    #[serde(default)]
+    stopped_turns_timed: bool,
 }
 
 /// Bump to make cold starts re-parse every Claude transcript once instead of trusting persisted rows. That costs a long
@@ -81,6 +86,7 @@ pub(super) struct CachedClaude {
     pub(super) last_stop_reason: Option<String>,
     pub(super) last_tool_name: Option<String>,
     pub(super) open_turn_start: Option<DateTime<Utc>>,
+    pub(super) open_turn_end: Option<DateTime<Utc>>,
     pub(super) custom_title_event: Option<String>,
     pub(super) agent_name_event: Option<String>,
     pub(super) summary_event: Option<String>,
@@ -116,9 +122,10 @@ pub(crate) fn seed_claude_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
         if meta.title_events_v < TITLE_EVENTS_VERSION {
             continue;
         }
-        // Read whole again, so nothing is lost: longer ones get their title with their next line.
+        // Read whole again, so nothing is lost: longer ones get their title, and count stopped turns, from their next line on.
         let unnamed = meta.custom_title_event.is_none() && meta.agent_name_event.is_none() && meta.summary_event.is_none();
-        if unnamed && !meta.own_title_read && entry.file_len <= parser::READ_WHOLE_MAX {
+        let missing = (unnamed && !meta.own_title_read) || !meta.stopped_turns_timed;
+        if missing && entry.file_len <= parser::READ_WHOLE_MAX {
             continue;
         }
         let mut record = entry.record.clone();
@@ -135,6 +142,7 @@ pub(crate) fn seed_claude_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
                 last_stop_reason: meta.last_stop_reason,
                 last_tool_name: meta.last_tool_name,
                 open_turn_start: meta.open_turn_start,
+                open_turn_end: meta.open_turn_end,
                 custom_title_event: meta.custom_title_event,
                 agent_name_event: meta.agent_name_event,
                 summary_event: meta.summary_event,
@@ -158,12 +166,14 @@ pub(crate) fn export_claude_sync_meta(wanted: impl Fn(&Path) -> bool) -> HashMap
                 last_stop_reason: hit.last_stop_reason.clone(),
                 last_tool_name: hit.last_tool_name.clone(),
                 open_turn_start: hit.open_turn_start,
+                open_turn_end: hit.open_turn_end,
                 custom_title_event: hit.custom_title_event.clone(),
                 agent_name_event: hit.agent_name_event.clone(),
                 summary_event: hit.summary_event.clone(),
                 title_events_v: TITLE_EVENTS_VERSION,
                 plan_read: hit.plan_read,
                 own_title_read: true,
+                stopped_turns_timed: true,
             };
             (
                 path.clone(),

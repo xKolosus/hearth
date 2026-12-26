@@ -154,7 +154,7 @@ pub(super) fn extract_ask_questions(tc: &Value, out: &mut Vec<QuestionPrompt>) {
 
 /// How long a turn that has not ended may write nothing before it counts as stopped. A tool's answer is followed by the
 /// model's thinking, of which nothing is written until it is done: over a minute on High.
-pub(super) const QUIET_TURN_SECS: i64 = 5 * 60;
+pub(crate) const QUIET_TURN_SECS: i64 = 5 * 60;
 
 pub(super) fn infer_agy_status(
     last_type: &str,
