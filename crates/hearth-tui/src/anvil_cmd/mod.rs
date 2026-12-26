@@ -18,7 +18,7 @@ pub use wait::{cmd_wait, WaitArgs};
 
 use chrono::{Local, Utc};
 use clap::{Args, ValueEnum};
-use format::{focus_line, format_status, queued_line, running_line};
+use format::{focus_line, format_status, queued_line, queued_news, running_line};
 use hearth_core::anvil::{DiskLoad, JobKind, SlotState, Usage, Weight};
 use hearth_core::os::{wait_capped, JobMeter, Waited, TIMED_OUT_EXIT};
 use hearth_core::serve::{
@@ -58,8 +58,8 @@ const POLL: Duration = Duration::from_secs(2);
 /// `hearth run` left without its turn: `--no-wait` found the machine or the lock busy, `--wait-minutes` ran out, or
 /// serve is too old to put a `--build-lock` run back in line. Also `hearth wait <slot>` ended by a message before its turn.
 const LOCK_HELD_EXIT: i32 = 75;
-/// How often a queued run says it still waits, even when its place has not moved.
-const PROGRESS_EVERY: Duration = Duration::from_secs(60);
+/// How often a queued run says it still waits when nothing changed. An agent pays for each line.
+const PROGRESS_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How long a queued run keeps trying a serve that does not answer (restarting, say) before it gives up.
 const RETRY_FOR: Duration = Duration::from_secs(10);
 /// How long `hearth run --build-lock` waits for leftovers of its command to end before it keeps the lock.
@@ -292,18 +292,21 @@ pub(crate) fn take_turn(
         writeln!(out, "{why}\nCancelled slot {id} without running.").map_err(|e| e.to_string())?;
         return Ok(Turn::Out(LOCK_HELD_EXIT));
     }
-    let mut shown: Option<(Option<usize>, Instant)> = None;
+    let asked = Instant::now();
+    let mut shown: Option<((Option<usize>, String), Instant)> = None;
     let mut said_busy: Option<String> = None;
     loop {
         while view.slot.state == SlotState::Queued {
-            let due = shown.is_none_or(|(p, at)| p != view.position || at.elapsed() >= pace.progress);
-            if due {
-                writeln!(out, "{}", queued_line(&view)).map_err(|e| e.to_string())?;
+            let news = queued_news(&view);
+            let changed = shown.as_ref().is_none_or(|(last, _)| *last != news);
+            if changed || shown.as_ref().is_some_and(|(_, at)| at.elapsed() >= pace.progress) {
+                let still = if changed { String::new() } else { format!(" · {} so far", fmt_duration(asked.elapsed().as_secs_f64())) };
+                writeln!(out, "{}{still}", queued_line(&view)).map_err(|e| e.to_string())?;
                 if shown.is_none() {
                     writeln!(out, "In the background? `hearth wait 10m --slot {id}` ends when it does, or when a message comes.")
                         .map_err(|e| e.to_string())?;
                 }
-                shown = Some((view.position, Instant::now()));
+                shown = Some((news, Instant::now()));
             }
             if let Some(m) = waited_out(plan) {
                 give_back(srv, id, secret);

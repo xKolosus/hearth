@@ -32,6 +32,8 @@ const LEASE_SAVE_STEP: i64 = 30;
 /// Read messages are kept this long (unread ones forever), checked once an hour.
 const KEEP_READ_MESSAGES_DAYS: i64 = 7;
 const PRUNE_EVERY_SECS: i64 = 3600;
+/// With a live slot serve ticks every second: silence longer than this means the PC slept or serve stalled.
+const PAUSE_SECS: i64 = 5;
 
 /// The RAM the OS reports free, for the scheduler's side-by-side check.
 pub trait FreeRam: Send {
@@ -73,6 +75,8 @@ pub struct Service {
     mail_moves: u64,
     /// The focus as hearth.db has it, so a tick writes it only when it changed.
     saved_focus: FocusBook,
+    /// When the ticker or a request last came. `None` until something ticks this service.
+    awake_at: Option<DateTime<Utc>>,
 }
 
 impl Service {
@@ -125,6 +129,7 @@ impl Service {
             saved_lease: RefCell::new(HashMap::new()),
             pruned_at: None,
             mail_moves: 0,
+            awake_at: None,
             saved_focus: book,
             backfilled,
             ender: TreeEnder::new(Arc::new(SystemJobTrees), EndOn::HelperThread),
@@ -159,6 +164,7 @@ impl Service {
     }
 
     pub fn handle(&mut self, req: Request, now: DateTime<Utc>) -> Response {
+        self.notice_pause(now);
         // First: a job asked for after the end was never held by it.
         self.end_focus_when_due(now);
         match req {
@@ -463,11 +469,21 @@ impl Service {
         }
     }
 
-    /// After the PC slept or serve stalled for `lost`, moves every live lease past the pause before anything is
-    /// reaped (and saves them, so a restart right after keeps them). Called by serve's ticker, which knows a pause.
-    pub fn forgive_pause(&mut self, lost: Duration) {
-        for id in self.sched.forgive_pause(lost) {
-            self.save(id);
+    /// From now on this service is ticked every second while a slot is live, so silence means a pause.
+    pub(super) fn watch_for_pauses(&mut self, now: DateTime<Utc>) {
+        self.awake_at = Some(now);
+    }
+
+    /// After the PC slept or serve stalled, moves every live lease past the pause (and saves them, so a restart right
+    /// after keeps them). Whoever comes first calls it, the ticker or a request, before anything is reaped. After an
+    /// idle time no slot is live, so nothing moves.
+    pub(super) fn notice_pause(&mut self, now: DateTime<Utc>) {
+        let Some(last) = self.awake_at else { return };
+        self.awake_at = Some(now.max(last));
+        if now - last > Duration::seconds(PAUSE_SECS) {
+            for id in self.sched.forgive_pause(now - last) {
+                self.save(id);
+            }
         }
     }
 

@@ -480,24 +480,37 @@ impl Scheduler {
             || self.passed_enough(id)
     }
 
-    /// What the first job in line waits for, in words, and for every job a focus holds back, that focus. `None` for
-    /// the others, which wait for their turn, and for a job put off to the night ([`Scheduler::deferral`] says that).
+    /// What a queued job waits for, in words: the focus that holds it back, the job ahead that nothing may pass, or the room
+    /// it needs. `None` when it can start at the next tick, and for a job put off to the night ([`Scheduler::deferral`]
+    /// says that).
     pub fn waits_for(&self, id: SlotId, now: DateTime<Utc>) -> Option<String> {
         if let Some(focus) = self.held_by_focus(id, now) {
             return Some(focus);
         }
         let night_open = self.night.is_open(now);
         let may_start = |s: &Slot| !self.deferred_now(s, night_open) && self.held_by_focus(s.id, now).is_none();
-        let first = self.line().into_iter().filter_map(|id| self.get(id)).find(|s| may_start(s));
-        let head = first.filter(|s| s.id == id)?;
+        let waits = self.get(id).filter(|s| s.state == SlotState::Queued && may_start(s))?;
         let load = Load::of(self.running().map(|s| &s.weight));
         let sum = self.summary();
-        let w = head.weight;
+        let w = waits.weight;
+        let line = self.line();
+        let before = line.iter().take_while(|other| **other != id).enumerate();
+        let mut before = before.filter_map(|(i, other)| Some((i + 1, self.get(*other)?))).filter(|(_, s)| may_start(s));
+        let head = before.find(|(_, s)| self.holds_line(s.id, now) || self.let_through == Some(s.id));
         let gb = |mb: u32| f64::from(mb) / 1024.0;
         if load.running == 0 {
             None
         } else if load.exclusive {
             Some("waits for a job that has the whole machine".to_string())
+        } else if let Some((place, head)) = head {
+            let why = if head.weight.exclusive {
+                "runs alone and "
+            } else if now - head.created_at >= self.policy.max_bypass {
+                "has waited long and "
+            } else {
+                ""
+            };
+            Some(format!("waits behind #{place} in line, which {why}goes next"))
         } else if w.exclusive {
             Some("waits for the running jobs to end: it runs alone".to_string())
         } else if w.is_disk_heavy() && load.disk_heavy > 0 {

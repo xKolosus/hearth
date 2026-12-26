@@ -273,7 +273,7 @@ fn a_running_slot_with_a_known_length_says_until_when() {
 }
 
 #[test]
-fn the_first_job_in_line_says_what_it_waits_for() {
+fn each_job_in_line_says_what_it_waits_for() {
     let heavy = |cores, gb: u32| Weight::new(cores, gb * 1024, DiskLoad::Heavy);
     let easy = |cores, gb: u32| Weight::new(cores, gb * 1024, DiskLoad::Light);
     // (what runs, what waits, free memory by Windows in GB, the words)
@@ -294,8 +294,25 @@ fn the_first_job_in_line_says_what_it_waits_for() {
         let behind = s.request(req("three", JobKind::Other, waits, 3), at(2));
         s.tick(at(3), &Procs::default(), free.map(|gb| gb * 1024));
         assert_eq!(s.waits_for(next, at(4)).as_deref(), Some(words));
-        assert_eq!((s.waits_for(first, at(4)), s.waits_for(behind, at(4))), (None, None), "{words}");
+        assert_eq!(s.waits_for(first, at(4)), None, "{words}");
+        // The one behind needs the same, but for a job that runs alone: nothing passes that.
+        let alone = "waits behind #1 in line, which runs alone and goes next";
+        let its = if waits.exclusive { alone } else { words };
+        assert_eq!(s.waits_for(behind, at(4)).as_deref(), Some(its));
     }
+}
+
+#[test]
+fn a_job_held_behind_one_that_waited_long_says_so_though_it_would_fit() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let small = |holder: &str, pid| req(holder, JobKind::Test, Weight::new(2, 1024, DiskLoad::Light), pid);
+    let runs = s.request(small("one", 1), t0());
+    let big = s.request(req("two", JobKind::Test, Weight::new(4, 1024, DiskLoad::Light), 2), t0());
+    assert_eq!(tick(&mut s, at(1)), vec![runs]);
+    let late = s.request(small("three", 3), at(700));
+    assert_eq!(tick(&mut s, at(701)), vec![], "two cores are free, and it may not take them");
+    assert_eq!(s.waits_for(big, at(702)).as_deref(), Some("waits for cores: needs 4, 2 free"));
+    assert_eq!(s.waits_for(late, at(702)).as_deref(), Some("waits behind #1 in line, which has waited long and goes next"));
 }
 
 #[test]

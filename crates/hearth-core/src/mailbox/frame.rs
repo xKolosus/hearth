@@ -21,14 +21,19 @@ fn end_line(id: i64) -> String {
     format!(">>> end of Hearth message #{id}")
 }
 
+/// The whole body between its fixed lines.
+pub(super) fn fenced(m: &AgentMessage) -> String {
+    let end = end_line(m.id);
+    format!("<<< Hearth message #{}\n{}\n{end}", m.id, m.body.replace(&end, "[end line removed]"))
+}
+
 /// One message as an agent reads it: header, notice, then the body between fixed lines.
 pub fn framed(m: &AgentMessage) -> String {
-    let end = end_line(m.id);
-    let body = m.body.replace(&end, "[end line removed]");
+    let body = fenced(m);
     let sent = m.created_at.format("%Y-%m-%d %H:%M UTC");
     if m.from_person {
         return format!(
-            "[Hearth mail #{id} from the person, {sent}, written in Hearth's window]\n{PERSON_NOTICE}\n<<< Hearth message #{id}\n{body}\n{end}\n",
+            "[Hearth mail #{id} from the person, {sent}, written in Hearth's window]\n{PERSON_NOTICE}\n{body}\n",
             id = m.id,
         );
     }
@@ -37,7 +42,7 @@ pub fn framed(m: &AgentMessage) -> String {
     let tag = m.needs_action.tag();
     let tag = if tag.is_empty() { String::new() } else { format!(" {tag}") };
     format!(
-        "[Hearth mail #{id} from {from}{provider}{tag}, {sent}, {check}]\n{NOTICE}\n<<< Hearth message #{id}\n{body}\n{end}\n",
+        "[Hearth mail #{id} from {from}{provider}{tag}, {sent}, {check}]\n{NOTICE}\n{body}\n",
         id = m.id,
         check = m.sender.label(),
     )

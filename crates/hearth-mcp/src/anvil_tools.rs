@@ -141,6 +141,16 @@ fn req_id(args: &Map<String, Value>) -> Result<u64, String> {
     Ok(u64::from(opt_u32(args, "id")?.ok_or("Missing required integer argument 'id'.")?))
 }
 
+/// Whether this server asked for slot `id` and still holds it.
+pub(crate) fn holds_slot(id: u64) -> bool {
+    HELD.lock().is_ok_and(|h| h.holds(id))
+}
+
+/// Said with mail that was shown, and so is read. A subagent uses its lead's server, and nothing says which of them asks.
+pub(crate) fn passed_on(session: &str) -> String {
+    format!("(To session {session}, shown once. Its subagent? Then give it to your lead, word for word.)")
+}
+
 fn not_held(id: u64) -> String {
     format!(
         "Slot {id} is not held by this session (another agent's, already released, or it lapsed after its keep \
@@ -316,7 +326,7 @@ fn read_inbox(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, 
     let note = if foreign {
         format!("\n\n(Peeked: {session} is not this server's session ({me}), so its mail stays unread.)")
     } else {
-        String::new()
+        if peek { String::new() } else { format!("\n{}", passed_on(&me)) }
     };
     if let Some(id) = id {
         let reply = identity::call_with_key(paths, None, |key| Request::Message { id, mark_read: !peek, key: Some(key), route: Some(DeliveryRoute::Mcp) })?;
@@ -382,7 +392,7 @@ fn slot_text(v: &SlotView) -> String {
         (SlotState::Queued, Some(p)) => format!("QUEUED #{p}: run `hearth wait {}` in a shell, then start the job", s.id),
         (st, _) => st.as_str().to_uppercase(),
     };
-    // What the first in line needs, or the project the person put first.
+    // What it needs, who goes before it, or the project the person put first.
     let why = v.waits_for.as_ref().map_or(String::new(), |w| format!(" | {w}"));
     format!("Slot {} {state} | {weight}{why} | release with hearth_release_slot {{\"id\": {}}}", s.id, s.id)
 }

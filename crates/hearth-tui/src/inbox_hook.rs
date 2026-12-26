@@ -132,15 +132,21 @@ pub fn stop_may_block(stop_hook_active: bool, unread: &[AgentMessage], last_deli
     }
 }
 
+/// The longest note to the person.
+const NOTE_CHARS: usize = 500;
+
 /// What the person sent from Hearth among the mail handed over, for the agent's app to show them (Claude Code prints a
-/// hook's `systemMessage`): the message reaches the agent as added context, which its window does not show.
+/// hook's `systemMessage`): the message reaches the agent as added context, which its window does not show. A long one
+/// is cut: they know what they wrote, and a hook may say only so much.
 pub fn person_note(unread: &[AgentMessage], listed: &[i64]) -> Option<String> {
     let sent: Vec<&str> = unread
         .iter()
         .filter(|m| m.from_session_id.is_none() && listed.contains(&m.id))
         .map(|m| m.body.trim())
         .collect();
-    (!sent.is_empty()).then(|| format!("Sent from Hearth: {}", sent.join("\n\n")))
+    let sent = sent.join("\n\n");
+    let cut = if sent.chars().count() > NOTE_CHARS { "…" } else { "" };
+    (!sent.is_empty()).then(|| format!("Sent from Hearth: {}{cut}", sent.chars().take(NOTE_CHARS).collect::<String>()))
 }
 
 /// The one JSON line the hook prints (Claude Code's hook output or `agy`'s strict protojson contract). `note` is shown

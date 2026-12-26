@@ -5,7 +5,7 @@
 //!
 //! - Delivered: the time it was marked read, with the route that did it (a hook, a woken turn, a read by hand).
 //! - Read: a route that shows whole bodies (`hearth inbox`, `hearth_read_inbox`, `--id N`), or a digest line that
-//!   already held the whole body (a one-line message of at most 80 characters).
+//!   already held the whole body (what the person wrote, or a one-line message of at most 80 characters).
 //! - Answered: the first message the recipient sent back to the sender after the delivery and within
 //!   [`REPLY_WINDOW_SECS`] of it. The mailbox keeps no reply-to link; this is the same window that makes a message a
 //!   reply one level deeper (its depth), narrowed to the two sessions in question.
@@ -14,6 +14,7 @@
 //!   mail back, mail for a session no scan knows. Each reason is noted once per message until it is delivered (or
 //!   put back), however often or in whatever order the reasons come.
 
+use super::access::WRITTEN_BY_PERSON;
 use super::delivery_policy::HoldReason;
 use super::message::AgentMessage;
 use super::needs_action::NeedsAction;
@@ -225,14 +226,16 @@ impl HearthDb {
                 delivered.push(id);
                 self.insert_mail_event(id, &at, "delivered", route.map(DeliveryRoute::db_text))?;
             }
-            let body: Option<String> = tx
-                .query_row("SELECT body FROM agent_messages WHERE id = ?1 AND to_session_id = ?2", params![id, to], |r| {
-                    r.get(0)
-                })
+            let found: Option<(String, bool)> = tx
+                .query_row(
+                    "SELECT body, sender_checked = ?3 FROM agent_messages WHERE id = ?1 AND to_session_id = ?2",
+                    params![id, to, WRITTEN_BY_PERSON],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
                 .ok();
-            let Some(body) = body else { continue };
-            // A digest line is the body's subject: when that is all the body says, the digest showed it whole.
-            if full_body || (n > 0 && subject(&body) == body.trim()) {
+            let Some((body, from_person)) = found else { continue };
+            // A digest shows the person's message whole, and of another its subject: that may be all it says.
+            if full_body || (n > 0 && (from_person || subject(&body) == body.trim())) {
                 tx.execute(
                     "INSERT INTO mail_events (message_id, at, kind, detail)
                      SELECT ?1, ?2, 'opened', ?3

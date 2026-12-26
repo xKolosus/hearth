@@ -388,21 +388,22 @@ fn with_backfill_on_a_long_job_is_still_passed_at_most_twice() {
 }
 
 #[test]
-fn each_job_a_focus_holds_says_so_and_the_first_in_line_says_what_it_needs() {
+fn each_job_a_focus_holds_says_so_and_the_others_say_what_they_need() {
     let mut s = sched();
     let running = job(&mut s, "hearth", 4, None, min(0));
     tick(&mut s, 0);
     let lore: Vec<SlotId> = (1..3).map(|m| job(&mut s, "lore", 1, Some(20), min(m))).collect();
     focus_on(&mut s, "hearth", 60, false, 3);
     assert_eq!(s.waits_for(lore[0], min(3)).as_deref(), Some("waits for cores: needs 1, 0 free"));
-    assert_eq!(s.waits_for(lore[1], min(3)), None, "none of the project's waits, so the focus holds nobody");
+    assert_eq!(s.waits_for(lore[1], min(3)).as_deref(), Some("waits for cores: needs 1, 0 free"), "none of the project's waits, so the focus holds nobody");
     let hearth = job(&mut s, "hearth", 2, None, min(4));
     for id in &lore {
         assert_eq!(s.waits_for(*id, min(4)).as_deref(), Some("waits: Hearth goes first until 15:00"));
     }
     assert_eq!(s.waits_for(hearth, min(4)).as_deref(), Some("waits for cores: needs 2, 0 free"));
     assert_eq!(s.waits_for(running, min(4)), None);
-    assert_eq!(s.waits_for(lore[1], min(60)), None, "its time has come");
+    let behind = "waits behind #1 in line, which has waited long and goes next";
+    assert_eq!(s.waits_for(lore[1], min(60)).as_deref(), Some(behind), "its time has come");
 }
 
 // While none of the project's jobs waits, another project's may not shut it out for long.

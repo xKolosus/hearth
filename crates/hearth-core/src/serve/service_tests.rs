@@ -559,6 +559,26 @@ fn with_no_live_slot_serve_has_nothing_to_tick_for() {
 }
 
 #[test]
+fn after_the_pc_slept_the_first_heartbeat_drops_no_other_job() {
+    let dir = TempDir::new().unwrap();
+    let mut s = service(&dir, None);
+    s.watch_for_pauses(t(-7200));
+    let (runs, _, _) = slot_of(s.handle(ask("one", JobKind::Test, "cargo test"), t(0)));
+    let (waits, state, _) = slot_of(s.handle(ask("two", JobKind::Test, "cargo test"), t(1)));
+    assert_eq!(state, SlotState::Queued);
+    // An hour's sleep, and one of them is quicker than serve's own tick.
+    assert_eq!(slot_of(s.handle(Request::Heartbeat { id: runs }, t(3600))).1, SlotState::Running);
+    s.notice_pause(t(3601));
+    s.tick(t(3601));
+    assert_eq!(s.scheduler().get(waits).unwrap().state, SlotState::Queued);
+    // One that stays silent afterwards still goes.
+    for sec in (3602..3800).step_by(2) {
+        s.handle(Request::Heartbeat { id: runs }, t(sec));
+    }
+    assert_eq!(s.scheduler().get(waits).unwrap().state, SlotState::Expired);
+}
+
+#[test]
 fn the_status_shows_each_holds_age() {
     let dir = TempDir::new().unwrap();
     let mut s = service(&dir, None);

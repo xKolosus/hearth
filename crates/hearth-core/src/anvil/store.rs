@@ -189,13 +189,13 @@ impl HearthDb {
         Ok(out)
     }
 
-    /// The jobs that ran and ended since `since`. One that left the queue before it started is not
-    /// counted, nor is a lock file someone held.
+    /// The jobs that ended since `since`: those that ran, and those whose program closed while they waited. One that was
+    /// withdrawn before it started is not counted, nor is a lock file someone held.
     pub fn count_finished_anvil_slots(&self, since: DateTime<Utc>) -> Result<FinishedCount, String> {
         self.conn
             .query_row(
                 "SELECT COUNT(*), COALESCE(SUM(failed IS NOT NULL OR state <> ?2), 0) FROM anvil_slots
-                 WHERE started_at IS NOT NULL AND ended_at >= ?1 AND state NOT IN (?3, ?4, ?5)
+                 WHERE (started_at IS NOT NULL OR state = ?6) AND ended_at >= ?1 AND state NOT IN (?3, ?4, ?5)
                    AND holder NOT LIKE '%(build.lock)'",
                 params![
                     since.to_rfc3339(),
@@ -203,6 +203,7 @@ impl HearthDb {
                     SlotState::Queued.as_str(),
                     SlotState::Running.as_str(),
                     SlotState::Cancelled.as_str(),
+                    SlotState::Expired.as_str(),
                 ],
                 |r| Ok(FinishedCount { ended: r.get(0)?, failed: r.get(1)? }),
             )
@@ -363,6 +364,11 @@ mod tests {
         assert_eq!((back.session.as_deref(), back.name.as_deref()), (Some("abc-1"), Some("Check Lore")));
         assert_eq!(db.count_finished_anvil_slots(t(0)).unwrap(), FinishedCount { ended: 1, failed: 1 });
         assert_eq!(db.count_finished_anvil_slots(t(3)).unwrap(), FinishedCount::default());
+        // One whose program closed while it waited counts, one that was withdrawn does not.
+        for (id, state) in [(id + 1, SlotState::Expired), (id + 2, SlotState::Cancelled)] {
+            db.save_anvil_slot(&crate::anvil::Slot { id, state, started_at: None, ended_at: Some(t(4)), failed: None, ..back.clone() }).unwrap();
+        }
+        assert_eq!(db.count_finished_anvil_slots(t(3)).unwrap(), FinishedCount { ended: 1, failed: 1 });
     }
 
     #[test]

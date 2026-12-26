@@ -53,12 +53,23 @@ pub(super) fn weight_label(w: &Weight) -> String {
 
 pub(super) fn queued_line(v: &SlotView) -> String {
     let pos = v.position.map_or(String::new(), |p| format!(" #{p}"));
-    let why = match (&v.deferred, &v.waits_for) {
+    format!("Slot {} queued{pos} · {} · {}", v.slot.id, weight_label(&v.slot.weight), why_queued(v))
+}
+
+fn why_queued(v: &SlotView) -> String {
+    match (&v.deferred, &v.waits_for) {
         (Some(d), _) => d.line(),
         (None, Some(why)) => why.clone(),
         (None, None) => "waiting for its turn".to_string(),
-    };
-    format!("Slot {} queued{pos} · {} · {why}", v.slot.id, weight_label(&v.slot.weight))
+    }
+}
+
+/// What a queued slot's line says that is worth saying again when it changes: its place and the reason. How much is free
+/// right now ("needs 4, 1 free") moves all the time and is left out.
+pub(super) fn queued_news(v: &SlotView) -> (Option<usize>, String) {
+    let why = why_queued(v);
+    let steady = why.strip_suffix(" free").and_then(|w| w.rsplit_once(", ")).map(|(needs, _)| needs.to_string());
+    (v.position, steady.unwrap_or(why))
 }
 
 pub(super) fn running_line(v: &SlotView) -> String {

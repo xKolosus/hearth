@@ -1,9 +1,7 @@
 //! Serve's ticker: it ticks once a second only while a slot is live or a process tree is still being ended (a
 //! lease can lapse, a process can die, a queued job can be granted). With nothing live it sleeps until its bell
-//! rings: a request was answered, or the shared lock file changed. Idle serve then wakes for nothing.
-//!
-//! A gap well over a second between two ticks means the PC slept or serve stalled, and no holder could heartbeat
-//! meanwhile: leases are moved past it before anything is reaped. A gap after an idle sleep is only idleness.
+//! rings: a request was answered, or the shared lock file changed. Idle serve then wakes for nothing. A PC that slept
+//! is noticed by the service itself (`Service::notice_pause`): a request may come before the first tick.
 
 use super::rules::RulesFile;
 use super::scan::ScanBoard;
@@ -17,8 +15,6 @@ use std::time::{Duration, Instant};
 
 /// How often the ticker runs while something is live.
 const TICK: Duration = Duration::from_secs(1);
-/// A gap between ticks longer than this means the PC slept or serve stalled.
-const PAUSE_SECS: i64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pace {
@@ -35,11 +31,6 @@ pub fn pace(wants_ticks: bool) -> Pace {
     } else {
         Pace::Idle
     }
-}
-
-/// The pause to forgive on waking from a wait at `waited` pace after `gap`: only a ticking wait that ran long.
-pub fn pause_to_forgive(waited: Pace, gap: chrono::Duration) -> Option<chrono::Duration> {
-    (waited == Pace::Ticking && gap > chrono::Duration::seconds(PAUSE_SECS)).then_some(gap)
 }
 
 /// Whether a change in the lock file's folder may be the lock file itself (`lock_name`), or anything (overflow).
@@ -88,8 +79,10 @@ impl Bell {
 
 /// Runs the ticker on its own thread for as long as serve runs.
 pub(super) fn start(service: Arc<Mutex<Service>>, bell: Arc<Bell>, board: Arc<ScanBoard>, mut rules: RulesFile) {
+    if let Ok(mut s) = service.lock() {
+        s.watch_for_pauses(Utc::now());
+    }
     std::thread::spawn(move || {
-        let mut last = Utc::now();
         loop {
             let waited = service.lock().map(|s| pace(s.wants_ticks())).unwrap_or(Pace::Ticking);
             bell.wait(match waited {
@@ -102,13 +95,10 @@ pub(super) fn start(service: Arc<Mutex<Service>>, bell: Arc<Bell>, board: Arc<Sc
                 if let Some(rules) = &changed {
                     s.follow(rules);
                 }
-                if let Some(lost) = pause_to_forgive(waited, now - last) {
-                    s.forgive_pause(lost);
-                }
+                s.notice_pause(now);
                 s.tick(now);
                 board.publish_queue(s.queue_stamp());
             }
-            last = now;
         }
     });
 }
@@ -139,14 +129,6 @@ mod tests {
     fn with_no_live_slot_the_ticker_sleeps_until_rung() {
         assert_eq!(pace(false), Pace::Idle);
         assert_eq!(pace(true), Pace::Ticking);
-    }
-
-    #[test]
-    fn only_a_long_gap_between_ticks_is_a_pause_to_forgive() {
-        let gap = chrono::Duration::seconds(3600);
-        assert_eq!(pause_to_forgive(Pace::Ticking, gap), Some(gap), "the PC slept while a slot was live");
-        assert_eq!(pause_to_forgive(Pace::Idle, gap), None, "an idle hour is not a pause");
-        assert_eq!(pause_to_forgive(Pace::Ticking, chrono::Duration::seconds(2)), None);
     }
 
     #[test]

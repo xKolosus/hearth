@@ -196,8 +196,8 @@ pub struct SlotView {
     /// Set while the slot is queued for the night and the window is shut: what it waits for.
     #[serde(default)]
     pub deferred: Option<Deferral>,
-    /// What the first job in line waits for ("waits for memory: needs 2.9 GB, 0.9 GB free"), and what a job held by a
-    /// focus waits for ("waits: Hearth goes first until 21:45"). `None` for the others, and from an older serve.
+    /// Why it waits: "waits for memory: needs 2.9 GB, 0.9 GB free", "waits behind #1 in line, which goes next" or, held by a
+    /// focus, "waits: Hearth goes first until 21:45". An older serve says it only for the first in line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_for: Option<String>,
 }

@@ -49,6 +49,10 @@ impl HeldSlots {
         Some(hold)
     }
 
+    pub fn holds(&self, id: u64) -> bool {
+        self.holds.contains_key(&id)
+    }
+
     /// Removes `id` for release, with the secret serve wants; `None` if this server does not hold it.
     pub fn release(&mut self, id: u64) -> Option<Hold> {
         self.holds.remove(&id)

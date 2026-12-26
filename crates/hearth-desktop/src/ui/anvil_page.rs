@@ -297,6 +297,7 @@ fn went_wrong(slot: &Slot) -> Option<String> {
     match (&slot.failed, slot.state) {
         (Some(why), _) => Some(why.trim().to_string()),
         (None, SlotState::TimedOut) => Some("stopped at its time limit".to_string()),
+        (None, SlotState::Expired) if slot.started_at.is_none() => Some("its program closed while it waited".to_string()),
         (None, SlotState::Expired) => Some("its program closed before the job ended".to_string()),
         _ => None,
     }
@@ -306,11 +307,15 @@ fn local_day(at: DateTime<Utc>) -> chrono::NaiveDate {
     at.with_timezone(&Local).date_naive()
 }
 
-/// The jobs that ran and ended today, newest first, as far back as the service sends them.
+/// The jobs that ran and ended today, and those whose program closed while they waited, newest first, as far back as the
+/// service sends them.
 fn ended_today(status: &StatusView, now: DateTime<Utc>) -> Vec<&SlotView> {
     let today = local_day(now);
-    let ran = |s: &Slot| s.started_at.is_some() && s.state != SlotState::Cancelled && !is_lock_file(s);
-    let all = status.slots.iter().filter(|v| !v.slot.state.is_live() && ran(&v.slot));
+    let told = |s: &Slot| match s.state {
+        SlotState::Expired => true,
+        state => s.started_at.is_some() && state != SlotState::Cancelled,
+    };
+    let all = status.slots.iter().filter(|v| !v.slot.state.is_live() && told(&v.slot) && !is_lock_file(&v.slot));
     all.filter(|v| v.slot.ended_at.is_some_and(|end| local_day(end) == today)).collect()
 }
 
@@ -775,16 +780,19 @@ impl RelayUiState {
         let ink = if good { p.green } else { p.red };
         let times = slot.started_at.zip(slot.ended_at);
         let clock = |at: DateTime<Utc>| at.with_timezone(&Local).format("%H:%M").to_string();
-        let words = times.map_or_else(String::new, |(from, to)| match good {
-            true => format!("{} · {}", short((to - from).num_seconds()), clock(to)),
-            false => format!("failed · {}", clock(to)),
+        // Its program closed before its turn came: nothing was run that could fail.
+        let never = slot.started_at.is_none();
+        let words = slot.ended_at.map_or_else(String::new, |to| match times {
+            _ if never => format!("closed · {}", clock(to)),
+            Some((from, _)) if good => format!("{} · {}", short((to - from).num_seconds()), clock(to)),
+            _ => format!("failed · {}", clock(to)),
         });
         let look = Look {
             title: job_title(slot),
             h: ENDED_H,
             face: (f.sans, TEXT_UI, p.body),
             span: times.map(|(from, to)| Span::Ended { from, to, good }),
-            note: String::new(),
+            note: wrong.clone().filter(|_| never).unwrap_or_default(),
             state: Box::new(move |_| words.clone()),
             state_face: (f.tab, TEXT_UI, if good { p.muted } else { p.red }),
         };
@@ -792,11 +800,17 @@ impl RelayUiState {
         let draw = move |c: &mut dyn Canvas, r: Rect| draw_outcome(c, r, good, ink);
         let mark = ui.custom(mark, Rc::new(draw), Style::new().size(14.0, 14.0));
         ui.set_name(mark, if good { "Ended well" } else { "Did not end well" });
-        let ran = times.map_or_else(String::new, |(from, to)| {
+        let from = slot.started_at.unwrap_or(slot.created_at);
+        let time = slot.ended_at.map_or_else(String::new, |to| {
             format!("{}, from {} to {}", short((to - from).num_seconds()), clock(from), clock(to))
         });
-        let how = ("Result", wrong.map_or_else(|| "ended well".to_string(), |why| format!("failed: {why}")), ink);
-        self.details(ui, ids, list, slot, ("Ran", Box::new(move |_| ran.clone())), Some(how));
+        let result = match wrong {
+            None => "ended well".to_string(),
+            Some(why) if never => why,
+            Some(why) => format!("failed: {why}"),
+        };
+        let name = if never { "Waited" } else { "Ran" };
+        self.details(ui, ids, list, slot, (name, Box::new(move |_| time.clone())), Some(("Result", result, ink)));
     }
 
     /// What an open job says under its line: who asked, what it takes, its times, why, and the whole command.
@@ -888,5 +902,30 @@ mod tests {
         assert_eq!([left(Some(540), 9), left(Some(540), 12)], ["any minute", "3m over"]);
         assert_eq!([headline(1, 0, false), headline(2, 3, true)], ["1 job running", "2 jobs running, 3 waiting"]);
         assert_eq!([headline(0, 0, true), headline(0, 1, false)], ["The build lock is taken", "1 job waiting"]);
+    }
+
+    #[test]
+    fn a_job_whose_program_closed_while_it_waited_is_still_listed_with_why() {
+        let (mut ui, mut ids, mut state) = super::super::tests_jobs::start();
+        let gone = |id, state| {
+            let mut v = super::super::tests_jobs::job(id, "s2", state, None);
+            v.slot.name = Some(format!("Job {id}"));
+            v.slot.ended_at = Some(Utc::now());
+            v
+        };
+        let slots = &mut state.anvil_status.as_mut().unwrap().slots;
+        slots.extend([gone(6, SlotState::Expired), gone(5, SlotState::Cancelled)]);
+        state.switch_view(&mut ui, &mut ids, ViewMode::Anvil);
+        state.toggle_job(&mut ui, &mut ids, 6);
+        fn texts(ui: &Ui, id: Id) -> String {
+            let node = &ui.nodes[id];
+            let below = node.children.iter().map(|&c| texts(ui, c));
+            std::iter::once(node.text().to_string()).chain(below).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" | ")
+        }
+        let said = texts(&ui, ids.anvil.body);
+        for want in ["Finished today · 1 | 1 didn't end well", "Job 6 | ", "closed · ", "Waited | 1m, from ", "Result | its program closed while it waited"] {
+            assert!(said.contains(want), "{want} is missing: {said}");
+        }
+        assert!(!said.contains("Job 5"), "one that was withdrawn is not: {said}");
     }
 }

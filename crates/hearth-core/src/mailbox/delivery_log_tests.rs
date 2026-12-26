@@ -63,6 +63,10 @@ fn a_one_line_message_is_read_when_its_digest_line_is_shown() {
     let short = db.send_agent_message(note("lead", "kid", "Build is green."), t(0)).unwrap();
     db.mark_delivered("kid", &[short], Some(DeliveryRoute::ToolHook), false, t(5)).unwrap();
     assert_eq!(record(&db, short).read_at, Some(t(5)));
+    // The person's comes whole, however long.
+    let theirs = db.send_person_message(note("lead", "kid", LONG), t(6)).unwrap();
+    db.mark_delivered("kid", &[theirs], Some(DeliveryRoute::ToolHook), false, t(7)).unwrap();
+    assert_eq!(record(&db, theirs).read_at, Some(t(7)));
 }
 
 #[test]

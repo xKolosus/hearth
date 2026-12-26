@@ -286,6 +286,33 @@ fn wait_minutes_cancels_the_slot_and_exits_75() {
 }
 
 #[test]
+fn a_waiting_run_speaks_when_something_changed_and_seldom_otherwise() {
+    let run = |progress: Duration, whys: &[(usize, &str)]| {
+        let views: Vec<SlotView> = whys
+            .iter()
+            .map(|(place, why)| SlotView { waits_for: Some(why.to_string()), ..view(20, SlotState::Queued, Some(*place)) })
+            .collect();
+        let mut next = views[1..].to_vec().into_iter();
+        let mut srv = scripted(move |_| as_slot(next.next().unwrap_or_else(|| view(20, SlotState::Running, None))));
+        let mut out = Vec::new();
+        let pace = Pace { progress, ..QUICK };
+        let turn = take_turn(&mut srv, views[0].clone(), &Some("s3".into()), &plan(None, &[]), pace, &mut out);
+        assert!(matches!(turn, Ok(Turn::Go(..))), "{turn:?}");
+        let text = String::from_utf8(out).unwrap();
+        text.lines().filter(|l| l.starts_with("Slot 20 queued")).map(str::to_string).collect::<Vec<_>>()
+    };
+    let cores = "waits for cores: needs 4, 1 free";
+    let said = run(
+        Duration::from_secs(60),
+        &[(2, cores), (2, cores), (2, "waits for cores: needs 4, 2 free"), (2, "waits behind #1 in line, which goes next"), (1, cores), (1, cores)],
+    );
+    assert_eq!(said.len(), 3, "the start, the new reason, the new place: {said:?}");
+    assert!(said[0].ends_with(cores) && said[1].contains("#2") && said[1].ends_with("goes next") && said[2].contains("#1"), "{said:?}");
+    let said = run(Duration::ZERO, &[(1, cores), (1, cores)]);
+    assert!(said.len() == 2 && said[1].ends_with(" so far"), "a sign of life: {said:?}");
+}
+
+#[test]
 fn no_wait_leaves_at_once_when_queued_or_when_the_lock_is_held() {
     let mut srv = scripted(|_| Ok(Response::Released { id: 21, state: SlotState::Cancelled }));
     let no_wait = TurnPlan { no_wait: true, ..plan(None, &[]) };

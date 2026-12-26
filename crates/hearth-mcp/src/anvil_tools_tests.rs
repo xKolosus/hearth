@@ -91,11 +91,18 @@ fn slots_and_messages_round_trip_through_a_real_serve() {
     }))).unwrap());
     assert!(!err && t.contains("QUEUED #1") && t.contains("hearth wait"), "{t}");
     let queued: u64 = t.split_whitespace().nth(1).unwrap().parse().unwrap();
+    // A wait for one's own slot in line is for its start: nothing else could end it.
+    let waiting = {
+        let p = p.clone();
+        std::thread::spawn(move || crate::wait_tool::wait(&p, &args(json!({"slot": queued})), Duration::from_secs(1), &|| false))
+    };
+    std::thread::sleep(Duration::from_millis(500));
     let (t, err) = text(&call(&p, "hearth_renew_slot", &args(json!({"id": queued}))).unwrap());
     assert!(!err && t.contains("kept until"), "{t}");
 
     let (t, err) = text(&call(&p, "hearth_release_slot", &args(json!({"id": id}))).unwrap());
     assert!(!err && t.contains("released (done)"), "{t}");
+    assert_eq!(waiting.join().unwrap().unwrap(), format!("Slot {queued} started."));
     let (t, err) = text(&call(&p, "hearth_release_slot", &args(json!({"id": id}))).unwrap());
     assert!(!err && t.contains("already released (done)"), "duplicate release is idempotent: {t}");
     let (t, err) = text(&call(&p, "hearth_release_slot", &args(json!({"id": 9_999_999}))).unwrap());
@@ -164,6 +171,7 @@ fn slots_and_messages_round_trip_through_a_real_serve() {
     send();
     let t = wait(json!({"session_id": "claude-1"})).unwrap();
     assert!(t.starts_with("A message came.") && t.contains(NOTICE) && t.contains("Please stop the job"), "{t}");
+    assert!(t.contains("To session claude-1, shown once. Its subagent?"), "{t}");
     assert_eq!(wait(json!({"session_id": "claude-1"})).unwrap(), "10 min passed.", "it was marked read");
     // A name nobody has is refused, never kept where no one would read it.
     let (t, err) = text(&call(&p, "hearth_send_message", &args(json!({"to_session_id": "hearth-old-plan", "body": "x"}))).unwrap());

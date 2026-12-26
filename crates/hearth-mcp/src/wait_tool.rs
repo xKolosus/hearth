@@ -2,7 +2,7 @@
 //! sleeping. The same loop as `hearth wait`. A wait runs on a thread of its own (see `server::process_stream`), so the
 //! other tools answer meanwhile, and one that the client calls off ends without marking any mail read.
 
-use crate::anvil_tools::opt_u32;
+use crate::anvil_tools::{holds_slot, opt_u32, passed_on};
 use crate::identity;
 use crate::server::{opt_str, tool_result};
 use hearth_core::anvil::SlotState;
@@ -23,7 +23,7 @@ const LONGEST_MINUTES: u32 = 10;
 pub fn tool_def() -> Value {
     json!({
         "name": WAIT_TOOL,
-        "description": "Wait for a message to you (returned, marked read), for Anvil slot `slot` to end, or for `minutes`, whichever is first; never sleep. It holds up your chat: what the person writes waits too. If you can run a shell command in the background and are told when it ends, run `hearth wait 30m` there instead (`--slot <n>` for a job; outside Claude Code add `--session <your session id>`).",
+        "description": "Wait for a message to you (returned, marked read), for Anvil slot `slot` to end (your own in line: to start), or for `minutes`, whichever is first; never sleep. It holds up your chat: what the person writes waits too. If you can run a shell command in the background and are told when it ends, run `hearth wait 30m` there instead (`--slot <n>` for a job; outside Claude Code add `--session <your session id>`).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -57,8 +57,9 @@ pub(crate) fn wait(
     let minutes = opt_u32(args, "minutes")?.unwrap_or(LONGEST_MINUTES).clamp(1, LONGEST_MINUTES);
     let slot = opt_u32(args, "slot")?.map(u64::from);
     let until = match opt_str(args, "until")? {
-        None | Some("ended") => SlotEvent::Ended,
-        Some("started") => SlotEvent::Started,
+        None => None,
+        Some("ended") => Some(SlotEvent::Ended),
+        Some("started") => Some(SlotEvent::Started),
         Some(other) => return Err(format!("Invalid until '{other}': expected started or ended.")),
     };
     let session = match opt_str(args, "session_id")? {
@@ -74,6 +75,12 @@ pub(crate) fn wait(
     let session = session.as_deref();
 
     let mut client = KeptClient::new(paths);
+    // A slot of one's own that waits in line cannot end before its job is started.
+    let until = match (until, slot) {
+        (Some(until), _) => until,
+        (None, Some(id)) if holds_slot(id) && in_line(&mut client, id) => SlotEvent::Started,
+        _ => SlotEvent::Ended,
+    };
     let mut last: Option<SlotView> = None;
     let plan = WaitPlan {
         limit: Some(minute * minutes),
@@ -109,6 +116,11 @@ pub(crate) fn wait(
     }
 }
 
+fn in_line(client: &mut KeptClient<'_>, id: u64) -> bool {
+    let Ok(Response::Status { status }) = client.call(Request::Status) else { return false };
+    status.slots.iter().any(|v| v.slot.id == id && v.slot.state == SlotState::Queued)
+}
+
 fn read_mail(paths: &HearthPaths, session: &str) -> Result<String, String> {
     let reply = identity::call_with_key(paths, None, |key| Request::Inbox {
         session: session.to_string(),
@@ -119,7 +131,9 @@ fn read_mail(paths: &HearthPaths, session: &str) -> Result<String, String> {
     })?;
     match reply {
         Response::Inbox { messages } if messages.is_empty() => Ok("It was shown to you meanwhile.".into()),
-        Response::Inbox { messages } => Ok(messages.iter().map(framed).collect::<Vec<_>>().join("\n")),
+        Response::Inbox { messages } => {
+            Ok(format!("{}\n{}", messages.iter().map(framed).collect::<Vec<_>>().join("\n"), passed_on(session)))
+        }
         Response::Error { message } => Err(message),
         other => Err(format!("Unexpected reply from hearth serve: {other:?}")),
     }
