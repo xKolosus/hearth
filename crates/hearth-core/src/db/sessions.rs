@@ -48,11 +48,14 @@ const SESSION_REFRESH: &[(&str, &str)] = &[
     ("work_json", "excluded.work_json"),
 ];
 
+/// A session that moved to another folder has two transcripts: what the older one says never replaces the newer.
+const OLDER_COPY: &str = "COALESCE(excluded.source_path <> sessions.source_path AND excluded.updated_at < sessions.updated_at, 0)";
+
 fn session_upsert_sql() -> String {
     let set: Vec<String> = SESSION_REFRESH.iter().map(|(c, e)| format!("{c} = {e}")).collect();
     let changed: Vec<String> = SESSION_REFRESH.iter().map(|(c, e)| format!("sessions.{c} IS NOT ({e})")).collect();
     format!(
-        "INSERT INTO sessions ( id, provider, model, title, repo_name, cwd, branch, status_json, last_role, last_message, recent_messages_json, started_at, updated_at, last_turn_secs, active_secs, turn_count, tokens_json, images_json, source_path, source_len, source_mtime_ns, is_subagent, parent_session_id, last_meta_json, archived, pinned, notes, pending_questions_json, custom_title, work_json ) VALUES ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30 ) ON CONFLICT(id) DO UPDATE SET {} WHERE {}",
+        "INSERT INTO sessions ( id, provider, model, title, repo_name, cwd, branch, status_json, last_role, last_message, recent_messages_json, started_at, updated_at, last_turn_secs, active_secs, turn_count, tokens_json, images_json, source_path, source_len, source_mtime_ns, is_subagent, parent_session_id, last_meta_json, archived, pinned, notes, pending_questions_json, custom_title, work_json ) VALUES ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30 ) ON CONFLICT(id) DO UPDATE SET {} WHERE ({}) AND NOT {OLDER_COPY}",
         set.join(", "),
         changed.join(" OR ")
     )

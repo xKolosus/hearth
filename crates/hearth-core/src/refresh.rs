@@ -5,8 +5,8 @@
 //! store instead of transcripts: [`OpenCodeWatch`] notices when that store's files change, and a refresh naming the
 //! store reads its sessions again (one bounded read-only query pass, see [`crate::opencode_store`]).
 
-use crate::agy::{noted_folder, parse_agy_transcript_with_workspace};
-use crate::claude::parse_claude_jsonl;
+use crate::agy::{parse_agy_transcript_with_workspace, AgyNotes};
+use crate::claude::{is_uuid_like, read_transcript, MAX_HELPERS};
 use crate::db::HearthDb;
 use crate::model::{Provider, SessionRecord, WorkspaceSnapshot};
 use crate::paths::HearthPaths;
@@ -15,6 +15,7 @@ use crate::gallery::GallerySource;
 use crate::snapshot::assemble;
 use crate::opencode_store::{scan_opencode_sessions, store_stamp, StoreStamp};
 use chrono::{DateTime, Utc};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,70 @@ impl OpenCodeWatch {
     }
 }
 
+/// Antigravity's notes are looked at (a few file stats) at most this often.
+const AGY_NOTES_POLL: Duration = Duration::from_secs(2);
+
+/// Notices what Antigravity notes about its conversations (title, folder): it often does after their last line, when no
+/// transcript changes any more.
+pub struct AgyNotesWatch {
+    brains: Vec<(PathBuf, Option<AgyNotes>)>,
+    last: Option<Instant>,
+}
+
+impl AgyNotesWatch {
+    /// Has seen nothing yet, so what is noted already counts as new at the first look.
+    pub fn new(paths: &HearthPaths) -> Self {
+        AgyNotesWatch { brains: paths.agy_brain_dirs().into_iter().map(|b| (b, None)).collect(), last: None }
+    }
+
+    /// The notes that say something new since the last look (when one is due), for the planner.
+    pub fn poll(&mut self, now: Instant) -> Vec<PathBuf> {
+        if self.last.is_some_and(|t| now.duration_since(t) < AGY_NOTES_POLL) {
+            return Vec::new();
+        }
+        self.last = Some(now);
+        let mut new = Vec::new();
+        for (brain, seen) in &mut self.brains {
+            let notes = AgyNotes::read(brain);
+            if seen.as_ref().is_none_or(|s| !s.same_as(&notes)) {
+                new.push(agy_notes_path(brain));
+                *seen = Some(notes);
+            }
+        }
+        new
+    }
+}
+
+/// The file that stands for all of agy's notes beside `brain`.
+fn agy_notes_path(brain: &Path) -> PathBuf {
+    brain.with_file_name("conversation_summaries.db")
+}
+
+/// Gives the stored Antigravity sessions the title, project and folder agy noted, also those too old for a walk to look
+/// at. Reads no transcript, and writes only the rows that change; returns how many.
+pub(crate) fn settle_stored_agy(paths: &HearthPaths, db: &mut HearthDb, repos: &[KnownRepo]) -> Result<usize, rusqlite::Error> {
+    let notes: Vec<AgyNotes> = paths.agy_brain_dirs().iter().map(|b| AgyNotes::read(b)).collect();
+    let tx = db.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut fixes = Vec::new();
+    {
+        let mut stmt = tx.prepare("SELECT id, title, repo_name, cwd FROM sessions WHERE provider = ?1")?;
+        let mut rows = stmt.query([Provider::Google.db_text()])?;
+        while let Some(row) = rows.next()? {
+            let (id, title, repo): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let cwd = row.get::<_, Option<String>>(3)?.map(PathBuf::from);
+            if let Some(fix) = notes.iter().find_map(|n| n.settle(&id, &title, &repo, cwd.as_deref(), repos)) {
+                fixes.push((id, fix));
+            }
+        }
+    }
+    for (id, (title, repo, cwd)) in &fixes {
+        let cwd = cwd.as_ref().map(|c| c.to_string_lossy());
+        tx.execute("UPDATE sessions SET title = ?2, repo_name = ?3, cwd = ?4 WHERE id = ?1", rusqlite::params![id, title, repo, cwd])?;
+    }
+    tx.commit()?;
+    Ok(fixes.len())
+}
+
 /// True when `path` is OpenCode's store or one of its WAL files.
 pub fn is_opencode_store(paths: &HearthPaths, path: &Path) -> bool {
     let db = paths.opencode_db_path();
@@ -69,20 +134,25 @@ pub fn is_opencode_store(paths: &HearthPaths, path: &Path) -> bool {
 pub enum Transcript {
     /// `<projects>/<encoded project>/<session id>.jsonl`
     Claude { id: String, path: PathBuf },
+    /// `<projects>/<encoded project>/<parent session id>/subagents/agent-<id>.jsonl`
+    Helper { id: String, parent: String, path: PathBuf },
     /// `<brain>/<conversation id>/.system_generated/logs/transcript.jsonl`
     Agy { id: String, conv_dir: PathBuf, path: PathBuf },
 }
 
-/// Which session's transcript `path` is, if any. Anything else (images, subagent logs, history files) is left to
+/// Which session's transcript `path` is, if any. Anything else (images, history files) is left to
 /// the next full walk.
 pub fn classify(paths: &HearthPaths, path: &Path) -> Option<Transcript> {
     let is_jsonl = path.extension().and_then(|e| e.to_str()) == Some("jsonl");
     if is_jsonl {
         if let Ok(rest) = path.strip_prefix(&paths.claude_projects_dir) {
-            let parts: Vec<_> = rest.components().collect();
+            let parts: Vec<_> = rest.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+            let id = path.file_stem()?.to_str()?.to_string();
             if parts.len() == 2 {
-                let id = path.file_stem()?.to_str()?.to_string();
                 return Some(Transcript::Claude { id, path: path.to_path_buf() });
+            }
+            if parts.len() == 4 && is_uuid_like(&parts[1]) && parts[2] == "subagents" && id.starts_with("agent-") {
+                return Some(Transcript::Helper { id, parent: parts[1].to_string(), path: path.to_path_buf() });
             }
         }
         for brain in paths.agy_brain_dirs() {
@@ -103,13 +173,51 @@ pub fn classify(paths: &HearthPaths, path: &Path) -> Option<Transcript> {
 
 /// Parses one transcript again. For Claude the session's last known working folder stands in for the hint a full walk
 /// computes (the encoded project folder). For agy that one may be a guess, so what agy noted is asked for each time.
-fn reparse(t: &Transcript, previous: Option<&SessionRecord>, repos: &[KnownRepo], now: DateTime<Utc>) -> Option<SessionRecord> {
+fn reparse(
+    t: &Transcript,
+    previous: Option<&SessionRecord>,
+    notes: &mut NotesByBrain,
+    repos: &[KnownRepo],
+    now: DateTime<Utc>,
+) -> Option<SessionRecord> {
+    let cwd = previous.and_then(|p| p.cwd.as_deref());
     match t {
-        Transcript::Claude { id, path } => parse_claude_jsonl(id, path, previous.and_then(|p| p.cwd.as_deref()), repos, now),
+        Transcript::Claude { id, path } => read_transcript(id, path, None, None, cwd, repos, now),
+        Transcript::Helper { id, parent, path } => read_transcript(id, path, Some(parent), None, cwd, repos, now),
         Transcript::Agy { id, conv_dir, path } => {
-            let folder = conv_dir.parent().and_then(|brain| noted_folder(brain, id));
-            parse_agy_transcript_with_workspace(id, conv_dir, path, folder.as_deref(), repos, now)
+            let notes = notes_of(notes, conv_dir.parent()?);
+            let mut rec = parse_agy_transcript_with_workspace(id, conv_dir, path, notes.folder(id), repos, now)?;
+            notes.lay_over(&mut rec, repos);
+            Some(rec)
         }
+    }
+}
+
+/// agy's notes as one refresh sees them, read once for each folder of conversations.
+type NotesByBrain = HashMap<PathBuf, AgyNotes>;
+
+fn notes_of<'a>(notes: &'a mut NotesByBrain, brain: &Path) -> &'a AgyNotes {
+    notes.entry(brain.to_path_buf()).or_insert_with(|| AgyNotes::read(brain))
+}
+
+/// Whether `rec` is what an older copy of `kept`'s transcript says: a session that moved to another folder leaves one
+/// behind under the same id. Once the newer one is deleted, the other is all there is.
+fn is_older_copy(rec: &SessionRecord, kept: &SessionRecord) -> bool {
+    rec.source_path != kept.source_path
+        && rec.updated_at < kept.updated_at
+        && kept.source_path.as_ref().is_some_and(|p| p.is_file())
+}
+
+/// Keeps the newest helpers and those at work, as many as a full walk lists: the others stay in hearth.db.
+fn keep_newest_helpers(sessions: &mut Vec<SessionRecord>) {
+    fn is_helper(s: &SessionRecord) -> bool {
+        s.is_subagent && s.provider == Provider::Anthropic
+    }
+    let mut times: Vec<_> = sessions.iter().filter(|s| is_helper(s)).map(|s| s.updated_at).collect();
+    if times.len() > MAX_HELPERS {
+        times.sort_by(|a, b| b.cmp(a));
+        let oldest = times[MAX_HELPERS - 1];
+        sessions.retain(|s| !is_helper(s) || s.updated_at >= oldest || s.status.is_active());
     }
 }
 
@@ -118,7 +226,7 @@ fn reparse(t: &Transcript, previous: Option<&SessionRecord>, repos: &[KnownRepo]
 /// date. Sessions whose file vanished keep their last record until the next full walk.
 pub fn refresh_files(
     paths: &HearthPaths,
-    db: Option<&mut HearthDb>,
+    mut db: Option<&mut HearthDb>,
     repos: &[KnownRepo],
     previous: &WorkspaceSnapshot,
     changed: &[PathBuf],
@@ -126,18 +234,34 @@ pub fn refresh_files(
 ) -> WorkspaceSnapshot {
     let mut sessions = previous.all_sessions.clone();
     let mut touched: Vec<String> = Vec::new();
+    let mut notes = NotesByBrain::new();
     for t in changed.iter().filter_map(|p| classify(paths, p)) {
         let (id, provider) = match &t {
-            Transcript::Claude { id, .. } => (id.clone(), Provider::Anthropic),
+            Transcript::Claude { id, .. } | Transcript::Helper { id, .. } => (id.clone(), Provider::Anthropic),
             Transcript::Agy { id, .. } => (id.clone(), Provider::Google),
         };
         let at = sessions.iter().position(|s| s.id == id && s.provider == provider);
-        let Some(rec) = reparse(&t, at.map(|i| &sessions[i]), repos, now) else { continue };
+        let Some(rec) = reparse(&t, at.map(|i| &sessions[i]), &mut notes, repos, now) else { continue };
         match at {
+            Some(i) if is_older_copy(&rec, &sessions[i]) => continue,
             Some(i) => sessions[i] = rec,
             None => sessions.push(rec),
         }
         touched.push(id);
+        if matches!(t, Transcript::Helper { .. }) {
+            keep_newest_helpers(&mut sessions);
+        }
+    }
+    for brain in paths.agy_brain_dirs().iter().filter(|b| changed.contains(&agy_notes_path(b))) {
+        let notes = notes_of(&mut notes, brain);
+        for s in sessions.iter_mut().filter(|s| s.provider == Provider::Google) {
+            if notes.lay_over(s, repos) {
+                touched.push(s.id.clone());
+            }
+        }
+        if let Some(db) = db.as_deref_mut() {
+            let _ = settle_stored_agy(paths, db, repos);
+        }
     }
     if changed.iter().any(|p| is_opencode_store(paths, p)) {
         // Busy or disabled: the store's last good records (or none), as a full walk would show.
@@ -179,6 +303,10 @@ mod tests {
             classify(&p, &agy),
             Some(Transcript::Agy { id: "b5bd2028".into(), conv_dir: p.agy_brain_dir.join("b5bd2028"), path: agy.clone() })
         );
+
+        let parent = "39ed8f4d-6f11-4417-bf89-b6d959225055";
+        let helper = p.claude_projects_dir.join("D--code-hearth").join(parent).join("subagents").join("agent-a1.jsonl");
+        assert_eq!(classify(&p, &helper), Some(Transcript::Helper { id: "agent-a1".into(), parent: parent.into(), path: helper.clone() }));
 
         let subagent = p.claude_projects_dir.join("D--code-hearth").join("39ed8f4d").join("subagents").join("a.jsonl");
         let image = p.agy_brain_dir.join("b5bd2028").join("shot.png");
@@ -259,6 +387,147 @@ mod tests {
         writeln!(std::fs::OpenOptions::new().append(true).open(&transcript).unwrap(), "{}", line("GENERIC", 1)).unwrap();
         let then = read(&first);
         assert_eq!((then.all_sessions[0].repo.as_str(), then.all_sessions[0].cwd.as_ref()), ("harbour", Some(&folder)));
+    }
+
+    fn paths_in(root: &Path) -> HearthPaths {
+        let p = HearthPaths {
+            agy_brain_dir: root.join("agy").join("brain"),
+            claude_projects_dir: root.join("projects"),
+            hearth_state_dir: root.join("state"),
+            code_roots: Vec::new(),
+        };
+        std::fs::create_dir_all(&p.agy_brain_dir).unwrap();
+        std::fs::create_dir_all(&p.claude_projects_dir).unwrap();
+        p
+    }
+
+    /// Seen on 26 December 2026: 167 stored runs had no project, though Antigravity had a folder for each, and most of
+    /// those it had named kept the first words of their prompt.
+    #[test]
+    fn the_title_and_folder_antigravity_notes_after_the_last_line_reach_the_listed_and_the_stored_sessions() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths_in(tmp.path());
+        let harbour = tmp.path().join("code").join("harbour");
+        let inner = harbour.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let repos = [KnownRepo { name: "harbour".into(), path: harbour, remote: None }];
+        let transcript = |id: &str| p.agy_brain_dir.join(id).join(".system_generated").join("logs").join("transcript.jsonl");
+        let line = |n: u32, kind: &str| {
+            format!(r#"{{"index":{n},"type":"{kind}","status":"DONE","createdAt":"2026-12-25T09:00:0{n}Z","content":"Do as the note says"}}"#) + "\n"
+        };
+        for id in ["conv-listed", "conv-stored"] {
+            std::fs::create_dir_all(transcript(id).parent().unwrap()).unwrap();
+            std::fs::write(transcript(id), line(0, "USER_INPUT")).unwrap();
+        }
+        let now = Utc::now();
+        let mut db = HearthDb::open(&p).unwrap();
+        let mut before = crate::snapshot::walk_all(&p, Some(&mut db), now).0;
+        assert!(before.all_sessions.iter().all(|s| s.repo == "(unassigned)" && s.title == "Do as the note says"));
+        before.all_sessions.retain(|s| s.id == "conv-listed");
+
+        let mut watch = AgyNotesWatch::new(&p);
+        let t0 = Instant::now();
+        watch.poll(t0);
+        // The worktree of the second one's run is gone; the folder it stood in is named after the project's checkout.
+        let gone = tmp.path().join("worktrees").join("harbour-lead").join("agy-fix-1");
+        let notes = rusqlite::Connection::open(tmp.path().join("agy").join("conversation_summaries.db")).unwrap();
+        notes
+            .execute_batch(
+                "CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT '',
+                   agent_name text NOT NULL DEFAULT '', parent_conversation_id text NOT NULL DEFAULT '',
+                   last_modified_time datetime NOT NULL, workspace_uris text NOT NULL DEFAULT '');",
+            )
+            .unwrap();
+        for (id, title, folder) in [("conv-listed", "Mend the lights", &inner), ("conv-stored", "Paint the pier", &gone)] {
+            let uri = format!("file:///{}", folder.to_string_lossy().replace('\\', "/").replace(':', "%3A"));
+            let row = [id.to_string(), title.to_string(), serde_json::json!([uri]).to_string()];
+            notes.execute("INSERT INTO conversation_summaries VALUES (?1, ?2, '', '', '2026-12-26', ?3)", row).unwrap();
+        }
+        drop(notes);
+        let seen = watch.poll(t0 + AGY_NOTES_POLL);
+        assert_eq!(seen, [tmp.path().join("agy").join("conversation_summaries.db")]);
+        assert!(watch.poll(t0 + AGY_NOTES_POLL * 2).is_empty(), "nothing new since");
+
+        let after = refresh_files(&p, Some(&mut db), &repos, &before, &seen, now);
+        let listed = &after.all_sessions[0];
+        assert_eq!((listed.title.as_str(), listed.repo.as_str(), listed.cwd.as_ref()), ("Mend the lights", "harbour", Some(&inner)));
+        let stored = db.load_fast_snapshot(&p).unwrap().unwrap();
+        let old = stored.all_sessions.iter().find(|s| s.id == "conv-stored").unwrap();
+        assert_eq!((old.title.as_str(), old.repo.as_str()), ("Paint the pier", "harbour"));
+        assert_eq!(settle_stored_agy(&p, &mut db, &repos).unwrap(), 0, "a second pass has nothing left to write");
+
+        // The next line does not bring the first words of the prompt back.
+        let live = transcript("conv-listed");
+        std::fs::OpenOptions::new().append(true).open(&live).unwrap().write_all(line(1, "GENERIC").as_bytes()).unwrap();
+        let then = refresh_files(&p, Some(&mut db), &repos, &after, &[live], now);
+        assert_eq!((then.all_sessions[0].title.as_str(), then.all_sessions[0].repo.as_str()), ("Mend the lights", "harbour"));
+    }
+
+    #[test]
+    fn a_helper_that_starts_appears_under_its_session_without_a_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths_in(tmp.path());
+        let parent = "39ed8f4d-6f11-4417-bf89-b6d959225055";
+        let project = p.claude_projects_dir.join("D--code-x");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(format!("{parent}.jsonl")), user_line(parent, "2026-12-26T10:00:00Z", "Go") + "\n").unwrap();
+        let now = Utc::now();
+        let (before, repos) = crate::snapshot::walk_all(&p, None, now);
+        assert_eq!(before.all_sessions.len(), 1);
+
+        let helpers = project.join(parent).join("subagents");
+        std::fs::create_dir_all(&helpers).unwrap();
+        let path = helpers.join("agent-a1.jsonl");
+        std::fs::write(&path, user_line(parent, "2026-12-26T10:01:00Z", "You look at the pumps") + "\n").unwrap();
+        std::fs::write(helpers.join("agent-a1.meta.json"), r#"{"description":"Look at the pumps"}"#).unwrap();
+        let after = refresh_files(&p, None, &repos, &before, std::slice::from_ref(&path), now);
+        let helper = after.all_sessions.iter().find(|s| s.id == "agent-a1").expect("listed");
+        assert_eq!((helper.parent_session_id.as_deref(), helper.title.as_str()), (Some(parent), "Look at the pumps"));
+        assert!(helper.is_subagent);
+        assert_eq!(after.all_sessions.len(), 2, "its session is still there");
+    }
+
+    /// Seen on 26 December 2026: two sessions continued in another worktree showed what they said on the 21st.
+    #[test]
+    fn the_older_of_two_transcripts_never_replaces_the_newer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths_in(tmp.path());
+        let id = "4bef60c1-ff97-5158-ad16-d101579d3c79";
+        let file = |folder: &str, day: u32, said: &str| {
+            let dir = p.claude_projects_dir.join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("{id}.jsonl"));
+            std::fs::write(&path, user_line(id, &format!("2026-12-{day}T10:00:00Z"), said) + "\n").unwrap();
+            path
+        };
+        let newer = file("D--code-a", 26, "the newer");
+        let older = file("D--code-b", 21, "the older");
+        // Something touched the old copy last.
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&older).unwrap().set_modified(later).unwrap();
+        let is_newer = |snap: &WorkspaceSnapshot| {
+            let all: Vec<_> = snap.all_sessions.iter().map(|s| (s.last_message.as_str(), s.source_path.as_ref())).collect();
+            assert_eq!(all, [("the newer", Some(&newer))]);
+        };
+
+        let now = Utc::now();
+        let mut db = HearthDb::open(&p).unwrap();
+        let (walked, repos) = crate::snapshot::walk_all(&p, Some(&mut db), now);
+        is_newer(&walked);
+        is_newer(&refresh_files(&p, Some(&mut db), &repos, &walked, std::slice::from_ref(&older), now));
+
+        // A program that knows only the old copy does not write it over the stored one either.
+        let mut empty = walked.clone();
+        empty.all_sessions.clear();
+        let only_old = refresh_files(&p, Some(&mut db), &repos, &empty, std::slice::from_ref(&older), now);
+        assert_eq!(only_old.all_sessions[0].last_message, "the older");
+        is_newer(&db.load_fast_snapshot(&p).unwrap().unwrap());
+
+        // Once the newer one is deleted, the old copy is all there is.
+        std::fs::remove_file(&newer).unwrap();
+        let left = refresh_files(&p, None, &repos, &walked, &[older], now);
+        assert_eq!(left.all_sessions[0].last_message, "the older");
     }
 
     #[test]

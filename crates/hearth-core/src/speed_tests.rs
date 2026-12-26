@@ -5,7 +5,7 @@
 use crate::db::{HearthDb, SessionSyncMeta};
 use crate::model::{LiveState, LiveStatus, MessagePreview, Provider, SessionRecord, SessionStatus, WorkspaceSnapshot};
 use crate::paths::HearthPaths;
-use crate::refresh::refresh_files;
+use crate::refresh::{refresh_files, settle_stored_agy};
 use crate::repo::KnownRepo;
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashMap;
@@ -154,6 +154,61 @@ fn speed_of_one_new_line_in_the_service() {
     let stored = db.load_fast_snapshot(&p).unwrap().unwrap();
     let kept = stored.all_sessions.iter().find(|s| s.id == "speed-live").unwrap();
     assert!(kept.last_message.contains(&format!("Message {n}.")), "{}", kept.last_message);
+}
+
+/// Antigravity's own notes: `n` conversations `conv-00000`..., each with a title and a folder.
+fn agy_notes(tmp: &TempDir, n: usize) -> rusqlite::Connection {
+    let notes = rusqlite::Connection::open(tmp.path().join("agy").join("conversation_summaries.db")).unwrap();
+    notes
+        .execute_batch(
+            "PRAGMA synchronous = OFF;
+             CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT '',
+               agent_name text NOT NULL DEFAULT '', parent_conversation_id text NOT NULL DEFAULT '',
+               last_modified_time datetime NOT NULL, workspace_uris text NOT NULL DEFAULT '');
+             BEGIN;",
+        )
+        .unwrap();
+    for i in 0..n {
+        let folder = format!("[\"file:///d%3A/code/project-{:02}\"]", i % 40);
+        let row = rusqlite::params![format!("conv-{i:05}"), format!("Title number {i}"), folder];
+        notes.execute("INSERT INTO conversation_summaries VALUES (?1, ?2, '', '', '2026-12-26', ?3)", row).unwrap();
+    }
+    notes.execute_batch("COMMIT;").unwrap();
+    notes
+}
+
+/// The same for an Antigravity conversation, which also writes into its notes as it works.
+#[test]
+fn speed_of_one_new_line_in_an_antigravity_conversation() {
+    let (tmp, now) = (TempDir::new().unwrap(), Utc::now());
+    let p = paths(&tmp);
+    let (mut db, mut sessions) = store(&p, 3000, now);
+    sessions.truncate(300);
+    let notes = agy_notes(&tmp, 400);
+    let logs = p.agy_brain_dir.join("conv-00001").join(".system_generated").join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let live = logs.join("transcript.jsonl");
+    let step = |n: usize| {
+        let kind = if n == 0 { "USER_INPUT" } else { "PLANNER_RESPONSE" };
+        serde_json::json!({"step_index": n, "type": kind, "source": "MODEL", "status": "DONE", "created_at": now, "content": format!("Step {n} of the work.")}).to_string() + "\n"
+    };
+    std::fs::write(&live, (0..400).map(step).collect::<String>()).unwrap();
+    let repos: Vec<KnownRepo> = (0..40).map(|i| KnownRepo { name: format!("project-{i:02}"), path: PathBuf::from(format!("D:/code/project-{i:02}")), remote: None }).collect();
+    let mut snap = refresh_files(&p, Some(&mut db), &repos, &snapshot(sessions, now), std::slice::from_ref(&live), now);
+    let mut n = 400;
+    measure("one new line in an Antigravity transcript, 300 listed, 3,000 stored, 400 noted", 21, || {
+        n += 1;
+        std::fs::OpenOptions::new().append(true).open(&live).unwrap().write_all(step(n).as_bytes()).unwrap();
+        notes.execute("UPDATE conversation_summaries SET last_modified_time = ?1 WHERE conversation_id = 'conv-00001'", [n.to_string()]).unwrap();
+        snap = refresh_files(&p, Some(&mut db), &repos, &snap, std::slice::from_ref(&live), now);
+    });
+    assert_eq!(snap.all_sessions.len(), 301);
+
+    // Sessions stored before their title and folder were taken in.
+    let bare = |i: usize| SessionRecord { id: format!("conv-{i:05}"), provider: Provider::Google, repo: "(unassigned)".into(), cwd: None, source_path: None, ..session(&p, i, now) };
+    db.sync_snapshot(&snapshot((0..400).map(bare).collect(), now), &HashMap::new()).unwrap();
+    measure("400 stored Antigravity sessions get their title and folder", 1, || assert_eq!(settle_stored_agy(&p, &mut db, &repos).unwrap(), 400));
+    measure("the same once they have them", 21, || assert_eq!(settle_stored_agy(&p, &mut db, &repos).unwrap(), 0));
 }
 
 /// What a program of an agent's own pays to look at all sessions by itself (`hearth_status`), instead of reading what the

@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct AgySummaryMeta {
     pub(super) title: String,
     pub(super) agent_name: String,
@@ -25,7 +25,7 @@ struct CachedSummaries {
     /// `(len, mtime)` of the database and of its `-wal` file: agy keeps the db in WAL mode, so recent writes may
     /// only show in the WAL.
     stamp: [(u64, Option<SystemTime>); 2],
-    summaries: HashMap<String, AgySummaryMeta>,
+    summaries: Arc<HashMap<String, AgySummaryMeta>>,
 }
 
 fn file_stamp(path: &Path) -> (u64, Option<SystemTime>) {
@@ -38,15 +38,15 @@ const SUMMARY_BUSY_MS: u64 = 1000;
 /// Strictly read-only loader for Antigravity's `conversation_summaries.db` located beside `brain_dir`, cached until
 /// the database or its WAL changes. Empty if it is missing or its schema differs; a read that fails while agy
 /// writes keeps the last good summaries.
-pub(super) fn load_agy_summaries(brain_dir: &Path) -> HashMap<String, AgySummaryMeta> {
+pub(super) fn load_agy_summaries(brain_dir: &Path) -> Arc<HashMap<String, AgySummaryMeta>> {
     // One for each database: agy's and the app's.
     static SUMMARY_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedSummaries>>> = OnceLock::new();
     let Some(parent) = brain_dir.parent() else {
-        return HashMap::new();
+        return Arc::default();
     };
     let db_path = parent.join("conversation_summaries.db");
     if !db_path.is_file() {
-        return HashMap::new();
+        return Arc::default();
     }
     let stamp = [file_stamp(&db_path), file_stamp(&parent.join("conversation_summaries.db-wal"))];
 
@@ -64,6 +64,7 @@ pub(super) fn load_agy_summaries(brain_dir: &Path) -> HashMap<String, AgySummary
         let kept = lock.lock().ok().and_then(|g| g.get(&db_path).map(|c| c.summaries.clone()));
         return kept.unwrap_or_default();
     };
+    let summaries = Arc::new(summaries);
     if let Ok(mut guard) = lock.lock() {
         guard.insert(db_path, CachedSummaries { stamp, summaries: summaries.clone() });
     }

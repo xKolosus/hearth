@@ -249,33 +249,43 @@ pub fn scan_claude_sessions(
         }
     }
     primary.sort_by(|a, b| b.mtime.cmp(&a.mtime));
-    // A session that moved to another folder leaves its old transcript behind under the same id: the newest one is it.
-    let mut seen = std::collections::HashSet::new();
-    primary.retain(|c| seen.insert(c.stem.clone()));
     primary.truncate(120);
     subagents.sort_by(|a, b| b.mtime.cmp(&a.mtime));
-    subagents.truncate(40);
+    subagents.truncate(MAX_HELPERS);
 
     let mut sessions = Vec::new();
     for c in primary.into_iter().chain(subagents) {
-        let Some(mut rec) = parse_claude_jsonl_with_meta(
-            &c.stem,
-            &c.path,
-            Some((c.len, c.mtime)),
-            c.fallback_cwd.as_deref(),
-            known_repos,
-            now,
-        ) else {
-            continue;
-        };
-        if c.parent_id.is_some() {
-            rec.parent_session_id = c.parent_id;
-            apply_subagent_meta(&mut rec, &c.path);
-        }
-        sessions.push(rec);
+        let known_meta = Some((c.len, c.mtime));
+        let cwd = c.fallback_cwd.as_deref();
+        sessions.extend(read_transcript(&c.stem, &c.path, c.parent_id.as_deref(), known_meta, cwd, known_repos, now));
     }
     sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    // A session that moved to another folder leaves its old transcript behind under the same id, and its helpers' too:
+    // the one that says the newest thing is it, whichever file was touched last.
+    let mut seen = std::collections::HashSet::new();
+    sessions.retain(|s| seen.insert(s.id.clone()));
     sessions
+}
+
+/// How many helpers (subagents) are listed, the newest ones.
+pub(crate) const MAX_HELPERS: usize = 40;
+
+/// One transcript as a session. `parent`: the session it is a helper of, for `<parent>/subagents/agent-<id>.jsonl`.
+pub(crate) fn read_transcript(
+    id: &str,
+    path: &Path,
+    parent: Option<&str>,
+    known_meta: Option<(u64, SystemTime)>,
+    fallback_cwd: Option<&Path>,
+    known_repos: &[KnownRepo],
+    now: DateTime<Utc>,
+) -> Option<SessionRecord> {
+    let mut rec = parse_claude_jsonl_with_meta(id, path, known_meta, fallback_cwd, known_repos, now)?;
+    if let Some(parent) = parent {
+        rec.parent_session_id = Some(parent.to_string());
+        apply_subagent_meta(&mut rec, path);
+    }
+    Some(rec)
 }
 
 /// A transcript found by [`scan_claude_sessions`]; `parent_id` is set for the current subagent layout.
@@ -316,7 +326,7 @@ fn jsonl_candidate(
 }
 
 /// `8-4-4-4-12` hex, the shape of Claude Code session ids.
-fn is_uuid_like(name: &str) -> bool {
+pub(crate) fn is_uuid_like(name: &str) -> bool {
     name.len() == 36
         && name.char_indices().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => c == '-',

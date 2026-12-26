@@ -10,7 +10,7 @@ use crate::db::HearthDb;
 use crate::model::WorkspaceSnapshot;
 use crate::os::{watch_folder, FolderChange, FolderWatch};
 use crate::paths::HearthPaths;
-use crate::refresh::{active_transcripts, refresh_files, OpenCodeWatch};
+use crate::refresh::{active_transcripts, refresh_files, settle_stored_agy, AgyNotesWatch, OpenCodeWatch};
 use crate::repo::KnownRepo;
 use crate::serve::external_lock::{LockFile, LockSource};
 use crate::snapshot::{load_fast_snapshot, open_seeded, repos_known_to, walk_all};
@@ -74,11 +74,17 @@ fn run(paths: HearthPaths, lock: Option<LockFile>, board: &ScanBoard) {
     // OpenCode's sessions live in one SQLite store, not in watched transcript folders.
     let mut opencode = OpenCodeWatch::new(&paths);
     let mut quota = QuotaWatch::new(&paths, Instant::now());
+    // What Antigravity notes about a conversation (its title, its folder) lies outside those folders too.
+    let mut agy_notes = AgyNotesWatch::new(&paths);
     let mut scanner = Scanner::open(paths);
     loop {
         listen(&rx, &mut planner);
         if let Some(store) = opencode.poll(Instant::now()) {
             planner.changed(FolderChange::Paths(vec![store]), Instant::now());
+        }
+        let noted = agy_notes.poll(Instant::now());
+        if !noted.is_empty() {
+            planner.changed(FolderChange::Paths(noted), Instant::now());
         }
         let changed = live_rx.try_iter().count() > 0;
         if live.due(changed, Instant::now()) && scanner.sync_live() {
@@ -165,6 +171,9 @@ impl Scanner {
             Step::Wait => false,
             Step::Full => {
                 let (snap, repos) = walk_all(&self.paths, self.db.as_mut(), now);
+                if let Some(db) = self.db.as_mut() {
+                    let _ = settle_stored_agy(&self.paths, db, &repos);
+                }
                 self.repos = repos;
                 self.last = Some(snap);
                 true

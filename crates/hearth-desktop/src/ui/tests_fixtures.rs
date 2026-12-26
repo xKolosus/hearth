@@ -447,7 +447,7 @@ pub(crate) fn cut_texts(ui: &Ui, id: Id, out: &mut Vec<String>) {
     }
     let cut = match &node.kind {
         Kind::Paragraph(text) => text.height_at(node.rect.w) > node.rect.h + 1.0,
-        Kind::Text(l) => text::shape(l.font, l.size, &l.text).width > node.rect.w + 1.0,
+        Kind::Text(l) => text::shape(l.font, l.size, &l.text()).width > node.rect.w + 1.0,
         _ => false,
     };
     if cut {
