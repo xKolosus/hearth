@@ -4,10 +4,12 @@ A small h that is a fireplace, and an anvil just struck. Flat inks, no gradients
 Change a mark here, then run `python docs/brand/make.py`; both outputs are written from the same shapes.
 """
 import math
+import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 RUST = HERE.parents[1] / "crates" / "hearth-icon" / "src" / "marks.rs"
+PHONE = HERE.parents[1] / "phone" / "android" / "res" / "drawable" / "mark.xml"
 
 PAPER, INK, ORANGE, YELLOW = "#F3EADA", "#211C19", "#D9481C", "#F6B733"
 RUST_RED, PALE, AMBER = "#8E2B0F", "#FFE3A0", "#B9761A"
@@ -240,6 +242,28 @@ def rust():
     return "".join(out)
 
 
+def android():
+    """The phone's icon: the same drawing without its tile. Android cuts the icon to a shape of its own, so the
+    drawing stays in the middle 66 of 108."""
+    body = svg_shapes(hearth("night", False)[2:])
+    paths = []
+    for paint, path in re.findall(r'<path (.*?) d="(.*?)"/>', body):
+        given = dict(re.findall(r'([\w-]+)="(.*?)"', paint))
+        if "stroke" in given:
+            look = (f'android:strokeColor="{given["stroke"]}" android:strokeWidth="{given["stroke-width"]}" '
+                    'android:strokeLineJoin="round" android:strokeLineCap="round"')
+        else:
+            look = f'android:fillColor="{given["fill"]}"'
+        paths.append(f'        <path android:pathData="{path}" {look} />\n')
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n<!-- Written by docs/brand/make.py: change the mark there. -->\n'
+        '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" '
+        'android:viewportWidth="108" android:viewportHeight="108">\n'
+        '    <group android:scaleX="0.68" android:scaleY="0.68" android:translateX="19.3" android:translateY="20.3">\n'
+        + "".join(paths) + "    </group>\n</vector>\n"
+    )
+
+
 if __name__ == "__main__":
     for mark in MARKS:
         name = mark.capitalize()
@@ -254,3 +278,4 @@ if __name__ == "__main__":
     mark = f'<svg x="84" y="68" width="184" height="184" viewBox="0 0 100 100">{svg_shapes(hearth("night", False))}</svg>'
     banner.write_text(f"{before}<!-- mark: written by make.py -->\n  {mark}\n  <!-- /mark -->{after}", encoding="utf-8", newline="\n")
     RUST.write_text(rust(), encoding="utf-8", newline="\n")
+    PHONE.write_text(android(), encoding="utf-8", newline="\n")
