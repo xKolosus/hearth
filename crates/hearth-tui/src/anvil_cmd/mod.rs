@@ -262,6 +262,8 @@ pub(crate) struct TurnPlan<'a> {
 pub(crate) enum Turn {
     Go(SlotView, Option<String>),
     Out(i32),
+    /// The slot lapsed before its job began: this PC was too busy for this program to say in time that it is still there.
+    Lapsed,
 }
 
 /// What one try at the build lock found.
@@ -314,7 +316,10 @@ pub(crate) fn take_turn(
                 return Ok(Turn::Out(LOCK_HELD_EXIT));
             }
             std::thread::sleep(pace.poll);
-            view = expect_slot(call_patiently(srv, Request::Heartbeat { id }, pace)?)?;
+            view = match expect_slot(call_patiently(srv, Request::Heartbeat { id }, pace)?) {
+                Err(why) if why == format!("slot {id} is already {}", SlotState::Expired.as_str()) => return Ok(Turn::Lapsed),
+                beat => beat?,
+            };
         }
         if view.slot.state != SlotState::Running {
             return Err(format!("slot {id} ended while waiting ({})", view.slot.state.as_str()));
@@ -383,6 +388,30 @@ pub(crate) fn take_turn(
         if view.slot.state == SlotState::Running {
             // Granted again at once (the holder left between our look and serve's): look again after a pause.
             std::thread::sleep(pace.poll);
+        }
+    }
+}
+
+/// Asks for a slot and waits for its turn, once more when it lapsed meanwhile. `ready` is told each slot's number first.
+pub(crate) fn turn_for<M>(
+    srv: &mut impl Serve,
+    ask: &SlotAsk,
+    plan: &TurnPlan<'_>,
+    pace: Pace,
+    out: &mut impl Write,
+    mut ready: impl FnMut(u64) -> Result<M, String>,
+) -> Result<(Turn, Option<String>, M), String> {
+    loop {
+        // A token of its own each time, or serve would answer with the slot that lapsed.
+        let ask = SlotAsk { client_token: hearth_core::os::random_token().ok(), ..ask.clone() };
+        let (view, secret) = expect_granted(srv.call(Request::RequestSlot { ask })?)?;
+        let id = view.slot.id;
+        let made = ready(id).inspect_err(|_| give_back(srv, id, &secret))?;
+        match take_turn(srv, view, &secret, plan, pace, out)? {
+            Turn::Lapsed if waited_out(plan).is_none() => {
+                writeln!(out, "Slot {id} lapsed while this PC was too busy to answer: asking again.").map_err(|e| e.to_string())?;
+            }
+            turn => return Ok((turn, secret, made)),
         }
     }
 }
@@ -564,8 +593,7 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
     if let Some(note) = &program.note {
         writeln!(out, "{note}").map_err(|e| e.to_string())?;
     }
-    let mut ask = args.ask(std::process::id());
-    ask.client_token = hearth_core::os::random_token().ok();
+    let ask = args.ask(std::process::id());
     let settings = AnvilSettings::load(paths);
     let lock_path = if args.build_lock {
         Some(build_lock_path(&settings, &ask.repo)?)
@@ -573,15 +601,6 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
         None
     };
     let mut srv = Loopback(paths);
-    let (view, secret) = expect_granted(srv.call(Request::RequestSlot { ask })?)?;
-    let id = view.slot.id;
-    let release = |usage: Option<Usage>| Request::Release { id, usage, secret: secret.clone() };
-    // The command runs in a job named after the slot, so serve can end the whole tree if this run stalls.
-    let meter = JobMeter::named(&slot_job_name(id)).ok();
-    if lock_path.is_some() && meter.is_none() {
-        let _ = call(paths, release(None));
-        return Err("--build-lock needs a job object to track the build; none could be made".into());
-    }
     let plan = TurnPlan {
         no_wait: args.no_wait,
         wait: args
@@ -590,10 +609,19 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
         lock: lock_path.as_deref().map(|p| (p, args.max_minutes.unwrap_or(0))),
         others: &settings.other_locks,
     };
-    let (view, line) = match take_turn(&mut srv, view, &secret, &plan, PACE, out)? {
+    // The command runs in a job named after the slot, so serve can end the whole tree if this run stalls.
+    let job_for = |id| match JobMeter::named(&slot_job_name(id)).ok() {
+        None if lock_path.is_some() => Err("--build-lock needs a job object to track the build; none could be made".to_string()),
+        meter => Ok(meter),
+    };
+    let (turn, secret, meter) = turn_for(&mut srv, &ask, &plan, PACE, out, job_for)?;
+    let (view, line) = match turn {
         Turn::Go(view, line) => (view, line),
         Turn::Out(code) => return Ok(code),
+        Turn::Lapsed => return Ok(LOCK_HELD_EXIT),
     };
+    let id = view.slot.id;
+    let release = |usage: Option<Usage>| Request::Release { id, usage, secret: secret.clone() };
     // The lock may be held now: a closed stdout must not stop the run before the code that frees it.
     let _ = writeln!(out, "{}", running_line(&view));
     if let (Some(path), Some(line)) = (&lock_path, &line) {

@@ -173,9 +173,8 @@ fn the_outbox_shows_who_got_what_and_when_it_was_read() {
     assert!(format_outbox(&[], &away).starts_with("Nothing sent yet"));
 }
 
-#[test]
-fn run_flags_set_a_weight_only_when_given() {
-    let base = RunArgs {
+fn sample_run() -> RunArgs {
+    RunArgs {
         kind: KindArg::Test,
         cores: None,
         ram_mb: None,
@@ -192,7 +191,12 @@ fn run_flags_set_a_weight_only_when_given() {
         no_wait: false,
         wait_minutes: None,
         command: vec!["cargo".into(), "test".into()],
-    };
+    }
+}
+
+#[test]
+fn run_flags_set_a_weight_only_when_given() {
+    let base = sample_run();
     assert_eq!(base.weight(), None);
     let ask = base.ask(7);
     assert_eq!(
@@ -283,6 +287,32 @@ fn wait_minutes_cancels_the_slot_and_exits_75() {
     let text = String::from_utf8(out).unwrap();
     assert_eq!(text.matches("hearth wait 10m --slot 20").count(), 1, "named once: {text}");
     assert!(text.contains("Slot 20 queued #2") && text.contains("Waited 5 min without a turn: cancelled slot 20."), "{text}");
+}
+
+/// Seen on 26 Dec: this PC ran out of memory, the waiting run could not say that it was still there, and it gave up.
+#[test]
+fn a_run_whose_slot_lapsed_while_it_waited_asks_again() {
+    let mut id = 30;
+    let mut srv = scripted(|req| match req {
+        Request::RequestSlot { .. } => {
+            id += 1;
+            Ok(Response::Slot { view: view(id, SlotState::Queued, Some(1)), secret: Some("s3".into()) })
+        }
+        Request::Heartbeat { id: 31 } => Ok(Response::error("slot 31 is already expired")),
+        Request::Heartbeat { id: 32 } => as_slot(view(32, SlotState::Running, None)),
+        other => Err(format!("unexpected {other:?}")),
+    });
+    let ask = sample_run().ask(1);
+    let mut out = Vec::new();
+    let mut readied = Vec::new();
+    let ready = |id| Ok(readied.push(id));
+    let turn = turn_for(&mut srv, &ask, &plan(None, &[]), QUICK, &mut out, ready);
+    let Ok((Turn::Go(v, None), Some(_), ())) = turn else { panic!("{turn:?}") };
+    let tokens: Vec<_> = srv.asked.iter().filter_map(|r| if let Request::RequestSlot { ask } = r { ask.client_token.clone() } else { None }).collect();
+    assert_eq!((v.slot.id, readied), (32, vec![31, 32]));
+    assert!(tokens.len() == 2 && tokens[0] != tokens[1], "a new request, not the lapsed slot again");
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Slot 31 lapsed while this PC was too busy to answer: asking again."), "{text}");
 }
 
 #[test]

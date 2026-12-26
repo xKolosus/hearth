@@ -13,6 +13,11 @@ const OPTION_H: f32 = 30.0;
 const DETAIL_MAX_H: f32 = 220.0;
 const QUESTIONS_MAX_H: f32 = 300.0;
 
+/// How tall the scrolling part of a card may be: in a low window less, so that the message box below stays whole.
+fn room(ui: &Ui, most: f32) -> f32 {
+    (unzoom(ui.size.1) - 490.0).clamp(96.0, most)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AskButton {
     Allow,
@@ -203,7 +208,7 @@ impl RelayUiState {
             // The height is worked out first, so the box is as tall as its text up to the limit, then scrolls.
             let frame = ui.list(
                 ids.question_panel,
-                Style::new().w(Len::Fill(1.0)).h(Len::Px(DETAIL_MAX_H)).pad(12.0, 8.0, 12.0, 8.0).gap(6.0).radius(RADII.control).fill(p.code_bg).border(1.0, p.line),
+                Style::new().w(Len::Fill(1.0)).h(Len::Px(room(ui, DETAIL_MAX_H))).pad(12.0, 8.0, 12.0, 8.0).gap(6.0).radius(RADII.control).fill(p.code_bg).border(1.0, p.line),
             );
             ui.set_name(frame, if plan { "Plan to approve" } else { "What it wants to do" });
             let tall = if plan {
@@ -216,7 +221,7 @@ impl RelayUiState {
                 ui.paragraph(frame, text, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
                 h
             };
-            ui.nodes[frame].style.h = Len::Px((tall + 18.0).min(DETAIL_MAX_H));
+            ui.nodes[frame].style.h = Len::Px((tall + 18.0).min(room(ui, DETAIL_MAX_H)));
         }
         let mut buttons = vec![(if plan { "Approve" } else { "Allow" }, AskButton::Allow)];
         if ask.turn_scope.is_some() {
@@ -257,8 +262,8 @@ impl RelayUiState {
         };
         let options: f32 = questions.iter().flat_map(|q| &q.options).map(|(label, about)| option_h(label, about) + 4.0).sum();
         let tall = heads.iter().sum::<f32>() + options + questions.len() as f32 * 12.0;
-        let parent = if tall > QUESTIONS_MAX_H {
-            let list = ui.list(ids.question_panel, Style::new().w(Len::Fill(1.0)).h(Len::Px(QUESTIONS_MAX_H)).pad(0.0, 0.0, 14.0, 0.0).gap(8.0));
+        let parent = if tall > room(ui, QUESTIONS_MAX_H) {
+            let list = ui.list(ids.question_panel, Style::new().w(Len::Fill(1.0)).h(Len::Px(room(ui, QUESTIONS_MAX_H))).pad(0.0, 0.0, 14.0, 0.0).gap(8.0));
             ui.set_name(list, "Questions");
             ids.question_scroll = Some(list);
             list

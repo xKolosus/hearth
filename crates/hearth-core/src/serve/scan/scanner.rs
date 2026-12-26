@@ -238,7 +238,7 @@ mod tests {
         assert!(quota.changed(start + QUOTA_LOOK * 2));
         assert!(!quota.changed(start + QUOTA_LOOK * 3), "once");
         assert!(scanner.apply(&nothing, now));
-        let stored = scanner.db.as_ref().unwrap().load_fast_snapshot(&paths).unwrap().unwrap().quota;
-        assert_eq!(stored, [bucket("a", 0.4)]);
+        let stored = scanner.db.as_ref().unwrap().stored_quota();
+        assert_eq!(stored, [("a".to_string(), Some(0.4))]);
     }
 }

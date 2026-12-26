@@ -62,6 +62,13 @@ fn session_upsert_sql() -> String {
 }
 
 impl HearthDb {
+    #[cfg(test)]
+    pub(crate) fn stored_quota(&self) -> Vec<(String, Option<f64>)> {
+        let mut rows = self.conn.prepare("SELECT bucket_id, remaining_fraction FROM quota_snapshots ORDER BY bucket_id").unwrap();
+        let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
     /// Loads cached `(source_path -> DbCachedSession)` entries for persistent incremental parsing.
     pub fn load_session_file_cache(&self) -> HashMap<PathBuf, DbCachedSession> {
         let mut out = HashMap::new();

@@ -747,7 +747,7 @@ fn settings_view_builds_and_renders_offscreen() {
     for opt in &ids.set.opts {
         assert_eq!(state.setting_in_control(&ui, &ids, opt.key), read_setting(opt.key, &state.config), "{:?}", opt.key);
     }
-    assert_eq!(read_setting(SetKey::Of(Provider::Google, SetPart::Effort), &state.config), SetVal::Pick(3));
+    assert_eq!(read_setting(SetKey::Of(Provider::Google, SetPart::Effort), &state.config), SetVal::Pick(2), "the level in the model's name");
     assert_eq!(read_setting(SetKey::Of(Provider::Anthropic, SetPart::Ask), &state.config), SetVal::Pick(1));
     assert_eq!(read_setting(SetKey::ProjectFolders, &state.config), SetVal::Text(r"D:\code; D:\projects".into()));
 

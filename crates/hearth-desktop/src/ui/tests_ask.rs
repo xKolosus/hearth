@@ -246,7 +246,7 @@ fn a_card_shows_its_whole_text_in_a_wide_window_and_in_the_smallest() {
             cut_texts(&ui, ids.question_panel, &mut cut);
             assert!(cut.is_empty(), "{name} at {w}, Inspector {aside}: {cut:?}");
             let bottom = ui.nodes[ids.composer_wrap].rect.bottom();
-            assert!(bottom <= h as f32, "{name} at {w}: the message box stays on screen, {bottom}");
+            assert!(bottom <= ui.nodes[ids.status_banner].rect.y, "{name} at {w}: the message box stays on screen, {bottom}");
         }
     }
 }

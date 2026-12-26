@@ -990,7 +990,8 @@ fn engine_snapshot_aggregates_providers_repos_claims_lock_quota_gallery_and_stat
     assert_eq!(snap.repos[0].active_google, 0);
     assert_eq!(snap.repos[0].google_tokens, 1250);
     assert_eq!(snap.repos[0].anthropic_tokens, 8400);
-    assert!((snap.repos[0].active_secs - 15.0).abs() < 1.0);
+    // 15 s of the finished turn, and as many of the one that is still open.
+    assert!((snap.repos[0].active_secs - 30.0).abs() < 1.0);
 
     // Claims, build lock, quota mapping, gallery
     assert_eq!(snap.claims.len(), 1);
