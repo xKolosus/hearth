@@ -2815,7 +2815,7 @@ mod tests {
                 ui.nodes[app.ids.composer].rect.h
             };
             let (short, five, endless) = (tall(&mut ui, "hello"), tall(&mut ui, "1\n2\n3\n4\n5"), tall(&mut ui, &"many words ".repeat(900)));
-            assert!(short == 60.0 && five > 80.0 && endless >= five && endless <= 240.0, "{w}: {short}, {five}, {endless}");
+            assert!(short == 60.0 && (80.0..=100.0).contains(&five) && endless >= five && endless <= 240.0, "{w}: {short}, {five}, {endless}");
             assert_eq!(tall(&mut ui, ""), short, "and it goes back once the text is sent");
         }
     }

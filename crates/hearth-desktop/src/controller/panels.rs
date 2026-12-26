@@ -254,8 +254,8 @@ impl HearthApp {
         let text = ui.field_text(field);
         let known = self.panels.written.as_ref().is_some_and(|w| w.text == text && w.at == [wide, prose()]);
         if !known {
-            // So much text fills the box whatever its width.
-            let h = if text.len() > 8000 { COMPOSER_MAX_H } else { para_height(&Paragraph::new(text, fonts().sans, prose(), self.state.palette.ink), wide) };
+            // So much text fills the box whatever its width. A field sets its lines without the room a paragraph gives them.
+            let h = if text.len() > 8000 { COMPOSER_MAX_H } else { para_height(&Paragraph::new(text, fonts().sans, prose(), self.state.palette.ink).leading(1.0), wide) };
             self.panels.written = Some(Written { text: text.to_string(), at: [wide, prose()], h: h.ceil() + 4.0 });
         }
         let now = self.panels.composer_h;
