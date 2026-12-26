@@ -6,7 +6,7 @@ use crate::stderr_tail::{drain_tail, Tail, STDERR_TAIL_BYTES};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -37,6 +37,17 @@ pub(super) enum Heard {
     Enough,
 }
 
+type Pipes = (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>);
+
+/// Starts the program and gives it to `control`: the one place that does.
+fn start(mut cmd: Command, control: &RunControl) -> std::io::Result<Pipes> {
+    hide_console_window(&mut cmd);
+    let mut child = cmd.spawn()?;
+    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    control.adopt(child);
+    Ok(pipes)
+}
+
 pub(super) struct Talk {
     control: RunControl,
     lines: Receiver<Value>,
@@ -54,10 +65,7 @@ impl Talk {
             cmd.arg("--add-dir").arg(own);
         }
         cmd.current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        hide_console_window(&mut cmd);
-        let mut child = cmd.spawn().map_err(|e| format!("Antigravity could not be started ({bin}): {e}"))?;
-        let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-        control.adopt(child);
+        let (stdin, stdout, stderr) = start(cmd, control).map_err(|e| format!("Antigravity could not be started ({bin}): {e}"))?;
         if let Some(stdin) = stdin {
             control.open_acp_input(stdin);
         }
