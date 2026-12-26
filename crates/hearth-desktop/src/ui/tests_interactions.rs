@@ -811,13 +811,13 @@ fn toggle_sidebar_drawer_and_topbar_breadcrumb_update_cleanly() {
     assert!(ui.nodes[side_div_id].visible);
     assert!(ui.nodes[ids.btn_toggle_sidebar].visible);
 
-    state.toggle_sidebar_drawer(&mut ui, &ids);
+    state.toggle_sidebar_drawer(&mut ui, &mut ids);
     assert!(state.sidebar_hidden_manual);
     assert!(ui.nodes[rail_id].visible);
     assert!(!ui.nodes[side_id].visible);
     assert!(!ui.nodes[side_div_id].visible);
 
-    state.toggle_sidebar_drawer(&mut ui, &ids);
+    state.toggle_sidebar_drawer(&mut ui, &mut ids);
     assert!(!state.sidebar_hidden_manual);
     assert!(ui.nodes[side_id].visible);
     assert!(ui.nodes[side_div_id].visible);

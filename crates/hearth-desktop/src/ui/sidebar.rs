@@ -764,7 +764,10 @@ impl RelayUiState {
                 }
                 if !quiet.is_empty() {
                     let label = if quiet.len() == 1 { "1 project without recent sessions".to_string() } else { format!("{} projects without recent sessions", quiet.len()) };
-                    quiet_row = Some(fold_row(ui, list_id, &label, quiet_open, p));
+                    let row = fold_row(ui, list_id, &label, quiet_open, p);
+                    // Level with the projects: further in, it would be one of the last project's lines.
+                    ui.nodes[row].style.pad[0] = 6.0;
+                    quiet_row = Some(row);
                 }
 
                 if self.show_other_repos && !other_order.is_empty() {

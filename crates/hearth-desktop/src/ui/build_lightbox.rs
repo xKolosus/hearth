@@ -158,6 +158,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     ui.add_shortcut("Ctrl+4", ShortcutTarget::Action(ACTION_VIEW_CLAIMS));
     ui.add_shortcut("Ctrl+5", ShortcutTarget::Action(ACTION_VIEW_CHARTS));
     ui.add_shortcut("Ctrl+6", ShortcutTarget::Action(ACTION_VIEW_SETTINGS));
+    ui.add_shortcut("Ctrl+,", ShortcutTarget::Action(ACTION_VIEW_SETTINGS));
     ui.add_shortcut("Ctrl+7", ShortcutTarget::Action(ACTION_VIEW_CHAT));
     ui.add_shortcut("Ctrl+8", ShortcutTarget::Action(ACTION_VIEW_ANVIL));
     ui.add_shortcut("Ctrl+B", ShortcutTarget::Action(ACTION_TOGGLE_AUX));

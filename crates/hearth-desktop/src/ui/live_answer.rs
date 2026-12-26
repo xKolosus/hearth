@@ -108,6 +108,18 @@ pub(super) fn first_untold(items: &[FeedItem<'_>], sent_at: DateTime<Utc>, parts
     parts.iter().rposition(told).map_or(0, |i| i + 1)
 }
 
+impl LiveAnswer {
+    /// Where the answer stands, once some of it does.
+    pub(super) fn node(&self) -> Option<Id> {
+        self.node.filter(|_| self.drawn > 0)
+    }
+
+    /// The conversation is built again: its place goes with the rest.
+    pub(super) fn leave(&mut self) {
+        (self.node, self.drawn) = (None, 0);
+    }
+}
+
 impl RelayUiState {
     /// How many parts of the answer being written are among `items` already.
     pub(super) fn live_parts_told(&self, items: &[FeedItem<'_>]) -> usize {
@@ -131,7 +143,7 @@ impl RelayUiState {
     pub fn draw_live_answer(&mut self, ui: &mut Ui, ids: &Ids) {
         let live = &self.live_answer;
         let (Some(node), Some(run)) = (live.node, self.shown_run()) else { return };
-        if live.at.is_some_and(|at| at.elapsed() < live.took * 8) || ui.selecting_text() {
+        if live.at.is_some_and(|at| at.elapsed() < live.took * 8) || (ui.selecting_text() && live.drawn > 0) {
             return;
         }
         let parts = run.parts.get(live.from..).unwrap_or_default();
@@ -149,6 +161,9 @@ impl RelayUiState {
         let who = run.model.as_deref().map_or_else(|| provider_display_short(prov).to_string(), hearth_core::normalize_model_name);
         let width = live.width;
         let follow = is_list_near_bottom(ui, ids.insp_messages_list);
+        if live.drawn > 0 {
+            self.keep_feed_selection(ui);
+        }
         ui.clear(node);
         let head = ui.row(node, Style::new().w(Len::Fill(1.0)).h(Len::Px(22.0)).cross(Align::Center).gap(8.0));
         ui.custom(head, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(16.0, 16.0));
@@ -162,6 +177,7 @@ impl RelayUiState {
         }
         let live = &mut self.live_answer;
         (live.drawn, live.took, live.at, live.flow) = (text.len(), began.elapsed(), Some(Instant::now()), flow);
+        self.restore_feed_selection(ui, ids);
     }
 }
 
@@ -232,6 +248,50 @@ mod tests {
             ui.layout();
             println!("{} letters: drawn {:.1} ms, laid out {:.1} ms", n * 25 * 82, drawn.as_secs_f64() * 1e3, (t.elapsed() - drawn).as_secs_f64() * 1e3);
         }
+    }
+
+    #[test]
+    fn text_selected_in_an_answer_stays_selected_while_more_arrives_and_once_it_is_done() {
+        let (mut ui, mut ids, mut state) = tests_jobs::start();
+        let id = state.selected_session_id.clone().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut run = crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), Some(id.clone()), RunControl::new());
+        run.sent_at = Utc::now();
+        state.runs.start(run, rx);
+        state.refresh_inspector(&mut ui, &mut ids);
+        let say = |state: &mut RelayUiState, ui: &mut Ui, ids: &Ids, text: &str| {
+            tx.send(RunEvent::Delta(text.into())).unwrap();
+            state.runs.drain();
+            (state.live_answer.took, state.live_answer.at) = (Duration::ZERO, Some(Instant::now() - FLOW * 2));
+            state.draw_live_answer(ui, ids);
+            ui.layout();
+        };
+        say(&mut state, &mut ui, &ids, "First words.\n\nThen copy this");
+        let list = ids.insp_messages_list;
+        let text = ui.selectable_in(list).into_iter().find(|&n| ui.selectable_text(n) == "Then copy this").expect("it can be selected");
+        let at = |byte| hyperpane::select::TextPos { node: text, byte };
+        ui.select_text(list, at(5), at(9));
+        assert_eq!(ui.selected_text().as_deref(), Some("copy"));
+        say(&mut state, &mut ui, &ids, " line.\n\nAnd more.");
+        assert!(ui.selectable_in(list).iter().any(|&n| ui.selectable_text(n) == "And more."), "the answer goes on");
+        assert_eq!(ui.selected_text().as_deref(), Some("copy"));
+        // The messages above are drawn again, as when a tool has run.
+        state.refresh_inspector(&mut ui, &mut ids);
+        assert_eq!(ui.selected_text().as_deref(), Some("copy"));
+        // The transcript holds it now.
+        let s = state.snapshot.all_sessions.iter_mut().find(|s| s.id == id).unwrap();
+        s.recent_messages.push(hearth_core::MessagePreview {
+            role: "assistant".into(),
+            text: "First words.\n\nThen copy this line.\n\nAnd more.".into(),
+            timestamp: Some(Utc::now()),
+            tool_name: None,
+        });
+        state.refresh_inspector(&mut ui, &mut ids);
+        assert!(state.live_answer.node().is_none(), "nothing is left to tell");
+        assert_eq!(ui.selected_text().as_deref(), Some("copy"));
+        ui.clear_text_selection();
+        say(&mut state, &mut ui, &ids, " Last.");
+        assert_eq!(ui.selected_text(), None, "it does not come back by itself");
     }
 
     #[test]

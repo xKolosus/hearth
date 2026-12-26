@@ -167,3 +167,35 @@ fn the_chips_stay_inside_the_narrowest_list() {
         assert!(r.w > 20.0 && r.right() <= side.right() - 10.0, "{:?} {r:?}", ui.name(*chip));
     }
 }
+
+#[test]
+fn filters_close_when_the_view_or_the_list_goes() {
+    let (mut ui, mut ids, mut state) = with_agents();
+    state.toggle_filters(&mut ui, &mut ids);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Settings);
+    assert!(ids.filters.open.is_none() && ui.top_overlay().is_none());
+    state.switch_view(&mut ui, &mut ids, ViewMode::Focus);
+    state.toggle_filters(&mut ui, &mut ids);
+    state.toggle_sidebar_drawer(&mut ui, &mut ids);
+    assert!(ids.filters.open.is_none() && ui.top_overlay().is_none());
+}
+
+#[test]
+fn projects_without_recent_sessions_stand_level_with_the_projects() {
+    let mut snap = multi_repo_snapshot();
+    for old in snap.all_sessions.iter_mut().filter(|s| s.repo == "lore") {
+        old.updated_at = Some(Utc::now() - chrono::Duration::days(400));
+    }
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (1420.0, 860.0);
+    state.threads_sig = 0;
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    ui.layout();
+    super::tests_jobs::picture(&mut ui, "projects-without-recent");
+    let named = |ui: &Ui, start: &str| (0..ui.nodes.len()).find(|&i| ui.nodes[i].visible && ui.nodes[i].rect.w > 0.0 && ui.name(i).is_some_and(|n| n.starts_with(start)));
+    let fold = named(&ui, "Show 1 project without recent sessions").expect("the line");
+    let chevron = named(&ui, "Collapse parrots").expect("an open project");
+    let ink = ui.nodes[fold].rect.x + ui.nodes[fold].style.pad[0];
+    let r = ui.nodes[chevron].rect;
+    assert!(ink >= r.x && ink < r.right(), "its arrow stands under the project's: {ink} and {r:?}");
+}

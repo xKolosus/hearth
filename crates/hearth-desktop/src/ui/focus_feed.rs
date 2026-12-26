@@ -16,7 +16,8 @@ const BG_TASKS_RESCAN: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// A place in the feed's text that outlives its nodes: the message, which of its texts, and the byte in it.
 pub(crate) struct FeedText {
-    item: usize,
+    /// `None`: the answer being written, which is not among the messages yet.
+    item: Option<usize>,
     nth: usize,
     byte: usize,
     text: String,
@@ -140,6 +141,7 @@ impl RelayUiState {
 
         let away = if self.wrap_seen_only { self.items_out_of_view(ui, ids) } else { Vec::new() };
         self.keep_feed_selection(ui);
+        self.live_answer.leave();
         self.feed_items.clear();
         self.feed_unwrapped.clear();
         ui.clear(ids.insp_messages_list);
@@ -657,11 +659,12 @@ impl RelayUiState {
 
     /// Remembers the text selected in the feed by message, as the feed is about to be built again: a line arrives in a
     /// running answer, or the ages on the messages change.
-    fn keep_feed_selection(&mut self, ui: &Ui) {
+    pub(super) fn keep_feed_selection(&mut self, ui: &Ui) {
         let switched = self.feed_session != self.selected_session_id;
         self.feed_session.clone_from(&self.selected_session_id);
+        let live = self.live_answer.node().map(|id| (None, id));
         let place = |p: TextPos| {
-            self.feed_items.iter().enumerate().find_map(|(item, &id)| {
+            live.into_iter().chain(self.feed_items.iter().enumerate().map(|(i, &id)| (Some(i), id))).find_map(|(item, id)| {
                 let nth = ui.selectable_in(id).iter().position(|&n| n == p.node)?;
                 Some(FeedText { item, nth, byte: p.byte, text: ui.selectable_text(p.node).to_string() })
             })
@@ -673,11 +676,20 @@ impl RelayUiState {
     }
 
     /// Selects the same text again, unless it is gone or no longer says the same.
-    fn restore_feed_selection(&mut self, ui: &mut Ui, ids: &Ids) {
+    pub(super) fn restore_feed_selection(&mut self, ui: &mut Ui, ids: &Ids) {
         let Some((a, b)) = &self.feed_selection else { return };
+        let live = self.live_answer.node();
         let find = |t: &FeedText| {
-            let at = |id: Id| ui.selectable_in(id).get(t.nth).copied().filter(|&n| ui.selectable_text(n).starts_with(&t.text));
-            let node = self.feed_items.get(t.item).and_then(|&id| at(id)).or_else(|| self.feed_items.iter().find_map(|&id| at(id)))?;
+            let same = |&n: &Id| ui.selectable_text(n).starts_with(&t.text);
+            let at = |id: Id| ui.selectable_in(id).get(t.nth).copied().filter(same);
+            let node = match t.item {
+                Some(item) => self.feed_items.get(item).and_then(|&id| at(id)).or_else(|| self.feed_items.iter().find_map(|&id| at(id))),
+                // It grows in its place, until it is one of the last messages.
+                None => live.and_then(at).or_else(|| {
+                    let mut last = live.into_iter().chain(self.feed_items.iter().rev().copied());
+                    last.find_map(|id| ui.selectable_in(id).into_iter().find(same))
+                }),
+            }?;
             Some(TextPos { node, byte: t.byte })
         };
         if let (Some(a), Some(b)) = (find(a), find(b)) {
@@ -1008,9 +1020,6 @@ impl RelayUiState {
                     name: task.label.clone(),
                     path: task.log_path.clone(),
                     command: None,
-                    anvil_slot_id: None,
-                    is_foreign_holder: false,
-                    holder: String::new(),
                 },
             );
         }

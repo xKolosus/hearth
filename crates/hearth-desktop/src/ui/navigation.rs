@@ -268,6 +268,7 @@ impl RelayUiState {
     pub fn switch_view(&mut self, ui: &mut Ui, ids: &mut Ids, view: ViewMode) {
         self.pickers.close(ui);
         self.close_titlebar_popover(ui, ids);
+        self.close_filters(ui, ids);
         if self.page_covers() {
             self.uncover(ui, ids);
         }
@@ -379,10 +380,11 @@ impl RelayUiState {
         }
     }
 
-    pub fn toggle_sidebar_drawer(&mut self, ui: &mut Ui, ids: &Ids) {
+    pub fn toggle_sidebar_drawer(&mut self, ui: &mut Ui, ids: &mut Ids) {
         if !matches!(self.view, ViewMode::Focus | ViewMode::Fleet) {
             return;
         }
+        self.close_filters(ui, ids);
         self.sidebar_hidden_manual = !self.sidebar_hidden_manual;
         self.sync_sidebar_visibility(ui, ids);
         ui.damage_all();

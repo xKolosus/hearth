@@ -117,7 +117,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         },
         Style::new().size(CONTROL_H, CONTROL_H).radius(RADII.control).main(Align::Center),
     );
-    ui.set_name(btn_toggle_aux, "Inspector (Alt+I)");
+    ui.set_name(btn_toggle_aux, "Inspector (Ctrl+B)");
     let aux_icon_row = ui.row(btn_toggle_aux, Style::new().size(CONTROL_H, CONTROL_H).main(Align::Center).cross(Align::Center));
     for ink in [p.ink, p.muted] {
         ui.custom(

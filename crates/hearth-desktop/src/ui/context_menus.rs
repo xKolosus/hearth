@@ -61,9 +61,6 @@ pub enum ContextMenuTarget {
         name: String,
         path: Option<PathBuf>,
         command: Option<String>,
-        anvil_slot_id: Option<u64>,
-        is_foreign_holder: bool,
-        holder: String,
     },
     /// 5C. Inspector — collapsible section header.
     InspectorSection { section: String },
@@ -284,13 +281,8 @@ pub fn build_entries(
         } => build_team_row(parent_id.is_some(), *has_children, *is_folded, *is_running, last_output),
         ContextMenuTarget::InspectorArtifact { path, .. } => build_inspector_artifact(path, &state.config.code_editor),
         ContextMenuTarget::InspectorTask {
-            path,
-            command,
-            anvil_slot_id,
-            is_foreign_holder,
-            holder,
-            ..
-        } => build_inspector_task(path.is_some(), command.is_some(), *anvil_slot_id, *is_foreign_holder, holder),
+            path, command, ..
+        } => build_inspector_task(path.is_some(), command.is_some()),
         ContextMenuTarget::InspectorSection { section } => build_inspector_section(section, state),
         ContextMenuTarget::BoardCard { session_id } => build_board_card(session_id, state),
         ContextMenuTarget::GalleryTile { path, session_id, .. } => build_gallery_tile(path, session_id, state),
@@ -383,13 +375,11 @@ fn build_session_row(session_id: &str, state: &RelayUiState) -> Vec<MenuEntry> {
         MenuEntry::Item(MenuItem::new("session_rename", "Rename…")),
         MenuEntry::Item(MenuItem::new("session_open_diff", "Open Diff").shortcut("d")),
         MenuEntry::Separator,
-        MenuEntry::Item(
-            MenuItem::new(
-                "session_toggle_archive",
-                if is_archived { "Unarchive Session…" } else { "Archive Session…" },
-            )
-            .danger(true),
-        ),
+        MenuEntry::Item(if is_archived {
+            MenuItem::new("session_unarchive", "Unarchive Session")
+        } else {
+            MenuItem::new("session_toggle_archive", "Archive Session…").danger(true)
+        }),
         MenuEntry::Item(stop_item),
     ]
 }
@@ -531,13 +521,7 @@ fn build_inspector_artifact(path: &std::path::Path, editor: &str) -> Vec<MenuEnt
     entries
 }
 
-fn build_inspector_task(
-    has_path: bool,
-    has_command: bool,
-    anvil_slot_id: Option<u64>,
-    is_foreign_holder: bool,
-    holder: &str,
-) -> Vec<MenuEntry> {
+fn build_inspector_task(has_path: bool, has_command: bool) -> Vec<MenuEntry> {
     let mut open_log = MenuItem::new("task_open_log", "Open Task Log");
     let mut reveal = MenuItem::new("task_reveal", "Reveal in Explorer");
     if !has_path {
@@ -549,25 +533,7 @@ fn build_inspector_task(
     if !has_command {
         copy_cmd = copy_cmd.disabled("No command recorded");
     }
-    let mut entries = vec![
-        MenuEntry::Item(open_log),
-        MenuEntry::Item(reveal),
-        MenuEntry::Item(copy_cmd),
-    ];
-    if anvil_slot_id.is_some() {
-        let mut release = MenuItem::new("task_release_slot", "Release Anvil Slot…").danger(true);
-        if is_foreign_holder {
-            let reason = if holder.trim().is_empty() {
-                "Held by another session".to_string()
-            } else {
-                format!("Held by {holder}")
-            };
-            release = release.disabled(reason);
-        }
-        entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::Item(release));
-    }
-    entries
+    vec![MenuEntry::Item(open_log), MenuEntry::Item(reveal), MenuEntry::Item(copy_cmd)]
 }
 
 fn build_inspector_section(section: &str, state: &RelayUiState) -> Vec<MenuEntry> {
@@ -601,13 +567,11 @@ fn build_board_card(session_id: &str, state: &RelayUiState) -> Vec<MenuEntry> {
             if is_pinned { "Unpin" } else { "Pin" },
         )),
         MenuEntry::Separator,
-        MenuEntry::Item(
-            MenuItem::new(
-                "board_archive",
-                if is_archived { "Unarchive…" } else { "Archive…" },
-            )
-            .danger(true),
-        ),
+        MenuEntry::Item(if is_archived {
+            MenuItem::new("board_unarchive", "Unarchive")
+        } else {
+            MenuItem::new("board_archive", "Archive…").danger(true)
+        }),
     ]
 }
 

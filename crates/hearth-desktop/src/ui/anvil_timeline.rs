@@ -165,9 +165,10 @@ pub(super) fn head(ui: &mut Ui, row: Id, axis: &Rc<Axis>, h: f32, now: DateTime<
     let on = axis.clone();
     let draw = move |c: &mut dyn Canvas, r: Rect| {
         let (z, f) = (crate::theme::zoom(), fonts());
-        let size = TEXT_SECONDARY * z;
+        // `shape` takes the zoom in by itself.
+        let size = TEXT_SECONDARY;
         let clock = |at: DateTime<Utc>| at.with_timezone(&Local).format("%H:%M").to_string();
-        let base = r.y + r.h / 2.0 + size * 0.36;
+        let base = r.y + r.h / 2.0 + size * z * 0.36;
         let said = text::shape(f.sans_semi, size, &format!("Now {}", clock(on.now.get())));
         let (at, wide) = (on.x(r, on.now.get()), said.width + 14.0 * z);
         for (x, time) in on.marks(r, 72.0 * z) {
@@ -265,9 +266,9 @@ fn draw_note(c: &mut dyn Canvas, r: Rect, axis: &Axis, bar: &Bar, p: &Palette) {
     let (gap, now) = (10.0 * z, axis.x(r, axis.now.get()));
     let to = bar.span.map_or(now, |span| reach(r, axis, span).1);
     let (before, after) = (now - r.x - gap, r.right() - to - gap);
-    let (font, size) = (fonts().sans, TEXT_SECONDARY * z);
+    let (font, size) = (fonts().sans, TEXT_SECONDARY);
     let whole = text::shape(font, size, &bar.note);
-    let base = r.y + r.h / 2.0 + size * 0.36;
+    let base = r.y + r.h / 2.0 + size * z * 0.36;
     let room = before.max(after);
     let said = if whole.width <= room { whole } else { cut(font, size, &bar.note, room) };
     let x = if said.width <= before { now - gap - said.width } else { to + gap };
@@ -353,6 +354,29 @@ mod tests {
         };
         assert_eq!(said(72.0), ["15:30", "15:35", "15:40", "15:45", "15:50", "15:55", "16:00"]);
         assert_eq!(said(150.0), ["15:30", "15:40", "15:50", "16:00"]);
+    }
+
+    /// How wide the badge with the time is, against the zoom.
+    #[test]
+    fn the_time_grows_with_the_zoom_once() {
+        let badge = |z: f32| {
+            crate::theme::set_zoom(z);
+            text::set_text_scale(z);
+            let axis = Rc::new(Axis::holding(at(0), []));
+            let p = crate::theme::DARK;
+            let mut ui = Ui::new(crate::theme::theme_for(&p));
+            let row = ui.row(0, Style::new().size(700.0 * z, 40.0 * z));
+            head(&mut ui, row, &axis, 40.0 * z, at(0), p);
+            let (_, map) = hyperpane::skia::render_offscreen(&mut ui, (700.0 * z) as u32, (40.0 * z) as u32, 1.0);
+            let y = (12.5 * z) as usize * map.width() as usize * 4;
+            let line = &map.data()[y..y + map.width() as usize * 4];
+            let lit = line.chunks(4).filter(|c| (c[0], c[1], c[2]) == (p.accent.r, p.accent.g, p.accent.b)).count();
+            crate::theme::set_zoom(1.0);
+            text::set_text_scale(1.0);
+            lit as f32
+        };
+        let (one, more) = (badge(1.0), badge(1.5));
+        assert!(one > 40.0 && (more / one - 1.5).abs() < 0.08, "{one} became {more}");
     }
 
     #[test]

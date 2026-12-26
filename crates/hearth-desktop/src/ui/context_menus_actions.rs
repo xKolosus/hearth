@@ -2,7 +2,7 @@
 //! usage summary Markdown/CSV formatters, message code/command extraction, and native text-field
 //! editing via Hyperpane's `Ui::key`.
 
-use crate::theme::{TEXT_TITLE, TEXT_UI};
+use crate::theme::{leading, para_height, LINE_UI, TEXT_TITLE, TEXT_UI};
 use super::context_menus::{
     ContextMenuState, ContextMenuTarget, MENU_BG, MENU_BORDER, MENU_DANGER_HOVER, MENU_DANGER_INK,
     MENU_RADIUS,
@@ -10,7 +10,10 @@ use super::context_menus::{
 use super::RelayUiState;
 use crate::theme::{btn, ghost_btn, Fonts, Palette, RADII};
 use hearth_core::{format_tokens, WorkspaceSnapshot};
-use hyperpane::widgets::{Align, Key, Label, Len, Mods, Overlay, Style, Ui};
+use hyperpane::widgets::{Align, Key, Label, Len, Mods, Overlay, Paragraph, Style, Ui};
+
+const CONFIRM_W: f32 = 392.0;
+const CONFIRM_PAD: f32 = 18.0;
 
 /// A destructive context-menu action held pending explicit user confirmation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,12 +28,12 @@ impl ConfirmAction {
         match self.action_id.as_str() {
             "session_toggle_archive" | "board_archive" => (
                 "Archive session?".to_string(),
-                "This moves the session out of the active workspace list. You can restore it anytime from Archived.".to_string(),
+                "This moves the session out of the active workspace list. To get it back: Filters \u{2192} Show \u{2192} Archived.".to_string(),
                 "Archive",
             ),
             "session_bulk_archive" => (
                 "Archive selected sessions?".to_string(),
-                "Selected sessions will be moved out of the active workspace list. You can restore them from Archived.".to_string(),
+                "Selected sessions will be moved out of the active workspace list. To get them back: Filters \u{2192} Show \u{2192} Archived.".to_string(),
                 "Archive All",
             ),
             "session_stop_run" | "team_stop_run" => (
@@ -47,11 +50,6 @@ impl ConfirmAction {
                 };
                 ("Release claim?".to_string(), detail, "Release")
             }
-            "task_release_slot" => (
-                "Release Anvil slot?".to_string(),
-                "Only manually held build locks can be released from Hearth Desktop.".to_string(),
-                "Release",
-            ),
             "composer_clear_draft" => (
                 "Clear composer draft?".to_string(),
                 "Removes the unsent prompt text from the composer.".to_string(),
@@ -87,7 +85,6 @@ pub fn is_destructive_action(action_id: &str) -> bool {
             | "session_bulk_archive"
             | "session_stop_run"
             | "team_stop_run"
-            | "task_release_slot"
             | "board_archive"
             | "claim_release"
             | "composer_clear_draft"
@@ -109,8 +106,8 @@ impl ContextMenuState {
         let overlay = ui.overlay(
             Overlay::dialog(),
             Style::new()
-                .w(Len::Px(392.0))
-                .pad_all(18.0)
+                .w(Len::Px(CONFIRM_W))
+                .pad_all(CONFIRM_PAD)
                 .gap(12.0)
                 .radius(MENU_RADIUS)
                 .fill(MENU_BG)
@@ -118,11 +115,9 @@ impl ContextMenuState {
         );
         ui.set_name(overlay, &title);
         ui.text(overlay, Label::new(&title, f.sans_semi, TEXT_TITLE, p.ink), Style::new());
-        ui.text(
-            overlay,
-            Label::new(&body, f.sans, TEXT_UI, p.body),
-            Style::new().w(Len::Fill(1.0)),
-        );
+        let body = Paragraph::new(&body, f.sans, TEXT_UI, p.body).leading(leading(f.sans, LINE_UI));
+        let tall = para_height(&body, CONFIRM_W - 2.0 * CONFIRM_PAD).ceil() + 2.0;
+        ui.paragraph(overlay, body, Style::new().w(Len::Fill(1.0)).h(Len::Px(tall)));
         let btn_row = ui.row(
             overlay,
             Style::new()

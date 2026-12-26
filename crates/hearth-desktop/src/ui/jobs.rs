@@ -289,9 +289,6 @@ impl RelayUiState {
             name: format!("{name} #{}", slot.id),
             path: None,
             command: (!command.is_empty()).then(|| command.to_string()),
-            anvil_slot_id: slot.state.is_live().then_some(slot.id),
-            is_foreign_holder: !self.selected_session().is_some_and(|s| is_job_of(s, slot)),
-            holder: slot.holder.clone(),
         }
     }
 

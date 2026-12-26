@@ -117,9 +117,6 @@ fn all_nine_surfaces_build_valid_menus_honoring_all_six_rules() {
                 name: "Anvil slot #704".into(),
                 path: None,
                 command: Some("cargo test".into()),
-                anvil_slot_id: Some(704),
-                is_foreign_holder: true,
-                holder: "lore-test".into(),
             },
         ),
         (
@@ -186,12 +183,44 @@ fn all_nine_surfaces_build_valid_menus_honoring_all_six_rules() {
     }).expect("Stop Agent Run item present");
     assert_eq!(team_stop.disabled_reason.as_deref(), Some("Agent is not running"));
 
+    // Hearth can only release the lock taken by hand, on the Claims page: a job's menu must not promise its own.
     let task_entries = build_entries(&targets[5].1, &ui, &state);
-    let release_slot = task_entries.iter().find_map(|e| match e {
-        MenuEntry::Item(it) if it.id == "task_release_slot" => Some(it),
-        _ => None,
-    }).expect("Release Anvil Slot item present");
-    assert_eq!(release_slot.disabled_reason.as_deref(), Some("Held by lore-test"));
+    assert!(!task_entries.iter().any(|e| matches!(e, MenuEntry::Item(it) if it.label.contains("Release"))));
+}
+
+#[test]
+fn an_archived_session_comes_back_without_a_warning() {
+    let (ui, _ids, mut state) = build(multi_repo_snapshot());
+    let id = "agy-parrots-0001".to_string();
+    state.snapshot.all_sessions.iter_mut().find(|s| s.id == id).unwrap().archived = true;
+    for repo in &mut state.snapshot.repos {
+        repo.google_sessions.iter_mut().filter(|s| s.id == id).for_each(|s| s.archived = true);
+    }
+    for target in [ContextMenuTarget::SessionRow { session_id: id.clone() }, ContextMenuTarget::BoardCard { session_id: id.clone() }] {
+        let entries = build_entries(&target, &ui, &state);
+        let back = entries.iter().find_map(|e| match e {
+            MenuEntry::Item(it) if it.label.starts_with("Unarchive") => Some(it),
+            _ => None,
+        });
+        let back = back.expect("a way back");
+        assert!(!back.danger && !is_destructive_action(&back.id), "{}", back.id);
+    }
+}
+
+#[test]
+fn a_confirmation_shows_its_whole_text() {
+    let (mut ui, _ids, state) = build(multi_repo_snapshot());
+    ui.size = (1020.0, 640.0);
+    let mut cm = ContextMenuState::default();
+    let target = ContextMenuTarget::SessionRow { session_id: "agy-parrots-0001".into() };
+    for action in ["session_toggle_archive", "session_bulk_archive", "session_stop_run", "composer_clear_draft"] {
+        cm.show_confirm_dialog(&mut ui, super::context_menus_actions::ConfirmAction { action_id: action.into(), target: target.clone() }, &state.palette, &fonts());
+        super::tests_jobs::picture(&mut ui, &format!("confirm-{action}"));
+        ui.layout();
+        let mut cut = Vec::new();
+        cut_texts(&ui, ui.top_overlay().unwrap(), &mut cut);
+        assert!(cut.is_empty(), "{action}: {cut:?}");
+    }
 }
 
 #[test]

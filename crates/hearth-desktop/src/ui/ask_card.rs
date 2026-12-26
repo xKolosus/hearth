@@ -2,7 +2,9 @@
 //! One of Hearth's own Claude runs waits for the click and goes on in the same turn (`hearth_core::Ask`). A question
 //! read from the transcript of a session that runs elsewhere, or that has stopped, is answered with a message.
 
+use super::focus_feed::feed_measure;
 use super::message_render::render_rich_blocks;
+use super::titlebar::text_w;
 use super::*;
 use hearth_core::{Ask, AskKind, AskQuestion, AskReply};
 
@@ -69,6 +71,17 @@ fn draw_choice(c: &mut dyn Canvas, r: Rect, multi: bool, on: bool, p: &Palette) 
     }
 }
 
+/// How tall `text` is in `w`, whole.
+fn height_of(text: &Paragraph, w: f32) -> f32 {
+    para_height(text, w).ceil() + 2.0
+}
+
+/// Writes `text` on as many lines as it takes in `w`.
+fn whole(ui: &mut Ui, parent: Id, text: Paragraph, w: f32) {
+    let h = height_of(&text, w);
+    ui.paragraph(parent, text, Style::new().w(Len::Fill(1.0)).h(Len::Px(h)));
+}
+
 impl RelayUiState {
     /// What the shown run waits for, oldest first.
     pub fn live_ask(&self) -> Option<&Ask> {
@@ -130,9 +143,12 @@ impl RelayUiState {
             _ => format!("{who} has {} questions", questions.len()),
         };
         let hdr = ui.row(ids.question_panel, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
-        ui.text(hdr, Label::new(&head, f.sans_semi, TEXT_UI, p.ink).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-        if more > 0 {
-            ui.text(hdr, Label::new(&format!("{more} more after this"), f.sans, TEXT_SECONDARY, p.muted), Style::new());
+        let more = (more > 0).then(|| format!("{more} more after this"));
+        let more_w = more.as_deref().map_or(0.0, |m| text_w(f.sans, TEXT_SECONDARY, m) + 8.0);
+        let room = self.card_width(ui, ids) - more_w;
+        whole(ui, hdr, Paragraph::new(&head, f.sans_semi, TEXT_UI, p.ink), room);
+        if let Some(more) = more {
+            ui.text(hdr, Label::new(&more, f.sans, TEXT_SECONDARY, p.muted), Style::new());
         }
         if questions.is_empty() {
             if let Some(ask) = &ask {
@@ -146,10 +162,37 @@ impl RelayUiState {
         }
     }
 
-    /// Room for text inside a box on the card, a little under what there is: a height worked out too tall costs a line.
-    fn card_text_width(&self, ui: &Ui, ids: &Ids) -> f32 {
+    /// Room inside the card, which is as wide as the conversation's text, a little under what there is: a height worked
+    /// out too tall costs a line, one too short hides it.
+    fn card_width(&self, ui: &Ui, ids: &Ids) -> f32 {
         let wide = unzoom(ui.nodes[ids.insp_messages_list].rect.w);
-        ((if wide > 60.0 { wide } else { 760.0 }) - 56.0 - 28.0 - 24.0 - 14.0).max(160.0)
+        (feed_measure(if wide > 60.0 { wide } else { 760.0 }).1 - 28.0 - 4.0).max(160.0)
+    }
+
+    /// The same inside a box on the card, or a list that scrolls.
+    fn card_text_width(&self, ui: &Ui, ids: &Ids) -> f32 {
+        self.card_width(ui, ids) - 24.0 - 14.0
+    }
+
+    /// The card's buttons with a hint beside them, or above them when it is too long for that.
+    fn last_row(&self, ui: &mut Ui, ids: &Ids, buttons: &[(&str, bool)], hint: &str) -> Vec<Id> {
+        let (p, f) = (self.palette, fonts());
+        let room = self.card_width(ui, ids);
+        let taken: f32 = buttons.iter().map(|(text, _)| text_w(f.sans_semi, TEXT_UI, text) + 24.0 + 8.0).sum();
+        let beside = taken + text_w(f.sans, TEXT_SECONDARY, hint) <= room;
+        let says = || Paragraph::new(hint, f.sans, TEXT_SECONDARY, p.muted).leading(leading(f.sans, LINE_UI));
+        if !beside {
+            whole(ui, ids.question_panel, says(), room);
+        }
+        if buttons.is_empty() && !beside {
+            return Vec::new();
+        }
+        let row = ui.row(ids.question_panel, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
+        let made = buttons.iter().map(|&(text, main)| answer_button(ui, row, text, main, &p)).collect();
+        if beside {
+            whole(ui, row, says(), room - taken);
+        }
+        made
     }
 
     fn render_request(&self, ui: &mut Ui, ids: &mut Ids, ask: &Ask) {
@@ -175,28 +218,45 @@ impl RelayUiState {
             };
             ui.nodes[frame].style.h = Len::Px((tall + 18.0).min(DETAIL_MAX_H));
         }
-        let row = ui.row(ids.question_panel, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
-        ids.ask_buttons.push((answer_button(ui, row, if plan { "Approve" } else { "Allow" }, true, &p), AskButton::Allow));
+        let mut buttons = vec![(if plan { "Approve" } else { "Allow" }, AskButton::Allow)];
         if ask.turn_scope.is_some() {
-            ids.ask_buttons.push((answer_button(ui, row, "Allow for this turn", false, &p), AskButton::AllowForTurn));
+            buttons.push(("Allow for this turn", AskButton::AllowForTurn));
         }
-        ids.ask_buttons.push((answer_button(ui, row, if plan { "Not yet" } else { "Deny" }, false, &p), AskButton::Deny));
+        buttons.push((if plan { "Not yet" } else { "Deny" }, AskButton::Deny));
         let hint = match &ask.turn_scope {
             _ if ask.is_cut() => "It is too long to show whole: the end is missing here".to_string(),
             Some(scope) => format!("This turn: {scope}"),
             None if plan => "To change it, write what you want below, then Not yet".to_string(),
             None => "To say what to do instead, write it below, then Deny".to_string(),
         };
-        ui.text(row, Label::new(&hint, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+        let words: Vec<_> = buttons.iter().map(|(text, b)| (*text, *b == AskButton::Allow)).collect();
+        let made = self.last_row(ui, ids, &words, &hint);
+        ids.ask_buttons = made.into_iter().zip(buttons.iter().map(|b| b.1)).collect();
     }
 
     fn render_questions(&self, ui: &mut Ui, ids: &mut Ids, questions: &[AskQuestion]) {
         let (p, f) = (self.palette, fonts());
-        let text_w = self.card_text_width(ui, ids);
+        let room = self.card_text_width(ui, ids);
         let texts: Vec<String> = questions.iter().map(|q| if q.multi { format!("{} (choose any)", q.question) } else { q.question.clone() }).collect();
-        let heads: Vec<f32> = texts.iter().map(|t| para_height(&Paragraph::new(t, f.sans_med, TEXT_UI, p.ink), text_w).ceil() + 2.0).collect();
-        let rows: usize = questions.iter().map(|q| q.options.len()).sum();
-        let tall = heads.iter().sum::<f32>() + rows as f32 * (OPTION_H + 4.0) + questions.len() as f32 * 12.0;
+        let heads: Vec<f32> = texts.iter().map(|t| para_height(&Paragraph::new(t, f.sans_med, TEXT_UI, p.ink), room).ceil() + 2.0).collect();
+        // Less the row's margins, the mark before the words, and what a list that scrolls keeps free.
+        let option_w = self.card_width(ui, ids) - 20.0 - 24.0 - 14.0;
+        let one_line = |label: &str, about: &str| {
+            let about_w = if about.is_empty() { 0.0 } else { 10.0 + text_w(f.sans, TEXT_SECONDARY, about) };
+            // In the heavier letters of a choice that is picked, so that picking it moves nothing.
+            text_w(f.sans_semi, TEXT_UI, label) + about_w <= option_w
+        };
+        let label_of = |label: &str, on: bool| Paragraph::new(label, if on { f.sans_semi } else { f.sans_med }, TEXT_UI, p.ink).leading(leading(f.sans, LINE_UI));
+        let about_of = |about: &str| Paragraph::new(about, f.sans, TEXT_SECONDARY, p.muted).leading(leading(f.sans, LINE_UI));
+        let option_h = |label: &str, about: &str| {
+            if one_line(label, about) {
+                return OPTION_H;
+            }
+            let about_h = if about.is_empty() { 0.0 } else { 2.0 + height_of(&about_of(about), option_w) };
+            12.0 + height_of(&label_of(label, true), option_w) + about_h
+        };
+        let options: f32 = questions.iter().flat_map(|q| &q.options).map(|(label, about)| option_h(label, about) + 4.0).sum();
+        let tall = heads.iter().sum::<f32>() + options + questions.len() as f32 * 12.0;
         let parent = if tall > QUESTIONS_MAX_H {
             let list = ui.list(ids.question_panel, Style::new().w(Len::Fill(1.0)).h(Len::Px(QUESTIONS_MAX_H)).pad(0.0, 0.0, 14.0, 0.0).gap(8.0));
             ui.set_name(list, "Questions");
@@ -215,7 +275,7 @@ impl RelayUiState {
                     col,
                     Style::new()
                         .w(Len::Fill(1.0))
-                        .h(Len::Px(OPTION_H))
+                        .h(Len::Px(option_h(label, about)))
                         .pad(10.0, 0.0, 10.0, 0.0)
                         .gap(10.0)
                         .cross(Align::Center)
@@ -227,20 +287,25 @@ impl RelayUiState {
                 ui.set_name(row, label);
                 let multi = q.multi;
                 ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_choice(c, r, multi, on, &p)), Style::new().size(14.0, 14.0));
-                ui.text(row, Label::new(label, if on { f.sans_semi } else { f.sans_med }, TEXT_UI, p.ink).ellipsis(Ellipsis::End), Style::new());
-                ui.text(row, Label::new(about, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+                if one_line(label, about) {
+                    ui.text(row, Label::new(label, if on { f.sans_semi } else { f.sans_med }, TEXT_UI, p.ink), Style::new());
+                    ui.text(row, Label::new(about, f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
+                } else {
+                    let words = ui.column(row, Style::new().w(Len::Fill(1.0)).gap(2.0));
+                    whole(ui, words, label_of(label, on), option_w);
+                    if !about.is_empty() {
+                        whole(ui, words, about_of(about), option_w);
+                    }
+                }
                 ids.question_option_buttons.push((row, q_idx, o_idx));
             }
         }
-        let row = ui.row(ids.question_panel, Style::new().w(Len::Fill(1.0)).gap(10.0).cross(Align::Center));
-        let hint = if self.asked_elsewhere() {
-            "Answer it in the app this session is open in: it waits there, and Hearth cannot reach it."
+        if self.asked_elsewhere() {
+            self.last_row(ui, ids, &[], "Answer it in the app this session is open in: it waits there, and Hearth cannot reach it.");
         } else {
             let text = if questions.len() == 1 { "Send answer" } else { "Send answers" };
-            ids.btn_question_submit = Some(answer_button(ui, row, text, true, &p));
-            "Or write your own answer below"
-        };
-        ui.text(row, Label::new(hint, f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
+            ids.btn_question_submit = self.last_row(ui, ids, &[(text, true)], "Or write your own answer below").pop();
+        }
     }
 
     pub fn toggle_question_option(&mut self, ui: &mut Ui, ids: &mut Ids, q_idx: usize, o_idx: usize) {

@@ -438,3 +438,20 @@ pub(crate) fn sample_diagnostics() -> SystemDiagnostics {
         config_exists: true,
     }
 }
+
+/// The texts under `id` that do not have the room to show whole.
+pub(crate) fn cut_texts(ui: &Ui, id: Id, out: &mut Vec<String>) {
+    let node = &ui.nodes[id];
+    if !node.visible {
+        return;
+    }
+    let cut = match &node.kind {
+        Kind::Paragraph(text) => text.height_at(node.rect.w) > node.rect.h + 1.0,
+        Kind::Text(l) => text::shape(l.font, l.size, &l.text).width > node.rect.w + 1.0,
+        _ => false,
+    };
+    if cut {
+        out.push(format!("{} in {:?}", node.text(), node.rect));
+    }
+    node.children.iter().for_each(|&k| cut_texts(ui, k, out));
+}

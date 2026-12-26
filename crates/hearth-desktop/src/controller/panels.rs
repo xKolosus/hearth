@@ -170,7 +170,7 @@ impl HearthApp {
         self.panels.chosen[own] = if hide || by == 0.0 { grab.chosen } else { to.round().clamp(limits.min, most) };
         if hide == self.panels_open()[i] {
             match panel {
-                Panel::Sidebar => self.state.toggle_sidebar_drawer(ui, &self.ids),
+                Panel::Sidebar => self.state.toggle_sidebar_drawer(ui, &mut self.ids),
                 Panel::Inspector => self.state.toggle_aux_pane(ui, &self.ids),
             }
             self.rewrap(ui, grab.place);

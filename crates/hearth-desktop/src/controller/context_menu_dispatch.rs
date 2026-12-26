@@ -3,7 +3,7 @@
 //! Routes Hyperpane `UiEvent::ContextMenu` and menu item activations to existing controller
 //! handlers, enforcing two-step confirmation for every destructive action.
 
-use super::HearthApp;
+use super::{HearthApp, SEE_ARCHIVED};
 use crate::diff_view::DiffTarget;
 use crate::links::Target;
 use crate::platform_os::{
@@ -213,60 +213,25 @@ impl HearthApp {
         );
     }
 
-    fn toggle_pin_for_session(&mut self, ui: &mut Ui, session_id: &str) {
-        let Some(sel) = self.state.snapshot.find_session(session_id).cloned() else {
-            return;
-        };
-        let next = !sel.pinned;
-        if let Some(db) = &self.db {
-            let _ = db.set_session_pinned(&sel.id, next);
-        }
-        self.state.toast = Some(if next {
-            format!("Pinned session {}.", sel.short_id())
-        } else {
-            format!("Unpinned session {}.", sel.short_id())
-        });
-        self.state
-            .update_session_prefs_local(ui, &mut self.ids, &sel.id, Some(next), None, None);
-    }
-
-    fn toggle_archive_for_session(&mut self, ui: &mut Ui, session_id: &str) {
-        let Some(sel) = self.state.snapshot.find_session(session_id).cloned() else {
-            return;
-        };
-        let next = !sel.archived;
-        if let Some(db) = &self.db {
-            let _ = db.set_session_archived(&sel.id, next);
-        }
-        self.state.toast = Some(if next {
-            format!("Archived session {} — toggle Archived to view.", sel.short_id())
-        } else {
-            format!("Restored session {} from archive.", sel.short_id())
-        });
-        self.state
-            .update_session_prefs_local(ui, &mut self.ids, &sel.id, None, Some(next), None);
-    }
-
     /// Archives a project's idle sessions in Hearth's own list; the providers' files stay as they are.
     fn archive_old_sessions(&mut self, ui: &mut Ui, repo: &str) {
         let ids: Vec<String> = crate::ui::old_sessions_of(repo, &self.state).iter().map(|s| s.id.clone()).collect();
-        let mut done = 0;
-        let mut failed = None;
-        for id in &ids {
-            match self.db.as_ref().map_or(Ok(()), |db| db.set_session_archived(id, true)) {
-                Ok(()) => {
-                    done += 1;
-                    self.state.update_session_prefs_local(ui, &mut self.ids, id, None, Some(true), None);
-                }
-                Err(e) => failed = Some(e),
-            }
+        if self.archive_all(ui, &ids) {
+            self.state.toast = Some(format!("Archived {} sessions in {repo}. {SEE_ARCHIVED}", ids.len()));
+            self.state.refresh_banner(ui, &self.ids);
         }
-        self.state.toast = Some(match failed {
-            Some(e) => format!("Archived {done} of {} sessions in {repo}: {e}", ids.len()),
-            None => format!("Archived {done} sessions in {repo}. Toggle Archived to see them."),
-        });
-        self.state.refresh_banner(ui, &self.ids);
         ui.damage_all();
+    }
+
+    /// Stops at the first one that cannot be saved, and says so.
+    fn archive_all(&mut self, ui: &mut Ui, ids: &[String]) -> bool {
+        ids.iter().all(|id| {
+            let kept = self.keep(ui, |db| db.set_session_archived(id, true));
+            if kept {
+                self.state.update_session_prefs_local(ui, &mut self.ids, id, None, Some(true), None);
+            }
+            kept
+        })
     }
 
     fn stop_run_for_session(&mut self, ui: &mut Ui, session_id: &str) {
@@ -372,7 +337,7 @@ impl HearthApp {
                     }
                 }
             }
-            "session_toggle_pin" => self.toggle_pin_for_session(ui, session_id),
+            "session_toggle_pin" => self.toggle_pin(ui, session_id),
             "session_rename" => {
                 self.state
                     .open_session_in_focus(ui, &mut self.ids, session_id.to_string());
@@ -387,7 +352,7 @@ impl HearthApp {
                 ui.damage_all();
             }
             "session_open_diff" => self.open_diff_for_session(ui, session_id),
-            "session_toggle_archive" => self.toggle_archive_for_session(ui, session_id),
+            "session_toggle_archive" | "session_unarchive" => self.toggle_archive(ui, session_id),
             "session_stop_run" => self.stop_run_for_session(ui, session_id),
             "session_bulk_copy_ids" => {
                 let mut ids_list: Vec<String> =
@@ -404,8 +369,8 @@ impl HearthApp {
                 let targets: Vec<String> =
                     self.state.selected_session_ids.iter().cloned().collect();
                 for sid in &targets {
-                    if let Some(db) = &self.db {
-                        let _ = db.set_session_pinned(sid, true);
+                    if !self.keep(ui, |db| db.set_session_pinned(sid, true)) {
+                        return;
                     }
                     self.state
                         .update_session_prefs_local(ui, &mut self.ids, sid, Some(true), None, None);
@@ -416,15 +381,11 @@ impl HearthApp {
             "session_bulk_archive" => {
                 let targets: Vec<String> =
                     self.state.selected_session_ids.iter().cloned().collect();
-                for sid in &targets {
-                    if let Some(db) = &self.db {
-                        let _ = db.set_session_archived(sid, true);
-                    }
-                    self.state
-                        .update_session_prefs_local(ui, &mut self.ids, sid, None, Some(true), None);
+                if !self.archive_all(ui, &targets) {
+                    return;
                 }
                 self.state.selected_session_ids.clear();
-                self.state.toast = Some(format!("Archived {} sessions.", targets.len()));
+                self.state.toast = Some(format!("Archived {} sessions. {SEE_ARCHIVED}", targets.len()));
                 self.state.refresh_banner(ui, &self.ids);
             }
             _ => {}
@@ -679,7 +640,6 @@ impl HearthApp {
                     self.copy_text_with_toast(ui, cmd, "Copied task command.".into());
                 }
             }
-            "task_release_slot" => self.handle_release_lock(ui),
             _ => {}
         }
     }
@@ -723,8 +683,8 @@ impl HearthApp {
                     format!("Copied session ID: {session_id}"),
                 );
             }
-            "board_toggle_pin" => self.toggle_pin_for_session(ui, session_id),
-            "board_archive" => self.toggle_archive_for_session(ui, session_id),
+            "board_toggle_pin" => self.toggle_pin(ui, session_id),
+            "board_archive" | "board_unarchive" => self.toggle_archive(ui, session_id),
             _ => {}
         }
     }

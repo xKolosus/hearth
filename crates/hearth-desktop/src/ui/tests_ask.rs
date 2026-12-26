@@ -213,3 +213,40 @@ fn the_dots_move_while_it_works_and_rest_while_it_waits() {
     state.answer_live_ask(&mut ui, &mut ids, &AskReply::Allow);
     assert!(moved(&state, &mut ui, &ids));
 }
+
+#[test]
+fn a_card_shows_its_whole_text_in_a_wide_window_and_in_the_smallest() {
+    let words = "Reads every note in the folder, keeps the order they were written in, and leaves the old file where it was until you delete it yourself. ";
+    let options = json!([{"label": "One file", "description": words}, {"label": "A database with one table for the notes and another for the pictures that came with each of them, kept beside the old file", "description": words}, {"label": "Neither", "description": ""}]);
+    let rules = json!([{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "cargo test --workspace --release --target-dir D:/tools/downloads/some-long-folder-name:*"}], "behavior": "allow"}]);
+    let asks = || {
+        [
+            ("command", command(&format!("echo \"{}\"", words.repeat(3)), rules.clone())),
+            ("plan", sample_ask("ExitPlanMode", json!({ "plan": format!("{words}{words}\n\n- {words}\n- {words}") }), Value::Null)),
+            ("question", sample_ask("AskUserQuestion", json!({"questions": [{"question": words.repeat(2), "options": options.clone()}]}), Value::Null)),
+        ]
+    };
+    for (w, h, aside) in [(1420, 860, false), (1420, 860, true), (1020, 640, true)] {
+        for (name, request) in asks() {
+            let (mut ui, mut ids, mut state, tx) = start();
+            state.show_aux_pane = aside;
+            state.sync_aux_pane_visibility(&mut ui, &ids);
+            ui.size = (w as f32, h as f32);
+            ui.layout();
+            state.sync_feed_width_if_resized(&mut ui, &mut ids);
+            ui.layout();
+            ask(&mut ui, &mut ids, &mut state, &tx, request);
+            if let Some(dir) = std::env::var_os("HEARTH_ASK_PICTURES") {
+                let (_, picture) = render_offscreen(&mut ui, w * 3 / 2, h * 3 / 2, 1.5);
+                let file = Path::new(&dir).join(format!("whole-{name}-{w}-{aside}.png"));
+                crate::platform_os::write_png(&file, picture.width(), picture.height(), picture.data()).unwrap();
+            }
+            ui.layout();
+            let mut cut = Vec::new();
+            cut_texts(&ui, ids.question_panel, &mut cut);
+            assert!(cut.is_empty(), "{name} at {w}, Inspector {aside}: {cut:?}");
+            let bottom = ui.nodes[ids.composer_wrap].rect.bottom();
+            assert!(bottom <= h as f32, "{name} at {w}: the message box stays on screen, {bottom}");
+        }
+    }
+}

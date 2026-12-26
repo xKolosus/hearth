@@ -249,7 +249,7 @@ impl HearthApp {
             return true;
         }
         if mods.ctrl && mods.shift && !mods.alt && key == Key::Letter('B') {
-            self.state.toggle_sidebar_drawer(ui, &self.ids);
+            self.state.toggle_sidebar_drawer(ui, &mut self.ids);
             return true;
         }
         if mods.alt && !mods.ctrl && !mods.shift {
@@ -397,7 +397,7 @@ impl HearthApp {
         }
         self.diff_panel.poll(ui);
         self.drain_turns(ui);
-        self.expire_zoom_toast(ui);
+        self.expire_notice(ui);
         // Idle-friendly PR checks: poll whenever a batch is busy, otherwise tick once every 15 s.
         if self.pr_watch.is_busy() || self.tick_counter.is_multiple_of(15) {
             self.watch_prs(ui);
@@ -706,7 +706,7 @@ impl HearthApp {
                 } else if let Some(&(_, provider)) = self.ids.platforms.remove.iter().find(|(b, _)| *b == id) {
                     self.remove_platform(ui, provider);
                 } else if id == self.ids.btn_toggle_sidebar {
-                    self.state.toggle_sidebar_drawer(ui, &self.ids);
+                    self.state.toggle_sidebar_drawer(ui, &mut self.ids);
                 } else if id == self.ids.btn_toggle_aux {
                     self.state.toggle_aux_pane(ui, &self.ids);
                 } else if self.ids.btn_toggle_plan == Some(id) {

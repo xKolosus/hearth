@@ -51,16 +51,20 @@ impl RelayUiState {
 
     pub fn refresh_banner(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
+        // A notice has the whole line: the keys beside it can wait.
+        let line = ui.nodes[ids.status_banner].parent.map(|row| ui.nodes[row].children.clone()).unwrap_or_default();
+        line.into_iter().filter(|&n| n != ids.status_banner).for_each(|keys| ui.set_visible(keys, self.toast.is_none()));
         if let Some(link) = ui.hovered_link().map(str::to_string) {
             // Where it really leads, as a browser shows it: its words may say another address.
             ui.set_text(ids.status_banner, &link);
             ui.set_color(ids.status_banner, p.ink);
+        } else if let Some(msg) = &self.toast {
+            // Before what runs: a notice goes after a while (`HearthApp::expire_notice`), a run can last for hours.
+            ui.set_text(ids.status_banner, msg);
+            ui.set_color(ids.status_banner, p.amber);
         } else if let Some(line) = self.runs.banner_text(self.selected_session_id.as_deref()) {
             ui.set_text(ids.status_banner, &line);
             ui.set_color(ids.status_banner, p.green);
-        } else if let Some(msg) = &self.toast {
-            ui.set_text(ids.status_banner, msg);
-            ui.set_color(ids.status_banner, p.amber);
         } else {
             // Nothing is read again while nothing changes, so this counts from the last change, in whole minutes.
             let now = Utc::now();

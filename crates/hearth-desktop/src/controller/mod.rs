@@ -48,6 +48,30 @@ pub(crate) const TIMER_TICK: usize = 100;
 pub(crate) const TICK_MS: u32 = 1000;
 /// How long the zoom level stays in the status line.
 const ZOOM_TOAST_FOR: std::time::Duration = std::time::Duration::from_millis(1800);
+/// Said after archiving.
+pub(crate) const SEE_ARCHIVED: &str = "Archived ones are under Filters \u{2192} Show \u{2192} Archived.";
+const ASKING_QUOTA: &str = "Asking every provider what is left…";
+
+/// How long a notice stays in the status line: long enough to look up and read it, longer for a long one. One that
+/// ends in "…" tells of work under way, which takes it away or says how it ended.
+fn time_to_read(notice: &str) -> std::time::Duration {
+    let secs = if notice.ends_with('…') { 60 } else { (notice.chars().count() as u64 / 8).clamp(12, 40) };
+    std::time::Duration::from_secs(secs)
+}
+
+/// The notice in the status line, and when the next tick takes it away.
+pub(crate) struct Notice {
+    words: String,
+    /// Where its words are kept: the same words said again are a new notice.
+    kept_at: *const u8,
+    until: std::time::Instant,
+}
+
+impl Notice {
+    fn new(words: &str, stays: std::time::Duration) -> Self {
+        Notice { words: words.to_string(), kept_at: words.as_ptr(), until: std::time::Instant::now() + stays }
+    }
+}
 pub(crate) const TIMER_THUMBS: usize = 101;
 /// Two of Windows' own timer steps, about 32 a second: enough for the live strip's dots to look smooth.
 pub(crate) const THUMBS_TICK_MS: u32 = 30;
@@ -145,8 +169,7 @@ pub(crate) struct HearthApp {
     pub(crate) system_text_scale: f32,
     /// The zoom the user chose (Ctrl+= / Ctrl+- / Settings); the one in force may be lower to fit the window.
     pub(crate) chosen_zoom: f32,
-    /// The zoom message in the status line, and when the next tick takes it away.
-    pub(crate) zoom_toast: Option<(String, std::time::Instant)>,
+    pub(crate) notice: Option<Notice>,
     /// The side panels' widths.
     pub(crate) panels: panels::Panels,
     /// Whether the frame clock runs for a drag.
@@ -288,7 +311,7 @@ impl HearthApp {
             start_up: settings::StartUp::of_windows(),
             system_text_scale: 1.0,
             chosen_zoom,
-            zoom_toast: None,
+            notice: None,
             panels,
             following_drag: false,
             window_title: String::new(),
@@ -650,7 +673,7 @@ impl HearthApp {
             return;
         }
         self.quota_in_flight = true;
-        self.state.toast = Some("Asking every provider what is left…".into());
+        self.state.toast = Some(ASKING_QUOTA.into());
         self.state.refresh_banner(ui, &self.ids);
         let paths = self.paths.clone();
         let tx = self.quota_tx.clone();
@@ -751,12 +774,32 @@ impl HearthApp {
     }
 
     pub(crate) fn handle_toggle_pin_session(&mut self, ui: &mut Ui) {
-        let Some(sel) = self.state.selected_session().cloned() else {
+        if let Some(id) = self.state.selected_session().map(|s| s.id.clone()) {
+            self.toggle_pin(ui, &id);
+        }
+    }
+
+    /// Writes to hearth.db, opened here when that failed at the start. A change that cannot be kept is said and not shown.
+    pub(crate) fn keep(&mut self, ui: &mut Ui, write: impl FnOnce(&HearthDb) -> Result<(), String>) -> bool {
+        let db = match self.db.take() {
+            Some(db) => Ok(db),
+            None => HearthDb::open(&self.paths),
+        };
+        let kept = db.and_then(|db| write(self.db.insert(db)));
+        if let Err(e) = &kept {
+            self.state.toast = Some(format!("Not saved, try again: {e}"));
+            self.state.refresh_banner(ui, &self.ids);
+        }
+        kept.is_ok()
+    }
+
+    pub(crate) fn toggle_pin(&mut self, ui: &mut Ui, session_id: &str) {
+        let Some(sel) = self.state.snapshot.find_session(session_id).cloned() else {
             return;
         };
         let next = !sel.pinned;
-        if let Some(db) = &self.db {
-            let _ = db.set_session_pinned(&sel.id, next);
+        if !self.keep(ui, |db| db.set_session_pinned(&sel.id, next)) {
+            return;
         }
         self.state.toast = Some(if next {
             format!("Pinned session {}.", sel.short_id())
@@ -767,16 +810,16 @@ impl HearthApp {
             .update_session_prefs_local(ui, &mut self.ids, &sel.id, Some(next), None, None);
     }
 
-    pub(crate) fn handle_toggle_archive_session(&mut self, ui: &mut Ui) {
-        let Some(sel) = self.state.selected_session().cloned() else {
+    pub(crate) fn toggle_archive(&mut self, ui: &mut Ui, session_id: &str) {
+        let Some(sel) = self.state.snapshot.find_session(session_id).cloned() else {
             return;
         };
         let next = !sel.archived;
-        if let Some(db) = &self.db {
-            let _ = db.set_session_archived(&sel.id, next);
+        if !self.keep(ui, |db| db.set_session_archived(&sel.id, next)) {
+            return;
         }
         self.state.toast = Some(if next {
-            format!("Archived session {} — toggle Arch to view.", sel.short_id())
+            format!("Archived session {}. {SEE_ARCHIVED}", sel.short_id())
         } else {
             format!("Restored session {} from archive.", sel.short_id())
         });
@@ -784,13 +827,19 @@ impl HearthApp {
             .update_session_prefs_local(ui, &mut self.ids, &sel.id, None, Some(next), None);
     }
 
+    pub(crate) fn handle_toggle_archive_session(&mut self, ui: &mut Ui) {
+        if let Some(id) = self.state.selected_session().map(|s| s.id.clone()) {
+            self.toggle_archive(ui, &id);
+        }
+    }
+
     pub(crate) fn handle_save_session_notes(&mut self, ui: &mut Ui) {
         let Some(sel) = self.state.selected_session().cloned() else {
             return;
         };
         let notes = ui.field_text(self.ids.aux_notes_field).trim().to_string();
-        if let Some(db) = &self.db {
-            let _ = db.set_session_notes(&sel.id, &notes);
+        if !self.keep(ui, |db| db.set_session_notes(&sel.id, &notes)) {
+            return;
         }
         self.state.toast = Some(if notes.is_empty() {
             format!("Cleared notes for {}.", sel.short_id())
@@ -885,7 +934,9 @@ impl HearthApp {
 
         while let Ok(Refreshed { agy, claude }) = self.quota_rx.try_recv() {
             self.quota_in_flight = false;
-            self.state.toast = None;
+            if self.state.toast.as_deref() == Some(ASKING_QUOTA) {
+                self.state.toast = None;
+            }
             let now = chrono::Utc::now();
             let snap = &mut self.state.snapshot;
             // Each provider's new reading takes the old one's place; one that gave none keeps what it had.
@@ -917,7 +968,7 @@ impl HearthApp {
                 let signed_out = ["not signed in", "sign in", "not logged in", "login", "unauthenticated", "401"].iter().any(|w| lower.contains(w));
                 // What is asked again by itself in a moment is no news yet.
                 if signed_out {
-                    self.state.toast = Some(format!("agy is not signed in: Settings \u{2192} Antigravity \u{2192} Sign In. ({e})"));
+                    self.state.toast = Some(format!("Antigravity is not signed in: Settings \u{2192} Assistants \u{2192} Sign In. ({e})"));
                 } else if !asks_again {
                     self.state.toast = Some(format!("Antigravity's quota could not be read: {e}"));
                 }
@@ -1071,8 +1122,8 @@ impl HearthApp {
             }
         };
         self.state.show_setting(ui, &self.ids, crate::ui::SetKey::Zoom);
-        self.state.toast = Some(message.clone());
-        self.zoom_toast = Some((message, std::time::Instant::now() + ZOOM_TOAST_FOR));
+        self.notice = Some(Notice::new(&message, ZOOM_TOAST_FOR));
+        self.state.toast = Some(message);
         self.state.refresh_banner(ui, &self.ids);
         ui.damage_all();
     }
@@ -1082,12 +1133,16 @@ impl HearthApp {
         self.state.pickers.close(ui);
         self.diff_panel.close_picker(ui);
         self.state.close_titlebar_popover(ui, &mut self.ids);
+        self.state.close_filters(ui, &mut self.ids);
     }
 
-    /// Closes any picker list another overlay has opened above (see `HearthApp::settle`).
+    /// Closes any picker list, or Filters, that another overlay has opened above (see `HearthApp::settle`).
     pub(crate) fn close_covered_pickers(&mut self, ui: &mut Ui) {
         self.state.pickers.close_if_covered(ui);
         self.diff_panel.close_picker_if_covered(ui);
+        if self.ids.filters.open.as_ref().is_some_and(|o| ui.top_overlay() != Some(o.overlay)) {
+            self.state.close_filters(ui, &mut self.ids);
+        }
     }
 
     /// Puts the zoom that fits the window in force (after a zoom change, and after every frame for a resize): text
@@ -1102,8 +1157,9 @@ impl HearthApp {
         }
         let list = self.ids.insp_messages_list;
         let place = feed_place(ui, list);
-        // A titlebar popover is placed in window pixels for one zoom: close it rather than leave it adrift.
+        // These are placed in window pixels for one zoom: close them rather than leave them adrift.
         self.state.close_titlebar_popover(ui, &mut self.ids);
+        self.state.close_filters(ui, &mut self.ids);
         crate::theme::set_zoom(z);
         if resized {
             crate::theme::set_prose(prose);
@@ -1128,19 +1184,21 @@ impl HearthApp {
         ui.damage_all();
     }
 
-    /// On the 1 s tick: takes the zoom message away once it has been read, unless something replaced it.
-    pub(crate) fn expire_zoom_toast(&mut self, ui: &mut Ui) {
-        let Some((message, until)) = &self.zoom_toast else {
+    /// On the 1 s tick: takes the notice in the status line away once there was time to read it.
+    pub(crate) fn expire_notice(&mut self, ui: &mut Ui) {
+        let Some(words) = &self.state.toast else {
+            self.notice = None;
             return;
         };
-        if std::time::Instant::now() < *until {
-            return;
+        match &self.notice {
+            Some(n) if n.words == *words && n.kept_at == words.as_ptr() => {
+                if std::time::Instant::now() >= n.until {
+                    (self.notice, self.state.toast) = (None, None);
+                    self.state.refresh_banner(ui, &self.ids);
+                }
+            }
+            _ => self.notice = Some(Notice::new(words, time_to_read(words))),
         }
-        if self.state.toast.as_deref() == Some(message.as_str()) {
-            self.state.toast = None;
-            self.state.refresh_banner(ui, &self.ids);
-        }
-        self.zoom_toast = None;
     }
 }
 
@@ -1370,6 +1428,113 @@ mod tests {
             assert_eq!(app.lefts(), [Some(left)]);
             assert_eq!(ui.nodes[app.ids.titlebar.slots[0].text].text(), format!("{}%", (left * 100.0_f64).round()));
         }
+    }
+
+    #[test]
+    fn a_notice_shows_while_an_agent_works_and_goes_once_it_was_read() {
+        let tmp = TempStateDir::new("notice");
+        let snap = crate::ui::tests_fixtures::sample_snapshot(tmp.paths.hearth_state_dir.join("x.png"));
+        let (mut ui, mut app) = test_app(&tmp, snap, 1020.0, 640.0);
+        let (_tx, rx) = mpsc::channel();
+        let run = crate::runs::ActiveRun::new(Provider::Anthropic, "orchard".into(), Some("a".into()), hearth_core::RunControl::new());
+        app.state.runs.start(run, rx);
+        app.state.refresh_banner(&mut ui, &app.ids);
+        let line = |ui: &Ui, app: &HearthApp| ui.nodes[app.ids.status_banner].text().to_string();
+        assert!(line(&ui, &app).contains("orchard"), "{}", line(&ui, &app));
+
+        let why = "Terminal error: Windows Terminal could not be started, and neither could PowerShell. Install one of them, then try again.";
+        app.state.toast = Some(why.into());
+        app.state.refresh_banner(&mut ui, &app.ids);
+        assert_eq!(line(&ui, &app), why);
+        // To look at it: set HEARTH_JOB_PICTURES to a folder.
+        crate::ui::tests_jobs::picture(&mut ui, "notice-1020");
+        ui.layout();
+        let mut cut = Vec::new();
+        crate::ui::tests_fixtures::cut_texts(&ui, app.ids.status_banner, &mut cut);
+        assert!(cut.is_empty(), "{cut:?}");
+
+        // What the providers have left comes in: that takes away only its own words.
+        app.quota_tx.send(Refreshed { agy: None, claude: None }).unwrap();
+        app.drain_background(&mut ui);
+        assert_eq!(line(&ui, &app), why);
+        let soon = Instant::now() + std::time::Duration::from_millis(11_500);
+        app.expire_notice(&mut ui);
+        app.expire_notice(&mut ui);
+        assert_eq!(line(&ui, &app), why);
+        let until = app.notice.as_ref().unwrap().until;
+        assert!(until > soon, "time to read it");
+        app.notice.as_mut().unwrap().until = Instant::now();
+        // Said once more, it stays its full time again.
+        app.state.toast = Some(why.into());
+        app.expire_notice(&mut ui);
+        assert_eq!(line(&ui, &app), why);
+        app.notice.as_mut().unwrap().until = Instant::now();
+        app.expire_notice(&mut ui);
+        assert!(app.state.toast.is_none() && line(&ui, &app).contains("orchard"), "what runs shows again");
+
+        app.state.toast = Some(ASKING_QUOTA.into());
+        app.quota_tx.send(Refreshed { agy: None, claude: None }).unwrap();
+        app.drain_background(&mut ui);
+        assert_eq!(app.state.toast, None);
+    }
+
+    #[test]
+    fn a_change_that_could_not_be_saved_is_said_and_not_shown() {
+        let tmp = TempStateDir::new("not-saved");
+        let snap = crate::ui::tests_fixtures::multi_repo_snapshot();
+        let (mut ui, mut app) = test_app(&tmp, snap, 1420.0, 860.0);
+        let id = "agy-lore-0002";
+        app.state.open_session_in_focus(&mut ui, &mut app.ids, id.into());
+        // A file stands where its folder should be: hearth.db cannot be opened.
+        let blocked = tmp.paths.hearth_state_dir.join("blocked");
+        fs::write(&blocked, b"").unwrap();
+        app.paths.hearth_state_dir = blocked;
+        let kept = |app: &HearthApp| {
+            let s = app.state.snapshot.find_session(id).unwrap();
+            (s.pinned, s.archived, s.notes.clone())
+        };
+        let before = kept(&app);
+        ui.set_field_text(app.ids.aux_notes_field, "Remember this");
+        for change in [HearthApp::handle_toggle_pin_session, HearthApp::handle_toggle_archive_session, HearthApp::handle_save_session_notes] {
+            app.state.toast = None;
+            change(&mut app, &mut ui);
+            assert!(app.state.toast.as_deref().is_some_and(|t| t.starts_with("Not saved")), "{:?}", app.state.toast);
+            assert_eq!(kept(&app), before);
+        }
+        // Once it can be opened, the same click saves.
+        app.paths.hearth_state_dir = tmp.paths.hearth_state_dir.clone();
+        app.handle_toggle_pin_session(&mut ui);
+        assert!(kept(&app).0 && app.db.is_some(), "{:?}", app.state.toast);
+    }
+
+    #[test]
+    fn filters_close_under_the_palette_and_at_another_zoom() {
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("filters-close");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1600.0, 1000.0);
+        ui.layout();
+        app.state.toggle_filters(&mut ui, &mut app.ids);
+        app.settle(&mut ui);
+        assert!(app.ids.filters.open.is_some());
+        app.palette.open(&mut ui);
+        app.settle(&mut ui);
+        assert!(app.ids.filters.open.is_none() && app.palette.is_open(&ui));
+        app.palette.close(&mut ui);
+        app.state.toggle_filters(&mut ui, &mut app.ids);
+        app.set_ui_zoom(&mut ui, 1.2);
+        assert!(app.ids.filters.open.is_none());
+        crate::theme::set_zoom(1.0);
+        hyperpane::text::set_text_scale(1.0);
+    }
+
+    #[test]
+    fn ctrl_comma_opens_settings() {
+        use hyperpane::widgets::{Key, Mods};
+        let tmp = TempStateDir::new("ctrl-comma");
+        let (mut ui, app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1420.0, 860.0);
+        ui.focus(Some(app.ids.composer), true);
+        let sent = ui.key(Key::Punct(','), Mods::CTRL, &mut crate::platform_os::WinClipboard);
+        assert_eq!(sent, [hyperpane::widgets::UiEvent::Action(crate::ui::ACTION_VIEW_SETTINGS)]);
     }
 
     #[test]
@@ -2051,9 +2216,9 @@ mod tests {
         let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
         assert!(app.state.selected_session().is_some() && ui.nodes[app.ids.btn_new_session].visible);
         assert!(!ui.nodes[app.ids.btn_header_new].visible, "the drawer has it");
-        app.state.toggle_sidebar_drawer(&mut ui, &app.ids);
+        app.state.toggle_sidebar_drawer(&mut ui, &mut app.ids);
         assert!(ui.nodes[app.ids.btn_header_new].visible, "the drawer is closed");
-        app.state.toggle_sidebar_drawer(&mut ui, &app.ids);
+        app.state.toggle_sidebar_drawer(&mut ui, &mut app.ids);
         app.state.switch_view(&mut ui, &mut app.ids, ViewMode::Fleet);
         app.run_command(&mut ui, keymap::Command::NewSession);
         assert_eq!(app.state.view, ViewMode::Focus);
@@ -2361,7 +2526,7 @@ mod tests {
         // Pulled far past it, the panel closes; its button brings it back as it was.
         drag(&mut ui, &mut app, side, -210.0, 3);
         assert!(app.state.sidebar_hidden_manual && !ui.nodes[app.ids.side].visible);
-        app.state.toggle_sidebar_drawer(&mut ui, &app.ids);
+        app.state.toggle_sidebar_drawer(&mut ui, &mut app.ids);
         app.fit_panels(&mut ui);
         ui.layout();
         assert_eq!(widths(&ui, &app)[0], 220.0);
