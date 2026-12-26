@@ -2,7 +2,7 @@
 //! also draws each screen into it, at the size of a common phone.
 
 use hearth_phone::app::{App, Ask};
-use hearth_phone::link::Said;
+use hearth_phone::link::{Said, Why};
 use hearth_phone::words::stop_clock_at;
 use hyperpane::platform::Insets;
 use hyperpane::widgets::Ui;
@@ -87,7 +87,7 @@ impl Hand {
     }
     fn full() -> Hand {
         let mut h = Hand::new(Some("demo-pc"));
-        h.hear(vec![Said::Sessions(sessions()), Said::Queue(queue()), Said::Usage(usage()), Said::Reached]);
+        h.hear(vec![Said::Sessions(sessions()), Said::Queue(queue()), Said::Usage(usage()), Said::Reached(None)]);
         h
     }
     fn hear(&mut self, said: Vec<Said>) {
@@ -319,9 +319,23 @@ fn a_message_goes_once_and_its_words_stay_until_the_pc_has_them() {
     assert!(h.sees("It reads this at its next step.") && !h.sees("Use the winter hours"));
     write(&mut h, "And the summer ones");
     h.tap("Send");
-    assert_ne!(act(&mut h).1, mark);
+    let second = act(&mut h).1;
+    assert_ne!(second, mark);
     h.tap("Stop");
     assert!(h.app.asks().is_empty(), "one thing at a time");
+    // The next message is begun while this one is on its way.
+    let (x, y) = h.find("And the summer ones");
+    h.t += 1.0;
+    h.ui.touch_down(x + 100.0, y, h.t);
+    h.up((x + 100.0, y));
+    for e in h.ui.insert_text("\nThen show me") {
+        h.app.event(&mut h.ui, e);
+    }
+    h.settle();
+    h.hear(vec![Said::Acted(second, Ok(None))]);
+    assert!(h.sees("Then show me") && !h.sees("And the summer ones"));
+    h.tap("Send");
+    assert_eq!(act(&mut h).2["text"], "Then show me");
 }
 
 #[test]
@@ -481,14 +495,22 @@ fn out_of_reach_it_shows_what_was_there_and_how_old_it_is() {
     h.app.restore(&mut h.ui, &kept);
     h.settle();
     assert!(h.sees("Checkout page for guests"), "at once, before the PC answers");
-    h.hear(vec![Said::Lost]);
+    h.hear(vec![Said::Lost(Why::Silent)]);
     assert!(!h.sees("Out of reach"), "the phone only changes networks");
     stop_clock_at(NOW + 300);
     h.app.tick(&mut h.ui);
     h.settle();
     assert!(h.sees("Out of reach. This is from 5m ago."));
+    assert!(h.sees("Wake it"));
     h.picture("8-out-of-reach");
-    h.hear(vec![Said::Reached]);
+    h.tap("Try again");
+    assert_eq!(h.app.asks(), [Ask::TryAgain(KEY.into())]);
+    assert!(h.sees("Looking for demo-pc") && !h.sees("Try again"));
+    h.hear(vec![Said::Lost(Why::Elsewhere)]);
+    assert!(h.sees("Try again") && h.sees("the same Wi-Fi"));
+    h.hear(vec![Said::Lost(Why::OtherCertificate)]);
+    assert!(h.sees("connect it with a new code"));
+    h.hear(vec![Said::Reached(None)]);
     assert!(!h.sees("Out of reach"));
     stop_clock_at(NOW);
 }
@@ -511,7 +533,11 @@ fn it_connects_with_the_pcs_code_and_lets_go_again() {
     h.hear(vec![Said::Paired("demo-pc".into()), Said::Sessions(sessions())]);
     assert!(h.sees("demo-pc") && h.sees("Checkout page"));
     h.tap("Connected to demo-pc");
+    assert!(!h.sees("Watch only"), "the PC did not say yet");
+    h.hear(vec![Said::Reached(Some(false))]);
     assert!(h.sees("Watch only"));
+    h.hear(vec![Said::Reached(Some(true))]);
+    assert!(h.sees("Watch, answer and send"));
     h.tap("Connect another PC");
     assert!(h.sees("Connect to your PC") && h.app.asks().is_empty());
     assert!(h.app.back(&mut h.ui));
@@ -540,7 +566,7 @@ fn second_pc() -> Value {
 #[test]
 fn several_pcs_are_watched_at_once_and_one_is_shown() {
     let mut h = Hand::full();
-    h.hear_from("two", vec![Said::Paired("studio-pc".into()), Said::Sessions(second_pc()), Said::Reached]);
+    h.hear_from("two", vec![Said::Paired("studio-pc".into()), Said::Sessions(second_pc()), Said::Reached(None)]);
     assert!(h.sees("Connected to studio-pc") && h.sees("Now, 2 waiting for you"));
     h.tap("Connected to studio-pc");
     assert!(h.sees("Your PCs") && h.sees("demo-pc, 1 needs you"));
@@ -557,7 +583,7 @@ fn several_pcs_are_watched_at_once_and_one_is_shown() {
     let first = second_pc()["sessions"][0]["id"].as_str().unwrap().to_string();
     assert_eq!(h.app.asks(), [Ask::Talk("two".into(), Some(first))]);
     h.app.talk_number = 1;
-    h.hear(vec![Said::Page(1, json!({"items": [{"who": "agent", "text": "from the wrong PC"}]})), Said::Lost]);
+    h.hear(vec![Said::Page(1, json!({"items": [{"who": "agent", "text": "from the wrong PC"}]})), Said::Lost(Why::Silent)]);
     h.hear_from("two", vec![Said::Page(1, json!({"items": [{"who": "agent", "text": "Shall I keep seven days?"}]}))]);
     assert!(h.sees("Shall I keep seven days?") && !h.sees("wrong PC"));
     stop_clock_at(NOW + 60);

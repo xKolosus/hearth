@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 const FORM: &str = "HEARTH1";
 const MAX_TEXT: usize = 600;
-const MAX_ADDRESSES: usize = 8;
+pub(crate) const MAX_ADDRESSES: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
@@ -51,7 +51,7 @@ pub fn read(text: &str) -> Result<Offer, String> {
 }
 
 /// This device, a home or office network, or a private one such as Tailscale's: never a machine on the internet.
-fn is_near(ip: IpAddr) -> bool {
+pub(crate) fn is_near(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => a.is_loopback() || a.is_private() || a.is_link_local() || (a.octets()[0] == 100 && a.octets()[1] & 0xC0 == 64),
         IpAddr::V6(a) => a.is_loopback() || a.segments()[0] & 0xFE00 == 0xFC00 || a.segments()[0] & 0xFFC0 == 0xFE80,

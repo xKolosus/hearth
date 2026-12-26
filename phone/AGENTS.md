@@ -7,7 +7,7 @@ so `cargo test --workspace` at the root does not test it. It needs Hyperpane's b
 |---|---|
 | A screen | `src/app.rs` (`App`); its building blocks and how they are drawn: `src/parts.rs` |
 | What the PC said | `src/data.rs`; the PC's side: `crates/hearth-core/src/gateway/` ([map](../crates/hearth-core/src/gateway/AGENTS.md)) |
-| Asking, waiting, reconnecting | `src/link.rs` (threads; `Said` tells the screens) |
+| Asking, waiting, reconnecting, finding a PC that moved | `src/link.rs` (threads; `Said` tells the screens) |
 | The code of a PC | `src/offer.rs` |
 | Agents' Markdown | `src/prose.rs` |
 | Starting the app, a code shared to it | `android/java/dev/hearth/phone/` |
@@ -16,7 +16,8 @@ so `cargo test --workspace` at the root does not test it. It needs Hyperpane's b
 
 ## Must never break
 
-- It talks to no PC whose certificate is not the one in the code.
+- It talks to no PC whose certificate is not the one in the code. It looks for a PC that moved only on that PC's home
+  network, never on mobile data.
 - A request to an agent can be answered only when it is shown whole, has been on the screen for a moment (`UNREAD`), and the
   tap began on that button. Text that hides something is not text the person has read.
 - Only what differs is touched when news comes (`Pages::show`): a finger on a row and the scroll position stay.

@@ -102,8 +102,11 @@ fn only_a_phone_with_the_right_acts_and_only_encrypted() {
     // Saying so itself gives it no right.
     assert_eq!(pc.post("/say", json!({"id": "one", "mark": "a", "text": "x", "level": "full"})).0, 403);
     assert_eq!(pc.page("one")["may_act"], false);
+    let changes = |pc: &Pc| get_tls(pc.addr, &pc.pin, "/changes", &pc.token).1;
+    assert_eq!(changes(&pc)["may_act"], false);
     let pc = pc.allow();
     assert_eq!(pc.page("one")["may_act"], true);
+    assert_eq!(changes(&pc)["may_act"], true, "a phone knows it before it opens a conversation");
     assert_eq!(pc.post("/say", say("b", "hello")).0, 200);
     // Taken back on the PC, it is gone at once.
     store(&pc.p).set_level("phone", Level::Watch).unwrap();

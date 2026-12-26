@@ -6,15 +6,16 @@
 //! The PC proves with its certificate that it is the one whose code was read; the app proves with its token that it was
 //! allowed in. Both are kept in the app's own folder, which no other app can read and no backup copies.
 
-use crate::offer::Offer;
+use crate::offer::{is_near, Offer, MAX_ADDRESSES};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, Error, SignatureScheme, StreamOwned};
 use serde_json::{json, Value};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -22,6 +23,12 @@ use std::time::{Duration, Instant};
 /// The PC answers a waiting request after 25 s at the latest.
 const LONGEST_ANSWER: Duration = Duration::from_secs(35);
 const LONGEST_CONNECT: Duration = Duration::from_secs(3);
+/// A PC on the same Wi-Fi takes a call within this. The search for one that moved goes on for no longer than
+/// [`LONGEST_SEARCH`], calls this many at a time, and rests in between unless the person asks for it.
+const NEXT_DOOR: Duration = Duration::from_millis(500);
+const LONGEST_SEARCH: Duration = Duration::from_secs(8);
+const SEARCHERS: usize = 32;
+const SEARCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How long the address that answered last is tried alone.
 const HEAD_START: Duration = Duration::from_millis(400);
 /// Parts of a conversation that are read one after another without a rest, and the breath between them.
@@ -51,12 +58,25 @@ pub enum Said {
     Page(u64, Value),
     /// The open conversation can no longer be seen.
     NoPage(u64),
-    Reached,
-    Lost,
+    /// The PC answered, and whether this phone may do more than watch, where the PC says so.
+    Reached(Option<bool>),
+    Lost(Why),
     /// What became of the act with this mark: a word about it, or why it was not done.
     Acted(String, Result<Option<String>, String>),
     /// The PC no longer knows this phone.
     PutOut,
+}
+
+/// Why a PC is out of reach, as far as the phone can tell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Why {
+    /// Nobody answers on its network: it sleeps, is off, or takes no connections.
+    #[default]
+    Silent,
+    /// This phone is on another network.
+    Elsewhere,
+    /// Who answers has another certificate.
+    OtherCertificate,
 }
 
 type Fail = Box<dyn std::error::Error + Send + Sync>;
@@ -96,6 +116,14 @@ impl Write for Wire {
     }
 }
 
+const STRANGER: &str = "this is another machine";
+
+/// Whoever answered has another certificate.
+fn is_stranger(e: &Fail) -> bool {
+    let inner = e.downcast_ref::<io::Error>().and_then(|e| e.get_ref()).and_then(|e| e.downcast_ref::<Error>());
+    matches!(inner, Some(Error::General(why)) if why == STRANGER)
+}
+
 /// This one certificate, and proof that the other side holds its key.
 #[derive(Debug)]
 struct Pin(String);
@@ -103,7 +131,7 @@ struct Pin(String);
 impl ServerCertVerifier for Pin {
     fn verify_server_cert(&self, c: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, Error> {
         let seen: String = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, c).as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        if seen == self.0 { Ok(ServerCertVerified::assertion()) } else { Err(Error::General("this is another machine".into())) }
+        if seen == self.0 { Ok(ServerCertVerified::assertion()) } else { Err(Error::General(STRANGER.into())) }
     }
     fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
         Err(Error::General("TLS 1.3 only".into()))
@@ -120,7 +148,7 @@ impl ServerCertVerifier for Pin {
 #[derive(Clone)]
 struct Pc {
     config: Arc<ClientConfig>,
-    addresses: Vec<SocketAddr>,
+    addresses: Arc<Mutex<Vec<SocketAddr>>>,
     /// The one of them that answered last.
     good: Arc<Mutex<Option<SocketAddr>>>,
     fingerprint: String,
@@ -142,7 +170,7 @@ impl Pc {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Pin(fingerprint.to_lowercase())))
             .with_no_client_auth();
-        Ok(Pc { config: Arc::new(config), addresses, good: Arc::default(), fingerprint: fingerprint.to_lowercase(), token: String::new(), name: String::new() })
+        Ok(Pc { config: Arc::new(config), addresses: Arc::new(Mutex::new(addresses)), good: Arc::default(), fingerprint: fingerprint.to_lowercase(), token: String::new(), name: String::new() })
     }
 
     fn saved(file: &Path) -> Option<Pc> {
@@ -159,13 +187,17 @@ impl Pc {
         self.fingerprint.chars().take(16).collect()
     }
 
+    fn addresses(&self) -> Vec<SocketAddr> {
+        self.addresses.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     fn save(&self, file: &Path) -> std::io::Result<()> {
-        let addresses: Vec<String> = self.addresses.iter().map(SocketAddr::to_string).collect();
+        let addresses: Vec<String> = self.addresses().iter().map(SocketAddr::to_string).collect();
         write_whole(file, &json!({"fingerprint": self.fingerprint, "addresses": addresses, "token": self.token, "name": self.name}).to_string())
     }
 
-    fn connect(config: Arc<ClientConfig>, address: SocketAddr) -> Result<Line, Fail> {
-        let tcp = TcpStream::connect_timeout(&address, LONGEST_CONNECT)?;
+    fn connect(config: Arc<ClientConfig>, address: SocketAddr, patience: Duration) -> Result<Line, Fail> {
+        let tcp = TcpStream::connect_timeout(&address, patience)?;
         tcp.set_nodelay(true)?;
         let mut wire = Wire { tcp, until: Instant::now() + LONGEST_CONNECT };
         let mut c = ClientConnection::new(config, ServerName::try_from("hearth")?)?;
@@ -184,7 +216,7 @@ impl Pc {
         let try_at = |address: SocketAddr| {
             let (tx, config) = (tx.clone(), self.config.clone());
             // Without room for one more thread the program would end; this way only this address is left out.
-            let _ = std::thread::Builder::new().spawn(move || tx.send((address, Pc::connect(config, address))));
+            let _ = std::thread::Builder::new().spawn(move || tx.send((address, Pc::connect(config, address, LONGEST_CONNECT))));
         };
         let mut last: Fail = "no address".into();
         if let Some(address) = known {
@@ -195,7 +227,7 @@ impl Pc {
                 Err(_) => {}
             }
         }
-        self.addresses.iter().filter(|a| Some(**a) != known).for_each(|a| try_at(*a));
+        self.addresses().into_iter().filter(|a| Some(*a) != known).for_each(try_at);
         drop(tx);
         for (address, tried) in rx {
             match tried {
@@ -203,10 +235,53 @@ impl Pc {
                     *self.good.lock().unwrap_or_else(PoisonError::into_inner) = Some(address);
                     return Ok(line);
                 }
-                Err(e) => last = e,
+                Err(e) if !is_stranger(&last) => last = e,
+                Err(_) => {}
             }
         }
         Err(last)
+    }
+
+    /// This phone's own address on the network where it knows the PC, and the PC's there. None anywhere else, and none on
+    /// mobile data.
+    fn at_home(&self) -> Option<(Ipv4Addr, SocketAddr)> {
+        self.addresses().into_iter().find_map(|at| {
+            let IpAddr::V4(ip) = at.ip() else { return None };
+            // Nothing is sent: the system only says which of its addresses it would use.
+            let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+            socket.connect(at).ok()?;
+            let IpAddr::V4(own) = socket.local_addr().ok()?.ip() else { return None };
+            (ip.is_private() && own.octets()[..3] == ip.octets()[..3] && is_wifi_or_cable(own)).then_some((own, at))
+        })
+    }
+
+    fn why(&self, e: &Fail) -> Why {
+        match self.at_home() {
+            _ if is_stranger(e) => Why::OtherCertificate,
+            Some(_) => Why::Silent,
+            None => Why::Elsewhere,
+        }
+    }
+
+    /// The first of `places` that proves to be this PC. No other machine is told anything: the token goes out only after
+    /// the certificate was checked.
+    fn search(&self, places: &[SocketAddr], go_on: &(dyn Fn() -> bool + Sync)) -> Option<SocketAddr> {
+        let (next, found, until) = (AtomicUsize::new(0), Mutex::new(None), Instant::now() + LONGEST_SEARCH);
+        let found_it = || found.lock().unwrap_or_else(PoisonError::into_inner);
+        std::thread::scope(|s| {
+            for _ in 0..SEARCHERS.min(places.len()) {
+                let _ = std::thread::Builder::new().spawn_scoped(s, || {
+                    while Instant::now() < until && found_it().is_none() && go_on() {
+                        let Some(&at) = places.get(next.fetch_add(1, Ordering::Relaxed)) else { return };
+                        if Pc::connect(self.config.clone(), at, NEXT_DOOR).is_ok() {
+                            *found_it() = Some(at);
+                        }
+                    }
+                });
+            }
+        });
+        let at = *found_it();
+        at
     }
 
     fn ask(&self, request: &str) -> Result<(u16, Value), Fail> {
@@ -231,6 +306,53 @@ impl Pc {
     }
 }
 
+/// The other machines of a small home network, on the PC's port.
+fn neighbours(own: Ipv4Addr, pc: SocketAddr) -> Vec<SocketAddr> {
+    let [a, b, c, me] = own.octets();
+    (1..255).filter(|d| *d != me).map(|d| SocketAddr::new(Ipv4Addr::new(a, b, c, d).into(), pc.port())).filter(|at| *at != pc).collect()
+}
+
+/// Whether this address of the phone's is one on Wi-Fi or on a cable. On mobile data the neighbours are strangers' phones.
+#[cfg(target_os = "android")]
+fn is_wifi_or_cable(own: Ipv4Addr) -> bool {
+    use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+    /// `struct ifaddrs` of Android's C library. An IPv4 address: its family, the port, then its four numbers.
+    #[repr(C)]
+    struct Adapter {
+        next: *mut Adapter,
+        name: *const c_char,
+        flags: c_uint,
+        address: *const [u8; 8],
+        rest: [*const c_void; 3],
+    }
+    extern "C" {
+        fn getifaddrs(all: *mut *mut Adapter) -> c_int;
+        fn freeifaddrs(all: *mut Adapter);
+    }
+    let (mut all, mut found) = (std::ptr::null_mut(), false);
+    // SAFETY: the list is the system's own, read only until it is given back, and each pointer in it is checked for null.
+    unsafe {
+        if getifaddrs(&mut all) != 0 {
+            return false;
+        }
+        let mut at = all;
+        while let Some(adapter) = at.as_ref() {
+            let is_own = adapter.address.as_ref().is_some_and(|a| a[..2] == 2u16.to_ne_bytes() && a[4..] == own.octets());
+            if is_own && !adapter.name.is_null() {
+                let name = CStr::from_ptr(adapter.name).to_bytes();
+                found |= name.starts_with(b"wlan") || name.starts_with(b"eth");
+            }
+            at = adapter.next;
+        }
+        freeifaddrs(all);
+    }
+    found
+}
+#[cfg(not(target_os = "android"))]
+fn is_wifi_or_cable(_own: Ipv4Addr) -> bool {
+    true
+}
+
 /// Whole or not at all, whenever the system ends the app.
 pub fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     let new = file.with_extension("new");
@@ -247,6 +369,8 @@ struct Wanted {
     talk: Option<Talk>,
     /// The PC told of something new in the open conversation, or was asked to do something in it.
     talk_moved: bool,
+    /// The person pressed Try again.
+    try_again: bool,
 }
 
 struct Talk {
@@ -280,6 +404,28 @@ impl Shared {
                 return true;
             }
             w = self.changed.wait(w).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+    /// This round goes on and the app is on the screen now.
+    fn is_watched(&self, round: u64) -> bool {
+        let w = self.wanted();
+        w.round == round && w.seen.is_some_and(|t| t.elapsed() < GONE_AFTER)
+    }
+    /// Keeps where the PC can be reached: the address that answered last, what the PC `told`, then those known before.
+    fn learn(&self, pc: &Pc, round: u64, told: Vec<SocketAddr>) {
+        let good = *pc.good.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = pc.addresses();
+        let mut all: Vec<SocketAddr> = Vec::new();
+        for at in good.into_iter().chain(told).chain(before.iter().copied()) {
+            if is_near(at.ip()) && !all.contains(&at) && all.len() < MAX_ADDRESSES {
+                all.push(at);
+            }
+        }
+        let w = self.wanted();
+        // Disconnected or connected anew meanwhile, the file is no longer this connection's.
+        if w.round == round && all != before && Pc::saved(&self.file).is_some_and(|kept| kept.token == pc.token) {
+            *pc.addresses.lock().unwrap_or_else(PoisonError::into_inner) = all;
+            let _ = pc.save(&self.file);
         }
     }
     /// Rests at most this long: something new to do ends it.
@@ -389,6 +535,12 @@ impl Link {
         });
     }
 
+    /// Tries once more now, on the whole home network too; [`Said::Reached`] or [`Said::Lost`] follows.
+    pub fn try_again(&self) {
+        self.shared.wanted().try_again = true;
+        self.shared.changed.notify_all();
+    }
+
     /// Forgets the PC. The PC goes on listing this phone until it is removed there.
     pub fn disconnect(&self) {
         let mut w = self.shared.wanted();
@@ -415,11 +567,15 @@ impl Drop for Link {
 }
 
 fn pair(shared: &Arc<Shared>, offer: Offer, phone: &str) -> Result<String, String> {
-    let far = |_: Fail| "The PC does not answer. Is this phone on the same network?".to_string();
-    let mut pc = Pc::new(&offer.fingerprint, offer.addresses).map_err(far)?;
+    let mut pc = Pc::new(&offer.fingerprint, offer.addresses).map_err(|e| e.to_string())?;
     let body = json!({"code": offer.code, "name": phone}).to_string();
     let request = format!("POST /pair HTTP/1.1\r\nHost: hearth\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-    let (code, v) = pc.ask(&request).map_err(far)?;
+    let far = |e: Fail| match pc.why(&e) {
+        Why::OtherCertificate => "This code is no longer right for this PC. Have the PC show a new one.",
+        Why::Elsewhere => "This phone is not on the PC's network. Connect both to the same Wi-Fi, then try again.",
+        Why::Silent => "The PC does not answer. Windows' firewall may be blocking Hearth: on the PC, allow Hearth on private networks, then try again.",
+    };
+    let (code, v) = pc.ask(&request).map_err(|e| far(e).to_string())?;
     let Some(token) = v["token"].as_str().filter(|_| code == 200) else {
         return Err("This code no longer works. Have the PC show a new one.".into());
     };
@@ -446,8 +602,10 @@ fn follow(shared: &Arc<Shared>, pc: Pc, round: u64) {
 fn follow_changes(shared: &Shared, pc: &Pc, round: u64) {
     let (mut mark, mut failed) = (String::new(), 0u32);
     let mut usage_due = Instant::now();
+    // The PC's addresses are to be read; when its network was last searched.
+    let (mut moved, mut searched) = (true, None::<Instant>);
     while shared.on_screen(round) {
-        let step = || -> Result<Option<String>, Fail> {
+        let step = || -> Result<Option<(String, Option<bool>, bool)>, Fail> {
             // Without a mark everything is read, and at the same time.
             let path = if mark.is_empty() { "/changes".into() } else { format!("/changes?since={mark}") };
             let Answer::Ok(v) = pc.get(&path)? else { return Ok(None) };
@@ -475,30 +633,57 @@ fn follow_changes(shared: &Shared, pc: &Pc, round: u64) {
                     _ => {}
                 }
             }
-            Ok(Some(v["mark"].as_str().unwrap_or_default().to_string()))
+            Ok(Some((v["mark"].as_str().unwrap_or_default().to_string(), v["may_act"].as_bool(), changed("addresses"))))
         };
         match step() {
-            Ok(Some(next)) => {
+            Ok(Some((next, may_act, new_address))) => {
                 if Instant::now() >= usage_due {
                     usage_due = Instant::now() + USAGE_EVERY;
                 }
                 (mark, failed) = (next, 0);
-                shared.say(Said::Reached);
+                shared.wanted().try_again = false;
+                shared.say(Said::Reached(may_act));
+                moved |= new_address;
+                // Asked alone: the PC answers only a few requests of one phone at a time.
+                if moved {
+                    let told = pc.get("/addresses");
+                    moved = told.is_err();
+                    if let Ok(Answer::Ok(v)) = told {
+                        shared.learn(pc, round, v["addresses"].as_array().into_iter().flatten().filter_map(|a| a.as_str()?.parse().ok()).collect());
+                    }
+                }
             }
             Ok(None) => return shared.put_out(round),
-            Err(_) => {
+            Err(e) => {
                 failed += 1;
-                // Once is a change of network or the app's own rest; twice is out of reach.
-                if failed == 2 {
-                    shared.say(Said::Lost);
-                }
                 // What happened meanwhile is not known: all is read again.
                 mark.clear();
-                shared.rest(Duration::from_millis(match failed {
-                    0..20 => 300,
-                    20..100 => 2_000,
-                    _ => 5_000,
-                }));
+                moved = true;
+                let asked = std::mem::take(&mut shared.wanted().try_again);
+                // Once is a change of network or the app's own rest; twice is out of reach.
+                if failed > 1 && !asked {
+                    shared.say(Said::Lost(pc.why(&e)));
+                }
+                // The router may have given the PC another address.
+                let due = asked || failed > 1 && searched.is_none_or(|t| t.elapsed() > SEARCH_EVERY);
+                if let Some((own, at)) = pc.at_home().filter(|_| due) {
+                    searched = Some(Instant::now());
+                    if let Some(found) = pc.search(&neighbours(own, at), &|| shared.is_watched(round)) {
+                        *pc.good.lock().unwrap_or_else(PoisonError::into_inner) = Some(found);
+                        shared.learn(pc, round, Vec::new());
+                        continue;
+                    }
+                }
+                if asked {
+                    shared.say(Said::Lost(pc.why(&e)));
+                }
+                if !shared.wanted().try_again {
+                    shared.rest(Duration::from_millis(match failed {
+                        0..20 => 300,
+                        20..100 => 2_000,
+                        _ => 5_000,
+                    }));
+                }
             }
         }
     }
@@ -551,7 +736,101 @@ fn follow_talk(shared: &Shared, pc: &Pc, round: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::sign::{CertifiedKey, SingleCertAndKey};
+    use rustls::{ServerConfig, ServerConnection};
     use std::net::TcpListener;
+
+    fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+        let inside = parts.concat();
+        let size: &[u8] = if inside.len() < 128 { &[] } else { &[0x81] };
+        [&[tag], size, &[inside.len() as u8], &inside].concat()
+    }
+
+    /// A PC with a certificate of its own, made here, that answers at this address; its fingerprint.
+    fn a_pc(door: TcpListener, answer: fn(&str) -> Value) -> String {
+        const SIGNED: &[u8] = &[6, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 4, 3, 2];
+        const KEY: &[u8] = &[6, 7, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 2, 1, 6, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 3, 1, 7];
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &aws_lc_rs::rand::SystemRandom::new()).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref()).unwrap();
+        let day: &[u8] = &der(0x17, &[b"260101000000Z"]);
+        let public = der(0x30, &[&der(0x30, &[KEY]), &der(3, &[&[0], pair.public_key().as_ref()])]);
+        let signed = der(0x30, &[SIGNED]);
+        let body = der(0x30, &[&[0xA0, 3, 2, 1, 2, 2, 1, 1], &signed, &[0x30, 0], &der(0x30, &[day, day]), &[0x30, 0], &public]);
+        let certificate = der(0x30, &[&body, &signed, &der(3, &[&[0, 1]])]);
+        let fingerprint = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &certificate).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let key = rustls::crypto::aws_lc_rs::sign::any_ecdsa_type(&PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.as_ref()))).unwrap();
+        let shown = SingleCertAndKey::from(CertifiedKey::new(vec![CertificateDer::from(certificate)], key));
+        let config = ServerConfig::builder_with_provider(Arc::new(default_provider())).with_protocol_versions(&[&rustls::version::TLS13]).unwrap();
+        let config = Arc::new(config.with_no_client_auth().with_cert_resolver(Arc::new(shown)));
+        std::thread::spawn(move || {
+            for tcp in door.incoming().flatten() {
+                let mut line = StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), tcp);
+                std::thread::spawn(move || -> io::Result<()> {
+                    let mut asked = [0; 2_000];
+                    let n = line.read(&mut asked)?;
+                    let asked = String::from_utf8_lossy(&asked[..n]).to_string();
+                    write!(line, "HTTP/1.1 200 OK\r\n\r\n{}", answer(asked.split(' ').nth(1).unwrap_or_default()))?;
+                    line.conn.send_close_notify();
+                    line.flush()
+                });
+            }
+        });
+        fingerprint
+    }
+
+    /// The router gave the PC another address: it was out of reach for good.
+    #[test]
+    fn a_pc_that_moved_is_found_among_its_neighbours_and_only_by_its_certificate() {
+        let pc_door = TcpListener::bind("127.0.0.3:0").unwrap();
+        let port = pc_door.local_addr().unwrap().port();
+        let at = |n: u8| SocketAddr::from(([127, 0, 0, n], port));
+        a_pc(TcpListener::bind(at(2)).unwrap(), |_| Value::Null);
+        let pc = Pc::new(&a_pc(pc_door, |_| Value::Null), vec![at(2)]).unwrap();
+        assert_eq!(pc.why(&pc.first().err().unwrap()), Why::OtherCertificate, "another PC has its old address now");
+        assert_eq!(pc.search(&[at(2), at(4), at(3)], &|| true), Some(at(3)));
+        assert_eq!(pc.search(&[at(2), at(4)], &|| true), None);
+        assert_eq!(pc.search(&[at(3)], &|| false), None, "the app left the screen");
+
+        let around = neighbours(Ipv4Addr::new(192, 168, 1, 30), "192.168.1.20:7480".parse().unwrap());
+        assert_eq!((around.len(), around[0], around[251]), (252, "192.168.1.1:7480".parse().unwrap(), "192.168.1.254:7480".parse().unwrap()));
+        let far = Pc::new(&"ab".repeat(32), vec!["100.101.102.103:7480".parse().unwrap(), "127.0.0.1:7480".parse().unwrap()]).unwrap();
+        assert_eq!(far.at_home(), None, "only a home network is searched");
+    }
+
+    #[test]
+    fn the_pcs_addresses_are_read_and_kept_and_so_is_what_this_phone_may_do() {
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = door.local_addr().unwrap();
+        let dir = std::env::temp_dir().join(format!("hearth-phone-test-{}-{}", std::process::id(), at.port()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut pc = Pc::new(&a_pc(door, |path| match path {
+            "/changes" => json!({"mark": "a-1", "read": ["sessions", "addresses"], "may_act": true}),
+            "/addresses" => json!({"addresses": ["192.168.1.77:7480", "8.8.8.8:7480", "[fd12::7]:7480"]}),
+            _ => {
+                std::thread::sleep(Duration::from_millis(100));
+                json!({"mark": "a-1", "read": []})
+            }
+        }), vec![at]).unwrap();
+        (pc.token, pc.name) = ("t".into(), "demo-pc".into());
+        let file = dir.join(format!("pc-{}.json", pc.key()));
+        pc.save(&file).unwrap();
+        let links = Link::all(&dir);
+        let (until, mut said) = (Instant::now() + Duration::from_secs(10), Vec::new());
+        let kept = || Pc::saved(&file).unwrap().addresses();
+        while Instant::now() < until && kept().len() < 2 {
+            said.extend(links[0].hear());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(kept(), [at, "192.168.1.77:7480".parse().unwrap(), "[fd12::7]:7480".parse().unwrap()]);
+        // It is said before the addresses are read.
+        said.extend(links[0].hear());
+        assert!(said.contains(&Said::Reached(Some(true))), "{said:?}");
+        links[0].disconnect();
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Every request had tried every address, each with a handshake of its own.
     #[test]

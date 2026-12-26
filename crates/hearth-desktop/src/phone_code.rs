@@ -182,10 +182,10 @@ impl CodeBox {
         let (title, text) = match &self.state {
             State::Opening => ("Add a phone".to_string(), "Hearth is getting a code ready.".to_string()),
             State::Code { .. } => (
-                "Scan this with your phone".into(),
-                "Open Hearth on the phone and point its camera here. The phone must be on the same network as this PC.".into(),
+                "Read this with your phone's camera".into(),
+                "Copy the text the camera shows and paste it in Hearth on the phone. Both must be on the same network. If Windows asks about Hearth, allow it on private networks.".into(),
             ),
-            State::Over => ("This code has run out".into(), "A code works for ten minutes. Get a new one and scan it.".into()),
+            State::Over => ("This code has run out".into(), "A code works for ten minutes. Get a new one.".into()),
             State::Failed(why) => ("No phone can be added yet".into(), why.clone()),
             State::Paired(device) => (
                 format!("{device} is connected"),

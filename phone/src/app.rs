@@ -2,7 +2,7 @@
 //! drive and draw them as they are.
 
 use crate::data::{self, Item, Page, Plan, Queue, Session, Want, WantKind, Who, Window};
-use crate::link::Said;
+use crate::link::{Said, Why};
 use crate::marks::{self, Sign};
 use crate::offer::{self, Offer};
 use crate::parts::{dot, fonts, ink::*, press, sign, theme, Do, Filter, Pages, Part, Row, Tab, ALL, SIDE, TOUCH};
@@ -40,6 +40,8 @@ pub enum Ask {
     Talk(String, Option<String>),
     /// Has this PC do something.
     Act { pc: String, path: &'static str, mark: String, body: Value },
+    /// Looks for this PC again, now.
+    TryAgain(String),
     /// Forgets this PC.
     Disconnect(String),
 }
@@ -60,6 +62,9 @@ struct Seen {
     reached: bool,
     /// Since when it is not. A moment without it, as when the phone changes networks, is not worth a word.
     lost: i64,
+    why: Why,
+    /// It is being looked for because the person asked.
+    looking: bool,
     /// When it was last heard.
     heard: i64,
     /// The last answers as they came, kept for the next start.
@@ -67,8 +72,8 @@ struct Seen {
     sessions: Option<Vec<Session>>,
     queue: Option<Queue>,
     plans: Option<Vec<Plan>>,
-    /// As the PC last said.
-    may_act: bool,
+    /// As the PC last said; none before it did.
+    may_act: Option<bool>,
 }
 
 impl Seen {
@@ -105,8 +110,8 @@ struct Talk {
     opened: HashSet<usize>,
     read: bool,
     gone: bool,
-    /// What is on its way to the PC: its mark, and whether it takes the written words along.
-    sending: Option<(String, bool)>,
+    /// What is on its way to the PC: its mark, and the written words it takes along.
+    sending: Option<(String, Option<String>)>,
     /// What became of the last one: a word about it, or why it was not done.
     said: Option<Result<String, String>>,
     /// The options chosen so far, for each question, and for which request.
@@ -154,7 +159,8 @@ pub struct App {
     acts: Vec<(Id, Do)>,
     nav: Option<Id>,
     nav_shows: Option<(Tab, usize)>,
-    stale: Option<Id>,
+    /// The line that says the PC is out of reach: all of it, its words and its button.
+    stale: Option<[Id; 3]>,
     dot: Option<Id>,
     field: Option<Id>,
     /// The row to write in, and its button that stops.
@@ -272,7 +278,7 @@ impl App {
                     if n == self.talk_number && key == self.talk.pc {
                         let page = data::page(&v);
                         if let Some(p) = self.pcs.iter_mut().find(|p| p.key == key) {
-                            p.may_act = page.may_act;
+                            p.may_act = Some(page.may_act);
                         }
                         news |= self.take_page(page);
                     }
@@ -291,13 +297,25 @@ impl App {
                 _ => {}
             }
             let Some(p) = self.pcs.iter_mut().find(|p| p.key == key) else { continue };
-            news |= !matches!(said, Said::Reached) || !p.reached;
+            news |= match said {
+                Said::Reached(may_act) => !p.reached || may_act.is_some() && may_act != p.may_act,
+                Said::Lost(why) => p.reached || p.looking || why != p.why,
+                _ => true,
+            };
             match said {
                 Said::Sessions(v) => p.take(0, v, now()),
                 Said::Queue(v) if v["error"].is_null() => p.take(1, v, now()),
                 Said::Usage(v) => p.take(2, v, now()),
-                Said::Reached => (p.reached, p.heard) = (true, now()),
-                Said::Lost if p.reached => (p.reached, p.lost) = (false, now()),
+                Said::Reached(may_act) => {
+                    (p.reached, p.looking, p.heard) = (true, false, now());
+                    p.may_act = may_act.or(p.may_act);
+                }
+                Said::Lost(why) => {
+                    if p.reached {
+                        p.lost = now();
+                    }
+                    (p.reached, p.looking, p.why) = (false, false, why);
+                }
                 _ => {}
             }
         }
@@ -351,9 +369,9 @@ impl App {
         if self.talk.pc == key {
             self.talk = Talk::default();
         }
-        if self.pcs.is_empty() {
+        if self.pcs.is_empty() || put_out && was_open {
             self.view = View::Pair;
-            self.pair_note = if put_out { format!("{name} no longer knows this phone. Connect it again.") } else { String::new() };
+            self.pair_note = if put_out { format!("{name} no longer knows this phone. Have it show a new code and connect again.") } else { String::new() };
         } else if was_open {
             self.view = View::Pc;
         }
@@ -534,6 +552,14 @@ impl App {
                 }
                 self.refresh(ui);
             }
+            Do::TryAgain => {
+                let key = self.shown().key.clone();
+                if let Some(p) = self.pcs.iter_mut().find(|p| p.key == key && !p.looking) {
+                    p.looking = true;
+                    self.asks.push(Ask::TryAgain(key));
+                    self.show_link(ui);
+                }
+            }
             Do::Disconnect => {
                 let key = self.seen().key.clone();
                 self.leave_pc(&key, false);
@@ -619,25 +645,32 @@ impl App {
         self.marks += 1;
         let new = format!("{:x}-{}", crate::words::moment(), self.marks);
         let mark = if path == "/say" { self.draft().mark.get_or_insert(new).clone() } else { new };
-        (self.talk.sending, self.talk.said) = (Some((mark.clone(), with_words)), None);
+        let words = with_words.then(|| self.draft().text.clone());
+        (self.talk.sending, self.talk.said) = (Some((mark.clone(), words)), None);
         self.asks.push(Ask::Act { pc: self.talk.pc.clone(), path, mark, body });
         self.refresh(ui);
     }
 
     fn acted(&mut self, ui: &mut Ui, mark: &str, done: Result<Option<String>, String>) {
+        let sending = self.talk.sending.take_if(|s| s.0 == mark);
+        if let (Ok(_), Some((_, Some(sent)))) = (&done, &sending) {
+            // What was written after them meanwhile is the next message.
+            if let Some(rest) = self.draft().text.strip_prefix(sent.as_str()).map(|r| r.trim_start().to_string()) {
+                if let Some(field) = self.field.filter(|_| self.view == View::Talk) {
+                    ui.set_field_text(field, &rest);
+                }
+                self.draft().text = rest;
+                self.fit_writer(ui);
+            }
+        }
         // Its page may be closed by now: the words that went are no longer waiting to be sent.
         if done.is_ok() {
             self.drafts.retain(|_, d| d.mark.as_deref() != Some(mark));
         }
-        let Some((_, with_words)) = self.talk.sending.take_if(|s| s.0 == mark) else { return };
+        if sending.is_none() {
+            return;
+        }
         if done.is_ok() {
-            if with_words {
-                self.draft().text.clear();
-                if let Some(field) = self.field.filter(|_| self.view == View::Talk) {
-                    ui.set_field_text(field, "");
-                }
-                self.fit_writer(ui);
-            }
             if self.talk.page.want.is_some() {
                 self.talk.page.want = None;
             }
@@ -704,8 +737,11 @@ impl App {
             self.pair_page(ui);
         } else {
             self.header(ui);
-            let stale = ui.text(self.body, Label::new("", fonts().sans, 14.0, AMBER), Style::new().w(ALL).pad(SIDE, 9.0, SIDE, 9.0).fill(AMBER_BG));
-            self.stale = Some(stale);
+            let stale = ui.column(self.body, Style::new().w(ALL).pad(SIDE, 9.0, SIDE, 9.0).gap(8.0).fill(AMBER_BG));
+            let words = ui.paragraph(stale, Paragraph::new("", fonts().sans, 14.0, AMBER).leading(1.3), Style::new().w(ALL));
+            let again = ui.button(stale, press("Try again", fonts().semi, 15.0, INK, HOVER), Style::new().h(Len::Px(TOUCH)).pad(18.0, 0.0, 18.0, 0.0).radius(14.0).fill(SURFACE));
+            self.acts.push((again, Do::TryAgain));
+            self.stale = Some([stale, words, again]);
             if self.view == View::Tab(Tab::Sessions) {
                 self.finder(ui);
             }
@@ -812,22 +848,33 @@ impl App {
         }
     }
 
-    /// Whether the PC answers. Out of reach, what is on the screen says how old it is.
+    /// Whether the PC answers. Out of reach, it says how old what is on the screen is, and what to do.
     fn show_link(&mut self, ui: &mut Ui) {
         let p = self.shown();
         let there = p.is_there();
         let words = if there {
             String::new()
-        } else if p.sessions.is_none() {
-            format!("{} is out of reach.", p.name)
+        } else if p.looking {
+            format!("Looking for {}…", p.name)
         } else {
             let old = now() - p.heard;
-            format!("Out of reach. This is from {}.", if old < 60 { "a moment ago".into() } else { format!("{} ago", ago(old)) })
+            let since = match p.sessions {
+                None => format!("{} is out of reach.", p.name),
+                Some(_) if old < 60 => "Out of reach. This is from a moment ago.".into(),
+                Some(_) => format!("Out of reach. This is from {} ago.", ago(old)),
+            };
+            let todo = match p.why {
+                Why::Silent => "The PC does not answer. Wake it, and see in its Hearth, under Settings, Phones, that the connection is on.",
+                Why::Elsewhere => "This phone is not on the PC's network. Connect both to the same Wi-Fi. If they are, wake the PC.",
+                Why::OtherCertificate => "The PC has a new certificate, and this phone only trusts the old one. Disconnect the PC here, then connect it with a new code.",
+            };
+            format!("{since} {todo}")
         };
-        if let Some(stale) = self.stale {
+        if let Some([stale, text, again]) = self.stale {
             ui.set_visible(stale, !words.is_empty());
-            if ui.nodes[stale].text() != words {
-                ui.set_text(stale, &words);
+            ui.set_visible(again, !p.looking);
+            if ui.nodes[text].text() != words {
+                ui.set_text(text, &words);
             }
         }
         if let Some(dot) = self.dot {
@@ -1083,7 +1130,8 @@ impl App {
             };
             out.extend([group(self.pcs.iter().map(row).collect()), head(&here.name)]);
         }
-        let mut facts = vec![fact("Connection", if here.is_there() { "Encrypted, on your network" } else { "Out of reach" }), fact("This phone may", if here.may_act { "Watch, answer and send" } else { "Watch only" })];
+        let mut facts = vec![fact("Connection", if here.is_there() { "Encrypted, on your network" } else { "Out of reach" })];
+        facts.extend(here.may_act.map(|may| fact("This phone may", if may { "Watch, answer and send" } else { "Watch only" })));
         if self.pcs.len() == 1 {
             facts.insert(0, fact("Name", &here.name));
         }

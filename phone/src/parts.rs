@@ -95,6 +95,8 @@ pub enum Do {
     /// The page about the PC.
     Pc,
     Pair,
+    /// Looks for the PC again.
+    TryAgain,
     Disconnect,
     /// Sends what is written.
     Send,

@@ -48,6 +48,11 @@ mod here {
                             link.act(path, mark, body);
                         }
                     }
+                    Ask::TryAgain(pc) => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.try_again();
+                        }
+                    }
                     Ask::Disconnect(pc) => {
                         if let Some(at) = self.links.iter().position(|l| l.key == pc) {
                             self.links.remove(at).disconnect();

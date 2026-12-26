@@ -126,6 +126,10 @@ fn unavailable() -> Answer {
     error(503, "unavailable")
 }
 
+fn may_act(caller: &Caller, req: &Request) -> bool {
+    caller.level == Level::Full && req.encrypted
+}
+
 impl Gateway {
     pub fn new(store: Store, source: Arc<dyn GatewaySource>) -> Arc<Gateway> {
         // Which run of Hearth a mark belongs to. It guards nothing, so the clock is enough.
@@ -246,7 +250,7 @@ impl Gateway {
         let id = req.query("id").filter(|id| !id.is_empty() && id.len() <= MAX_ID);
         id.and_then(|id| self.source.session(&id, after)).map_or_else(not_found, |mut v| {
             // What this phone may do with it; the PC can change that at any time.
-            v["may_act"] = json!(caller.level == Level::Full && req.encrypted);
+            v["may_act"] = json!(may_act(caller, req));
             (200, v)
         })
     }
@@ -263,7 +267,14 @@ impl Gateway {
         };
         let until = Instant::now() + LONGEST_WAIT;
         match self.changes.wait(req.query("since").as_deref(), until, &self.look, ended) {
-            Ok(v) => (200, v),
+            // The PC may have changed it during the wait.
+            Ok(mut v) => match self.caller(req) {
+                Ok(caller) => {
+                    v["may_act"] = json!(may_act(&caller, req));
+                    (200, v)
+                }
+                Err(refused) => refused,
+            },
             Err(refused) => refused,
         }
     }
