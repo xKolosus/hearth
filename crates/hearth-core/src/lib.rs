@@ -149,6 +149,9 @@ pub use tasks::{scan_session_background_tasks, BackgroundTaskInfo};
 pub use work::{PlanStep, StepState, Work};
 
 #[cfg(test)]
+mod speed_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Utc;

@@ -244,7 +244,7 @@ fn cold_start_reparses_rows_saved_before_title_events_were_tracked() {
     assert_eq!(trusted.title, "First user prompt");
 
     // What is exported for the next cold start carries the version.
-    let exported = export_claude_sync_meta();
+    let exported = export_claude_sync_meta(|_| true);
     assert!(exported[&old_row].last_meta_json.contains("\"title_events_v\":1"));
 }
 

@@ -211,6 +211,12 @@ impl HearthDb {
         Ok(changed)
     }
 
+    /// Another pair whenever something was written to hearth.db, by this connection or any other. `None` when it cannot be told.
+    pub(crate) fn written(&self) -> Option<(i64, i64)> {
+        let others = self.conn.query_row("PRAGMA data_version", [], |r| r.get(0)).ok()?;
+        Some((others, self.conn.query_row("SELECT total_changes()", [], |r| r.get(0)).ok()?))
+    }
+
     /// When serve last read the live registry, if it ever did.
     fn live_checked_at(&self) -> Option<DateTime<Utc>> {
         let text: String = self

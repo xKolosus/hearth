@@ -292,6 +292,9 @@ pub(super) fn anvil_view(s: &StatusView, projects: &JobProjects, now: DateTime<U
 
 /// How old the stored sessions an answer is made from may be.
 const SESSIONS_TTL: Duration = Duration::from_secs(1);
+/// While nothing is written to hearth.db the sessions are not read again before this: a waiting phone asks each second.
+/// Not longer, as a session that is quiet for a while counts as idle without a word in it.
+const SAME_FOR: Duration = Duration::from_secs(5);
 /// The page counts on from what it got, so an old answer must not be much older than its own asking.
 const ANVIL_TTL: Duration = Duration::from_secs(2);
 /// Rebuilt this often (the probes inside are not: see [`PROBE_TTL`]).
@@ -318,6 +321,13 @@ struct ProbeCache {
     refreshing: bool,
 }
 
+/// The stored sessions as last read, what [`HearthDb::written`] said just before, and when that was.
+struct LastRead {
+    written: (i64, i64),
+    at: Instant,
+    sessions: Arc<Option<WorkspaceSnapshot>>,
+}
+
 pub struct LiveSource {
     paths: HearthPaths,
     engine: HearthEngine,
@@ -328,6 +338,7 @@ pub struct LiveSource {
     env_cache: Cache<Value>,
     /// The scan serve stored last; empty when there is none.
     stored: Cache<Arc<Option<WorkspaceSnapshot>>>,
+    read: Mutex<Option<LastRead>>,
     anvil_cache: Cache<Value>,
     held: Mutex<HeldLook>,
     /// Sessions whose turn a phone started a moment ago.
@@ -352,6 +363,7 @@ impl LiveSource {
             probes: Arc::new(Mutex::new(ProbeCache::default())),
             env_cache: Cache::default(),
             stored: Cache::default(),
+            read: Mutex::default(),
             anvil_cache: Cache::default(),
             held: Mutex::default(),
             starting: Mutex::default(),
@@ -370,7 +382,20 @@ impl LiveSource {
 
     /// The scan serve already stored. No fallback to a full transcript walk: a request must stay cheap.
     fn stored(&self) -> Arc<Option<WorkspaceSnapshot>> {
-        self.stored.get(SESSIONS_TTL, || Arc::new(self.with_db(|db| db.load_fast_snapshot(&self.paths).ok().flatten()).flatten()))
+        self.stored.get(SESSIONS_TTL, || self.with_db(|db| self.read_if_written(db)).unwrap_or_default())
+    }
+
+    fn read_if_written(&self, db: &HearthDb) -> Arc<Option<WorkspaceSnapshot>> {
+        let mut last = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let (written, at) = (db.written(), Instant::now());
+        if let Some(l) = last.as_ref().filter(|l| Some(l.written) == written && l.at.elapsed() < SAME_FOR) {
+            return Arc::clone(&l.sessions);
+        }
+        let read = db.load_fast_snapshot(&self.paths);
+        let whole = read.is_ok();
+        let sessions = Arc::new(read.ok().flatten());
+        *last = written.filter(|_| whole).map(|written| LastRead { written, at, sessions: Arc::clone(&sessions) });
+        sessions
     }
 
     fn snapshot(&self) -> Snapshot {

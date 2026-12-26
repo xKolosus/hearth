@@ -10,7 +10,7 @@ use crate::paths::HearthPaths;
 use crate::repo::{discover_repos, KnownRepo};
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 fn seeded_dbs() -> &'static Mutex<HashSet<PathBuf>> {
@@ -248,8 +248,10 @@ pub(crate) fn assemble(
     };
 
     if let Some(db) = db.as_deref_mut() {
-        let mut meta_by_path = export_agy_sync_meta();
-        meta_by_path.extend(export_claude_sync_meta());
+        // The parsers know every transcript ever stored; only the listed ones are written.
+        let listed: HashSet<&Path> = snap.all_sessions.iter().filter_map(|s| s.source_path.as_deref()).collect();
+        let mut meta_by_path = export_agy_sync_meta(|p| listed.contains(p));
+        meta_by_path.extend(export_claude_sync_meta(|p| listed.contains(p)));
         let _ = db.sync_snapshot(&snap, &meta_by_path);
     }
 

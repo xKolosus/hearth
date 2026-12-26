@@ -27,6 +27,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const LONGEST_CONNECT: Duration = Duration::from_secs(3);
+/// How long the address that answered last is tried alone.
+const HEAD_START: Duration = Duration::from_millis(400);
 const LONGEST_ANSWER: Duration = Duration::from_secs(10);
 /// The PC answers a waiting request after 25 s at the latest.
 const LONGEST_WAITING: Duration = Duration::from_secs(35);
@@ -205,6 +207,8 @@ type Secured = StreamOwned<ClientConnection, Wire>;
 pub(super) struct Pc {
     config: Arc<ClientConfig>,
     addresses: Vec<SocketAddr>,
+    /// The one of them that answered last.
+    good: Arc<Mutex<Option<SocketAddr>>>,
 }
 
 enum Answer {
@@ -222,7 +226,7 @@ impl Pc {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Pin(fingerprint.to_lowercase())))
             .with_no_client_auth();
-        Ok(Pc { config: Arc::new(config), addresses })
+        Ok(Pc { config: Arc::new(config), addresses, good: Arc::default() })
     }
 
     fn connect(config: Arc<ClientConfig>, address: SocketAddr) -> Result<Secured, Fail> {
@@ -237,21 +241,33 @@ impl Pc {
         Ok(StreamOwned::new(tls, wire))
     }
 
-    /// All addresses at once; the first that proves to be the PC wins.
+    /// The address that answered last, and when it stays silent or fails all the others at once: the first that proves to
+    /// be the PC wins. Each address tried costs both sides a handshake.
     fn first(&self) -> Result<Secured, Fail> {
-        if let [only] = self.addresses[..] {
-            return Pc::connect(self.config.clone(), only);
-        }
+        let known = *self.good.lock().unwrap_or_else(PoisonError::into_inner);
         let (tx, rx) = mpsc::channel();
-        for &address in &self.addresses {
+        let try_at = |address: SocketAddr| {
             let (tx, config) = (tx.clone(), self.config.clone());
-            std::thread::spawn(move || tx.send(Pc::connect(config, address)));
+            // Without room for one more thread the program would end; this way only this address is left out.
+            let _ = std::thread::Builder::new().spawn(move || tx.send((address, Pc::connect(config, address))));
+        };
+        let mut last: Fail = "no address".into();
+        if let Some(address) = known {
+            try_at(address);
+            match rx.recv_timeout(HEAD_START) {
+                Ok((_, Ok(line))) => return Ok(line),
+                Ok((_, Err(e))) => last = e,
+                Err(_) => {}
+            }
         }
+        self.addresses.iter().filter(|a| Some(**a) != known).for_each(|a| try_at(*a));
         drop(tx);
-        let mut last = "no address".into();
-        for tried in rx {
+        for (address, tried) in rx {
             match tried {
-                Ok(line) => return Ok(line),
+                Ok(line) => {
+                    *self.good.lock().unwrap_or_else(PoisonError::into_inner) = Some(address);
+                    return Ok(line);
+                }
                 Err(e) => last = e,
             }
         }

@@ -195,3 +195,22 @@ mod addr_tests {
         }
     }
 }
+
+/// Where the next request of a phone goes on in this transcript.
+#[cfg(test)]
+pub(crate) fn speed_page(path: &std::path::Path, after: Option<u64>) -> u64 {
+    conversation::read(path, crate::model::Provider::Anthropic, after).unwrap().next
+}
+
+/// What the program for phones does each second while one phone waits.
+#[cfg(test)]
+pub(crate) fn speed_look(paths: &crate::paths::HearthPaths) -> impl Fn() -> usize {
+    struct NoQueue;
+    impl queue::QueueSource for NoQueue {
+        fn queue(&self, _: bool) -> Option<queue::QueueView> {
+            None
+        }
+    }
+    let live = live::LiveSource::new(paths.clone(), NoQueue);
+    move || live.stamps().len()
+}

@@ -255,7 +255,7 @@ const STALE_MINUTES: i64 = 60;
 
 /// The snapshot one call should read, as the CLI does: serve's stored one when serve runs and has scanned, else a
 /// walk of our own. Never starts serve.
-fn snapshot(paths: &HearthPaths) -> WorkspaceSnapshot {
+pub(crate) fn snapshot(paths: &HearthPaths) -> WorkspaceSnapshot {
     let scanned = Client::connect(paths)
         .ok()
         .and_then(|mut c| match c.call(Request::Snapshot { after: 0, wait_secs: 0, queue: None }) {

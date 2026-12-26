@@ -336,12 +336,19 @@ impl RelayUiState {
             s.branch.hash(&mut h);
             s.is_subagent.hash(&mut h);
             s.parent_session_id.hash(&mut h);
-            s.status.badge().hash(&mut h);
-            s.tokens.total().hash(&mut h);
             s.pinned.hash(&mut h);
             s.archived.hash(&mut h);
             (!s.notes.is_empty()).hash(&mut h);
-            self.row_state(s).hash(&mut h);
+            s.custom_title.hash(&mut h);
+            s.live.as_ref().and_then(|l| l.name.as_deref()).hash(&mut h);
+            let state = self.row_state(s);
+            // A session at work that no other one started says only that it works: its news come every other second and
+            // change nothing here. Every other line names its last step or when that was.
+            if !matches!(state, Some(RowState::Works(_))) || list_parent(s, &self.team.started).is_some() {
+                s.status.badge().hash(&mut h);
+                s.updated_at.hash(&mut h);
+            }
+            state.hash(&mut h);
             self.pr_badges.for_session(s).map(|pr| pr.signature()).hash(&mut h);
         }
         let sig = h.finish().max(1);

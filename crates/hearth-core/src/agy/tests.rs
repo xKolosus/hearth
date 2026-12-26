@@ -285,7 +285,7 @@ fn a_cached_record_from_another_parser_version_is_parsed_again() {
         assert!(cache.contains_key(&new));
     }
     // What is persisted again carries the current version.
-    let meta = export_agy_sync_meta().remove(&new).unwrap();
+    let meta = export_agy_sync_meta(|_| true).remove(&new).unwrap();
     assert!(meta.last_meta_json.contains(&format!("\"parser_version\":{AGY_PARSER_VERSION}")), "{}", meta.last_meta_json);
     agy_cache().lock().unwrap().remove(&new);
 }

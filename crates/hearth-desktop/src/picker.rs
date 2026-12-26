@@ -131,6 +131,25 @@ pub fn front_window() -> isize {
     unsafe { GetForegroundWindow() }
 }
 
+/// Whether `window` is neither hidden nor minimised. Another window may still cover it.
+pub fn is_on_screen(window: isize) -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn IsWindowVisible(window: isize) -> i32;
+            fn IsIconic(window: isize) -> i32;
+        }
+        // SAFETY: both only read the state of a window; a wrong handle answers 0.
+        unsafe { IsWindowVisible(window) != 0 && IsIconic(window) == 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        true
+    }
+}
+
 /// Whether `window` is the one the person has in front.
 pub fn is_in_front(window: isize) -> bool {
     #[cfg(windows)]

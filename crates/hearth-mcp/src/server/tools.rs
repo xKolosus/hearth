@@ -52,7 +52,7 @@ pub(super) fn tool_status(paths: &HearthPaths, args: &Map<String, Value>) -> Val
         Err(e) => return tool_result(e, true),
     };
 
-    let snap = build_snapshot(paths);
+    let snap = crate::read_tools::snapshot(paths);
     let now = snap.generated_at;
     let mut out = String::new();
 
@@ -167,7 +167,10 @@ pub(super) fn tool_status(paths: &HearthPaths, args: &Map<String, Value>) -> Val
         out.push_str("Repos: none with active sessions or claims.\n");
     } else {
         out.push_str("Repos:\n");
-        for rg in matching_repos {
+        // Asked about one project, all of it; else enough to choose one, as every word here is read by an agent.
+        let (most_repos, max_per_repo) = if repo_filter.is_some() { (usize::MAX, 8) } else { (12, 3) };
+        let rest: Vec<&str> = matching_repos.iter().skip(most_repos).map(|rg| rg.name.as_str()).collect();
+        for rg in matching_repos.into_iter().take(most_repos) {
             if rg.other_sessions.is_empty() {
                 out.push_str(&format!(
                     "* {} (Google {}/{}, Anthropic {}/{}, {} tok)\n",
@@ -192,14 +195,13 @@ pub(super) fn tool_status(paths: &HearthPaths, args: &Map<String, Value>) -> Val
                 ));
             }
             let mut shown = 0usize;
-            const MAX_PER_REPO: usize = 8;
             for s in rg
                 .google_sessions
                 .iter()
                 .chain(rg.anthropic_sessions.iter())
                 .chain(rg.other_sessions.iter())
             {
-                if shown < MAX_PER_REPO || s.status.is_active() {
+                if shown < max_per_repo || s.status.is_active() {
                     out.push_str(&format_session_line(s, now));
                     out.push('\n');
                     shown += 1;
@@ -209,6 +211,9 @@ pub(super) fn tool_status(paths: &HearthPaths, args: &Map<String, Value>) -> Val
             if total > shown {
                 out.push_str(&format!("  ... and {} more sessions\n", total - shown));
             }
+        }
+        if !rest.is_empty() {
+            out.push_str(&format!("... and {} more: {}. Name one with 'repo'.\n", rest.len(), rest.join(", ")));
         }
     }
 
@@ -494,7 +499,11 @@ pub(super) fn tool_handoff_context(paths: &HearthPaths, args: &Map<String, Value
         Err(e) => return tool_result(e, true),
     };
 
-    let snap = build_snapshot(paths);
+    // Reading every transcript is for a session that the list no longer has.
+    let mut snap = crate::read_tools::snapshot(paths);
+    if snap.find_session(session_id).is_none() {
+        snap = build_snapshot(paths);
+    }
     match snap.find_session(session_id) {
         Some(session) => tool_result(build_handoff_prompt(session, instruction), false),
         None => {
@@ -527,7 +536,7 @@ pub(super) fn tool_gallery(paths: &HearthPaths, args: &Map<String, Value>) -> Va
         Some(_) => return tool_result("Argument 'limit' must be an integer.", true),
     };
 
-    let snap = build_snapshot(paths);
+    let snap = crate::read_tools::snapshot(paths);
     let now = snap.generated_at;
     let items: Vec<_> = snap
         .gallery

@@ -268,6 +268,13 @@ impl HearthDb {
         let _ = self.conn.execute("ALTER TABLE sessions ADD COLUMN live_json TEXT", []);
         // The session's plan and current step (JSON of `Work`).
         let _ = self.conn.execute("ALTER TABLE sessions ADD COLUMN work_json TEXT NOT NULL DEFAULT '{}'", []);
+        // The list is read again for each change, and its rows are large: without these every read walks all of them.
+        self.conn
+            .execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_list ON sessions(pinned DESC, (live_json IS NOT NULL) DESC, updated_at DESC, id);
+                 CREATE INDEX IF NOT EXISTS idx_sessions_talks ON sessions(updated_at DESC, id) WHERE is_subagent = 0 AND turn_count > 1;",
+            )
+            .map_err(|e| format!("sqlite index sessions: {e}"))?;
         // v2: additive only, every statement idempotent.
         crate::anvil::store::migrate_v2(&self.conn)?;
         crate::mailbox::migrate_v2(&self.conn)?;

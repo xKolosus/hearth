@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 /// The PC answers a waiting request after 25 s at the latest.
 const LONGEST_ANSWER: Duration = Duration::from_secs(35);
 const LONGEST_CONNECT: Duration = Duration::from_secs(3);
+/// How long the address that answered last is tried alone.
+const HEAD_START: Duration = Duration::from_millis(400);
 /// Parts of a conversation that are read one after another without a rest, and the breath between them.
 const PARTS_AT_ONCE: u32 = 20;
 const BREATH: Duration = Duration::from_millis(40);
@@ -119,6 +121,8 @@ impl ServerCertVerifier for Pin {
 struct Pc {
     config: Arc<ClientConfig>,
     addresses: Vec<SocketAddr>,
+    /// The one of them that answered last.
+    good: Arc<Mutex<Option<SocketAddr>>>,
     fingerprint: String,
     token: String,
     name: String,
@@ -138,7 +142,7 @@ impl Pc {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Pin(fingerprint.to_lowercase())))
             .with_no_client_auth();
-        Ok(Pc { config: Arc::new(config), addresses, fingerprint: fingerprint.to_lowercase(), token: String::new(), name: String::new() })
+        Ok(Pc { config: Arc::new(config), addresses, good: Arc::default(), fingerprint: fingerprint.to_lowercase(), token: String::new(), name: String::new() })
     }
 
     fn saved(file: &Path) -> Option<Pc> {
@@ -172,22 +176,33 @@ impl Pc {
         Ok(StreamOwned::new(c, wire))
     }
 
-    /// All addresses at once; the first that proves to be the PC wins.
+    /// The address that answered last, and when it stays silent or fails all the others at once: the first that proves to
+    /// be the PC wins. Each address tried costs both sides a handshake.
     fn first(&self) -> Result<Line, Fail> {
-        if let [only] = self.addresses[..] {
-            return Pc::connect(self.config.clone(), only);
-        }
+        let known = *self.good.lock().unwrap_or_else(PoisonError::into_inner);
         let (tx, rx) = mpsc::channel();
-        for &a in &self.addresses {
+        let try_at = |address: SocketAddr| {
             let (tx, config) = (tx.clone(), self.config.clone());
-            // Without room for one more thread the app would end; this way only this address is left out.
-            let _ = std::thread::Builder::new().spawn(move || tx.send(Pc::connect(config, a)));
+            // Without room for one more thread the program would end; this way only this address is left out.
+            let _ = std::thread::Builder::new().spawn(move || tx.send((address, Pc::connect(config, address))));
+        };
+        let mut last: Fail = "no address".into();
+        if let Some(address) = known {
+            try_at(address);
+            match rx.recv_timeout(HEAD_START) {
+                Ok((_, Ok(line))) => return Ok(line),
+                Ok((_, Err(e))) => last = e,
+                Err(_) => {}
+            }
         }
+        self.addresses.iter().filter(|a| Some(**a) != known).for_each(|a| try_at(*a));
         drop(tx);
-        let mut last = "no address".into();
-        for r in rx {
-            match r {
-                Ok(line) => return Ok(line),
+        for (address, tried) in rx {
+            match tried {
+                Ok(line) => {
+                    *self.good.lock().unwrap_or_else(PoisonError::into_inner) = Some(address);
+                    return Ok(line);
+                }
                 Err(e) => last = e,
             }
         }
@@ -537,6 +552,27 @@ fn follow_talk(shared: &Shared, pc: &Pc, round: u64) {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    /// Every request had tried every address, each with a handshake of its own.
+    #[test]
+    fn the_address_that_answered_is_asked_alone_and_a_dead_one_is_left_behind() {
+        let doors = [0, 1].map(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+        let at = doors.each_ref().map(|d| d.local_addr().unwrap());
+        doors.each_ref().map(|d| d.set_nonblocking(true).unwrap());
+        // Neither is the PC, so all fail; what counts is who was called.
+        let called = || {
+            std::thread::sleep(Duration::from_millis(100));
+            doors.each_ref().map(|d| std::iter::from_fn(|| d.accept().ok()).count())
+        };
+        let pc = Pc::new(&"ab".repeat(32), at.to_vec()).unwrap();
+        *pc.good.lock().unwrap() = Some(at[1]);
+        let asked = pc.clone();
+        std::thread::spawn(move || drop(asked.first()));
+        std::thread::sleep(HEAD_START / 4);
+        assert_eq!(called(), [0, 1], "only the one that answered last");
+        std::thread::sleep(HEAD_START);
+        assert_eq!(called(), [1, 0], "it stays silent: the other one too");
+    }
 
     /// Whoever has the PC's address on another network, or stands between, and says a byte now and then.
     #[test]

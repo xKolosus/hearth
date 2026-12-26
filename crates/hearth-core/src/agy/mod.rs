@@ -100,12 +100,13 @@ pub(crate) fn seed_agy_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
 }
 
 /// Export current in-memory file cache metadata so `HearthDb::sync_snapshot` can persist it.
-pub(crate) fn export_agy_sync_meta() -> HashMap<PathBuf, SessionSyncMeta> {
+pub(crate) fn export_agy_sync_meta(wanted: impl Fn(&Path) -> bool) -> HashMap<PathBuf, SessionSyncMeta> {
     let Ok(guard) = agy_cache().lock() else {
         return HashMap::new();
     };
     guard
         .iter()
+        .filter(|(path, _)| wanted(path))
         .map(|(path, hit)| {
             let meta = AgyStatusMeta {
                 parser_version: AGY_PARSER_VERSION,

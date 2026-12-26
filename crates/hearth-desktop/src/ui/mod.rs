@@ -82,6 +82,8 @@ pub(crate) mod tests_titlebar;
 #[cfg(test)]
 mod tests_many_rows;
 #[cfg(test)]
+mod tests_speed;
+#[cfg(test)]
 mod tests_jobs;
 #[cfg(test)]
 mod tests_type_scale;

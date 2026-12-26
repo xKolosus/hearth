@@ -437,7 +437,9 @@ impl HearthApp {
 
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
         // The diff panel's git answer is polled on this quick timer only while one is awaited.
-        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.turn_watch.waiting > 0;
+        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.turn_watch.waiting > 0
+            // Hidden or minimised, it goes on with the first slow tick after the window is back.
+            || (self.state.strip_moves() && crate::picker::is_on_screen(ctx.hwnd() as isize));
         if need && !self.thumb_timer_active {
             ctx.set_timer(TIMER_THUMBS, THUMBS_TICK_MS);
             self.thumb_timer_active = true;
@@ -1701,6 +1703,15 @@ mod tests {
         }
     }
 
+    /// Waits until the files are noted as they are before the agent writes.
+    fn wait_for_note(dir: &Path) {
+        let until = Instant::now() + std::time::Duration::from_secs(20);
+        while !std::fs::read(dir.join("before.json")).is_ok_and(|note| note.ends_with(b"}")) {
+            assert!(Instant::now() < until, "the files were not noted");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn a_worktrees_answer_gets_its_card_and_its_work_goes_into_main() {
         use crate::ui::{LandState, TurnButton};
@@ -1718,9 +1729,10 @@ mod tests {
         (session.cwd, session.status) = (Some(work.clone()), hearth_core::SessionStatus::Idle);
         let turn = |ui: &mut Ui, app: &mut HearthApp, text: &str| {
             let at = chrono::Utc::now();
-            app.turn_begins(at, Some(work.clone()), None);
-            // The agent writes a while after it was started.
-            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let noted = hearth_core::holder::new_held_dir(&tmp.paths).unwrap();
+            app.turn_begins(at, Some(work.clone()), Some(&noted));
+            // The agent writes after the files were noted, however long git needs on a busy PC.
+            wait_for_note(&noted);
             std::fs::write(work.join("tide.txt"), text).unwrap();
             app.turn_ended(at, Some(&id));
             wait_for_git(ui, app);
@@ -1776,11 +1788,7 @@ mod tests {
         let dir = new_held_dir(&tmp.paths).unwrap();
         let sent_at = chrono::Utc::now();
         first.turn_begins(sent_at, Some(project.clone()), Some(&dir));
-        let until = Instant::now() + std::time::Duration::from_secs(20);
-        while !dir.join("before.json").exists() {
-            assert!(Instant::now() < until, "the files were not noted");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        wait_for_note(&dir);
         drop(first);
         let request = RunRequest {
             provider: Provider::Anthropic,

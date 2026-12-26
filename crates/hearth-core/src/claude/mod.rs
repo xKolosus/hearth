@@ -144,12 +144,13 @@ pub(crate) fn seed_claude_cache(entries: &HashMap<PathBuf, DbCachedSession>) {
 }
 
 /// Export current in-memory file cache metadata so `HearthDb::sync_snapshot` can persist it.
-pub(crate) fn export_claude_sync_meta() -> HashMap<PathBuf, SessionSyncMeta> {
+pub(crate) fn export_claude_sync_meta(wanted: impl Fn(&Path) -> bool) -> HashMap<PathBuf, SessionSyncMeta> {
     let Ok(guard) = claude_cache().lock() else {
         return HashMap::new();
     };
     guard
         .iter()
+        .filter(|(path, _)| wanted(path))
         .map(|(path, hit)| {
             let meta = ClaudeStatusMeta {
                 last_entry_type: hit.last_entry_type.clone(),

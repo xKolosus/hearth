@@ -242,7 +242,12 @@ impl RelayUiState {
 
         match self.view {
             ViewMode::Focus => {
-                if sel_changed {
+                // Its new lines are being read: the conversation is drawn once, with them in it (`drain_history`).
+                if tail_grew && !self.ensure_history_loaded_or_queued() && self.has_pending_history() {
+                    self.refresh_permission_bar(ui, ids);
+                    self.refresh_question_panel(ui, ids);
+                    self.refresh_aux_pane(ui, ids);
+                } else if sel_changed {
                     self.refresh_inspector(ui, ids);
                     self.refresh_aux_pane(ui, ids);
                 } else {
