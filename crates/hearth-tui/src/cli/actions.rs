@@ -157,6 +157,7 @@ pub(super) fn cmd_open(engine: &HearthEngine, prefix: &str) -> Result<(), String
     if let Some(dir) = s.repo_root.as_deref().or(s.cwd.as_deref()) {
         cmd.current_dir(dir);
     }
+    hearth_core::ignore_programs_in_folder(&mut cmd);
     let status = cmd
         .status()
         .map_err(|e| format!("failed to open session: {e}"))?;

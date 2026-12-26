@@ -252,7 +252,7 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<EnvCmd>,
     },
-    /// The read-only gateway for phones: `on`, `off`, `status` and `renew` its certificate. Each takes effect at once.
+    /// The gateway for phones and other PCs: `on`, `off`, `status` and `renew` its certificate. Each takes effect at once.
     Gateway {
         #[command(subcommand)]
         action: GatewayCmd,

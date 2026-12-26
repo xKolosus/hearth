@@ -37,6 +37,9 @@ pub mod key_store;
 pub mod key_vault;
 pub mod keymap;
 pub mod ledger;
+mod loopback;
+#[cfg(test)]
+mod tests_hostile;
 pub mod lore;
 pub mod machine;
 pub mod mailbox;

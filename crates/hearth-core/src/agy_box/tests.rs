@@ -466,7 +466,7 @@ fn a_rewritten_git_file_or_a_planted_repository_fails_the_job_without_running_gi
     assert!(report.removed.is_empty() && report.problems.len() == 2, "{report:?}");
     assert!(!ran.exists(), "nothing the agent planted ran");
     // The trap is live: git trusting the rewritten `.git` does run it.
-    let _ = git(&rewritten.worktree, &["status"]);
+    let _ = std::process::Command::new("git").arg("-C").arg(&rewritten.worktree).arg("status").output();
     assert!(ran.exists(), "the test's own trap works");
 }
 

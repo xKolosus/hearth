@@ -1,7 +1,6 @@
-//! Which session this MCP server speaks for in the mailbox. The first session id its agent names (in
-//! any mailbox tool), or else the one Claude Code says the process that started this server is in, binds the server for
-//! its whole life; serve then knows the sender
-//! from the key it gave, not from what a message claims. A later call naming another id cannot send as it and
+//! Which session this MCP server speaks for in the mailbox. The one Claude Code says the process that started this server
+//! is in, or with another assistant the first session id its agent names (in any mailbox tool), binds the server for its
+//! whole life; serve then knows the sender from the key it gave, not from what a message claims. A later call naming another id cannot send as it and
 //! only peeks at its inbox. If serve no longer knows the key (it restarted), the same session registers again.
 
 use hearth_core::mailbox::SessionKey;
@@ -41,13 +40,13 @@ fn with_bound<T>(act: impl FnOnce(&mut Option<Binding>) -> T) -> Result<T, Strin
 /// How every mailbox tool describes its `session_id`.
 pub const SESSION_ID: &str = "Your own session id (your conversation's id), needed once: later calls remember it. Claude Code may leave it out.";
 
-/// The session this server is bound to, binding it first if nothing is bound yet: to `named`, or without that to the
-/// Claude session that started this server.
+/// The session this server is bound to, binding it first if nothing is bound yet: to the Claude session that started this
+/// server, whatever its agent names, or without one to `named`.
 pub fn bind(paths: &HearthPaths, named: Option<&str>) -> Result<String, String> {
     if let Some(session) = current() {
         return Ok(session);
     }
-    let named = named.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).or_else(|| starter(paths)).ok_or(
+    let named = starter(paths).or_else(|| named.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)).ok_or(
         "Give your own session id once, as session_id (`hearth_agents` lists it): it binds this Hearth server to your \
          session, and later calls remember it.",
     )?;
@@ -135,6 +134,7 @@ mod tests {
         entry(parent, std::process::id(), "not-its-own");
         assert!(bind(&paths, None).unwrap_err().contains("Give your own session id once"));
         entry(parent, parent, "mine");
+        assert_eq!(bind(&paths, Some("another-sessions-id")).as_deref(), Ok("mine"), "it is who it is, whatever it says");
         assert_eq!(bind(&paths, None).as_deref(), Ok("mine"));
         // Bound for good, as when its agent names it.
         entry(parent, parent, "later");

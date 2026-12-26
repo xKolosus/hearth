@@ -189,7 +189,7 @@ impl CodeBox {
             State::Failed(why) => ("No phone can be added yet".into(), why.clone()),
             State::Paired(device) => (
                 format!("{device} is connected"),
-                format!("It shows {shown}. You can change that, or remove the phone, in Settings under Phone."),
+                format!("It shows {shown}. You can change that, or remove the phone, in Settings, Phones."),
             ),
         };
         let line = |ui: &mut Ui, parent, text: &str, font, size, ink| {

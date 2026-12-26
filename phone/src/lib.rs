@@ -1,4 +1,4 @@
-//! Hearth on the phone: what the agents on the PC do, the build queue and what is left of each plan. It only watches.
+//! Hearth on the phone: what the agents on the PC do, the build queue and what is left of each plan. Where the PC allows it, it also answers, sends messages and stops an agent.
 //!
 //! `link` talks to the PC on its own thread, `data` is what it said, `app` the screens. `window` puts them on a screen.
 

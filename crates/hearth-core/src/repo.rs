@@ -206,7 +206,7 @@ pub fn normalize_path_key(p: &Path) -> String {
 
 /// Decode Claude Code's encoded project directory name (e.g. `D--code-lore` -> `D:\code\lore`).
 pub fn decode_claude_project_dir(encoded: &str) -> Option<PathBuf> {
-    if encoded.len() >= 3 && encoded.as_bytes()[0].is_ascii_alphabetic() && &encoded[1..3] == "--" {
+    if encoded.len() >= 3 && encoded.as_bytes()[0].is_ascii_alphabetic() && encoded.get(1..3) == Some("--") {
         let drive = encoded.as_bytes()[0] as char;
         let rest = &encoded[3..];
         // Best-effort reconstruction; callers prefer the explicit `cwd` field inside JSONL when present.
@@ -220,6 +220,12 @@ pub fn decode_claude_project_dir(encoded: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn any_folder_name_among_claudes_projects_can_be_read() {
+        assert_eq!(decode_claude_project_dir("a-\u{20ac}uro"), None);
+        assert_eq!(decode_claude_project_dir("D--code-lore"), Some(PathBuf::from("D:\\code\\lore")));
+    }
 
     #[test]
     fn every_worktree_and_folder_of_a_repository_leads_to_its_main_folder() {

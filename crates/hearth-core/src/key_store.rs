@@ -243,10 +243,9 @@ pub fn parse_env_key(content: &str, preferred_vars: &[&str]) -> Option<SecretKey
 }
 
 fn strip_export_prefix(line: &str) -> &str {
-    if line.len() > 7 && line[..7].eq_ignore_ascii_case("export ") {
-        line[7..].trim_start()
-    } else {
-        line
+    match line.split_at_checked(7) {
+        Some((export, rest)) if export.eq_ignore_ascii_case("export ") && !rest.is_empty() => rest.trim_start(),
+        _ => line,
     }
 }
 
@@ -334,26 +333,22 @@ pub fn load_key_file(provider: Provider, keys_dir: Option<&Path>) -> Result<Secr
     })
 }
 
-/// Loads all available API keys mapped to standard environment variable names for injecting
-/// into child `opencode` processes.
-pub fn collect_child_env_keys(keys_dir: Option<&Path>) -> Vec<(String, SecretKey)> {
+/// The keys an `opencode` run is given: OpenCode's own, and the one of the provider that `model` ("groq/…") is called at.
+/// Whatever it runs can read them, so no other goes along.
+pub fn keys_for_opencode(keys_dir: Option<&Path>, model: Option<&str>) -> Vec<(&'static str, SecretKey)> {
+    let provider: Option<(Provider, &[&'static str])> = match model.and_then(|m| m.split_once('/')).map(|(p, _)| p) {
+        Some("openrouter") => Some((Provider::OpenRouter, &["OPENROUTER_API_KEY"])),
+        Some("mistral") => Some((Provider::Mistral, &["MISTRAL_API_KEY"])),
+        Some("groq") => Some((Provider::Groq, &["GROQ_API_KEY"])),
+        Some("vercel") => Some((Provider::Vercel, &["AI_GATEWAY_API_KEY"])),
+        Some("google") => Some((Provider::GoogleApi, &["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"])),
+        _ => None,
+    };
+    let own: (Provider, &[&'static str]) = (Provider::OpenCode, &["OPENCODE_API_KEY"]);
     let mut out = Vec::new();
-    for &provider in API_KEY_PROVIDERS {
-        let Ok(key) = load_provider_key(provider, keys_dir) else {
-            continue;
-        };
-        match provider {
-            Provider::OpenCode => out.push(("OPENCODE_API_KEY".to_string(), key)),
-            Provider::OpenRouter => out.push(("OPENROUTER_API_KEY".to_string(), key)),
-            Provider::Mistral => out.push(("MISTRAL_API_KEY".to_string(), key)),
-            Provider::Groq => out.push(("GROQ_API_KEY".to_string(), key)),
-            Provider::Vercel => out.push(("AI_GATEWAY_API_KEY".to_string(), key)),
-            Provider::GoogleApi => {
-                let dup = SecretKey::new(key.expose().to_string());
-                out.push(("GEMINI_API_KEY".to_string(), key));
-                out.push(("GOOGLE_GENERATIVE_AI_API_KEY".to_string(), dup));
-            }
-            Provider::Google | Provider::Anthropic | Provider::Added(_) => {}
+    for (provider, names) in std::iter::once(own).chain(provider) {
+        if let Ok(key) = load_provider_key(provider, keys_dir) {
+            out.extend(names.iter().map(|n| (*n, SecretKey::new(key.expose().to_string()))));
         }
     }
     out
@@ -369,6 +364,28 @@ mod tests {
         let key = SecretKey::new("sk-test-dummy-123");
         assert_eq!(format!("{key:?}"), "SecretKey([REDACTED])");
         assert_eq!(key.expose(), "sk-test-dummy-123");
+    }
+
+    #[test]
+    fn opencode_gets_its_own_key_and_the_one_its_model_needs() {
+        let tmp = TempDir::new().unwrap();
+        for (file, var) in [("groq.env", "GROQ_API_KEY"), ("mistral.env", "MISTRAL_API_KEY"), ("opencode.env", "OPENCODE_API_KEY")] {
+            std::fs::write(tmp.path().join(file), format!("{var}=made-up\n")).unwrap();
+        }
+        // Only the made-up ones: this PC may have keys of its own in its variables.
+        let given = |model: Option<&str>| {
+            let all = keys_for_opencode(Some(tmp.path()), model);
+            all.iter().filter(|(_, k)| k.expose() == "made-up").map(|(n, _)| *n).collect::<Vec<_>>()
+        };
+        assert_eq!(given(Some("opencode/some-model")), ["OPENCODE_API_KEY"]);
+        assert_eq!(given(Some("groq/some-model")), ["OPENCODE_API_KEY", "GROQ_API_KEY"]);
+        assert_eq!(given(None), ["OPENCODE_API_KEY"]);
+    }
+
+    #[test]
+    fn a_line_with_an_accent_is_read_like_any_other() {
+        assert!(parse_env_key("clave_\u{f1}=abc\n", &["X"]).is_none());
+        assert_eq!(parse_env_key("export X=abc\n", &["X"]).unwrap().expose(), "abc");
     }
 
     #[test]

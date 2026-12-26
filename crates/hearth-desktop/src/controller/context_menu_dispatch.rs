@@ -903,7 +903,8 @@ fn open_terminal_in_dir(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         let mut wt = Command::new("wt.exe");
-        wt.args(["-d"]).arg(dir);
+        // It reads a `;` as the start of another command, also in a folder's name.
+        wt.args(["-d"]).arg(dir.display().to_string().replace(';', "\\;"));
         if hearth_core::os::spawn_in_window(&mut wt).is_ok() {
             return Ok(());
         }

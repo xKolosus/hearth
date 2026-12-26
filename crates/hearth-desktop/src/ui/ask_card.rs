@@ -182,6 +182,7 @@ impl RelayUiState {
         }
         ids.ask_buttons.push((answer_button(ui, row, if plan { "Not yet" } else { "Deny" }, false, &p), AskButton::Deny));
         let hint = match &ask.turn_scope {
+            _ if ask.is_cut() => "It is too long to show whole: the end is missing here".to_string(),
             Some(scope) => format!("This turn: {scope}"),
             None if plan => "To change it, write what you want below, then Not yet".to_string(),
             None => "To say what to do instead, write it below, then Deny".to_string(),

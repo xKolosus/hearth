@@ -702,12 +702,13 @@ pub fn resolve_binary(spec: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
+    // Never one that only the folder it is looked for in has: that folder may be anybody's project.
     let direct = Path::new(trimmed);
-    if direct.is_file() {
+    if direct.is_absolute() && direct.is_file() {
         return Some(direct.to_string_lossy().to_string());
     }
     if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
+        for dir in std::env::split_paths(&path_var).filter(|d| d.is_absolute()) {
             let candidate = dir.join(trimmed);
             if candidate.is_file() {
                 return Some(candidate.to_string_lossy().to_string());

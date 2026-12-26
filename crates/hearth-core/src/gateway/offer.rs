@@ -47,7 +47,7 @@ impl PairOffer {
     /// Reads what [`PairOffer::text`] wrote: the phone's side. It refuses an offer without a fingerprint, since such a
     /// phone could not tell this PC from any other machine that answers.
     pub fn read(text: &str) -> Result<PairOffer, String> {
-        let unknown = || "This is no code of Hearth's. On the PC, open Settings, Phone, Add a phone.".to_string();
+        let unknown = || "This is no code of Hearth's. On the PC, open Settings, Phones, Add a phone.".to_string();
         let broken = || "This code is incomplete. Have the PC show a new one.".to_string();
         let text = text.trim();
         if text.len() > MAX_TEXT || !text.is_ascii() {

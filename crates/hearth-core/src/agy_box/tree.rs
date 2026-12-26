@@ -7,7 +7,7 @@
 //! folder is found once, before the run ([`Checkout::open`]), every later call names it, with hooks and fsmonitor off,
 //! and [`Checkout::tampered`] is asked before git reads the files at all.
 
-use crate::git::git;
+use crate::git::{git, guard};
 use crate::model::hide_console_window;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -71,6 +71,7 @@ impl Checkout {
 /// raw stdout (a patch must keep its last newline), or git's own message.
 fn git_raw(at: &Checkout, args: &[&str], env: &[(&str, &Path)], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
+    guard(&mut cmd, &["--git-dir".as_ref(), at.git_dir.as_os_str()], args)?;
     cmd.current_dir(&at.dir).env_remove("GIT_INDEX_FILE");
     cmd.arg("--git-dir").arg(&at.git_dir).arg("--work-tree").arg(&at.dir);
     // A folder that does not exist, where the run could not have made one: no hook is found.

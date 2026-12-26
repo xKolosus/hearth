@@ -3,7 +3,12 @@
 //! only its header, an unclosed `**`) reads as the text it is so far.
 
 use crate::format::ContentBlock;
-use crate::links::{leading_address, opens, web_address};
+use crate::links::{leading_address, opens, web_address, MAX_LEN};
+
+/// A wider table is shown as the text it is, and a longer one goes on as text: each row has a cell for every column, so a
+/// short message could ask for millions.
+const MOST_COLUMNS: usize = 64;
+const MOST_CELLS: usize = 8192;
 
 /// How a run of text is set. `link` is a label whose target is in [`Inline::links`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -155,10 +160,12 @@ fn list(lines: &[String], from: usize) -> (Vec<ListItem>, usize) {
         let line = lines[i].as_str();
         if line.trim().is_empty() {
             // A gap between items, or before an item's own indented text, does not end the list.
-            let next = lines[i..].iter().find(|l| !l.trim().is_empty());
-            if !next.is_some_and(|l| list_item(l).is_some() || l.starts_with("  ")) {
+            let next = i + run_of(&lines[i..], 0, |l| l.trim().is_empty());
+            if !lines.get(next).is_some_and(|l| list_item(l).is_some() || l.starts_with("  ")) {
                 break;
             }
+            i = next;
+            continue;
         } else if is_rule(line.trim()) || heading(line.trim()).is_some() || table(lines, i).is_some() {
             break;
         } else if let Some((indent, marker, text)) = list_item(line) {
@@ -188,7 +195,10 @@ fn table(lines: &[String], from: usize) -> Option<(ContentBlock, usize)> {
     let mut align = delimiter(lines.get(from + 1)?)?;
     let head = cells(header);
     align.resize(align.len().max(head.len()), ColumnAlign::Start);
-    let end = run_of(lines, from + 2, |l| l.contains('|') && !l.trim().is_empty());
+    if align.len() > MOST_COLUMNS {
+        return None;
+    }
+    let end = run_of(lines, from + 2, |l| l.contains('|') && !l.trim().is_empty()).min(from + 2 + MOST_CELLS / align.len());
     let mut rows = vec![head];
     rows.extend(lines[from + 2..end].iter().map(|l| cells(l)));
     for row in &mut rows {
@@ -301,7 +311,66 @@ fn run_len(chars: &[char], at: usize) -> usize {
     chars[at..].iter().take_while(|c| **c == chars[at]).count()
 }
 
+/// What was already looked for further on in a text. Without it, every mark that never closes is looked for to the end.
+struct Ahead {
+    /// Each run of backticks: its length, and where it starts.
+    ticks: Vec<(usize, usize)>,
+    /// The emphasis marks, and how many of them, that nothing closes any more.
+    unclosed: Vec<(char, usize)>,
+    link: Option<LinkAhead>,
+}
+
+/// The next `](` of a text.
+struct LinkAhead {
+    close: usize,
+    /// The last line break before it.
+    line_break: Option<usize>,
+    /// Where its address ends, if it is one.
+    end: Option<usize>,
+}
+
+impl Ahead {
+    fn new(chars: &[char]) -> Self {
+        let mut ticks = Vec::new();
+        let mut j = 0;
+        while let Some(from) = chars[j..].iter().position(|c| *c == '`') {
+            let n = run_len(chars, j + from);
+            ticks.push((n, j + from));
+            j += from + n;
+        }
+        ticks.sort_unstable();
+        Self { ticks, unclosed: Vec::new(), link: None }
+    }
+
+    /// Where the next run of exactly `n` backticks starts, at `from` or after it.
+    fn tick(&self, n: usize, from: usize) -> Option<usize> {
+        let k = self.ticks.partition_point(|t| *t < (n, from));
+        self.ticks.get(k).filter(|t| t.0 == n).map(|t| t.1)
+    }
+
+    fn link(&mut self, chars: &[char], at: usize) -> &LinkAhead {
+        if self.link.as_ref().is_none_or(|l| l.close <= at) {
+            let close = (at + 1..chars.len()).find(|&k| chars[k] == ']' && chars.get(k + 1) == Some(&'(')).unwrap_or(chars.len());
+            let line_break = (at + 1..close).rev().find(|&k| chars[k] == '\n');
+            // An address may hold brackets of its own.
+            let mut depth = 0;
+            let end = (close + 2..chars.len()).take(MAX_LEN).find(|&k| {
+                depth += match chars[k] {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                depth < 0
+            });
+            let end = end.filter(|&end| end > close + 2 && !chars[close + 2..end].iter().any(|c| c.is_whitespace()));
+            self.link = Some(LinkAhead { close, line_break, end });
+        }
+        self.link.as_ref().expect("it was just looked for")
+    }
+}
+
 fn spans_into(chars: &[char], marks: Marks, out: &mut Inline) {
+    let mut ahead = Ahead::new(chars);
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -312,9 +381,9 @@ fn spans_into(chars: &[char], marks: Marks, out: &mut Inline) {
             continue;
         }
         let taken = match c {
-            '`' => code_at(chars, i, marks, out),
-            '*' | '_' => emphasis_at(chars, i, marks, out),
-            '[' if !marks.link => link_at(chars, i, marks, out),
+            '`' => code_at(chars, i, &ahead, marks, out),
+            '*' | '_' => emphasis_at(chars, i, &mut ahead, marks, out),
+            '[' if !marks.link => link_at(chars, i, &mut ahead, marks, out),
             'h' | 'H' | '<' if !marks.link => address_at(chars, i, marks, out),
             _ => None,
         };
@@ -333,43 +402,32 @@ fn spans_into(chars: &[char], marks: Marks, out: &mut Inline) {
     }
 }
 
-fn code_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Option<usize> {
+fn code_at(chars: &[char], at: usize, ahead: &Ahead, marks: Marks, out: &mut Inline) -> Option<usize> {
     let n = run_len(chars, at);
-    let mut j = at + n;
-    while j < chars.len() {
-        if chars[j] != '`' {
-            j += 1;
-            continue;
-        }
-        let m = run_len(chars, j);
-        if m == n {
-            let code: String = chars[at + n..j].iter().collect();
-            let code = if code.trim().is_empty() { code } else { code.trim().to_string() };
-            let address = web_address(&code).filter(|_| !marks.link).map(str::to_string);
-            let marks = Marks { code: true, link: marks.link || address.is_some(), ..marks };
-            let write = |out: &mut Inline| {
-                out.len += code.len();
-                out.spans.push(Span { text: code, marks });
-            };
-            match address {
-                Some(target) => out.link(target, write),
-                None => write(out),
-            }
-            return Some(j + m);
-        }
-        j += m;
+    let end = ahead.tick(n, at + n)?;
+    let code: String = chars[at + n..end].iter().collect();
+    let code = if code.trim().is_empty() { code } else { code.trim().to_string() };
+    let address = web_address(&code).filter(|_| !marks.link).map(str::to_string);
+    let marks = Marks { code: true, link: marks.link || address.is_some(), ..marks };
+    let write = |out: &mut Inline| {
+        out.len += code.len();
+        out.spans.push(Span { text: code, marks });
+    };
+    match address {
+        Some(target) => out.link(target, write),
+        None => write(out),
     }
-    None
+    Some(end + n)
 }
 
-fn emphasis_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Option<usize> {
+fn emphasis_at(chars: &[char], at: usize, ahead: &mut Ahead, marks: Marks, out: &mut Inline) -> Option<usize> {
     let mark = chars[at];
     let n = run_len(chars, at);
     let word = |k: Option<&char>| k.is_some_and(|c| c.is_alphanumeric());
     // `**` may sit inside a word; `_`, `__` and a single `*` may not, nor run into one past a dot (`__init__.py`).
     let strict = mark == '_' || n == 1;
     let before = at.checked_sub(1).and_then(|k| chars.get(k));
-    if n > 3 || chars.get(at + n).is_none_or(|c| c.is_whitespace()) || (strict && word(before)) {
+    if n > 3 || chars.get(at + n).is_none_or(|c| c.is_whitespace()) || (strict && word(before)) || ahead.unclosed.contains(&(mark, n)) {
         return None;
     }
     let mut j = at + n;
@@ -379,11 +437,7 @@ fn emphasis_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Opt
             '`' => {
                 // Marks inside code are not marks.
                 let m = run_len(chars, j);
-                let mut k = j + m;
-                while k < chars.len() && !(chars[k] == '`' && run_len(chars, k) == m) {
-                    k += 1;
-                }
-                j = if k < chars.len() { k + m } else { j + m };
+                j = ahead.tick(m, j + m).unwrap_or(j) + m;
             }
             c if c == mark => {
                 let m = run_len(chars, j);
@@ -400,27 +454,18 @@ fn emphasis_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Opt
             _ => j += 1,
         }
     }
+    ahead.unclosed.push((mark, n));
     None
 }
 
-fn link_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Option<usize> {
-    let close = (at + 1..chars.len()).find(|&k| chars[k] == ']' && chars.get(k + 1) == Some(&'('))?;
-    // An address may hold brackets of its own.
-    let mut depth = 0;
-    let end = (close + 2..chars.len()).find(|&k| {
-        depth += match chars[k] {
-            '(' => 1,
-            ')' => -1,
-            _ => 0,
-        };
-        depth < 0
-    })?;
+fn link_at(chars: &[char], at: usize, ahead: &mut Ahead, marks: Marks, out: &mut Inline) -> Option<usize> {
+    let &LinkAhead { close, line_break, end } = ahead.link(chars, at);
+    let end = end?;
     let label = &chars[at + 1..close];
-    let target = &chars[close + 2..end];
-    if label.is_empty() || target.is_empty() || target.iter().any(|c| c.is_whitespace()) || label.contains(&'\n') {
+    if label.is_empty() || line_break.is_some_and(|k| k > at) {
         return None;
     }
-    let target: String = target.iter().collect();
+    let target: String = chars[close + 2..end].iter().collect();
     if opens(&target) {
         out.link(target, |out| spans_into(label, Marks { link: true, ..marks }, out));
     } else {
@@ -440,7 +485,10 @@ fn address_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Opti
     if !matches!(chars.get(from..from + 4), Some(['h' | 'H', 't' | 'T', 't' | 'T', 'p' | 'P'])) {
         return None;
     }
-    let rest: String = chars[from..].iter().collect();
+    let rest: String = chars[from..].iter().take(MAX_LEN + 1).take_while(|c| !c.is_whitespace()).collect();
+    if rest.len() > MAX_LEN {
+        return None;
+    }
     let url = leading_address(&rest)?;
     let end = from + url.chars().count();
     if angled && chars.get(end) != Some(&'>') {
@@ -453,6 +501,44 @@ fn address_at(chars: &[char], at: usize, marks: Marks, out: &mut Inline) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row has a cell for every column, so the cells grew as the square of the letters.
+    #[test]
+    fn a_short_table_asks_for_no_more_memory_than_a_table_needs() {
+        let lines = |columns: usize, rows: usize| {
+            let mut all = vec!["a|b".to_string(), "|-".repeat(columns)];
+            all.extend(std::iter::repeat_n("|x".to_string(), rows));
+            all
+        };
+        let cells = |b: &[ContentBlock]| b.iter().map(|b| if let ContentBlock::Table { rows, .. } = b { rows.iter().map(Vec::len).sum() } else { 0 }).sum::<usize>();
+        assert_eq!(cells(&blocks(&lines(10, 100))), 1010, "a real one is whole");
+        assert_eq!(cells(&blocks(&lines(5_000, 5_000))), 0, "one that wide is text");
+        let long = blocks(&lines(60, 5_000));
+        assert!(cells(&long) <= MOST_CELLS + 60 && matches!(long.last(), Some(ContentBlock::Paragraph(_))), "its other rows are text");
+    }
+
+    /// Marks that never close were each looked for to the end of the text. In numbers of letters looked at this was
+    /// billions; the limit leaves room for a busy PC.
+    #[test]
+    fn a_whole_message_of_open_marks_is_read_at_once() {
+        let mut ticks = "*a ".repeat(6_600);
+        for n in 1.. {
+            if ticks.len() >= 40_000 {
+                break;
+            }
+            ticks.push_str(&"`".repeat(n));
+            ticks.push('x');
+        }
+        let of = |unit: &str| unit.repeat(40_000 / unit.len());
+        let texts = [ticks, of("["), of("[["), format!("{}\n](a)", of("[")), of("[a](b"), of(" http"), of("(http://a"), format!("http://a{}", of(")")), format!("- a\n{}  b", of("\n"))];
+        for text in texts {
+            let begun = std::time::Instant::now();
+            let lines: Vec<String> = text.lines().map(str::to_string).collect();
+            blocks(&lines);
+            let read = plain(&inline(&text).spans);
+            assert!(!read.is_empty() && begun.elapsed().as_millis() < 1_500, "{:?} took {:?}", &text[..12], begun.elapsed());
+        }
+    }
 
     #[test]
     fn a_row_shows_a_message_without_its_marks() {

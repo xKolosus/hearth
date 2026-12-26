@@ -418,6 +418,11 @@ fn a_question_is_answered_with_its_options_or_with_own_words() {
     write(&mut h, "Go on");
     h.tap("Send");
     assert!(h.app.asks().is_empty(), "written before the question was read, it is no answer");
+    // With no words in the field, each question needs a choice.
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.app.asks();
+    open_page(&mut h, |v| v["ask"] = two.clone());
     read_it();
     h.app.asks();
     h.tap("Winter");
@@ -590,7 +595,7 @@ fn a_pc_that_sends_far_too_much_does_not_stop_the_app() {
     let last = h.read().into_iter().filter(|t| t.0 == "This").last().expect("an option");
     h.up((last.1, last.2));
     mark("questions");
-    // An endless conversation is kept by its end, and laying it out again costs little.
+    // An endless conversation is kept by its end, and a short word at its end costs little.
     let long = "word and another ".repeat(450);
     for i in 0..12 {
         open_page(&mut h, |v| {
@@ -600,13 +605,13 @@ fn a_pc_that_sends_far_too_much_does_not_stop_the_app() {
         mark("a long part");
     }
     let mut times: Vec<_> = (0..7)
-        .map(|_| {
+        .map(|i| {
             let t = std::time::Instant::now();
-            h.ui.layout();
+            open_page(&mut h, |v| v["items"] = json!([{"who": "agent", "text": format!("Short {i}")}]));
             t.elapsed()
         })
         .collect();
     times.sort();
-    println!("MEASURED a layout of the longest conversation: {:?}", times[3]);
-    assert!(times[3].as_millis() < 60, "{times:?}");
+    println!("MEASURED a short word at the end of the longest conversation: {times:?}");
+    assert!(h.sees("Short 6") && times[3].as_millis() < 100, "{times:?}");
 }

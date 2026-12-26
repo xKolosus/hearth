@@ -70,6 +70,7 @@ pub fn probe_opencode_version() -> Option<String> {
 pub(crate) fn command_for_script_or_bin(bin: &str) -> Command {
     let mut c = script_or_bin_command(bin);
     crate::model::hide_console_window(&mut c);
+    crate::model::ignore_programs_in_folder(&mut c);
     c
 }
 
@@ -264,7 +265,7 @@ pub fn execute_opencode_run(
             cmd.current_dir(dir);
         }
     }
-    for (k, v) in key_store::collect_child_env_keys(keys_dir.as_deref()) {
+    for (k, v) in key_store::keys_for_opencode(keys_dir.as_deref(), req.model.as_deref()) {
         cmd.env(k, v.expose());
     }
     if let Some((name, config)) = crate::runner::shown_in::opencode_config(&paths.hearth_state_dir) {

@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 /// Acts of one phone in [`WINDOW`]: more than a person sends.
 const MAX_ACTS: usize = 30;
 const WINDOW: Duration = Duration::from_secs(60);
-/// Answers kept for a phone that asks again because the first answer got lost on the way.
-const KEPT: usize = 64;
+/// Answers kept for each phone, for when it asks again because the first answer got lost on the way: what it can send in
+/// two minutes.
+const KEPT: usize = 2 * MAX_ACTS;
 const MAX_TEXT: usize = 4_000;
 const MAX_ANSWERS: usize = 8;
 
@@ -77,8 +78,9 @@ impl Acts {
             return Some(answer.clone());
         }
         kept.push_back((key.to_string(), mark.to_string(), None));
-        if kept.len() > KEPT {
-            kept.pop_front();
+        if kept.iter().filter(|(k, ..)| k == key).count() > KEPT {
+            let oldest = kept.iter().position(|(k, ..)| k == key);
+            oldest.map(|at| kept.remove(at));
         }
         None
     }

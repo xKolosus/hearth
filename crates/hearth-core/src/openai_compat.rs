@@ -18,10 +18,14 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
+
+/// An answer never ends by itself with some; the first is all that is read of one, the second its words.
+const MOST_ANSWER: u64 = 256 << 20;
+const MOST_TEXT: usize = 4_000_000;
 
 const OPENROUTER_HEADERS: &[(&str, &str)] = &[
     ("HTTP-Referer", "https://hearth.local"),
@@ -573,7 +577,13 @@ pub fn execute_openai_compat_run(
         let _ = append_lines(&paths.hearth_state_dir, req.provider, &session_id, &[line]);
     };
     keep("user", &req.prompt, Some(&model), None);
+    // Some answer with the key they were given: it is neither shown nor written down.
+    let without_key = |text: String| match key.as_ref().map(|k| k.expose().trim()) {
+        None | Some("") => text,
+        Some(key) => text.replace(key, "[your key]"),
+    };
     let refused = |why: String| {
+        let why = without_key(why);
         keep(ROLE_ERROR, &why, None, None);
         Err(why)
     };
@@ -628,7 +638,7 @@ pub fn execute_openai_compat_run(
     let limits = resp.headers().iter().filter_map(|(k, v)| Some((k.as_str(), v.to_str().ok()?)));
     crate::provider_limits::note_headers(paths, req.provider, &model, limits);
 
-    let reader = BufReader::new(resp.into_body().into_reader());
+    let reader = BufReader::new(resp.into_body().into_reader().take(MOST_ANSWER));
     let mut full_text = String::new();
     let mut reported_model = model;
     let mut tokens = TokenUsage::default();
@@ -651,7 +661,7 @@ pub fn execute_openai_compat_run(
             continue;
         };
         if let Some(said) = delta.error {
-            cut = Some(refusal(req.provider.label(), error_code(&said), &said));
+            cut = Some(without_key(refusal(req.provider.label(), error_code(&said), &said)));
             break;
         }
         if let Some(m) = delta.model {
@@ -667,6 +677,10 @@ pub fn execute_openai_compat_run(
             tokens.output = tokens.output.max(delta.output_tokens);
         }
         if let Some(chunk) = delta.content {
+            if full_text.len() + chunk.len() > MOST_TEXT {
+                cut = Some(format!("{} went on and on: Hearth stopped it after {} million characters.", req.provider.label(), MOST_TEXT / 1_000_000));
+                break;
+            }
             full_text.push_str(&chunk);
             emit(&tx, RunEvent::Delta(chunk));
         }

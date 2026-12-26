@@ -5,7 +5,7 @@ use super::{held_dir, is_alive, HeldTask, Noted, DONE, TASK};
 use crate::paths::HearthPaths;
 use crate::run_mode::RunMode;
 use crate::runner::{Ask, RunEvent};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// Each log is read on from where the last look ended.
@@ -36,10 +36,13 @@ pub struct HeldNow {
 impl HeldLook {
     pub fn now(&mut self, paths: &HearthPaths) -> Vec<HeldNow> {
         let folders = std::fs::read_dir(held_dir(paths)).into_iter().flatten().flatten().map(|e| e.path());
-        // Without its task no holder has the lock yet, and to look at that would take it from the one that starts.
-        let mut there: Vec<PathBuf> = folders.filter(|d| d.join(TASK).exists() && !d.join(DONE).exists()).collect();
+        // Without its task no holder has the lock yet, and to look at that would take it from the one that starts. One that
+        // has ended is not looked at again.
+        let (ended, mut there): (Vec<PathBuf>, Vec<PathBuf>) = folders.partition(|d| self.seen.get(d).is_some_and(|s| s.ended));
+        there.retain(|d| d.join(TASK).exists() && !d.join(DONE).exists());
         there.sort();
-        self.seen.retain(|dir, _| there.contains(dir));
+        let known: HashSet<&PathBuf> = ended.iter().chain(&there).collect();
+        self.seen.retain(|dir, _| known.contains(dir));
         there.into_iter().filter_map(|dir| self.look(dir)).collect()
     }
 

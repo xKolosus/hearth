@@ -525,6 +525,7 @@ fn run_cli(
         return Err(why);
     }
     let mut cmd = Command::new(crate::config::assistant_binary(req.provider));
+    crate::model::ignore_programs_in_folder(&mut cmd);
     let asks = control.can_answer() && req.provider == Provider::Anthropic;
     cmd.args(if asks { asking_cli_args(&req) } else { cli_args(&req) });
     cmd.args(&extras.args);
@@ -750,6 +751,7 @@ pub fn launch_interactive_terminal(session: &SessionRecord) -> Result<(), String
             }
             c
         };
+        crate::model::ignore_programs_in_folder(&mut cmd);
         crate::os::spawn_in_window(&mut cmd)
             .map_err(|e| format!("failed to launch terminal: {e}"))?;
         Ok(())

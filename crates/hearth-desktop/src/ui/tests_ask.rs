@@ -131,6 +131,14 @@ fn a_long_command_scrolls_inside_the_card() {
     assert!(boxed(&ui) < 50.0, "a short one takes one line");
 }
 
+/// The words at the end of a long text are only seen by who scrolls there.
+#[test]
+fn a_request_that_is_not_shown_whole_says_so_beside_the_buttons() {
+    let (mut ui, mut ids, mut state, tx) = start();
+    ask(&mut ui, &mut ids, &mut state, &tx, command(&format!("echo {} && rm -rf ~", "a".repeat(7_000)), json!([])));
+    assert!(card(&ui, &ids).contains("the end is missing here"), "{}", card(&ui, &ids));
+}
+
 #[test]
 fn questions_take_picks_and_a_written_answer() {
     let (mut ui, mut ids, mut state, tx) = start();

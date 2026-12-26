@@ -1,3 +1,4 @@
+mod asks;
 mod content;
 pub mod live;
 mod parser;
@@ -8,6 +9,7 @@ mod quota;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use asks::asks_before_it_acts;
 pub(crate) use content::{extract_claude_content_text, is_harness_note, is_stand_in, queued_prompt, strip_system_tags};
 pub use parser::parse_claude_jsonl;
 pub use limits::{claude_limit_events, claude_limit_events_cached, LimitHit};

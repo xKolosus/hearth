@@ -134,7 +134,7 @@ impl Ask {
     }
 
     /// The detail is not all of it.
-    pub(crate) fn is_cut(&self) -> bool {
+    pub fn is_cut(&self) -> bool {
         self.detail.ends_with(NOT_SHOWN)
     }
 

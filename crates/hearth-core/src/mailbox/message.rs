@@ -69,6 +69,8 @@ pub enum MailError {
     BodyTooLong(usize),
     /// A registered session tried to send as another one.
     SenderMismatch { registered: String, stated: String },
+    /// What it is said to be from is no session's id.
+    BadSender,
     /// The recipient has as many unread messages as it may hold.
     InboxFull { to: String, unread: u32 },
     /// Unread mail across every inbox is at its size cap.
@@ -86,6 +88,7 @@ impl std::fmt::Display for MailError {
                 f,
                 "this agent is registered as session {registered}; it cannot send as {stated}"
             ),
+            MailError::BadSender => f.write_str("the sender is not a session id: letters, digits, '-', '_' and '.' only"),
             MailError::InboxFull { to, unread } if is_person(to) => {
                 write!(f, "the person already has {unread} unread messages; wait until they have read some")
             }

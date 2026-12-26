@@ -24,6 +24,16 @@ pub fn is_person(id: &str) -> bool {
     id.is_empty() || id.eq_ignore_ascii_case(PERSON)
 }
 
+/// A sender as a reader sees it. An id is one word: nothing in it can start a line or read as the person.
+pub(super) fn shown_sender(id: Option<&str>) -> String {
+    let id = id.unwrap_or("someone");
+    if crate::runner::validate_session_id(id).is_ok() || id == shell_sender() {
+        return id.to_string();
+    }
+    let clean: String = id.chars().take(60).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect();
+    format!("{clean} (no session id)")
+}
+
 /// The caller behind a mailbox request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caller {
@@ -73,6 +83,10 @@ impl SenderCheck {
 /// a shell sends as the session it names, or under the account's name, never as the person: an agent has a shell too.
 pub fn sender_for(caller: &Caller, stated_from: Option<&str>) -> Result<(String, SenderCheck), MailError> {
     let stated = stated_from.map(str::trim).filter(|s| !is_person(s));
+    // A name with a line break, or one that reads "the person", would say something else to who reads it.
+    if stated.is_some_and(|s| crate::runner::validate_session_id(s).is_err() && s != shell_sender()) {
+        return Err(MailError::BadSender);
+    }
     match caller {
         Caller::Shell => Ok((stated.map_or_else(shell_sender, str::to_string), SenderCheck::Unchecked)),
         Caller::Session(me) => match stated {

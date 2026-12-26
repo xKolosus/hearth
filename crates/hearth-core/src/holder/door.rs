@@ -1,6 +1,7 @@
 //! Where a holder takes orders: loopback, one line in, one line out, with a secret kept in the run's folder.
 
 use super::{note, Log, Noted, Order, DOOR};
+use crate::loopback::{Room, Until};
 use crate::os::{random_token, same_secret};
 use crate::run_control::RunControl;
 use chrono::Utc;
@@ -9,12 +10,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Longer than the longest message a turn takes, written as JSON.
 const MAX_LINE: u64 = 256 * 1024;
 const CONNECT_WITHIN: Duration = Duration::from_millis(500);
 const REPLY_WITHIN: Duration = Duration::from_secs(2);
+/// Orders taken at once: a window, a phone and what else may ask, with room to spare.
+const AT_ONCE: usize = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Door {
@@ -46,18 +49,25 @@ pub(super) fn open(dir: &Path, log: Arc<Mutex<Log>>, control: RunControl) -> Res
     let tmp = dir.join("door.tmp");
     std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, dir.join(DOOR))).map_err(|e| format!("write where it listens: {e}"))?;
     std::thread::spawn(move || {
+        let room = Room::new(AT_ONCE);
         for stream in listener.incoming().flatten() {
+            let Some(place) = room.enter() else { continue };
             let (log, control, token) = (Arc::clone(&log), control.clone(), door.token.clone());
-            std::thread::spawn(move || take_order(stream, &token, &log, &control));
+            // Without a thread for it the order is lost, not the turn.
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _place = place;
+                take_order(stream, &token, &log, &control)
+            });
         }
     });
     Ok(())
 }
 
 fn take_order(mut stream: TcpStream, token: &str, log: &Mutex<Log>, control: &RunControl) -> Option<()> {
-    stream.set_read_timeout(Some(REPLY_WITHIN)).ok()?;
+    let caller = Until { stream: stream.try_clone().ok()?, end: Some(Instant::now() + REPLY_WITHIN) };
     let mut line = String::new();
-    BufReader::new(stream.try_clone().ok()?.take(MAX_LINE)).read_line(&mut line).ok()?;
+    BufReader::new(caller.take(MAX_LINE)).read_line(&mut line).ok()?;
+    stream.set_write_timeout(Some(REPLY_WITHIN)).ok()?;
     let asked: Envelope = serde_json::from_str(line.trim()).ok()?;
     let done = same_secret(&asked.token, token) && carry_out(asked.order, log, control);
     writeln!(stream, "{done}").ok()

@@ -1,5 +1,6 @@
 //! Running `git` in a repository: no console window on Windows, stdout as text, stderr in the error.
 
+use super::guard::{guard, shown_plainly};
 use crate::model::hide_console_window;
 use std::path::Path;
 use std::io::Write;
@@ -27,7 +28,8 @@ pub(super) fn git_with(repo: &Path, args: &[&str], env: &[(&'static str, String)
 /// All that git said, for a command whose exit code is an answer.
 pub(super) fn git_output(repo: &Path, args: &[&str], env: &[(&'static str, String)], input: Option<&str>) -> Result<Output, String> {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo).args(args).envs(env.iter().map(|(k, v)| (*k, v)));
+    guard(&mut cmd, &["-C".as_ref(), repo.as_os_str()], args)?;
+    cmd.arg("-C").arg(repo).args(shown_plainly(args)).envs(env.iter().map(|(k, v)| (*k, v)));
     hide_console_window(&mut cmd);
     let Some(input) = input else { return cmd.output().map_err(|e| format!("run git: {e}")) };
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("run git: {e}"))?;

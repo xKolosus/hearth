@@ -408,6 +408,10 @@ impl LiveSource {
         match session_guard::claim_checked(&self.paths, s.provider, &s.id, &session_guard::Check::Resume, &probe, Utc::now()) {
             // The run takes it again.
             Ok(lock) => drop(lock),
+            // Its next step may go ahead without asking anyone. From the PC that is the person's choice.
+            Err(_) if s.provider != Provider::Anthropic || !s.source_path.as_deref().is_some_and(crate::claude::asks_before_it_acts) => {
+                return Err((409, "It is open in another app, and may act there without asking first. Write to it on the PC.".into()));
+            }
             Err(_) => {
                 let waits = session_guard::deliver_to_inbox(&self.paths, s.provider, &s.id, &s.repo, &text, true);
                 return if waits { Ok(Some("It is open in another app. Your message waits there for its next step.".into())) } else { Err((409, "It is in use on the PC.".into())) };
@@ -493,10 +497,9 @@ impl LiveSource {
 
     /// The queue, and which of its jobs may be named. `None` when either cannot be read: without the folders a private
     /// job could be taken for another project's.
-    fn anvil_now(&self) -> Option<Value> {
+    fn anvil_now(&self, projects: &[MachineProject]) -> Option<Value> {
         let queue = self.queue.queue(true)?;
-        let projects = HearthConfig::load(&self.paths).phone_projects();
-        Some(anvil_view(&queue.status?, &JobProjects::new(&projects, queue.folders.into_iter().collect()), Utc::now()))
+        Some(anvil_view(&queue.status?, &JobProjects::new(projects, queue.folders.into_iter().collect()), Utc::now()))
     }
 
     /// What the probes found so far, and whether it is a result at all. A stale or missing result starts one refresh
@@ -535,38 +538,48 @@ impl LiveSource {
 /// A value kept for a short time, with the moment its making began.
 struct Cache<T> {
     kept: Mutex<Kept<T>>,
+    /// Held by the one that makes a new value, so that all who ask meanwhile take that one.
+    making: Mutex<()>,
 }
 
 struct Kept<T> {
-    value: Option<(Instant, T)>,
+    /// With what it was made for: the projects a phone may see, where that matters.
+    value: Option<(Instant, String, T)>,
     /// A value whose making began before this is not used, even when it is stored later.
     not_before: Option<Instant>,
 }
 
 impl<T> Default for Cache<T> {
     fn default() -> Self {
-        Cache { kept: Mutex::new(Kept { value: None, not_before: None }) }
+        Cache { kept: Mutex::new(Kept { value: None, not_before: None }), making: Mutex::default() }
     }
 }
 
 impl<T: Clone> Cache<T> {
-    /// The kept value while it is fresh, else a new one, made without the lock held.
+    /// The kept value while it is fresh, else a new one.
     fn get(&self, ttl: Duration, build: impl FnOnce() -> T) -> T {
-        {
-            let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((began, v)) = kept.value.as_ref() {
-                if began.elapsed() < ttl && kept.not_before.is_none_or(|t| *began >= t) {
-                    return v.clone();
-                }
-            }
+        self.get_for("", ttl, build)
+    }
+
+    /// Like [`get`](Self::get), and never one that was made for something else.
+    fn get_for(&self, what: &str, ttl: Duration, build: impl FnOnce() -> T) -> T {
+        if let Some(v) = self.fresh(what, ttl) {
+            return v;
+        }
+        let _one = self.making.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = self.fresh(what, ttl) {
+            return v;
         }
         let began = Instant::now();
         let v = build();
-        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        if kept.value.as_ref().is_none_or(|(other, _)| *other <= began) {
-            kept.value = Some((began, v.clone()));
-        }
+        self.kept.lock().unwrap_or_else(|e| e.into_inner()).value = Some((began, what.to_string(), v.clone()));
         v
+    }
+
+    fn fresh(&self, what: &str, ttl: Duration) -> Option<T> {
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let (began, of, v) = kept.value.as_ref()?;
+        (of == what && began.elapsed() < ttl && kept.not_before.is_none_or(|t| *began >= t)).then(|| v.clone())
     }
 
     fn forget(&self) {
@@ -580,9 +593,10 @@ impl GatewaySource for LiveSource {
     }
 
     fn env(&self) -> Value {
-        self.env_cache.get(ENV_TTL, || {
-            let mut config = HearthConfig::load(&self.paths);
-            config.machine.projects = config.phone_projects();
+        let mut config = HearthConfig::load(&self.paths);
+        config.machine.projects = config.phone_projects();
+        let seen = serde_json::to_string(&config.machine.projects).unwrap_or_default();
+        self.env_cache.get_for(&seen, ENV_TTL, || {
             let (probes, ready) = self.probe_result();
             let mut snapshot = self.snapshot();
             snapshot.sessions.retain(|s| is_allowed(s.cwd.as_deref(), &s.repo_name, &config.machine.projects));
@@ -636,7 +650,9 @@ impl GatewaySource for LiveSource {
     }
 
     fn anvil(&self) -> Value {
-        self.anvil_cache.get(ANVIL_TTL, || self.anvil_now().unwrap_or_else(|| json!({"error": "anvil status unavailable"})))
+        let projects = HearthConfig::load(&self.paths).phone_projects();
+        let seen = serde_json::to_string(&projects).unwrap_or_default();
+        self.anvil_cache.get_for(&seen, ANVIL_TTL, || self.anvil_now(&projects).unwrap_or_else(|| json!({"error": "anvil status unavailable"})))
     }
 
     fn usage(&self) -> Value {

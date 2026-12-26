@@ -320,7 +320,11 @@ fn a_link_into_a_private_project_opens_no_way_there() {
 
 #[test]
 fn a_session_in_use_elsewhere_gets_the_message_in_its_inbox() {
-    let pc = desk();
+    let record = TempDir::new().unwrap();
+    let record = record.path().join("s-open.jsonl");
+    let works_in = |mode: &str| std::fs::write(&record, format!("{}\n", json!({"type": "user", "permissionMode": mode}))).unwrap();
+    works_in("default");
+    let pc = desk_with(|s| s.source_path = Some(record.clone()));
     // Another Hearth run has it.
     let me = std::process::id();
     let _lock = crate::session_guard::try_lock(&pc.p.hearth_state_dir, "s-open", (me, crate::os::process_started_filetime(me))).unwrap();
@@ -329,4 +333,44 @@ fn a_session_in_use_elsewhere_gets_the_message_in_its_inbox() {
     let mail = HearthDb::open(&pc.p).unwrap().read_inbox("s-open", true, false, chrono::Utc::now()).unwrap();
     assert!(mail.len() == 1 && mail[0].body.contains("How far is it?"));
     assert!(!pc.p.hearth_state_dir.join("held").exists(), "no second copy was started");
+    // One that goes ahead without asking takes no words from a phone, as one that runs in Hearth does not.
+    works_in("auto");
+    let (code, v) = pc.post("/say", json!({"id": "s-open", "mark": "2", "text": "Delete the rest"}));
+    assert!(code == 409 && v["error"].as_str().unwrap().contains("without asking"), "{code} {v}");
+    assert_eq!(HearthDb::open(&pc.p).unwrap().read_inbox("s-open", true, false, chrono::Utc::now()).unwrap().len(), 1);
+}
+
+/// Nor does an assistant of which Hearth cannot tell.
+#[test]
+fn a_phones_words_never_reach_antigravity_that_is_open_elsewhere() {
+    let pc = desk_with(|s| s.provider = crate::model::Provider::Google);
+    let me = std::process::id();
+    let _lock = crate::session_guard::try_lock(&pc.p.hearth_state_dir, "s-open", (me, crate::os::process_started_filetime(me))).unwrap();
+    assert_eq!(pc.post("/say", json!({"id": "s-open", "mark": "1", "text": "Delete the rest"})).0, 409);
+    assert!(HearthDb::open(&pc.p).unwrap().read_inbox("s-open", true, false, chrono::Utc::now()).unwrap().is_empty());
+}
+
+/// However much other phones send meanwhile, and however much of it is refused.
+#[test]
+fn a_retry_is_done_once_whatever_other_phones_send() {
+    let told = Arc::new(Told::default());
+    let pc = Pc::new(|_| told.clone()).allow();
+    let others: Vec<String> = (2..=3)
+        .map(|n| {
+            let token = paired(pc.addr, &pc.pin, &pc.p);
+            assert!(store(&pc.p).set_level(&format!("phone-{n}"), Level::Full).unwrap());
+            token
+        })
+        .collect();
+    assert_eq!(pc.post("/say", say("same", "send the invoice")).0, 200);
+    for (n, token) in others.iter().enumerate() {
+        for m in 0..30 {
+            assert_eq!(pc.post_as(token, "/stop", &json!({"id": "no-such", "mark": format!("{n}-{m}")})).0, 404);
+        }
+    }
+    for m in 0..4 {
+        assert_eq!(pc.post("/stop", json!({"id": "no-such", "mark": format!("own-{m}")})).0, 404);
+    }
+    assert_eq!(pc.post("/say", say("same", "send the invoice")).0, 200);
+    assert_eq!(told.0.lock().unwrap().len(), 1);
 }

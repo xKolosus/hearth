@@ -414,7 +414,8 @@ fn span(text: &str) -> Option<Duration> {
     if !number.is_empty() {
         ms += number.parse::<f64>().ok()? * 1_000.0;
     }
-    Some(Duration::milliseconds(ms as i64))
+    // No limit starts again in ten years: with a number like that nothing is known.
+    (ms < 3.2e11).then(|| Duration::milliseconds(ms as i64))
 }
 
 #[cfg(test)]
@@ -539,7 +540,7 @@ mod tests {
         for (text, ms) in [("2m59.56s", 179_560), ("14h12m", 51_120_000), ("7.66s", 7_660), ("120ms", 120), ("30", 30_000)] {
             assert_eq!(span(text).map(|d| d.num_milliseconds()), Some(ms), "{text}");
         }
-        assert!(span("soon").is_none() && span("").is_none() && span("5é").is_none());
+        assert!(span("soon").is_none() && span("").is_none() && span("5é").is_none() && span("99999999999d").is_none());
     }
 
     #[test]

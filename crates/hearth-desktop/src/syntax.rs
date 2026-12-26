@@ -153,15 +153,18 @@ fn highlight_with_tree_sitter(lang: SyntaxLang, code: &str) -> Option<Vec<Highli
         let mut spans = Vec::new();
         let mut cursor_byte = 0usize;
         let mut cursor = tree.walk();
+        // The nodes around this one: asking a node for its parent walks down from the top every time.
+        let mut above: Vec<Node<'_>> = Vec::new();
         loop {
             let node = cursor.node();
             let whole = atomic_kind(node.kind());
             if let Some(kind) = whole {
                 push_range(&mut spans, code, &mut cursor_byte, node.start_byte(), node.end_byte(), kind);
             } else if cursor.goto_first_child() {
+                above.push(node);
                 continue;
             } else {
-                let kind = classify_leaf(node, code);
+                let kind = classify_leaf(node, &above, code);
                 push_range(&mut spans, code, &mut cursor_byte, node.start_byte(), node.end_byte(), kind);
             }
             while !cursor.goto_next_sibling() {
@@ -171,6 +174,7 @@ fn highlight_with_tree_sitter(lang: SyntaxLang, code: &str) -> Option<Vec<Highli
                     }
                     return Some(spans);
                 }
+                above.pop();
             }
         }
     })
@@ -209,7 +213,7 @@ fn atomic_kind(kind: &str) -> Option<TokenKind> {
     }
 }
 
-fn classify_leaf(node: Node<'_>, code: &str) -> TokenKind {
+fn classify_leaf(node: Node<'_>, above: &[Node<'_>], code: &str) -> TokenKind {
     let kind = node.kind();
     let (start, end) = (node.start_byte(), node.end_byte());
     let text = if start <= end && end <= code.len() && code.is_char_boundary(start) && code.is_char_boundary(end) {
@@ -237,7 +241,7 @@ fn classify_leaf(node: Node<'_>, code: &str) -> TokenKind {
         return TokenKind::Keyword;
     }
 
-    if let Some(parent) = node.parent() {
+    if let Some((parent, further)) = above.split_last() {
         let pk = parent.kind();
         if pk == "macro_invocation" {
             if parent.child_by_field_name("macro").is_some_and(|m| m.id() == node.id()) || text == "!" {
@@ -263,7 +267,7 @@ fn classify_leaf(node: Node<'_>, code: &str) -> TokenKind {
         }
         if pk == "field_expression"
             && parent.child_by_field_name("field").is_some_and(|f| f.id() == node.id())
-            && parent.parent().is_some_and(|gp| {
+            && further.last().is_some_and(|gp| {
                 gp.kind() == "call_expression"
                     && gp.child_by_field_name("function").is_some_and(|f| f.id() == parent.id())
             })
@@ -272,7 +276,7 @@ fn classify_leaf(node: Node<'_>, code: &str) -> TokenKind {
         }
         if pk == "member_expression"
             && parent.child_by_field_name("property").is_some_and(|f| f.id() == node.id())
-            && parent.parent().is_some_and(|gp| {
+            && further.last().is_some_and(|gp| {
                 gp.kind() == "call_expression"
                     && gp.child_by_field_name("function").is_some_and(|f| f.id() == parent.id())
             })
@@ -514,6 +518,16 @@ fn is_fallback_keyword(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_code_is_coloured_at_once() {
+        for (lang, code) in [("rust", format!("{}{}", "(".repeat(8_000), ")".repeat(8_000))), ("js", format!("a{}", ".b()".repeat(4_000)))] {
+            let begun = std::time::Instant::now();
+            let spans = highlight_block(lang, &code).unwrap();
+            assert_eq!(spans.iter().map(|s| s.text.len()).sum::<usize>(), code.len());
+            assert!(begun.elapsed().as_millis() < 1_500, "{lang} took {:?}", begun.elapsed());
+        }
+    }
 
     fn joined(spans: &[HighlightSpan]) -> String {
         spans.iter().map(|s| s.text.as_str()).collect()

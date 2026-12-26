@@ -16,7 +16,7 @@ pub struct Offer {
 }
 
 pub fn read(text: &str) -> Result<Offer, String> {
-    let unknown = || "This is no code of Hearth's. On the PC, open Settings, Phone, Add a phone.".to_string();
+    let unknown = || "This is no code of Hearth's. On the PC, open Settings, Phones, Add a phone.".to_string();
     let broken = || "This code is incomplete. Have the PC show a new one.".to_string();
     let text: String = text.split_whitespace().collect();
     if text.len() > MAX_TEXT || !text.is_ascii() {

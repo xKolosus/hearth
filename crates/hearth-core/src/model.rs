@@ -445,6 +445,12 @@ pub struct LiveState {
     pub name: Option<String>,
 }
 
+/// For an assistant that starts in a project's folder: Windows' own shell looks for a program in the folder it is in before
+/// it looks where programs are installed, so a project with a `node.cmd` would run that in place of node.
+pub fn ignore_programs_in_folder(cmd: &mut std::process::Command) {
+    cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+}
+
 /// Prevents Windows GUI apps from flashing a console window when spawning background CLI tools.
 pub fn hide_console_window(cmd: &mut std::process::Command) {
     #[cfg(windows)]

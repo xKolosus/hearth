@@ -3,7 +3,7 @@
 //! body only when it needs it, so a full inbox costs a few hundred characters per turn. Subjects are other agents'
 //! words, so the digest says so under its first line (see `frame`). Pure.
 
-use super::access::{shell_sender, PERSON};
+use super::access::{shell_sender, shown_sender, PERSON};
 use super::frame::SHORT_NOTICE;
 use super::message::AgentMessage;
 use chrono::{DateTime, Utc};
@@ -57,9 +57,9 @@ pub fn build_digest(me: &str, unread: &[AgentMessage], now: DateTime<Utc>) -> Op
 
 /// "#12 from <id> (agy) [write]: subject"; mail that waited a day or more says for how long, as things have moved on.
 fn message_line(m: &AgentMessage, now: DateTime<Utc>) -> String {
-    let from = if m.from_person { "the person" } else { m.from_session_id.as_deref().unwrap_or("someone") };
+    let from = &if m.from_person { "the person".to_string() } else { shown_sender(m.from_session_id.as_deref()) };
     // The account's name is what a terminal signs with, whoever typed there: it is not the person's word.
-    let from = if from == shell_sender() { format!("{from}'s terminal") } else { from.to_string() };
+    let from = if *from == shell_sender() { format!("{from}'s terminal") } else { from.to_string() };
     let provider = m.from_provider.map_or(String::new(), |p| format!(" ({})", p.cli_name()));
     let tag = m.needs_action.tag();
     let tag = if tag.is_empty() { String::new() } else { format!(" {tag}") };

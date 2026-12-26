@@ -43,6 +43,11 @@ const PULSE_EVERY: Duration = Duration::from_secs(5);
 const MAX_SESSIONS: usize = 1_000;
 /// At least this long between two requests of one kind, whatever the PC answers.
 const BREATH: Duration = Duration::from_millis(60);
+/// Told of changes this fast many times in a row, it asks less and less often, down to about once a second.
+const TOO_FAST: Duration = Duration::from_millis(500);
+const LONGEST_BREATH: u32 = 16;
+/// More parts than a long conversation has: from here on they come once a second.
+const MANY_PARTS: u32 = 60;
 /// What may wait to be heard; a PC that says more is not listened to meanwhile.
 const MAX_UNHEARD: usize = 16;
 const MAX_ITEMS: usize = 500;
@@ -472,6 +477,7 @@ fn token_of(shared: &Shared, vault: Option<&Vault>, fingerprint: &str) -> Option
 /// Until it is over, or true when the PC no longer knows this one.
 fn follow_changes(shared: &Shared, pc: &Pc, token: &SecretKey) -> bool {
     let (mut mark, mut failed) = (String::new(), 0u32);
+    let (mut heard, mut fast) = (Instant::now(), 0u32);
     while shared.is_watched() {
         let step = || -> Result<Option<String>, Fail> {
             // Without a mark everything is read.
@@ -499,7 +505,9 @@ fn follow_changes(shared: &Shared, pc: &Pc, token: &SecretKey) -> bool {
                     shared.say(Said::Reached);
                 }
                 (mark, failed) = (next, 0);
-                shared.rest(BREATH);
+                fast = if heard.elapsed() < TOO_FAST { (fast + 1).min(LONGEST_BREATH) } else { 1 };
+                shared.rest(BREATH * fast);
+                heard = Instant::now();
             }
             Ok(None) => return true,
             Err(_) => {
@@ -519,12 +527,12 @@ fn follow_changes(shared: &Shared, pc: &Pc, token: &SecretKey) -> bool {
 
 /// Asks for the open conversation, or with none open only whether the PC is there.
 fn follow_talk(shared: &Shared, pc: &Pc, token: &SecretKey) {
-    let (mut number, mut next) = (0, None::<u64>);
+    let (mut number, mut next, mut parts) = (0, None::<u64>, 0u32);
     while shared.is_watched() {
         let talk = shared.wanted().talk.clone();
         let n = talk.as_ref().map_or(0, |(_, n)| *n);
         if n != number {
-            (number, next) = (n, None);
+            (number, next, parts) = (n, None, 0);
         }
         let path = match &talk {
             Some((id, _)) => {
@@ -538,7 +546,8 @@ fn follow_talk(shared: &Shared, pc: &Pc, token: &SecretKey) {
                 next = v["next"].as_u64().or(next);
                 shared.say(Said::Page(n, page(&v)));
                 if v["more"] == true {
-                    shared.rest(BREATH);
+                    parts += 1;
+                    shared.rest(if parts < MANY_PARTS { BREATH } else { BREATH * LONGEST_BREATH });
                     continue;
                 }
             }

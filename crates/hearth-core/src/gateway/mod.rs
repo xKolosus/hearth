@@ -1,4 +1,4 @@
-//! The read-only gateway and device pairing: what a phone or another of the user's machines reads. Off unless
+//! The gateway and device pairing: what a phone or another of the user's machines reads, and what a phone may do. Off unless
 //! `gateway.enabled`; its listeners are apart from serve's loopback control protocol, which it never widens.
 //!
 //! - `switch`: on, off, a new certificate, a new phone: what the settings page and the command line call. `status`: how it
@@ -44,6 +44,8 @@ mod tests;
 mod tests_attack;
 #[cfg(test)]
 mod tests_acts;
+#[cfg(test)]
+mod tests_break;
 #[cfg(test)]
 mod tests_measured;
 #[cfg(test)]

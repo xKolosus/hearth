@@ -10,10 +10,9 @@ use crate::diff_view::DiffTarget;
 use crate::platform_os::copy_to_clipboard;
 use crate::ui::{format_prompt_with_attachments, ViewMode};
 use hearth_core::git::{cleanup_branch, create_task_worktree};
-use hearth_core::{hide_console_window, Provider, RunRequest, TrackedWorktree, WorktreeStatus};
+use hearth_core::{Provider, RunRequest, TrackedWorktree, WorktreeStatus};
 use hyperpane::widgets::Ui;
 use std::path::PathBuf;
-use std::process::Command;
 
 impl HearthApp {
     /// Persists a custom human title for the active session and refreshes header & sidebar immediately.
@@ -291,14 +290,8 @@ impl HearthApp {
                 self.state.refresh_banner(ui, &self.ids);
             }
             DiffAction::RevertFile { checkout, file } => {
-                let mut cmd = Command::new("git");
-                cmd.arg("-C")
-                    .arg(&checkout)
-                    .args(["checkout", "--"])
-                    .arg(&file);
-                hide_console_window(&mut cmd);
-                match cmd.output() {
-                    Ok(out) if out.status.success() => {
+                match hearth_core::git::git(&checkout, &["checkout", "--", &file.to_string_lossy()]) {
+                    Ok(_) => {
                         self.state.toast = Some(format!("Reverted {}.", file.display()));
                         if let Some(sid) = self.state.selected_session_id.clone() {
                             let begun = self.state.selected_session().and_then(|s| s.started_at);
@@ -312,12 +305,8 @@ impl HearthApp {
                             );
                         }
                     }
-                    Ok(out) => {
-                        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                        self.state.toast = Some(match err.contains("did not match any file") {
-                            true => format!("{} is new, so there is nothing to go back to. Delete it if you do not want it.", file.display()),
-                            false => format!("Revert failed: {err}"),
-                        });
+                    Err(e) if e.contains("did not match any file") => {
+                        self.state.toast = Some(format!("{} is new, so there is nothing to go back to. Delete it if you do not want it.", file.display()));
                     }
                     Err(e) => {
                         self.state.toast = Some(format!("Revert failed: {e}"));

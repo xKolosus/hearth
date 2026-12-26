@@ -105,17 +105,17 @@ fn head_of(code: &str) -> &str {
     code.get(..CODE_HEAD).unwrap_or_default()
 }
 
-/// Control characters and invisible format characters (bidi overrides, zero-width, soft hyphen): they can make a
-/// name read as something else.
+/// Control characters, invisible format characters (bidi overrides, zero-width, soft hyphen) and letters that look like
+/// nothing: they can make a name read as something else.
 pub(crate) fn is_unsafe_char(c: char) -> bool {
     c.is_control()
-        || matches!(c as u32, 0xAD | 0x61C | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xE0000..=0xE007F)
+        || matches!(c as u32, 0xAD | 0x61C | 0x115F | 0x1160 | 0x180E | 0x2800 | 0x3164 | 0xFFA0 | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xE0000..=0xE007F)
 }
 
 /// "Cosmin's Laptop" becomes "cosmin's-laptop"; empty is refused.
 pub fn clean_device(raw: &str) -> Result<String, String> {
     let d: String = raw.split_whitespace().collect::<Vec<_>>().join("-").to_lowercase();
-    let d: String = d.chars().filter(|c| !is_unsafe_char(*c)).take(40).collect();
+    let d: String = d.chars().filter(|c| !is_unsafe_char(*c) && !matches!(c, '\u{FE00}'..='\u{FE0F}')).take(40).collect();
     if d.is_empty() {
         return Err("the device name cannot be empty".into());
     }

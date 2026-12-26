@@ -1,4 +1,4 @@
-//! `hearth gateway`, `hearth pair` and `hearth machines`: the read-only gateway's switch, device pairing, and
+//! `hearth gateway`, `hearth pair` and `hearth machines`: the gateway's switch, device pairing, and
 //! the paired machines on the client side. Nothing here listens or starts serve, which runs the gateway.
 
 use super::{GatewayCmd, MachinesCmd, PairCmd};

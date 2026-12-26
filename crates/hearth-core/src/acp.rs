@@ -64,6 +64,7 @@ impl AcpClient {
             .unwrap_or_else(|| crate::config::assistant_binary(crate::model::Provider::Google));
 
         let mut cmd = Command::new(&bin);
+        crate::model::ignore_programs_in_folder(&mut cmd);
         cmd.args(["acp", "--stdio"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

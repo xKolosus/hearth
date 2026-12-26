@@ -61,8 +61,8 @@ impl RelayUiState {
         let busy = live.status == LiveStatus::Busy;
         let text = match (asked, busy) {
             (true, _) => "This ends it in the other app, with anything it still runs in the background.",
-            (false, true) => "Open in another app and working. A message from here is read at its next turn.",
-            (false, false) => "Open in another app. A message from here waits for its next turn.",
+            (false, true) => "Open in another app and working. A message from here is read at its next step.",
+            (false, false) => "Open in another app. A message from here waits until it runs again.",
         };
         ui.set_text(row.text, text);
         ui.set_color(row.text, self.palette.muted);

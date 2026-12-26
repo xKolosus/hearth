@@ -16,16 +16,22 @@ use super::settings::AnvilSettings;
 use super::ticker::{self, Bell};
 use crate::anvil::{Policy, Scheduler};
 use crate::db::HearthDb;
+use crate::loopback::{Place, Room, Until};
 use crate::os::{machine_totals, random_token, same_secret, SystemProbe};
 use crate::paths::HearthPaths;
 use chrono::Utc;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Longest request line accepted (a message body is capped well below this).
 const MAX_LINE: usize = 64 * 1024;
+/// A caller shows the token within this, or is sent away. As many at once are waited for.
+const SHOWS_TOKEN_WITHIN: Duration = Duration::from_secs(10);
+const STRANGERS: usize = 64;
+/// How long a caller that has shown it may be silent.
+const SILENT: Duration = Duration::from_secs(300);
 
 /// Runs until a client sends `shutdown`. Returns at once if another serve already answers.
 pub fn serve(paths: &HearthPaths) -> Result<(), String> {
@@ -60,7 +66,7 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     let endpoint = Endpoint { port, token: random_token()?, pid: std::process::id() };
     endpoint.write(paths)?;
 
-    // The read-only gateway for phones: a program of its own, off unless the settings turn it on. Serve's own control port
+    // The gateway for phones: a program of its own, off unless the settings turn it on. Serve's own control port
     // above is not exposed through it. Hearth never touches firewall rules.
     let gateway = GatewayKeeper::start(paths.clone(), std::env::current_exe().map_err(|e| e.to_string())?, port)?;
 
@@ -68,8 +74,10 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
     super::quota_refresh::start(paths.clone(), Arc::clone(&service));
     super::artifact_refresh::start(paths.clone(), Arc::clone(&service));
 
+    let room = Room::new(STRANGERS);
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
+        let Some(place) = room.enter() else { continue };
         let service = Arc::clone(&service);
         let token = endpoint.token.clone();
         let paths = paths.clone();
@@ -77,8 +85,9 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
         let board = Arc::clone(&board);
         let bell = Arc::clone(&bell);
         let gateway = Arc::clone(&gateway);
-        std::thread::spawn(move || {
-            if serve_connection(stream, &token, &service, &board, &bell, &gateway) {
+        // Without a thread for it this one call is lost, not the queue.
+        let _ = std::thread::Builder::new().spawn(move || {
+            if serve_connection(stream, place, &token, &service, &board, &bell, &gateway) {
                 ep.remove_if_mine(&paths);
                 std::process::exit(0);
             }
@@ -91,15 +100,16 @@ pub fn serve(paths: &HearthPaths) -> Result<(), String> {
 /// bell, so a slot just asked for starts the ticking.
 fn serve_connection(
     stream: TcpStream,
+    place: Place,
     token: &str,
     service: &Mutex<Service>,
     board: &ScanBoard,
     bell: &Bell,
     gateway: &GatewayKeeper,
 ) -> bool {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
     let Ok(mut writer) = stream.try_clone() else { return false };
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(Until { stream, end: Some(Instant::now() + SHOWS_TOKEN_WITHIN) });
+    let mut stranger = Some(place);
     let mut line = String::new();
     loop {
         line.clear();
@@ -107,9 +117,15 @@ fn serve_connection(
             Ok(0) | Err(_) => return false,
             Ok(_) => {}
         }
-        let (resp, stop) = match serde_json::from_str::<Envelope>(line.trim()) {
+        let asked = serde_json::from_str::<Envelope>(line.trim());
+        let known = asked.as_ref().is_ok_and(|env| same_secret(&env.token, token) || gateway.may_ask(&env.token, &env.request));
+        if known && stranger.take().is_some() {
+            reader.get_mut().end = None;
+            let _ = writer.set_read_timeout(Some(SILENT));
+        }
+        let (resp, stop) = match asked {
             Err(e) => (Response::error(format!("bad request: {e}")), false),
-            Ok(env) if !same_secret(&env.token, token) && !gateway.may_ask(&env.token, &env.request) => (Response::error("bad token"), false),
+            Ok(_) if !known => (Response::error("bad token"), false),
             Ok(Envelope { request: Request::Snapshot { after, wait_secs, queue }, .. }) => {
                 let published = board.wait_past(after, queue, Duration::from_secs(u64::from(wait_secs)));
                 (Response::Snapshot { published }, false)

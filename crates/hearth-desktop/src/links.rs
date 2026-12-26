@@ -4,7 +4,8 @@
 use crate::format::{is_safe_local_path, parse_file_uri, percent_decode};
 use std::path::{Path, PathBuf};
 
-const MAX_LEN: usize = 4096;
+/// No address is longer, in bytes.
+pub const MAX_LEN: usize = 4096;
 
 /// What a click on a link opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,14 +27,12 @@ pub fn web_address(raw: &str) -> Option<&str> {
 pub fn leading_address(text: &str) -> Option<&str> {
     let stop = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\' | '`' | '|' | '“' | '”' | '’' | '…' | '。' | '，');
     let mut url = &text[..text.find(stop).unwrap_or(text.len())];
+    // How many of each bracket close without having been opened.
+    let mut extra = [('(', ')'), ('[', ']'), ('{', '}')].map(|(a, b)| (b, url.matches(b).count() as isize - url.matches(a).count() as isize));
     loop {
-        let open = |a, b| url.matches(b).count() > url.matches(a).count();
         let trim = match url.chars().last()? {
             '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' => true,
-            ')' => open('(', ')'),
-            ']' => open('[', ']'),
-            '}' => open('{', '}'),
-            _ => false,
+            last => extra.iter_mut().find(|(b, n)| *b == last && *n > 0).map(|(_, n)| *n -= 1).is_some(),
         };
         if !trim {
             return web_address(url);

@@ -90,7 +90,7 @@ pub fn session_patch(worktree: &Path, fork_point: &str, file: Option<&Path>) -> 
 /// The patch of a file git does not know yet; empty for one it knows.
 fn new_file_patch(top: &Path, file: &Path) -> Result<String, String> {
     let name = file.to_string_lossy();
-    if git(top, &["ls-files", "--others", "--exclude-standard", "--", &format!(":(literal){name}")])?.is_empty() {
+    if git(top, &["ls-files", "--others", "--exclude-standard", "--", &name])?.is_empty() {
         return Ok(String::new());
     }
     // Its exit code says that the two differ, so it is no failure.
