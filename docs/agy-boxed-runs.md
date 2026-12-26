@@ -22,8 +22,8 @@ Every agy (Antigravity CLI) run that Hearth starts for an agent runs boxed. That
    The source is `--cwd`, or the repo under a code root. The worktree goes in
    `~/.hearth/worktrees/<repo>/agy-<mode>-...`, outside the source tree. Hearth applies the source's uncommitted
    changes to tracked files (`git diff --binary HEAD`) and stages them there, so a review sees the lead's work in
-   progress. Untracked files are not carried over: `git add` a new file that the run
-   must see, such as a long brief. The runner refuses a boxed run whose cwd is not its own job
+   progress. New files that git does not ignore come along too, except those over 1 MB, in a hidden folder, or with a
+   name that looks like a secret: the run and its result name them, and `git add` brings one in. The runner refuses a boxed run whose cwd is not its own job
    worktree.
 3. **A check after the run.** Hearth snapshots the job worktree and the source checkout before and after the run,
    using a temp `GIT_INDEX_FILE`, `git add -A` and `git write-tree`. The checkout's real index is never written.

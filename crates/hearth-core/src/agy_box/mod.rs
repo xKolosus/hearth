@@ -203,6 +203,8 @@ pub struct BoxedJob {
     state_dir: PathBuf,
     /// The source had uncommitted tracked changes, now staged in the worktree.
     pub carried_changes: bool,
+    /// New files of the source that are not in the copy.
+    pub left_out: Vec<String>,
     /// What the clean before this job removed (`jobs::clean_jobs`).
     pub cleaned: Vec<String>,
 }
@@ -238,7 +240,19 @@ impl BoxedJob {
             out.push_str(&copy);
             done = at + len;
         }
-        out + &task[done..]
+        let missing = self.left_out_words().map(|words| format!("\n\n({words})")).unwrap_or_default();
+        out + &task[done..] + &missing
+    }
+
+    fn left_out_words(&self) -> Option<String> {
+        const NAMED: usize = 8;
+        let names = self.left_out.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join(", ");
+        let more = match self.left_out.len().saturating_sub(NAMED) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        let why = "New files not in the copy, for their name, place or size; `git add` one that is needed";
+        (!names.is_empty()).then(|| format!("{why}: {names}{more}"))
     }
 }
 
@@ -284,6 +298,9 @@ pub fn prepare(paths: &HearthPaths, source: &Path, mode: BoxMode) -> Result<Boxe
     tree::apply_patch(&files, &patch)
         .map_err(|e| format!("could not carry the source's uncommitted changes into the job's worktree: {e}"))
         .map_err(undo)?;
+    let (new_files, left_out) = tree::carry_new_files(&origin, &files)
+        .map_err(|e| format!("could not carry the source's new files into the job's worktree: {e}"))
+        .map_err(undo)?;
     hooks::install(&made.path, mode, &paths.hearth_state_dir).map_err(undo)?;
     let start_tree = tree::snapshot(&files, true).map_err(undo)?;
     let source_tree = tree::snapshot(&origin, false).map_err(undo)?;
@@ -299,7 +316,8 @@ pub fn prepare(paths: &HearthPaths, source: &Path, mode: BoxMode) -> Result<Boxe
         origin,
         created_at: chrono::Utc::now(),
         state_dir: paths.hearth_state_dir.clone(),
-        carried_changes: !patch.is_empty(),
+        carried_changes: !patch.is_empty() || new_files > 0,
+        left_out,
         cleaned,
     };
     // Recorded before the run, so a Hearth that is stopped midway leaves nothing nobody knows of.
@@ -447,8 +465,9 @@ pub fn conclude(job: &BoxedJob, facts: &RunFacts) -> (BoxedRun, Option<String>) 
     };
     record.notes.extend(denial_notes(facts.stderr));
     if job.carried_changes {
-        record.notes.push("the source's uncommitted tracked changes were staged in the worktree first".into());
+        record.notes.push("the source's uncommitted changes and new files were staged in the worktree first".into());
     }
+    record.notes.extend(job.left_out_words());
     match facts.permission_mode {
         Some(BOX_PERMISSION) => {}
         Some(other) => errors.push(format!("agy reported permission mode '{other}', not {BOX_PERMISSION}: the run was not boxed")),

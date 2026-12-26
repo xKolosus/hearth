@@ -136,6 +136,37 @@ pub(super) fn apply_patch(worktree: &Checkout, patch: &[u8]) -> Result<(), Strin
     git_raw(worktree, &["apply", "--index", "--whitespace=nowarn", "-"], &[], Some(patch)).map(|_| ())
 }
 
+const MAX_NEW_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_NEW_FILES: usize = 300;
+
+/// Copies the source's new files, those git does not know and does not ignore, into the worktree and stages them there.
+/// Returns how many, and the ones left out: names that look like a secret, hidden folders, links, large files.
+pub(super) fn carry_new_files(source: &Checkout, worktree: &Checkout) -> Result<(usize, Vec<String>), String> {
+    let listed = git_raw(source, &["ls-files", "--others", "--exclude-standard", "-z"], &[], None)?;
+    let top = source.dir.canonicalize().map_err(|e| format!("{}: {e}", source.dir.display()))?;
+    let (mut carried, mut left_out) = (Vec::new(), Vec::new());
+    for name in String::from_utf8_lossy(&listed).split('\0').filter(|n| !n.is_empty()) {
+        let from = source.dir.join(name);
+        // A name that ends in `/` is another repository.
+        let plain = std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_file() && m.len() <= MAX_NEW_FILE_BYTES)
+            && from.canonicalize().is_ok_and(|real| real.starts_with(&top));
+        if !plain || carried.len() == MAX_NEW_FILES || crate::artifact_index::index_excluded(Path::new(name), &[]) {
+            left_out.push(name.to_string());
+            continue;
+        }
+        let to = worktree.dir.join(name);
+        to.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| format!("{name}: {e}"))?;
+        std::fs::copy(&from, &to).map_err(|e| format!("{name}: {e}"))?;
+        carried.push(name.to_string());
+    }
+    if !carried.is_empty() {
+        let names = carried.join("\0");
+        let literal = [("GIT_LITERAL_PATHSPECS", Path::new("1"))];
+        git_raw(worktree, &["add", "--pathspec-from-file=-", "--pathspec-file-nul"], &literal, Some(names.as_bytes()))?;
+    }
+    Ok((carried.len(), left_out))
+}
+
 /// The checkout's files as a tree id: tracked and untracked files, and ignored ones too when `with_ignored` (a job's
 /// fresh worktree has none of its own, so anything ignored there was written by the run; the source checkout's ignored
 /// build output is left out). The index is a temp copy of the checkout's own, so unchanged files are not hashed again

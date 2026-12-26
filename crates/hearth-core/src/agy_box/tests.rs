@@ -82,7 +82,10 @@ fn modes_parse_and_print() {
 fn the_job_worktree_branches_from_head_with_the_sources_uncommitted_tracked_changes_staged() {
     let f = fix();
     fs::write(f.repo.join("lib.txt"), "one\ntwo (work in progress)\n").unwrap();
-    fs::write(f.repo.join("scratch.txt"), "untracked").unwrap();
+    fs::create_dir_all(f.repo.join("src")).unwrap();
+    fs::write(f.repo.join("src/new [1].txt"), "new").unwrap();
+    fs::write(f.repo.join(".env"), "made up").unwrap();
+    fs::write(f.repo.join("film.bin"), vec![0u8; 1024 * 1024 + 1]).unwrap();
     let status_before = g(&f.repo, &["status", "--porcelain"]);
     let job = prepare(&f.paths, &f.repo, BoxMode::Review).unwrap();
     assert!(job.worktree.starts_with(f.paths.hearth_state_dir.join("worktrees").join("demo")), "{:?}", job.worktree);
@@ -92,8 +95,11 @@ fn the_job_worktree_branches_from_head_with_the_sources_uncommitted_tracked_chan
     assert!(job.carried_changes);
     let carried = fs::read_to_string(job.worktree.join("lib.txt")).unwrap().replace("\r\n", "\n");
     assert_eq!(carried, "one\ntwo (work in progress)\n", "the lead's work in progress is there");
-    assert!(!job.worktree.join("scratch.txt").exists(), "untracked files are not carried");
-    assert_eq!(g(&job.worktree, &["diff", "--cached", "--name-only"]), "lib.txt", "and staged");
+    assert_eq!(fs::read_to_string(job.worktree.join("src/new [1].txt")).unwrap(), "new", "a new file is there too");
+    assert!(!job.worktree.join(".env").exists() && !job.worktree.join("film.bin").exists());
+    assert_eq!(job.left_out, [".env", "film.bin"]);
+    assert!(job.in_copy("Look").contains(".env, film.bin"), "the run is told what is missing");
+    assert_eq!(g(&job.worktree, &["diff", "--cached", "--name-only"]), "lib.txt\nsrc/new [1].txt", "and staged");
     assert_eq!(g(&f.repo, &["status", "--porcelain"]), status_before, "the source is left as it was");
     assert_eq!(g(&job.worktree, &["rev-parse", "HEAD"]), g(&f.repo, &["rev-parse", "HEAD"]));
 }
