@@ -87,6 +87,8 @@ pub fn hearth_exe() -> Result<PathBuf, String> {
 }
 
 fn start_serve(exe: &Path) -> Result<(), String> {
+    // serve stays: with our output in its hands, whoever reads it would wait until serve stops.
+    crate::os::keep_handles_from_children();
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("serve")
         .stdin(std::process::Stdio::null())

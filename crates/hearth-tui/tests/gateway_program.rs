@@ -237,6 +237,29 @@ fn a_new_certificate_removes_every_phone_and_is_shown_at_once() {
     assert!(serve.run(&["gateway", "status"]).contains("On, encrypted"));
 }
 
+/// Whoever runs a `hearth` command that has to start `serve` reads its output to the end: that end must come with the
+/// command's own, not when `serve` stops.
+#[test]
+fn a_command_that_starts_serve_does_not_keep_its_caller_waiting() {
+    let mut serve = Serve::start(false, false);
+    serve.child.kill().unwrap();
+    serve.child.wait().unwrap();
+    let mut asked = hearth(&serve.tmp).args(["inbox", "--session", "s1"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut out = asked.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = out.read_to_string(&mut said);
+        let _ = tx.send(said);
+    });
+    asked.wait().unwrap();
+    let said = rx.recv_timeout(Duration::from_secs(10));
+    let runs = Client::connect(&serve.paths).is_ok();
+    serve.run(&["serve", "--stop"]);
+    assert!(runs, "the command started serve");
+    assert!(said.expect("the output ends with the command").contains("No new messages"));
+}
+
 /// Run by hand with `--ignored --nocapture`: the memory of the gateway's program after a phone read everything.
 #[test]
 #[ignore]
