@@ -630,25 +630,29 @@ mod tests {
             save(&settle(400).or_else(|| next(300).map(|p| p.0)).unwrap_or(Picture { w: 1, h: 1, rgba: vec![0; 4] }), &format!("page-{x}"));
         }
         println!("ms from lifting the finger to the first new picture: {waits:?}");
-        // A list dragged up and down again: what is seen while the finger moves.
-        let (mut seen, mut gaps, mut last) = (0, Vec::new(), Instant::now());
-        screen.ask(Want::Down(0.5, 0.8));
+        // Android's own panel of notices, pulled down and up again: it follows the finger all the way. Where nothing can move,
+        // as in a short list, no new picture comes.
+        let (mut seen, mut newest, mut gaps, mut last) = (0, None, Vec::new(), Instant::now());
+        screen.ask(Want::Down(0.5, 0.002));
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(4) {
             let t = start.elapsed().as_secs_f32();
-            screen.ask(Want::Move(0.5, 0.5 + 0.3 * (t * 3.0).cos()));
-            if screen.picture().is_some() {
-                seen += 1;
+            screen.ask(Want::Move(0.5, 0.352 - 0.35 * (t * 3.0).cos()));
+            if let Some(p) = screen.picture() {
+                (seen, newest) = (seen + 1, Some(p));
                 gaps.push(last.elapsed().as_micros());
                 last = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(8));
         }
-        screen.ask(Want::Up(0.5, 0.8));
+        screen.ask(Want::Up(0.5, 0.002));
         gaps.sort_unstable();
+        save(&newest.expect("a picture while the finger moves"), "dragged");
         println!("dragging: {} pictures a second, gaps ms median {:.1}, 95% {:.1}", seen / 4, gaps[gaps.len() / 2] as f32 / 1e3, gaps[gaps.len() * 95 / 100] as f32 / 1e3);
         assert!(seen > 40, "{seen}");
-        settle(500);
+        settle(1_500);
+        tap(0.375, 0.967);
+        settle(1_000);
         tap(0.4, 0.15);
         settle(1_500);
         let typed_at = Instant::now();
