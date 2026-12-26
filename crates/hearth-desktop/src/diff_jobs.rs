@@ -107,7 +107,10 @@ fn load_changes(checkout: &Path, begun: Option<DateTime<Utc>>) -> Result<Loaded,
         return Err(Problem::NotARepo);
     }
     let base = default_branch(checkout).ok_or(Problem::NoBase)?;
-    let mut changes = session_changes(checkout, &base).map_err(Problem::Git)?;
+    // A branch whose history was written anew shares no commit with the base: then the session's own start is all there is.
+    let related = git(checkout, &["merge-base", &base, "HEAD"]).is_ok();
+    let mut changes = session_changes(checkout, if related { &base } else { "HEAD" }).map_err(Problem::Git)?;
+    let base = if related { base } else { "the last commit".into() };
     // At work on the base itself, or its commits are in the base by now: what came since the session began says more.
     let start = begun.filter(|_| changes.commits.is_empty()).and_then(|b| Some((b, head_at(checkout, b)?)));
     let base = match start {
@@ -225,6 +228,37 @@ mod tests {
         worker.cancel();
         assert!(!worker.is_waiting());
         assert!(worker.poll().is_none());
+    }
+
+    /// The panel had shown only git's own error.
+    #[test]
+    fn a_branch_that_shares_no_commit_with_main_still_shows_its_changes() {
+        let repo = std::env::temp_dir().join(format!("hearth-diff-apart-{}", std::process::id()));
+        std::fs::create_dir_all(&repo).unwrap();
+        let start = 1_700_000_000;
+        let g = |at: i64, args: &[&str]| {
+            let mut cmd = std::process::Command::new("git");
+            cmd.arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args);
+            let done = cmd.env("GIT_COMMITTER_DATE", format!("{at} +0000")).output().unwrap();
+            assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        g(start, &["init", "-q", "-b", "main"]);
+        g(start, &["commit", "-q", "--allow-empty", "-m", "old history"]);
+        g(start, &["checkout", "-q", "--orphan", "anew"]);
+        for (n, name) in ["before", "after"].into_iter().enumerate() {
+            std::fs::write(repo.join(format!("{name}.txt")), "x\n").unwrap();
+            g(start, &["add", "."]);
+            g(start + 100 + n as i64 * 3600, &["commit", "-q", "-m", name]);
+        }
+        std::fs::write(repo.join("not yet.txt"), "x\n").unwrap();
+        let begun = load_changes(&repo, DateTime::from_timestamp(start + 1800, 0));
+        let unknown = load_changes(&repo, None);
+        let _ = std::fs::remove_dir_all(&repo);
+        let files = |l: &Loaded| l.changes.files.iter().map(|f| f.path.display().to_string()).collect::<Vec<_>>();
+        let (begun, unknown) = (begun.unwrap(), unknown.unwrap());
+        assert_eq!(files(&begun), ["after.txt", "not yet.txt"]);
+        assert!(begun.base.starts_with("the start of this session ("), "{}", begun.base);
+        assert_eq!((unknown.base.as_str(), files(&unknown)), ("the last commit", vec!["not yet.txt".to_string()]));
     }
 
     #[test]

@@ -586,6 +586,8 @@ mod tests {
         };
         let size = "[Image: original 1280x7484, displayed at 441x2576.]";
         assert!(read(r#""isMeta":true,"#, size).is_empty());
+        // The summary of a long conversation: its first words changed once already.
+        assert!(read(r#""isCompactSummary":true,"#, "<artifact-content-authored-by-others/>\\nThe summarized conversation").is_empty());
         assert_eq!(read("", size).len(), 1, "typed by a person, it stays");
         assert_eq!(read(r#""isMeta":true,"origin":{"kind":"peer"},"#, "Please check").len(), 1);
     }

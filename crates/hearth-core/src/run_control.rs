@@ -286,10 +286,9 @@ impl RunControl {
         self.shared.stop_requested.load(Ordering::SeqCst)
     }
 
-    /// Takes charge of a just-spawned run (its pipes already taken): puts it in a job so a stop ends everything it
-    /// starts. Dropping the last handle while it runs ends the tree too, as the job is closed with kill-on-close.
-    pub(crate) fn adopt(&self, child: Child) {
-        let job = JobMeter::new().ok().filter(|job| job.assign(&child).is_ok());
+    /// Takes charge of a run just started with `start_tracked` (its pipes already taken): with its job, a stop ends
+    /// everything it started. Dropping the last handle while it runs ends the tree too, as the job is closed with kill-on-close.
+    pub(crate) fn adopt(&self, (child, job): (Child, Option<JobMeter>)) {
         let mut guard = self.lock();
         *guard = Some(ProcessTree { child, job });
         // A stop that came while the process was starting found nothing to end.
@@ -418,14 +417,13 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn long_child() -> Child {
+    fn long_child() -> (Child, Option<JobMeter>) {
         // cmd starting ping (about a second per echo): a minute-long, harmless tree of two processes.
         let mut cmd = std::process::Command::new("cmd.exe");
         cmd.args(["/C", "ping", "-n", "60", "127.0.0.1"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        crate::model::hide_console_window(&mut cmd);
-        cmd.spawn().unwrap()
+        crate::os::start_tracked(&mut cmd).unwrap()
     }
 
     #[cfg(windows)]

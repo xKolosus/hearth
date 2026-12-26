@@ -10,10 +10,10 @@ mod tests_boxed;
 
 use crate::ledger::Ledger;
 use crate::model::{
-    extract_png_paths, hide_console_window, truncate_clean, LedgerRun, Provider, SessionRecord,
+    extract_png_paths, truncate_clean, LedgerRun, Provider, SessionRecord,
     SessionStatus,
 };
-use crate::os::process_started_filetime;
+use crate::os::{process_started_filetime, start_tracked};
 use crate::paths::HearthPaths;
 use crate::run_control::{RunControl, RunOutcome};
 use crate::run_mode::RunMode;
@@ -559,11 +559,8 @@ fn run_cli(
     cmd.stdin(if via_stdin || asks { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    hide_console_window(&mut cmd);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to launch {}: {e}", req.provider.cli_name()))?;
+    let (mut child, job) = start_tracked(&mut cmd).map_err(|e| format!("failed to launch {}: {e}", req.provider.cli_name()))?;
     if asks {
         if let Some(pipe) = child.stdin.take() {
             control.open_input(pipe, ask::opening(&req.prompt, extras.tell));
@@ -584,7 +581,7 @@ fn run_cli(
         .stderr
         .take()
         .map(|pipe| drain_tail(pipe, STDERR_TAIL_BYTES));
-    control.adopt(child);
+    control.adopt((child, job));
     let Some(stdout) = stdout else {
         control.stop();
         return Err("missing stdout pipe".to_string());

@@ -1,3 +1,4 @@
+use crate::agy_box::{same_path, BoxedRun};
 use crate::model::{BuildLock, Claim, ClaimOverlap, LedgerRun, Provider, QuotaBucket};
 use crate::os::{lock_path_for, random_token, FileLock};
 use crate::paths::HearthPaths;
@@ -84,6 +85,15 @@ impl Ledger {
         out.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
         out.truncate(MAX_RUNS);
         out
+    }
+
+    /// The boxed run that worked in `worktree`, however long ago; [`Self::list_runs`] reads only the newest.
+    pub fn boxed_run_in(&self, worktree: &Path) -> Option<BoxedRun> {
+        let name = worktree.file_name()?.to_str()?;
+        let text = fs::read_to_string(self.paths.runs_ledger_path()).ok()?;
+        let boxed = |line: &str| serde_json::from_str::<LedgerRun>(line).ok()?.boxed;
+        let mut naming = text.lines().rev().filter(|line| line.contains(name));
+        naming.find_map(|line| boxed(line).filter(|b| same_path(&b.worktree, worktree)))
     }
 
     pub fn list_claims(&self) -> Vec<Claim> {

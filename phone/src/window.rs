@@ -92,6 +92,12 @@ mod here {
                 let _ = std::fs::remove_file(&file);
                 self.screens.offered(ui, &text);
             }
+            // The PC's code, read by the camera.
+            let file = self.dir.join("scanned.txt");
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                let _ = std::fs::remove_file(&file);
+                self.screens.scanned(ui, &text);
+            }
         }
     }
 

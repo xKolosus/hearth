@@ -267,6 +267,10 @@ impl HearthApp {
                 self.ask_for_code();
                 return true;
             }
+            Said::Copy(text) => {
+                self.copy_text_with_toast(ui, &text, "Copied. Paste it on the other PC, in Settings, Phones.".into());
+                return true;
+            }
             Said::Closed => {
                 self.leave_code();
                 return true;

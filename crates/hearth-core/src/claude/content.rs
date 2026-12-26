@@ -97,11 +97,14 @@ pub(crate) fn is_stand_in(line: &Value) -> bool {
     said && extract_claude_content_text(line.pointer("/message/content")) == "No response requested."
 }
 
-/// A line Claude Code wrote for the model in the user's place (a picture's size, a skill's text), which nobody typed.
+/// A line Claude Code wrote for the model in the user's place (a picture's size, a skill's text, the summary of a long
+/// conversation), which nobody typed.
 /// Another agent's message is marked the same way, but it is part of the conversation.
 pub(crate) fn is_harness_note(line: &Value) -> bool {
-    line.get("isMeta").and_then(Value::as_bool) == Some(true)
-        && line.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str) != Some("peer")
+    let marked = |key: &str| line.get(key).and_then(Value::as_bool) == Some(true);
+    marked("isCompactSummary")
+        || marked("isMeta")
+            && line.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str) != Some("peer")
 }
 
 /// Text Claude Code sends as a user's message when a background task ends or a long conversation was summarised: no

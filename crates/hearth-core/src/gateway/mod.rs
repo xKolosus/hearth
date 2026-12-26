@@ -68,7 +68,7 @@ pub use http::MAX_REQUEST;
 pub use log::{LogRec, MAX_LOG};
 pub use live::{gateway_env, session_page, session_rows, LiveSource};
 pub use machines::{add_machine, list_machines, remove_machine, MachineEntry};
-pub use offer::PairOffer;
+pub use offer::{PairOffer, LINK};
 pub use other_pc::{probe, Link, OtherItem, OtherPage, OtherSession, Said, Who};
 pub use phone_projects::{holds, PhoneConfig, PhoneProject, Tick, Ticked};
 pub use program::run_program;

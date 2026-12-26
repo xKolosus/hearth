@@ -279,14 +279,14 @@ fn what_the_phone_cannot_show_whole_is_not_allowed_there() {
 }
 
 #[test]
-fn a_turn_that_does_not_ask_first_takes_no_words_from_a_phone() {
+fn a_turn_that_does_not_ask_first_takes_words_from_a_phone_that_may_answer() {
     let pc = desk();
     let run = StandIn::in_mode(&pc.p, "s-open", crate::run_mode::RunMode::Auto);
-    let (code, v) = pc.post("/say", json!({"id": "s-open", "mark": "1", "text": "delete the rest"}));
-    assert!(code == 409 && v["error"].as_str().unwrap().contains("without asking"), "{code} {v}");
-    // To end it is always allowed.
+    let (code, v) = pc.post("/say", json!({"id": "s-open", "mark": "1", "text": "And the tests"}));
+    assert_eq!(code, 200, "{v}");
     assert_eq!(pc.post("/stop", json!({"id": "s-open", "mark": "2"})).0, 200);
-    assert_eq!(run.told(), "");
+    let told = run.told();
+    assert!(told.contains("And the tests"), "{told}");
 }
 
 #[test]
@@ -336,21 +336,21 @@ fn a_session_in_use_elsewhere_gets_the_message_in_its_inbox() {
     let mail = HearthDb::open(&pc.p).unwrap().read_inbox("s-open", true, false, chrono::Utc::now()).unwrap();
     assert!(mail.len() == 1 && mail[0].body.contains("How far is it?"));
     assert!(!pc.p.hearth_state_dir.join("held").exists(), "no second copy was started");
-    // One that goes ahead without asking takes no words from a phone, as one that runs in Hearth does not.
+    // One that goes ahead without asking takes them too: its person let this phone answer.
     works_in("auto");
-    let (code, v) = pc.post("/say", json!({"id": "s-open", "mark": "2", "text": "Delete the rest"}));
-    assert!(code == 409 && v["error"].as_str().unwrap().contains("without asking"), "{code} {v}");
-    assert_eq!(HearthDb::open(&pc.p).unwrap().read_inbox("s-open", true, false, chrono::Utc::now()).unwrap().len(), 1);
+    let (code, v) = pc.post("/say", json!({"id": "s-open", "mark": "2", "text": "And the rest?"}));
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(HearthDb::open(&pc.p).unwrap().read_inbox("s-open", true, false, chrono::Utc::now()).unwrap().len(), 2);
 }
 
-/// Nor does an assistant of which Hearth cannot tell.
 #[test]
-fn a_phones_words_never_reach_antigravity_that_is_open_elsewhere() {
+fn a_phones_words_wait_for_antigravity_that_is_open_elsewhere_as_the_pcs_do() {
     let pc = desk_with(|s| s.provider = crate::model::Provider::Google);
     let me = std::process::id();
     let _lock = crate::session_guard::try_lock(&pc.p.hearth_state_dir, "s-open", (me, crate::os::process_started_filetime(me))).unwrap();
-    assert_eq!(pc.post("/say", json!({"id": "s-open", "mark": "1", "text": "Delete the rest"})).0, 409);
-    assert!(HearthDb::open(&pc.p).unwrap().read_inbox("s-open", true, false, chrono::Utc::now()).unwrap().is_empty());
+    assert_eq!(pc.post("/say", json!({"id": "s-open", "mark": "1", "text": "How far is it?"})).0, 200);
+    assert_eq!(HearthDb::open(&pc.p).unwrap().read_inbox("s-open", true, false, chrono::Utc::now()).unwrap().len(), 1);
+    assert!(!pc.p.hearth_state_dir.join("held").exists(), "no second copy was started");
 }
 
 /// However much other phones send meanwhile, and however much of it is refused.

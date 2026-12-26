@@ -10,7 +10,7 @@ use crate::words::{ago, many, now, running, to_go};
 use hyperpane::canvas::{Canvas, Color, Path, Rect};
 use hyperpane::text::{register_font, shape, Font};
 use hyperpane::theme::Theme;
-use hyperpane::widgets::{Align, Button, Id, Label, Len, Paragraph, Style, Ui};
+use hyperpane::widgets::{Align, Button, Id, Kind, Label, Len, Paragraph, Style, Ui};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -236,6 +236,30 @@ impl Pages {
 
     /// Puts `parts` into `list`, which only this function fills.
     pub fn show(&mut self, ui: &mut Ui, list: Id, parts: Vec<Part>) {
+        let view = ui.nodes[list].rect;
+        let on_screen = |r: Rect| r.h > 0.0 && r.bottom() > view.y && r.y < view.bottom();
+        let read: Vec<(usize, Part, Id, f32)> = self.shown.iter().enumerate().map(|(i, (part, node))| (i, part, *node, ui.nodes[*node].rect)).filter(|(.., r)| on_screen(*r)).map(|(i, part, node, r)| (i, part.clone(), node, r.y)).collect();
+        self.change(ui, list, parts);
+        // Something above went or came: what was being read stays where it was. At the top of a page, what is new is seen.
+        let at_top = matches!(&ui.nodes[list].kind, Kind::List { scroll, .. } if *scroll < 1.0);
+        if at_top || read.first().is_none_or(|(i, _, node, _)| self.shown.get(*i).is_some_and(|s| s.1 == *node)) {
+            return;
+        }
+        ui.layout();
+        let same = |i: usize, part: &Part| {
+            let (before, after) = self.shown.split_at((i + 1).min(self.shown.len()));
+            before.iter().rev().chain(after).find(|s| s.0 == *part).map(|s| s.1)
+        };
+        if let Some((node, was)) = read.iter().find_map(|(i, part, _, y)| Some((same(*i, part)?, *y))) {
+            let by = ui.nodes[node].rect.y - was;
+            if let Kind::List { scroll, .. } = &mut ui.nodes[list].kind {
+                *scroll = (*scroll + by).max(0.0);
+            }
+            ui.layout();
+        }
+    }
+
+    fn change(&mut self, ui: &mut Ui, list: Id, parts: Vec<Part>) {
         let mut parts = parts.into_iter().chain([Part::End]);
         let mut kept = 0;
         for part in parts.by_ref() {

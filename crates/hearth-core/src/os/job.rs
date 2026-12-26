@@ -15,6 +15,8 @@ mod imp {
     use super::JobUsage;
     use core::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
 
     #[repr(C)]
     #[derive(Default)]
@@ -77,8 +79,50 @@ mod imp {
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
     const JOB_OBJECT_LIMIT_PRIORITY_CLASS: u32 = 0x20;
     const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+    const CREATE_SUSPENDED: u32 = 0x0000_0004;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const TH32CS_SNAPTHREAD: u32 = 0x0004;
+    const THREAD_SUSPEND_RESUME: u32 = 0x0002;
     const JOB_OBJECT_QUERY: u32 = 0x0004;
     const JOB_OBJECT_TERMINATE: u32 = 0x0008;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ThreadEntry {
+        size: u32,
+        usage: u32,
+        thread: u32,
+        process: u32,
+        base_priority: i32,
+        delta_priority: i32,
+        flags: u32,
+    }
+
+    /// Lets a program that was started frozen run.
+    fn let_run(process: u32) -> std::io::Result<()> {
+        // SAFETY: plain calls; the snapshot is checked and closed, `entry` is a THREADENTRY32 with its size set, and
+        // each thread handle is checked, used and closed.
+        unsafe {
+            let threads = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if threads as isize == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut entry = ThreadEntry { size: std::mem::size_of::<ThreadEntry>() as u32, ..Default::default() };
+            let (mut more, mut runs) = (Thread32First(threads, &mut entry), false);
+            while more != 0 {
+                if entry.process == process {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.thread);
+                    if !thread.is_null() {
+                        runs |= ResumeThread(thread) != u32::MAX;
+                        CloseHandle(thread);
+                    }
+                }
+                more = Thread32Next(threads, &mut entry);
+            }
+            CloseHandle(threads);
+            if runs { Ok(()) } else { Err(std::io::Error::other("Windows did not let the program run")) }
+        }
+    }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -99,6 +143,11 @@ mod imp {
         fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
         fn OpenJobObjectW(access: u32, inherit: i32, name: *const u16) -> *mut c_void;
         fn CloseHandle(handle: *mut c_void) -> i32;
+        fn CreateToolhelp32Snapshot(flags: u32, process: u32) -> *mut c_void;
+        fn Thread32First(snapshot: *mut c_void, entry: *mut ThreadEntry) -> i32;
+        fn Thread32Next(snapshot: *mut c_void, entry: *mut ThreadEntry) -> i32;
+        fn OpenThread(access: u32, inherit: i32, thread: u32) -> *mut c_void;
+        fn ResumeThread(thread: *mut c_void) -> u32;
     }
 
     pub struct JobMeter {
@@ -165,7 +214,28 @@ mod imp {
             Ok(())
         }
 
-        pub fn assign(&self, child: &std::process::Child) -> Result<(), String> {
+        /// Starts `cmd` in this job; false beside it when Windows refused the job, and it runs outside. It starts
+        /// frozen and runs only once it is in: a wrapper such as Git's `bash.exe` starts the real program within
+        /// milliseconds, and on a busy PC that one was gone before the job got hold of it.
+        pub fn start(&self, cmd: &mut Command, hidden: bool) -> std::io::Result<(Child, bool)> {
+            self.start_late(cmd, hidden, || ())
+        }
+
+        /// `before` runs while the program is still frozen.
+        pub(super) fn start_late(&self, cmd: &mut Command, hidden: bool, before: impl FnOnce()) -> std::io::Result<(Child, bool)> {
+            cmd.creation_flags(CREATE_SUSPENDED | if hidden { CREATE_NO_WINDOW } else { 0 });
+            let mut child = cmd.spawn()?;
+            before();
+            let inside = self.assign(&child).is_ok();
+            if let Err(e) = let_run(child.id()) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+            Ok((child, inside))
+        }
+
+        pub fn assign(&self, child: &Child) -> Result<(), String> {
             // SAFETY: both handles are live for the call.
             let ok = unsafe { AssignProcessToJobObject(self.handle, child.as_raw_handle() as *mut c_void) };
             if ok == 0 {
@@ -281,6 +351,9 @@ mod imp {
         pub fn end_and_confirm(&self, _within: std::time::Duration) -> bool {
             false
         }
+        pub fn start(&self, cmd: &mut std::process::Command, _hidden: bool) -> std::io::Result<(std::process::Child, bool)> {
+            cmd.spawn().map(|child| (child, false))
+        }
         pub fn assign(&self, _child: &std::process::Child) -> Result<(), String> {
             Ok(())
         }
@@ -298,9 +371,36 @@ mod imp {
 
 pub use imp::JobMeter;
 
+/// Starts `cmd` without a window and in a job of its own: ending or dropping the job ends all it started. Without the
+/// job where Windows refuses one.
+pub fn start_tracked(cmd: &mut std::process::Command) -> std::io::Result<(std::process::Child, Option<JobMeter>)> {
+    let Ok(job) = JobMeter::new() else {
+        crate::model::hide_console_window(cmd);
+        return cmd.spawn().map(|child| (child, None));
+    };
+    job.start(cmd, true).map(|(child, inside)| (child, inside.then_some(job)))
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_program_starts_at_once_is_in_the_job_however_late_the_job_gets_hold_of_it() {
+        let meter = JobMeter::new().unwrap();
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.args(["/C", "ping", "-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null());
+        let late = || std::thread::sleep(std::time::Duration::from_millis(500));
+        let (mut child, inside) = meter.start_late(&mut cmd, true, late).unwrap();
+        assert!(inside);
+        let started = std::time::Instant::now();
+        while meter.active_processes() < Some(2) {
+            assert!(started.elapsed().as_secs() < 20, "ping runs outside the job");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(meter.end_and_confirm(std::time::Duration::from_secs(20)));
+        child.wait().unwrap();
+    }
 
     #[test]
     fn a_metered_child_reports_its_cpu_and_memory() {

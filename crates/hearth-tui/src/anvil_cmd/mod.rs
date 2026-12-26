@@ -648,7 +648,8 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
     cmd.args(&args.command[1..]);
     // Detached runs (tray, desktop, serve) have no console: the build must not open one of its own.
     // A run from a terminal keeps its console so the build's output shows there.
-    if !has_console() {
+    let hidden = !has_console();
+    if hidden {
         hearth_core::hide_console_window(&mut cmd);
     }
     if !w.exclusive && w.cores > 0 && std::env::var_os("CARGO_BUILD_JOBS").is_none() {
@@ -663,9 +664,13 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
     // Under the machine's lock, a build outside the job could outlive its lock: if Windows refuses the
     // assignment, the build is stopped at once and the lock is kept (nothing can confirm its processes gone).
     let mut assigned = false;
-    let waited = match cmd.spawn() {
-        Ok(mut child) => {
-            assigned = meter.as_ref().is_some_and(|m| m.assign(&child).is_ok());
+    let started_in = match &meter {
+        Some(meter) => meter.start(&mut cmd, hidden),
+        None => cmd.spawn().map(|child| (child, false)),
+    };
+    let waited = match started_in {
+        Ok((mut child, inside)) => {
+            assigned = inside;
             if !assigned && lock_path.is_some() {
                 let _ = child.kill();
                 let _ = child.wait();

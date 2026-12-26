@@ -451,17 +451,12 @@ impl HearthApp {
 
     /// Shows a file in Hearth when it can be shown there (at `line`, when it is a code file), and in Explorer when not.
     pub(crate) fn open_file(&mut self, ui: &mut Ui, path: &Path, line: Option<u32>) -> Result<(), String> {
-        if !crate::format::is_safe_local_path(path) {
-            return Err("Refused to open non-local or UNC path.".into());
-        }
-        if !path.exists() {
-            return Err(format!("Not found: {}", path.display()));
-        }
-        if path.is_file() && crate::ui::previewable_in_app(path) {
-            self.state.open_artifact_preview_at(ui, &self.ids, path, line);
+        let path = crate::links::file_meant(path, &self.paths)?;
+        if path.is_file() && crate::ui::previewable_in_app(&path) {
+            self.state.open_artifact_preview_at(ui, &self.ids, &path, line);
             return Ok(());
         }
-        crate::platform_os::open_file_in_explorer(path)
+        crate::platform_os::open_file_in_explorer(&path)
     }
 
     /// The "Sign in" button under an expired-login notice.
@@ -1384,6 +1379,39 @@ mod tests {
             quota_tx, quota_rx, false, diag_tx, diag_rx, mcp_tx, mcp_rx,
         );
         (ui, app)
+    }
+
+    #[test]
+    fn a_link_into_a_removed_copy_opens_the_projects_own_file() {
+        let tmp = TempStateDir::new("copy-links");
+        let (state, project) = (&tmp.paths.hearth_state_dir, tmp.paths.hearth_state_dir.join("pear"));
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("a.rs"), "one\ntwo\n").unwrap();
+        let copy = state.join("worktrees").join("pear").join("agy-review-1-ab");
+        let run = serde_json::json!({
+            "run_id": "r", "timestamp": chrono::Utc::now(), "provider": Provider::Google, "session_id": "s", "repo": "pear", "tag": null,
+            "model": "m", "prompt": "p", "response_preview": "", "status": "SUCCESS", "duration_secs": 2.0,
+            "tokens": hearth_core::TokenUsage::default(), "images": [],
+            "boxed": {"mode": "review", "worktree": copy.clone(), "source": project.clone()},
+        });
+        fs::write(tmp.paths.runs_ledger_path(), format!("{run}\n")).unwrap();
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1420.0, 860.0);
+        let link = |file: &str| format!("file:///{}/{file}", copy.to_string_lossy().replace('\\', "/"));
+
+        app.open_link(&mut ui, &link("a.rs#L2-L3"));
+        let shown = &app.state.artifact_preview;
+        assert_eq!((shown.open, shown.path.clone(), shown.line), (true, Some(project.join("a.rs")), Some(2)));
+
+        app.state.close_artifact_preview(&mut ui, &app.ids);
+        app.exec_artifact_action(&mut ui, "artifact_open", &copy.join("a.rs"), None);
+        assert_eq!(app.state.artifact_preview.path, Some(project.join("a.rs")), "the same from the menu");
+
+        app.state.close_artifact_preview(&mut ui, &app.ids);
+        app.open_link(&mut ui, &link("gone.rs"));
+        let said = app.state.toast.take().expect("why nothing opened");
+        assert!(said.contains("temporary copy") && !said.contains("agy-review"), "{said}");
+        app.exec_artifact_action(&mut ui, "artifact_open", &copy.join("gone.rs"), None);
+        assert_eq!((app.state.toast.take(), app.state.artifact_preview.open), (Some(said), false));
     }
 
     #[test]

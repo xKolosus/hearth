@@ -13,7 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 
-/** Hands the app two things through its own folder: the phone's name, and a code another app shared with it. */
+/** Hands the app through its own folder: the phone's name, a code the camera read, and one another app shared. */
 public class MainActivity extends HyperpaneActivity {
     /** Longer than any code; anything longer is none. */
     private static final int MOST = 2000;
@@ -56,7 +56,17 @@ public class MainActivity extends HyperpaneActivity {
     }
 
     private void take(Intent intent) {
-        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) {
+        if (intent == null) {
+            return;
+        }
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            String link = intent.getDataString();
+            if (link != null && link.length() <= MOST && link.startsWith("hearth://")) {
+                put("scanned.txt", link);
+            }
+            return;
+        }
+        if (!Intent.ACTION_SEND.equals(intent.getAction())) {
             return;
         }
         String text;
@@ -66,7 +76,7 @@ public class MainActivity extends HyperpaneActivity {
             // What another app put in it cannot be read.
             return;
         }
-        if (text != null && text.length() <= MOST && text.strip().startsWith("HEARTH1/")) {
+        if (text != null && text.length() <= MOST && (text.strip().startsWith("HEARTH1/") || text.strip().startsWith("hearth://"))) {
             put("shared.txt", text);
         }
     }

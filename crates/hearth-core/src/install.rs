@@ -2,8 +2,8 @@
 //! person's click, and only the commands in [`install_command`].
 
 use crate::config::HearthConfig;
-use crate::model::{hide_console_window, Provider};
-use crate::os::{wait_capped, JobMeter, Waited};
+use crate::model::Provider;
+use crate::os::{start_tracked, wait_capped, Waited};
 use crate::sign_in::{install_command, program};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -57,9 +57,7 @@ fn run_in(dir: &Path, command: &str, cap: Duration) -> Result<(), String> {
     let mut cmd = Command::new(shell);
     cmd.args(["-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-Command", &script]);
     cmd.current_dir(dir).stdin(Stdio::null()).stdout(file(&out)?).stderr(file(&err)?);
-    hide_console_window(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("The installer did not start ({e})"))?;
-    let meter = JobMeter::new().ok().filter(|m| m.assign(&child).is_ok());
+    let (mut child, meter) = start_tracked(&mut cmd).map_err(|e| format!("The installer did not start ({e})"))?;
     match wait_capped(&mut child, meter.as_ref(), Some(cap)).map_err(|e| format!("The installer was lost ({e})"))? {
         Waited::Exited(status) if status.success() => Ok(()),
         Waited::Exited(status) => Err(said(&read(&err), &read(&out)).unwrap_or_else(|| format!("The installer stopped ({status})"))),

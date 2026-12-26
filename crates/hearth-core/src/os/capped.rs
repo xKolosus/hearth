@@ -1,7 +1,7 @@
 //! Waiting for a job with a time cap (`hearth run --max-minutes`): when the cap passes, the whole process tree is
 //! ended, not just the process `hearth run` started, so no rustc is left running after its cargo.
 
-use super::JobMeter;
+use super::{start_tracked, JobMeter};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
@@ -48,9 +48,8 @@ pub fn wait_capped(child: &mut Child, meter: Option<&JobMeter>, cap: Option<Dura
 /// `--version` probes, which must never hang their caller: some CLIs stall when started without a console.
 pub fn first_line_capped(mut cmd: Command, cap: Duration) -> Option<String> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().ok()?;
     // Dropping the meter also ends whatever the probe left running behind it.
-    let meter = JobMeter::new().ok().filter(|m| m.assign(&child).is_ok());
+    let (mut child, meter) = start_tracked(&mut cmd).ok()?;
     let lines = [child.stdout.take().map(first_line_of), child.stderr.take().map(first_line_of)];
     if wait_capped(&mut child, meter.as_ref(), Some(cap)).ok()? == Waited::TimedOut {
         return None;

@@ -2,6 +2,8 @@
 //! addresses and local files count, and nothing is opened or fetched without a click.
 
 use crate::format::{is_safe_local_path, parse_file_uri, percent_decode};
+use hearth_core::copy_links::{look_up, Gone};
+use hearth_core::HearthPaths;
 use std::path::{Path, PathBuf};
 
 /// No address is longer, in bytes.
@@ -59,6 +61,22 @@ pub fn resolve(raw: &str, folder: Option<&Path>) -> Option<Target> {
         }
     };
     is_safe_local_path(&path).then_some(Target::File(path, line))
+}
+
+/// The file to open for `path`: itself, or the project's own when `path` is in a copy Hearth made and removed since.
+pub fn file_meant(path: &Path, paths: &HearthPaths) -> Result<PathBuf, String> {
+    // Asked first: only looking at a network path signs in to it.
+    if !is_safe_local_path(path) {
+        return Err("Refused to open non-local or UNC path.".into());
+    }
+    if path.exists() {
+        return Ok(path.to_path_buf());
+    }
+    match look_up(paths, path) {
+        Some(Gone::InProject(file)) if is_safe_local_path(&file) => Ok(file),
+        Some(_) => Err("This file was in a temporary copy of the project, which has been removed.".into()),
+        None => Err(format!("Not found: {}", path.display())),
+    }
 }
 
 /// `raw` as a path written by hand, and the line it points at ("src/main.rs:42", "a.md#L3").

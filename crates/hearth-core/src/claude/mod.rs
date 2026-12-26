@@ -9,7 +9,6 @@ mod quota;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use asks::asks_before_it_acts;
 pub use asks::works_unasked;
 pub(crate) use content::{extract_claude_content_text, is_harness_note, is_stand_in, queued_prompt, strip_system_tags};
 pub use parser::parse_claude_jsonl;

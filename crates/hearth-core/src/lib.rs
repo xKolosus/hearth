@@ -22,6 +22,7 @@ pub mod artifact_index;
 pub mod artifact_scan;
 pub mod claude;
 pub mod config;
+pub mod copy_links;
 pub mod db;
 pub mod delegation;
 pub mod desktop_request;

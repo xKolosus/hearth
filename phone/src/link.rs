@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The PC answers a waiting request after 25 s at the latest.
 const LONGEST_ANSWER: Duration = Duration::from_secs(35);
@@ -31,6 +31,11 @@ const SEARCHERS: usize = 32;
 const SEARCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How long the address that answered last is tried alone.
 const HEAD_START: Duration = Duration::from_millis(400);
+/// A PC is out of reach once nothing got through for this long: a phone that wakes has no network at first.
+const LOST_AFTER: Duration = Duration::from_secs(5);
+/// A message or an answer is sent again for this long, and the pause between.
+const KEEPS_SENDING: Duration = Duration::from_secs(10);
+const BREATHER: Duration = Duration::from_millis(400);
 /// Parts of a conversation that are read one after another without a rest, and the breath between them.
 const PARTS_AT_ONCE: u32 = 20;
 const BREATH: Duration = Duration::from_millis(40);
@@ -86,7 +91,13 @@ type Line = StreamOwned<ClientConnection, Wire>;
 struct Wire {
     tcp: TcpStream,
     until: Instant,
+    returns: Arc<AtomicUsize>,
+    /// `returns` when this connection began.
+    born: usize,
 }
+
+/// How often a connection that waits looks whether the app was away meanwhile.
+const LOOK_UP_EVERY: Duration = Duration::from_millis(250);
 
 impl Wire {
     fn left(&self) -> io::Result<Duration> {
@@ -101,8 +112,14 @@ fn timed_out(e: io::Error) -> io::Error {
 
 impl Read for Wire {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.tcp.set_read_timeout(Some(self.left()?))?;
-        self.tcp.read(buf).map_err(timed_out)
+        loop {
+            self.tcp.set_read_timeout(Some(self.left()?.min(LOOK_UP_EVERY)))?;
+            match self.tcp.read(buf).map_err(timed_out) {
+                // While the phone slept the PC may have answered and hung up: nothing more comes on this one.
+                Err(e) if e.kind() == ErrorKind::TimedOut && self.returns.load(Ordering::Relaxed) == self.born => {}
+                done => return done,
+            }
+        }
     }
 }
 
@@ -151,6 +168,8 @@ struct Pc {
     addresses: Arc<Mutex<Vec<SocketAddr>>>,
     /// The one of them that answered last.
     good: Arc<Mutex<Option<SocketAddr>>>,
+    /// How often the app came back to the screen.
+    returns: Arc<AtomicUsize>,
     fingerprint: String,
     token: String,
     name: String,
@@ -170,7 +189,7 @@ impl Pc {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Pin(fingerprint.to_lowercase())))
             .with_no_client_auth();
-        Ok(Pc { config: Arc::new(config), addresses: Arc::new(Mutex::new(addresses)), good: Arc::default(), fingerprint: fingerprint.to_lowercase(), token: String::new(), name: String::new() })
+        Ok(Pc { config: Arc::new(config), addresses: Arc::new(Mutex::new(addresses)), good: Arc::default(), returns: Arc::default(), fingerprint: fingerprint.to_lowercase(), token: String::new(), name: String::new() })
     }
 
     fn saved(file: &Path) -> Option<Pc> {
@@ -196,11 +215,12 @@ impl Pc {
         write_whole(file, &json!({"fingerprint": self.fingerprint, "addresses": addresses, "token": self.token, "name": self.name}).to_string())
     }
 
-    fn connect(config: Arc<ClientConfig>, address: SocketAddr, patience: Duration) -> Result<Line, Fail> {
+    fn connect(&self, address: SocketAddr, patience: Duration) -> Result<Line, Fail> {
+        let born = self.returns.load(Ordering::Relaxed);
         let tcp = TcpStream::connect_timeout(&address, patience)?;
         tcp.set_nodelay(true)?;
-        let mut wire = Wire { tcp, until: Instant::now() + LONGEST_CONNECT };
-        let mut c = ClientConnection::new(config, ServerName::try_from("hearth")?)?;
+        let mut wire = Wire { tcp, until: Instant::now() + LONGEST_CONNECT, returns: self.returns.clone(), born };
+        let mut c = ClientConnection::new(self.config.clone(), ServerName::try_from("hearth")?)?;
         while c.is_handshaking() {
             c.complete_io(&mut wire)?;
         }
@@ -214,9 +234,9 @@ impl Pc {
         let known = *self.good.lock().unwrap_or_else(PoisonError::into_inner);
         let (tx, rx) = mpsc::channel();
         let try_at = |address: SocketAddr| {
-            let (tx, config) = (tx.clone(), self.config.clone());
+            let (tx, pc) = (tx.clone(), self.clone());
             // Without room for one more thread the program would end; this way only this address is left out.
-            let _ = std::thread::Builder::new().spawn(move || tx.send((address, Pc::connect(config, address, LONGEST_CONNECT))));
+            let _ = std::thread::Builder::new().spawn(move || tx.send((address, pc.connect(address, LONGEST_CONNECT))));
         };
         let mut last: Fail = "no address".into();
         if let Some(address) = known {
@@ -273,7 +293,7 @@ impl Pc {
                 let _ = std::thread::Builder::new().spawn_scoped(s, || {
                     while Instant::now() < until && found_it().is_none() && go_on() {
                         let Some(&at) = places.get(next.fetch_add(1, Ordering::Relaxed)) else { return };
-                        if Pc::connect(self.config.clone(), at, NEXT_DOOR).is_ok() {
+                        if self.connect(at, NEXT_DOOR).is_ok() {
                             *found_it() = Some(at);
                         }
                     }
@@ -366,6 +386,8 @@ struct Wanted {
     /// Rises with every pairing and disconnecting: a thread of an earlier one ends.
     round: u64,
     seen: Option<Instant>,
+    /// The same by the clock on the wall: the other one stands still while the phone sleeps.
+    seen_at: Option<SystemTime>,
     talk: Option<Talk>,
     /// The PC told of something new in the open conversation, or was asked to do something in it.
     talk_moved: bool,
@@ -489,8 +511,11 @@ impl Link {
     pub fn hear(&self) -> Vec<Said> {
         let was_gone = {
             let mut w = self.shared.wanted();
-            let gone = !w.seen.is_some_and(|t| t.elapsed() < GONE_AFTER);
-            w.seen = Some(Instant::now());
+            let gone = !w.seen_at.is_some_and(|t| t.elapsed().is_ok_and(|gone| gone < GONE_AFTER));
+            (w.seen, w.seen_at) = (Some(Instant::now()), Some(SystemTime::now()));
+            if let Some(pc) = w.pc.as_ref().filter(|_| gone) {
+                pc.returns.fetch_add(1, Ordering::Relaxed);
+            }
             gone
         };
         if was_gone {
@@ -521,7 +546,14 @@ impl Link {
             let body = body.to_string();
             let head = format!("POST {path} HTTP/1.1\r\nHost: hearth\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n", pc.token, body.len());
             let request = head + &body;
-            let answer = pc.ask(&request).or_else(|_| pc.ask(&request));
+            // The phone may have slept in the middle of it, and its Wi-Fi takes a moment to wake.
+            let first = Instant::now();
+            let answer = loop {
+                match pc.ask(&request) {
+                    Err(_) if first.elapsed() < KEEPS_SENDING => std::thread::sleep(BREATHER),
+                    done => break done,
+                }
+            };
             let done = match answer {
                 Ok((200, v)) => Ok(v["note"].as_str().map(str::to_string)),
                 Ok((401, _)) => Err("The PC no longer knows this phone.".into()),
@@ -601,6 +633,8 @@ fn follow(shared: &Arc<Shared>, pc: Pc, round: u64) {
 
 fn follow_changes(shared: &Shared, pc: &Pc, round: u64) {
     let (mut mark, mut failed) = (String::new(), 0u32);
+    // When the first try in a row failed, and how often the app had come back by then.
+    let mut failing = None::<(Instant, usize)>;
     let mut usage_due = Instant::now();
     // The PC's addresses are to be read; when its network was last searched.
     let (mut moved, mut searched) = (true, None::<Instant>);
@@ -640,7 +674,7 @@ fn follow_changes(shared: &Shared, pc: &Pc, round: u64) {
                 if Instant::now() >= usage_due {
                     usage_due = Instant::now() + USAGE_EVERY;
                 }
-                (mark, failed) = (next, 0);
+                (mark, failed, failing) = (next, 0, None);
                 shared.wanted().try_again = false;
                 shared.say(Said::Reached(may_act));
                 moved |= new_address;
@@ -655,17 +689,22 @@ fn follow_changes(shared: &Shared, pc: &Pc, round: u64) {
             }
             Ok(None) => return shared.put_out(round),
             Err(e) => {
+                // What failed before the app was away says nothing about now.
+                let returns = pc.returns.load(Ordering::Relaxed);
+                if failing.is_none_or(|f| f.1 != returns) {
+                    (failed, failing) = (0, Some((Instant::now(), returns)));
+                }
                 failed += 1;
+                let lost = failing.is_some_and(|f| f.0.elapsed() >= LOST_AFTER);
                 // What happened meanwhile is not known: all is read again.
                 mark.clear();
                 moved = true;
                 let asked = std::mem::take(&mut shared.wanted().try_again);
-                // Once is a change of network or the app's own rest; twice is out of reach.
-                if failed > 1 && !asked {
+                if lost && !asked {
                     shared.say(Said::Lost(pc.why(&e)));
                 }
                 // The router may have given the PC another address.
-                let due = asked || failed > 1 && searched.is_none_or(|t| t.elapsed() > SEARCH_EVERY);
+                let due = asked || lost && searched.is_none_or(|t| t.elapsed() > SEARCH_EVERY);
                 if let Some((own, at)) = pc.at_home().filter(|_| due) {
                     searched = Some(Instant::now());
                     if let Some(found) = pc.search(&neighbours(own, at), &|| shared.is_watched(round)) {
@@ -829,6 +868,63 @@ mod tests {
         assert!(said.contains(&Said::Reached(Some(true))), "{said:?}");
         links[0].disconnect();
         assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone slept while a request waited at the PC: the app went on waiting for the answer that was long gone.
+    #[test]
+    fn back_on_the_screen_it_asks_anew_at_once() {
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = door.local_addr().unwrap();
+        let dir = std::env::temp_dir().join(format!("hearth-phone-back-{}-{}", std::process::id(), at.port()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut pc = Pc::new(&a_pc(door, |path| {
+            if path.starts_with("/changes?") {
+                ASKED.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_secs(30));
+            }
+            json!({"mark": "a-1", "read": [], "addresses": []})
+        }), vec![at]).unwrap();
+        (pc.token, pc.name) = ("t".into(), "demo-pc".into());
+        pc.save(&dir.join(format!("pc-{}.json", pc.key()))).unwrap();
+        let links = Link::all(&dir);
+        let look_until = |n: usize, within: u64| {
+            let until = Instant::now() + Duration::from_secs(within);
+            while Instant::now() < until && ASKED.load(Ordering::Relaxed) < n {
+                links[0].hear();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            ASKED.load(Ordering::Relaxed)
+        };
+        assert_eq!(look_until(1, 5), 1);
+        assert_eq!(look_until(2, 1), 1, "it waits while it is looked at");
+        // As after a sleep: only the clock on the wall went on.
+        links[0].shared.wanted().seen_at = Some(SystemTime::now() - Duration::from_secs(90));
+        assert_eq!(look_until(2, 3), 2);
+        links[0].disconnect();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A phone that wakes has no network for a moment. That is not "out of reach".
+    #[test]
+    fn a_short_silence_is_not_called_out_of_reach() {
+        let at = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let dir = std::env::temp_dir().join(format!("hearth-phone-short-{}-{}", std::process::id(), at.port()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut pc = Pc::new(&"ab".repeat(32), vec![at]).unwrap();
+        (pc.token, pc.name) = ("t".into(), "demo-pc".into());
+        pc.save(&dir.join(format!("pc-{}.json", pc.key()))).unwrap();
+        let (links, began) = (Link::all(&dir), Instant::now());
+        let lost = loop {
+            if links[0].hear().iter().any(|s| matches!(s, Said::Lost(_))) {
+                break began.elapsed();
+            }
+            assert!(began.elapsed() < LOST_AFTER * 4, "it never says so");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(lost >= LOST_AFTER, "{lost:?}");
+        links[0].disconnect();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

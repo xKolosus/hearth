@@ -9,6 +9,7 @@ use crate::model::{
     TokenUsage,
 };
 use crate::openai_compat;
+use crate::os::start_tracked;
 use crate::paths::HearthPaths;
 use crate::run_control::{RunControl, RunOutcome};
 use crate::runner::{classify_run_error, validate_session_id, RunEvent, RunRequest, RunResult};
@@ -274,11 +275,8 @@ pub fn execute_opencode_run(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    hide_console_window(&mut cmd);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to launch opencode ({bin}): {e}"))?;
+    let (mut child, job) = start_tracked(&mut cmd).map_err(|e| format!("failed to launch opencode ({bin}): {e}"))?;
     if let Some(mut input) = child.stdin.take() {
         let prompt = req.prompt.clone();
         std::thread::spawn(move || drop(std::io::Write::write_all(&mut input, prompt.as_bytes())));
@@ -288,7 +286,7 @@ pub fn execute_opencode_run(
         .stderr
         .take()
         .map(|pipe| drain_tail(pipe, STDERR_TAIL_BYTES));
-    control.adopt(child);
+    control.adopt((child, job));
 
     let Some(stdout) = stdout else {
         control.stop();

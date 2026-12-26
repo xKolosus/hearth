@@ -378,6 +378,23 @@ impl App {
         was_open
     }
 
+    /// The camera read a PC's code: it connects at once. Any app can open such a link, but it leads no further than the
+    /// networks this phone is on; one that leads to the phone itself is shown first.
+    pub fn scanned(&mut self, ui: &mut Ui, text: &str) {
+        if self.pairing {
+            return;
+        }
+        match offer::read(text) {
+            Ok(o) if !o.addresses.iter().any(|a| a.ip().is_loopback()) => {
+                self.typed = text.trim().to_string();
+                self.asks.push(Ask::Pair(o));
+                (self.pairing, self.pair_note) = (true, String::new());
+                self.go(ui, View::Pair);
+            }
+            _ => self.offered(ui, text),
+        }
+    }
+
     /// A code that came from outside: another app shared it. The person still says Connect.
     pub fn offered(&mut self, ui: &mut Ui, text: &str) {
         self.typed = text.trim().to_string();
@@ -1155,7 +1172,7 @@ impl App {
         let icon = Image::new(216, 216, hearth_icon::raster(216));
         ui.custom(list, Rc::new(move |c: &mut dyn Canvas, r: Rect| c.draw_image(&icon, r)), Style::new().size(72.0, 72.0));
         ui.text(list, Label::new("Connect to your PC", f.semi, 27.0, INK), Style::new().w(ALL).pad(0.0, 12.0, 0.0, 0.0));
-        let say = "On the PC, open Hearth, then Settings, Phones, and choose Add a Phone. Read its code with this phone's camera, copy the text it shows and paste it here.";
+        let say = "On the PC, open Hearth, then Settings, Phones, and choose Add a Phone. Point this phone's camera at the code and tap the link: Hearth connects by itself. If the camera shows only text, copy it and paste it here.";
         ui.paragraph(list, Paragraph::new(say, f.sans, 16.0, BODY).leading(1.35), Style::new().w(ALL));
         let mut field = Field::new(&self.typed, f.sans, 16.0, INK).placeholder("HEARTH1/…", MUTED);
         field.focus_ring = false;
@@ -1182,10 +1199,11 @@ fn calm(title: &str, text: &str) -> Part {
     Part::Calm { title: title.into(), text: text.into() }
 }
 
-/// The end of the list is on the screen, or nearly.
+/// The end of the list is on the screen. Even a little above it someone is reading, or has just begun to scroll up: news
+/// must not pull the page from under the finger.
 fn is_at_end(ui: &Ui, list: Id) -> bool {
     match &ui.nodes[list].kind {
-        Kind::List { scroll, content, .. } => scroll + ui.nodes[list].rect.h >= content - 80.0,
+        Kind::List { scroll, content, .. } => scroll + ui.nodes[list].rect.h >= content - 4.0,
         _ => true,
     }
 }

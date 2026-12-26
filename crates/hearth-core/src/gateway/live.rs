@@ -433,10 +433,6 @@ impl LiveSource {
         match session_guard::claim_checked(&self.paths, s.provider, &s.id, &session_guard::Check::Resume, &probe, Utc::now()) {
             // The run takes it again.
             Ok(lock) => drop(lock),
-            // Its next step may go ahead without asking anyone. From the PC that is the person's choice.
-            Err(_) if s.provider != Provider::Anthropic || !s.source_path.as_deref().is_some_and(crate::claude::asks_before_it_acts) => {
-                return Err((409, "It is open in another app, and may act there without asking first. Write to it on the PC.".into()));
-            }
             Err(_) => {
                 let waits = session_guard::deliver_to_inbox(&self.paths, s.provider, &s.id, &s.repo, &text, true);
                 return if waits { Ok(Some("It is open in another app. Your message waits there for its next step.".into())) } else { Err((409, "It is in use on the PC.".into())) };
@@ -501,7 +497,6 @@ impl LiveSource {
                 if holder::answer(&run.dir, &ask, &reply) { Ok(None) } else { gone() }
             }
             (Act::Answer { .. }, None) => gone(),
-            (Act::Say(_), Some(run)) if !run.asks_first => Err((409, "It works there without asking first. Write to it on the PC.".into())),
             (Act::Say(text), Some(run)) => {
                 let mark = format!("phone-{:x}", Utc::now().timestamp_micros());
                 match holder::say(&run.dir, &mark, &text) {

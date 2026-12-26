@@ -14,8 +14,8 @@ Watching one PC from another has been tried on one PC only, not yet between two.
 
 1. On the PC: **Settings**, **Phones**, **Add a Phone**. Tick the projects the phone may show, then **Show the Code**. That
    turns the connection on. If you close the code before a first phone has come, it goes off again.
-2. On the phone: read the code with the camera, copy the text it shows and paste it in Hearth. You can also share the text to
-   Hearth. The app has no scanner of its own yet.
+2. On the phone: point the camera at the code and tap the link. Hearth opens and connects. If the camera shows only text, copy
+   it and paste it in Hearth, or share it to Hearth. The app has no scanner of its own yet.
 3. Windows' firewall may ask whether to allow Hearth. Without that a phone gets no answer, though Hearth says it is on: Hearth
    changes no firewall rule itself.
 
@@ -23,14 +23,14 @@ The phone now shows what works, what waits for you, the queue and your plans. To
 it on the same page. Then it can also:
 
 - allow or refuse what a Claude turn asks, and answer its questions;
-- send a message to a session;
+- send a message to a session, also to one that works without asking first;
 - stop a turn that Hearth runs.
 
 One phone can follow several PCs.
 
 ## Watch another PC
 
-On the PC to be watched, show a code as above. On yours, paste it under **Settings**, **Phones**, **Other PCs**, or run
+On the PC to be watched, show a code as above and press **Copy Code**. On yours, paste it under **Settings**, **Phones**, **Other PCs**, or run
 `hearth machines add <code>`. Its sessions then stand in your list, and the filter button shows or hides them. You can read
 them and nothing else: no message, no answer, no stop.
 

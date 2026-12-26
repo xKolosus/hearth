@@ -4,6 +4,7 @@
 
 use super::{guarded, run_cli, send, CliExtras, CliRun, RunEvent, RunRequest, RunResult, WhenOpen};
 use crate::agy_box::{self, BoxedJob, BoxedRun, RunFacts};
+use crate::copy_links::lead_home;
 use crate::ledger::Ledger;
 use crate::model::{truncate_clean, LedgerRun};
 use crate::run_control::{RunControl, RunOutcome};
@@ -80,6 +81,11 @@ pub(crate) fn boxed_run_with(
         ran: true,
     };
     let (record, check_error) = agy_box::conclude(job, &facts);
+    if !record.kept {
+        // The copy is gone. A fix's that is kept has the changes, which the project does not have yet.
+        done.reply = lead_home(&done.reply, &job.worktree, &job.source);
+        done.run.response_preview = lead_home(&done.run.response_preview, &job.worktree, &job.source);
+    }
     if done.stopped_for_mode {
         done.outcome = RunOutcome::Failed { exit_code: None };
     }

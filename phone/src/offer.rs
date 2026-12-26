@@ -1,5 +1,6 @@
 //! Reads the code Hearth shows on the PC: `HEARTH1/<fingerprint>/<code>/<port>/<address>+<address>`. The PC writes it in
 //! `hearth-core/src/gateway/offer.rs`, which explains the form; the test there and the one here read the same example.
+//! For the camera it is a link, `hearth://` and the same text.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -22,8 +23,9 @@ pub fn read(text: &str) -> Result<Offer, String> {
     if text.len() > MAX_TEXT || !text.is_ascii() {
         return Err(unknown());
     }
-    let mut parts = text.split('/');
-    match parts.next() {
+    let mut parts = text.strip_prefix("hearth://").unwrap_or(&text).split('/');
+    // Some readers write the first part of a link in small letters.
+    match parts.next().map(str::to_ascii_uppercase).as_deref() {
         Some(FORM) => {}
         Some(other) if other.strip_prefix("HEARTH").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => {
             return Err("This code is from another version of Hearth. Update the app and Hearth on the PC.".into());
@@ -91,6 +93,9 @@ mod tests {
         assert_eq!((o.code.as_str(), o.fingerprint.as_str()), ("0f3a0f3a0f3a0f3a0f3a", "0".repeat(64).as_str()));
         let broken_up = text("192.168.1.20").replace("/7480", "\n/7480 ");
         assert_eq!(read(&broken_up).unwrap().addresses.len(), 1);
+        let link = format!("hearth://{}", text("192.168.1.20"));
+        assert_eq!(read(&link), read(&text("192.168.1.20")));
+        assert_eq!(read(&link.replace("HEARTH1", "hearth1")), read(&link));
     }
 
     #[test]

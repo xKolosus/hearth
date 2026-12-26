@@ -10,6 +10,8 @@ use super::is_private_network;
 use std::net::{IpAddr, SocketAddr};
 
 const FORM: &str = "HEARTH1";
+/// Before the same text it is a link for a phone's camera: the app opens on it and connects.
+pub const LINK: &str = "hearth://";
 /// Longer than any offer.
 const MAX_TEXT: usize = 600;
 const CODE_DIGITS: usize = 20;
@@ -53,7 +55,7 @@ impl PairOffer {
         if text.len() > MAX_TEXT || !text.is_ascii() {
             return Err(unknown());
         }
-        let mut parts = text.split('/');
+        let mut parts = text.strip_prefix(LINK).unwrap_or(text).split('/');
         match parts.next() {
             Some(FORM) => {}
             Some(other) if other.strip_prefix("HEARTH").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => {

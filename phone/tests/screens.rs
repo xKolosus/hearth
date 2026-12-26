@@ -516,6 +516,66 @@ fn out_of_reach_it_shows_what_was_there_and_how_old_it_is() {
 }
 
 #[test]
+fn a_code_the_camera_read_connects_by_itself_except_to_the_phone_itself() {
+    let link = |ip: &str| format!("hearth://HEARTH1/{}/0F3A0F3A0F3A0F3A0F3A/7480/{ip}", "A".repeat(52));
+    let mut h = Hand::new(None);
+    h.app.scanned(&mut h.ui, &link("127.0.0.1"));
+    h.settle();
+    assert!(h.app.asks().is_empty() && h.sees("leads to this phone itself"));
+    h.app.scanned(&mut h.ui, &link("8.8.8.8"));
+    h.settle();
+    assert!(h.app.asks().is_empty() && h.sees("outside your network"));
+    h.app.scanned(&mut h.ui, &link("192.168.1.20"));
+    h.settle();
+    assert!(matches!(&h.app.asks()[..], [Ask::Pair(_)]) && h.sees("Connecting…"));
+    h.hear(vec![Said::Paired("demo-pc".into()), Said::Sessions(sessions())]);
+    assert!(h.sees("Checkout page"), "straight to what the PC does");
+}
+
+/// A finger that goes from `from` to `to` and stays there: the list moves by it and has no speed left.
+fn drag(h: &mut Hand, from: f32, to: f32) {
+    h.t += 1.0;
+    h.ui.touch_down(200.0, from, h.t);
+    for i in 1..=20 {
+        h.t += 1.0 / 60.0;
+        h.ui.touch_move(200.0, from + (to - from) * i as f32 / 20.0, h.t);
+        h.ui.layout();
+    }
+    h.t += 0.3;
+}
+
+#[test]
+fn news_moves_nothing_under_a_finger_or_an_eye_and_goes_on_at_the_end() {
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.app.talk_number = 4;
+    let say = |n: usize| json!({"who": if n % 2 == 0 { "agent" } else { "you" }, "text": format!("Line number {n}.")});
+    let news = |from: usize, to: usize| Said::Page(4, json!({"doing": null, "next": to, "fresh": from == 0, "items": (from..to).map(say).collect::<Vec<_>>()}));
+    h.hear(vec![news(0, 290)]);
+    assert!(h.sees("Line number 289."), "it opens at its end");
+    // The finger has just begun to scroll up, and is still down.
+    drag(&mut h, 400.0, 440.0);
+    let was = h.find("Line number 285.");
+    h.hear(vec![news(290, 291)]);
+    assert_eq!(h.find("Line number 285."), was, "a finger's width above the end");
+    h.ui.touch_up(200.0, 440.0, h.t);
+    h.settle();
+    // So many that the oldest go.
+    h.hear(vec![news(291, 330)]);
+    let now = h.find("Line number 285.");
+    assert!((now.1 - was.1).abs() < 1.5, "{was:?} {now:?}");
+    // Back at its end, it goes on by itself.
+    for _ in 0..12 {
+        drag(&mut h, 700.0, 150.0);
+        h.ui.touch_up(200.0, 150.0, h.t);
+        h.settle();
+    }
+    assert!(h.sees("Line number 329."));
+    h.hear(vec![news(330, 331)]);
+    assert!(h.sees("Line number 330."));
+}
+
+#[test]
 fn it_connects_with_the_pcs_code_and_lets_go_again() {
     let mut h = Hand::new(None);
     h.picture("9-connect");
@@ -530,6 +590,8 @@ fn it_connects_with_the_pcs_code_and_lets_go_again() {
     assert!(h.sees("Another app handed over this code. It leads to 192.168.1.20."));
     h.tap("Connect");
     assert!(matches!(&h.app.asks()[..], [Ask::Pair(o)] if o.addresses.len() == 1));
+    h.app.scanned(&mut h.ui, "hearth://again");
+    assert!(h.app.asks().is_empty(), "one at a time");
     h.hear(vec![Said::Paired("demo-pc".into()), Said::Sessions(sessions())]);
     assert!(h.sees("demo-pc") && h.sees("Checkout page"));
     h.tap("Connected to demo-pc");

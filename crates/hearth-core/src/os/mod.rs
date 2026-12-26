@@ -26,7 +26,7 @@ pub use capped::{first_line_capped, wait_capped, Waited, TIMED_OUT_EXIT};
 pub use exclusive::listen_alone;
 pub use file_lock::{lock_path_for, FileLock};
 pub use file_users::file_users;
-pub use job::{JobMeter, JobUsage};
+pub use job::{start_tracked, JobMeter, JobUsage};
 pub use machine::{computer_name, machine_totals, os_info, free_ram_mb, MachineTotals};
 pub use networks::{adapter_addresses, AdapterAddress, NetworkKind};
 pub use own_window::spawn_in_window;

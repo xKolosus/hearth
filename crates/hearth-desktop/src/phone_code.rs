@@ -3,10 +3,10 @@
 
 use crate::project_picker::{plain_button, plural, primary_button};
 use crate::theme::{fonts, leading, Palette, LINE_UI, RADII, TEXT_DISPLAY, TEXT_UI};
-use hearth_core::gateway::CODE_TTL_SECS;
+use hearth_core::gateway::{CODE_TTL_SECS, LINK};
 use hyperpane::canvas::{Canvas, Color, Path, Rect};
 use hyperpane::widgets::{Align, Id, Len, Overlay, Paragraph, Style, Ui, UiEvent};
-use qrcodegen::{QrCode, QrCodeEcc};
+use qrcodegen::{QrCode, QrCodeEcc, QrSegment};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -27,8 +27,15 @@ pub struct Squares {
 }
 
 impl Squares {
+    /// The PC's code as a link that opens the app. Apart from the link's start, its capital letters and digits take little
+    /// room: the squares stay large.
     pub fn of(text: &str) -> Option<Squares> {
-        let code = QrCode::encode_text(text, QrCodeEcc::Medium).ok()?;
+        let code = if QrSegment::is_alphanumeric(text) {
+            QrCode::encode_segments(&[QrSegment::make_bytes(LINK.as_bytes()), QrSegment::make_alphanumeric(text)], QrCodeEcc::Medium)
+        } else {
+            QrCode::encode_text(&format!("{LINK}{text}"), QrCodeEcc::Medium)
+        };
+        let code = code.ok()?;
         let size = code.size();
         let dark = (0..size).flat_map(|y| (0..size).map(move |x| (x, y))).map(|(x, y)| code.get_module(x, y)).collect();
         Some(Squares { size: size as usize, dark })
@@ -61,7 +68,7 @@ impl Squares {
 enum State {
     /// The connection is being turned on.
     Opening,
-    Code { squares: Rc<Squares>, until: Instant },
+    Code { squares: Rc<Squares>, text: String, until: Instant },
     Over,
     Failed(String),
     /// This phone is connected.
@@ -74,6 +81,8 @@ pub enum Said {
     Ignored,
     /// Another code.
     Again,
+    /// This text goes to the clipboard, for another PC that watches this one.
+    Copy(String),
     Closed,
 }
 
@@ -83,6 +92,7 @@ struct Parts {
     left: Option<Id>,
     main: Option<Id>,
     close: Option<Id>,
+    copy: Option<Id>,
 }
 
 pub struct CodeBox {
@@ -114,7 +124,7 @@ impl CodeBox {
             let root = ui.overlay(Overlay::dialog(), Style::new().w(Len::Px(WIDTH)).pad_all(PAD).fill(p.surface).border(1.0, p.line).radius(RADII.card));
             ui.set_name(root, "Add a phone");
             let body = ui.column(root, Style::new().w(Len::Fill(1.0)).gap(16.0));
-            self.parts = Some(Parts { root, body, left: None, main: None, close: None });
+            self.parts = Some(Parts { root, body, left: None, main: None, close: None, copy: None });
             ui.open(root);
         }
         self.set(ui, State::Opening);
@@ -128,8 +138,8 @@ impl CodeBox {
 
     /// The code for the phone, or why there is none.
     pub fn offer(&mut self, ui: &mut Ui, said: Result<String, String>) {
-        let state = match said.and_then(|text| Squares::of(&text).ok_or_else(|| "The code could not be drawn.".to_string())) {
-            Ok(squares) => State::Code { squares: Rc::new(squares), until: Instant::now() + Duration::from_secs(CODE_TTL_SECS as u64) },
+        let state = match said.and_then(|text| Squares::of(&text).map(|s| (s, text)).ok_or_else(|| "The code could not be drawn.".to_string())) {
+            Ok((squares, text)) => State::Code { squares: Rc::new(squares), text, until: Instant::now() + Duration::from_secs(CODE_TTL_SECS as u64) },
             Err(why) => State::Failed(why),
         };
         self.set(ui, state);
@@ -162,6 +172,9 @@ impl CodeBox {
         match ev {
             UiEvent::Closed(id) if id == w.root => {}
             UiEvent::Clicked(id) if Some(id) == w.close => {}
+            UiEvent::Clicked(id) if Some(id) == w.copy => {
+                return if let State::Code { text, .. } = &self.state { Said::Copy(text.clone()) } else { Said::Ignored };
+            }
             UiEvent::Clicked(id) if Some(id) == w.main => {
                 if !matches!(self.state, State::Paired(_)) {
                     return Said::Again;
@@ -182,8 +195,8 @@ impl CodeBox {
         let (title, text) = match &self.state {
             State::Opening => ("Add a phone".to_string(), "Hearth is getting a code ready.".to_string()),
             State::Code { .. } => (
-                "Read this with your phone's camera".into(),
-                "Copy the text the camera shows and paste it in Hearth on the phone. Both must be on the same network. If Windows asks about Hearth, allow it on private networks.".into(),
+                "Scan this with your phone's camera".into(),
+                "Hearth opens on the phone and connects. Both must be on the same network. If Windows asks about Hearth, allow it on private networks. If the camera shows only text, copy it and paste it in the app.".into(),
             ),
             State::Over => ("This code has run out".into(), "A code works for ten minutes. Get a new one.".into()),
             State::Failed(why) => ("No phone can be added yet".into(), why.clone()),
@@ -214,6 +227,7 @@ impl CodeBox {
         let foot = ui.row(body, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
         let words = if let State::Code { until, .. } = &self.state { time_left(until.saturating_duration_since(Instant::now())) } else { String::new() };
         let left = line(ui, foot, &words, f.sans, TEXT_UI, p.muted);
+        let copy = matches!(self.state, State::Code { .. }).then(|| plain_button(ui, foot, "Copy Code", &p));
         let (close, main) = match &self.state {
             State::Opening | State::Code { .. } => (Some(plain_button(ui, foot, "Cancel", &p)), None),
             State::Over => (Some(plain_button(ui, foot, "Close", &p)), Some(primary_button(ui, foot, "New Code", &p))),
@@ -221,7 +235,7 @@ impl CodeBox {
             State::Paired(_) => (None, Some(primary_button(ui, foot, "Done", &p))),
         };
         if let Some(w) = self.parts.as_mut() {
-            (w.left, w.close, w.main) = (Some(left), close, main);
+            (w.left, w.close, w.main, w.copy) = (Some(left), close, main, copy);
         }
         let keys = ui.focus_visible;
         ui.focus(main.or(close), keys);
@@ -316,6 +330,9 @@ mod tests {
         ui.layout();
         assert!(code.waits(&ui) && tall(&ui, &code).bottom() <= 640.0 && tall(&ui, &code).y >= 0.0);
         assert_eq!(code.handle(&mut ui, UiEvent::Clicked(9_999)), Said::Ignored);
+        let copy = code.parts.as_ref().unwrap().copy.unwrap();
+        assert_eq!(code.handle(&mut ui, UiEvent::Clicked(copy)), Said::Copy(OFFER.into()));
+        assert!(code.waits(&ui), "it stays open for the other PC");
         code.run_out();
         code.tick(&mut ui);
         assert_eq!(code.state(), "over");

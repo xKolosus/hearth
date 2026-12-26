@@ -149,7 +149,7 @@ impl HearthApp {
         }
     }
 
-    fn copy_text_with_toast(&mut self, ui: &mut Ui, text: &str, ok_msg: String) {
+    pub(crate) fn copy_text_with_toast(&mut self, ui: &mut Ui, text: &str, ok_msg: String) {
         self.state.toast = Some(match copy_to_clipboard(text) {
             Ok(()) => ok_msg,
             Err(e) => format!("Copy failed: {e}"),
@@ -158,7 +158,7 @@ impl HearthApp {
     }
 
     fn open_file_with_toast(&mut self, ui: &mut Ui, path: &Path) {
-        if let Err(e) = open_file_in_explorer(path) {
+        if let Err(e) = crate::links::file_meant(path, &self.paths).and_then(|file| open_file_in_explorer(&file)) {
             self.state.toast = Some(e);
             self.state.refresh_banner(ui, &self.ids);
         }
@@ -589,7 +589,18 @@ impl HearthApp {
         }
     }
 
-    fn exec_artifact_action(&mut self, ui: &mut Ui, action_id: &str, path: &Path, line: Option<u32>) {
+    pub(super) fn exec_artifact_action(&mut self, ui: &mut Ui, action_id: &str, path: &Path, line: Option<u32>) {
+        let meant = crate::links::file_meant(path, &self.paths);
+        let path = match &meant {
+            Ok(file) => file.as_path(),
+            // These need no file.
+            Err(_) if matches!(action_id, "artifact_copy_path" | "artifact_diff") => path,
+            Err(why) => {
+                self.state.toast = Some(why.clone());
+                self.state.refresh_banner(ui, &self.ids);
+                return;
+            }
+        };
         match action_id {
             "artifact_open" => self.state.open_aux_artifact(ui, &self.ids, path),
             "artifact_reveal" => self.open_file_with_toast(ui, path),

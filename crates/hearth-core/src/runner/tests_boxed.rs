@@ -257,3 +257,30 @@ fn a_review_a_denial_cut_off_after_its_first_words_is_no_pass() {
     assert!(done.error.unwrap().contains("did not finish its answer"));
     assert_eq!(done.reply, "Let me read the files first.", "still shown");
 }
+
+#[test]
+fn links_in_the_answer_lead_to_the_project_once_the_copy_is_gone() {
+    let (_tmp, ledger, repo) = setup();
+    let slashes = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let answered = |job: &BoxedJob, change: bool| {
+        let copy = slashes(&job.worktree);
+        let reply = format!("See [a.txt](file:///{copy}/a.txt#L1) and `{}`.", copy.replace('/', "\\") + "\\a.txt");
+        let done = boxed_run_with(request(job), job, &ledger, None, |req, _, _| {
+            if change {
+                fs::write(job.worktree.join("a.txt"), "better\n").unwrap();
+            }
+            Ok(cli_run(&req, &reply, Some("request-review"), ""))
+        })
+        .unwrap();
+        (reply, done)
+    };
+    let job = agy_box::prepare(ledger.paths(), &repo, BoxMode::Review).unwrap();
+    let (_, done) = answered(&job, false);
+    assert!(!done.reply.contains("agy-review-") && !done.run.response_preview.contains("agy-review-"), "{}", done.reply);
+    assert!(done.reply.ends_with(&format!("`{}\\a.txt`.", slashes(&job.source).replace('/', "\\"))), "{}", done.reply);
+    assert!(done.reply.contains("/demo/a.txt#L1)"), "{}", done.reply);
+
+    let job = agy_box::prepare(ledger.paths(), &repo, BoxMode::Fix).unwrap();
+    let (reply, done) = answered(&job, true);
+    assert_eq!((done.boxed().unwrap().kept, done.reply), (true, reply), "a kept copy is where the changes are");
+}

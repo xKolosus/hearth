@@ -6,7 +6,7 @@
 use crate::config::HearthConfig;
 use crate::model::{hide_console_window, normalize_model_name, truncate_clean, Provider};
 use crate::model_catalog::{parse_agy_models, parse_opencode_models, Effort, ModelOption};
-use crate::os::{wait_capped, JobMeter, Waited};
+use crate::os::{start_tracked, wait_capped, Waited};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -98,9 +98,7 @@ pub(crate) fn agy_lists_models(bin: &str) -> Result<bool, String> {
 pub(crate) fn agy_signed_in(bin: &str) -> Option<bool> {
     let mut cmd = Command::new(bin);
     cmd.args(["login", "--status"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    hide_console_window(&mut cmd);
-    let mut child = cmd.spawn().ok()?;
-    let meter = JobMeter::new().ok().filter(|m| m.assign(&child).is_ok());
+    let (mut child, meter) = start_tracked(&mut cmd).ok()?;
     let Waited::Exited(status) = wait_capped(&mut child, meter.as_ref(), Some(ASK_CAP)).ok()? else { return None };
     match status.code() {
         Some(0) => Some(true),
@@ -112,9 +110,7 @@ pub(crate) fn agy_signed_in(bin: &str) -> Option<bool> {
 /// What `<cmd> <what>` prints, in the time a CLI gets to answer.
 pub(crate) fn output_of(mut cmd: Command, what: &str) -> Result<String, String> {
     cmd.arg(what).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    hide_console_window(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("could not start the CLI: {e}"))?;
-    let meter = JobMeter::new().ok().filter(|m| m.assign(&child).is_ok());
+    let (mut child, meter) = start_tracked(&mut cmd).map_err(|e| format!("could not start the CLI: {e}"))?;
     let out = child.stdout.take().ok_or("no output")?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {

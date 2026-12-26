@@ -6,7 +6,7 @@
 use super::endpoint::Endpoint;
 use super::protocol::{GatewayOrder, Request};
 use crate::gateway::{Closed, GatewayConfig, GatewayStatus};
-use crate::os::{end_process_tree, random_token, same_secret, JobMeter};
+use crate::os::{end_process_tree, random_token, same_secret, start_tracked, JobMeter};
 use crate::paths::HearthPaths;
 use crate::HearthConfig;
 use std::io::{BufRead, BufReader, Write};
@@ -166,8 +166,8 @@ impl GatewayKeeper {
 
     /// Runs the program until it ends. True when it ended because it was time to.
     fn run_once(&self, turn: u64, cfg: GatewayConfig) -> bool {
-        let mut child = match self.spawn() {
-            Ok(child) => child,
+        let (mut child, job) = match self.spawn() {
+            Ok(started) => started,
             Err(e) => {
                 self.set(turn, GatewayStatus::Closed(Closed::Other(format!("The gateway's program did not start: {e}."))));
                 return false;
@@ -179,7 +179,6 @@ impl GatewayKeeper {
             // A program that is gone already is seen below.
             let _ = writeln!(line, "{serve}");
         }
-        let job = JobMeter::new().and_then(|job| job.assign(&child).map(|()| job)).ok();
         let running = Running { cfg, pid: child.id(), job };
         {
             let mut s = self.lock();
@@ -212,11 +211,10 @@ impl GatewayKeeper {
         ended_well
     }
 
-    fn spawn(&self) -> Result<Child, String> {
+    fn spawn(&self) -> Result<(Child, Option<JobMeter>), String> {
         let mut cmd = Command::new(&self.exe);
         cmd.arg(GATEWAY_PROGRAM).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        crate::model::hide_console_window(&mut cmd);
-        cmd.spawn().map_err(|e| format!("{}: {e}", self.exe.display()))
+        start_tracked(&mut cmd).map_err(|e| format!("{}: {e}", self.exe.display()))
     }
 }
 

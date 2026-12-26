@@ -1,4 +1,4 @@
-//! Whether a session that another program has open asks before it acts.
+//! Whether a session works without asking its person first.
 
 use serde_json::Value;
 use std::fs::File;
@@ -7,12 +7,6 @@ use std::path::Path;
 
 /// As far back as the last prompt is looked for.
 const TAIL: u64 = 4 * 1024 * 1024;
-
-/// The mode that the session's record gives with its last prompt. False when it goes ahead on its own, and when nothing
-/// says how it works. A mode that was changed since then is not in the record yet.
-pub(crate) fn asks_before_it_acts(record: &Path) -> bool {
-    matches!(last_mode(record).as_deref(), Some("default" | "plan"))
-}
 
 /// Whether its person let `session` work without asking. Read from its own record, since a session that has just begun
 /// is on no list yet. False when nothing says so.
@@ -24,6 +18,7 @@ pub fn works_unasked(projects: &Path, session: &str) -> bool {
         && record.is_some_and(|r| matches!(last_mode(&r).as_deref(), Some("auto" | "bypassPermissions")))
 }
 
+/// The mode that the session's record gives with its last prompt. One that was changed since then is not in it yet.
 fn last_mode(record: &Path) -> Option<String> {
     let read = || -> std::io::Result<Vec<u8>> {
         let mut file = File::open(record)?;
@@ -51,20 +46,17 @@ mod tests {
     fn the_last_prompt_says_how_it_works() {
         let tmp = tempfile::TempDir::new().unwrap();
         let file = tmp.path().join("s.jsonl");
-        let asks = |lines: &[Value]| {
+        let mode = |lines: &[Value]| {
             std::fs::write(&file, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
-            asks_before_it_acts(&file)
+            last_mode(&file)
         };
         let prompt = |mode: &str| json!({"type": "user", "permissionMode": mode, "message": {"content": "hi"}});
         let quoted = json!({"type": "assistant", "message": {"content": "\"permissionMode\":\"default\""}});
         let helper = json!({"type": "user", "isSidechain": true, "permissionMode": "default"});
-        assert!(asks(&[prompt("auto"), prompt("default"), quoted.clone()]));
-        assert!(asks(&[prompt("plan")]));
-        for goes_ahead in ["auto", "bypassPermissions", "acceptEdits", "dontAsk", "something-new"] {
-            assert!(!asks(&[prompt("default"), prompt(goes_ahead), quoted.clone(), helper.clone()]), "{goes_ahead}");
-        }
-        assert!(!asks(&[quoted, json!({"type": "user"})]), "nothing says it");
-        assert!(!asks_before_it_acts(&tmp.path().join("none.jsonl")));
+        assert_eq!(mode(&[prompt("auto"), prompt("default"), quoted.clone()]).as_deref(), Some("default"));
+        assert_eq!(mode(&[prompt("default"), prompt("auto"), quoted.clone(), helper]).as_deref(), Some("auto"));
+        assert_eq!(mode(&[quoted, json!({"type": "user"})]), None, "nothing says it");
+        assert_eq!(last_mode(&tmp.path().join("none.jsonl")), None);
 
         let project = tmp.path().join("project");
         std::fs::create_dir(&project).unwrap();
