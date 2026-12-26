@@ -310,7 +310,7 @@ fn a_job_held_behind_one_that_waited_long_says_so_though_it_would_fit() {
     let big = s.request(req("two", JobKind::Test, Weight::new(4, 1024, DiskLoad::Light), 2), t0());
     assert_eq!(tick(&mut s, at(1)), vec![runs]);
     let late = s.request(small("three", 3), at(700));
-    assert_eq!(tick(&mut s, at(701)), vec![], "two cores are free, and it may not take them");
+    assert_eq!(tick(&mut s, at(701)), Vec::<u64>::new(), "two cores are free, and it may not take them");
     assert_eq!(s.waits_for(big, at(702)).as_deref(), Some("waits for cores: needs 4, 2 free"));
     assert_eq!(s.waits_for(late, at(702)).as_deref(), Some("waits behind #1 in line, which has waited long and goes next"));
 }
