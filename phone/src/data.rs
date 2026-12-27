@@ -221,6 +221,67 @@ pub struct FileView {
     pub note: Option<String>,
 }
 
+/// Models the PC can start a new session with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelCatalog {
+    pub providers: Vec<ProviderModels>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProviderModels {
+    pub provider: String,
+    pub label: String,
+    pub startable: bool,
+    pub installed: bool,
+    pub logged_in: bool,
+    pub efforts: Vec<String>,
+    pub models: Vec<ModelChoice>,
+    pub stale: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelChoice {
+    pub id: String,
+    pub label: String,
+    pub efforts: Vec<String>,
+    pub older: bool,
+}
+
+/// Answer to `POST /session/new`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StartedSession {
+    pub session_id: Option<String>,
+    pub branch: Option<String>,
+    pub note: Option<String>,
+}
+
+/// Answer to `POST /worktree/plan`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LandingPlan {
+    pub project: String,
+    pub branch: String,
+    pub into: String,
+    pub head: String,
+    pub base_head: String,
+    pub commits: u64,
+    pub newer: u64,
+    pub uncommitted: u64,
+    pub files: Vec<DiffFile>,
+    pub total_files: u64,
+    pub clashes: Vec<String>,
+    pub blocked: Option<String>,
+    pub ready: bool,
+}
+
+/// Answer to `POST /worktree/land`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LandedWorktree {
+    pub done: bool,
+    pub into: Option<String>,
+    pub branch: Option<String>,
+    pub note: Option<String>,
+}
+
 /// What a line of a patch is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
@@ -236,6 +297,7 @@ pub enum Line {
 /// More than Hearth ever sends: a PC that sends more is not let to fill the phone.
 const MOST_SESSIONS: usize = 3_000;
 const MOST_IN_A_LIST: usize = 100;
+const MAX_MODELS: usize = 200;
 const MOST_OPTIONS: usize = 20;
 const MOST_CHARS: usize = 10_000;
 /// Of one patch: what is kept of it, the lines shown, their length, and how many stand in one block.
@@ -258,6 +320,9 @@ fn some_text(v: &Value, key: &str) -> Option<String> {
 }
 fn list<T>(v: &Value, key: &str, most: usize, one: impl Fn(&Value) -> T) -> Vec<T> {
     v[key].as_array().map_or_else(Vec::new, |a| a.iter().take(most).map(one).collect())
+}
+fn strings(v: &Value, key: &str, most: usize) -> Vec<String> {
+    list(v, key, most, |s| cut(s.as_str().unwrap_or_default()).trim().to_string()).into_iter().filter(|s| !s.is_empty()).collect()
 }
 
 /// Those that need you, then those at work, then by when something last happened.
@@ -468,6 +533,86 @@ pub fn file_view(v: &Value) -> FileView {
     }
 }
 
+pub fn model_catalog(v: &Value) -> ModelCatalog {
+    let mut providers = list(v, "providers", MOST_IN_A_LIST, |p| {
+        let provider = text(p, "provider");
+        let label = some_text(p, "label").unwrap_or_else(|| provider_name(&provider).to_string());
+        let mut models = list(p, "models", MAX_MODELS, |m| {
+            let id = text(m, "id");
+            ModelChoice {
+                label: some_text(m, "label").unwrap_or_else(|| id.clone()),
+                id,
+                efforts: strings(m, "efforts", MOST_OPTIONS),
+                older: m["older"] == true,
+            }
+        });
+        models.retain(|m| !m.id.is_empty());
+        ProviderModels {
+            provider,
+            label,
+            startable: p["startable"] == true,
+            installed: p["installed"] == true,
+            logged_in: p["logged_in"] == true,
+            efforts: strings(p, "efforts", MOST_OPTIONS),
+            models,
+            stale: p["stale"] == true,
+        }
+    });
+    providers.retain(|p| !p.provider.is_empty());
+    ModelCatalog { providers }
+}
+
+pub fn started_session(v: &Value) -> Option<StartedSession> {
+    if v["done"] != true {
+        return None;
+    }
+    Some(StartedSession {
+        session_id: some_text(v, "session_id"),
+        branch: some_text(v, "branch"),
+        note: some_text(v, "note"),
+    })
+}
+
+pub fn landing_plan(v: &Value) -> LandingPlan {
+    let head = text(v, "head");
+    let base_head = text(v, "base_head");
+    let uncommitted = v["uncommitted"].as_u64().unwrap_or(0);
+    let mut files = list(v, "files", 2 * MOST_IN_A_LIST, |f| DiffFile {
+        path: text(f, "path"),
+        added: f["added"].as_u64(),
+        removed: f["removed"].as_u64(),
+    });
+    files.retain(|f| !f.path.is_empty());
+    let total_files = v["total_files"].as_u64().unwrap_or(0).max(files.len() as u64);
+    let clashes = strings(v, "clashes", MOST_IN_A_LIST);
+    let blocked = some_text(v, "blocked");
+    let ready = v["ready"] == true && clashes.is_empty() && blocked.is_none() && uncommitted == 0 && !head.is_empty() && !base_head.is_empty();
+    LandingPlan {
+        project: text(v, "project"),
+        branch: text(v, "branch"),
+        into: text(v, "into"),
+        head,
+        base_head,
+        commits: v["commits"].as_u64().unwrap_or(0),
+        newer: v["newer"].as_u64().unwrap_or(0),
+        uncommitted,
+        files,
+        total_files,
+        clashes,
+        blocked,
+        ready,
+    }
+}
+
+pub fn landed_worktree(v: &Value) -> LandedWorktree {
+    LandedWorktree {
+        done: v["done"] == true,
+        into: some_text(v, "into"),
+        branch: some_text(v, "branch"),
+        note: some_text(v, "note"),
+    }
+}
+
 /// A line as it is shown: no tabs, and not without end.
 fn shown_line(line: &str) -> String {
     let mut shown = line.replace('\t', "    ");
@@ -636,5 +781,78 @@ mod tests {
         assert!(cut && blocks.len() == MOST_BLOCKS);
         let big = diff(&json!({"patch": "é".repeat(MOST_PATCH)}));
         assert!(big.truncated && big.patch.is_some_and(|p| p.len() <= MOST_PATCH));
+    }
+
+    #[test]
+    fn model_catalog_parses_defensively_and_skips_odd_entries() {
+        let v = json!({"providers": [
+            {"provider": "anthropic", "label": "Claude", "startable": true, "installed": true, "logged_in": true, "efforts": ["low", "", 7, "high"], "stale": true, "models": [
+                {"id": "claude-next", "label": "Claude Next", "efforts": ["low", "high"], "older": false},
+                {"id": "claude-old", "older": true},
+                {"id": "", "label": "Unnamed"},
+                42,
+            ]},
+            {"provider": "", "startable": true},
+            {"provider": "opencode", "startable": "yes"},
+        ]});
+        let cat = model_catalog(&v);
+        assert_eq!(cat.providers.len(), 2);
+        let a = &cat.providers[0];
+        assert_eq!((a.provider.as_str(), a.label.as_str(), a.startable, a.installed, a.logged_in, a.stale), ("anthropic", "Claude", true, true, true, true));
+        assert_eq!(a.efforts, ["low", "high"]);
+        assert_eq!(a.models.len(), 2);
+        assert_eq!(a.models[0], ModelChoice { id: "claude-next".into(), label: "Claude Next".into(), efforts: vec!["low".into(), "high".into()], older: false });
+        assert_eq!(a.models[1], ModelChoice { id: "claude-old".into(), label: "claude-old".into(), efforts: Vec::new(), older: true });
+        assert_eq!((cat.providers[1].label.as_str(), cat.providers[1].startable), ("OpenCode", false));
+        assert!(model_catalog(&json!({"providers": "bad"})).providers.is_empty());
+    }
+
+    #[test]
+    fn started_session_requires_done_and_allows_missing_session_id() {
+        assert_eq!(started_session(&json!({})), None);
+        assert_eq!(started_session(&json!({"done": false, "session_id": "s-42"})), None);
+        assert_eq!(started_session(&json!({"session_id": "s-42"})), None);
+        let s = started_session(&json!({"done": true, "session_id": "s-42", "branch": "hearth/fix", "note": "Started."})).unwrap();
+        assert_eq!(s, StartedSession { session_id: Some("s-42".into()), branch: Some("hearth/fix".into()), note: Some("Started.".into()) });
+        let naming = started_session(&json!({"done": true, "session_id": null, "branch": "hearth/fix", "note": "Started; still naming session."})).unwrap();
+        assert_eq!(naming, StartedSession { session_id: None, branch: Some("hearth/fix".into()), note: Some("Started; still naming session.".into()) });
+        let bare = started_session(&json!({"done": true, "session_id": "", "branch": null, "note": ""})).unwrap();
+        assert_eq!(bare, StartedSession { session_id: None, branch: None, note: None });
+    }
+
+    #[test]
+    fn landing_plan_and_landed_worktree_parse_defensively() {
+        let ready = landing_plan(&json!({
+            "project": "harbour",
+            "branch": "hearth/fix",
+            "into": "main",
+            "head": "aaa111",
+            "base_head": "bbb222",
+            "commits": 2,
+            "newer": 1,
+            "uncommitted": 0,
+            "files": [{"path": "src/lib.rs", "added": 5, "removed": 2}, {"path": ""}],
+            "total_files": 4,
+            "clashes": [],
+            "blocked": null,
+            "ready": true
+        }));
+        assert!(ready.ready);
+        assert_eq!((ready.commits, ready.newer, ready.uncommitted, ready.total_files, ready.files.len()), (2, 1, 0, 4, 1));
+        assert_eq!(ready.files[0], DiffFile { path: "src/lib.rs".into(), added: Some(5), removed: Some(2) });
+
+        // Never ready if clashes, blocked, uncommitted, or missing SHAs are present.
+        let clashed = landing_plan(&json!({"head": "a", "base_head": "b", "clashes": ["src/a.rs", ""], "ready": true}));
+        assert!(!clashed.ready && clashed.clashes == ["src/a.rs"]);
+        let blocked = landing_plan(&json!({"head": "a", "base_head": "b", "blocked": "Session is running", "ready": true}));
+        assert!(!blocked.ready && blocked.blocked.as_deref() == Some("Session is running"));
+        let dirty = landing_plan(&json!({"head": "a", "base_head": "b", "uncommitted": 1, "ready": true}));
+        assert!(!dirty.ready);
+        let no_sha = landing_plan(&json!({"head": "", "base_head": "b", "ready": true}));
+        assert!(!no_sha.ready);
+
+        let landed = landed_worktree(&json!({"done": true, "into": "main", "branch": "hearth/fix", "note": "Brought in."}));
+        assert_eq!(landed, LandedWorktree { done: true, into: Some("main".into()), branch: Some("hearth/fix".into()), note: Some("Brought in.".into()) });
+        assert_eq!(landed_worktree(&json!({})), LandedWorktree::default());
     }
 }

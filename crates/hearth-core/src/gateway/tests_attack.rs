@@ -168,7 +168,8 @@ fn a_removed_phone_is_out_at_once_even_while_it_waits() {
         for w in waits {
             assert_eq!(w.join().unwrap(), (401, json!({"error": "unauthorized"})));
         }
-        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        // A waiting request looks once a second.
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
         assert!(!other.is_finished(), "the other phone waits on");
         assert_eq!(get(addr, "/sessions", Some(&lost)).0, 401);
         // The same name again is another phone.

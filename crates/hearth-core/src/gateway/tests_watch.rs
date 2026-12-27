@@ -368,6 +368,31 @@ fn changes_waits_and_then_names_the_session_that_changed() {
     assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
 }
 
+/// The scan reads a session again only some seconds later. Its words are in the file at once.
+#[test]
+fn new_words_wake_a_waiting_phone_before_the_next_scan() {
+    let desk = Desk::new();
+    let at_work = desk.transcript("a.jsonl", &[("user", "hi")]);
+    let (quiet, held) = (desk.transcript("b.jsonl", &[("user", "hi")]), desk.transcript("c.jsonl", &[("user", "hi")]));
+    let hush = desk.transcript("d.jsonl", &[("user", "hi")]);
+    let busy = |id: &str, folder: &str, path: &Path| SessionRecord { status: SessionStatus::Answering, ..session(id, folder, path) };
+    desk.scanned(vec![busy("work", OPEN, &at_work), session("quiet", OPEN, &quiet), session("held", OPEN, &held), busy("hush", PRIVATE, &hush)]);
+    let run = crate::holder::tests::StandIn::new(&desk.paths, "held");
+    let first = desk.ok("/changes");
+    let t = Instant::now();
+    // Nobody looks at the files of the others: one is quiet, the other private.
+    say(&quiet, &[("assistant", "late")]);
+    say(&hush, &[("assistant", "private")]);
+    say(&at_work, &[("assistant", "on it")]);
+    let then = desk.ok(&format!("/changes?since={}", mark_of(&first)));
+    assert_eq!(then["read"], json!(["work"]));
+    // A run of Hearth's works for this one, though the scan calls it quiet.
+    say(&held, &[("assistant", "me too")]);
+    assert_eq!(desk.ok(&format!("/changes?since={}", mark_of(&then)))["read"], json!(["held"]));
+    assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
+    run.told();
+}
+
 #[test]
 fn what_is_read_after_a_change_is_never_older_than_the_change() {
     let desk = Desk::new();

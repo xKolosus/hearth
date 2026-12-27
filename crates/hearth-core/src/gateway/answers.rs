@@ -1,9 +1,9 @@
-//! What the gateway answers. Reading: `GET /env`, `/sessions`, `/session`, `/changes`, `/anvil`, `/usage` and
+//! What the gateway answers. Reading: `GET /env`, `/sessions`, `/session`, `/changes`, `/anvil`, `/usage`, `/models` and
 //! `/addresses`, each behind a device token, and `POST /pair` (code in the JSON body) to trade a one-time code for that
-//! token. `POST /say`, `/answer` and `/stop` are in `acts`; nothing else here can change state on the machine other than
-//! the gateway's own rows in hearth.db.
+//! token. What `is_act` names is in `acts`; nothing else here can change state on the machine other than the gateway's own
+//! rows in hearth.db. `POST /worktree/plan` only looks, but only for a phone that may also bring the work in.
 
-use super::acts::{is_act, Act, Acts, Done};
+use super::acts::{self, is_act, Act, Acts, Done, DoneWith, Landable, NewSession};
 use super::addresses::to_tell;
 use super::changes::{ChangeBoard, Look, Stamps, Thing, LONGEST_WAIT};
 use super::http::Request;
@@ -62,6 +62,22 @@ pub trait GatewaySource: Send + Sync {
     /// Changed files (and optional bounded patch) of an allowed project's main checkout.
     fn project_diff(&self, _project: &str, _file: Option<&str>) -> Option<Value> {
         None
+    }
+    /// Each provider's models as it last listed them, and which of them a phone may begin a session with.
+    fn models(&self) -> Value {
+        json!({ "providers": [] })
+    }
+    /// Begins a conversation in an allowed project. It asks before it acts, whatever the phone or the PC's settings say.
+    fn new_session(&self, _project: &str, _wanted: NewSession) -> DoneWith {
+        Err((404, "not found".into()))
+    }
+    /// What bringing a worktree's branch into the main branch would do. Changes nothing.
+    fn plan_worktree(&self, _project: &str, _branch: &str) -> DoneWith {
+        Err((404, "not found".into()))
+    }
+    /// Brings it in, if both branches are still where the phone saw them.
+    fn land_worktree(&self, _project: &str, _wanted: Landable) -> DoneWith {
+        Err((404, "not found".into()))
     }
     /// Safely removes a clean, merged Hearth-owned worktree of an allowed project (never forced).
     fn clean_worktree(&self, _project: &str, _branch: &str) -> Done {
@@ -197,8 +213,9 @@ impl Gateway {
         let path = req.path.as_str();
         let allowed = match path {
             "/env" | "/sessions" | "/session" | "/changes" | "/anvil" | "/usage" | "/addresses" | "/projects" | "/diff"
-            | "/project/files" | "/project/file" | "/project/diff" => "GET",
-            "/pair" | "/say" | "/answer" | "/stop" | "/worktree/clean" => "POST",
+            | "/project/files" | "/project/file" | "/project/diff" | "/models" => "GET",
+            "/pair" | "/worktree/plan" => "POST",
+            _ if is_act(path) => "POST",
             _ => return not_found().into(),
         };
         if req.method != allowed {
@@ -213,6 +230,9 @@ impl Gateway {
         };
         if is_act(path) {
             return self.act(guest, &caller, req);
+        }
+        if path == "/worktree/plan" {
+            return self.plan_worktree(guest, &caller, req);
         }
         let (code, body) = self.answer(guest, &caller, req);
         let reply = Reply::from((code, hide_all(body)));
@@ -240,6 +260,7 @@ impl Gateway {
             "/session" => self.session(caller, req),
             "/changes" => self.changes(guest, caller, req),
             "/usage" => (200, self.source.usage()),
+            "/models" => (200, self.source.models()),
             "/projects" => (200, self.source.projects()),
             "/diff" => self.diff(req),
             "/project/files" => self.project_files(req),
@@ -255,18 +276,55 @@ impl Gateway {
             return error(429, "too many requests at once").into();
         }
         let mut of = String::new();
-        let (code, body) = self.acts.take(caller, req, |id, act| {
-            let done = match act {
-                Act::CleanWorktree { branch } => self.source.clean_worktree(id, &branch),
-                other => self.source.act(id, other),
-            };
-            // An id is a phone's own words until a session or project was found by it.
-            if !matches!(done, Err((404, _))) {
+        // An id is a phone's own words until a session or project was found by it.
+        let mut found = |id: &str, missing: bool| {
+            if !missing {
                 of = format!(" {id}");
             }
-            done
-        });
+        };
+        let (code, body) = match req.path.as_str() {
+            "/session/new" => self.acts.take_json(caller, req, acts::read_new_session, |id, wanted| {
+                let done = self.source.new_session(id, wanted);
+                found(id, matches!(done, Err((404, _))));
+                done
+            }),
+            "/worktree/land" => self.acts.take_json(caller, req, acts::read_landable, |id, wanted| {
+                let done = self.source.land_worktree(id, wanted);
+                found(id, matches!(done, Err((404, _))));
+                done
+            }),
+            _ => self.acts.take(caller, req, |id, act| {
+                let done = match act {
+                    Act::CleanWorktree { branch } => self.source.clean_worktree(id, &branch),
+                    other => self.source.act(id, other),
+                };
+                found(id, matches!(done, Err((404, _))));
+                done
+            }),
+        };
         Reply::from((code, hide_all(body))).logged(&caller.device, &format!("{}{of}", req.path))
+    }
+
+    /// What bringing a branch in would do. It asks for the same right as doing it, and needs no mark: nothing changes.
+    fn plan_worktree(&self, guest: &mut Guest, caller: &Caller, req: &Request) -> Reply {
+        if !guest.is_phone(&caller.key) {
+            return error(429, "too many requests at once").into();
+        }
+        let mut asked = req.path.clone();
+        let answer = match acts::refused(caller, req) {
+            Some(refused) => refused,
+            None => match acts::read_plan(req) {
+                Err(refused) => refused,
+                Ok((project, branch)) => {
+                    let done = self.source.plan_worktree(&project, &branch);
+                    if !matches!(done, Err((404, _))) {
+                        asked = format!("{asked} {project}");
+                    }
+                    done.map_or_else(|(code, why)| error(code, &why), |v| (200, v))
+                }
+            },
+        };
+        Reply::from((answer.0, hide_all(answer.1))).logged(&caller.device, &asked)
     }
 
     fn caller(&self, req: &Request) -> Result<Caller, Answer> {

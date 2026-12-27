@@ -2,7 +2,7 @@
 //! also draws each screen into it, at the size of a common phone.
 
 use hearth_phone::app::{App, Ask};
-use hearth_phone::link::{Said, Why};
+use hearth_phone::link::{PostError, Said, Why};
 use hearth_phone::words::stop_clock_at;
 use hyperpane::platform::Insets;
 use hyperpane::widgets::Ui;
@@ -153,9 +153,12 @@ impl Hand {
         self.read().iter().any(|t| t.0.contains(words))
     }
     fn picture(&mut self, name: &str) {
+        self.picture_sized(name, 412.0, 892.0);
+    }
+    fn picture_sized(&mut self, name: &str, w: f32, h: f32) {
         let Some(dir) = std::env::var_os("HEARTH_PHONE_PICTURES") else { return };
         let scale = 2.0;
-        let (_, picture) = hyperpane::skia::render_offscreen(&mut self.ui, (412.0 * scale) as u32, (892.0 * scale) as u32, scale);
+        let (_, picture) = hyperpane::skia::render_offscreen(&mut self.ui, (w * scale) as u32, (h * scale) as u32, scale);
         std::fs::create_dir_all(&dir).unwrap();
         let file = std::fs::File::create(std::path::Path::new(&dir).join(format!("app-{name}.png"))).unwrap();
         let mut png = png::Encoder::new(std::io::BufWriter::new(file), picture.width(), picture.height());
@@ -1037,4 +1040,288 @@ fn an_older_pc_says_calmly_to_update_hearth_on_a_project_too() {
     h.tap("Files");
     h.hear(vec![Said::ProjectFiles { project: "harbour".into(), path: String::new(), got: Err("Update Hearth on this PC to see files.".into()) }]);
     assert!(h.sees("Update Hearth on this PC to see files."));
+}
+
+fn tap_last(h: &mut Hand, words: &str) {
+    let all = h.read();
+    let hit = all.iter().filter(|t| t.0 == words).last().unwrap_or_else(|| panic!("no {words:?} in {all:#?}"));
+    let (x, y) = (hit.1, hit.2);
+    h.t += 1.0;
+    h.ui.touch_down(x, y, h.t);
+    h.up((x, y));
+}
+
+fn model_catalog_json() -> Value {
+    json!({"providers": [
+        {
+            "provider": "anthropic",
+            "label": "Claude",
+            "startable": true,
+            "installed": true,
+            "logged_in": true,
+            "efforts": ["low", "high"],
+            "stale": false,
+            "models": [
+                {"id": "claude-next", "label": "Claude Next", "efforts": ["low", "high"], "older": false},
+                {"id": "claude-old", "label": "Claude Old", "efforts": [], "older": true}
+            ]
+        },
+        {
+            "provider": "groq",
+            "label": "Groq",
+            "startable": false,
+            "installed": false,
+            "logged_in": false,
+            "efforts": [],
+            "stale": false,
+            "models": [
+                {"id": "hidden-model", "label": "Hidden Model", "efforts": [], "older": false}
+            ]
+        }
+    ]})
+}
+
+#[test]
+fn new_session_screen_hidden_for_watch_only_and_sends_mark_idempotently() {
+    // Hidden on Sessions and Project for watch-only phones, and toggles dynamically when may_act changes.
+    let mut watch = Hand::full();
+    watch.hear(vec![Said::Reached(Some(false))]);
+    watch.tap("Sessions");
+    assert!(!watch.sees("+ New"), "watch-only hides + New on Sessions");
+    watch.hear(vec![Said::Reached(Some(true))]);
+    assert!(watch.sees("+ New"), "+ New appears dynamically when may_act turns true");
+    watch.hear(vec![Said::Reached(Some(false))]);
+    assert!(!watch.sees("+ New"), "+ New hides dynamically when may_act turns false");
+    let mut watch_proj = open_project(false);
+    assert!(!watch_proj.sees("+ New"), "watch-only hides + New on Project");
+    watch_proj.hear(vec![Said::Reached(Some(true))]);
+    assert!(watch_proj.sees("+ New"), "+ New appears dynamically on Project");
+
+    // Shown and functional when may_act == true.
+    let mut h = Hand::full();
+    h.hear(vec![Said::Reached(Some(true))]);
+    h.tap("Sessions");
+    assert!(h.sees("+ New"));
+    h.app.asks();
+    h.tap("+ New");
+    let asks = h.app.asks();
+    assert!(asks.contains(&Ask::Projects(KEY.into())), "{asks:?}");
+    assert!(asks.contains(&Ask::Models(KEY.into())), "{asks:?}");
+    h.hear(vec![Said::Projects(Ok(projects())), Said::Models(Ok(model_catalog_json()))]);
+    assert!(h.sees("harbour") && h.sees("Claude Next"));
+    assert!(!h.sees("Hidden Model"), "non-startable provider is hidden");
+    assert!(!h.sees("Claude Old"), "older models start collapsed");
+    h.tap("Show older models (1)");
+    assert!(h.sees("Claude Old"));
+    h.tap("Hide older models");
+    assert!(!h.sees("Claude Old"));
+    // Selecting an older model keeps it visible even after collapsing older models.
+    h.tap("Show older models (1)");
+    h.tap("Claude Old");
+    h.tap("Hide older models");
+    assert!(h.sees("Claude Old"), "selected older model stays visible");
+    h.tap("Claude Next");
+    h.tap("high");
+    assert!(h.sees("On"));
+    h.tap("New worktree");
+    assert!(h.sees("Off"));
+    h.tap("New worktree");
+    assert!(h.sees("On"));
+    h.tap("Prompt");
+    for e in h.ui.insert_text("Build the timetable") {
+        h.app.event(&mut h.ui, e);
+    }
+    h.settle();
+    h.picture("k-new-session");
+    h.tap("Start session");
+    h.tap("Start session");
+    let (mark, body) = match &h.app.asks()[..] {
+        [Ask::NewSession { pc, mark, body }] if pc == KEY => (mark.clone(), body.clone()),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(body, json!({"id": "harbour", "provider": "anthropic", "model": "claude-next", "effort": "high", "worktree": true, "prompt": "Build the timetable"}));
+    assert!(h.sees("Starting…"));
+
+    // Transient error keeps prompt and reuses the same mark on retry.
+    h.hear(vec![Said::StartedSession(mark.clone(), Err(PostError { why: "The PC does not answer.".into(), keep_mark: true }))]);
+    assert!(h.sees("The PC does not answer.") && h.sees("Build the timetable"));
+    h.tap("Start session");
+    let retry_mark = match &h.app.asks()[..] {
+        [Ask::NewSession { mark, .. }] => mark.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(retry_mark, mark, "retry reuses the exact same mark");
+
+    // PC refusal clears the mark so retrying gets a fresh mark.
+    h.hear(vec![Said::StartedSession(mark.clone(), Err(PostError { why: "Invalid model.".into(), keep_mark: false }))]);
+    assert!(h.sees("Invalid model."));
+    h.tap("Start session");
+    let fresh_mark = match &h.app.asks()[..] {
+        [Ask::NewSession { mark, .. }] => mark.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_ne!(fresh_mark, mark, "refusal clears mark for fresh retry");
+
+    // Success refreshes projects and opens the created session.
+    h.hear(vec![Said::StartedSession(fresh_mark, Ok(json!({"done": true, "session_id": "s-new", "branch": "hearth/new", "note": "Started on hearth/new."})))]);
+    let after = h.app.asks();
+    assert!(after.contains(&Ask::Projects(KEY.into())), "{after:?}");
+    assert!(after.contains(&Ask::Talk(KEY.into(), Some("s-new".into()))), "{after:?}");
+}
+
+#[test]
+fn new_session_null_id_returns_with_note_and_refreshes_sessions() {
+    let mut h = Hand::full();
+    h.hear(vec![Said::Reached(Some(true))]);
+    h.tap("Sessions");
+    h.tap("+ New");
+    h.hear(vec![Said::Projects(Ok(projects())), Said::Models(Ok(model_catalog_json()))]);
+    h.tap("Prompt");
+    for e in h.ui.insert_text("Still naming") {
+        h.app.event(&mut h.ui, e);
+    }
+    h.settle();
+    h.app.asks();
+    h.tap("Start session");
+    let mark = match &h.app.asks()[..] {
+        [Ask::NewSession { mark, .. }] => mark.clone(),
+        other => panic!("{other:?}"),
+    };
+    h.hear(vec![Said::StartedSession(mark, Ok(json!({"done": true, "session_id": null, "branch": "hearth/naming", "note": "Started; still naming session."})))]);
+    let after = h.app.asks();
+    assert!(after.contains(&Ask::Sessions(KEY.into())), "{after:?}");
+    assert!(after.contains(&Ask::Projects(KEY.into())), "{after:?}");
+    assert!(!after.iter().any(|a| matches!(a, Ask::Talk(..))), "{after:?}");
+    assert!(h.sees("Search sessions") && h.sees("Started; still naming session."));
+}
+
+fn landing_copies() -> Value {
+    json!({"projects": [{"name": "harbour", "default_branch": "main", "main_dirty": 0, "worktrees": [
+        {"slug": "ready-fix", "branch": "hearth/ready-fix", "session_id": null, "dirty": 0, "ahead": 2, "behind": 0, "merged": false, "own": true},
+        {"slug": "done-hours", "branch": "hearth/done-hours", "session_id": "s3", "dirty": 0, "ahead": 0, "behind": 0, "merged": true, "own": true},
+        {"slug": "busy-fix", "branch": "hearth/busy-fix", "session_id": "s2", "dirty": 0, "ahead": 1, "behind": 0, "merged": false, "own": true},
+    ]}]})
+}
+
+#[test]
+fn land_plan_enforces_unread_delay_and_refreshes_on_confirm() {
+    let mut h = open_project(true);
+    h.tap("Worktrees");
+    h.hear(vec![Said::Projects(Ok(landing_copies()))]);
+    assert_eq!(h.read().iter().filter(|t| t.0 == "Bring in").count(), 1, "only idle, clean, ahead, unmerged worktree");
+    assert_eq!(cleans(&h), 1, "Clean and Bring in are mutually exclusive");
+    h.app.asks();
+    h.tap("Bring in");
+    assert_eq!(h.app.asks(), [Ask::PlanLand { pc: KEY.into(), project: "harbour".into(), branch: "hearth/ready-fix".into() }]);
+    let plan = json!({
+        "project": "harbour",
+        "branch": "hearth/ready-fix",
+        "into": "main",
+        "head": "head1",
+        "base_head": "base1",
+        "commits": 2,
+        "newer": 1,
+        "uncommitted": 0,
+        "files": [{"path": "src/lib.rs", "added": 5, "removed": 1}],
+        "total_files": 1,
+        "clashes": [],
+        "blocked": null,
+        "ready": true
+    });
+    h.hear(vec![Said::LandingPlan { project: "harbour".into(), branch: "hearth/ready-fix".into(), got: Ok(plan) }]);
+    h.picture("l-land-plan");
+    assert!(h.sees("Bring in") && h.sees("hearth/ready-fix -> main") && h.sees("2 commits") && h.sees("1 commit") && h.sees("src/lib.rs"));
+    // Tapping a file on the landing plan does not open a dead diff page.
+    h.tap("src/lib.rs");
+    assert!(h.app.asks().is_empty() && h.sees("Bring into main"));
+    // Tapped immediately before UNREAD (700 ms) passes: ignored!
+    tap_last(&mut h, "Bring into main");
+    assert!(h.app.asks().is_empty(), "must wait for UNREAD before confirming");
+    read_it();
+    tap_last(&mut h, "Bring into main");
+    let mark = match &h.app.asks()[..] {
+        [Ask::LandWorktree { pc, project, branch, expected_head, expected_base_head, mark }]
+            if pc == KEY && project == "harbour" && branch == "hearth/ready-fix" && expected_head == "head1" && expected_base_head == "base1" =>
+        {
+            mark.clone()
+        }
+        other => panic!("{other:?}"),
+    };
+    assert!(h.sees("Bringing in…"));
+    h.hear(vec![Said::LandedWorktree(mark, Ok(json!({"done": true, "into": "main", "branch": "hearth/ready-fix", "note": "Brought hearth/ready-fix into main."})))]);
+    assert_eq!(h.app.asks(), [Ask::Projects(KEY.into())]);
+    assert!(h.sees("Brought hearth/ready-fix into main.") && h.sees("Worktrees"));
+}
+
+#[test]
+fn land_plan_wraps_long_branch_on_360dp() {
+    let long_branch = "hearth/fix-long-branch-name-that-wraps-on-narrow-phones";
+    assert!(long_branch.len() >= 40);
+    let mut h = Hand::full();
+    h.ui.size = (360.0, 800.0);
+    h.app.keep_clear(&mut h.ui, Insets { left: 0.0, top: 36.0, right: 0.0, bottom: 24.0, keyboard: 0.0 });
+    h.hear(vec![Said::Reached(Some(true))]);
+    h.tap("Sessions");
+    h.tap("Projects");
+    h.hear(vec![Said::Projects(Ok(json!({"projects": [{"name": "harbour", "default_branch": "main", "main_dirty": 0, "worktrees": [
+        {"slug": "long-fix", "branch": long_branch, "session_id": null, "dirty": 0, "ahead": 1, "behind": 0, "merged": false, "own": true}
+    ]}]})))]);
+    h.tap("harbour");
+    h.tap("Worktrees");
+    h.app.asks();
+    h.tap("Bring in");
+    h.hear(vec![Said::LandingPlan {
+        project: "harbour".into(),
+        branch: long_branch.into(),
+        got: Ok(json!({
+            "project": "harbour",
+            "branch": long_branch,
+            "into": "main",
+            "head": "head1",
+            "base_head": "base1",
+            "commits": 1,
+            "newer": 0,
+            "uncommitted": 0,
+            "files": [{"path": "src/lib.rs", "added": 3, "removed": 1}],
+            "total_files": 1,
+            "clashes": [],
+            "blocked": null,
+            "ready": true
+        })),
+    }]);
+    let want = format!("{long_branch} -> main");
+    let node = h.ui.nodes.iter().find(|n| n.text() == want).expect("wrapping branch summary");
+    assert!(node.vis.w <= 360.0 && node.vis.h > 45.0, "expected wrapped paragraph at 360dp: {:?}", node.vis);
+    h.picture_sized("n-land-plan-360", 360.0, 800.0);
+}
+
+#[test]
+fn land_plan_shows_clashes_without_confirm_button() {
+    let mut h = open_project(true);
+    h.tap("Worktrees");
+    h.hear(vec![Said::Projects(Ok(landing_copies()))]);
+    h.tap("Bring in");
+    h.app.asks();
+    let plan = json!({
+        "project": "harbour",
+        "branch": "hearth/ready-fix",
+        "into": "main",
+        "head": "head1",
+        "base_head": "base1",
+        "commits": 2,
+        "newer": 3,
+        "uncommitted": 0,
+        "files": [{"path": "src/lib.rs", "added": 5, "removed": 1}],
+        "total_files": 1,
+        "clashes": ["src/lib.rs", "src/main.rs"],
+        "blocked": "Main branch moved.",
+        "ready": false
+    });
+    h.hear(vec![Said::LandingPlan { project: "harbour".into(), branch: "hearth/ready-fix".into(), got: Ok(plan) }]);
+    h.picture("m-land-clashes");
+    for words in ["Clashes", "src/lib.rs", "src/main.rs", "Blocked", "Main branch moved."] {
+        assert!(h.sees(words), "{words}");
+    }
+    assert_eq!(h.read().iter().filter(|t| t.0 == "Bring into main").count(), 0, "never a confirm button");
+    assert!(h.sees("Bring in"), "stable header");
 }

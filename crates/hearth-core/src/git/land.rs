@@ -6,7 +6,7 @@ use super::base::default_branch;
 use super::diff::{changed_files, FileChange};
 use super::run::{git, git_output, git_with, Env};
 use super::turn::{snapshot, store_env};
-use super::worktree::parse_porcelain;
+use super::worktree::{is_own_branch, parse_porcelain, SessionWorktree};
 use std::path::{Path, PathBuf};
 
 /// What bringing the work in would do.
@@ -33,6 +33,15 @@ impl Landing {
     pub fn is_ready(&self) -> bool {
         self.clashes.is_empty() && self.blocked.is_none() && !self.files.is_empty()
     }
+}
+
+/// Hearth's worktree on `branch`, found without a look into any of the others. The project's own folder is none.
+pub fn worktree_on(repo: &Path, branch: &str) -> Result<Option<SessionWorktree>, String> {
+    let main = crate::repo::main_folder(repo).unwrap_or_else(|| repo.to_path_buf());
+    let main = crate::repo::normalize_path_key(&main);
+    let all = parse_porcelain(&git(repo, &["worktree", "list", "--porcelain"])?);
+    let found = all.into_iter().find(|w| w.branch == branch && crate::repo::normalize_path_key(&w.path) != main);
+    Ok(found.filter(|w| is_own_branch(repo, &w.branch)))
 }
 
 /// The main branch that the work at `worktree` can be brought into, and the work's own branch.
@@ -135,10 +144,8 @@ fn names_of_status(out: &str) -> Vec<String> {
     names
 }
 
-/// Commits what is left, then merges the work into the main branch. `title` names both. Looks again first: something may
-/// have changed since the plan was shown.
-pub fn land(worktree: &Path, store: &Path, title: &str) -> Result<Landing, String> {
-    let plan = plan_landing(worktree, store)?;
+/// Why nothing can be brought in as things stand.
+fn can_go_in(plan: &Landing) -> Result<(), String> {
     if let Some(why) = &plan.blocked {
         return Err(why.clone());
     }
@@ -148,6 +155,14 @@ pub fn land(worktree: &Path, store: &Path, title: &str) -> Result<Landing, Strin
     if plan.files.is_empty() {
         return Err(format!("There is nothing new to bring into {}.", plan.into));
     }
+    Ok(())
+}
+
+/// Commits what is left, then merges the work into the main branch. `title` names both. Looks again first: something may
+/// have changed since the plan was shown.
+pub fn land(worktree: &Path, store: &Path, title: &str) -> Result<Landing, String> {
+    let plan = plan_landing(worktree, store)?;
+    can_go_in(&plan)?;
     if plan.uncommitted > 0 {
         git(worktree, &["add", "-A"])?;
         if let Err(e) = git(worktree, &["commit", "-m", title]) {
@@ -157,31 +172,65 @@ pub fn land(worktree: &Path, store: &Path, title: &str) -> Result<Landing, Strin
     }
     let message = format!("Bring in: {title}");
     match &plan.folder {
-        Some(folder) => {
-            if let Err(e) = git(folder, &["merge", "--no-edit", "-m", &message, &plan.branch]) {
-                // Only a merge that began has something to take back.
-                let _ = git(folder, &["merge", "--abort"]);
-                return Err(format!("{} stays as it was. {e}", plan.into));
-            }
+        Some(folder) => merge(folder, &plan, &plan.branch, &message)?,
+        None => {
+            let (head, was) = (commit_at(worktree, "HEAD")?, commit_at(worktree, &place_of(&plan))?);
+            move_branch(worktree, &plan, &head, &was, &message)?;
         }
-        None => move_branch(worktree, &plan, &message)?,
     }
     Ok(plan)
 }
 
-/// The same when no folder has the main branch open: git merges without one.
-fn move_branch(worktree: &Path, plan: &Landing, message: &str) -> Result<(), String> {
-    let place = format!("refs/heads/{}", plan.into);
-    let was = git(worktree, &["rev-parse", &place])?;
-    let new = match plan.newer {
-        0 => git(worktree, &["rev-parse", "HEAD"])?,
-        _ => {
-            let tree = git(worktree, &["merge-tree", "--write-tree", "--no-messages", &plan.into, "HEAD"])?;
-            git(worktree, &["commit-tree", tree.trim(), "-p", &was, "-p", "HEAD", "-m", message])?
+/// Merges the commit `expected_head` into the main branch, which must be at `expected_base_head`: what somebody was shown,
+/// and nothing that came after. It never commits what is not committed: such work is refused.
+pub fn land_exactly(worktree: &Path, store: &Path, title: &str, expected_head: &str, expected_base_head: &str) -> Result<Landing, String> {
+    let plan = plan_landing(worktree, store)?;
+    if plan.uncommitted > 0 {
+        return Err("Some of this work is not committed yet, so nothing was brought in.".into());
+    }
+    can_go_in(&plan)?;
+    // As late as it can be. Commits made from here on stay out, as the merge takes the commit and not the branch.
+    let still_open = |folder: &PathBuf| git(folder, &["branch", "--show-current"]).is_ok_and(|now| now == plan.into);
+    let same = commit_at(worktree, "HEAD")? == expected_head && commit_at(worktree, &place_of(&plan))? == expected_base_head;
+    if !same || !plan.folder.as_ref().is_none_or(still_open) {
+        return Err("It changed since it was looked at, so nothing was brought in.".into());
+    }
+    let message = format!("Bring in: {title}");
+    match &plan.folder {
+        Some(folder) => merge(folder, &plan, expected_head, &message)?,
+        None => move_branch(worktree, &plan, expected_head, expected_base_head, &message)?,
+    }
+    Ok(plan)
+}
+
+fn commit_at(repo: &Path, name: &str) -> Result<String, String> {
+    git(repo, &["rev-parse", "--verify", "--quiet", name]).map_err(|_| format!("git does not find {name}."))
+}
+
+fn place_of(plan: &Landing) -> String {
+    format!("refs/heads/{}", plan.into)
+}
+
+/// Merges `what`, a branch or a commit, in the main branch's folder.
+fn merge(folder: &Path, plan: &Landing, what: &str, message: &str) -> Result<(), String> {
+    git(folder, &["merge", "--no-edit", "-m", message, what]).map(drop).map_err(|e| {
+        // Only a merge that began has something to take back.
+        let _ = git(folder, &["merge", "--abort"]);
+        format!("{} stays as it was. {e}", plan.into)
+    })
+}
+
+/// The same when no folder has the main branch open: git merges without one. `was`: the commit it is at.
+fn move_branch(worktree: &Path, plan: &Landing, head: &str, was: &str, message: &str) -> Result<(), String> {
+    let new = match git(worktree, &["merge-base", "--is-ancestor", was, head]) {
+        Ok(_) => head.to_string(),
+        Err(_) => {
+            let tree = git(worktree, &["merge-tree", "--write-tree", "--no-messages", was, head])?;
+            git(worktree, &["commit-tree", tree.trim(), "-p", was, "-p", head, "-m", message])?
         }
     };
     // Refused when someone moved the branch meanwhile.
-    git(worktree, &["update-ref", "-m", message, &place, &new, &was]).map(drop)
+    git(worktree, &["update-ref", "-m", message, &place_of(plan), &new, was]).map(drop)
 }
 
 #[cfg(test)]
@@ -286,5 +335,67 @@ mod tests {
         assert_eq!(git(&t.main, &["show", "main:a.txt"]).unwrap(), "ONE\ntwo\nthree");
         assert_eq!(read(&t.main, "a.txt"), "one\ntwo\nthree\n", "the open branch's folder is not its business");
         assert!(t.tmp.path().exists());
+    }
+
+    /// The work's commit and the main branch's.
+    fn heads(t: &Two) -> (String, String) {
+        (git(&t.work, &["rev-parse", "HEAD"]).unwrap(), git(&t.work, &["rev-parse", "main"]).unwrap())
+    }
+
+    #[test]
+    fn exactly_what_was_shown_goes_in_and_nothing_is_committed_for_it() {
+        let t = two();
+        std::fs::write(t.work.join("a.txt"), "ONE\ntwo\nthree\n").unwrap();
+        commit(&t.work, "one");
+        let (head, base) = heads(&t);
+        let land = |head: &str, base: &str| land_exactly(&t.work, &t.store, "Fix the tide", head, base);
+
+        std::fs::write(t.work.join("half.txt"), "not done\n").unwrap();
+        assert!(land(&head, &base).unwrap_err().contains("not committed"));
+        assert_eq!(git(&t.work, &["status", "--porcelain"]).unwrap(), "?? half.txt", "it is not even staged");
+        assert_eq!(heads(&t), (head.clone(), base.clone()), "neither branch moved");
+
+        // The agent commits it after the look.
+        commit(&t.work, "two");
+        let (newer, _) = heads(&t);
+        assert!(land(&head, &base).unwrap_err().contains("changed"));
+        assert!(land(&newer, &head).unwrap_err().contains("changed"));
+        assert!(land("HEAD", &base).is_err() && land(&newer, "main").is_err(), "a name is no commit");
+        std::fs::write(t.main.join("c.txt"), "c\n").unwrap();
+        commit(&t.main, "meanwhile");
+        assert!(land(&newer, &base).unwrap_err().contains("changed"), "main has a commit more");
+        assert_eq!(read(&t.main, "a.txt"), "one\ntwo\nthree\n");
+
+        let (_, base) = heads(&t);
+        assert_eq!(land(&newer, &base).unwrap().files.len(), 2);
+        assert_eq!((read(&t.main, "a.txt").as_str(), read(&t.main, "half.txt").as_str()), ("ONE\ntwo\nthree\n", "not done\n"));
+        assert_eq!(git(&t.main, &["log", "-1", "--format=%P"]).unwrap(), format!("{base} {newer}"), "those two commits, merged");
+    }
+
+    #[test]
+    fn exactly_what_was_shown_goes_into_a_main_that_no_folder_has_open() {
+        let t = two();
+        std::fs::write(t.main.join("c.txt"), "c\n").unwrap();
+        commit(&t.main, "meanwhile");
+        git(&t.main, &["switch", "-q", "-c", "other"]).unwrap();
+        std::fs::write(t.work.join("a.txt"), "ONE\ntwo\nthree\n").unwrap();
+        commit(&t.work, "one");
+        let (head, base) = heads(&t);
+        assert!(land_exactly(&t.work, &t.store, "Fix", &head, &head).is_err());
+        land_exactly(&t.work, &t.store, "Fix", &head, &base).unwrap();
+        assert_eq!(git(&t.main, &["log", "-1", "--format=%P", "main"]).unwrap(), format!("{base} {head}"));
+    }
+
+    #[test]
+    fn a_worktree_is_found_by_its_branch_and_only_if_it_is_ours() {
+        let t = two();
+        let theirs = t.tmp.path().join("theirs");
+        git(&t.main, &["worktree", "add", "-q", "-b", "mine", theirs.to_str().unwrap()]).unwrap();
+        let found = |branch: &str| worktree_on(&t.main, branch).unwrap().map(|w| w.path.file_name().unwrap().to_owned());
+        assert_eq!(found("hearth/tide"), Some("work".into()));
+        assert_eq!((found("mine"), found("main"), found("hearth/no-such")), (None, None, None));
+        // The project's own folder is never one to bring in or to clean, whatever is open there.
+        git(&t.main, &["switch", "-q", "-c", "hearth/here"]).unwrap();
+        assert_eq!(found("hearth/here"), None);
     }
 }

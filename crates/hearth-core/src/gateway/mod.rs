@@ -7,8 +7,8 @@
 //!   `addresses`: which addresses those are.
 //! - `http`: the wire. `limits`: how much of it one caller may take. `wrong_codes`: tries at pairing that fail.
 //! - `certificate`: what encrypts the wire, and shows a phone that it talks to this PC.
-//! - `answers`: what is asked and answered. `live`: where the answers come from. `job_projects`: which
-//!   project a job of Anvil's belongs to. `queue`: Anvil's queue, asked of serve.
+//! - `answers`: what is asked and answered. `live`: where the answers come from. `bring_in`: a worktree's work into the main
+//!   branch. `job_projects`: which project a job of Anvil's belongs to. `queue`: Anvil's queue, asked of serve.
 //! - `conversation`, `changes`, `usage`: one session's text, what changed since, what each plan has left.
 //! - `transcript`: reads a bounded part of a conversation's file.
 //! - `secrets`: hides keys in every text before it leaves.
@@ -18,6 +18,7 @@
 mod acts;
 mod addresses;
 mod answers;
+mod bring_in;
 mod certificate;
 mod changes;
 mod conversation;
@@ -60,7 +61,7 @@ mod transcript;
 mod usage;
 mod wrong_codes;
 
-pub use acts::{Act, Done};
+pub use acts::{Act, Done, DoneWith, Landable, NewSession};
 pub use answers::{Gateway, GatewaySource, MAX_PAIR_FAILURES};
 pub use certificate::{renew_certificate, Certificate};
 pub use changes::{Stamps, Thing};

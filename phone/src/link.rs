@@ -14,9 +14,9 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, Error, SignatureScheme, StreamOwned};
 use serde_json::{json, Value};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -51,6 +51,16 @@ const QUIET_TALK_EVERY: Duration = Duration::from_secs(10);
 /// How often the plans are asked for.
 const USAGE_EVERY: Duration = Duration::from_secs(60);
 
+/// Why a mutating POST failed, and whether its idempotency mark should be kept for retry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostError {
+    pub why: String,
+    pub keep_mark: bool,
+}
+
+const IN_FLIGHT_MSG: &str = "This is being sent already.";
+const IN_FLIGHT_RETRY_WAIT: Duration = Duration::from_millis(1_500);
+
 /// What the connection tells the screens.
 #[derive(Debug, PartialEq)]
 pub enum Said {
@@ -83,6 +93,14 @@ pub enum Said {
     ProjectFile { project: String, path: String, got: Result<Value, String> },
     /// What became of the clean-up with this mark: a word about it, or why it was not done.
     CleanedWorktree(String, Result<Option<String>, String>),
+    /// Models the PC can start a new session with.
+    Models(Result<Value, String>),
+    /// What became of starting a new session with this mark.
+    StartedSession(String, Result<Value, PostError>),
+    /// What would happen if a worktree branch were brought into the main branch.
+    LandingPlan { project: String, branch: String, got: Result<Value, String> },
+    /// What became of bringing a branch in with this mark.
+    LandedWorktree(String, Result<Value, PostError>),
 }
 
 /// Why a PC is out of reach, as far as the phone can tell.
@@ -100,17 +118,104 @@ pub enum Why {
 pub(crate) type Fail = Box<dyn std::error::Error + Send + Sync>;
 type Line = StreamOwned<ClientConnection, Wire>;
 
-/// The connection, with one moment by which all must be over: a byte now and then does not keep it going.
-struct Wire {
-    tcp: TcpStream,
-    until: Instant,
+/// Tracks active sockets and a generation counter so blocked reads wake immediately with zero polling.
+#[derive(Clone, Default)]
+pub(crate) struct CancelSlot {
     returns: Arc<AtomicUsize>,
-    /// `returns` when this connection began.
-    born: usize,
+    active: Arc<Mutex<Vec<(u64, ActiveSocket)>>>,
+    next_id: Arc<AtomicU64>,
 }
 
-/// How often a connection that waits looks whether the app was away meanwhile.
-const LOOK_UP_EVERY: Duration = Duration::from_millis(250);
+struct ActiveSocket {
+    stream: TcpStream,
+    #[cfg(windows)]
+    raw_owner: usize,
+}
+
+#[cfg(windows)]
+fn cancel_socket_io(raw_socket: usize) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CancelIoEx(h_file: *mut std::ffi::c_void, lp_overlapped: *const std::ffi::c_void) -> i32;
+    }
+    // SAFETY: `raw_socket` is the live Win32 SOCKET handle owned by `Wire`, which cannot be closed
+    // while `CancelSlot::active` is locked because `Wire._guard` is dropped before `Wire.tcp`.
+    unsafe {
+        let _ = CancelIoEx(raw_socket as *mut std::ffi::c_void, std::ptr::null());
+    }
+}
+
+struct CancelGuard {
+    active: Arc<Mutex<Vec<(u64, ActiveSocket)>>>,
+    id: u64,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        active.retain(|(id, _)| *id != self.id);
+    }
+}
+
+impl CancelSlot {
+    pub(crate) fn generation(&self) -> usize {
+        self.returns.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn same(&self, other: &CancelSlot) -> bool {
+        Arc::ptr_eq(&self.returns, &other.returns)
+    }
+
+    /// Increments the generation and wakes every active blocked socket read in < 1 ms.
+    pub(crate) fn cut(&self) {
+        let streams: Vec<TcpStream> = {
+            let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            self.returns.fetch_add(1, Ordering::SeqCst);
+            #[cfg(windows)]
+            for (_, entry) in active.iter() {
+                cancel_socket_io(entry.raw_owner);
+            }
+            active.drain(..).map(|(_, entry)| entry.stream).collect()
+        };
+        for stream in streams {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// Registers `tcp` while the generation is still `born`; otherwise shuts it down immediately.
+    fn guard(&self, born: usize, tcp: &TcpStream) -> io::Result<Option<CancelGuard>> {
+        let cloned = tcp.try_clone()?;
+        #[cfg(windows)]
+        let raw_owner = {
+            use std::os::windows::io::AsRawSocket;
+            tcp.as_raw_socket() as usize
+        };
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.returns.load(Ordering::SeqCst) != born {
+            drop(active);
+            let _ = tcp.shutdown(Shutdown::Both);
+            return Ok(None);
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        active.push((
+            id,
+            ActiveSocket {
+                stream: cloned,
+                #[cfg(windows)]
+                raw_owner,
+            },
+        ));
+        Ok(Some(CancelGuard { active: self.active.clone(), id }))
+    }
+}
+
+/// The connection, with one moment by which all must be over: a byte now and then does not keep it going.
+/// `_guard` MUST stay declared before `tcp` so the guard unregisters `raw_owner` before `tcp` closes.
+struct Wire {
+    _guard: Option<CancelGuard>,
+    tcp: TcpStream,
+    until: Instant,
+}
 
 impl Wire {
     fn left(&self) -> io::Result<Duration> {
@@ -125,14 +230,8 @@ fn timed_out(e: io::Error) -> io::Error {
 
 impl Read for Wire {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        loop {
-            self.tcp.set_read_timeout(Some(self.left()?.min(LOOK_UP_EVERY)))?;
-            match self.tcp.read(buf).map_err(timed_out) {
-                // While the phone slept the PC may have answered and hung up: nothing more comes on this one.
-                Err(e) if e.kind() == ErrorKind::TimedOut && self.returns.load(Ordering::Relaxed) == self.born => {}
-                done => return done,
-            }
-        }
+        self.tcp.set_read_timeout(Some(self.left()?))?;
+        self.tcp.read(buf).map_err(timed_out)
     }
 }
 
@@ -181,8 +280,10 @@ pub(crate) struct Pc {
     addresses: Arc<Mutex<Vec<SocketAddr>>>,
     /// The one of them that answered last.
     pub(crate) good: Arc<Mutex<Option<SocketAddr>>>,
-    /// How often the app came back to the screen; the watcher raises its own to end a wait.
-    pub(crate) returns: Arc<AtomicUsize>,
+    /// Cancels in-flight reads immediately on wake, retry, disconnect, or watcher state change.
+    pub(crate) cancel: CancelSlot,
+    /// Cancels in-flight mutating POST requests only on disconnect or drop.
+    pub(crate) write_cancel: CancelSlot,
     fingerprint: String,
     token: String,
     pub(crate) name: String,
@@ -202,7 +303,7 @@ impl Pc {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Pin(fingerprint.to_lowercase())))
             .with_no_client_auth();
-        Ok(Pc { config: Arc::new(config), addresses: Arc::new(Mutex::new(addresses)), good: Arc::default(), returns: Arc::default(), fingerprint: fingerprint.to_lowercase(), token: String::new(), name: String::new() })
+        Ok(Pc { config: Arc::new(config), addresses: Arc::new(Mutex::new(addresses)), good: Arc::default(), cancel: CancelSlot::default(), write_cancel: CancelSlot::default(), fingerprint: fingerprint.to_lowercase(), token: String::new(), name: String::new() })
     }
 
     pub(crate) fn saved(file: &Path) -> Option<Pc> {
@@ -229,10 +330,17 @@ impl Pc {
     }
 
     fn connect(&self, address: SocketAddr, patience: Duration) -> Result<Line, Fail> {
-        let born = self.returns.load(Ordering::Relaxed);
+        self.connect_with(address, patience, &self.cancel)
+    }
+
+    fn connect_with(&self, address: SocketAddr, patience: Duration, cancel: &CancelSlot) -> Result<Line, Fail> {
+        let born = cancel.generation();
         let tcp = TcpStream::connect_timeout(&address, patience)?;
         tcp.set_nodelay(true)?;
-        let mut wire = Wire { tcp, until: Instant::now() + LONGEST_CONNECT, returns: self.returns.clone(), born };
+        let Some(guard) = cancel.guard(born, &tcp)? else {
+            return Err(io::Error::new(ErrorKind::Interrupted, "cancelled").into());
+        };
+        let mut wire = Wire { tcp, until: Instant::now() + LONGEST_CONNECT, _guard: Some(guard) };
         let mut c = ClientConnection::new(self.config.clone(), ServerName::try_from("hearth")?)?;
         while c.is_handshaking() {
             c.complete_io(&mut wire)?;
@@ -243,13 +351,18 @@ impl Pc {
 
     /// The address that answered last, and when it stays silent or fails all the others at once: the first that proves to
     /// be the PC wins. Each address tried costs both sides a handshake.
+    #[cfg(test)]
     fn first(&self) -> Result<Line, Fail> {
+        self.first_with(&self.cancel)
+    }
+
+    fn first_with(&self, cancel: &CancelSlot) -> Result<Line, Fail> {
         let known = *self.good.lock().unwrap_or_else(PoisonError::into_inner);
         let (tx, rx) = mpsc::channel();
         let try_at = |address: SocketAddr| {
-            let (tx, pc) = (tx.clone(), self.clone());
+            let (tx, pc, cancel) = (tx.clone(), self.clone(), cancel.clone());
             // Without room for one more thread the program would end; this way only this address is left out.
-            let _ = std::thread::Builder::new().spawn(move || tx.send((address, pc.connect(address, LONGEST_CONNECT))));
+            let _ = std::thread::Builder::new().spawn(move || tx.send((address, pc.connect_with(address, LONGEST_CONNECT, &cancel))));
         };
         let mut last: Fail = "no address".into();
         if let Some(address) = known {
@@ -276,7 +389,7 @@ impl Pc {
     }
 
     /// This phone's own address on the network where it knows the PC, and the PC's there. None anywhere else, and none on
-    /// mobile data.
+    /// mobile data or Tailscale.
     fn at_home(&self) -> Option<(Ipv4Addr, SocketAddr)> {
         self.addresses().into_iter().find_map(|at| {
             let IpAddr::V4(ip) = at.ip() else { return None };
@@ -286,6 +399,11 @@ impl Pc {
             let IpAddr::V4(own) = socket.local_addr().ok()?.ip() else { return None };
             (ip.is_private() && own.octets()[..3] == ip.octets()[..3] && is_wifi_or_cable(own)).then_some((own, at))
         })
+    }
+
+    /// Whether any known address of this PC is on Tailscale (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`).
+    fn has_tailscale(&self) -> bool {
+        self.addresses().into_iter().any(|at| is_tailscale(at.ip()))
     }
 
     fn why(&self, e: &Fail) -> Why {
@@ -318,7 +436,15 @@ impl Pc {
     }
 
     fn ask(&self, request: &str) -> Result<(u16, Value), Fail> {
-        let mut line = self.first()?;
+        self.ask_with(request, &self.cancel)
+    }
+
+    fn ask_write(&self, request: &str) -> Result<(u16, Value), Fail> {
+        self.ask_with(request, &self.write_cancel)
+    }
+
+    fn ask_with(&self, request: &str, cancel: &CancelSlot) -> Result<(u16, Value), Fail> {
+        let mut line = self.first_with(cancel)?;
         line.write_all(request.as_bytes())?;
         line.flush()?;
         let mut out = Vec::new();
@@ -335,6 +461,17 @@ impl Pc {
             (401, _) => Ok(Answer::PutOut),
             (404, _) => Ok(Answer::NotFound),
             (code, _) => Err(format!("answer {code}").into()),
+        }
+    }
+}
+
+/// Whether `ip` belongs to Tailscale's IPv4 (`100.64.0.0/10`) or IPv6 (`fd7a:115c:a1e0::/48`) range.
+pub(crate) fn is_tailscale(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => a.octets()[0] == 100 && a.octets()[1] & 0xC0 == 64,
+        IpAddr::V6(a) => {
+            let seg = a.segments();
+            seg[0] == 0xfd7a && seg[1] == 0x115c && seg[2] == 0xa1e0
         }
     }
 }
@@ -526,16 +663,14 @@ impl Link {
 
     /// Everything that came since the last time. Called every moment while the app is on the screen, which keeps it asking.
     pub fn hear(&self) -> Vec<Said> {
-        let was_gone = {
+        let cut = {
             let mut w = self.shared.wanted();
             let gone = !w.seen_at.is_some_and(|t| t.elapsed().is_ok_and(|gone| gone < GONE_AFTER));
             (w.seen, w.seen_at) = (Some(Instant::now()), Some(SystemTime::now()));
-            if let Some(pc) = w.pc.as_ref().filter(|_| gone) {
-                pc.returns.fetch_add(1, Ordering::Relaxed);
-            }
-            gone
+            if gone { w.pc.as_ref().map(|pc| pc.cancel.clone()) } else { None }
         };
-        if was_gone {
+        if let Some(cancel) = cut {
+            cancel.cut();
             self.shared.changed.notify_all();
         }
         self.said.try_iter().collect()
@@ -570,16 +705,110 @@ impl Link {
         self.post("/worktree/clean", mark, json!({"id": project, "branch": branch}), missing, Said::CleanedWorktree);
     }
 
+    /// Asks for the models the PC can start a new session with, once; [`Said::Models`] follows.
+    pub fn models(&self) {
+        self.fetch("/models".into(), "Update Hearth on this PC to start new sessions.", Said::Models);
+    }
+
+    /// Starts a new session on the PC; [`Said::StartedSession`] follows.
+    pub fn new_session(&self, mark: String, body: Value) {
+        let missing = |why: &str| match why {
+            "" | "not found" => "Update Hearth on this PC to start new sessions.".to_string(),
+            why => why.to_string(),
+        };
+        self.post_json("/session/new", mark, body, missing, Said::StartedSession);
+    }
+
+    /// Plans bringing `branch` into the project's main branch; [`Said::LandingPlan`] follows.
+    pub fn plan_land(&self, project: &str, branch: &str) {
+        let missing = |why: &str| match why {
+            "" | "not found" => "Update Hearth on this PC to bring branches in.".to_string(),
+            why => why.to_string(),
+        };
+        let (project_owned, branch_owned) = (project.to_string(), branch.to_string());
+        let body = json!({"id": project, "branch": branch});
+        self.post_read("/worktree/plan", body, missing, move |got| Said::LandingPlan { project: project_owned, branch: branch_owned, got });
+    }
+
+    /// Brings a branch into the project's main branch; [`Said::LandedWorktree`] follows.
+    pub fn land_worktree(&self, project: &str, branch: &str, expected_head: &str, expected_base_head: &str, mark: String) {
+        let missing = |why: &str| match why {
+            "" | "not found" => "Update Hearth on this PC to bring branches in.".to_string(),
+            why => why.to_string(),
+        };
+        let body = json!({
+            "id": project,
+            "branch": branch,
+            "expected_head": expected_head,
+            "expected_base_head": expected_base_head,
+        });
+        self.post_json("/worktree/land", mark, body, missing, Said::LandedWorktree);
+    }
+
     /// One thing for the PC to do. `missing`: what to say when it answers "not found", given its own word.
-    fn post(&self, path: &'static str, mark: String, mut body: Value, missing: fn(&str) -> String, said: fn(String, Result<Option<String>, String>) -> Said) {
+    fn post(&self, path: &'static str, mark: String, body: Value, missing: fn(&str) -> String, said: fn(String, Result<Option<String>, String>) -> Said) {
+        self.post_json(path, mark, body, missing, move |m, done| said(m, done.map(|v| v["note"].as_str().map(str::to_string)).map_err(|e| e.why)));
+    }
+
+    /// One idempotent action whose full JSON answer is passed to `said`.
+    fn post_json(&self, path: &'static str, mark: String, mut body: Value, missing: fn(&str) -> String, said: impl FnOnce(String, Result<Value, PostError>) -> Said + Send + 'static) {
         let shared = self.shared.clone();
         let Some(pc) = shared.wanted().pc.clone() else { return };
         body["mark"] = json!(mark);
         std::thread::spawn(move || {
             let body = body.to_string();
-            let head = format!("POST {path} HTTP/1.1\r\nHost: hearth\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n", pc.token, body.len());
+            let head = format!("POST {path} HTTP/1.1\r\nHost: hearth\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", pc.token, body.len());
             let request = head + &body;
+            let born = pc.write_cancel.generation();
             // The phone may have slept in the middle of it, and its Wi-Fi takes a moment to wake.
+            let first = Instant::now();
+            let mut retried_in_flight = false;
+            let answer = loop {
+                match pc.ask_write(&request) {
+                    Err(_) if pc.write_cancel.generation() == born && first.elapsed() < KEEPS_SENDING => std::thread::sleep(BREATHER),
+                    Ok((409, ref v))
+                        if !retried_in_flight
+                            && pc.write_cancel.generation() == born
+                            && v["error"].as_str() == Some(IN_FLIGHT_MSG)
+                            && first.elapsed() + IN_FLIGHT_RETRY_WAIT < LONGEST_ANSWER =>
+                    {
+                        retried_in_flight = true;
+                        std::thread::sleep(IN_FLIGHT_RETRY_WAIT);
+                    }
+                    done => break done,
+                }
+            };
+            let done = match answer {
+                Ok((200, v)) => Ok(v),
+                Ok((401, _)) => Err(PostError { why: "The PC no longer knows this phone.".into(), keep_mark: false }),
+                Ok((404, v)) => Err(PostError { why: missing(v["error"].as_str().unwrap_or_default()), keep_mark: false }),
+                Ok((409, v)) if v["error"].as_str() == Some(IN_FLIGHT_MSG) => Err(PostError {
+                    why: "The PC is still working on this request. Try again in a moment.".into(),
+                    keep_mark: true,
+                }),
+                Ok((_, v)) => Err(PostError {
+                    why: v["error"].as_str().unwrap_or("The PC did not do it.").to_string(),
+                    keep_mark: false,
+                }),
+                Err(_) => Err(PostError {
+                    why: "The PC does not answer. Try again: it is never done twice.".into(),
+                    keep_mark: true,
+                }),
+            };
+            shared.say(said(mark, done));
+            shared.wanted().talk_moved = true;
+            shared.changed.notify_all();
+        });
+    }
+
+    /// A read-only POST whose answer is awaited on demand.
+    fn post_read(&self, path: &'static str, body: Value, missing: fn(&str) -> String, said: impl FnOnce(Result<Value, String>) -> Said + Send + 'static) {
+        let shared = self.shared.clone();
+        let Some(pc) = shared.wanted().pc.clone() else { return };
+        std::thread::spawn(move || {
+            let body = body.to_string();
+            let head = format!("POST {path} HTTP/1.1\r\nHost: hearth\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", pc.token, body.len());
+            let request = head + &body;
             let first = Instant::now();
             let answer = loop {
                 match pc.ask(&request) {
@@ -587,16 +816,31 @@ impl Link {
                     done => break done,
                 }
             };
-            let done = match answer {
-                Ok((200, v)) => Ok(v["note"].as_str().map(str::to_string)),
+            shared.say(said(match answer {
+                Ok((200, v)) => Ok(v),
                 Ok((401, _)) => Err("The PC no longer knows this phone.".into()),
                 Ok((404, v)) => Err(missing(v["error"].as_str().unwrap_or_default())),
-                Ok((_, v)) => Err(v["error"].as_str().unwrap_or("The PC did not do it.").to_string()),
-                Err(_) => Err("The PC does not answer. Try again: it is never done twice.".into()),
+                Ok((_, v)) => Err(v["error"].as_str().unwrap_or("This could not be read from the PC.").to_string()),
+                Err(_) => Err("This could not be read from the PC. Press Refresh to try again.".into()),
+            }));
+        });
+    }
+
+    /// Asks for the PC's sessions, once; [`Said::Sessions`] follows.
+    pub fn sessions(&self) {
+        let shared = self.shared.clone();
+        let Some(pc) = shared.wanted().pc.clone() else { return };
+        std::thread::spawn(move || {
+            let first = Instant::now();
+            let answer = loop {
+                match pc.get("/sessions") {
+                    Err(_) if first.elapsed() < KEEPS_SENDING => std::thread::sleep(BREATHER),
+                    done => break done,
+                }
             };
-            shared.say(said(mark, done));
-            shared.wanted().talk_moved = true;
-            shared.changed.notify_all();
+            if let Ok(Answer::Ok(v)) = answer {
+                shared.say(Said::Sessions(v));
+            }
         });
     }
 
@@ -657,16 +901,33 @@ impl Link {
 
     /// Tries once more now, on the whole home network too; [`Said::Reached`] or [`Said::Lost`] follows.
     pub fn try_again(&self) {
-        self.shared.wanted().try_again = true;
+        let cancel = {
+            let mut w = self.shared.wanted();
+            w.try_again = true;
+            w.pc.as_ref().map(|pc| {
+                *pc.good.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                pc.cancel.clone()
+            })
+        };
+        if let Some(cancel) = cancel {
+            cancel.cut();
+        }
         self.shared.changed.notify_all();
     }
 
     /// Forgets the PC. The PC goes on listing this phone until it is removed there.
     pub fn disconnect(&self) {
-        let mut w = self.shared.wanted();
-        (w.round, w.pc, w.talk) = (w.round + 1, None, None);
-        let _ = std::fs::remove_file(&self.shared.file);
-        drop(w);
+        let cancels = {
+            let mut w = self.shared.wanted();
+            let cancels = w.pc.as_ref().map(|pc| (pc.cancel.clone(), pc.write_cancel.clone()));
+            (w.round, w.pc, w.talk) = (w.round + 1, None, None);
+            let _ = std::fs::remove_file(&self.shared.file);
+            cancels
+        };
+        if let Some((read_cancel, write_cancel)) = cancels {
+            read_cancel.cut();
+            write_cancel.cut();
+        }
         self.shared.changed.notify_all();
     }
 
@@ -681,7 +942,15 @@ impl Link {
 
 impl Drop for Link {
     fn drop(&mut self) {
-        self.shared.wanted().round += 1;
+        let cancels = {
+            let mut w = self.shared.wanted();
+            w.round += 1;
+            w.pc.as_ref().map(|pc| (pc.cancel.clone(), pc.write_cancel.clone()))
+        };
+        if let Some((read_cancel, write_cancel)) = cancels {
+            read_cancel.cut();
+            write_cancel.cut();
+        }
         self.shared.changed.notify_all();
     }
 }
@@ -692,6 +961,7 @@ fn pair(shared: &Arc<Shared>, offer: Offer, phone: &str) -> Result<String, Strin
     let request = format!("POST /pair HTTP/1.1\r\nHost: hearth\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     let far = |e: Fail| match pc.why(&e) {
         Why::OtherCertificate => "This code is no longer right for this PC. Have the PC show a new one.",
+        Why::Elsewhere if pc.has_tailscale() => "This phone is not on the PC's network. Connect both to the same Wi-Fi or Tailscale, then try again.",
         Why::Elsewhere => "This phone is not on the PC's network. Connect both to the same Wi-Fi, then try again.",
         Why::Silent => "The PC does not answer. Windows' firewall may be blocking Hearth: on the PC, allow Hearth on private networks, then try again.",
     };
@@ -778,7 +1048,7 @@ fn follow_changes(shared: &Shared, pc: &Pc, round: u64) {
             Ok(None) => return shared.put_out(round),
             Err(e) => {
                 // What failed before the app was away says nothing about now.
-                let returns = pc.returns.load(Ordering::Relaxed);
+                let returns = pc.cancel.generation();
                 if failing.is_none_or(|f| f.1 != returns) {
                     (failed, failing) = (0, Some((Instant::now(), returns)));
                 }
@@ -1157,7 +1427,7 @@ pub(crate) mod tests {
     fn the_address_that_answered_is_asked_alone_and_a_dead_one_is_left_behind() {
         let doors = [0, 1].map(|_| TcpListener::bind("127.0.0.1:0").unwrap());
         let at = doors.each_ref().map(|d| d.local_addr().unwrap());
-        doors.each_ref().map(|d| d.set_nonblocking(true).unwrap());
+        let _ = doors.each_ref().map(|d| d.set_nonblocking(true).unwrap());
         // Neither is the PC, so all fail; what counts is who was called.
         let called = || {
             std::thread::sleep(Duration::from_millis(100));
@@ -1190,5 +1460,221 @@ pub(crate) mod tests {
         let t = Instant::now();
         assert!(Pc::new(&"ab".repeat(32), vec![address]).unwrap().get("/sessions").is_err());
         assert!(t.elapsed() < LONGEST_CONNECT + Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
+    fn a_server_with_body(door: TcpListener, answer: impl Fn(&str, &str) -> (u16, Value) + Send + Sync + 'static) -> String {
+        const SIGNED: &[u8] = &[6, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 4, 3, 2];
+        const KEY: &[u8] = &[6, 7, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 2, 1, 6, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 3, 1, 7];
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &aws_lc_rs::rand::SystemRandom::new()).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref()).unwrap();
+        let day: &[u8] = &der(0x17, &[b"260101000000Z"]);
+        let public = der(0x30, &[&der(0x30, &[KEY]), &der(3, &[&[0], pair.public_key().as_ref()])]);
+        let signed = der(0x30, &[SIGNED]);
+        let body = der(0x30, &[&[0xA0, 3, 2, 1, 2, 2, 1, 1], &signed, &[0x30, 0], &der(0x30, &[day, day]), &[0x30, 0], &public]);
+        let certificate = der(0x30, &[&body, &signed, &der(3, &[&[0, 1]])]);
+        let fingerprint = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &certificate).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let key = rustls::crypto::aws_lc_rs::sign::any_ecdsa_type(&PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.as_ref()))).unwrap();
+        let shown = SingleCertAndKey::from(CertifiedKey::new(vec![CertificateDer::from(certificate)], key));
+        let config = ServerConfig::builder_with_provider(Arc::new(default_provider())).with_protocol_versions(&[&rustls::version::TLS13]).unwrap();
+        let config = Arc::new(config.with_no_client_auth().with_cert_resolver(Arc::new(shown)));
+        let answer = Arc::new(answer);
+        std::thread::spawn(move || {
+            for tcp in door.incoming().flatten() {
+                let answer = answer.clone();
+                let mut line = StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), tcp);
+                std::thread::spawn(move || -> io::Result<()> {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    let (head_end, content_len) = loop {
+                        let n = line.read(&mut chunk)?;
+                        if n == 0 {
+                            return Ok(());
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..pos]);
+                            let len = head
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
+                                })
+                                .unwrap_or(0);
+                            break (pos + 4, len);
+                        }
+                    };
+                    while buf.len() < head_end + content_len {
+                        let n = line.read(&mut chunk)?;
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let path = head.split(' ').nth(1).unwrap_or_default().to_string();
+                    let req_body = String::from_utf8_lossy(&buf[head_end..(head_end + content_len).min(buf.len())]).to_string();
+                    let (status, resp) = answer(&path, &req_body);
+                    write!(line, "HTTP/1.1 {status} OK\r\n\r\n{resp}")?;
+                    line.conn.send_close_notify();
+                    line.flush()
+                });
+            }
+        });
+        fingerprint
+    }
+
+    #[test]
+    fn wire_read_cancels_immediately_on_retry_without_polling() {
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = door.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (_sock, _) = door.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(10));
+        });
+        let cancel = CancelSlot::default();
+        let born = cancel.generation();
+        let tcp = TcpStream::connect(addr).unwrap();
+        let guard = cancel.guard(born, &tcp).unwrap().expect("registered");
+        let mut wire = Wire { tcp, until: Instant::now() + Duration::from_secs(30), _guard: Some(guard) };
+        let cutter = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            cutter.cut();
+        });
+        let started = Instant::now();
+        let mut buf = [0u8; 64];
+        let res = wire.read(&mut buf);
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(500), "read took {elapsed:?}: {res:?}");
+        assert!(matches!(res, Ok(0) | Err(_)));
+        drop(wire);
+        assert!(cancel.active.lock().unwrap().is_empty());
+        // Dropping a guard clears its slot even without cut().
+        let door2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = door2.local_addr().unwrap();
+        let server2 = std::thread::spawn(move || {
+            let (_sock, _) = door2.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        let cancel2 = CancelSlot::default();
+        let tcp2 = TcpStream::connect(addr2).unwrap();
+        let guard2 = cancel2.guard(cancel2.generation(), &tcp2).unwrap().expect("registered");
+        assert_eq!(cancel2.active.lock().unwrap().len(), 1);
+        drop(guard2);
+        assert!(cancel2.active.lock().unwrap().is_empty());
+        drop(server);
+        drop(server2);
+    }
+
+    #[test]
+    fn new_session_plan_and_land_post_expected_bodies_and_handle_older_pc_404() {
+        let seen = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let log = seen.clone();
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = door.local_addr().unwrap();
+        let dir = std::env::temp_dir().join(format!("hearth-phone-b2-{}-{}", std::process::id(), at.port()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fingerprint = a_server_with_body(door, move |path, body| {
+            let parsed = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
+            log.lock().unwrap().push((path.to_string(), parsed));
+            match path {
+                "/models" => (200, json!({"providers": [{"provider": "anthropic", "startable": true, "models": []}]})),
+                "/session/new" => (200, json!({"session_id": "s-new", "branch": "hearth/new", "note": "Started."})),
+                "/worktree/plan" => (200, json!({"project": "harbour", "branch": "hearth/fix", "into": "main", "head": "h1", "base_head": "b1", "ready": true})),
+                "/worktree/land" => (200, json!({"done": true, "into": "main", "branch": "hearth/fix", "note": "Landed."})),
+                _ => quiet(),
+            }
+        });
+        let mut pc = Pc::new(&fingerprint, vec![at]).unwrap();
+        (pc.token, pc.name) = ("t".into(), "demo-pc".into());
+        pc.save(&dir.join(format!("pc-{}.json", pc.key()))).unwrap();
+        let links = Link::all(&dir);
+        links[0].models();
+        links[0].new_session("m-new".into(), json!({"id": "harbour", "provider": "anthropic", "model": "claude-next", "effort": "high", "worktree": true, "prompt": "Ship it"}));
+        links[0].plan_land("harbour", "hearth/fix");
+        links[0].land_worktree("harbour", "hearth/fix", "h1", "b1", "m-land".into());
+        let said = hear_until(&links[0], 4, |s| matches!(s, Said::Models(_) | Said::StartedSession(..) | Said::LandingPlan { .. } | Said::LandedWorktree(..)));
+        assert!(said.iter().any(|s| matches!(s, Said::Models(Ok(_)))), "{said:?}");
+        assert!(said.iter().any(|s| matches!(s, Said::StartedSession(m, Ok(v)) if m == "m-new" && v["session_id"] == "s-new")), "{said:?}");
+        assert!(said.iter().any(|s| matches!(s, Said::LandingPlan { project, branch, got: Ok(v) } if project == "harbour" && branch == "hearth/fix" && v["ready"] == true)), "{said:?}");
+        assert!(said.iter().any(|s| matches!(s, Said::LandedWorktree(m, Ok(v)) if m == "m-land" && v["done"] == true)), "{said:?}");
+        let recorded = seen.lock().unwrap().clone();
+        let body_of = |path: &str| recorded.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone()).unwrap_or_else(|| panic!("missing {path}: {recorded:?}"));
+        assert_eq!(body_of("/session/new"), json!({"id": "harbour", "mark": "m-new", "provider": "anthropic", "model": "claude-next", "effort": "high", "worktree": true, "prompt": "Ship it"}));
+        assert_eq!(body_of("/worktree/plan"), json!({"id": "harbour", "branch": "hearth/fix"}));
+        assert_eq!(body_of("/worktree/land"), json!({"id": "harbour", "mark": "m-land", "branch": "hearth/fix", "expected_head": "h1", "expected_base_head": "b1"}));
+        links[0].disconnect();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Older PC returning 404 keeps pairing and answers calmly.
+        let (dir404, file404, links404) = known("older-b2", |path| {
+            if matches!(path, "/models" | "/session/new" | "/worktree/plan" | "/worktree/land") {
+                return (404, json!({"error": "not found"}));
+            }
+            quiet()
+        });
+        links404[0].models();
+        links404[0].new_session("m1".into(), json!({"id": "harbour", "provider": "anthropic", "worktree": true, "prompt": "Hi"}));
+        links404[0].plan_land("harbour", "hearth/fix");
+        links404[0].land_worktree("harbour", "hearth/fix", "h1", "b1", "m2".into());
+        let said404 = hear_until(&links404[0], 4, |s| matches!(s, Said::Models(_) | Said::StartedSession(..) | Said::LandingPlan { .. } | Said::LandedWorktree(..)));
+        assert!(said404.contains(&Said::Models(Err("Update Hearth on this PC to start new sessions.".into()))), "{said404:?}");
+        assert!(said404.contains(&Said::StartedSession("m1".into(), Err(PostError { why: "Update Hearth on this PC to start new sessions.".into(), keep_mark: false }))), "{said404:?}");
+        assert!(said404.contains(&Said::LandingPlan { project: "harbour".into(), branch: "hearth/fix".into(), got: Err("Update Hearth on this PC to bring branches in.".into()) }), "{said404:?}");
+        assert!(said404.contains(&Said::LandedWorktree("m2".into(), Err(PostError { why: "Update Hearth on this PC to bring branches in.".into(), keep_mark: false }))), "{said404:?}");
+        assert!(file404.exists() && !said404.contains(&Said::PutOut));
+        links404[0].disconnect();
+        let _ = std::fs::remove_dir_all(&dir404);
+    }
+
+    #[test]
+    fn post_json_distinguishes_refusal_from_in_flight_and_survives_try_again() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        let (dir, _, links) = known("post-err", move |path| {
+            match path {
+                "/session/new" => {
+                    let n = count.fetch_add(1, Ordering::Relaxed);
+                    match n {
+                        0 => (400, json!({"error": "Invalid model."})),
+                        1 | 2 => (409, json!({"error": "This is being sent already."})),
+                        _ => (200, json!({"done": true, "session_id": "s-ok"})),
+                    }
+                }
+                "/worktree/land" => {
+                    std::thread::sleep(Duration::from_millis(300));
+                    (200, json!({"done": true, "into": "main"}))
+                }
+                _ => quiet(),
+            }
+        });
+        links[0].new_session("m-refuse".into(), json!({"id": "app"}));
+        let refused = hear_until(&links[0], 1, |s| matches!(s, Said::StartedSession(m, _) if m == "m-refuse"));
+        assert!(refused.contains(&Said::StartedSession("m-refuse".into(), Err(PostError { why: "Invalid model.".into(), keep_mark: false }))), "{refused:?}");
+
+        links[0].new_session("m-inflight".into(), json!({"id": "app"}));
+        let inflight = hear_until(&links[0], 1, |s| matches!(s, Said::StartedSession(m, _) if m == "m-inflight"));
+        assert_eq!(attempts.load(Ordering::Relaxed), 3, "retried once on 409 in-flight");
+        assert!(inflight.iter().any(|s| matches!(s, Said::StartedSession(m, Err(e)) if m == "m-inflight" && e.keep_mark)), "{inflight:?}");
+
+        links[0].land_worktree("app", "hearth/fix", "h1", "b1", "m-land".into());
+        std::thread::sleep(Duration::from_millis(60));
+        links[0].try_again();
+        let landed = hear_until(&links[0], 1, |s| matches!(s, Said::LandedWorktree(m, _) if m == "m-land"));
+        assert!(landed.iter().any(|s| matches!(s, Said::LandedWorktree(m, Ok(v)) if m == "m-land" && v["done"] == true)), "{landed:?}");
+        links[0].disconnect();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tailscale_address_does_not_enable_lan_neighbour_scan() {
+        let ts_v4 = Pc::new(&"ab".repeat(32), vec!["100.101.102.103:7480".parse().unwrap()]).unwrap();
+        assert!(ts_v4.has_tailscale() && ts_v4.at_home().is_none());
+        let ts_v6 = Pc::new(&"ab".repeat(32), vec!["[fd7a:115c:a1e0::42]:7480".parse().unwrap()]).unwrap();
+        assert!(ts_v6.has_tailscale() && ts_v6.at_home().is_none());
+        let lan = Pc::new(&"ab".repeat(32), vec!["192.168.1.20:7480".parse().unwrap()]).unwrap();
+        assert!(!lan.has_tailscale());
+        let non_ts = Pc::new(&"ab".repeat(32), vec!["100.63.255.1:7480".parse().unwrap(), "100.128.0.1:7480".parse().unwrap()]).unwrap();
+        assert!(!non_ts.has_tailscale());
     }
 }

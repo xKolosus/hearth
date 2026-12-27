@@ -4,12 +4,14 @@ What a paired phone or another PC reads, and what a phone may do. Off by default
 The head of `mod.rs` says what each file is for.
 
 A request goes `doors.rs` (sockets, TLS) → `http.rs` (one request per connection, small) → `limits.rs` → `answers.rs`
-(`respond`: token, path, level) → `live.rs` (the data) or `acts.rs` (say, answer, stop) → `secrets.rs` (`hide_all`).
+(`respond`: token, path, level) → `live.rs` (the data) or `acts.rs` (say, answer, stop, a new session, a
+worktree's work) → `secrets.rs` (`hide_all`).
 
 | To change | Start at |
 |---|---|
 | Add something to read | the path in `answers.rs` (both lists), the data in `live.rs`, a stamp in `changes.rs` so that phones hear of it |
-| What a phone may do | `acts.rs` (`Act`, `take`) |
+| What a phone may do | `acts.rs` (`Act`, `take`; `take_json` for an answer of its own) |
+| Bringing a worktree's work into main | `bring_in.rs` |
 | Pairing, levels, removing | `store.rs`; the code's text: `offer.rs` |
 | Turning on, status in words | `switch.rs`, `status.rs` |
 | Where it listens | `addresses.rs`, `doors.rs` |
@@ -37,6 +39,15 @@ It runs as `hearth gateway-program`, which `serve/gateway_keeper.rs` starts and 
   them, and secrets are scrubbed before 64 KB truncation.
 - `POST /worktree/clean` requires `Level::Full`, encryption, and an idempotency `mark`, and removes only Hearth-owned,
   clean, merged worktrees with no active session (never `force`).
+- A session that a phone begins (`POST /session/new`) asks before it acts: `skip_permissions` is false and the mode is
+  Default, whatever the request says. Its model must be on the saved list, and only Claude can be begun.
+- A phone never commits: `bring_in.rs` calls `git::land_exactly`, never `git::land`, which commits what is not committed. It
+  brings in only the two commits the phone was shown, and nothing git says goes into an answer.
+- A private folder of a project lies elsewhere in a worktree. Ask `live::is_shown` about every file of a checkout: it looks
+  under the project's own folder too. `allowed_by_folder` alone shows it to the phone.
+- A session that a phone began is among the sessions before a scan finds it (`with_sessions`, `RecentNew`), and is asked the
+  same questions as any other: never serve it past them.
+- A phone begins five sessions a minute at most, and none while three runs of phones go on.
 
 ## Test
 

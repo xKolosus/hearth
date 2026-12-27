@@ -17,6 +17,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import java.io.File;
 import java.util.HashSet;
@@ -26,7 +27,8 @@ import java.util.Set;
 
 /**
  * Keeps {@link Watch} alive while the app is off the screen, and shows what it finds: an agent that needs you, one that
- * finished. The phone is kept awake while a PC answers, and no longer than {@link #AWAY_AFTER} when none does.
+ * finished. Any wake lock is held briefly while connecting or retrying and released as soon as work finishes or the app
+ * returns to the screen.
  */
 public class WatchService extends Service {
     private static final String PAUSE = "dev.hearth.phone.PAUSE";
@@ -37,10 +39,15 @@ public class WatchService extends Service {
     /** The permanent notification; all others have {@link #NOTICE} and are told apart by their tags. */
     private static final int STANDING = 1;
     private static final int NOTICE = 2;
-    private static final long AWAY_AFTER = 2 * 60 * 1000;
+    /** Longest time a partial wake lock is ever held for one connect or retry burst. */
+    private static final long WAKE_FOR = 15_000L;
+    /** Ignore initial onAvailable callbacks fired right after registering the network callback. */
+    private static final long IGNORE_INITIAL_AVAILABLE_MS = 1_000L;
 
-    /** Both used on the main thread only. */
-    private static WatchService running;
+    /** Shared across rapid restarts; updated on the main thread only. */
+    private static volatile WatchService running;
+    private static volatile long generation;
+    private static Thread activeReader;
     private static boolean onScreen;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -126,27 +133,58 @@ public class WatchService extends Service {
     }
 
     private void begin() {
+        Thread prev = activeReader;
+        if (prev != null && prev.isAlive()) {
+            Watch.end();
+            try {
+                prev.join(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        final long myGen = ++generation;
         running = this;
         Watch.begin(getFilesDir().getPath());
         if (!onScreen) {
             lookAnew();
         }
         reader = new Thread(() -> {
-            while (!over) {
+            while (!over && generation == myGen && running == this) {
                 String event = Watch.next();
                 if (event == null) {
                     return;
                 }
-                main.post(() -> heard(event));
+                if (!over && generation == myGen && running == this) {
+                    main.post(() -> {
+                        if (!over && generation == myGen && running == this) {
+                            heard(event);
+                        }
+                    });
+                }
             }
         }, "hearth-watch");
+        activeReader = reader;
         reader.start();
+        final long registeredAt = SystemClock.elapsedRealtime();
         networks = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(Network network) {
+                if (SystemClock.elapsedRealtime() - registeredAt < IGNORE_INITIAL_AVAILABLE_MS) {
+                    return;
+                }
                 main.post(() -> {
-                    if (!over && !onScreen) {
-                        stayAwakeForAWhile();
+                    if (!over && !onScreen && running == WatchService.this) {
+                        stayAwakeBriefly(WAKE_FOR);
+                        Watch.retry();
+                    }
+                });
+            }
+
+            @Override
+            public void onLost(Network network) {
+                main.post(() -> {
+                    if (!over && !onScreen && running == WatchService.this) {
+                        stayAwakeBriefly(WAKE_FOR);
                         Watch.retry();
                     }
                 });
@@ -161,50 +199,63 @@ public class WatchService extends Service {
     public void onDestroy() {
         over = true;
         main.removeCallbacksAndMessages(null);
+        if (networks != null) {
+            getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networks);
+            networks = null;
+        }
         if (running == this) {
             running = null;
             Watch.end();
         }
-        if (reader != null) {
+        Thread old = reader;
+        reader = null;
+        if (old != null) {
             try {
-                reader.join(500);
+                old.join(500);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            reader = null;
+            if (activeReader == old && !old.isAlive()) {
+                activeReader = null;
+            }
         }
-        if (networks != null) {
-            getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networks);
-        }
-        letSleep.run();
+        releaseAwake();
         super.onDestroy();
+    }
+
+    private void releaseAwake() {
+        main.removeCallbacks(letSleep);
+        if (awake.isHeld()) {
+            awake.release();
+        }
     }
 
     /** While the app is on screen the watcher rests and holds no wake lock. */
     private void restOnScreen() {
         answering.clear();
-        main.removeCallbacks(letSleep);
-        letSleep.run();
+        releaseAwake();
     }
 
-    /** Every PC is asked anew: the phone stays awake for the answers, however they were before. */
+    /** Every PC is asked anew: hold a short bounded wake lock for the reconnect burst. */
     private void lookAnew() {
         answering.clear();
         // What the person disconnected meanwhile is no longer named.
         names.keySet().removeIf(pc -> !new File(getFilesDir(), "pc-" + pc + ".json").exists());
-        stayAwakeForAWhile();
+        stayAwakeBriefly(WAKE_FOR);
         show();
     }
 
-    private void stayAwakeForAWhile() {
-        if (onScreen) {
+    private void stayAwakeBriefly(long ms) {
+        if (over || onScreen) {
             return;
         }
-        awake.acquire();
-        main.removeCallbacks(letSleep);
-        if (answering.isEmpty()) {
-            main.postDelayed(letSleep, AWAY_AFTER);
+        long bounded = Math.min(Math.max(ms, 0L), WAKE_FOR);
+        if (bounded == 0L) {
+            return;
         }
+        main.removeCallbacks(letSleep);
+        awake.acquire(bounded);
+        main.postDelayed(letSleep, bounded);
     }
 
     /** One event of {@link Watch#next}. */
@@ -218,11 +269,9 @@ public class WatchService extends Service {
             if ("here".equals(f[0])) {
                 if (!onScreen) {
                     answering.add(f[1]);
-                    main.removeCallbacks(letSleep);
-                    awake.acquire();
                 }
-            } else if (answering.remove(f[1]) && answering.isEmpty()) {
-                main.postDelayed(letSleep, AWAY_AFTER);
+            } else {
+                answering.remove(f[1]);
             }
             show();
         } else if (f.length == 6 && ("needs_you".equals(f[0]) || "finished".equals(f[0]))) {

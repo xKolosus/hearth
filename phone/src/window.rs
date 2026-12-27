@@ -57,6 +57,11 @@ mod here {
                             link.try_again();
                         }
                     }
+                    Ask::Sessions(pc) => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.sessions();
+                        }
+                    }
                     Ask::Projects(pc) => {
                         if let Some(link) = self.links.iter().find(|l| l.key == pc) {
                             link.projects();
@@ -85,6 +90,26 @@ mod here {
                     Ask::CleanWorktree { pc, project, branch, mark } => {
                         if let Some(link) = self.links.iter().find(|l| l.key == pc) {
                             link.clean_worktree(&project, &branch, mark);
+                        }
+                    }
+                    Ask::Models(pc) => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.models();
+                        }
+                    }
+                    Ask::NewSession { pc, mark, body } => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.new_session(mark, body);
+                        }
+                    }
+                    Ask::PlanLand { pc, project, branch } => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.plan_land(&project, &branch);
+                        }
+                    }
+                    Ask::LandWorktree { pc, project, branch, expected_head, expected_base_head, mark } => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.land_worktree(&project, &branch, &expected_head, &expected_base_head, mark);
                         }
                     }
                     Ask::Disconnect(pc) => {

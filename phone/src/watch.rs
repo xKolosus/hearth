@@ -5,11 +5,10 @@
 //! It only reads what the phone keeps: a pairing is never written or removed here.
 
 use crate::data::{self, Session};
-use crate::link::{pc_files, Answer, Fail, Pc, LOST_AFTER};
+use crate::link::{pc_files, Answer, CancelSlot, Fail, Pc, LOST_AFTER};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -130,16 +129,20 @@ struct Inner {
     looks: u64,
     /// Rises when a network came.
     retries: u64,
-    /// Each PC that is followed: raising its number ends the request that waits at it.
-    workers: HashMap<String, Arc<AtomicUsize>>,
+    /// Each PC that is followed: cutting its slot ends the request that waits at it immediately.
+    workers: HashMap<String, CancelSlot>,
     out: Option<Sender<String>>,
 }
 
 impl Inner {
-    fn cut(&self) {
-        for returns in self.workers.values() {
-            returns.fetch_add(1, Ordering::Relaxed);
-        }
+    fn take_cuts(&self) -> Vec<CancelSlot> {
+        self.workers.values().cloned().collect()
+    }
+}
+
+fn cut_all(slots: Vec<CancelSlot>) {
+    for slot in slots {
+        slot.cut();
     }
 }
 
@@ -198,13 +201,13 @@ impl Watching {
             if s.ended || s.workers.contains_key(&key) {
                 continue;
             }
-            let returns = pc.returns.clone();
-            s.workers.insert(key.clone(), returns.clone());
+            let cancel = pc.cancel.clone();
+            s.workers.insert(key.clone(), cancel.clone());
             let (shared, name) = (self.clone(), key.clone());
             let started = std::thread::Builder::new().spawn(move || {
-                follow(&shared, &file, &name, &returns);
+                follow(&shared, &file, &name, &cancel);
                 let mut s = shared.inner();
-                if s.workers.get(&name).is_some_and(|r| Arc::ptr_eq(r, &returns)) {
+                if s.workers.get(&name).is_some_and(|r| r.same(&cancel)) {
                     s.workers.remove(&name);
                 }
             });
@@ -245,7 +248,7 @@ fn look_at(pc: &Pc, mark: &str) -> Result<Looked, Fail> {
 }
 
 /// One PC, until watching ends, it is disconnected, or it no longer knows this phone.
-fn follow(shared: &Watching, file: &Path, key: &str, returns: &Arc<AtomicUsize>) {
+fn follow(shared: &Watching, file: &Path, key: &str, cancel: &CancelSlot) {
     let mut tracker = Tracker::new(key.to_string(), String::new());
     let mut good: Option<SocketAddr> = None;
     let (mut mark, mut looked, mut retried) = (String::new(), 0, 0);
@@ -258,12 +261,13 @@ fn follow(shared: &Watching, file: &Path, key: &str, returns: &Arc<AtomicUsize>)
             tracker.forget();
         }
         if retries != retried {
-            // A network came: it is tried often again.
-            (retried, failing) = (retries, None);
+            // A network changed or was lost: clear the cached address so LAN and Tailscale race immediately.
+            (retried, failing, good) = (retries, None, None);
+            mark.clear();
         }
         // Read each time: the app may have learnt another address, or been connected anew.
         let Some(mut pc) = Pc::saved(file) else { return };
-        pc.returns = returns.clone();
+        pc.cancel = cancel.clone();
         *pc.good.lock().unwrap_or_else(PoisonError::into_inner) = good;
         tracker.pc_name = pc.name.clone();
         let answer = look_at(&pc, &mark);
@@ -319,15 +323,16 @@ impl Watcher {
 
     /// The app came to the screen, where the person sees it all, or left it.
     pub fn look(&self, on_screen: bool) {
-        {
+        let slots = {
             let mut s = self.shared.inner();
             if s.on_screen == on_screen || s.ended {
                 return;
             }
             s.on_screen = on_screen;
             s.looks += 1;
-            s.cut();
-        }
+            s.take_cuts()
+        };
+        cut_all(slots);
         self.shared.changed.notify_all();
         if !on_screen {
             // One may have been connected meanwhile.
@@ -335,13 +340,14 @@ impl Watcher {
         }
     }
 
-    /// A network came: try now.
+    /// A network came or was lost: cut dead sockets and try now.
     pub fn retry(&self) {
-        {
+        let slots = {
             let mut s = self.shared.inner();
             s.retries += 1;
-            s.cut();
-        }
+            s.take_cuts()
+        };
+        cut_all(slots);
         self.shared.changed.notify_all();
     }
 
@@ -352,12 +358,13 @@ impl Watcher {
     }
 
     pub fn end(&self) {
-        {
+        let slots = {
             let mut s = self.shared.inner();
             s.ended = true;
             s.out = None;
-            s.cut();
-        }
+            s.take_cuts()
+        };
+        cut_all(slots);
         self.shared.changed.notify_all();
     }
 }

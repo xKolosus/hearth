@@ -128,6 +128,32 @@ pub enum Do {
     Refresh,
     /// Removes the copy with this branch.
     Clean(String),
+    /// Opens the new session screen.
+    NewSession,
+    /// Selects a project on the new session screen.
+    PickProject(String),
+    /// Selects a provider (and optional model) on the new session screen.
+    PickModel(String, Option<String>),
+    /// Expands or collapses older models on the new session screen.
+    ToggleOlderModels,
+    /// Selects or clears an effort level on the new session screen.
+    PickEffort(String),
+    /// Toggles creating a new worktree on the new session screen.
+    ToggleWorktree,
+    /// Submits the new session form.
+    StartSession,
+    /// Opens the landing plan screen for this branch.
+    PlanLand(String),
+    /// Refreshes the open landing plan.
+    RefreshLand,
+    /// Confirms bringing the planned branch in (guarded by expected SHAs and UNREAD).
+    ConfirmLand(String, String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Red,
+    Amber,
 }
 
 /// What a project's screen shows.
@@ -185,6 +211,14 @@ pub enum Part {
     Failed(String),
     /// Lines of a patch that are of one kind.
     Diff { kind: Line, text: String },
+    /// A warning or blocking notice card.
+    Alert { tone: Tone, title: String, lines: Vec<String> },
+    /// Selectable chips (e.g. effort levels).
+    Chips { items: Vec<(String, Do, bool)> },
+    /// A selectable option row with a dot indicator.
+    Option { title: String, detail: String, on: bool, act: Do },
+    /// An on/off toggle row.
+    Toggle { title: String, on: bool, act: Do },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -200,8 +234,8 @@ pub enum Row {
     /// The main folder of a project.
     Main { branch: Option<String>, dirty: Option<u64>, open: Option<Do> },
     /// A copy beside it; `open`: the PC and the session a tap goes to, when the phone knows it. `clean`: it can be
-    /// removed from here, and whether that is being done.
-    Tree { tree: WorktreeInfo, open: Option<(String, String)>, clean: Option<bool> },
+    /// removed from here, and whether that is being done. `land`: it can be brought into the main branch.
+    Tree { tree: WorktreeInfo, open: Option<(String, String)>, clean: Option<bool>, land: bool },
     /// A changed file.
     File(DiffFile),
     /// A folder or a file of a project.
@@ -508,6 +542,59 @@ impl Pages {
                 ui.paragraph(list, Paragraph::new(text, f.mono, 12.5, ink).leading(1.35), Style::new().w(ALL).pad(8.0, 1.0, 8.0, 1.0).fill(fill))
             }
             Part::Note(text) => ui.paragraph(list, Paragraph::new(text, f.sans, 14.0, MUTED).leading(1.3), Style::new().w(ALL).pad(4.0, 14.0, 4.0, 6.0)),
+            Part::Alert { tone, title, lines } => {
+                let (title_ink, fill) = match tone {
+                    Tone::Red => (RED, RED.alpha(28)),
+                    Tone::Amber => (AMBER, AMBER_BG),
+                };
+                let around = ui.column(list, Style::new().w(ALL).pad(0.0, 12.0, 0.0, 0.0));
+                let box_ = ui.column(around, Style::new().w(ALL).radius(14.0).fill(fill).pad_all(16.0).gap(6.0));
+                if !title.is_empty() {
+                    ui.text(box_, Label::new(title, f.medium, 15.0, title_ink), Style::new().w(ALL));
+                }
+                for line in lines {
+                    ui.paragraph(box_, Paragraph::new(line, f.sans, 14.0, INK).leading(1.3), Style::new().w(ALL));
+                }
+                around
+            }
+            Part::Chips { items } => {
+                let wrap = ui.column(list, Style::new().w(ALL).pad(0.0, 4.0, 0.0, 4.0).gap(8.0));
+                for chunk in items.chunks(4) {
+                    let row = ui.row(wrap, Style::new().w(ALL).gap(8.0));
+                    for (words, act, on) in chunk {
+                        let style = Style::new().h(Len::Px(40.0)).pad(14.0, 0.0, 14.0, 0.0).radius(12.0).fill(if *on { HOVER } else { SURFACE });
+                        let chip = ui.button(row, press(words, f.medium, 14.5, if *on { INK } else { MUTED }, HOVER), style);
+                        if *on {
+                            ui.set_name(chip, &format!("{words}, chosen"));
+                        }
+                        self.acts.insert(chip, act.clone());
+                    }
+                }
+                wrap
+            }
+            Part::Option { title, detail, on, act } => {
+                let around = ui.column(list, Style::new().w(ALL).pad(0.0, 3.0, 0.0, 3.0));
+                let h = if detail.is_empty() { TOUCH } else { 56.0 };
+                let row = ui.row(around, Style::new().w(ALL).h(Len::Px(h)).radius(12.0).pad(14.0, 0.0, 14.0, 0.0).gap(12.0).cross(Align::Center).fill(if *on { HOVER } else { SURFACE }).clickable());
+                ui.set_name(row, &if *on { format!("{title}, chosen") } else { title.clone() });
+                dot(ui, row, if *on { ACCENT } else { LINE });
+                let words = ui.column(row, Style::new().w(ALL).gap(1.0));
+                ui.text(words, Label::new(title, f.medium, 15.5, INK), Style::new().w(ALL));
+                if !detail.is_empty() {
+                    ui.text(words, Label::new(detail, f.sans, 13.5, MUTED), Style::new().w(ALL));
+                }
+                self.acts.insert(row, act.clone());
+                around
+            }
+            Part::Toggle { title, on, act } => {
+                let around = ui.column(list, Style::new().w(ALL).pad(0.0, 8.0, 0.0, 4.0));
+                let row = ui.row(around, Style::new().w(ALL).h(Len::Px(TOUCH)).radius(12.0).pad(14.0, 0.0, 14.0, 0.0).gap(12.0).cross(Align::Center).fill(SURFACE).clickable());
+                ui.set_name(row, &if *on { format!("{title}, on") } else { format!("{title}, off") });
+                ui.text(row, Label::new(title, f.medium, 15.5, INK), Style::new().w(ALL));
+                pill(ui, row, if *on { "On" } else { "Off" }, if *on { ACCENT } else { MUTED });
+                self.acts.insert(row, act.clone());
+                around
+            }
         };
         self.shown.push((part, node));
     }
@@ -675,7 +762,7 @@ impl Pages {
                 };
                 ui.text(node, Label::new(&words, f.sans, 15.0, ink), Style::new());
             }
-            Row::Tree { tree: w, open, clean } => {
+            Row::Tree { tree: w, open, clean, land } => {
                 if open.is_some() {
                     ui.set_name(node, &w.slug);
                 }
@@ -702,15 +789,19 @@ impl Pages {
                 if !w.own {
                     pill(ui, pills, "external", MUTED);
                 }
-                match clean {
-                    Some(true) => {
+                match (clean, land) {
+                    (Some(true), _) => {
                         ui.text(node, Label::new("Cleaning…", f.medium, 14.0, MUTED), Style::new());
                     }
-                    Some(false) => {
+                    (Some(false), _) => {
                         let b = ui.button(node, press("Clean", f.medium, 14.0, INK, SURFACE), Style::new().h(Len::Px(TOUCH)).pad(14.0, 0.0, 14.0, 0.0).radius(12.0).fill(HOVER));
                         self.acts.insert(b, Do::Clean(w.branch.clone()));
                     }
-                    None => {}
+                    (None, true) => {
+                        let b = ui.button(node, press("Bring in", f.medium, 14.0, INK, SURFACE), Style::new().h(Len::Px(TOUCH)).pad(14.0, 0.0, 14.0, 0.0).radius(12.0).fill(HOVER));
+                        self.acts.insert(b, Do::PlanLand(w.branch.clone()));
+                    }
+                    (None, false) => {}
                 }
             }
             Row::Entry(e) => {

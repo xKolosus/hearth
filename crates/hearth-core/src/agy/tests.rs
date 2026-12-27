@@ -498,3 +498,40 @@ fn truncated_compact_user_input_falls_back_to_transcript_full() {
     assert_eq!(page.messages[0].role, "user");
     assert_eq!(page.messages[0].text, "Build unified Project sheet");
 }
+
+#[test]
+fn a_title_leaves_out_the_line_t3_code_puts_before_an_agents_message() {
+    use super::parser::strip_t3_banner;
+    let banner = "[T3 Code: the agent in T3 thread \"415d9b2d\" sent this message, not the user.]";
+    for (text, title) in [
+        (format!("{banner}\n\nReview the [gateway] changes"), "Review the [gateway] changes"),
+        (format!("  {banner} Review it"), "Review it"),
+        ("[T3 Code: the agent in \"fix [bug] 3\" sent this.]\nGo on".to_string(), "Go on"),
+        // Nothing else is there, or it is no such line.
+        (banner.to_string(), banner),
+        ("[T3 Code: cut in the mid".to_string(), "[T3 Code: cut in the mid"),
+        ("[T3 Code: open\nnot] this".to_string(), "[T3 Code: open\nnot] this"),
+        ("Explain [T3 Code: x] to me".to_string(), "Explain [T3 Code: x] to me"),
+        ("Fix the login".to_string(), "Fix the login"),
+        (String::new(), ""),
+    ] {
+        assert_eq!(strip_t3_banner(&text), title, "{text}");
+    }
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let brain = tmp.path().join("brain");
+    let logs = brain.join("conv-t3-banner").join(".system_generated").join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let said = format!("{banner}\n\nReview the gateway");
+    let line = serde_json::json!({
+        "step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "status": "DONE", "created_at": "2026-12-27T08:00:00Z",
+        "content": format!("<USER_REQUEST>\n<t3_code_instructions>\nMode: Default\n</t3_code_instructions>\n\n{said}\n</USER_REQUEST>"),
+    });
+    let transcript = logs.join("transcript.jsonl");
+    std::fs::write(&transcript, format!("{line}\n")).unwrap();
+    let rec = scan_agy_sessions(&brain, &[], Utc::now()).remove(0);
+    assert_eq!(rec.title, "Review the gateway");
+    assert!(rec.last_message.starts_with("[T3 Code:"), "only the title leaves it out: {}", rec.last_message);
+    let page = crate::history::read_history_before(&transcript, crate::Provider::Google, None, 10, false).unwrap();
+    assert_eq!(page.messages[0].text, said);
+}

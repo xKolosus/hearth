@@ -155,6 +155,21 @@ pub(crate) fn read_full_step_content(transcript_path: &Path, step_index: u64) ->
     None
 }
 
+/// A message without the line T3 Code puts before what another agent sent (`[T3 Code: the agent in T3 thread "…" sent this
+/// message, not the user.]`). All of it when nothing else is there. For titles only: the history keeps the line.
+pub(super) fn strip_t3_banner(text: &str) -> &str {
+    let whole = text.trim();
+    let Some(line) = whole.strip_prefix("[T3 Code:").map(|rest| rest.lines().next().unwrap_or_default()) else { return whole };
+    // A thread's title stands in quotes and may hold a bracket.
+    let mut quoted = false;
+    let end = line.char_indices().find(|(_, c)| {
+        quoted ^= *c == '"';
+        *c == ']' && !quoted
+    });
+    let after = end.map_or("", |(at, _)| whole["[T3 Code:".len() + at + 1..].trim_start());
+    if after.is_empty() { whole } else { after }
+}
+
 fn read_transcript_lines(
     file: &mut File,
     file_len: u64,
@@ -532,7 +547,7 @@ pub(super) fn parse_agy_transcript_with_meta(
     let title = st
         .first_user_text
         .as_deref()
-        .map(|s| truncate_clean(s, 72))
+        .map(|s| truncate_clean(strip_t3_banner(s), 72))
         .filter(|s| !s.is_empty())
         .or_else(|| {
             st.first_system_title

@@ -1,11 +1,11 @@
 //! The screens: Now, Sessions, Queue, Usage, one conversation and what it changed, projects and one project's changes, files
 //! and copies, the PC, and connecting to it. No system in here: the tests drive and draw them as they are.
 
-use crate::data::{self, DiffSummary, FileView, Item, Line, Page, Plan, ProjectDir, ProjectInfo, Queue, Session, Want, WantKind, Who, Window};
-use crate::link::{Said, Why};
+use crate::data::{self, DiffSummary, FileView, Item, LandingPlan, Line, ModelCatalog, Page, Plan, ProjectDir, ProjectInfo, Queue, Session, Want, WantKind, Who, Window};
+use crate::link::{PostError, Said, Why};
 use crate::marks::{self, Sign};
 use crate::offer::{self, Offer};
-use crate::parts::{dot, fonts, ink::*, press, sign, theme, Do, Filter, Pages, Part, Row, Segment, Side, Tab, ALL, SIDE, TOUCH};
+use crate::parts::{dot, fonts, ink::*, press, sign, theme, Do, Filter, Pages, Part, Row, Segment, Side, Tab, Tone, ALL, SIDE, TOUCH};
 use crate::prose::blocks;
 use crate::words::{ago, many, now};
 use hyperpane::canvas::{Canvas, Color, Image, Rect};
@@ -44,6 +44,8 @@ pub enum Ask {
     TryAgain(String),
     /// Forgets this PC.
     Disconnect(String),
+    /// Reads this PC's sessions.
+    Sessions(String),
     /// Reads this PC's projects.
     Projects(String),
     /// Reads what a session changed, and the lines of one file when named.
@@ -56,6 +58,14 @@ pub enum Ask {
     ProjectFile { pc: String, project: String, path: String },
     /// Has the PC remove a merged, clean copy of a project.
     CleanWorktree { pc: String, project: String, branch: String, mark: String },
+    /// Reads the models this PC can start a new session with.
+    Models(String),
+    /// Starts a new session on this PC.
+    NewSession { pc: String, mark: String, body: Value },
+    /// Plans bringing a worktree branch into the project's main branch.
+    PlanLand { pc: String, project: String, branch: String },
+    /// Brings a worktree branch into the project's main branch.
+    LandWorktree { pc: String, project: String, branch: String, expected_head: String, expected_base_head: String, mark: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +79,10 @@ enum View {
     /// One project, and one file of it.
     Project,
     Reader,
+    /// Starting a new session on a PC.
+    NewSession,
+    /// Safe 2-step plan before bringing a worktree branch into its base branch.
+    LandPlan,
     Pc,
     Pair,
 }
@@ -81,7 +95,7 @@ impl View {
 
     /// It is about the open project.
     fn of_project(&self) -> bool {
-        matches!(self, View::Project | View::Reader)
+        matches!(self, View::Project | View::Reader | View::LandPlan)
     }
 }
 
@@ -146,6 +160,7 @@ struct Seen {
     queue: Option<Queue>,
     plans: Option<Vec<Plan>>,
     projects: Fetched<Vec<ProjectInfo>>,
+    models: Fetched<ModelCatalog>,
     /// As the PC last said; none before it did.
     may_act: Option<bool>,
 }
@@ -230,6 +245,56 @@ struct Cleaning {
     mark: String,
 }
 
+struct NewSessionState {
+    pc: String,
+    project: String,
+    provider: String,
+    model: Option<String>,
+    effort: Option<String>,
+    show_older: bool,
+    worktree: bool,
+    prompt: String,
+    /// Idempotent mark kept across retries until the request parameters change.
+    mark: Option<String>,
+    sending: Option<String>,
+    error: Option<String>,
+    from: View,
+}
+
+impl Default for NewSessionState {
+    fn default() -> Self {
+        NewSessionState {
+            pc: String::new(),
+            project: String::new(),
+            provider: String::new(),
+            model: None,
+            effort: None,
+            show_older: false,
+            worktree: true,
+            prompt: String::new(),
+            mark: None,
+            sending: None,
+            error: None,
+            from: View::Tab(Tab::Sessions),
+        }
+    }
+}
+
+#[derive(Default)]
+struct LandState {
+    pc: String,
+    project: String,
+    branch: String,
+    plan: Fetched<LandingPlan>,
+    /// When the current ready plan first appeared on screen (`UNREAD` guard).
+    since: Option<Instant>,
+    /// In-flight landing mark.
+    landing: Option<String>,
+    /// Idempotent mark kept across retries for `(project, branch, head, base_head, mark)`.
+    mark: Option<(String, String, String, String, String)>,
+    error: Option<String>,
+}
+
 /// Words that were written and not sent, and the mark they were last sent with.
 #[derive(Default)]
 struct Draft {
@@ -253,6 +318,8 @@ pub struct App {
     talk_from: Option<View>,
     project: Project,
     cleaning: Option<Cleaning>,
+    new_session: NewSessionState,
+    land: LandState,
     /// Pages with another number answer an earlier request.
     pub talk_number: u64,
     /// By the PC and the conversation.
@@ -261,6 +328,7 @@ pub struct App {
     pair_note: String,
     typed: String,
     asks: Vec<Ask>,
+    notice: Option<String>,
     marks: u32,
     insets: Insets,
 
@@ -274,9 +342,12 @@ pub struct App {
     /// The line that says the PC is out of reach: all of it, its words and its button.
     stale: Option<[Id; 3]>,
     dot: Option<Id>,
+    add_new: Option<Id>,
     field: Option<Id>,
-    /// The row to write in, and its button that stops.
-    writer: Option<(Id, Id)>,
+    /// The composer row at the bottom, and its optional Stop button.
+    writer: Option<(Id, Option<Id>)>,
+    /// The `Start session` button and label inside the new-session composer.
+    new_start: Option<(Id, Id)>,
 }
 
 impl App {
@@ -298,12 +369,15 @@ impl App {
             talk_from: None,
             project: Project::default(),
             cleaning: None,
+            new_session: NewSessionState::default(),
+            land: LandState::default(),
             talk_number: 0,
             drafts: HashMap::new(),
             pairing: false,
             pair_note: String::new(),
             typed: String::new(),
             asks: Vec::new(),
+            notice: None,
             marks: 0,
             insets: Insets::default(),
             body,
@@ -314,8 +388,10 @@ impl App {
             nav_shows: None,
             stale: None,
             dot: None,
+            add_new: None,
             field: None,
             writer: None,
+            new_start: None,
         };
         app.build(&mut ui);
         (ui, app)
@@ -336,6 +412,8 @@ impl App {
             of_talk().unwrap_or(&self.none)
         } else if self.view.of_project() {
             self.pcs.iter().find(|p| p.key == self.project.pc).unwrap_or(&self.none)
+        } else if self.view == View::NewSession {
+            self.pcs.iter().find(|p| p.key == self.new_session.pc).unwrap_or(&self.none)
         } else {
             self.seen()
         }
@@ -399,8 +477,45 @@ impl App {
                 Said::Projects(got) => {
                     if let Some(p) = self.pcs.iter_mut().find(|p| p.key == key) {
                         p.projects.take(got.map(|v| data::projects(&v)));
-                        news |= matches!(self.view, View::Projects | View::Project);
+                        if self.new_session.pc == key {
+                            self.seed_new_session();
+                        }
+                        news |= matches!(self.view, View::Projects | View::Project | View::NewSession);
                     }
+                    continue;
+                }
+                Said::Models(got) => {
+                    if let Some(p) = self.pcs.iter_mut().find(|p| p.key == key) {
+                        p.models.take(got.map(|v| data::model_catalog(&v)));
+                        if self.new_session.pc == key {
+                            self.seed_new_session();
+                        }
+                        news |= self.view == View::NewSession;
+                    }
+                    continue;
+                }
+                Said::StartedSession(mark, done) => {
+                    news |= self.started_session(ui, &mark, done);
+                    continue;
+                }
+                Said::LandingPlan { project, branch, got } => {
+                    if self.land.pc == key && self.land.project == project && self.land.branch == branch {
+                        let prev = self.land.plan.got.as_ref().map(|p| (p.head.clone(), p.base_head.clone()));
+                        self.land.plan.take(got.map(|v| data::landing_plan(&v)));
+                        let next = self.land.plan.got.as_ref().map(|p| (p.head.clone(), p.base_head.clone()));
+                        if self.land.plan.failed.is_none() && self.land.plan.got.as_ref().is_some_and(|p| p.ready) {
+                            if prev != next || self.land.since.is_none() {
+                                self.land.since = Some(Instant::now());
+                            }
+                        } else {
+                            self.land.since = None;
+                        }
+                        news |= self.view == View::LandPlan;
+                    }
+                    continue;
+                }
+                Said::LandedWorktree(mark, done) => {
+                    news |= self.landed_worktree(ui, &mark, done);
                     continue;
                 }
                 Said::ProjectDiff { project, file, got } => {
@@ -546,8 +661,15 @@ impl App {
         if self.project.pc == key {
             self.project = Project::default();
         }
+        if self.new_session.pc == key {
+            self.new_session = NewSessionState::default();
+        }
+        if self.land.pc == key {
+            self.land = LandState::default();
+        }
         self.cleaning.take_if(|c| c.pc == key);
         if self.pcs.is_empty() || put_out && was_open {
+            self.notice = None;
             self.view = View::Pair;
             self.pair_note = if put_out { format!("{name} no longer knows this phone. Have it show a new code and connect again.") } else { String::new() };
         } else if was_open {
@@ -620,7 +742,8 @@ impl App {
         let under = if writes || self.nav.is_some() && i.keyboard == 0.0 { 0.0 } else { low };
         ui.set_pad(self.body, [i.left, i.top, i.right, under]);
         if let Some((row, ..)) = self.writer {
-            ui.set_pad(row, [12.0, 8.0, 8.0, 8.0 + low]);
+            let right = if self.view == View::NewSession { 12.0 } else { 8.0 };
+            ui.set_pad(row, [12.0, 8.0, right, 8.0 + low]);
         }
         if let Some(nav) = self.nav {
             ui.set_visible(nav, i.keyboard == 0.0);
@@ -642,6 +765,11 @@ impl App {
                 self.go(ui, to);
             }
             View::Reader => self.go(ui, View::Project),
+            View::LandPlan => self.go(ui, View::Project),
+            View::NewSession => {
+                let to = self.new_session.from.clone();
+                self.go(ui, to);
+            }
             // Up one folder first.
             View::Project if self.project.segment == Segment::Files && !self.project.path.is_empty() => {
                 let up = self.project.path.rsplit_once('/').map_or_else(String::new, |p| p.0.to_string());
@@ -668,6 +796,9 @@ impl App {
         if view == View::Talk && self.view != View::Talk && self.talk.page.want.is_some() {
             (self.talk.want_since, self.talk.new_want) = (Some(Instant::now()), true);
         }
+        if view == View::LandPlan && self.view != View::LandPlan && self.land.plan.got.as_ref().is_some_and(|p| p.ready) {
+            self.land.since = Some(Instant::now());
+        }
         self.view = view;
         self.build(ui);
     }
@@ -688,6 +819,12 @@ impl App {
                     // Other words are another message.
                     *self.draft() = Draft { text, mark: None };
                     self.fit_writer(ui);
+                } else if self.view == View::NewSession {
+                    if self.new_session.prompt != text {
+                        self.new_session.prompt = text;
+                        self.new_session.mark = None;
+                    }
+                    self.fit_writer(ui);
                 } else {
                     (self.search, self.rows) = (text, ROWS);
                     self.refresh(ui);
@@ -701,11 +838,14 @@ impl App {
 
     fn act(&mut self, ui: &mut Ui, act: Do) {
         // The answer is what one wants to see next, so the keyboard goes.
-        if matches!(act, Do::Send | Do::Stop | Do::Allow(_) | Do::Deny(_) | Do::Changes | Do::Projects | Do::Project(..)) {
+        if matches!(act, Do::Send | Do::Stop | Do::Allow(_) | Do::Deny(_) | Do::Changes | Do::Projects | Do::Project(..) | Do::NewSession | Do::StartSession | Do::PlanLand(_) | Do::ConfirmLand(..)) {
             ui.focus(None, false);
         }
         match act {
             Do::Tab(tab) => {
+                if tab != self.tab {
+                    self.notice = None;
+                }
                 if tab == Tab::Sessions && self.tab != tab {
                     (self.search, self.rows) = (String::new(), ROWS);
                 }
@@ -718,6 +858,7 @@ impl App {
                 self.go(ui, View::Tab(Tab::Now));
             }
             Do::Open(pc, id) => {
+                self.notice = None;
                 self.asks.push(Ask::Talk(pc.clone(), Some(id.clone())));
                 self.talk = Talk { pc, id, ..Talk::default() };
                 self.talk_from = Some(self.view.clone()).filter(|v| matches!(v, View::Projects | View::Project));
@@ -737,6 +878,7 @@ impl App {
             }
             Do::Pc => self.go(ui, View::Pc),
             Do::Projects => {
+                self.notice = None;
                 for p in &mut self.pcs {
                     if p.projects.begin() {
                         self.asks.push(Ask::Projects(p.key.clone()));
@@ -751,6 +893,7 @@ impl App {
                 self.show_page(ui, View::Changes);
             }
             Do::Project(pc, name) => {
+                self.notice = None;
                 self.project = Project { pc, name, ..Project::default() };
                 self.load_segment();
                 self.go(ui, View::Project);
@@ -773,6 +916,8 @@ impl App {
             }
             Do::Folder(path) => self.folder(ui, path),
             Do::ReadFile(file) => self.read_file(ui, file, Side::File),
+            // Plan files are summary rows without a standalone diff page.
+            Do::Diff(_) if self.view == View::LandPlan => {}
             // A file of the project's own changes, not of a conversation's.
             Do::Diff(file) if self.view == View::Project => self.read_file(ui, file, Side::Diff),
             Do::Side(side) => {
@@ -792,11 +937,62 @@ impl App {
             Do::Refresh => {
                 match self.view {
                     View::Reader => self.load_side(),
+                    View::NewSession => {
+                        let pc = self.new_session.pc.clone();
+                        if let Some(p) = self.pcs.iter_mut().find(|p| p.key == pc) {
+                            if p.projects.begin() {
+                                self.asks.push(Ask::Projects(pc.clone()));
+                            }
+                            if p.models.begin() {
+                                self.asks.push(Ask::Models(pc));
+                            }
+                        }
+                    }
+                    View::LandPlan => self.refresh_land(ui),
                     _ => self.load_segment(),
                 }
                 self.refresh(ui);
             }
             Do::Clean(branch) => self.clean(ui, branch),
+            Do::NewSession => self.open_new_session(ui),
+            Do::PickProject(name) => {
+                if self.new_session.project != name {
+                    self.new_session.project = name;
+                    self.new_session.mark = None;
+                    self.new_session.error = None;
+                }
+                self.refresh(ui);
+            }
+            Do::PickModel(provider, model) => {
+                if self.new_session.provider != provider || self.new_session.model != model {
+                    self.new_session.provider = provider;
+                    self.new_session.model = model;
+                    self.new_session.effort = None;
+                    self.new_session.mark = None;
+                    self.new_session.error = None;
+                }
+                self.refresh(ui);
+            }
+            Do::ToggleOlderModels => {
+                self.new_session.show_older = !self.new_session.show_older;
+                self.refresh(ui);
+            }
+            Do::PickEffort(effort) => {
+                self.new_session.effort = if self.new_session.effort.as_deref() == Some(effort.as_str()) { None } else { Some(effort) };
+                self.new_session.mark = None;
+                self.new_session.error = None;
+                self.refresh(ui);
+            }
+            Do::ToggleWorktree => {
+                self.new_session.worktree = !self.new_session.worktree;
+                self.new_session.mark = None;
+                self.new_session.error = None;
+                self.refresh(ui);
+            }
+            Do::StartSession => self.start_session(ui),
+            Do::PlanLand(branch) => self.open_land_plan(ui, branch),
+            Do::RefreshLand => self.refresh_land(ui),
+            Do::ConfirmLand(head, base_head) => self.confirm_land(ui, head, base_head),
             Do::Diff(file) => {
                 if self.talk.file != file {
                     (self.talk.file, self.talk.patch) = (file.clone(), Fetched::default());
@@ -951,6 +1147,14 @@ impl App {
         self.go(ui, View::Reader);
     }
 
+    fn store_note(&mut self, pc: &str, project: &str, note: String) {
+        if self.is_open(pc, project) && self.project.segment == Segment::Worktrees {
+            self.project.cleaned = Some(Ok(note));
+        } else {
+            self.notice = Some(note);
+        }
+    }
+
     /// One clean-up at a time, and only where the PC lets this phone act.
     fn clean(&mut self, ui: &mut Ui, branch: String) {
         let may = self.shown().may_act == Some(true);
@@ -960,6 +1164,7 @@ impl App {
         self.marks += 1;
         let mark = format!("{:x}-{}", crate::words::moment(), self.marks);
         let (pc, project) = (self.project.pc.clone(), self.project.name.clone());
+        self.notice = None;
         self.project.cleaned = None;
         self.asks.push(Ask::CleanWorktree { pc: pc.clone(), project: project.clone(), branch: branch.clone(), mark: mark.clone() });
         self.cleaning = Some(Cleaning { pc, project, branch, mark });
@@ -978,6 +1183,286 @@ impl App {
         if self.is_open(&c.pc, &c.project) {
             self.project.cleaned = Some(done.map(|note| note.unwrap_or_else(|| "Cleaned.".into())));
         }
+    }
+
+    // ---- New session & safe branch landing.
+
+    fn open_new_session(&mut self, ui: &mut Ui) {
+        if self.shown().may_act != Some(true) {
+            return;
+        }
+        self.notice = None;
+        let (pc, project, from) = if self.view == View::Project {
+            (self.project.pc.clone(), self.project.name.clone(), View::Project)
+        } else {
+            let p = self.seen();
+            let first = p.projects.got.as_ref().and_then(|all| all.first()).map(|i| i.name.clone()).unwrap_or_default();
+            (p.key.clone(), first, View::Tab(Tab::Sessions))
+        };
+        self.new_session = NewSessionState { pc: pc.clone(), project, from, ..NewSessionState::default() };
+        if let Some(p) = self.pcs.iter_mut().find(|p| p.key == pc) {
+            if p.projects.got.is_none() && p.projects.begin() {
+                self.asks.push(Ask::Projects(pc.clone()));
+            }
+            if p.models.got.is_none() && p.models.begin() {
+                self.asks.push(Ask::Models(pc));
+            }
+        }
+        self.seed_new_session();
+        self.go(ui, View::NewSession);
+    }
+
+    fn seed_new_session(&mut self) {
+        if self.new_session.mark.is_some() {
+            return;
+        }
+        let Some(p) = self.pcs.iter().find(|p| p.key == self.new_session.pc) else { return };
+        if self.new_session.project.is_empty() {
+            if let Some(first) = p.projects.got.as_ref().and_then(|all| all.first()) {
+                self.new_session.project = first.name.clone();
+            }
+        }
+        let Some(catalog) = &p.models.got else { return };
+        let valid = !self.new_session.provider.is_empty() && catalog.providers.iter().any(|pm| pm.startable && pm.provider == self.new_session.provider);
+        if !valid {
+            if let Some(first) = catalog.providers.iter().find(|pm| pm.startable) {
+                let model = first.models.iter().find(|m| !m.older).or_else(|| first.models.first()).map(|m| m.id.clone());
+                self.new_session.provider = first.provider.clone();
+                self.new_session.model = model;
+                self.new_session.effort = None;
+            }
+        }
+    }
+
+    fn start_session(&mut self, ui: &mut Ui) {
+        if self.new_session.sending.is_some() {
+            return;
+        }
+        if self.shown().may_act != Some(true) {
+            self.new_session.error = Some("This phone may only watch. Start new sessions on the PC.".into());
+            self.refresh(ui);
+            return;
+        }
+        self.notice = None;
+        let ns = &self.new_session;
+        let prompt = ns.prompt.trim().to_string();
+        if ns.project.is_empty() {
+            self.new_session.error = Some("Choose a project first.".into());
+            self.refresh(ui);
+            return;
+        }
+        if ns.provider.is_empty() {
+            self.new_session.error = Some("Choose a model first.".into());
+            self.refresh(ui);
+            return;
+        }
+        if prompt.is_empty() {
+            self.new_session.error = Some("Write what the agent should do.".into());
+            self.refresh(ui);
+            return;
+        }
+        self.marks += 1;
+        let fresh = format!("{:x}-{}", crate::words::moment(), self.marks);
+        let mark = self.new_session.mark.get_or_insert(fresh).clone();
+        let ns = &self.new_session;
+        let mut body = json!({
+            "id": ns.project,
+            "provider": ns.provider,
+            "worktree": ns.worktree,
+            "prompt": prompt,
+        });
+        if let Some(model) = &ns.model {
+            body["model"] = json!(model);
+        }
+        if let Some(effort) = &ns.effort {
+            body["effort"] = json!(effort);
+        }
+        let pc = ns.pc.clone();
+        self.new_session.sending = Some(mark.clone());
+        self.new_session.error = None;
+        self.asks.push(Ask::NewSession { pc, mark, body });
+        self.refresh(ui);
+    }
+
+    fn started_session(&mut self, ui: &mut Ui, mark: &str, done: Result<Value, PostError>) -> bool {
+        if self.new_session.sending.as_deref() != Some(mark) {
+            return false;
+        }
+        self.new_session.sending = None;
+        let v = match done {
+            Ok(v) => v,
+            Err(PostError { why, keep_mark }) => {
+                if !keep_mark {
+                    self.new_session.mark = None;
+                }
+                self.new_session.error = Some(why);
+                return self.view == View::NewSession;
+            }
+        };
+        let Some(started) = data::started_session(&v) else {
+            self.new_session.mark = None;
+            self.new_session.error = Some("The PC did not say whether it started the session.".into());
+            return self.view == View::NewSession;
+        };
+        let pc = self.new_session.pc.clone();
+        let project = self.new_session.project.clone();
+        let from = self.new_session.from.clone();
+        if let Some(p) = self.pcs.iter_mut().find(|p| p.key == pc) {
+            p.projects.begin();
+            self.asks.push(Ask::Projects(pc.clone()));
+        }
+        self.new_session = NewSessionState::default();
+        let default_note = || "Started session.".to_string();
+        match started.session_id {
+            Some(session_id) if self.view == View::NewSession => {
+                ui.focus(None, false);
+                self.asks.push(Ask::Talk(pc.clone(), Some(session_id.clone())));
+                self.talk = Talk { pc, id: session_id, said: started.note.map(Ok), ..Talk::default() };
+                self.talk_from = Some(from);
+                self.go(ui, View::Talk);
+                false
+            }
+            Some(_) => {
+                self.asks.push(Ask::Sessions(pc.clone()));
+                self.store_note(&pc, &project, started.note.unwrap_or_else(default_note));
+                matches!(self.view, View::Tab(Tab::Now | Tab::Sessions) | View::Project)
+            }
+            None => {
+                self.asks.push(Ask::Sessions(pc.clone()));
+                self.store_note(&pc, &project, started.note.unwrap_or_else(default_note));
+                if self.view == View::NewSession {
+                    ui.focus(None, false);
+                    self.go(ui, from);
+                    false
+                } else {
+                    matches!(self.view, View::Tab(Tab::Now | Tab::Sessions) | View::Project)
+                }
+            }
+        }
+    }
+
+    fn open_land_plan(&mut self, ui: &mut Ui, branch: String) {
+        if self.shown().may_act != Some(true) {
+            return;
+        }
+        self.notice = None;
+        let (pc, project) = (self.project.pc.clone(), self.project.name.clone());
+        self.land = LandState { pc: pc.clone(), project: project.clone(), branch: branch.clone(), ..LandState::default() };
+        self.land.plan.begin();
+        self.asks.push(Ask::PlanLand { pc, project, branch });
+        self.go(ui, View::LandPlan);
+    }
+
+    fn refresh_land(&mut self, ui: &mut Ui) {
+        if self.shown().may_act != Some(true) {
+            self.land.plan.loading = false;
+            self.land.since = None;
+            self.land.error = Some("This phone may only watch. Bring this branch in on the PC.".into());
+            self.refresh(ui);
+            return;
+        }
+        if self.land.plan.begin() {
+            self.land.since = None;
+            self.land.error = None;
+            self.asks.push(Ask::PlanLand { pc: self.land.pc.clone(), project: self.land.project.clone(), branch: self.land.branch.clone() });
+        }
+        self.refresh(ui);
+    }
+
+    fn may_land(&self, head: &str, base_head: &str) -> bool {
+        let Some(plan) = &self.land.plan.got else { return false };
+        self.shown().may_act == Some(true)
+            && !self.land.plan.loading
+            && self.land.landing.is_none()
+            && plan.ready
+            && plan.head == head
+            && plan.base_head == base_head
+            && self.land.since.is_some_and(|t| t.elapsed() > UNREAD)
+    }
+
+    fn confirm_land(&mut self, ui: &mut Ui, head: String, base_head: String) {
+        if !self.may_land(&head, &base_head) {
+            return;
+        }
+        self.notice = None;
+        let (pc, project, branch) = (self.land.pc.clone(), self.land.project.clone(), self.land.branch.clone());
+        let mark = match &self.land.mark {
+            Some((p, b, h, bh, m)) if *p == project && *b == branch && *h == head && *bh == base_head => m.clone(),
+            _ => {
+                self.marks += 1;
+                let m = format!("{:x}-{}", crate::words::moment(), self.marks);
+                self.land.mark = Some((project.clone(), branch.clone(), head.clone(), base_head.clone(), m.clone()));
+                m
+            }
+        };
+        self.land.landing = Some(mark.clone());
+        self.land.error = None;
+        self.asks.push(Ask::LandWorktree { pc, project, branch, expected_head: head, expected_base_head: base_head, mark });
+        self.refresh(ui);
+    }
+
+    fn landed_worktree(&mut self, ui: &mut Ui, mark: &str, done: Result<Value, PostError>) -> bool {
+        if self.land.landing.as_deref() != Some(mark) {
+            return false;
+        }
+        self.land.landing = None;
+        match done {
+            Ok(v) => {
+                let landed = data::landed_worktree(&v);
+                if !landed.done {
+                    self.land.mark = None;
+                    self.land.error = Some(landed.note.unwrap_or_else(|| "The PC did not say whether it brought the branch in.".into()));
+                    return self.view == View::LandPlan;
+                }
+                let (pc, project, branch) = (self.land.pc.clone(), self.land.project.clone(), self.land.branch.clone());
+                let into = landed.into.unwrap_or_else(|| self.land_base());
+                let note = landed.note.unwrap_or_else(|| format!("Brought {branch} into {into}."));
+                if let Some(p) = self.pcs.iter_mut().find(|p| p.key == pc) {
+                    p.projects.begin();
+                    self.asks.push(Ask::Projects(pc.clone()));
+                }
+                self.land = LandState::default();
+                if self.view == View::LandPlan {
+                    if self.is_open(&pc, &project) {
+                        self.project.segment = Segment::Worktrees;
+                        self.project.cleaned = Some(Ok(note));
+                        self.go(ui, View::Project);
+                    } else {
+                        self.notice = Some(note);
+                        self.go(ui, View::Projects);
+                    }
+                    false
+                } else {
+                    self.store_note(&pc, &project, note);
+                    matches!(self.view, View::Tab(Tab::Now | Tab::Sessions) | View::Project)
+                }
+            }
+            Err(PostError { why, keep_mark }) => {
+                if !keep_mark {
+                    self.land.mark = None;
+                }
+                self.land.error = Some(why);
+                self.view == View::LandPlan
+            }
+        }
+    }
+
+    fn land_base(&self) -> String {
+        if let Some(into) = self.land.plan.got.as_ref().map(|p| p.into.as_str()).filter(|s| !s.is_empty()) {
+            return into.to_string();
+        }
+        if let Some(branch) = self
+            .pcs
+            .iter()
+            .find(|p| p.key == self.land.pc)
+            .and_then(|p| p.projects.got.as_ref())
+            .and_then(|all| all.iter().find(|i| i.name == self.land.project))
+            .and_then(|i| i.default_branch.as_deref())
+            .filter(|s| !s.is_empty())
+        {
+            return branch.to_string();
+        }
+        "main".to_string()
     }
 
     // ---- What the person sends.
@@ -1093,14 +1578,33 @@ impl App {
         let stop = round(ui, Sign::Stop, RED, "Stop");
         let send = round(ui, Sign::Send, ACCENT, "Send");
         self.acts.extend([(stop, Do::Stop), (send, Do::Send)]);
-        self.writer = Some((row, stop));
+        self.writer = Some((row, Some(stop)));
+        self.show_writer(ui);
+        self.fit_writer(ui);
+    }
+
+    /// The prompt field and `Start session` button under the new-session form.
+    fn new_session_writer(&mut self, ui: &mut Ui) {
+        let f = fonts();
+        let row = ui.column(self.body, Style::new().w(ALL).fill(BAR).pad(12.0, 8.0, 12.0, 8.0).gap(8.0));
+        let mut field = Field::new(&self.new_session.prompt, f.sans, 16.0, INK).placeholder("What should the agent do?", MUTED).multiline();
+        field.focus_ring = false;
+        let field = ui.field(row, field, Style::new().w(ALL).pad(16.0, 13.0, 16.0, 13.0).radius(16.0).fill(SURFACE));
+        ui.set_name(field, "Prompt");
+        self.field = Some(field);
+        let btn = ui.row(row, Style::new().w(ALL).h(Len::Px(52.0)).radius(14.0).fill(ACCENT).cross(Align::Center).main(Align::Center).clickable());
+        let label = ui.text(btn, Label::new("Start session", f.semi, 16.0, ON_ACCENT).align(Align::Center), Style::new());
+        ui.set_name(btn, "Start session");
+        self.acts.push((btn, Do::StartSession));
+        self.writer = Some((row, None));
+        self.new_start = Some((btn, label));
         self.show_writer(ui);
         self.fit_writer(ui);
     }
 
     /// It grows with its words up to a few lines, then scrolls.
     fn fit_writer(&self, ui: &mut Ui) {
-        let Some(field) = self.field.filter(|_| self.view == View::Talk) else { return };
+        let Some(field) = self.field.filter(|_| matches!(self.view, View::Talk | View::NewSession)) else { return };
         ui.nodes[field].style.h = Len::Auto;
         ui.layout();
         if ui.nodes[field].rect.h > MOST_WRITER {
@@ -1111,7 +1615,24 @@ impl App {
 
     fn show_writer(&mut self, ui: &mut Ui) {
         let Some((row, stop)) = self.writer else { return };
-        ui.set_visible(stop, self.talk.page.runs_here);
+        if self.view == View::NewSession {
+            if let Some((btn, label)) = self.new_start {
+                let sending = self.new_session.sending.is_some();
+                let words = if sending { "Starting…" } else { "Start session" };
+                if ui.nodes[label].text() != words {
+                    ui.set_text(label, words);
+                }
+                ui.set_fill(btn, Some(if sending { HOVER } else { ACCENT }));
+            }
+            if !ui.nodes[row].visible {
+                ui.set_visible(row, true);
+                self.keep_clear(ui, self.insets);
+            }
+            return;
+        }
+        if let Some(stop) = stop {
+            ui.set_visible(stop, self.talk.page.runs_here);
+        }
         let writes = self.talk.read && !self.talk.gone && self.talk.page.may_act;
         if ui.nodes[row].visible != writes {
             ui.set_visible(row, writes);
@@ -1125,7 +1646,7 @@ impl App {
         ui.clear(self.body);
         self.pages.forget();
         self.acts.clear();
-        (self.nav, self.nav_shows, self.stale, self.dot, self.field, self.writer) = (None, None, None, None, None, None);
+        (self.nav, self.nav_shows, self.stale, self.dot, self.add_new, self.field, self.writer, self.new_start) = (None, None, None, None, None, None, None, None);
         if self.view == View::Pair {
             self.pair_page(ui);
         } else {
@@ -1151,6 +1672,8 @@ impl App {
             self.list = ui.list(self.body, Style::new().w(ALL).h(ALL).pad(SIDE, 6.0, SIDE, 0.0));
             if self.view == View::Talk {
                 self.writer(ui);
+            } else if self.view == View::NewSession {
+                self.new_session_writer(ui);
             }
             if let View::Tab(_) = self.view {
                 self.nav = Some(ui.column(self.body, Style::new().w(ALL).fill(BAR)));
@@ -1171,10 +1694,16 @@ impl App {
             View::Pc => if self.pcs.len() > 1 { "Your PCs" } else { "Your PC" },
             View::Projects => "Projects",
             View::Changes => "Changes",
-            View::Talk | View::Diff | View::Project | View::Reader | View::Pair => "",
+            View::NewSession => "New session",
+            View::Talk | View::Diff | View::Project | View::Reader | View::LandPlan | View::Pair => "",
         };
         if matches!(self.view, View::Tab(_)) {
             ui.text(row, Label::new(title, f.semi, 27.0, INK), Style::new().w(ALL));
+            if self.view == View::Tab(Tab::Sessions) {
+                let add = ui.button(row, press("+ New", f.medium, 14.0, ON_ACCENT, ACCENT_PRESS), Style::new().h(Len::Px(40.0)).pad(12.0, 0.0, 12.0, 0.0).radius(12.0).fill(ACCENT));
+                self.acts.push((add, Do::NewSession));
+                self.add_new = Some(add);
+            }
             let link = ui.row(row, Style::new().h(Len::Px(TOUCH)).pad(10.0, 0.0, 10.0, 0.0).gap(8.0).radius(12.0).cross(Align::Center).clickable());
             self.dot = Some(dot(ui, link, GREEN));
             let name = self.seen().name.clone();
@@ -1197,6 +1726,11 @@ impl App {
                 let on = if self.pcs.len() > 1 { self.shown().name.clone() } else { String::new() };
                 (self.project.name.clone(), on, ("Refresh", Do::Refresh))
             }
+            View::NewSession => {
+                let on = if self.pcs.len() > 1 { self.shown().name.clone() } else { String::new() };
+                (title.to_string(), on, ("Refresh", Do::Refresh))
+            }
+            View::LandPlan => ("Bring in".to_string(), self.land.branch.clone(), ("Refresh", Do::RefreshLand)),
             View::Reader => {
                 let file = &self.project.file;
                 (file.rsplit('/').next().unwrap_or(file).to_string(), file.clone(), ("Refresh", Do::Refresh))
@@ -1214,6 +1748,11 @@ impl App {
         ui.text(text, Label::new(&big, f.medium, 17.0, INK), Style::new().w(ALL));
         if !small.is_empty() {
             ui.text(text, Label::new(&small, f.sans, 13.5, MUTED), Style::new().w(ALL));
+        }
+        if self.view == View::Project {
+            let add = ui.button(row, press("+ New", f.medium, 14.0, ON_ACCENT, ACCENT_PRESS), Style::new().h(Len::Px(TOUCH)).pad(12.0, 0.0, 12.0, 0.0).radius(12.0).fill(ACCENT));
+            self.acts.push((add, Do::NewSession));
+            self.add_new = Some(add);
         }
         let b = ui.button(row, press(button.0, f.medium, 14.0, BODY, HOVER), Style::new().h(Len::Px(TOUCH)).pad(12.0, 0.0, 12.0, 0.0).radius(12.0).fill(SURFACE));
         self.acts.push((b, button.1));
@@ -1308,7 +1847,7 @@ impl App {
             };
             let todo = match p.why {
                 Why::Silent => "The PC does not answer. Wake it, and see in its Hearth, under Settings, Phones, that the connection is on.",
-                Why::Elsewhere => "This phone is not on the PC's network. Connect both to the same Wi-Fi. If they are, wake the PC.",
+                Why::Elsewhere => "This phone is not on the PC's network. Connect both to the same Wi-Fi or Tailscale. If they are, wake the PC.",
                 Why::OtherCertificate => "The PC has a new certificate, and this phone only trusts the old one. Disconnect the PC here, then connect it with a new code.",
             };
             format!("{since} {todo}")
@@ -1327,12 +1866,22 @@ impl App {
 
     // ---- What is on each page.
 
+    fn show_new(&self, ui: &mut Ui) {
+        if let Some(add) = self.add_new {
+            let may = self.shown().may_act == Some(true);
+            if ui.nodes[add].visible != may {
+                ui.set_visible(add, may);
+            }
+        }
+    }
+
     /// Shows the data as it is now, in the page that is open.
     fn refresh(&mut self, ui: &mut Ui) {
         if self.view == View::Pair {
             return;
         }
         self.show_link(ui);
+        self.show_new(ui);
         self.show_nav(ui);
         self.show_writer(ui);
         let parts = match self.view {
@@ -1349,6 +1898,8 @@ impl App {
                 Side::Diff => patch_parts(&self.project.patch),
                 Side::File => file_parts(&self.project.view),
             },
+            View::NewSession => self.new_session_page(),
+            View::LandPlan => self.land_plan_page(),
             View::Pc => self.pc_page(),
             View::Pair => return,
         };
@@ -1399,7 +1950,7 @@ impl App {
         let need: Vec<Row> = all.iter().filter(|(_, s)| s.needs_you).map(|(p, s)| named(p, s)).collect();
         // One that is out of reach may have stopped working long ago.
         let work: Vec<Row> = all.iter().filter(|(p, s)| s.works() && (p.key == here.key || p.is_there())).map(|(p, s)| named(p, s)).collect();
-        let mut out = Vec::new();
+        let mut out: Vec<Part> = self.notice.clone().map(Part::Note).into_iter().collect();
         if need.is_empty() {
             let text = if work.is_empty() { "No agent is working right now.".to_string() } else { format!("{} working.", many(work.len(), "agent is", "agents are")) };
             out.push(calm("Nothing needs you", &text));
@@ -1432,7 +1983,11 @@ impl App {
     }
 
     fn sessions_page(&self) -> Vec<Part> {
-        let Some(sessions) = &self.seen().sessions else { return vec![calm("", "Reading from your PC…")] };
+        let mut out: Vec<Part> = self.notice.clone().map(Part::Note).into_iter().collect();
+        let Some(sessions) = &self.seen().sessions else {
+            out.push(calm("", "Reading from your PC…"));
+            return out;
+        };
         let words = self.search.trim().to_lowercase();
         let fits = |s: &&Session| {
             let shown = match self.filter {
@@ -1450,7 +2005,8 @@ impl App {
                 Filter::Working => "No agent is working right now.".into(),
                 Filter::All => "No sessions to show. On the PC, Settings, Phones says which projects this phone sees.".into(),
             };
-            return vec![calm("", &text)];
+            out.push(calm("", &text));
+            return out;
         }
         let day = |s: &Session| match now() - s.last {
             _ if s.needs_you || s.works() => "Open now",
@@ -1458,7 +2014,6 @@ impl App {
             86_400..=604_799 => "This week",
             _ => "Earlier",
         };
-        let mut out: Vec<Part> = Vec::new();
         let mut last = "";
         for s in found.iter().take(self.rows) {
             if day(s) != last {
@@ -1584,7 +2139,7 @@ impl App {
                 out.push(Part::Title { text: project.name.clone(), act: act.clone() });
                 let tree = |w: &data::WorktreeInfo| {
                     let open = w.session_id.as_ref().filter(|id| known.contains(id.as_str())).map(|id| (p.key.clone(), id.clone()));
-                    Row::Tree { tree: w.clone(), open, clean: None }
+                    Row::Tree { tree: w.clone(), open, clean: None, land: false }
                 };
                 let main = Row::Main { branch: project.default_branch.clone(), dirty: project.main_dirty, open: Some(act) };
                 out.push(group(std::iter::once(main).chain(project.worktrees.iter().map(tree)).collect()));
@@ -1595,11 +2150,17 @@ impl App {
 
     fn project_page(&self) -> Vec<Part> {
         let project = &self.project;
-        match project.segment {
+        let mut out = match project.segment {
             Segment::Changes => changes_parts(&project.changes),
             Segment::Files => self.files_parts(),
             Segment::Worktrees => self.worktrees_parts(),
+        };
+        if let Some(note) = &self.notice {
+            if project.segment != Segment::Worktrees || project.cleaned.is_none() {
+                out.insert(0, Part::Note(note.clone()));
+            }
         }
+        out
     }
 
     fn files_parts(&self) -> Vec<Part> {
@@ -1635,13 +2196,146 @@ impl App {
             return out;
         }
         let known: HashSet<&str> = p.sessions.iter().flatten().map(|s| s.id.as_str()).collect();
+        let active: HashSet<&str> = p.sessions.iter().flatten().filter(|s| s.works() || s.needs_you).map(|s| s.id.as_str()).collect();
         let row = |w: &data::WorktreeInfo| {
             let open = w.session_id.as_ref().filter(|id| known.contains(id.as_str())).map(|id| (p.key.clone(), id.clone()));
-            let may = p.may_act == Some(true) && w.own && w.dirty == Some(0) && w.merged && !w.branch.is_empty();
+            let may_clean = p.may_act == Some(true) && w.own && w.dirty == Some(0) && w.merged && !w.branch.is_empty();
+            let session_active = w.session_id.as_deref().is_some_and(|id| active.contains(id));
+            let may_land = p.may_act == Some(true) && w.own && w.dirty == Some(0) && !w.merged && w.ahead.unwrap_or(0) > 0 && !w.branch.is_empty() && !session_active;
             let busy = || self.cleaning.as_ref().is_some_and(|c| c.pc == p.key && c.project == info.name && c.branch == w.branch);
-            Row::Tree { tree: w.clone(), open, clean: may.then(busy) }
+            Row::Tree { tree: w.clone(), open, clean: may_clean.then(busy), land: may_land }
         };
         out.push(group(info.worktrees.iter().map(row).collect()));
+        out
+    }
+
+    fn new_session_page(&self) -> Vec<Part> {
+        let ns = &self.new_session;
+        let Some(p) = self.pcs.iter().find(|p| p.key == ns.pc) else { return Vec::new() };
+        let mut out = Vec::new();
+        if let Some(err) = &ns.error {
+            out.push(Part::Failed(err.clone()));
+        }
+        out.push(head("Project"));
+        out.extend(p.projects.word());
+        let mut listed = false;
+        if let Some(projects) = &p.projects.got {
+            if projects.is_empty() && ns.project.is_empty() {
+                out.push(calm("", "No projects to show. On the PC, Settings, Phones says which projects this phone sees."));
+            }
+            for info in projects {
+                listed |= info.name == ns.project;
+                out.push(Part::Option { title: info.name.clone(), detail: String::new(), on: info.name == ns.project, act: Do::PickProject(info.name.clone()) });
+            }
+        }
+        if !ns.project.is_empty() && !listed {
+            out.push(Part::Option { title: ns.project.clone(), detail: String::new(), on: true, act: Do::PickProject(ns.project.clone()) });
+        }
+
+        out.push(head("Model"));
+        out.extend(p.models.word());
+        let mut selected_efforts: Vec<String> = Vec::new();
+        if let Some(catalog) = &p.models.got {
+            let startable: Vec<_> = catalog.providers.iter().filter(|pm| pm.startable).collect();
+            if startable.is_empty() {
+                out.push(calm("", "No models are ready to start a session on this PC."));
+            }
+            let several = startable.len() > 1;
+            let is_selected = |provider: &str, id: &str| ns.provider == provider && ns.model.as_deref() == Some(id);
+            let mut older_count = 0usize;
+            for pm in &startable {
+                if pm.stale {
+                    out.push(Part::Note(format!("{} list may be out of date.", pm.label)));
+                }
+                if pm.models.is_empty() {
+                    let on = ns.provider == pm.provider && ns.model.is_none();
+                    if on {
+                        selected_efforts = pm.efforts.clone();
+                    }
+                    out.push(Part::Option { title: pm.label.clone(), detail: "Default model".into(), on, act: Do::PickModel(pm.provider.clone(), None) });
+                    continue;
+                }
+                for m in pm.models.iter().filter(|m| !m.older || is_selected(&pm.provider, &m.id)) {
+                    let on = is_selected(&pm.provider, &m.id);
+                    if on {
+                        selected_efforts = m.efforts.clone();
+                    }
+                    let detail = match (several, m.older) {
+                        (true, true) => format!("{} · older", pm.label),
+                        (true, false) => pm.label.clone(),
+                        (false, true) => "Older".into(),
+                        (false, false) => String::new(),
+                    };
+                    out.push(Part::Option { title: m.label.clone(), detail, on, act: Do::PickModel(pm.provider.clone(), Some(m.id.clone())) });
+                }
+                older_count += pm.models.iter().filter(|m| m.older && !is_selected(&pm.provider, &m.id)).count();
+            }
+            if older_count > 0 || ns.show_older {
+                let words = if ns.show_older { "Hide older models".into() } else { format!("Show older models ({older_count})") };
+                out.push(Part::Press { text: words, act: Do::ToggleOlderModels, main: false });
+                if ns.show_older {
+                    for pm in &startable {
+                        for m in pm.models.iter().filter(|m| m.older && !is_selected(&pm.provider, &m.id)) {
+                            let detail = if several { format!("{} · older", pm.label) } else { "Older".into() };
+                            out.push(Part::Option { title: m.label.clone(), detail, on: false, act: Do::PickModel(pm.provider.clone(), Some(m.id.clone())) });
+                        }
+                    }
+                }
+            }
+        }
+        if !selected_efforts.is_empty() {
+            out.push(head("Effort"));
+            let items = selected_efforts.into_iter().map(|e| {
+                let on = ns.effort.as_deref() == Some(e.as_str());
+                (e.clone(), Do::PickEffort(e), on)
+            }).collect();
+            out.push(Part::Chips { items });
+        }
+        out.push(Part::Toggle { title: "New worktree".into(), on: ns.worktree, act: Do::ToggleWorktree });
+        out
+    }
+
+    fn land_plan_page(&self) -> Vec<Part> {
+        let mut out: Vec<Part> = self.land.plan.word().into_iter().collect();
+        if let Some(err) = &self.land.error {
+            out.push(Part::Failed(err.clone()));
+        }
+        let Some(plan) = &self.land.plan.got else { return out };
+        let into = if plan.into.is_empty() { "main" } else { plan.into.as_str() };
+        out.push(Part::Note(format!("{} -> {into}", self.land.branch)));
+        let fact = |name: &str, value: String| Row::Fact { name: name.into(), value };
+        let mut summary = vec![
+            fact("Commits", many(plan.commits as usize, "commit", "commits")),
+            fact(&format!("Newer on {into}"), many(plan.newer as usize, "commit", "commits")),
+            fact("Files", many(plan.total_files as usize, "file", "files")),
+        ];
+        if plan.uncommitted > 0 {
+            summary.push(fact("Uncommitted", plan.uncommitted.to_string()));
+        }
+        out.push(group(summary));
+        if !plan.clashes.is_empty() {
+            out.push(Part::Alert { tone: Tone::Red, title: "Clashes".into(), lines: plan.clashes.clone() });
+        }
+        if let Some(blocked) = &plan.blocked {
+            out.push(Part::Alert { tone: Tone::Amber, title: "Blocked".into(), lines: vec![blocked.clone()] });
+        } else if plan.uncommitted > 0 {
+            out.push(Part::Alert { tone: Tone::Amber, title: "Uncommitted changes".into(), lines: vec!["Commit or clean uncommitted changes before bringing this branch in.".into()] });
+        }
+        if !plan.files.is_empty() {
+            out.push(head(&format!("{} changed", many(plan.total_files as usize, "file", "files"))));
+            out.push(group(plan.files.iter().cloned().map(Row::File).collect()));
+            let more = plan.total_files.saturating_sub(plan.files.len() as u64);
+            if more > 0 {
+                out.push(Part::Note(format!("{more} more on the PC.")));
+            }
+        }
+        if self.land.landing.is_some() {
+            out.push(Part::Note("Bringing in…".into()));
+        } else if plan.ready && self.shown().may_act == Some(true) {
+            out.push(Part::Press { text: format!("Bring into {into}"), act: Do::ConfirmLand(plan.head.clone(), plan.base_head.clone()), main: true });
+        } else if plan.ready {
+            out.push(Part::Note("This phone may only watch. Bring this branch in on the PC.".into()));
+        }
         out
     }
 

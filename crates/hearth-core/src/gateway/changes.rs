@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 pub const LONGEST_WAIT: Duration = Duration::from_secs(25);
 /// Two looks at the sessions and the queue are at least this far apart.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
-/// How soon a waiting request notices that its phone was removed.
-const CHECK_EVERY: Duration = Duration::from_millis(250);
+/// How soon a waiting request notices that its phone was removed, or that a look is due. A change that was seen wakes it at
+/// once.
+const CHECK_EVERY: Duration = Duration::from_secs(1);
 
 /// Something a phone can read again.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

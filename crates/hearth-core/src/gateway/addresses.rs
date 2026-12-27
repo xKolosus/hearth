@@ -31,10 +31,15 @@ impl GatewayConfig {
     }
 }
 
+/// Windows often marks Tailscale's network as public, though only the person's own devices are in it.
 fn is_tailscale(a: &AdapterAddress) -> bool {
-    let shared = matches!(a.ip, IpAddr::V4(v4) if v4.octets()[0] == 100 && v4.octets()[1] & 0xC0 == 64);
+    let theirs = match a.ip {
+        IpAddr::V4(v4) => v4.octets()[0] == 100 && v4.octets()[1] & 0xC0 == 64,
+        // fd7a:115c:a1e0::/48
+        IpAddr::V6(v6) => v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    };
     // Such an address on another adapter is an internet provider's, with strangers in the same network.
-    shared && a.adapter.to_lowercase().starts_with("tailscale")
+    theirs && a.adapter.to_lowercase().starts_with("tailscale")
 }
 
 fn is_at_home(a: &AdapterAddress) -> bool {
@@ -86,6 +91,7 @@ mod tests {
             at("192.168.1.20", "Wireless Adapter", Private),
             at("192.168.1.20", "Wireless Adapter", Private),
             at("10.0.0.5", "Ethernet Controller", Private),
+            at("fd7a:115c:a1e0::ab12:cd34", "Tailscale Tunnel", Public),
             at("100.101.102.103", "Tailscale Tunnel", Public),
             // Not one of these.
             at("192.168.43.9", "Wireless Adapter", Public),
@@ -99,9 +105,13 @@ mod tests {
             // An internet provider's shared network, and an address of Tailscale's that is none of its phones'.
             at("100.64.0.9", "Mobile Broadband Adapter", Private),
             at("8.8.8.8", "Tailscale Tunnel", Private),
+            // Tailscale's kind of address on another adapter, and another private one on Tailscale's.
+            at("fd7a:115c:a1e0::9", "Wireless Adapter", Public),
+            at("fd7a:115c:a1e1::9", "Tailscale Tunnel", Public),
+            at("fd12::9", "Tailscale Tunnel", Public),
         ];
-        assert_eq!(found(&all), ["10.0.0.5", "192.168.1.20", "100.101.102.103", "fd12::7"]);
-        assert!(found(&all[6..]).is_empty());
+        assert_eq!(found(&all), ["10.0.0.5", "192.168.1.20", "100.101.102.103", "fd7a:115c:a1e0::ab12:cd34", "fd12::7"]);
+        assert!(found(&all[7..]).is_empty());
     }
 
     #[test]

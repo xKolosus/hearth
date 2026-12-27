@@ -858,7 +858,7 @@ fn projects_and_diff_hide_private_projects_and_refuse_traversal() {
 
     // Safe phone clean: refuses dirty/unmerged/live-session worktree, succeeds on clean + merged Hearth worktree.
     let empty_busy = std::collections::HashSet::new();
-    let dirty_err = super::live::clean_project_worktree(&projects, &sessions, &empty_busy, "open-shop", &wt.branch).unwrap_err();
+    let dirty_err = super::live::clean_project_worktree(&projects, &sessions, &empty_busy, "open-shop", &wt.branch, |_| panic!("it stays")).unwrap_err();
     assert_eq!(dirty_err.0, 409);
     // Reset open/app.rs so merge works cleanly, create a clean+merged worktree, test live-session guard (B3), then clean it.
     let _ = crate::git::git(&open, &["checkout", "--", "app.rs"]);
@@ -872,12 +872,14 @@ fn projects_and_diff_hide_private_projects_and_refuse_traversal() {
     // Live session inside a subfolder of the worktree blocks Clean (B3).
     let mut live_sub = make_sess("s-live-sub", "open-shop", done_wt.path.join("sub"));
     live_sub.live = Some(crate::model::LiveState { status: crate::model::LiveStatus::Idle, since: None, name: None });
-    let live_err = super::live::clean_project_worktree(&projects, &[live_sub], &empty_busy, "open-shop", &done_wt.branch).unwrap_err();
+    let live_err = super::live::clean_project_worktree(&projects, &[live_sub], &empty_busy, "open-shop", &done_wt.branch, |_| panic!("it stays")).unwrap_err();
     assert_eq!(live_err.0, 409);
 
     // Route-level TLS test: Watch -> 403, Full + encrypted -> 200, private -> 404, repeated mark -> idempotent 200 (M8).
     struct CleanStub {
         projects: Vec<MachineProject>,
+        /// The folders from which waiting programs were sent away.
+        freed: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
     }
     impl GatewaySource for CleanStub {
         fn machine_name(&self) -> String { "pc".into() }
@@ -888,16 +890,21 @@ fn projects_and_diff_hide_private_projects_and_refuse_traversal() {
         fn usage(&self) -> Value { json!({}) }
         fn stamps(&self) -> super::changes::Stamps { Default::default() }
         fn clean_worktree(&self, project: &str, branch: &str) -> super::acts::Done {
-            let (_, msg) = super::live::clean_project_worktree(&self.projects, &[], &Default::default(), project, branch)?;
+            let free = |folder: &std::path::Path| {
+                assert!(folder.is_dir(), "before it goes, not after");
+                self.freed.lock().unwrap().push(folder.to_path_buf());
+            };
+            let (_, msg) = super::live::clean_project_worktree(&self.projects, &[], &Default::default(), project, branch, free)?;
             Ok(Some(msg))
         }
     }
+    let freed = std::sync::Arc::<std::sync::Mutex<Vec<PathBuf>>>::default();
     let tls_tmp = TempDir::new().unwrap();
     let tls_paths = paths(&tls_tmp);
     let cert = super::tests_tls::a_certificate();
     let tls_addr = super::doors::start(
         "127.0.0.1:0".parse().unwrap(),
-        super::answers::Gateway::new(store(&tls_paths), std::sync::Arc::new(CleanStub { projects: projects.to_vec() })),
+        super::answers::Gateway::new(store(&tls_paths), std::sync::Arc::new(CleanStub { projects: projects.to_vec(), freed: freed.clone() })),
         Some(&cert),
     )
     .unwrap();
@@ -919,4 +926,6 @@ fn projects_and_diff_hide_private_projects_and_refuse_traversal() {
     assert!(!done_wt.path.exists());
     let (c2, _) = post_tls(clean_body);
     assert_eq!(c2, 200, "repeated mark replays cached 200 idempotently");
+    let freed = freed.lock().unwrap();
+    assert_eq!(freed.iter().map(|f| f.file_name()).collect::<Vec<_>>(), [done_wt.path.file_name()], "once, and only that one");
 }

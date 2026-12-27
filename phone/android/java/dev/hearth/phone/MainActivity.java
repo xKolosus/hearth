@@ -92,8 +92,8 @@ public class MainActivity extends HyperpaneActivity {
             stopService(new Intent(this, WatchService.class));
         } else {
             WatchService.screen(false);
+            Watch.look(false);
         }
-        Watch.look(false);
         super.onStop();
     }
 
