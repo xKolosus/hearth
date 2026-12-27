@@ -2,13 +2,12 @@
 //! sleeping. The same loop as `hearth wait`. A wait runs on a thread of its own (see `server::process_stream`), so the
 //! other tools answer meanwhile, and one that the client calls off ends without marking any mail read.
 
-use crate::anvil_tools::{holds_slot, opt_u32, passed_on};
+use crate::anvil_tools::{fetch_inbox_bounded, holds_slot, opt_u32};
 use crate::identity;
 use crate::server::{opt_str, tool_result};
 use hearth_core::anvil::SlotState;
-use hearth_core::mailbox::{framed, DeliveryRoute};
 use hearth_core::serve::{
-    wait_for, KeptClient, Request, Response, SlotEvent, SlotView, SlotWait, WaitEnd, WaitPlan, WAIT_PAUSE,
+    wait_for, KeptClient, SlotEvent, SlotView, SlotWait, WaitEnd, WaitPlan, WAIT_PAUSE,
 };
 use hearth_core::HearthPaths;
 use serde_json::{json, Map, Value};
@@ -54,6 +53,7 @@ pub(crate) fn wait(
     minute: Duration,
     stopped: &dyn Fn() -> bool,
 ) -> Result<String, String> {
+    let minutes_given = args.get("minutes").is_some_and(|v| !v.is_null());
     let minutes = opt_u32(args, "minutes")?.unwrap_or(LONGEST_MINUTES).clamp(1, LONGEST_MINUTES);
     let slot = opt_u32(args, "slot")?.map(u64::from);
     let until = match opt_str(args, "until")? {
@@ -74,11 +74,32 @@ pub(crate) fn wait(
     };
     let session = session.as_deref();
 
+    // Fail fast instead of sleeping 10 min when nothing can wake this wait.
+    if session.is_none() && slot.is_none() && !minutes_given {
+        return Err(
+            "Nothing to wait for: pass session_id (for mail), slot (for a job), or minutes (for a timed wait)."
+                .into(),
+        );
+    }
+
+    // Register before entering the wait loop so a wrong/stolen session_id fails immediately instead of looping on unread mail.
+    if session.is_some() {
+        identity::ensure_registered(paths, None)?;
+    }
+
+    // A slot held by this server only ends when this agent calls `hearth_release_slot`.
+    if let Some(id) = slot.filter(|&id| holds_slot(id)) {
+        if until == Some(SlotEvent::Ended) {
+            return Err(format!(
+                "Slot {id} is held by you and only ends when you call hearth_release_slot — do not wait for it to end."
+            ));
+        }
+    }
+
     let mut client = KeptClient::new(paths);
-    // A slot of one's own that waits in line cannot end before its job is started.
     let until = match (until, slot) {
         (Some(until), _) => until,
-        (None, Some(id)) if holds_slot(id) && in_line(&mut client, id) => SlotEvent::Started,
+        (None, Some(id)) if holds_slot(id) => SlotEvent::Started,
         _ => SlotEvent::Ended,
     };
     let mut last: Option<SlotView> = None;
@@ -102,11 +123,23 @@ pub(crate) fn wait(
         WaitEnd::Slot(view) => Ok(match (&view.slot.failed, view.slot.state) {
             (Some(reason), _) => format!("Slot {} failed: {reason}", view.slot.id),
             (None, SlotState::Running) => format!("Slot {} started.", view.slot.id),
+            (None, SlotState::Expired) => {
+                format!("Slot {} expired. Request a new slot or use `hearth run` in a shell.", view.slot.id)
+            }
             (None, state) => format!("Slot {} {}.", view.slot.id, state.as_str()),
         }),
         WaitEnd::SlotGone(id) => Ok(format!("Slot {id} ended.")),
         WaitEnd::TimeUp => {
-            let deaf = if session.is_none() { " (Hearth does not know your session_id yet, so no message could end this.)" } else { "" };
+            let deaf = if session.is_none() {
+                " (Hearth does not know your session_id yet, so no message could end this.)".to_string()
+            } else {
+                let running = hearth_core::hand_over::active_for_asker(paths, session.unwrap_or_default());
+                if running.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({} hand-over(s) still running.)", running.len())
+                }
+            };
             Ok(format!("{minutes} min passed{still}.{deaf}"))
         }
         // Called off just now: the mail stays unread.
@@ -116,26 +149,10 @@ pub(crate) fn wait(
     }
 }
 
-fn in_line(client: &mut KeptClient<'_>, id: u64) -> bool {
-    let Ok(Response::Status { status }) = client.call(Request::Status) else { return false };
-    status.slots.iter().any(|v| v.slot.id == id && v.slot.state == SlotState::Queued)
-}
-
 fn read_mail(paths: &HearthPaths, session: &str) -> Result<String, String> {
-    let reply = identity::call_with_key(paths, None, |key| Request::Inbox {
-        session: session.to_string(),
-        all: false,
-        mark_read: true,
-        key: Some(key),
-        route: Some(DeliveryRoute::Mcp),
-    })?;
-    match reply {
-        Response::Inbox { messages } if messages.is_empty() => Ok("It was shown to you meanwhile.".into()),
-        Response::Inbox { messages } => {
-            Ok(format!("{}\n{}", messages.iter().map(framed).collect::<Vec<_>>().join("\n"), passed_on(session)))
-        }
-        Response::Error { message } => Err(message),
-        other => Err(format!("Unexpected reply from hearth serve: {other:?}")),
+    match fetch_inbox_bounded(paths, session, false, false, false)? {
+        Some(text) => Ok(text),
+        None => Ok("It was shown to you meanwhile.".into()),
     }
 }
 
@@ -225,8 +242,11 @@ mod tests {
         waits.end_all();
         assert!(off(&two));
         let dir = TempDir::new().unwrap();
-        let ended = wait(&paths(&dir), &args(json!({})), Duration::from_secs(60), &|| off(&one));
+        let ended = wait(&paths(&dir), &args(json!({ "minutes": 1 })), Duration::from_secs(60), &|| off(&one));
         assert_eq!(ended, Err("The wait was called off.".into()));
+        // No session, no slot, and no explicit minutes fails immediately instead of waiting 10 min.
+        let empty = wait(&paths(&dir), &args(json!({})), Duration::from_secs(60), &|| false);
+        assert!(empty.unwrap_err().contains("Nothing to wait for"));
     }
 
     #[test]

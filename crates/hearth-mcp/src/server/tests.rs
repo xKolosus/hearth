@@ -98,3 +98,19 @@ pub(super) fn call_tool(paths: &HearthPaths, name: &str, arguments: Value) -> (S
     (text, is_error)
 }
 
+#[test]
+fn total_mcp_tool_schema_stays_compact() {
+    let fix = setup_fixture();
+    let resp = handle_request(
+        &fix.paths,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+    )
+    .unwrap();
+    let tools = resp["result"]["tools"].to_string();
+    let chars = tools.chars().count();
+    assert!(
+        chars <= 9_200,
+        "MCP tool schemas are paid on every session turn; got {chars} chars (cap 9,200)"
+    );
+}
+

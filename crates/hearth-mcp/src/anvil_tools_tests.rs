@@ -151,10 +151,8 @@ fn slots_and_messages_round_trip_through_a_real_serve() {
     assert!(t.contains("not checked"), "a shell's sender is marked as stated: {t}");
     let (t, _) = text(&call(&p, "hearth_read_inbox", &args(json!({"session_id": "claude-1"}))).unwrap());
     assert!(t.starts_with("No new messages for claude-1.") && t.contains("all: true"), "reading by id marked it read: {t}");
-    let started = std::time::Instant::now();
-    let (t, _) = text(&call(&p, "hearth_read_inbox", &args(json!({"session_id": "claude-1", "wait_secs": 1}))).unwrap());
-    assert!(t.starts_with("No new messages for claude-1."), "{t}");
-    assert!(started.elapsed() >= Duration::from_secs(1), "waited for mail");
+    let (t, err) = text(&call(&p, "hearth_read_inbox", &args(json!({"session_id": "claude-1", "wait_secs": 1}))).unwrap());
+    assert!(err && t.contains("hearth_wait"), "blocking wait_secs refused in favor of hearth_wait: {t}");
 
     // hearth_wait: mail ends it at once and comes with it, read; another session's never does.
     let wait = |a: Value| crate::wait_tool::wait(&p, &args(a), Duration::from_millis(20), &|| false);
@@ -184,6 +182,52 @@ fn slots_and_messages_round_trip_through_a_real_serve() {
     let (t, err) = text(&call(&p, "hearth_send_message", &args(json!({"to_session_id": "claude-1", "session_id": "0e0e0e0e-1111-4222-8333-444455556666", "body": "x"}))).unwrap());
     assert!(err && t.contains("cannot send as 0e0e0e0e-1111-4222-8333-444455556666"), "{t}");
     assert!(wait(json!({"session_id": "0e0e0e0e-1111-4222-8333-444455556666"})).unwrap_err().contains("cannot wait for 0e0e0e0e-1111-4222-8333-444455556666's mail"));
+    // Bounded inbox paging (H5): large unread backlog returns <= 12 KB, marks ONLY returned messages read,
+    // and prints the trust notice once per batch.
+    for i in 0..4 {
+        let big = NewMessage {
+            from_provider: None,
+            from_session_id: Some("0e0e0e0e-1111-4222-8333-444455556666".into()),
+            to_provider: None,
+            to_session_id: "claude-1".into(),
+            repo: None,
+            body: format!("batch-{i}: {}", "x".repeat(5_000)),
+            needs_action: NeedsAction::None,
+        };
+        let _ = Client::connect(&p).unwrap().call(Request::Send { message: big, key: None }).unwrap();
+    }
+    let (page1, err1) = text(&call(&p, "hearth_read_inbox", &args(json!({"session_id": "claude-1"}))).unwrap());
+    assert!(!err1 && page1.contains("batch-0:") && page1.contains("batch-1:") && !page1.contains("batch-2:"), "{page1}");
+    assert!(page1.contains("more unread message(s): call hearth_read_inbox again"), "{page1}");
+    assert_eq!(page1.matches(NOTICE).count(), 1, "trust notice once per page");
+    let (page2, err2) = text(&call(&p, "hearth_read_inbox", &args(json!({"session_id": "claude-1"}))).unwrap());
+    assert!(!err2 && page2.contains("batch-2:") && page2.contains("batch-3:") && !page2.contains("batch-0:"), "{page2}");
+    let (empty, _) = text(&call(&p, "hearth_read_inbox", &args(json!({"session_id": "claude-1"}))).unwrap());
+    assert!(empty.starts_with("No new messages for claude-1."), "{empty}");
+
+    // Own held slot cannot wait for `ended` (H2 deadlock guard).
+    let (slot_out, slot_err) = text(&call(
+        &p,
+        "hearth_request_slot",
+        &args(json!({"repo": "hearth", "command": "cargo test"})),
+    ).unwrap());
+    assert!(!slot_err, "{slot_out}");
+    let slot_id: u64 = slot_out
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ended_err = crate::wait_tool::wait(
+        &p,
+        &args(json!({"slot": slot_id, "until": "ended"})),
+        Duration::from_millis(20),
+        &|| false,
+    )
+    .unwrap_err();
+    assert!(ended_err.contains("hearth_release_slot"), "{ended_err}");
+    let _ = call(&p, "hearth_release_slot", &args(json!({"id": slot_id})));
+
     // Called off between the look and the read: the mail stays unread.
     send();
     let looks = std::cell::Cell::new(0);

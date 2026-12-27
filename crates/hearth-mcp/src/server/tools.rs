@@ -139,15 +139,16 @@ pub(super) fn tool_status(paths: &HearthPaths, args: &Map<String, Value>) -> Val
         }
     }
 
-    // Quota
+    // Quota (includes model group so multiple Google groups are unambiguous).
     if !snap.quota.is_empty() {
         out.push_str("Quota:\n");
         for q in &snap.quota {
             let pct = (q.remaining_fraction * 100.0).round() as i64;
+            let grp = if q.group.is_empty() { q.window.clone() } else { format!("{} · {}", q.group, q.window) };
             out.push_str(&format!(
                 "  - {} [{}] {}: {pct}% remaining (resets in {})\n",
                 q.provider.short(),
-                q.window,
+                grp,
                 q.name,
                 format_until(q.reset_time, now),
             ));
@@ -155,21 +156,41 @@ pub(super) fn tool_status(paths: &HearthPaths, args: &Map<String, Value>) -> Val
     }
 
     // Repos & sessions
-    let matching_repos: Vec<_> = snap
+    let cutoff = now - chrono::Duration::hours(24);
+    let all_matching_repos: Vec<_> = snap
         .repos
         .iter()
         .filter(|rg| {
             repo_matches(&rg.name, repo_filter) && (rg.total_sessions() > 0 || !rg.claims.is_empty())
         })
         .collect();
+    let (matching_repos, stale_repo_count): (Vec<_>, usize) = if repo_filter.is_some() {
+        (all_matching_repos, 0)
+    } else {
+        let mut recent = Vec::new();
+        let mut stale = 0usize;
+        for rg in all_matching_repos {
+            let active_or_recent = rg.active_google > 0
+                || rg.active_anthropic > 0
+                || rg.active_other > 0
+                || !rg.claims.is_empty()
+                || rg.all_sessions().iter().any(|s| s.updated_at.is_some_and(|t| t >= cutoff));
+            if active_or_recent {
+                recent.push(rg);
+            } else {
+                stale += 1;
+            }
+        }
+        (recent, stale)
+    };
 
-    if matching_repos.is_empty() {
+    if matching_repos.is_empty() && stale_repo_count == 0 {
         out.push_str("Repos: none with active sessions or claims.\n");
     } else {
         out.push_str("Repos:\n");
-        // Asked about one project, all of it; else enough to choose one, as every word here is read by an agent.
-        let (most_repos, max_per_repo) = if repo_filter.is_some() { (usize::MAX, 8) } else { (12, 3) };
-        let rest: Vec<&str> = matching_repos.iter().skip(most_repos).map(|rg| rg.name.as_str()).collect();
+        // Asked about one project, all of it; else recent/active repos only, compact so every token counts.
+        let (most_repos, max_per_repo) = if repo_filter.is_some() { (usize::MAX, 8) } else { (8, 3) };
+        let hidden = matching_repos.len().saturating_sub(most_repos) + stale_repo_count;
         for rg in matching_repos.into_iter().take(most_repos) {
             if rg.other_sessions.is_empty() {
                 out.push_str(&format!(
@@ -212,8 +233,8 @@ pub(super) fn tool_status(paths: &HearthPaths, args: &Map<String, Value>) -> Val
                 out.push_str(&format!("  ... and {} more sessions\n", total - shown));
             }
         }
-        if !rest.is_empty() {
-            out.push_str(&format!("... and {} more: {}. Name one with 'repo'.\n", rest.len(), rest.join(", ")));
+        if hidden > 0 {
+            out.push_str(&format!("... and {hidden} more repo(s). Pass 'repo' to inspect one.\n"));
         }
     }
 
@@ -240,7 +261,7 @@ pub(super) fn tool_status(paths: &HearthPaths, args: &Map<String, Value>) -> Val
                 c.repo,
                 c.area,
                 c.provider.short(),
-                c.purpose,
+                truncate_clean(&c.purpose, 100),
                 format_ago(Some(c.created_at), now),
             ));
         }

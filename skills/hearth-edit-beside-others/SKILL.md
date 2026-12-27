@@ -3,11 +3,10 @@ name: hearth-edit-beside-others
 description: Keeps two agents from editing the same files, with Hearth's claims and worktrees. Use before the first edit in a checkout where other agents may be at work, and when a claim overlaps yours.
 ---
 
-1. **Look:** `hearth agents` shows who is busy; the tool `hearth_claims` with the repo shows what is claimed.
-2. **Same checkout, other files:** claim what you will edit, as narrow as it goes: a folder or a file, not `*`.
-   - Tool `hearth_claim`, with your `session_id`. Keep the id it returns (`clm-…`): only that ends the claim.
+1. **Same checkout, other files:** claim what you will edit, as narrow as it goes: a folder or a file, not `*`.
+   - Tool `hearth_claim`, with your `session_id` (it returns overlaps right away — no need to call `hearth_claims` first). Keep the id (`clm-…`) to release it.
    - Or `hearth claim <repo> <path> -p <claude|agy|opencode> -m "<why>"`. Without `-p` it counts as Antigravity's.
-3. **Same files, or a change over many of them:** take a checkout of your own instead.
+2. **Same files, or a change over many of them:** take a checkout of your own instead.
    `hearth worktree new "<task>"` makes the branch `hearth/<task>` and prints its folder. Work and commit there. A project that
    needs another folder beside it may not build from there: check before you edit.
 4. **Someone has it already?** The command refuses; the tool only warns, and then your claim is in the list too: end it.

@@ -9,13 +9,17 @@ use hearth_core::anvil::{keep_limit, SlotState};
 use std::collections::{BTreeMap, VecDeque};
 
 const MAX_RELEASED: usize = 64;
+/// Safety ceiling on renewing a slot that stays queued without ever running (6 hours).
+const MAX_QUEUE_RENEW_HOURS: i64 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hold {
     pub secret: String,
     pub expected_secs: Option<u32>,
     pub taken_at: DateTime<Utc>,
-    /// The keeper renews the lease until then.
+    /// True while the slot is still waiting in the queue; the run keep limit begins once it starts running.
+    pub queued: bool,
+    /// The keeper renews the lease until then (once running).
     pub keep_until: DateTime<Utc>,
 }
 
@@ -37,8 +41,36 @@ impl HeldSlots {
 
     /// A slot serve just granted or queued for this agent.
     pub fn take(&mut self, id: u64, secret: String, expected_secs: Option<u32>, now: DateTime<Utc>) -> &Hold {
+        self.take_with_state(id, secret, expected_secs, false, now)
+    }
+
+    /// A slot serve just granted (`queued = false`) or queued (`queued = true`).
+    pub fn take_with_state(
+        &mut self,
+        id: u64,
+        secret: String,
+        expected_secs: Option<u32>,
+        queued: bool,
+        now: DateTime<Utc>,
+    ) -> &Hold {
         let keep_until = now + keep_limit(expected_secs);
-        self.holds.entry(id).or_insert(Hold { secret, expected_secs, taken_at: now, keep_until })
+        self.holds.entry(id).or_insert(Hold { secret, expected_secs, taken_at: now, queued, keep_until })
+    }
+
+    /// Transitions a queued slot to running so its keep limit starts from when execution began, not queue time.
+    pub fn mark_running(&mut self, id: u64, now: DateTime<Utc>) {
+        if let Some(hold) = self.holds.get_mut(&id) {
+            if hold.queued {
+                hold.queued = false;
+                hold.taken_at = now;
+                hold.keep_until = now + keep_limit(hold.expected_secs);
+            }
+        }
+    }
+
+    /// Peeks the release secret for `id` without dropping the hold (so a failed release can be retried).
+    pub fn secret(&self, id: u64) -> Option<String> {
+        self.holds.get(&id).map(|h| h.secret.clone())
     }
 
     /// An explicit renewal by the agent: kept for another full limit from now. `None` if this server does not
@@ -81,10 +113,17 @@ impl HeldSlots {
         self.holds.remove(&id);
     }
 
-    /// The slots whose leases the keeper renews now. Holds past their keep limit are dropped: their leases lapse
-    /// and serve ends them.
+    /// The slots whose leases the keeper renews now. Queued holds keep renewing up to the queue safety cap;
+    /// running holds past their keep limit are dropped so their leases lapse and serve ends them.
     pub fn to_renew(&mut self, now: DateTime<Utc>) -> Vec<u64> {
-        self.holds.retain(|_, h| now < h.keep_until);
+        let max_queue = chrono::Duration::hours(MAX_QUEUE_RENEW_HOURS);
+        self.holds.retain(|_, h| {
+            if h.queued {
+                now < h.taken_at + max_queue
+            } else {
+                now < h.keep_until
+            }
+        });
         self.holds.keys().copied().collect()
     }
 }
@@ -142,5 +181,17 @@ mod tests {
         assert_eq!(held.was_released(1), None);
         assert_eq!(held.was_released(2), Some(SlotState::Cancelled));
         assert_eq!(held.was_released(65), Some(SlotState::Done));
+    }
+
+    #[test]
+    fn queued_slot_does_not_spend_keep_limit_until_it_runs() {
+        let mut held = HeldSlots::new();
+        held.take_with_state(10, "s10".into(), Some(10 * 60), true, t(0));
+        // Still queued after 45 min (past the 30 min run limit): keeps renewing.
+        assert_eq!(held.to_renew(t(45)), vec![10]);
+        // Starts running at t(45): gets a fresh 30 min run keep limit until t(75).
+        held.mark_running(10, t(45));
+        assert_eq!(held.to_renew(t(74)), vec![10]);
+        assert_eq!(held.to_renew(t(75)), Vec::<u64>::new());
     }
 }

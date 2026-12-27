@@ -40,7 +40,7 @@ pub fn call(paths: &HearthPaths, name: &str, args: &Map<String, Value>) -> Optio
     if name != NAME {
         return None;
     }
-    let started = plan(paths, args).and_then(|(h, who)| h.start().map(|()| who));
+    let started = plan(paths, args).and_then(|(h, who)| h.start_guarded(paths).map(|()| who));
     Some(match started {
         Ok(who) => tool_result(format!("{who} has it. The answer comes to you as a message; go on with other work, or wait with hearth_wait."), false),
         Err(e) => tool_result(e, true),

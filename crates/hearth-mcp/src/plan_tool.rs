@@ -10,7 +10,7 @@ const ARGS: &[&str] = &["steps", "advance", "done", "start"];
 pub fn tool_def() -> Value {
     json!({
         "name": PLAN_TOOL,
-        "description": "Show the person the steps of your work in Hearth, and which one you are on. Use it for work of three steps or more when you have no plan or todo tool of your own. First send the whole list in `steps`, the first one in_progress. Then send {\"advance\": true} each time you finish a step: it is ticked off and the next one starts. A new list replaces the old one.",
+        "description": "Show the person the steps of your work in Hearth. Use for work of 3+ steps when you have no plan/todo tool of your own. Send the whole list in `steps` first (first step in_progress), then send {\"advance\": true} alongside your next tool call whenever you finish a step.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,

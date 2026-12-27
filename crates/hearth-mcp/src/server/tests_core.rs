@@ -453,7 +453,7 @@ fn hearth_status_shows_filtered_vs_unfiltered_with_lock_and_claims() {
 }
 
 #[test]
-fn hearth_status_names_every_project_but_describes_only_the_first_ones() {
+fn hearth_status_describes_only_first_recent_repos_and_counts_the_rest() {
     let fix = setup_fixture();
     for i in 0..16 {
         seed_claude_session(&fix.paths, &format!("tide{i:02}"), &format!("cl-tide-{i:02}"));
@@ -463,12 +463,9 @@ fn hearth_status_names_every_project_but_describes_only_the_first_ones() {
     }
     let (all, is_err) = call_tool(&fix.paths, "hearth_status", json!({}));
     assert!(!is_err, "{all}");
-    assert_eq!(all.lines().filter(|l| l.starts_with("* ")).count(), 12, "{all}");
-    let rest = all.lines().find(|l| l.starts_with("... and ")).expect("the others in one line");
-    assert!(rest.ends_with("Name one with 'repo'."), "{rest}");
-    for i in 0..16 {
-        assert!(all.contains(&format!("tide{i:02}")), "tide{i:02} is left out: {all}");
-    }
+    assert_eq!(all.lines().filter(|l| l.starts_with("* ")).count(), 8, "{all}");
+    let rest = all.lines().find(|l| l.starts_with("... and ")).expect("the others counted in one line");
+    assert_eq!(rest, "... and 9 more repo(s). Pass 'repo' to inspect one.", "{rest}");
     let (one, _) = call_tool(&fix.paths, "hearth_status", json!({ "repo": "tide00" }));
     assert_eq!(one.matches("cl-more-").count(), 5, "asked about one, all of it: {one}");
 }

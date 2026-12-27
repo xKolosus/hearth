@@ -50,7 +50,7 @@ pub use delivery_policy::{
 };
 pub use caps::{UnreadLoad, MAX_UNREAD_CHARS, MAX_UNREAD_PER_RECIPIENT};
 pub use digest::{build_digest, subject, Digest, DIGEST_CAP, SUBJECT_CHARS};
-pub use frame::{framed, NOTICE, PERSON_NOTICE, SHORT_NOTICE};
+pub use frame::{framed, framed_batch, NOTICE, PERSON_NOTICE, SHORT_NOTICE};
 pub use message::{AgentMessage, MailError, NewMessage, MAX_BODY_CHARS};
 pub use needs_action::NeedsAction;
 pub use put_away::{HELD_PUT_AWAY, PUT_AWAY_LABEL};

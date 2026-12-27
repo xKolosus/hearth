@@ -84,7 +84,7 @@ pub fn wait_for(
                     }
                 }
                 None if seen => return Ok(WaitEnd::SlotGone(wanted.id)),
-                None => return Err(format!("no slot {} is waiting, running or just ended", wanted.id)),
+                None => return Err(format!("no slot {} is waiting, running or just ended (it ended earlier or never existed); do not wait again.", wanted.id)),
             }
         }
         if let Some(session) = plan.session {

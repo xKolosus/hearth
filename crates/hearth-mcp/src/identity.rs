@@ -14,6 +14,8 @@ pub struct Binding {
     pub session: String,
     /// `None` until registered, and again after serve refused the key.
     key: Option<SessionKey>,
+    /// True when bound automatically from the parent Claude Code process (never cleared on error).
+    from_starter: bool,
 }
 
 /// The binding of this process. Its session never changes once set.
@@ -46,12 +48,20 @@ pub fn bind(paths: &HearthPaths, named: Option<&str>) -> Result<String, String> 
     if let Some(session) = current() {
         return Ok(session);
     }
-    let named = starter(paths).or_else(|| named.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)).ok_or(
-        "Give your own session id once, as session_id (`hearth_agents` lists it): it binds this Hearth server to your \
-         session, and later calls remember it.",
-    )?;
+    let starter_id = starter(paths);
+    let from_starter = starter_id.is_some();
+    let named = starter_id
+        .or_else(|| named.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+        .ok_or(
+            "Give your own session id once, as session_id (`hearth_agents` lists it): it binds this Hearth server to your \
+             session, and later calls remember it.",
+        )?;
     // Another call may have been quicker: the first stays.
-    with_bound(|b| b.get_or_insert_with(|| Binding { session: named, key: None }).session.clone())
+    with_bound(|b| {
+        b.get_or_insert_with(|| Binding { session: named, key: None, from_starter })
+            .session
+            .clone()
+    })
 }
 
 /// The Claude session whose program started this server. Another assistant started from inside a Claude session starts
@@ -82,15 +92,25 @@ pub fn call_with_key(
     Err("hearth serve refused this session's key twice; restart the agent".into())
 }
 
+/// Ensures the bound session is registered with `hearth serve` before starting a long wait.
+pub fn ensure_registered(paths: &HearthPaths, provider: Option<Provider>) -> Result<(), String> {
+    key(paths, provider).map(|_| ())
+}
+
 fn key(paths: &HearthPaths, provider: Option<Provider>) -> Result<SessionKey, String> {
-    let Binding { session, key } = with_bound(|b| b.clone())?.ok_or("no session bound yet")?;
+    let Binding { session, key, from_starter } = with_bound(|b| b.clone())?.ok_or("no session bound yet")?;
     if let Some(key) = key {
         return Ok(key);
     }
     let register = Request::Register { session: session.clone(), provider, pid: std::process::id() };
     let key = match Client::connect_or_start(paths)?.call(register)? {
         Response::Registered { key } => key,
-        Response::Error { message } => return Err(message),
+        Response::Error { message } => {
+            if !from_starter {
+                forget_binding(&session);
+            }
+            return Err(format!("{message} Do not retry with the same session_id."));
+        }
         other => return Err(format!("Unexpected reply from hearth serve: {other:?}")),
     };
     with_bound(|b| {
@@ -99,6 +119,14 @@ fn key(paths: &HearthPaths, provider: Option<Provider>) -> Result<SessionKey, St
         }
     })?;
     Ok(key)
+}
+
+fn forget_binding(session: &str) {
+    let _ = with_bound(|b| {
+        if b.as_ref().is_some_and(|cur| cur.session == session && !cur.from_starter) {
+            *b = None;
+        }
+    });
 }
 
 fn forget_key() {

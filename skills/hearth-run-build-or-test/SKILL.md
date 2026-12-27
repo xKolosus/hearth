@@ -22,7 +22,7 @@ hearth run -k test --name "Tests for the search page" --max-minutes 5 -- <comman
    `hearth run … -- <command> > job.log 2>&1`
 2. Your shell tells you when a background command ends? Then go on with other work, or end your turn. Nothing to wait for.
 3. Otherwise take the slot number from the first lines of `job.log` and wait for it: `hearth wait 10m --slot <N>`, or
-   the tool `hearth_wait` with `slot`. A message ends the wait early: answer it, then wait again.
+   the tool `hearth_wait` with `slot`. A message ends the wait early: answer only if it asks something, then wait again.
 4. Read only what you need: the exit code, then the last lines or the failures.
 
 ## Keep it cheap

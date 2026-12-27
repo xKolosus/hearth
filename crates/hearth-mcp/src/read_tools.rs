@@ -21,6 +21,8 @@ use serde_json::{json, Map, Value};
 use std::fmt::Write as _;
 
 const DEFAULT_LIMIT: usize = 20;
+const DEFAULT_AGENTS_LIMIT: usize = 10;
+const DEFAULT_FINISHED_SLOTS: usize = 3;
 const MAX_LIMIT: usize = 200;
 
 
@@ -28,14 +30,14 @@ pub fn tool_defs() -> Vec<Value> {
     vec![
         json!({
             "name": "hearth_anvil",
-            "description": "The Anvil queue: what runs and what waits for the machine, the budget in use, each slot's holder, kind, weight, how long it has been held, deferrals, backfilled marks, slots held past their keep limit, and on top the project the person put first, if any (only they set or end that). Use it before asking for a slot, or to see why one is still queued. Same view as `hearth anvil`.",
+            "description": "Anvil queue status: running and queued jobs, budget in use, wait reasons, and any focus project. Same view as `hearth anvil`.",
             "inputSchema": { "type": "object", "properties": {
-                "limit": { "type": "integer", "description": "Max slots listed (default 20, at most 200); live ones first." }
+                "limit": { "type": "integer", "description": "Max slots listed (default: all live + 3 finished; max 200)." }
             } }
         }),
         json!({
             "name": "hearth_quota",
-            "description": "Provider quota as Hearth last read it: agy (Google) groups with their weekly and 5-hour windows and resets, with the age of that reading (marked stale past 60 minutes), plus the Claude plan's reading (statusline, or reported with `hearth quota report`: its age, its source and whether route picking treats the plan as uncertain) and the plan-limit hits in force, and how agy runs Hearth starts are boxed. Use it to decide where work can still run. Optional by_repo adds the token and active-time breakdown per repo (big, off by default).",
+            "description": "Cached provider quota (Google groups, Claude plan source/limits, agy box note) and cache age. Use to see where work can still run. Optional by_repo adds token breakdown.",
             "inputSchema": { "type": "object", "properties": {
                 "by_repo": { "type": "boolean", "description": "Also list tokens, sessions and active time per repo (default false)." },
                 "limit": { "type": "integer", "description": "Max repos in that breakdown (default 20, at most 200)." }
@@ -43,9 +45,9 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "hearth_agents",
-            "description": "Live sessions (active in the last day) with the short names hearth_send_message and `hearth msg` accept, their provider, state, id and last activity. Use it to find who to write to. Same as `hearth agents`.",
+            "description": "Live sessions (active in the last day) with short names for hearth_send_message, provider, state, id and last activity.",
             "inputSchema": { "type": "object", "properties": {
-                "limit": { "type": "integer", "description": "Max sessions (default 20, at most 200); sessions with a live process first." }
+                "limit": { "type": "integer", "description": "Max sessions (default 10, at most 200); live processes first." }
             } }
         }),
     ]
@@ -65,15 +67,19 @@ pub fn call(paths: &HearthPaths, name: &str, args: &Map<String, Value>) -> Optio
     })
 }
 
-fn limit(args: &Map<String, Value>) -> Result<usize, String> {
+fn opt_limit(args: &Map<String, Value>) -> Result<Option<usize>, String> {
     match args.get("limit") {
-        None | Some(Value::Null) => Ok(DEFAULT_LIMIT),
+        None | Some(Value::Null) => Ok(None),
         Some(Value::Number(n)) => match n.as_u64() {
-            Some(v) if v >= 1 => Ok((v as usize).min(MAX_LIMIT)),
+            Some(v) if v >= 1 => Ok(Some((v as usize).min(MAX_LIMIT))),
             _ => Err("Argument 'limit' must be a positive integer.".to_string()),
         },
         Some(_) => Err("Argument 'limit' must be an integer.".to_string()),
     }
+}
+
+fn limit(args: &Map<String, Value>) -> Result<usize, String> {
+    Ok(opt_limit(args)?.unwrap_or(DEFAULT_LIMIT))
 }
 
 fn flag(args: &Map<String, Value>, key: &str) -> Result<bool, String> {
@@ -107,7 +113,7 @@ fn weight_label(w: &Weight) -> String {
 }
 
 fn anvil(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, String> {
-    let max = limit(args)?;
+    let explicit_max = opt_limit(args)?;
     // Never starts serve: with none running there is nothing queued or running.
     let Ok(mut client) = Client::connect(paths) else {
         return Ok("hearth serve is not running: nothing queued or running (the first hearth_request_slot starts it).".into());
@@ -117,6 +123,10 @@ fn anvil(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, Strin
         Response::Error { message } => return Err(message),
         other => return Err(format!("Unexpected reply from hearth serve: {other:?}")),
     };
+    let max = explicit_max.unwrap_or_else(|| {
+        let live = status.slots.iter().filter(|v| v.slot.state.is_live()).count();
+        (live + DEFAULT_FINISHED_SLOTS).min(MAX_LIMIT)
+    });
     // A serve from before this answers with an error: then there is none.
     let focus = match client.call(Request::Focus) {
         Ok(Response::Focus { focus }) => focus,
@@ -334,8 +344,9 @@ fn state_label(e: &AgentEntry, open: &HashSet<String>) -> &'static str {
 }
 
 fn agents(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, String> {
-    let max = limit(args)?;
+    let max = opt_limit(args)?.unwrap_or(DEFAULT_AGENTS_LIMIT);
     let now = Utc::now();
+    let me = crate::identity::current();
     let book = load_fast_snapshot(paths).map(|s| address_book(&s.all_sessions, now)).unwrap_or_default();
     if book.is_empty() {
         return Ok("No live sessions (active in the last day). `hearth serve` keeps the list fresh.".to_string());
@@ -346,9 +357,10 @@ fn agents(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, Stri
     let mut out = format!("Live sessions ({}); write to NAME or ID:\n", book.len());
     for e in book.iter().take(max) {
         let last = e.updated_at.map_or("-".to_string(), |t| fmt_duration((now - t).num_seconds().max(0) as f64));
+        let you = if me.as_deref() == Some(e.id.as_str()) { " (you)" } else { "" };
         let _ = writeln!(
             out,
-            "- {} | {} | {} | {} | last {last} | {}",
+            "- {}{you} | {} | {} | {} | last {last} | {}",
             e.name,
             e.provider.cli_name(),
             state_label(e, &open),

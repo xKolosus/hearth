@@ -23,6 +23,85 @@ use std::time::{Duration, SystemTime};
 
 /// The hidden command that does the work; the task comes on its stdin.
 pub const PROGRAM: &str = "hand-over-program";
+/// Set on spawned hand-over processes so a handed-over task cannot chain into another hand-over (depth = 1).
+pub const HAND_OVER_DEPTH_ENV: &str = "HEARTH_HAND_OVER_DEPTH";
+/// Maximum concurrent running hand-overs one session may hold at once.
+pub const MAX_ACTIVE_PER_ASKER: usize = 3;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveHandOver {
+    pub pid: u32,
+    pub asker: String,
+    pub task_norm: String,
+    pub folder: PathBuf,
+    pub write: bool,
+    pub again_session: Option<String>,
+    pub provider: Provider,
+    pub model: Option<String>,
+}
+
+fn active_dir(paths: &HearthPaths) -> PathBuf {
+    kept_dir(paths).join("active")
+}
+
+fn active_path(paths: &HearthPaths, pid: u32) -> PathBuf {
+    active_dir(paths).join(format!("{pid}.json"))
+}
+
+/// Live active hand-overs on this machine, pruning any whose `hand-over-program` PID has exited.
+pub fn active_hand_overs(paths: &HearthPaths) -> Vec<ActiveHandOver> {
+    let dir = active_dir(paths);
+    let mut live = Vec::new();
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        let Ok(rec) = serde_json::from_str::<ActiveHandOver>(&text) else {
+            let _ = std::fs::remove_file(&p);
+            continue;
+        };
+        if rec.pid != 0 && crate::os::is_pid_alive(rec.pid) {
+            live.push(rec);
+        } else {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    live
+}
+
+/// Live hand-overs currently running for `asker`.
+pub fn active_for_asker(paths: &HearthPaths, asker: &str) -> Vec<ActiveHandOver> {
+    active_hand_overs(paths).into_iter().filter(|a| a.asker == asker).collect()
+}
+
+fn record_active(paths: &HearthPaths, pid: u32, h: &HandOver) {
+    let dir = active_dir(paths);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let rec = ActiveHandOver {
+        pid,
+        asker: h.asker.clone(),
+        task_norm: h.task.trim().to_string(),
+        folder: h.folder.clone(),
+        write: h.write,
+        again_session: h.earlier.as_ref().map(|e| e.session.clone()),
+        provider: h.provider,
+        model: h.model.clone(),
+    };
+    if let Ok(text) = serde_json::to_string(&rec) {
+        let _ = std::fs::write(active_path(paths, pid), text);
+    }
+}
+
+struct ActiveDrop<'a>(&'a HearthPaths, u32);
+impl Drop for ActiveDrop<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(active_path(self.0, self.1));
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HandOver {
@@ -143,10 +222,67 @@ impl HandOver {
         }
     }
 
+    /// Checks anti-loop and concurrency guards before starting:
+    /// - depth = 1 (a handed-over agent cannot spawn another hand-over),
+    /// - no duplicate identical active task for the same asker,
+    /// - at most [`MAX_ACTIVE_PER_ASKER`] concurrent running hand-overs per asker.
+    pub fn check_guards(&self, paths: &HearthPaths) -> Result<(), String> {
+        if std::env::var_os(HAND_OVER_DEPTH_ENV).is_some() {
+            return Err("A handed-over task cannot start another hand-over; finish this task and return your answer.".into());
+        }
+        let mine = active_for_asker(paths, &self.asker);
+        let norm = self.task.trim();
+        let again = self.earlier.as_ref().map(|e| e.session.as_str());
+        if mine.iter().any(|a| {
+            a.task_norm == norm
+                && a.folder == self.folder
+                && a.write == self.write
+                && a.again_session.as_deref() == again
+        }) {
+            return Err("That exact task is already running in a hand-over; wait for its message with hearth_wait instead of starting a second copy.".into());
+        }
+        if mine.len() >= MAX_ACTIVE_PER_ASKER {
+            return Err(format!(
+                "You already have {MAX_ACTIVE_PER_ASKER} hand-overs running; wait for one to finish with hearth_wait before starting another."
+            ));
+        }
+        Ok(())
+    }
+
+    /// Starts the program that sees it through, recording it under `paths` for anti-loop guards.
+    pub fn start_guarded(&self, paths: &HearthPaths) -> Result<(), String> {
+        self.check_guards(paths)?;
+        let mut cmd = Command::new(crate::serve::hearth_exe()?);
+        cmd.arg(PROGRAM)
+            .env(HAND_OVER_DEPTH_ENV, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        crate::model::hide_console_window(&mut cmd);
+        let mut child = cmd.spawn().map_err(|e| format!("Hearth could not start it: {e}"))?;
+        let pid = child.id();
+        record_active(paths, pid, self);
+        let text = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        if let Err(e) = child
+            .stdin
+            .take()
+            .ok_or_else(|| "no way to pass the task on".to_string())
+            .and_then(|mut s| s.write_all(&text).map_err(|e| format!("Hearth could not pass the task on: {e}")))
+        {
+            let _ = std::fs::remove_file(active_path(paths, pid));
+            return Err(e);
+        }
+        Ok(())
+    }
+
     /// Starts the program that sees it through.
     pub fn start(&self) -> Result<(), String> {
         let mut cmd = Command::new(crate::serve::hearth_exe()?);
-        cmd.arg(PROGRAM).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.arg(PROGRAM)
+            .env(HAND_OVER_DEPTH_ENV, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         crate::model::hide_console_window(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| format!("Hearth could not start it: {e}"))?;
         let text = serde_json::to_vec(self).map_err(|e| e.to_string())?;
@@ -161,6 +297,7 @@ struct Answer {
 
 /// Runs the task to its end and tells the asker, also when it failed.
 pub fn run(engine: &HearthEngine, h: &HandOver) -> Result<(), String> {
+    let _active = ActiveDrop(&engine.paths.raw, std::process::id());
     let answer = match h.provider {
         Provider::Anthropic => ask_held(engine, h),
         // One that only reads stays in its box.
@@ -180,11 +317,21 @@ fn tell(paths: &HearthPaths, h: &HandOver, answer: Answer) -> Result<(), String>
         body: fit(&answer.text),
         needs_action: Default::default(),
     };
-    match Client::connect_or_start(paths)?.call(Request::Send { message, key: None })? {
-        Response::Sent { .. } => Ok(()),
-        Response::Error { message } => Err(message),
-        other => Err(format!("unexpected reply: {other:?}")),
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        match Client::connect_or_start(paths)
+            .and_then(|mut c| c.call(Request::Send { message: message.clone(), key: None }))
+        {
+            Ok(Response::Sent { .. }) => return Ok(()),
+            Ok(Response::Error { message }) => last_err = message,
+            Ok(other) => last_err = format!("unexpected reply: {other:?}"),
+            Err(e) => last_err = e,
+        }
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
+    Err(last_err)
 }
 
 /// A message holds only so much; the whole answer stays in the new agent's conversation.
@@ -405,5 +552,78 @@ mod tests {
         let cut = fit(&"é".repeat(MAX_BODY_CHARS + 5));
         assert_eq!(cut.chars().count(), MAX_BODY_CHARS);
         assert!(cut.ends_with("conversation.]"));
+    }
+
+    #[test]
+    fn active_guards_block_duplicate_and_excess_concurrent_hand_overs() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let paths = HearthPaths {
+            agy_brain_dir: tmp.path().join("agy"),
+            claude_projects_dir: tmp.path().join("claude"),
+            hearth_state_dir: tmp.path().join("state"),
+            code_roots: vec![],
+        };
+        let pid = std::process::id();
+        let h1 = HandOver { task: "Review parser".into(), ..to(Provider::Anthropic, false, tmp.path()) };
+        assert!(h1.check_guards(&paths).is_ok());
+
+        // Duplicate running task is refused.
+        record_active(&paths, pid, &h1);
+        assert!(h1.check_guards(&paths).unwrap_err().contains("already running"));
+
+        // Distinct tasks up to MAX_ACTIVE_PER_ASKER (3) are capped.
+        let h2 = HandOver { task: "Audit mail".into(), ..to(Provider::Anthropic, false, tmp.path()) };
+        let h3 = HandOver { task: "Check slots".into(), ..to(Provider::Anthropic, false, tmp.path()) };
+        let h4 = HandOver { task: "One too many".into(), ..to(Provider::Anthropic, false, tmp.path()) };
+        // Simulate 3 live active entries under the same live PID using distinct filenames.
+        std::fs::write(
+            active_dir(&paths).join("slot2.json"),
+            serde_json::to_string(&ActiveHandOver {
+                pid,
+                asker: h2.asker.clone(),
+                task_norm: h2.task.clone(),
+                folder: h2.folder.clone(),
+                write: false,
+                again_session: None,
+                provider: Provider::Anthropic,
+                model: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            active_dir(&paths).join("slot3.json"),
+            serde_json::to_string(&ActiveHandOver {
+                pid,
+                asker: h3.asker.clone(),
+                task_norm: h3.task.clone(),
+                folder: h3.folder.clone(),
+                write: false,
+                again_session: None,
+                provider: Provider::Anthropic,
+                model: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(h4.check_guards(&paths).unwrap_err().contains("already have 3"));
+
+        // A dead PID entry is pruned automatically.
+        std::fs::write(
+            active_dir(&paths).join("dead.json"),
+            serde_json::to_string(&ActiveHandOver {
+                pid: 4_000_009,
+                asker: "other-asker".into(),
+                task_norm: "stale".into(),
+                folder: tmp.path().to_path_buf(),
+                write: false,
+                again_session: None,
+                provider: Provider::Anthropic,
+                model: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(active_for_asker(&paths, "other-asker").is_empty());
     }
 }

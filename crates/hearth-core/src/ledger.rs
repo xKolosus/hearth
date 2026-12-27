@@ -115,10 +115,23 @@ impl Ledger {
         self.ensure_dir()?;
         let _held = self.claims_lock()?;
         let mut claims = self.list_claims();
+        let repo_clean = repo.trim();
+        let area_clean = normalize_area(area);
+        // Repeating the exact same claim for the same session returns the existing claim instead of duplicating.
+        if let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(existing) = claims.iter().find(|c| {
+                c.session_id.as_deref() == Some(sid)
+                    && c.repo.eq_ignore_ascii_case(repo_clean)
+                    && normalize_area(&c.area).eq_ignore_ascii_case(&area_clean)
+            }) {
+                let overlaps = detect_overlaps(&claims);
+                return Ok((existing.clone(), overlaps));
+            }
+        }
         let claim = Claim {
             id: new_claim_id(&claims),
-            repo: repo.trim().to_string(),
-            area: normalize_area(area),
+            repo: repo_clean.to_string(),
+            area: area_clean,
             provider,
             session_id,
             purpose: purpose.trim().to_string(),
@@ -269,6 +282,10 @@ pub fn detect_overlaps(claims: &[Claim]) -> Vec<ClaimOverlap> {
             let a = &claims[i];
             let b = &claims[j];
             if !a.repo.eq_ignore_ascii_case(&b.repo) {
+                continue;
+            }
+            // A session never conflicts with its own claims.
+            if a.session_id.is_some() && a.session_id == b.session_id {
                 continue;
             }
             if areas_overlap(&a.area, &b.area) {
@@ -464,5 +481,34 @@ mod tests {
             .collect();
         let wins = threads.into_iter().filter_map(|t| t.join().ok()).filter(|won| *won).count();
         assert_eq!(wins, 1);
+    }
+
+    #[test]
+    fn repeating_a_claim_for_the_same_session_returns_the_existing_one_and_never_self_overlaps() {
+        let dir = TempDir::new().unwrap();
+        let l = ledger(&dir);
+        let (c1, ov1) = l
+            .add_claim("hearth", "crates/hearth-mcp", Provider::Google, Some("ses-1".into()), "audit")
+            .unwrap();
+        assert!(ov1.is_empty());
+        let (c2, ov2) = l
+            .add_claim("hearth", "crates/hearth-mcp/", Provider::Google, Some("ses-1".into()), "retry")
+            .unwrap();
+        assert_eq!(c1.id, c2.id, "idempotent for same session/repo/area");
+        assert!(ov2.is_empty());
+        assert_eq!(l.list_claims().len(), 1);
+
+        // Narrower sub-area for the same session also does not self-conflict.
+        let (_, ov3) = l
+            .add_claim("hearth", "crates/hearth-mcp/src", Provider::Google, Some("ses-1".into()), "sub")
+            .unwrap();
+        assert!(ov3.is_empty());
+        assert_eq!(l.list_claims().len(), 2);
+
+        // Another session on the same area still warns.
+        let (_, ov4) = l
+            .add_claim("hearth", "crates/hearth-mcp/src", Provider::Anthropic, Some("ses-2".into()), "other")
+            .unwrap();
+        assert!(!ov4.is_empty());
     }
 }
