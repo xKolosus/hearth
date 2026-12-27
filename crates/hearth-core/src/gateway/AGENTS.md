@@ -40,7 +40,11 @@ It runs as `hearth gateway-program`, which `serve/gateway_keeper.rs` starts and 
 - `POST /worktree/clean` requires `Level::Full`, encryption, and an idempotency `mark`, and removes only Hearth-owned,
   clean, merged worktrees with no active session (never `force`).
 - A session that a phone begins (`POST /session/new`) asks before it acts: `skip_permissions` is false and the mode is
-  Default, whatever the request says. Its model must be on the saved list, and only Claude can be begun.
+  Default, whatever the request says. Its model must be on the saved list, and only Claude and Antigravity can be begun
+  (`asks_from_afar`).
+- Antigravity works for a phone only over `agy acp`, where it asks (`runner::refused_from_phone`): never in plan mode, never with
+  a command (`runner::is_slash_command`), and only with the very model id that was chosen, never one that sounds like it. A
+  message sent while it works is read when the answer is over.
 - A phone never commits: `bring_in.rs` calls `git::land_exactly`, never `git::land`, which commits what is not committed. It
   brings in only the two commits the phone was shown, and nothing git says goes into an answer.
 - A private folder of a project lies elsewhere in a worktree. Ask `live::is_shown` about every file of a checkout: it looks

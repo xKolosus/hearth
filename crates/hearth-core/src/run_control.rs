@@ -3,8 +3,9 @@
 //! MCP servers, not just the top process.
 
 use crate::os::JobMeter;
-use crate::runner::{Ask, AskReply};
+use crate::runner::{is_slash_command, Ask, AskReply};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ExitStatus};
@@ -89,8 +90,12 @@ struct TurnInput {
     in_background: usize,
     /// The last turn ended and no other began.
     between_turns: bool,
-    /// The CLI speaks `agy acp`, where a message of [`RunControl::say`] means nothing.
-    takes_no_messages: bool,
+    /// The CLI speaks `agy acp`, which takes no message into a turn: one of [`RunControl::say`] waits for the turn's end.
+    acp: bool,
+    /// Whether such a message is taken now.
+    takes_follow_ups: bool,
+    /// Those that wait, each with its id, the first one first.
+    follow_ups: VecDeque<(String, String)>,
     /// What tells the CLI to stop by itself, before its tree is ended.
     stop_line: Option<String>,
     /// The person said no since this was last asked for, with what they wrote to it.
@@ -135,6 +140,11 @@ impl ProcessTree {
                 _ => return false,
             }
         }
+    }
+
+    /// How many processes run in it now, itself among them. `None`: it cannot be told.
+    pub(crate) fn active_processes(&self) -> Option<u32> {
+        self.job.as_ref()?.active_processes()
     }
 
     pub(crate) fn end(&mut self) {
@@ -205,11 +215,33 @@ impl RunControl {
         std::thread::spawn(move || control.write_input(&first));
     }
 
-    /// Keeps the input of an `agy acp` open; its requests and the person's answers are all that is written there.
-    pub(crate) fn open_acp_input(&self, stdin: ChildStdin) {
+    /// Keeps the input of an `agy acp` open; its requests and the person's answers are all that is written there. With
+    /// `takes_messages` what the person sends meanwhile waits for [`RunControl::next_follow_up`].
+    pub(crate) fn open_acp_input(&self, stdin: ChildStdin, takes_messages: bool) {
         let mut input = self.input();
         input.pipe = Some(stdin);
-        input.takes_no_messages = true;
+        input.acp = true;
+        input.takes_follow_ups = takes_messages;
+    }
+
+    /// The message that waits for the end of the turn, with its id. `None`: there is none, and from now on none is taken,
+    /// so that none is left behind unread.
+    pub(crate) fn next_follow_up(&self) -> Option<(String, String)> {
+        let mut input = self.input();
+        let next = input.follow_ups.pop_front();
+        input.takes_follow_ups &= next.is_some();
+        next
+    }
+
+    /// Puts a message in line that [`RunControl::say`] would not take.
+    #[cfg(all(test, windows))]
+    pub(crate) fn line_up(&self, id: &str, text: &str) {
+        self.input().follow_ups.push_back((id.to_string(), text.to_string()));
+    }
+
+    /// The run ends without another turn: a message is for the next one.
+    pub(crate) fn takes_no_more(&self) {
+        self.input().takes_follow_ups = false;
     }
 
     /// From now on a stop first writes `line`, and ends the tree a moment later.
@@ -275,8 +307,8 @@ impl RunControl {
     /// then it ends as ever.
     pub(crate) fn rest(&self) -> Option<(ProcessTree, ChildStdin)> {
         let mut input = self.input();
-        let over = input.unheard.is_empty() && input.in_background == 0 && input.open_asks.is_empty();
-        if !over || input.gave_for_turn || input.said_slash || input.takes_no_messages || input.pipe.is_none() {
+        let over = input.unheard.is_empty() && input.follow_ups.is_empty() && input.in_background == 0 && input.open_asks.is_empty();
+        if !over || input.gave_for_turn || input.said_slash || input.pipe.is_none() {
             return None;
         }
         let mut tree = self.lock();
@@ -286,6 +318,9 @@ impl RunControl {
         }
         let tree = tree.take()?;
         input.between_turns = true;
+        input.takes_follow_ups = false;
+        // Of the turn that is over: a stop has nothing to say any more, and a no was for that turn.
+        (input.stop_line, input.refused) = (None, None);
         input.pipe.take().map(|pipe| (tree, pipe))
     }
 
@@ -294,6 +329,17 @@ impl RunControl {
     pub(crate) fn take_over(&self, tree: ProcessTree, stdin: ChildStdin, first: String) {
         self.take_charge(tree);
         self.open_input(stdin, first);
+    }
+
+    /// The same for an `agy acp`; whoever talks to it begins the turn.
+    pub(crate) fn take_over_acp(&self, tree: ProcessTree, stdin: ChildStdin, takes_messages: bool) {
+        self.take_charge(tree);
+        self.open_acp_input(stdin, takes_messages);
+    }
+
+    /// [`ProcessTree::active_processes`] of the run's own.
+    pub(crate) fn active_processes(&self) -> Option<u32> {
+        self.lock().as_ref()?.active_processes()
     }
 
     /// How many commands go on in the background. The end of the last one begins a turn, whose end closes the input;
@@ -318,8 +364,8 @@ impl RunControl {
         });
     }
 
-    /// Sends a message into the running turn; the agent reads it between two steps. False when it can not take one, or
-    /// the turn just ended: then it is for the next.
+    /// Sends a message into the running turn; the agent reads it between two steps, and Antigravity once its answer is
+    /// over. False when it can not take one, or the turn just ended: then it is for the next.
     pub fn say(&self, id: &str, text: &str) -> bool {
         if text.len() > SAY_MAX_BYTES || self.is_stop_requested() {
             return false;
@@ -328,13 +374,18 @@ impl RunControl {
             return crate::holder::say(dir, id, text);
         }
         let mut input = self.input();
-        if input.takes_no_messages {
-            return false;
+        if input.acp {
+            // A command is for a run of its own, which looks at it first.
+            let takes = input.takes_follow_ups && !is_slash_command(text);
+            if takes {
+                input.follow_ups.push_back((id.to_string(), text.to_string()));
+            }
+            return takes;
         }
         let input = &mut *input;
         let Some(pipe) = input.pipe.as_mut() else { return false };
         // Before it is written: what was written in part may still be read.
-        input.said_slash |= text.trim_start().starts_with('/');
+        input.said_slash |= is_slash_command(text);
         if pipe.write_all(crate::runner::said(id, text).as_bytes()).and_then(|()| pipe.flush()).is_err() {
             return false;
         }
@@ -580,7 +631,7 @@ mod tests {
         assert!(given.answer(&ask, &AskReply::AllowForTurn));
         assert!(given.rest().is_none(), "allowed for the turn would go on");
 
-        for command in ["/model fig-2", " \n/add-dir ../elsewhere"] {
+        for command in ["/model fig-2", " \n/add-dir ../elsewhere", "\u{feff}/model fig-2"] {
             let changed = turn();
             assert!(changed.say("a", command) && changed.heard("a"));
             assert!(changed.say("b", "go on") && changed.heard("b"));
@@ -592,6 +643,74 @@ mod tests {
         let stopped = turn();
         stopped.stop();
         assert!(stopped.rest().is_none());
+    }
+
+    /// The same with an `agy acp`.
+    fn acp_turn(takes_messages: bool) -> RunControl {
+        let control = RunControl::answering();
+        let mut child = reader();
+        control.open_acp_input(child.stdin.take().unwrap(), takes_messages);
+        control.adopt((child, None));
+        control
+    }
+
+    #[test]
+    fn a_message_for_antigravity_waits_for_the_end_of_its_turn_and_is_never_lost() {
+        let control = acp_turn(true);
+        assert!(control.say("a", "and the pearls") && control.say("b", "then the sand"));
+        for command in [" /model fig-2", "\u{200b}/model fig-2", "\u{feff}/teamwork"] {
+            assert!(!control.say("c", command), "a command is for a run of its own: {command:?}");
+        }
+        assert_eq!(control.next_follow_up(), Some(("a".into(), "and the pearls".into())));
+        assert!(control.say("d", "last"), "the turn that reads the first one takes more");
+        assert_eq!(control.next_follow_up().unwrap().0, "b");
+        assert_eq!(control.next_follow_up().unwrap().0, "d");
+        assert_eq!(control.next_follow_up(), None);
+        assert!(!control.say("e", "late"), "nobody would read it: it is for the next run");
+        assert!(!acp_turn(false).say("a", "hello"), "a task of another agent takes none");
+    }
+
+    #[test]
+    fn a_message_at_the_very_end_is_taken_or_refused_and_never_lost() {
+        for _ in 0..50 {
+            let control = acp_turn(true);
+            let sender = control.clone();
+            let said = std::thread::spawn(move || sender.say("a", "one more"));
+            let mut read = 0;
+            while control.next_follow_up().is_some() {
+                read += 1;
+            }
+            assert_eq!(said.join().unwrap(), read == 1);
+        }
+    }
+
+    #[test]
+    fn an_acp_program_rests_only_with_no_question_and_no_message_left() {
+        let ask = crate::runner::sample_ask("Bash", serde_json::json!({ "command": "ls" }), serde_json::Value::Null);
+        let asks = acp_turn(true);
+        asks.asked(&ask.id);
+        assert!(asks.rest().is_none());
+        asks.ask_withdrawn(&ask.id);
+        assert!(asks.say("a", "one more thing") && asks.rest().is_none(), "nobody read it yet");
+        assert!(asks.next_follow_up().is_some());
+        assert!(asks.rest().is_some() && !asks.say("b", "late"));
+    }
+
+    #[test]
+    fn a_stop_of_the_last_turn_says_nothing_to_the_next() {
+        let control = acp_turn(true);
+        control.stop_with("cancel\n".into());
+        let ask = crate::runner::sample_ask("Bash", serde_json::json!({ "command": "ls" }), serde_json::Value::Null);
+        assert!(control.answer(&ask, &AskReply::Deny("no".into())));
+        let (tree, stdin) = control.rest().expect("nothing goes on");
+        assert!(control.input().stop_line.is_none() && control.take_refusal().is_none());
+        let next = RunControl::answering();
+        next.take_over_acp(tree, stdin, true);
+        control.stop();
+        assert!(!next.lock().as_mut().unwrap().exits_within(Duration::from_millis(200)), "it is the next one's now");
+        assert!(next.say("a", "go on"));
+        next.stop();
+        assert!(next.wait().is_ok());
     }
 
     #[test]

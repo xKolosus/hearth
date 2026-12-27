@@ -1,7 +1,7 @@
 //! The gateway's real data source: this machine's descriptor without paths, the sessions of the allow-listed projects
 //! and their conversations, Anvil's status read without side effects, and what each plan has left.
 
-use super::acts::{Act, Done, DoneWith, Landable, NewSession};
+use super::acts::{asks_from_afar, Act, Done, DoneWith, Landable, NewSession, NOT_FROM_A_PHONE};
 use super::bring_in;
 use super::changes::{Stamps, Thing};
 use super::conversation::{self, shown};
@@ -16,14 +16,14 @@ use crate::db::HearthDb;
 use crate::engine::Snapshot;
 use crate::machine::{self, MachineDescriptor, MachineProject, ProviderProbe};
 use crate::model::{LiveStatus, Provider, QuestionPrompt, SessionRecord, SessionStatus, WorkspaceSnapshot};
-use crate::model_catalog::{Effort, ModelOption};
+use crate::model_catalog::{by_effort, split_effort, with_effort, Effort, ModelOption};
 use crate::holder::{self, HeldLook, HeldNow, HeldTask};
 use crate::ledger::Ledger;
 use crate::paths::HearthPaths;
 use crate::run_control::RunControl;
 use crate::path_key::{canonical_path, is_within, path_parts};
 use crate::run_mode::RunMode;
-use crate::runner::{Ask, AskKind, AskReply, RunEvent, RunRequest};
+use crate::runner::{is_slash_command, Ask, AskKind, AskReply, RunEvent, RunRequest};
 use crate::serve::StatusView;
 use crate::session_guard;
 use crate::HearthEngine;
@@ -846,13 +846,45 @@ struct ProbeCache {
 /// Models of one provider that a phone is told of.
 const MAX_MODELS: usize = 200;
 
-/// The levels a model takes, as `/models` tells them and `/session/new` takes them: all of its provider's when the list
-/// says nothing.
-fn efforts_of(provider: Provider, model: Option<&ModelOption>) -> Vec<&'static str> {
-    let listed = model.and_then(|m| m.efforts.as_ref());
-    let all = Effort::accepted_by(provider).iter().map(|e| e.cli_text());
-    all.filter(|e| listed.is_none_or(|l| l.iter().any(|x| x == e))).collect()
+/// A provider's models as a phone chooses among them. Antigravity lists one for each effort level: a phone sees it once.
+fn to_choose(provider: Provider, listed: &[ModelOption]) -> Vec<ModelOption> {
+    if provider == Provider::Google { by_effort(listed) } else { listed.to_vec() }
 }
+
+/// The levels a model takes, as `/models` tells them and `/session/new` takes them: all of its provider's when the list
+/// says nothing. Antigravity's list says it all: a model without levels there has none, and with no model it is the
+/// levels that `models` have.
+fn efforts_of(provider: Provider, model: Option<&ModelOption>, models: &[ModelOption]) -> Vec<&'static str> {
+    let all = Effort::accepted_by(provider).iter().map(|e| e.cli_text());
+    let has = |m: &ModelOption, level: &str| m.efforts.iter().flatten().any(|l| l == level);
+    let takes = |level: &str| match model {
+        Some(m) => has(m, level) || (provider != Provider::Google && m.efforts.is_none()),
+        None => provider != Provider::Google || models.iter().any(|m| has(m, level)),
+    };
+    all.filter(|level| takes(*level)).collect()
+}
+
+/// The model and the effort that Antigravity goes on with in a conversation: the choice saved in Hearth, else the model its
+/// transcript names (`runs`), as Antigravity forgets it. What was chosen and is not listed goes on as it is: Antigravity
+/// says no to it, and does not work with another one unasked.
+fn agy_goes_on_with(listed: &[ModelOption], chosen: Option<String>, effort: Option<String>, runs: Option<&str>) -> (Option<String>, Option<String>) {
+    let find = |model: &str| {
+        let (name, level) = split_effort(model).unwrap_or((model, ""));
+        let level = effort.as_deref().or(Some(level).filter(|l| !l.is_empty()));
+        with_effort(listed, name, level).or_else(|| listed.iter().find(|m| m.id == model).map(|m| m.id.clone()))
+    };
+    let of = |id: String| {
+        let level = split_effort(&id).map(|(_, level)| level.to_string());
+        (Some(id), level)
+    };
+    match chosen {
+        Some(model) => find(&model).map_or((Some(model), effort.clone()), of),
+        None => runs.and_then(find).map_or((None, effort.clone()), of),
+    }
+}
+
+const TAKES_NO_COMMANDS: &str = "From a phone, Antigravity takes no commands. Write it without the / at the start.";
+const AGY_NOT_READY: &str = "Antigravity is switched off or not installed on this PC.";
 
 /// A provider's list as `model_lists` saves it.
 #[derive(Deserialize)]
@@ -878,31 +910,37 @@ impl SavedModels {
 /// with has no list: it would be sent for nothing.
 fn provider_row(provider: Provider, models: &[ModelOption], installed: bool, logged_in: bool, stale: bool) -> Value {
     let label = if provider == Provider::Anthropic { "Claude" } else { provider.label() };
-    // Only Claude asks before it acts when nobody sits at the PC.
-    let startable = provider == Provider::Anthropic;
-    let models = if startable { models } else { &[] };
-    let model = |m: &ModelOption| json!({"id": m.id, "label": shown(&m.label, 120).0, "efforts": efforts_of(provider, Some(m)), "older": m.older});
+    // Claude is shown as ready before it is found, as it always was.
+    let startable = asks_from_afar(provider) && (installed || provider == Provider::Anthropic);
+    let models = if startable { to_choose(provider, models) } else { Vec::new() };
+    let model = |m: &ModelOption| json!({"id": m.id, "label": shown(&m.label, 120).0, "efforts": efforts_of(provider, Some(m), &models), "older": m.older});
     json!({
         "provider": provider.db_text(),
         "label": shown(label, 64).0,
         "startable": startable,
         "installed": installed,
         "logged_in": logged_in,
-        "efforts": efforts_of(provider, None),
+        "efforts": efforts_of(provider, None, &models),
         "models": models.iter().take(MAX_MODELS).map(model).collect::<Vec<_>>(),
         "stale": stale,
     })
 }
 
-/// Why this PC does not begin a session with that model and effort.
-fn check_choice(listed: &[ModelOption], wanted: &NewSession) -> Result<(), (u16, String)> {
+/// The model and the effort to begin a session with, or why this PC does not begin one with those.
+fn check_choice(listed: &[ModelOption], wanted: &NewSession) -> Result<(Option<String>, Option<String>), (u16, String)> {
+    let models = to_choose(wanted.provider, listed);
     let model = match wanted.model.as_deref() {
         None => None,
-        Some(id) => Some(listed.iter().find(|m| m.id == id).ok_or((400u16, "This PC does not list that model. Load the models again.".to_string()))?),
+        Some(id) => Some(models.iter().find(|m| m.id == id).ok_or((400u16, "This PC does not list that model. Load the models again.".to_string()))?),
     };
     match wanted.effort.as_deref() {
-        Some(effort) if !efforts_of(wanted.provider, model).contains(&effort) => Err((400, "That model does not take this effort.".into())),
-        _ => Ok(()),
+        Some(effort) if !efforts_of(wanted.provider, model, &models).contains(&effort) => Err((400, "That model does not take this effort.".into())),
+        effort => {
+            // One that has levels is listed, and run, by its name and its level.
+            let own = model.filter(|m| wanted.provider == Provider::Google && m.efforts.is_some()).and_then(|m| with_effort(listed, &m.id, effort));
+            let level = own.as_deref().and_then(split_effort).map(|(_, level)| level.to_string());
+            Ok((own.or_else(|| wanted.model.clone()), level.or_else(|| wanted.effort.clone())))
+        }
     }
 }
 
@@ -991,7 +1029,10 @@ impl RecentNew {
         if self.begun.elapsed() >= LOOKS_AT_WORK {
             session.status = SessionStatus::Idle;
         }
-        session.source_path = crate::runner::shown_in::transcript(paths, &session.id);
+        session.source_path = match session.provider {
+            Provider::Google => Some(session_guard::agy_transcript(paths, &session.id)).filter(|file| file.is_file()),
+            _ => crate::runner::shown_in::transcript(paths, &session.id),
+        };
         session
     }
 }
@@ -1186,16 +1227,24 @@ impl LiveSource {
                 }
             }
         }
-        // Only Claude asks before it acts when nobody sits at the PC.
-        if s.provider != Provider::Anthropic {
-            return Err((409, "From a phone, only Claude can begin a new turn for now.".into()));
+        if !asks_from_afar(s.provider) {
+            return Err((409, NOT_FROM_A_PHONE.into()));
         }
-        let own = self.with_db(|db| {
-            let runs = s.source_path.as_deref().and_then(crate::transcript_model_id);
-            let listed = crate::saved_models(&self.paths.hearth_state_dir, s.provider);
-            db.session_run_prefs_now(&s.id, runs.as_deref(), &listed).ok().flatten()
-        });
-        let own = own.flatten().unwrap_or_default();
+        let is_agy = s.provider == Provider::Google;
+        if is_agy && !self.agy_is_ready(&HearthConfig::load(&self.paths)) {
+            return Err((409, AGY_NOT_READY.into()));
+        }
+        let runs = s.source_path.as_deref().and_then(crate::transcript_model_id);
+        let listed = crate::saved_models(&self.paths.hearth_state_dir, s.provider);
+        let own = self.with_db(|db| db.session_run_prefs_now(&s.id, runs.as_deref(), &listed).ok().flatten());
+        let mut own = own.flatten().unwrap_or_default();
+        if is_agy {
+            // It asks over `acp`, which Hearth uses in no other mode.
+            if own.mode == RunMode::Plan {
+                return Err((409, "This session is set to plan only. From a phone, Antigravity cannot do that. Change it on the PC.".into()));
+            }
+            (own.model, own.effort) = agy_goes_on_with(&listed, own.model, own.effort, runs.as_deref());
+        }
         let request = RunRequest {
             provider: s.provider,
             session_id: Some(s.id.clone()),
@@ -1294,6 +1343,8 @@ impl LiveSource {
         let run = self.held().into_iter().find(|r| r.session == s.id);
         let gone = || Err((409, "It no longer waits for this.".to_string()));
         match (act, run) {
+            // A command can change what it asks about, or start helpers that nobody is asked about.
+            (Act::Say(text), _) if s.provider == Provider::Google && is_slash_command(&text) => Err((400, TAKES_NO_COMMANDS.into())),
             (Act::Stop, Some(run)) => {
                 holder::stop(&run.dir);
                 self.stopped.lock().unwrap_or_else(PoisonError::into_inner).insert(s.id.clone(), Instant::now());
@@ -1317,6 +1368,7 @@ impl LiveSource {
             (Act::Say(text), Some(run)) => {
                 let mark = format!("phone-{:x}", Utc::now().timestamp_micros());
                 match holder::say(&run.dir, &mark, &text) {
+                    true if s.provider == Provider::Google => Ok(Some("It reads this when this answer is over.".into())),
                     true => Ok(Some("It reads this at its next step.".into())),
                     false => Err((409, "It takes no message while it works. Send it when it has finished.".into())),
                 }
@@ -1338,6 +1390,19 @@ impl LiveSource {
     fn anvil_now(&self, projects: &[MachineProject]) -> Option<Value> {
         let queue = self.queue.queue(true)?;
         Some(anvil_view(&queue.status?, &JobProjects::new(projects, queue.folders.into_iter().collect()), Utc::now()))
+    }
+
+    /// Whether the provider's program is on this PC: what `/env` found last, which starts no new look, else a look at its
+    /// place.
+    fn is_installed(&self, config: &HearthConfig, provider: Provider) -> bool {
+        let found = self.probes.lock().unwrap_or_else(PoisonError::into_inner).value.as_ref().and_then(|all| {
+            all.iter().find(|p| p.provider == provider.cli_name()).map(|p| p.installed)
+        });
+        found.unwrap_or_else(|| asks_from_afar(provider) && crate::config::resolve_binary(&config.provider(provider).binary_path).is_some())
+    }
+
+    fn agy_is_ready(&self, config: &HearthConfig) -> bool {
+        config.provider(Provider::Google).enabled && self.is_installed(config, Provider::Google)
     }
 
     /// What the probes found so far, and whether it is a result at all. A stale or missing result starts one refresh
@@ -1538,10 +1603,9 @@ impl GatewaySource for LiveSource {
         let probes = self.probes.lock().unwrap_or_else(PoisonError::into_inner).value.clone().unwrap_or_default();
         let row = |provider: Provider| {
             let probe = probes.iter().find(|p| p.provider == provider.cli_name());
-            // Until the probes are done: whether its program is there, and Claude's sign-in beside its projects folder.
-            let has_program = || matches!(provider, Provider::Anthropic | Provider::Google) && crate::config::resolve_binary(&config.provider(provider).binary_path).is_some();
+            // Until the probes are done: Claude's sign-in beside its projects folder.
             let has_login = || provider == Provider::Anthropic && self.paths.claude_projects_dir.parent().is_some_and(|d| d.join(".credentials.json").is_file());
-            let installed = probe.map_or_else(has_program, |p| p.installed);
+            let installed = self.is_installed(&config, provider);
             let logged_in = probe.and_then(|p| p.logged_in).unwrap_or_else(has_login);
             let list = saved.get(provider.cli_name());
             provider_row(provider, list.map_or(&[][..], |l| l.models.as_slice()), installed, logged_in, list.is_none_or(|l| l.is_old(now)))
@@ -1554,10 +1618,18 @@ impl GatewaySource for LiveSource {
         let config = HearthConfig::load(&self.paths);
         let projects = config.phone_projects();
         let (_, root) = allowed_project_root(project, &projects).ok_or((404u16, "not found".to_string()))?;
-        if wanted.provider != Provider::Anthropic {
-            return Err((409, "From a phone, only Claude can begin a new session for now.".into()));
+        if !asks_from_afar(wanted.provider) {
+            return Err((409, NOT_FROM_A_PHONE.into()));
         }
-        check_choice(&crate::saved_models(&self.paths.hearth_state_dir, wanted.provider), &wanted)?;
+        if wanted.provider == Provider::Google {
+            if !self.agy_is_ready(&config) {
+                return Err((409, AGY_NOT_READY.into()));
+            }
+            if is_slash_command(&wanted.prompt) {
+                return Err((400, TAKES_NO_COMMANDS.into()));
+            }
+        }
+        let (model, effort) = check_choice(&crate::saved_models(&self.paths.hearth_state_dir, wanted.provider), &wanted)?;
         let Some(_place) = self.may_begin() else {
             return Err((429, format!("{MAX_PHONE_RUNS} answers that phones asked for are still being worked on. Wait for one to end, or stop one.")));
         };
@@ -1567,8 +1639,8 @@ impl GatewaySource for LiveSource {
             session_id: None,
             repo: folder_name(&root),
             cwd: Some(made.as_ref().map_or_else(|| root.clone(), |m| m.path.clone())),
-            model: wanted.model,
-            effort: wanted.effort,
+            model,
+            effort,
             // It never skips the checks, whatever the request or the PC's own settings say.
             mode: RunMode::Default,
             tag: Some(crate::runner::PHONE_TAG.into()),

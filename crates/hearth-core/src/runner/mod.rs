@@ -21,7 +21,7 @@ use crate::run_mode::RunMode;
 use crate::session_guard::{self, SessionLock};
 use crate::stderr_tail::{drain_tail, STDERR_TAIL_BYTES};
 use chrono::Utc;
-use live_cli::{FromCli, Kept, Key, LiveCli, Watch, Wire};
+use live_cli::{FromCli, Kept, Key, LiveCli, LiveProcess, Watch, Wire};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -79,8 +79,34 @@ pub(crate) const PHONE_TAG: &str = "hearth-phone";
 /// Marks a task that one agent gave to another (`crate::hand_over`).
 pub(crate) const HAND_OVER_TAG: &str = "hand-over";
 
-fn from_phone(req: &RunRequest) -> bool {
+pub(crate) fn from_phone(req: &RunRequest) -> bool {
     req.tag.as_deref() == Some(PHONE_TAG)
+}
+
+/// What follows the `/` of a command; `None`: it is none. Blanks and what cannot be seen before the `/` do not count: the
+/// program may leave them out too, and then runs the command.
+pub(crate) fn command_in(text: &str) -> Option<&str> {
+    text.trim_start_matches(|c: char| c.is_whitespace() || crate::gateway::is_unsafe_char(c)).strip_prefix('/')
+}
+
+/// Whether a program would take this message for a command.
+pub(crate) fn is_slash_command(text: &str) -> bool {
+    command_in(text).is_some()
+}
+
+/// Whether this turn goes to Antigravity over `agy acp`, where it asks its person before it uses a tool: a task of
+/// another agent, and any turn that somebody can answer. In another mode, or with nobody there, agy's own settings decide.
+fn speaks_acp(req: &RunRequest, can_answer: bool) -> bool {
+    let asks = can_answer && req.mode == RunMode::Default && !req.skip_permissions;
+    req.provider == Provider::Google && (req.tag.as_deref() == Some(HAND_OVER_TAG) || asks)
+}
+
+/// Whatever is wrong elsewhere, a phone's words never reach an Antigravity that does not ask.
+fn refused_from_phone(req: &RunRequest, can_answer: bool) -> Result<(), String> {
+    if req.provider == Provider::Google && from_phone(req) && !speaks_acp(req, can_answer) {
+        return Err("From a phone, Antigravity works only when it asks first, and here it could not. Hearth did not begin.".into());
+    }
+    Ok(())
 }
 
 /// A long prompt, and one that the CLI would read as an option of its own. agy takes none on its input.
@@ -481,6 +507,7 @@ fn run_to_end(
     events: Option<Sender<RunEvent>>,
     control: &RunControl,
 ) -> Result<RunResult, String> {
+    refused_from_phone(&req, control.can_answer())?;
     match req.provider {
         Provider::OpenCode => {
             return crate::opencode::execute_opencode_run(
@@ -498,8 +525,8 @@ fn run_to_end(
                 Some(control.clone()),
             );
         }
-        // One that only reads runs boxed and never comes here.
-        Provider::Google if req.tag.as_deref() == Some(HAND_OVER_TAG) => {
+        // A task that only reads runs boxed and never comes here.
+        Provider::Google if speaks_acp(&req, control.can_answer()) => {
             return crate::acp::run(&crate::config::assistant_binary(req.provider), req, ledger, &events, control);
         }
         Provider::Google | Provider::Anthropic => {}
@@ -512,7 +539,7 @@ fn run_to_end(
     Ok(RunResult { run: cli.run, outcome: cli.outcome, reply: cli.reply })
 }
 
-/// How a holder runs a Claude turn whose program may stay for the next one.
+/// How a holder runs a turn of Claude Code or Antigravity whose program may stay for the next one.
 pub(crate) struct Keeping<'a> {
     pub(crate) bin: &'a str,
     /// The program that waited, for this turn to use.
@@ -525,7 +552,7 @@ pub(crate) struct Keeping<'a> {
     pub(crate) park: Box<dyn FnOnce(Kept) + Send>,
 }
 
-/// [`execute_run_with_control`] for a Claude turn in a holder.
+/// [`execute_run_with_control`] for a turn of Claude Code or Antigravity in a holder.
 pub(crate) fn execute_held_run(
     req: RunRequest,
     ledger: &Ledger,
@@ -545,7 +572,7 @@ pub(crate) fn execute_held_run(
             }
         },
     };
-    let stays: Arc<Mutex<Option<LiveCli>>> = Arc::default();
+    let stays: Arc<Mutex<Option<LiveProcess>>> = Arc::default();
     let left = Arc::clone(&stays);
     let at_end = move |lock: Option<SessionLock>| {
         let cli = left.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -559,13 +586,25 @@ pub(crate) fn execute_held_run(
         }
     };
     claimed(req, claim, ledger.paths(), events, at_end, |req, events| {
-        let tell = tell.unwrap_or_else(|| control.can_answer() && shown_in::must_tell(ledger.paths(), req.session_id.as_deref()));
-        let room = live_cli::suits(&req, control.can_answer()).then_some(room);
-        let (cli, live) = run_cli_with(req, &CliExtras { tell, ..CliExtras::default() }, &events, control, bin, live, room)?;
-        let _ = ledger.append_run(&cli.run);
+        let can_answer = control.can_answer();
+        refused_from_phone(&req, can_answer)?;
+        let room = live_cli::suits(&req, can_answer).then_some(room);
+        let (run, outcome, reply, live) = if speaks_acp(&req, can_answer) {
+            let live = live.and_then(|live| if let LiveProcess::Agy(acp) = live { Some(acp) } else { None });
+            let (run, outcome, reply, live) = crate::acp::turn(bin, req, &ledger.paths().hearth_state_dir, &events, control, live, room)?;
+            (run, outcome, reply, live.map(LiveProcess::Agy))
+        } else {
+            let live = live.and_then(|live| if let LiveProcess::Claude(cli) = live { Some(cli) } else { None });
+            let must_tell = || can_answer && shown_in::must_tell(ledger.paths(), req.session_id.as_deref());
+            let tell = req.provider == Provider::Anthropic && tell.unwrap_or_else(must_tell);
+            let (mut cli, live) = run_cli_with(req, &CliExtras { tell, ..CliExtras::default() }, &events, control, bin, live, room)?;
+            fail_if_unanswered(&mut cli);
+            (cli.run, cli.outcome, cli.reply, live.map(LiveProcess::Claude))
+        };
+        let _ = ledger.append_run(&run);
         *stays.lock().unwrap_or_else(PoisonError::into_inner) = live;
-        send(&events, RunEvent::Finished { run: cli.run.clone(), outcome: cli.outcome });
-        Ok(RunResult { run: cli.run, outcome: cli.outcome, reply: cli.reply })
+        send(&events, RunEvent::Finished { run: run.clone(), outcome });
+        Ok(RunResult { run, outcome, reply })
     })
 }
 

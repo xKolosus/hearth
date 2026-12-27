@@ -8,8 +8,8 @@ All logic. The programs are thin: when two of them need a thing, it goes here. `
 | What the lists show | `snapshot.rs` (`build_snapshot`: everything), `refresh.rs` (only the files that changed), `serve/scan/` (one scan for all) |
 | How a turn starts, asks and streams | `runner/mod.rs` (`execute_run_with_control`), `runner/ask.rs`, `runner/stream.rs`, `run_control.rs` |
 | A turn that outlives the window | `holder/mod.rs` (`hold`), `launch.rs` (`start_held`), `follow.rs` (`HeldRun::take_up`) |
-| Claude Code that stays for the next message | `holder/warm.rs` (`hold`, `hand_to`; the PC's side), `runner/live_cli.rs` (`suits`, `Watch`; which turn, which program) |
-| A task handed over to Antigravity that writes: its tools, its questions | `acp/mod.rs` (`run`), `acp/ask_first.rs` (what makes it ask), `hand_over.rs` |
+| A program (Claude Code or Antigravity) that stays for the next message | `holder/warm.rs` (`hold`, `hand_to`; the PC's side), `runner/live_cli.rs` (`suits`, `Watch`, `LiveProcess`; which turn, which program), `acp/live.rs` (Antigravity's) |
+| Antigravity at work over `agy acp`: an ordinary turn that somebody can answer, or a task handed over | `runner/mod.rs` (`speaks_acp`: which turns), `acp/mod.rs` (`turn`), `acp/ask_first.rs` (`AskFirst`: what makes it ask; `reads_inside`: what it reads unasked), `hand_over.rs` |
 | Boxed Antigravity runs | `agy_box/mod.rs`, `runner/boxed.rs`, and `docs/agy-boxed-runs.md` |
 | Which model for which work | `route/mod.rs` (`pick`), `route/config.rs` |
 | The queue's rules | `anvil/scheduler.rs` (`tick`); one file each for `backfill`, `focus_turns`, `night`, `learned`, `forecast` |
@@ -29,9 +29,18 @@ All logic. The programs are thin: when two of them need a thing, it goes here. `
   remove a folder, call `holder::leave_under`. What it runs next comes with the order over its door, never from `task.json`;
   `seat.json` is a hint and proves nothing.
 - A program may wait only when nothing of its turn goes on into the next (leave given for one turn, plan mode, timers, work in
-  the background). A new tool that lasts longer than a turn goes into `LASTING_TOOLS`.
+  the background). A new tool of Claude's that lasts longer than a turn goes into `LASTING_TOOLS`. Antigravity's list is the
+  other way round: only after the tools in `PASSING_TOOLS` may it stay.
+- Claude Code and Antigravity share the places to wait in (`warm_sessions`). An Antigravity waits only when no other process
+  holds its conversation's presence lock, and its `seat.json` names its own process only. The mail check passes over a process
+  that a seat names only when its command line says `agy acp`.
 - agy lets a call through when its hook fails: `acp` puts the hook back before each turn, and a call that never asked ends
   the run. The hook stays in Hearth's own folder, never in the project.
+- In an ordinary turn Antigravity reads a file of the project without asking. Not one that may hold a secret
+  (`git::is_sensitive_file`), nor anything in `.git`, in Hearth's own folder or in `.claude`, `.gemini` and `.t3`. A worktree kept
+  in one of those is a project like any other. A task handed over asks before each read.
+- Whether a message is a command is asked of `runner::is_slash_command` and nothing else: it also sees a `/` behind characters
+  that nobody can see. From a phone Antigravity gets no command, and none waits for the end of its answer.
 - `offered.json` becomes `task.json` by a rename: that decides who runs the turn, so it runs once.
 - What cannot be checked in `session_guard.rs` counts as open. Never turn an unknown into "free".
 - A new setting has a default (`#[serde(default)]`), and an older config must still load. Read it

@@ -230,6 +230,14 @@ fn branch_in(body: &Value) -> Option<String> {
     (!branch.is_empty() && branch.len() <= MAX_NAME && !branch.chars().any(char::is_control)).then(|| branch.to_string())
 }
 
+/// Said of any other assistant than those of [`asks_from_afar`].
+pub(super) const NOT_FROM_A_PHONE: &str = "From a phone, only Claude and Antigravity can begin for now.";
+
+/// Whether this assistant asks before it acts when nobody sits at the PC.
+pub(super) fn asks_from_afar(provider: Provider) -> bool {
+    matches!(provider, Provider::Anthropic | Provider::Google)
+}
+
 /// What `POST /session/new` asks for. Whether this PC has that model is looked at later.
 pub(super) fn read_new_session(body: &Value) -> Result<NewSession, (u16, Value)> {
     let odd = || no(400, "This cannot be sent.");
@@ -238,12 +246,12 @@ pub(super) fn read_new_session(body: &Value) -> Result<NewSession, (u16, Value)>
         Value::String(s) if s.len() <= MAX_NAME => Ok(Some(s.clone()).filter(|s| !s.is_empty())),
         _ => Err(odd()),
     };
-    // Only Claude asks before it acts when nobody sits at the PC.
+    // These two ask before they act when nobody sits at the PC.
     let provider = match choice("provider")? {
         None => Provider::Anthropic,
         Some(name) => Provider::from_db_text(&name)
-            .filter(|p| *p == Provider::Anthropic)
-            .ok_or_else(|| no(409, "From a phone, only Claude can begin a new session for now."))?,
+            .filter(|p| asks_from_afar(*p))
+            .ok_or_else(|| no(409, NOT_FROM_A_PHONE))?,
     };
     let worktree = match &body["worktree"] {
         Value::Null => false,

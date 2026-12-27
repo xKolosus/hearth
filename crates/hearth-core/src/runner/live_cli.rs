@@ -1,9 +1,10 @@
 //! Claude Code's program while it runs: one that a holder started stays for the next message, which then begins at once
 //! (17 ms against half a second, or seconds with MCP servers; measured with 2.1.354 on 27 Dec 2026). While it waits it asks
 //! the provider for nothing. Which program may stay, and which turn may use it, is decided here by what the turn was and
-//! what it did; `holder::warm` decides by the PC.
+//! what it did; `holder::warm` decides by the PC. Antigravity's stays the same way ([`LiveProcess`]; `crate::acp`).
 
-use super::{asking_cli_args, from_phone, RunRequest, HAND_OVER_TAG};
+use super::{asking_cli_args, from_phone, is_slash_command, RunRequest, HAND_OVER_TAG};
+use crate::acp::LiveAcp;
 use crate::model::Provider;
 use crate::run_control::ProcessTree;
 use crate::run_mode::RunMode;
@@ -37,7 +38,9 @@ pub(crate) enum FromCli {
 /// (another model, mode or folder, a phone's turn) does not use it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Key {
+    provider: Provider,
     bin: String,
+    /// For Antigravity, which is told once it runs, what it is set to.
     args: Vec<String>,
     cwd: Option<PathBuf>,
     /// A phone's turn is asked about more. The arguments say so too; this holds whatever becomes of them.
@@ -46,8 +49,17 @@ pub(crate) struct Key {
 
 impl Key {
     pub(crate) fn of(req: &RunRequest, bin: &str) -> Key {
-        let args = asking_cli_args(&RunRequest { session_id: None, ..req.clone() });
-        Key { bin: bin.to_string(), args, cwd: folder_of(req), from_phone: from_phone(req) }
+        let args = if req.provider == Provider::Google {
+            let wish = |name: &str, wish: &Option<String>| format!("{name}={}", wish.as_deref().unwrap_or_default().trim());
+            vec![wish("model", &req.model), wish("effort", &req.effort), format!("mode={:?}", req.mode)]
+        } else {
+            asking_cli_args(&RunRequest { session_id: None, ..req.clone() })
+        };
+        Key { provider: req.provider, bin: bin.to_string(), args, cwd: folder_of(req), from_phone: from_phone(req) }
+    }
+
+    pub(crate) fn cwd(&self) -> Option<&PathBuf> {
+        self.cwd.as_ref()
     }
 }
 
@@ -58,13 +70,17 @@ pub(super) fn folder_of(req: &RunRequest) -> Option<PathBuf> {
 
 /// Whether a turn like this one may leave its program for the next, or use one that waits.
 pub(crate) fn suits(req: &RunRequest, can_answer: bool) -> bool {
-    req.provider == Provider::Anthropic
+    let mode_suits = match req.provider {
+        Provider::Anthropic => req.mode != RunMode::Plan,
+        Provider::Google => req.mode == RunMode::Default,
+        _ => false,
+    };
+    mode_suits
         && can_answer
         && req.tag.as_deref() != Some(HAND_OVER_TAG)
         && !req.skip_permissions
-        && req.mode != RunMode::Plan
         // A command may change the program itself: its model, its mode, its conversation.
-        && !req.prompt.trim_start().starts_with('/')
+        && !is_slash_command(&req.prompt)
 }
 
 /// How a program said it began a turn: its `init` record.
@@ -190,9 +206,85 @@ pub(crate) struct LiveCli {
     wire: Wire,
 }
 
+/// Either assistant's program between two turns. Dropped, it ends with all it started.
+pub(crate) enum LiveProcess {
+    Claude(LiveCli),
+    Agy(LiveAcp),
+}
+
+impl LiveProcess {
+    pub(crate) fn provider(&self) -> Provider {
+        match self {
+            LiveProcess::Claude(_) => Provider::Anthropic,
+            LiveProcess::Agy(_) => Provider::Google,
+        }
+    }
+
+    /// The conversation it is in.
+    pub(crate) fn session(&self) -> &str {
+        match self {
+            LiveProcess::Claude(cli) => cli.session(),
+            LiveProcess::Agy(acp) => acp.session(),
+        }
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        match self {
+            LiveProcess::Claude(cli) => cli.pid(),
+            LiveProcess::Agy(acp) => acp.pid(),
+        }
+    }
+
+    pub(crate) fn was_started_as(&self, key: &Key) -> bool {
+        match self {
+            LiveProcess::Claude(cli) => cli.was_started_as(key),
+            LiveProcess::Agy(acp) => acp.was_started_as(key),
+        }
+    }
+
+    pub(crate) fn cwd(&self) -> Option<&PathBuf> {
+        match self {
+            LiveProcess::Claude(cli) => cli.cwd(),
+            LiveProcess::Agy(acp) => acp.cwd(),
+        }
+    }
+
+    /// Whether it asks for the note with each message; one that does not cannot be told. Only Claude Code does.
+    pub(crate) fn has_note_hook(&self) -> bool {
+        matches!(self, LiveProcess::Claude(cli) if cli.has_note_hook())
+    }
+
+    /// To call it ends a [`LiveProcess::waits`].
+    pub(crate) fn bell(&self) -> Box<dyn Fn() + Send + Sync> {
+        match self {
+            LiveProcess::Claude(cli) => {
+                let bell = cli.bell();
+                Box::new(move || drop(bell.send(FromCli::Ring)))
+            }
+            LiveProcess::Agy(acp) => acp.bell(),
+        }
+    }
+
+    /// Waits up to `within` for a line or a ring; false when it has ended or begun something by itself.
+    pub(crate) fn waits(&self, within: Duration) -> bool {
+        match self {
+            LiveProcess::Claude(cli) => cli.waits(within),
+            LiveProcess::Agy(acp) => acp.waits(within),
+        }
+    }
+
+    /// The same for all that lies ready now.
+    pub(crate) fn waited(&self) -> bool {
+        match self {
+            LiveProcess::Claude(cli) => cli.waited(),
+            LiveProcess::Agy(acp) => acp.waited(),
+        }
+    }
+}
+
 /// A program that waits and its conversation's lock, which nobody else may take meanwhile. The program goes first.
 pub(crate) struct Kept {
-    pub(crate) cli: LiveCli,
+    pub(crate) cli: LiveProcess,
     pub(crate) lock: SessionLock,
 }
 
@@ -206,34 +298,34 @@ impl LiveCli {
     }
 
     /// The conversation it is in.
-    pub(crate) fn session(&self) -> &str {
+    fn session(&self) -> &str {
         self.wire.init.as_ref().map_or("", |i| i.session.as_str())
     }
 
-    pub(crate) fn pid(&self) -> u32 {
+    fn pid(&self) -> u32 {
         self.tree.pid()
     }
 
-    pub(crate) fn was_started_as(&self, key: &Key) -> bool {
+    fn was_started_as(&self, key: &Key) -> bool {
         self.wire.key.as_ref() == Some(key)
     }
 
-    pub(crate) fn cwd(&self) -> Option<&PathBuf> {
+    fn cwd(&self) -> Option<&PathBuf> {
         self.wire.key.as_ref()?.cwd.as_ref()
     }
 
     /// Whether it asks for the note with each message; one that does not cannot be told.
-    pub(crate) fn has_note_hook(&self) -> bool {
+    fn has_note_hook(&self) -> bool {
         self.wire.has_note_hook
     }
 
     /// Sending [`FromCli::Ring`] on it ends a [`LiveCli::waits`].
-    pub(crate) fn bell(&self) -> Sender<FromCli> {
+    fn bell(&self) -> Sender<FromCli> {
         self.wire.bell.clone()
     }
 
     /// Waits up to `within` for a line or a ring; false when it has ended or begun something by itself.
-    pub(crate) fn waits(&self, within: Duration) -> bool {
+    fn waits(&self, within: Duration) -> bool {
         match self.wire.from.recv_timeout(within) {
             Ok(FromCli::Line(line)) => !stirs(&line),
             Ok(FromCli::Ring) | Err(RecvTimeoutError::Timeout) => true,
@@ -242,7 +334,7 @@ impl LiveCli {
     }
 
     /// The same for all that lies ready now.
-    pub(crate) fn waited(&self) -> bool {
+    fn waited(&self) -> bool {
         loop {
             match self.wire.from.try_recv() {
                 Ok(FromCli::Line(line)) if stirs(&line) => return false,
@@ -252,23 +344,42 @@ impl LiveCli {
             }
         }
     }
+
+    fn leave(self) {
+        let LiveCli { mut tree, stdin, wire } = self;
+        drop(stdin);
+        tree.exits_within(LEAVE_WITHIN);
+        tree.end();
+        tree.exits_within(LEAVE_WITHIN);
+        drop(wire);
+    }
+
+    fn cut(mut self) {
+        self.tree.end();
+        self.tree.exits_within(LEAVE_WITHIN);
+    }
 }
 
 impl Kept {
     /// Lets the program end by itself, ends what is left of it, and only then frees the conversation.
     pub(crate) fn leave(self) {
-        let Kept { cli: LiveCli { mut tree, stdin, wire }, lock } = self;
-        drop(stdin);
-        tree.exits_within(LEAVE_WITHIN);
-        tree.end();
-        tree.exits_within(LEAVE_WITHIN);
-        drop((wire, lock));
+        let Kept { cli, lock } = self;
+        match cli {
+            LiveProcess::Claude(cli) => cli.leave(),
+            LiveProcess::Agy(acp) => acp.leave(),
+        }
+        drop(lock);
     }
 
     /// Ends the program at once.
-    pub(crate) fn cut(mut self) {
-        self.cli.tree.end();
-        self.cli.tree.exits_within(LEAVE_WITHIN);
+    pub(crate) fn cut(self) {
+        let Kept { cli, lock } = self;
+        match cli {
+            LiveProcess::Claude(cli) => cli.cut(),
+            // Dropped, it is ended and waited for.
+            LiveProcess::Agy(acp) => drop(acp),
+        }
+        drop(lock);
     }
 }
 
@@ -395,9 +506,28 @@ mod tests {
             RunRequest { mode: RunMode::Plan, ..next.clone() },
             RunRequest { tag: Some(HAND_OVER_TAG.into()), ..next.clone() },
             RunRequest { prompt: " /model opus".into(), ..next.clone() },
-            RunRequest { provider: Provider::Google, ..next.clone() },
+            RunRequest { prompt: "\u{feff}/model opus".into(), ..next.clone() },
+            RunRequest { provider: Provider::OpenCode, ..next.clone() },
         ] {
             assert!(!suits(&never, true), "{never:?}");
+        }
+
+        // Antigravity stays only where it asks.
+        let agy = RunRequest { provider: Provider::Google, ..next.clone() };
+        assert!(suits(&agy, true) && !suits(&agy, false));
+        for mode in [RunMode::Auto, RunMode::Plan] {
+            assert!(!suits(&RunRequest { mode, ..agy.clone() }, true));
+        }
+        let agys = Key::of(&agy, "agy.exe");
+        assert_ne!(Key::of(&agy, "claude.exe"), key, "another assistant's, even under that name");
+        assert_eq!(Key::of(&RunRequest { prompt: "Other words".into(), session_id: None, model: Some(" opus ".into()), ..agy.clone() }, "agy.exe"), agys);
+        for other in [
+            RunRequest { model: None, ..agy.clone() },
+            RunRequest { effort: Some("low".into()), ..agy.clone() },
+            RunRequest { cwd: Some(dirs[1].path().into()), ..agy.clone() },
+            RunRequest { tag: Some(crate::runner::PHONE_TAG.into()), ..agy.clone() },
+        ] {
+            assert_ne!(Key::of(&other, "agy.exe"), agys, "{other:?}");
         }
     }
 }

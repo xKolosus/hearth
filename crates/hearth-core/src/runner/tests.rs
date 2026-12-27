@@ -33,6 +33,17 @@ fn claude_plan_mode_adds_permission_mode_plan() {
 }
 
 #[test]
+fn a_command_is_known_whatever_unseen_stands_before_it() {
+    for command in ["/", "/model fig-2", " \n\t/model", "\u{feff}/teamwork", "\u{200b}/model", "\u{feff} \u{200b}\u{2060}/x"] {
+        assert!(is_slash_command(command), "{command:?}");
+    }
+    for text in ["", "\u{feff}", "src/main.rs", "look at /etc", "\u{feff}a /b"] {
+        assert!(!is_slash_command(text), "{text:?}");
+    }
+    assert_eq!(command_in("\u{feff} /teamwork go"), Some("teamwork go"));
+}
+
+#[test]
 fn agy_plan_mode_adds_mode_plan() {
     let a = args(&request(Provider::Google, RunMode::Plan, false));
     assert!(has_pair(&a, "--mode", "plan"), "{a:?}");
@@ -630,4 +641,55 @@ fn an_antigravity_turn_without_an_answer_failed_and_says_why() {
     let (outcome, why) = ended(false, "jetski: no output produced: a tool required the \"command\" permission; pass --dangerous\n");
     assert_eq!(outcome, RunOutcome::Failed { exit_code: None });
     assert_eq!(why, "Antigravity ended without an answer. It says: jetski: no output produced: a tool required the \"command\" permission");
+}
+
+#[test]
+fn only_an_asking_default_turn_goes_over_acp() {
+    let agy = request(Provider::Google, RunMode::Default, false);
+    assert!(speaks_acp(&agy, true) && !speaks_acp(&agy, false), "somebody must be there to answer");
+    assert!(speaks_acp(&RunRequest { tag: Some(PHONE_TAG.into()), ..agy.clone() }, true));
+    for other in [
+        request(Provider::Google, RunMode::Auto, false),
+        request(Provider::Google, RunMode::Plan, false),
+        request(Provider::Google, RunMode::Default, true),
+        request(Provider::Anthropic, RunMode::Default, false),
+        RunRequest { tag: Some(HAND_OVER_TAG.into()), ..request(Provider::Anthropic, RunMode::Default, false) },
+    ] {
+        assert!(!speaks_acp(&other, true), "{other:?}");
+    }
+    for mode in [RunMode::Default, RunMode::Auto] {
+        let task = RunRequest { tag: Some(HAND_OVER_TAG.into()), ..request(Provider::Google, mode, false) };
+        assert!(speaks_acp(&task, true) && speaks_acp(&task, false), "a task of another agent always does");
+    }
+}
+
+#[test]
+fn a_phones_antigravity_turn_never_runs_without_asking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = HearthPaths {
+        agy_brain_dir: tmp.path().join("agy"),
+        claude_projects_dir: tmp.path().join("claude"),
+        hearth_state_dir: tmp.path().join("state"),
+        code_roots: Vec::new(),
+    };
+    let ledger = Ledger::new(paths);
+    let phone = |mode, skip| RunRequest { tag: Some(PHONE_TAG.into()), session_id: None, ..request(Provider::Google, mode, skip) };
+    let cases = [
+        (phone(RunMode::Default, false), RunControl::new()),
+        (phone(RunMode::Auto, false), RunControl::answering()),
+        (phone(RunMode::Plan, false), RunControl::answering()),
+        (phone(RunMode::Default, true), RunControl::answering()),
+    ];
+    for (req, control) in cases {
+        let shown = format!("{req:?}");
+        // Refused before a program is looked for: this PC's own one must not start here.
+        let refused = execute_run_guarded(req.clone(), &ledger, None, &control, WhenOpen::Refuse).unwrap_err();
+        assert!(refused.starts_with("From a phone, Antigravity works only when it asks first"), "{shown}: {refused}");
+        let keeping = Keeping { bin: "no-such-program-of-hearths-tests", kept: None, tell: None, room: &|| true, park: Box::new(|_| panic!("nothing stays")) };
+        let (tx, _rx) = channel();
+        let held = execute_held_run(req, &ledger, tx, &control, keeping).unwrap_err();
+        assert_eq!(held, refused, "{shown}");
+    }
+    assert!(ledger.list_runs().is_empty());
+    assert!(refused_from_phone(&phone(RunMode::Default, false), true).is_ok());
 }

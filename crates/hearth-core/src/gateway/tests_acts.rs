@@ -1045,3 +1045,147 @@ fn a_branch_that_touches_a_private_folder_is_not_brought_in_and_names_nothing_of
     assert_eq!(shop.land("tidy", &copy.branch, &plan).0, 200);
     assert!(!shop.root.join("app.rs").exists());
 }
+
+/// A shop whose PC has Antigravity: one model with two levels, and one without. No program of it is started.
+fn shop_with_agy() -> Shop {
+    let shop = Shop::with(|_| vec![RunEvent::Started { provider: Provider::Google, repo: "shop".into() }, RunEvent::SessionKnown("new-1".into())]);
+    let p = &shop.pc.p;
+    let program = p.hearth_state_dir.join("agy-of-the-test.txt");
+    std::fs::write(&program, "no program").unwrap();
+    let mut cfg = crate::HearthConfig::load(p);
+    cfg.google.binary_path = program.to_string_lossy().into_owned();
+    cfg.save(p).unwrap();
+    let models = [("fig-9-high", "Fig 9 (High)"), ("fig-9-low", "Fig 9 (Low)"), ("fig-plain", "Fig Plain")].map(|(id, label)| ModelOption::new(id, label));
+    crate::save_models(&p.hearth_state_dir, Provider::Google, &models, chrono::Utc::now()).unwrap();
+    shop
+}
+
+/// A conversation of Antigravity in the shop, found by a scan.
+fn agys_session(shop: &Shop, source_path: Option<PathBuf>) {
+    let session = SessionRecord { provider: Provider::Google, source_path, ..rec("s-agy", Some(&shop.root.to_string_lossy()), "shop") };
+    scanned(&shop.pc.p, vec![session]);
+}
+
+#[test]
+fn a_phone_gets_each_antigravity_model_once_with_its_levels() {
+    let shop = shop_with_agy();
+    let google = || {
+        let v = get_tls(shop.pc.addr, &shop.pc.pin, "/models", &shop.pc.token).1;
+        v["providers"].as_array().unwrap().iter().find(|p| p["provider"] == "google").cloned()
+    };
+    let row = google().unwrap();
+    assert_eq!((&row["startable"], &row["installed"], &row["efforts"]), (&json!(true), &json!(true), &json!(["low", "high"])), "{row}");
+    assert_eq!(
+        row["models"],
+        json!([
+            {"id": "fig-9", "label": "Fig 9", "efforts": ["low", "high"], "older": false},
+            {"id": "fig-plain", "label": "Fig Plain", "efforts": [], "older": false},
+        ])
+    );
+    let mut cfg = crate::HearthConfig::load(&shop.pc.p);
+    cfg.google.enabled = false;
+    cfg.save(&shop.pc.p).unwrap();
+    assert!(google().is_none(), "switched off");
+    assert_eq!(shop.post("/session/new", json!({"id": "shop", "mark": "1", "provider": "google", "prompt": "Hello"})).0, 409);
+    assert!(shop.begun.lock().unwrap().is_empty());
+}
+
+#[test]
+fn antigravity_begins_from_a_phone_and_always_asks() {
+    let shop = shop_with_agy();
+    let ask = |mark: &str, more: Value| {
+        let mut body = json!({"id": "shop", "mark": mark, "provider": "google", "prompt": "Fix the till", "skip_permissions": true, "mode": "auto"});
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        shop.post("/session/new", body)
+    };
+    for (n, odd) in [
+        json!({"model": "fig-9-high"}),
+        json!({"model": "fig-9", "effort": "medium"}),
+        json!({"model": "fig-plain", "effort": "low"}),
+        json!({"model": "test-large"}),
+        json!({"effort": "xhigh"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(ask(&format!("odd-{n}"), odd.clone()).0, 400, "{odd}");
+    }
+    assert!(shop.begun.lock().unwrap().is_empty());
+
+    for (mark, wanted, model, effort) in [
+        ("1", json!({"model": "fig-9", "effort": "low"}), Some("fig-9-low"), Some("low")),
+        ("2", json!({"model": "fig-9"}), Some("fig-9-high"), Some("high")),
+        ("3", json!({"model": "fig-plain"}), Some("fig-plain"), None),
+        ("4", json!({}), None, None),
+    ] {
+        let (code, v) = ask(mark, wanted);
+        assert_eq!((code, &v["session_id"]), (200, &json!("new-1")), "{v}");
+        let run = shop.begun.lock().unwrap().last().unwrap().clone();
+        assert_eq!((run.model.as_deref(), run.effort.as_deref()), (model, effort));
+        assert_eq!((run.provider, run.mode, run.skip_permissions), (Provider::Google, RunMode::Default, false), "whatever the phone says");
+        assert_eq!(run.tag.as_deref(), Some(crate::runner::PHONE_TAG));
+    }
+}
+
+#[test]
+fn a_phone_sends_antigravity_no_command_and_no_plan() {
+    let shop = shop_with_agy();
+    agys_session(&shop, None);
+    let begins = |mark: &str, text: &str| shop.post("/session/new", json!({"id": "shop", "mark": mark, "provider": "google", "prompt": text})).0;
+    let says = |mark: &str, text: &str| shop.post("/say", json!({"id": "s-agy", "mark": mark, "text": text}));
+    for (n, command) in ["/browser look", "\u{200b} /help", "/", "\u{feff}/teamwork"].iter().enumerate() {
+        assert_eq!(begins(&format!("b{n}"), command), 400, "{command:?}");
+        assert_eq!(says(&format!("s{n}"), command).0, 400, "{command:?}");
+    }
+    let choose = |choice: crate::RunChoice| HearthDb::open(&shop.pc.p).unwrap().save_session_run_prefs("s-agy", &choice, chrono::Utc::now()).unwrap();
+    choose(crate::RunChoice { model: None, effort: None, mode: RunMode::Plan });
+    let (code, v) = says("p", "Look around");
+    assert!(code == 409 && v["error"].as_str().unwrap().contains("plan only"), "{code} {v}");
+    assert!(shop.begun.lock().unwrap().is_empty());
+
+    // Looser on the PC, from a phone it asks.
+    choose(crate::RunChoice { model: Some("fig-9-low".into()), effort: Some("high".into()), mode: RunMode::Auto });
+    assert_eq!(says("a", "Look around").0, 200);
+    let run = shop.begun.lock().unwrap().remove(0);
+    assert_eq!((run.provider, run.mode, run.skip_permissions, run.session_id.as_deref()), (Provider::Google, RunMode::Default, false, Some("s-agy")));
+    assert_eq!((run.model.as_deref(), run.effort.as_deref(), run.tag.as_deref()), (Some("fig-9-high"), Some("high"), Some(crate::runner::PHONE_TAG)));
+
+    // While it works a command is refused too, and a message waits for the end of the answer.
+    let working = StandIn::new(&shop.pc.p, "s-agy");
+    until("the turn", || shop.pc.page("s-agy")["runs_here"] == true);
+    assert_eq!(says("c", "/browser look").0, 400);
+    let (code, v) = says("d", "And the door");
+    assert_eq!((code, v["note"].as_str()), (200, Some("It reads this when this answer is over.")));
+    assert_eq!(shop.post("/stop", json!({"id": "s-agy", "mark": "e"})).0, 200);
+    let told = working.told();
+    assert!(told.contains("And the door") && !told.contains("browser"), "{told}");
+}
+
+fn agys_transcript(at: &Path) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let lines = [
+        json!({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-27T10:00:00Z", "content": "<USER_REQUEST>\nFix the till\n</USER_REQUEST>"}),
+        json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-27T10:00:05Z", "model": "fig-9-low", "content": "The drawer was stuck."}),
+    ];
+    std::fs::write(at, lines.map(|l| format!("{l}\n")).concat()).unwrap();
+}
+
+#[test]
+fn a_new_antigravity_session_shows_its_words_before_a_scan() {
+    let shop = shop_with_agy();
+    assert_eq!(shop.post("/session/new", json!({"id": "shop", "mark": "1", "provider": "google", "prompt": "Fix the till"})).0, 200);
+    assert_eq!(shop.pc.page("new-1")["items"], json!([]), "nothing is written down yet");
+    agys_transcript(&crate::session_guard::agy_transcript(&shop.pc.p, "new-1"));
+    until("its words", || shop.pc.page("new-1")["items"].to_string().contains("The drawer was stuck."));
+}
+
+#[test]
+fn antigravity_goes_on_with_the_model_its_conversation_had() {
+    let shop = shop_with_agy();
+    let transcript = crate::session_guard::agy_transcript(&shop.pc.p, "s-agy");
+    agys_transcript(&transcript);
+    agys_session(&shop, Some(transcript));
+    assert_eq!(shop.post("/say", json!({"id": "s-agy", "mark": "1", "text": "And the door"})).0, 200);
+    let run = shop.begun.lock().unwrap()[0].clone();
+    assert_eq!((run.model.as_deref(), run.effort.as_deref()), (Some("fig-9-low"), Some("low")), "it forgets it by itself");
+}

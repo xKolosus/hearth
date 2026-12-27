@@ -59,13 +59,18 @@ pub(crate) struct WaitingSeat {
 }
 
 pub(crate) fn waiting_seat(paths: &HearthPaths, session: &str) -> WaitingSeat {
+    waiting_seat_of(paths, session, &[])
+}
+
+/// The same; its note names these processes.
+pub(crate) fn waiting_seat_of(paths: &HearthPaths, session: &str, pids: &[u32]) -> WaitingSeat {
     let dir = warm::warm_dir(&paths.hearth_state_dir).join("waits");
     std::fs::create_dir_all(&dir).unwrap();
     let alive = claim_alive(&dir).unwrap().unwrap();
     let lock = crate::session_guard::try_lock(&paths.hearth_state_dir, session, (std::process::id(), None)).unwrap();
     let held = Mutex::new(Some((lock, alive)));
     let door = door::open(&dir, move |order| matches!(order, Order::Leave) && held.lock().unwrap().take().is_some()).unwrap();
-    let note = serde_json::json!({ "session": session, "cwd": null, "pids": [], "since": Utc::now() });
+    let note = serde_json::json!({ "session": session, "cwd": null, "pids": pids, "since": Utc::now() });
     std::fs::write(dir.join(warm::SEAT), note.to_string()).unwrap();
     WaitingSeat { _door: door }
 }

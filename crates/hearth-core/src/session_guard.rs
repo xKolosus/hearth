@@ -344,6 +344,16 @@ fn agy_presence(paths: &HearthPaths, session_id: &str, probe: &dyn SessionProbe)
     probe.holders(&agy_presence_lock(paths, session_id))
 }
 
+/// The same asked of this PC. A conversation of `agy acp` may have no lock at all (seen with 1.6.4): then nobody holds it.
+pub(crate) fn agy_holders(paths: &HearthPaths, session_id: &str) -> Result<Vec<u32>, String> {
+    agy_presence(paths, session_id, &SystemSessionProbe)
+}
+
+/// Where agy writes a conversation down.
+pub(crate) fn agy_transcript(paths: &HearthPaths, session_id: &str) -> PathBuf {
+    paths.agy_session_dir(session_id).join(".system_generated").join("logs").join("transcript.jsonl")
+}
+
 /// At most this many presence locks are asked about at once.
 const PRESENCE_ASKS_AT_ONCE: usize = 8;
 
@@ -409,9 +419,16 @@ fn held_outside(
             if agy_names(session_id, &processes) {
                 return agy(None);
             }
-            // For mail, an interactive agy naming nothing is given the benefit of the doubt it may need.
-            if mail && bare_agy_runs(&processes) {
-                return agy(None);
+            // For mail, an interactive agy naming nothing is given the benefit of the doubt it may need. Not one that
+            // waits in Hearth for a message: which conversation it has is known, and that one's lock is Hearth's.
+            if mail {
+                let waiting = crate::holder::parked_pids(paths);
+                // The note that names it is only a file, and a number is given out again: its own command line must say so too.
+                let waits = |p: &RunningProcess| waiting.contains(&p.pid) && agy_args(p).is_some_and(|args| args.first().is_some_and(|a| a == "acp"));
+                let others: Vec<RunningProcess> = processes.into_iter().filter(|p| !waits(p)).collect();
+                if bare_agy_runs(&others) {
+                    return agy(None);
+                }
             }
             Ok(None)
         }
@@ -880,6 +897,19 @@ mod tests {
         let hidden = Fake { hidden: vec![daemon], ..fake(all_run, &[]) };
         assert!(matches!(mail(&hidden), Openness::Unknown(why) if why.contains("agy process 8940")));
         assert!(resume(&hidden).is_ok());
+    }
+
+    #[test]
+    fn an_agy_that_a_seat_names_is_passed_over_only_when_it_is_an_acp_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        // The first process that `fake` lists.
+        let _seat = crate::holder::tests::waiting_seat_of(&p, "another-session-0000", &[1000]);
+        let mail = |line: &str| open_state(&p, Provider::Google, ID, &Check::Mail { transcript: None }, &fake(all_run, &[line]), Utc::now());
+        assert_eq!(mail(r#""D:\tools\agy\bin\agy.exe" acp --stdio --add-dir D:\asks"#), Openness::Closed);
+        for other in [r#""D:\tools\agy\bin\agy.exe" --model m"#, r#"agy.exe -i "acp""#, "agy.exe --model acp"] {
+            assert!(matches!(mail(other), Openness::Open(Busy { holder: Holder::Agy { pid: None }, .. })), "{other}");
+        }
     }
 
     #[test]

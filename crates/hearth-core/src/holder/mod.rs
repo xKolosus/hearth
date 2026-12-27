@@ -6,7 +6,7 @@
 //! holder keeps while it lives, and where it listens. Orders (stop, an answer, a message) go over loopback with a secret,
 //! never through a file: an agent that may write files must not be able to allow itself something.
 //!
-//! A holder of Claude Code may keep its program for the next message once the answer is over (`warm`).
+//! A holder of Claude Code or Antigravity may keep its program for the next message once the answer is over (`warm`).
 
 mod door;
 mod follow;

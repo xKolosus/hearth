@@ -22,6 +22,8 @@ use std::time::Instant;
 const SESSION: &str = "0f9d3c1e-7a52-4a43-9a2e-5b8f3f1d6c01";
 const OTHER: &str = "0f9d3c1e-7a52-4a43-9a2e-5b8f3f1d6c02";
 const THIRD: &str = "0f9d3c1e-7a52-4a43-9a2e-5b8f3f1d6c03";
+/// Antigravity's conversation.
+const AGYS: &str = "0f9d3c1e-7a52-4a43-9a2e-5b8f3f1d6c04";
 const HOME: &str = "HEARTH_WARM_STAND_IN";
 const ARGS: &str = "HEARTH_WARM_STAND_IN_ARGS";
 
@@ -209,6 +211,8 @@ impl Home {
             me.display()
         );
         std::fs::write(root.join("claude.cmd"), script).unwrap();
+        std::fs::create_dir(root.join("agys")).unwrap();
+        crate::acp::tests::agy(&root.join("agys"), "");
         Home {
             _tmp: tmp,
             root,
@@ -228,9 +232,12 @@ impl Home {
     }
 
     fn world(&self) -> World {
-        let (bin, ram, builds) = (self.root.join("claude.cmd").to_string_lossy().into_owned(), Arc::clone(&self.pc), Arc::clone(&self.pc));
+        let (root, ram, builds) = (self.root.clone(), Arc::clone(&self.pc), Arc::clone(&self.pc));
         World {
-            bin: Box::new(move || bin.clone()),
+            bin: Box::new(move |provider| {
+                let program = if provider == Provider::Google { root.join("agys").join("agy.cmd") } else { root.join("claude.cmd") };
+                program.to_string_lossy().into_owned()
+            }),
             free_ram_mb: Box::new(move || Some(ram.free_ram_mb.load(Ordering::SeqCst))),
             builds: Box::new(move || builds.builds.load(Ordering::SeqCst)),
             stays: self.stays,
@@ -253,6 +260,16 @@ impl Home {
             skip_permissions: false,
             handoff_from: None,
         }
+    }
+
+    /// For Antigravity, which answers with its process ("pid").
+    fn agy(&self, prompt: &str) -> RunRequest {
+        RunRequest { provider: Provider::Google, ..self.request(AGYS, prompt) }
+    }
+
+    /// The folders that make an Antigravity ask.
+    fn hooks(&self) -> usize {
+        std::fs::read_dir(self.paths.hearth_state_dir.join("agy-asks")).into_iter().flatten().count()
     }
 
     fn task(&self, request: RunRequest) -> HeldTask {
@@ -685,4 +702,101 @@ fn a_queue_that_does_not_answer_counts_as_full_and_none_at_all_as_empty() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     crate::serve::Endpoint { port, token: "t".into(), pid: std::process::id() }.write(&home.paths).unwrap();
     assert!(builds_go_on(&home.paths));
+}
+
+#[test]
+fn antigravity_stays_for_the_next_message_too_and_its_hook_goes_only_with_it() {
+    let home = Home::new();
+    let first = home.send(home.agy("tool run_command a.txt; pid"));
+    assert!(!first.warm && home.waits(AGYS) && home.hooks() == 1, "its hook is there while it waits");
+    let second = home.send(home.agy("pid"));
+    assert!(second.warm && second.outcome == RunOutcome::Completed);
+    assert_eq!(second.pid(), first.pid());
+    assert!(home.waits(AGYS) && leave_session(&home.paths, AGYS));
+    assert!(gone(first.pid()) && home.hooks() == 0 && !home.waits(AGYS));
+}
+
+#[test]
+fn a_message_for_antigravity_that_needs_another_program_gets_a_new_one() {
+    let home = Home::new();
+    for other in [
+        RunRequest { model: Some("fig-1".into()), ..home.agy("pid") },
+        RunRequest { effort: Some("high".into()), ..home.agy("pid") },
+        RunRequest { cwd: Some(home.root.join("elsewhere")), ..home.agy("pid") },
+        RunRequest { tag: Some(PHONE_TAG.into()), ..home.agy("pid") },
+        RunRequest { tag: Some(HAND_OVER_TAG.into()), ..home.agy("pid") },
+    ] {
+        let first = home.send(home.agy("pid"));
+        assert!(!first.warm && home.waits(AGYS), "{other:?}");
+        let second = home.send(other.clone());
+        assert!(!second.warm && second.pid() != first.pid() && gone(first.pid()), "{other:?}");
+        leave_all(&home.paths);
+        assert_eq!(home.hooks(), 0, "{other:?}");
+    }
+}
+
+#[test]
+fn antigravity_and_claude_share_the_places_to_wait_in() {
+    let home = Home::new();
+    home.say(SESSION, "Sort the shells");
+    home.send(home.agy("pid"));
+    wait_for("the first one gone", || !home.waits(SESSION));
+    assert!(home.waits(AGYS));
+}
+
+#[test]
+fn an_antigravity_does_not_wait_when_somebody_else_has_its_conversation_even_alone() {
+    let home = Home::new();
+    let working = home.begin(home.agy("tool run_command a.txt; pid"));
+    // From here on it waits for an answer, which only `end` gives.
+    let told = home.root.join("agys").join("told.txt");
+    wait_for("it works", || std::fs::read_to_string(&told).is_ok_and(|all| all.contains("session/prompt")));
+    // Another one opens the conversation: this test holds its presence lock, and nobody else does.
+    let lock = crate::session_guard::agy_presence_lock(&home.paths, AGYS);
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = File::create(&lock).unwrap();
+    let me = std::process::id();
+    assert_eq!(crate::session_guard::agy_holders(&home.paths, AGYS), Ok(vec![me]));
+    let first = home.end(working, &AskReply::Allow);
+    assert_eq!(first.outcome, RunOutcome::Completed);
+    assert!(!home.waits(AGYS) && parked_pids(&home.paths).is_empty());
+    wait_for("its end", || gone(first.pid()) && home.hooks() == 0);
+    drop(held);
+
+    home.send(home.agy("pid"));
+    let parked = parked_pids(&home.paths);
+    assert!(home.waits(AGYS) && parked.len() == 1 && !parked.contains(&me), "{parked:?}");
+}
+
+#[test]
+fn an_antigravity_that_begins_something_while_it_waits_is_ended_at_once() {
+    let home = Home::new();
+    let first = home.send(home.agy("later tool; pid"));
+    assert!(home.waits(AGYS));
+    wait_for("its end", || !home.waits(AGYS) && gone(first.pid()));
+    assert_eq!(home.hooks(), 0);
+}
+
+#[test]
+fn an_antigravity_whose_conversation_went_on_elsewhere_gets_a_new_program() {
+    let mut home = Home::new();
+    home.settles_within = Duration::ZERO;
+    home.look_every = Duration::from_millis(100);
+    let first = home.send(home.agy("pid"));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(home.waits(AGYS), "it stays while nobody does");
+    let transcript = crate::session_guard::agy_transcript(&home.paths, AGYS);
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "{}\n").unwrap();
+    wait_for("it saw the new line", || !home.waits(AGYS));
+    assert!(gone(first.pid()));
+
+    // Another one opens it: this test holds its presence lock.
+    home.send(home.agy("pid"));
+    assert!(home.waits(AGYS));
+    let lock = crate::session_guard::agy_presence_lock(&home.paths, AGYS);
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = File::create(&lock).unwrap();
+    wait_for("it saw the other one", || !home.waits(AGYS));
+    drop(held);
 }

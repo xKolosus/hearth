@@ -1,4 +1,4 @@
-//! A holder whose answer is over keeps Claude Code's program for the next message: a seat. It is a folder in
+//! A holder whose answer is over keeps the program of Claude Code or Antigravity for the next message: a seat. It is a folder in
 //! `~/.hearth/warm` with a lock that the holder keeps while the program waits, where it takes orders, and a note that says
 //! which conversation it has. The note is a hint only: the lock, the door's secret and what the holder itself knows decide.
 //!
@@ -13,9 +13,10 @@ use crate::ledger::Ledger;
 use crate::model::Provider;
 use crate::path_key::{canonical_path, is_within, path_parts};
 use crate::paths::HearthPaths;
-use crate::runner::live_cli::{suits, FromCli, Kept, Key};
+use crate::runner::live_cli::{suits, Kept, Key};
 use crate::runner::{execute_held_run, execute_run_with_control, shown_in, Keeping};
 use crate::serve::{Client, Endpoint, Request, Response};
+use crate::session_guard::{agy_holders, agy_transcript};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -31,7 +32,7 @@ pub(super) const SEAT: &str = "seat.json";
 const STAYS: Duration = Duration::from_secs(4 * 60);
 /// Between two looks at whether the PC still has room for it, and whether somebody else went on with the conversation.
 const LOOK_EVERY: Duration = Duration::from_secs(30);
-/// How long after an answer Claude Code may still write the last lines of the conversation down.
+/// How long after an answer the program may still write the last lines of the conversation down.
 const SETTLES_WITHIN: Duration = Duration::from_secs(2);
 /// Memory that must be free beyond what builds leave free (`anvil_keep_ram_mb`).
 const SPARE_RAM_MB: u32 = 512;
@@ -47,8 +48,8 @@ const UNFINISHED_AFTER: Duration = Duration::from_secs(60);
 
 /// What a holder asks of the PC. A test puts its own in.
 pub(super) struct World {
-    /// Claude Code's program.
-    pub(super) bin: Box<dyn Fn() -> String + Send + Sync>,
+    /// The program of an assistant.
+    pub(super) bin: Box<dyn Fn(Provider) -> String + Send + Sync>,
     pub(super) free_ram_mb: Box<dyn Fn() -> Option<u32> + Send + Sync>,
     /// Whether a build runs or waits in the queue.
     pub(super) builds: Box<dyn Fn() -> bool + Send + Sync>,
@@ -61,7 +62,7 @@ impl World {
     pub(super) fn here(paths: &HearthPaths) -> World {
         let paths = paths.clone();
         World {
-            bin: Box::new(|| crate::config::assistant_binary(Provider::Anthropic)),
+            bin: Box::new(crate::config::assistant_binary),
             free_ram_mb: Box::new(crate::os::free_ram_mb),
             builds: Box::new(move || builds_go_on(&paths)),
             stays: STAYS,
@@ -99,17 +100,22 @@ pub(super) fn hold(paths: &HearthPaths, id: &str, world: &World) -> Result<(), S
     }
 }
 
+/// Those whose program can wait.
+fn can_wait(provider: Provider) -> bool {
+    matches!(provider, Provider::Anthropic | Provider::Google)
+}
+
 /// One turn, with the program that waited if there is one, and whether that is to be told about Hearth.
 fn turn(paths: &HearthPaths, taken: Taken, kept: Option<(Kept, bool)>, world: &World) -> (Result<(), String>, Option<Seat>) {
     let ledger = Ledger::new(paths.clone());
     let seat: Arc<Mutex<Option<Seat>>> = Arc::default();
     let name = taken.dir.file_name().map(PathBuf::from).unwrap_or_default();
     let ended = taken.hold(&paths.hearth_state_dir, |request, events, control| {
-        if request.provider != Provider::Anthropic {
+        if !can_wait(request.provider) {
             let _ = execute_run_with_control(request, &ledger, Some(events), control);
             return;
         }
-        let bin = (world.bin)();
+        let bin = (world.bin)(request.provider);
         let (kept, tell) = kept.unzip();
         let (into, all) = (Arc::clone(&seat), paths.clone());
         let park = Box::new(move |kept: Kept| {
@@ -127,7 +133,7 @@ fn turn(paths: &HearthPaths, taken: Taken, kept: Option<(Kept, bool)>, world: &W
 struct Note {
     session: String,
     cwd: Option<PathBuf>,
-    /// The processes that have the conversation open by waiting here.
+    /// The processes that have the conversation open by waiting here. Antigravity's is the program itself and no other.
     pids: Vec<u32>,
     since: DateTime<Utc>,
 }
@@ -137,14 +143,22 @@ struct Note {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Seen {
     transcript: Option<(u64, SystemTime)>,
-    /// Every Claude Code that has it open.
-    pids: Vec<u32>,
+    /// Every program of its assistant that has it open. `None`: that could not be asked, and somebody new may have.
+    pids: Option<Vec<u32>>,
 }
 
 impl Seen {
-    fn now(paths: &HearthPaths, session: &str) -> Seen {
+    fn now(paths: &HearthPaths, provider: Provider, session: &str) -> Seen {
         let written = |file: PathBuf| std::fs::metadata(file).and_then(|m| Ok((m.len(), m.modified()?))).ok();
-        Seen { transcript: shown_in::transcript(paths, session).and_then(written), pids: open_in(paths, session) }
+        let (transcript, pids) = match provider {
+            Provider::Google => (Some(agy_transcript(paths, session)), agy_holders(paths, session).ok()),
+            _ => (shown_in::transcript(paths, session), Some(open_in(paths, session))),
+        };
+        Seen { transcript: transcript.and_then(written), pids }
+    }
+
+    fn of(paths: &HearthPaths, kept: &Kept) -> Seen {
+        Seen::now(paths, kept.cli.provider(), kept.cli.session())
     }
 
     /// `settling`: the program itself may still have written since.
@@ -153,7 +167,8 @@ impl Seen {
             (Some((before, _)), Some((after, _))) => after >= before,
             (before, _) => before.is_none(),
         };
-        now.pids.iter().all(|p| self.pids.contains(p)) && (self.transcript == now.transcript || (settling && grew))
+        let (Some(had), Some(have)) = (&self.pids, &now.pids) else { return false };
+        have.iter().all(|p| had.contains(p)) && (self.transcript == now.transcript || (settling && grew))
     }
 }
 
@@ -186,15 +201,23 @@ struct Next {
 impl Seat {
     /// Takes the program in. `None`: it had to leave, and has left.
     fn take(paths: &HearthPaths, name: &Path, kept: Kept) -> Option<Seat> {
-        let mut seen = Seen::now(paths, kept.cli.session());
-        if seen.pids.is_empty() {
+        let mut seen = Seen::of(paths, &kept);
+        if kept.cli.provider() == Provider::Anthropic && seen.pids.as_ref().is_some_and(Vec::is_empty) {
             // Claude Code writes its own entry anew as a turn ends, and half of one cannot be read.
             std::thread::sleep(Duration::from_millis(20));
-            seen.pids = open_in(paths, kept.cli.session());
+            seen.pids = Some(open_in(paths, kept.cli.session()));
         }
         let dir = warm_dir(&paths.hearth_state_dir).join(name);
-        // Two have it open: whatever the other one does, this one would not know.
-        let open = if seen.pids.len() > 1 { Err("open twice".to_string()) } else { publish(&dir, &kept, &seen) };
+        let (own, is_agy) = (kept.cli.pid(), kept.cli.provider() == Provider::Google);
+        let open = match &seen.pids {
+            None => Err("who has it open cannot be told".to_string()),
+            // Its lock may have no holder while this program has the conversation, so the only one can be somebody else. Taken
+            // for this program it would go into the note, and be passed over from then on.
+            Some(pids) if is_agy && pids.iter().any(|pid| *pid != own) => Err("open elsewhere".to_string()),
+            // Whatever the other one does, this one would not know.
+            Some(pids) if pids.len() > 1 => Err("open twice".to_string()),
+            Some(pids) => publish(&dir, &kept, pids),
+        };
         match open {
             Ok((alive, door, orders)) => Some(Seat { dir, alive, door, orders, kept, seen, since: Instant::now() }),
             Err(_) => {
@@ -245,7 +268,7 @@ impl Seat {
             if looked.elapsed() >= world.look_every {
                 looked = Instant::now();
                 // Went on elsewhere, the conversation is not the one it knows: no message would be given to it any more.
-                let still = self.seen.is_still(&Seen::now(paths, self.kept.cli.session()), settling);
+                let still = self.seen.is_still(&Seen::of(paths, &self.kept), settling);
                 if !still || !world.has_room(paths) {
                     self.end(Kept::leave, None);
                     return None;
@@ -253,7 +276,7 @@ impl Seat {
             }
             if settling && waited >= world.settles_within {
                 settling = false;
-                let now = Seen::now(paths, self.kept.cli.session());
+                let now = Seen::of(paths, &self.kept);
                 if self.seen.is_still(&now, true) {
                     self.seen.transcript = now.transcript;
                 }
@@ -275,9 +298,9 @@ impl Seat {
         let (cli, request) = (&self.kept.cli, &task.request);
         let session = request.session_id.as_deref().filter(|s| *s == cli.session() && self.kept.lock.is_of(s))?;
         let same = suits(request, task.answers)
-            && cli.was_started_as(&Key::of(request, &(world.bin)()))
-            && self.seen.is_still(&Seen::now(paths, session), settling);
-        let tell = shown_in::must_tell(paths, Some(session));
+            && cli.was_started_as(&Key::of(request, &(world.bin)(request.provider)))
+            && self.seen.is_still(&Seen::of(paths, &self.kept), settling);
+        let tell = request.provider == Provider::Anthropic && shown_in::must_tell(paths, Some(session));
         if !same || (tell && !cli.has_note_hook()) {
             return None;
         }
@@ -312,7 +335,7 @@ fn close(dir: &Path, alive: File, reply: Option<Sender<bool>>, orders: Receiver<
 }
 
 /// Makes the seat's folder. The note comes last: with it the seat can be found.
-fn publish(dir: &Path, kept: &Kept, seen: &Seen) -> Result<(File, door::Open, Receiver<Asked>), String> {
+fn publish(dir: &Path, kept: &Kept, open: &[u32]) -> Result<(File, door::Open, Receiver<Asked>), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let alive = claim_alive(dir).map_err(|e| e.to_string())?.ok_or("this seat is taken")?;
     let (to, orders) = channel::<Asked>();
@@ -326,10 +349,10 @@ fn publish(dir: &Path, kept: &Kept, seen: &Seen) -> Result<(File, door::Open, Re
         if to.send((order, reply)).is_err() {
             return false;
         }
-        let _ = bell.send(FromCli::Ring);
+        bell();
         answer.recv_timeout(SEAT_ANSWERS_WITHIN).unwrap_or(false)
     })?;
-    let pids: HashSet<u32> = seen.pids.iter().copied().chain([kept.cli.pid()]).collect();
+    let pids: HashSet<u32> = open.iter().copied().chain([kept.cli.pid()]).collect();
     let note = Note {
         session: kept.cli.session().to_string(),
         cwd: kept.cli.cwd().cloned(),
@@ -395,7 +418,7 @@ fn leave(dir: &Path) -> bool {
 /// would not do; then nobody runs the task yet, nor will, and nothing of Hearth's has the conversation open.
 pub(super) fn hand_to(paths: &HearthPaths, dir: &Path, task: &HeldTask) -> bool {
     let request = &task.request;
-    let Some(session) = request.session_id.as_deref().filter(|_| request.provider == Provider::Anthropic) else { return false };
+    let Some(session) = request.session_id.as_deref().filter(|_| can_wait(request.provider)) else { return false };
     let Some((seat, _)) = seats(&paths.hearth_state_dir).into_iter().find(|(_, note)| same_session(&note.session, session)) else { return false };
     let put_down = |run: String| -> Option<Order> {
         let text = serde_json::to_string(task).ok()?;
@@ -459,4 +482,19 @@ fn leave_those(state_dir: &Path, which: impl Fn(&Note) -> bool) -> bool {
 /// The processes that only wait: for a view that tells which conversations are open.
 pub(crate) fn parked_pids(paths: &HearthPaths) -> HashSet<u32> {
     seats(&paths.hearth_state_dir).into_iter().flat_map(|(_, note)| note.pids).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_that_cannot_be_asked_about_counts_as_somebody_else() {
+        let seen = |pids: Option<Vec<u32>>| Seen { transcript: None, pids };
+        assert!(seen(Some(vec![7])).is_still(&seen(Some(vec![7])), false));
+        assert!(seen(Some(vec![7])).is_still(&seen(Some(vec![])), false), "nobody new");
+        assert!(!seen(Some(vec![])).is_still(&seen(Some(vec![7])), true));
+        assert!(!seen(Some(vec![])).is_still(&seen(None), true));
+        assert!(!seen(None).is_still(&seen(Some(vec![])), true));
+    }
 }
