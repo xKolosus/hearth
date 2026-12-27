@@ -442,6 +442,7 @@ impl WorktreesPanel {
         }
     }
 
+    #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.view.is_open()
     }

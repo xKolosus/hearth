@@ -237,13 +237,25 @@ pub fn extract_user_request(raw: &str) -> String {
     let trimmed = body.trim();
     if trimmed.starts_with("<t3_code_instructions>") {
         if let Some(instr_end) = trimmed.find("</t3_code_instructions>") {
-            let tail = &trimmed[instr_end + "</t3_code_instructions>".len()..];
-            if let Some(start) = tail.find("<user_request>") {
-                let after = &tail[start + "<user_request>".len()..];
+            let tail = trimmed[instr_end + "</t3_code_instructions>".len()..].trim();
+            if let Some(after) = tail.strip_prefix("<user_request>") {
                 return match after.rfind("</user_request>") {
                     Some(end) => after[..end].trim().to_string(),
                     None => after.trim().to_string(),
                 };
+            }
+            // Delegated child threads carry `<t3_code_instructions>` followed directly by the task text (no `<user_request>`).
+            let without_runtime = if tail.ends_with("</runtime_info>") {
+                match tail.rfind("<runtime_info>") {
+                    Some(rt) => &tail[..rt],
+                    None => tail,
+                }
+            } else {
+                tail
+            };
+            let clean = without_runtime.trim();
+            if !clean.is_empty() {
+                return clean.to_string();
             }
         }
     }

@@ -927,6 +927,14 @@ impl HearthApp {
                         }
                     }
                     self.state.refresh_banner(ui, &self.ids);
+                } else if let Some((_, sid)) = self
+                    .ids
+                    .mail_session_buttons
+                    .iter()
+                    .find(|(bid, _)| *bid == id)
+                    .cloned()
+                {
+                    self.state.select_session(ui, &mut self.ids, sid);
                 } else if let Some((_, path)) = self
                     .ids
                     .message_link_buttons

@@ -254,7 +254,7 @@ impl RelayUiState {
         for group in t.items.chunk_by(|a, b| a.who == Who::Tool && b.who == Who::Tool) {
             let first = &group[0];
             if first.who == Who::Tool {
-                let steps: Vec<FeedItem> = group.iter().map(|i| FeedItem { role: "tool", text: &i.text, timestamp: None, tool_name: i.text.split_once(" · ").map(|(tool, _)| tool), note: None }).collect();
+                let steps: Vec<FeedItem> = group.iter().map(|i| FeedItem { role: "tool", text: &i.text, timestamp: None, tool_name: i.text.split_once(" · ").map(|(tool, _)| tool), note: None, mail_peer: None }).collect();
                 nodes.push(render_tool_group_pill(ui, list, &p, &f, &steps));
                 continue;
             }

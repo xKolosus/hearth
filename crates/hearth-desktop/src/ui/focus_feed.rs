@@ -1,6 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
-use super::message_render::{ROLE_CHANGES, ROLE_STOPPED};
+use super::message_render::{MailPeer, ROLE_AGENT_MAIL_IN, ROLE_AGENT_MAIL_OUT, ROLE_CHANGES, ROLE_STOPPED};
 use super::turn_card::TurnCards;
 use hearth_core::openai_compat::ROLE_ERROR;
 
@@ -31,6 +31,49 @@ fn sent_note(m: &hearth_core::mailbox::AgentMessage) -> String {
     }
 }
 
+/// Concise timestamp and delivery note for an inline cross-agent mail card.
+fn agent_mail_note(m: &hearth_core::mailbox::AgentMessage) -> String {
+    let at = m.created_at.with_timezone(&chrono::Local).format("%H:%M");
+    match m.read_at {
+        Some(read) => format!("#{} · {at} · read at {}", m.id, read.with_timezone(&chrono::Local).format("%H:%M")),
+        None => format!("#{} · {at} · unread", m.id),
+    }
+}
+
+/// Resolves the peer label and optional clickable session id for a cross-agent message.
+fn agent_mail_peer(
+    peer_id: Option<&str>,
+    fallback_repo: Option<&str>,
+    for_person: bool,
+    sessions: &[SessionRecord],
+) -> (String, Option<String>) {
+    if for_person {
+        return ("You".to_string(), None);
+    }
+    if let Some(pid) = peer_id.filter(|s| !s.is_empty()) {
+        if let Some(s) = sessions.iter().find(|s| s.id == pid) {
+            let title = s.display_title();
+            let combined = if !s.repo.is_empty() && !title.eq_ignore_ascii_case(&s.repo) {
+                format!("{} · {title}", s.repo)
+            } else {
+                title
+            };
+            return (truncate_clean(&combined, 44), Some(s.id.clone()));
+        }
+        let short: String = pid.chars().take(8).collect();
+        let label = match fallback_repo.filter(|r| !r.is_empty()) {
+            Some(r) => truncate_clean(&format!("{r} ({short})"), 44),
+            None => format!("Agent {short}"),
+        };
+        return (label, None);
+    }
+    let label = fallback_repo
+        .filter(|r| !r.is_empty())
+        .map(|r| truncate_clean(&format!("{r} agent"), 44))
+        .unwrap_or_else(|| "Another agent".to_string());
+    (label, None)
+}
+
 /// Adds a message just sent, and the answer that came with its run's end, where the transcript has neither yet.
 fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: DateTime<Utc>, answer: &'a [String]) {
     // The transcript's times are the agent's own clock reading, a moment to either side.
@@ -38,7 +81,7 @@ fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: Date
     let has = |items: &[FeedItem], role: &str| {
         items.iter().any(|i| (i.role == role) && i.note.is_none() && i.timestamp.map_or(i.text.trim() == prompt.trim(), |t| t >= from))
     };
-    let item = |role, text| FeedItem { role, text, timestamp: Some(sent_at), tool_name: None, note: None };
+    let item = |role, text| FeedItem { role, text, timestamp: Some(sent_at), tool_name: None, note: None, mail_peer: None };
     if !has(items, "user") {
         items.push(item("user", prompt));
     }
@@ -56,7 +99,7 @@ fn add_said<'a>(items: &mut Vec<FeedItem<'a>>, said: &'a [crate::runs::Said]) {
         let told = items.iter().any(|i| i.role == "user" && i.timestamp.is_some_and(|t| t >= from) && bare(i.text) == bare(&s.text));
         if !told {
             let note = (!s.heard).then_some("goes in at its next step");
-            items.push(FeedItem { role: "user", text: &s.text, timestamp: Some(s.at), tool_name: None, note });
+            items.push(FeedItem { role: "user", text: &s.text, timestamp: Some(s.at), tool_name: None, note, mail_peer: None });
         }
     }
 }
@@ -74,7 +117,7 @@ fn end_of_stopped(items: &[FeedItem<'_>], s: &crate::stopped::StoppedAnswer) -> 
 fn mark_stopped<'a>(items: &mut Vec<FeedItem<'a>>, stopped: impl Iterator<Item = &'a crate::stopped::StoppedAnswer>) {
     for s in stopped {
         if let Some(at) = end_of_stopped(items, s) {
-            items.insert(at, FeedItem { role: ROLE_STOPPED, text: "", timestamp: Some(s.sent_at), tool_name: None, note: None });
+            items.insert(at, FeedItem { role: ROLE_STOPPED, text: "", timestamp: Some(s.sent_at), tool_name: None, note: None, mail_peer: None });
         }
     }
 }
@@ -84,7 +127,7 @@ fn add_stopped<'a>(items: &mut Vec<FeedItem<'a>>, stopped: impl Iterator<Item = 
     for s in stopped {
         let missing = super::live_answer::first_untold(items, s.sent_at, &s.parts);
         let Some(at) = end_of_stopped(items, s) else { continue };
-        let part = |text| FeedItem { role: "assistant", text, timestamp: Some(s.sent_at), tool_name: None, note: None };
+        let part = |text| FeedItem { role: "assistant", text, timestamp: Some(s.sent_at), tool_name: None, note: None, mail_peer: None };
         items.splice(at..at, s.parts[missing..].iter().filter(|p| !p.trim().is_empty()).map(|p| part(p)));
     }
 }
@@ -111,6 +154,25 @@ impl RelayUiState {
         if mail != self.sent_mail {
             self.sent_mail = mail;
             self.selected_sig = 0;
+        }
+    }
+
+    /// Keeps recent cross-agent mail so incoming and outgoing agent messages render inline inside each conversation.
+    pub fn set_agent_mail(&mut self, mail: Vec<hearth_core::mailbox::AgentMessage>) {
+        if mail != self.agent_mail {
+            let changed_for_selected = match self.selected_session_id.as_deref() {
+                Some(sid) => {
+                    let is_ours = |m: &&hearth_core::mailbox::AgentMessage| {
+                        m.to_session_id == sid || m.from_session_id.as_deref() == Some(sid)
+                    };
+                    !self.agent_mail.iter().filter(is_ours).eq(mail.iter().filter(is_ours))
+                }
+                None => false,
+            };
+            self.agent_mail = mail;
+            if changed_for_selected {
+                self.selected_sig = 0;
+            }
         }
     }
 
@@ -168,6 +230,7 @@ impl RelayUiState {
         ids.message_link_buttons.clear();
         ids.login_buttons.clear();
         ids.message_copy_buttons.clear();
+        ids.mail_session_buttons.clear();
         ids.btn_feed_back_to_parent = None;
         ids.subagent_open_buttons.clear();
         ids.team_clicks.clear();
@@ -389,6 +452,7 @@ impl RelayUiState {
                         timestamp: msg.timestamp,
                         tool_name: msg.tool_name.as_deref(),
                         note: None,
+                        mail_peer: None,
                     })
                     .collect()
             } else {
@@ -402,6 +466,7 @@ impl RelayUiState {
                         timestamp: msg.timestamp,
                         tool_name: msg.tool_name.as_deref(),
                         note: None,
+                        mail_peer: None,
                     })
                     .collect()
             };
@@ -421,7 +486,46 @@ impl RelayUiState {
                 let at = items.iter().rposition(|i| i.timestamp.is_some_and(|t| t <= m.created_at)).map_or(0, |k| k + 1);
                 items.insert(
                     at,
-                    FeedItem { role: "user", text: &m.body, timestamp: Some(m.created_at), tool_name: None, note: Some(note) },
+                    FeedItem { role: "user", text: &m.body, timestamp: Some(m.created_at), tool_name: None, note: Some(note), mail_peer: None },
+                );
+            }
+            // Cross-agent mail sent to or from this session appears inline chronologically (T3-style) with a clickable
+            // link to the peer session instead of forcing a trip to the Agent chat tab.
+            let cross_mail: Vec<(&hearth_core::mailbox::AgentMessage, bool, String, Option<String>, String)> = self
+                .agent_mail
+                .iter()
+                .filter(|m| {
+                    let incoming = m.to_session_id == sel.id;
+                    let outgoing = m.from_session_id.as_deref() == Some(sel.id.as_str());
+                    incoming || outgoing
+                })
+                .filter(|m| first.is_none_or(|t| m.created_at >= t) && last.is_none_or(|t| m.created_at <= t))
+                .map(|m| {
+                    let incoming = m.to_session_id == sel.id;
+                    let is_self = incoming && m.from_session_id.as_deref() == Some(sel.id.as_str());
+                    let (peer_label, peer_sid) = if is_self {
+                        ("Self note".to_string(), None)
+                    } else if incoming {
+                        agent_mail_peer(m.from_session_id.as_deref(), m.repo.as_deref(), false, &self.snapshot.all_sessions)
+                    } else {
+                        agent_mail_peer(Some(m.to_session_id.as_str()), m.repo.as_deref(), m.is_for_person(), &self.snapshot.all_sessions)
+                    };
+                    (m, incoming, peer_label, peer_sid, agent_mail_note(m))
+                })
+                .collect();
+            for (m, incoming, peer_label, peer_sid, note) in &cross_mail {
+                let at = items.iter().rposition(|i| i.timestamp.is_some_and(|t| t <= m.created_at)).map_or(0, |k| k + 1);
+                let role = if *incoming { ROLE_AGENT_MAIL_IN } else { ROLE_AGENT_MAIL_OUT };
+                items.insert(
+                    at,
+                    FeedItem {
+                        role,
+                        text: &m.body,
+                        timestamp: Some(m.created_at),
+                        tool_name: None,
+                        note: Some(note),
+                        mail_peer: Some(MailPeer { label: peer_label, session_id: peer_sid.as_deref() }),
+                    },
                 );
             }
             // What was just sent shows at once, and its answer as soon as it is there; the transcript takes over.
@@ -452,7 +556,7 @@ impl RelayUiState {
             for turn in cards.turns.iter().filter(|t| last.is_none_or(|l| t.ended_at <= l)) {
                 // Under its answer. On a page of newer messages neither is there.
                 if let Some(at) = items.iter().rposition(|i| i.timestamp.is_some_and(|t| t <= turn.ended_at)) {
-                    items.insert(at + 1, FeedItem { role: ROLE_CHANGES, text: "", timestamp: Some(turn.ended_at), tool_name: None, note: None });
+                    items.insert(at + 1, FeedItem { role: ROLE_CHANGES, text: "", timestamp: Some(turn.ended_at), tool_name: None, note: None, mail_peer: None });
                 }
             }
             self.feed_items = render_feed_items(
@@ -1119,7 +1223,7 @@ mod tests {
     #[test]
     fn a_stopped_answer_stays_before_the_next_question_and_a_question_asked_again_shows_once() {
         let t = |s: i64| DateTime::<Utc>::from_timestamp(1_800_000_000 + s, 0).unwrap();
-        let item = |role, text, s| FeedItem { role, text, timestamp: Some(t(s)), tool_name: None, note: None };
+        let item = |role, text, s| FeedItem { role, text, timestamp: Some(t(s)), tool_name: None, note: None, mail_peer: None };
         let told = |items: &[FeedItem]| items.iter().map(|i| format!("{}: {}", i.role, i.text)).collect::<Vec<_>>();
         let half = StoppedAnswer { session: "s".into(), sent_at: t(10), ended_at: t(14), parts: vec!["Once upon".into()] };
         let mut items = vec![

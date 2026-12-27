@@ -171,6 +171,21 @@ impl HearthDb {
         Ok(rows.filter_map(Result::ok).collect())
     }
 
+    /// Recent agent-to-agent messages since `since`, oldest first, bounded to `limit` newest messages, for inline
+    /// display inside session conversations.
+    pub fn recent_agent_mail(&self, since: DateTime<Utc>, limit: u32) -> Result<Vec<AgentMessage>, String> {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM agent_messages WHERE from_session_id IS NOT NULL AND created_at >= ?1 ORDER BY id DESC LIMIT ?2"
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| format!("read agent mail: {e}"))?;
+        let rows = stmt
+            .query_map(params![since.to_rfc3339(), i64::from(limit.max(1))], row_to_message)
+            .map_err(|e| e.to_string())?;
+        let mut msgs: Vec<AgentMessage> = rows.filter_map(Result::ok).collect();
+        msgs.reverse();
+        Ok(msgs)
+    }
+
     /// One message by id, whoever it was for (`hearth inbox --id N`); marked read at `now` with `mark_read`.
     pub fn agent_message(&self, id: i64, mark_read: bool, now: DateTime<Utc>) -> Result<Option<AgentMessage>, String> {
         let sql = format!("SELECT {COLUMNS} FROM agent_messages WHERE id = ?1");
@@ -572,5 +587,25 @@ mod tests {
         assert_eq!((old.len(), old[0].body.as_str(), old[0].needs_action), (1, "old", NeedsAction::Write));
         assert!(db.open_delegations().unwrap().is_empty());
         assert!(db.record_delegation("c", "p", DelegationSource::Manual, t(2)).unwrap());
+    }
+
+    #[test]
+    fn recent_agent_mail_returns_oldest_first_and_excludes_person_deliveries() {
+        let dir = TempDir::new().unwrap();
+        let db = open(&dir);
+        let mut from_person = to_neon("person prompt");
+        from_person.from_session_id = None;
+        db.send_agent_message(from_person, t(0)).unwrap();
+        db.send_agent_message(to_neon("first agent note"), t(10)).unwrap();
+        db.send_agent_message(to_neon("second agent note"), t(20)).unwrap();
+
+        let got = db.recent_agent_mail(t(0), 50).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].body, "first agent note");
+        assert_eq!(got[1].body, "second agent note");
+
+        let capped = db.recent_agent_mail(t(0), 1).unwrap();
+        assert_eq!(capped.len(), 1);
+        assert_eq!(capped[0].body, "second agent note");
     }
 }

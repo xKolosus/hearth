@@ -14,14 +14,26 @@ use hearth_core::openai_compat::ROLE_ERROR;
 pub(super) const ROLE_CHANGES: &str = "changes";
 /// Where the person stopped an answer.
 pub(super) const ROLE_STOPPED: &str = "stopped";
+/// A cross-agent message received by this session, shown inline at its timestamp.
+pub(super) const ROLE_AGENT_MAIL_IN: &str = "agent_mail_in";
+/// A cross-agent message sent by this session, shown inline at its timestamp.
+pub(super) const ROLE_AGENT_MAIL_OUT: &str = "agent_mail_out";
+
+/// Peer session metadata attached to an inline cross-agent mail item.
+#[derive(Clone, Copy)]
+pub(super) struct MailPeer<'a> {
+    pub label: &'a str,
+    pub session_id: Option<&'a str>,
+}
 
 pub(super) struct FeedItem<'a> {
     pub role: &'a str,
     pub text: &'a str,
     pub timestamp: Option<DateTime<Utc>>,
     pub tool_name: Option<&'a str>,
-    /// Said beside "You": how a message sent from Hearth reached its session.
+    /// Said beside "You" or a peer agent: delivery / read state.
     pub note: Option<&'a str>,
+    pub mail_peer: Option<MailPeer<'a>>,
 }
 
 /// Formats a compact human summary for a contiguous run of tool-call messages
@@ -317,6 +329,92 @@ fn render_single_message(
                     code: super::context_menus_actions::extract_first_code_block(item.text),
                     command: super::context_menus_actions::extract_tool_command(item.text, item.tool_name),
                     target_path: None,
+                },
+            );
+        }
+        ROLE_AGENT_MAIL_IN | ROLE_AGENT_MAIL_OUT => {
+            let incoming = item.role == ROLE_AGENT_MAIL_IN;
+            let parsed = parse_rich_message(item.text);
+            let para_w = (feed_inner_w - 46.0).max(160.0);
+            let border_color = if incoming { p.accent.alpha(110) } else { p.line };
+            let dot_color = if incoming { p.accent } else { p.muted };
+            let card = ui.column(
+                parent,
+                Style::new()
+                    .w(Len::Fill(1.0))
+                    .pad(16.0, 12.0, 16.0, 12.0)
+                    .gap(6.0)
+                    .radius(12.0)
+                    .fill(p.surface_alt)
+                    .border(1.0, border_color),
+            );
+            let peer_label = item.mail_peer.map(|m| m.label).unwrap_or("Another agent");
+            let prefix = if incoming { "From" } else { "Sent to" };
+            ui.set_name(card, &format!("{prefix} {peer_label}"));
+            let mhead = ui.row(
+                card,
+                Style::new()
+                    .w(Len::Fill(1.0))
+                    .h(Len::Px(20.0))
+                    .cross(Align::Center)
+                    .gap(6.0),
+            );
+            ui.column(mhead, Style::new().size(6.0, 6.0).radius(3.0).fill(dot_color));
+            ui.text(mhead, Label::new(prefix, f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
+            if let Some(peer_id) = item.mail_peer.and_then(|m| m.session_id) {
+                let mut peer_btn = ghost_btn(peer_label, f.sans_semi, TEXT_UI, p.accent, p);
+                peer_btn.label = peer_btn.label.align(Align::Start).ellipsis(Ellipsis::End);
+                let bid = ui.button(
+                    mhead,
+                    peer_btn,
+                    Style::new().w(Len::Fill(1.0)).h(Len::Px(20.0)).pad(4.0, 0.0, 4.0, 0.0).radius(RADII.badge),
+                );
+                ui.set_name(bid, &format!("Open session {peer_label}"));
+                ids.mail_session_buttons.push((bid, peer_id.to_string()));
+            } else {
+                ui.text(
+                    mhead,
+                    Label::new(peer_label, f.sans_semi, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
+                    Style::new().w(Len::Fill(1.0)),
+                );
+            }
+            ui.text(
+                mhead,
+                Label::new(item.note.unwrap_or_default(), f.tab, TEXT_SECONDARY, p.muted),
+                Style::new(),
+            );
+            let b_copy = ui.button(
+                mhead,
+                ghost_btn("Copy", f.sans_med, TEXT_SECONDARY, p.muted, p),
+                Style::new().h(Len::Px(20.0)).pad(6.0, 0.0, 6.0, 0.0).radius(RADII.badge),
+            );
+            ids.message_copy_buttons.push((b_copy, item.text.to_string()));
+            let (blocks_h, blocks_n) =
+                render_rich_blocks(ui, card, p, f, &parsed.blocks, p.body, para_w);
+            let (extras_h, extras_n) = render_message_links_and_images(
+                ui,
+                card,
+                ids,
+                p,
+                f,
+                &parsed.links,
+                &parsed.images,
+                thumbs_ref,
+                needed_thumbs,
+            );
+            let child_n = 1 + blocks_n + extras_n;
+            let card_h =
+                24.0 + 20.0 + blocks_h + extras_h + 6.0 * child_n.saturating_sub(1) as f32 + 4.0;
+            ui.nodes[card].style.h = Len::Px(card_h);
+            ids.set_context_target(
+                card,
+                ContextMenuTarget::FeedMessage {
+                    message_idx,
+                    text: item.text.to_string(),
+                    markdown: item.text.to_string(),
+                    code: super::context_menus_actions::extract_first_code_block(item.text),
+                    command: None,
+                    target_path: parsed.links.first().map(|l| l.path.clone()),
                 },
             );
         }
@@ -780,9 +878,9 @@ mod tests {
     #[test]
     fn tool_group_summary_collapses_duplicate_and_distinct_tools() {
         let items = vec![
-            FeedItem { role: "tool", text: "Tool: read_file", timestamp: None, tool_name: Some("read_file"), note: None },
-            FeedItem { role: "tool", text: "cargo test", timestamp: None, tool_name: Some("run_command"), note: None },
-            FeedItem { role: "tool", text: "cargo build", timestamp: None, tool_name: Some("run_command"), note: None },
+            FeedItem { role: "tool", text: "Tool: read_file", timestamp: None, tool_name: Some("read_file"), note: None, mail_peer: None },
+            FeedItem { role: "tool", text: "cargo test", timestamp: None, tool_name: Some("run_command"), note: None, mail_peer: None },
+            FeedItem { role: "tool", text: "cargo build", timestamp: None, tool_name: Some("run_command"), note: None, mail_peer: None },
         ];
         assert_eq!(
             summarize_tool_group(&items),
@@ -796,7 +894,7 @@ mod tests {
             role: "tool",
             text: "Tool: run_command",
             timestamp: None,
-            tool_name: Some("run_command"), note: None,
+            tool_name: Some("run_command"), note: None, mail_peer: None,
         }];
         assert_eq!(summarize_tool_group(&items), "run_command");
     }
@@ -806,7 +904,7 @@ mod tests {
         let names = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
         let items: Vec<FeedItem<'_>> = names
             .iter()
-            .map(|n| FeedItem { role: "tool", text: n, timestamp: None, tool_name: Some(n), note: None })
+            .map(|n| FeedItem { role: "tool", text: n, timestamp: None, tool_name: Some(n), note: None, mail_peer: None })
             .collect();
         assert_eq!(
             summarize_tool_group(&items),
@@ -817,12 +915,12 @@ mod tests {
     #[test]
     fn tool_group_recent_details_strips_name_prefix_and_keeps_latest_four() {
         let items = vec![
-            FeedItem { role: "tool", text: "read_file · a.rs", timestamp: None, tool_name: Some("read_file"), note: None },
-            FeedItem { role: "tool", text: "Tool: grep", timestamp: None, tool_name: Some("grep"), note: None },
-            FeedItem { role: "tool", text: "read_file · b.rs", timestamp: None, tool_name: Some("read_file"), note: None },
-            FeedItem { role: "tool", text: "edit_file · c.rs", timestamp: None, tool_name: Some("edit_file"), note: None },
-            FeedItem { role: "tool", text: "run_command · Check git status", timestamp: None, tool_name: Some("run_command"), note: None },
-            FeedItem { role: "tool", text: "read_file · charts.rs", timestamp: None, tool_name: Some("read_file"), note: None },
+            FeedItem { role: "tool", text: "read_file · a.rs", timestamp: None, tool_name: Some("read_file"), note: None, mail_peer: None },
+            FeedItem { role: "tool", text: "Tool: grep", timestamp: None, tool_name: Some("grep"), note: None, mail_peer: None },
+            FeedItem { role: "tool", text: "read_file · b.rs", timestamp: None, tool_name: Some("read_file"), note: None, mail_peer: None },
+            FeedItem { role: "tool", text: "edit_file · c.rs", timestamp: None, tool_name: Some("edit_file"), note: None, mail_peer: None },
+            FeedItem { role: "tool", text: "run_command · Check git status", timestamp: None, tool_name: Some("run_command"), note: None, mail_peer: None },
+            FeedItem { role: "tool", text: "read_file · charts.rs", timestamp: None, tool_name: Some("read_file"), note: None, mail_peer: None },
         ];
         assert_eq!(
             tool_group_recent_details(&items, 4),

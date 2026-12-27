@@ -789,11 +789,13 @@ impl HearthApp {
         self.state.refresh_banner(ui, &self.ids);
     }
 
-    /// Reads what the person sent from Hearth in the last week, for the feed.
+    /// Reads what the person sent from Hearth and recent cross-agent mail in the last week, for the inline feed.
     pub(crate) fn sync_sent_mail(&mut self) {
         let since = chrono::Utc::now() - chrono::Duration::days(7);
         let sent = self.db.as_ref().and_then(|d| d.person_messages(since).ok()).unwrap_or_default();
         self.state.set_sent_mail(sent);
+        let agent = self.db.as_ref().and_then(|d| d.recent_agent_mail(since, 400).ok()).unwrap_or_default();
+        self.state.set_agent_mail(agent);
     }
 
     pub(crate) fn handle_copy_markdown(&mut self, ui: &mut Ui) {

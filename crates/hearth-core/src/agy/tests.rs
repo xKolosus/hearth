@@ -438,6 +438,10 @@ fn t3_wrapped_antigravity_prompts_unwrap_title_and_workspace() {
     assert_eq!(rec.cwd, Some(PathBuf::from(r"D:\code\hearth")));
     assert_eq!(rec.model, "Gemini 4 Neon (High)");
 
+    // Delegated T3 child threads have `<t3_code_instructions>` without `<user_request>` and may mention tags in prose.
+    let delegated = "<USER_REQUEST>\n<t3_code_instructions>\nMode: Default\n</t3_code_instructions>\n\nReview <user_request> and <runtime_info> handling\n<runtime_info>running in T3</runtime_info>\n</USER_REQUEST>";
+    assert_eq!(extract_user_request(delegated), "Review <user_request> and <runtime_info> handling");
+
     // T3 boilerplate auto-summary titles must not overwrite the unwrapped prompt title.
     assert!(super::is_t3_boilerplate_title("Configure T3 Code interaction mode"));
     assert!(super::is_t3_boilerplate_title("T3 Code Interaction Mode: Default"));

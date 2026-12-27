@@ -949,6 +949,54 @@ fn a_message_sent_from_hearth_shows_in_its_conversation_waiting_and_then_read() 
 }
 
 #[test]
+fn cross_agent_mail_shows_inline_in_conversation_with_clickable_peer() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    ui.size = (1420.0, 860.0);
+    ui.layout();
+    let sid = state.selected_session_id.clone().expect("a session is selected");
+    let other = state
+        .snapshot
+        .all_sessions
+        .iter()
+        .find(|s| s.id != sid)
+        .expect("another session exists")
+        .clone();
+    let make_msg = |id: i64, from: &str, to: &str, body: &str| hearth_core::AgentMessage {
+        id,
+        from_provider: Some(Provider::Anthropic),
+        from_session_id: Some(from.into()),
+        to_provider: Some(Provider::Google),
+        to_session_id: to.into(),
+        repo: Some(other.repo.clone()),
+        body: body.into(),
+        created_at: Utc::now(),
+        read_at: None,
+        needs_action: Default::default(),
+        depth: 0,
+        sender: Default::default(),
+        from_person: false,
+    };
+    let shown = |ui: &Ui, what: &str| (0..ui.nodes.len()).any(|id| ui.nodes[id].text().contains(what));
+
+    state.set_agent_mail(vec![
+        make_msg(10, "unrelated-a", "unrelated-b", "secret unrelated chatter"),
+        make_msg(11, &other.id, &sid, "Here is the Hyperpane status update."),
+        make_msg(12, &sid, &other.id, "Thanks, picked it up."),
+    ]);
+    state.refresh_inspector(&mut ui, &mut ids);
+
+    assert!(!shown(&ui, "secret unrelated chatter"), "unrelated mail stays out");
+    assert!(shown(&ui, "Here is the Hyperpane status update."));
+    assert!(shown(&ui, "Thanks, picked it up."));
+    assert!(shown(&ui, "From") && shown(&ui, "Sent to"));
+    assert_eq!(
+        ids.mail_session_buttons.iter().filter(|(_, target)| *target == other.id).count(),
+        2,
+        "both incoming and outgoing cards link directly to the peer session"
+    );
+}
+
+#[test]
 fn a_session_open_elsewhere_offers_continue_here_and_asks_before_it_ends_it_there() {
     let mut snap = multi_repo_snapshot();
     let mut s = make_session("else", Provider::Anthropic, "hearth", "Claude Opus 4.6", "Else", "hi", SessionStatus::Idle, 5);

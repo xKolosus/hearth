@@ -255,6 +255,8 @@ pub struct Ids {
     pub btn_hist_toggle_tools: Option<Id>,
     pub message_link_buttons: Vec<(Id, PathBuf)>,
     pub message_copy_buttons: Vec<(Id, String)>,
+    /// Peer-session links on inline cross-agent mail cards; a click jumps straight to that session.
+    pub mail_session_buttons: Vec<(Id, String)>,
     /// The "Sign in" buttons under Claude Code's expired-login notices; a click opens a terminal on `claude auth login`.
     pub login_buttons: Vec<Id>,
     pub btn_feed_back_to_parent: Option<(Id, String)>,
@@ -573,6 +575,8 @@ pub struct RelayUiState {
     /// The session whose "Continue here" was pressed once and waits for a yes.
     pub(super) takeover_asked: Option<String>,
     pub(super) sent_mail: Vec<hearth_core::mailbox::AgentMessage>,
+    /// Recent cross-agent mail (`from_session_id IS NOT NULL`), rendered inline inside each session's feed.
+    pub(super) agent_mail: Vec<hearth_core::mailbox::AgentMessage>,
     pub chat: super::chat::ChatState,
     pub(super) queue_seq: i64,
     pub(super) title_loaded_session_id: Option<String>,
