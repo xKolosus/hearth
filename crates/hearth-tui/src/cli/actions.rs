@@ -323,6 +323,11 @@ pub(super) fn cmd_worktree(
         } => {
             let repo = repo_or_cwd(repo.as_deref())?;
             let slug_val = worktree_slug(&name)?;
+            // Windows removes no folder that a program is in, and one may wait there for the next message.
+            let branch = slug_val.branch();
+            if let Some(there) = list_worktrees(&repo).unwrap_or_default().iter().find(|w| w.branch == branch) {
+                hearth_core::holder::leave_under(paths, &there.path);
+            }
             let gone = cleanup_worktree(&repo, &slug_val, delete_branch, force)?;
             HearthDb::open(paths)?.mark_worktree_status(&gone.path, WorktreeStatus::Cleaned)?;
             let branch_note = if delete_branch { "deleted" } else { "kept" };

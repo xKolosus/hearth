@@ -17,7 +17,7 @@ use crate::ui::{
     ContextMenuState, ContextMenuTarget, MenuEventOutcome, ViewMode,
 };
 use hearth_core::{
-    build_handoff_prompt, launch_interactive_terminal, Provider, RunRequest, SessionRecord,
+    build_handoff_prompt, Provider, RunRequest,
 };
 use hyperpane::widgets::{Ui, UiEvent};
 use std::path::Path;
@@ -169,18 +169,6 @@ impl HearthApp {
             self.state.toast = Some(e);
             self.state.refresh_banner(ui, &self.ids);
         }
-    }
-
-    fn open_terminal_for_session(&mut self, ui: &mut Ui, session: &SessionRecord) {
-        self.state.toast = Some(match launch_interactive_terminal(session) {
-            Ok(()) => format!(
-                "Opened {} session {} in terminal.",
-                session.provider.cli_name(),
-                session.short_id()
-            ),
-            Err(e) => format!("Terminal error: {e}"),
-        });
-        self.state.refresh_banner(ui, &self.ids);
     }
 
     fn open_diff_for_session(&mut self, ui: &mut Ui, session_id: &str) {

@@ -162,12 +162,15 @@ pub struct Stopped {
     pub serve: bool,
 }
 
-/// Closes Hearth's window, its tray and its background service in `folder`. Builds that run under `hearth run` and the
-/// agents' `hearth-mcp` go on: their files are moved aside, not taken away. The queue is kept in Hearth's data.
+/// Closes Hearth's window, its tray and its background service in `folder`, and sends away the programs that only wait for
+/// a next message: they would go on in the old version. An answer that is being written goes on. So
+/// do builds that run under `hearth run` and the agents' `hearth-mcp`: their files are moved aside, not taken away. The
+/// queue is kept in Hearth's data.
 pub fn stop(folder: &Path, paths: &HearthPaths, how: How) -> Result<Stopped, String> {
     close_window(folder, how)?;
     // The tray before the service: it starts one again the moment it finds none.
     let tray = stop_tray(folder)?;
+    hearth_core::holder::leave_all(paths);
     Ok(Stopped { serve: stop_serve(folder, paths)?, tray })
 }
 

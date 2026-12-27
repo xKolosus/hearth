@@ -5,14 +5,14 @@
 use chrono::{DateTime, Utc};
 use hearth_core::artifact_scan::normalize_path_key;
 use hearth_core::git::{
-    cleanup_branch_report, default_branch, git, is_sensitive_file, land, list_repo_tree, plan_landing,
+    cleanup_branch_report, default_branch, git, is_sensitive_file, land, list_repo_tree, list_worktrees, plan_landing,
     project_worktrees, read_repo_file, session_changes, session_patch, top_of, CleanOutcome, FilePreview, Landing,
     ProjectWorktrees, RepoEntry, SessionChanges, WorktreeHealth, MAX_TREE_ENTRIES,
 };
 
 /// Generous local byte cap for Desktop `Files` previews (Gateway/Phone keep a tighter 64 KB cap).
 pub const DESKTOP_PREVIEW_BYTES: usize = 512 * 1024;
-use hearth_core::{LiveStatus, SessionRecord, TrackedWorktree};
+use hearth_core::{HearthPaths, LiveStatus, SessionRecord, TrackedWorktree};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -58,8 +58,9 @@ pub struct LoadedChanges {
 pub enum WorktreeJob {
     /// Read the project's main checkout status and all attached worktrees.
     List { repo_root: PathBuf, tracked: Vec<TrackedWorktree> },
-    /// Remove an owned worktree, deleting its branch only when `delete_branch` is true.
-    Clean { repo_root: PathBuf, branch: String, delete_branch: bool, force: bool },
+    /// Remove an owned worktree, deleting its branch only when `delete_branch` is true. `paths`: the Hearth whose waiting
+    /// programs leave it first.
+    Clean { paths: HearthPaths, repo_root: PathBuf, branch: String, delete_branch: bool, force: bool },
     /// Preview what bringing `branch` from `worktree` into the default branch would do.
     PlanLand { worktree: PathBuf, store: PathBuf, branch: String },
     /// Commit any uncommitted changes in `worktree` and merge `branch` into the default branch.
@@ -142,11 +143,20 @@ impl WorktreeJob {
     }
 }
 
+/// Sends away the programs that wait for a message in the worktree of `branch`: Windows removes no folder that one is in.
+pub fn free_worktree(paths: &HearthPaths, repo_root: &Path, branch: &str) {
+    let all = list_worktrees(repo_root).unwrap_or_default();
+    if let Some(worktree) = all.iter().find(|w| w.branch == branch) {
+        hearth_core::holder::leave_under(paths, &worktree.path);
+    }
+}
+
 /// Runs a worktree git job on the calling thread.
 pub fn run(job: WorktreeJob) -> WorktreeAnswer {
     match job {
         WorktreeJob::List { repo_root, tracked } => WorktreeAnswer::Listed(project_worktrees(&repo_root, &tracked)),
-        WorktreeJob::Clean { repo_root, branch, delete_branch, force } => {
+        WorktreeJob::Clean { paths, repo_root, branch, delete_branch, force } => {
+            free_worktree(&paths, &repo_root, &branch);
             let result = cleanup_branch_report(&repo_root, &branch, delete_branch, force);
             WorktreeAnswer::Cleaned { branch, delete_branch, result }
         }
@@ -294,6 +304,18 @@ impl WorktreeWorker {
     }
 }
 
+/// A Hearth that is nowhere: a test never names the real one.
+#[cfg(test)]
+pub(crate) fn test_paths() -> HearthPaths {
+    let root = std::env::temp_dir().join("hearth-worktree-tests-no-such-folder");
+    HearthPaths {
+        agy_brain_dir: root.join("agy"),
+        claude_projects_dir: root.join("claude"),
+        hearth_state_dir: root.join("hearth"),
+        code_roots: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +385,7 @@ mod tests {
         worker.start_with(WorktreeRequest {
             seq: 3,
             job: WorktreeJob::Clean {
+                paths: test_paths(),
                 repo_root: PathBuf::from("D:/code/demo"),
                 branch: "hearth/a".into(),
                 delete_branch: true,

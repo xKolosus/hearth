@@ -10,13 +10,14 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The exit code a stopped tree is given (130, as a shell reports Ctrl+C).
 const STOPPED_EXIT_CODE: u32 = 130;
 
 /// How often the run's thread checks whether its process exited. Short, so a run's end shows at once.
 const WAIT_POLL: Duration = Duration::from_millis(50);
+const EXIT_POLL: Duration = Duration::from_millis(10);
 
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +95,12 @@ struct TurnInput {
     stop_line: Option<String>,
     /// The person said no since this was last asked for, with what they wrote to it.
     refused: Option<String>,
+    /// Requests that wait for the person's answer.
+    open_asks: Vec<String>,
+    /// The person allowed something until the turn ends. The CLI keeps that for as long as it runs.
+    gave_for_turn: bool,
+    /// A command was sent into the turn. It may have changed the program itself: its model, its folders, its mode.
+    said_slash: bool,
 }
 
 /// The longest message sent into a turn. It is written at once, so it must fit the pipe.
@@ -106,20 +113,42 @@ const UNHEARD_WAIT: Duration = Duration::from_secs(60);
 /// How long a CLI that was told to stop may take to end its commands and write its conversation down.
 const STOP_WITHIN: Duration = Duration::from_secs(3);
 
-/// The run's top process and the job that holds everything it starts.
-struct ProcessTree {
+/// The run's top process and the job that holds everything it starts. Dropped, it ends.
+pub(crate) struct ProcessTree {
     child: Child,
     /// `None` where no job could be made or Windows refused the assignment; then only the top process is ended.
     job: Option<JobMeter>,
 }
 
 impl ProcessTree {
-    fn end(&mut self) {
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Waits up to `within` for the top process to exit; true when it has.
+    pub(crate) fn exits_within(&mut self, within: Duration) -> bool {
+        let until = Instant::now() + within;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return true,
+                Ok(None) if Instant::now() < until => std::thread::sleep(EXIT_POLL),
+                _ => return false,
+            }
+        }
+    }
+
+    pub(crate) fn end(&mut self) {
         if let Some(job) = &self.job {
             let _ = job.terminate(STOPPED_EXIT_CODE);
         }
         // Also covers a run outside any job; harmless when the job already ended it.
         let _ = self.child.kill();
+    }
+}
+
+impl Drop for ProcessTree {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -230,6 +259,43 @@ impl RunControl {
         if input.between_turns { input.in_background } else { 0 }
     }
 
+    /// The turn waits for the person's answer to the request with this id.
+    pub(crate) fn asked(&self, id: &str) {
+        self.input().open_asks.push(id.to_string());
+    }
+
+    /// It no longer does.
+    pub(crate) fn ask_withdrawn(&self, id: &str) {
+        self.input().open_asks.retain(|a| a != id);
+    }
+
+    /// The answer is over and its program may stay for the next one: gives up the program and its input, and from then
+    /// on [`RunControl::say`] is false and a stop finds nothing to end. `None` when something of the turn still goes on,
+    /// when a stop was asked, when the person allowed something for this turn only, or when they sent a command into it:
+    /// then it ends as ever.
+    pub(crate) fn rest(&self) -> Option<(ProcessTree, ChildStdin)> {
+        let mut input = self.input();
+        let over = input.unheard.is_empty() && input.in_background == 0 && input.open_asks.is_empty();
+        if !over || input.gave_for_turn || input.said_slash || input.takes_no_messages || input.pipe.is_none() {
+            return None;
+        }
+        let mut tree = self.lock();
+        // Looked at under the tree's lock: a stop that comes later finds no tree, one that came before is seen here.
+        if self.is_stop_requested() {
+            return None;
+        }
+        let tree = tree.take()?;
+        input.between_turns = true;
+        input.pipe.take().map(|pipe| (tree, pipe))
+    }
+
+    /// Goes on with a program that rested: this run's stop, answers and messages are for it from now on. `first` begins
+    /// the turn.
+    pub(crate) fn take_over(&self, tree: ProcessTree, stdin: ChildStdin, first: String) {
+        self.take_charge(tree);
+        self.open_input(stdin, first);
+    }
+
     /// How many commands go on in the background. The end of the last one begins a turn, whose end closes the input;
     /// when none begins, the input closes by itself, or the run would never end.
     pub(crate) fn in_background(&self, going_on: usize) {
@@ -265,7 +331,10 @@ impl RunControl {
         if input.takes_no_messages {
             return false;
         }
+        let input = &mut *input;
         let Some(pipe) = input.pipe.as_mut() else { return false };
+        // Before it is written: what was written in part may still be read.
+        input.said_slash |= text.trim_start().starts_with('/');
         if pipe.write_all(crate::runner::said(id, text).as_bytes()).and_then(|()| pipe.flush()).is_err() {
             return false;
         }
@@ -287,10 +356,15 @@ impl RunControl {
             Some(dir) => crate::holder::answer(dir, &ask.id, reply),
             None => {
                 // Noted first: the CLI may end its turn on the answer at once.
-                match reply {
-                    AskReply::Deny(note) => self.input().refused = Some(note.trim().to_string()),
-                    AskReply::Allow => self.input().refused = None,
-                    _ => {}
+                {
+                    let mut input = self.input();
+                    input.open_asks.retain(|a| *a != ask.id);
+                    match reply {
+                        AskReply::Deny(note) => input.refused = Some(note.trim().to_string()),
+                        AskReply::Allow => input.refused = None,
+                        AskReply::AllowForTurn => input.gave_for_turn = true,
+                        AskReply::Answers(_) => {}
+                    }
                 }
                 self.write_input(&format!("{}\n", ask.response(reply)))
             }
@@ -341,8 +415,12 @@ impl RunControl {
     /// Takes charge of a run just started with `start_tracked` (its pipes already taken): with its job, a stop ends
     /// everything it started. Dropping the last handle while it runs ends the tree too, as the job is closed with kill-on-close.
     pub(crate) fn adopt(&self, (child, job): (Child, Option<JobMeter>)) {
+        self.take_charge(ProcessTree { child, job });
+    }
+
+    fn take_charge(&self, tree: ProcessTree) {
         let mut guard = self.lock();
-        *guard = Some(ProcessTree { child, job });
+        *guard = Some(tree);
         // A stop that came while the process was starting found nothing to end.
         if self.is_stop_requested() {
             if let Some(tree) = guard.as_mut() {
@@ -452,6 +530,68 @@ mod tests {
         control.turn_over();
         assert!(!control.say("d", "late"), "all was taken up: closed");
         child.wait().unwrap();
+    }
+
+    /// A run of [`reader`] whose turn has begun.
+    fn turn() -> RunControl {
+        let control = RunControl::answering();
+        let mut child = reader();
+        control.open_input(child.stdin.take().unwrap(), "first\n".into());
+        control.adopt((child, None));
+        control.turn_begins();
+        control
+    }
+
+    #[test]
+    fn a_program_rests_and_the_next_run_takes_it_over() {
+        let control = turn();
+        let (mut tree, stdin) = control.rest().expect("nothing goes on");
+        assert!(!control.say("a", "hello"), "the turn is over");
+        assert!(control.rest().is_none(), "once");
+        control.stop();
+        assert!(!tree.exits_within(Duration::from_millis(200)), "a stop of the turn that is over ends nothing");
+
+        let next = RunControl::answering();
+        next.take_over(tree, stdin, "second\n".into());
+        assert!(next.say("b", "hello") && next.heard("b"));
+        next.turn_over();
+        assert!(next.wait().is_ok());
+    }
+
+    #[test]
+    fn nothing_rests_that_would_go_on_into_the_next_turn() {
+        let ask = crate::runner::sample_ask("Bash", serde_json::json!({ "command": "ls" }), serde_json::Value::Null);
+        let unheard = turn();
+        assert!(unheard.say("a", "one more thing"));
+        assert!(unheard.rest().is_none());
+        assert!(unheard.heard("a") && unheard.rest().is_some());
+
+        let background = turn();
+        background.in_background(1);
+        assert!(background.rest().is_none());
+
+        let asks = turn();
+        asks.asked(&ask.id);
+        assert!(asks.rest().is_none());
+        assert!(asks.answer(&ask, &AskReply::Allow) && asks.rest().is_some(), "allowed once is over");
+
+        let given = turn();
+        given.asked(&ask.id);
+        assert!(given.answer(&ask, &AskReply::AllowForTurn));
+        assert!(given.rest().is_none(), "allowed for the turn would go on");
+
+        for command in ["/model fig-2", " \n/add-dir ../elsewhere"] {
+            let changed = turn();
+            assert!(changed.say("a", command) && changed.heard("a"));
+            assert!(changed.say("b", "go on") && changed.heard("b"));
+            assert!(changed.rest().is_none(), "{command:?} may have changed the program");
+        }
+        let path = turn();
+        assert!(path.say("a", "look at src/main.rs") && path.heard("a") && path.rest().is_some(), "no command");
+
+        let stopped = turn();
+        stopped.stop();
+        assert!(stopped.rest().is_none());
     }
 
     #[test]

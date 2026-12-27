@@ -5,37 +5,47 @@
 //! A held run is a folder in `~/.hearth/held`: its task, a log of all that happens (one JSON line each), a lock that the
 //! holder keeps while it lives, and where it listens. Orders (stop, an answer, a message) go over loopback with a secret,
 //! never through a file: an agent that may write files must not be able to allow itself something.
+//!
+//! A holder of Claude Code may keep its program for the next message once the answer is over (`warm`).
 
 mod door;
 mod follow;
 mod launch;
 mod look;
+mod warm;
 
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(all(test, windows))]
+mod tests_warm;
 
+#[cfg(test)]
 use crate::ledger::Ledger;
 use crate::paths::HearthPaths;
 use crate::run_control::RunControl;
-use crate::runner::{execute_run_with_control, Ask, AskReply, RunEvent, RunRequest};
+use crate::runner::{Ask, AskReply, RunEvent, RunRequest};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub use follow::{held_count, held_runs, held_since, stop_held, HeldRun};
 pub(crate) use follow::{answer, let_go, say, stop};
 pub use launch::{new_held_dir, start_held};
 pub use look::{HeldLook, HeldNow};
+pub use warm::{has_seat, leave_all, leave_session, leave_under};
+pub(crate) use warm::{leave_all_in, parked_pids};
 
 const TASK: &str = "task.json";
 /// The task's name until a holder takes it. Renaming it decides who runs the task: the holder, or a window that gave up
 /// waiting for one. Never both.
 const OFFERED: &str = "offered.json";
+/// The name it gets when whoever put it down takes it away again.
+const TAKEN_BACK: &str = "taken-back";
 const LOG: &str = "log.jsonl";
 const ALIVE: &str = "alive.lock";
 const DOOR: &str = "door.json";
@@ -77,6 +87,11 @@ pub(crate) enum Order {
     Stop,
     Say { id: String, text: String },
     Answer { ask: String, reply: AskReply },
+    /// To a program that waits: this is your next turn, the held run named `run`. What to do stands here and not only in
+    /// the run's folder, where an agent could change it.
+    Next { run: String, task: Box<HeldTask> },
+    /// To a program that waits: end, and free the conversation.
+    Leave,
 }
 
 fn held_dir(paths: &HearthPaths) -> PathBuf {
@@ -101,8 +116,11 @@ fn claim_alive(dir: &Path) -> std::io::Result<Option<File>> {
     }
 }
 
+/// Whether the holder of `dir` lives. Makes no lock file: one that is gone was its holder's to take away, and a new one
+/// would keep the folder from going.
 fn is_alive(dir: &Path) -> bool {
-    dir.is_dir() && matches!(claim_alive(dir), Ok(None))
+    let lock = OpenOptions::new().write(true).open(dir.join(ALIVE));
+    lock.is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
 /// The log, and the questions that wait: kept together, so that a message's line always stands before the line that says
@@ -127,65 +145,136 @@ impl Log {
     }
 }
 
-/// `hearth hold <id>`: runs the task to its end.
+/// `hearth hold <id>`: runs the task to its end, and those that come after it while its program may stay.
 pub fn hold(paths: &HearthPaths, id: &str) -> Result<(), String> {
-    let ledger = Ledger::new(paths.clone());
-    hold_with(paths, id, |request, events, control| {
-        let _ = execute_run_with_control(request, &ledger, Some(events), control);
-    })
+    warm::hold(paths, id, &warm::World::here(paths))
 }
 
-fn hold_with(paths: &HearthPaths, id: &str, run: impl FnOnce(RunRequest, Sender<RunEvent>, &RunControl)) -> Result<(), String> {
+/// A task that is this program's to run.
+struct Taken {
+    dir: PathBuf,
+    alive: File,
+    task: HeldTask,
+}
+
+/// Takes the task of the run `id` away from whoever else would run it.
+fn claim_task(paths: &HearthPaths, id: &str) -> Result<(PathBuf, File), String> {
     let dir = run_dir(paths, id)?;
     let said = |what: &str, e: std::io::Error| format!("held run {id}: {what}: {e}");
     // The lock before the task: from the moment a window sees the task taken, it can tell whether the holder lives.
-    let _alive = claim_alive(&dir).map_err(|e| said("lock", e))?.ok_or("this run is held already")?;
+    let alive = claim_alive(&dir).map_err(|e| said("lock", e))?.ok_or("this run is held already")?;
     std::fs::rename(dir.join(OFFERED), dir.join(TASK)).map_err(|e| said("its task is gone", e))?;
-    let text = std::fs::read_to_string(dir.join(TASK)).map_err(|e| said("read its task", e))?;
-    let file = OpenOptions::new().create(true).append(true).open(dir.join(LOG)).map_err(|e| said("log", e))?;
-    let log = Arc::new(Mutex::new(Log { file, asks: Vec::new() }));
-    let task: HeldTask = match serde_json::from_str(&text) {
-        Ok(task) => task,
-        Err(e) => {
-            note(&log, &Noted::Event(RunEvent::Failed(format!("Hearth could not read what to run: {e}"))));
-            return Err(e.to_string());
-        }
-    };
-    let control = if task.answers { RunControl::answering() } else { RunControl::new() };
-    if let Err(why) = door::open(&dir, Arc::clone(&log), control.clone()) {
-        // Nothing could stop it or answer it.
-        note(&log, &Noted::Event(RunEvent::Failed(format!("The answer could not start: {why}"))));
-        return Err(why);
-    }
-    stop_if_unanswered(paths.hearth_state_dir.clone(), Arc::clone(&log), control.clone());
+    Ok((dir, alive))
+}
 
-    let (tx, rx) = std::sync::mpsc::channel();
-    let writer = {
-        let log = Arc::clone(&log);
-        std::thread::spawn(move || {
-            let mut ended = false;
-            for event in rx {
-                ended |= matches!(event, RunEvent::Finished { .. } | RunEvent::Failed(_));
-                note(&log, &Noted::Event(event));
-            }
-            ended
-        })
-    };
-    run(task.request, tx, &control);
-    if !writer.join().unwrap_or(false) {
-        note(&log, &Noted::Event(RunEvent::Failed("the run ended without reporting how".into())));
+fn take(paths: &HearthPaths, id: &str) -> Result<Taken, String> {
+    let (dir, alive) = claim_task(paths, id)?;
+    let text = std::fs::read_to_string(dir.join(TASK)).map_err(|e| format!("held run {id}: read its task: {e}"))?;
+    match serde_json::from_str(&text) {
+        Ok(task) => Ok(Taken { dir, alive, task }),
+        Err(e) => {
+            open_log(&dir)?.note(&Noted::Event(RunEvent::Failed(format!("Hearth could not read what to run: {e}"))));
+            Err(e.to_string())
+        }
     }
-    Ok(())
+}
+
+fn open_log(dir: &Path) -> Result<Log, String> {
+    let file = OpenOptions::new().create(true).append(true).open(dir.join(LOG));
+    file.map(|file| Log { file, asks: Vec::new() }).map_err(|e| format!("{}: log: {e}", dir.display()))
+}
+
+/// [`hold`] for one task and with an agent of the test's own.
+#[cfg(test)]
+fn hold_with(paths: &HearthPaths, id: &str, run: impl FnOnce(RunRequest, Sender<RunEvent>, &RunControl)) -> Result<(), String> {
+    take(paths, id)?.hold(&paths.hearth_state_dir, run)
+}
+
+impl Taken {
+    /// Runs it and writes down all that happens. Once this returns the run is over for everyone, though the program that
+    /// did it may go on.
+    fn hold(self, state_dir: &Path, run: impl FnOnce(RunRequest, Sender<RunEvent>, &RunControl)) -> Result<(), String> {
+        let Taken { dir, alive, task } = self;
+        let log = Arc::new(Mutex::new(open_log(&dir)?));
+        let control = if task.answers { RunControl::answering() } else { RunControl::new() };
+        let orders = {
+            let (log, control) = (Arc::clone(&log), control.clone());
+            door::open(&dir, move |order| carry_out(order, &log, &control))
+        };
+        let door = match orders {
+            Ok(door) => door,
+            Err(why) => {
+                // Nothing could stop it or answer it.
+                note(&log, &Noted::Event(RunEvent::Failed(format!("The answer could not start: {why}"))));
+                return Err(why);
+            }
+        };
+        stop_if_unanswered(state_dir.to_path_buf(), Arc::downgrade(&log), control.clone());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = {
+            let log = Arc::clone(&log);
+            std::thread::spawn(move || {
+                let mut ended = false;
+                for event in rx {
+                    ended |= matches!(event, RunEvent::Finished { .. } | RunEvent::Failed(_));
+                    note(&log, &Noted::Event(event));
+                }
+                ended
+            })
+        };
+        run(task.request, tx, &control);
+        if !writer.join().unwrap_or(false) {
+            note(&log, &Noted::Event(RunEvent::Failed("the run ended without reporting how".into())));
+        }
+        drop(log);
+        // In this order: whoever stops a run ends its holder when that lives and does not answer, and this one may have a
+        // next turn to run.
+        drop(alive);
+        drop(door);
+        Ok(())
+    }
+}
+
+/// What a turn's door does. One that waits has its own (`warm`).
+fn carry_out(order: Order, log: &Mutex<Log>, control: &RunControl) -> bool {
+    match order {
+        Order::Stop => {
+            note(log, &Noted::StopAsked);
+            control.stop();
+            true
+        }
+        Order::Say { id, text } => {
+            // Held until its line is written, so that it stands before the line that says it was read.
+            let mut log = log.lock().unwrap_or_else(|p| p.into_inner());
+            let sent = control.say(&id, &text);
+            if sent {
+                log.note(&Noted::Said { id, text, at: Utc::now() });
+            }
+            sent
+        }
+        Order::Answer { ask, reply } => {
+            let mut log = log.lock().unwrap_or_else(|p| p.into_inner());
+            // Taken out first: two windows, or two clicks, answer it once.
+            let Some(at) = log.asks.iter().position(|(a, _)| a.id == ask) else { return false };
+            let sent = control.answer(&log.asks[at].0, &reply);
+            log.note(&Noted::Answered(ask));
+            sent
+        }
+        Order::Next { .. } | Order::Leave => false,
+    }
 }
 
 fn note(log: &Mutex<Log>, line: &Noted) {
     log.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).note(line);
 }
 
-/// A question nobody can see must not keep an agent for ever. With a window open it waits as long as it takes.
-fn stop_if_unanswered(state_dir: PathBuf, log: Arc<Mutex<Log>>, control: RunControl) {
+/// A question nobody can see must not keep an agent for ever. With a window open it waits as long as it takes. Ends with
+/// the turn: its program may have others after it.
+fn stop_if_unanswered(state_dir: PathBuf, log: Weak<Mutex<Log>>, control: RunControl) {
     std::thread::spawn(move || loop {
         std::thread::sleep(LOOK_FOR_UNANSWERED);
+        let Some(log) = log.upgrade() else { return };
         let oldest = log.lock().unwrap_or_else(|p| p.into_inner()).asks.iter().map(|(_, at)| *at).min();
         if waited_too_long(oldest, Utc::now()) && !crate::desktop_window::is_open(&state_dir) {
             note(&log, &Noted::Unanswered);

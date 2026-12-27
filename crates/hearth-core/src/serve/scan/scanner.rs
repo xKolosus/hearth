@@ -5,9 +5,9 @@
 use super::board::ScanBoard;
 use super::lock_policy::{lock_state, LockState};
 use super::planner::{LiveRecheck, Planner, Step};
-use crate::claude::live::scan_live;
+use crate::claude::live::{process_runs, scan_live_with};
 use crate::db::HearthDb;
-use crate::model::WorkspaceSnapshot;
+use crate::model::{LiveState, WorkspaceSnapshot};
 use crate::os::{watch_folder, FolderChange, FolderWatch};
 use crate::paths::HearthPaths;
 use crate::refresh::{active_transcripts, refresh_files, settle_stored_agy, AgyNotesWatch, OpenCodeWatch};
@@ -15,6 +15,7 @@ use crate::repo::KnownRepo;
 use crate::serve::external_lock::{LockFile, LockSource};
 use crate::snapshot::{load_fast_snapshot, open_seeded, repos_known_to, walk_all};
 use chrono::{DateTime, Utc};
+use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -86,7 +87,8 @@ fn run(paths: HearthPaths, lock: Option<LockFile>, board: &ScanBoard) {
         if !noted.is_empty() {
             planner.changed(FolderChange::Paths(noted), Instant::now());
         }
-        let changed = live_rx.try_iter().count() > 0;
+        // One that begins to wait, or goes on, changes nothing in the registry at that moment.
+        let changed = live_rx.try_iter().count() > 0 || scanner.others_wait();
         if live.due(changed, Instant::now()) && scanner.sync_live() {
             board.publish(Utc::now(), None);
         }
@@ -141,6 +143,8 @@ struct Scanner {
     db: Option<HearthDb>,
     last: Option<WorkspaceSnapshot>,
     repos: Vec<KnownRepo>,
+    /// The Claude processes that only wait in Hearth for the next message, at the last look.
+    waiting: HashSet<u32>,
 }
 
 impl Scanner {
@@ -150,14 +154,25 @@ impl Scanner {
         let db = open_seeded(&paths);
         let last = load_fast_snapshot(&paths);
         let repos = last.as_ref().map(repos_known_to).unwrap_or_default();
-        Scanner { paths, db, last, repos }
+        Scanner { paths, db, last, repos, waiting: HashSet::new() }
+    }
+
+    fn others_wait(&self) -> bool {
+        crate::holder::parked_pids(&self.paths) != self.waiting
+    }
+
+    /// The sessions a Claude process has open. One that Hearth keeps for the next message is not among them: to the person
+    /// that answer is over.
+    fn open_now(&mut self) -> Vec<(String, LiveState)> {
+        self.waiting = crate::holder::parked_pids(&self.paths);
+        let open = scan_live_with(&self.paths.claude_sessions_dir(), |entry| process_runs(entry) && !self.waiting.contains(&entry.pid));
+        open.iter().map(|s| (s.session_id.clone(), s.state())).collect()
     }
 
     /// Stores which sessions have a live Claude process; true when any session's live state changed.
     fn sync_live(&mut self) -> bool {
+        let live = self.open_now();
         let Some(db) = self.db.as_mut() else { return false };
-        let live: Vec<_> =
-            scan_live(&self.paths.claude_sessions_dir()).iter().map(|s| (s.session_id.clone(), s.state())).collect();
         db.set_live_sessions(&live).is_ok_and(|n| n > 0)
     }
 
@@ -192,6 +207,35 @@ impl Scanner {
 mod tests {
     use super::*;
     use crate::model::{Provider, QuotaBucket};
+
+    #[test]
+    fn a_program_that_waits_for_the_next_message_does_not_show_its_conversation_as_open() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let paths = HearthPaths {
+            agy_brain_dir: tmp.path().join("brain"),
+            claude_projects_dir: tmp.path().join(".claude").join("projects"),
+            hearth_state_dir: tmp.path().join("state"),
+            code_roots: Vec::new(),
+        };
+        let pid = std::process::id();
+        let (registry, seat) = (paths.claude_sessions_dir(), paths.hearth_state_dir.join("warm").join("run-1"));
+        std::fs::create_dir_all(&registry).unwrap();
+        std::fs::create_dir_all(&seat).unwrap();
+        std::fs::write(registry.join(format!("{pid}.json")), format!(r#"{{"pid":{pid},"sessionId":"s1","status":"idle"}}"#)).unwrap();
+        let mut scanner = Scanner::open(paths);
+        let ids = |s: &mut Scanner| s.open_now().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids(&mut scanner), ["s1"]);
+
+        let holder = std::fs::File::create(seat.join("alive.lock")).unwrap();
+        holder.try_lock().unwrap();
+        let note = format!(r#"{{"session":"s1","cwd":null,"pids":[{pid}],"since":"2026-12-27T10:00:00Z"}}"#);
+        std::fs::write(seat.join("seat.json"), note).unwrap();
+        assert!(scanner.others_wait() && ids(&mut scanner).is_empty());
+        assert!(!scanner.others_wait(), "seen already");
+        drop(holder);
+        assert!(scanner.others_wait(), "its holder is gone");
+        assert_eq!(ids(&mut scanner), ["s1"], "a note alone hides nothing");
+    }
 
     #[test]
     fn a_new_reading_reaches_the_stored_result_and_an_ended_plan_leaves_it() {

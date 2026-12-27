@@ -169,6 +169,7 @@ impl HearthEngine {
         self.send(&send_req)
     }
 
+    /// May take seconds: a program that waits for the session's next message leaves first. Not for a window's own thread.
     pub fn open_terminal(&self, session: &Session) -> Result<(), String> {
         launch_interactive_terminal(&session.to_record())
     }

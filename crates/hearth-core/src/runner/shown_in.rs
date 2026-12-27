@@ -25,22 +25,32 @@ pub(crate) fn hello(tell: bool) -> Value {
     json!({ "type": "control_request", "request_id": "hearth-init", "request": request })
 }
 
-/// The answer to `request` when it is Claude Code asking for the note.
-pub(crate) fn answer(id: &str, request: &Value) -> Option<Value> {
-    (request["subtype"] == "hook_callback" && request["callback_id"] == CALLBACK).then(|| {
-        json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": {
-            "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": NOTE }
-        } } })
-    })
+/// Whether `request` is Claude Code asking for the note. A program that stays for more than one turn asks with each message.
+pub(crate) fn is_asked_for(request: &Value) -> bool {
+    request["subtype"] == "hook_callback" && request["callback_id"] == CALLBACK
+}
+
+/// The answer to it: the note, or nothing to add when the conversation has it already.
+pub(crate) fn answer(id: &str, tell: bool) -> Value {
+    let output = if tell {
+        json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": NOTE } })
+    } else {
+        json!({})
+    };
+    json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": output } })
 }
 
 /// Whether this Claude conversation has yet to be told, or was told before a summary took the place of what came before.
 pub(crate) fn must_tell(paths: &HearthPaths, session: Option<&str>) -> bool {
     let Some(id) = session.filter(|s| !s.trim().is_empty()) else { return true };
-    let name = format!("{id}.jsonl");
+    transcript(paths, id).is_none_or(|f| !told(&f))
+}
+
+/// The file Claude Code keeps this conversation in.
+pub(crate) fn transcript(paths: &HearthPaths, session: &str) -> Option<PathBuf> {
+    let name = format!("{session}.jsonl");
     let folders = std::fs::read_dir(&paths.claude_projects_dir).into_iter().flatten().flatten();
-    let file = folders.map(|d| d.path().join(&name)).find(|p| p.is_file());
-    file.is_none_or(|f| !told(&f))
+    folders.map(|d| d.path().join(&name)).find(|p| p.is_file())
 }
 
 fn told(transcript: &Path) -> bool {
@@ -111,10 +121,12 @@ mod tests {
         assert!(NOTE.len() < 260, "every person pays for it: {}", NOTE.len());
         assert!(hello(false)["request"].get("hooks").is_none());
         let asks = json!({ "subtype": "hook_callback", "callback_id": hello(true)["request"]["hooks"]["UserPromptSubmit"][0]["hookCallbackIds"][0] });
-        let said = answer("r1", &asks).unwrap();
+        assert!(is_asked_for(&asks) && !is_asked_for(&json!({ "subtype": "hook_callback", "callback_id": "other" })));
+        let said = answer("r1", true);
         assert_eq!(said["response"]["request_id"], "r1");
         assert_eq!(said["response"]["response"]["hookSpecificOutput"]["additionalContext"], NOTE);
-        assert!(answer("r2", &json!({ "subtype": "hook_callback", "callback_id": "other" })).is_none());
+        let nothing = answer("r2", false);
+        assert_eq!((&nothing["response"]["subtype"], &nothing["response"]["response"]), (&json!("success"), &json!({})));
     }
 
     #[test]

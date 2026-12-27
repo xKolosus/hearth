@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use hearth_core::git::{
     CleanOutcome, FileChange, FilePreview, FileStatus, Landing, RepoEntry, WorktreeHealth,
 };
-use hearth_core::TrackedWorktree;
+use hearth_core::{HearthPaths, TrackedWorktree};
 use hyperpane::canvas::{Canvas, Color, Rect};
 use hyperpane::text::{register_font, shape, Font, TextRun};
 use hyperpane::widgets::{
@@ -936,7 +936,7 @@ impl WorktreesView {
         self.waiting_patch = None;
     }
 
-    pub fn start_clean(&mut self, branch: &str) -> Option<WorktreeRequest> {
+    pub fn start_clean(&mut self, branch: &str, paths: &HearthPaths) -> Option<WorktreeRequest> {
         if self.is_busy() {
             return None;
         }
@@ -966,6 +966,7 @@ impl WorktreesView {
         self.land_card = None;
         self.busy_label = Some(format!("Cleaning {}\u{2026}", row.branch));
         Some(self.request(WorktreeJob::Clean {
+            paths: paths.clone(),
             repo_root,
             branch: row.branch,
             delete_branch: row.merged,
@@ -1387,6 +1388,7 @@ pub struct WorktreesPanel {
     /// Read-only `Changes` patch worker.
     patch_worker: WorktreeWorker,
     runner: fn(WorktreeJob) -> WorktreeAnswer,
+    paths: HearthPaths,
     widgets: Option<Widgets>,
     pending_action: Option<WorktreesAction>,
     // Shared buffers for virtual lists
@@ -1404,11 +1406,11 @@ pub struct WorktreesPanel {
 }
 
 impl WorktreesPanel {
-    pub fn new(palette: Palette) -> Self {
-        Self::with_runner(palette, run)
+    pub fn new(palette: Palette, paths: HearthPaths) -> Self {
+        Self::with_runner(palette, paths, run)
     }
 
-    fn with_runner(palette: Palette, runner: fn(WorktreeJob) -> WorktreeAnswer) -> Self {
+    fn with_runner(palette: Palette, paths: HearthPaths, runner: fn(WorktreeJob) -> WorktreeAnswer) -> Self {
         Self {
             palette,
             view: WorktreesView::default(),
@@ -1420,6 +1422,7 @@ impl WorktreesPanel {
             changes_worker: WorktreeWorker::default(),
             patch_worker: WorktreeWorker::default(),
             runner,
+            paths,
             widgets: None,
             pending_action: None,
             visible_tree_rows: Rc::new(RefCell::new(Vec::new())),
@@ -1979,7 +1982,7 @@ impl WorktreesPanel {
                     return;
                 }
                 let Some(branch) = self.view.rows.get(i).map(|r| r.branch.clone()) else { return };
-                let req = self.view.start_clean(&branch);
+                let req = self.view.start_clean(&branch, &self.paths);
                 self.start_mutating(ui, req);
             }
             RowClick::LandConfirm => {
@@ -3470,6 +3473,7 @@ fn build(
 mod tests {
     use super::*;
     use crate::theme::{theme_for, DARK};
+    use crate::worktree_jobs::test_paths;
     use hearth_core::git::{ProjectWorktrees, SessionChanges};
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -3566,18 +3570,18 @@ mod tests {
             })),
         );
 
-        assert!(view.start_clean("hearth/dirty-wt").is_none());
+        assert!(view.start_clean("hearth/dirty-wt", &test_paths()).is_none());
         assert!(view.notice.as_deref().is_some_and(|n| n.contains("3 uncommitted changes")));
 
-        assert!(view.start_clean("hearth/live-wt").is_none());
+        assert!(view.start_clean("hearth/live-wt", &test_paths()).is_none());
         assert!(view.notice.as_deref().is_some_and(|n| n.contains("active session")));
 
-        assert!(view.start_clean("ext-wt").is_none());
+        assert!(view.start_clean("ext-wt", &test_paths()).is_none());
         assert!(view.notice.as_deref().is_some_and(|n| n.contains("Only Hearth worktrees")));
 
-        let keep_req = view.start_clean("hearth/unmerged-wt").expect("unmerged clean allowed");
+        let keep_req = view.start_clean("hearth/unmerged-wt", &test_paths()).expect("unmerged clean allowed");
         assert!(view.is_busy(), "busy while cleaning blocks overlapping actions");
-        assert!(view.start_clean("hearth/merged-wt").is_none(), "cannot overlap two cleans");
+        assert!(view.start_clean("hearth/merged-wt", &test_paths()).is_none(), "cannot overlap two cleans");
         match keep_req.job {
             WorktreeJob::Clean { delete_branch, force, .. } => {
                 assert!(!delete_branch);
@@ -3589,7 +3593,7 @@ mod tests {
         view.busy_label = None;
         view.waiting = None;
 
-        let del_req = view.start_clean("hearth/merged-wt").expect("merged clean allowed");
+        let del_req = view.start_clean("hearth/merged-wt", &test_paths()).expect("merged clean allowed");
         match del_req.job {
             WorktreeJob::Clean { delete_branch, force, .. } => {
                 assert!(delete_branch);
@@ -3643,7 +3647,7 @@ mod tests {
 
         let mut ui = Ui::new(theme_for(&DARK));
         ui.size = (1020.0, 640.0);
-        let mut panel = WorktreesPanel::with_runner(DARK, fake_runner);
+        let mut panel = WorktreesPanel::with_runner(DARK, test_paths(), fake_runner);
         panel.open(
             &mut ui,
             "demo".into(),
@@ -3769,7 +3773,7 @@ mod tests {
 
         let mut ui = Ui::new(theme_for(&DARK));
         ui.size = (1020.0, 640.0);
-        let mut panel = WorktreesPanel::with_runner(DARK, fake_runner);
+        let mut panel = WorktreesPanel::with_runner(DARK, test_paths(), fake_runner);
         panel.open(&mut ui, "demo".into(), PathBuf::from("D:/code/demo"), Vec::new(), Vec::new());
 
         let (tab_files, copy_btn, ask_btn) = {

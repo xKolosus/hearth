@@ -22,6 +22,7 @@ use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// How long finished slots stay in memory (they stay in hearth.db).
@@ -77,6 +78,8 @@ pub struct Service {
     saved_focus: FocusBook,
     /// When the ticker or a request last came. `None` until something ticks this service.
     awake_at: Option<DateTime<Utc>>,
+    /// A job came to wait or to run since this was last asked for: programs that only wait for a message are in its way.
+    needs_room: bool,
 }
 
 impl Service {
@@ -130,6 +133,7 @@ impl Service {
             pruned_at: None,
             mail_moves: 0,
             awake_at: None,
+            needs_room: false,
             saved_focus: book,
             backfilled,
             ender: TreeEnder::new(Arc::new(SystemJobTrees), EndOn::HelperThread),
@@ -383,6 +387,7 @@ impl Service {
                 self.clear_lock_of(id);
             }
             if let Event::Granted(id) = e {
+                self.needs_room = true;
                 if self.sched.is_backfilled(id) {
                     self.backfilled.insert(id);
                     let _ = self.db.save_anvil_cap(id, &self.sched.cap(id));
@@ -447,6 +452,17 @@ impl Service {
         }
     }
 
+    /// Whether a job came since this was last asked. The ticker then makes room for it (`holder::warm`), as that means
+    /// talking to other programs.
+    pub(super) fn take_needs_room(&mut self) -> bool {
+        std::mem::take(&mut self.needs_room)
+    }
+
+    /// The folder hearth.db is in: Hearth's own.
+    pub(super) fn state_dir(&self) -> Option<PathBuf> {
+        self.db.conn.path().and_then(|db| Path::new(db).parent()).filter(|dir| !dir.as_os_str().is_empty()).map(Path::to_path_buf)
+    }
+
     /// Whether anything can change with time alone: a live slot (its lease, its process, the queue) or a tree
     /// still being ended. Without either, serve's ticker sleeps until a request or the lock file wakes it.
     pub fn wants_ticks(&self) -> bool {
@@ -488,6 +504,7 @@ impl Service {
     }
 
     fn request(&mut self, ask: SlotAsk, now: DateTime<Utc>) -> SlotId {
+        self.needs_room = true;
         let learned = self.db.load_learned_weight(&cmd_key(&ask.repo, &ask.command)).ok().flatten();
         let weight = resolve_weight(ask.weight, learned.as_ref(), ask.kind);
         let expected_secs =
@@ -599,6 +616,7 @@ impl Service {
         if let Some(t) = text {
             let (req, since) = parse_lock_line(&t);
             let id = self.sched.hold_external(req, since, now);
+            self.needs_room = true;
             self.save(id);
             // A secret nobody is given: the lock file's hold ends only when the file does.
             if let Ok(secret) = random_token() {

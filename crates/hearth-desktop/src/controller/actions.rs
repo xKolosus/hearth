@@ -13,13 +13,27 @@ use crate::ui::{format_prompt_with_attachments, in_front, AskButton, QueuedMessa
 use hearth_core::{
     AskReply,
     build_handoff_prompt, execute_run_with_control, launch_interactive_terminal, Provider,
-    RunChoice, RunControl, RunOutcome, RunRequest,
+    RunChoice, RunControl, RunOutcome, RunRequest, SessionRecord,
 };
-use hearth_core::holder::{held_runs, held_since, new_held_dir, start_held, HeldRun, HeldTask};
+use hearth_core::holder::{has_seat, held_runs, held_since, leave_session, new_held_dir, start_held, HeldRun, HeldTask};
 use hyperpane::widgets::Ui;
+use std::cell::RefCell;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
+
+thread_local! {
+    /// What came of opening a terminal that had to wait for a program to leave the conversation first.
+    static TERMINAL: RefCell<Option<mpsc::Receiver<String>>> = const { RefCell::new(None) };
+}
+
+/// Opens the session's own program in a terminal; what to tell the person.
+fn open_terminal(session: &SessionRecord) -> String {
+    match launch_interactive_terminal(session) {
+        Ok(()) => format!("Opened {} session {} in terminal.", session.provider.cli_name(), session.short_id()),
+        Err(e) => format!("Terminal error: {e}"),
+    }
+}
 
 impl HearthApp {
     pub(crate) fn start_background_run(&mut self, ui: &mut Ui, req: RunRequest) {
@@ -823,6 +837,7 @@ impl HearthApp {
 
     pub(crate) fn drain_picker(&mut self, ui: &mut Ui) {
         self.drain_folder(ui);
+        self.drain_terminal(ui);
         let mut received = None;
         if let Some(rx) = &self.picker_rx {
             if let Ok(paths) = rx.try_recv() {
@@ -1035,19 +1050,40 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
             return;
         };
-        match launch_interactive_terminal(&sel) {
-            Ok(()) => {
-                self.state.toast = Some(format!(
-                    "Opened {} session {} in terminal.",
-                    sel.provider.cli_name(),
-                    sel.short_id()
-                ));
-            }
-            Err(e) => {
-                self.state.toast = Some(format!("Terminal error: {e}"));
-            }
-        }
+        self.open_terminal_for_session(ui, &sel);
+    }
+
+    /// Opens `session` in a terminal and tells what came of it, now or once the program that waits for its next message
+    /// has left.
+    pub(super) fn open_terminal_for_session(&mut self, ui: &mut Ui, session: &SessionRecord) {
+        self.state.toast = Some(if has_seat(&self.base_paths, &session.id) {
+            // The program that waits for the next message may take seconds to leave, and the window must not stand still.
+            let (tx, rx) = mpsc::channel();
+            let (paths, session) = (self.base_paths.clone(), session.clone());
+            thread::spawn(move || {
+                leave_session(&paths, &session.id);
+                let _ = tx.send(open_terminal(&session));
+            });
+            TERMINAL.with_borrow_mut(|opening| *opening = Some(rx));
+            "Opening a terminal\u{2026}".into()
+        } else {
+            open_terminal(session)
+        });
         self.state.refresh_banner(ui, &self.ids);
+    }
+
+    fn drain_terminal(&mut self, ui: &mut Ui) {
+        let opened = TERMINAL.with_borrow_mut(|opening| {
+            let said = opening.as_ref()?.try_recv();
+            if !matches!(said, Err(mpsc::TryRecvError::Empty)) {
+                *opening = None;
+            }
+            said.ok()
+        });
+        if let Some(said) = opened {
+            self.state.toast = Some(said);
+            self.state.refresh_banner(ui, &self.ids);
+        }
     }
 
     pub(crate) fn handle_add_claim(&mut self, ui: &mut Ui) {

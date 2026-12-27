@@ -4,7 +4,8 @@
 //!
 //! - every provider: a Hearth-held lock, an OS lock on `~/.hearth/session-locks/<id>.lock` that each Hearth run
 //!   holds while it runs (the OS frees it with the process, so nothing goes stale); `<id>.pid` beside it names
-//!   the holder for the message only;
+//!   the holder for the message only. A program that only waits for the next message (`holder::warm`) holds it too, and
+//!   leaves when someone comes for the session;
 //! - Claude: its live registry (`claude::live`) naming a running process for the session;
 //! - agy: a process holding the conversation's presence lock (`presence/<id>.lock`, kept open by the agy that has
 //!   it open; asked of Windows' Restart Manager, never opened or locked here), or an agy whose flags name it
@@ -134,6 +135,13 @@ pub struct SessionLock {
     stamp_path: PathBuf,
 }
 
+impl SessionLock {
+    /// Whether this is `session_id`'s lock.
+    pub(crate) fn is_of(&self, session_id: &str) -> bool {
+        self.stamp_path.file_name().is_some_and(|name| name.to_string_lossy() == format!("{session_id}.pid"))
+    }
+}
+
 impl Drop for SessionLock {
     fn drop(&mut self) {
         // The stamp is written only under the lock, so while we still hold it the stamp is ours.
@@ -200,6 +208,16 @@ fn lock_file(state_dir: &Path, session_id: &str) -> Result<File, Refused> {
 
 fn read_stamp(path: &Path) -> Option<u32> {
     std::fs::read_to_string(path).ok()?.split_whitespace().next()?.parse().ok()
+}
+
+/// Takes the lock with `take`, and once more when only a program that waits for the next message had it
+/// (`holder::leave_session`): that one leaves for whoever claims the session. A working turn never does. Not for a look
+/// ([`open_state`]), which would send programs away for nothing.
+fn after_a_waiting_one<T>(paths: &HearthPaths, session_id: &str, take: impl Fn() -> Result<T, Refused>) -> Result<T, Refused> {
+    match take() {
+        Err(Refused::Held(_)) if crate::holder::leave_session(paths, session_id) => take(),
+        taken => taken,
+    }
 }
 
 /// Whether a Hearth run holds `session_id` now. The lock is taken and let go at once when free, writing nothing,
@@ -493,7 +511,8 @@ fn outside(
 }
 
 /// Whether `session_id` is open, by every sign `check` reads, taking nothing: Hearth's lock is probed and let go.
-/// What serve's waker asks before it resumes a session for its mail.
+/// What serve's waker asks before it resumes a session for its mail. A program that waits for the next message has the
+/// session open, and stays.
 pub fn open_state(
     paths: &HearthPaths,
     provider: Provider,
@@ -531,8 +550,8 @@ pub fn claim_checked(
     probe: &dyn SessionProbe,
     now: DateTime<Utc>,
 ) -> Result<SessionLock, Busy> {
-    let me = std::process::id();
-    let lock = try_lock(&paths.hearth_state_dir, session_id, (me, process_started_filetime(me))).map_err(|r| {
+    let me = (std::process::id(), process_started_filetime(std::process::id()));
+    let lock = after_a_waiting_one(paths, session_id, || try_lock(&paths.hearth_state_dir, session_id, me)).map_err(|r| {
         let holder = match r {
             Refused::Held(pid) => Holder::Hearth { pid },
             Refused::Failed(why) => Holder::Unchecked(why),
@@ -712,6 +731,25 @@ mod tests {
             assert_eq!(busy.holder, Holder::Hearth { pid: Some(777) }, "{provider:?}");
             assert_eq!(busy.message(false), "5747cee4 is open in another process (pid 777); not sent");
         }
+    }
+
+    #[test]
+    fn a_look_leaves_a_waiting_program_alone_and_a_claim_sends_it_away() {
+        use crate::holder::has_seat;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        registry(&p, 4343, "another-session-0000");
+        let _seat = crate::holder::tests::waiting_seat(&p, ID);
+        for check in [Check::Resume, Check::Mail { transcript: None }] {
+            let state = open_state(&p, Provider::Anthropic, ID, &check, &fake(all_run, &[]), Utc::now());
+            let holder = Holder::Hearth { pid: Some(std::process::id()) };
+            assert_eq!(state, Openness::Open(Busy { name: short(ID), holder }), "{check:?}");
+            assert!(has_seat(&p, ID), "{check:?}: it still waits");
+        }
+        let lock = claim_on(&p, Provider::Anthropic, all_run, &[]).expect("it leaves for whoever claims the session");
+        assert!(!has_seat(&p, ID) && held_by_hearth(&p.hearth_state_dir, ID));
+        drop(lock);
+        assert!(!held_by_hearth(&p.hearth_state_dir, ID));
     }
 
     #[test]

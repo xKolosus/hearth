@@ -19,7 +19,7 @@ use crate::view::TrayView;
 use hearth_core::desktop_window::{self, DesktopWindow};
 use hearth_core::os::startup;
 use hearth_core::{HearthConfig, NoticeConfig};
-use hearth_core::holder::{held_count, stop_held};
+use hearth_core::holder::{held_count, leave_all, stop_held};
 use hearth_core::serve::Client;
 use hearth_core::HearthPaths;
 use hearth_popup::HearthPopup;
@@ -254,9 +254,11 @@ impl App {
         self.popup.set_entries(&view.menu);
     }
 
-    /// Closes Hearth's window, then the tray. `hearth serve` stays: agents and builds in other apps use its queue.
+    /// Closes Hearth's window, then the tray. `hearth serve` stays: agents and builds in other apps use its queue. Claude Code
+    /// that only waited for the next message goes too: nobody is left to write one.
     fn quit(&mut self) -> Flow {
         if desktop_window::close_all(CLOSE_WAIT) {
+            leave_all(&self.paths);
             return Flow::Quit;
         }
         self.show_menu();

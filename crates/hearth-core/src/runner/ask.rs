@@ -1,6 +1,7 @@
 //! What a running Claude turn asks its person: leave to use a tool, a plan to approve, or a question. Claude Code sends
 //! these on its stream when started with `--permission-prompt-tool stdio`, and waits for the answer on its input
-//! (checked with 2.1.353). The input stays open for one turn only: it closes on the turn's result, and the process ends.
+//! (checked with 2.1.353). The input closes on the turn's result and the process ends, unless a holder keeps both for the
+//! next message (`live_cli`).
 
 use super::shown_in;
 use crate::history::basename_of;
@@ -73,6 +74,8 @@ pub(crate) enum AskEvent {
     /// A request Hearth answers by itself. One it does not know gets a reply that says so: left unanswered, the turn
     /// would wait for ever.
     Reply(Value),
+    /// The request with this id asks whether there is something to add to the message (`shown_in`).
+    NoteAsked(String),
     /// It took up the message with this id.
     Heard(String),
     TurnOver,
@@ -94,11 +97,10 @@ pub(crate) fn event(line: &str) -> Option<AskEvent> {
     let id = || v["request_id"].as_str().unwrap_or_default().to_string();
     match v["type"].as_str()? {
         "control_request" if v["request"]["subtype"] == "can_use_tool" => Some(AskEvent::Asked(Ask::parse(id(), &v["request"]))),
-        "control_request" => Some(AskEvent::Reply(shown_in::answer(&id(), &v["request"]).unwrap_or_else(|| {
-            json!({
-                "type": "control_response",
-                "response": { "subtype": "error", "request_id": id(), "error": "Hearth does not support this request." }
-            })
+        "control_request" if shown_in::is_asked_for(&v["request"]) => Some(AskEvent::NoteAsked(id())),
+        "control_request" => Some(AskEvent::Reply(json!({
+            "type": "control_response",
+            "response": { "subtype": "error", "request_id": id(), "error": "Hearth does not support this request." }
         }))),
         "control_cancel_request" => Some(AskEvent::Withdrawn(id())),
         "result" => Some(AskEvent::TurnOver),
@@ -114,11 +116,14 @@ pub(crate) fn said(id: &str, text: &str) -> String {
     format!("{}\n", json!({ "type": "user", "uuid": id, "message": { "role": "user", "content": text } }))
 }
 
-/// The lines that start a turn: the handshake, then the prompt.
+/// The lines that start the first turn of a program: the handshake, then the prompt.
 pub(crate) fn opening(prompt: &str, tell: bool) -> String {
-    let hello = shown_in::hello(tell);
-    let turn = json!({ "type": "user", "message": { "role": "user", "content": prompt } });
-    format!("{hello}\n{turn}\n")
+    format!("{}\n{}", shown_in::hello(tell), next_turn(prompt))
+}
+
+/// The line that starts another turn in the same program.
+pub(crate) fn next_turn(prompt: &str) -> String {
+    format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": prompt } }))
 }
 
 impl Ask {
@@ -485,5 +490,6 @@ mod tests {
         let Some(AskEvent::Reply(no)) = event(r#"{"type":"control_request","request_id":"r2","request":{"subtype":"hook_callback"}}"#) else { panic!() };
         assert_eq!((no["response"]["subtype"].as_str(), no["response"]["request_id"].as_str()), (Some("error"), Some("r2")));
         assert_eq!(opening("line one\n\"two\"", true).lines().count(), 2);
+        assert!(opening("hi", false).ends_with(&next_turn("hi")) && next_turn("a\nb").lines().count() == 1);
     }
 }

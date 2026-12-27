@@ -8,7 +8,7 @@ use super::scan::ScanBoard;
 use super::service::Service;
 use crate::os::{watch_folder, FolderChange};
 use chrono::Utc;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -91,6 +91,7 @@ pub(super) fn start(service: Arc<Mutex<Service>>, bell: Arc<Bell>, board: Arc<Sc
             });
             let now = Utc::now();
             let changed = rules.changed();
+            let mut crowded = None;
             if let Ok(mut s) = service.lock() {
                 if let Some(rules) = &changed {
                     s.follow(rules);
@@ -98,9 +99,20 @@ pub(super) fn start(service: Arc<Mutex<Service>>, bell: Arc<Bell>, board: Arc<Sc
                 s.notice_pause(now);
                 s.tick(now);
                 board.publish_queue(s.queue_stamp());
+                crowded = in_the_way(&mut s);
+            }
+            if let Some(state_dir) = crowded {
+                // On a thread of its own: a program may take seconds to leave, and slots do not wait for it.
+                // With no thread to be had they stay, and see the build themselves at their next look.
+                let _ = std::thread::Builder::new().spawn(move || crate::holder::leave_all_in(&state_dir));
             }
         }
     });
+}
+
+/// Hearth's folder when a job came since the last look: the programs there that wait for a message leave their memory to it.
+fn in_the_way(service: &mut Service) -> Option<PathBuf> {
+    service.take_needs_room().then(|| service.state_dir()).flatten()
 }
 
 /// Rings `bell` whenever the shared lock file may have changed, so an idle serve notices a hold taken outside it.
@@ -123,7 +135,77 @@ pub fn ring_on_lock_changes(lock: &Path, bell: Arc<Bell>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use crate::anvil::{Budget, JobKind, Policy, ProcessProbe, Scheduler};
+    use crate::db::HearthDb;
+    use crate::serve::external_lock::LockSource;
+    use crate::serve::{FreeRam, Request, Response, SlotAsk};
+
+    struct Alive;
+    impl ProcessProbe for Alive {
+        fn is_alive(&self, _: u32) -> bool {
+            true
+        }
+    }
+    impl FreeRam for Alive {
+        fn free_ram_mb(&self) -> Option<u32> {
+            None
+        }
+    }
+    impl LockSource for Alive {
+        fn read(&self) -> Option<String> {
+            Some("someone 2026-12-27 10:00 cargo build".into())
+        }
+        fn remove_if_slot(&self, _: u64) {}
+    }
+
+    fn service(dir: &Path, lock: Option<Box<dyn LockSource>>) -> Service {
+        let db = HearthDb::open_path(&dir.join("hearth.db")).unwrap();
+        let sched = Scheduler::new(Budget::for_machine(6, 16 * 1024), Policy::default());
+        Service::new(sched, db, Box::new(Alive), Box::new(Alive), lock).unwrap()
+    }
+
+    #[test]
+    fn a_job_that_waits_or_starts_sends_waiting_programs_away_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = service(tmp.path(), None);
+        let now = Utc::now();
+        s.tick(now);
+        assert_eq!(in_the_way(&mut s), None, "with no job they may stay");
+        let whole = |holder: &str| Request::RequestSlot {
+            ask: SlotAsk {
+                holder: holder.into(),
+                provider: None,
+                repo: "tide".into(),
+                command: "cargo bench".into(),
+                kind: JobKind::Bench,
+                weight: None,
+                pid: std::process::id(),
+                expected_secs: None,
+                strict: false,
+                priority: 0,
+                after: None,
+                max_minutes: None,
+                now: true,
+                client_token: None,
+                session: None,
+                name: None,
+                folder: None,
+            },
+        };
+        let there = Some(tmp.path().to_path_buf());
+        assert!(!matches!(s.handle(whole("first"), now), Response::Error { .. }));
+        s.tick(now);
+        assert_eq!(in_the_way(&mut s), there, "one that runs");
+        s.tick(now);
+        assert_eq!(in_the_way(&mut s), None, "once for each job");
+        assert!(!matches!(s.handle(whole("second"), now), Response::Error { .. }));
+        assert_eq!(in_the_way(&mut s), there, "one that has to wait");
+
+        let other = tempfile::tempdir().unwrap();
+        let mut s = service(other.path(), Some(Box::new(Alive)));
+        s.tick(now);
+        assert_eq!(in_the_way(&mut s), Some(other.path().to_path_buf()), "a build that took the shared lock by itself");
+    }
 
     #[test]
     fn with_no_live_slot_the_ticker_sleeps_until_rung() {

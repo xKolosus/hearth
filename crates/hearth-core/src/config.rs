@@ -146,6 +146,10 @@ pub struct HearthConfig {
     /// Cores and memory Anvil's jobs never get: they stay for the person.
     pub anvil_keep_cores: u32,
     pub anvil_keep_ram_mb: u32,
+    /// How many Claude Code programs wait for the next message after their answer, so that it begins at once. Read it
+    /// with [`HearthConfig::warm_sessions_cap`]; 0: none waits.
+    #[serde(default = "default_warm_sessions")]
+    pub warm_sessions: u8,
     /// The tray keeps the PC from sleeping by itself while an agent or a job works.
     pub keep_awake: bool,
     pub notices: NoticeConfig,
@@ -179,6 +183,13 @@ pub struct HearthConfig {
     /// Route picking: each role's ordered model/route list, quota floors and per-project overrides.
     pub routes: crate::route::RouteConfig,
 }
+
+fn default_warm_sessions() -> u8 {
+    1
+}
+
+/// Each one keeps a few hundred MB.
+const MOST_WARM_SESSIONS: u8 = 2;
 
 impl Default for HearthConfig {
     fn default() -> Self {
@@ -275,6 +286,7 @@ impl Default for HearthConfig {
             anvil_long_exclusive_minutes: crate::anvil::DEFAULT_LONG_EXCLUSIVE_MINUTES,
             anvil_keep_cores: crate::anvil::RESERVE_CORES,
             anvil_keep_ram_mb: crate::anvil::RESERVE_RAM_MB,
+            warm_sessions: default_warm_sessions(),
             keep_awake: false,
             notices: NoticeConfig::default(),
             new_session_with: None,
@@ -338,6 +350,11 @@ impl HearthConfig {
         fs::rename(&tmp, &dest).map_err(|e| format!("rename {}: {e}", dest.display()))?;
         crate::platforms::learn(&self.platforms);
         Ok(dest)
+    }
+
+    /// How many programs may wait for the next message at once.
+    pub fn warm_sessions_cap(&self) -> usize {
+        usize::from(self.warm_sessions.min(MOST_WARM_SESSIONS))
     }
 
     /// What new branches start with.
@@ -829,6 +846,9 @@ mod tests {
         let old: HearthConfig = serde_json::from_str(r#"{"poll_interval_secs": 5}"#).unwrap();
         assert_eq!((old.anvil_keep_cores, old.anvil_keep_ram_mb, old.keep_awake), (2, 3 * 1024, false));
         assert_eq!((old.new_session_with, old.ctrl_enter_sends), (None, false));
+        assert_eq!((old.warm_sessions, old.warm_sessions_cap()), (1, 1));
+        let warm = |n: u8| serde_json::from_str::<HearthConfig>(&format!(r#"{{"warm_sessions": {n}}}"#)).unwrap().warm_sessions_cap();
+        assert_eq!((warm(0), warm(2), warm(9)), (0, 2, 2));
         assert_eq!(old.notices, NoticeConfig::default());
         assert!(old.notices.needs_you && old.notices.failed && old.notices.finished && old.notices.sound && !old.notices.quiet);
         let some: HearthConfig = serde_json::from_str(r#"{"notices": {"sound": false}, "new_session_with": "anthropic"}"#).unwrap();

@@ -248,7 +248,9 @@ impl HearthApp {
 
         let (tx, rx) = mpsc::channel();
         let branch_for_job = branch.clone();
+        let paths = self.base_paths.clone();
         thread::spawn(move || {
+            crate::worktree_jobs::free_worktree(&paths, &repo_root, &branch_for_job);
             let res = cleanup_branch(&repo_root, &branch_for_job, false, false);
             let _ = tx.send((branch_for_job, res));
         });

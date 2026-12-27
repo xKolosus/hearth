@@ -1,7 +1,7 @@
 //! Starting a run in a program of its own.
 
 use super::follow::{follow, LogReader};
-use super::{held_dir, HeldTask, DOOR, LOG, OFFERED};
+use super::{held_dir, warm, HeldTask, DOOR, LOG, OFFERED, TAKEN_BACK};
 use crate::ledger::Ledger;
 use crate::paths::HearthPaths;
 use crate::run_control::RunControl;
@@ -16,10 +16,15 @@ use std::time::{Duration, Instant};
 const START_WITHIN: Duration = Duration::from_secs(10);
 const LOOK_AGAIN: Duration = Duration::from_millis(5);
 
-/// Runs `task` in a holder and passes its events on until it ends. Where no holder can be started it runs here, as part
+/// Runs `task` in a holder, one that waits with the conversation open if there is one for it, and passes its events on
+/// until it ends. Where no holder can be started it runs here, as part
 /// of this program, and ends with it.
 pub fn start_held(ledger: &Ledger, dir: &Path, task: HeldTask, events: Sender<RunEvent>, control: &RunControl) {
-    let held = crate::serve::hearth_exe().and_then(|exe| offer(&exe, dir, &task));
+    let held = if warm::hand_to(ledger.paths(), dir, &task) {
+        Ok(())
+    } else {
+        crate::serve::hearth_exe().and_then(|exe| offer(&exe, dir, &task))
+    };
     if held.is_ok() {
         // It listens before it starts the agent.
         let failed = || std::fs::metadata(dir.join(LOG)).is_ok_and(|m| m.len() > 0);
@@ -60,7 +65,7 @@ fn offer(exe: &Path, dir: &Path, task: &HeldTask) -> Result<(), String> {
         return Ok(());
     }
     // Whoever moves the task away has it: if this fails, the holder was quicker.
-    match std::fs::rename(dir.join(OFFERED), dir.join("taken-back")) {
+    match std::fs::rename(dir.join(OFFERED), dir.join(TAKEN_BACK)) {
         Ok(()) => Err("its holder did not start".into()),
         Err(_) => Ok(()),
     }

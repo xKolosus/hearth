@@ -52,6 +52,35 @@ fn finished(outcome: RunOutcome) -> RunEvent {
     RunEvent::Finished { run, outcome }
 }
 
+/// A program that waits for the next message of `session`, as far as anyone else can tell: it has the session's lock, and
+/// gives it up when it is told to leave.
+pub(crate) struct WaitingSeat {
+    _door: door::Open,
+}
+
+pub(crate) fn waiting_seat(paths: &HearthPaths, session: &str) -> WaitingSeat {
+    let dir = warm::warm_dir(&paths.hearth_state_dir).join("waits");
+    std::fs::create_dir_all(&dir).unwrap();
+    let alive = claim_alive(&dir).unwrap().unwrap();
+    let lock = crate::session_guard::try_lock(&paths.hearth_state_dir, session, (std::process::id(), None)).unwrap();
+    let held = Mutex::new(Some((lock, alive)));
+    let door = door::open(&dir, move |order| matches!(order, Order::Leave) && held.lock().unwrap().take().is_some()).unwrap();
+    let note = serde_json::json!({ "session": session, "cwd": null, "pids": [], "since": Utc::now() });
+    std::fs::write(dir.join(warm::SEAT), note.to_string()).unwrap();
+    WaitingSeat { _door: door }
+}
+
+#[test]
+fn asking_whether_a_holder_lives_makes_no_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!is_alive(dir.path()) && !dir.path().join(ALIVE).exists());
+    let held = claim_alive(dir.path()).unwrap().unwrap();
+    assert!(is_alive(dir.path()));
+    drop(held);
+    assert!(!is_alive(dir.path()));
+    assert!(!is_alive(&dir.path().join("gone")));
+}
+
 /// A task put down for a holder, as a window does.
 fn offered(paths: &HearthPaths) -> (PathBuf, String) {
     let dir = new_held_dir(paths).unwrap();

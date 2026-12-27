@@ -1,4 +1,5 @@
 mod ask;
+pub(crate) mod live_cli;
 pub(crate) mod shown_in;
 mod boxed;
 mod stream;
@@ -20,11 +21,12 @@ use crate::run_mode::RunMode;
 use crate::session_guard::{self, SessionLock};
 use crate::stderr_tail::{drain_tail, STDERR_TAIL_BYTES};
 use chrono::Utc;
+use live_cli::{FromCli, Kept, Key, LiveCli, Watch, Wire};
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use stream::StreamAccumulator;
 
@@ -354,9 +356,21 @@ pub(crate) fn guarded(
             return Err(msg);
         }
     };
+    claimed(req, claim, paths, events, drop, run)
+}
+
+/// [`guarded`] once the session is claimed. `at_end` gets the claim just before the run's last event is passed on.
+fn claimed(
+    req: RunRequest,
+    claim: Option<SessionLock>,
+    paths: &HearthPaths,
+    events: Option<Sender<RunEvent>>,
+    at_end: impl FnOnce(Option<SessionLock>) + Send + 'static,
+    run: impl FnOnce(RunRequest, Option<Sender<RunEvent>>) -> Result<RunResult, String>,
+) -> Result<RunResult, String> {
     let (tx, rx) = channel();
     let state_dir = paths.hearth_state_dir.clone();
-    let relaying = std::thread::spawn(move || relay(rx, events, claim, &state_dir));
+    let relaying = std::thread::spawn(move || relay(rx, events, claim, &state_dir, at_end));
     let result = run(req, Some(tx.clone()));
     // Every way a run can end sends one last event, so a front end never shows it running for ever.
     if let Err(msg) = &result {
@@ -370,13 +384,16 @@ pub(crate) fn guarded(
 }
 
 /// Passes a run's events on, holding its session's claim: taken when a new session's id first appears, and let go
-/// just before the run's last event is passed on, so a follow-up sent on that event finds the session free.
+/// (to `at_end`) just before the run's last event is passed on, so a follow-up sent on that event finds the session free,
+/// or a program that waits for it.
 fn relay(
     rx: Receiver<RunEvent>,
     out: Option<Sender<RunEvent>>,
     mut claim: Option<SessionLock>,
     state_dir: &Path,
+    at_end: impl FnOnce(Option<SessionLock>),
 ) {
+    let mut at_end = Some(at_end);
     let pid = std::process::id();
     let me = (pid, process_started_filetime(pid));
     for event in rx {
@@ -386,7 +403,12 @@ fn relay(
                 // registry or agy's log would name that child).
                 claim = session_guard::try_lock(state_dir, sid, me).ok();
             }
-            RunEvent::Finished { .. } | RunEvent::Failed(_) => claim = None,
+            RunEvent::Finished { .. } | RunEvent::Failed(_) => {
+                let claim = claim.take();
+                if let Some(at_end) = at_end.take() {
+                    at_end(claim);
+                }
+            }
             _ => {}
         }
         send(&out, event);
@@ -490,6 +512,63 @@ fn run_to_end(
     Ok(RunResult { run: cli.run, outcome: cli.outcome, reply: cli.reply })
 }
 
+/// How a holder runs a Claude turn whose program may stay for the next one.
+pub(crate) struct Keeping<'a> {
+    pub(crate) bin: &'a str,
+    /// The program that waited, for this turn to use.
+    pub(crate) kept: Option<Kept>,
+    /// Whether to tell Claude about Hearth, where that is known already ([`shown_in::must_tell`]).
+    pub(crate) tell: Option<bool>,
+    /// Asked once the answer is over and the program could stay: has the PC room for it?
+    pub(crate) room: &'a dyn Fn() -> bool,
+    /// Takes the program in, before the turn's end is told: whoever sends the next message on that finds it.
+    pub(crate) park: Box<dyn FnOnce(Kept) + Send>,
+}
+
+/// [`execute_run_with_control`] for a Claude turn in a holder.
+pub(crate) fn execute_held_run(
+    req: RunRequest,
+    ledger: &Ledger,
+    events: Sender<RunEvent>,
+    control: &RunControl,
+    keeping: Keeping<'_>,
+) -> Result<RunResult, String> {
+    let Keeping { bin, kept, tell, room, park } = keeping;
+    let events = Some(events);
+    let (live, claim) = match kept {
+        Some(Kept { cli, lock }) => (Some(cli), Some(lock)),
+        None => match claim_session(&req, ledger.paths(), &sent_by(&req)) {
+            Ok(claim) => (None, claim),
+            Err(msg) => {
+                send(&events, RunEvent::Failed(msg.clone()));
+                return Err(msg);
+            }
+        },
+    };
+    let stays: Arc<Mutex<Option<LiveCli>>> = Arc::default();
+    let left = Arc::clone(&stays);
+    let at_end = move |lock: Option<SessionLock>| {
+        let cli = left.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match (cli, lock) {
+            (Some(cli), Some(lock)) if lock.is_of(cli.session()) => park(Kept { cli, lock }),
+            // Without its conversation's lock it must not wait: anyone could open a second one beside it. It ends first.
+            (cli, lock) => {
+                drop(cli);
+                drop(lock);
+            }
+        }
+    };
+    claimed(req, claim, ledger.paths(), events, at_end, |req, events| {
+        let tell = tell.unwrap_or_else(|| control.can_answer() && shown_in::must_tell(ledger.paths(), req.session_id.as_deref()));
+        let room = live_cli::suits(&req, control.can_answer()).then_some(room);
+        let (cli, live) = run_cli_with(req, &CliExtras { tell, ..CliExtras::default() }, &events, control, bin, live, room)?;
+        let _ = ledger.append_run(&cli.run);
+        *stays.lock().unwrap_or_else(PoisonError::into_inner) = live;
+        send(&events, RunEvent::Finished { run: cli.run.clone(), outcome: cli.outcome });
+        Ok(RunResult { run: cli.run, outcome: cli.outcome, reply: cli.reply })
+    })
+}
+
 /// agy ends a turn whose tool its own settings refused as if all were well, only without an answer. That is no success.
 fn fail_if_unanswered(cli: &mut CliRun) {
     if cli.run.provider != Provider::Google || cli.outcome != RunOutcome::Completed || cli.agy_finished {
@@ -542,6 +621,24 @@ fn run_cli(
     events: &Option<Sender<RunEvent>>,
     control: &RunControl,
 ) -> Result<CliRun, String> {
+    let bin = crate::config::assistant_binary(req.provider);
+    run_cli_with(req, extras, events, control, &bin, None, None).map(|(cli, _)| cli)
+}
+
+/// What a person reads when a program that waited came back as another than it was.
+const CAME_BACK_OTHERWISE: &str = "Claude Code went on with other permissions or another model than before, so Hearth ended it. Send the message again.";
+
+/// [`run_cli`] with the program `bin`, or with `live`, which had a turn before. With `room` the program may stay after
+/// this turn: it then comes back beside the run.
+fn run_cli_with(
+    req: RunRequest,
+    extras: &CliExtras,
+    events: &Option<Sender<RunEvent>>,
+    control: &RunControl,
+    bin: &str,
+    live: Option<LiveCli>,
+    room: Option<&dyn Fn() -> bool>,
+) -> Result<(CliRun, Option<LiveCli>), String> {
     let started = Instant::now();
     if let Some(sid) = req.session_id.as_deref().filter(|s| !s.is_empty()) {
         validate_session_id(sid)?;
@@ -558,70 +655,69 @@ fn run_cli(
     if let Some(why) = too_long(&req) {
         return Err(why);
     }
-    let mut cmd = Command::new(crate::config::assistant_binary(req.provider));
-    crate::model::ignore_programs_in_folder(&mut cmd);
     let asks = control.can_answer() && req.provider == Provider::Anthropic;
-    cmd.args(if asks { asking_cli_args(&req) } else { cli_args(&req) });
-    cmd.args(&extras.args);
-
-    if let Some(dir) = &req.cwd {
-        if dir.is_dir() {
-            cmd.current_dir(dir);
+    let mut wire = match live {
+        Some(live) => {
+            let (tree, stdin, wire) = live.wakes();
+            control.take_over(tree, stdin, ask::next_turn(&req.prompt));
+            wire
         }
-    }
-    let via_stdin = via_stdin(&req);
-    cmd.stdin(if via_stdin || asks { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let (mut child, job) = start_tracked(&mut cmd).map_err(|e| format!("failed to launch {}: {e}", req.provider.cli_name()))?;
-    if asks {
-        if let Some(pipe) = child.stdin.take() {
-            control.open_input(pipe, ask::opening(&req.prompt, extras.tell));
-        }
-    } else if via_stdin {
-        if let Some(mut stdin_pipe) = child.stdin.take() {
-            let prompt_bytes = req.prompt.as_bytes().to_vec();
-            std::thread::spawn(move || {
-                use std::io::Write;
-                let _ = stdin_pipe.write_all(&prompt_bytes);
-                let _ = stdin_pipe.flush();
-            });
-        }
-    }
-    let stdout = child.stdout.take();
-    // stderr is read on its own thread: left unread, a chatty run fills the pipe and hangs for ever.
-    let stderr_tail = child
-        .stderr
-        .take()
-        .map(|pipe| drain_tail(pipe, STDERR_TAIL_BYTES));
-    control.adopt((child, job));
-    let Some(stdout) = stdout else {
-        control.stop();
-        return Err("missing stdout pipe".to_string());
+        None => start_cli(&req, extras, control, bin, asks, room.is_some())?,
     };
-    let reader = BufReader::new(stdout);
+    let mut watch = Watch::new(&wire);
 
     let mut acc = StreamAccumulator::new(
         req.session_id.clone().unwrap_or_default(),
         req.model.clone().unwrap_or_default(),
     );
     let mut stopped_for_mode = false;
+    let mut came_back_otherwise = false;
     let mut waits_for = 0;
-    for line in reader.lines().map_while(Result::ok) {
+    let mut tell = extras.tell;
+    let mut rested = None;
+    while rested.is_none() {
+        let line = match wire.from.recv() {
+            Ok(FromCli::Line(line)) => line,
+            Ok(FromCli::Ring) => continue,
+            Ok(FromCli::Ended) | Err(_) => break,
+        };
+        if came_back_otherwise {
+            continue;
+        }
+        if !watch.see(&line) {
+            // Before it uses a tool, and before a word of it shows.
+            came_back_otherwise = true;
+            control.end_tree();
+            continue;
+        }
         acc.ingest_line(&line, events);
         match asks.then(|| ask::event(&line)).flatten() {
-            Some(ask::AskEvent::Asked(ask)) => send(events, RunEvent::Asked(Box::new(ask))),
-            Some(ask::AskEvent::Withdrawn(id)) => send(events, RunEvent::AskWithdrawn(id)),
+            Some(ask::AskEvent::Asked(ask)) => {
+                control.asked(&ask.id);
+                send(events, RunEvent::Asked(Box::new(ask)));
+            }
+            Some(ask::AskEvent::Withdrawn(id)) => {
+                control.ask_withdrawn(&id);
+                send(events, RunEvent::AskWithdrawn(id));
+            }
             Some(ask::AskEvent::Reply(reply)) => {
                 control.write_input(&format!("{reply}\n"));
+            }
+            Some(ask::AskEvent::NoteAsked(id)) => {
+                control.write_input(&format!("{}\n", shown_in::answer(&id, std::mem::take(&mut tell))));
             }
             Some(ask::AskEvent::Heard(id)) => {
                 if control.heard(&id) {
                     send(events, RunEvent::Heard(id));
                 }
             }
-            Some(ask::AskEvent::TurnOver) => control.turn_over(),
+            Some(ask::AskEvent::TurnOver) => {
+                let stays = room.is_some_and(|room| watch.may_stay(&line, &acc.session_id) && room());
+                rested = if stays { control.rest() } else { None };
+                if rested.is_none() {
+                    control.turn_over();
+                }
+            }
             Some(ask::AskEvent::TurnBegins) => control.turn_begins(),
             Some(ask::AskEvent::Background(going_on)) => control.in_background(going_on),
             None => {}
@@ -642,16 +738,22 @@ fn run_cli(
         }
     }
     acc.surface_error();
-    control.close_input();
 
-    let exit = control.wait().map_err(|e| format!("wait failed: {e}"))?;
+    let (outcome, stderr, live) = match rested {
+        Some(program) => (RunOutcome::Completed, String::new(), Some(LiveCli::rests(program, wire, watch))),
+        None => {
+            control.close_input();
+            let exit = control.wait().map_err(|e| format!("wait failed: {e}"))?;
+            let tail = wire.stderr.take().and_then(|handle| handle.join().ok());
+            let stderr = tail.map(|tail| tail.text()).unwrap_or_default();
+            (RunOutcome::from_exit(control.is_stop_requested(), exit.success(), exit.code()), stderr, None)
+        }
+    };
     let duration_secs = started.elapsed().as_secs_f64();
-    let stderr = stderr_tail
-        .and_then(|handle| handle.join().ok())
-        .map(|tail| tail.text())
-        .unwrap_or_default();
-
-    let outcome = RunOutcome::from_exit(control.is_stop_requested(), exit.success(), exit.code());
+    let outcome = match outcome {
+        RunOutcome::Completed if came_back_otherwise => RunOutcome::Failed { exit_code: None },
+        outcome => outcome,
+    };
     let status_label = outcome.ledger_status(&acc.status_label);
     if matches!(outcome, RunOutcome::Failed { .. }) {
         let stdout_err = if acc.final_response.is_empty() {
@@ -671,6 +773,10 @@ fn run_cli(
         {
             acc.final_response = stderr.trim().to_string();
         }
+    }
+
+    if came_back_otherwise && outcome != RunOutcome::StoppedByUser {
+        acc.final_response = CAME_BACK_OTHERWISE.to_string();
     }
 
     let full_text = reply_text(&acc.final_response, &acc.streamed_text);
@@ -703,7 +809,51 @@ fn run_cli(
         handoff_from: req.handoff_from,
         boxed: None,
     };
-    Ok(CliRun { run, outcome, reply: full_text, stderr, permission_mode: acc.permission_mode, stopped_for_mode, refused_tools: acc.refused_tools, agy_finished: acc.agy_finished })
+    let cli = CliRun { run, outcome, reply: full_text, stderr, permission_mode: acc.permission_mode, stopped_for_mode, refused_tools: acc.refused_tools, agy_finished: acc.agy_finished };
+    Ok((cli, live))
+}
+
+/// Starts the program for `req`, its first words written. `keeps`: it may stay for a turn after this one.
+fn start_cli(req: &RunRequest, extras: &CliExtras, control: &RunControl, bin: &str, asks: bool, keeps: bool) -> Result<Wire, String> {
+    let mut cmd = Command::new(bin);
+    crate::model::ignore_programs_in_folder(&mut cmd);
+    cmd.args(if asks { asking_cli_args(req) } else { cli_args(req) });
+    cmd.args(&extras.args);
+    if let Some(dir) = live_cli::folder_of(req) {
+        cmd.current_dir(dir);
+    }
+    let via_stdin = via_stdin(req);
+    cmd.stdin(if via_stdin || asks { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let (mut child, job) = start_tracked(&mut cmd).map_err(|e| format!("failed to launch {}: {e}", req.provider.cli_name()))?;
+    if asks {
+        if let Some(pipe) = child.stdin.take() {
+            control.open_input(pipe, ask::opening(&req.prompt, extras.tell));
+        }
+    } else if via_stdin {
+        if let Some(mut stdin_pipe) = child.stdin.take() {
+            let prompt_bytes = req.prompt.as_bytes().to_vec();
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = stdin_pipe.write_all(&prompt_bytes);
+                let _ = stdin_pipe.flush();
+            });
+        }
+    }
+    let stdout = child.stdout.take();
+    // stderr is read on its own thread: left unread, a chatty run fills the pipe and hangs for ever.
+    let stderr_tail = child
+        .stderr
+        .take()
+        .map(|pipe| drain_tail(pipe, STDERR_TAIL_BYTES));
+    control.adopt((child, job));
+    let Some(stdout) = stdout else {
+        control.stop();
+        return Err("missing stdout pipe".to_string());
+    };
+    Ok(Wire::new(stdout, stderr_tail, keeps.then(|| Key::of(req, bin)), extras.tell))
 }
 
 /// A run's reply: the final response, or the streamed text when that is empty (a tool the box denied blanks it).
