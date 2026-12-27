@@ -13,7 +13,7 @@
 //! - [`adapters`] — Concrete infrastructure & provider integrations (`agy`, `claude`, `acp`,
 //!   `runner`, `db`, `serve`, `git`, `lore`, `os`, `config`, `paths`, `repo`).
 
-pub mod acp;
+mod acp;
 pub mod agy;
 pub mod agy_box;
 pub mod anvil;
@@ -92,7 +92,7 @@ pub mod application {
 /// Infrastructure & provider adapters (CLI parsers, ACP JSON-RPC, SQLite, daemon IPC, Git, OS).
 pub mod adapters {
     pub use crate::{
-        acp, agy, claude, config, db, desktop_request, git, key_store, lore, openai_compat, opencode, opencode_store, os, paths,
+        agy, claude, config, db, desktop_request, git, key_store, lore, openai_compat, opencode, opencode_store, os, paths,
         repo, runner, serve, session_guard, stderr_tail, tasks,
     };
 }

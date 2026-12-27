@@ -8,6 +8,7 @@ All logic. The programs are thin: when two of them need a thing, it goes here. `
 | What the lists show | `snapshot.rs` (`build_snapshot`: everything), `refresh.rs` (only the files that changed), `serve/scan/` (one scan for all) |
 | How a turn starts, asks and streams | `runner/mod.rs` (`execute_run_with_control`), `runner/ask.rs`, `runner/stream.rs`, `run_control.rs` |
 | A turn that outlives the window | `holder/mod.rs` (`hold`), `launch.rs` (`start_held`), `follow.rs` (`HeldRun::take_up`) |
+| A task handed over to Antigravity that writes: its tools, its questions | `acp/mod.rs` (`run`), `acp/ask_first.rs` (what makes it ask), `hand_over.rs` |
 | Boxed Antigravity runs | `agy_box/mod.rs`, `runner/boxed.rs`, and `docs/agy-boxed-runs.md` |
 | Which model for which work | `route/mod.rs` (`pick`), `route/config.rs` |
 | The queue's rules | `anvil/scheduler.rs` (`tick`); one file each for `backfill`, `focus_turns`, `night`, `learned`, `forecast` |
@@ -22,6 +23,8 @@ All logic. The programs are thin: when two of them need a thing, it goes here. `
 - `serve/service.rs` has no sockets and no clock either, and ends no process under its lock: `tree_ender.rs` does.
 - A held run's orders (stop, answer, message) go over its door with a secret, never through a file. An agent that can write
   files must not be able to allow itself something.
+- agy lets a call through when its hook fails: `acp` puts the hook back before each turn, and a call that never asked ends
+  the run. The hook stays in Hearth's own folder, never in the project.
 - `offered.json` becomes `task.json` by a rename: that decides who runs the turn, so it runs once.
 - What cannot be checked in `session_guard.rs` counts as open. Never turn an unknown into "free".
 - A new setting has a default (`#[serde(default)]`), and an older config must still load. Read it

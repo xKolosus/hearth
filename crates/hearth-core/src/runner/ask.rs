@@ -40,6 +40,17 @@ pub struct Ask {
     pub turn_scope: Option<String>,
     turn_rules: Vec<Value>,
     input: Value,
+    /// Set when Antigravity asks: it is answered in another form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agy: Option<AgyRequest>,
+}
+
+/// A request of `agy acp`: its number there, and the choices that mean yes this once, and no.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct AgyRequest {
+    id: Value,
+    allow: Option<String>,
+    deny: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +141,30 @@ impl Ask {
             turn_rules,
             kind,
             input,
+            agy: None,
+        }
+    }
+
+    /// The `session/request_permission` of `agy acp` (seen with 1.6.4).
+    pub(crate) fn of_agy(id: &Value, params: &Value) -> Ask {
+        let call = &params["toolCall"];
+        let input = if call["rawInput"].is_null() { &call["args"] } else { &call["rawInput"] };
+        let tool = call["name"].as_str().or(call["kind"].as_str()).unwrap_or("a tool");
+        let choice = |kind: &str| {
+            let options = params["options"].as_array().into_iter().flatten();
+            options.filter(|o| o["kind"] == kind).find_map(|o| o["optionId"].as_str()).map(str::to_string)
+        };
+        // Its own numbers begin anew with each run.
+        let number = id.as_str().map_or_else(|| id.to_string(), str::to_string);
+        Ask {
+            id: format!("{}#{number}", call["toolCallId"].as_str().unwrap_or("agy")),
+            kind: AskKind::Permission,
+            wants: agy_wants(tool, input),
+            detail: shown(&agy_detail(tool, input, &call["content"])),
+            turn_scope: None,
+            turn_rules: Vec::new(),
+            input: Value::Null,
+            agy: Some(AgyRequest { id: id.clone(), allow: choice("allow_once"), deny: choice("reject_once") }),
         }
     }
 
@@ -140,6 +175,14 @@ impl Ask {
 
     /// The line that answers this request.
     pub(crate) fn response(&self, reply: &AskReply) -> Value {
+        if let Some(agy) = &self.agy {
+            let choice = if matches!(reply, AskReply::Deny(_)) { &agy.deny } else { &agy.allow };
+            let outcome = match choice {
+                Some(choice) => json!({ "outcome": "selected", "optionId": choice }),
+                None => json!({ "outcome": "cancelled" }),
+            };
+            return json!({ "jsonrpc": "2.0", "id": agy.id, "result": { "outcome": outcome } });
+        }
         let body = match reply {
             AskReply::Allow => json!({ "behavior": "allow", "updatedInput": self.input }),
             AskReply::AllowForTurn => json!({ "behavior": "allow", "updatedInput": self.input, "updatedPermissions": self.turn_rules }),
@@ -237,9 +280,54 @@ fn wants(tool: &str, input: &Value) -> String {
     }
 }
 
+fn agy_wants(tool: &str, input: &Value) -> String {
+    let file = AGY_PATHS.iter().find_map(|k| input[*k].as_str()).map(basename_of);
+    let named = |verb: &str| file.map_or(format!("{verb} a file"), |f| format!("{verb} {}", visible(f)));
+    match tool {
+        "run_command" => "run a command".into(),
+        "write_file" | "write_to_file" => named("write"),
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" | "sed_file" | "notebook_edit" => named("change"),
+        "read_file" | "view_file" => named("read"),
+        "search_web" => "search the web".into(),
+        "read_url_content" | "open_browser_url" => "open a web page".into(),
+        "call_mcp_tool" => {
+            let part = |k: &str| visible(input[k].as_str().unwrap_or("?")).replace('_', " ");
+            format!("use {} ({})", part("ToolName"), part("ServerName"))
+        }
+        other => format!("use {}", visible(other).replace('_', " ")),
+    }
+}
+
+const AGY_PATHS: [&str; 4] = ["Path", "AbsolutePath", "TargetFile", "path"];
+
+/// `content`: the change as agy shows it, for a tool that writes.
+fn agy_detail(tool: &str, input: &Value, content: &Value) -> String {
+    let changes: String = content.as_array().into_iter().flatten().filter(|c| c["type"] == "diff").map(|c| {
+        let get = |k: &str| c[k].as_str().unwrap_or_default();
+        format!("{}\n\n{}{}\n", get("path"), marked("-", get("oldText")), marked("+", get("newText")))
+    }).collect();
+    if !changes.is_empty() {
+        return changes;
+    }
+    let main = match tool {
+        "run_command" => "CommandLine",
+        "search_web" => "query",
+        "read_file" | "view_file" => AGY_PATHS.into_iter().find(|k| input[*k].is_string()).unwrap_or(""),
+        _ => "",
+    };
+    match input[main].as_str().filter(|s| !s.is_empty()) {
+        // What it is for and how long it waits change nothing.
+        Some(text) => text.to_string() + &rest_but(&[main, "WaitMsBeforeAsync", "toolSummary", "toolAction"], input),
+        None => serde_json::to_string_pretty(input).unwrap_or_default(),
+    }
+}
+
+fn marked(mark: &str, text: &str) -> String {
+    text.lines().map(|l| format!("{mark} {l}\n")).collect()
+}
+
 fn detail(tool: &str, input: &Value) -> String {
     let get = |k: &str| input[k].as_str().unwrap_or_default();
-    let marked = |mark: &str, text: &str| text.lines().map(|l| format!("{mark} {l}\n")).collect::<String>();
     match tool {
         "Bash" | "PowerShell" if !get("command").is_empty() => get("command").to_string(),
         "Edit" => format!("{}\n\n{}{}", get("file_path"), marked("-", get("old_string")), marked("+", get("new_string"))),
@@ -264,6 +352,10 @@ fn the_rest(tool: &str, input: &Value) -> String {
         "ExitPlanMode" => &["plan", "planFilePath"],
         _ => return String::new(),
     };
+    rest_but(told, input)
+}
+
+fn rest_but(told: &[&str], input: &Value) -> String {
     let says_something = |v: &Value| !v.is_null() && *v != json!(false) && *v != json!("");
     let rest = input.as_object().into_iter().flatten().filter(|(k, v)| !told.contains(&k.as_str()) && says_something(v));
     let lines: String = rest.map(|(k, v)| format!("\n{k}: {}", v.as_str().map_or_else(|| v.to_string(), str::to_string))).collect();
@@ -355,6 +447,29 @@ mod tests {
         assert_eq!(sample("mcp__lore__propose_entry", json!({}), Value::Null).wants, "use propose entry (lore)");
         let sly = sample("Bash", json!({"command": format!("ls \u{202E}{}", "a".repeat(DETAIL_CHARS))}), Value::Null);
         assert!(sly.detail.starts_with("ls \u{FFFD}a") && sly.detail.ends_with("4 more characters are not shown."), "{}", &sly.detail[DETAIL_CHARS..]);
+    }
+
+    #[test]
+    fn antigravity_asks_in_the_same_words_and_is_answered_in_its_own_form() {
+        // As agy 1.6.4 sent them.
+        let asks = |id: Value, call: Value| Ask::of_agy(&id, &json!({"sessionId": "s", "toolCall": call, "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}));
+        let run = asks(json!("1"), json!({"toolCallId": "call_61", "name": "run_command", "status": "pending", "kind": "execute",
+            "rawInput": {"CommandLine": "cargo test", "Cwd": "D:\\other", "WaitMsBeforeAsync": 5000, "toolSummary": "Tests"}}));
+        assert_eq!((run.id.as_str(), run.wants.as_str(), run.detail.as_str()), ("call_61#1", "run a command", "cargo test\n\nCwd: D:\\other"));
+        assert_eq!(run.response(&AskReply::Allow), json!({"jsonrpc": "2.0", "id": "1", "result": {"outcome": {"outcome": "selected", "optionId": "allow"}}}));
+        assert_eq!(run.response(&AskReply::Deny("no".into()))["result"]["outcome"]["optionId"], "deny");
+        let again: Ask = serde_json::from_str(&serde_json::to_string(&run).unwrap()).unwrap();
+        assert_eq!(again, run, "it goes through the log of a held run");
+
+        let write = asks(json!(2), json!({"toolCallId": "c", "name": "write_file", "rawInput": {"Path": "D:\\a\\b.txt", "Content": "hi"},
+            "content": [{"type": "diff", "path": "D:\\a\\b.txt", "oldText": "ho", "newText": "hi"}]}));
+        assert_eq!((write.wants.as_str(), write.detail.as_str()), ("write b.txt", "D:\\a\\b.txt\n\n- ho\n+ hi"));
+        let tool = asks(json!(3), json!({"toolCallId": "c", "name": "call_mcp_tool", "rawInput": {"ServerName": "note", "ToolName": "add_note", "Arguments": {"text": "hi"}}}));
+        assert!(tool.wants == "use add note (note)" && tool.detail.contains("\"text\": \"hi\""), "{tool:?}");
+
+        let none = Ask::of_agy(&json!(4), &json!({"toolCall": {"name": "manage_task"}, "options": []}));
+        assert_eq!((none.wants.as_str(), &none.response(&AskReply::Allow)["result"]["outcome"]["outcome"]), ("use manage task", &json!("cancelled")));
     }
 
     #[test]

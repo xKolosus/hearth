@@ -88,6 +88,12 @@ struct TurnInput {
     in_background: usize,
     /// The last turn ended and no other began.
     between_turns: bool,
+    /// The CLI speaks `agy acp`, where a message of [`RunControl::say`] means nothing.
+    takes_no_messages: bool,
+    /// What tells the CLI to stop by itself, before its tree is ended.
+    stop_line: Option<String>,
+    /// The person said no since this was last asked for, with what they wrote to it.
+    refused: Option<String>,
 }
 
 /// The longest message sent into a turn. It is written at once, so it must fit the pipe.
@@ -96,6 +102,9 @@ const SAY_MAX_BYTES: usize = 32 * 1024;
 /// How long the input stays open after a turn's end for a message the CLI has not taken up. It then starts another turn
 /// with it, within seconds; closing late only costs that turn its questions.
 const UNHEARD_WAIT: Duration = Duration::from_secs(60);
+
+/// How long a CLI that was told to stop may take to end its commands and write its conversation down.
+const STOP_WITHIN: Duration = Duration::from_secs(3);
 
 /// The run's top process and the job that holds everything it starts.
 struct ProcessTree {
@@ -167,6 +176,23 @@ impl RunControl {
         std::thread::spawn(move || control.write_input(&first));
     }
 
+    /// Keeps the input of an `agy acp` open; its requests and the person's answers are all that is written there.
+    pub(crate) fn open_acp_input(&self, stdin: ChildStdin) {
+        let mut input = self.input();
+        input.pipe = Some(stdin);
+        input.takes_no_messages = true;
+    }
+
+    /// From now on a stop first writes `line`, and ends the tree a moment later.
+    pub(crate) fn stop_with(&self, line: String) {
+        self.input().stop_line = Some(line);
+    }
+
+    /// What the person wrote with their last no, if they said no since this was last called.
+    pub(crate) fn take_refusal(&self) -> Option<String> {
+        self.input().refused.take()
+    }
+
     /// The CLI ends once its input does.
     pub(crate) fn close_input(&self) {
         self.input().pipe.take();
@@ -236,6 +262,9 @@ impl RunControl {
             return crate::holder::say(dir, id, text);
         }
         let mut input = self.input();
+        if input.takes_no_messages {
+            return false;
+        }
         let Some(pipe) = input.pipe.as_mut() else { return false };
         if pipe.write_all(crate::runner::said(id, text).as_bytes()).and_then(|()| pipe.flush()).is_err() {
             return false;
@@ -256,7 +285,15 @@ impl RunControl {
     pub fn answer(&self, ask: &Ask, reply: &AskReply) -> bool {
         match self.shared.held.get() {
             Some(dir) => crate::holder::answer(dir, &ask.id, reply),
-            None => self.write_input(&format!("{}\n", ask.response(reply))),
+            None => {
+                // Noted first: the CLI may end its turn on the answer at once.
+                match reply {
+                    AskReply::Deny(note) => self.input().refused = Some(note.trim().to_string()),
+                    AskReply::Allow => self.input().refused = None,
+                    _ => {}
+                }
+                self.write_input(&format!("{}\n", ask.response(reply)))
+            }
         }
     }
 
@@ -277,6 +314,21 @@ impl RunControl {
             std::thread::spawn(move || crate::holder::stop(&dir));
             return;
         }
+        // Taken: a second stop does not wait.
+        let line = self.input().stop_line.take();
+        if line.is_some_and(|line| self.write_input(&line)) {
+            let control = self.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(STOP_WITHIN);
+                control.end_tree();
+            });
+            return;
+        }
+        self.end_tree();
+    }
+
+    /// Ends the run's processes; nobody asked it to stop.
+    pub(crate) fn end_tree(&self) {
         if let Some(tree) = self.lock().as_mut() {
             tree.end();
         }

@@ -90,6 +90,10 @@ A fix is started with `hearth send -p agy --mode fix`. Its worktree is removed o
 These are limits, not a sandbox: the system's temp folder stays open, and a write elsewhere on the disk would not be
 noticed. The details, and how they were tested, are in [agy-boxed-runs.md](agy-boxed-runs.md).
 
+An agent can also hand Antigravity a task that changes files. That one is not boxed: it has its usual tools, works in a
+copy of the project, and asks you in Hearth before it uses each of them. It works without asking only when the agent that
+gave it the task does. If it ever does something without asking, Hearth stops it and says so.
+
 ## Pages and websites
 
 A page an agent made opens in the **Pages** tab without any network: it reads its own folder and nothing else. A link in it

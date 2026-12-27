@@ -4,7 +4,9 @@
 use crate::anvil_tools::opt_bool;
 use crate::identity;
 use crate::server::{opt_provider, opt_str, provider_slugs, req_str, tool_result};
+use chrono::Utc;
 use hearth_core::hand_over::HandOver;
+use hearth_core::mailbox::receiver;
 use hearth_core::route::{pick_live, Route};
 use hearth_core::{load_fast_snapshot, HearthConfig, HearthPaths};
 use serde_json::{json, Map, Value};
@@ -25,6 +27,7 @@ pub fn tool_def() -> Value {
                 "provider": { "type": "string", "enum": provider_slugs(), "description": "Instead of `for`." },
                 "model": { "type": "string", "description": "With `provider`." },
                 "write": { "type": "boolean", "description": "It may change files, in a copy of the last commit; the answer says where. Default: it only reads." },
+                "again": { "type": "string", "description": "Name or session of an agent you gave a task before: it goes on with this one. Only with `task`." },
                 "folder": { "type": "string", "description": "Default: yours." },
                 "session_id": { "type": "string", "description": identity::SESSION_ID }
             }
@@ -49,7 +52,18 @@ pub(crate) fn plan(paths: &HearthPaths, args: &Map<String, Value>) -> Result<(Ha
     let task = req_str(args, "task")?.to_string();
     let asker = identity::bind(paths, opt_str(args, "session_id")?)?;
     let config = HearthConfig::load(paths);
-    let me = load_fast_snapshot(paths).and_then(|s| s.all_sessions.into_iter().find(|s| s.id == asker));
+    let known = load_fast_snapshot(paths).map(|s| s.all_sessions).unwrap_or_default();
+    let me = known.iter().find(|s| s.id == asker);
+    let unasked = hearth_core::claude::works_unasked(&paths.claude_projects_dir, &asker);
+    if let Some(who) = opt_str(args, "again")? {
+        if let Some(other) = ["for", "provider", "model", "write", "folder"].into_iter().find(|k| args.get(*k).is_some_and(|v| !v.is_null())) {
+            return Err(format!("With `again` leave out `{other}`: the agent keeps its model, its folder and whether it may write."));
+        }
+        let (session, _) = receiver(&known, who, Utc::now())?;
+        let h = HandOver::again(paths, &asker, &session, task, unasked)?;
+        h.check(&config.machine.projects)?;
+        return Ok((h, format!("{who} goes on and")));
+    }
     let own = me.as_ref().and_then(|s| s.cwd.clone());
     let folder = match opt_str(args, "folder")?.map(PathBuf::from).or(own) {
         Some(folder) => folder,
@@ -71,10 +85,9 @@ pub(crate) fn plan(paths: &HearthPaths, args: &Map<String, Value>) -> Result<(Ha
         }
     };
     let repo = me.as_ref().map(|s| s.repo.clone()).or_else(|| Some(main.file_name()?.to_string_lossy().into_owned()));
-    let unasked = hearth_core::claude::works_unasked(&paths.claude_projects_dir, &asker);
     let who = format!("{}{}", provider.label(), model.as_ref().map(|m| format!(" ({m})")).unwrap_or_default());
     let write = opt_bool(args, "write")?;
-    let h = HandOver { provider, model, effort, task, write, folder, repo: repo.unwrap_or_default(), asker, unasked };
+    let h = HandOver { provider, model, effort, task, write, folder, repo: repo.unwrap_or_default(), asker, unasked, earlier: None };
     h.check(&config.machine.projects)?;
     Ok((h, who))
 }

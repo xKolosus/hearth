@@ -203,6 +203,36 @@ fn an_agent_that_goes_away_without_a_word_ends_the_run() {
     assert!(matches!(events.try_recv(), Ok(RunEvent::Failed(_))));
 }
 
+/// A task handed over to Antigravity, held as a Claude turn is: the question comes to a window, its answer goes back.
+#[cfg(windows)]
+#[test]
+fn what_antigravity_asks_is_answered_from_a_window() {
+    use crate::acp::tests::{agy, Home};
+    let home = Home::new();
+    let dir = new_held_dir(&home.paths).unwrap();
+    let task = HeldTask { request: home.request("tool run_command a.txt; say All is done"), answers: true, sent_at: Utc::now(), model_shown: None };
+    std::fs::write(dir.join(OFFERED), serde_json::to_string(&task).unwrap()).unwrap();
+    let (paths, bin, id) = (home.paths.clone(), agy(&home.root, ""), dir.file_name().unwrap().to_string_lossy().to_string());
+    let holding = std::thread::spawn(move || {
+        let ledger = Ledger::new(paths.clone());
+        hold_with(&paths, &id, |request, events, control| drop(crate::acp::run(&bin, request, &ledger, &Some(events), control)))
+    });
+    wait_for("its door", || dir.join(DOOR).exists());
+
+    let mut look = HeldLook::default();
+    wait_for("the question on the phone", || look.now(&home.paths).first().is_some_and(|now| now.asks.len() == 1));
+    let control = RunControl::answering();
+    let events = held_since(&home.paths, &Default::default()).remove(0).take_up(&control);
+    let ask = look.now(&home.paths).remove(0).asks.remove(0);
+    assert_eq!((ask.wants.as_str(), ask.detail.as_str()), ("run a command", "write a.txt"));
+    assert!(!control.say("m1", "and this"), "it takes no message while it works");
+    assert!(!home.has("a.txt") && control.answer(&ask, &AskReply::Allow));
+    let end = events.iter().find(|e| matches!(e, RunEvent::Finished { .. } | RunEvent::Failed(_)));
+    assert!(matches!(&end, Some(RunEvent::Finished { run, outcome: RunOutcome::Completed }) if run.response_preview == "All is done"), "{end:?}");
+    assert!(home.has("a.txt"));
+    holding.join().unwrap().unwrap();
+}
+
 #[test]
 fn quitting_stops_every_held_run() {
     let tmp = tempfile::tempdir().unwrap();
