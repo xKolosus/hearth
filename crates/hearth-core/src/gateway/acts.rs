@@ -23,13 +23,14 @@ pub enum Act {
     Say(String),
     Answer { ask: String, reply: AskReply },
     Stop,
+    CleanWorktree { branch: String },
 }
 
 /// What became of it: a word for the person where there is one, or the status and why not.
 pub type Done = Result<Option<String>, (u16, String)>;
 
 pub(super) fn is_act(path: &str) -> bool {
-    matches!(path, "/say" | "/answer" | "/stop")
+    matches!(path, "/say" | "/answer" | "/stop" | "/worktree/clean")
 }
 
 #[derive(Default)]
@@ -119,6 +120,11 @@ fn read_act(path: &str, body: &Value) -> Option<Act> {
     match path {
         "/say" => words(&body["text"]).map(Act::Say),
         "/stop" => Some(Act::Stop),
+        "/worktree/clean" => body["branch"]
+            .as_str()
+            .map(str::trim)
+            .filter(|b| !b.is_empty() && b.len() <= 200 && !b.chars().any(char::is_control))
+            .map(|b| Act::CleanWorktree { branch: b.to_string() }),
         _ => {
             let ask = body["ask"].as_str().filter(|a| !a.is_empty() && a.len() <= 200)?.to_string();
             let reply = match body["reply"].as_str()? {

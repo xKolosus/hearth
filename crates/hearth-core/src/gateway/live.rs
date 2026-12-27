@@ -280,21 +280,281 @@ pub(super) fn projects_view(
     json!({ "projects": out })
 }
 
-/// Files whose diff hunks could expose private keys or environment secrets even without a PEM header in the hunk.
-fn is_sensitive_diff_file(rel: &str) -> bool {
-    let base = rel.rsplit(['/', '\\']).next().unwrap_or(rel).to_ascii_lowercase();
-    base == ".env"
-        || base.starts_with(".env.")
-        || base.ends_with(".pem")
-        || base.ends_with(".key")
-        || base.ends_with(".p12")
-        || base.ends_with(".pfx")
-        || base == "id_rsa"
-        || base == "id_ed25519"
+/// Resolves an allowed main repository root by its displayed project name (never private, never ambiguous, never a worktree).
+fn allowed_project_root<'a>(project: &str, projects: &'a [MachineProject]) -> Option<(&'a MachineProject, PathBuf)> {
+    let wanted = project.trim().to_lowercase();
+    let mut matches = projects.iter().filter(|p| {
+        !p.private && p.display_name().to_lowercase() == wanted
+    });
+    let first = matches.next()?;
+    // Refuse ambiguous names when two allowed projects share the same display name (M4).
+    if matches.next().is_some() {
+        return None;
+    }
+    let p = allowed_by_name(project, projects)?;
+    if p.path != first.path {
+        return None;
+    }
+    let dir = PathBuf::from(&p.path);
+    if !dir.is_dir() || !dir.join(".git").is_dir() || allowed_by_folder(&dir, projects).is_none() {
+        return None;
+    }
+    Some((p, dir))
 }
 
-/// Sanitizes a unified patch safely: caps raw input at a line boundary, hides secrets FIRST, removes unsafe control
-/// and bidi override characters, and finally truncates to `MAX_DIFF_PATCH_BYTES` at a line boundary.
+/// Lists one directory inside an allow-listed project, filtering out private subfolders BEFORE status rollup and BEFORE
+/// the entry cap so private subfolders never leak into parent status badges or entry counts.
+pub(super) fn project_files_view(projects: &[MachineProject], project: &str, rel: &str) -> Option<Value> {
+    let (p, dir) = allowed_project_root(project, projects)?;
+    let top = crate::git::top_of(&dir);
+    let clean_sub = crate::git::clean_repo_rel_path(rel, true).ok()?;
+    if !clean_sub.is_empty() && allowed_by_folder(&top.join(&clean_sub), projects).is_none() {
+        return None;
+    }
+    let listing = crate::git::list_repo_dir_filtered(&top, &clean_sub, |path| {
+        allowed_by_folder(path, projects).is_some()
+    })
+    .ok()?;
+    let rows: Vec<Value> = listing
+        .entries
+        .into_iter()
+        .map(|e| {
+            json!({
+                "name": shown(&e.name, 120).0,
+                "path": shown(&e.path, 300).0,
+                "is_dir": e.is_dir,
+                "size": e.size,
+                "status": e.status.map(|s| s.code()),
+                "sensitive": e.sensitive,
+            })
+        })
+        .collect();
+    Some(json!({
+        "project": shown(&p.display_name(), 64).0,
+        "path": shown(&clean_sub, 300).0,
+        "entries": rows,
+        "truncated": listing.truncated,
+    }))
+}
+
+/// Bounded read-only preview of one repo-relative file inside an allow-listed project.
+/// Hides sensitive files (including canonical/alias spellings) without reading them, refuses gitignored files,
+/// drops any partial trailing line before hiding secrets, and rejects private subfolders.
+pub(super) fn project_file_view(projects: &[MachineProject], project: &str, rel: &str) -> Option<Value> {
+    let (p, dir) = allowed_project_root(project, projects)?;
+    let top = crate::git::top_of(&dir);
+    let clean = crate::git::clean_repo_rel_path(rel, false).ok()?;
+    if allowed_by_folder(&top.join(&clean), projects).is_none() {
+        return None;
+    }
+    if crate::git::is_sensitive_file(&clean) {
+        return Some(json!({
+            "project": shown(&p.display_name(), 64).0,
+            "path": shown(&clean, 300).0,
+            "text": Value::Null,
+            "binary": false,
+            "sensitive": true,
+            "truncated": false,
+            "size": 0,
+            "note": "File hidden for a key or environment file.",
+        }));
+    }
+    let preview = crate::git::read_repo_file(&top, &clean, MAX_RAW_PATCH_BYTES).ok()?;
+    // Also verify the resolved canonical path stays inside an allowed folder (catches internal symlinks into private subfolders).
+    if allowed_by_folder(&top.join(&preview.path), projects).is_none() {
+        return None;
+    }
+    if preview.sensitive {
+        return Some(json!({
+            "project": shown(&p.display_name(), 64).0,
+            "path": shown(&preview.path, 300).0,
+            "text": Value::Null,
+            "binary": false,
+            "sensitive": true,
+            "truncated": false,
+            "size": 0,
+            "note": "File hidden for a key or environment file.",
+        }));
+    }
+    let (text, truncated, note) = if preview.binary {
+        (Value::Null, false, Some("Binary file cannot be shown as text."))
+    } else if let Some(raw) = preview.text {
+        // If `read_repo_file` hit the 256 KB cap mid-line, drop the partial trailing line before `hide` runs (L9).
+        let safe_raw = if preview.truncated {
+            match raw.rfind('\n') {
+                Some(i) => &raw[..=i],
+                None => "",
+            }
+        } else {
+            &raw
+        };
+        let (clean_text, cut) = sanitize_patch(safe_raw);
+        let truncated = preview.truncated || cut;
+        let note = truncated.then_some("Showing the first part of a long file.");
+        (json!(clean_text), truncated, note)
+    } else {
+        (Value::Null, false, Some("Could not read this file."))
+    };
+    Some(json!({
+        "project": shown(&p.display_name(), 64).0,
+        "path": shown(&preview.path, 300).0,
+        "text": text,
+        "binary": preview.binary,
+        "sensitive": preview.sensitive,
+        "truncated": truncated,
+        "size": preview.size,
+        "note": note,
+    }))
+}
+
+/// Shared privacy-filtered diff builder for both session checkouts (`GET /diff`) and project main checkouts (`GET /project/diff`).
+fn checkout_diff(
+    checkout: &Path,
+    id: &str,
+    project_name: &str,
+    projects: &[MachineProject],
+    file: Option<&str>,
+) -> Option<Value> {
+    if !checkout.is_dir() || crate::git::git(checkout, &["rev-parse", "--is-inside-work-tree"]).is_err() {
+        return Some(json!({
+            "id": id,
+            "project": shown(project_name, 64).0,
+            "branch": Value::Null,
+            "base": Value::Null,
+            "files": [],
+            "total_files": 0,
+            "note": "This folder is not a git repository.",
+        }));
+    }
+    let top = crate::git::top_of(checkout);
+    let branch = crate::git::git(&top, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty() && b != "HEAD");
+    let default_b = crate::git::default_branch(&top);
+    let (base_ref, base_label) = match default_b.as_deref() {
+        Some(b) if crate::git::git(&top, &["merge-base", &format!("refs/heads/{b}"), "HEAD"]).is_ok() => {
+            (b.to_string(), b.to_string())
+        }
+        _ => ("HEAD".to_string(), "the last commit".to_string()),
+    };
+    let Ok(changes) = crate::git::session_changes(&top, &base_ref) else {
+        return Some(json!({
+            "id": id,
+            "project": shown(project_name, 64).0,
+            "branch": branch.as_deref().map(|b| shown(b, 96).0),
+            "base": shown(&base_label, 64).0,
+            "files": [],
+            "total_files": 0,
+            "note": "Could not read git changes for this folder.",
+        }));
+    };
+    // Filter every changed file against the allow-list before counting, listing, or patching.
+    let allowed_files: Vec<(&crate::git::FileChange, String)> = changes
+        .files
+        .iter()
+        .filter(|f| allowed_by_folder(&top.join(&f.path), projects).is_some())
+        .map(|f| (f, f.path.to_string_lossy().replace('\\', "/")))
+        .collect();
+    if let Some(rel) = file {
+        let wanted = rel.replace('\\', "/");
+        if !allowed_files.iter().any(|(_, p)| p == &wanted) {
+            return None;
+        }
+    }
+    let total_files = allowed_files.len();
+    let files: Vec<Value> = allowed_files
+        .iter()
+        .take(MAX_DIFF_FILES)
+        .map(|(f, path)| {
+            json!({
+                "path": shown(path, 300).0,
+                "added": f.added,
+                "removed": f.removed,
+            })
+        })
+        .collect();
+    let mut out = json!({
+        "id": id,
+        "project": shown(project_name, 64).0,
+        "branch": branch.as_deref().map(|b| shown(b, 96).0),
+        "base": shown(&base_label, 64).0,
+        "files": files,
+        "total_files": total_files,
+    });
+    if let Some(rel) = file {
+        let wanted = rel.replace('\\', "/");
+        if crate::git::is_sensitive_file(&wanted) {
+            out["file"] = json!(shown(&wanted, 300).0);
+            out["note"] = json!("Patch hidden for a key or environment file.");
+            return Some(out);
+        }
+        match crate::git::session_patch(&top, &changes.fork_point, Some(Path::new(&wanted))) {
+            Ok(raw) => {
+                let (patch, truncated) = sanitize_patch(&raw);
+                out["file"] = json!(shown(&wanted, 300).0);
+                out["patch"] = json!(patch);
+                out["truncated"] = json!(truncated);
+            }
+            Err(_) => {
+                out["file"] = json!(shown(&wanted, 300).0);
+                out["note"] = json!("Could not read the patch for this file.");
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Direct diff of an allow-listed project's main checkout (no open session required).
+pub(super) fn project_diff_view(projects: &[MachineProject], project: &str, file: Option<&str>) -> Option<Value> {
+    let (p, dir) = allowed_project_root(project, projects)?;
+    checkout_diff(&dir, "", &p.display_name(), projects, file)
+}
+
+/// Safely cleans a clean, merged, Hearth-owned worktree of an allow-listed project from a phone (never `force`).
+/// Never returns raw git errors (which can contain local folder paths) and checks sessions inside subfolders, live
+/// processes (`s.live.is_some()`), held runs, and starting runs.
+pub(super) fn clean_project_worktree(
+    projects: &[MachineProject],
+    sessions: &[SessionRecord],
+    extra_busy_ids: &HashSet<String>,
+    project: &str,
+    branch: &str,
+) -> Result<(crate::git::CleanOutcome, String), (u16, String)> {
+    let (_, dir) = allowed_project_root(project, projects).ok_or_else(|| (404, "not found".to_string()))?;
+    let summary = crate::git::project_worktrees(&dir, &[])
+        .map_err(|_| (500, "Could not check this project's worktrees.".to_string()))?;
+    let wt = summary
+        .worktrees
+        .into_iter()
+        .find(|w| w.branch == branch && w.own && allowed_by_folder(&w.path, projects).is_some())
+        .ok_or_else(|| (404, "worktree not found".to_string()))?;
+    if wt.dirty != Some(0) {
+        return Err((409, "Worktree has uncommitted changes and cannot be cleaned from a phone.".into()));
+    }
+    if !wt.merged {
+        return Err((409, "Only merged Hearth worktrees can be cleaned from a phone.".into()));
+    }
+    let wt_parts = real_parts(&wt.path);
+    let busy = sessions.iter().any(|s| {
+        let in_wt = s.cwd.as_deref().is_some_and(|c| is_within(&real_parts(c), &wt_parts));
+        in_wt && (s.status.is_active() || s.live.is_some() || extra_busy_ids.contains(&s.id))
+    });
+    if busy {
+        return Err((409, "A session is still open in this worktree.".into()));
+    }
+    let out = crate::git::cleanup_branch_report(&dir, branch, true, false)
+        .map_err(|_| (409, "Could not remove this worktree. A program on the PC may still have it open.".to_string()))?;
+    let msg = if out.branch_deleted {
+        format!("Cleaned worktree and deleted merged branch {branch}.")
+    } else {
+        format!("Cleaned worktree (branch {branch} kept).")
+    };
+    Ok((out, msg))
+}
+
+/// Sanitizes a unified patch or file preview safely: caps raw input at a line boundary, hides secrets FIRST, removes
+/// unsafe control and bidi override characters, and finally truncates to `MAX_DIFF_PATCH_BYTES` at a line boundary.
 fn sanitize_patch(raw: &str) -> (String, bool) {
     let (bounded, mut truncated) = if raw.len() > MAX_RAW_PATCH_BYTES {
         let mut end = MAX_RAW_PATCH_BYTES;
@@ -338,8 +598,7 @@ pub(super) fn session_diff(
     file: Option<&str>,
 ) -> Option<Value> {
     let s = sessions.iter().find(|s| s.id == id).filter(|s| on_allow_list(s, projects))?;
-    let checkout = s.cwd.as_deref().filter(|d| d.is_dir());
-    let Some(checkout) = checkout.filter(|d| crate::git::git(d, &["rev-parse", "--is-inside-work-tree"]).is_ok()) else {
+    let Some(checkout) = s.cwd.as_deref() else {
         return Some(json!({
             "id": s.id,
             "project": s.repo,
@@ -350,83 +609,7 @@ pub(super) fn session_diff(
             "note": "This session is not in a git folder.",
         }));
     };
-    let top = crate::git::top_of(checkout);
-    let branch = crate::git::git(&top, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .ok()
-        .map(|b| b.trim().to_string())
-        .filter(|b| !b.is_empty() && b != "HEAD");
-    let default_b = crate::git::default_branch(&top);
-    let (base_ref, base_label) = match default_b.as_deref() {
-        Some(b) if crate::git::git(&top, &["merge-base", &format!("refs/heads/{b}"), "HEAD"]).is_ok() => {
-            (b.to_string(), b.to_string())
-        }
-        _ => ("HEAD".to_string(), "the last commit".to_string()),
-    };
-    let Ok(changes) = crate::git::session_changes(&top, &base_ref) else {
-        return Some(json!({
-            "id": s.id,
-            "project": s.repo,
-            "branch": branch,
-            "base": base_label,
-            "files": [],
-            "total_files": 0,
-            "note": "Could not read git changes for this session.",
-        }));
-    };
-    // Filter every changed file against the allow-list before counting, listing, or patching.
-    let allowed_files: Vec<(&crate::git::FileChange, String)> = changes
-        .files
-        .iter()
-        .filter(|f| allowed_by_folder(&top.join(&f.path), projects).is_some())
-        .map(|f| (f, f.path.to_string_lossy().replace('\\', "/")))
-        .collect();
-    if let Some(rel) = file {
-        let wanted = rel.replace('\\', "/");
-        if !allowed_files.iter().any(|(_, p)| p == &wanted) {
-            return None;
-        }
-    }
-    let total_files = allowed_files.len();
-    let files: Vec<Value> = allowed_files
-        .iter()
-        .take(MAX_DIFF_FILES)
-        .map(|(f, path)| {
-            json!({
-                "path": shown(path, 300).0,
-                "added": f.added,
-                "removed": f.removed,
-            })
-        })
-        .collect();
-    let mut out = json!({
-        "id": s.id,
-        "project": s.repo,
-        "branch": branch.as_deref().map(|b| shown(b, 96).0),
-        "base": shown(&base_label, 64).0,
-        "files": files,
-        "total_files": total_files,
-    });
-    if let Some(rel) = file {
-        let wanted = rel.replace('\\', "/");
-        if is_sensitive_diff_file(&wanted) {
-            out["file"] = json!(shown(&wanted, 300).0);
-            out["note"] = json!("Patch hidden for a key or environment file.");
-            return Some(out);
-        }
-        match crate::git::session_patch(&top, &changes.fork_point, Some(Path::new(&wanted))) {
-            Ok(raw) => {
-                let (patch, truncated) = sanitize_patch(&raw);
-                out["file"] = json!(shown(&wanted, 300).0);
-                out["patch"] = json!(patch);
-                out["truncated"] = json!(truncated);
-            }
-            Err(_) => {
-                out["file"] = json!(shown(&wanted, 300).0);
-                out["note"] = json!("Could not read the patch for this file.");
-            }
-        }
-    }
-    Some(out)
+    checkout_diff(checkout, &s.id, &s.repo, projects, file)
 }
 
 /// One conversation. `None`: no such session, or one the phone may not see; the caller cannot tell which.
@@ -778,6 +961,7 @@ impl LiveSource {
                 self.starting().remove(&s.id);
                 done
             }
+            (Act::CleanWorktree { .. }, _) => Err((404, "not found".into())),
         }
     }
 
@@ -958,6 +1142,32 @@ impl GatewaySource for LiveSource {
 
     fn diff(&self, id: &str, file: Option<&str>) -> Option<Value> {
         self.with_sessions(|all, projects| session_diff(all, projects, id, file))
+    }
+
+    fn project_files(&self, project: &str, path: &str) -> Option<Value> {
+        let projects = HearthConfig::load(&self.paths).phone_projects();
+        project_files_view(&projects, project, path)
+    }
+
+    fn project_file(&self, project: &str, path: &str) -> Option<Value> {
+        let projects = HearthConfig::load(&self.paths).phone_projects();
+        project_file_view(&projects, project, path)
+    }
+
+    fn project_diff(&self, project: &str, file: Option<&str>) -> Option<Value> {
+        let projects = HearthConfig::load(&self.paths).phone_projects();
+        project_diff_view(&projects, project, file)
+    }
+
+    fn clean_worktree(&self, project: &str, branch: &str) -> Done {
+        let mut busy_ids: HashSet<String> = self.held().into_iter().map(|r| r.session).collect();
+        busy_ids.extend(self.starting().iter().cloned());
+        let (out, msg) = self.with_sessions(|all, projects| {
+            clean_project_worktree(projects, all, &busy_ids, project, branch)
+        })?;
+        let _ = self.with_db(|db| db.mark_worktree_status(&out.worktree.path, crate::db::WorktreeStatus::Cleaned));
+        self.projects_cache.forget();
+        Ok(Some(msg))
     }
 
     /// Whatever is read after this is at least as new as the stamps: a phone that is told of a change must not get an

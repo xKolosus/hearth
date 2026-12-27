@@ -9,7 +9,7 @@ use crate::diff_panel::DiffAction;
 use crate::diff_view::DiffTarget;
 use crate::platform_os::copy_to_clipboard;
 use crate::ui::{format_prompt_with_attachments, ViewMode};
-use crate::worktrees_panel::{format_clean_done, WorktreesAction};
+use crate::worktrees_panel::{format_ask_mention, format_clean_done, WorktreesAction};
 use hearth_core::artifact_scan::normalize_path_key;
 use hearth_core::git::{cleanup_branch, create_task_worktree};
 use hearth_core::{Provider, RunRequest, TrackedWorktree, WorktreeStatus};
@@ -393,6 +393,23 @@ impl HearthApp {
                     }
                 }
                 self.state.refresh_banner(ui, &self.ids);
+            }
+            WorktreesAction::CopyPath(path) => {
+                let s = path.display().to_string();
+                match copy_to_clipboard(&s) {
+                    Ok(()) => self.state.toast = Some(format!("Copied path: {s}")),
+                    Err(e) => self.state.toast = Some(format!("Copy failed: {e}")),
+                }
+                self.state.refresh_banner(ui, &self.ids);
+            }
+            WorktreesAction::AskAboutFile { path } => {
+                let current = ui.field_text(self.ids.composer).to_string();
+                let next = format_ask_mention(&current, &path);
+                ui.set_field_text(self.ids.composer, &next);
+                self.state.toast = Some(format!("Added @{path} to composer."));
+                self.state.refresh_banner(ui, &self.ids);
+                ui.focus(Some(self.ids.composer), false);
+                ui.damage_all();
             }
         }
     }

@@ -795,10 +795,128 @@ fn projects_and_diff_hide_private_projects_and_refuse_traversal() {
     assert_eq!(big_d["truncated"], true);
     assert!(!big_d["patch"].as_str().unwrap().contains("sk-1234"));
 
-    // 3. Gateway refuses path traversal in /diff?file=...
+    // 3. Gateway refuses path traversal and Windows alias spellings in /diff, /project/files, /project/file, /project/diff.
     let (addr, p) = up(&tmp);
     let token = pair(addr, &p, "phone");
     assert_eq!(get(addr, "/diff?id=s-open&file=../secret.txt", Some(&token)).0, 400);
     assert_eq!(get(addr, "/diff?id=s-open&file=C:/Windows/win.ini", Some(&token)).0, 400);
+    assert_eq!(get(addr, "/project/files?project=open-shop&path=../secret", Some(&token)).0, 400);
+    assert_eq!(get(addr, "/project/file?project=open-shop&path=.git/config", Some(&token)).0, 400);
+    assert_eq!(get(addr, "/project/file?project=open-shop&path=.git./config", Some(&token)).0, 400);
+    assert_eq!(get(addr, "/project/file?project=open-shop&path=server.key.", Some(&token)).0, 400);
+    assert_eq!(get(addr, "/project/diff?project=open-shop&file=../secret", Some(&token)).0, 400);
     assert_eq!(get(addr, "/projects", Some(&token)).0, 200);
+    // Unencrypted POST /worktree/clean is refused (403, M8).
+    let unenc_body = json!({"id":"open-shop","branch":"hearth/done","mark":"m1"}).to_string();
+    let (code_unenc, _) = raw(
+        addr,
+        format!(
+            "POST /worktree/clean HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{unenc_body}",
+            unenc_body.len()
+        )
+        .as_bytes(),
+    );
+    assert_eq!(code_unenc, 403);
+
+    // 4. Direct project files, file preview, project diff, and safe worktree clean enforce privacy & clean+merged guards.
+    let pf = super::live::project_files_view(&nested_projects, "open-shop", "").unwrap();
+    let names: Vec<&str> = pf["entries"].as_array().unwrap().iter().filter_map(|e| e["name"].as_str()).collect();
+    assert!(names.contains(&"app.rs") && !names.contains(&"diary"), "private subfolder excluded: {names:?}");
+    assert!(super::live::project_files_view(&nested_projects, "secret-vault", "").is_none());
+    assert!(super::live::project_file_view(&nested_projects, "open-shop", "diary/note.txt").is_none());
+    // Folder status rollup excludes changes inside private subfolders (M3).
+    std::fs::create_dir_all(open.join("wrap/priv")).unwrap();
+    std::fs::write(open.join("wrap/ok.rs"), "pub fn ok() {}\n").unwrap();
+    std::fs::write(open.join("wrap/priv/secret.txt"), "top secret\n").unwrap();
+    crate::git::git(&open, &["add", "wrap/ok.rs"]).unwrap();
+    crate::git::git(&open, &["commit", "-q", "-m", "add wrap/ok"]).unwrap();
+    let mut priv_sub = project(&open.join("wrap/priv").to_string_lossy(), "priv");
+    priv_sub.private = true;
+    let m3_projects = [project(&open.to_string_lossy(), "open-shop"), priv_sub];
+    let pf_m3 = super::live::project_files_view(&m3_projects, "open-shop", "").unwrap();
+    let wrap_entry = pf_m3["entries"].as_array().unwrap().iter().find(|e| e["name"] == "wrap").unwrap();
+    assert!(wrap_entry["status"].is_null(), "private subfolder dirty file must not mark parent folder: {wrap_entry}");
+
+    let app_file = super::live::project_file_view(&nested_projects, "open-shop", "app.rs").unwrap();
+    assert!(app_file["text"].as_str().unwrap().contains("fn main"));
+    std::fs::write(open.join(".env"), "TOKEN=sk-secret1234567890\n").unwrap();
+    let env_file = super::live::project_file_view(&nested_projects, "open-shop", ".env").unwrap();
+    assert_eq!(env_file["sensitive"], true);
+    assert!(env_file["text"].is_null());
+
+    // Direct project diff without any session id.
+    std::fs::write(open.join("app.rs"), "fn main() { /* main edit */ }\n").unwrap();
+    let pd = super::live::project_diff_view(&nested_projects, "open-shop", Some("app.rs")).unwrap();
+    assert!(pd["patch"].as_str().unwrap().contains("main edit"));
+    assert!(super::live::project_diff_view(&nested_projects, "secret-vault", None).is_none());
+
+    // Ambiguous project names are refused (M4).
+    let open2 = tmp.path().join("open-shop-2");
+    std::fs::create_dir_all(&open2).unwrap();
+    let ambig = [project(&open.to_string_lossy(), "open-shop"), project(&open2.to_string_lossy(), "open-shop")];
+    assert!(super::live::project_files_view(&ambig, "open-shop", "").is_none());
+
+    // Safe phone clean: refuses dirty/unmerged/live-session worktree, succeeds on clean + merged Hearth worktree.
+    let empty_busy = std::collections::HashSet::new();
+    let dirty_err = super::live::clean_project_worktree(&projects, &sessions, &empty_busy, "open-shop", &wt.branch).unwrap_err();
+    assert_eq!(dirty_err.0, 409);
+    // Reset open/app.rs so merge works cleanly, create a clean+merged worktree, test live-session guard (B3), then clean it.
+    let _ = crate::git::git(&open, &["checkout", "--", "app.rs"]);
+    let (_, done_wt) = crate::git::create_task_worktree(&copies, "hearth/", &open, "Done task").unwrap();
+    std::fs::create_dir_all(done_wt.path.join("sub")).unwrap();
+    std::fs::write(done_wt.path.join("sub/done.txt"), "ok\n").unwrap();
+    crate::git::git(&done_wt.path, &["add", "sub/done.txt"]).unwrap();
+    crate::git::git(&done_wt.path, &["commit", "-q", "-m", "done"]).unwrap();
+    crate::git::git(&open, &["merge", "--no-ff", "-q", "-m", "merge done", &done_wt.branch]).unwrap();
+
+    // Live session inside a subfolder of the worktree blocks Clean (B3).
+    let mut live_sub = make_sess("s-live-sub", "open-shop", done_wt.path.join("sub"));
+    live_sub.live = Some(crate::model::LiveState { status: crate::model::LiveStatus::Idle, since: None, name: None });
+    let live_err = super::live::clean_project_worktree(&projects, &[live_sub], &empty_busy, "open-shop", &done_wt.branch).unwrap_err();
+    assert_eq!(live_err.0, 409);
+
+    // Route-level TLS test: Watch -> 403, Full + encrypted -> 200, private -> 404, repeated mark -> idempotent 200 (M8).
+    struct CleanStub {
+        projects: Vec<MachineProject>,
+    }
+    impl GatewaySource for CleanStub {
+        fn machine_name(&self) -> String { "pc".into() }
+        fn env(&self) -> Value { json!({}) }
+        fn sessions(&self) -> Value { json!({"sessions": []}) }
+        fn session(&self, _: &str, _: Option<u64>) -> Option<Value> { None }
+        fn anvil(&self) -> Value { json!({}) }
+        fn usage(&self) -> Value { json!({}) }
+        fn stamps(&self) -> super::changes::Stamps { Default::default() }
+        fn clean_worktree(&self, project: &str, branch: &str) -> super::acts::Done {
+            let (_, msg) = super::live::clean_project_worktree(&self.projects, &[], &Default::default(), project, branch)?;
+            Ok(Some(msg))
+        }
+    }
+    let tls_tmp = TempDir::new().unwrap();
+    let tls_paths = paths(&tls_tmp);
+    let cert = super::tests_tls::a_certificate();
+    let tls_addr = super::doors::start(
+        "127.0.0.1:0".parse().unwrap(),
+        super::answers::Gateway::new(store(&tls_paths), std::sync::Arc::new(CleanStub { projects: projects.to_vec() })),
+        Some(&cert),
+    )
+    .unwrap();
+    let tok = super::tests_tls::paired(tls_addr, &cert.fingerprint, &tls_paths);
+    let post_tls = |body: Value| {
+        let s = body.to_string();
+        let req = format!(
+            "POST /worktree/clean HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {tok}\r\nContent-Length: {}\r\n\r\n{s}",
+            s.len()
+        );
+        super::tests_tls::ask(&mut super::tests_tls::connect(tls_addr, &cert.fingerprint).unwrap(), &req)
+    };
+    let clean_body = json!({"id": "open-shop", "branch": done_wt.branch, "mark": "clean-m1"});
+    assert_eq!(post_tls(clean_body.clone()).0, 403, "Watch phone refused");
+    assert!(store(&tls_paths).set_level("phone", super::store::Level::Full).unwrap());
+    assert_eq!(post_tls(json!({"id": "secret-vault", "branch": done_wt.branch, "mark": "clean-priv"})).0, 404);
+    let (c1, b1) = post_tls(clean_body.clone());
+    assert_eq!(c1, 200, "{b1}");
+    assert!(!done_wt.path.exists());
+    let (c2, _) = post_tls(clean_body);
+    assert_eq!(c2, 200, "repeated mark replays cached 200 idempotently");
 }

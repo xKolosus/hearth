@@ -67,6 +67,26 @@ mod here {
                             link.diff(&id, file.as_deref());
                         }
                     }
+                    Ask::ProjectDiff { pc, project, file } => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.project_diff(&project, file.as_deref());
+                        }
+                    }
+                    Ask::ProjectFiles { pc, project, path } => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.project_files(&project, &path);
+                        }
+                    }
+                    Ask::ProjectFile { pc, project, path } => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.project_file(&project, &path);
+                        }
+                    }
+                    Ask::CleanWorktree { pc, project, branch, mark } => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.clean_worktree(&project, &branch, mark);
+                        }
+                    }
                     Ask::Disconnect(pc) => {
                         if let Some(at) = self.links.iter().position(|l| l.key == pc) {
                             self.links.remove(at).disconnect();

@@ -3,10 +3,10 @@
 //! A page is a list of [`Part`]s. When new data comes, [`Pages::show`] compares the parts with those on the screen and
 //! touches only what differs: a finger on a row, and the place the list was scrolled to, are not disturbed.
 
-use crate::data::{DiffFile, Job, Line, Question, Session, Want, WantKind, Window, WorktreeInfo};
+use crate::data::{DiffFile, Job, Line, Question, RepoEntry, Session, Want, WantKind, Window, WorktreeInfo};
 use crate::marks::{self, Sign};
 use crate::prose::Block;
-use crate::words::{ago, many, now, running, to_go};
+use crate::words::{ago, file_size, many, now, running, to_go};
 use hyperpane::canvas::{Canvas, Color, Path, Rect};
 use hyperpane::text::{register_font, shape, Font};
 use hyperpane::theme::Theme;
@@ -115,6 +115,35 @@ pub enum Do {
     Changes,
     /// Shows the lines of this file of it, asked for anew.
     Diff(String),
+    /// A project's own screen: the PC it is on, and its name.
+    Project(String, String),
+    Segment(Segment),
+    /// A folder of the project on the screen.
+    Folder(String),
+    /// A file of it, to read.
+    ReadFile(String),
+    /// The changed lines of the open file, or all of it.
+    Side(Side),
+    /// Reads anew what the project's screen shows.
+    Refresh,
+    /// Removes the copy with this branch.
+    Clean(String),
+}
+
+/// What a project's screen shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Segment {
+    #[default]
+    Changes,
+    Files,
+    Worktrees,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+    #[default]
+    Diff,
+    File,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +164,8 @@ pub enum Filter {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Part {
     Head { text: String, more: Option<(String, Do)> },
+    /// A head that is tapped to open what it names.
+    Title { text: String, act: Do },
     Group { rows: Vec<Row>, ember: bool },
     Calm { title: String, text: String },
     Press { text: String, act: Do, main: bool },
@@ -167,11 +198,14 @@ pub enum Row {
     /// A PC to choose, and how it is there.
     Pc { key: String, name: String, value: String, there: bool, shown: bool },
     /// The main folder of a project.
-    Main { branch: Option<String>, dirty: Option<u64> },
-    /// A copy beside it; `open`: the PC and the session a tap goes to, when the phone knows it.
-    Tree { tree: WorktreeInfo, open: Option<(String, String)> },
+    Main { branch: Option<String>, dirty: Option<u64>, open: Option<Do> },
+    /// A copy beside it; `open`: the PC and the session a tap goes to, when the phone knows it. `clean`: it can be
+    /// removed from here, and whether that is being done.
+    Tree { tree: WorktreeInfo, open: Option<(String, String)>, clean: Option<bool> },
     /// A changed file.
     File(DiffFile),
+    /// A folder or a file of a project.
+    Entry(RepoEntry),
 }
 
 impl Row {
@@ -185,10 +219,11 @@ impl Row {
             (Row::Left { title: a, .. }, Row::Left { title: b, .. }) => a == b,
             (Row::Fact { name: a, .. }, Row::Fact { name: b, .. }) => a == b,
             (Row::Pc { key: a, .. }, Row::Pc { key: b, .. }) => a == b,
-            (Row::Main { .. }, Row::Main { .. }) => true,
+            (Row::Main { open: x, .. }, Row::Main { open: y, .. }) => x == y,
             // Whether it can be tapped is set when the row is made.
-            (Row::Tree { tree: a, open: x }, Row::Tree { tree: b, open: y }) => a.slug == b.slug && a.branch == b.branch && x == y,
+            (Row::Tree { tree: a, open: x, .. }, Row::Tree { tree: b, open: y, .. }) => a.slug == b.slug && a.branch == b.branch && x == y,
             (Row::File(a), Row::File(b)) => a.path == b.path,
+            (Row::Entry(a), Row::Entry(b)) => a.path == b.path && a.is_dir == b.is_dir,
             _ => false,
         }
     }
@@ -350,13 +385,21 @@ impl Pages {
                 }
                 row
             }
+            Part::Title { text, act } => {
+                let row = ui.row(list, Style::new().w(ALL).h(Len::Px(TOUCH)).pad(4.0, if self.shown.is_empty() { 0.0 } else { 14.0 }, 4.0, 0.0).radius(10.0).gap(8.0).cross(Align::Center).clickable());
+                ui.text(row, Label::new(text, f.medium, 15.0, BODY), Style::new().w(ALL));
+                ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| chevron(c, r, false)), Style::new().size(12.0, 12.0));
+                ui.set_name(row, &format!("Open {text}"));
+                self.acts.insert(row, act.clone());
+                row
+            }
             Part::Group { rows, ember } => {
                 let group = ui.column(list, Style::new().w(ALL).radius(14.0).fill(if *ember { EMBER_SOFT } else { SURFACE }));
                 for (i, row) in rows.iter().enumerate() {
                     if i > 0 {
                         // It begins where the words of the rows do.
                         let from = match row {
-                            Row::Left { .. } | Row::Fact { .. } | Row::Main { .. } | Row::Tree { .. } | Row::File(_) => 14.0,
+                            Row::Left { .. } | Row::Fact { .. } | Row::Main { .. } | Row::Tree { .. } | Row::File(_) | Row::Entry(_) => 14.0,
                             Row::Pc { .. } => 34.0,
                             _ => 58.0,
                         };
@@ -370,6 +413,9 @@ impl Pages {
                         Row::Queued { .. } => Some(Do::Tab(Tab::Queue)),
                         Row::Tree { open, .. } => open.as_ref().map(|(pc, id)| Do::Open(pc.clone(), id.clone())),
                         Row::File(f) => Some(Do::Diff(f.path.clone())),
+                        Row::Main { open, .. } => open.clone(),
+                        Row::Entry(e) if e.is_dir => Some(Do::Folder(e.path.clone())),
+                        Row::Entry(e) => Some(Do::ReadFile(e.path.clone())),
                         _ => None,
                     };
                     if act.is_some() {
@@ -617,7 +663,7 @@ impl Pages {
                 ui.text(node, Label::new(name, f.sans, 16.0, INK), Style::new().w(ALL).pad(0.0, 3.0, 0.0, 3.0));
                 ui.text(node, Label::new(value, f.sans, 15.0, MUTED), Style::new());
             }
-            Row::Main { branch, dirty } => {
+            Row::Main { branch, dirty, .. } => {
                 ui.text(node, Label::new("Main checkout", f.sans, 16.0, INK), Style::new().w(ALL).pad(0.0, 3.0, 0.0, 3.0));
                 if let Some(branch) = branch {
                     pill(ui, node, branch, BODY);
@@ -629,7 +675,7 @@ impl Pages {
                 };
                 ui.text(node, Label::new(&words, f.sans, 15.0, ink), Style::new());
             }
-            Row::Tree { tree: w, open } => {
+            Row::Tree { tree: w, open, clean } => {
                 if open.is_some() {
                     ui.set_name(node, &w.slug);
                 }
@@ -655,6 +701,37 @@ impl Pages {
                 }
                 if !w.own {
                     pill(ui, pills, "external", MUTED);
+                }
+                match clean {
+                    Some(true) => {
+                        ui.text(node, Label::new("Cleaning…", f.medium, 14.0, MUTED), Style::new());
+                    }
+                    Some(false) => {
+                        let b = ui.button(node, press("Clean", f.medium, 14.0, INK, SURFACE), Style::new().h(Len::Px(TOUCH)).pad(14.0, 0.0, 14.0, 0.0).radius(12.0).fill(HOVER));
+                        self.acts.insert(b, Do::Clean(w.branch.clone()));
+                    }
+                    None => {}
+                }
+            }
+            Row::Entry(e) => {
+                ui.set_name(node, &e.path);
+                if e.is_dir {
+                    ui.custom(node, Rc::new(move |c: &mut dyn Canvas, r: Rect| chevron(c, r, false)), Style::new().size(12.0, 12.0));
+                }
+                let name = if e.is_dir { format!("{}/", e.name) } else { e.name.clone() };
+                ui.paragraph(node, Paragraph::new(&name, if e.is_dir { f.medium } else { f.sans }, 15.0, INK).leading(1.25), Style::new().w(ALL).pad(0.0, 3.0, 0.0, 3.0));
+                if let Some(status) = &e.status {
+                    let ink = match status.as_str() {
+                        "M" => AMBER,
+                        "A" => GREEN,
+                        _ => MUTED,
+                    };
+                    pill(ui, node, status, ink);
+                }
+                if e.sensitive {
+                    pill(ui, node, "hidden", MUTED);
+                } else if let Some(size) = e.size.filter(|_| !e.is_dir) {
+                    ui.text(node, Label::new(&file_size(size), f.digits, 13.5, MUTED), Style::new());
                 }
             }
             Row::File(file) => {

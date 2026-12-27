@@ -31,8 +31,12 @@ It runs as `hearth gateway-program`, which `serve/gateway_keeper.rs` starts and 
   never an address to open, never an instruction.
 - The phone parses these answers (`phone/src/data.rs`) and the code (`phone/src/offer.rs`). `offer.rs` here and there test
   the same example: change both.
-- `/projects` and `/diff` follow the same privacy rules: private projects and unknown sessions return 404/empty, no local
-  absolute paths leave the PC, and `/diff?file=` accepts repo-relative paths only.
+- `/projects`, `/diff`, `/project/files`, `/project/file`, `/project/diff` follow the same privacy rules: private projects
+  and private subfolders return 404/empty and count in no number, no local absolute paths leave the PC, traversal and
+  `.git` paths are refused (400), sensitive files (`.env*`, `*.pem`, `*.key`, `serve.json`) are hidden without opening
+  them, and secrets are scrubbed before 64 KB truncation.
+- `POST /worktree/clean` requires `Level::Full`, encryption, and an idempotency `mark`, and removes only Hearth-owned,
+  clean, merged worktrees with no active session (never `force`).
 
 ## Test
 

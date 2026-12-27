@@ -185,6 +185,42 @@ pub struct DiffFile {
     pub removed: Option<u64>,
 }
 
+/// One folder or file of a project.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RepoEntry {
+    pub name: String,
+    /// From the project's main folder, with `/`.
+    pub path: String,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+    /// `M` changed, `A` added, `?` not tracked.
+    pub status: Option<String>,
+    /// It may hold keys: the PC never sends what is in it.
+    pub sensitive: bool,
+}
+
+/// What one folder of a project holds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectDir {
+    pub project: String,
+    pub path: String,
+    pub entries: Vec<RepoEntry>,
+}
+
+/// One file of a project, to read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileView {
+    pub project: String,
+    pub path: String,
+    pub text: Option<String>,
+    pub binary: bool,
+    pub sensitive: bool,
+    /// The text is only the start of the file.
+    pub truncated: bool,
+    pub size: u64,
+    pub note: Option<String>,
+}
+
 /// What a line of a patch is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
@@ -208,6 +244,8 @@ const MOST_LINES: usize = 1_500;
 const MOST_BLOCKS: usize = 600;
 const MOST_LINE: usize = 600;
 const MOST_IN_A_BLOCK: usize = 60;
+/// Of one folder.
+const MOST_ENTRIES: usize = 300;
 
 fn cut(s: &str) -> &str {
     s.char_indices().nth(MOST_CHARS).map_or(s, |(end, _)| &s[..end])
@@ -376,12 +414,8 @@ pub fn diff(v: &Value) -> DiffSummary {
         added: f["added"].as_u64(),
         removed: f["removed"].as_u64(),
     });
-    let mut patch = v["patch"].as_str().filter(|p| !p.is_empty());
-    let mut truncated = v["truncated"] == true;
-    if let Some(all) = patch.filter(|p| p.len() > MOST_PATCH) {
-        let end = (0..=MOST_PATCH).rev().find(|&i| all.is_char_boundary(i)).unwrap_or(0);
-        (patch, truncated) = (Some(&all[..end]), true);
-    }
+    let (patch, cut) = start_of(v["patch"].as_str().filter(|p| !p.is_empty()));
+    let truncated = v["truncated"] == true || cut;
     DiffSummary {
         id: text(v, "id"),
         project: text(v, "project"),
@@ -394,6 +428,61 @@ pub fn diff(v: &Value) -> DiffSummary {
         truncated,
         note: some_text(v, "note"),
     }
+}
+
+/// What is kept of a long text, and whether that is not all of it.
+fn start_of(text: Option<&str>) -> (Option<&str>, bool) {
+    let Some(all) = text.filter(|t| t.len() > MOST_PATCH) else { return (text, false) };
+    let end = (0..=MOST_PATCH).rev().find(|&i| all.is_char_boundary(i)).unwrap_or(0);
+    (Some(&all[..end]), true)
+}
+
+pub fn project_dir(v: &Value) -> ProjectDir {
+    let mut entries = list(v, "entries", MOST_ENTRIES, |e| RepoEntry {
+        name: text(e, "name"),
+        path: text(e, "path"),
+        is_dir: e["is_dir"] == true,
+        size: e["size"].as_u64(),
+        status: some_text(e, "status"),
+        sensitive: e["sensitive"] == true,
+    });
+    entries.retain(|e| !e.name.is_empty() && !e.path.is_empty());
+    // Folders first, each kind in the PC's order.
+    entries.sort_by_key(|e| !e.is_dir);
+    ProjectDir { project: text(v, "project"), path: text(v, "path"), entries }
+}
+
+pub fn file_view(v: &Value) -> FileView {
+    let (kept, cut) = start_of(v["text"].as_str());
+    let sensitive = v["sensitive"] == true;
+    FileView {
+        project: text(v, "project"),
+        path: text(v, "path"),
+        // Never shown for a file that is said to be hidden, whatever came with it.
+        text: kept.filter(|_| !sensitive).map(str::to_string),
+        binary: v["binary"] == true,
+        sensitive,
+        truncated: v["truncated"] == true || cut,
+        size: v["size"].as_u64().unwrap_or(0),
+        note: some_text(v, "note"),
+    }
+}
+
+/// A line as it is shown: no tabs, and not without end.
+fn shown_line(line: &str) -> String {
+    let mut shown = line.replace('\t', "    ");
+    if let Some((end, _)) = shown.char_indices().nth(MOST_LINE) {
+        shown.truncate(end);
+        shown.push('…');
+    }
+    shown
+}
+
+/// A file's text as blocks of lines, and whether some of it was left out.
+pub fn file_blocks(text: &str) -> (Vec<String>, bool) {
+    let mut lines = text.lines();
+    let shown: Vec<String> = lines.by_ref().take(MOST_LINES).map(shown_line).collect();
+    (shown.chunks(MOST_IN_A_BLOCK).map(|block| block.join("\n")).collect(), lines.next().is_some())
 }
 
 /// A patch as blocks of lines of one kind, and whether some of it was left out.
@@ -420,11 +509,7 @@ pub fn patch_blocks(patch: &str) -> (Vec<(Line, String)>, bool) {
         } else {
             Line::Same
         };
-        let mut shown = line.replace('\t', "    ");
-        if let Some((end, _)) = shown.char_indices().nth(MOST_LINE) {
-            shown.truncate(end);
-            shown.push('…');
-        }
+        let shown = shown_line(line);
         if let Some((last, block)) = out.last_mut().filter(|(last, _)| *last == kind && in_block < MOST_IN_A_BLOCK) {
             let _ = last;
             block.push('\n');
@@ -491,6 +576,47 @@ mod tests {
         let bare = diff(&json!({"id": "a", "branch": null, "files": [{"path": "img.png", "added": null, "removed": null}]}));
         assert_eq!(bare.files, [DiffFile { path: "img.png".into(), added: None, removed: None }]);
         assert_eq!((bare.branch, bare.base, bare.file, bare.patch, bare.note, bare.truncated, bare.total_files), (None, None, None, None, None, false, 1));
+    }
+
+    #[test]
+    fn a_folder_is_read_with_folders_first_and_odd_entries_left_out() {
+        let v = json!({"project": "hearth", "path": "crates", "entries": [
+            {"name": ".env", "path": ".env", "is_dir": false, "size": 42, "status": null, "sensitive": true},
+            {"name": "src", "path": "crates/src", "is_dir": true, "size": null, "status": "M"},
+            {"name": "", "path": "crates/x"},
+            7,
+        ]});
+        let d = project_dir(&v);
+        assert_eq!((d.project.as_str(), d.path.as_str()), ("hearth", "crates"));
+        let src = RepoEntry { name: "src".into(), path: "crates/src".into(), is_dir: true, status: Some("M".into()), ..RepoEntry::default() };
+        let env = RepoEntry { name: ".env".into(), path: ".env".into(), size: Some(42), sensitive: true, ..RepoEntry::default() };
+        assert_eq!(d.entries, [src, env]);
+        assert_eq!(project_dir(&json!({"entries": "no"})), ProjectDir::default());
+    }
+
+    #[test]
+    fn a_file_is_read_and_a_hidden_one_has_no_text() {
+        let v = json!({"project": "hearth", "path": "src/lib.rs", "text": "pub fn a() {}", "binary": false, "sensitive": false, "truncated": true, "size": 4200, "note": "n"});
+        let f = file_view(&v);
+        assert_eq!((f.path.as_str(), f.text.as_deref(), f.truncated, f.size, f.note.as_deref()), ("src/lib.rs", Some("pub fn a() {}"), true, 4200, Some("n")));
+        assert_eq!(file_view(&json!({"text": "KEY=1", "sensitive": true})).text, None);
+        assert_eq!(file_view(&json!({"binary": true, "text": null})), FileView { binary: true, ..FileView::default() });
+        // Longer than a short text of the PC's, and shown whole all the same.
+        assert_eq!(file_view(&json!({"text": "a".repeat(20_000)})).text.map(|t| t.len()), Some(20_000));
+        let big = file_view(&json!({"text": "é".repeat(MOST_PATCH)}));
+        assert!(big.truncated && big.text.is_some_and(|t| t.len() <= MOST_PATCH));
+    }
+
+    #[test]
+    fn a_files_lines_come_in_blocks_and_a_huge_one_is_cut() {
+        let lines = |n: usize| (0..n).map(|i| format!("{i}\r\n")).collect::<String>();
+        let (blocks, cut) = file_blocks(&lines(MOST_IN_A_BLOCK + 1));
+        assert!(!cut && blocks.len() == 2 && blocks[0].starts_with("0\n1\n") && blocks[1] == MOST_IN_A_BLOCK.to_string());
+        let (blocks, cut) = file_blocks(&lines(MOST_LINES + 5));
+        assert!(cut && blocks.len() == MOST_LINES.div_ceil(MOST_IN_A_BLOCK));
+        let (long, _) = file_blocks(&format!("\t{}", "x".repeat(2 * MOST_LINE)));
+        assert!(long[0].starts_with("    x") && long[0].ends_with('…') && long[0].chars().count() == MOST_LINE + 1);
+        assert_eq!(file_blocks(""), (Vec::new(), false));
     }
 
     #[test]

@@ -51,6 +51,22 @@ pub trait GatewaySource: Send + Sync {
     fn diff(&self, _id: &str, _file: Option<&str>) -> Option<Value> {
         None
     }
+    /// Lists one directory inside an allowed project (never absolute paths or private subfolders).
+    fn project_files(&self, _project: &str, _path: &str) -> Option<Value> {
+        None
+    }
+    /// Bounded read-only preview of one repo-relative file inside an allowed project.
+    fn project_file(&self, _project: &str, _path: &str) -> Option<Value> {
+        None
+    }
+    /// Changed files (and optional bounded patch) of an allowed project's main checkout.
+    fn project_diff(&self, _project: &str, _file: Option<&str>) -> Option<Value> {
+        None
+    }
+    /// Safely removes a clean, merged Hearth-owned worktree of an allowed project (never forced).
+    fn clean_worktree(&self, _project: &str, _branch: &str) -> Done {
+        Err((404, "not found".into()))
+    }
     /// Carries out what a phone that may do so wants of a session. A session that is not for the phone is not found.
     fn act(&self, _id: &str, _act: Act) -> Done {
         Err((404, "not found".into()))
@@ -180,8 +196,9 @@ impl Gateway {
     pub fn respond(&self, guest: &mut Guest, req: &Request) -> Reply {
         let path = req.path.as_str();
         let allowed = match path {
-            "/env" | "/sessions" | "/session" | "/changes" | "/anvil" | "/usage" | "/addresses" | "/projects" | "/diff" => "GET",
-            "/pair" | "/say" | "/answer" | "/stop" => "POST",
+            "/env" | "/sessions" | "/session" | "/changes" | "/anvil" | "/usage" | "/addresses" | "/projects" | "/diff"
+            | "/project/files" | "/project/file" | "/project/diff" => "GET",
+            "/pair" | "/say" | "/answer" | "/stop" | "/worktree/clean" => "POST",
             _ => return not_found().into(),
         };
         if req.method != allowed {
@@ -225,6 +242,9 @@ impl Gateway {
             "/usage" => (200, self.source.usage()),
             "/projects" => (200, self.source.projects()),
             "/diff" => self.diff(req),
+            "/project/files" => self.project_files(req),
+            "/project/file" => self.project_file(req),
+            "/project/diff" => self.project_diff(req),
             "/addresses" => (200, json!({"addresses": *self.addresses.lock().unwrap_or_else(PoisonError::into_inner)})),
             _ => (200, self.source.anvil()),
         }
@@ -236,8 +256,11 @@ impl Gateway {
         }
         let mut of = String::new();
         let (code, body) = self.acts.take(caller, req, |id, act| {
-            let done = self.source.act(id, act);
-            // An id is a phone's own words until a session was found by it.
+            let done = match act {
+                Act::CleanWorktree { branch } => self.source.clean_worktree(id, &branch),
+                other => self.source.act(id, other),
+            };
+            // An id is a phone's own words until a session or project was found by it.
             if !matches!(done, Err((404, _))) {
                 of = format!(" {id}");
             }
@@ -275,6 +298,43 @@ impl Gateway {
             Some(_) => return error(400, "file must be a relative path inside the project"),
         };
         self.source.diff(&id, file.as_deref()).map_or_else(not_found, |v| (200, v))
+    }
+
+    fn project_files(&self, req: &Request) -> Answer {
+        let Some(project) = req.query("project").filter(|p| !p.is_empty() && p.len() <= MAX_ID) else {
+            return not_found();
+        };
+        let path = match req.query("path").filter(|p| !p.is_empty()) {
+            None => String::new(),
+            Some(p) if is_safe_rel_path(&p) => p,
+            Some(_) => return error(400, "path must stay inside the project"),
+        };
+        self.source.project_files(&project, &path).map_or_else(not_found, |v| (200, v))
+    }
+
+    fn project_file(&self, req: &Request) -> Answer {
+        let Some(project) = req.query("project").filter(|p| !p.is_empty() && p.len() <= MAX_ID) else {
+            return not_found();
+        };
+        let Some(path) = req.query("path").filter(|p| !p.is_empty()) else {
+            return error(400, "which file");
+        };
+        if !is_safe_rel_path(&path) {
+            return error(400, "path must stay inside the project");
+        }
+        self.source.project_file(&project, &path).map_or_else(not_found, |v| (200, v))
+    }
+
+    fn project_diff(&self, req: &Request) -> Answer {
+        let Some(project) = req.query("project").filter(|p| !p.is_empty() && p.len() <= MAX_ID) else {
+            return not_found();
+        };
+        let file = match req.query("file").filter(|f| !f.is_empty()) {
+            None => None,
+            Some(f) if is_safe_rel_path(&f) => Some(f),
+            Some(_) => return error(400, "file must be a relative path inside the project"),
+        };
+        self.source.project_diff(&project, file.as_deref()).map_or_else(not_found, |v| (200, v))
     }
 
     fn changes(&self, guest: &mut Guest, caller: &Caller, req: &Request) -> Answer {
@@ -363,7 +423,8 @@ impl Gateway {
     }
 }
 
-/// A repo-relative file path for `/diff?file=...`: rejects absolute paths, drive prefixes, `..`, and control chars.
+/// A repo-relative file path for `/diff?file=...` and `/project/*`: rejects absolute paths, drive prefixes, `..`,
+/// `.git` internals, trailing dots/spaces (Windows aliases), and control chars.
 fn is_safe_rel_path(raw: &str) -> bool {
     use std::path::{Component, Path};
     if raw.is_empty() || raw.len() > 300 || raw.chars().any(|c| c.is_control() || c == ':') {
@@ -372,7 +433,13 @@ fn is_safe_rel_path(raw: &str) -> bool {
     let mut saw = false;
     for comp in Path::new(raw).components() {
         match comp {
-            Component::Normal(_) => saw = true,
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.ends_with('.') || s.ends_with(' ') || s.eq_ignore_ascii_case(".git") {
+                    return false;
+                }
+                saw = true;
+            }
             _ => return false,
         }
     }

@@ -407,7 +407,7 @@ fn build_repo_header(repo: &str, path: Option<&PathBuf>, state: &RelayUiState) -
     let mut copy_path = MenuItem::new("repo_copy_path", "Copy Repo Path");
     let mut open_exp = MenuItem::new("repo_open_explorer", "Open in Explorer");
     let mut open_term = MenuItem::new("repo_open_terminal", "Open in Terminal");
-    let mut worktrees = MenuItem::new("repo_worktrees", "Worktrees\u{2026}");
+    let mut worktrees = MenuItem::new("repo_worktrees", "Project & Worktrees\u{2026}");
     if !has_path {
         let reason = "Repository folder unavailable";
         worktrees = worktrees.disabled(reason);

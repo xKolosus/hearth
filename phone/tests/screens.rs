@@ -843,3 +843,198 @@ fn an_older_pc_says_calmly_to_update_hearth() {
     h.hear(vec![Said::Page(0, page())]);
     assert!(h.sees("Nice. Run everything"), "the phone is still connected");
 }
+
+/// A project on the screen, opened from the list of projects, with what was asked for on the way taken.
+fn open_project(may_act: bool) -> Hand {
+    let mut h = Hand::full();
+    h.hear(vec![Said::Reached(Some(may_act))]);
+    h.tap("Sessions");
+    h.tap("Projects");
+    h.hear(vec![Said::Projects(Ok(projects()))]);
+    h.app.asks();
+    h.tap("harbour");
+    h
+}
+
+fn diff_ask(file: Option<&str>) -> Ask {
+    Ask::ProjectDiff { pc: KEY.into(), project: "harbour".into(), file: file.map(str::to_string) }
+}
+
+fn files_ask(path: &str) -> Ask {
+    Ask::ProjectFiles { pc: KEY.into(), project: "harbour".into(), path: path.into() }
+}
+
+fn file_ask(path: &str) -> Ask {
+    Ask::ProjectFile { pc: KEY.into(), project: "harbour".into(), path: path.into() }
+}
+
+fn changed(file: Option<&str>, v: Value) -> Said {
+    Said::ProjectDiff { project: "harbour".into(), file: file.map(str::to_string), got: Ok(v) }
+}
+
+fn folder(path: &str, entries: Value) -> Said {
+    Said::ProjectFiles { project: "harbour".into(), path: path.into(), got: Ok(json!({"project": "harbour", "path": path, "entries": entries})) }
+}
+
+fn file(path: &str, v: Value) -> Said {
+    Said::ProjectFile { project: "harbour".into(), path: path.into(), got: Ok(v) }
+}
+
+fn root_entries() -> Value {
+    json!([
+        {"name": "src", "path": "src", "is_dir": true, "size": null, "status": "M", "sensitive": false},
+        {"name": ".env", "path": ".env", "is_dir": false, "size": 42, "status": null, "sensitive": true},
+        {"name": "logo.png", "path": "logo.png", "is_dir": false, "size": 4_300, "status": "?", "sensitive": false},
+    ])
+}
+
+fn back(h: &mut Hand) {
+    assert!(h.app.back(&mut h.ui));
+    h.settle();
+}
+
+#[test]
+fn a_project_opens_on_its_changes_and_a_file_shows_its_lines_or_all_of_it() {
+    let mut h = open_project(false);
+    assert_eq!(h.app.asks(), [diff_ask(None)]);
+    assert!(h.sees("Changes") && h.sees("Files") && h.sees("Worktrees") && h.sees("Reading…"));
+    let mut v = json!({"id": "", "project": "harbour", "branch": "main", "base": "main", "total_files": 1, "files": [{"path": "src/lib.rs", "added": 12, "removed": 3}]});
+    h.hear(vec![changed(None, v.clone())]);
+    h.picture("g-project-changes");
+    assert!(h.sees("1 file changed") && h.sees("+12") && !h.sees("vs main"));
+    h.tap("src/lib.rs");
+    assert_eq!(h.app.asks(), [diff_ask(Some("src/lib.rs"))]);
+    v["file"] = json!("src/lib.rs");
+    v["patch"] = json!("@@ -1 +1 @@\n-old line\n+new line\n");
+    h.hear(vec![changed(Some("src/lib.rs"), v)]);
+    assert!(h.sees("+new line") && h.sees("Diff"));
+    h.tap("File");
+    assert_eq!(h.app.asks(), [file_ask("src/lib.rs")]);
+    h.hear(vec![file("src/lib.rs", json!({"text": "pub fn lamp() {}\n", "binary": false, "sensitive": false, "truncated": true, "size": 4200}))]);
+    h.picture("h-project-file");
+    assert!(h.sees("pub fn lamp() {}") && h.sees("Only the start of this file") && !h.sees("+new line"));
+    h.tap("Diff");
+    assert!(h.sees("+new line") && h.app.asks().is_empty(), "read already");
+    h.tap("Refresh");
+    assert_eq!(h.app.asks(), [diff_ask(Some("src/lib.rs"))]);
+    back(&mut h);
+    assert!(h.sees("1 file changed"));
+    back(&mut h);
+    assert!(h.sees("Main checkout"), "back to the projects");
+    h.tap("Main checkout");
+    assert_eq!(h.app.asks(), [diff_ask(None)], "the card opens it too");
+}
+
+#[test]
+fn folders_are_gone_into_and_back_out_of_and_hidden_and_binary_files_say_so() {
+    let mut h = open_project(false);
+    h.app.asks();
+    h.tap("Files");
+    assert_eq!(h.app.asks(), [files_ask("")]);
+    h.hear(vec![folder("", root_entries())]);
+    h.picture("i-project-files");
+    for words in ["harbour", "src/", "M", ".env", "hidden", "logo.png", "4.2 KB", "?"] {
+        assert!(h.sees(words), "{words}");
+    }
+    assert!(!h.sees("42 B"), "nothing is told about a hidden file");
+    h.tap("src/");
+    assert_eq!(h.app.asks(), [files_ask("src")]);
+    h.hear(vec![folder("", root_entries())]);
+    assert!(h.sees("Reading…") && !h.sees("logo.png"), "a late answer for the folder before");
+    h.hear(vec![folder("src", json!([{"name": "deep", "path": "src/deep", "is_dir": true}]))]);
+    assert!(h.sees("harbour / src"));
+    h.tap("deep/");
+    assert_eq!(h.app.asks(), [files_ask("src/deep")]);
+    h.hear(vec![folder("src/deep", json!([]))]);
+    assert!(h.sees("harbour / src / deep") && h.sees("Nothing to show in this folder."));
+    back(&mut h);
+    assert_eq!(h.app.asks(), [files_ask("src")]);
+    h.tap("Back");
+    assert_eq!(h.app.asks(), [files_ask("")]);
+    h.hear(vec![folder("", root_entries())]);
+    h.tap(".env");
+    assert_eq!(h.app.asks(), [file_ask(".env")]);
+    h.hear(vec![file(".env", json!({"text": null, "sensitive": true, "note": "File hidden for a key or environment file."}))]);
+    assert!(h.sees("File hidden for a key or environment file."));
+    assert!(!h.read().iter().any(|t| t.0 == "Diff"), "a file that was not opened from Changes");
+    back(&mut h);
+    assert!(h.sees("logo.png") && h.app.asks().is_empty());
+    h.tap("logo.png");
+    h.hear(vec![file("logo.png", json!({"text": null, "binary": true}))]);
+    assert!(h.sees("This is not a text file"));
+    back(&mut h);
+    back(&mut h);
+    assert!(h.sees("Main checkout"), "from the main folder back to the projects");
+}
+
+/// The copies of a project: one that may be cleaned, and two that may not.
+fn copies() -> Value {
+    let tree = |slug: &str, session: Value, dirty: u64, merged: bool, own: bool| json!({"slug": slug, "branch": format!("hearth/{slug}"), "session_id": session, "dirty": dirty, "ahead": 0, "behind": 0, "merged": merged, "own": own});
+    json!({"projects": [{"name": "harbour", "default_branch": "main", "main_dirty": 0, "worktrees": [
+        tree("done-hours", json!("s3"), 0, true, true),
+        tree("half-done", Value::Null, 2, true, true),
+        tree("someones", Value::Null, 0, true, false),
+    ]}]})
+}
+
+fn cleans(h: &Hand) -> usize {
+    h.read().iter().filter(|t| t.0 == "Clean").count()
+}
+
+#[test]
+fn a_merged_clean_copy_is_cleaned_once_and_the_projects_are_read_again() {
+    let mut watching = open_project(false);
+    watching.tap("Worktrees");
+    watching.hear(vec![Said::Projects(Ok(copies()))]);
+    assert!(watching.sees("done-hours") && cleans(&watching) == 0, "a phone that only watches cleans nothing");
+
+    let mut h = open_project(true);
+    h.app.asks();
+    h.tap("Worktrees");
+    assert!(h.app.asks().is_empty(), "they are here already");
+    h.hear(vec![Said::Projects(Ok(copies()))]);
+    h.picture("j-project-worktrees");
+    assert_eq!(cleans(&h), 1, "only the merged, clean one that Hearth made");
+    h.tap("Clean");
+    let mark = match &h.app.asks()[..] {
+        [Ask::CleanWorktree { pc, project, branch, mark }] if pc == KEY && project == "harbour" && branch == "hearth/done-hours" => mark.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(h.sees("Cleaning…") && cleans(&h) == 0);
+    h.hear(vec![Said::CleanedWorktree(mark, Err("A session is still running in this worktree.".into()))]);
+    assert!(h.sees("A session is still running") && cleans(&h) == 1 && h.app.asks().is_empty());
+    h.tap("Clean");
+    let mark = match &h.app.asks()[..] {
+        [Ask::CleanWorktree { mark, .. }] => mark.clone(),
+        other => panic!("{other:?}"),
+    };
+    h.hear(vec![Said::CleanedWorktree(mark, Ok(Some("Cleaned worktree and deleted merged branch hearth/done-hours.".into())))]);
+    assert_eq!(h.app.asks(), [Ask::Projects(KEY.into())]);
+    let mut left = copies();
+    left["projects"][0]["worktrees"].as_array_mut().unwrap().remove(0);
+    h.hear(vec![Said::Projects(Ok(left))]);
+    assert!(h.sees("Cleaned worktree and deleted") && h.sees("half-done") && cleans(&h) == 0);
+}
+
+#[test]
+fn a_copy_of_a_project_opens_its_session_and_back_returns_to_the_project() {
+    let mut h = open_project(true);
+    h.tap("Worktrees");
+    h.hear(vec![Said::Projects(Ok(copies()))]);
+    h.app.asks();
+    h.tap("done-hours");
+    assert_eq!(h.app.asks(), [Ask::Talk(KEY.into(), Some("s3".into()))]);
+    back(&mut h);
+    assert_eq!(h.app.asks(), [Ask::Talk(KEY.into(), None)]);
+    assert!(h.sees("half-done") && h.sees("Worktrees"));
+}
+
+#[test]
+fn an_older_pc_says_calmly_to_update_hearth_on_a_project_too() {
+    let mut h = open_project(false);
+    h.hear(vec![Said::ProjectDiff { project: "harbour".into(), file: None, got: Err("Update Hearth on this PC to see changes.".into()) }]);
+    assert!(h.sees("Update Hearth on this PC to see changes.") && !h.sees("Reading…"));
+    h.tap("Files");
+    h.hear(vec![Said::ProjectFiles { project: "harbour".into(), path: String::new(), got: Err("Update Hearth on this PC to see files.".into()) }]);
+    assert!(h.sees("Update Hearth on this PC to see files."));
+}

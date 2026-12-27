@@ -12,8 +12,8 @@ const NO_HOOKS: &str = "/dev/null";
 const LFS: [&str; 4] = ["git-lfs clean -- %f", "git-lfs smudge -- %f", "git-lfs smudge --skip -- %f", "git-lfs filter-process"];
 /// These neither read a file of the checkout nor write the index, so no filter and no merge program can run. `write-tree`
 /// and `reset` are not among them: they write the index, and for that look once more at files that changed just before.
-const NO_FILES: [&str; 11] =
-    ["rev-parse", "merge-base", "rev-list", "symbolic-ref", "config", "branch", "update-ref", "commit-tree", "ls-files", "log", "init"];
+const NO_FILES: [&str; 12] =
+    ["rev-parse", "merge-base", "rev-list", "symbolic-ref", "config", "branch", "update-ref", "commit-tree", "ls-files", "log", "init", "check-ignore"];
 
 /// Makes `cmd`, a git command with `args` in the repository that `place` names (`-C <folder>` or `--git-dir <folder>`), run
 /// nothing that only the repository's settings ask for. An error when that cannot be done.
@@ -43,8 +43,10 @@ pub(crate) fn guard(cmd: &mut Command, place: &[&OsStr], args: &[&str]) -> Resul
     for (i, (key, value)) in set.iter().enumerate() {
         cmd.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
     }
-    // A name with brackets is a name, not a pattern for others.
-    cmd.env("GIT_LITERAL_PATHSPECS", "1");
+    // A name with brackets is a name, not a pattern for others (`check-ignore` rejects literal pathspecs with exit 128).
+    if what != "check-ignore" {
+        cmd.env("GIT_LITERAL_PATHSPECS", "1");
+    }
     Ok(())
 }
 

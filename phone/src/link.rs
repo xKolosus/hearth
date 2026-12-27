@@ -75,6 +75,14 @@ pub enum Said {
     Projects(Result<Value, String>),
     /// What the session changed, with the lines of `file` when one was asked for.
     Diff { id: String, file: Option<String>, got: Result<Value, String> },
+    /// What a project's main folder changed, with the lines of `file` when one was asked for.
+    ProjectDiff { project: String, file: Option<String>, got: Result<Value, String> },
+    /// What one folder of a project holds.
+    ProjectFiles { project: String, path: String, got: Result<Value, String> },
+    /// One file of a project.
+    ProjectFile { project: String, path: String, got: Result<Value, String> },
+    /// What became of the clean-up with this mark: a word about it, or why it was not done.
+    CleanedWorktree(String, Result<Option<String>, String>),
 }
 
 /// Why a PC is out of reach, as far as the phone can tell.
@@ -547,7 +555,23 @@ impl Link {
 
     /// Has the PC do something. `mark` names it: the PC does what carries the same mark once, so it can be sent again
     /// after an answer that never came.
-    pub fn act(&self, path: &'static str, mark: String, mut body: Value) {
+    pub fn act(&self, path: &'static str, mark: String, body: Value) {
+        let missing = |_: &str| "The PC does not show this conversation to this phone, or its Hearth is older.".to_string();
+        self.post(path, mark, body, missing, Said::Acted);
+    }
+
+    /// Has the PC remove a merged, clean copy of a project; [`Said::CleanedWorktree`] follows.
+    pub fn clean_worktree(&self, project: &str, branch: &str, mark: String) {
+        // An older Hearth has no such address and says only "not found".
+        let missing = |why: &str| match why {
+            "" | "not found" => "Update Hearth on this PC to clean worktrees.".to_string(),
+            why => why.to_string(),
+        };
+        self.post("/worktree/clean", mark, json!({"id": project, "branch": branch}), missing, Said::CleanedWorktree);
+    }
+
+    /// One thing for the PC to do. `missing`: what to say when it answers "not found", given its own word.
+    fn post(&self, path: &'static str, mark: String, mut body: Value, missing: fn(&str) -> String, said: fn(String, Result<Option<String>, String>) -> Said) {
         let shared = self.shared.clone();
         let Some(pc) = shared.wanted().pc.clone() else { return };
         body["mark"] = json!(mark);
@@ -566,11 +590,11 @@ impl Link {
             let done = match answer {
                 Ok((200, v)) => Ok(v["note"].as_str().map(str::to_string)),
                 Ok((401, _)) => Err("The PC no longer knows this phone.".into()),
-                Ok((404, _)) => Err("The PC does not show this conversation to this phone, or its Hearth is older.".into()),
+                Ok((404, v)) => Err(missing(v["error"].as_str().unwrap_or_default())),
                 Ok((_, v)) => Err(v["error"].as_str().unwrap_or("The PC did not do it.").to_string()),
                 Err(_) => Err("The PC does not answer. Try again: it is never done twice.".into()),
             };
-            shared.say(Said::Acted(mark, done));
+            shared.say(said(mark, done));
             shared.wanted().talk_moved = true;
             shared.changed.notify_all();
         });
@@ -586,6 +610,27 @@ impl Link {
         let more = file.map_or_else(String::new, |f| format!("&file={}", encoded(f)));
         let (path, id, file) = (format!("/diff?id={}{more}", encoded(id)), id.to_string(), file.map(str::to_string));
         self.fetch(path, "Update Hearth on this PC to see changes.", move |got| Said::Diff { id, file, got });
+    }
+
+    /// Asks what a project's main folder changed, once; [`Said::ProjectDiff`] follows.
+    pub fn project_diff(&self, project: &str, file: Option<&str>) {
+        let more = file.map_or_else(String::new, |f| format!("&file={}", encoded(f)));
+        let (path, project, file) = (format!("/project/diff?project={}{more}", encoded(project)), project.to_string(), file.map(str::to_string));
+        self.fetch(path, "Update Hearth on this PC to see changes.", move |got| Said::ProjectDiff { project, file, got });
+    }
+
+    /// Asks what a folder of a project holds, once; [`Said::ProjectFiles`] follows. `path`: empty for the main folder.
+    pub fn project_files(&self, project: &str, path: &str) {
+        let more = if path.is_empty() { String::new() } else { format!("&path={}", encoded(path)) };
+        let (asked, project, path) = (format!("/project/files?project={}{more}", encoded(project)), project.to_string(), path.to_string());
+        self.fetch(asked, "Update Hearth on this PC to see files.", move |got| Said::ProjectFiles { project, path, got });
+    }
+
+    /// Asks for one file of a project, once; [`Said::ProjectFile`] follows.
+    pub fn project_file(&self, project: &str, path: &str) {
+        let (asked, project, path) = (format!("/project/file?project={}&path={}", encoded(project), encoded(path)), project.to_string(), path.to_string());
+        let missing = "This file can not be read. It may be gone, or Hearth on this PC needs an update.";
+        self.fetch(asked, missing, move |got| Said::ProjectFile { project, path, got });
     }
 
     /// One read that the person waits for. `missing`: what to say when the PC has no such page.
@@ -991,6 +1036,96 @@ pub(crate) mod tests {
         assert!(said.contains(&Said::Diff { id: "a b".into(), file: Some("src/x&y.rs".into()), got }), "{said:?}");
         assert!(asked.lock().unwrap().iter().any(|p| p == "/diff?id=a%20b&file=src%2Fx%26y.rs"));
         assert!(file.exists() && !said.contains(&Said::PutOut));
+        links[0].disconnect();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A PC that answers at once, with what this phone knows of it written in a folder of its own.
+    fn known(name: &str, answer: impl Fn(&str) -> (u16, Value) + Send + Sync + 'static) -> (PathBuf, PathBuf, Vec<Link>) {
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = door.local_addr().unwrap();
+        let dir = std::env::temp_dir().join(format!("hearth-phone-{name}-{}-{}", std::process::id(), at.port()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut pc = Pc::new(&a_server(door, answer), vec![at]).unwrap();
+        (pc.token, pc.name) = ("t".into(), "demo-pc".into());
+        let file = dir.join(format!("pc-{}.json", pc.key()));
+        pc.save(&file).unwrap();
+        let links = Link::all(&dir);
+        (dir, file, links)
+    }
+
+    /// Hears until `n` of what `counts` picks have come.
+    fn hear_until(link: &Link, n: usize, counts: fn(&Said) -> bool) -> Vec<Said> {
+        let (until, mut said) = (Instant::now() + Duration::from_secs(10), Vec::new());
+        while Instant::now() < until && said.iter().filter(|s| counts(s)).count() < n {
+            said.extend(link.hear());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        said
+    }
+
+    fn quiet() -> (u16, Value) {
+        std::thread::sleep(Duration::from_millis(100));
+        (200, json!({"mark": "a-1", "read": [], "addresses": []}))
+    }
+
+    #[test]
+    fn an_older_pc_has_no_project_pages_and_stays_paired() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let (dir, file, links) = known("older-project", move |path| {
+            log.lock().unwrap().push(path.to_string());
+            if path.starts_with("/project") || path.starts_with("/worktree") {
+                return (404, json!({"error": "not found"}));
+            }
+            quiet()
+        });
+        links[0].project_diff("my app", None);
+        links[0].project_files("my app", "src/a&b");
+        links[0].project_file("my app", "src/x y.rs");
+        links[0].clean_worktree("my app", "hearth/x", "m-1".into());
+        let said = hear_until(&links[0], 4, |s| matches!(s, Said::ProjectDiff { .. } | Said::ProjectFiles { .. } | Said::ProjectFile { .. } | Said::CleanedWorktree(..)));
+        let project = || "my app".to_string();
+        assert!(said.contains(&Said::ProjectDiff { project: project(), file: None, got: Err("Update Hearth on this PC to see changes.".into()) }), "{said:?}");
+        assert!(said.contains(&Said::ProjectFiles { project: project(), path: "src/a&b".into(), got: Err("Update Hearth on this PC to see files.".into()) }), "{said:?}");
+        assert!(said.iter().any(|s| matches!(s, Said::ProjectFile { got: Err(_), .. })), "{said:?}");
+        assert!(said.contains(&Said::CleanedWorktree("m-1".into(), Err("Update Hearth on this PC to clean worktrees.".into()))), "{said:?}");
+        let asked = asked.lock().unwrap().clone();
+        for path in ["/project/diff?project=my%20app", "/project/files?project=my%20app&path=src%2Fa%26b", "/project/file?project=my%20app&path=src%2Fx%20y.rs"] {
+            assert!(asked.iter().any(|p| p == path), "{path}: {asked:?}");
+        }
+        assert!(file.exists() && !said.contains(&Said::PutOut));
+        links[0].disconnect();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_worktree_is_cleaned_with_a_post_and_the_pcs_words_come_back() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let (dir, _, links) = known("clean", move |path| {
+            log.lock().unwrap().push(path.to_string());
+            if path != "/worktree/clean" {
+                return quiet();
+            }
+            match log.lock().unwrap().iter().filter(|p| *p == "/worktree/clean").count() {
+                1 => (200, json!({"done": true, "note": "Cleaned worktree and deleted merged branch hearth/x."})),
+                2 => (409, json!({"error": "A session is still running in this worktree."})),
+                _ => (404, json!({"error": "worktree not found"})),
+            }
+        });
+        let ask = |mark: &str| {
+            links[0].clean_worktree("app", "hearth/x", mark.into());
+            let said = hear_until(&links[0], 1, |s| matches!(s, Said::CleanedWorktree(..)));
+            said.into_iter().find_map(|s| match s {
+                Said::CleanedWorktree(m, done) if m == mark => Some(done),
+                _ => None,
+            })
+        };
+        assert_eq!(ask("m-1"), Some(Ok(Some("Cleaned worktree and deleted merged branch hearth/x.".into()))));
+        assert_eq!(ask("m-2"), Some(Err("A session is still running in this worktree.".into())));
+        assert_eq!(ask("m-3"), Some(Err("worktree not found".into())));
+        assert_eq!(asked.lock().unwrap().iter().filter(|p| *p == "/worktree/clean").count(), 3);
         links[0].disconnect();
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,28 +1,80 @@
-//! Lightweight modal sheet for viewing and managing a project's git worktrees.
+//! Unified modal **Project** sheet (`Files` | `Changes` | `Worktrees`) for one repository.
 //!
-//! Opens from the sidebar repo header context menu or subtle header button. All git operations run on
-//! [`WorktreeWorker`] off the UI thread; the controller only opens the sheet, polls it, and executes emitted
-//! [`WorktreesAction`]s.
+//! Opens from the sidebar repo header (`⎇` button) or context menu (`Project & Worktrees…`). All git and file IO
+//! runs on [`WorktreeWorker`] threads off the UI thread; the controller only opens the sheet, polls it, and
+//! executes emitted [`WorktreesAction`]s.
 
+use crate::patch_lines::{classify, LineKind, PatchLine};
 use crate::project_picker::plural;
 use crate::theme::{
     btn, fonts, ghost_btn, leading, pill, Palette, Tone, CONTROL_H_SM, LINE_UI, RADII, SCROLL_CLEARANCE,
     TEXT_SECONDARY, TEXT_TITLE, TEXT_UI,
 };
-use crate::worktree_jobs::{match_session, run, SessionRef, WorktreeAnswer, WorktreeJob, WorktreeRequest, WorktreeWorker};
+use crate::worktree_jobs::{
+    match_session, run, LoadedChanges, SessionRef, WorktreeAnswer, WorktreeJob, WorktreeRequest, WorktreeWorker,
+};
 use chrono::{DateTime, Utc};
-use hearth_core::git::{CleanOutcome, Landing, WorktreeHealth};
+use hearth_core::git::{
+    CleanOutcome, FileChange, FilePreview, FileStatus, Landing, RepoEntry, WorktreeHealth, DEFAULT_PREVIEW_BYTES,
+};
 use hearth_core::TrackedWorktree;
-use hyperpane::widgets::{Align, Ellipsis, Id, Label, Len, Overlay, Paragraph, Style, Ui, UiEvent};
+use hyperpane::canvas::{Canvas, Color, Rect};
+use hyperpane::text::{register_font, shape, Font, TextRun};
+use hyperpane::widgets::{
+    Align, Ellipsis, Field, Id, Label, Len, Overlay, Paragraph, RowBind, RowMake, Style, Ui, UiEvent,
+};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::OnceLock;
 
-const MARGIN: f32 = 48.0;
-const MIN_W: f32 = 580.0;
-const MAX_W: f32 = 760.0;
-const MIN_H: f32 = 340.0;
-const MAX_H: f32 = 560.0;
+const MARGIN: f32 = 36.0;
+const MIN_W: f32 = 680.0;
+const MAX_W: f32 = 920.0;
+const MIN_H: f32 = 420.0;
+const MAX_H: f32 = 640.0;
+const LEFT_PANE_W: f32 = 260.0;
+const FILE_ROW_H: f32 = 26.0;
+const LINE_ROW_H: f32 = 18.0;
+const CODE_SIZE: f32 = TEXT_SECONDARY;
+const TAB_SPACES: &str = "    ";
+/// Maximum lines rendered in the read-only file preview so layout stays instant.
+pub const MAX_PREVIEW_LINES: usize = 500;
+/// Maximum lines rendered in the inline unified diff preview so layout stays instant.
+pub const MAX_DIFF_LINES: usize = 500;
 
-/// Actions raised by the Worktrees sheet for the controller to carry out.
+/// Active tab of the unified Project sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectTab {
+    Files,
+    Changes,
+    #[default]
+    Worktrees,
+}
+
+/// Which checkout the `Files` and `Changes` tabs are inspecting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowseCheckout {
+    pub path: PathBuf,
+    /// `None` when browsing the project's main checkout; `Some(slug)` when browsing a worktree.
+    pub worktree_slug: Option<String>,
+    pub branch: Option<String>,
+    pub session_id: Option<String>,
+    pub started_at: Option<DateTime<Utc>>,
+}
+
+impl BrowseCheckout {
+    pub fn main(repo_root: PathBuf) -> Self {
+        Self { path: repo_root, worktree_slug: None, branch: None, session_id: None, started_at: None }
+    }
+
+    pub fn is_main(&self) -> bool {
+        self.worktree_slug.is_none()
+    }
+}
+
+/// Actions raised by the Project sheet for the controller to carry out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorktreesAction {
     /// Open the existing diff panel on `checkout` (optionally focused on `file`).
@@ -47,6 +99,10 @@ pub enum WorktreesAction {
     AfterClean { branch: String, requested_delete: bool, result: Result<CleanOutcome, String> },
     /// Notify the controller that a landing finished so it can toast and refresh.
     AfterLand { branch: String, result: Result<Landing, String> },
+    /// Copy a full path to the clipboard.
+    CopyPath(PathBuf),
+    /// Close the sheet, insert `@<rel-path> ` into the composer, and focus it.
+    AskAboutFile { path: String },
 }
 
 /// Concise status pill descriptor for one worktree row.
@@ -56,7 +112,15 @@ pub struct StatusPill {
     pub tone: Tone,
 }
 
-/// Enriched row shown inside the Worktrees sheet.
+/// Formatted read-only preview ready for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewDisplay {
+    pub notice: Option<String>,
+    pub lines: Vec<String>,
+    pub truncated_note: Option<String>,
+}
+
+/// Enriched row shown inside the Worktrees tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeRow {
     pub path: PathBuf,
@@ -102,6 +166,128 @@ impl WorktreeRow {
 
     pub fn land_title(&self) -> String {
         self.linked_session_title.clone().unwrap_or_else(|| self.slug.clone())
+    }
+}
+
+/// Label for one segmented tab in the Project header.
+pub fn tab_label(tab: ProjectTab, changes_count: Option<usize>, worktrees_count: Option<usize>) -> String {
+    match tab {
+        ProjectTab::Files => "Files".into(),
+        ProjectTab::Changes => match changes_count {
+            Some(n) => format!("Changes ({n})"),
+            None => "Changes".into(),
+        },
+        ProjectTab::Worktrees => match worktrees_count {
+            Some(n) => format!("Worktrees ({n})"),
+            None => "Worktrees".into(),
+        },
+    }
+}
+
+/// Filters cached repository entries in memory by case-insensitive substring of their relative path.
+pub fn filter_entries(entries: &[RepoEntry], query: &str) -> Vec<usize> {
+    let needle = query.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return (0..entries.len()).collect();
+    }
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.path.to_ascii_lowercase().contains(&needle))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Badge code and tone for a repository file's git status.
+pub fn status_badge(status: FileStatus) -> (&'static str, Tone) {
+    match status {
+        FileStatus::Modified => (status.code(), Tone::Amber),
+        FileStatus::Added => (status.code(), Tone::Green),
+        FileStatus::Untracked => (status.code(), Tone::Green),
+    }
+}
+
+/// Formats a byte count plainly (`342 B`, `1.2 KB`, `64 KB`, `2.4 MB`).
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        let kb = bytes as f64 / KB;
+        if kb >= 10.0 || (kb.fract() < 0.05) {
+            format!("{kb:.0} KB")
+        } else {
+            format!("{kb:.1} KB")
+        }
+    } else {
+        format!("{:.1} MB", bytes as f64 / MB)
+    }
+}
+
+/// Formats a `FilePreview` into display lines and calm notices for sensitive, binary, or truncated files.
+pub fn format_file_preview(preview: &FilePreview) -> PreviewDisplay {
+    if preview.sensitive {
+        return PreviewDisplay {
+            notice: Some(
+                "Hidden: this file may contain private keys or environment secrets, so Hearth does not preview it here."
+                    .into(),
+            ),
+            lines: Vec::new(),
+            truncated_note: None,
+        };
+    }
+    if preview.binary {
+        return PreviewDisplay {
+            notice: Some(format!("Binary file ({}) \u{2014} preview is not available.", format_bytes(preview.size))),
+            lines: Vec::new(),
+            truncated_note: None,
+        };
+    }
+    let Some(ref text) = preview.text else {
+        return PreviewDisplay {
+            notice: Some("No text preview available for this file.".into()),
+            lines: Vec::new(),
+            truncated_note: None,
+        };
+    };
+    let all_lines: Vec<&str> = text.lines().collect();
+    let total_lines = all_lines.len();
+    let line_capped = total_lines > MAX_PREVIEW_LINES;
+    let lines: Vec<String> = all_lines
+        .into_iter()
+        .take(MAX_PREVIEW_LINES)
+        .map(|l| l.replace('\t', TAB_SPACES))
+        .collect();
+    let truncated_note = if preview.truncated && line_capped {
+        Some(format!(
+            "Showing first {MAX_PREVIEW_LINES} lines (preview capped at {} of {}).",
+            format_bytes(DEFAULT_PREVIEW_BYTES as u64),
+            format_bytes(preview.size)
+        ))
+    } else if preview.truncated {
+        Some(format!(
+            "Preview truncated to {} of {}.",
+            format_bytes(DEFAULT_PREVIEW_BYTES as u64),
+            format_bytes(preview.size)
+        ))
+    } else if line_capped {
+        Some(format!("Showing first {MAX_PREVIEW_LINES} of {total_lines} lines."))
+    } else {
+        None
+    };
+    PreviewDisplay { notice: None, lines, truncated_note }
+}
+
+/// Formats inserting `@<rel-path> ` into the composer text.
+pub fn format_ask_mention(existing: &str, rel_path: &str) -> String {
+    let mention = format!("@{rel_path} ");
+    if existing.is_empty() {
+        mention
+    } else if existing.ends_with(char::is_whitespace) {
+        format!("{existing}{mention}")
+    } else {
+        format!("{existing} {mention}")
     }
 }
 
@@ -174,12 +360,16 @@ pub enum LandCard {
     Failed { branch: String, message: String },
 }
 
-/// Pure view state for the Worktrees sheet, testable without Hyperpane.
+/// Pure view state for the unified Project sheet, testable without Hyperpane.
 #[derive(Default)]
 pub struct WorktreesView {
     pub repo_name: String,
     pub repo_root: Option<PathBuf>,
+    pub tab: ProjectTab,
+    pub browse: Option<BrowseCheckout>,
+    // Worktrees tab state
     pub loading: bool,
+    pub worktrees_loaded: bool,
     pub busy_label: Option<String>,
     pub error: Option<String>,
     pub notice: Option<String>,
@@ -187,9 +377,36 @@ pub struct WorktreesView {
     pub main_dirty: Option<usize>,
     pub rows: Vec<WorktreeRow>,
     pub land_card: Option<LandCard>,
+    // Files tab state
+    pub files_loading: bool,
+    pub files_loaded: bool,
+    pub files_error: Option<String>,
+    pub file_entries: Vec<RepoEntry>,
+    pub file_filter: String,
+    pub filtered_indices: Vec<usize>,
+    pub selected_file: Option<String>,
+    pub preview_loading: bool,
+    pub preview_error: Option<String>,
+    pub file_preview: Option<PreviewDisplay>,
+    // Changes tab state
+    pub changes_loading: bool,
+    pub changes_loaded: bool,
+    pub changes_error: Option<String>,
+    pub changes_data: Option<LoadedChanges>,
+    pub selected_change: Option<usize>,
+    pub patch_loading: bool,
+    pub patch_error: Option<String>,
+    pub change_patch_lines: Vec<PatchLine>,
+    pub change_patch_truncated: Option<String>,
+    // Bookkeeping
     sessions: Vec<SessionRef>,
     seq: u64,
+    /// Worktree list/clean/land wait (kept named `waiting` for existing tests).
     waiting: Option<u64>,
+    waiting_files: Option<u64>,
+    waiting_preview: Option<u64>,
+    waiting_changes: Option<u64>,
+    waiting_patch: Option<u64>,
 }
 
 impl WorktreesView {
@@ -206,6 +423,14 @@ impl WorktreesView {
     #[cfg(test)]
     pub fn is_waiting(&self) -> bool {
         self.waiting.is_some()
+            || self.waiting_files.is_some()
+            || self.waiting_preview.is_some()
+            || self.waiting_changes.is_some()
+            || self.waiting_patch.is_some()
+    }
+
+    pub fn browse_path(&self) -> Option<PathBuf> {
+        self.browse.as_ref().map(|b| b.path.clone()).or_else(|| self.repo_root.clone())
     }
 
     pub fn open(
@@ -215,17 +440,17 @@ impl WorktreesView {
         tracked: Vec<TrackedWorktree>,
         sessions: Vec<SessionRef>,
     ) -> WorktreeRequest {
-        self.repo_name = repo_name;
-        self.repo_root = Some(repo_root.clone());
-        self.loading = true;
-        self.busy_label = None;
-        self.error = None;
-        self.notice = None;
-        self.default_branch = None;
-        self.main_dirty = None;
-        self.rows.clear();
-        self.land_card = None;
-        self.sessions = sessions;
+        let seq = self.seq;
+        *self = WorktreesView {
+            seq,
+            repo_name,
+            repo_root: Some(repo_root.clone()),
+            tab: ProjectTab::Worktrees,
+            browse: Some(BrowseCheckout::main(repo_root.clone())),
+            loading: true,
+            sessions,
+            ..WorktreesView::default()
+        };
         self.request(WorktreeJob::List { repo_root, tracked })
     }
 
@@ -238,6 +463,179 @@ impl WorktreesView {
         self.error = None;
         self.sessions = sessions;
         Some(self.request(WorktreeJob::List { repo_root, tracked }))
+    }
+
+    /// Switches to `tab` and returns a background request if that tab's data has not been loaded yet.
+    pub fn set_tab(&mut self, tab: ProjectTab) -> Option<WorktreeRequest> {
+        self.tab = tab;
+        match tab {
+            ProjectTab::Worktrees => None,
+            ProjectTab::Files => {
+                if !self.files_loaded && !self.files_loading {
+                    self.request_files()
+                } else {
+                    None
+                }
+            }
+            ProjectTab::Changes => {
+                if !self.changes_loaded && !self.changes_loading {
+                    self.request_changes()
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Requests a fresh file tree listing for the current browse checkout.
+    pub fn request_files(&mut self) -> Option<WorktreeRequest> {
+        let checkout = self.browse_path()?;
+        self.files_loading = true;
+        self.files_error = None;
+        Some(self.request_files_job(WorktreeJob::ListFiles { checkout }))
+    }
+
+    /// Requests a fresh preview for the currently selected file, if any.
+    pub fn request_selected_preview(&mut self) -> Option<WorktreeRequest> {
+        let checkout = self.browse_path()?;
+        let rel = self.selected_file.clone()?;
+        self.preview_loading = true;
+        self.preview_error = None;
+        Some(self.request_preview_job(WorktreeJob::ReadFile { checkout, rel }))
+    }
+
+    /// Requests fresh git changes for the current browse checkout.
+    pub fn request_changes(&mut self) -> Option<WorktreeRequest> {
+        let checkout = self.browse_path()?;
+        self.changes_loading = true;
+        self.changes_error = None;
+        Some(self.request_changes_job(WorktreeJob::LoadChanges { checkout }))
+    }
+
+    /// Filters cached `file_entries` in memory on the UI thread (zero disk IO).
+    pub fn set_file_filter(&mut self, query: String) {
+        self.file_filter = query;
+        self.filtered_indices = filter_entries(&self.file_entries, &self.file_filter);
+    }
+
+    /// Returns the filtered list index matching `self.selected_file`, if visible under the current filter.
+    pub fn selected_filtered_index(&self) -> Option<usize> {
+        let sel = self.selected_file.as_deref()?;
+        self.filtered_indices
+            .iter()
+            .position(|&idx| self.file_entries.get(idx).is_some_and(|e| e.path == sel))
+    }
+
+    /// Returns the currently selected `RepoEntry`, if still present in `file_entries`.
+    pub fn selected_entry(&self) -> Option<&RepoEntry> {
+        let sel = self.selected_file.as_deref()?;
+        self.file_entries.iter().find(|e| e.path == sel)
+    }
+
+    /// True if the currently selected file has uncommitted or branch changes.
+    pub fn selected_file_has_changes(&self) -> bool {
+        let Some(rel) = self.selected_file.as_deref() else { return false };
+        if self.selected_entry().is_some_and(|e| e.status.is_some()) {
+            return true;
+        }
+        self.changes_data.as_ref().is_some_and(|data| {
+            data.changes
+                .files
+                .iter()
+                .any(|f| f.path.to_string_lossy().replace('\\', "/") == rel)
+        })
+    }
+
+    /// Selects a file by index in `filtered_indices` and returns a `ReadFile` job.
+    pub fn select_file_by_filtered_index(&mut self, filtered_idx: usize) -> Option<WorktreeRequest> {
+        let &entry_idx = self.filtered_indices.get(filtered_idx)?;
+        let entry = self.file_entries.get(entry_idx)?;
+        let rel = entry.path.clone();
+        self.selected_file = Some(rel.clone());
+        self.preview_loading = true;
+        self.preview_error = None;
+        self.file_preview = None;
+        let checkout = self.browse_path()?;
+        Some(self.request_preview_job(WorktreeJob::ReadFile { checkout, rel }))
+    }
+
+    /// Selects a changed file by index and returns a `LoadPatch` job.
+    pub fn select_change(&mut self, index: usize) -> Option<WorktreeRequest> {
+        let data = self.changes_data.as_ref()?;
+        let file = data.changes.files.get(index)?;
+        let rel = file.path.clone();
+        let fork_point = data.changes.fork_point.clone();
+        let checkout = data.checkout.clone();
+        self.selected_change = Some(index);
+        self.patch_loading = true;
+        self.patch_error = None;
+        self.change_patch_lines.clear();
+        self.change_patch_truncated = None;
+        Some(self.request_patch_job(WorktreeJob::LoadPatch { checkout, fork_point, rel }))
+    }
+
+    /// Returns the path of the currently selected changed file, if any.
+    pub fn selected_change_path(&self) -> Option<PathBuf> {
+        let idx = self.selected_change?;
+        self.changes_data
+            .as_ref()
+            .and_then(|d| d.changes.files.get(idx))
+            .map(|f| f.path.clone())
+    }
+
+    /// Switches browsing to the worktree at `index`, clears checkout caches, switches to `Files`,
+    /// and returns the `ListFiles` request for that worktree.
+    pub fn switch_to_worktree_files(&mut self, index: usize) -> Option<WorktreeRequest> {
+        let row = self.rows.get(index)?.clone();
+        self.browse = Some(BrowseCheckout {
+            path: row.path,
+            worktree_slug: Some(row.slug),
+            branch: Some(row.branch),
+            session_id: row.linked_session_id,
+            started_at: row.linked_started_at,
+        });
+        self.clear_checkout_caches();
+        self.tab = ProjectTab::Files;
+        self.request_files()
+    }
+
+    /// Switches browsing back to the project's main checkout, clears checkout caches, and returns
+    /// a reload request for the active tab (`Files` or `Changes`).
+    pub fn switch_to_main_checkout(&mut self) -> Option<WorktreeRequest> {
+        let repo_root = self.repo_root.clone()?;
+        self.browse = Some(BrowseCheckout::main(repo_root));
+        self.clear_checkout_caches();
+        match self.tab {
+            ProjectTab::Files => self.request_files(),
+            ProjectTab::Changes => self.request_changes(),
+            ProjectTab::Worktrees => None,
+        }
+    }
+
+    fn clear_checkout_caches(&mut self) {
+        self.files_loading = false;
+        self.files_loaded = false;
+        self.files_error = None;
+        self.file_entries.clear();
+        self.file_filter.clear();
+        self.filtered_indices.clear();
+        self.selected_file = None;
+        self.preview_loading = false;
+        self.preview_error = None;
+        self.file_preview = None;
+        self.changes_loading = false;
+        self.changes_loaded = false;
+        self.changes_error = None;
+        self.changes_data = None;
+        self.selected_change = None;
+        self.patch_loading = false;
+        self.patch_error = None;
+        self.change_patch_lines.clear();
+        self.change_patch_truncated = None;
+        self.waiting_files = None;
+        self.waiting_preview = None;
+        self.waiting_changes = None;
+        self.waiting_patch = None;
     }
 
     pub fn start_clean(&mut self, branch: &str) -> Option<WorktreeRequest> {
@@ -315,29 +713,35 @@ impl WorktreesView {
     }
 
     pub fn take(&mut self, seq: u64, answer: WorktreeAnswer) -> Option<WorktreesAction> {
-        // Mutating answers (Clean/Land) must still emit their follow-up action even if the sheet was closed.
-        let is_mutating = matches!(answer, WorktreeAnswer::Cleaned { .. } | WorktreeAnswer::Landed { .. });
-        if !is_mutating && (self.waiting != Some(seq) || self.repo_root.is_none()) {
-            return None;
-        }
-        if self.waiting == Some(seq) {
-            self.waiting = None;
-            self.loading = false;
-            self.busy_label = None;
-        }
         match answer {
-            WorktreeAnswer::Listed(Ok(data)) => {
-                self.error = None;
-                self.default_branch = data.default_branch;
-                self.main_dirty = data.main_dirty;
-                self.rows = data.worktrees.iter().map(|w| WorktreeRow::from_health(w, &self.sessions)).collect();
-                None
-            }
-            WorktreeAnswer::Listed(Err(e)) => {
-                self.error = Some(format!("Could not read worktrees: {e}"));
+            WorktreeAnswer::Listed(res) => {
+                if self.waiting != Some(seq) || self.repo_root.is_none() {
+                    return None;
+                }
+                self.waiting = None;
+                self.loading = false;
+                self.busy_label = None;
+                match res {
+                    Ok(data) => {
+                        self.error = None;
+                        self.worktrees_loaded = true;
+                        self.default_branch = data.default_branch;
+                        self.main_dirty = data.main_dirty;
+                        self.rows = data.worktrees.iter().map(|w| WorktreeRow::from_health(w, &self.sessions)).collect();
+                    }
+                    Err(e) => {
+                        self.error = Some(format!("Could not read worktrees: {e}"));
+                    }
+                }
                 None
             }
             WorktreeAnswer::Cleaned { branch, delete_branch, result } => {
+                // Mutating answer: always emit AfterClean even if the sheet was closed.
+                if self.waiting == Some(seq) {
+                    self.waiting = None;
+                    self.loading = false;
+                    self.busy_label = None;
+                }
                 if self.repo_root.is_some() {
                     match &result {
                         Ok(out) => self.notice = Some(format_clean_done(&branch, out.branch_deleted, delete_branch)),
@@ -347,6 +751,12 @@ impl WorktreesView {
                 Some(WorktreesAction::AfterClean { branch, requested_delete: delete_branch, result })
             }
             WorktreeAnswer::LandPlanned { branch, result } => {
+                if self.waiting != Some(seq) || self.repo_root.is_none() {
+                    return None;
+                }
+                self.waiting = None;
+                self.loading = false;
+                self.busy_label = None;
                 let Some(LandCard::Looking { worktree, .. }) = self.land_card.clone() else {
                     return None;
                 };
@@ -363,6 +773,12 @@ impl WorktreesView {
                 None
             }
             WorktreeAnswer::Landed { branch, result } => {
+                // Mutating answer: always emit AfterLand even if the sheet was closed.
+                if self.waiting == Some(seq) {
+                    self.waiting = None;
+                    self.loading = false;
+                    self.busy_label = None;
+                }
                 if self.repo_root.is_some() {
                     match &result {
                         Ok(plan) => {
@@ -376,19 +792,152 @@ impl WorktreesView {
                 }
                 Some(WorktreesAction::AfterLand { branch, result })
             }
+            WorktreeAnswer::FilesListed { result, .. } => {
+                if self.waiting_files != Some(seq) || self.repo_root.is_none() {
+                    return None;
+                }
+                self.waiting_files = None;
+                self.files_loading = false;
+                match result {
+                    Ok(entries) => {
+                        self.files_loaded = true;
+                        self.files_error = None;
+                        self.file_entries = entries;
+                        self.filtered_indices = filter_entries(&self.file_entries, &self.file_filter);
+                        if self.selected_file.as_deref().is_some_and(|sel| !self.file_entries.iter().any(|e| e.path == sel)) {
+                            self.selected_file = None;
+                            self.file_preview = None;
+                            self.preview_error = None;
+                        }
+                    }
+                    Err(e) => {
+                        self.files_error = Some(format!("Could not list files: {e}"));
+                    }
+                }
+                None
+            }
+            WorktreeAnswer::FileRead { rel, result, .. } => {
+                if self.waiting_preview != Some(seq) || self.repo_root.is_none() {
+                    return None;
+                }
+                self.waiting_preview = None;
+                self.preview_loading = false;
+                if self.selected_file.as_deref() != Some(rel.as_str()) {
+                    return None;
+                }
+                match result {
+                    Ok(preview) => {
+                        self.preview_error = None;
+                        self.file_preview = Some(format_file_preview(&preview));
+                    }
+                    Err(e) => {
+                        self.file_preview = None;
+                        self.preview_error = Some(format!("Could not read file: {e}"));
+                    }
+                }
+                None
+            }
+            WorktreeAnswer::ChangesLoaded { result, .. } => {
+                if self.waiting_changes != Some(seq) || self.repo_root.is_none() {
+                    return None;
+                }
+                self.waiting_changes = None;
+                self.changes_loading = false;
+                match result {
+                    Ok(loaded) => {
+                        let prev_path = self.selected_change_path();
+                        self.changes_loaded = true;
+                        self.changes_error = None;
+                        let count = loaded.changes.files.len();
+                        let next_sel = prev_path
+                            .and_then(|p| loaded.changes.files.iter().position(|f| f.path == p))
+                            .or(if count > 0 { Some(0) } else { None });
+                        self.changes_data = Some(loaded);
+                        self.selected_change = next_sel;
+                        if next_sel.is_none() {
+                            self.change_patch_lines.clear();
+                            self.change_patch_truncated = None;
+                            self.patch_error = None;
+                        }
+                    }
+                    Err(e) => {
+                        self.changes_error = Some(format!("Could not read changes: {e}"));
+                    }
+                }
+                None
+            }
+            WorktreeAnswer::PatchLoaded { result, .. } => {
+                if self.waiting_patch != Some(seq) || self.repo_root.is_none() {
+                    return None;
+                }
+                self.waiting_patch = None;
+                self.patch_loading = false;
+                match result {
+                    Ok(raw) => {
+                        self.patch_error = None;
+                        let all = classify(&raw);
+                        let total = all.len();
+                        if total > MAX_DIFF_LINES {
+                            self.change_patch_lines = all.into_iter().take(MAX_DIFF_LINES).collect();
+                            self.change_patch_truncated = Some(format!(
+                                "Showing first {MAX_DIFF_LINES} of {total} lines. Use Full diff panel for the rest."
+                            ));
+                        } else {
+                            self.change_patch_lines = all;
+                            self.change_patch_truncated = None;
+                        }
+                    }
+                    Err(e) => {
+                        self.change_patch_lines.clear();
+                        self.change_patch_truncated = None;
+                        self.patch_error = Some(format!("Could not read diff: {e}"));
+                    }
+                }
+                None
+            }
         }
     }
 
-    fn request(&mut self, job: WorktreeJob) -> WorktreeRequest {
+    fn next_seq(&mut self) -> u64 {
         self.seq = self.seq.wrapping_add(1);
-        self.waiting = Some(self.seq);
-        WorktreeRequest { seq: self.seq, job }
+        self.seq
+    }
+
+    fn request(&mut self, job: WorktreeJob) -> WorktreeRequest {
+        let seq = self.next_seq();
+        self.waiting = Some(seq);
+        WorktreeRequest { seq, job }
+    }
+
+    fn request_files_job(&mut self, job: WorktreeJob) -> WorktreeRequest {
+        let seq = self.next_seq();
+        self.waiting_files = Some(seq);
+        WorktreeRequest { seq, job }
+    }
+
+    fn request_preview_job(&mut self, job: WorktreeJob) -> WorktreeRequest {
+        let seq = self.next_seq();
+        self.waiting_preview = Some(seq);
+        WorktreeRequest { seq, job }
+    }
+
+    fn request_changes_job(&mut self, job: WorktreeJob) -> WorktreeRequest {
+        let seq = self.next_seq();
+        self.waiting_changes = Some(seq);
+        WorktreeRequest { seq, job }
+    }
+
+    fn request_patch_job(&mut self, job: WorktreeJob) -> WorktreeRequest {
+        let seq = self.next_seq();
+        self.waiting_patch = Some(seq);
+        WorktreeRequest { seq, job }
     }
 }
 
-/// Interactive button binding inside the dynamic body of the Worktrees sheet.
+/// Interactive button binding inside the dynamic body of the Worktrees tab.
 enum RowClick {
     Session(String),
+    Files(usize),
     Changes(usize),
     Bring(usize),
     Clean(usize),
@@ -397,12 +946,37 @@ enum RowClick {
     LandDismiss,
 }
 
+/// Shared backing store for pooled monospace code preview rows.
+struct CodeLineData {
+    num: Option<TextRun>,
+    text: Option<TextRun>,
+}
+type CodeRowStore = Rc<RefCell<HashMap<Id, Rc<RefCell<CodeLineData>>>>>;
+
+/// Shared backing store for pooled unified diff rows.
+struct DiffLineData {
+    kind: LineKind,
+    text: Option<TextRun>,
+}
+type DiffRowStore = Rc<RefCell<HashMap<Id, Rc<RefCell<DiffLineData>>>>>;
+
 struct Widgets {
     root: Id,
+    // Header
+    title: Id,
     subtitle: Id,
+    tab_files: Id,
+    tab_changes: Id,
+    tab_worktrees: Id,
     refresh: Id,
     new_worktree: Id,
     close: Id,
+    // Browse checkout banner (visible only when browsing a worktree on Files or Changes)
+    browse_bar: Id,
+    browse_label: Id,
+    browse_back_main: Id,
+    // Worktrees tab body
+    worktrees_body: Id,
     main_label: Id,
     main_pill_slot: Id,
     count_label: Id,
@@ -411,18 +985,57 @@ struct Widgets {
     land_slot: Id,
     list: Id,
     clicks: Vec<(Id, RowClick)>,
+    // Files tab body
+    files_body: Id,
+    files_filter: Id,
+    files_count: Id,
+    files_list: Id,
+    files_list_notice: Id,
+    preview_header: Id,
+    preview_path: Id,
+    file_view_diff: Id,
+    file_copy_path: Id,
+    file_ask_agent: Id,
+    preview_notice: Id,
+    preview_cut_bar: Id,
+    preview_cut_text: Id,
+    preview_list: Id,
+    // Changes tab body
+    changes_body: Id,
+    changes_base_label: Id,
+    changes_list: Id,
+    changes_list_notice: Id,
+    diff_path: Id,
+    changes_full_diff: Id,
+    diff_notice: Id,
+    diff_cut_bar: Id,
+    diff_cut_text: Id,
+    diff_list: Id,
 }
 
 pub struct WorktreesPanel {
     palette: Palette,
     view: WorktreesView,
-    /// Read-only jobs (`List`, `PlanLand`), cancelled when the sheet closes.
+    /// Read-only worktree jobs (`List`, `PlanLand`), cancelled when the sheet closes.
     worker: WorktreeWorker,
     /// Mutating jobs (`Clean`, `Land`), kept alive even if the sheet is closed so results are never lost.
     mutating: WorktreeWorker,
+    /// Read-only `Files` tree listing worker.
+    tree_worker: WorktreeWorker,
+    /// Read-only `Files` content preview worker.
+    preview_worker: WorktreeWorker,
+    /// Read-only `Changes` file list worker.
+    changes_worker: WorktreeWorker,
+    /// Read-only `Changes` patch worker.
+    patch_worker: WorktreeWorker,
     runner: fn(WorktreeJob) -> WorktreeAnswer,
     widgets: Option<Widgets>,
     pending_action: Option<WorktreesAction>,
+    // Shared buffers for virtual lists
+    filtered_entries: Rc<RefCell<Vec<RepoEntry>>>,
+    preview_lines: Rc<RefCell<Vec<String>>>,
+    change_files: Rc<RefCell<Vec<FileChange>>>,
+    diff_lines: Rc<RefCell<Vec<PatchLine>>>,
 }
 
 impl WorktreesPanel {
@@ -436,9 +1049,17 @@ impl WorktreesPanel {
             view: WorktreesView::default(),
             worker: WorktreeWorker::default(),
             mutating: WorktreeWorker::default(),
+            tree_worker: WorktreeWorker::default(),
+            preview_worker: WorktreeWorker::default(),
+            changes_worker: WorktreeWorker::default(),
+            patch_worker: WorktreeWorker::default(),
             runner,
             widgets: None,
             pending_action: None,
+            filtered_entries: Rc::new(RefCell::new(Vec::new())),
+            preview_lines: Rc::new(RefCell::new(Vec::new())),
+            change_files: Rc::new(RefCell::new(Vec::new())),
+            diff_lines: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -448,7 +1069,12 @@ impl WorktreesPanel {
     }
 
     pub fn is_waiting(&self) -> bool {
-        self.worker.is_waiting() || self.mutating.is_waiting()
+        self.worker.is_waiting()
+            || self.mutating.is_waiting()
+            || self.tree_worker.is_waiting()
+            || self.preview_worker.is_waiting()
+            || self.changes_worker.is_waiting()
+            || self.patch_worker.is_waiting()
     }
 
     pub fn repo_root(&self) -> Option<PathBuf> {
@@ -459,7 +1085,7 @@ impl WorktreesPanel {
         self.pending_action.take()
     }
 
-    /// Opens the sheet for `repo_name` at `repo_root` and loads its worktrees off the UI thread.
+    /// Opens the Project sheet for `repo_name` at `repo_root` and loads its worktrees off the UI thread.
     pub fn open(
         &mut self,
         ui: &mut Ui,
@@ -470,7 +1096,11 @@ impl WorktreesPanel {
     ) {
         let root = self.ensure_widgets(ui);
         size_to_window(ui, root);
+        self.cancel_browse_workers();
         let req = self.view.open(repo_name, repo_root, tracked, sessions);
+        if let Some(w) = &self.widgets {
+            ui.set_field_text(w.files_filter, "");
+        }
         self.start(ui, Some(req));
         ui.open(root);
         if let Some(w) = &self.widgets {
@@ -478,14 +1108,28 @@ impl WorktreesPanel {
         }
     }
 
-    /// Refreshes the open sheet's list off the UI thread.
+    /// Refreshes the open sheet off the UI thread (worktrees, plus files/changes if active or loaded).
     pub fn refresh(&mut self, ui: &mut Ui, tracked: Vec<TrackedWorktree>, sessions: Vec<SessionRef>) {
         if self.mutating.is_waiting() {
             return;
         }
         if let Some(req) = self.view.refresh(tracked, sessions) {
-            self.start(ui, Some(req));
+            self.worker.start_with(req, self.runner);
         }
+        if self.view.tab == ProjectTab::Files || self.view.files_loaded {
+            if let Some(req) = self.view.request_files() {
+                self.tree_worker.start_with(req, self.runner);
+            }
+            if let Some(req) = self.view.request_selected_preview() {
+                self.preview_worker.start_with(req, self.runner);
+            }
+        }
+        if self.view.tab == ProjectTab::Changes || self.view.changes_loaded {
+            if let Some(req) = self.view.request_changes() {
+                self.changes_worker.start_with(req, self.runner);
+            }
+        }
+        self.render(ui);
     }
 
     /// Starts a landing preview for `worktree` off the UI thread.
@@ -506,7 +1150,7 @@ impl WorktreesPanel {
         self.start_mutating(ui, req);
     }
 
-    /// Closes the sheet and stops waiting for read-only background git work (in-flight cleans/merges keep running).
+    /// Closes the sheet and stops waiting for read-only background work (in-flight cleans/merges keep running).
     pub fn close(&mut self, ui: &mut Ui) {
         if let Some(w) = &self.widgets {
             ui.close(w.root);
@@ -514,7 +1158,7 @@ impl WorktreesPanel {
         self.closed();
     }
 
-    /// Polls background workers (including any mutating job still finishing after the sheet closed).
+    /// Polls all background workers (including any mutating job still finishing after the sheet closed).
     pub fn poll(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
         if let Some((seq, answer)) = self.mutating.poll() {
@@ -523,6 +1167,10 @@ impl WorktreesPanel {
             }
             if self.view.is_open() {
                 self.render(ui);
+            }
+            // Return immediately so a pending mutating action cannot be overwritten in the same tick.
+            if self.pending_action.is_some() {
+                return true;
             }
             changed = true;
         }
@@ -535,10 +1183,46 @@ impl WorktreesPanel {
             }
             changed = true;
         }
+        if let Some((seq, answer)) = self.tree_worker.poll() {
+            self.view.take(seq, answer);
+            if self.view.is_open() {
+                self.render(ui);
+            }
+            changed = true;
+        }
+        if let Some((seq, answer)) = self.preview_worker.poll() {
+            self.view.take(seq, answer);
+            if self.view.is_open() {
+                self.render(ui);
+            }
+            changed = true;
+        }
+        if let Some((seq, answer)) = self.changes_worker.poll() {
+            self.view.take(seq, answer);
+            // Reload the patch for the preserved (or auto-selected first) changed file once changes finish loading.
+            if self.view.is_open() {
+                if let Some(idx) = self.view.selected_change {
+                    if let Some(req) = self.view.select_change(idx) {
+                        self.patch_worker.start_with(req, self.runner);
+                    }
+                }
+            }
+            if self.view.is_open() {
+                self.render(ui);
+            }
+            changed = true;
+        }
+        if let Some((seq, answer)) = self.patch_worker.poll() {
+            self.view.take(seq, answer);
+            if self.view.is_open() {
+                self.render(ui);
+            }
+            changed = true;
+        }
         changed
     }
 
-    /// Handles an event if it belongs to the Worktrees sheet.
+    /// Handles an event if it belongs to the Project sheet.
     pub fn handle(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
         if !self.view.is_open() {
             return false;
@@ -546,8 +1230,45 @@ impl WorktreesPanel {
         let Some(w) = &self.widgets else {
             return false;
         };
-        let (root, close, refresh, new_worktree, main_changes) =
-            (w.root, w.close, w.refresh, w.new_worktree, w.main_changes);
+        let (
+            root,
+            close,
+            refresh,
+            new_worktree,
+            tab_files,
+            tab_changes,
+            tab_worktrees,
+            browse_back_main,
+            main_changes,
+            files_filter,
+            files_list,
+            file_view_diff,
+            file_copy_path,
+            file_ask_agent,
+            preview_list,
+            changes_list,
+            changes_full_diff,
+            diff_list,
+        ) = (
+            w.root,
+            w.close,
+            w.refresh,
+            w.new_worktree,
+            w.tab_files,
+            w.tab_changes,
+            w.tab_worktrees,
+            w.browse_back_main,
+            w.main_changes,
+            w.files_filter,
+            w.files_list,
+            w.file_view_diff,
+            w.file_copy_path,
+            w.file_ask_agent,
+            w.preview_list,
+            w.changes_list,
+            w.changes_full_diff,
+            w.diff_list,
+        );
         match ev {
             UiEvent::Closed(id) if id == root => {
                 self.closed();
@@ -571,6 +1292,26 @@ impl WorktreesPanel {
                 self.pending_action = Some(WorktreesAction::NewWorktree { repo_name });
                 true
             }
+            UiEvent::Clicked(id) if id == tab_files => {
+                self.switch_tab(ui, ProjectTab::Files);
+                true
+            }
+            UiEvent::Clicked(id) if id == tab_changes => {
+                self.switch_tab(ui, ProjectTab::Changes);
+                true
+            }
+            UiEvent::Clicked(id) if id == tab_worktrees => {
+                self.switch_tab(ui, ProjectTab::Worktrees);
+                true
+            }
+            UiEvent::Clicked(id) if id == browse_back_main => {
+                self.cancel_browse_workers();
+                ui.set_field_text(files_filter, "");
+                let req = self.view.switch_to_main_checkout();
+                self.start_browse_req(req);
+                self.render(ui);
+                true
+            }
             UiEvent::Clicked(id) if id == main_changes => {
                 if let Some(repo_root) = self.view.repo_root.clone() {
                     let repo_name = self.view.repo_name.clone();
@@ -585,9 +1326,90 @@ impl WorktreesPanel {
                 }
                 true
             }
+            UiEvent::Changed(id) if id == files_filter => {
+                let q = ui.field_text(files_filter).to_string();
+                self.view.set_file_filter(q);
+                self.render_files(ui);
+                true
+            }
+            UiEvent::Submit(id) if id == files_filter => {
+                if let Some(req) = self.view.select_file_by_filtered_index(0) {
+                    self.preview_worker.start_with(req, self.runner);
+                    self.render_files(ui);
+                }
+                true
+            }
+            UiEvent::Changed(id) if id == files_list => {
+                if let Some(idx) = ui.virtual_selected(files_list) {
+                    if let Some(req) = self.view.select_file_by_filtered_index(idx) {
+                        self.preview_worker.start_with(req, self.runner);
+                        self.render_files(ui);
+                    }
+                }
+                true
+            }
+            UiEvent::Clicked(id) if id == file_view_diff => {
+                if let (Some(browse), Some(rel)) = (self.view.browse.clone(), self.view.selected_file.clone()) {
+                    let repo_name = self.view.repo_name.clone();
+                    let file = Some(browse.path.join(&rel));
+                    self.close(ui);
+                    self.pending_action = Some(WorktreesAction::OpenChanges {
+                        repo_name,
+                        session_id: browse.session_id,
+                        checkout: browse.path,
+                        begun: browse.started_at,
+                        file,
+                    });
+                }
+                true
+            }
+            UiEvent::Clicked(id) if id == file_copy_path => {
+                if let (Some(checkout), Some(rel)) = (self.view.browse_path(), self.view.selected_file.clone()) {
+                    self.pending_action = Some(WorktreesAction::CopyPath(checkout.join(rel)));
+                }
+                true
+            }
+            UiEvent::Clicked(id) if id == file_ask_agent => {
+                if let Some(rel) = self.view.selected_file.clone() {
+                    self.close(ui);
+                    self.pending_action = Some(WorktreesAction::AskAboutFile { path: rel });
+                }
+                true
+            }
+            UiEvent::Changed(id) if id == changes_list => {
+                if let Some(idx) = ui.virtual_selected(changes_list) {
+                    if let Some(req) = self.view.select_change(idx) {
+                        self.patch_worker.start_with(req, self.runner);
+                        self.render_changes(ui);
+                    }
+                }
+                true
+            }
+            UiEvent::Clicked(id) if id == changes_full_diff => {
+                if let Some(browse) = self.view.browse.clone() {
+                    let repo_name = self.view.repo_name.clone();
+                    let file = self.view.selected_change_path().map(|p| browse.path.join(p));
+                    self.close(ui);
+                    self.pending_action = Some(WorktreesAction::OpenChanges {
+                        repo_name,
+                        session_id: browse.session_id,
+                        checkout: browse.path,
+                        begun: browse.started_at,
+                        file,
+                    });
+                }
+                true
+            }
+            UiEvent::Submit(id)
+                if id == files_list || id == preview_list || id == changes_list || id == diff_list =>
+            {
+                true
+            }
+            UiEvent::Changed(id) if id == preview_list || id == diff_list => true,
             UiEvent::Clicked(id) => {
                 let Some(click) = w.clicks.iter().find(|(bid, _)| *bid == id).map(|(_, c)| match c {
                     RowClick::Session(sid) => RowClick::Session(sid.clone()),
+                    RowClick::Files(i) => RowClick::Files(*i),
                     RowClick::Changes(i) => RowClick::Changes(*i),
                     RowClick::Bring(i) => RowClick::Bring(*i),
                     RowClick::Clean(i) => RowClick::Clean(*i),
@@ -604,11 +1426,47 @@ impl WorktreesPanel {
         }
     }
 
+    fn switch_tab(&mut self, ui: &mut Ui, tab: ProjectTab) {
+        let req = self.view.set_tab(tab);
+        self.start_browse_req(req);
+        self.render(ui);
+        if let Some(w) = &self.widgets {
+            match tab {
+                ProjectTab::Files => ui.focus(Some(w.files_filter), false),
+                ProjectTab::Changes => ui.focus(Some(w.changes_list), false),
+                ProjectTab::Worktrees => {}
+            }
+        }
+    }
+
+    fn start_browse_req(&mut self, req: Option<WorktreeRequest>) {
+        let Some(req) = req else { return };
+        match &req.job {
+            WorktreeJob::ListFiles { .. } => self.tree_worker.start_with(req, self.runner),
+            WorktreeJob::ReadFile { .. } => self.preview_worker.start_with(req, self.runner),
+            WorktreeJob::LoadChanges { .. } => self.changes_worker.start_with(req, self.runner),
+            WorktreeJob::LoadPatch { .. } => self.patch_worker.start_with(req, self.runner),
+            _ => self.worker.start_with(req, self.runner),
+        }
+    }
+
     fn handle_row_click(&mut self, ui: &mut Ui, click: RowClick) {
         match click {
             RowClick::Session(sid) => {
                 self.close(ui);
                 self.pending_action = Some(WorktreesAction::SelectSession(sid));
+            }
+            RowClick::Files(i) => {
+                self.cancel_browse_workers();
+                if let Some(w) = &self.widgets {
+                    ui.set_field_text(w.files_filter, "");
+                }
+                let req = self.view.switch_to_worktree_files(i);
+                self.start_browse_req(req);
+                self.render(ui);
+                if let Some(w) = &self.widgets {
+                    ui.focus(Some(w.files_filter), false);
+                }
             }
             RowClick::Changes(i) => {
                 let Some(row) = self.view.rows.get(i).cloned() else { return };
@@ -673,9 +1531,21 @@ impl WorktreesPanel {
         }
     }
 
+    fn cancel_browse_workers(&mut self) {
+        self.tree_worker.cancel();
+        self.preview_worker.cancel();
+        self.changes_worker.cancel();
+        self.patch_worker.cancel();
+    }
+
     fn closed(&mut self) {
         self.worker.cancel();
+        self.cancel_browse_workers();
         self.view.close();
+        self.filtered_entries.borrow_mut().clear();
+        self.preview_lines.borrow_mut().clear();
+        self.change_files.borrow_mut().clear();
+        self.diff_lines.borrow_mut().clear();
         if let Some(w) = &mut self.widgets {
             w.clicks.clear();
         }
@@ -699,23 +1569,82 @@ impl WorktreesPanel {
         if let Some(w) = &self.widgets {
             return w.root;
         }
-        let w = build(ui, &self.palette);
+        let w = build(
+            ui,
+            &self.palette,
+            self.filtered_entries.clone(),
+            self.preview_lines.clone(),
+            self.change_files.clone(),
+            self.diff_lines.clone(),
+        );
         let root = w.root;
         self.widgets = Some(w);
         root
     }
 
     fn render(&mut self, ui: &mut Ui) {
+        if self.widgets.is_none() {
+            return;
+        }
+        self.render_header(ui);
+        self.render_worktrees(ui);
+        self.render_files(ui);
+        self.render_changes(ui);
+        ui.damage_all();
+    }
+
+    fn render_header(&mut self, ui: &mut Ui) {
+        let Some(w) = self.widgets.as_ref() else { return };
+        let p = self.palette;
+
+        ui.set_text(w.title, &self.view.repo_name);
+        let sub = match self.view.default_branch.as_deref() {
+            Some(base) => format!("\u{b7} {base}"),
+            None => String::new(),
+        };
+        ui.set_text(w.subtitle, &sub);
+        ui.set_visible(w.subtitle, !sub.is_empty());
+
+        let changes_count = self.view.changes_data.as_ref().map(|d| d.changes.files.len());
+        let wt_count = self.view.worktrees_loaded.then_some(self.view.rows.len());
+
+        let tabs = [
+            (w.tab_files, ProjectTab::Files, tab_label(ProjectTab::Files, changes_count, wt_count)),
+            (w.tab_changes, ProjectTab::Changes, tab_label(ProjectTab::Changes, changes_count, wt_count)),
+            (w.tab_worktrees, ProjectTab::Worktrees, tab_label(ProjectTab::Worktrees, changes_count, wt_count)),
+        ];
+        for (id, tab, label) in tabs {
+            let active = self.view.tab == tab;
+            ui.set_text(id, &label);
+            ui.set_fill(id, active.then_some(p.surface_alt));
+            ui.set_border(id, active.then_some((1.0, p.line)));
+            ui.set_color(id, if active { p.ink } else { p.muted });
+        }
+
+        let show_browse = self.view.tab != ProjectTab::Worktrees
+            && self.view.browse.as_ref().is_some_and(|b| !b.is_main());
+        ui.set_visible(w.browse_bar, show_browse);
+        if show_browse {
+            if let Some(b) = &self.view.browse {
+                let slug = b.worktree_slug.as_deref().unwrap_or("worktree");
+                let text = match b.branch.as_deref().filter(|br| *br != slug) {
+                    Some(br) => format!("Browsing {slug} ({br})"),
+                    None => format!("Browsing {slug}"),
+                };
+                ui.set_text(w.browse_label, &text);
+            }
+        }
+
+        ui.set_visible(w.files_body, self.view.tab == ProjectTab::Files);
+        ui.set_visible(w.changes_body, self.view.tab == ProjectTab::Changes);
+        ui.set_visible(w.worktrees_body, self.view.tab == ProjectTab::Worktrees);
+    }
+
+    fn render_worktrees(&mut self, ui: &mut Ui) {
         let Some(w) = self.widgets.as_mut() else { return };
         let p = self.palette;
         let f = fonts();
         w.clicks.clear();
-
-        let sub = match self.view.default_branch.as_deref() {
-            Some(base) => format!("{} \u{b7} {base}", self.view.repo_name),
-            None => self.view.repo_name.clone(),
-        };
-        ui.set_text(w.subtitle, &sub);
 
         let (main_branch, main_pill) = main_summary(self.view.default_branch.as_deref(), self.view.main_dirty);
         ui.set_text(w.main_label, &main_branch);
@@ -769,7 +1698,6 @@ impl WorktreesPanel {
                 Label::new("Checking worktrees\u{2026}", f.sans, TEXT_UI, p.muted),
                 Style::new().pad(12.0, 14.0, 12.0, 14.0),
             );
-            ui.damage_all();
             return;
         }
         if self.view.rows.is_empty() && self.view.error.is_none() {
@@ -782,7 +1710,6 @@ impl WorktreesPanel {
                 Paragraph::new(&msg, f.sans, TEXT_UI, p.muted).leading(leading(f.sans, LINE_UI)),
                 Style::new().w(Len::Fill(1.0)).pad(12.0, 16.0, 12.0, 16.0),
             );
-            ui.damage_all();
             return;
         }
 
@@ -801,10 +1728,7 @@ impl WorktreesPanel {
             );
 
             // Row 1: slug, branch (when distinct), status pills.
-            let top = ui.row(
-                card,
-                Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center),
-            );
+            let top = ui.row(card, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
             ui.text(
                 top,
                 Label::new(&row.slug, f.sans_semi, TEXT_UI, p.ink).ellipsis(Ellipsis::End),
@@ -824,10 +1748,7 @@ impl WorktreesPanel {
             }
 
             // Row 2: linked session link on left, per-row actions on right.
-            let bottom = ui.row(
-                card,
-                Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center),
-            );
+            let bottom = ui.row(card, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
             if let (Some(sid), Some(title)) = (&row.linked_session_id, &row.linked_session_title) {
                 let mut ses_btn = ghost_btn(title, f.sans, TEXT_SECONDARY, p.accent, &p);
                 ses_btn.label = ses_btn.label.align(Align::Start).ellipsis(Ellipsis::End);
@@ -851,6 +1772,18 @@ impl WorktreesPanel {
             }
 
             let actions = ui.row(bottom, Style::new().gap(6.0).cross(Align::Center));
+            let files_btn = ui.button(
+                actions,
+                ghost_btn("Files", f.sans_med, TEXT_SECONDARY, p.body, &p),
+                Style::new()
+                    .h(Len::Px(CONTROL_H_SM))
+                    .pad(10.0, 0.0, 10.0, 0.0)
+                    .radius(RADII.badge)
+                    .border(1.0, p.line),
+            );
+            ui.set_name(files_btn, &format!("Browse files in {}", row.slug));
+            w.clicks.push((files_btn, RowClick::Files(idx)));
+
             let changes_btn = ui.button(
                 actions,
                 btn("Changes", f.sans_med, TEXT_SECONDARY, p.body, p.surface_hover),
@@ -893,7 +1826,13 @@ impl WorktreesPanel {
                 };
                 let clean_btn = ui.button(
                     actions,
-                    ghost_btn("Clean", f.sans_med, TEXT_SECONDARY, if blocked_reason.is_some() { p.muted } else { p.body }, &p),
+                    ghost_btn(
+                        "Clean",
+                        f.sans_med,
+                        TEXT_SECONDARY,
+                        if blocked_reason.is_some() { p.muted } else { p.body },
+                        &p,
+                    ),
                     Style::new()
                         .h(Len::Px(CONTROL_H_SM))
                         .pad(10.0, 0.0, 10.0, 0.0)
@@ -930,7 +1869,173 @@ impl WorktreesPanel {
                 }
             }
         }
-        ui.damage_all();
+    }
+
+    fn render_files(&mut self, ui: &mut Ui) {
+        let Some(w) = self.widgets.as_ref() else { return };
+
+        let visible_entries: Vec<RepoEntry> = self
+            .view
+            .filtered_indices
+            .iter()
+            .filter_map(|&i| self.view.file_entries.get(i).cloned())
+            .collect();
+        let shown = visible_entries.len();
+        let total = self.view.file_entries.len();
+        let count_text = if self.view.files_loading && total == 0 {
+            "Loading\u{2026}".to_string()
+        } else if !self.view.file_filter.trim().is_empty() {
+            format!("{shown} of {total}")
+        } else if self.view.files_loaded {
+            plural(total, "file")
+        } else {
+            String::new()
+        };
+        ui.set_text(w.files_count, &count_text);
+
+        let list_notice = if self.view.files_loading && total == 0 {
+            Some("Listing repository files\u{2026}".to_string())
+        } else if let Some(err) = &self.view.files_error {
+            Some(err.clone())
+        } else if self.view.files_loaded && total == 0 {
+            Some("No files found in this checkout.".to_string())
+        } else if self.view.files_loaded && shown == 0 {
+            Some("No files match this filter.".to_string())
+        } else {
+            None
+        };
+        ui.set_text(w.files_list_notice, list_notice.as_deref().unwrap_or(""));
+        ui.set_visible(w.files_list_notice, list_notice.is_some());
+        ui.set_color(w.files_list_notice, if self.view.files_error.is_some() { self.palette.red } else { self.palette.muted });
+
+        *self.filtered_entries.borrow_mut() = visible_entries;
+        ui.set_virtual_count(w.files_list, shown);
+        ui.refresh_virtual(w.files_list);
+        ui.select_row(w.files_list, self.view.selected_filtered_index());
+
+        let has_sel = self.view.selected_file.is_some();
+        ui.set_visible(w.preview_header, has_sel);
+        if let Some(rel) = &self.view.selected_file {
+            ui.set_text(w.preview_path, rel);
+            ui.set_visible(w.file_view_diff, self.view.selected_file_has_changes());
+        }
+
+        let (preview_notice, lines, cut_note) = if !has_sel {
+            (Some("Select a file to preview it here.".to_string()), Vec::new(), None)
+        } else if self.view.preview_loading {
+            (Some("Loading preview\u{2026}".to_string()), Vec::new(), None)
+        } else if let Some(err) = &self.view.preview_error {
+            (Some(err.clone()), Vec::new(), None)
+        } else if let Some(disp) = &self.view.file_preview {
+            if let Some(n) = &disp.notice {
+                (Some(n.clone()), Vec::new(), None)
+            } else if disp.lines.is_empty() {
+                (Some("Empty file.".to_string()), Vec::new(), disp.truncated_note.clone())
+            } else {
+                (None, disp.lines.clone(), disp.truncated_note.clone())
+            }
+        } else {
+            (None, Vec::new(), None)
+        };
+
+        let preview_color = if self.view.preview_error.is_some() { self.palette.red } else { self.palette.muted };
+        set_notice_slot(ui, w.preview_notice, preview_notice.as_deref(), TEXT_UI, preview_color);
+
+        let line_count = lines.len();
+        *self.preview_lines.borrow_mut() = lines;
+        ui.set_virtual_count(w.preview_list, line_count);
+        ui.refresh_virtual(w.preview_list);
+        ui.scroll_to_row(w.preview_list, 0);
+
+        ui.set_text(w.preview_cut_text, cut_note.as_deref().unwrap_or(""));
+        ui.set_visible(w.preview_cut_bar, cut_note.is_some());
+    }
+
+    fn render_changes(&mut self, ui: &mut Ui) {
+        let Some(w) = self.widgets.as_ref() else { return };
+
+        let files: Vec<FileChange> = self
+            .view
+            .changes_data
+            .as_ref()
+            .map(|d| d.changes.files.clone())
+            .unwrap_or_default();
+        let count = files.len();
+
+        let base_text = match &self.view.changes_data {
+            Some(d) => format!("{} \u{b7} vs {}", plural(count, "file"), d.base),
+            None if self.view.changes_loading => "Checking changes\u{2026}".to_string(),
+            None => String::new(),
+        };
+        ui.set_text(w.changes_base_label, &base_text);
+
+        let list_notice = if self.view.changes_loading && count == 0 {
+            Some("Loading changed files\u{2026}".to_string())
+        } else if let Some(err) = &self.view.changes_error {
+            Some(err.clone())
+        } else if self.view.changes_loaded && count == 0 {
+            let where_label = self
+                .view
+                .browse
+                .as_ref()
+                .and_then(|b| b.worktree_slug.as_deref())
+                .unwrap_or("this checkout");
+            Some(format!("No uncommitted or branch changes in {where_label}."))
+        } else {
+            None
+        };
+        let list_color = if self.view.changes_error.is_some() { self.palette.red } else { self.palette.muted };
+        set_notice_slot(ui, w.changes_list_notice, list_notice.as_deref(), TEXT_SECONDARY, list_color);
+
+        *self.change_files.borrow_mut() = files;
+        ui.set_virtual_count(w.changes_list, count);
+        ui.refresh_virtual(w.changes_list);
+        ui.select_row(w.changes_list, self.view.selected_change);
+
+        let sel_path = self.view.selected_change_path();
+        ui.set_text(
+            w.diff_path,
+            &sel_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        );
+        ui.set_visible(w.changes_full_diff, self.view.changes_data.is_some() && count > 0);
+
+        let (diff_notice, lines, cut_note) = if count == 0 {
+            (
+                Some(if self.view.changes_loading {
+                    "Checking changes\u{2026}".to_string()
+                } else {
+                    "No changes to show.".to_string()
+                }),
+                Vec::new(),
+                None,
+            )
+        } else if sel_path.is_none() {
+            (Some("Select a changed file to view its diff.".to_string()), Vec::new(), None)
+        } else if self.view.patch_loading {
+            (Some("Loading diff\u{2026}".to_string()), Vec::new(), None)
+        } else if let Some(err) = &self.view.patch_error {
+            (Some(err.clone()), Vec::new(), None)
+        } else if self.view.change_patch_lines.is_empty() {
+            (
+                Some("No unified diff lines (new or binary file). Use Full diff panel to inspect.".to_string()),
+                Vec::new(),
+                None,
+            )
+        } else {
+            (None, self.view.change_patch_lines.clone(), self.view.change_patch_truncated.clone())
+        };
+
+        let diff_color = if self.view.patch_error.is_some() { self.palette.red } else { self.palette.muted };
+        set_notice_slot(ui, w.diff_notice, diff_notice.as_deref(), TEXT_UI, diff_color);
+
+        let line_count = lines.len();
+        *self.diff_lines.borrow_mut() = lines;
+        ui.set_virtual_count(w.diff_list, line_count);
+        ui.refresh_virtual(w.diff_list);
+        ui.scroll_to_row(w.diff_list, 0);
+
+        ui.set_text(w.diff_cut_text, cut_note.as_deref().unwrap_or(""));
+        ui.set_visible(w.diff_cut_bar, cut_note.is_some());
     }
 }
 
@@ -1046,6 +2151,19 @@ fn render_land_card(ui: &mut Ui, parent: Id, card: &LandCard, clicks: &mut Vec<(
     }
 }
 
+fn set_notice_slot(ui: &mut Ui, slot: Id, text: Option<&str>, size: f32, color: Color) {
+    ui.clear(slot);
+    ui.set_visible(slot, text.is_some());
+    if let Some(msg) = text {
+        let f = fonts();
+        ui.paragraph(
+            slot,
+            Paragraph::new(msg, f.sans, size, color).leading(leading(f.sans, LINE_UI)),
+            Style::new().w(Len::Fill(1.0)),
+        );
+    }
+}
+
 fn size_to_window(ui: &mut Ui, root: Id) {
     let width = crate::theme::unzoom(ui.size.0);
     let height = crate::theme::unzoom(ui.size.1);
@@ -1059,7 +2177,217 @@ fn divider(ui: &mut Ui, parent: Id, p: &Palette) {
     ui.column(parent, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 }
 
-fn build(ui: &mut Ui, p: &Palette) -> Widgets {
+fn v_divider(ui: &mut Ui, parent: Id, p: &Palette) {
+    ui.column(parent, Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line));
+}
+
+fn mono_font() -> Font {
+    static FONT: OnceLock<Font> = OnceLock::new();
+    *FONT.get_or_init(|| {
+        std::fs::read(r"C:\Windows\Fonts\consola.ttf")
+            .ok()
+            .and_then(|bytes| register_font(Vec::leak(bytes)))
+            .unwrap_or_else(|| fonts().tab)
+    })
+}
+
+fn make_tree_row(p: Palette) -> RowMake {
+    Rc::new(move |ui: &mut Ui, row: Id| {
+        let f = fonts();
+        let inner = ui.row(
+            row,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Fill(1.0))
+                .pad(12.0, 0.0, 10.0, 0.0)
+                .gap(6.0)
+                .cross(Align::Center),
+        );
+        ui.text(
+            inner,
+            Label::new("", f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
+            Style::new().w(Len::Fill(1.0)),
+        );
+        ui.text(inner, Label::new("", f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
+        ui.text(inner, Label::new("", f.tab_med, TEXT_SECONDARY, p.amber), Style::new());
+    })
+}
+
+fn bind_tree_row(entries: Rc<RefCell<Vec<RepoEntry>>>, p: Palette) -> RowBind {
+    Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
+        let rows = entries.borrow();
+        let Some(entry) = rows.get(index) else { return };
+        let Some(&inner) = ui.nodes[row].children.first() else { return };
+        let &[path_id, hidden_id, status_id] = ui.nodes[inner].children.as_slice() else { return };
+        ui.set_text(path_id, &entry.path);
+        ui.set_color(path_id, if entry.sensitive { p.muted } else { p.body });
+        ui.set_text(hidden_id, if entry.sensitive { "hidden" } else { "" });
+        if let Some(st) = entry.status {
+            let (code, tone) = status_badge(st);
+            let (ink, _) = tone.colors(&p);
+            ui.set_text(status_id, code);
+            ui.set_color(status_id, ink);
+        } else {
+            ui.set_text(status_id, "");
+        }
+    })
+}
+
+fn make_code_row(p: Palette, store: CodeRowStore) -> RowMake {
+    Rc::new(move |ui: &mut Ui, row: Id| {
+        let data = Rc::new(RefCell::new(CodeLineData { num: None, text: None }));
+        store.borrow_mut().insert(row, data.clone());
+        let paint = Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            let state = data.borrow();
+            let font = mono_font();
+            let z = crate::theme::zoom();
+            let baseline = r.y + (r.h - font.line_height(CODE_SIZE)) * 0.5 + font.ascent(CODE_SIZE);
+            if let Some(ref num) = state.num {
+                let x = (r.x + 44.0 * z - num.width).max(r.x + 6.0 * z);
+                c.draw_text(num, x, baseline, p.muted);
+            }
+            if let Some(ref run) = state.text {
+                c.draw_text(run, r.x + 56.0 * z, baseline, p.body);
+            }
+        });
+        ui.custom(row, paint, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    })
+}
+
+fn bind_code_row(lines: Rc<RefCell<Vec<String>>>, store: CodeRowStore) -> RowBind {
+    Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
+        let rows = lines.borrow();
+        let Some(line) = rows.get(index) else { return };
+        let Some(data) = store.borrow().get(&row).cloned() else { return };
+        let font = mono_font();
+        let num_str = format!("{}", index + 1);
+        let mut state = data.borrow_mut();
+        state.num = Some(shape(font, CODE_SIZE, &num_str));
+        state.text = if line.is_empty() { None } else { Some(shape(font, CODE_SIZE, line)) };
+        drop(state);
+        if let Some(&paint_id) = ui.nodes[row].children.first() {
+            ui.mark_dirty(paint_id);
+        }
+    })
+}
+
+fn make_change_row(p: Palette) -> RowMake {
+    Rc::new(move |ui: &mut Ui, row: Id| {
+        let f = fonts();
+        let inner = ui.row(
+            row,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Fill(1.0))
+                .pad(12.0, 0.0, 10.0, 0.0)
+                .gap(8.0)
+                .cross(Align::Center),
+        );
+        ui.text(
+            inner,
+            Label::new("", f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
+            Style::new().w(Len::Fill(1.0)),
+        );
+        ui.text(inner, Label::new("", f.tab_med, TEXT_SECONDARY, p.green), Style::new());
+        ui.text(inner, Label::new("", f.tab_med, TEXT_SECONDARY, p.red), Style::new());
+    })
+}
+
+fn bind_change_row(files: Rc<RefCell<Vec<FileChange>>>, p: Palette) -> RowBind {
+    Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
+        let rows = files.borrow();
+        let Some(file) = rows.get(index) else { return };
+        let Some(&inner) = ui.nodes[row].children.first() else { return };
+        let &[path_id, added_id, removed_id] = ui.nodes[inner].children.as_slice() else { return };
+        ui.set_text(path_id, &file.path.to_string_lossy());
+        match (file.added, file.removed) {
+            (Some(a), Some(r)) => {
+                ui.set_text(added_id, &format!("+{a}"));
+                ui.set_color(added_id, p.green);
+                ui.set_text(removed_id, &format!("\u{2212}{r}"));
+            }
+            _ => {
+                ui.set_text(added_id, "bin");
+                ui.set_color(added_id, p.muted);
+                ui.set_text(removed_id, "");
+            }
+        }
+    })
+}
+
+fn make_diff_row(p: Palette, store: DiffRowStore) -> RowMake {
+    Rc::new(move |ui: &mut Ui, row: Id| {
+        let data = Rc::new(RefCell::new(DiffLineData { kind: LineKind::Context, text: None }));
+        store.borrow_mut().insert(row, data.clone());
+        let paint = Rc::new(move |c: &mut dyn Canvas, r: Rect| {
+            let state = data.borrow();
+            let fill = match state.kind {
+                LineKind::Added => Some(p.green_bg.alpha(165)),
+                LineKind::Removed => Some(p.red_bg.alpha(165)),
+                LineKind::Hunk => Some(p.google_soft),
+                LineKind::FileHeader => Some(p.surface_alt),
+                LineKind::Context | LineKind::Note => None,
+            };
+            if let Some(bg) = fill {
+                c.fill_rect(r, bg);
+            }
+            if let Some(ref run) = state.text {
+                let ink = match state.kind {
+                    LineKind::Added => p.green,
+                    LineKind::Removed => p.red,
+                    LineKind::Hunk => p.google,
+                    LineKind::FileHeader | LineKind::Note => p.muted,
+                    LineKind::Context => p.body,
+                };
+                let font = mono_font();
+                let baseline = r.y + (r.h - font.line_height(CODE_SIZE)) * 0.5 + font.ascent(CODE_SIZE);
+                c.draw_text(run, r.x + 12.0 * crate::theme::zoom(), baseline, ink);
+            }
+        });
+        ui.custom(row, paint, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    })
+}
+
+fn bind_diff_row(lines: Rc<RefCell<Vec<PatchLine>>>, store: DiffRowStore) -> RowBind {
+    Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
+        let rows = lines.borrow();
+        let Some(line) = rows.get(index) else { return };
+        let Some(data) = store.borrow().get(&row).cloned() else { return };
+        let font = mono_font();
+        let display = line.display();
+        let mut state = data.borrow_mut();
+        state.kind = line.kind;
+        state.text = Some(shape(font, CODE_SIZE, &display));
+        drop(state);
+        if let Some(&paint_id) = ui.nodes[row].children.first() {
+            ui.mark_dirty(paint_id);
+        }
+    })
+}
+
+fn build_tab_btn(ui: &mut Ui, parent: Id, text: &str, name: &str, p: &Palette) -> Id {
+    let f = fonts();
+    let id = ui.button(
+        parent,
+        ghost_btn(text, f.sans_med, TEXT_SECONDARY, p.muted, p),
+        Style::new()
+            .h(Len::Px(22.0))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.badge)
+            .border(1.0, Color::TRANSPARENT),
+    );
+    ui.set_name(id, name);
+    id
+}
+
+fn build(
+    ui: &mut Ui,
+    p: &Palette,
+    filtered_entries: Rc<RefCell<Vec<RepoEntry>>>,
+    preview_lines: Rc<RefCell<Vec<String>>>,
+    change_files: Rc<RefCell<Vec<FileChange>>>,
+    diff_lines: Rc<RefCell<Vec<PatchLine>>>,
+) -> Widgets {
     let f = fonts();
     let mut overlay = Overlay::dialog();
     overlay.close_on_outside = true;
@@ -1067,25 +2395,51 @@ fn build(ui: &mut Ui, p: &Palette) -> Widgets {
         overlay,
         Style::new().size(MAX_W, MAX_H).fill(p.surface).border(1.0, p.line).radius(RADII.composer),
     );
-    ui.set_name(root, "Project worktrees");
+    ui.set_name(root, "Project");
 
     // Header
     let header = ui.row(
         root,
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(46.0)).pad(16.0, 0.0, 12.0, 0.0).gap(8.0).cross(Align::Center),
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(46.0))
+            .pad(16.0, 0.0, 12.0, 0.0)
+            .gap(8.0)
+            .cross(Align::Center),
     );
-    ui.text(header, Label::new("Worktrees", f.sans_semi, TEXT_TITLE, p.ink), Style::new());
+    let title_box = ui.row(header, Style::new().w(Len::Fill(1.0)).gap(6.0).cross(Align::Center));
+    let title = ui.text(
+        title_box,
+        Label::new("", f.sans_semi, TEXT_TITLE, p.ink).ellipsis(Ellipsis::End),
+        Style::new(),
+    );
     let subtitle = ui.text(
-        header,
+        title_box,
         Label::new("", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
+
+    // Segmented tabs: Files | Changes (N) | Worktrees (N)
+    let tab_track = ui.row(
+        header,
+        Style::new()
+            .pad(2.0, 2.0, 2.0, 2.0)
+            .gap(2.0)
+            .cross(Align::Center)
+            .radius(RADII.control)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+    let tab_files = build_tab_btn(ui, tab_track, "Files", "Project files tab", p);
+    let tab_changes = build_tab_btn(ui, tab_track, "Changes", "Project changes tab", p);
+    let tab_worktrees = build_tab_btn(ui, tab_track, "Worktrees", "Project worktrees tab", p);
+
     let refresh = ui.button(
         header,
         ghost_btn("Refresh", f.sans_med, TEXT_SECONDARY, p.body, p),
         Style::new().h(Len::Px(CONTROL_H_SM)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).border(1.0, p.line),
     );
-    ui.set_name(refresh, "Refresh worktrees");
+    ui.set_name(refresh, "Refresh project");
     let new_worktree = ui.button(
         header,
         btn("New worktree", f.sans_med, TEXT_SECONDARY, p.on_accent, p.accent_hover),
@@ -1097,12 +2451,38 @@ fn build(ui: &mut Ui, p: &Palette) -> Widgets {
         btn("Close \u{b7} Esc", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new().h(Len::Px(CONTROL_H_SM)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).border(1.0, p.line),
     );
-    ui.set_name(close, "Close worktrees");
+    ui.set_name(close, "Close project sheet");
     divider(ui, root, p);
 
-    // Summary row for main checkout
-    let summary = ui.row(
+    // Optional banner when browsing a worktree instead of main checkout
+    let browse_bar = ui.row(
         root,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(34.0))
+            .pad(16.0, 0.0, 12.0, 0.0)
+            .gap(8.0)
+            .cross(Align::Center)
+            .fill(p.ember_soft),
+    );
+    let browse_label = ui.text(
+        browse_bar,
+        Label::new("", f.sans_med, TEXT_SECONDARY, p.ember_bright).ellipsis(Ellipsis::Middle),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let browse_back_main = ui.button(
+        browse_bar,
+        ghost_btn("Back to main", f.sans_med, TEXT_SECONDARY, p.ink, p),
+        Style::new().h(Len::Px(22.0)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.badge).border(1.0, p.line),
+    );
+    ui.set_name(browse_back_main, "Switch back to main checkout");
+    ui.set_visible(browse_bar, false);
+
+    // ── Worktrees tab body ──────────────────────────────────────────────────────────────────────────────
+    let worktrees_body = ui.column(root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+
+    let summary = ui.row(
+        worktrees_body,
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Px(40.0))
@@ -1130,20 +2510,12 @@ fn build(ui: &mut Ui, p: &Palette) -> Widgets {
             .border(1.0, p.line),
     );
     ui.set_name(main_changes, "Show changes in main checkout");
-    divider(ui, root, p);
+    divider(ui, worktrees_body, p);
 
-    let notice_slot = ui.column(
-        root,
-        Style::new().w(Len::Fill(1.0)).pad(16.0, 8.0, 16.0, 0.0),
-    );
-
-    let land_slot = ui.column(
-        root,
-        Style::new().w(Len::Fill(1.0)).pad(16.0, 10.0, 16.0, 0.0),
-    );
-
+    let notice_slot = ui.column(worktrees_body, Style::new().w(Len::Fill(1.0)).pad(16.0, 8.0, 16.0, 0.0));
+    let land_slot = ui.column(worktrees_body, Style::new().w(Len::Fill(1.0)).pad(16.0, 10.0, 16.0, 0.0));
     let list = ui.list(
-        root,
+        worktrees_body,
         Style::new()
             .w(Len::Fill(1.0))
             .h(Len::Fill(1.0))
@@ -1152,12 +2524,225 @@ fn build(ui: &mut Ui, p: &Palette) -> Widgets {
     );
     ui.set_name(list, "Worktrees list");
 
+    // ── Files tab body ──────────────────────────────────────────────────────────────────────────────────
+    let files_body = ui.row(root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    let files_left = ui.column(files_body, Style::new().w(Len::Px(LEFT_PANE_W)).h(Len::Fill(1.0)).fill(p.bg));
+    let filter_wrap = ui.column(
+        files_left,
+        Style::new().w(Len::Fill(1.0)).pad(10.0, 10.0, 10.0, 6.0).gap(4.0),
+    );
+    let mut filter_field = Field::new("", f.sans, TEXT_SECONDARY, p.ink).placeholder("Filter files\u{2026}", p.muted);
+    filter_field.focus_ring = false;
+    let files_filter = ui.field(
+        filter_wrap,
+        filter_field,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(28.0))
+            .pad(8.0, 0.0, 8.0, 0.0)
+            .radius(RADII.control)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    ui.set_name(files_filter, "Filter repository files");
+    let files_count = ui.text(
+        filter_wrap,
+        Label::new("", f.sans, TEXT_SECONDARY, p.muted),
+        Style::new().pad(2.0, 0.0, 2.0, 0.0),
+    );
+    let files_list_notice = ui.text(
+        files_left,
+        Label::new("", f.sans, TEXT_SECONDARY, p.muted),
+        Style::new().w(Len::Fill(1.0)).pad(12.0, 8.0, 12.0, 8.0),
+    );
+    let files_list = ui.virtual_list(
+        files_left,
+        0,
+        FILE_ROW_H,
+        make_tree_row(*p),
+        bind_tree_row(filtered_entries, *p),
+        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
+    );
+    ui.set_name(files_list, "Repository files");
+    v_divider(ui, files_body, p);
+
+    let files_right = ui.column(files_body, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg));
+    let preview_header = ui.row(
+        files_right,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(38.0))
+            .pad(12.0, 0.0, 10.0, 0.0)
+            .gap(6.0)
+            .cross(Align::Center)
+            .fill(p.surface_alt),
+    );
+    let preview_path = ui.text(
+        preview_header,
+        Label::new("", f.tab, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::Middle),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let file_view_diff = ui.button(
+        preview_header,
+        ghost_btn("View diff", f.sans_med, TEXT_SECONDARY, p.body, p),
+        Style::new().h(Len::Px(CONTROL_H_SM)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.badge).border(1.0, p.line),
+    );
+    ui.set_name(file_view_diff, "View diff for this file");
+    let file_copy_path = ui.button(
+        preview_header,
+        ghost_btn("Copy path", f.sans_med, TEXT_SECONDARY, p.body, p),
+        Style::new().h(Len::Px(CONTROL_H_SM)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.badge).border(1.0, p.line),
+    );
+    ui.set_name(file_copy_path, "Copy full file path");
+    let file_ask_agent = ui.button(
+        preview_header,
+        btn("Ask agent", f.sans_med, TEXT_SECONDARY, p.on_accent, p.accent_hover),
+        Style::new().h(Len::Px(CONTROL_H_SM)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.badge).fill(p.accent),
+    );
+    ui.set_name(file_ask_agent, "Ask agent about this file");
+    divider(ui, files_right, p);
+
+    let preview_notice = ui.column(
+        files_right,
+        Style::new().w(Len::Fill(1.0)).pad(14.0, 14.0, 14.0, 14.0),
+    );
+    let preview_cut_bar = ui.row(
+        files_right,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(28.0))
+            .pad(14.0, 0.0, 14.0, 0.0)
+            .cross(Align::Center)
+            .fill(p.surface_alt),
+    );
+    let preview_cut_text = ui.text(
+        preview_cut_bar,
+        Label::new("", f.sans, TEXT_SECONDARY, p.amber),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let code_store: CodeRowStore = Rc::new(RefCell::new(HashMap::new()));
+    let preview_list = ui.virtual_list(
+        files_right,
+        0,
+        LINE_ROW_H,
+        make_code_row(*p, code_store.clone()),
+        bind_code_row(preview_lines, code_store),
+        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
+    );
+    ui.set_name(preview_list, "File preview");
+    ui.set_visible(preview_header, false);
+    ui.set_visible(preview_cut_bar, false);
+    ui.set_visible(files_list_notice, false);
+    ui.set_visible(files_body, false);
+
+    // ── Changes tab body ────────────────────────────────────────────────────────────────────────────────
+    let changes_body = ui.row(root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    let changes_left = ui.column(changes_body, Style::new().w(Len::Px(LEFT_PANE_W)).h(Len::Fill(1.0)).fill(p.bg));
+    let changes_left_hdr = ui.row(
+        changes_left,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(38.0))
+            .pad(12.0, 0.0, 10.0, 0.0)
+            .cross(Align::Center)
+            .fill(p.surface_alt),
+    );
+    let changes_base_label = ui.text(
+        changes_left_hdr,
+        Label::new("", f.sans_med, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    divider(ui, changes_left, p);
+    let changes_list_notice = ui.column(
+        changes_left,
+        Style::new().w(Len::Fill(1.0)).pad(12.0, 10.0, 12.0, 10.0),
+    );
+    let changes_list = ui.virtual_list(
+        changes_left,
+        0,
+        FILE_ROW_H,
+        make_change_row(*p),
+        bind_change_row(change_files, *p),
+        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
+    );
+    ui.set_name(changes_list, "Changed files");
+    v_divider(ui, changes_body, p);
+
+    let changes_right = ui.column(changes_body, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg));
+    let diff_header = ui.row(
+        changes_right,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(38.0))
+            .pad(12.0, 0.0, 10.0, 0.0)
+            .gap(8.0)
+            .cross(Align::Center)
+            .fill(p.surface_alt),
+    );
+    let diff_path = ui.text(
+        diff_header,
+        Label::new("", f.tab, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::Middle),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let changes_full_diff = ui.button(
+        diff_header,
+        btn("Full diff panel", f.sans_med, TEXT_SECONDARY, p.body, p.surface_hover),
+        Style::new()
+            .h(Len::Px(CONTROL_H_SM))
+            .pad(10.0, 0.0, 10.0, 0.0)
+            .radius(RADII.badge)
+            .fill(p.surface)
+            .border(1.0, p.line),
+    );
+    ui.set_name(changes_full_diff, "Open full interactive diff panel");
+    divider(ui, changes_right, p);
+
+    let diff_notice = ui.column(
+        changes_right,
+        Style::new().w(Len::Fill(1.0)).pad(14.0, 14.0, 14.0, 14.0),
+    );
+    let diff_cut_bar = ui.row(
+        changes_right,
+        Style::new()
+            .w(Len::Fill(1.0))
+            .h(Len::Px(28.0))
+            .pad(14.0, 0.0, 14.0, 0.0)
+            .cross(Align::Center)
+            .fill(p.surface_alt),
+    );
+    let diff_cut_text = ui.text(
+        diff_cut_bar,
+        Label::new("", f.sans, TEXT_SECONDARY, p.amber),
+        Style::new().w(Len::Fill(1.0)),
+    );
+    let diff_store: DiffRowStore = Rc::new(RefCell::new(HashMap::new()));
+    let diff_list = ui.virtual_list(
+        changes_right,
+        0,
+        LINE_ROW_H,
+        make_diff_row(*p, diff_store.clone()),
+        bind_diff_row(diff_lines, diff_store),
+        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
+    );
+    ui.set_name(diff_list, "Unified diff preview");
+    ui.set_visible(diff_cut_bar, false);
+    ui.set_visible(changes_list_notice, false);
+    ui.set_visible(changes_body, false);
+
     Widgets {
         root,
+        title,
         subtitle,
+        tab_files,
+        tab_changes,
+        tab_worktrees,
         refresh,
         new_worktree,
         close,
+        browse_bar,
+        browse_label,
+        browse_back_main,
+        worktrees_body,
         main_label,
         main_pill_slot,
         count_label,
@@ -1166,6 +2751,30 @@ fn build(ui: &mut Ui, p: &Palette) -> Widgets {
         land_slot,
         list,
         clicks: Vec::new(),
+        files_body,
+        files_filter,
+        files_count,
+        files_list,
+        files_list_notice,
+        preview_header,
+        preview_path,
+        file_view_diff,
+        file_copy_path,
+        file_ask_agent,
+        preview_notice,
+        preview_cut_bar,
+        preview_cut_text,
+        preview_list,
+        changes_body,
+        changes_base_label,
+        changes_list,
+        changes_list_notice,
+        diff_path,
+        changes_full_diff,
+        diff_notice,
+        diff_cut_bar,
+        diff_cut_text,
+        diff_list,
     }
 }
 
@@ -1173,7 +2782,8 @@ fn build(ui: &mut Ui, p: &Palette) -> Widgets {
 mod tests {
     use super::*;
     use crate::theme::{theme_for, DARK};
-    use hearth_core::git::ProjectWorktrees;
+    use hearth_core::git::{ProjectWorktrees, SessionChanges};
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     fn sample_session(id: &str, cwd: &str, title: &str, ts: i64, active: bool) -> SessionRef {
@@ -1207,6 +2817,11 @@ mod tests {
             merged,
             session_id: None,
         }
+    }
+
+    fn entry(path: &str, status: Option<FileStatus>, sensitive: bool) -> RepoEntry {
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        RepoEntry { name, path: path.into(), is_dir: false, size: Some(128), status, sensitive }
     }
 
     #[test]
@@ -1362,5 +2977,249 @@ mod tests {
 
         panel.close(&mut ui);
         assert!(!panel.is_open());
+    }
+
+    #[test]
+    fn tab_switching_and_in_memory_file_filtering() {
+        assert_eq!(tab_label(ProjectTab::Files, Some(3), Some(2)), "Files");
+        assert_eq!(tab_label(ProjectTab::Changes, None, None), "Changes");
+        assert_eq!(tab_label(ProjectTab::Changes, Some(4), None), "Changes (4)");
+        assert_eq!(tab_label(ProjectTab::Worktrees, None, None), "Worktrees");
+        assert_eq!(tab_label(ProjectTab::Worktrees, None, Some(2)), "Worktrees (2)");
+
+        let mut view = WorktreesView::default();
+        let list_req = view.open("demo".into(), PathBuf::from("D:/code/demo"), Vec::new(), Vec::new());
+        assert_eq!(view.tab, ProjectTab::Worktrees);
+        view.take(
+            list_req.seq,
+            WorktreeAnswer::Listed(Ok(ProjectWorktrees {
+                default_branch: Some("main".into()),
+                main_dirty: Some(0),
+                worktrees: Vec::new(),
+            })),
+        );
+
+        let files_req = view.set_tab(ProjectTab::Files).expect("lazy load files");
+        assert_eq!(view.tab, ProjectTab::Files);
+        assert!(matches!(files_req.job, WorktreeJob::ListFiles { ref checkout } if checkout == Path::new("D:/code/demo")));
+
+        view.take(
+            files_req.seq,
+            WorktreeAnswer::FilesListed {
+                checkout: PathBuf::from("D:/code/demo"),
+                result: Ok(vec![
+                    entry("src/main.rs", Some(FileStatus::Modified), false),
+                    entry("src/worktrees_panel.rs", Some(FileStatus::Added), false),
+                    entry(".env", Some(FileStatus::Untracked), true),
+                ]),
+            },
+        );
+        assert_eq!(view.filtered_indices, vec![0, 1, 2]);
+
+        // Filtering is purely in-memory on cached entries.
+        view.set_file_filter("PANEL".into());
+        assert_eq!(view.filtered_indices, vec![1]);
+        view.set_file_filter("rs".into());
+        assert_eq!(view.filtered_indices, vec![0, 1]);
+        view.set_file_filter("missing".into());
+        assert!(view.filtered_indices.is_empty());
+        view.set_file_filter("".into());
+        assert_eq!(view.filtered_indices, vec![0, 1, 2]);
+
+        // Switching back to an already loaded Files tab does not re-request.
+        let ch_req = view.set_tab(ProjectTab::Changes).expect("lazy load changes");
+        assert!(matches!(ch_req.job, WorktreeJob::LoadChanges { .. }));
+        assert!(view.set_tab(ProjectTab::Files).is_none());
+        view.take(
+            ch_req.seq,
+            WorktreeAnswer::ChangesLoaded {
+                checkout: PathBuf::from("D:/code/demo"),
+                result: Ok(LoadedChanges {
+                    checkout: PathBuf::from("D:/code/demo"),
+                    base: "main".into(),
+                    changes: SessionChanges { fork_point: "abc".into(), files: Vec::new(), commits: Vec::new() },
+                }),
+            },
+        );
+        assert!(view.set_tab(ProjectTab::Changes).is_none());
+    }
+
+    #[test]
+    fn ask_about_file_and_copy_path_actions() {
+        assert_eq!(format_ask_mention("", "src/main.rs"), "@src/main.rs ");
+        assert_eq!(format_ask_mention("Check", "src/main.rs"), "Check @src/main.rs ");
+        assert_eq!(format_ask_mention("Check ", "src/main.rs"), "Check @src/main.rs ");
+        assert_eq!(format_ask_mention("Line 1\n", "a/b.rs"), "Line 1\n@a/b.rs ");
+
+        fn fake_runner(job: WorktreeJob) -> WorktreeAnswer {
+            match job {
+                WorktreeJob::List { .. } => WorktreeAnswer::Listed(Ok(ProjectWorktrees {
+                    default_branch: Some("main".into()),
+                    main_dirty: Some(0),
+                    worktrees: Vec::new(),
+                })),
+                WorktreeJob::ListFiles { checkout } => WorktreeAnswer::FilesListed {
+                    checkout,
+                    result: Ok(vec![entry("src/lib.rs", Some(FileStatus::Modified), false)]),
+                },
+                WorktreeJob::ReadFile { checkout, rel } => WorktreeAnswer::FileRead {
+                    checkout,
+                    rel: rel.clone(),
+                    result: Ok(FilePreview {
+                        path: rel,
+                        text: Some("pub fn ok() {}\n".into()),
+                        binary: false,
+                        sensitive: false,
+                        truncated: false,
+                        size: 15,
+                    }),
+                },
+                other => WorktreeAnswer::Listed(Err(format!("unexpected: {other:?}"))),
+            }
+        }
+
+        let mut ui = Ui::new(theme_for(&DARK));
+        ui.size = (1020.0, 640.0);
+        let mut panel = WorktreesPanel::with_runner(DARK, fake_runner);
+        panel.open(&mut ui, "demo".into(), PathBuf::from("D:/code/demo"), Vec::new(), Vec::new());
+
+        let (tab_files, copy_btn, ask_btn) = {
+            let w = panel.widgets.as_ref().expect("widgets built");
+            (w.tab_files, w.file_copy_path, w.file_ask_agent)
+        };
+        assert!(panel.handle(&mut ui, UiEvent::Clicked(tab_files)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while panel.is_waiting() {
+            panel.poll(&mut ui);
+            assert!(Instant::now() < deadline, "workers did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panel.view.selected_file = Some("src/lib.rs".into());
+
+        // Copy path keeps sheet open and emits full path.
+        assert!(panel.handle(&mut ui, UiEvent::Clicked(copy_btn)));
+        assert!(panel.is_open());
+        assert_eq!(
+            panel.take_action(),
+            Some(WorktreesAction::CopyPath(PathBuf::from("D:/code/demo").join("src/lib.rs")))
+        );
+
+        // Ask agent closes sheet and emits repo-relative path.
+        assert!(panel.handle(&mut ui, UiEvent::Clicked(ask_btn)));
+        assert!(!panel.is_open());
+        assert_eq!(panel.take_action(), Some(WorktreesAction::AskAboutFile { path: "src/lib.rs".into() }));
+    }
+
+    #[test]
+    fn sensitive_binary_and_truncated_file_preview_formatting() {
+        assert_eq!(format_bytes(342), "342 B");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_bytes(64 * 1024), "64 KB");
+        assert_eq!(format_bytes(2 * 1024 * 1024), "2.0 MB");
+
+        assert_eq!(status_badge(FileStatus::Modified), ("M", Tone::Amber));
+        assert_eq!(status_badge(FileStatus::Added), ("A", Tone::Green));
+        assert_eq!(status_badge(FileStatus::Untracked), ("?", Tone::Green));
+
+        let sensitive = format_file_preview(&FilePreview {
+            path: ".env".into(),
+            text: None,
+            binary: false,
+            sensitive: true,
+            truncated: false,
+            size: 42,
+        });
+        assert!(sensitive.notice.as_deref().is_some_and(|n| n.contains("Hidden")));
+        assert!(sensitive.lines.is_empty());
+
+        let binary = format_file_preview(&FilePreview {
+            path: "logo.png".into(),
+            text: None,
+            binary: true,
+            sensitive: false,
+            truncated: false,
+            size: 2048,
+        });
+        assert!(binary.notice.as_deref().is_some_and(|n| n.contains("Binary file") && n.contains("2 KB")));
+        assert!(binary.lines.is_empty());
+
+        let byte_cut = format_file_preview(&FilePreview {
+            path: "big.log".into(),
+            text: Some("line1\nline2\tindented\n".into()),
+            binary: false,
+            sensitive: false,
+            truncated: true,
+            size: 128 * 1024,
+        });
+        assert!(byte_cut.notice.is_none());
+        assert_eq!(byte_cut.lines, vec!["line1", "line2    indented"]);
+        assert!(byte_cut.truncated_note.as_deref().is_some_and(|n| n.contains("64 KB") && n.contains("128 KB")));
+
+        let many = (0..600).map(|i| format!("row {i}")).collect::<Vec<_>>().join("\n");
+        let line_cut = format_file_preview(&FilePreview {
+            path: "long.rs".into(),
+            text: Some(many),
+            binary: false,
+            sensitive: false,
+            truncated: false,
+            size: 4000,
+        });
+        assert_eq!(line_cut.lines.len(), MAX_PREVIEW_LINES);
+        assert!(line_cut
+            .truncated_note
+            .as_deref()
+            .is_some_and(|n| n.contains("500") && n.contains("600")));
+    }
+
+    #[test]
+    fn switch_browse_checkout_to_worktree_and_back_to_main() {
+        let mut view = WorktreesView::default();
+        let req = view.open(
+            "demo".into(),
+            PathBuf::from("D:/code/demo"),
+            Vec::new(),
+            vec![sample_session("s1", "D:/wt/feat", "Feature work", 100, false)],
+        );
+        view.take(
+            req.seq,
+            WorktreeAnswer::Listed(Ok(ProjectWorktrees {
+                default_branch: Some("main".into()),
+                main_dirty: Some(0),
+                worktrees: vec![wt("feat", true, Some(1), Some(2), Some(0), false)],
+            })),
+        );
+        assert!(view.browse.as_ref().is_some_and(BrowseCheckout::is_main));
+
+        // Switch Files tab to the worktree.
+        let wt_files_req = view.switch_to_worktree_files(0).expect("load worktree files");
+        assert_eq!(view.tab, ProjectTab::Files);
+        let browse = view.browse.as_ref().expect("browse set");
+        assert!(!browse.is_main());
+        assert_eq!(browse.path, PathBuf::from("D:/wt/feat"));
+        assert_eq!(browse.worktree_slug.as_deref(), Some("feat"));
+        assert_eq!(browse.session_id.as_deref(), Some("s1"));
+        assert!(matches!(wt_files_req.job, WorktreeJob::ListFiles { ref checkout } if checkout == Path::new("D:/wt/feat")));
+
+        view.take(
+            wt_files_req.seq,
+            WorktreeAnswer::FilesListed {
+                checkout: PathBuf::from("D:/wt/feat"),
+                result: Ok(vec![entry("feat.rs", Some(FileStatus::Added), false)]),
+            },
+        );
+        assert_eq!(view.file_entries.len(), 1);
+
+        // Return to main checkout while on Files tab: clears cache and reloads main files.
+        let main_files_req = view.switch_to_main_checkout().expect("reload main files");
+        assert!(view.browse.as_ref().is_some_and(BrowseCheckout::is_main));
+        assert_eq!(view.browse_path(), Some(PathBuf::from("D:/code/demo")));
+        assert!(view.file_entries.is_empty());
+        assert!(matches!(main_files_req.job, WorktreeJob::ListFiles { ref checkout } if checkout == Path::new("D:/code/demo")));
+
+        // Return to main checkout while on Changes tab: reloads main changes.
+        let _ = view.switch_to_worktree_files(0);
+        view.tab = ProjectTab::Changes;
+        let main_changes_req = view.switch_to_main_checkout().expect("reload main changes");
+        assert!(matches!(main_changes_req.job, WorktreeJob::LoadChanges { ref checkout } if checkout == Path::new("D:/code/demo")));
     }
 }

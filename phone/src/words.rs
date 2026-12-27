@@ -77,6 +77,15 @@ pub fn to_go(secs: i64) -> String {
     }
 }
 
+/// The size of a file, in a few signs: `120 B`, `4.2 KB`, `3.1 MB`.
+pub fn file_size(bytes: u64) -> String {
+    match bytes {
+        ..=1_023 => format!("{bytes} B"),
+        1_024..=1_048_575 => format!("{:.1} KB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
 pub fn many(n: usize, one: &str, more: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { more })
 }
@@ -96,6 +105,7 @@ mod tests {
     #[test]
     fn times_read_as_a_person_says_them() {
         assert_eq!([ago(5), ago(250), ago(7_300), ago(200_000)], ["now", "4m", "2h", "2d"]);
+        assert_eq!([file_size(42), file_size(4_300), file_size(3_250_000)], ["42 B", "4.2 KB", "3.1 MB"]);
         assert_eq!([running(412), running(3_900)], ["6:52", "1h 05m"]);
         assert_eq!([to_go(20), to_go(7_800), to_go(309_600)], ["1m", "2h 10m", "3d 14h"]);
     }

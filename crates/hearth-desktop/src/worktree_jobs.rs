@@ -5,11 +5,12 @@
 use chrono::{DateTime, Utc};
 use hearth_core::artifact_scan::normalize_path_key;
 use hearth_core::git::{
-    cleanup_branch_report, land, plan_landing, project_worktrees, CleanOutcome, Landing, ProjectWorktrees,
-    WorktreeHealth,
+    cleanup_branch_report, default_branch, git, land, list_repo_tree, plan_landing, project_worktrees,
+    read_repo_file, session_changes, session_patch, top_of, CleanOutcome, FilePreview, Landing, ProjectWorktrees,
+    RepoEntry, SessionChanges, WorktreeHealth, DEFAULT_PREVIEW_BYTES, MAX_TREE_ENTRIES,
 };
 use hearth_core::{LiveStatus, SessionRecord, TrackedWorktree};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
@@ -41,6 +42,14 @@ impl SessionRef {
     }
 }
 
+/// Result of reading a checkout's changes against its default branch (or `HEAD` when unrelated).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedChanges {
+    pub checkout: PathBuf,
+    pub base: String,
+    pub changes: SessionChanges,
+}
+
 #[derive(Debug, Clone)]
 pub enum WorktreeJob {
     /// Read the project's main checkout status and all attached worktrees.
@@ -51,6 +60,14 @@ pub enum WorktreeJob {
     PlanLand { worktree: PathBuf, store: PathBuf, branch: String },
     /// Commit any uncommitted changes in `worktree` and merge `branch` into the default branch.
     Land { worktree: PathBuf, store: PathBuf, title: String, branch: String },
+    /// List non-ignored files in `checkout` for the `Files` tab.
+    ListFiles { checkout: PathBuf },
+    /// Read a bounded preview of `rel` inside `checkout` for the `Files` tab.
+    ReadFile { checkout: PathBuf, rel: String },
+    /// Read changed files in `checkout` against its default branch (or `HEAD` when unrelated).
+    LoadChanges { checkout: PathBuf },
+    /// Read the unified diff patch for one file in `checkout` against `fork_point`.
+    LoadPatch { checkout: PathBuf, fork_point: String, rel: PathBuf },
 }
 
 /// A job and its sequence number; stale answers are dropped.
@@ -66,6 +83,10 @@ pub enum WorktreeAnswer {
     Cleaned { branch: String, delete_branch: bool, result: Result<CleanOutcome, String> },
     LandPlanned { branch: String, result: Result<Landing, String> },
     Landed { branch: String, result: Result<Landing, String> },
+    FilesListed { checkout: PathBuf, result: Result<Vec<RepoEntry>, String> },
+    FileRead { checkout: PathBuf, rel: String, result: Result<FilePreview, String> },
+    ChangesLoaded { checkout: PathBuf, result: Result<LoadedChanges, String> },
+    PatchLoaded { checkout: PathBuf, rel: PathBuf, result: Result<String, String> },
 }
 
 impl WorktreeJob {
@@ -85,6 +106,24 @@ impl WorktreeJob {
             },
             WorktreeJob::Land { branch, .. } => WorktreeAnswer::Landed {
                 branch: branch.clone(),
+                result: Err(LOST.into()),
+            },
+            WorktreeJob::ListFiles { checkout } => WorktreeAnswer::FilesListed {
+                checkout: checkout.clone(),
+                result: Err(LOST.into()),
+            },
+            WorktreeJob::ReadFile { checkout, rel } => WorktreeAnswer::FileRead {
+                checkout: checkout.clone(),
+                rel: rel.clone(),
+                result: Err(LOST.into()),
+            },
+            WorktreeJob::LoadChanges { checkout } => WorktreeAnswer::ChangesLoaded {
+                checkout: checkout.clone(),
+                result: Err(LOST.into()),
+            },
+            WorktreeJob::LoadPatch { checkout, rel, .. } => WorktreeAnswer::PatchLoaded {
+                checkout: checkout.clone(),
+                rel: rel.clone(),
                 result: Err(LOST.into()),
             },
         }
@@ -107,7 +146,44 @@ pub fn run(job: WorktreeJob) -> WorktreeAnswer {
             let result = land(&worktree, &store, &title);
             WorktreeAnswer::Landed { branch, result }
         }
+        WorktreeJob::ListFiles { checkout } => {
+            let result = list_repo_tree(&checkout, "", MAX_TREE_ENTRIES);
+            WorktreeAnswer::FilesListed { checkout, result }
+        }
+        WorktreeJob::ReadFile { checkout, rel } => {
+            let result = read_repo_file(&checkout, &rel, DEFAULT_PREVIEW_BYTES);
+            WorktreeAnswer::FileRead { checkout, rel, result }
+        }
+        WorktreeJob::LoadChanges { checkout } => {
+            let result = load_checkout_changes(&checkout);
+            WorktreeAnswer::ChangesLoaded { checkout, result }
+        }
+        WorktreeJob::LoadPatch { checkout, fork_point, rel } => {
+            let result = session_patch(&checkout, &fork_point, Some(rel.as_path()));
+            WorktreeAnswer::PatchLoaded { checkout, rel, result }
+        }
     }
+}
+
+/// Loads changes for `checkout` against its default branch, falling back to `HEAD` when the branch
+/// shares no commit with the default branch (same safe pattern as `diff_jobs.rs`).
+pub fn load_checkout_changes(checkout: &Path) -> Result<LoadedChanges, String> {
+    let top = top_of(checkout);
+    if git(&top, &["rev-parse", "--is-inside-work-tree"]).is_err() {
+        return Err(format!("{} is not a git repository.", checkout.display()));
+    }
+    let default = default_branch(&top);
+    let (base, changes) = match default {
+        Some(ref b) if git(&top, &["merge-base", b, "HEAD"]).is_ok() => {
+            let ch = session_changes(&top, b)?;
+            (b.clone(), ch)
+        }
+        _ => {
+            let ch = session_changes(&top, "HEAD")?;
+            ("HEAD".to_string(), ch)
+        }
+    };
+    Ok(LoadedChanges { checkout: top, base, changes })
 }
 
 /// Matches a worktree to a session: prefers `w.session_id`, otherwise picks the newest session whose normalized

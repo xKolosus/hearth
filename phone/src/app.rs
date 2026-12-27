@@ -1,11 +1,11 @@
-//! The screens: Now, Sessions, Queue, Usage, one conversation and what it changed, projects, the PC, and connecting to it. No system in here: the tests
-//! drive and draw them as they are.
+//! The screens: Now, Sessions, Queue, Usage, one conversation and what it changed, projects and one project's changes, files
+//! and copies, the PC, and connecting to it. No system in here: the tests drive and draw them as they are.
 
-use crate::data::{self, DiffSummary, Item, Page, Plan, ProjectInfo, Queue, Session, Want, WantKind, Who, Window};
+use crate::data::{self, DiffSummary, FileView, Item, Line, Page, Plan, ProjectDir, ProjectInfo, Queue, Session, Want, WantKind, Who, Window};
 use crate::link::{Said, Why};
 use crate::marks::{self, Sign};
 use crate::offer::{self, Offer};
-use crate::parts::{dot, fonts, ink::*, press, sign, theme, Do, Filter, Pages, Part, Row, Tab, ALL, SIDE, TOUCH};
+use crate::parts::{dot, fonts, ink::*, press, sign, theme, Do, Filter, Pages, Part, Row, Segment, Side, Tab, ALL, SIDE, TOUCH};
 use crate::prose::blocks;
 use crate::words::{ago, many, now};
 use hyperpane::canvas::{Canvas, Color, Image, Rect};
@@ -48,6 +48,14 @@ pub enum Ask {
     Projects(String),
     /// Reads what a session changed, and the lines of one file when named.
     Diff { pc: String, id: String, file: Option<String> },
+    /// Reads what a project's main folder changed, and the lines of one file when named.
+    ProjectDiff { pc: String, project: String, file: Option<String> },
+    /// Reads one folder of a project; `path` is empty for its main folder.
+    ProjectFiles { pc: String, project: String, path: String },
+    /// Reads one file of a project.
+    ProjectFile { pc: String, project: String, path: String },
+    /// Has the PC remove a merged, clean copy of a project.
+    CleanWorktree { pc: String, project: String, branch: String, mark: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +66,9 @@ enum View {
     Changes,
     Diff,
     Projects,
+    /// One project, and one file of it.
+    Project,
+    Reader,
     Pc,
     Pair,
 }
@@ -66,6 +77,11 @@ impl View {
     /// It is about the open conversation.
     fn of_talk(&self) -> bool {
         matches!(self, View::Talk | View::Changes | View::Diff)
+    }
+
+    /// It is about the open project.
+    fn of_project(&self) -> bool {
+        matches!(self, View::Project | View::Reader)
     }
 }
 
@@ -184,6 +200,36 @@ struct Talk {
     patch: Fetched<DiffSummary>,
 }
 
+/// The project on the screen.
+#[derive(Default)]
+struct Project {
+    /// The PC it is on, and its name there.
+    pc: String,
+    name: String,
+    segment: Segment,
+    changes: Fetched<DiffSummary>,
+    /// The folder shown under Files; empty for the main one.
+    path: String,
+    folder: Fetched<ProjectDir>,
+    /// The file that is read.
+    file: String,
+    /// It was opened from Changes: its changed lines can be shown too.
+    changed: bool,
+    side: Side,
+    patch: Fetched<DiffSummary>,
+    view: Fetched<FileView>,
+    /// What became of the last clean-up.
+    cleaned: Option<Result<String, String>>,
+}
+
+/// A clean-up on its way to a PC.
+struct Cleaning {
+    pc: String,
+    project: String,
+    branch: String,
+    mark: String,
+}
+
 /// Words that were written and not sent, and the mark they were last sent with.
 #[derive(Default)]
 struct Draft {
@@ -203,8 +249,10 @@ pub struct App {
     search: String,
     rows: usize,
     talk: Talk,
-    /// The open conversation was opened from Projects, so Back goes there.
-    from_projects: bool,
+    /// The page the open conversation was opened from, when Back goes there and not to a tab.
+    talk_from: Option<View>,
+    project: Project,
+    cleaning: Option<Cleaning>,
     /// Pages with another number answer an earlier request.
     pub talk_number: u64,
     /// By the PC and the conversation.
@@ -247,7 +295,9 @@ impl App {
             search: String::new(),
             rows: ROWS,
             talk: Talk::default(),
-            from_projects: false,
+            talk_from: None,
+            project: Project::default(),
+            cleaning: None,
             talk_number: 0,
             drafts: HashMap::new(),
             pairing: false,
@@ -282,7 +332,13 @@ impl App {
     /// The PC that the open page is about: a conversation can be on another one.
     fn shown(&self) -> &Seen {
         let of_talk = || self.pcs.iter().find(|p| p.key == self.talk.pc);
-        if self.view.of_talk() { of_talk().unwrap_or(&self.none) } else { self.seen() }
+        if self.view.of_talk() {
+            of_talk().unwrap_or(&self.none)
+        } else if self.view.of_project() {
+            self.pcs.iter().find(|p| p.key == self.project.pc).unwrap_or(&self.none)
+        } else {
+            self.seen()
+        }
     }
 
     /// What is on the screen, for the next start: it then shows at once, before a PC answers.
@@ -343,8 +399,40 @@ impl App {
                 Said::Projects(got) => {
                     if let Some(p) = self.pcs.iter_mut().find(|p| p.key == key) {
                         p.projects.take(got.map(|v| data::projects(&v)));
-                        news |= self.view == View::Projects;
+                        news |= matches!(self.view, View::Projects | View::Project);
                     }
+                    continue;
+                }
+                Said::ProjectDiff { project, file, got } => {
+                    if self.is_open(key, &project) {
+                        let got = got.map(|v| data::diff(&v));
+                        match file {
+                            None => self.project.changes.take(got),
+                            Some(f) if f == self.project.file => self.project.patch.take(got),
+                            Some(_) => continue,
+                        }
+                        news |= self.view.of_project();
+                    }
+                    continue;
+                }
+                Said::ProjectFiles { project, path, got } => {
+                    // Another folder may be on the screen by now.
+                    if self.is_open(key, &project) && path == self.project.path {
+                        self.project.folder.take(got.map(|v| data::project_dir(&v)));
+                        news |= self.view.of_project();
+                    }
+                    continue;
+                }
+                Said::ProjectFile { project, path, got } => {
+                    if self.is_open(key, &project) && path == self.project.file {
+                        self.project.view.take(got.map(|v| data::file_view(&v)));
+                        news |= self.view.of_project();
+                    }
+                    continue;
+                }
+                Said::CleanedWorktree(mark, done) => {
+                    self.cleaned(&mark, done);
+                    news |= matches!(self.view, View::Projects | View::Project);
                     continue;
                 }
                 Said::Diff { id, file, got } => {
@@ -455,6 +543,10 @@ impl App {
         if self.talk.pc == key {
             self.talk = Talk::default();
         }
+        if self.project.pc == key {
+            self.project = Project::default();
+        }
+        self.cleaning.take_if(|c| c.pc == key);
         if self.pcs.is_empty() || put_out && was_open {
             self.view = View::Pair;
             self.pair_note = if put_out { format!("{name} no longer knows this phone. Have it show a new code and connect again.") } else { String::new() };
@@ -545,8 +637,18 @@ impl App {
         match self.view {
             View::Diff => self.go(ui, View::Changes),
             View::Changes => self.go(ui, View::Talk),
-            View::Talk if self.from_projects => self.go(ui, View::Projects),
-            View::Talk | View::Projects | View::Pc => self.go(ui, View::Tab(self.tab)),
+            View::Talk => {
+                let to = self.talk_from.take().unwrap_or(View::Tab(self.tab));
+                self.go(ui, to);
+            }
+            View::Reader => self.go(ui, View::Project),
+            // Up one folder first.
+            View::Project if self.project.segment == Segment::Files && !self.project.path.is_empty() => {
+                let up = self.project.path.rsplit_once('/').map_or_else(String::new, |p| p.0.to_string());
+                self.folder(ui, up);
+            }
+            View::Project => self.go(ui, View::Projects),
+            View::Projects | View::Pc => self.go(ui, View::Tab(self.tab)),
             View::Pair if !self.pcs.is_empty() => self.go(ui, View::Tab(self.tab)),
             View::Tab(Tab::Now) | View::Pair => return false,
             View::Tab(_) => {
@@ -599,7 +701,7 @@ impl App {
 
     fn act(&mut self, ui: &mut Ui, act: Do) {
         // The answer is what one wants to see next, so the keyboard goes.
-        if matches!(act, Do::Send | Do::Stop | Do::Allow(_) | Do::Deny(_) | Do::Changes | Do::Projects) {
+        if matches!(act, Do::Send | Do::Stop | Do::Allow(_) | Do::Deny(_) | Do::Changes | Do::Projects | Do::Project(..)) {
             ui.focus(None, false);
         }
         match act {
@@ -618,7 +720,7 @@ impl App {
             Do::Open(pc, id) => {
                 self.asks.push(Ask::Talk(pc.clone(), Some(id.clone())));
                 self.talk = Talk { pc, id, ..Talk::default() };
-                self.from_projects = self.view == View::Projects;
+                self.talk_from = Some(self.view.clone()).filter(|v| matches!(v, View::Projects | View::Project));
                 self.view = View::Talk;
                 self.build(ui);
             }
@@ -648,6 +750,53 @@ impl App {
                 }
                 self.show_page(ui, View::Changes);
             }
+            Do::Project(pc, name) => {
+                self.project = Project { pc, name, ..Project::default() };
+                self.load_segment();
+                self.go(ui, View::Project);
+            }
+            Do::Segment(segment) => {
+                if self.project.segment == segment {
+                    return;
+                }
+                self.project.segment = segment;
+                // What was read before is shown as it was.
+                let unread = match segment {
+                    Segment::Changes => self.project.changes.got.is_none(),
+                    Segment::Files => self.project.folder.got.is_none(),
+                    Segment::Worktrees => false,
+                };
+                if unread {
+                    self.load_segment();
+                }
+                self.build(ui);
+            }
+            Do::Folder(path) => self.folder(ui, path),
+            Do::ReadFile(file) => self.read_file(ui, file, Side::File),
+            // A file of the project's own changes, not of a conversation's.
+            Do::Diff(file) if self.view == View::Project => self.read_file(ui, file, Side::Diff),
+            Do::Side(side) => {
+                if self.project.side == side {
+                    return;
+                }
+                self.project.side = side;
+                let unread = match side {
+                    Side::Diff => self.project.patch.got.is_none(),
+                    Side::File => self.project.view.got.is_none(),
+                };
+                if unread {
+                    self.load_side();
+                }
+                self.build(ui);
+            }
+            Do::Refresh => {
+                match self.view {
+                    View::Reader => self.load_side(),
+                    _ => self.load_segment(),
+                }
+                self.refresh(ui);
+            }
+            Do::Clean(branch) => self.clean(ui, branch),
             Do::Diff(file) => {
                 if self.talk.file != file {
                     (self.talk.file, self.talk.patch) = (file.clone(), Fetched::default());
@@ -738,6 +887,96 @@ impl App {
             self.refresh(ui);
         } else {
             self.go(ui, view);
+        }
+    }
+
+    // ---- One project.
+
+    fn is_open(&self, pc: &str, project: &str) -> bool {
+        self.project.pc == pc && self.project.name == project
+    }
+
+    /// Asks for what the shown segment holds, unless it is on its way.
+    fn load_segment(&mut self) {
+        let (pc, project) = (self.project.pc.clone(), self.project.name.clone());
+        match self.project.segment {
+            Segment::Changes => {
+                if self.project.changes.begin() {
+                    self.asks.push(Ask::ProjectDiff { pc, project, file: None });
+                }
+            }
+            Segment::Files => {
+                if self.project.folder.begin() {
+                    self.asks.push(Ask::ProjectFiles { pc, project, path: self.project.path.clone() });
+                }
+            }
+            Segment::Worktrees => {
+                if let Some(p) = self.pcs.iter_mut().find(|p| p.key == pc) {
+                    if p.projects.begin() {
+                        self.asks.push(Ask::Projects(pc));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same for the open file: its changed lines, or all of it.
+    fn load_side(&mut self) {
+        let (pc, project, path) = (self.project.pc.clone(), self.project.name.clone(), self.project.file.clone());
+        match self.project.side {
+            Side::Diff => {
+                if self.project.patch.begin() {
+                    self.asks.push(Ask::ProjectDiff { pc, project, file: Some(path) });
+                }
+            }
+            Side::File => {
+                if self.project.view.begin() {
+                    self.asks.push(Ask::ProjectFile { pc, project, path });
+                }
+            }
+        }
+    }
+
+    fn folder(&mut self, ui: &mut Ui, path: String) {
+        (self.project.path, self.project.folder) = (path, Fetched::default());
+        self.load_segment();
+        self.build(ui);
+    }
+
+    fn read_file(&mut self, ui: &mut Ui, file: String, side: Side) {
+        let p = &mut self.project;
+        (p.file, p.side, p.changed) = (file, side, side == Side::Diff);
+        (p.patch, p.view) = (Fetched::default(), Fetched::default());
+        self.load_side();
+        self.go(ui, View::Reader);
+    }
+
+    /// One clean-up at a time, and only where the PC lets this phone act.
+    fn clean(&mut self, ui: &mut Ui, branch: String) {
+        let may = self.shown().may_act == Some(true);
+        if !may || self.cleaning.is_some() {
+            return;
+        }
+        self.marks += 1;
+        let mark = format!("{:x}-{}", crate::words::moment(), self.marks);
+        let (pc, project) = (self.project.pc.clone(), self.project.name.clone());
+        self.project.cleaned = None;
+        self.asks.push(Ask::CleanWorktree { pc: pc.clone(), project: project.clone(), branch: branch.clone(), mark: mark.clone() });
+        self.cleaning = Some(Cleaning { pc, project, branch, mark });
+        self.refresh(ui);
+    }
+
+    fn cleaned(&mut self, mark: &str, done: Result<Option<String>, String>) {
+        let Some(c) = self.cleaning.take_if(|c| c.mark == mark) else { return };
+        if done.is_ok() {
+            // Asked even while an earlier read is on its way: that one may still name the copy.
+            if let Some(p) = self.pcs.iter_mut().find(|p| p.key == c.pc) {
+                p.projects.begin();
+                self.asks.push(Ask::Projects(c.pc.clone()));
+            }
+        }
+        if self.is_open(&c.pc, &c.project) {
+            self.project.cleaned = Some(done.map(|note| note.unwrap_or_else(|| "Cleaned.".into())));
         }
     }
 
@@ -899,6 +1138,16 @@ impl App {
             if self.view == View::Tab(Tab::Sessions) {
                 self.finder(ui);
             }
+            if self.view == View::Project {
+                let of = |words, segment| (words, Do::Segment(segment), self.project.segment == segment);
+                let all = [of("Changes", Segment::Changes), of("Files", Segment::Files), of("Worktrees", Segment::Worktrees)];
+                self.strip(ui, all);
+            }
+            if self.view == View::Reader && self.project.changed {
+                let of = |words, side| (words, Do::Side(side), self.project.side == side);
+                let all = [of("Diff", Side::Diff), of("File", Side::File)];
+                self.strip(ui, all);
+            }
             self.list = ui.list(self.body, Style::new().w(ALL).h(ALL).pad(SIDE, 6.0, SIDE, 0.0));
             if self.view == View::Talk {
                 self.writer(ui);
@@ -922,7 +1171,7 @@ impl App {
             View::Pc => if self.pcs.len() > 1 { "Your PCs" } else { "Your PC" },
             View::Projects => "Projects",
             View::Changes => "Changes",
-            View::Talk | View::Diff | View::Pair => "",
+            View::Talk | View::Diff | View::Project | View::Reader | View::Pair => "",
         };
         if matches!(self.view, View::Tab(_)) {
             ui.text(row, Label::new(title, f.semi, 27.0, INK), Style::new().w(ALL));
@@ -944,6 +1193,14 @@ impl App {
         let (big, small, button) = match self.view {
             View::Projects => (title.to_string(), String::new(), ("Refresh", Do::Projects)),
             View::Changes => (title.to_string(), known.title, ("Refresh", Do::Changes)),
+            View::Project => {
+                let on = if self.pcs.len() > 1 { self.shown().name.clone() } else { String::new() };
+                (self.project.name.clone(), on, ("Refresh", Do::Refresh))
+            }
+            View::Reader => {
+                let file = &self.project.file;
+                (file.rsplit('/').next().unwrap_or(file).to_string(), file.clone(), ("Refresh", Do::Refresh))
+            }
             View::Diff => {
                 let file = &self.talk.file;
                 (file.rsplit('/').next().unwrap_or(file).to_string(), file.clone(), ("Refresh", Do::Diff(file.clone())))
@@ -960,6 +1217,16 @@ impl App {
         }
         let b = ui.button(row, press(button.0, f.medium, 14.0, BODY, HOVER), Style::new().h(Len::Px(TOUCH)).pad(12.0, 0.0, 12.0, 0.0).radius(12.0).fill(SURFACE));
         self.acts.push((b, button.1));
+    }
+
+    /// Choices side by side under the header, the chosen one marked.
+    fn strip<const N: usize>(&mut self, ui: &mut Ui, all: [(&str, Do, bool); N]) {
+        let row = ui.row(self.body, Style::new().w(ALL).pad(SIDE, 4.0, SIDE, 8.0).gap(8.0));
+        for (words, act, on) in all {
+            let style = Style::new().w(ALL).h(Len::Px(40.0)).radius(12.0).fill(if on { HOVER } else { SURFACE });
+            let chip = ui.button(row, press(words, fonts().medium, 15.0, if on { INK } else { MUTED }, HOVER), style);
+            self.acts.push((chip, act));
+        }
     }
 
     fn back_button(&mut self, ui: &mut Ui, row: Id) {
@@ -1077,6 +1344,11 @@ impl App {
             View::Changes => self.changes_page(),
             View::Diff => self.diff_page(),
             View::Projects => self.projects_page(),
+            View::Project => self.project_page(),
+            View::Reader => match self.project.side {
+                Side::Diff => patch_parts(&self.project.patch),
+                Side::File => file_parts(&self.project.view),
+            },
             View::Pc => self.pc_page(),
             View::Pair => return,
         };
@@ -1308,57 +1580,77 @@ impl App {
             }
             let known: HashSet<&str> = p.sessions.iter().flatten().map(|s| s.id.as_str()).collect();
             for project in projects {
-                out.push(head(&project.name));
+                let act = Do::Project(p.key.clone(), project.name.clone());
+                out.push(Part::Title { text: project.name.clone(), act: act.clone() });
                 let tree = |w: &data::WorktreeInfo| {
                     let open = w.session_id.as_ref().filter(|id| known.contains(id.as_str())).map(|id| (p.key.clone(), id.clone()));
-                    Row::Tree { tree: w.clone(), open }
+                    Row::Tree { tree: w.clone(), open, clean: None }
                 };
-                let main = Row::Main { branch: project.default_branch.clone(), dirty: project.main_dirty };
+                let main = Row::Main { branch: project.default_branch.clone(), dirty: project.main_dirty, open: Some(act) };
                 out.push(group(std::iter::once(main).chain(project.worktrees.iter().map(tree)).collect()));
             }
         }
         out
     }
 
-    fn changes_page(&self) -> Vec<Part> {
-        let changes = &self.talk.changes;
-        let mut out: Vec<Part> = changes.word().into_iter().collect();
-        let Some(d) = &changes.got else { return out };
-        let against = d.base.as_ref().map(|b| format!("vs {b}"));
-        let branch = [d.branch.clone(), against].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        if !branch.is_empty() {
-            out.push(Part::Note(branch));
+    fn project_page(&self) -> Vec<Part> {
+        let project = &self.project;
+        match project.segment {
+            Segment::Changes => changes_parts(&project.changes),
+            Segment::Files => self.files_parts(),
+            Segment::Worktrees => self.worktrees_parts(),
         }
-        out.extend(d.note.clone().map(Part::Note));
-        if d.total_files > 0 {
-            out.push(head(&format!("{} changed", many(d.total_files as usize, "file", "files"))));
-        } else if d.note.is_none() {
-            out.push(calm("", "Nothing has changed."));
-        }
-        if !d.files.is_empty() {
-            out.push(group(d.files.iter().cloned().map(Row::File).collect()));
-        }
-        let more = d.total_files.saturating_sub(d.files.len() as u64);
-        if more > 0 {
-            out.push(Part::Note(format!("{more} more on the PC.")));
+    }
+
+    fn files_parts(&self) -> Vec<Part> {
+        let project = &self.project;
+        let crumbs: Vec<&str> = std::iter::once(project.name.as_str()).chain(project.path.split('/').filter(|p| !p.is_empty())).collect();
+        let mut out = vec![Part::Note(crumbs.join(" / "))];
+        out.extend(project.folder.word());
+        let Some(dir) = &project.folder.got else { return out };
+        if dir.entries.is_empty() {
+            out.push(calm("", "Nothing to show in this folder."));
+        } else {
+            out.push(group(dir.entries.iter().cloned().map(Row::Entry).collect()));
         }
         out
     }
 
-    fn diff_page(&self) -> Vec<Part> {
-        let patch = &self.talk.patch;
-        let mut out: Vec<Part> = patch.word().into_iter().collect();
-        let Some(d) = &patch.got else { return out };
-        out.extend(d.note.clone().map(Part::Note));
-        let (blocks, cut) = data::patch_blocks(d.patch.as_deref().unwrap_or_default());
-        if blocks.is_empty() && d.note.is_none() {
-            out.push(Part::Note("There are no lines to show for this file.".into()));
+    fn worktrees_parts(&self) -> Vec<Part> {
+        let project = &self.project;
+        let Some(p) = self.pcs.iter().find(|p| p.key == project.pc) else { return Vec::new() };
+        let mut out: Vec<Part> = match &project.cleaned {
+            Some(Ok(note)) => vec![Part::Note(note.clone())],
+            Some(Err(why)) => vec![Part::Failed(why.clone())],
+            None => Vec::new(),
+        };
+        out.extend(p.projects.word());
+        let Some(all) = &p.projects.got else { return out };
+        let Some(info) = all.iter().find(|i| i.name == project.name) else {
+            out.push(calm("", "This project is no longer shown to this phone."));
+            return out;
+        };
+        if info.worktrees.is_empty() {
+            out.push(calm("", "There are no worktrees beside the main folder."));
+            return out;
         }
-        out.extend(blocks.into_iter().map(|(kind, text)| Part::Diff { kind, text }));
-        if d.truncated || cut {
-            out.push(Part::Note("Only the start of this change is shown. See the rest on the PC.".into()));
-        }
+        let known: HashSet<&str> = p.sessions.iter().flatten().map(|s| s.id.as_str()).collect();
+        let row = |w: &data::WorktreeInfo| {
+            let open = w.session_id.as_ref().filter(|id| known.contains(id.as_str())).map(|id| (p.key.clone(), id.clone()));
+            let may = p.may_act == Some(true) && w.own && w.dirty == Some(0) && w.merged && !w.branch.is_empty();
+            let busy = || self.cleaning.as_ref().is_some_and(|c| c.pc == p.key && c.project == info.name && c.branch == w.branch);
+            Row::Tree { tree: w.clone(), open, clean: may.then(busy) }
+        };
+        out.push(group(info.worktrees.iter().map(row).collect()));
         out
+    }
+
+    fn changes_page(&self) -> Vec<Part> {
+        changes_parts(&self.talk.changes)
+    }
+
+    fn diff_page(&self) -> Vec<Part> {
+        patch_parts(&self.talk.patch)
     }
 
     fn pc_page(&self) -> Vec<Part> {
@@ -1418,6 +1710,74 @@ impl App {
         }
         ui.paragraph(list, Paragraph::new("The connection is encrypted and stays between this phone and your PC. At first this phone only watches. Whether it may also answer and send is set on the PC.", f.sans, 14.0, MUTED).leading(1.35), Style::new().w(ALL).pad(0.0, 6.0, 0.0, 0.0));
     }
+}
+
+/// What changed in a folder: of a conversation, or of a project.
+fn changes_parts(changes: &Fetched<DiffSummary>) -> Vec<Part> {
+    let mut out: Vec<Part> = changes.word().into_iter().collect();
+    let Some(d) = &changes.got else { return out };
+    // On the main branch itself there is nothing to set it against.
+    let against = d.base.as_ref().filter(|b| d.branch.as_ref() != Some(*b)).map(|b| format!("vs {b}"));
+    let branch = [d.branch.clone(), against].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    if !branch.is_empty() {
+        out.push(Part::Note(branch));
+    }
+    out.extend(d.note.clone().map(Part::Note));
+    if d.total_files > 0 {
+        out.push(head(&format!("{} changed", many(d.total_files as usize, "file", "files"))));
+    } else if d.note.is_none() {
+        out.push(calm("", "Nothing has changed."));
+    }
+    if !d.files.is_empty() {
+        out.push(group(d.files.iter().cloned().map(Row::File).collect()));
+    }
+    let more = d.total_files.saturating_sub(d.files.len() as u64);
+    if more > 0 {
+        out.push(Part::Note(format!("{more} more on the PC.")));
+    }
+    out
+}
+
+/// The changed lines of one file.
+fn patch_parts(patch: &Fetched<DiffSummary>) -> Vec<Part> {
+    let mut out: Vec<Part> = patch.word().into_iter().collect();
+    let Some(d) = &patch.got else { return out };
+    out.extend(d.note.clone().map(Part::Note));
+    let (blocks, cut) = data::patch_blocks(d.patch.as_deref().unwrap_or_default());
+    if blocks.is_empty() && d.note.is_none() {
+        out.push(Part::Note("There are no lines to show for this file.".into()));
+    }
+    out.extend(blocks.into_iter().map(|(kind, text)| Part::Diff { kind, text }));
+    if d.truncated || cut {
+        out.push(Part::Note("Only the start of this change is shown. See the rest on the PC.".into()));
+    }
+    out
+}
+
+/// One file, to read.
+fn file_parts(view: &Fetched<FileView>) -> Vec<Part> {
+    let mut out: Vec<Part> = view.word().into_iter().collect();
+    let Some(f) = &view.got else { return out };
+    let instead = |why: &str| calm("", f.note.as_deref().unwrap_or(why));
+    if f.sensitive {
+        out.push(instead("This file may hold keys or passwords, so it is not shown on the phone."));
+        return out;
+    }
+    let Some(text) = f.text.as_ref().filter(|_| !f.binary) else {
+        out.push(instead(if f.binary { "This is not a text file, so it can not be shown." } else { "This file could not be read." }));
+        return out;
+    };
+    let (blocks, cut) = data::file_blocks(text);
+    if blocks.is_empty() {
+        out.push(Part::Note("This file is empty.".into()));
+    }
+    out.extend(blocks.into_iter().map(|text| Part::Diff { kind: Line::Same, text }));
+    if f.truncated || cut {
+        out.push(Part::Note("Only the start of this file is shown. See the rest on the PC.".into()));
+    } else {
+        out.extend(f.note.clone().map(Part::Note));
+    }
+    out
 }
 
 fn head(text: &str) -> Part {

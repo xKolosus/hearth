@@ -696,7 +696,7 @@ impl RelayUiState {
                             ghost_btn("\u{2387}", f.sans, TEXT_SECONDARY, p.muted, p),
                             Style::new().size(20.0, 22.0).radius(5.0),
                         );
-                        ui.set_name(wt_btn, &format!("Worktrees for {repo_name}"));
+                        ui.set_name(wt_btn, &format!("Project & Worktrees for {repo_name}"));
                         ids.repo_worktrees_buttons
                             .push((wt_btn, repo_name.to_string(), dir));
                     }
