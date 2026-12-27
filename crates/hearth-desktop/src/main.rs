@@ -326,6 +326,7 @@ impl HearthApp {
         // A resize may let a capped zoom grow back, or need it capped (cheap compare otherwise).
         self.apply_zoom(ui);
         self.fit_panels(ui);
+        self.worktrees_panel.fit_to_window(ui);
         self.follow_feed_size(ui);
         self.state.sync_anvil_width(ui, &mut self.ids);
         self.look_further(ui);
@@ -461,6 +462,7 @@ impl HearthApp {
             return;
         }
         if self.worktrees_panel.handle(ui, ev) {
+            self.follow_drag(ui, ctx);
             if let Some(action) = self.worktrees_panel.take_action() {
                 self.handle_worktrees_action(ui, action);
             }
@@ -1060,6 +1062,7 @@ impl App for HearthApp {
         ui.scroll_selection(dt.min(0.1) as f32);
         self.step_panels(ui);
         self.diff_panel.step_drag(ui);
+        self.worktrees_panel.step_drag(ui);
         self.follow_drag(ui, ctx);
         self.settle(ui);
     }

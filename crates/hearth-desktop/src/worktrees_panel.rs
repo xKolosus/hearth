@@ -21,7 +21,7 @@ use hearth_core::TrackedWorktree;
 use hyperpane::canvas::{Canvas, Color, Rect};
 use hyperpane::text::{register_font, shape, Font, TextRun};
 use hyperpane::widgets::{
-    Align, Ellipsis, Field, Id, Label, Len, Paragraph, RowBind, RowMake, Style, Ui, UiEvent,
+    Align, Ellipsis, Field, Id, Label, Len, Paragraph, RowBind, RowMake, Split, Style, Ui, UiEvent,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,12 +29,15 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-const MARGIN: f32 = 36.0;
+const MARGIN: f32 = 44.0;
 const MIN_W: f32 = 680.0;
-const MAX_W: f32 = 920.0;
+const MAX_W: f32 = 1480.0;
 const MIN_H: f32 = 420.0;
-const MAX_H: f32 = 640.0;
-const LEFT_PANE_W: f32 = 260.0;
+const MAX_H: f32 = 920.0;
+const LEFT_PANE_W: f32 = 280.0;
+const LEFT_PANE_MIN: f32 = 200.0;
+const LEFT_PANE_MAX: f32 = 540.0;
+const RIGHT_PANE_MIN: f32 = 320.0;
 const FILE_ROW_H: f32 = 26.0;
 const LINE_ROW_H: f32 = 18.0;
 const CODE_SIZE: f32 = TEXT_SECONDARY;
@@ -1164,6 +1167,8 @@ struct Widgets {
     clicks: Vec<(Id, RowClick)>,
     // Files tab body
     files_body: Id,
+    files_left: Id,
+    files_edge: Id,
     files_filter: Id,
     files_count: Id,
     files_list: Id,
@@ -1179,6 +1184,8 @@ struct Widgets {
     preview_list: Id,
     // Changes tab body
     changes_body: Id,
+    changes_left: Id,
+    changes_edge: Id,
     changes_base_label: Id,
     changes_list: Id,
     changes_list_notice: Id,
@@ -1213,6 +1220,10 @@ pub struct WorktreesPanel {
     preview_lines: Rc<RefCell<Vec<String>>>,
     change_files: Rc<RefCell<Vec<FileChange>>>,
     diff_lines: Rc<RefCell<Vec<PatchLine>>>,
+    // Draggable left-pane width shared between Files and Changes tabs
+    left_w: f32,
+    left_from: Option<f32>,
+    left_moved: Option<f32>,
 }
 
 impl WorktreesPanel {
@@ -1237,6 +1248,9 @@ impl WorktreesPanel {
             preview_lines: Rc::new(RefCell::new(Vec::new())),
             change_files: Rc::new(RefCell::new(Vec::new())),
             diff_lines: Rc::new(RefCell::new(Vec::new())),
+            left_w: LEFT_PANE_W,
+            left_from: None,
+            left_moved: None,
         }
     }
 
@@ -1262,6 +1276,61 @@ impl WorktreesPanel {
         self.pending_action.take()
     }
 
+    /// Keeps the open sheet sized cleanly when the main window is resized.
+    pub fn fit_to_window(&mut self, ui: &mut Ui) {
+        if !self.view.is_open() {
+            return;
+        }
+        let Some(w) = &self.widgets else { return };
+        let root = w.root;
+        if size_to_window(ui, root) {
+            self.set_left_width(ui, self.left_w);
+        }
+    }
+
+    /// Moves the Files/Changes pane divider once per display frame while dragged.
+    pub fn step_drag(&mut self, ui: &mut Ui) {
+        if let Some(by) = self.left_moved.take() {
+            let from = *self.left_from.get_or_insert(self.left_w);
+            self.set_left_width(ui, from + crate::theme::unzoom(by));
+        }
+    }
+
+    fn set_left_width(&mut self, ui: &mut Ui, desired: f32) {
+        let Some(w) = &self.widgets else { return };
+        let dialog_w = dialog_size(ui).0;
+        let max_left = (dialog_w - RIGHT_PANE_MIN).clamp(LEFT_PANE_MIN, LEFT_PANE_MAX);
+        let next = desired.clamp(LEFT_PANE_MIN, max_left);
+        self.left_w = next;
+        for pane in [w.files_left, w.changes_left] {
+            if ui.nodes[pane].style.w != Len::Px(next) {
+                ui.nodes[pane].style.w = Len::Px(next);
+                ui.mark_dirty(pane);
+            }
+        }
+    }
+
+    fn drag_left(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
+        let edges = self.widgets.as_ref().map(|w| (w.files_edge, w.changes_edge));
+        let is_edge = |id| edges.is_some_and(|(a, b)| id == a || id == b);
+        match ev {
+            UiEvent::Dragged { id, by } if is_edge(id) => {
+                self.left_moved = Some(by);
+                true
+            }
+            UiEvent::DragEnded(id) if is_edge(id) => {
+                self.step_drag(ui);
+                self.left_from = None;
+                true
+            }
+            UiEvent::Clicked(id) if is_edge(id) => {
+                self.set_left_width(ui, LEFT_PANE_W);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Opens the Project sheet for `repo_name` at `repo_root` and loads its worktrees off the UI thread.
     pub fn open(
         &mut self,
@@ -1272,7 +1341,8 @@ impl WorktreesPanel {
         sessions: Vec<SessionRef>,
     ) {
         let root = self.ensure_widgets(ui);
-        size_to_window(ui, root);
+        let _ = size_to_window(ui, root);
+        self.set_left_width(ui, self.left_w);
         self.cancel_browse_workers();
         let req = self.view.open(repo_name, repo_root, tracked, sessions);
         if let Some(w) = &self.widgets {
@@ -1403,6 +1473,9 @@ impl WorktreesPanel {
     pub fn handle(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
         if !self.view.is_open() {
             return false;
+        }
+        if self.drag_left(ui, ev) {
+            return true;
         }
         let Some(w) = &self.widgets else {
             return false;
@@ -2085,6 +2158,8 @@ impl WorktreesPanel {
         ui.set_virtual_count(w.files_list, shown);
         ui.refresh_virtual(w.files_list);
         ui.select_row(w.files_list, self.view.selected_tree_row_index());
+        ui.mark_dirty(w.files_list);
+        ui.damage_all();
 
         let has_sel = self.view.selected_file.is_some();
         ui.set_visible(w.preview_header, has_sel);
@@ -2167,6 +2242,8 @@ impl WorktreesPanel {
         ui.set_virtual_count(w.changes_list, count);
         ui.refresh_virtual(w.changes_list);
         ui.select_row(w.changes_list, self.view.selected_change);
+        ui.mark_dirty(w.changes_list);
+        ui.damage_all();
 
         let sel_path = self.view.selected_change_path();
         ui.set_text(
@@ -2340,21 +2417,31 @@ fn set_notice_slot(ui: &mut Ui, slot: Id, text: Option<&str>, size: f32, color: 
     }
 }
 
-fn size_to_window(ui: &mut Ui, root: Id) {
+fn dialog_size(ui: &Ui) -> (f32, f32) {
     let width = crate::theme::unzoom(ui.size.0);
     let height = crate::theme::unzoom(ui.size.1);
+    (
+        (width - 2.0 * MARGIN).clamp(MIN_W, MAX_W),
+        (height - 2.0 * MARGIN).clamp(MIN_H, MAX_H),
+    )
+}
+
+fn size_to_window(ui: &mut Ui, root: Id) -> bool {
+    let (w, h) = dialog_size(ui);
     let style = &mut ui.nodes[root].style;
-    style.w = Len::Px((width - 2.0 * MARGIN).clamp(MIN_W, MAX_W));
-    style.h = Len::Px((height - 2.0 * MARGIN).clamp(MIN_H, MAX_H));
+    let next_w = Len::Px(w);
+    let next_h = Len::Px(h);
+    if style.w == next_w && style.h == next_h {
+        return false;
+    }
+    style.w = next_w;
+    style.h = next_h;
     ui.mark_dirty(root);
+    true
 }
 
 fn divider(ui: &mut Ui, parent: Id, p: &Palette) {
     ui.column(parent, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
-}
-
-fn v_divider(ui: &mut Ui, parent: Id, p: &Palette) {
-    ui.column(parent, Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line));
 }
 
 fn mono_font() -> Font {
@@ -2760,7 +2847,8 @@ fn build(
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(files_list, "Repository files");
-    v_divider(ui, files_body, p);
+    let files_edge = ui.splitter(files_body, Split::Vertical, p.line);
+    ui.set_name(files_edge, "Resize the file tree");
 
     let files_right = ui.column(files_body, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg));
     let preview_header = ui.row(
@@ -2865,7 +2953,8 @@ fn build(
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(changes_list, "Changed files");
-    v_divider(ui, changes_body, p);
+    let changes_edge = ui.splitter(changes_body, Split::Vertical, p.line);
+    ui.set_name(changes_edge, "Resize the changed files list");
 
     let changes_right = ui.column(changes_body, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg));
     let diff_header = ui.row(
@@ -2951,6 +3040,8 @@ fn build(
         list,
         clicks: Vec::new(),
         files_body,
+        files_left,
+        files_edge,
         files_filter,
         files_count,
         files_list,
@@ -2965,6 +3056,8 @@ fn build(
         preview_cut_text,
         preview_list,
         changes_body,
+        changes_left,
+        changes_edge,
         changes_base_label,
         changes_list,
         changes_list_notice,
