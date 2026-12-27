@@ -215,11 +215,17 @@ impl AgyNotes {
     }
 
     /// agy's generated title, else a subagent's agent name. agy names clones of the parent agent `self`, which says
-    /// nothing, so those keep their transcript title.
+    /// nothing, so those keep their transcript title. T3 Code wraps prompts in `<t3_code_instructions>` which causes
+    /// agy's summariser to title unrelated sessions "Configure T3 Code interaction mode"; ignore those so the unwrapped
+    /// user request title wins.
     fn title(&self, id: &str, is_subagent: bool) -> Option<String> {
         let meta = self.summaries.get(id)?;
         let agent = Some(meta.agent_name.trim()).filter(|a| is_subagent && *a != "self");
-        [Some(meta.title.as_str()), agent].into_iter().flatten().map(|t| truncate_clean(t, 72)).find(|t| !t.is_empty())
+        [Some(meta.title.as_str()), agent]
+            .into_iter()
+            .flatten()
+            .map(|t| truncate_clean(t, 72))
+            .find(|t| !t.is_empty() && !is_t3_boilerplate_title(t))
     }
 
     /// The project and folder of the conversation `id`, when they are other than `repo` and `cwd`.
@@ -267,4 +273,11 @@ impl AgyNotes {
         let (repo, cwd) = place.map_or_else(|| (repo.to_string(), cwd.map(Path::to_path_buf)), |(r, c)| (r, Some(c)));
         Some((noted.unwrap_or_else(|| title.to_string()), repo, cwd))
     }
+}
+
+/// Auto-generated summary titles Antigravity produces from T3 Code's `<t3_code_instructions>` header rather than the
+/// user's own prompt.
+fn is_t3_boilerplate_title(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    lower.contains("t3 code interaction mode")
 }

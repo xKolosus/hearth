@@ -59,7 +59,9 @@ pub fn worktrees_root(paths: &HearthPaths, repo: &Path) -> PathBuf {
 }
 
 fn in_root(root: &Path, repo: &Path) -> PathBuf {
-    root.join(repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into()))
+    let main = crate::repo::main_folder(repo);
+    let named = main.as_deref().unwrap_or(repo);
+    root.join(named.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into()))
 }
 
 /// What the person wrote for the start of new branches, as it is used: with a "/" after a word. An error says why git
@@ -389,6 +391,10 @@ mod tests {
         assert_eq!(list_worktrees(&repo).unwrap().len(), 1, "listed as ours, and theirs is not");
         assert_eq!(cleanup_branch(&repo, "feature/fix-the-tide", false, false).unwrap().path.file_name(), made.path.file_name());
         assert!(!made.path.exists());
+        // A worktree created from inside another worktree still lives under the main repo's name, not the worktree's.
+        let (_, nested) = create_task_worktree(&root, "hearth/", &theirs, "Nested check").unwrap();
+        assert_eq!(nested.path, root.join("demo").join("nested-check"));
+        let _ = cleanup_branch(&repo, "hearth/nested-check", true, true);
     }
 
     #[test]

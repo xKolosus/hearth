@@ -22,7 +22,7 @@ machine-wide build queue (Anvil) and carries mail between agents. Rust, Windows 
 The desktop app, the installer and the phone app draw with Hyperpane, by path: `../hyperpane` next to this checkout. A
 worktree must sit where that path still resolves, or cargo stops before it compiles anything.
 `hyperpane.rev` holds the commit Hearth was tested with. Need a newer one? Change that line in the same commit as the code
-that needs it. The phone app still needs Hyperpane's branch `claude/phone`.
+that needs it.
 
 ## Build and test
 

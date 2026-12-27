@@ -437,4 +437,9 @@ fn t3_wrapped_antigravity_prompts_unwrap_title_and_workspace() {
     assert_eq!(rec.repo, "hearth");
     assert_eq!(rec.cwd, Some(PathBuf::from(r"D:\code\hearth")));
     assert_eq!(rec.model, "Gemini 4 Neon (High)");
+
+    // T3 boilerplate auto-summary titles must not overwrite the unwrapped prompt title.
+    assert!(super::is_t3_boilerplate_title("Configure T3 Code interaction mode"));
+    assert!(super::is_t3_boilerplate_title("T3 Code Interaction Mode: Default"));
+    assert!(!super::is_t3_boilerplate_title("Fix login bug"));
 }
