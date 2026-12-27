@@ -370,6 +370,7 @@ fn build_with_config_inner(
         repo_list: shell.repo_list,
         repo_buttons: Vec::new(),
         repo_new_buttons: Vec::new(),
+        repo_worktrees_buttons: Vec::new(),
         repo_chevron_buttons: Vec::new(),
         btn_toggle_other_repos: shell.btn_toggle_other_repos,
         hidden_ask: shell.hidden_ask,

@@ -49,6 +49,39 @@ pub struct SessionWorktree {
     pub head: String,
 }
 
+/// Read-only health of one worktree beside a project's main checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeHealth {
+    pub path: PathBuf,
+    pub slug: String,
+    pub branch: String,
+    pub own: bool,
+    /// Uncommitted/untracked entry count, or `None` if the checkout could not be read.
+    pub dirty: Option<usize>,
+    /// Commits ahead of the default branch, or `None` if unknown.
+    pub ahead: Option<usize>,
+    /// Commits behind the default branch, or `None` if unknown.
+    pub behind: Option<usize>,
+    /// True when the branch is merged into the default branch and differs from the default branch's tip.
+    pub merged: bool,
+    pub session_id: Option<String>,
+}
+
+/// Read-only overview of a project's main checkout and its worktrees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectWorktrees {
+    pub default_branch: Option<String>,
+    pub main_dirty: Option<usize>,
+    pub worktrees: Vec<WorktreeHealth>,
+}
+
+/// Outcome of cleaning a worktree when branch deletion is best-effort.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanOutcome {
+    pub worktree: SessionWorktree,
+    pub branch_deleted: bool,
+}
+
 /// Where worktrees go unless the person chose a folder.
 pub fn copies_root(paths: &HearthPaths) -> PathBuf {
     paths.hearth_state_dir.join("worktrees")
@@ -159,6 +192,104 @@ pub fn list_worktrees(repo: &Path) -> Result<Vec<SessionWorktree>, String> {
         .collect())
 }
 
+const MAX_PROJECT_WORKTREES: usize = 50;
+const PROJECT_WORKTREES_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Repo-relative paths of dirty (modified/staged/untracked) entries in `path`, or `None` if unreadable.
+pub fn dirty_paths(path: &Path) -> Option<Vec<PathBuf>> {
+    if !path.is_dir() {
+        return None;
+    }
+    let out = git(path, &["status", "--porcelain", "-z"]).ok()?;
+    let mut files = Vec::new();
+    let mut iter = out.split('\0');
+    while let Some(entry) = iter.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let code = &entry[..2];
+        let rel = &entry[3..];
+        if !rel.is_empty() {
+            files.push(PathBuf::from(rel));
+        }
+        // Renames/copies emit a second NUL-terminated source path right after the destination path.
+        if code.contains('R') || code.contains('C') {
+            let _ = iter.next();
+        }
+    }
+    Some(files)
+}
+
+/// Counts dirty (modified/staged/untracked) entries in `path`, or `None` when missing or unreadable.
+fn dirty_count(path: &Path) -> Option<usize> {
+    dirty_paths(path).map(|v| v.len())
+}
+
+/// Read-only health of `repo`'s main checkout and attached branch worktrees beside it (no network calls).
+/// Bounded to 50 worktrees and a 5-second total budget so huge repositories never hang callers.
+pub fn project_worktrees(repo: &Path, tracked: &[crate::db::TrackedWorktree]) -> Result<ProjectWorktrees, String> {
+    let main = crate::repo::main_folder(repo).unwrap_or_else(|| repo.to_path_buf());
+    let main_key = crate::repo::normalize_path_key(&main);
+    let default_branch = super::base::default_branch(&main);
+    let main_dirty = dirty_count(&main);
+    let base_ref = default_branch.as_deref().map(|b| format!("refs/heads/{b}"));
+    let base_sha = base_ref
+        .as_deref()
+        .and_then(|r| git(&main, &["rev-parse", "--verify", "--quiet", r]).ok())
+        .map(|s| s.trim().to_string());
+    let all = parse_porcelain(&git(&main, &["worktree", "list", "--porcelain"])?);
+    let began = std::time::Instant::now();
+    let mut worktrees = Vec::new();
+    for w in all {
+        let key = crate::repo::normalize_path_key(&w.path);
+        if key == main_key {
+            continue;
+        }
+        if worktrees.len() >= MAX_PROJECT_WORKTREES || began.elapsed() >= PROJECT_WORKTREES_BUDGET {
+            break;
+        }
+        let own = is_own_branch(&main, &w.branch);
+        let dirty = dirty_count(&w.path);
+        let branch_ref = format!("refs/heads/{}", w.branch);
+        let (behind, ahead, merged) = match base_ref.as_deref() {
+            Some(base_r) => {
+                let (behind, ahead) = git(&main, &["rev-list", "--left-right", "--count", &format!("{base_r}...{branch_ref}")])
+                    .ok()
+                    .and_then(|s| {
+                        let mut parts = s.split_whitespace();
+                        let b = parts.next()?.parse::<usize>().ok()?;
+                        let a = parts.next()?.parse::<usize>().ok()?;
+                        Some((Some(b), Some(a)))
+                    })
+                    .unwrap_or((None, None));
+                let branch_sha = git(&main, &["rev-parse", "--verify", "--quiet", &branch_ref])
+                    .ok()
+                    .map(|s| s.trim().to_string());
+                let is_ancestor = git(&main, &["merge-base", "--is-ancestor", &branch_ref, base_r]).is_ok();
+                // A brand-new untouched worktree sitting right on `base` has not been merged yet.
+                let merged = is_ancestor && branch_sha.is_some() && branch_sha != base_sha;
+                (behind, ahead, merged)
+            }
+            None => (None, None, false),
+        };
+        let found = tracked.iter().find(|t| crate::repo::normalize_path_key(&t.path) == key);
+        let slug = found
+            .map(|t| t.slug.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                w.branch
+                    .rsplit('/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| w.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            });
+        let session_id = found.and_then(|t| t.session_id.clone());
+        worktrees.push(WorktreeHealth { path: w.path, slug, branch: w.branch, own, dirty, ahead, behind, merged, session_id });
+    }
+    Ok(ProjectWorktrees { default_branch, main_dirty, worktrees })
+}
+
 /// Returns `true` when the worktree has uncommitted or untracked changes.
 pub fn is_worktree_dirty(path: &Path) -> Result<bool, String> {
     let out = git(path, &["status", "--porcelain"])?;
@@ -190,6 +321,25 @@ pub fn cleanup_branch(repo: &Path, branch: &str, delete_branch: bool, force: boo
         git(repo, &["branch", if force { "-D" } else { "-d" }, &found.branch])?;
     }
     Ok(found)
+}
+
+/// Like [`cleanup_branch`], but if the worktree folder was removed and `git branch -d` declines (for example because
+/// the main checkout is on a different branch), reports `branch_deleted: false` instead of failing after removal.
+pub fn cleanup_branch_report(repo: &Path, branch: &str, delete_branch: bool, force: bool) -> Result<CleanOutcome, String> {
+    let found = on_branch(repo, branch)?;
+    if !force && is_worktree_dirty(&found.path)? {
+        return Err(
+            "worktree has uncommitted changes; commit/stash first or pass force=true".into(),
+        );
+    }
+    remove(repo, &found, force)?;
+    let _ = git(repo, &["worktree", "prune"]);
+    let branch_deleted = if delete_branch {
+        git(repo, &["branch", if force { "-D" } else { "-d" }, &found.branch]).is_ok()
+    } else {
+        false
+    };
+    Ok(CleanOutcome { worktree: found, branch_deleted })
 }
 
 /// Prunes stale git worktree administrative files for `repo`.
@@ -415,5 +565,52 @@ mod tests {
         assert!(copies_folder(tmp.path().join("shop/copies").to_str().unwrap()).unwrap_err().contains("inside the project"));
         std::fs::write(tmp.path().join("note"), "x").unwrap();
         assert!(copies_folder(tmp.path().join("note").to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn project_worktrees_reports_dirty_ahead_and_merged_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = |at: &Path, args: &[&str]| git(at, args).unwrap();
+        g(&repo, &["init", "-q", "-b", "main"]);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t")] {
+            g(&repo, &["config", k, v]);
+        }
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        g(&repo, &["add", "a.txt"]);
+        g(&repo, &["commit", "-q", "-m", "init"]);
+
+        let root = tmp.path().join("copies");
+        let (_, fresh_wt) = create_task_worktree(&root, "hearth/", &repo, "Fresh clean").unwrap();
+        let (_, merged_wt) = create_task_worktree(&root, "hearth/", &repo, "Merged done").unwrap();
+        std::fs::write(merged_wt.path.join("m.txt"), "merged\n").unwrap();
+        g(&merged_wt.path, &["add", "m.txt"]);
+        g(&merged_wt.path, &["commit", "-q", "-m", "add m"]);
+        g(&repo, &["merge", "--no-ff", "-q", "-m", "merge m", &merged_wt.branch]);
+
+        let (_, ahead_wt) = create_task_worktree(&root, "hearth/", &repo, "Ahead dirty").unwrap();
+        std::fs::write(ahead_wt.path.join("b.txt"), "two\n").unwrap();
+        g(&ahead_wt.path, &["add", "b.txt"]);
+        g(&ahead_wt.path, &["commit", "-q", "-m", "add b"]);
+        std::fs::write(ahead_wt.path.join("wip.txt"), "dirty\n").unwrap();
+
+        let summary = project_worktrees(&repo, &[]).unwrap();
+        assert_eq!(summary.default_branch.as_deref(), Some("main"));
+        assert_eq!(summary.main_dirty, Some(0));
+        assert_eq!(summary.worktrees.len(), 3);
+
+        // Fresh worktree at base tip (no commits of its own, behind after merge) is ancestor of main once main advances;
+        // merged worktree is merged (ancestor & != base_sha); ahead_wt is dirty + ahead.
+        let m = summary.worktrees.iter().find(|w| w.branch == merged_wt.branch).unwrap();
+        assert_eq!((m.own, m.dirty, m.ahead, m.merged), (true, Some(0), Some(0), true));
+        let a = summary.worktrees.iter().find(|w| w.branch == ahead_wt.branch).unwrap();
+        assert_eq!((a.own, a.dirty, a.ahead, a.merged), (true, Some(1), Some(1), false));
+        // A freshly created worktree right on current main tip is NOT labelled merged.
+        let (_, brand_new) = create_task_worktree(&root, "hearth/", &repo, "Brand new").unwrap();
+        let summary2 = project_worktrees(&repo, &[]).unwrap();
+        let bn = summary2.worktrees.iter().find(|w| w.branch == brand_new.branch).unwrap();
+        assert_eq!((bn.dirty, bn.ahead, bn.behind, bn.merged), (Some(0), Some(0), Some(0), false));
+        let _ = fresh_wt;
     }
 }

@@ -377,6 +377,7 @@ impl RelayUiState {
         ids.repo_chevron_buttons.clear();
         ids.repo_buttons.clear();
         ids.repo_new_buttons.clear();
+        ids.repo_worktrees_buttons.clear();
 
         let render_thread_row = |ui: &mut Ui,
                                  list_id: Id,
@@ -683,6 +684,22 @@ impl RelayUiState {
                     let said = self.add_project_states(ui, repo_select_btn, &sessions);
                     let count = if own == 1 { "1 session".to_string() } else { format!("{own} sessions") };
                     ui.set_name(repo_select_btn, &[vec![repo_name.to_string(), count], said].concat().join(", "));
+                    let repo_path = self
+                        .snapshot
+                        .repos
+                        .iter()
+                        .find(|r| r.name == repo_name)
+                        .and_then(|r| r.path.clone());
+                    if let Some(dir) = repo_path.clone() {
+                        let wt_btn = ui.button(
+                            hdr_row,
+                            ghost_btn("\u{2387}", f.sans, TEXT_SECONDARY, p.muted, p),
+                            Style::new().size(20.0, 22.0).radius(5.0),
+                        );
+                        ui.set_name(wt_btn, &format!("Worktrees for {repo_name}"));
+                        ids.repo_worktrees_buttons
+                            .push((wt_btn, repo_name.to_string(), dir));
+                    }
                     let plus_btn = ui.button(
                         hdr_row,
                         ghost_btn("+", f.sans_med, TEXT_UI, p.muted, p),
@@ -694,12 +711,6 @@ impl RelayUiState {
                     ids.repo_buttons
                         .push((repo_select_btn, Some(repo_name.to_string())));
                     ids.repo_new_buttons.push((plus_btn, repo_name.to_string()));
-                    let repo_path = self
-                        .snapshot
-                        .repos
-                        .iter()
-                        .find(|r| r.name == repo_name)
-                        .and_then(|r| r.path.clone());
                     ids.set_context_target(
                         hdr_row,
                         ContextMenuTarget::RepoHeader {

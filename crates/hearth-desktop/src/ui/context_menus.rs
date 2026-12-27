@@ -407,8 +407,10 @@ fn build_repo_header(repo: &str, path: Option<&PathBuf>, state: &RelayUiState) -
     let mut copy_path = MenuItem::new("repo_copy_path", "Copy Repo Path");
     let mut open_exp = MenuItem::new("repo_open_explorer", "Open in Explorer");
     let mut open_term = MenuItem::new("repo_open_terminal", "Open in Terminal");
+    let mut worktrees = MenuItem::new("repo_worktrees", "Worktrees\u{2026}");
     if !has_path {
         let reason = "Repository folder unavailable";
+        worktrees = worktrees.disabled(reason);
         copy_path = copy_path.disabled(reason);
         open_exp = open_exp.disabled(reason);
         open_term = open_term.disabled(reason);
@@ -421,7 +423,8 @@ fn build_repo_header(repo: &str, path: Option<&PathBuf>, state: &RelayUiState) -
     };
     vec![
         new_session_submenu(repo),
-        MenuEntry::Item(MenuItem::new("repo_new_worktree", "New Worktree…").shortcut("Ctrl+Shift+N")),
+        MenuEntry::Item(MenuItem::new("repo_new_worktree", "New Worktree\u{2026}").shortcut("Ctrl+Shift+N")),
+        MenuEntry::Item(worktrees),
         MenuEntry::Item(copy_path),
         MenuEntry::Separator,
         MenuEntry::Item(open_exp),

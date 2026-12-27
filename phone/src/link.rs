@@ -6,6 +6,7 @@
 //! The PC proves with its certificate that it is the one whose code was read; the app proves with its token that it was
 //! allowed in. Both are kept in the app's own folder, which no other app can read and no backup copies.
 
+use crate::data::encoded;
 use crate::offer::{is_near, Offer, MAX_ADDRESSES};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::aws_lc_rs::default_provider;
@@ -70,6 +71,10 @@ pub enum Said {
     Acted(String, Result<Option<String>, String>),
     /// The PC no longer knows this phone.
     PutOut,
+    /// Its projects, as asked for; or a word about why they are not there.
+    Projects(Result<Value, String>),
+    /// What the session changed, with the lines of `file` when one was asked for.
+    Diff { id: String, file: Option<String>, got: Result<Value, String> },
 }
 
 /// Why a PC is out of reach, as far as the phone can tell.
@@ -571,6 +576,40 @@ impl Link {
         });
     }
 
+    /// Asks for the PC's projects, once; [`Said::Projects`] follows.
+    pub fn projects(&self) {
+        self.fetch("/projects".into(), "Update Hearth on this PC to see projects.", Said::Projects);
+    }
+
+    /// Asks what a session changed, once; [`Said::Diff`] follows.
+    pub fn diff(&self, id: &str, file: Option<&str>) {
+        let more = file.map_or_else(String::new, |f| format!("&file={}", encoded(f)));
+        let (path, id, file) = (format!("/diff?id={}{more}", encoded(id)), id.to_string(), file.map(str::to_string));
+        self.fetch(path, "Update Hearth on this PC to see changes.", move |got| Said::Diff { id, file, got });
+    }
+
+    /// One read that the person waits for. `missing`: what to say when the PC has no such page.
+    fn fetch(&self, path: String, missing: &'static str, said: impl FnOnce(Result<Value, String>) -> Said + Send + 'static) {
+        let shared = self.shared.clone();
+        let Some(pc) = shared.wanted().pc.clone() else { return };
+        std::thread::spawn(move || {
+            let first = Instant::now();
+            let answer = loop {
+                match pc.get(&path) {
+                    Err(_) if first.elapsed() < KEEPS_SENDING => std::thread::sleep(BREATHER),
+                    done => break done,
+                }
+            };
+            shared.say(said(match answer {
+                Ok(Answer::Ok(v)) => Ok(v),
+                Ok(Answer::NotFound) => Err(missing.into()),
+                // The thread that follows the changes sees to forgetting the PC.
+                Ok(Answer::PutOut) => Err("The PC no longer knows this phone.".into()),
+                Err(_) => Err("This could not be read from the PC. Press Refresh to try again.".into()),
+            }));
+        });
+    }
+
     /// Tries once more now, on the whole home network too; [`Said::Reached`] or [`Said::Lost`] follows.
     pub fn try_again(&self) {
         self.shared.wanted().try_again = true;
@@ -747,7 +786,7 @@ fn follow_talk(shared: &Shared, pc: &Pc, round: u64) {
         if n != number {
             (number, next) = (n, None);
         }
-        let id: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        let id = encoded(&id);
         let after = next.map_or_else(String::new, |n| format!("&after={n}"));
         let mut every = QUIET_TALK_EVERY;
         match pc.get(&format!("/session?id={id}{after}")) {
@@ -914,6 +953,44 @@ pub(crate) mod tests {
         // As after a sleep: only the clock on the wall went on.
         links[0].shared.wanted().seen_at = Some(SystemTime::now() - Duration::from_secs(90));
         assert_eq!(look_until(2, 3), 2);
+        links[0].disconnect();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_older_pc_gets_a_calm_word_and_stays_paired() {
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = door.local_addr().unwrap();
+        let dir = std::env::temp_dir().join(format!("hearth-phone-older-{}-{}", std::process::id(), at.port()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let fingerprint = a_server(door, move |path| {
+            log.lock().unwrap().push(path.to_string());
+            if path.starts_with("/projects") || path.starts_with("/diff") {
+                return (404, json!({"error": "not found"}));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            (200, json!({"mark": "a-1", "read": [], "addresses": []}))
+        });
+        let mut pc = Pc::new(&fingerprint, vec![at]).unwrap();
+        (pc.token, pc.name) = ("t".into(), "demo-pc".into());
+        let file = dir.join(format!("pc-{}.json", pc.key()));
+        pc.save(&file).unwrap();
+        let links = Link::all(&dir);
+        links[0].projects();
+        links[0].diff("a b", Some("src/x&y.rs"));
+        let (until, mut said) = (Instant::now() + Duration::from_secs(10), Vec::new());
+        let answers = |said: &[Said]| said.iter().filter(|s| matches!(s, Said::Projects(_) | Said::Diff { .. })).count();
+        while Instant::now() < until && answers(&said) < 2 {
+            said.extend(links[0].hear());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(said.contains(&Said::Projects(Err("Update Hearth on this PC to see projects.".into()))), "{said:?}");
+        let got = Err("Update Hearth on this PC to see changes.".into());
+        assert!(said.contains(&Said::Diff { id: "a b".into(), file: Some("src/x&y.rs".into()), got }), "{said:?}");
+        assert!(asked.lock().unwrap().iter().any(|p| p == "/diff?id=a%20b&file=src%2Fx%26y.rs"));
+        assert!(file.exists() && !said.contains(&Said::PutOut));
         links[0].disconnect();
         let _ = std::fs::remove_dir_all(&dir);
     }

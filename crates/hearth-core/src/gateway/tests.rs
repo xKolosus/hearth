@@ -658,3 +658,147 @@ fn session_rows_mark_ended_turns_and_keep_quiet_builds_open() {
     s.live = Some(LiveState { status: LiveStatus::Busy, since: Some(now), name: None });
     assert_eq!(super::live::session_rows(std::slice::from_ref(&s), &projects, now)["sessions"][0]["ended"], json!(false));
 }
+
+#[test]
+fn projects_and_diff_hide_private_projects_and_refuse_traversal() {
+    use crate::model::{Provider, SessionRecord, SessionStatus};
+    use std::path::PathBuf;
+
+    let tmp = TempDir::new().unwrap();
+    let open = tmp.path().join("open-shop");
+    let secret = tmp.path().join("secret-vault");
+    for repo in [&open, &secret] {
+        std::fs::create_dir_all(repo).unwrap();
+        let g = |args: &[&str]| crate::git::git(repo, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t")] {
+            g(&["config", k, v]);
+        }
+        std::fs::write(repo.join("app.rs"), "fn main() {}\n").unwrap();
+        g(&["add", "app.rs"]);
+        g(&["commit", "-q", "-m", "init"]);
+    }
+    // Create one Hearth worktree with a change on `open-shop`.
+    let copies = tmp.path().join("copies");
+    let (_, wt) = crate::git::create_task_worktree(&copies, "hearth/", &open, "Phone diff").unwrap();
+    std::fs::write(wt.path.join("app.rs"), "fn main() { println!(\"hi\"); }\n").unwrap();
+
+    let mut priv_proj = project(&secret.to_string_lossy(), "secret-vault");
+    priv_proj.private = true;
+    let projects = [project(&open.to_string_lossy(), "open-shop"), priv_proj];
+
+    // 1. projects_view exposes only allowed projects, with worktree health, matched session_id, and zero absolute paths.
+    let make_sess = |id: &str, repo: &str, cwd: PathBuf| SessionRecord {
+        id: id.into(),
+        provider: Provider::Anthropic,
+        model: "Claude".into(),
+        title: "Work".into(),
+        repo: repo.into(),
+        cwd: Some(cwd),
+        branch: None,
+        status: SessionStatus::Idle,
+        last_role: "assistant".into(),
+        last_message: String::new(),
+        recent_messages: vec![],
+        started_at: None,
+        updated_at: None,
+        last_turn_secs: None,
+        active_secs: 0.0,
+        turn_count: 1,
+        tokens: Default::default(),
+        images: vec![],
+        source_path: None,
+        is_subagent: false,
+        pending_questions: vec![],
+        work: Default::default(),
+        archived: false,
+        pinned: false,
+        notes: String::new(),
+        parent_session_id: None,
+        custom_title: None,
+        live: None,
+    };
+    let sessions = [
+        make_sess("s-open", "open-shop", wt.path.clone()),
+        make_sess("s-priv", "secret-vault", secret.clone()),
+    ];
+    let pv = super::live::projects_view(&projects, &[], &sessions);
+    let open_name = open.file_name().unwrap().to_string_lossy().to_string();
+    let serialized = pv.to_string();
+    assert!(!serialized.contains("secret-vault"), "{serialized}");
+    // Verify no parsed string anywhere in /projects holds a drive letter or full local folder path (L1).
+    fn check_no_paths(v: &Value, forbidden: &str) {
+        match v {
+            Value::String(s) => assert!(!s.contains(forbidden) && !s.contains(":\\") && !s.contains(":/"), "leaked path: {s}"),
+            Value::Array(a) => a.iter().for_each(|x| check_no_paths(x, forbidden)),
+            Value::Object(m) => m.values().for_each(|x| check_no_paths(x, forbidden)),
+            _ => {}
+        }
+    }
+    check_no_paths(&pv, &tmp.path().file_name().unwrap().to_string_lossy());
+    assert_eq!(pv["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(pv["projects"][0]["name"], open_name);
+    assert_eq!(pv["projects"][0]["worktrees"][0]["branch"], "hearth/phone-diff");
+    assert_eq!(pv["projects"][0]["worktrees"][0]["dirty"], 1);
+    assert_eq!(pv["projects"][0]["worktrees"][0]["session_id"], "s-open");
+
+    // 2. session_diff returns changed files + unified patch for worktree of allowed project, None for private project.
+    assert!(super::live::session_diff(&sessions, &projects, "s-priv", None).is_none());
+    let d = super::live::session_diff(&sessions, &projects, "s-open", Some("app.rs")).unwrap();
+    assert_eq!(d["branch"], "hearth/phone-diff");
+    assert_eq!(d["files"][0]["path"], "app.rs");
+    assert!(d["patch"].as_str().unwrap().contains("println!"));
+
+    // 2b. Private subfolder inside an allowed repo is excluded from counts, file lists, and patches (B1),
+    //     and a session in an allowed subfolder inside a private parent only sees its own subfolder (B1 + M2).
+    let diary = open.join("diary");
+    std::fs::create_dir_all(&diary).unwrap();
+    std::fs::write(diary.join("note.txt"), "top secret diary\n").unwrap();
+    let sub_pub = secret.join("public");
+    std::fs::create_dir_all(&sub_pub).unwrap();
+    std::fs::write(sub_pub.join("ok.rs"), "pub fn ok() {}\n").unwrap();
+    std::fs::write(secret.join("vault.rs"), "const VAULT: &str = \"x\";\n").unwrap();
+
+    let mut priv_diary = project(&diary.to_string_lossy(), "diary");
+    priv_diary.private = true;
+    let nested_projects = [
+        project(&open.to_string_lossy(), "open-shop"),
+        priv_diary,
+        project(&sub_pub.to_string_lossy(), "public"),
+        projects[1].clone(),
+    ];
+    let nested_sessions = [
+        make_sess("s-main", "open-shop", open.clone()),
+        make_sess("s-sub", "public", sub_pub.clone()),
+    ];
+    let main_diff = super::live::session_diff(&nested_sessions, &nested_projects, "s-main", None).unwrap();
+    assert_eq!(main_diff["total_files"], 0, "private subfolder file must not be counted");
+    assert!(super::live::session_diff(&nested_sessions, &nested_projects, "s-main", Some("diary/note.txt")).is_none());
+    let pv_nested = super::live::projects_view(&nested_projects, &[], &nested_sessions);
+    assert_eq!(pv_nested["projects"][0]["main_dirty"], 0, "private subfolder must not count in main_dirty");
+
+    let sub_diff = super::live::session_diff(&nested_sessions, &nested_projects, "s-sub", Some("public/ok.rs")).unwrap();
+    assert_eq!(sub_diff["total_files"], 1, "only allowed subfolder file counted");
+    assert_eq!(sub_diff["files"][0]["path"], "public/ok.rs");
+    assert!(sub_diff["patch"].as_str().unwrap().contains("pub fn ok"), "subfolder session resolves patch from repo top");
+    assert!(super::live::session_diff(&nested_sessions, &nested_projects, "s-sub", Some("vault.rs")).is_none());
+
+    // 2c. Sensitive files (.env) have their patch hidden, and secrets across the 64KB cut are hidden before truncation (B3).
+    std::fs::write(wt.path.join(".env"), "API_KEY=sk-test1234567890\n").unwrap();
+    let env_d = super::live::session_diff(&sessions, &projects, "s-open", Some(".env")).unwrap();
+    assert!(env_d["patch"].is_null());
+    assert!(env_d["note"].as_str().unwrap().contains("hidden"));
+
+    let big = format!("{}key=sk-1234567890abcdef123456\n", "x\n".repeat(33_000));
+    std::fs::write(wt.path.join("big.txt"), big).unwrap();
+    let big_d = super::live::session_diff(&sessions, &projects, "s-open", Some("big.txt")).unwrap();
+    assert_eq!(big_d["truncated"], true);
+    assert!(!big_d["patch"].as_str().unwrap().contains("sk-1234"));
+
+    // 3. Gateway refuses path traversal in /diff?file=...
+    let (addr, p) = up(&tmp);
+    let token = pair(addr, &p, "phone");
+    assert_eq!(get(addr, "/diff?id=s-open&file=../secret.txt", Some(&token)).0, 400);
+    assert_eq!(get(addr, "/diff?id=s-open&file=C:/Windows/win.ini", Some(&token)).0, 400);
+    assert_eq!(get(addr, "/projects", Some(&token)).0, 200);
+}

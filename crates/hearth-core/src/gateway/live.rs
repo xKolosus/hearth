@@ -61,8 +61,31 @@ pub fn gateway_env(d: &MachineDescriptor, probes_ready: bool) -> Value {
 
 /// The project a folder belongs to, unless that is private: by whole path components, never a string prefix, and the
 /// longest project path wins (the shared matcher in `path_key`). A project with no path has no folders.
+/// A git worktree outside the project folder inherits its main repository's project, provided neither the worktree
+/// folder nor the main repository is private or hidden.
 fn allowed_by_folder<'a>(dir: &Path, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
-    crate::path_key::project_for_path(dir, projects).filter(|p| !p.private && !leads_into_a_private_one(dir, projects))
+    if leads_into_a_private_one(dir, projects) {
+        return None;
+    }
+    let direct = crate::path_key::project_for_path(dir, projects);
+    if direct.is_some_and(|p| p.private) {
+        return None;
+    }
+    let main = dir.exists().then(|| crate::repo::main_folder(dir)).flatten();
+    if let Some(ref m) = main {
+        // When `dir` is a separate worktree outside `m`, a private main repository always wins.
+        if !is_within(&real_parts(dir), &real_parts(m))
+            && (leads_into_a_private_one(m, projects)
+                || crate::path_key::project_for_path(m, projects).is_some_and(|p| p.private))
+        {
+            return None;
+        }
+    }
+    if let Some(p) = direct {
+        return Some(p);
+    }
+    let m = main?;
+    crate::path_key::project_for_path(&m, projects).filter(|p| !p.private && !leads_into_a_private_one(&m, projects))
 }
 
 /// Whether the folder is really in a private project, by a link in its path or in the one the settings name.
@@ -172,6 +195,238 @@ fn questions(s: &SessionRecord) -> Vec<Value> {
     let options = |all: &[String]| all.iter().take(MAX_OPTIONS).map(|o| shown(o, 200).0).collect::<Vec<_>>();
     let one = |q: &QuestionPrompt| json!({"text": shown(&q.question, 1_000).0, "options": options(&q.options)});
     s.pending_questions.iter().take(MAX_QUESTIONS).map(one).collect()
+}
+
+/// Maximum files listed in `/diff` and maximum bytes of unified patch returned to a phone.
+const MAX_DIFF_FILES: usize = 200;
+const MAX_DIFF_PATCH_BYTES: usize = 64 * 1024;
+/// Raw patch bytes scanned by `hide` before truncation (dropped at a line boundary so keys are never split).
+const MAX_RAW_PATCH_BYTES: usize = 256 * 1024;
+/// Cached TTL for `/projects` so repeated phone opens do not hammer git.
+const PROJECTS_TTL: Duration = Duration::from_secs(15);
+
+/// Counts dirty entries in `checkout` that fall inside allowed folders (never counting files in private/hidden subfolders).
+fn allowed_dirty_count(checkout: &Path, raw: Option<usize>, projects: &[MachineProject]) -> Option<usize> {
+    let n = raw?;
+    if n == 0 || !projects.iter().any(|p| p.private) {
+        return Some(n);
+    }
+    let top = crate::git::top_of(checkout);
+    let paths = crate::git::dirty_paths(&top)?;
+    Some(paths.into_iter().filter(|rel| allowed_by_folder(&top.join(rel), projects).is_some()).count())
+}
+
+/// Allowed projects with their default branch, main dirty count, and worktree health (never local paths).
+pub(super) fn projects_view(
+    projects: &[MachineProject],
+    tracked: &[crate::db::TrackedWorktree],
+    sessions: &[SessionRecord],
+) -> Value {
+    let mut allowed_ids: HashSet<&str> = HashSet::new();
+    let mut by_cwd: HashMap<String, (&str, Option<DateTime<Utc>>)> = HashMap::new();
+    for s in sessions.iter().filter(|s| on_allow_list(s, projects)) {
+        allowed_ids.insert(s.id.as_str());
+        if let Some(cwd) = s.cwd.as_deref() {
+            let key = crate::repo::normalize_path_key(cwd);
+            let replace = by_cwd.get(&key).is_none_or(|(_, prev)| s.updated_at > *prev);
+            if replace {
+                by_cwd.insert(key, (s.id.as_str(), s.updated_at));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for p in projects.iter().filter(|p| !p.private) {
+        let dir = Path::new(&p.path);
+        // Only main repository roots (`.git` directory, not worktree `.git` files) are listed as projects.
+        if !dir.is_dir() || !dir.join(".git").is_dir() || allowed_by_folder(dir, projects).is_none() {
+            continue;
+        }
+        let Ok(summary) = crate::git::project_worktrees(dir, tracked) else {
+            continue;
+        };
+        let worktrees: Vec<Value> = summary
+            .worktrees
+            .into_iter()
+            .filter(|w| allowed_by_folder(&w.path, projects).is_some())
+            .map(|w| {
+                let session_id = w
+                    .session_id
+                    .filter(|id| allowed_ids.contains(id.as_str()))
+                    .or_else(|| {
+                        let key = crate::repo::normalize_path_key(&w.path);
+                        by_cwd.get(&key).map(|(id, _)| (*id).to_string())
+                    });
+                let dirty = allowed_dirty_count(&w.path, w.dirty, projects);
+                json!({
+                    "slug": shown(&w.slug, 64).0,
+                    "branch": shown(&w.branch, 96).0,
+                    "session_id": session_id,
+                    "dirty": dirty,
+                    "ahead": w.ahead,
+                    "behind": w.behind,
+                    "merged": w.merged,
+                    "own": w.own,
+                })
+            })
+            .collect();
+        let main_dirty = allowed_dirty_count(dir, summary.main_dirty, projects);
+        out.push(json!({
+            "name": shown(&p.display_name(), 64).0,
+            "default_branch": summary.default_branch.as_deref().map(|b| shown(b, 64).0),
+            "main_dirty": main_dirty,
+            "worktrees": worktrees,
+        }));
+    }
+    json!({ "projects": out })
+}
+
+/// Files whose diff hunks could expose private keys or environment secrets even without a PEM header in the hunk.
+fn is_sensitive_diff_file(rel: &str) -> bool {
+    let base = rel.rsplit(['/', '\\']).next().unwrap_or(rel).to_ascii_lowercase();
+    base == ".env"
+        || base.starts_with(".env.")
+        || base.ends_with(".pem")
+        || base.ends_with(".key")
+        || base.ends_with(".p12")
+        || base.ends_with(".pfx")
+        || base == "id_rsa"
+        || base == "id_ed25519"
+}
+
+/// Sanitizes a unified patch safely: caps raw input at a line boundary, hides secrets FIRST, removes unsafe control
+/// and bidi override characters, and finally truncates to `MAX_DIFF_PATCH_BYTES` at a line boundary.
+fn sanitize_patch(raw: &str) -> (String, bool) {
+    let (bounded, mut truncated) = if raw.len() > MAX_RAW_PATCH_BYTES {
+        let mut end = MAX_RAW_PATCH_BYTES;
+        while end > 0 && !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        // Drop any partial trailing line so a secret crossing the cap is never passed half-cut to `hide`.
+        let cut_at = raw[..end].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        (&raw[..cut_at], true)
+    } else {
+        (raw, false)
+    };
+    let hidden = hide(bounded);
+    let cleaned: String = hidden
+        .chars()
+        .filter(|&c| {
+            c == '\n'
+                || c == '\t'
+                || (!c.is_control()
+                    && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        })
+        .collect();
+    if cleaned.len() > MAX_DIFF_PATCH_BYTES {
+        truncated = true;
+        let mut end = MAX_DIFF_PATCH_BYTES;
+        while end > 0 && !cleaned.is_char_boundary(end) {
+            end -= 1;
+        }
+        let cut_at = cleaned[..end].rfind('\n').map(|i| i + 1).filter(|&i| i > 0).unwrap_or(end);
+        (cleaned[..cut_at].to_string(), truncated)
+    } else {
+        (cleaned, truncated)
+    }
+}
+
+/// Changed files (and optional bounded unified patch for one repo-relative file) of an allow-listed session.
+pub(super) fn session_diff(
+    sessions: &[SessionRecord],
+    projects: &[MachineProject],
+    id: &str,
+    file: Option<&str>,
+) -> Option<Value> {
+    let s = sessions.iter().find(|s| s.id == id).filter(|s| on_allow_list(s, projects))?;
+    let checkout = s.cwd.as_deref().filter(|d| d.is_dir());
+    let Some(checkout) = checkout.filter(|d| crate::git::git(d, &["rev-parse", "--is-inside-work-tree"]).is_ok()) else {
+        return Some(json!({
+            "id": s.id,
+            "project": s.repo,
+            "branch": Value::Null,
+            "base": Value::Null,
+            "files": [],
+            "total_files": 0,
+            "note": "This session is not in a git folder.",
+        }));
+    };
+    let top = crate::git::top_of(checkout);
+    let branch = crate::git::git(&top, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty() && b != "HEAD");
+    let default_b = crate::git::default_branch(&top);
+    let (base_ref, base_label) = match default_b.as_deref() {
+        Some(b) if crate::git::git(&top, &["merge-base", &format!("refs/heads/{b}"), "HEAD"]).is_ok() => {
+            (b.to_string(), b.to_string())
+        }
+        _ => ("HEAD".to_string(), "the last commit".to_string()),
+    };
+    let Ok(changes) = crate::git::session_changes(&top, &base_ref) else {
+        return Some(json!({
+            "id": s.id,
+            "project": s.repo,
+            "branch": branch,
+            "base": base_label,
+            "files": [],
+            "total_files": 0,
+            "note": "Could not read git changes for this session.",
+        }));
+    };
+    // Filter every changed file against the allow-list before counting, listing, or patching.
+    let allowed_files: Vec<(&crate::git::FileChange, String)> = changes
+        .files
+        .iter()
+        .filter(|f| allowed_by_folder(&top.join(&f.path), projects).is_some())
+        .map(|f| (f, f.path.to_string_lossy().replace('\\', "/")))
+        .collect();
+    if let Some(rel) = file {
+        let wanted = rel.replace('\\', "/");
+        if !allowed_files.iter().any(|(_, p)| p == &wanted) {
+            return None;
+        }
+    }
+    let total_files = allowed_files.len();
+    let files: Vec<Value> = allowed_files
+        .iter()
+        .take(MAX_DIFF_FILES)
+        .map(|(f, path)| {
+            json!({
+                "path": shown(path, 300).0,
+                "added": f.added,
+                "removed": f.removed,
+            })
+        })
+        .collect();
+    let mut out = json!({
+        "id": s.id,
+        "project": s.repo,
+        "branch": branch.as_deref().map(|b| shown(b, 96).0),
+        "base": shown(&base_label, 64).0,
+        "files": files,
+        "total_files": total_files,
+    });
+    if let Some(rel) = file {
+        let wanted = rel.replace('\\', "/");
+        if is_sensitive_diff_file(&wanted) {
+            out["file"] = json!(shown(&wanted, 300).0);
+            out["note"] = json!("Patch hidden for a key or environment file.");
+            return Some(out);
+        }
+        match crate::git::session_patch(&top, &changes.fork_point, Some(Path::new(&wanted))) {
+            Ok(raw) => {
+                let (patch, truncated) = sanitize_patch(&raw);
+                out["file"] = json!(shown(&wanted, 300).0);
+                out["patch"] = json!(patch);
+                out["truncated"] = json!(truncated);
+            }
+            Err(_) => {
+                out["file"] = json!(shown(&wanted, 300).0);
+                out["note"] = json!("Could not read the patch for this file.");
+            }
+        }
+    }
+    Some(out)
 }
 
 /// One conversation. `None`: no such session, or one the phone may not see; the caller cannot tell which.
@@ -349,6 +604,7 @@ pub struct LiveSource {
     stored: Cache<Arc<Option<WorkspaceSnapshot>>>,
     read: Mutex<Option<LastRead>>,
     anvil_cache: Cache<Value>,
+    projects_cache: Cache<Value>,
     held: Mutex<HeldLook>,
     /// Sessions whose turn a phone started a moment ago.
     starting: Mutex<HashSet<String>>,
@@ -374,6 +630,7 @@ impl LiveSource {
             stored: Cache::default(),
             read: Mutex::default(),
             anvil_cache: Cache::default(),
+            projects_cache: Cache::default(),
             held: Mutex::default(),
             starting: Mutex::default(),
             stopped: Mutex::default(),
@@ -688,6 +945,19 @@ impl GatewaySource for LiveSource {
 
     fn usage(&self) -> Value {
         usage::plans(self.with_db(|db| usage::saved(db, &self.paths)).unwrap_or_default(), Utc::now())
+    }
+
+    fn projects(&self) -> Value {
+        let projects = HearthConfig::load(&self.paths).phone_projects();
+        let seen = serde_json::to_string(&projects).unwrap_or_default();
+        self.projects_cache.get_for(&seen, PROJECTS_TTL, || {
+            let tracked = self.with_db(|db| db.list_tracked_worktrees(true).unwrap_or_default()).unwrap_or_default();
+            self.with_sessions(|all, allow| projects_view(allow, &tracked, all))
+        })
+    }
+
+    fn diff(&self, id: &str, file: Option<&str>) -> Option<Value> {
+        self.with_sessions(|all, projects| session_diff(all, projects, id, file))
     }
 
     /// Whatever is read after this is at least as new as the stamps: a phone that is told of a change must not get an

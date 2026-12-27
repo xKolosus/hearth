@@ -43,6 +43,14 @@ pub trait GatewaySource: Send + Sync {
     fn anvil(&self) -> Value;
     fn usage(&self) -> Value;
     fn stamps(&self) -> Stamps;
+    /// Allowed projects with their default branch, main dirty count, and worktrees (never local paths).
+    fn projects(&self) -> Value {
+        json!({ "projects": [] })
+    }
+    /// Changed files (and optional bounded unified patch for one relative file) of one allowed session.
+    fn diff(&self, _id: &str, _file: Option<&str>) -> Option<Value> {
+        None
+    }
     /// Carries out what a phone that may do so wants of a session. A session that is not for the phone is not found.
     fn act(&self, _id: &str, _act: Act) -> Done {
         Err((404, "not found".into()))
@@ -172,7 +180,7 @@ impl Gateway {
     pub fn respond(&self, guest: &mut Guest, req: &Request) -> Reply {
         let path = req.path.as_str();
         let allowed = match path {
-            "/env" | "/sessions" | "/session" | "/changes" | "/anvil" | "/usage" | "/addresses" => "GET",
+            "/env" | "/sessions" | "/session" | "/changes" | "/anvil" | "/usage" | "/addresses" | "/projects" | "/diff" => "GET",
             "/pair" | "/say" | "/answer" | "/stop" => "POST",
             _ => return not_found().into(),
         };
@@ -215,6 +223,8 @@ impl Gateway {
             "/session" => self.session(caller, req),
             "/changes" => self.changes(guest, caller, req),
             "/usage" => (200, self.source.usage()),
+            "/projects" => (200, self.source.projects()),
+            "/diff" => self.diff(req),
             "/addresses" => (200, json!({"addresses": *self.addresses.lock().unwrap_or_else(PoisonError::into_inner)})),
             _ => (200, self.source.anvil()),
         }
@@ -253,6 +263,18 @@ impl Gateway {
             v["may_act"] = json!(may_act(caller, req));
             (200, v)
         })
+    }
+
+    fn diff(&self, req: &Request) -> Answer {
+        let Some(id) = req.query("id").filter(|id| !id.is_empty() && id.len() <= MAX_ID) else {
+            return not_found();
+        };
+        let file = match req.query("file").filter(|f| !f.is_empty()) {
+            None => None,
+            Some(f) if is_safe_rel_path(&f) => Some(f),
+            Some(_) => return error(400, "file must be a relative path inside the project"),
+        };
+        self.source.diff(&id, file.as_deref()).map_or_else(not_found, |v| (200, v))
     }
 
     fn changes(&self, guest: &mut Guest, caller: &Caller, req: &Request) -> Answer {
@@ -334,9 +356,25 @@ impl Gateway {
             logged.insert(caller.key.clone(), Instant::now());
         }
         // An id is a phone's own words until a session was found by it.
-        match req.query("id").filter(|_| req.path == "/session" && code == 200) {
-            Some(id) => Some(format!("/session {id}")),
+        match req.query("id").filter(|_| matches!(req.path.as_str(), "/session" | "/diff") && code == 200) {
+            Some(id) => Some(format!("{} {id}", req.path)),
             None => Some(req.path.clone()),
         }
     }
+}
+
+/// A repo-relative file path for `/diff?file=...`: rejects absolute paths, drive prefixes, `..`, and control chars.
+fn is_safe_rel_path(raw: &str) -> bool {
+    use std::path::{Component, Path};
+    if raw.is_empty() || raw.len() > 300 || raw.chars().any(|c| c.is_control() || c == ':') {
+        return false;
+    }
+    let mut saw = false;
+    for comp in Path::new(raw).components() {
+        match comp {
+            Component::Normal(_) => saw = true,
+            _ => return false,
+        }
+    }
+    saw
 }

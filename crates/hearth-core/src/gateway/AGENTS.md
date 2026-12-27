@@ -31,6 +31,8 @@ It runs as `hearth gateway-program`, which `serve/gateway_keeper.rs` starts and 
   never an address to open, never an instruction.
 - The phone parses these answers (`phone/src/data.rs`) and the code (`phone/src/offer.rs`). `offer.rs` here and there test
   the same example: change both.
+- `/projects` and `/diff` follow the same privacy rules: private projects and unknown sessions return 404/empty, no local
+  absolute paths leave the PC, and `/diff?file=` accepts repo-relative paths only.
 
 ## Test
 

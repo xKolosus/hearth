@@ -749,3 +749,97 @@ fn a_pc_that_sends_far_too_much_does_not_stop_the_app() {
     println!("MEASURED a short word at the end of the longest conversation: {times:?}");
     assert!(h.sees("Short 6") && times[3].as_millis() < 100, "{times:?}");
 }
+
+fn projects() -> Value {
+    let tree = |slug: &str, session: Value, dirty: u64, ahead: u64, own: bool| json!({"slug": slug, "branch": format!("hearth/{slug}"), "session_id": session, "dirty": dirty, "ahead": ahead, "behind": 0, "merged": false, "own": own});
+    json!({"projects": [{"name": "harbour", "default_branch": "main", "main_dirty": 2, "worktrees": [
+        tree("fix-hours", json!("s3"), 1, 2, true),
+        tree("old-try", Value::Null, 0, 0, false),
+    ]}]})
+}
+
+#[test]
+fn projects_show_their_copies_and_a_copy_opens_its_session() {
+    let mut h = Hand::full();
+    h.tap("Sessions");
+    assert!(h.app.asks().is_empty(), "nothing is read until it is asked for");
+    h.tap("Projects");
+    assert_eq!(h.app.asks(), [Ask::Projects(KEY.into())]);
+    assert!(h.sees("Reading…"));
+    h.hear(vec![Said::Projects(Ok(projects()))]);
+    h.picture("d-projects");
+    for words in ["harbour", "Main checkout", "main", "2 uncommitted", "fix-hours", "hearth/fix-hours", "dirty (1)", "2 ahead", "old-try", "clean", "external"] {
+        assert!(h.sees(words), "{words}");
+    }
+    h.tap("old-try");
+    assert!(h.app.asks().is_empty(), "no session to go to");
+    h.tap("Refresh");
+    assert_eq!(h.app.asks(), [Ask::Projects(KEY.into())]);
+    h.hear(vec![Said::Projects(Ok(projects()))]);
+    h.tap("fix-hours");
+    assert_eq!(h.app.asks(), [Ask::Talk(KEY.into(), Some("s3".into()))]);
+    assert!(h.app.back(&mut h.ui));
+    h.settle();
+    assert_eq!(h.app.asks(), [Ask::Talk(KEY.into(), None)]);
+    assert!(h.sees("fix-hours"), "back to the projects");
+    assert!(h.app.back(&mut h.ui));
+    h.settle();
+    assert!(h.sees("Search sessions"));
+}
+
+#[test]
+fn changes_list_the_files_and_a_file_shows_its_lines() {
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.app.asks();
+    h.hear(vec![Said::Page(0, page())]);
+    let ask = |file: Option<&str>| Ask::Diff { pc: KEY.into(), id: "s3".into(), file: file.map(str::to_string) };
+    h.tap("Changes");
+    assert_eq!(h.app.asks(), [ask(None)]);
+    let mut v = json!({"id": "s3", "project": "lighthouse", "branch": "hearth/fix-hours", "base": "main", "total_files": 2, "files": [{"path": "src/main.rs", "added": 12, "removed": 3}, {"path": "guide/visit.md", "added": 1, "removed": 0}]});
+    h.hear(vec![Said::Diff { id: "s3".into(), file: None, got: Ok(v.clone()) }]);
+    h.picture("e-changes");
+    for words in ["hearth/fix-hours vs main", "2 files changed", "src/main.rs", "+12", "-3", "guide/visit.md"] {
+        assert!(h.sees(words), "{words}");
+    }
+    h.tap("src/main.rs");
+    assert_eq!(h.app.asks(), [ask(Some("src/main.rs"))]);
+    v["file"] = json!("src/main.rs");
+    v["patch"] = json!("@@ -1,3 +1,5 @@\n fn main() {\n-    let a = 1;\n+    let a = 2;\n }\n");
+    v["truncated"] = json!(true);
+    let got = |file: &str, v: &Value| Said::Diff { id: "s3".into(), file: Some(file.into()), got: Ok(v.clone()) };
+    h.hear(vec![got("guide/visit.md", &json!({"patch": "@@ of another file"}))]);
+    assert!(!h.sees("another file") && h.sees("Reading…"));
+    h.hear(vec![got("src/main.rs", &v)]);
+    h.picture("f-diff");
+    for words in ["@@ -1,3 +1,5 @@", "-    let a = 1;", "+    let a = 2;", "Only the start of this change"] {
+        assert!(h.sees(words), "{words}");
+    }
+    assert!(h.app.back(&mut h.ui));
+    h.settle();
+    assert!(h.sees("2 files changed"));
+    assert!(h.app.back(&mut h.ui));
+    h.settle();
+    assert!(h.sees("Nice. Run everything") && h.app.asks().is_empty(), "the conversation stayed open");
+    assert!(h.app.back(&mut h.ui));
+    assert_eq!(h.app.asks(), [Ask::Talk(KEY.into(), None)]);
+}
+
+#[test]
+fn an_older_pc_says_calmly_to_update_hearth() {
+    let mut h = Hand::full();
+    h.tap("Sessions");
+    h.tap("Projects");
+    h.hear(vec![Said::Projects(Err("Update Hearth on this PC to see projects.".into()))]);
+    assert!(h.sees("Update Hearth on this PC to see projects.") && !h.sees("Reading…"));
+    assert!(h.app.back(&mut h.ui));
+    h.settle();
+    h.tap("Lamp timetable");
+    h.tap("Changes");
+    h.hear(vec![Said::Diff { id: "s3".into(), file: None, got: Err("Update Hearth on this PC to see changes.".into()) }]);
+    assert!(h.sees("Update Hearth on this PC to see changes.") && !h.sees("Reading…"));
+    assert!(h.app.back(&mut h.ui));
+    h.settle();
+    h.hear(vec![Said::Page(0, page())]);
+    assert!(h.sees("Nice. Run everything"), "the phone is still connected");
+}

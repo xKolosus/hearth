@@ -57,6 +57,16 @@ mod here {
                             link.try_again();
                         }
                     }
+                    Ask::Projects(pc) => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.projects();
+                        }
+                    }
+                    Ask::Diff { pc, id, file } => {
+                        if let Some(link) = self.links.iter().find(|l| l.key == pc) {
+                            link.diff(&id, file.as_deref());
+                        }
+                    }
                     Ask::Disconnect(pc) => {
                         if let Some(at) = self.links.iter().position(|l| l.key == pc) {
                             self.links.remove(at).disconnect();

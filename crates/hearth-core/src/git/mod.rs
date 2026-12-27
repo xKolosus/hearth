@@ -19,6 +19,7 @@ pub(crate) use guard::guard;
 pub use run::git;
 pub use turn::{snapshot, turn_files, turn_patch};
 pub use worktree::{
-    branch_prefix, cleanup_branch, cleanup_worktree, copies_folder, copies_root, create_task_worktree, is_own_branch, create_worktree, is_worktree_dirty, list_worktrees, prune_repo_worktrees,
-    remove_worktree, worktrees_root, SessionWorktree, WorktreeSlug, BRANCH_PREFIX,
+    branch_prefix, cleanup_branch, cleanup_branch_report, cleanup_worktree, copies_folder, copies_root, create_task_worktree,
+    dirty_paths, is_own_branch, create_worktree, is_worktree_dirty, list_worktrees, project_worktrees, prune_repo_worktrees,
+    remove_worktree, worktrees_root, CleanOutcome, ProjectWorktrees, SessionWorktree, WorktreeHealth, WorktreeSlug, BRANCH_PREFIX,
 };

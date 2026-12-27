@@ -3,7 +3,7 @@
 //! A page is a list of [`Part`]s. When new data comes, [`Pages::show`] compares the parts with those on the screen and
 //! touches only what differs: a finger on a row, and the place the list was scrolled to, are not disturbed.
 
-use crate::data::{Job, Question, Session, Want, WantKind, Window};
+use crate::data::{DiffFile, Job, Line, Question, Session, Want, WantKind, Window, WorktreeInfo};
 use crate::marks::{self, Sign};
 use crate::prose::Block;
 use crate::words::{ago, many, now, running, to_go};
@@ -109,6 +109,12 @@ pub enum Do {
     Pick(usize, usize),
     /// Folds the steps that begin at this item out or in.
     Steps(usize),
+    /// Shows the projects, asked for anew.
+    Projects,
+    /// Shows what the open session changed, asked for anew.
+    Changes,
+    /// Shows the lines of this file of it, asked for anew.
+    Diff(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +152,8 @@ pub enum Part {
     Note(String),
     /// Why something was not done.
     Failed(String),
+    /// Lines of a patch that are of one kind.
+    Diff { kind: Line, text: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,6 +166,12 @@ pub enum Row {
     Fact { name: String, value: String },
     /// A PC to choose, and how it is there.
     Pc { key: String, name: String, value: String, there: bool, shown: bool },
+    /// The main folder of a project.
+    Main { branch: Option<String>, dirty: Option<u64> },
+    /// A copy beside it; `open`: the PC and the session a tap goes to, when the phone knows it.
+    Tree { tree: WorktreeInfo, open: Option<(String, String)> },
+    /// A changed file.
+    File(DiffFile),
 }
 
 impl Row {
@@ -171,6 +185,10 @@ impl Row {
             (Row::Left { title: a, .. }, Row::Left { title: b, .. }) => a == b,
             (Row::Fact { name: a, .. }, Row::Fact { name: b, .. }) => a == b,
             (Row::Pc { key: a, .. }, Row::Pc { key: b, .. }) => a == b,
+            (Row::Main { .. }, Row::Main { .. }) => true,
+            // Whether it can be tapped is set when the row is made.
+            (Row::Tree { tree: a, open: x }, Row::Tree { tree: b, open: y }) => a.slug == b.slug && a.branch == b.branch && x == y,
+            (Row::File(a), Row::File(b)) => a.path == b.path,
             _ => false,
         }
     }
@@ -338,7 +356,7 @@ impl Pages {
                     if i > 0 {
                         // It begins where the words of the rows do.
                         let from = match row {
-                            Row::Left { .. } | Row::Fact { .. } => 14.0,
+                            Row::Left { .. } | Row::Fact { .. } | Row::Main { .. } | Row::Tree { .. } | Row::File(_) => 14.0,
                             Row::Pc { .. } => 34.0,
                             _ => 58.0,
                         };
@@ -350,6 +368,8 @@ impl Pages {
                         Row::Session(s) => Some(Do::Open(s.pc.clone(), s.id.clone())),
                         Row::Pc { key, .. } => Some(Do::Use(key.clone())),
                         Row::Queued { .. } => Some(Do::Tab(Tab::Queue)),
+                        Row::Tree { open, .. } => open.as_ref().map(|(pc, id)| Do::Open(pc.clone(), id.clone())),
+                        Row::File(f) => Some(Do::Diff(f.path.clone())),
                         _ => None,
                     };
                     if act.is_some() {
@@ -431,6 +451,16 @@ impl Pages {
                 around
             }
             Part::End => ui.column(list, Style::new().w(ALL).h(Len::Px(24.0))),
+            Part::Diff { kind, text } => {
+                let (ink, fill) = match kind {
+                    Line::Added => (INK, GREEN.alpha(34)),
+                    Line::Removed => (INK, RED.alpha(34)),
+                    Line::Place => (ACCENT.alpha(190), CODE),
+                    Line::About => (MUTED, CODE),
+                    Line::Same => (BODY, CODE),
+                };
+                ui.paragraph(list, Paragraph::new(text, f.mono, 12.5, ink).leading(1.35), Style::new().w(ALL).pad(8.0, 1.0, 8.0, 1.0).fill(fill))
+            }
             Part::Note(text) => ui.paragraph(list, Paragraph::new(text, f.sans, 14.0, MUTED).leading(1.3), Style::new().w(ALL).pad(4.0, 14.0, 4.0, 6.0)),
         };
         self.shown.push((part, node));
@@ -587,6 +617,60 @@ impl Pages {
                 ui.text(node, Label::new(name, f.sans, 16.0, INK), Style::new().w(ALL).pad(0.0, 3.0, 0.0, 3.0));
                 ui.text(node, Label::new(value, f.sans, 15.0, MUTED), Style::new());
             }
+            Row::Main { branch, dirty } => {
+                ui.text(node, Label::new("Main checkout", f.sans, 16.0, INK), Style::new().w(ALL).pad(0.0, 3.0, 0.0, 3.0));
+                if let Some(branch) = branch {
+                    pill(ui, node, branch, BODY);
+                }
+                let (words, ink) = match *dirty {
+                    None => ("unknown".to_string(), MUTED),
+                    Some(0) => ("clean".to_string(), MUTED),
+                    Some(n) => (format!("{n} uncommitted"), AMBER),
+                };
+                ui.text(node, Label::new(&words, f.sans, 15.0, ink), Style::new());
+            }
+            Row::Tree { tree: w, open } => {
+                if open.is_some() {
+                    ui.set_name(node, &w.slug);
+                }
+                let column = ui.column(node, Style::new().w(ALL).gap(4.0));
+                ui.text(column, Label::new(&w.slug, f.medium, 16.0, INK), Style::new().w(ALL));
+                if !w.branch.is_empty() {
+                    ui.text(column, Label::new(&w.branch, f.sans, 13.5, MUTED), Style::new().w(ALL));
+                }
+                let pills = ui.row(column, Style::new().w(ALL).gap(6.0));
+                match w.dirty {
+                    None => pill(ui, pills, "unknown", MUTED),
+                    Some(0) => pill(ui, pills, "clean", MUTED),
+                    Some(n) => pill(ui, pills, &format!("dirty ({n})"), AMBER),
+                }
+                if let Some(n) = w.ahead.filter(|&n| n > 0) {
+                    pill(ui, pills, &format!("{n} ahead"), GREEN);
+                }
+                if let Some(n) = w.behind.filter(|&n| n > 0) {
+                    pill(ui, pills, &format!("{n} behind"), BODY);
+                }
+                if w.merged {
+                    pill(ui, pills, "merged", BODY);
+                }
+                if !w.own {
+                    pill(ui, pills, "external", MUTED);
+                }
+            }
+            Row::File(file) => {
+                ui.set_name(node, &file.path);
+                ui.paragraph(node, Paragraph::new(&file.path, f.sans, 15.0, INK).leading(1.25), Style::new().w(ALL).pad(0.0, 3.0, 0.0, 3.0));
+                if file.added.is_none() && file.removed.is_none() {
+                    ui.text(node, Label::new("binary", f.sans, 13.5, MUTED), Style::new());
+                } else {
+                    if let Some(a) = file.added {
+                        ui.text(node, Label::new(&format!("+{a}"), f.digits, 14.0, GREEN), Style::new());
+                    }
+                    if let Some(r) = file.removed {
+                        ui.text(node, Label::new(&format!("-{r}"), f.digits, 14.0, RED), Style::new());
+                    }
+                }
+            }
         }
     }
 }
@@ -613,6 +697,11 @@ fn mark(ui: &mut Ui, parent: Id, provider: &str, name: &str, tile: Color) {
         }
     }), Style::new().size(32.0, 32.0));
     ui.set_name(id, name);
+}
+
+/// A short word about a thing.
+fn pill(ui: &mut Ui, parent: Id, text: &str, ink: Color) {
+    ui.text(parent, Label::new(text, fonts().medium, 12.5, ink), Style::new().pad(8.0, 3.0, 8.0, 3.0).radius(8.0).fill(ALT));
 }
 
 fn number(ui: &mut Ui, parent: Id, text: &str) {

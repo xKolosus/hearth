@@ -50,6 +50,8 @@ mod phone_screen;
 mod phone_view;
 mod web_preview;
 mod window_place;
+mod worktree_jobs;
+mod worktrees_panel;
 mod zoom;
 
 use crate::command_dispatch::{confirm_prompt, Typed};
@@ -108,6 +110,7 @@ impl HearthApp {
             self.palette.close(ui);
         }
         self.diff_panel.close(ui);
+        self.worktrees_panel.close(ui);
         self.leave_setup(ui);
         self.leave_projects(ui);
         self.leave_phone(ui);
@@ -349,6 +352,8 @@ impl HearthApp {
             self.state.drain_bg_tasks(ui, &mut self.ids);
             self.state.drain_lightbox(ui, &self.ids);
             self.diff_panel.poll(ui);
+            self.poll_worktrees(ui);
+            self.drain_worktree_clean(ui);
             self.drain_turns(ui);
             self.state.tick_live_dots(ui, &self.ids);
             if self.fast_tick_counter.is_multiple_of(7) {
@@ -401,6 +406,8 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
         }
         self.diff_panel.poll(ui);
+        self.poll_worktrees(ui);
+        self.drain_worktree_clean(ui);
         self.drain_turns(ui);
         self.expire_notice(ui);
         // Idle-friendly PR checks: poll whenever a batch is busy, otherwise tick once every 15 s.
@@ -449,6 +456,13 @@ impl HearthApp {
             self.follow_drag(ui, ctx);
             if let Some(action) = self.diff_panel.take_action() {
                 self.handle_diff_action(ui, action);
+            }
+            self.sync_thumb_timer(ctx);
+            return;
+        }
+        if self.worktrees_panel.handle(ui, ev) {
+            if let Some(action) = self.worktrees_panel.take_action() {
+                self.handle_worktrees_action(ui, action);
             }
             self.sync_thumb_timer(ctx);
             return;
@@ -823,6 +837,10 @@ impl HearthApp {
                     self.ids.repo_chevron_buttons.iter().find(|(bid, _)| *bid == id).cloned()
                 {
                     self.state.toggle_repo_collapsed(ui, &mut self.ids, &repo_name);
+                } else if let Some((_, repo_name, repo_root)) =
+                    self.ids.repo_worktrees_buttons.iter().find(|(bid, _, _)| *bid == id).cloned()
+                {
+                    self.handle_open_worktrees(ui, repo_name, repo_root);
                 } else if let Some((_, repo_name)) =
                     self.ids.repo_new_buttons.iter().find(|(bid, _)| *bid == id).cloned()
                 {

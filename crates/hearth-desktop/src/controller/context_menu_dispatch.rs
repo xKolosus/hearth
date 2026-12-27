@@ -422,6 +422,11 @@ impl HearthApp {
                 self.handle_quick_new_in_repo(ui, repo.to_string());
                 self.handle_new_worktree(ui);
             }
+            "repo_worktrees" => {
+                if let Some(dir) = path {
+                    self.handle_open_worktrees(ui, repo.to_string(), dir.to_path_buf());
+                }
+            }
             "repo_copy_path" => {
                 if let Some(dir) = path {
                     let s = dir.display().to_string();

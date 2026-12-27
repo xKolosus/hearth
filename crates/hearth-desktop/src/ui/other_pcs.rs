@@ -326,6 +326,7 @@ impl RelayUiState {
         ids.repo_chevron_buttons.clear();
         ids.repo_buttons.clear();
         ids.repo_new_buttons.clear();
+        ids.repo_worktrees_buttons.clear();
         ids.other_rows.clear();
 
         let say = |ui: &mut Ui, text: &str, ink: Color| {

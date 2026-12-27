@@ -138,11 +138,76 @@ pub struct Page {
     pub want: Option<Want>,
 }
 
+/// A project of the PC, with the copies beside its main folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectInfo {
+    pub name: String,
+    pub default_branch: Option<String>,
+    /// Changes not committed in the main folder, or `None` if unknown.
+    pub main_dirty: Option<u64>,
+    pub worktrees: Vec<WorktreeInfo>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorktreeInfo {
+    pub slug: String,
+    pub branch: String,
+    pub session_id: Option<String>,
+    pub dirty: Option<u64>,
+    pub ahead: Option<u64>,
+    pub behind: Option<u64>,
+    pub merged: bool,
+    /// Hearth made it.
+    pub own: bool,
+}
+
+/// What a session changed, and the lines of one file when that was asked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DiffSummary {
+    pub id: String,
+    pub project: String,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+    pub files: Vec<DiffFile>,
+    pub total_files: u64,
+    pub file: Option<String>,
+    pub patch: Option<String>,
+    /// The patch is only the start of the change.
+    pub truncated: bool,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DiffFile {
+    pub path: String,
+    /// `None` for binary files.
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+/// What a line of a patch is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    Same,
+    Added,
+    Removed,
+    /// Where in the file: `@@ ... @@`.
+    Place,
+    /// What git says about the file.
+    About,
+}
+
 /// More than Hearth ever sends: a PC that sends more is not let to fill the phone.
 const MOST_SESSIONS: usize = 3_000;
 const MOST_IN_A_LIST: usize = 100;
 const MOST_OPTIONS: usize = 20;
 const MOST_CHARS: usize = 10_000;
+/// Of one patch: what is kept of it, the lines shown, their length, and how many stand in one block.
+const MOST_PATCH: usize = 96 * 1024;
+const MOST_LINES: usize = 1_500;
+const MOST_BLOCKS: usize = 600;
+const MOST_LINE: usize = 600;
+const MOST_IN_A_BLOCK: usize = 60;
 
 fn cut(s: &str) -> &str {
     s.char_indices().nth(MOST_CHARS).map_or(s, |(end, _)| &s[..end])
@@ -285,6 +350,101 @@ fn want(v: &Value) -> Want {
     Want { id: text(v, "id"), kind, wants: text(v, "wants"), detail: text(v, "detail"), whole: v["whole"] == true && all_of("wants") && all_of("detail") }
 }
 
+pub fn projects(v: &Value) -> Vec<ProjectInfo> {
+    let tree = |w: &Value| WorktreeInfo {
+        slug: text(w, "slug"),
+        branch: text(w, "branch"),
+        session_id: some_text(w, "session_id"),
+        dirty: w["dirty"].as_u64(),
+        ahead: w["ahead"].as_u64(),
+        behind: w["behind"].as_u64(),
+        merged: w["merged"] == true,
+        // Said to be another's only when the PC says so.
+        own: w["own"] != false,
+    };
+    list(v, "projects", MOST_IN_A_LIST, |p| ProjectInfo {
+        name: some_text(p, "name").unwrap_or_else(|| "A project".into()),
+        default_branch: some_text(p, "default_branch"),
+        main_dirty: p["main_dirty"].as_u64(),
+        worktrees: list(p, "worktrees", MOST_IN_A_LIST, tree),
+    })
+}
+
+pub fn diff(v: &Value) -> DiffSummary {
+    let files = list(v, "files", 2 * MOST_IN_A_LIST, |f| DiffFile {
+        path: text(f, "path"),
+        added: f["added"].as_u64(),
+        removed: f["removed"].as_u64(),
+    });
+    let mut patch = v["patch"].as_str().filter(|p| !p.is_empty());
+    let mut truncated = v["truncated"] == true;
+    if let Some(all) = patch.filter(|p| p.len() > MOST_PATCH) {
+        let end = (0..=MOST_PATCH).rev().find(|&i| all.is_char_boundary(i)).unwrap_or(0);
+        (patch, truncated) = (Some(&all[..end]), true);
+    }
+    DiffSummary {
+        id: text(v, "id"),
+        project: text(v, "project"),
+        branch: some_text(v, "branch"),
+        base: some_text(v, "base"),
+        total_files: v["total_files"].as_u64().unwrap_or(0).max(files.len() as u64),
+        files,
+        file: some_text(v, "file"),
+        patch: patch.map(str::to_string),
+        truncated,
+        note: some_text(v, "note"),
+    }
+}
+
+/// A patch as blocks of lines of one kind, and whether some of it was left out.
+pub fn patch_blocks(patch: &str) -> (Vec<(Line, String)>, bool) {
+    let mut out: Vec<(Line, String)> = Vec::new();
+    // Before the first `@@` of a file, `---` and `+++` name it; after it they are lines that went or came.
+    let (mut inside, mut in_block) = (false, 0);
+    for (n, line) in patch.lines().enumerate() {
+        if n >= MOST_LINES {
+            return (out, true);
+        }
+        let kind = if line.starts_with("diff --git ") {
+            inside = false;
+            Line::About
+        } else if line.starts_with("@@") {
+            inside = true;
+            Line::Place
+        } else if !inside {
+            Line::About
+        } else if line.starts_with('+') {
+            Line::Added
+        } else if line.starts_with('-') {
+            Line::Removed
+        } else {
+            Line::Same
+        };
+        let mut shown = line.replace('\t', "    ");
+        if let Some((end, _)) = shown.char_indices().nth(MOST_LINE) {
+            shown.truncate(end);
+            shown.push('…');
+        }
+        if let Some((last, block)) = out.last_mut().filter(|(last, _)| *last == kind && in_block < MOST_IN_A_BLOCK) {
+            let _ = last;
+            block.push('\n');
+            block.push_str(&shown);
+            in_block += 1;
+        } else if out.len() >= MOST_BLOCKS {
+            return (out, true);
+        } else {
+            out.push((kind, shown));
+            in_block = 1;
+        }
+    }
+    (out, false)
+}
+
+/// For the query of an address: everything but letters, digits and `-_.~` as `%XX`.
+pub fn encoded(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 pub fn provider_name(id: &str) -> &str {
     match id {
         "anthropic" => "Claude",
@@ -296,5 +456,59 @@ pub fn provider_name(id: &str) -> &str {
         "google_api" => "Google AI Studio",
         "vercel" => "Vercel",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn projects_are_read_and_what_is_missing_is_left_out() {
+        let v = json!({"projects": [
+            {"name": "hearth", "default_branch": "main", "main_dirty": 2, "worktrees": [
+                {"slug": "fix-ui", "branch": "hearth/fix-ui", "session_id": "abc-123", "dirty": 1, "ahead": 2, "behind": 3, "merged": true, "own": false},
+                {"slug": "bare", "session_id": null},
+            ]},
+            {"default_branch": null},
+        ]});
+        let all = projects(&v);
+        assert_eq!((all[0].name.as_str(), all[0].default_branch.as_deref(), all[0].main_dirty), ("hearth", Some("main"), Some(2)));
+        let fix = WorktreeInfo { slug: "fix-ui".into(), branch: "hearth/fix-ui".into(), session_id: Some("abc-123".into()), dirty: Some(1), ahead: Some(2), behind: Some(3), merged: true, own: false };
+        assert_eq!(all[0].worktrees, [fix, WorktreeInfo { slug: "bare".into(), own: true, ..WorktreeInfo::default() }]);
+        assert_eq!(all[1], ProjectInfo { name: "A project".into(), ..ProjectInfo::default() });
+        assert!(projects(&json!({"projects": 7})).is_empty());
+    }
+
+    #[test]
+    fn changes_are_read_with_and_without_the_optional_fields() {
+        let v = json!({"id": "a", "project": "hearth", "branch": "b", "base": "main", "files": [{"path": "src/main.rs", "added": 12, "removed": 3}], "total_files": 5, "file": "src/main.rs", "patch": "@@ -1 +1 @@", "truncated": true, "note": "n"});
+        let d = diff(&v);
+        assert_eq!(d.files, [DiffFile { path: "src/main.rs".into(), added: Some(12), removed: Some(3) }]);
+        assert_eq!((d.branch.as_deref(), d.base.as_deref(), d.total_files, d.truncated), (Some("b"), Some("main"), 5, true));
+        assert_eq!((d.file.as_deref(), d.patch.as_deref(), d.note.as_deref()), (Some("src/main.rs"), Some("@@ -1 +1 @@"), Some("n")));
+        let bare = diff(&json!({"id": "a", "branch": null, "files": [{"path": "img.png", "added": null, "removed": null}]}));
+        assert_eq!(bare.files, [DiffFile { path: "img.png".into(), added: None, removed: None }]);
+        assert_eq!((bare.branch, bare.base, bare.file, bare.patch, bare.note, bare.truncated, bare.total_files), (None, None, None, None, None, false, 1));
+    }
+
+    #[test]
+    fn a_path_is_encoded_for_a_query() {
+        assert_eq!(encoded("abc-123_.~"), "abc-123_.~");
+        assert_eq!(encoded("src/a b&c=d?e#f+g%.rs"), "src%2Fa%20b%26c%3Dd%3Fe%23f%2Bg%25.rs");
+        assert_eq!(encoded("ñ"), "%C3%B1");
+    }
+
+    #[test]
+    fn a_patch_falls_into_blocks_and_a_huge_one_is_cut() {
+        let patch = "diff --git a/q b/q\n--- a/q\n+++ b/q\n@@ -1,3 +1,3 @@\n same\n--- gone\n+\tnew\n+more";
+        let b = |k: Line, t: &str| (k, t.to_string());
+        let want = [b(Line::About, "diff --git a/q b/q\n--- a/q\n+++ b/q"), b(Line::Place, "@@ -1,3 +1,3 @@"), b(Line::Same, " same"), b(Line::Removed, "--- gone"), b(Line::Added, "+    new\n+more")];
+        assert_eq!(patch_blocks(patch), (want.to_vec(), false));
+        let (blocks, cut) = patch_blocks(&format!("@@\n{}", "+a\n-b\n".repeat(5_000)));
+        assert!(cut && blocks.len() == MOST_BLOCKS);
+        let big = diff(&json!({"patch": "é".repeat(MOST_PATCH)}));
+        assert!(big.truncated && big.patch.is_some_and(|p| p.len() <= MOST_PATCH));
     }
 }

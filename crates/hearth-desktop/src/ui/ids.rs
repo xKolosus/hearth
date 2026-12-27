@@ -184,6 +184,7 @@ pub struct Ids {
     pub repo_list: Id,
     pub repo_buttons: Vec<(Id, Option<String>)>,
     pub repo_new_buttons: Vec<(Id, String)>,
+    pub repo_worktrees_buttons: Vec<(Id, String, PathBuf)>,
     pub repo_chevron_buttons: Vec<(Id, String)>,
     pub btn_toggle_other_repos: Id,
     /// A hidden project's session asks something: the line above the list, its two texts.

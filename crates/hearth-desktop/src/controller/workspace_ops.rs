@@ -9,10 +9,14 @@ use crate::diff_panel::DiffAction;
 use crate::diff_view::DiffTarget;
 use crate::platform_os::copy_to_clipboard;
 use crate::ui::{format_prompt_with_attachments, ViewMode};
+use crate::worktrees_panel::{format_clean_done, WorktreesAction};
+use hearth_core::artifact_scan::normalize_path_key;
 use hearth_core::git::{cleanup_branch, create_task_worktree};
 use hearth_core::{Provider, RunRequest, TrackedWorktree, WorktreeStatus};
 use hyperpane::widgets::Ui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
 
 impl HearthApp {
     /// Persists a custom human title for the active session and refreshes header & sidebar immediately.
@@ -210,13 +214,18 @@ impl HearthApp {
         ui.damage_all();
     }
 
-    /// Safely cleans up the active session's `hearth/<slug>` git worktree (dirty-guarded)
-    /// and marks it `Cleaned` in SQLite.
+    /// Safely cleans up the active session's `hearth/<slug>` git worktree (dirty-guarded) off the UI thread
+    /// and marks it `Cleaned` in SQLite when finished.
     pub(crate) fn handle_clean_worktree(&mut self, ui: &mut Ui) {
+        if self.worktree_clean_rx.is_some() {
+            self.state.toast = Some("Worktree cleanup is already running\u{2026}".into());
+            self.state.refresh_banner(ui, &self.ids);
+            return;
+        }
         let Some(sel) = self.state.selected_session().cloned() else {
             return;
         };
-        let Some(branch) = sel.branch.as_deref().filter(|b| self.config.is_own_branch(b)) else {
+        let Some(branch) = sel.branch.as_deref().filter(|b| self.config.is_own_branch(b)).map(str::to_string) else {
             self.state.toast = Some("This session is not running in a Hearth worktree.".into());
             self.state.refresh_banner(ui, &self.ids);
             return;
@@ -237,23 +246,155 @@ impl HearthApp {
             return;
         };
 
-        match cleanup_branch(&repo_root, branch, false, false) {
-            Ok(gone) => {
+        let (tx, rx) = mpsc::channel();
+        let branch_for_job = branch.clone();
+        thread::spawn(move || {
+            let res = cleanup_branch(&repo_root, &branch_for_job, false, false);
+            let _ = tx.send((branch_for_job, res));
+        });
+        self.worktree_clean_rx = Some(rx);
+        self.state.toast = Some(format!("Cleaning worktree {branch}\u{2026}"));
+        self.state.refresh_banner(ui, &self.ids);
+    }
+
+    /// Takes in the result of a background `handle_clean_worktree` job, if finished.
+    pub(crate) fn drain_worktree_clean(&mut self, ui: &mut Ui) {
+        let Some(rx) = &self.worktree_clean_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((branch, Ok(gone))) => {
+                self.worktree_clean_rx = None;
                 if let Some(db) = self.db.as_ref() {
                     let _ = db.mark_worktree_status(&gone.path, WorktreeStatus::Cleaned);
                 }
-                self.state.toast = Some(format!(
-                    "Cleaned worktree {} (branch {} preserved).",
-                    gone.path.display(),
-                    gone.branch
-                ));
+                self.state.toast = Some(format_clean_done(&branch, false, false));
                 self.spawn_snapshot_refresh();
+                self.state.refresh_banner(ui, &self.ids);
             }
-            Err(e) => {
+            Ok((_, Err(e))) => {
+                self.worktree_clean_rx = None;
                 self.state.toast = Some(format!("Worktree cleanup blocked: {e}"));
+                self.state.refresh_banner(ui, &self.ids);
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.worktree_clean_rx = None;
+                self.state.toast = Some("Worktree cleanup ended without an answer.".into());
+                self.state.refresh_banner(ui, &self.ids);
             }
         }
-        self.state.refresh_banner(ui, &self.ids);
+    }
+
+    fn tracked_worktrees_for(&self, repo_root: &Path) -> Vec<TrackedWorktree> {
+        let Some(db) = self.db.as_ref() else {
+            return Vec::new();
+        };
+        let target = normalize_path_key(repo_root);
+        db.list_tracked_worktrees(true)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| normalize_path_key(&w.repo_root) == target)
+            .collect()
+    }
+
+    fn session_refs(&self) -> Vec<crate::worktree_jobs::SessionRef> {
+        self.state.snapshot.all_sessions.iter().map(crate::worktree_jobs::SessionRef::from_record).collect()
+    }
+
+    fn worktree_land_store(&self) -> PathBuf {
+        self.state
+            .turns
+            .store()
+            .unwrap_or_else(|| self.paths.hearth_state_dir.join("turns").join("worktree-land"))
+    }
+
+    /// Opens the per-project Worktrees sheet and loads health off the UI thread.
+    pub(crate) fn handle_open_worktrees(&mut self, ui: &mut Ui, repo_name: String, repo_root: PathBuf) {
+        self.close_all_pickers(ui);
+        self.context_menus.close(ui);
+        let tracked = self.tracked_worktrees_for(&repo_root);
+        let sessions = self.session_refs();
+        self.worktrees_panel.open(ui, repo_name, repo_root, tracked, sessions);
+    }
+
+    /// Polls the Worktrees sheet's background worker and runs any resulting follow-up action.
+    pub(crate) fn poll_worktrees(&mut self, ui: &mut Ui) {
+        if self.worktrees_panel.poll(ui) {
+            if let Some(action) = self.worktrees_panel.take_action() {
+                self.handle_worktrees_action(ui, action);
+            }
+        }
+    }
+
+    /// Carries out actions emitted by the per-project Worktrees sheet.
+    pub(crate) fn handle_worktrees_action(&mut self, ui: &mut Ui, action: WorktreesAction) {
+        match action {
+            WorktreesAction::OpenChanges { repo_name, session_id, checkout, begun, file } => {
+                let sid = session_id.unwrap_or_else(|| format!("project:{repo_name}"));
+                self.diff_panel.open(ui, DiffTarget { session_id: sid, checkout, begun });
+                if let Some(path) = file {
+                    self.diff_panel.show_file(&path);
+                }
+            }
+            WorktreesAction::SelectSession(sid) => {
+                self.state.select_session(ui, &mut self.ids, sid);
+            }
+            WorktreesAction::NewWorktree { repo_name } => {
+                self.handle_quick_new_in_repo(ui, repo_name);
+                self.handle_new_worktree(ui);
+            }
+            WorktreesAction::Refresh { repo_root } => {
+                let tracked = self.tracked_worktrees_for(&repo_root);
+                let sessions = self.session_refs();
+                self.worktrees_panel.refresh(ui, tracked, sessions);
+            }
+            WorktreesAction::PlanLand { worktree, branch } => {
+                let store = self.worktree_land_store();
+                self.worktrees_panel.start_plan_land(ui, worktree, branch, store);
+            }
+            WorktreesAction::ConfirmLand { worktree, branch, title } => {
+                let store = self.worktree_land_store();
+                self.worktrees_panel.start_land(ui, worktree, branch, title, store);
+            }
+            WorktreesAction::AfterClean { branch, requested_delete, result } => {
+                match result {
+                    Ok(gone) => {
+                        if let Some(db) = self.db.as_ref() {
+                            let _ = db.mark_worktree_status(&gone.worktree.path, WorktreeStatus::Cleaned);
+                        }
+                        self.state.toast = Some(format_clean_done(&branch, gone.branch_deleted, requested_delete));
+                        self.spawn_snapshot_refresh();
+                    }
+                    Err(e) => {
+                        self.state.toast = Some(format!("Worktree cleanup blocked: {e}"));
+                    }
+                }
+                self.state.refresh_banner(ui, &self.ids);
+                if let Some(repo_root) = self.worktrees_panel.repo_root() {
+                    let tracked = self.tracked_worktrees_for(&repo_root);
+                    let sessions = self.session_refs();
+                    self.worktrees_panel.refresh(ui, tracked, sessions);
+                }
+            }
+            WorktreesAction::AfterLand { branch, result } => {
+                match result {
+                    Ok(plan) => {
+                        self.state.toast = Some(format!("Brought {branch} into {}.", plan.into));
+                        self.spawn_snapshot_refresh();
+                        if let Some(repo_root) = self.worktrees_panel.repo_root() {
+                            let tracked = self.tracked_worktrees_for(&repo_root);
+                            let sessions = self.session_refs();
+                            self.worktrees_panel.refresh(ui, tracked, sessions);
+                        }
+                    }
+                    Err(e) => {
+                        self.state.toast = Some(format!("Could not bring in {branch}: {e}"));
+                    }
+                }
+                self.state.refresh_banner(ui, &self.ids);
+            }
+        }
     }
 
     /// Navigates from a child subagent session back to its parent session.

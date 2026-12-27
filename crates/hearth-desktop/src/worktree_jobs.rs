@@ -1,0 +1,294 @@
+//! Background git work behind the project Worktrees sheet. git can be slow on large repositories, so listing
+//! worktrees, checking landing plans, merging, and cleaning run on a worker thread and answers are polled on the
+//! window's timer. Only the latest job matters: starting a new one drops the wait for the previous one.
+
+use chrono::{DateTime, Utc};
+use hearth_core::artifact_scan::normalize_path_key;
+use hearth_core::git::{
+    cleanup_branch_report, land, plan_landing, project_worktrees, CleanOutcome, Landing, ProjectWorktrees,
+    WorktreeHealth,
+};
+use hearth_core::{LiveStatus, SessionRecord, TrackedWorktree};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+
+/// Minimal session metadata needed by the Worktrees sheet (avoids cloning full `SessionRecord`s on the UI thread).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRef {
+    pub id: String,
+    pub title: String,
+    pub cwd: Option<PathBuf>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub active: bool,
+}
+
+impl SessionRef {
+    pub fn from_record(s: &SessionRecord) -> Self {
+        let live_active = s
+            .live
+            .as_ref()
+            .is_some_and(|l| matches!(l.status, LiveStatus::Busy));
+        Self {
+            id: s.id.clone(),
+            title: s.display_title(),
+            cwd: s.cwd.clone(),
+            started_at: s.started_at,
+            updated_at: s.updated_at,
+            active: s.status.is_active() || live_active,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum WorktreeJob {
+    /// Read the project's main checkout status and all attached worktrees.
+    List { repo_root: PathBuf, tracked: Vec<TrackedWorktree> },
+    /// Remove an owned worktree, deleting its branch only when `delete_branch` is true.
+    Clean { repo_root: PathBuf, branch: String, delete_branch: bool, force: bool },
+    /// Preview what bringing `branch` from `worktree` into the default branch would do.
+    PlanLand { worktree: PathBuf, store: PathBuf, branch: String },
+    /// Commit any uncommitted changes in `worktree` and merge `branch` into the default branch.
+    Land { worktree: PathBuf, store: PathBuf, title: String, branch: String },
+}
+
+/// A job and its sequence number; stale answers are dropped.
+#[derive(Debug, Clone)]
+pub struct WorktreeRequest {
+    pub seq: u64,
+    pub job: WorktreeJob,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeAnswer {
+    Listed(Result<ProjectWorktrees, String>),
+    Cleaned { branch: String, delete_branch: bool, result: Result<CleanOutcome, String> },
+    LandPlanned { branch: String, result: Result<Landing, String> },
+    Landed { branch: String, result: Result<Landing, String> },
+}
+
+impl WorktreeJob {
+    /// The answer delivered if the worker thread stops without sending one.
+    fn lost(&self) -> WorktreeAnswer {
+        const LOST: &str = "git ended without an answer";
+        match self {
+            WorktreeJob::List { .. } => WorktreeAnswer::Listed(Err(LOST.into())),
+            WorktreeJob::Clean { branch, delete_branch, .. } => WorktreeAnswer::Cleaned {
+                branch: branch.clone(),
+                delete_branch: *delete_branch,
+                result: Err(LOST.into()),
+            },
+            WorktreeJob::PlanLand { branch, .. } => WorktreeAnswer::LandPlanned {
+                branch: branch.clone(),
+                result: Err(LOST.into()),
+            },
+            WorktreeJob::Land { branch, .. } => WorktreeAnswer::Landed {
+                branch: branch.clone(),
+                result: Err(LOST.into()),
+            },
+        }
+    }
+}
+
+/// Runs a worktree git job on the calling thread.
+pub fn run(job: WorktreeJob) -> WorktreeAnswer {
+    match job {
+        WorktreeJob::List { repo_root, tracked } => WorktreeAnswer::Listed(project_worktrees(&repo_root, &tracked)),
+        WorktreeJob::Clean { repo_root, branch, delete_branch, force } => {
+            let result = cleanup_branch_report(&repo_root, &branch, delete_branch, force);
+            WorktreeAnswer::Cleaned { branch, delete_branch, result }
+        }
+        WorktreeJob::PlanLand { worktree, store, branch } => {
+            let result = plan_landing(&worktree, &store);
+            WorktreeAnswer::LandPlanned { branch, result }
+        }
+        WorktreeJob::Land { worktree, store, title, branch } => {
+            let result = land(&worktree, &store, &title);
+            WorktreeAnswer::Landed { branch, result }
+        }
+    }
+}
+
+/// Matches a worktree to a session: prefers `w.session_id`, otherwise picks the newest session whose normalized
+/// `cwd` matches `normalize_path_key(&w.path)`.
+pub fn match_session<'a>(w: &WorktreeHealth, sessions: &'a [SessionRef]) -> Option<&'a SessionRef> {
+    if let Some(sid) = w.session_id.as_deref() {
+        if let Some(found) = sessions.iter().find(|s| s.id == sid) {
+            return Some(found);
+        }
+    }
+    let target_key = normalize_path_key(&w.path);
+    if target_key.is_empty() {
+        return None;
+    }
+    sessions
+        .iter()
+        .filter(|s| s.cwd.as_deref().is_some_and(|cwd| normalize_path_key(cwd) == target_key))
+        .max_by_key(|s| s.updated_at.or(s.started_at))
+}
+
+/// The single worktree job currently running, if any.
+#[derive(Default)]
+pub struct WorktreeWorker {
+    waiting: Option<Waiting>,
+}
+
+struct Waiting {
+    seq: u64,
+    rx: Receiver<WorktreeAnswer>,
+    lost: WorktreeAnswer,
+}
+
+impl WorktreeWorker {
+    /// Starts `request` on a background thread using `work`, replacing any earlier wait.
+    pub fn start_with(&mut self, request: WorktreeRequest, work: impl FnOnce(WorktreeJob) -> WorktreeAnswer + Send + 'static) {
+        let WorktreeRequest { seq, job } = request;
+        let lost = job.lost();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(work(job));
+        });
+        self.waiting = Some(Waiting { seq, rx, lost });
+    }
+
+    /// Returns the answer and its request number once the worker has finished.
+    pub fn poll(&mut self) -> Option<(u64, WorktreeAnswer)> {
+        let waiting = self.waiting.as_ref()?;
+        let answer = match waiting.rx.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => waiting.lost.clone(),
+        };
+        let seq = waiting.seq;
+        self.waiting = None;
+        Some((seq, answer))
+    }
+
+    /// Drops the wait; any late result is ignored.
+    pub fn cancel(&mut self) {
+        self.waiting = None;
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait(worker: &mut WorktreeWorker) -> Option<(u64, WorktreeAnswer)> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(got) = worker.poll() {
+                return Some(got);
+            }
+            if Instant::now() > deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn list_req(seq: u64) -> WorktreeRequest {
+        WorktreeRequest {
+            seq,
+            job: WorktreeJob::List { repo_root: PathBuf::from("D:/code/demo"), tracked: Vec::new() },
+        }
+    }
+
+    fn session(id: &str, cwd: &str, updated_secs: i64) -> SessionRef {
+        let ts = DateTime::<Utc>::from_timestamp(updated_secs, 0);
+        SessionRef {
+            id: id.into(),
+            title: format!("Title {id}"),
+            cwd: Some(PathBuf::from(cwd)),
+            started_at: ts,
+            updated_at: ts,
+            active: false,
+        }
+    }
+
+    fn health(path: &str, session_id: Option<&str>) -> WorktreeHealth {
+        WorktreeHealth {
+            path: PathBuf::from(path),
+            slug: "fix-ui".into(),
+            branch: "hearth/fix-ui".into(),
+            own: true,
+            dirty: Some(0),
+            ahead: Some(0),
+            behind: Some(0),
+            merged: false,
+            session_id: session_id.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn worker_returns_answer_with_sequence_number() {
+        let mut worker = WorktreeWorker::default();
+        assert!(worker.poll().is_none());
+        let expected = ProjectWorktrees { default_branch: Some("main".into()), main_dirty: Some(2), worktrees: Vec::new() };
+        let clone = expected.clone();
+        worker.start_with(list_req(11), move |_| WorktreeAnswer::Listed(Ok(clone)));
+        assert!(worker.is_waiting());
+        assert_eq!(wait(&mut worker), Some((11, WorktreeAnswer::Listed(Ok(expected)))));
+        assert!(!worker.is_waiting());
+    }
+
+    #[test]
+    fn worker_reports_error_when_thread_panics() {
+        let mut worker = WorktreeWorker::default();
+        worker.start_with(WorktreeRequest {
+            seq: 3,
+            job: WorktreeJob::Clean {
+                repo_root: PathBuf::from("D:/code/demo"),
+                branch: "hearth/a".into(),
+                delete_branch: true,
+                force: false,
+            },
+        }, |_| panic!("boom"));
+        assert_eq!(
+            wait(&mut worker),
+            Some((
+                3,
+                WorktreeAnswer::Cleaned {
+                    branch: "hearth/a".into(),
+                    delete_branch: true,
+                    result: Err("git ended without an answer".into()),
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn cancelled_worker_drops_result() {
+        let mut worker = WorktreeWorker::default();
+        worker.start_with(list_req(5), |_| WorktreeAnswer::Listed(Ok(ProjectWorktrees { default_branch: None, main_dirty: Some(0), worktrees: Vec::new() })));
+        worker.cancel();
+        assert!(!worker.is_waiting());
+        assert!(worker.poll().is_none());
+    }
+
+    #[test]
+    fn match_session_prefers_explicit_id_then_newest_normalized_cwd() {
+        let s_explicit = session("s-explicit", "D:/other", 10);
+        let s_older = session("s-older", r"d:\code\wt\fix-ui\", 100);
+        let s_newer = session("s-newer", r"\\?\D:\Code\WT\fix-ui", 200);
+        let sessions = [s_explicit, s_older, s_newer];
+
+        let with_id = health(r"D:\code\wt\fix-ui", Some("s-explicit"));
+        assert_eq!(match_session(&with_id, &sessions).map(|s| s.id.as_str()), Some("s-explicit"));
+
+        let missing_id = health(r"D:\code\wt\fix-ui", Some("gone-id"));
+        assert_eq!(match_session(&missing_id, &sessions).map(|s| s.id.as_str()), Some("s-newer"));
+
+        let no_id = health("D:/code/wt/fix-ui/", None);
+        assert_eq!(match_session(&no_id, &sessions).map(|s| s.id.as_str()), Some("s-newer"));
+
+        let unmatched = health("D:/somewhere/else", None);
+        assert!(match_session(&unmatched, &sessions).is_none());
+    }
+}

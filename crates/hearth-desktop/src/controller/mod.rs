@@ -18,6 +18,7 @@ mod workspace_ops;
 use crate::model_lists::ModelLists;
 use crate::command_dispatch::TypedKeys;
 use crate::diff_panel::DiffPanel;
+use crate::worktrees_panel::WorktreesPanel;
 use crate::palette::CommandPalette;
 use crate::project_picker::ProjectPicker;
 use crate::setup_page::{Answer, SetupPage};
@@ -144,6 +145,10 @@ pub(crate) struct HearthApp {
     pub(crate) model_lists: ModelLists,
     /// What the selected session changed, over the window while open.
     pub(crate) diff_panel: DiffPanel,
+    /// Per-project worktrees sheet, over the window while open.
+    pub(crate) worktrees_panel: WorktreesPanel,
+    /// Background cleanup for the active session's worktree (`handle_clean_worktree`).
+    pub(crate) worktree_clean_rx: Option<Receiver<(String, Result<hearth_core::git::SessionWorktree, String>)>>,
     /// What the turns under way change, and work on its way into a main branch.
     pub(crate) turn_watch: turns::TurnWatch,
     /// The runs in programs of their own that this window knows.
@@ -240,6 +245,7 @@ impl HearthApp {
         let fallback_poll_ticks = config.poll_interval_secs.clamp(5, 60) as u32;
         let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
         let diff_panel = DiffPanel::new(state.palette, config.ui_diff_files_w);
+        let worktrees_panel = WorktreesPanel::new(state.palette);
         let panels = panels::Panels::new(config.ui_sidebar_w, config.ui_inspector_w, config.ui_pages_w);
         let mut state = state;
         state.stopped = crate::stopped::StoppedAnswers::load(&paths.hearth_state_dir);
@@ -304,6 +310,8 @@ impl HearthApp {
             run_choices: RunChoices::default(),
             model_lists,
             diff_panel,
+            worktrees_panel,
+            worktree_clean_rx: None,
             turn_watch: Default::default(),
             held_known: Default::default(),
             palette,
@@ -466,7 +474,7 @@ impl HearthApp {
 
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
         // The diff panel's git answer is polled on this quick timer only while one is awaited.
-        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.older_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.turn_watch.waiting > 0
+        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.older_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.worktrees_panel.is_waiting() || self.worktree_clean_rx.is_some() || self.turn_watch.waiting > 0
             // Hidden or minimised, it goes on with the first slow tick after the window is back.
             || (self.state.strip_moves() && crate::picker::is_on_screen(ctx.hwnd() as isize));
         if need && !self.thumb_timer_active {
