@@ -117,9 +117,16 @@ pub fn job_name(asked: &str) -> Option<String> {
 }
 
 impl Slot {
-    /// The state as people read it: a job whose command failed is "failed", not "done".
+    /// The state as people read it: a job whose command failed is "failed", not "done"; one reaped while still queued
+    /// is "abandoned", not "expired".
     pub fn state_word(&self) -> &'static str {
-        if self.failed.is_some() { "failed" } else { self.state.as_str() }
+        if self.failed.is_some() {
+            "failed"
+        } else if self.state == SlotState::Expired && self.started_at.is_none() {
+            "abandoned"
+        } else {
+            self.state.as_str()
+        }
     }
 
     /// What to call it in a list: its name, else its command.

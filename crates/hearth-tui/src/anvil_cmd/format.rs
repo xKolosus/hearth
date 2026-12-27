@@ -159,6 +159,14 @@ pub(super) fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
         if let Some(reason) = sl.failed.as_ref().or(v.waits_for.as_ref()) {
             out.push_str(&format!("{:<5} {:<11} {}\n", "", "", clip(reason, 86)));
         }
+        if sl.state == SlotState::Expired {
+            let note = if sl.started_at.is_none() {
+                "never started: program closed or lease lapsed while queued (HELD is wait time)"
+            } else {
+                "program closed or lease lapsed while running"
+            };
+            out.push_str(&format!("{:<5} {:<11} {note}\n", "", ""));
+        }
         if hold.backfilled {
             out.push_str(&format!("{:<5} {:<11} backfilled: a short job started ahead of the queue's head\n", "", ""));
         }

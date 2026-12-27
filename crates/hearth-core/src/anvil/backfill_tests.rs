@@ -470,3 +470,36 @@ fn a_rebuilt_scheduler_keeps_caps_and_forgets_those_of_old_finished_slots() {
     assert_eq!(back.cap(short), SlotCap::default());
     assert_eq!(back.cap(running).max_minutes, Some(60), "a live slot keeps its cap");
 }
+
+#[test]
+fn disk_heavy_head_ignores_shorter_or_uncapped_disk_light_runners() {
+    let heavy = |s: &mut Scheduler, holder: &str, cores: u32, max: Option<u32>, at: DateTime<Utc>| {
+        job_weighing(s, holder, Weight::new(cores, 1024, DiskLoad::Heavy), None, max, at)
+    };
+    let mut s = on();
+    let lore = heavy(&mut s, "lore", 2, Some(30), t0());
+    let side = job(&mut s, "side", 1, None, None, t0());
+    assert_eq!(tick(&mut s, min(0)), vec![lore, side]);
+
+    // Queue a disk-heavy head and age it past both max_bypass (10m) and HEAD_AGING_MINUTES (15m).
+    let head = heavy(&mut s, "gatafy", 2, None, min(1));
+    assert_eq!(tick(&mut s, min(17)), Vec::<SlotId>::new());
+
+    // A short disk-light job fits in the idle 1 core and finishes well before `lore` ends at 0:30.
+    let phone = job(&mut s, "phone", 1, None, Some(4), min(17));
+    assert_eq!(tick(&mut s, min(17)), vec![phone]);
+    assert!(s.is_backfilled(phone));
+    assert_eq!(state(&s, head), SlotState::Queued);
+
+    // Even when the disk-light side job ends sooner (0:19), the disk-heavy head still waits on `lore` (0:30).
+    let mut s2 = on();
+    let lore2 = heavy(&mut s2, "lore", 2, Some(30), t0());
+    let side2 = job(&mut s2, "side", 1, None, Some(19), t0());
+    assert_eq!(tick(&mut s2, min(0)), vec![lore2, side2]);
+    let head2 = heavy(&mut s2, "gatafy", 2, None, min(1));
+    assert_eq!(tick(&mut s2, min(17)), Vec::<SlotId>::new());
+    let phone2 = job(&mut s2, "phone", 1, None, Some(4), min(17));
+    assert_eq!(tick(&mut s2, min(17)), vec![phone2]);
+    assert!(s2.is_backfilled(phone2));
+    assert_eq!(state(&s2, head2), SlotState::Queued);
+}

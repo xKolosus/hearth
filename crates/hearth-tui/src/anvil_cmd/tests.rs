@@ -669,3 +669,38 @@ fn a_project_is_found_by_its_name_in_any_case_or_by_a_folder_of_it() {
     assert_eq!(find(shop.join("src").to_str().unwrap()), ("shop".to_string(), main));
     assert_eq!(find("till"), ("till".to_string(), None), "kept as it is: some jobs may say so");
 }
+
+#[test]
+fn an_expired_queued_slot_is_shown_as_abandoned_not_expired() {
+    let t0 = chrono::DateTime::parse_from_rfc3339("2026-12-26T21:00:00Z").unwrap().with_timezone(&chrono::Utc);
+    let mut queued_exp = view(41, SlotState::Expired, None);
+    queued_exp.slot.created_at = t0;
+    queued_exp.slot.started_at = None;
+    queued_exp.slot.ended_at = Some(t0 + chrono::Duration::minutes(12));
+
+    let mut run_exp = view(42, SlotState::Expired, None);
+    run_exp.slot.created_at = t0;
+    run_exp.slot.started_at = Some(t0 + chrono::Duration::minutes(1));
+    run_exp.slot.ended_at = Some(t0 + chrono::Duration::minutes(5));
+
+    let status = StatusView {
+        summary: hearth_core::anvil::BudgetSummary {
+            budget: Budget { cores: 4, ram_mb: 13 * 1024 },
+            in_use: Load { cores: 0, ram_mb: 0, disk_heavy: 0, exclusive: false, running: 0 },
+            queued: 0,
+            free_cores: 4,
+            free_ram_mb: 13 * 1024,
+        },
+        slots: vec![queued_exp, run_exp],
+        unread: vec![],
+        holds: vec![],
+    };
+    let rendered = format_status(&status, t0 + chrono::Duration::minutes(15));
+    let lines: Vec<&str> = rendered.lines().collect();
+    let line41 = lines.iter().find(|l| l.starts_with("41 ")).copied().unwrap();
+    let line42 = lines.iter().find(|l| l.starts_with("42 ")).copied().unwrap();
+    assert!(line41.contains("ABANDONED") && !line41.contains("EXPIRED"), "{rendered}");
+    assert!(line42.contains("EXPIRED"), "{rendered}");
+    assert!(rendered.contains("never started: program closed or lease lapsed while queued"), "{rendered}");
+    assert!(rendered.contains("program closed or lease lapsed while running"), "{rendered}");
+}

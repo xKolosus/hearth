@@ -518,7 +518,17 @@ impl Scheduler {
         } else if w.cores > sum.free_cores {
             Some(format!("waits for cores: needs {}, {} free", w.cores, sum.free_cores))
         } else if w.ram_mb > sum.free_ram_mb {
-            Some(format!("waits for memory: needs {:.1} GB, {:.1} GB free", gb(w.ram_mb), gb(sum.free_ram_mb)))
+            let planned = self.budget.ram_mb.saturating_sub(load.ram_mb);
+            if self.spare_ram_mb.is_some_and(|spare| spare < planned) {
+                Some(format!(
+                    "waits for PC memory ({:.1} GB kept): needs {:.1} GB, {:.1} GB free",
+                    gb(self.keep_ram_mb),
+                    gb(w.ram_mb),
+                    gb(sum.free_ram_mb),
+                ))
+            } else {
+                Some(format!("waits for memory: needs {:.1} GB, {:.1} GB free", gb(w.ram_mb), gb(sum.free_ram_mb)))
+            }
         } else {
             None
         }
@@ -570,6 +580,21 @@ impl Scheduler {
         earliest
     }
 
+    /// The earliest time `head` could start: for a disk-heavy head blocked on the disk, ending a disk-light job
+    /// frees nothing, so every running disk-heavy job must end first; otherwise, the earliest projected end of any
+    /// running job. `None` when nothing runs or any blocking job's end cannot be projected.
+    fn head_earliest_start(&self, head: &Slot, load: &Load) -> Option<DateTime<Utc>> {
+        if head.weight.is_disk_heavy() && load.disk_heavy > 0 {
+            let mut latest: Option<DateTime<Utc>> = None;
+            for slot in self.running().filter(|s| s.weight.is_disk_heavy()) {
+                let end = self.projected_end(slot)?;
+                latest = Some(latest.map_or(end, |e| e.max(end)));
+            }
+            return latest;
+        }
+        self.earliest_projected_end()
+    }
+
     /// The slots of `behind` that may start now by backfill ahead of `head`, in that order. Each must (a) declare a cap
     /// of at most the short threshold, (b) fit the room free now, (c) start while no exclusive job runs, (d) not be
     /// exclusive itself, and (e) be sure to end, at its cap, before the earliest projected end of the running jobs,
@@ -589,11 +614,12 @@ impl Scheduler {
             return Vec::new();
         }
         // An exclusive head waits for nobody it did not have to.
-        if self.get(head).is_none_or(|h| h.weight.exclusive) {
+        let Some(head_slot) = self.get(head) else { return Vec::new() };
+        if head_slot.weight.exclusive {
             return Vec::new();
         }
         // (e) Unknown when the head could start: no backfill.
-        let Some(head_could_start) = self.earliest_projected_end() else { return Vec::new() };
+        let Some(head_could_start) = self.head_earliest_start(head_slot, &room.load) else { return Vec::new() };
         let mut picked = Vec::new();
         for slot in behind.iter().filter_map(|id| self.get(*id)).filter(|s| s.state == SlotState::Queued) {
             let max = self.cap(slot.id).max_minutes;

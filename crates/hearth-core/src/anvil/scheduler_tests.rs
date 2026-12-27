@@ -278,7 +278,7 @@ fn each_job_in_line_says_what_it_waits_for() {
     let easy = |cores, gb: u32| Weight::new(cores, gb * 1024, DiskLoad::Light);
     // (what runs, what waits, free memory by Windows in GB, the words)
     let cases = [
-        (easy(2, 2), easy(1, 3), Some(4), "waits for memory: needs 3.0 GB, 1.0 GB free"),
+        (easy(2, 2), easy(1, 3), Some(4), "waits for PC memory (3.0 GB kept): needs 3.0 GB, 1.0 GB free"),
         (easy(1, 11), easy(1, 3), None, "waits for memory: needs 3.0 GB, 2.0 GB free"),
         (easy(3, 1), easy(2, 1), Some(12), "waits for cores: needs 2, 1 free"),
         (heavy(1, 1), heavy(1, 1), Some(12), "waits for the disk: another job is using it heavily"),
@@ -478,4 +478,27 @@ fn a_slot_not_marked_night_only_is_never_deferred_whatever_the_hour() {
     let mut s = night_sched();
     let bench = s.request(req("old", JobKind::Bench, JobKind::Bench.default_weight(), 1), day(14, 0));
     assert_eq!(tick_at(&mut s, day(14, 1)), vec![bench], "a slot queued before the rule keeps its place");
+}
+
+#[test]
+fn memory_wait_names_pc_memory_when_os_ram_is_tighter_than_budget() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let running = s.request(req("lore", JobKind::Test, Weight::new(2, 3400, DiskLoad::Heavy), 1), t0());
+    assert_eq!(tick(&mut s, t0()), vec![running]);
+    let waiter = s.request(req("bench", JobKind::Test, Weight::new(1, 1536, DiskLoad::Light), 2), at(1));
+    s.tick(at(2), &Procs::default(), Some(3072));
+    assert_eq!(
+        s.waits_for(waiter, at(2)).as_deref(),
+        Some("waits for PC memory (3.0 GB kept): needs 1.5 GB, 0.0 GB free"),
+    );
+    // Without an OS reading, only the Anvil budget applies.
+    let mut s2 = Scheduler::new(PC, Policy::default());
+    s2.request(req("big", JobKind::Test, Weight::new(1, 12 * 1024, DiskLoad::Light), 1), t0());
+    tick(&mut s2, t0());
+    let waiter2 = s2.request(req("next", JobKind::Test, Weight::new(1, 2 * 1024, DiskLoad::Light), 2), at(1));
+    s2.tick(at(2), &Procs::default(), None);
+    assert_eq!(
+        s2.waits_for(waiter2, at(2)).as_deref(),
+        Some("waits for memory: needs 2.0 GB, 1.0 GB free"),
+    );
 }

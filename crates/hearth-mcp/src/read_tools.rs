@@ -185,6 +185,14 @@ fn format_anvil(s: &StatusView, now: DateTime<Utc>, max: usize) -> String {
         if let Some(reason) = sl.failed.as_ref().or(v.waits_for.as_ref()) {
             notes.push(format!("slot {}: {}", sl.id, clip(reason, 120)));
         }
+        if sl.state == SlotState::Expired {
+            let note = if sl.started_at.is_none() {
+                "never started (waited before closing or losing its lease)"
+            } else {
+                "stopped early (closed or lost its lease while running)"
+            };
+            notes.push(format!("slot {}: {note}", sl.id));
+        }
         if hold.backfilled {
             notes.push(format!("slot {}: backfilled (a short job started ahead of the queue's head)", sl.id));
         }
