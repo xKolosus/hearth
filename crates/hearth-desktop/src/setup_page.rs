@@ -11,7 +11,7 @@ use hearth_core::install::install_site;
 use hearth_core::sign_in::{in_browser_only, install_command, SignIn, PROGRAMS};
 use hearth_core::{HearthConfig, Provider};
 use hyperpane::canvas::{Canvas, Rect};
-use hyperpane::widgets::{Align, Ellipsis, Field, Id, Label, Len, Overlay, Style, Ui, UiEvent};
+use hyperpane::widgets::{Align, Ellipsis, Field, Id, Label, Len, Style, Ui, UiEvent};
 use std::rc::Rc;
 
 const WIDTH: f32 = 640.0;
@@ -246,7 +246,7 @@ impl SetupPage {
                 w.root
             }
             _ => ui.overlay(
-                Overlay::dialog(),
+                crate::theme::modal_overlay(),
                 Style::new().w(Len::Px(WIDTH + 2.0 * DIALOG_PAD)).pad_all(DIALOG_PAD).fill(p.surface).border(1.0, p.line).radius(RADII.card),
             ),
         };

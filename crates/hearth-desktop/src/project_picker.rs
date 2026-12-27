@@ -7,7 +7,7 @@ use crate::ui::draw_tick_box;
 use chrono::{DateTime, Duration, Utc};
 use hearth_core::model::format_ago;
 use hyperpane::canvas::{Canvas, Rect};
-use hyperpane::widgets::{Align, Button, Ellipsis, Field, Id, Key, Label, Len, Mods, Overlay, Style, Ui, UiEvent};
+use hyperpane::widgets::{Align, Button, Ellipsis, Field, Id, Key, Label, Len, Mods, Style, Ui, UiEvent};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -181,7 +181,7 @@ impl ProjectPicker {
             Some(w) if self.mode != Mode::First => w.root,
             _ => {
                 let root = ui.overlay(
-                    Overlay::dialog(),
+                    crate::theme::modal_overlay(),
                     Style::new().w(Len::Px(WIDTH + 2.0 * DIALOG_PAD)).pad_all(DIALOG_PAD).fill(p.surface).border(1.0, p.line).radius(RADII.card),
                 );
                 let body = ui.column(root, Style::new().w(Len::Fill(1.0)).gap(14.0));

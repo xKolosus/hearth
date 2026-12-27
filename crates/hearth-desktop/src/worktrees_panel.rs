@@ -7,8 +7,8 @@
 use crate::patch_lines::{classify, LineKind, PatchLine};
 use crate::project_picker::plural;
 use crate::theme::{
-    btn, fonts, ghost_btn, leading, pill, Palette, Tone, CONTROL_H_SM, LINE_UI, RADII, SCROLL_CLEARANCE,
-    TEXT_SECONDARY, TEXT_TITLE, TEXT_UI,
+    btn, fonts, ghost_btn, leading, modal_overlay, pill, Palette, Tone, CONTROL_H_SM, LINE_UI, RADII,
+    SCROLL_CLEARANCE, TEXT_SECONDARY, TEXT_TITLE, TEXT_UI,
 };
 use crate::worktree_jobs::{
     match_session, run, LoadedChanges, SessionRef, WorktreeAnswer, WorktreeJob, WorktreeRequest, WorktreeWorker,
@@ -21,10 +21,10 @@ use hearth_core::TrackedWorktree;
 use hyperpane::canvas::{Canvas, Color, Rect};
 use hyperpane::text::{register_font, shape, Font, TextRun};
 use hyperpane::widgets::{
-    Align, Ellipsis, Field, Id, Label, Len, Overlay, Paragraph, RowBind, RowMake, Style, Ui, UiEvent,
+    Align, Ellipsis, Field, Id, Label, Len, Paragraph, RowBind, RowMake, Style, Ui, UiEvent,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -182,6 +182,162 @@ pub fn tab_label(tab: ProjectTab, changes_count: Option<usize>, worktrees_count:
             None => "Worktrees".into(),
         },
     }
+}
+
+/// One visible row in the `Files` virtual list: either a collapsible directory or a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTreeRow {
+    pub path: String,
+    pub label: String,
+    pub depth: usize,
+    pub is_dir: bool,
+    pub expanded: bool,
+    pub status: Option<FileStatus>,
+    pub sensitive: bool,
+}
+
+fn merge_status(a: Option<FileStatus>, b: Option<FileStatus>) -> Option<FileStatus> {
+    fn rank(s: FileStatus) -> u8 {
+        match s {
+            FileStatus::Modified => 3,
+            FileStatus::Added => 2,
+            FileStatus::Untracked => 1,
+        }
+    }
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if rank(x) >= rank(y) { x } else { y }),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+/// Builds the visible rows for the `Files` tab:
+/// - When `query` is empty: a collapsible directory tree (folders first, files second, alphabetical,
+///   with git status rolled up onto ancestor directories).
+/// - When `query` is non-empty: a flat instant search over all matching file paths.
+pub fn build_file_tree_rows(
+    entries: &[RepoEntry],
+    expanded: &HashSet<String>,
+    query: &str,
+) -> Vec<FileTreeRow> {
+    let needle = query.trim().to_ascii_lowercase();
+    if !needle.is_empty() {
+        return entries
+            .iter()
+            .filter(|e| !e.is_dir && e.path.to_ascii_lowercase().contains(&needle))
+            .map(|e| FileTreeRow {
+                path: e.path.clone(),
+                label: e.path.clone(),
+                depth: 0,
+                is_dir: false,
+                expanded: false,
+                status: e.status,
+                sensitive: e.sensitive,
+            })
+            .collect();
+    }
+
+    let mut dir_children: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut file_children: BTreeMap<String, Vec<&RepoEntry>> = BTreeMap::new();
+    let mut dir_status: HashMap<String, Option<FileStatus>> = HashMap::new();
+    let mut seen_dirs: HashSet<String> = HashSet::new();
+
+    let register_dir = |dir_path: &str,
+                        seen: &mut HashSet<String>,
+                        children: &mut BTreeMap<String, Vec<String>>| {
+        let mut cur = dir_path;
+        while !cur.is_empty() {
+            if !seen.insert(cur.to_string()) {
+                break;
+            }
+            let parent = cur.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+            children.entry(parent.to_string()).or_default().push(cur.to_string());
+            cur = parent;
+        }
+    };
+
+    for entry in entries {
+        let norm = entry.path.trim_matches('/');
+        if norm.is_empty() {
+            continue;
+        }
+        if entry.is_dir {
+            register_dir(norm, &mut seen_dirs, &mut dir_children);
+            continue;
+        }
+        let parent = norm.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        if !parent.is_empty() {
+            register_dir(parent, &mut seen_dirs, &mut dir_children);
+            if entry.status.is_some() {
+                let mut cur = parent;
+                while !cur.is_empty() {
+                    let slot = dir_status.entry(cur.to_string()).or_insert(None);
+                    *slot = merge_status(*slot, entry.status);
+                    cur = cur.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+                }
+            }
+        }
+        file_children.entry(parent.to_string()).or_default().push(entry);
+    }
+
+    fn walk(
+        parent: &str,
+        depth: usize,
+        dir_children: &BTreeMap<String, Vec<String>>,
+        file_children: &BTreeMap<String, Vec<&RepoEntry>>,
+        dir_status: &HashMap<String, Option<FileStatus>>,
+        expanded: &HashSet<String>,
+        out: &mut Vec<FileTreeRow>,
+    ) {
+        if let Some(dirs) = dir_children.get(parent) {
+            let mut sorted: Vec<&String> = dirs.iter().collect();
+            sorted.sort_by(|a, b| {
+                let na = a.rsplit('/').next().unwrap_or(a);
+                let nb = b.rsplit('/').next().unwrap_or(b);
+                na.to_ascii_lowercase().cmp(&nb.to_ascii_lowercase()).then_with(|| na.cmp(nb))
+            });
+            for dir in sorted {
+                let is_open = expanded.contains(dir.as_str());
+                let name = dir.rsplit('/').next().unwrap_or(dir);
+                out.push(FileTreeRow {
+                    path: dir.clone(),
+                    label: format!("{name}/"),
+                    depth,
+                    is_dir: true,
+                    expanded: is_open,
+                    status: dir_status.get(dir.as_str()).copied().flatten(),
+                    sensitive: false,
+                });
+                if is_open {
+                    walk(dir, depth + 1, dir_children, file_children, dir_status, expanded, out);
+                }
+            }
+        }
+        if let Some(files) = file_children.get(parent) {
+            let mut sorted: Vec<&RepoEntry> = files.clone();
+            sorted.sort_by(|a, b| {
+                let na = a.path.rsplit('/').next().unwrap_or(&a.path);
+                let nb = b.path.rsplit('/').next().unwrap_or(&b.path);
+                na.to_ascii_lowercase().cmp(&nb.to_ascii_lowercase()).then_with(|| na.cmp(nb))
+            });
+            for f in sorted {
+                let name = f.path.rsplit('/').next().unwrap_or(&f.path);
+                out.push(FileTreeRow {
+                    path: f.path.clone(),
+                    label: name.to_string(),
+                    depth,
+                    is_dir: false,
+                    expanded: false,
+                    status: f.status,
+                    sensitive: f.sensitive,
+                });
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    walk("", 0, &dir_children, &file_children, &dir_status, expanded, &mut out);
+    out
 }
 
 /// Filters cached repository entries in memory by case-insensitive substring of their relative path.
@@ -384,6 +540,8 @@ pub struct WorktreesView {
     pub file_entries: Vec<RepoEntry>,
     pub file_filter: String,
     pub filtered_indices: Vec<usize>,
+    pub expanded_dirs: HashSet<String>,
+    pub tree_rows: Vec<FileTreeRow>,
     pub selected_file: Option<String>,
     pub preview_loading: bool,
     pub preview_error: Option<String>,
@@ -516,14 +674,42 @@ impl WorktreesView {
     pub fn set_file_filter(&mut self, query: String) {
         self.file_filter = query;
         self.filtered_indices = filter_entries(&self.file_entries, &self.file_filter);
+        self.tree_rows = build_file_tree_rows(&self.file_entries, &self.expanded_dirs, &self.file_filter);
     }
 
-    /// Returns the filtered list index matching `self.selected_file`, if visible under the current filter.
-    pub fn selected_filtered_index(&self) -> Option<usize> {
+    /// Returns the visible tree row index matching `self.selected_file`, if currently visible.
+    pub fn selected_tree_row_index(&self) -> Option<usize> {
         let sel = self.selected_file.as_deref()?;
-        self.filtered_indices
-            .iter()
-            .position(|&idx| self.file_entries.get(idx).is_some_and(|e| e.path == sel))
+        self.tree_rows.iter().position(|r| !r.is_dir && r.path == sel)
+    }
+
+    /// Activates a row in `self.tree_rows`: toggles folder expansion if it is a directory,
+    /// or selects the file and returns a `ReadFile` job.
+    pub fn activate_tree_row(&mut self, row_idx: usize) -> Option<WorktreeRequest> {
+        let row = self.tree_rows.get(row_idx)?.clone();
+        if row.is_dir {
+            if !self.expanded_dirs.remove(&row.path) {
+                self.expanded_dirs.insert(row.path);
+            }
+            self.tree_rows = build_file_tree_rows(&self.file_entries, &self.expanded_dirs, &self.file_filter);
+            return None;
+        }
+        self.select_file_by_path(row.path)
+    }
+
+    /// Selects the first visible file row (used when pressing Enter in the filter box).
+    pub fn select_first_visible_file(&mut self) -> Option<WorktreeRequest> {
+        let path = self.tree_rows.iter().find(|r| !r.is_dir).map(|r| r.path.clone())?;
+        self.select_file_by_path(path)
+    }
+
+    fn select_file_by_path(&mut self, rel: String) -> Option<WorktreeRequest> {
+        self.selected_file = Some(rel.clone());
+        self.preview_loading = true;
+        self.preview_error = None;
+        self.file_preview = None;
+        let checkout = self.browse_path()?;
+        Some(self.request_preview_job(WorktreeJob::ReadFile { checkout, rel }))
     }
 
     /// Returns the currently selected `RepoEntry`, if still present in `file_entries`.
@@ -544,19 +730,6 @@ impl WorktreesView {
                 .iter()
                 .any(|f| f.path.to_string_lossy().replace('\\', "/") == rel)
         })
-    }
-
-    /// Selects a file by index in `filtered_indices` and returns a `ReadFile` job.
-    pub fn select_file_by_filtered_index(&mut self, filtered_idx: usize) -> Option<WorktreeRequest> {
-        let &entry_idx = self.filtered_indices.get(filtered_idx)?;
-        let entry = self.file_entries.get(entry_idx)?;
-        let rel = entry.path.clone();
-        self.selected_file = Some(rel.clone());
-        self.preview_loading = true;
-        self.preview_error = None;
-        self.file_preview = None;
-        let checkout = self.browse_path()?;
-        Some(self.request_preview_job(WorktreeJob::ReadFile { checkout, rel }))
     }
 
     /// Selects a changed file by index and returns a `LoadPatch` job.
@@ -619,6 +792,8 @@ impl WorktreesView {
         self.file_entries.clear();
         self.file_filter.clear();
         self.filtered_indices.clear();
+        self.expanded_dirs.clear();
+        self.tree_rows.clear();
         self.selected_file = None;
         self.preview_loading = false;
         self.preview_error = None;
@@ -804,6 +979,8 @@ impl WorktreesView {
                         self.files_error = None;
                         self.file_entries = entries;
                         self.filtered_indices = filter_entries(&self.file_entries, &self.file_filter);
+                        self.tree_rows =
+                            build_file_tree_rows(&self.file_entries, &self.expanded_dirs, &self.file_filter);
                         if self.selected_file.as_deref().is_some_and(|sel| !self.file_entries.iter().any(|e| e.path == sel)) {
                             self.selected_file = None;
                             self.file_preview = None;
@@ -1032,7 +1209,7 @@ pub struct WorktreesPanel {
     widgets: Option<Widgets>,
     pending_action: Option<WorktreesAction>,
     // Shared buffers for virtual lists
-    filtered_entries: Rc<RefCell<Vec<RepoEntry>>>,
+    visible_tree_rows: Rc<RefCell<Vec<FileTreeRow>>>,
     preview_lines: Rc<RefCell<Vec<String>>>,
     change_files: Rc<RefCell<Vec<FileChange>>>,
     diff_lines: Rc<RefCell<Vec<PatchLine>>>,
@@ -1056,7 +1233,7 @@ impl WorktreesPanel {
             runner,
             widgets: None,
             pending_action: None,
-            filtered_entries: Rc::new(RefCell::new(Vec::new())),
+            visible_tree_rows: Rc::new(RefCell::new(Vec::new())),
             preview_lines: Rc::new(RefCell::new(Vec::new())),
             change_files: Rc::new(RefCell::new(Vec::new())),
             diff_lines: Rc::new(RefCell::new(Vec::new())),
@@ -1333,7 +1510,7 @@ impl WorktreesPanel {
                 true
             }
             UiEvent::Submit(id) if id == files_filter => {
-                if let Some(req) = self.view.select_file_by_filtered_index(0) {
+                if let Some(req) = self.view.select_first_visible_file() {
                     self.preview_worker.start_with(req, self.runner);
                     self.render_files(ui);
                 }
@@ -1341,10 +1518,10 @@ impl WorktreesPanel {
             }
             UiEvent::Changed(id) if id == files_list => {
                 if let Some(idx) = ui.virtual_selected(files_list) {
-                    if let Some(req) = self.view.select_file_by_filtered_index(idx) {
+                    if let Some(req) = self.view.activate_tree_row(idx) {
                         self.preview_worker.start_with(req, self.runner);
-                        self.render_files(ui);
                     }
+                    self.render_files(ui);
                 }
                 true
             }
@@ -1542,7 +1719,7 @@ impl WorktreesPanel {
         self.worker.cancel();
         self.cancel_browse_workers();
         self.view.close();
-        self.filtered_entries.borrow_mut().clear();
+        self.visible_tree_rows.borrow_mut().clear();
         self.preview_lines.borrow_mut().clear();
         self.change_files.borrow_mut().clear();
         self.diff_lines.borrow_mut().clear();
@@ -1572,7 +1749,7 @@ impl WorktreesPanel {
         let w = build(
             ui,
             &self.palette,
-            self.filtered_entries.clone(),
+            self.visible_tree_rows.clone(),
             self.preview_lines.clone(),
             self.change_files.clone(),
             self.diff_lines.clone(),
@@ -1874,17 +2051,13 @@ impl WorktreesPanel {
     fn render_files(&mut self, ui: &mut Ui) {
         let Some(w) = self.widgets.as_ref() else { return };
 
-        let visible_entries: Vec<RepoEntry> = self
-            .view
-            .filtered_indices
-            .iter()
-            .filter_map(|&i| self.view.file_entries.get(i).cloned())
-            .collect();
-        let shown = visible_entries.len();
+        let visible_rows = self.view.tree_rows.clone();
+        let shown = visible_rows.len();
         let total = self.view.file_entries.len();
+        let filtering = !self.view.file_filter.trim().is_empty();
         let count_text = if self.view.files_loading && total == 0 {
             "Loading\u{2026}".to_string()
-        } else if !self.view.file_filter.trim().is_empty() {
+        } else if filtering {
             format!("{shown} of {total}")
         } else if self.view.files_loaded {
             plural(total, "file")
@@ -1908,10 +2081,10 @@ impl WorktreesPanel {
         ui.set_visible(w.files_list_notice, list_notice.is_some());
         ui.set_color(w.files_list_notice, if self.view.files_error.is_some() { self.palette.red } else { self.palette.muted });
 
-        *self.filtered_entries.borrow_mut() = visible_entries;
+        *self.visible_tree_rows.borrow_mut() = visible_rows;
         ui.set_virtual_count(w.files_list, shown);
         ui.refresh_virtual(w.files_list);
-        ui.select_row(w.files_list, self.view.selected_filtered_index());
+        ui.select_row(w.files_list, self.view.selected_tree_row_index());
 
         let has_sel = self.view.selected_file.is_some();
         ui.set_visible(w.preview_header, has_sel);
@@ -1963,6 +2136,9 @@ impl WorktreesPanel {
         let count = files.len();
 
         let base_text = match &self.view.changes_data {
+            Some(d) if d.branch.as_deref() == Some(d.base.as_str()) => {
+                format!("{} \u{b7} {}", plural(count, "file"), d.base)
+            }
             Some(d) => format!("{} \u{b7} vs {}", plural(count, "file"), d.base),
             None if self.view.changes_loading => "Checking changes\u{2026}".to_string(),
             None => String::new(),
@@ -2199,10 +2375,11 @@ fn make_tree_row(p: Palette) -> RowMake {
             Style::new()
                 .w(Len::Fill(1.0))
                 .h(Len::Fill(1.0))
-                .pad(12.0, 0.0, 10.0, 0.0)
-                .gap(6.0)
+                .pad(10.0, 0.0, 10.0, 0.0)
+                .gap(5.0)
                 .cross(Align::Center),
         );
+        ui.text(inner, Label::new("", f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Px(12.0)));
         ui.text(
             inner,
             Label::new("", f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::Middle),
@@ -2213,20 +2390,36 @@ fn make_tree_row(p: Palette) -> RowMake {
     })
 }
 
-fn bind_tree_row(entries: Rc<RefCell<Vec<RepoEntry>>>, p: Palette) -> RowBind {
+fn bind_tree_row(entries: Rc<RefCell<Vec<FileTreeRow>>>, p: Palette) -> RowBind {
     Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
         let rows = entries.borrow();
         let Some(entry) = rows.get(index) else { return };
         let Some(&inner) = ui.nodes[row].children.first() else { return };
-        let &[path_id, hidden_id, status_id] = ui.nodes[inner].children.as_slice() else { return };
-        ui.set_text(path_id, &entry.path);
-        ui.set_color(path_id, if entry.sensitive { p.muted } else { p.body });
+        let &[chev_id, path_id, hidden_id, status_id] = ui.nodes[inner].children.as_slice() else { return };
+        let z = crate::theme::zoom();
+        ui.nodes[inner].style.pad = [(10.0 + entry.depth as f32 * 14.0) * z, 0.0, 10.0 * z, 0.0];
+        ui.mark_dirty(inner);
+        let chev = if entry.is_dir {
+            if entry.expanded { "\u{25be}" } else { "\u{25b8}" }
+        } else {
+            ""
+        };
+        ui.set_text(chev_id, chev);
+        ui.set_text(path_id, &entry.label);
+        let ink = if entry.is_dir {
+            p.ink
+        } else if entry.sensitive {
+            p.muted
+        } else {
+            p.body
+        };
+        ui.set_color(path_id, ink);
         ui.set_text(hidden_id, if entry.sensitive { "hidden" } else { "" });
         if let Some(st) = entry.status {
             let (code, tone) = status_badge(st);
-            let (ink, _) = tone.colors(&p);
+            let (st_ink, _) = tone.colors(&p);
             ui.set_text(status_id, code);
-            ui.set_color(status_id, ink);
+            ui.set_color(status_id, st_ink);
         } else {
             ui.set_text(status_id, "");
         }
@@ -2383,13 +2576,13 @@ fn build_tab_btn(ui: &mut Ui, parent: Id, text: &str, name: &str, p: &Palette) -
 fn build(
     ui: &mut Ui,
     p: &Palette,
-    filtered_entries: Rc<RefCell<Vec<RepoEntry>>>,
+    visible_tree_rows: Rc<RefCell<Vec<FileTreeRow>>>,
     preview_lines: Rc<RefCell<Vec<String>>>,
     change_files: Rc<RefCell<Vec<FileChange>>>,
     diff_lines: Rc<RefCell<Vec<PatchLine>>>,
 ) -> Widgets {
     let f = fonts();
-    let mut overlay = Overlay::dialog();
+    let mut overlay = modal_overlay();
     overlay.close_on_outside = true;
     let root = ui.overlay(
         overlay,
@@ -2525,7 +2718,10 @@ fn build(
     ui.set_name(list, "Worktrees list");
 
     // ── Files tab body ──────────────────────────────────────────────────────────────────────────────────
-    let files_body = ui.row(root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    let files_body = ui.row(
+        root,
+        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(1.0, 0.0, 1.0, 8.0),
+    );
     let files_left = ui.column(files_body, Style::new().w(Len::Px(LEFT_PANE_W)).h(Len::Fill(1.0)).fill(p.bg));
     let filter_wrap = ui.column(
         files_left,
@@ -2560,7 +2756,7 @@ fn build(
         0,
         FILE_ROW_H,
         make_tree_row(*p),
-        bind_tree_row(filtered_entries, *p),
+        bind_tree_row(visible_tree_rows, *p),
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(files_list, "Repository files");
@@ -2636,7 +2832,10 @@ fn build(
     ui.set_visible(files_body, false);
 
     // ── Changes tab body ────────────────────────────────────────────────────────────────────────────────
-    let changes_body = ui.row(root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    let changes_body = ui.row(
+        root,
+        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(1.0, 0.0, 1.0, 8.0),
+    );
     let changes_left = ui.column(changes_body, Style::new().w(Len::Px(LEFT_PANE_W)).h(Len::Fill(1.0)).fill(p.bg));
     let changes_left_hdr = ui.row(
         changes_left,
@@ -3036,6 +3235,7 @@ mod tests {
                 checkout: PathBuf::from("D:/code/demo"),
                 result: Ok(LoadedChanges {
                     checkout: PathBuf::from("D:/code/demo"),
+                    branch: Some("main".into()),
                     base: "main".into(),
                     changes: SessionChanges { fork_point: "abc".into(), files: Vec::new(), commits: Vec::new() },
                 }),
@@ -3169,6 +3369,66 @@ mod tests {
             .truncated_note
             .as_deref()
             .is_some_and(|n| n.contains("500") && n.contains("600")));
+    }
+
+    #[test]
+    fn collapsible_file_tree_toggles_folders_and_rolls_up_status() {
+        let mut view = WorktreesView::default();
+        let _ = view.open("demo".into(), PathBuf::from("D:/code/demo"), Vec::new(), Vec::new());
+        let files_req = view.set_tab(ProjectTab::Files).expect("lazy load files");
+        view.take(
+            files_req.seq,
+            WorktreeAnswer::FilesListed {
+                checkout: PathBuf::from("D:/code/demo"),
+                result: Ok(vec![
+                    entry("Cargo.toml", None, false),
+                    entry("crates/core/lib.rs", Some(FileStatus::Modified), false),
+                    entry("crates/desktop/main.rs", Some(FileStatus::Added), false),
+                    entry(".env", Some(FileStatus::Untracked), true),
+                ]),
+            },
+        );
+
+        // Collapsed root: folders first (`crates/`), then root files (`.env`, `Cargo.toml`).
+        assert_eq!(view.tree_rows.len(), 3);
+        assert!(view.tree_rows[0].is_dir);
+        assert_eq!(view.tree_rows[0].label, "crates/");
+        assert!(!view.tree_rows[0].expanded);
+        assert_eq!(view.tree_rows[0].status, Some(FileStatus::Modified));
+        assert_eq!(view.tree_rows[1].label, ".env");
+        assert_eq!(view.tree_rows[2].label, "Cargo.toml");
+
+        // Activating `crates/` expands it without starting a file preview.
+        assert!(view.activate_tree_row(0).is_none());
+        assert!(view.tree_rows[0].expanded);
+        assert_eq!(view.tree_rows.len(), 5);
+        assert_eq!(view.tree_rows[1].path, "crates/core");
+        assert_eq!(view.tree_rows[1].depth, 1);
+        assert_eq!(view.tree_rows[2].path, "crates/desktop");
+        assert_eq!(view.tree_rows[2].depth, 1);
+
+        // Expand `crates/core` and open `lib.rs`.
+        assert!(view.activate_tree_row(1).is_none());
+        assert_eq!(view.tree_rows[2].path, "crates/core/lib.rs");
+        assert_eq!(view.tree_rows[2].depth, 2);
+        let req = view.activate_tree_row(2).expect("file emits ReadFile");
+        assert!(matches!(req.job, WorktreeJob::ReadFile { ref rel, .. } if rel == "crates/core/lib.rs"));
+        assert_eq!(view.selected_tree_row_index(), Some(2));
+
+        // Filtering switches to flat paths; clearing restores expanded folders.
+        view.set_file_filter("main".into());
+        assert_eq!(view.tree_rows.len(), 1);
+        assert!(!view.tree_rows[0].is_dir);
+        assert_eq!(view.tree_rows[0].label, "crates/desktop/main.rs");
+        assert_eq!(view.tree_rows[0].depth, 0);
+
+        view.set_file_filter("".into());
+        assert_eq!(view.selected_tree_row_index(), Some(2));
+
+        // Clicking `crates/` again collapses it cleanly.
+        assert!(view.activate_tree_row(0).is_none());
+        assert_eq!(view.tree_rows.len(), 3);
+        assert!(!view.tree_rows[0].expanded);
     }
 
     #[test]

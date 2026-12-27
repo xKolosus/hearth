@@ -5,7 +5,7 @@ use crate::project_picker::{plain_button, plural, primary_button};
 use crate::theme::{fonts, leading, Palette, LINE_UI, RADII, TEXT_DISPLAY, TEXT_UI};
 use hearth_core::gateway::{CODE_TTL_SECS, LINK};
 use hyperpane::canvas::{Canvas, Color, Path, Rect};
-use hyperpane::widgets::{Align, Id, Len, Overlay, Paragraph, Style, Ui, UiEvent};
+use hyperpane::widgets::{Align, Id, Len, Paragraph, Style, Ui, UiEvent};
 use qrcodegen::{QrCode, QrCodeEcc, QrSegment};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -121,7 +121,7 @@ impl CodeBox {
         self.projects = projects;
         if !self.is_open(ui) {
             let p = self.palette;
-            let root = ui.overlay(Overlay::dialog(), Style::new().w(Len::Px(WIDTH)).pad_all(PAD).fill(p.surface).border(1.0, p.line).radius(RADII.card));
+            let root = ui.overlay(crate::theme::modal_overlay(), Style::new().w(Len::Px(WIDTH)).pad_all(PAD).fill(p.surface).border(1.0, p.line).radius(RADII.card));
             ui.set_name(root, "Add a phone");
             let body = ui.column(root, Style::new().w(Len::Fill(1.0)).gap(16.0));
             self.parts = Some(Parts { root, body, left: None, main: None, close: None, copy: None });

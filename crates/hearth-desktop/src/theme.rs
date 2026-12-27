@@ -11,7 +11,7 @@
 use hearth_core::{Provider, SessionStatus};
 use hyperpane::canvas::{Canvas, Color, Rect};
 use hyperpane::text::{register_font, Font};
-use hyperpane::widgets::{Align, Button, Icon, Id, Label, Len, Style, Ui};
+use hyperpane::widgets::{Align, Button, Icon, Id, Label, Len, Overlay, Style, Ui};
 use hyperpane::Theme;
 use std::sync::OnceLock;
 
@@ -565,6 +565,14 @@ pub fn draw_gauge(c: &mut dyn Canvas, r: Rect, fraction: f32, bar: Color, track:
         let w = (r.w * f).max(r.h).min(r.w);
         c.fill_round_rect(Rect::new(r.x, r.y, w, r.h), radius, bar);
     }
+}
+
+/// Shared modal dialog configuration with a richer dark backdrop scrim so modals clearly separate
+/// from Hearth's dark canvas without any blur/GPU overhead.
+pub fn modal_overlay() -> Overlay {
+    let mut overlay = Overlay::dialog();
+    overlay.scrim = Some(Color { r: 4, g: 6, b: 10, a: 185 });
+    overlay
 }
 
 #[cfg(test)]

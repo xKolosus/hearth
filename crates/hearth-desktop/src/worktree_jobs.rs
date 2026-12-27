@@ -46,6 +46,7 @@ impl SessionRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedChanges {
     pub checkout: PathBuf,
+    pub branch: Option<String>,
     pub base: String,
     pub changes: SessionChanges,
 }
@@ -172,6 +173,10 @@ pub fn load_checkout_changes(checkout: &Path) -> Result<LoadedChanges, String> {
     if git(&top, &["rev-parse", "--is-inside-work-tree"]).is_err() {
         return Err(format!("{} is not a git repository.", checkout.display()));
     }
+    let branch = git(&top, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "HEAD");
     let default = default_branch(&top);
     let (base, changes) = match default {
         Some(ref b) if git(&top, &["merge-base", b, "HEAD"]).is_ok() => {
@@ -183,7 +188,7 @@ pub fn load_checkout_changes(checkout: &Path) -> Result<LoadedChanges, String> {
             ("HEAD".to_string(), ch)
         }
     };
-    Ok(LoadedChanges { checkout: top, base, changes })
+    Ok(LoadedChanges { checkout: top, branch, base, changes })
 }
 
 /// Matches a worktree to a session: prefers `w.session_id`, otherwise picks the newest session whose normalized

@@ -233,10 +233,6 @@ pub fn project_worktrees(repo: &Path, tracked: &[crate::db::TrackedWorktree]) ->
     let default_branch = super::base::default_branch(&main);
     let main_dirty = dirty_count(&main);
     let base_ref = default_branch.as_deref().map(|b| format!("refs/heads/{b}"));
-    let base_sha = base_ref
-        .as_deref()
-        .and_then(|r| git(&main, &["rev-parse", "--verify", "--quiet", r]).ok())
-        .map(|s| s.trim().to_string());
     let all = parse_porcelain(&git(&main, &["worktree", "list", "--porcelain"])?);
     let began = std::time::Instant::now();
     let mut worktrees = Vec::new();
@@ -245,11 +241,16 @@ pub fn project_worktrees(repo: &Path, tracked: &[crate::db::TrackedWorktree]) ->
         if key == main_key {
             continue;
         }
-        if worktrees.len() >= MAX_PROJECT_WORKTREES || began.elapsed() >= PROJECT_WORKTREES_BUDGET {
+        if worktrees.len() >= MAX_PROJECT_WORKTREES {
             break;
         }
         let own = is_own_branch(&main, &w.branch);
-        let dirty = dirty_count(&w.path);
+        // Once the time budget is spent, skip per-worktree working-tree scans instead of hiding remaining worktrees.
+        let dirty = if began.elapsed() < PROJECT_WORKTREES_BUDGET {
+            dirty_count(&w.path)
+        } else {
+            None
+        };
         let branch_ref = format!("refs/heads/{}", w.branch);
         let (behind, ahead, merged) = match base_ref.as_deref() {
             Some(base_r) => {
@@ -262,12 +263,9 @@ pub fn project_worktrees(repo: &Path, tracked: &[crate::db::TrackedWorktree]) ->
                         Some((Some(b), Some(a)))
                     })
                     .unwrap_or((None, None));
-                let branch_sha = git(&main, &["rev-parse", "--verify", "--quiet", &branch_ref])
-                    .ok()
-                    .map(|s| s.trim().to_string());
-                let is_ancestor = git(&main, &["merge-base", "--is-ancestor", &branch_ref, base_r]).is_ok();
-                // A brand-new untouched worktree sitting right on `base` has not been merged yet.
-                let merged = is_ancestor && branch_sha.is_some() && branch_sha != base_sha;
+                // `ahead == 0` means every commit on `branch_ref` is reachable from `base_r` (strictly an ancestor
+                // when `behind > 0`; a brand-new worktree sitting on `base_r` itself has `behind == 0` so not merged).
+                let merged = ahead == Some(0) && behind.is_some_and(|b| b > 0);
                 (behind, ahead, merged)
             }
             None => (None, None, false),

@@ -7,7 +7,7 @@ use crate::palette_view::{PaletteRow, PaletteView, Step};
 use crate::theme::{fonts, Palette};
 use hearth_core::keymap::Command;
 use hyperpane::widgets::{
-    Align, Field, Id, Key, Label, Len, Mods, Overlay, RowBind, RowMake, Style, Ui, UiEvent,
+    Align, Field, Id, Key, Label, Len, Mods, RowBind, RowMake, Style, Ui, UiEvent,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -168,7 +168,7 @@ impl CommandPalette {
 
 fn build(ui: &mut Ui, p: &Palette, rows: Rc<RefCell<Vec<PaletteRow>>>) -> Widgets {
     let f = fonts();
-    let mut overlay = Overlay::dialog();
+    let mut overlay = crate::theme::modal_overlay();
     overlay.close_on_outside = true;
     let root = ui.overlay(overlay, Style::new().size(WIDTH, HEIGHT).fill(p.surface).border(1.0, p.line).radius(4.0));
     ui.set_name(root, "Command palette");

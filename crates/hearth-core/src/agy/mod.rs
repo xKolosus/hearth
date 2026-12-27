@@ -7,6 +7,7 @@ mod workspace;
 mod tests;
 
 pub use parser::{parse_agy_transcript, parse_agy_transcript_with_workspace};
+pub(crate) use parser::{has_truncated_content, read_full_step_content};
 pub use quota::{fetch_agy_usage, parse_agy_usage_json};
 pub use workspace::extract_user_request;
 
@@ -22,9 +23,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 use workspace::{load_agy_history_workspaces, load_agy_summaries, AgySummaryMeta};
 
-/// Bumped whenever the parser reads a transcript differently (2: turn times run to the last step; 6: ignore T3 boilerplate summary titles; 7: unwrap delegated T3 child prompts).
+/// Bumped whenever the parser reads a transcript differently (2: turn times run to the last step; 6: ignore T3 boilerplate summary titles; 7: unwrap delegated T3 child prompts; 8: read truncated USER_INPUT from transcript_full.jsonl).
 /// Cached records from another version are parsed again on the next scan instead of keeping their old numbers.
-pub(crate) const AGY_PARSER_VERSION: u32 = 7;
+pub(crate) const AGY_PARSER_VERSION: u32 = 8;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct AgyStatusMeta {

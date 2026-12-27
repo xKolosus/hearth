@@ -10,7 +10,7 @@ use super::context_menus::{
 use super::RelayUiState;
 use crate::theme::{btn, ghost_btn, Fonts, Palette, RADII};
 use hearth_core::{format_tokens, WorkspaceSnapshot};
-use hyperpane::widgets::{Align, Key, Label, Len, Mods, Overlay, Paragraph, Style, Ui};
+use hyperpane::widgets::{Align, Key, Label, Len, Mods, Paragraph, Style, Ui};
 
 const CONFIRM_W: f32 = 392.0;
 const CONFIRM_PAD: f32 = 18.0;
@@ -104,7 +104,7 @@ impl ContextMenuState {
         self.dismiss_confirm(ui);
         let (title, body, ok_label) = action.describe();
         let overlay = ui.overlay(
-            Overlay::dialog(),
+            crate::theme::modal_overlay(),
             Style::new()
                 .w(Len::Px(CONFIRM_W))
                 .pad_all(CONFIRM_PAD)

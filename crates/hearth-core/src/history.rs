@@ -1,4 +1,4 @@
-use crate::agy::extract_user_request;
+use crate::agy::{extract_user_request, has_truncated_content, read_full_step_content};
 use crate::claude::{extract_claude_content_text, is_harness_note, is_stand_in, queued_prompt, strip_system_tags};
 use crate::model::{truncate_clean, Provider};
 use chrono::{DateTime, Utc};
@@ -119,8 +119,9 @@ pub fn read_history_before(
             let abs_end = abs_start + line_len as u64;
             if line_len <= MAX_LINE_BYTES {
                 let raw_line = String::from_utf8_lossy(&slice[rel..rel + line_len]);
-                let msgs = parse_history_line(
+                let msgs = parse_history_line_at(
                     provider,
+                    Some(path),
                     &raw_line,
                     abs_start,
                     abs_end,
@@ -227,8 +228,14 @@ pub fn read_history_after(
 
         if n <= MAX_LINE_BYTES {
             let raw_line = String::from_utf8_lossy(&line_buf);
-            let mut msgs =
-                parse_history_line(provider, &raw_line, abs_start, abs_end, include_tools);
+            let mut msgs = parse_history_line_at(
+                provider,
+                Some(path),
+                &raw_line,
+                abs_start,
+                abs_end,
+                include_tools,
+            );
             messages.append(&mut msgs);
         }
         // Keep line_buf capacity bounded after any unusually large line
@@ -256,6 +263,17 @@ pub(crate) fn parse_history_line(
     byte_end: u64,
     include_tools: bool,
 ) -> Vec<HistoryMessage> {
+    parse_history_line_at(provider, None, raw_line, byte_start, byte_end, include_tools)
+}
+
+fn parse_history_line_at(
+    provider: Provider,
+    transcript_path: Option<&Path>,
+    raw_line: &str,
+    byte_start: u64,
+    byte_end: u64,
+    include_tools: bool,
+) -> Vec<HistoryMessage> {
     let trimmed = raw_line.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -264,7 +282,9 @@ pub(crate) fn parse_history_line(
         return Vec::new();
     };
     match provider {
-        Provider::Google => parse_agy_history_value(&v, byte_start, byte_end, include_tools),
+        Provider::Google => {
+            parse_agy_history_value(transcript_path, &v, byte_start, byte_end, include_tools)
+        }
         Provider::Anthropic => parse_claude_history_value(&v, byte_start, byte_end, include_tools),
         Provider::OpenCode
         | Provider::OpenRouter
@@ -328,6 +348,7 @@ pub(crate) fn format_tool_target(name: &str, args: Option<&Value>) -> String {
 }
 
 fn parse_agy_history_value(
+    transcript_path: Option<&Path>,
     v: &Value,
     byte_start: u64,
     byte_end: u64,
@@ -342,7 +363,16 @@ fn parse_agy_history_value(
 
     match step_type {
         "USER_INPUT" => {
-            let req = extract_user_request(content);
+            let full_owned = if has_truncated_content(v) {
+                transcript_path.and_then(|p| {
+                    v.get("step_index")
+                        .and_then(Value::as_u64)
+                        .and_then(|idx| read_full_step_content(p, idx))
+                })
+            } else {
+                None
+            };
+            let req = extract_user_request(full_owned.as_deref().unwrap_or(content));
             if !req.is_empty() {
                 push_msg(&mut out, span, "user", truncate_readable(&req, MAX_MSG_CHARS), ts, None);
             }

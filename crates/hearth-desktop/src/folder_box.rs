@@ -2,7 +2,7 @@
 
 use crate::theme::{btn, fonts, para_height, Palette, RADII, TEXT_SECONDARY, TEXT_TITLE, TEXT_UI};
 use crate::ui::answer_button;
-use hyperpane::widgets::{Align, Ellipsis, Field, Id, Label, Len, Overlay, Paragraph, Style, Ui, UiEvent};
+use hyperpane::widgets::{Align, Ellipsis, Field, Id, Label, Len, Paragraph, Style, Ui, UiEvent};
 use std::path::{Path, PathBuf};
 
 const WIDTH: f32 = 520.0;
@@ -49,7 +49,7 @@ impl FolderBox {
         self.close(ui);
         let f = fonts();
         self.then_send = then_send;
-        let root = ui.overlay(Overlay::dialog(), Style::new().w(Len::Px(WIDTH)).pad_all(18.0).gap(12.0).fill(p.surface).border(1.0, p.line).radius(RADII.card));
+        let root = ui.overlay(crate::theme::modal_overlay(), Style::new().w(Len::Px(WIDTH)).pad_all(18.0).gap(12.0).fill(p.surface).border(1.0, p.line).radius(RADII.card));
         ui.set_name(root, "Folder to work in");
         ui.text(root, Label::new("Which folder?", f.sans_semi, TEXT_TITLE, p.ink), Style::new());
         let field = ui.field(

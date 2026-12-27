@@ -16,7 +16,7 @@ use hearth_core::git::FileChange;
 use hyperpane::canvas::{Canvas, Color, Rect};
 use hyperpane::text::{register_font, shape, Font, TextRun};
 use hyperpane::widgets::{
-    Align, Ellipsis, Field, Id, Label, Len, Overlay, Paragraph, RowBind, RowMake, Split, Style, Ui, UiEvent,
+    Align, Ellipsis, Field, Id, Label, Len, Paragraph, RowBind, RowMake, Split, Style, Ui, UiEvent,
 };
 use crate::controller::panels::DIFF_FILES;
 use std::cell::RefCell;
@@ -504,7 +504,7 @@ fn build(
     selected_line: Rc<RefCell<Option<usize>>>,
 ) -> Widgets {
     let f = fonts();
-    let mut overlay = Overlay::dialog();
+    let mut overlay = crate::theme::modal_overlay();
     overlay.close_on_outside = true;
     let root = ui.overlay(
         overlay,

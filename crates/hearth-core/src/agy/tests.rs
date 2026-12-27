@@ -447,3 +447,54 @@ fn t3_wrapped_antigravity_prompts_unwrap_title_and_workspace() {
     assert!(super::is_t3_boilerplate_title("T3 Code Interaction Mode: Default"));
     assert!(!super::is_t3_boilerplate_title("Fix login bug"));
 }
+
+#[test]
+fn truncated_compact_user_input_falls_back_to_transcript_full() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let brain = tmp.path().join("brain");
+    let logs = brain.join("conv-t3-trunc").join(".system_generated").join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+
+    let instructions = "Mode: Default\n".repeat(350);
+    let full_prompt = format!(
+        "<USER_REQUEST>\n<t3_code_instructions>\n{instructions}</t3_code_instructions>\n\n<user_request>\nBuild unified Project sheet\n</user_request>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nActive Workspaces:\n- D:\\code\\hearth\n</ADDITIONAL_METADATA>"
+    );
+    let truncated_prefix = &full_prompt[..4000];
+    assert!(!truncated_prefix.contains("</t3_code_instructions>"));
+
+    let compact_line = serde_json::json!({
+        "step_index": 0,
+        "type": "USER_INPUT",
+        "source": "USER_EXPLICIT",
+        "status": "DONE",
+        "created_at": "2026-12-27T08:00:00Z",
+        "content": truncated_prefix,
+        "truncated_fields": ["content"],
+    });
+    let full_line = serde_json::json!({
+        "step_index": 0,
+        "type": "USER_INPUT",
+        "source": "USER_EXPLICIT",
+        "status": "DONE",
+        "created_at": "2026-12-27T08:00:00Z",
+        "content": full_prompt,
+    });
+    let reply = r#"{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-12-27T08:00:05Z","model":"gemini-helium","content":"Done."}"#;
+    let transcript = logs.join("transcript.jsonl");
+    std::fs::write(&transcript, format!("{compact_line}\n{reply}\n")).unwrap();
+    std::fs::write(logs.join("transcript_full.jsonl"), format!("{full_line}\n{reply}\n")).unwrap();
+
+    let repos = vec![KnownRepo {
+        name: "hearth".into(),
+        path: PathBuf::from(r"D:\code\hearth"),
+        remote: None,
+    }];
+    let rec = scan_agy_sessions(&brain, &repos, Utc::now()).remove(0);
+    assert_eq!(rec.title, "Build unified Project sheet");
+    assert_eq!(rec.repo, "hearth");
+    assert_eq!(rec.cwd, Some(PathBuf::from(r"D:\code\hearth")));
+
+    let page = crate::history::read_history_before(&transcript, crate::Provider::Google, None, 10, false).unwrap();
+    assert_eq!(page.messages[0].role, "user");
+    assert_eq!(page.messages[0].text, "Build unified Project sheet");
+}

@@ -114,6 +114,47 @@ fn turn_end(last_step: DateTime<Utc>, file_written: Option<DateTime<Utc>>) -> Da
     }
 }
 
+/// True when Antigravity's compact `transcript.jsonl` shortened this step's `content` field.
+pub(crate) fn has_truncated_content(v: &Value) -> bool {
+    v.get("truncated_fields")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|f| f.as_str() == Some("content")))
+}
+
+/// Reads the untruncated `content` for `step_index` from sibling `transcript_full.jsonl`, if present.
+/// Bounded to 5,000 lines and 512 KB per line so a giant transcript never stalls scanning.
+pub(crate) fn read_full_step_content(transcript_path: &Path, step_index: u64) -> Option<String> {
+    if transcript_path.file_name().and_then(|n| n.to_str()) != Some("transcript.jsonl") {
+        return None;
+    }
+    let full_path = transcript_path.with_file_name("transcript_full.jsonl");
+    let file = File::open(&full_path).ok()?;
+    let mut reader = BufReader::with_capacity(32 * 1024, file);
+    let mut line_buf: Vec<u8> = Vec::with_capacity(8192);
+    const MAX_SCAN_LINES: usize = 5000;
+    const MAX_FULL_LINE_BYTES: usize = 512 * 1024;
+    for _ in 0..MAX_SCAN_LINES {
+        line_buf.clear();
+        let n = reader.read_until(b'\n', &mut line_buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        if n > MAX_FULL_LINE_BYTES {
+            continue;
+        }
+        let Ok(raw) = std::str::from_utf8(&line_buf) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(raw.trim()) else {
+            continue;
+        };
+        if v.get("step_index").and_then(Value::as_u64) == Some(step_index) {
+            return v.get("content").and_then(Value::as_str).map(str::to_string);
+        }
+    }
+    None
+}
+
 fn read_transcript_lines(
     file: &mut File,
     file_len: u64,
@@ -289,10 +330,22 @@ pub(super) fn parse_agy_transcript_with_meta(
                 st.saw_user_input = true;
                 st.pending_questions.clear();
                 st.work.asked(ts);
+                let full_owned = if has_truncated_content(&v)
+                    && (st.first_user_text.is_none()
+                        || content.trim_start().starts_with("<USER_REQUEST>")
+                        || content.trim_start().starts_with("<t3_code_instructions>"))
+                {
+                    v.get("step_index")
+                        .and_then(Value::as_u64)
+                        .and_then(|idx| read_full_step_content(transcript_path, idx))
+                } else {
+                    None
+                };
+                let user_content = full_owned.as_deref().unwrap_or(content);
                 if prompt_workspace.is_none() && st.prev_cwd.is_none() {
-                    prompt_workspace = extract_prompt_workspace(content);
+                    prompt_workspace = extract_prompt_workspace(user_content);
                 }
-                let req = extract_user_request(content);
+                let req = extract_user_request(user_content);
                 if !req.is_empty() {
                     if hint_buf.len() < 4096 {
                         hint_buf.push(' ');
