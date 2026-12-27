@@ -6,16 +6,18 @@
 
 use crate::patch_lines::{classify, LineKind, PatchLine};
 use crate::project_picker::plural;
+use crate::syntax::{detect_language, highlight_line, token_color, SyntaxLang};
 use crate::theme::{
     btn, fonts, ghost_btn, leading, modal_overlay, pill, Palette, Tone, CONTROL_H_SM, LINE_UI, RADII,
     SCROLL_CLEARANCE, TEXT_SECONDARY, TEXT_TITLE, TEXT_UI,
 };
 use crate::worktree_jobs::{
     match_session, run, LoadedChanges, SessionRef, WorktreeAnswer, WorktreeJob, WorktreeRequest, WorktreeWorker,
+    DESKTOP_PREVIEW_BYTES,
 };
 use chrono::{DateTime, Utc};
 use hearth_core::git::{
-    CleanOutcome, FileChange, FilePreview, FileStatus, Landing, RepoEntry, WorktreeHealth, DEFAULT_PREVIEW_BYTES,
+    CleanOutcome, FileChange, FilePreview, FileStatus, Landing, RepoEntry, WorktreeHealth,
 };
 use hearth_core::TrackedWorktree;
 use hyperpane::canvas::{Canvas, Color, Rect};
@@ -25,7 +27,7 @@ use hyperpane::widgets::{
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -42,10 +44,42 @@ const FILE_ROW_H: f32 = 26.0;
 const LINE_ROW_H: f32 = 18.0;
 const CODE_SIZE: f32 = TEXT_SECONDARY;
 const TAB_SPACES: &str = "    ";
-/// Maximum lines rendered in the read-only file preview so layout stays instant.
-pub const MAX_PREVIEW_LINES: usize = 500;
+/// Maximum lines rendered in the read-only file preview (covers all normal files inside 512 KB).
+pub const MAX_PREVIEW_LINES: usize = 20_000;
+/// Maximum characters shaped per single line so minified JS/JSON bundles cannot stall layout.
+pub const MAX_CODE_LINE_CHARS: usize = 2_000;
 /// Maximum lines rendered in the inline unified diff preview so layout stays instant.
-pub const MAX_DIFF_LINES: usize = 500;
+pub const MAX_DIFF_LINES: usize = 2_000;
+
+/// Active preview mode on the `Files` right pane when the selected file has git changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PreviewMode {
+    #[default]
+    File,
+    Diff,
+}
+
+/// Picks syntax highlighting for a repo-relative path; returns `None` for plain prose/markup where
+/// the generic fallback tokenizer would color `#` headings or quotes awkwardly.
+pub fn preview_syntax_lang(rel: &str) -> Option<SyntaxLang> {
+    let ext = Path::new(rel).extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
+    match ext.as_str() {
+        "txt" | "md" | "markdown" | "log" | "csv" | "tsv" | "css" | "scss" | "html" | "htm" | "xml" | "svg"
+        | "mermaid" | "lock" => None,
+        _ => Some(detect_language(Path::new(rel))),
+    }
+}
+
+fn cap_code_line(raw: &str) -> String {
+    let expanded = raw.replace('\t', TAB_SPACES);
+    let mut chars = expanded.chars();
+    let prefix: String = chars.by_ref().take(MAX_CODE_LINE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}\u{2026}")
+    } else {
+        prefix
+    }
+}
 
 /// Active tab of the unified Project sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -416,18 +450,18 @@ pub fn format_file_preview(preview: &FilePreview) -> PreviewDisplay {
     let lines: Vec<String> = all_lines
         .into_iter()
         .take(MAX_PREVIEW_LINES)
-        .map(|l| l.replace('\t', TAB_SPACES))
+        .map(cap_code_line)
         .collect();
     let truncated_note = if preview.truncated && line_capped {
         Some(format!(
             "Showing first {MAX_PREVIEW_LINES} lines (preview capped at {} of {}).",
-            format_bytes(DEFAULT_PREVIEW_BYTES as u64),
+            format_bytes(DESKTOP_PREVIEW_BYTES as u64),
             format_bytes(preview.size)
         ))
     } else if preview.truncated {
         Some(format!(
-            "Preview truncated to {} of {}.",
-            format_bytes(DEFAULT_PREVIEW_BYTES as u64),
+            "Showing first {} of {}.",
+            format_bytes(DESKTOP_PREVIEW_BYTES as u64),
             format_bytes(preview.size)
         ))
     } else if line_capped {
@@ -546,9 +580,15 @@ pub struct WorktreesView {
     pub expanded_dirs: HashSet<String>,
     pub tree_rows: Vec<FileTreeRow>,
     pub selected_file: Option<String>,
+    pub preview_mode: PreviewMode,
     pub preview_loading: bool,
     pub preview_error: Option<String>,
     pub file_preview: Option<PreviewDisplay>,
+    pub file_diff_loading: bool,
+    pub file_diff_loaded: bool,
+    pub file_diff_error: Option<String>,
+    pub file_diff_lines: Vec<PatchLine>,
+    pub file_diff_truncated: Option<String>,
     // Changes tab state
     pub changes_loading: bool,
     pub changes_loaded: bool,
@@ -566,6 +606,7 @@ pub struct WorktreesView {
     waiting: Option<u64>,
     waiting_files: Option<u64>,
     waiting_preview: Option<u64>,
+    waiting_file_diff: Option<u64>,
     waiting_changes: Option<u64>,
     waiting_patch: Option<u64>,
 }
@@ -586,6 +627,7 @@ impl WorktreesView {
         self.waiting.is_some()
             || self.waiting_files.is_some()
             || self.waiting_preview.is_some()
+            || self.waiting_file_diff.is_some()
             || self.waiting_changes.is_some()
             || self.waiting_patch.is_some()
     }
@@ -708,11 +750,86 @@ impl WorktreesView {
 
     fn select_file_by_path(&mut self, rel: String) -> Option<WorktreeRequest> {
         self.selected_file = Some(rel.clone());
+        self.preview_mode = PreviewMode::File;
         self.preview_loading = true;
         self.preview_error = None;
         self.file_preview = None;
+        self.clear_file_diff();
         let checkout = self.browse_path()?;
         Some(self.request_preview_job(WorktreeJob::ReadFile { checkout, rel }))
+    }
+
+    fn clear_file_diff(&mut self) {
+        self.file_diff_loading = false;
+        self.file_diff_loaded = false;
+        self.file_diff_error = None;
+        self.file_diff_lines.clear();
+        self.file_diff_truncated = None;
+        self.waiting_file_diff = None;
+    }
+
+    /// Switches the `Files` preview pane between full `File` and inline `Diff`, lazily loading the
+    /// diff patch for the selected file when needed.
+    pub fn set_preview_mode(&mut self, mode: PreviewMode) -> Option<WorktreeRequest> {
+        if mode == PreviewMode::Diff && self.selected_entry().is_some_and(|e| e.sensitive) {
+            self.preview_mode = PreviewMode::File;
+            return None;
+        }
+        self.preview_mode = mode;
+        if mode != PreviewMode::Diff {
+            return None;
+        }
+        if self.file_diff_loaded || self.file_diff_loading {
+            return None;
+        }
+        self.request_selected_file_diff(true)
+    }
+
+    /// Requests a fresh inline diff patch for the currently selected file on the `Files` tab.
+    /// Pass `reuse_cached_fork = false` on explicit Refresh so an older cached `fork_point` is never reused.
+    pub fn request_selected_file_diff(&mut self, reuse_cached_fork: bool) -> Option<WorktreeRequest> {
+        let checkout = self.browse_path()?;
+        let rel = self.selected_file.clone()?;
+        if self.selected_entry().is_some_and(|e| e.sensitive) {
+            return None;
+        }
+        let fork_point = if reuse_cached_fork {
+            self.changes_data
+                .as_ref()
+                .filter(|d| d.checkout == checkout)
+                .map(|d| d.changes.fork_point.clone())
+        } else {
+            None
+        };
+        self.file_diff_loading = true;
+        self.file_diff_error = None;
+        Some(self.request_file_diff_job(WorktreeJob::LoadFileDiff {
+            checkout,
+            fork_point,
+            rel: PathBuf::from(rel),
+        }))
+    }
+
+    /// Jumps from the currently selected changed file in `Changes` straight to that file in `Files`,
+    /// expanding all ancestor directories and returning any needed `ListFiles` / `ReadFile` jobs.
+    pub fn open_selected_change_in_files(&mut self) -> (Option<WorktreeRequest>, Option<WorktreeRequest>) {
+        let Some(path) = self.selected_change_path() else { return (None, None) };
+        let rel = path.to_string_lossy().replace('\\', "/");
+        let mut cur = rel.as_str();
+        while let Some((parent, _)) = cur.rsplit_once('/') {
+            self.expanded_dirs.insert(parent.to_string());
+            cur = parent;
+        }
+        self.file_filter.clear();
+        self.tab = ProjectTab::Files;
+        self.tree_rows = build_file_tree_rows(&self.file_entries, &self.expanded_dirs, &self.file_filter);
+        let list_req = if !self.files_loaded && !self.files_loading {
+            self.request_files()
+        } else {
+            None
+        };
+        let preview_req = self.select_file_by_path(rel);
+        (list_req, preview_req)
     }
 
     /// Returns the currently selected `RepoEntry`, if still present in `file_entries`.
@@ -798,9 +915,11 @@ impl WorktreesView {
         self.expanded_dirs.clear();
         self.tree_rows.clear();
         self.selected_file = None;
+        self.preview_mode = PreviewMode::File;
         self.preview_loading = false;
         self.preview_error = None;
         self.file_preview = None;
+        self.clear_file_diff();
         self.changes_loading = false;
         self.changes_loaded = false;
         self.changes_error = None;
@@ -812,6 +931,7 @@ impl WorktreesView {
         self.change_patch_truncated = None;
         self.waiting_files = None;
         self.waiting_preview = None;
+        self.waiting_file_diff = None;
         self.waiting_changes = None;
         self.waiting_patch = None;
     }
@@ -984,10 +1104,14 @@ impl WorktreesView {
                         self.filtered_indices = filter_entries(&self.file_entries, &self.file_filter);
                         self.tree_rows =
                             build_file_tree_rows(&self.file_entries, &self.expanded_dirs, &self.file_filter);
-                        if self.selected_file.as_deref().is_some_and(|sel| !self.file_entries.iter().any(|e| e.path == sel)) {
+                        if self.selected_file.as_deref().is_some_and(|sel| {
+                            !self.file_entries.iter().any(|e| e.path == sel) && !self.selected_file_has_changes()
+                        }) {
                             self.selected_file = None;
+                            self.preview_mode = PreviewMode::File;
                             self.file_preview = None;
                             self.preview_error = None;
+                            self.clear_file_diff();
                         }
                     }
                     Err(e) => {
@@ -1013,6 +1137,41 @@ impl WorktreesView {
                     Err(e) => {
                         self.file_preview = None;
                         self.preview_error = Some(format!("Could not read file: {e}"));
+                    }
+                }
+                None
+            }
+            WorktreeAnswer::FileDiffLoaded { rel, result, .. } => {
+                if self.waiting_file_diff != Some(seq) || self.repo_root.is_none() {
+                    return None;
+                }
+                self.waiting_file_diff = None;
+                self.file_diff_loading = false;
+                let rel_posix = rel.to_string_lossy().replace('\\', "/");
+                if self.selected_file.as_deref() != Some(rel_posix.as_str()) {
+                    return None;
+                }
+                match result {
+                    Ok(raw) => {
+                        self.file_diff_loaded = true;
+                        self.file_diff_error = None;
+                        let all = classify(&raw);
+                        let total = all.len();
+                        if total > MAX_DIFF_LINES {
+                            self.file_diff_lines = all.into_iter().take(MAX_DIFF_LINES).collect();
+                            self.file_diff_truncated = Some(format!(
+                                "Showing first {MAX_DIFF_LINES} of {total} lines. Use Full diff for the rest."
+                            ));
+                        } else {
+                            self.file_diff_lines = all;
+                            self.file_diff_truncated = None;
+                        }
+                    }
+                    Err(e) => {
+                        self.file_diff_loaded = false;
+                        self.file_diff_lines.clear();
+                        self.file_diff_truncated = None;
+                        self.file_diff_error = Some(format!("Could not read diff: {e}"));
                     }
                 }
                 None
@@ -1101,6 +1260,12 @@ impl WorktreesView {
         WorktreeRequest { seq, job }
     }
 
+    fn request_file_diff_job(&mut self, job: WorktreeJob) -> WorktreeRequest {
+        let seq = self.next_seq();
+        self.waiting_file_diff = Some(seq);
+        WorktreeRequest { seq, job }
+    }
+
     fn request_changes_job(&mut self, job: WorktreeJob) -> WorktreeRequest {
         let seq = self.next_seq();
         self.waiting_changes = Some(seq);
@@ -1126,17 +1291,19 @@ enum RowClick {
     LandDismiss,
 }
 
-/// Shared backing store for pooled monospace code preview rows.
+/// Shared backing store for pooled syntax-colored monospace code preview rows.
 struct CodeLineData {
     num: Option<TextRun>,
-    text: Option<TextRun>,
+    spans: Vec<(TextRun, Color)>,
+    gutter_w: f32,
 }
 type CodeRowStore = Rc<RefCell<HashMap<Id, Rc<RefCell<CodeLineData>>>>>;
 
-/// Shared backing store for pooled unified diff rows.
+/// Shared backing store for pooled syntax-colored unified diff rows.
 struct DiffLineData {
     kind: LineKind,
-    text: Option<TextRun>,
+    prefix: Option<(TextRun, Color)>,
+    spans: Vec<(TextRun, Color)>,
 }
 type DiffRowStore = Rc<RefCell<HashMap<Id, Rc<RefCell<DiffLineData>>>>>;
 
@@ -1175,6 +1342,9 @@ struct Widgets {
     files_list_notice: Id,
     preview_header: Id,
     preview_path: Id,
+    preview_mode_track: Id,
+    preview_mode_file: Id,
+    preview_mode_diff: Id,
     file_view_diff: Id,
     file_copy_path: Id,
     file_ask_agent: Id,
@@ -1182,6 +1352,7 @@ struct Widgets {
     preview_cut_bar: Id,
     preview_cut_text: Id,
     preview_list: Id,
+    file_diff_list: Id,
     // Changes tab body
     changes_body: Id,
     changes_left: Id,
@@ -1190,6 +1361,7 @@ struct Widgets {
     changes_list: Id,
     changes_list_notice: Id,
     diff_path: Id,
+    changes_open_file: Id,
     changes_full_diff: Id,
     diff_notice: Id,
     diff_cut_bar: Id,
@@ -1208,6 +1380,8 @@ pub struct WorktreesPanel {
     tree_worker: WorktreeWorker,
     /// Read-only `Files` content preview worker.
     preview_worker: WorktreeWorker,
+    /// Read-only `Files` inline diff worker (for the `File | Diff` toggle).
+    file_diff_worker: WorktreeWorker,
     /// Read-only `Changes` file list worker.
     changes_worker: WorktreeWorker,
     /// Read-only `Changes` patch worker.
@@ -1218,8 +1392,11 @@ pub struct WorktreesPanel {
     // Shared buffers for virtual lists
     visible_tree_rows: Rc<RefCell<Vec<FileTreeRow>>>,
     preview_lines: Rc<RefCell<Vec<String>>>,
+    file_diff_lines: Rc<RefCell<Vec<PatchLine>>>,
+    active_file_lang: Rc<RefCell<Option<SyntaxLang>>>,
     change_files: Rc<RefCell<Vec<FileChange>>>,
     diff_lines: Rc<RefCell<Vec<PatchLine>>>,
+    active_diff_lang: Rc<RefCell<Option<SyntaxLang>>>,
     // Draggable left-pane width shared between Files and Changes tabs
     left_w: f32,
     left_from: Option<f32>,
@@ -1239,6 +1416,7 @@ impl WorktreesPanel {
             mutating: WorktreeWorker::default(),
             tree_worker: WorktreeWorker::default(),
             preview_worker: WorktreeWorker::default(),
+            file_diff_worker: WorktreeWorker::default(),
             changes_worker: WorktreeWorker::default(),
             patch_worker: WorktreeWorker::default(),
             runner,
@@ -1246,8 +1424,11 @@ impl WorktreesPanel {
             pending_action: None,
             visible_tree_rows: Rc::new(RefCell::new(Vec::new())),
             preview_lines: Rc::new(RefCell::new(Vec::new())),
+            file_diff_lines: Rc::new(RefCell::new(Vec::new())),
+            active_file_lang: Rc::new(RefCell::new(None)),
             change_files: Rc::new(RefCell::new(Vec::new())),
             diff_lines: Rc::new(RefCell::new(Vec::new())),
+            active_diff_lang: Rc::new(RefCell::new(None)),
             left_w: LEFT_PANE_W,
             left_from: None,
             left_moved: None,
@@ -1264,6 +1445,7 @@ impl WorktreesPanel {
             || self.mutating.is_waiting()
             || self.tree_worker.is_waiting()
             || self.preview_worker.is_waiting()
+            || self.file_diff_worker.is_waiting()
             || self.changes_worker.is_waiting()
             || self.patch_worker.is_waiting()
     }
@@ -1370,6 +1552,14 @@ impl WorktreesPanel {
             if let Some(req) = self.view.request_selected_preview() {
                 self.preview_worker.start_with(req, self.runner);
             }
+            // Always drop cached inline diffs on refresh so stale patches/fork points are never reused.
+            self.file_diff_worker.cancel();
+            self.view.clear_file_diff();
+            if self.view.preview_mode == PreviewMode::Diff {
+                if let Some(req) = self.view.request_selected_file_diff(false) {
+                    self.file_diff_worker.start_with(req, self.runner);
+                }
+            }
         }
         if self.view.tab == ProjectTab::Changes || self.view.changes_loaded {
             if let Some(req) = self.view.request_changes() {
@@ -1444,6 +1634,13 @@ impl WorktreesPanel {
             }
             changed = true;
         }
+        if let Some((seq, answer)) = self.file_diff_worker.poll() {
+            self.view.take(seq, answer);
+            if self.view.is_open() {
+                self.render(ui);
+            }
+            changed = true;
+        }
         if let Some((seq, answer)) = self.changes_worker.poll() {
             self.view.take(seq, answer);
             // Reload the patch for the preserved (or auto-selected first) changed file once changes finish loading.
@@ -1492,11 +1689,15 @@ impl WorktreesPanel {
             main_changes,
             files_filter,
             files_list,
+            preview_mode_file,
+            preview_mode_diff,
             file_view_diff,
             file_copy_path,
             file_ask_agent,
             preview_list,
+            file_diff_list,
             changes_list,
+            changes_open_file,
             changes_full_diff,
             diff_list,
         ) = (
@@ -1511,11 +1712,15 @@ impl WorktreesPanel {
             w.main_changes,
             w.files_filter,
             w.files_list,
+            w.preview_mode_file,
+            w.preview_mode_diff,
             w.file_view_diff,
             w.file_copy_path,
             w.file_ask_agent,
             w.preview_list,
+            w.file_diff_list,
             w.changes_list,
+            w.changes_open_file,
             w.changes_full_diff,
             w.diff_list,
         );
@@ -1584,6 +1789,7 @@ impl WorktreesPanel {
             }
             UiEvent::Submit(id) if id == files_filter => {
                 if let Some(req) = self.view.select_first_visible_file() {
+                    self.file_diff_worker.cancel();
                     self.preview_worker.start_with(req, self.runner);
                     self.render_files(ui);
                 }
@@ -1592,10 +1798,23 @@ impl WorktreesPanel {
             UiEvent::Changed(id) if id == files_list => {
                 if let Some(idx) = ui.virtual_selected(files_list) {
                     if let Some(req) = self.view.activate_tree_row(idx) {
+                        self.file_diff_worker.cancel();
                         self.preview_worker.start_with(req, self.runner);
                     }
                     self.render_files(ui);
                 }
+                true
+            }
+            UiEvent::Clicked(id) if id == preview_mode_file => {
+                let _ = self.view.set_preview_mode(PreviewMode::File);
+                self.render_files(ui);
+                true
+            }
+            UiEvent::Clicked(id) if id == preview_mode_diff => {
+                if let Some(req) = self.view.set_preview_mode(PreviewMode::Diff) {
+                    self.file_diff_worker.start_with(req, self.runner);
+                }
+                self.render_files(ui);
                 true
             }
             UiEvent::Clicked(id) if id == file_view_diff => {
@@ -1635,6 +1854,16 @@ impl WorktreesPanel {
                 }
                 true
             }
+            UiEvent::Clicked(id) if id == changes_open_file => {
+                self.file_diff_worker.cancel();
+                ui.set_field_text(files_filter, "");
+                let (list_req, preview_req) = self.view.open_selected_change_in_files();
+                self.start_browse_req(list_req);
+                self.start_browse_req(preview_req);
+                self.render(ui);
+                ui.focus(Some(files_list), false);
+                true
+            }
             UiEvent::Clicked(id) if id == changes_full_diff => {
                 if let Some(browse) = self.view.browse.clone() {
                     let repo_name = self.view.repo_name.clone();
@@ -1651,11 +1880,15 @@ impl WorktreesPanel {
                 true
             }
             UiEvent::Submit(id)
-                if id == files_list || id == preview_list || id == changes_list || id == diff_list =>
+                if id == files_list
+                    || id == preview_list
+                    || id == file_diff_list
+                    || id == changes_list
+                    || id == diff_list =>
             {
                 true
             }
-            UiEvent::Changed(id) if id == preview_list || id == diff_list => true,
+            UiEvent::Changed(id) if id == preview_list || id == file_diff_list || id == diff_list => true,
             UiEvent::Clicked(id) => {
                 let Some(click) = w.clicks.iter().find(|(bid, _)| *bid == id).map(|(_, c)| match c {
                     RowClick::Session(sid) => RowClick::Session(sid.clone()),
@@ -1694,6 +1927,7 @@ impl WorktreesPanel {
         match &req.job {
             WorktreeJob::ListFiles { .. } => self.tree_worker.start_with(req, self.runner),
             WorktreeJob::ReadFile { .. } => self.preview_worker.start_with(req, self.runner),
+            WorktreeJob::LoadFileDiff { .. } => self.file_diff_worker.start_with(req, self.runner),
             WorktreeJob::LoadChanges { .. } => self.changes_worker.start_with(req, self.runner),
             WorktreeJob::LoadPatch { .. } => self.patch_worker.start_with(req, self.runner),
             _ => self.worker.start_with(req, self.runner),
@@ -1784,6 +2018,7 @@ impl WorktreesPanel {
     fn cancel_browse_workers(&mut self) {
         self.tree_worker.cancel();
         self.preview_worker.cancel();
+        self.file_diff_worker.cancel();
         self.changes_worker.cancel();
         self.patch_worker.cancel();
     }
@@ -1794,6 +2029,7 @@ impl WorktreesPanel {
         self.view.close();
         self.visible_tree_rows.borrow_mut().clear();
         self.preview_lines.borrow_mut().clear();
+        self.file_diff_lines.borrow_mut().clear();
         self.change_files.borrow_mut().clear();
         self.diff_lines.borrow_mut().clear();
         if let Some(w) = &mut self.widgets {
@@ -1824,8 +2060,11 @@ impl WorktreesPanel {
             &self.palette,
             self.visible_tree_rows.clone(),
             self.preview_lines.clone(),
+            self.file_diff_lines.clone(),
+            self.active_file_lang.clone(),
             self.change_files.clone(),
             self.diff_lines.clone(),
+            self.active_diff_lang.clone(),
         );
         let root = w.root;
         self.widgets = Some(w);
@@ -2162,41 +2401,94 @@ impl WorktreesPanel {
         ui.damage_all();
 
         let has_sel = self.view.selected_file.is_some();
+        let is_sensitive = self.view.selected_entry().is_some_and(|e| e.sensitive);
+        let can_show_diff = self.view.selected_file_has_changes() && !is_sensitive;
+        let p = self.palette;
         ui.set_visible(w.preview_header, has_sel);
         if let Some(rel) = &self.view.selected_file {
             ui.set_text(w.preview_path, rel);
-            ui.set_visible(w.file_view_diff, self.view.selected_file_has_changes());
-        }
-
-        let (preview_notice, lines, cut_note) = if !has_sel {
-            (Some("Select a file to preview it here.".to_string()), Vec::new(), None)
-        } else if self.view.preview_loading {
-            (Some("Loading preview\u{2026}".to_string()), Vec::new(), None)
-        } else if let Some(err) = &self.view.preview_error {
-            (Some(err.clone()), Vec::new(), None)
-        } else if let Some(disp) = &self.view.file_preview {
-            if let Some(n) = &disp.notice {
-                (Some(n.clone()), Vec::new(), None)
-            } else if disp.lines.is_empty() {
-                (Some("Empty file.".to_string()), Vec::new(), disp.truncated_note.clone())
-            } else {
-                (None, disp.lines.clone(), disp.truncated_note.clone())
+            *self.active_file_lang.borrow_mut() = preview_syntax_lang(rel);
+            ui.set_visible(w.preview_mode_track, can_show_diff);
+            ui.set_visible(w.file_view_diff, can_show_diff);
+            for (id, active) in [
+                (w.preview_mode_file, self.view.preview_mode == PreviewMode::File),
+                (w.preview_mode_diff, self.view.preview_mode == PreviewMode::Diff),
+            ] {
+                ui.set_fill(id, active.then_some(p.surface_alt));
+                ui.set_border(id, active.then_some((1.0, p.line)));
+                ui.set_color(id, if active { p.ink } else { p.muted });
             }
         } else {
-            (None, Vec::new(), None)
-        };
+            *self.active_file_lang.borrow_mut() = None;
+        }
 
-        let preview_color = if self.view.preview_error.is_some() { self.palette.red } else { self.palette.muted };
-        set_notice_slot(ui, w.preview_notice, preview_notice.as_deref(), TEXT_UI, preview_color);
+        let in_diff_mode = has_sel && can_show_diff && self.view.preview_mode == PreviewMode::Diff;
+        if in_diff_mode {
+            let (notice, lines, cut_note, is_err) = if self.view.file_diff_loading {
+                (Some("Loading diff\u{2026}".to_string()), Vec::new(), None, false)
+            } else if let Some(err) = &self.view.file_diff_error {
+                (Some(err.clone()), Vec::new(), None, true)
+            } else if self.view.file_diff_lines.is_empty() {
+                (
+                    Some("No unified diff lines (new or binary file). Use Full diff to inspect.".to_string()),
+                    Vec::new(),
+                    None,
+                    false,
+                )
+            } else {
+                (None, self.view.file_diff_lines.clone(), self.view.file_diff_truncated.clone(), false)
+            };
+            set_notice_slot(ui, w.preview_notice, notice.as_deref(), TEXT_UI, if is_err { p.red } else { p.muted });
+            let lines_changed = *self.file_diff_lines.borrow() != lines;
+            let line_count = lines.len();
+            *self.file_diff_lines.borrow_mut() = lines;
+            ui.set_visible(w.preview_list, false);
+            ui.set_visible(w.file_diff_list, true);
+            ui.set_virtual_count(w.file_diff_list, line_count);
+            ui.refresh_virtual(w.file_diff_list);
+            if lines_changed && line_count > 0 {
+                ui.scroll_to_row(w.file_diff_list, 0);
+            }
+            ui.mark_dirty(w.file_diff_list);
+            ui.set_text(w.preview_cut_text, cut_note.as_deref().unwrap_or(""));
+            ui.set_visible(w.preview_cut_bar, cut_note.is_some());
+        } else {
+            let (preview_notice, lines, cut_note) = if !has_sel {
+                (Some("Select a file to preview it here.".to_string()), Vec::new(), None)
+            } else if self.view.preview_loading {
+                (Some("Loading preview\u{2026}".to_string()), Vec::new(), None)
+            } else if let Some(err) = &self.view.preview_error {
+                (Some(err.clone()), Vec::new(), None)
+            } else if let Some(disp) = &self.view.file_preview {
+                if let Some(n) = &disp.notice {
+                    (Some(n.clone()), Vec::new(), None)
+                } else if disp.lines.is_empty() {
+                    (Some("Empty file.".to_string()), Vec::new(), disp.truncated_note.clone())
+                } else {
+                    (None, disp.lines.clone(), disp.truncated_note.clone())
+                }
+            } else {
+                (None, Vec::new(), None)
+            };
 
-        let line_count = lines.len();
-        *self.preview_lines.borrow_mut() = lines;
-        ui.set_virtual_count(w.preview_list, line_count);
-        ui.refresh_virtual(w.preview_list);
-        ui.scroll_to_row(w.preview_list, 0);
+            let preview_color = if self.view.preview_error.is_some() { p.red } else { p.muted };
+            set_notice_slot(ui, w.preview_notice, preview_notice.as_deref(), TEXT_UI, preview_color);
 
-        ui.set_text(w.preview_cut_text, cut_note.as_deref().unwrap_or(""));
-        ui.set_visible(w.preview_cut_bar, cut_note.is_some());
+            let lines_changed = *self.preview_lines.borrow() != lines;
+            let line_count = lines.len();
+            *self.preview_lines.borrow_mut() = lines;
+            ui.set_visible(w.file_diff_list, false);
+            ui.set_visible(w.preview_list, true);
+            ui.set_virtual_count(w.preview_list, line_count);
+            ui.refresh_virtual(w.preview_list);
+            if lines_changed && line_count > 0 {
+                ui.scroll_to_row(w.preview_list, 0);
+            }
+            ui.mark_dirty(w.preview_list);
+
+            ui.set_text(w.preview_cut_text, cut_note.as_deref().unwrap_or(""));
+            ui.set_visible(w.preview_cut_bar, cut_note.is_some());
+        }
     }
 
     fn render_changes(&mut self, ui: &mut Ui) {
@@ -2246,10 +2538,10 @@ impl WorktreesPanel {
         ui.damage_all();
 
         let sel_path = self.view.selected_change_path();
-        ui.set_text(
-            w.diff_path,
-            &sel_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-        );
+        let sel_str = sel_path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        ui.set_text(w.diff_path, sel_str.as_deref().unwrap_or(""));
+        *self.active_diff_lang.borrow_mut() = sel_str.as_deref().and_then(preview_syntax_lang);
+        ui.set_visible(w.changes_open_file, sel_path.is_some());
         ui.set_visible(w.changes_full_diff, self.view.changes_data.is_some() && count > 0);
 
         let (diff_notice, lines, cut_note) = if count == 0 {
@@ -2281,11 +2573,14 @@ impl WorktreesPanel {
         let diff_color = if self.view.patch_error.is_some() { self.palette.red } else { self.palette.muted };
         set_notice_slot(ui, w.diff_notice, diff_notice.as_deref(), TEXT_UI, diff_color);
 
+        let diff_changed = *self.diff_lines.borrow() != lines;
         let line_count = lines.len();
         *self.diff_lines.borrow_mut() = lines;
         ui.set_virtual_count(w.diff_list, line_count);
         ui.refresh_virtual(w.diff_list);
-        ui.scroll_to_row(w.diff_list, 0);
+        if diff_changed && line_count > 0 {
+            ui.scroll_to_row(w.diff_list, 0);
+        }
 
         ui.set_text(w.diff_cut_text, cut_note.as_deref().unwrap_or(""));
         ui.set_visible(w.diff_cut_bar, cut_note.is_some());
@@ -2515,35 +2810,63 @@ fn bind_tree_row(entries: Rc<RefCell<Vec<FileTreeRow>>>, p: Palette) -> RowBind 
 
 fn make_code_row(p: Palette, store: CodeRowStore) -> RowMake {
     Rc::new(move |ui: &mut Ui, row: Id| {
-        let data = Rc::new(RefCell::new(CodeLineData { num: None, text: None }));
+        let data = Rc::new(RefCell::new(CodeLineData { num: None, spans: Vec::new(), gutter_w: 44.0 }));
         store.borrow_mut().insert(row, data.clone());
         let paint = Rc::new(move |c: &mut dyn Canvas, r: Rect| {
             let state = data.borrow();
             let font = mono_font();
             let z = crate::theme::zoom();
             let baseline = r.y + (r.h - font.line_height(CODE_SIZE)) * 0.5 + font.ascent(CODE_SIZE);
+            let gw = state.gutter_w * z;
             if let Some(ref num) = state.num {
-                let x = (r.x + 44.0 * z - num.width).max(r.x + 6.0 * z);
+                let x = (r.x + gw - num.width).max(r.x + 6.0 * z);
                 c.draw_text(num, x, baseline, p.muted);
             }
-            if let Some(ref run) = state.text {
-                c.draw_text(run, r.x + 56.0 * z, baseline, p.body);
+            let mut x = r.x + gw + 12.0 * z;
+            for (run, color) in &state.spans {
+                c.draw_text(run, x, baseline, *color);
+                x += run.width;
             }
         });
         ui.custom(row, paint, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
     })
 }
 
-fn bind_code_row(lines: Rc<RefCell<Vec<String>>>, store: CodeRowStore) -> RowBind {
+fn bind_code_row(
+    lines: Rc<RefCell<Vec<String>>>,
+    active_lang: Rc<RefCell<Option<SyntaxLang>>>,
+    store: CodeRowStore,
+    p: Palette,
+) -> RowBind {
     Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
         let rows = lines.borrow();
+        let total = rows.len();
         let Some(line) = rows.get(index) else { return };
         let Some(data) = store.borrow().get(&row).cloned() else { return };
         let font = mono_font();
         let num_str = format!("{}", index + 1);
+        let gutter_w = if total >= 10_000 {
+            62.0
+        } else if total >= 1_000 {
+            54.0
+        } else {
+            44.0
+        };
+        let spans = if line.is_empty() {
+            Vec::new()
+        } else if let Some(lang) = *active_lang.borrow() {
+            highlight_line(lang, line)
+                .into_iter()
+                .filter(|s| !s.text.is_empty())
+                .map(|s| (shape(font, CODE_SIZE, &s.text), token_color(s.kind, &p)))
+                .collect()
+        } else {
+            vec![(shape(font, CODE_SIZE, line), p.body)]
+        };
         let mut state = data.borrow_mut();
         state.num = Some(shape(font, CODE_SIZE, &num_str));
-        state.text = if line.is_empty() { None } else { Some(shape(font, CODE_SIZE, line)) };
+        state.spans = spans;
+        state.gutter_w = gutter_w;
         drop(state);
         if let Some(&paint_id) = ui.nodes[row].children.first() {
             ui.mark_dirty(paint_id);
@@ -2597,7 +2920,7 @@ fn bind_change_row(files: Rc<RefCell<Vec<FileChange>>>, p: Palette) -> RowBind {
 
 fn make_diff_row(p: Palette, store: DiffRowStore) -> RowMake {
     Rc::new(move |ui: &mut Ui, row: Id| {
-        let data = Rc::new(RefCell::new(DiffLineData { kind: LineKind::Context, text: None }));
+        let data = Rc::new(RefCell::new(DiffLineData { kind: LineKind::Context, prefix: None, spans: Vec::new() }));
         store.borrow_mut().insert(row, data.clone());
         let paint = Rc::new(move |c: &mut dyn Canvas, r: Rect| {
             let state = data.borrow();
@@ -2611,33 +2934,68 @@ fn make_diff_row(p: Palette, store: DiffRowStore) -> RowMake {
             if let Some(bg) = fill {
                 c.fill_rect(r, bg);
             }
-            if let Some(ref run) = state.text {
-                let ink = match state.kind {
-                    LineKind::Added => p.green,
-                    LineKind::Removed => p.red,
-                    LineKind::Hunk => p.google,
-                    LineKind::FileHeader | LineKind::Note => p.muted,
-                    LineKind::Context => p.body,
-                };
-                let font = mono_font();
-                let baseline = r.y + (r.h - font.line_height(CODE_SIZE)) * 0.5 + font.ascent(CODE_SIZE);
-                c.draw_text(run, r.x + 12.0 * crate::theme::zoom(), baseline, ink);
+            let font = mono_font();
+            let baseline = r.y + (r.h - font.line_height(CODE_SIZE)) * 0.5 + font.ascent(CODE_SIZE);
+            let mut x = r.x + 12.0 * crate::theme::zoom();
+            if let Some((ref run, color)) = state.prefix {
+                c.draw_text(run, x, baseline, color);
+                x += run.width;
+            }
+            for (run, color) in &state.spans {
+                c.draw_text(run, x, baseline, *color);
+                x += run.width;
             }
         });
         ui.custom(row, paint, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
     })
 }
 
-fn bind_diff_row(lines: Rc<RefCell<Vec<PatchLine>>>, store: DiffRowStore) -> RowBind {
+fn bind_diff_row(
+    lines: Rc<RefCell<Vec<PatchLine>>>,
+    active_lang: Rc<RefCell<Option<SyntaxLang>>>,
+    store: DiffRowStore,
+    p: Palette,
+) -> RowBind {
     Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
         let rows = lines.borrow();
         let Some(line) = rows.get(index) else { return };
         let Some(data) = store.borrow().get(&row).cloned() else { return };
         let font = mono_font();
-        let display = line.display();
+        let display = cap_code_line(&line.display());
+        let (prefix, spans) = match line.kind {
+            LineKind::Added | LineKind::Removed | LineKind::Context => {
+                let (prefix_str, rest, prefix_color) = match line.kind {
+                    LineKind::Added if display.starts_with('+') => (Some("+"), &display[1..], p.green),
+                    LineKind::Removed if display.starts_with('-') => (Some("-"), &display[1..], p.red),
+                    LineKind::Context if display.starts_with(' ') => (Some(" "), &display[1..], p.muted),
+                    _ => (None, display.as_str(), p.muted),
+                };
+                let prefix = prefix_str.map(|s| (shape(font, CODE_SIZE, s), prefix_color));
+                let spans = if rest.is_empty() {
+                    Vec::new()
+                } else if let Some(lang) = *active_lang.borrow() {
+                    highlight_line(lang, rest)
+                        .into_iter()
+                        .filter(|s| !s.text.is_empty())
+                        .map(|s| (shape(font, CODE_SIZE, &s.text), token_color(s.kind, &p)))
+                        .collect()
+                } else {
+                    let fallback_ink = match line.kind {
+                        LineKind::Added => p.green,
+                        LineKind::Removed => p.red,
+                        _ => p.body,
+                    };
+                    vec![(shape(font, CODE_SIZE, rest), fallback_ink)]
+                };
+                (prefix, spans)
+            }
+            LineKind::Hunk => (None, vec![(shape(font, CODE_SIZE, &display), p.google)]),
+            LineKind::FileHeader | LineKind::Note => (None, vec![(shape(font, CODE_SIZE, &display), p.muted)]),
+        };
         let mut state = data.borrow_mut();
         state.kind = line.kind;
-        state.text = Some(shape(font, CODE_SIZE, &display));
+        state.prefix = prefix;
+        state.spans = spans;
         drop(state);
         if let Some(&paint_id) = ui.nodes[row].children.first() {
             ui.mark_dirty(paint_id);
@@ -2665,8 +3023,11 @@ fn build(
     p: &Palette,
     visible_tree_rows: Rc<RefCell<Vec<FileTreeRow>>>,
     preview_lines: Rc<RefCell<Vec<String>>>,
+    file_diff_lines: Rc<RefCell<Vec<PatchLine>>>,
+    active_file_lang: Rc<RefCell<Option<SyntaxLang>>>,
     change_files: Rc<RefCell<Vec<FileChange>>>,
     diff_lines: Rc<RefCell<Vec<PatchLine>>>,
+    active_diff_lang: Rc<RefCell<Option<SyntaxLang>>>,
 ) -> Widgets {
     let f = fonts();
     let mut overlay = modal_overlay();
@@ -2866,12 +3227,24 @@ fn build(
         Label::new("", f.tab, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
+    let preview_mode_track = ui.row(
+        preview_header,
+        Style::new()
+            .pad(2.0, 2.0, 2.0, 2.0)
+            .gap(2.0)
+            .cross(Align::Center)
+            .radius(RADII.badge)
+            .fill(p.bg)
+            .border(1.0, p.line),
+    );
+    let preview_mode_file = build_tab_btn(ui, preview_mode_track, "File", "Show full file content", p);
+    let preview_mode_diff = build_tab_btn(ui, preview_mode_track, "Diff", "Show inline file diff", p);
     let file_view_diff = ui.button(
         preview_header,
-        ghost_btn("View diff", f.sans_med, TEXT_SECONDARY, p.body, p),
+        ghost_btn("Full diff", f.sans_med, TEXT_SECONDARY, p.body, p),
         Style::new().h(Len::Px(CONTROL_H_SM)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.badge).border(1.0, p.line),
     );
-    ui.set_name(file_view_diff, "View diff for this file");
+    ui.set_name(file_view_diff, "Open full interactive diff for this file");
     let file_copy_path = ui.button(
         preview_header,
         ghost_btn("Copy path", f.sans_med, TEXT_SECONDARY, p.body, p),
@@ -2910,10 +3283,22 @@ fn build(
         0,
         LINE_ROW_H,
         make_code_row(*p, code_store.clone()),
-        bind_code_row(preview_lines, code_store),
+        bind_code_row(preview_lines, active_file_lang.clone(), code_store, *p),
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(preview_list, "File preview");
+    let file_diff_store: DiffRowStore = Rc::new(RefCell::new(HashMap::new()));
+    let file_diff_list = ui.virtual_list(
+        files_right,
+        0,
+        LINE_ROW_H,
+        make_diff_row(*p, file_diff_store.clone()),
+        bind_diff_row(file_diff_lines, active_file_lang, file_diff_store, *p),
+        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
+    );
+    ui.set_name(file_diff_list, "Inline file diff");
+    ui.set_visible(file_diff_list, false);
+    ui.set_visible(preview_mode_track, false);
     ui.set_visible(preview_header, false);
     ui.set_visible(preview_cut_bar, false);
     ui.set_visible(files_list_notice, false);
@@ -2972,6 +3357,12 @@ fn build(
         Label::new("", f.tab, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
+    let changes_open_file = ui.button(
+        diff_header,
+        ghost_btn("Open in Files", f.sans_med, TEXT_SECONDARY, p.body, p),
+        Style::new().h(Len::Px(CONTROL_H_SM)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.badge).border(1.0, p.line),
+    );
+    ui.set_name(changes_open_file, "Open full file in Files tab");
     let changes_full_diff = ui.button(
         diff_header,
         btn("Full diff panel", f.sans_med, TEXT_SECONDARY, p.body, p.surface_hover),
@@ -3009,7 +3400,7 @@ fn build(
         0,
         LINE_ROW_H,
         make_diff_row(*p, diff_store.clone()),
-        bind_diff_row(diff_lines, diff_store),
+        bind_diff_row(diff_lines, active_diff_lang, diff_store, *p),
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(diff_list, "Unified diff preview");
@@ -3048,6 +3439,9 @@ fn build(
         files_list_notice,
         preview_header,
         preview_path,
+        preview_mode_track,
+        preview_mode_file,
+        preview_mode_diff,
         file_view_diff,
         file_copy_path,
         file_ask_agent,
@@ -3055,6 +3449,7 @@ fn build(
         preview_cut_bar,
         preview_cut_text,
         preview_list,
+        file_diff_list,
         changes_body,
         changes_left,
         changes_edge,
@@ -3062,6 +3457,7 @@ fn build(
         changes_list,
         changes_list_notice,
         diff_path,
+        changes_open_file,
         changes_full_diff,
         diff_notice,
         diff_cut_bar,
@@ -3442,26 +3838,178 @@ mod tests {
             binary: false,
             sensitive: false,
             truncated: true,
-            size: 128 * 1024,
+            size: 1024 * 1024,
         });
         assert!(byte_cut.notice.is_none());
         assert_eq!(byte_cut.lines, vec!["line1", "line2    indented"]);
-        assert!(byte_cut.truncated_note.as_deref().is_some_and(|n| n.contains("64 KB") && n.contains("128 KB")));
+        assert!(byte_cut.truncated_note.as_deref().is_some_and(|n| n.contains("512 KB") && n.contains("1.0 MB")));
 
-        let many = (0..600).map(|i| format!("row {i}")).collect::<Vec<_>>().join("\n");
-        let line_cut = format_file_preview(&FilePreview {
-            path: "long.rs".into(),
+        // Normal large Rust files (e.g. 1,500 lines) are shown in full without any 500-line cut.
+        let many = (0..1_500).map(|i| format!("row {i}")).collect::<Vec<_>>().join("\n");
+        let full = format_file_preview(&FilePreview {
+            path: "main.rs".into(),
             text: Some(many),
             binary: false,
             sensitive: false,
             truncated: false,
-            size: 4000,
+            size: 16_000,
         });
-        assert_eq!(line_cut.lines.len(), MAX_PREVIEW_LINES);
-        assert!(line_cut
-            .truncated_note
-            .as_deref()
-            .is_some_and(|n| n.contains("500") && n.contains("600")));
+        assert_eq!(full.lines.len(), 1_500);
+        assert!(full.truncated_note.is_none());
+
+        // Minified single-line bundles are capped per line so Rustybuzz never stalls.
+        let minified = format_file_preview(&FilePreview {
+            path: "bundle.min.js".into(),
+            text: Some("x".repeat(MAX_CODE_LINE_CHARS + 500)),
+            binary: false,
+            sensitive: false,
+            truncated: false,
+            size: 3000,
+        });
+        assert_eq!(minified.lines.len(), 1);
+        assert!(minified.lines[0].ends_with('\u{2026}'));
+        assert_eq!(minified.lines[0].chars().count(), MAX_CODE_LINE_CHARS + 1);
+    }
+
+    #[test]
+    fn inline_file_diff_toggle_syntax_lang_and_open_in_files() {
+        assert_eq!(preview_syntax_lang("src/main.rs"), Some(SyntaxLang::Rust));
+        assert_eq!(preview_syntax_lang("Cargo.toml"), Some(SyntaxLang::Fallback));
+        assert_eq!(preview_syntax_lang("README.md"), None);
+        assert_eq!(preview_syntax_lang("LICENSE"), None);
+
+        let mut view = WorktreesView::default();
+        let _ = view.open("demo".into(), PathBuf::from("D:/code/demo"), Vec::new(), Vec::new());
+        let files_req = view.set_tab(ProjectTab::Files).unwrap();
+        view.take(
+            files_req.seq,
+            WorktreeAnswer::FilesListed {
+                checkout: PathBuf::from("D:/code/demo"),
+                result: Ok(vec![
+                    entry("crates/app/main.rs", Some(FileStatus::Modified), false),
+                    entry("README.md", None, false),
+                ]),
+            },
+        );
+        let ch_req = view.set_tab(ProjectTab::Changes).unwrap();
+        view.take(
+            ch_req.seq,
+            WorktreeAnswer::ChangesLoaded {
+                checkout: PathBuf::from("D:/code/demo"),
+                result: Ok(LoadedChanges {
+                    checkout: PathBuf::from("D:/code/demo"),
+                    branch: Some("feat".into()),
+                    base: "main".into(),
+                    changes: SessionChanges {
+                        fork_point: "deadbeef".into(),
+                        files: vec![FileChange {
+                            path: PathBuf::from("crates/app/main.rs"),
+                            added: Some(2),
+                            removed: Some(1),
+                        }],
+                        commits: Vec::new(),
+                    },
+                }),
+            },
+        );
+
+        // Open in Files from Changes expands ancestor folders and loads file preview.
+        let (list_req, prev_req) = view.open_selected_change_in_files();
+        assert!(list_req.is_none());
+        assert!(prev_req.is_some());
+        assert_eq!(view.tab, ProjectTab::Files);
+        assert!(view.expanded_dirs.contains("crates"));
+        assert!(view.expanded_dirs.contains("crates/app"));
+        assert_eq!(view.selected_file.as_deref(), Some("crates/app/main.rs"));
+        assert_eq!(view.preview_mode, PreviewMode::File);
+
+        // Switching to Diff reuses the cached fork_point and parses unified diff lines.
+        let diff_req = view.set_preview_mode(PreviewMode::Diff).expect("lazy inline diff");
+        assert!(matches!(
+            diff_req.job,
+            WorktreeJob::LoadFileDiff { ref fork_point, ref rel, .. }
+                if fork_point.as_deref() == Some("deadbeef") && rel == Path::new("crates/app/main.rs")
+        ));
+        view.take(
+            diff_req.seq,
+            WorktreeAnswer::FileDiffLoaded {
+                checkout: PathBuf::from("D:/code/demo"),
+                rel: PathBuf::from("crates/app/main.rs"),
+                result: Ok("@@ -1,1 +1,2 @@\n-old\n+new\n+more\n".into()),
+            },
+        );
+        assert!(view.file_diff_loaded);
+        assert_eq!(view.file_diff_lines.len(), 4);
+        assert!(view.set_preview_mode(PreviewMode::Diff).is_none());
+
+        // Picking another file resets mode back to File and clears inline diff state.
+        let readme_idx = view.tree_rows.iter().position(|r| r.path == "README.md").unwrap();
+        assert!(view.activate_tree_row(readme_idx).is_some());
+        assert_eq!(view.preview_mode, PreviewMode::File);
+        assert!(!view.file_diff_loaded);
+        assert!(view.file_diff_lines.is_empty());
+
+        // Sensitive files cannot enter Diff mode, and load_file_patch refuses them directly.
+        let mut sens_view = WorktreesView::default();
+        let _ = sens_view.open("demo".into(), PathBuf::from("D:/code/demo"), Vec::new(), Vec::new());
+        let fr = sens_view.set_tab(ProjectTab::Files).unwrap();
+        sens_view.take(
+            fr.seq,
+            WorktreeAnswer::FilesListed {
+                checkout: PathBuf::from("D:/code/demo"),
+                result: Ok(vec![entry(".env", Some(FileStatus::Modified), true)]),
+            },
+        );
+        assert!(sens_view.activate_tree_row(0).is_some());
+        assert!(sens_view.set_preview_mode(PreviewMode::Diff).is_none());
+        assert_eq!(sens_view.preview_mode, PreviewMode::File);
+        assert!(crate::worktree_jobs::load_file_patch(Path::new("D:/code/demo"), None, Path::new(".env")).is_err());
+
+        // Failed inline diff leaves file_diff_loaded false so clicking Diff retries cleanly.
+        let main_idx = view.tree_rows.iter().position(|r| r.path == "crates/app/main.rs").unwrap();
+        let _ = view.activate_tree_row(main_idx);
+        let d1 = view.set_preview_mode(PreviewMode::Diff).unwrap();
+        view.take(
+            d1.seq,
+            WorktreeAnswer::FileDiffLoaded {
+                checkout: PathBuf::from("D:/code/demo"),
+                rel: PathBuf::from("crates/app/main.rs"),
+                result: Err("git busy".into()),
+            },
+        );
+        assert!(!view.file_diff_loaded);
+        assert!(view.set_preview_mode(PreviewMode::Diff).is_some());
+
+        // FilesListed keeps a file opened from Changes even if it is absent from the capped tree listing.
+        let mut cap_view = WorktreesView::default();
+        let _ = cap_view.open("demo".into(), PathBuf::from("D:/code/demo"), Vec::new(), Vec::new());
+        let cr = cap_view.set_tab(ProjectTab::Changes).unwrap();
+        cap_view.take(
+            cr.seq,
+            WorktreeAnswer::ChangesLoaded {
+                checkout: PathBuf::from("D:/code/demo"),
+                result: Ok(LoadedChanges {
+                    checkout: PathBuf::from("D:/code/demo"),
+                    branch: Some("feat".into()),
+                    base: "main".into(),
+                    changes: SessionChanges {
+                        fork_point: "abc".into(),
+                        files: vec![FileChange { path: PathBuf::from("z/deep.rs"), added: Some(1), removed: Some(0) }],
+                        commits: Vec::new(),
+                    },
+                }),
+            },
+        );
+        let (list_req, _) = cap_view.open_selected_change_in_files();
+        let list_req = list_req.unwrap();
+        cap_view.take(
+            list_req.seq,
+            WorktreeAnswer::FilesListed {
+                checkout: PathBuf::from("D:/code/demo"),
+                result: Ok(vec![entry("a/first.rs", None, false)]),
+            },
+        );
+        assert_eq!(cap_view.selected_file.as_deref(), Some("z/deep.rs"));
     }
 
     #[test]
