@@ -596,3 +596,65 @@ fn the_queue_names_jobs_but_never_their_commands_or_folders() {
     assert_ne!(before, stamp(&[ours(slot(1, SlotState::Queued, Some(1))), hush(slot(2, SlotState::Queued, Some(2)))], &projects));
     assert_ne!(before, stamp(&[], &projects));
 }
+
+#[test]
+fn session_rows_mark_ended_turns_and_keep_quiet_builds_open() {
+    use crate::gateway::changes::Thing;
+    use crate::model::{LiveState, LiveStatus, Provider, SessionRecord, SessionStatus};
+    use std::path::PathBuf;
+
+    let now = chrono::Utc::now();
+    let projects = [project(r"D:\code\hearth", "hearth")];
+    let mut s = SessionRecord {
+        id: "s-ended-1".into(),
+        provider: Provider::Anthropic,
+        model: "Claude".into(),
+        title: "Build check".into(),
+        repo: "hearth".into(),
+        cwd: Some(PathBuf::from(r"D:\code\hearth")),
+        branch: None,
+        status: SessionStatus::Idle,
+        last_role: "tool".into(),
+        last_message: String::new(),
+        recent_messages: vec![],
+        started_at: Some(now),
+        updated_at: Some(now),
+        last_turn_secs: None,
+        active_secs: 0.0,
+        turn_count: 1,
+        tokens: Default::default(),
+        images: vec![],
+        source_path: None,
+        is_subagent: false,
+        pending_questions: vec![],
+        work: Default::default(),
+        archived: false,
+        pinned: false,
+        notes: String::new(),
+        parent_session_id: None,
+        custom_title: None,
+        live: None,
+    };
+
+    // Quiet mid-turn after a tool call (no live registry entry): not marked ended.
+    let quiet = super::live::session_rows(std::slice::from_ref(&s), &projects, now);
+    assert_eq!(quiet["sessions"][0]["ended"], json!(false));
+    let stamp_quiet = super::live::session_stamps(std::slice::from_ref(&s), &projects);
+
+    // Assistant replied: marked ended, and the Sessions change stamp moves so waiting phones wake up.
+    s.last_role = "assistant".into();
+    let done = super::live::session_rows(std::slice::from_ref(&s), &projects, now);
+    assert_eq!(done["sessions"][0]["ended"], json!(true));
+    let stamp_done = super::live::session_stamps(std::slice::from_ref(&s), &projects);
+    assert_ne!(stamp_quiet.get(&Thing::Sessions), stamp_done.get(&Thing::Sessions));
+
+    // A live registry entry that explicitly reports Idle also marks ended even if last_role is "tool".
+    s.last_role = "tool".into();
+    s.live = Some(LiveState { status: LiveStatus::Idle, since: Some(now), name: None });
+    let live_idle = super::live::session_rows(std::slice::from_ref(&s), &projects, now);
+    assert_eq!(live_idle["sessions"][0]["ended"], json!(true));
+
+    // While live Busy or Waiting, never marked ended.
+    s.live = Some(LiveState { status: LiveStatus::Busy, since: Some(now), name: None });
+    assert_eq!(super::live::session_rows(std::slice::from_ref(&s), &projects, now)["sessions"][0]["ended"], json!(false));
+}

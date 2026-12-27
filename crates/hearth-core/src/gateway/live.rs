@@ -124,6 +124,14 @@ fn is_working(s: &SessionRecord) -> bool {
     busy || matches!(s.status, SessionStatus::Answering | SessionStatus::ToolUse(_))
 }
 
+/// Whether a session's last turn has ended (not merely quiet in the middle of a build or tool call).
+/// Without a live registry entry, a session whose last recorded step is `"user"` or `"tool"` may still be running a
+/// slow command rather than finished.
+fn turn_ended(s: &SessionRecord) -> bool {
+    let waiting = !s.pending_questions.is_empty() || matches!(s.status, SessionStatus::Waiting);
+    !is_working(s) && !waiting && (s.live.is_some() || !matches!(s.last_role.as_str(), "user" | "tool"))
+}
+
 /// The short line the desktop app shows for what a session does now; `None` when it does nothing.
 fn doing(s: &SessionRecord) -> Option<String> {
     if !s.pending_questions.is_empty() || matches!(s.status, SessionStatus::Waiting) {
@@ -150,6 +158,7 @@ pub fn session_rows(sessions: &[SessionRecord], projects: &[MachineProject], now
                 "last_activity": s.updated_at.unwrap_or(now).to_rfc3339(),
                 "doing": doing(s),
                 "question": !s.pending_questions.is_empty(),
+                "ended": turn_ended(s),
             })
         })
         .collect();
@@ -227,11 +236,11 @@ fn stamp_of(of: impl Hash) -> u64 {
 
 /// A stamp for the list and one for each session the phone may see. A new message alone changes its own session's stamp,
 /// not the list's.
-fn session_stamps(sessions: &[SessionRecord], projects: &[MachineProject]) -> Stamps {
+pub(super) fn session_stamps(sessions: &[SessionRecord], projects: &[MachineProject]) -> Stamps {
     let mut list = DefaultHasher::new();
     let mut stamps = Stamps::new();
     for s in sessions.iter().filter(|s| on_allow_list(s, projects)) {
-        let row = (&s.id, title_of(s), &s.repo, s.status.human_label(), doing(s), s.pending_questions.len());
+        let row = (&s.id, title_of(s), &s.repo, s.status.human_label(), doing(s), s.pending_questions.len(), turn_ended(s));
         row.hash(&mut list);
         stamps.insert(Thing::Session(s.id.clone()), stamp_of((row, s.updated_at, s.turn_count, &s.last_message)));
     }
@@ -633,10 +642,12 @@ impl GatewaySource for LiveSource {
             let Some(run) = held.iter().find(|r| row["id"] == r.session.as_str()) else {
                 if row["id"].as_str().is_some_and(|id| self.was_stopped(id)) {
                     row["doing"] = Value::Null;
+                    row["ended"] = json!(false);
                 }
                 continue;
             };
             row["active"] = json!(true);
+            row["ended"] = json!(false);
             if !run.asks.is_empty() {
                 (row["needs_you"], row["doing"]) = (json!(true), json!("Waiting for your answer"));
             } else if row["doing"].is_null() {
