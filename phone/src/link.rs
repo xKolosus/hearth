@@ -32,7 +32,7 @@ const SEARCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How long the address that answered last is tried alone.
 const HEAD_START: Duration = Duration::from_millis(400);
 /// A PC is out of reach once nothing got through for this long: a phone that wakes has no network at first.
-const LOST_AFTER: Duration = Duration::from_secs(5);
+pub(crate) const LOST_AFTER: Duration = Duration::from_secs(5);
 /// A message or an answer is sent again for this long, and the pause between.
 const KEEPS_SENDING: Duration = Duration::from_secs(10);
 const BREATHER: Duration = Duration::from_millis(400);
@@ -84,7 +84,7 @@ pub enum Why {
     OtherCertificate,
 }
 
-type Fail = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) type Fail = Box<dyn std::error::Error + Send + Sync>;
 type Line = StreamOwned<ClientConnection, Wire>;
 
 /// The connection, with one moment by which all must be over: a byte now and then does not keep it going.
@@ -163,19 +163,19 @@ impl ServerCertVerifier for Pin {
 
 /// A PC this phone may talk to.
 #[derive(Clone)]
-struct Pc {
+pub(crate) struct Pc {
     config: Arc<ClientConfig>,
     addresses: Arc<Mutex<Vec<SocketAddr>>>,
     /// The one of them that answered last.
-    good: Arc<Mutex<Option<SocketAddr>>>,
-    /// How often the app came back to the screen.
-    returns: Arc<AtomicUsize>,
+    pub(crate) good: Arc<Mutex<Option<SocketAddr>>>,
+    /// How often the app came back to the screen; the watcher raises its own to end a wait.
+    pub(crate) returns: Arc<AtomicUsize>,
     fingerprint: String,
     token: String,
-    name: String,
+    pub(crate) name: String,
 }
 
-enum Answer {
+pub(crate) enum Answer {
     Ok(Value),
     /// The token is no longer good.
     PutOut,
@@ -192,7 +192,7 @@ impl Pc {
         Ok(Pc { config: Arc::new(config), addresses: Arc::new(Mutex::new(addresses)), good: Arc::default(), returns: Arc::default(), fingerprint: fingerprint.to_lowercase(), token: String::new(), name: String::new() })
     }
 
-    fn saved(file: &Path) -> Option<Pc> {
+    pub(crate) fn saved(file: &Path) -> Option<Pc> {
         let v: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
         let addresses: Vec<SocketAddr> = v["addresses"].as_array()?.iter().filter_map(|a| a.as_str()?.parse().ok()).collect();
         let mut pc = Pc::new(v["fingerprint"].as_str()?, addresses).ok()?;
@@ -202,7 +202,7 @@ impl Pc {
     }
 
     /// Names the PC on this phone, whatever it is called and wherever it is.
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         self.fingerprint.chars().take(16).collect()
     }
 
@@ -316,7 +316,7 @@ impl Pc {
         Ok((status, serde_json::from_str(body)?))
     }
 
-    fn get(&self, path: &str) -> Result<Answer, Fail> {
+    pub(crate) fn get(&self, path: &str) -> Result<Answer, Fail> {
         match self.ask(&format!("GET {path} HTTP/1.1\r\nHost: hearth\r\nAuthorization: Bearer {}\r\n\r\n", self.token))? {
             (200, v) => Ok(Answer::Ok(v)),
             (401, _) => Ok(Answer::PutOut),
@@ -371,6 +371,12 @@ fn is_wifi_or_cable(own: Ipv4Addr) -> bool {
 #[cfg(not(target_os = "android"))]
 fn is_wifi_or_cable(_own: Ipv4Addr) -> bool {
     true
+}
+
+/// The files in the app's folder that each keep one PC.
+pub(crate) fn pc_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let ours = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("pc-") && n.ends_with(".json"));
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(ours)
 }
 
 /// Whole or not at all, whenever the system ends the app.
@@ -496,9 +502,7 @@ impl Link {
             let file = dir.join(format!("pc-{}.json", pc.key()));
             let _ = if file.exists() { std::fs::remove_file(&first) } else { std::fs::rename(&first, &file) };
         }
-        let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
-        let ours = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("pc-") && n.ends_with(".json"));
-        let mut known: Vec<(Pc, PathBuf)> = files.filter(ours).filter_map(|f| Some((Pc::saved(&f)?, f))).collect();
+        let mut known: Vec<(Pc, PathBuf)> = pc_files(dir).filter_map(|f| Some((Pc::saved(&f)?, f))).collect();
         known.sort_by(|a, b| (a.0.name.to_lowercase(), a.0.key()).cmp(&(b.0.name.to_lowercase(), b.0.key())));
         known.into_iter().map(|(pc, file)| Link::new(pc.key(), file, Some(pc))).collect()
     }
@@ -773,7 +777,7 @@ fn follow_talk(shared: &Shared, pc: &Pc, round: u64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -789,6 +793,11 @@ mod tests {
 
     /// A PC with a certificate of its own, made here, that answers at this address; its fingerprint.
     fn a_pc(door: TcpListener, answer: fn(&str) -> Value) -> String {
+        a_server(door, move |path| (200, answer(path)))
+    }
+
+    /// The same, where the answer also says its status.
+    pub(crate) fn a_server(door: TcpListener, answer: impl Fn(&str) -> (u16, Value) + Send + Sync + 'static) -> String {
         const SIGNED: &[u8] = &[6, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 4, 3, 2];
         const KEY: &[u8] = &[6, 7, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 2, 1, 6, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 3, 1, 7];
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &aws_lc_rs::rand::SystemRandom::new()).unwrap();
@@ -803,14 +812,17 @@ mod tests {
         let shown = SingleCertAndKey::from(CertifiedKey::new(vec![CertificateDer::from(certificate)], key));
         let config = ServerConfig::builder_with_provider(Arc::new(default_provider())).with_protocol_versions(&[&rustls::version::TLS13]).unwrap();
         let config = Arc::new(config.with_no_client_auth().with_cert_resolver(Arc::new(shown)));
+        let answer = Arc::new(answer);
         std::thread::spawn(move || {
             for tcp in door.incoming().flatten() {
+                let answer = answer.clone();
                 let mut line = StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), tcp);
                 std::thread::spawn(move || -> io::Result<()> {
                     let mut asked = [0; 2_000];
                     let n = line.read(&mut asked)?;
                     let asked = String::from_utf8_lossy(&asked[..n]).to_string();
-                    write!(line, "HTTP/1.1 200 OK\r\n\r\n{}", answer(asked.split(' ').nth(1).unwrap_or_default()))?;
+                    let (status, body) = answer(asked.split(' ').nth(1).unwrap_or_default());
+                    write!(line, "HTTP/1.1 {status} OK\r\n\r\n{body}")?;
                     line.conn.send_close_notify();
                     line.flush()
                 });

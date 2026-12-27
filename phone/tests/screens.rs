@@ -661,6 +661,31 @@ fn several_pcs_are_watched_at_once_and_one_is_shown() {
 }
 
 #[test]
+fn a_tapped_notification_opens_its_conversation_and_nothing_unknown() {
+    let mut h = Hand::full();
+    h.hear_from("two", vec![Said::Paired("studio-pc".into()), Said::Sessions(second_pc()), Said::Reached(None)]);
+    assert!(!h.app.open(&mut h.ui, "nobody", "s3"), "no such PC");
+    assert!(!h.app.open(&mut h.ui, KEY, "s99"), "no such session");
+    assert!(!h.app.open(&mut h.ui, KEY, "s9"), "a session of the other PC");
+    h.settle();
+    assert!(h.app.asks().is_empty() && h.sees("Connected to studio-pc"), "nothing moved");
+    assert!(h.app.open(&mut h.ui, KEY, "s3"));
+    h.settle();
+    assert_eq!(h.app.asks(), [Ask::Talk(KEY.into(), Some("s3".into()))]);
+    assert!(h.sees("Lamp timetable"));
+    // Tapped again, it is there already.
+    assert!(h.app.open(&mut h.ui, KEY, "s3") && h.app.asks().is_empty());
+    // One on the other PC, while this one is open.
+    assert!(h.app.open(&mut h.ui, "two", "s9"));
+    h.settle();
+    assert_eq!(h.app.asks(), [Ask::Talk(KEY.into(), None), Ask::Talk("two".into(), Some("s9".into()))]);
+    assert!(h.sees("Label printer"));
+    assert!(h.app.back(&mut h.ui));
+    h.settle();
+    assert!(h.sees("Connected to studio-pc") && h.sees("Needs you"));
+}
+
+#[test]
 fn a_pc_that_goes_leaves_the_others_as_they_are() {
     let mut h = Hand::full();
     h.hear_from("two", vec![Said::Paired("studio-pc".into()), Said::Sessions(second_pc())]);

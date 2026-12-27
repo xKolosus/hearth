@@ -8,6 +8,8 @@ so `cargo test --workspace` at the root does not test it. It needs Hyperpane's b
 | A screen | `src/app.rs` (`App`); its building blocks and how they are drawn: `src/parts.rs` |
 | What the PC said | `src/data.rs`; the PC's side: `crates/hearth-core/src/gateway/` ([map](../crates/hearth-core/src/gateway/AGENTS.md)) |
 | Asking, waiting, reconnecting, finding a PC that moved | `src/link.rs` (threads; `Said` tells the screens) |
+| Notifications while the app is off the screen | `src/watch.rs` (what changed, and who is asked); `src/java.rs` and `Watch.java` join it to `WatchService.java` |
+| Opening what a notification was tapped for | `App::open`; `open.txt`, written by `MainActivity` and read by `src/window.rs` |
 | The code of a PC | `src/offer.rs` |
 | Agents' Markdown | `src/prose.rs` |
 | Starting the app, a code shared to it | `android/java/dev/hearth/phone/` |
@@ -21,7 +23,10 @@ so `cargo test --workspace` at the root does not test it. It needs Hyperpane's b
 - A request to an agent can be answered only when it is shown whole, has been on the screen for a moment (`UNREAD`), and the
   tap began on that button. Text that hides something is not text the person has read.
 - Only what differs is touched when news comes (`Pages::show`): a finger on a row and the scroll position stay.
-- It asks for nothing while it is off the screen, and draws only when something changed.
+- Off the screen it draws nothing, and asks a PC only through the watcher: one that is opt-in, for as long as
+  notifications are allowed and until the person pauses it. On the screen the watcher asks nothing. It draws only when
+  something changed.
+- The watcher writes and removes no pairing. A locked screen shows no session's title.
 - What is missing or odd in an answer is left out. It never makes the app fail, however large the answer.
 
 ## Build and test

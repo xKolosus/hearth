@@ -15,6 +15,8 @@ pub struct Session {
     pub needs_you: bool,
     /// What it does now, or nothing when it rests.
     pub doing: Option<String>,
+    /// Its turn is over: it is not only quiet in the middle of one. An older PC does not say.
+    pub ended: bool,
     pub last: i64,
 }
 
@@ -166,6 +168,7 @@ pub fn sessions(v: &Value) -> Vec<Session> {
         provider: text(s, "provider"),
         needs_you: s["needs_you"] == true || s["question"] == true,
         doing: some_text(s, "doing"),
+        ended: s["ended"].as_bool().unwrap_or(false),
         last: s["last_activity"].as_str().and_then(seconds).unwrap_or(0),
     });
     all.sort_by_key(|s| (!s.needs_you, !s.works(), -s.last));

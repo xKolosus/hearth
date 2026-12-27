@@ -378,6 +378,25 @@ impl App {
         was_open
     }
 
+    /// A notification was tapped: that conversation, if this phone knows the PC and has heard of the session. False when
+    /// not, and then nothing changes.
+    pub fn open(&mut self, ui: &mut Ui, pc_key: &str, session_id: &str) -> bool {
+        let Some(at) = self.pcs.iter().position(|p| p.key == pc_key) else { return false };
+        if !self.pcs[at].sessions.iter().flatten().any(|s| s.id == session_id) {
+            return false;
+        }
+        self.at = at;
+        if self.view == View::Talk && self.talk.pc == pc_key && self.talk.id == session_id {
+            return true;
+        }
+        ui.focus(None, false);
+        (self.search, self.rows, self.tab) = (String::new(), ROWS, Tab::Now);
+        // The conversation that was open is no longer asked for.
+        self.go(ui, View::Tab(Tab::Now));
+        self.act(ui, Do::Open(pc_key.to_string(), session_id.to_string()));
+        true
+    }
+
     /// A `hearth://` link opened the app (camera scan or another app). Android cannot tell them apart, so the address is
     /// shown and the person still taps Connect.
     pub fn scanned(&mut self, ui: &mut Ui, text: &str) {

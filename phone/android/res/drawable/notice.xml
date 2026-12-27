@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The front of the mark in one colour, for the status bar: Android keeps only its shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="66" android:viewportHeight="66">
+    <group android:translateX="-13.5" android:translateY="-20.25">
+        <path android:pathData="M19.5 22.75L35.5 22.75L35.5 42.75L52.5 42.75L54.47 42.82L56.38 43.04L58.22 43.4L59.99 43.89L61.68 44.52L63.28 45.27L64.79 46.14L66.2 47.14L67.5 48.25L68.69 49.47L69.77 50.8L70.72 52.23L71.55 53.76L72.23 55.39L72.78 57.1L73.17 58.9L73.42 60.79L73.5 62.75L73.5 83.75L59.5 83.75L59.5 68.75L59.39 67.05L59.06 65.39L58.51 63.78L57.76 62.25L56.81 60.84L55.69 59.56L54.41 58.44L53 57.49L51.47 56.74L49.86 56.19L48.2 55.86L46.5 55.75L44.8 55.86L43.14 56.19L41.53 56.74L40 57.49L38.59 58.44L37.31 59.56L36.19 60.84L35.24 62.25L34.49 63.78L33.94 65.39L33.61 67.05L33.5 68.75L33.5 83.75L19.5 83.75Z" android:fillColor="#FFFFFF" />
+    </group>
+</vector>

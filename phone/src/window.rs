@@ -17,9 +17,11 @@ mod here {
     use hyperpane::widgets::Style;
     use hyperpane::widgets::{Ui, UiEvent};
     use std::path::{Path, PathBuf};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     const TICK: usize = 1;
+    /// How long a tapped notification's conversation is waited for: at the start the PC may not have answered yet.
+    const OPEN_WITHIN: Duration = Duration::from_secs(10);
     /// How often it looks whether the PC said something.
     const TICK_MS: u32 = 120;
 
@@ -31,6 +33,8 @@ mod here {
         new: Option<Link>,
         dir: PathBuf,
         second: Instant,
+        /// A tapped notification's PC and session, and since when they are wanted.
+        open: Option<(String, String, Instant)>,
     }
 
     impl Hearth {
@@ -85,6 +89,20 @@ mod here {
                 self.links.push(new);
             }
         }
+        /// The conversation a notification was tapped for.
+        fn tapped(&mut self, ui: &mut Ui) {
+            let file = self.dir.join("open.txt");
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                let _ = std::fs::remove_file(&file);
+                let mut lines = text.lines();
+                self.open = lines.next().zip(lines.next()).map(|(pc, id)| (pc.to_string(), id.to_string(), Instant::now()));
+            }
+            if let Some((pc, id, since)) = &self.open {
+                if self.screens.open(ui, pc, id) || since.elapsed() > OPEN_WITHIN {
+                    self.open = None;
+                }
+            }
+        }
         /// What another app shared with this one, once.
         fn shared(&mut self, ui: &mut Ui) {
             let file = self.dir.join("shared.txt");
@@ -103,6 +121,10 @@ mod here {
 
     impl App for Hearth {
         fn event(&mut self, ui: &mut Ui, ev: UiEvent, _ctx: &Ctx) {
+            // The person went on to something else: nothing is put in front of it later.
+            if matches!(ev, UiEvent::Clicked(_)) {
+                self.open = None;
+            }
             self.screens.event(ui, ev);
             self.ask();
         }
@@ -111,6 +133,7 @@ mod here {
                 return;
             }
             self.hear(ui);
+            self.tapped(ui);
             if self.second.elapsed().as_millis() >= 1_000 {
                 self.second = Instant::now();
                 self.screens.tick(ui);
@@ -163,7 +186,7 @@ mod here {
             TitleBar { height: 0.0, min: none, max: none, close: none }
         };
         let options = Options { title: "Hearth".into(), width: 412.0, height: 892.0, min_width: 320.0, min_height: 480.0, maximized: false };
-        let _code = platform::run(options, ui, bar, Box::new(Hearth { screens, links, new: None, dir, second: Instant::now() }));
+        let _code = platform::run(options, ui, bar, Box::new(Hearth { screens, links, new: None, dir, second: Instant::now(), open: None }));
         #[cfg(windows)]
         std::process::exit(_code);
     }
