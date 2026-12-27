@@ -60,14 +60,14 @@ pub fn fonts() -> Fonts {
     static F: OnceLock<Fonts> = OnceLock::new();
     *F.get_or_init(|| {
         let r = |b: &'static [u8]| register_font(b).expect("a font of the app");
-        let sans = r(include_bytes!("../../../hyperpane/assets/fonts/figtree/Figtree-Regular.ttf"));
+        let sans = r(include_bytes!("../../assets/fonts/figtree/Figtree-Regular.ttf"));
         let mono = ["/system/fonts/DroidSansMono.ttf", "C:/Windows/Fonts/consola.ttf"].into_iter().find_map(|p| std::fs::read(p).ok()).and_then(|b| register_font(b.leak()));
         Fonts {
             mono: mono.unwrap_or(sans),
             sans,
-            medium: r(include_bytes!("../../../hyperpane/assets/fonts/figtree/Figtree-Medium.ttf")),
-            semi: r(include_bytes!("../../../hyperpane/assets/fonts/figtree/Figtree-SemiBold.ttf")),
-            digits: r(include_bytes!("../../../hyperpane/assets/fonts/figtree-tab/FigtreeTab-Medium.ttf")),
+            medium: r(include_bytes!("../../assets/fonts/figtree/Figtree-Medium.ttf")),
+            semi: r(include_bytes!("../../assets/fonts/figtree/Figtree-SemiBold.ttf")),
+            digits: r(include_bytes!("../../assets/fonts/figtree-tab/FigtreeTab-Medium.ttf")),
         }
     })
 }

@@ -1,0 +1,332 @@
+# Makes a release from a tag like v0.2.0: the installer for Windows and the app for Android, as a draft on GitHub that a person
+# looks at and publishes. Started by hand it does everything but the draft, to try it.
+#
+# What is built never sees a secret, and what sees the secrets builds nothing: the jobs that run cargo have none, and `sign` runs
+# only what they made, the SDKs' own tools and phone/android/sign.sh.
+#
+# Secrets of the environment `release`, all optional. Its rules say which branches and tags may use them, and who has to agree:
+#   HEARTH_WINDOWS_PFX_BASE64, HEARTH_WINDOWS_PFX_PASS       the certificate for Windows. Without it the programs are not signed.
+#   HEARTH_ANDROID_KEYSTORE_BASE64, HEARTH_ANDROID_KEY_ALIAS,
+#   HEARTH_ANDROID_STORE_PASS, HEARTH_ANDROID_KEY_PASS       the key for Android. Without it the release has no app.
+#
+# RUSTFLAGS is never set here: it would take the place of the flags in .cargo/config.toml.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      phone: ${{ steps.version.outputs.phone }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The app counts its own versions, so the tag names only the PC's.
+      - name: The tag names the version in Cargo.toml
+        id: version
+        shell: bash
+        run: |
+          number='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          phone=$(sed -n 's/.* android:versionName="\([^"]*\)".*/\1/p' phone/android/AndroidManifest.xml)
+          [[ $version =~ ^$number$ ]] || { echo "::error::Cargo.toml has no version like 1.2.3: '$version'"; exit 1; }
+          [[ $phone =~ ^$number$ ]] || { echo "::error::AndroidManifest.xml has no version like 1.2.3: '$phone'"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is '$GITHUB_REF_NAME', and Cargo.toml says v$version"; exit 1
+          fi
+          echo "Hearth $version, phone app $phone" | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo "version=$version"; echo "phone=$phone"; } >> "$GITHUB_OUTPUT"
+
+  build-pc:
+    name: Build for Windows
+    needs: check
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      HEARTH_RELEASE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No cache: a release is made from the source alone.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.99.1
+      - name: Build
+        run: cargo build --release --locked --workspace
+      - name: No program needs a C runtime that Windows does not have
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          foreach ($name in 'hearth-desktop', 'hearth', 'hearth-tray', 'hearth-mcp', 'hearth-setup') {
+            $file = "target/release/$name.exe"
+            $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Resolve-Path $file)))
+            foreach ($dll in 'VCRUNTIME140', 'MSVCP140') {
+              if ($text -match "$dll(_\w+)?\.dll") {
+                throw "$name.exe needs $dll.dll: the C runtime is not linked in. Is RUSTFLAGS set?"
+              }
+            }
+            Copy-Item $file dist
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pc-unsigned
+          path: dist/*.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  build-phone:
+    name: Build for Android
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.99.1
+          targets: aarch64-linux-android
+      - name: Build
+        shell: bash
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          bash phone/android/build.sh aarch64 unsigned
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phone-unsigned
+          path: phone/target/android/hearth-aarch64-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  # Never cargo AND never executes cargo-built binaries in a job that holds signing secrets.
+  sign-programs:
+    name: Sign PC programs
+    needs: [check, build-pc]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: release
+    env:
+      HAS_WINDOWS_KEY: ${{ secrets.HEARTH_WINDOWS_PFX_BASE64 != '' }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pc-unsigned
+          path: pc
+      - name: Take the Windows certificate in
+        if: env.HAS_WINDOWS_KEY == 'true'
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.HEARTH_WINDOWS_PFX_BASE64 }}
+          PFX_PASS: ${{ secrets.HEARTH_WINDOWS_PFX_PASS }}
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'windows.pfx'
+          $all = @()
+          $done = $false
+          try {
+            [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:PFX))
+            $pass = if ($env:PFX_PASS) { ConvertTo-SecureString $env:PFX_PASS -AsPlainText -Force } else { [Security.SecureString]::new() }
+            $all = @(Import-PfxCertificate -FilePath $file -CertStoreLocation Cert:\CurrentUser\My -Password $pass)
+            $mine = @($all | Where-Object HasPrivateKey)
+            if ($mine.Count -ne 1) { throw "The file must hold one certificate with its key, and it holds $($mine.Count)." }
+            "WINDOWS_THUMBPRINT=$($mine[0].Thumbprint)" >> $env:GITHUB_ENV
+            $done = $true
+          } finally {
+            Remove-Item $file -Force -ErrorAction SilentlyContinue
+            if (-not $done) {
+              foreach ($c in $all) { Remove-Item "Cert:\CurrentUser\My\$($c.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue }
+            }
+          }
+      - name: Sign the four PC programs
+        if: env.WINDOWS_THUMBPRINT != ''
+        shell: pwsh
+        run: |
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $signtool = Get-ChildItem $kits -Directory -Filter '10.*' | Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe is not here.' }
+          $files = 'pc/hearth-desktop.exe', 'pc/hearth.exe', 'pc/hearth-tray.exe', 'pc/hearth-mcp.exe'
+          & $signtool sign /sha1 $env:WINDOWS_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d Hearth $files
+          if ($LASTEXITCODE -ne 0) { throw "signtool sign ended with $LASTEXITCODE" }
+          & $signtool verify /pa /all $files
+          if ($LASTEXITCODE -ne 0) { throw "signtool verify ended with $LASTEXITCODE" }
+      - name: Take the Windows certificate out again
+        if: always() && env.WINDOWS_THUMBPRINT != ''
+        shell: pwsh
+        run: Remove-Item "Cert:\CurrentUser\My\$env:WINDOWS_THUMBPRINT" -DeleteKey
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pc-signed-programs
+          path: pc/*
+          if-no-files-found: error
+          retention-days: 3
+
+  # Runs the cargo-built packer in a job with NO signing secrets at all.
+  pack:
+    name: Pack installer
+    needs: [check, sign-programs]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pc-signed-programs
+          path: pc
+      - name: Pack the installer
+        shell: pwsh
+        run: |
+          $setup = "hearth-setup-$env:VERSION.exe"
+          New-Item -ItemType Directory packed | Out-Null
+          # It is a program with a window: without -Wait nobody waits for it, nor hears how it ended.
+          $packed = Start-Process pc/hearth-setup.exe -ArgumentList 'pack', '--from', 'pc', '--version', $env:VERSION, '--out', "packed/$setup" -Wait -PassThru
+          if ($packed.ExitCode -ne 0) { throw "pack ended with $($packed.ExitCode)" }
+          if (-not (Test-Path "packed/$setup")) { throw 'pack made no installer' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-unsigned
+          path: packed/*
+          if-no-files-found: error
+          retention-days: 3
+
+  # Signs the packed installer and Android APK; never runs cargo or cargo-built binaries.
+  sign-installer:
+    name: Sign installer and phone app
+    needs: [check, pack, build-phone]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: release
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      PHONE: ${{ needs.check.outputs.phone }}
+      HAS_WINDOWS_KEY: ${{ secrets.HEARTH_WINDOWS_PFX_BASE64 != '' }}
+      HAS_ANDROID_KEY: ${{ secrets.HEARTH_ANDROID_KEYSTORE_BASE64 != '' }}
+    steps:
+      # For phone/android/sign.sh alone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer-unsigned
+          path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: phone-unsigned
+          path: phone-app
+      - name: Take the Windows certificate in
+        if: env.HAS_WINDOWS_KEY == 'true'
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.HEARTH_WINDOWS_PFX_BASE64 }}
+          PFX_PASS: ${{ secrets.HEARTH_WINDOWS_PFX_PASS }}
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'windows.pfx'
+          $all = @()
+          $done = $false
+          try {
+            [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:PFX))
+            $pass = if ($env:PFX_PASS) { ConvertTo-SecureString $env:PFX_PASS -AsPlainText -Force } else { [Security.SecureString]::new() }
+            $all = @(Import-PfxCertificate -FilePath $file -CertStoreLocation Cert:\CurrentUser\My -Password $pass)
+            $mine = @($all | Where-Object HasPrivateKey)
+            if ($mine.Count -ne 1) { throw "The file must hold one certificate with its key, and it holds $($mine.Count)." }
+            "WINDOWS_THUMBPRINT=$($mine[0].Thumbprint)" >> $env:GITHUB_ENV
+            $done = $true
+          } finally {
+            Remove-Item $file -Force -ErrorAction SilentlyContinue
+            if (-not $done) {
+              foreach ($c in $all) { Remove-Item "Cert:\CurrentUser\My\$($c.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue }
+            }
+          }
+      - name: Sign the installer
+        shell: pwsh
+        run: |
+          $setup = "out/hearth-setup-$env:VERSION.exe"
+          if (-not $env:WINDOWS_THUMBPRINT) {
+            '::warning::No Windows certificate: the installer is not signed, and Windows warns whoever opens it.'
+            return
+          }
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $signtool = Get-ChildItem $kits -Directory -Filter '10.*' | Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe is not here.' }
+          & $signtool sign /sha1 $env:WINDOWS_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d Hearth $setup
+          if ($LASTEXITCODE -ne 0) { throw "signtool sign ended with $LASTEXITCODE" }
+          & $signtool verify /pa /all $setup
+          if ($LASTEXITCODE -ne 0) { throw "signtool verify ended with $LASTEXITCODE" }
+      - name: Take the Windows certificate out again
+        if: always() && env.WINDOWS_THUMBPRINT != ''
+        shell: pwsh
+        run: Remove-Item "Cert:\CurrentUser\My\$env:WINDOWS_THUMBPRINT" -DeleteKey
+      - name: Sign the phone app
+        if: env.HAS_ANDROID_KEY == 'true'
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.HEARTH_ANDROID_KEYSTORE_BASE64 }}
+          HEARTH_ANDROID_KEY_ALIAS: ${{ secrets.HEARTH_ANDROID_KEY_ALIAS }}
+          HEARTH_ANDROID_STORE_PASS: ${{ secrets.HEARTH_ANDROID_STORE_PASS }}
+          HEARTH_ANDROID_KEY_PASS: ${{ secrets.HEARTH_ANDROID_KEY_PASS }}
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export HEARTH_ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$HEARTH_ANDROID_KEYSTORE"' EXIT
+          base64 -d <<< "$KEYSTORE" > "$HEARTH_ANDROID_KEYSTORE"
+          unset KEYSTORE
+          bash phone/android/sign.sh phone-app/hearth-aarch64-unsigned.apk "out/hearth-phone-$PHONE.apk" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Say that there is no phone app
+        if: env.HAS_ANDROID_KEY != 'true'
+        shell: bash
+        run: echo "::warning::No key for Android, so this release has no phone app. One signed with a debug key is never given away."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Draft the release
+    needs: [check, sign-installer]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out
+      - name: Draft it, with the sum of each file
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          cd out
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Hearth $VERSION" --generate-notes -- *

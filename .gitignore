@@ -5,3 +5,12 @@
 .DS_Store
 Thumbs.db
 /out-*/
+# A Hyperpane of your own instead of the pinned one: see .cargo/hyperpane-local.toml.example.
+/.cargo/hyperpane-local.toml
+/.cargo/local/
+/phone/.cargo/hyperpane-local.toml
+/phone/.cargo/local/
+*.jks
+*.keystore
+*.pfx
+*.p12

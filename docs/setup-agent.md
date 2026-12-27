@@ -24,21 +24,18 @@ install them. Neither agent found: stop and tell the person Hearth needs one.
 
 ## 2. Build
 
-Ask where to keep the source. Both repositories go side by side in that folder.
+Ask where to keep the source.
 
 ```powershell
-git clone https://github.com/xKolosus/hyperpane
 git clone https://github.com/xKolosus/hearth
-git -C hyperpane checkout (Get-Content hearth\hyperpane.rev)
 cd hearth
-cargo build --release --workspace
+cargo build --release --locked --workspace
 ```
 
-`hyperpane.rev` names the Hyperpane commit Hearth was tested with. In a Bash shell:
-`git -C hyperpane checkout $(cat hearth/hyperpane.rev)`. If Hyperpane was there already and has changes of its own, do not switch
-it: ask the person. The first build takes several minutes: run it in the background and wait for it.
+Cargo fetches the UI library, Hyperpane, by itself, at the commit Hearth was tested with: clone nothing else. The first build takes
+several minutes: run it in the background and wait for it.
 
-**Check:** `git -C hyperpane rev-parse HEAD` is the commit in `hyperpane.rev`, and `target\release` holds `hearth.exe`, `hearth-desktop.exe`, `hearth-tray.exe` and `hearth-mcp.exe`.
+**Check:** the build ended without an error, and `target\release` holds `hearth.exe`, `hearth-desktop.exe`, `hearth-tray.exe` and `hearth-mcp.exe`.
 
 ## 3. Install
 
@@ -95,8 +92,9 @@ OpenCode, Codex). They tell an agent when to queue, whom to ask and when to clai
 Start `hearth-desktop.exe`. Its first page is for the person: signing in, API keys, projects. Never type a key for them. Then tell them, in a few lines:
 - what you installed and where, and which files you changed, with their backups;
 - that `hearth doctor` checks everything again at any time;
-- that *Mode* in the composer starts as *Default*: a Claude turn asks on a card, an Antigravity turn is refused what it
-  would have to ask about, and *Auto* lets the agent's own safety check decide;
+- that *Mode* in the composer starts as *Default*: both Claude and Antigravity turns ask on a card before writing or running
+  commands, and *Auto* lets the agent's own safety check decide;
+- that **Check for Updates** in Settings, About asks GitHub once a day for a newer Hearth, and that it is off: theirs to turn on;
 - that phones and other PCs can follow their sessions, and that this is off: `docs/remote-mobile.md`. Turning it on is theirs to do;
 - how to undo it all: restore the backups, `claude mcp remove hearth`, `agy mcp remove hearth`, delete the skills' folders, the
   program folder and `~/.hearth`.

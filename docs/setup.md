@@ -2,27 +2,25 @@
 
 About ten minutes, on Windows. An agent can do it for you: see [setup-agent.md](setup-agent.md).
 
-For now you build Hearth yourself. An installer exists and has been tried on a clean Windows, but it is not published yet.
+If the [releases](https://github.com/xKolosus/hearth/releases) have an installer, download `hearth-setup-<version>.exe`, run it and
+go on with [step 2](#2-check-it). It needs no administrator. An installer that is not signed makes Windows warn you: compare its
+sum with the one in `SHA256SUMS.txt` before you go on (`Get-FileHash hearth-setup-<version>.exe`). Otherwise build it yourself.
 
 ## What you need
 
-- [Rust](https://rustup.rs) (stable) and Git.
+- To build it: [Rust](https://rustup.rs) (the current stable) with the C++ build tools it asks for, and Git.
 - At least one of [Claude Code](https://code.claude.com/docs) (`claude`) or Google Antigravity (`agy`), signed in.
 
 ## 1. Build it
 
-Hearth expects its UI library in a folder beside it, at the commit it was tested with, which the file `hyperpane.rev` names:
-
 ```powershell
-git clone https://github.com/xKolosus/hyperpane
 git clone https://github.com/xKolosus/hearth
-git -C hyperpane checkout (Get-Content hearth\hyperpane.rev)
 cd hearth
-cargo build --release --workspace
+cargo build --release --locked --workspace
 ```
 
-In a Bash shell the third line is `git -C hyperpane checkout $(cat hearth/hyperpane.rev)`. After you update Hearth, run it again.
-(The [phone app](remote-mobile.md#building-the-app) needs another branch.)
+Cargo fetches the UI library, Hyperpane, by itself, at the commit Hearth was tested with. After you update Hearth, only the last
+line is needed. The [phone app](remote-mobile.md#building-the-app) is built on its own.
 
 This makes `hearth`, `hearth-desktop`, `hearth-tray` and `hearth-mcp` in `target\release`. Put them together in a folder
 that stays, for example `%LOCALAPPDATA%\Programs\Hearth`, and add it to your `PATH`.
@@ -138,13 +136,16 @@ at its provider.
 
 - Pick a session and write to it. If it is open in another app, your message waits for its next step there; **Continue here**
   ends it there and runs it from Hearth.
-- **Mode** in the composer decides what a run may do. In *Default* a Claude turn stops and
-  asks you on a card; an Antigravity turn cannot ask, so there it is refused. *Auto* lets the agent's own safety check decide. *Plan* only looks and proposes.
+- **Mode** in the composer decides what a run may do. In *Default* both Claude and Antigravity turns stop and
+  ask you on a card before writing or running commands. *Auto* lets the agent's own safety check decide. *Plan* only looks and proposes.
   Beside it, **Ask me** or **Never ask** holds for every session of that assistant: with *Never ask* it does anything without asking.
 - Run heavy commands through the queue so two agents never build at once: `hearth run -- cargo test`.
   Add `--name "Tests for the search page"` and the queue shows that instead of the command.
   It exits with the command's own code, and `hearth anvil` shows a job that failed or could not start as FAILED.
 - `hearth status`, `hearth usage` and `hearth anvil` show the same things in a terminal.
+- Right-click a project and pick **Project & Worktrees…** to see its files, what changed, and the copies agents work in.
+- Want to hear of a newer Hearth? Turn on **Check for Updates** in **Settings**, **About**. It asks GitHub once a day and is off
+  until you do.
 - See it all from your phone: [remote-mobile.md](remote-mobile.md).
 
 ## When something is off
@@ -153,7 +154,8 @@ at its provider.
 |---|---|
 | No sessions | `hearth doctor`; start one with `claude` or `agy` first |
 | A project missing from the lists | **Settings**, **Projects**, *Choose…*: it may be unticked |
-| The build stops in Hyperpane, or warns about it | put Hyperpane at the commit in `hyperpane.rev` (step 1) |
+| The build cannot fetch Hyperpane | check that `git ls-remote https://github.com/xKolosus/hyperpane.git` answers; behind a proxy, set `CARGO_NET_GIT_FETCH_WITH_CLI=true` |
+| The build warns that Hyperpane comes from `hyperpane-local.toml` | delete `.cargo/hyperpane-local.toml`, unless you put it there to work on Hyperpane |
 | A session listed under the wrong project | set `HEARTH_CODE_ROOTS` to the folders your projects are in |
 | "Rate / quota limit reached" | the plan is used up; the popover in the titlebar says when it is back |
 | Claude's quota shown with a "~" | an estimate from your own use; see `hearth quota --help` for a real reading |

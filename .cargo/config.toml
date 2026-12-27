@@ -1,3 +1,6 @@
+# A Hyperpane of your own instead of the pinned commit: copy hyperpane-local.toml.example to hyperpane-local.toml.
+include = [{ path = "hyperpane-local.toml", optional = true }]
+
 # Link the C runtime statically, matching Hyperpane's shipping setup.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]

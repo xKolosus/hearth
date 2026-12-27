@@ -469,4 +469,3 @@ fn hearth_status_describes_only_first_recent_repos_and_counts_the_rest() {
     let (one, _) = call_tool(&fix.paths, "hearth_status", json!({ "repo": "tide00" }));
     assert_eq!(one.matches("cl-more-").count(), 5, "asked about one, all of it: {one}");
 }
-

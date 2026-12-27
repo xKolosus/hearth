@@ -6,8 +6,8 @@ license.workspace = true
 
 [dependencies]
 chrono.workspace = true
-hyperpane = { path = "../../../hyperpane" }
-hyperpane-web = { path = "../../../hyperpane/hyperpane-web" }
+hyperpane.workspace = true
+hyperpane-web.workspace = true
 hearth-core = { path = "../hearth-core" }
 hearth-icon = { path = "../hearth-icon" }
 png = "0.18"

@@ -17,12 +17,22 @@ machine-wide build queue (Anvil) and carries mail between agents. Rust, Windows 
 | `skills` | Skills for agents that use Hearth | [list](skills/README.md) |
 | `docs` | For people. Pictures: `docs/images/make` | |
 
-## Hyperpane beside it
+## Hyperpane, pinned
 
-The desktop app, the installer and the phone app draw with Hyperpane, by path: `../hyperpane` next to this checkout. A
-worktree must sit where that path still resolves, or cargo stops before it compiles anything.
-`hyperpane.rev` holds the commit Hearth was tested with. Need a newer one? Change that line in the same commit as the code
-that needs it.
+The desktop app, the installer and the phone app draw with Hyperpane. Cargo fetches it from GitHub at one commit, so a worktree can
+sit anywhere. Need a newer one? In the same commit as the code that needs it, change `hyperpane.rev`, the root `Cargo.toml`,
+`phone/Cargo.toml` and both `Cargo.lock`. A test of `hearth-setup` (`hyperpane_pin.rs`) stops when they differ.
+
+To work on both at once, copy `.cargo/hyperpane-local.toml.example` to `.cargo/hyperpane-local.toml` (git ignores it) and name your
+checkout there. Until you delete it every build warns, `Cargo.lock` changes (do not commit that) and a release build stops.
+
+The fonts are in `assets/fonts`, copied from Hyperpane. Keep each `OFL.txt` beside its fonts.
+
+## Releases
+
+A tag `vX.Y.Z` that matches the root `Cargo.toml` starts `.github/workflows/release.yml`, which ends in a draft on GitHub. Only a
+person pushes the tag and publishes the draft. The jobs that run cargo get no secret, and the job that has them never runs cargo:
+keep it so. Never set `RUSTFLAGS` there: it replaces the flags in `.cargo/config.toml`.
 
 ## Build and test
 

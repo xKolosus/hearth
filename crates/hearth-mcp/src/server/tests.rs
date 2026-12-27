@@ -113,4 +113,3 @@ fn total_mcp_tool_schema_stays_compact() {
         "MCP tool schemas are paid on every session turn; got {chars} chars (cap 9,200)"
     );
 }
-

@@ -1,0 +1,3 @@
+# A Hyperpane of your own instead of the pinned commit: copy hyperpane-local.toml.example to hyperpane-local.toml.
+# Cargo also reads ../.cargo/config.toml here; what this folder says goes first.
+include = [{ path = "hyperpane-local.toml", optional = true }]

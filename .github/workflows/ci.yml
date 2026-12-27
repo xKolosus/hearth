@@ -1,0 +1,134 @@
+# Builds and tests every change. It has no secrets and may only read.
+#
+# RUSTFLAGS is never set here: it would take the place of the flags in .cargo/config.toml, and the programs would then need a
+# C runtime that a fresh Windows does not have.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  whitespace:
+    name: No stray spaces
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The whole tree against an empty one. The fonts' licence stays as its authors wrote it.
+      - name: Look for spaces at the end of a line and empty lines at the end of a file
+        shell: bash
+        run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD -- . ':(exclude,glob)**/OFL.txt'
+
+  windows:
+    name: Windows, ${{ matrix.name }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: core
+            packages: -p hearth-core
+          - name: desktop
+            packages: -p hearth-desktop
+          - name: the other programs
+            packages: -p hearth-tui -p hearth-mcp -p hearth-icon -p hearth-tray -p hearth-setup
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.name }}
+      - name: Test
+        run: cargo test --locked ${{ matrix.packages }}
+
+  phone:
+    name: Phone app, tests
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: phone
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: phone
+      - name: Test
+        run: cargo test --locked
+
+  android:
+    name: Phone app, Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.99.1
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: phone
+      - name: Build the app
+        shell: bash
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          bash phone/android/build.sh aarch64
+      # Keys made here and thrown away. Each refusal must be the right one: a script that fails for another reason proves nothing.
+      - name: Signing refuses what is not for people
+        shell: bash
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          apk=phone/target/android/hearth-aarch64.apk
+          keys=$RUNNER_TEMP/keys
+          mkdir "$keys"
+          key() { "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$1" -storepass throwaway -keypass throwaway -alias key -keyalg EC -validity 2 -dname "$2"; }
+          key "$keys/debug.keystore" "CN=Throwaway"
+          key "$keys/trial.jks" "CN=Hearth debug"
+          key "$keys/android.jks" "CN=Android Debug, O=Android, C=US"
+          key "$keys/good.jks" "CN=Throwaway"
+          export HEARTH_ANDROID_KEY_ALIAS=key HEARTH_ANDROID_STORE_PASS=throwaway
+
+          refused() {
+            local keystore=$1 why=$2 said
+            if said=$(HEARTH_ANDROID_KEYSTORE=$keystore bash phone/android/sign.sh "$apk" "$keys/out.apk" 2>&1); then
+              echo "::error::signed, but this had to be refused: $why"; return 1
+            fi
+            if [[ $said != *"$why"* ]]; then echo "::error::not refused for \"$why\", but: $said"; return 1; fi
+            if [ -e "$keys/out.apk" ]; then echo "::error::refused, but the app is there: $why"; return 1; fi
+            echo "refused: $why"
+          }
+          refused "" "HEARTH_ANDROID_KEYSTORE is not set"
+          refused "$keys/debug.keystore" "debug.keystore is for trying the app"
+          refused "$keys/trial.jks" "this key is for trying the app"
+          refused "$keys/android.jks" "this key is for trying the app"
+
+          HEARTH_ANDROID_KEYSTORE=$keys/good.jks bash phone/android/sign.sh "$apk" "$keys/out.apk"
+          test -s "$keys/out.apk"

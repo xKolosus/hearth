@@ -1,11 +1,12 @@
 # Hearth on your phone, and on another PC
 
-Follow your agents from an Android phone, or from another PC with Hearth. It works at home, on your own network, and is off
-until you turn it on.
+Follow your agents from an Android phone, or from another PC with Hearth. It works at home, on your own network, and away from home
+with Tailscale. It is off until you turn it on.
 
 ![Your phone and your other PCs](images/phone.png)
 
-**Not released yet.** You build the phone app yourself. It has been tried on one phone by cable and on Android's emulator.
+**New.** This page describes the phone app 0.3.8. If the newest [release](https://github.com/xKolosus/hearth/releases) has a
+`hearth-phone-….apk`, install that; otherwise [build it](#building-the-app). It has been tried on one phone and on Android's emulator.
 Watching one PC from another has been tried on one PC only, not yet between two. There is no iPhone app.
 
 ## Connect a phone
@@ -22,11 +23,37 @@ Watching one PC from another has been tried on one PC only, not yet between two.
 The phone now shows what works, what waits for you, the queue and your plans. To let it do more, press **Let It Answer** beside
 it on the same page. Then it can also:
 
-- allow or refuse what a Claude turn asks, and answer its questions;
-- send a message to a session, also to one that works without asking first;
-- stop a turn that Hearth runs.
+- allow or refuse what a turn of Claude or Antigravity asks, and answer Claude's questions;
+- send a message to a session, also to one that works without asking first. Claude reads it at its next step, Antigravity when its
+  answer is over. Antigravity takes no commands from a phone (a message that begins with `/`), and no message in a session that is
+  set to *Plan*;
+- stop a turn that Hearth runs;
+- start a new session with Claude or Antigravity in one of the projects you ticked: you pick the model, how much it thinks, and
+  whether it works in a worktree of its own. It always asks before it acts, whatever the PC's own setting is. Antigravity reads
+  the project's files without asking, but not those that usually hold secrets;
+- bring a worktree's work into the main branch, in two steps: first the phone shows what would come in and whether anything stands in
+  the way, then you press **Bring into main**. If either side changed meanwhile, the PC refuses and you look again. The phone
+  commits nothing: work that is not committed yet stays where it is;
+- remove a worktree of Hearth's that is clean, already brought in and in no session's use.
+
+Without that it can still look through the projects you ticked: their files, what changed, and their worktrees. Files that usually
+hold secrets, such as `.env`, are left out.
 
 One phone can follow several PCs.
+
+## Away from home, with Tailscale
+
+[Tailscale](https://tailscale.com) joins your devices into a private network of their own, also over mobile data. Hearth needs no
+setting for it, and nothing is opened to the internet.
+
+1. Install Tailscale on the PC and on the phone, and sign in to the same account on both. Leave it on.
+2. On the PC, run `hearth gateway status`: an address that begins with `100.` is now among those it names. Open Hearth on the phone
+   once while both are at home, so that it learns that address. A phone that you connect only now gets it with the code.
+3. Turn off Wi-Fi on the phone and open Hearth. It reaches the PC over mobile data.
+
+Nothing comes? Look whether the phone's Tailscale is on, the PC is awake, and Windows' firewall lets Hearth in on Tailscale's network,
+which Windows often counts as a public one. The connection is encrypted by Hearth as at home, with the PC's own certificate, so
+Tailscale carries what it cannot read.
 
 ## Watch another PC
 
@@ -81,15 +108,22 @@ other addresses, on the same port: for 8 seconds, only while the app is on the s
 
 ## Building the app
 
-It needs the Android SDK and NDK, a JDK, Rust's Android target, and Hyperpane's branch `claude/phone` beside this repository.
-Android 11 or later.
+It needs the Android SDK and NDK (`ANDROID_HOME`), a JDK (`JAVA_HOME`), and Rust's Android target. Everything else is fetched. The
+phone needs Android 11 or later.
 
 ```bash
+rustup target add aarch64-linux-android
 phone/android/build.sh aarch64
 ```
 
+The app is then in `phone/target/android`, signed with a key made on your PC for trying it. Android does not put an app over one that
+another key signed: remove the old one first, and connect the phone again.
+
 `x86_64` makes one for the emulator. With `debug` after it, a computer on the cable can read what the app keeps, its key to
 your PC included: never give such a file away.
+
+With `release` after it, the app is signed with a key of your own; `phone/android/sign.sh` says which variables name it. The
+app in a release is signed with Hearth's key: [SECURITY.md](../SECURITY.md#is-this-app-really-ours) says how to check that.
 
 ## What is asked and answered
 
@@ -104,12 +138,22 @@ Every request carries the phone's token; the answers are JSON.
 | `GET /changes?since=<mark>` | Waits up to 25 seconds and names what to read again |
 | `GET /anvil` | The build queue, without commands or folders. A job of a private or unknown project has no name |
 | `GET /usage` | What each plan has left, from the last saved reading |
+| `GET /models` | The providers and their models, as the PC last saved them, and which of them can start a session |
+| `GET /projects` | The projects you ticked, with their branches and worktrees |
+| `GET /diff?id=<id>` | What a session's folder has changed |
+| `GET /project/files`, `/project/file`, `/project/diff`, each with `?project=<name>` | A project's files, one file, what changed |
 | `GET /addresses` | Where this PC can be reached now. `/changes` names it when that changes |
-| `POST /say`, `/answer`, `/stop` | Sends a message, answers a request, stops a turn. Only for a phone that may answer |
+| `POST /say`, `/answer`, `/stop` | Sends a message, answers a request, stops a turn |
+| `POST /session/new` | Starts a session with Claude or Antigravity, which asks before it acts |
+| `POST /worktree/plan` | What bringing a branch in would do, and the two commits it looked at. It changes nothing |
+| `POST /worktree/land` | Brings in exactly those two commits, or refuses |
+| `POST /worktree/clean` | Removes a worktree of Hearth's that is clean, brought in and not in use |
+
+Every `POST` but `/pair` is only for a phone that may answer, and only over the encrypted connection. A phone starts at most five
+sessions a minute, and none while three answers that phones asked for are still being worked on.
 
 ## Planned
 
-- **From outside your home,** through a relay that passes on what it cannot read, because the phone and the PC encrypt it
-  between them. You will be able to run your own. Nothing of it is built. Tailscale may work today, since Hearth listens on its
-  address, but that has not been tried.
+- **From outside your home without Tailscale,** through a relay that passes on what it cannot read, because the phone and the PC
+  encrypt it between them. You will be able to run your own. Nothing of it is built.
 - **An iPhone app,** and a scanner in the Android one.

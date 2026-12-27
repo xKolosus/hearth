@@ -257,27 +257,27 @@ pub fn fonts() -> Fonts {
     static F: OnceLock<Fonts> = OnceLock::new();
     *F.get_or_init(|| Fonts {
         sans: register_or_windows(
-            include_bytes!("../../../../hyperpane/assets/fonts/figtree/Figtree-Regular.ttf"),
+            include_bytes!("../../../assets/fonts/figtree/Figtree-Regular.ttf"),
             r"C:\Windows\Fonts\segoeui.ttf",
         ),
         sans_med: register_or_windows(
-            include_bytes!("../../../../hyperpane/assets/fonts/figtree/Figtree-Medium.ttf"),
+            include_bytes!("../../../assets/fonts/figtree/Figtree-Medium.ttf"),
             r"C:\Windows\Fonts\segoeui.ttf",
         ),
         sans_semi: register_or_windows(
-            include_bytes!("../../../../hyperpane/assets/fonts/figtree/Figtree-SemiBold.ttf"),
+            include_bytes!("../../../assets/fonts/figtree/Figtree-SemiBold.ttf"),
             r"C:\Windows\Fonts\segoeuib.ttf",
         ),
         tab: register_or_windows(
-            include_bytes!("../../../../hyperpane/assets/fonts/figtree-tab/FigtreeTab-Regular.ttf"),
+            include_bytes!("../../../assets/fonts/figtree-tab/FigtreeTab-Regular.ttf"),
             r"C:\Windows\Fonts\segoeui.ttf",
         ),
         tab_med: register_or_windows(
-            include_bytes!("../../../../hyperpane/assets/fonts/figtree-tab/FigtreeTab-Medium.ttf"),
+            include_bytes!("../../../assets/fonts/figtree-tab/FigtreeTab-Medium.ttf"),
             r"C:\Windows\Fonts\segoeuib.ttf",
         ),
         tab_bold: register_or_windows(
-            include_bytes!("../../../../hyperpane/assets/fonts/figtree-tab/FigtreeTab-Bold.ttf"),
+            include_bytes!("../../../assets/fonts/figtree-tab/FigtreeTab-Bold.ttf"),
             r"C:\Windows\Fonts\segoeuib.ttf",
         ),
     })

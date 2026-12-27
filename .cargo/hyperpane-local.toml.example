@@ -1,0 +1,11 @@
+# To change Hyperpane and Hearth together: copy this file to hyperpane-local.toml, which git ignores, and put your own
+# checkout of Hyperpane below. A path starts at the folder that holds .cargo; a worktree elsewhere needs a full path.
+#
+# While the copy is there, Cargo.lock loses Hyperpane's commit: do not commit that change, and leave out --locked.
+# A build for people (HEARTH_RELEASE=1) stops until the copy is gone.
+#
+# Cargo reads this one in phone/ as well. The phone app does not use hyperpane-web, so it warns there of a patch not used.
+
+[patch."https://github.com/xKolosus/hyperpane.git"]
+hyperpane = { path = "../hyperpane" }
+hyperpane-web = { path = "../hyperpane/hyperpane-web" }

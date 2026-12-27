@@ -1,0 +1,8 @@
+# To change Hyperpane and the phone app together: copy this file to hyperpane-local.toml, which git ignores, and put your own
+# checkout of Hyperpane below. A path starts at the folder that holds .cargo (phone/); a worktree elsewhere needs a full path.
+#
+# While the copy is there, Cargo.lock loses Hyperpane's commit: do not commit that change. android/build.sh then makes only
+# apps for trying, never one for people.
+
+[patch."https://github.com/xKolosus/hyperpane.git"]
+hyperpane = { path = "../../hyperpane" }

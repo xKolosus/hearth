@@ -399,4 +399,3 @@ pub(super) fn tool_claims(paths: &HearthPaths, args: &Map<String, Value>) -> Val
 
     tool_result(out.trim_end(), false)
 }
-

@@ -129,10 +129,10 @@ pub fn fonts() -> Fonts {
     static FONTS: OnceLock<Fonts> = OnceLock::new();
     let font = |bytes: &'static [u8]| register_font(bytes).expect("a font built into the program");
     *FONTS.get_or_init(|| Fonts {
-        sans: font(include_bytes!("../../../../hyperpane/assets/fonts/figtree/Figtree-Regular.ttf")),
-        sans_med: font(include_bytes!("../../../../hyperpane/assets/fonts/figtree/Figtree-Medium.ttf")),
-        sans_semi: font(include_bytes!("../../../../hyperpane/assets/fonts/figtree/Figtree-SemiBold.ttf")),
-        tab: font(include_bytes!("../../../../hyperpane/assets/fonts/figtree-tab/FigtreeTab-Regular.ttf")),
+        sans: font(include_bytes!("../../../assets/fonts/figtree/Figtree-Regular.ttf")),
+        sans_med: font(include_bytes!("../../../assets/fonts/figtree/Figtree-Medium.ttf")),
+        sans_semi: font(include_bytes!("../../../assets/fonts/figtree/Figtree-SemiBold.ttf")),
+        tab: font(include_bytes!("../../../assets/fonts/figtree-tab/FigtreeTab-Regular.ttf")),
     })
 }
 

@@ -14,6 +14,8 @@ mod agents;
 mod app;
 mod draw;
 mod flow;
+#[cfg(test)]
+mod hyperpane_pin;
 mod install;
 mod journal;
 mod look;

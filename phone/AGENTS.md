@@ -1,7 +1,8 @@
 # The phone app: map
 
 Android app in Rust, drawn by Hyperpane, with a small Java layer. A workspace of its own: the PC's programs never build it,
-so `cargo test --workspace` at the root does not test it. It needs Hyperpane's branch `claude/phone` in `../hyperpane`.
+so `cargo test --workspace` at the root does not test it. Cargo fetches Hyperpane, at the same commit as for the PC
+([how to change it](../AGENTS.md#hyperpane-pinned)). To use your own copy: `.cargo/hyperpane-local.toml.example`.
 
 | To change | Start at |
 |---|---|
@@ -38,4 +39,9 @@ From `phone/`:
 - In a window on the PC: `hearth run -k build -- cargo build --bin phone-window`, then start it from `target/debug`, with `HEARTH_PHONE_DIR` set to a folder of its own.
 - For a phone: `android/build.sh aarch64`; for the emulator: `x86_64`. It needs `ANDROID_HOME` and `JAVA_HOME`, no Gradle.
   Never give away a file built with `debug`: a computer on the cable can read the key to the PC in it.
+- For people: `android/build.sh aarch64 release`, or `unsigned` and then `android/sign.sh <in.apk> <out.apk>`. `sign.sh` names the
+  variables it needs, and refuses a debug key and a debuggable app. Never put a password in an argument or a file here.
+- Android puts an update over the app only if the same key signed it. A new version raises `versionCode` and `versionName` in
+  `android/AndroidManifest.xml`.
+- The two scripts keep LF line endings: Linux and CI run them too.
 - By cable or in the emulator, PC and phone meet at `adb reverse tcp:7480 tcp:7480`.

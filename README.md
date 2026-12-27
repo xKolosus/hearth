@@ -12,8 +12,8 @@
 Hearth shows every Claude Code, Antigravity and OpenCode session on your machine in one light native window. You can write
 to them from there, see what is left of each plan, and run several agents at once without them getting in each other's way.
 
-> Early days: there is no release yet. Hearth is used daily on one Windows machine by the person who builds it, and this page
-> describes the source, which is ahead of that. Expect rough edges, and tell us about them.
+> Early days: Hearth is used daily on one Windows machine by the person who builds it. This page describes the source, which can
+> be ahead of the newest [release](https://github.com/xKolosus/hearth/releases). Expect rough edges, and tell us about them.
 
 ![A session in Hearth: the sessions on the left, the conversation in the middle, its team and tokens on the right](docs/images/focus.png)
 
@@ -28,12 +28,14 @@ to them from there, see what is left of each plan, and run several agents at onc
 | **What is left of each plan** | The 5-hour and weekly quota, and a pick of which model on which account should do a job now. |
 | **Agents that share a machine** | A queue for heavy builds, claims on parts of a project, a worktree per task, and a chat between agents. |
 | **Answers that go on** | Quit Hearth or update it while an agent works: the answer goes on, and is there when you open it again. |
-| **Your phone and your other PCs** | Follow your sessions from an Android phone or another PC at home. Off until you turn it on. |
+| **Your phone and your other PCs** | Follow your sessions from an Android phone or another PC, and start a new one from the phone. Off until you turn it on. |
 | **Limits on handed-over work** | A review or a fix given to Antigravity works on a copy, without a shell, and is checked afterwards. |
 
 ## Get started
 
-You need Windows 10 or 11, [Rust](https://rustup.rs), and Claude Code or Antigravity signed in. It takes about ten minutes.
+You need Windows 10 or 11, and Claude Code or Antigravity signed in. If the [releases](https://github.com/xKolosus/hearth/releases)
+have an installer, that is the short way. To build it yourself you also need [Rust](https://rustup.rs) and about ten minutes: one
+clone, one command.
 
 - **By hand:** follow [docs/setup.md](docs/setup.md).
 - **With an agent:** give it [docs/setup-agent.md](docs/setup-agent.md). It asks before it changes any settings.
@@ -76,6 +78,16 @@ The panel on the right has three tabs. **Session** holds the team, files, notes 
 agent made, without any network, and opens websites, which can reach neither this PC nor your home network. **Phone** shows an
 Android emulator, or a phone on a cable, to try an app in while an agent works on it. It needs Android's own tools.
 
+### A project's files, changes and worktrees
+
+Point at a project in the list and press its branch button, or right-click it and pick **Project & Worktrees…**. A sheet opens
+with three tabs:
+
+- **Files** shows the project's files, with colours for code. A changed file can also be seen as its changes.
+- **Changes** lists what is not committed yet.
+- **Worktrees** lists the copies that agents work in, and which session works in each. Bring its work into the main branch from
+  there, or remove a copy that is done.
+
 ### When it needs you
 
 A Claude turn started from the desktop app asks on a card: leave to run a command, a plan to approve, or a question. You see
@@ -88,6 +100,10 @@ the whole command before you allow it, and the turn goes on with your answer.
 Each answer runs in a small program of its own. Quit Hearth, or update it, and the agent works on; open Hearth again and you
 see what came meanwhile. A question waits for you for up to 12 hours. Closing the window with the X only hides it while an
 agent answers. This part is new and has mostly been tried in tests.
+
+After an answer, Claude Code stays ready for up to four minutes, so that your next message begins at once. This *warm seat*
+takes a few hundred MB. It is given up as soon as a build runs or waits, memory gets short, or another program wants the
+conversation. One session is kept so; `warm_sessions` in `~/.hearth/config.json` takes 0 to 2.
 
 ![An answer goes on without the window](docs/images/held.png)
 
@@ -153,15 +169,15 @@ It is a set of limits, not a sandbox: the system's temp folder stays open, for e
 
 ### Your phone and your other PCs
 
-See your sessions, the queue and your plans on an Android phone. If you allow it on the PC, the phone can also answer a
-question, send a message and stop an agent. Another PC with Hearth can show this one's sessions in its own list, and only
-show them.
+See your sessions, your projects, the queue and your plans on an Android phone. If you allow it on the PC, the phone can also
+answer a question, send a message, stop an agent, start a new Claude session, and bring a worktree's work into the main branch
+once you have looked at it. Another PC with Hearth can show this one's sessions in its own list, and only show them.
 
 ![Your phone and your other PCs](docs/images/phone.png)
 
-It works at home, over an encrypted connection between the two devices. There is no way in from outside your home yet, no
-iPhone app, and the Android app is something you build yourself. Read [how to connect one, and how it is kept
-safe](docs/remote-mobile.md).
+It works at home, over an encrypted connection between the two devices. Away from home it needs
+[Tailscale](docs/remote-mobile.md#away-from-home-with-tailscale) on both. There is no iPhone app. Read [how to connect one, and how
+it is kept safe](docs/remote-mobile.md).
 
 ### The tray, the terminal and the tools for agents
 
@@ -206,26 +222,33 @@ It reaches the network only for these:
 - **The agents' own programs** (`claude`, `agy`, `opencode`): your messages, what is left of a plan, and which models there are.
 - **The API providers you set up:** the conversations you have with them, and their list of models.
 - **GitHub**, through your own `gh`: the pull request of a session's branch and its checks.
+- **GitHub's public list of releases**, if you turn on **Check for updates** in **Settings**, **General**: once a day, whether a
+  newer Hearth is out. It is off until you do. The question says nothing about you or your PC beyond what any visit to a website
+  does, and nothing is downloaded: you get a link.
 - **[Lore](https://lore.kolosus.dev)**, if you have set it up: whether its server answers.
-- **Your phone and your other PCs**, if you connect them: directly, encrypted, on your own network. This is off until you turn
-  it on.
+- **Your phone and your other PCs**, if you connect them: directly, encrypted, on your own network or your Tailscale one. This is
+  off until you turn it on.
 - **Websites you open** in the Pages tab. Their addresses are checked against Microsoft's list of harmful sites, which you can
   turn off in Settings.
 - **An assistant's maker**, when you press Install on the setup page.
 
+Found a way around any of this? [SECURITY.md](SECURITY.md) says how to tell us in private.
+
 ## Working on Hearth
 
-It is written in Rust. The window and the phone app draw with [Hyperpane](https://github.com/xKolosus/hyperpane), a UI library
-expected in a folder beside this one, at the commit that `hyperpane.rev` names. Agents start at [AGENTS.md](AGENTS.md): each
-part has a map with where to look, what must not break and how to test it.
+It is written in Rust. The window and the phone app draw with [Hyperpane](https://github.com/xKolosus/hyperpane), a UI library that
+cargo fetches by itself, at the commit Hearth was tested with. To change both together, see
+[`.cargo/hyperpane-local.toml.example`](.cargo/hyperpane-local.toml.example). Agents start at [AGENTS.md](AGENTS.md): each part has a
+map with where to look, what must not break and how to test it.
 
 | Folder | What is in it |
 |---|---|
 | `crates/hearth-core` | all the logic; the programs are thin |
 | `crates/hearth-desktop`, `hearth-tray`, `hearth-tui`, `hearth-mcp` | the four programs |
-| `crates/hearth-setup` | the installer, built and tried but not published |
+| `crates/hearth-setup` | the installer |
 | `crates/hearth-icon` | the icon |
 | `phone` | the Android app |
+| `assets/fonts` | the fonts the programs carry |
 | `skills` | skills for agents that use Hearth |
 | `docs/images/make` | the scripts behind the pictures on this page |
 
@@ -235,6 +258,10 @@ More to read: [how it works](docs/how-it-works.md), the [design system](docs/des
 ## Licence
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), whichever you prefer.
+
+The programs carry the font [Figtree](https://github.com/erikdkennedy/figtree) and Figtree Tab, made from it, whose figures are all
+as wide. Both are under the SIL Open Font License 1.1: [Figtree's](assets/fonts/figtree/OFL.txt) and
+[Figtree Tab's](assets/fonts/figtree-tab/OFL.txt).
 
 Hearth is an independent project. It is not affiliated with Anthropic, Google or any other provider; their names and marks
 belong to them.
