@@ -166,6 +166,7 @@ impl RelayUiState {
                 let mut first = true;
                 for cell in cells() {
                     let shown = match (searching, cell.fold) {
+                        _ if cell.cell == set.update_row && now.update.is_none() => false,
                         (true, None) if folds => any_found,
                         (true, _) => found(cell),
                         (false, Some(of)) => now.open.contains(&of),
@@ -198,6 +199,19 @@ impl RelayUiState {
             ui.set_visible(of.dot, mark != PageMark::None);
             ui.set_fill(of.dot, Some(if mark == PageMark::Well { self.palette.green } else { self.palette.amber }));
         }
+    }
+
+    /// Tells under About of the newer Hearth that is out, or no longer.
+    pub fn show_update(&mut self, ui: &mut Ui, ids: &Ids, update: Option<hearth_core::updates::Version>) {
+        if self.settings.update == update {
+            return;
+        }
+        self.settings.update = update;
+        if let Some(version) = update {
+            let version = hearth_core::updates::version_text(version);
+            ui.set_text(ids.set.update_words, &format!("Hearth {version}. This one is {}.", env!("CARGO_PKG_VERSION")));
+        }
+        self.sync_settings_page(ui, ids);
     }
 
     /// "Reset Every Setting" asks once more before it does.
@@ -235,7 +249,11 @@ impl RelayUiState {
         let health = self.health(provider);
         if !health.binary_found {
             let on_with_key = if provider == Provider::OpenCode { ". With a key its models still chat" } else { "" };
-            let tone = if provider == Provider::OpenCode { Tone::Idle } else { Tone::Red };
+            // One assistant is enough: another that is not here is a choice, not a fault.
+            let has_another = [Provider::Anthropic, Provider::Google, Provider::OpenCode]
+                .into_iter()
+                .any(|other| other != provider && self.config.provider(other).enabled && self.health(other).binary_found);
+            let tone = if provider == Provider::OpenCode || has_another { Tone::Idle } else { Tone::Red };
             return (tone, "Not found", format!("Not installed on this PC{on_with_key}"), provider.is_subscription().then_some("Install"));
         }
         let until = |at: DateTime<Utc>| at.with_timezone(&chrono::Local).format("%-d %b").to_string();
@@ -265,7 +283,7 @@ impl RelayUiState {
                 ui.set_name(a.fix, &format!("{fix}: {}", provider_display_name(a.provider)));
             }
             let used = self.config.provider(a.provider).enabled;
-            look |= used && fix.is_some();
+            look |= used && fix.is_some() && tone != Tone::Idle;
             let health = self.health(a.provider);
             let wanted = &self.config.provider(a.provider).binary_path;
             let program = match (&health.resolved_binary, &health.version_line) {
@@ -284,6 +302,7 @@ impl RelayUiState {
             let color = match self.standing(provider).0 {
                 Tone::Green => p.green,
                 Tone::Amber => p.amber,
+                Tone::Idle => p.muted,
                 _ => p.red,
             };
             ui.set_fill(pip, Some(color));
@@ -433,4 +452,31 @@ pub(super) fn sentence_case(s: &str) -> String {
     let lower = s.replace(": ", " ").to_lowercase();
     let mut c = lower.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests_fixtures::{multi_repo_snapshot, sample_diagnostics};
+    use super::*;
+
+    #[test]
+    fn an_assistant_that_is_not_here_is_a_fault_only_when_there_is_no_other() {
+        let mut found = sample_diagnostics();
+        found.google.binary_found = false;
+        let (mut ui, ids, mut state) = build_with_config(multi_repo_snapshot(), HearthConfig::default(), found, true);
+        let mark = ids.set.pages.iter().find(|p| p.page == Page::Assistants).unwrap().dot;
+        let look = |ui: &mut Ui, state: &RelayUiState| {
+            state.refresh_settings_diagnostics(ui, &ids);
+            let (tone, short, _, fix) = state.standing(Provider::Google);
+            assert_eq!((short, fix), ("Not found", Some("Install")), "it can still be added");
+            (tone, ui.nodes[ids.aside_agy_pip].style.fill, ui.nodes[mark].visible)
+        };
+        let (muted, red) = (state.palette.muted, state.palette.red);
+        assert_eq!(look(&mut ui, &state), (Tone::Idle, Some(muted), false));
+        // OpenCode alone is enough, and one that is turned off does not count.
+        state.diagnostics.anthropic.binary_found = false;
+        assert_eq!(look(&mut ui, &state).0, Tone::Idle);
+        state.config.opencode.enabled = false;
+        assert_eq!(look(&mut ui, &state), (Tone::Red, Some(red), true));
+    }
 }

@@ -175,6 +175,7 @@ pub(crate) struct HearthApp {
     /// Scales the tree's fixed geometry to the UI zoom after every callback (free at 100%).
     pub(crate) zoom_pass: crate::zoom::ZoomPass,
     pub(crate) start_up: settings::StartUp,
+    pub(crate) updates: settings::UpdateWatch,
     /// The system's text size (Windows: Accessibility, Text size); the zoom multiplies it.
     pub(crate) system_text_scale: f32,
     /// The zoom the user chose (Ctrl+= / Ctrl+- / Settings); the one in force may be lower to fit the window.
@@ -328,6 +329,7 @@ impl HearthApp {
             menu_link: None,
             zoom_pass: crate::zoom::ZoomPass::default(),
             start_up: settings::StartUp::of_windows(),
+            updates: Default::default(),
             system_text_scale: 1.0,
             chosen_zoom,
             notice: None,
@@ -494,7 +496,7 @@ impl HearthApp {
         self.offer_models_in_settings(ui, true);
         self.ask_outside_config(ui);
         // One that was missing or signed out may have been installed or signed in since, here or outside Hearth.
-        let all_well = self.state.diagnostics_loaded && self.state.diagnostics.assistants_ready(&self.config);
+        let all_well = self.state.diagnostics_loaded && self.state.diagnostics.nothing_to_fix(&self.config);
         if all_well {
             self.spawn_lore_probe();
         } else {

@@ -137,6 +137,9 @@ pub struct HearthConfig {
     pub ui_diff_files_w: f32,
     /// Websites opened in Hearth go through Microsoft's check for known bad sites (SmartScreen).
     pub check_websites: bool,
+    /// Hearth looks once a day whether a newer one is out (`crate::updates`). Off until the person turns it on.
+    #[serde(default)]
+    pub check_updates: bool,
     /// Whether Anvil's page shows how it works beside the queue.
     pub ui_anvil_help: bool,
     /// Anvil's night window, "HH:MM-HH:MM" in local time (may wrap past midnight): long exclusive jobs wait for it.
@@ -189,7 +192,7 @@ fn default_warm_sessions() -> u8 {
 }
 
 /// Each one keeps a few hundred MB.
-const MOST_WARM_SESSIONS: u8 = 2;
+pub const MOST_WARM_SESSIONS: u8 = 2;
 
 impl Default for HearthConfig {
     fn default() -> Self {
@@ -281,6 +284,7 @@ impl Default for HearthConfig {
             ui_pages_w: 560.0,
             ui_diff_files_w: 300.0,
             check_websites: true,
+            check_updates: false,
             ui_anvil_help: true,
             anvil_night_window: crate::anvil::DEFAULT_NIGHT_WINDOW.to_string(),
             anvil_long_exclusive_minutes: crate::anvil::DEFAULT_LONG_EXCLUSIVE_MINUTES,
@@ -551,11 +555,20 @@ pub struct SystemDiagnostics {
 }
 
 impl SystemDiagnostics {
-    /// Whether every assistant in use was found, and none says that its sign-in is over or ends soon.
+    /// Whether an assistant in use was found and does not say that its sign-in is over or ends soon. One is enough to
+    /// work with.
     pub fn assistants_ready(&self, cfg: &HearthConfig) -> bool {
         let now = chrono::Utc::now();
-        let ready = |on: bool, health: &ProviderHealth| !on || (health.binary_found && health.login.as_ref().is_none_or(|l| l.problem(now).is_none()));
-        ready(cfg.google.enabled, &self.google) && ready(cfg.anthropic.enabled, &self.anthropic)
+        let ready = |on: bool, health: &ProviderHealth| on && health.binary_found && health.login.as_ref().is_none_or(|l| l.problem(now).is_none());
+        ready(cfg.google.enabled, &self.google) || ready(cfg.anthropic.enabled, &self.anthropic) || ready(cfg.opencode.enabled, &self.opencode)
+    }
+
+    /// Whether every enabled assistant was found and has no sign-in problem. Used by Settings to know when re-probing can
+    /// be skipped.
+    pub fn nothing_to_fix(&self, cfg: &HearthConfig) -> bool {
+        let now = chrono::Utc::now();
+        let ok = |on: bool, health: &ProviderHealth| !on || (health.binary_found && health.login.as_ref().is_none_or(|l| l.problem(now).is_none()));
+        self.assistants_ready(cfg) && ok(cfg.google.enabled, &self.google) && ok(cfg.anthropic.enabled, &self.anthropic) && ok(cfg.opencode.enabled, &self.opencode)
     }
 }
 
@@ -578,16 +591,7 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
     let key_statuses = crate::key_store::key_statuses(cfg);
     let lore_status = crate::lore::probe_lore_status();
 
-    let hearth_mcp_bin = resolve_binary(if cfg!(windows) {
-        "hearth-mcp.exe"
-    } else {
-        "hearth-mcp"
-    })
-    .map(PathBuf::from)
-    .or_else(|| {
-        let p = PathBuf::from(r"D:\tools\hearth\bin\hearth-mcp.exe");
-        p.is_file().then_some(p)
-    });
+    let hearth_mcp_bin = hearth_mcp_binary();
 
     let config_path = HearthConfig::config_path(paths);
     let opencode_sessions_dir = paths.hearth_state_dir.join("sessions").join("opencode");
@@ -631,20 +635,27 @@ pub fn probe_diagnostics(cfg: &HearthConfig, paths: &HearthPaths) -> SystemDiagn
     }
 }
 
+const HEARTH_MCP: &str = if cfg!(windows) { "hearth-mcp.exe" } else { "hearth-mcp" };
+
+/// Hearth's own program for the agents' tools: the one installed with this program, else the one on PATH.
+fn hearth_mcp_binary() -> Option<PathBuf> {
+    let own = std::env::current_exe().ok();
+    own.and_then(|exe| beside(&exe, HEARTH_MCP)).or_else(|| resolve_binary(HEARTH_MCP).map(PathBuf::from))
+}
+
+/// The file `name` in the folder of `program`, if it is there.
+fn beside(program: &Path, name: &str) -> Option<PathBuf> {
+    Some(program.parent()?.join(name)).filter(|p| p.is_file())
+}
+
 /// Register `hearth-mcp` into Antigravity (`agy mcp add hearth <bin>`) cleanly via the sanctioned CLI.
 pub fn register_hearth_mcp_in_agy(cfg: &HearthConfig) -> Result<String, String> {
     let agy_bin = resolve_binary(&cfg.google.binary_path)
         .ok_or_else(|| format!("Antigravity CLI '{}' not found on PATH", cfg.google.binary_path))?;
-    let mcp_bin = resolve_binary(if cfg!(windows) {
-        "hearth-mcp.exe"
-    } else {
-        "hearth-mcp"
-    })
-    .or_else(|| {
-        let p = PathBuf::from(r"D:\tools\hearth\bin\hearth-mcp.exe");
-        p.is_file().then(|| p.to_string_lossy().to_string())
-    })
-    .ok_or_else(|| "hearth-mcp.exe not found in PATH or D:\\tools\\hearth\\bin".to_string())?;
+    let mcp_bin = hearth_mcp_binary()
+        .ok_or_else(|| format!("{HEARTH_MCP} was not found beside Hearth's own programs or on PATH"))?
+        .to_string_lossy()
+        .to_string();
 
     let mut cmd = Command::new(&agy_bin);
     cmd.args(["mcp", "add", "hearth", &mcp_bin]);
@@ -814,20 +825,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_assistant_in_use_that_is_missing_or_signed_out_is_not_ready() {
+    fn one_assistant_that_works_is_enough_to_be_ready() {
         let mut cfg = HearthConfig::default();
-        (cfg.google.enabled, cfg.anthropic.enabled) = (true, true);
         let found = ProviderHealth { binary_found: true, ..Default::default() };
         let login = |signed_in| Some(CliLogin { signed_in, expires: None });
-        let mut d = SystemDiagnostics { google: found.clone(), anthropic: ProviderHealth { login: login(true), ..found.clone() }, ..Default::default() };
-        assert!(d.assistants_ready(&cfg), "one that cannot say is taken to be");
+        let mut d = SystemDiagnostics::default();
+        assert!(!d.assistants_ready(&cfg), "nothing is installed");
+        d.anthropic = ProviderHealth { login: login(true), ..found.clone() };
+        assert!(d.assistants_ready(&cfg), "Claude alone");
         d.anthropic.login = login(false);
-        assert!(!d.assistants_ready(&cfg));
-        d.anthropic.login = login(true);
-        d.google.binary_found = false;
-        assert!(!d.assistants_ready(&cfg));
+        assert!(!d.assistants_ready(&cfg), "signed out, and there is no other");
+        d.google = found.clone();
+        assert!(d.assistants_ready(&cfg), "one that cannot say is taken to be signed in");
         cfg.google.enabled = false;
-        assert!(d.assistants_ready(&cfg), "one that is not used is nobody's trouble");
+        assert!(!d.assistants_ready(&cfg), "one that is turned off does not count");
+        d.opencode = found;
+        assert!(d.assistants_ready(&cfg), "OpenCode is one too");
+    }
+
+    #[test]
+    fn hearths_tools_are_looked_for_beside_the_program_itself() {
+        let tmp = TempDir::new().unwrap();
+        let program = tmp.path().join("hearth.exe");
+        assert_eq!(beside(&program, HEARTH_MCP), None);
+        fs::write(tmp.path().join(HEARTH_MCP), "").unwrap();
+        assert_eq!(beside(&program, HEARTH_MCP), Some(tmp.path().join(HEARTH_MCP)));
     }
 
     #[test]
@@ -846,6 +868,7 @@ mod tests {
         let old: HearthConfig = serde_json::from_str(r#"{"poll_interval_secs": 5}"#).unwrap();
         assert_eq!((old.anvil_keep_cores, old.anvil_keep_ram_mb, old.keep_awake), (2, 3 * 1024, false));
         assert_eq!((old.new_session_with, old.ctrl_enter_sends), (None, false));
+        assert!(!old.check_updates, "the network is asked only once the person says so");
         assert_eq!((old.warm_sessions, old.warm_sessions_cap()), (1, 1));
         let warm = |n: u8| serde_json::from_str::<HearthConfig>(&format!(r#"{{"warm_sessions": {n}}}"#)).unwrap().warm_sessions_cap();
         assert_eq!((warm(0), warm(2), warm(9)), (0, 2, 2));

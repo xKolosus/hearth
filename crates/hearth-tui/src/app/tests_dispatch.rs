@@ -27,9 +27,9 @@ fn build_send_request_covers_all_targets_and_guards() {
     assert_eq!(req0.provider, Provider::Anthropic);
     assert_eq!(
         req0.resume_session_id.as_deref(),
-        Some("e9d04e41-parrots-claude")
+        Some("e9d04e41-harbour-claude")
     );
-    assert_eq!(req0.repo_name, "parrots");
+    assert_eq!(req0.repo_name, "harbour");
     assert_eq!(req0.prompt, "Check LOD1 normals");
     assert!(st.composer.is_empty());
     assert!(!st.composing);
@@ -260,13 +260,13 @@ fn slash_commands_execute_claim_unlock_help_usage_and_new() {
     st.target = 1; // Anthropic
     st.composer = "/claim crates/world foliage shader".into();
     dispatch_send(&engine, &mut st, &tx, true);
-    assert!(st.status_line.contains("Claimed parrots:crates/world"));
+    assert!(st.status_line.contains("Claimed harbour:crates/world"));
     assert!(st.status_line.contains("CLAUDE"));
     assert_eq!(engine.ledger().list_claims().len(), 1);
 
     // /unlock releases held build lock
     engine
-        .acquire_lock("parrots", Provider::Anthropic, "cargo test")
+        .acquire_lock("harbour", Provider::Anthropic, "cargo test")
         .unwrap();
     st.composing = true;
     st.composer = "/unlock".into();
@@ -290,7 +290,7 @@ fn slash_commands_execute_claim_unlock_help_usage_and_new() {
     .expect("new session request");
     assert_eq!(req.provider, Provider::Google);
     assert!(req.resume_session_id.is_none());
-    assert_eq!(req.repo_name, "parrots");
+    assert_eq!(req.repo_name, "harbour");
     assert_eq!(req.prompt, "Generate cypress");
     st.busy = false;
 
@@ -305,9 +305,9 @@ fn slash_commands_execute_claim_unlock_help_usage_and_new() {
 fn search_typing_backspace_esc_arrows_and_slash_handoff_instruction() {
     let mut st = TuiState::new(HearthEngine::demo_snapshot(Vec::new()));
 
-    // Enter search mode, type "parrots", navigate with Down/Up, backspace, and Esc-clear
+    // Enter search mode, type "harbour", navigate with Down/Up, backspace, and Esc-clear
     handle_key(&mut st, KeyCode::Char('/'), KeyModifiers::NONE, false);
-    for ch in "parrots".chars() {
+    for ch in "harbour".chars() {
         handle_key(&mut st, KeyCode::Char(ch), KeyModifiers::NONE, false);
     }
     assert_eq!(st.visible_sessions().len(), 2);
@@ -316,7 +316,7 @@ fn search_typing_backspace_esc_arrows_and_slash_handoff_instruction() {
     handle_key(&mut st, KeyCode::Up, KeyModifiers::NONE, false);
     assert_eq!(st.session_idx, 0);
     handle_key(&mut st, KeyCode::Backspace, KeyModifiers::NONE, false);
-    assert_eq!(st.search_query, "parrot");
+    assert_eq!(st.search_query, "harbou");
     handle_key(&mut st, KeyCode::Esc, KeyModifiers::NONE, false);
     assert!(!st.search_active);
     assert!(st.search_query.is_empty());

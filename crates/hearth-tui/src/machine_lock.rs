@@ -1,5 +1,5 @@
-//! The machine's real build lock, the file serve follows (`external_lock` in `~/.hearth/anvil.json`, today Parrots
-//! master's build.lock). Hearth's older `hearth lock` writes its own `~/.hearth/build-lock.json`, which nobody else
+//! The machine's real build lock, the file serve follows (`external_lock` in `~/.hearth/anvil.json`: another project's
+//! build.lock, for one). Hearth's older `hearth lock` writes its own `~/.hearth/build-lock.json`, which nobody else
 //! reads: on its own it said FREE while another session's build held the machine.
 
 use hearth_core::serve::{AnvilSettings, LockFile, LockSource};
@@ -76,10 +76,10 @@ mod tests {
         assert_eq!(machine_lock(&p), MachineLock::Free(file.clone()));
         assert!(machine_lock(&p).refusal().is_none());
 
-        std::fs::write(&file, "parrots-characters slot_head: gaits, cap 55 min 19:32:26\n").unwrap();
+        std::fs::write(&file, "harbour-props slot_head: boats, cap 55 min 19:32:26\n").unwrap();
         let held = machine_lock(&p);
         assert!(held.is_held());
-        assert!(held.summary().unwrap().ends_with(": parrots-characters slot_head: gaits, cap 55 min 19:32:26"));
+        assert!(held.summary().unwrap().ends_with(": harbour-props slot_head: boats, cap 55 min 19:32:26"));
         assert!(held.refusal().unwrap().contains("hearth run"));
     }
 }

@@ -3,7 +3,7 @@ use super::tests::{run_cli, seed_dual_provider_fixture, test_engine};
 use super::{Cli, Cmd};
 use chrono::{Duration, Utc};
 use clap::Parser;
-use hearth_core::{Provider, QuotaBucket, Snapshot};
+use hearth_core::{HearthConfig, HearthEngine, Provider, QuotaBucket, Snapshot};
 use std::fs;
 use tempfile::TempDir;
 
@@ -18,13 +18,13 @@ fn cli_status_demo_human_and_json_output() {
     assert!(human.contains("Google Mana:"));
     assert!(human.contains("5h=66%"));
     assert!(human.contains("weekly=93%"));
-    assert!(human.contains("parrots"));
-    assert!(human.contains("lore"));
+    assert!(human.contains("harbour"));
+    assert!(human.contains("meadow"));
 
     let filtered =
-        run_cli(&engine, &["hearth", "--demo", "status", "--repo", "lore"]).unwrap();
-    assert!(filtered.contains("lore"));
-    assert!(!filtered.contains("parrots"));
+        run_cli(&engine, &["hearth", "--demo", "status", "--repo", "meadow"]).unwrap();
+    assert!(filtered.contains("meadow"));
+    assert!(!filtered.contains("harbour"));
 
     let json_out = run_cli(&engine, &["hearth", "--demo", "status", "--json"]).unwrap();
     let snap: Snapshot = serde_json::from_str(&json_out).expect("valid snapshot json");
@@ -295,6 +295,78 @@ fn cli_open_error_paths() {
     assert!(err_claude.contains("claude binary not found"));
 }
 
+/// Has the check look for programs that are not there, so that this PC's own assistants are not asked anything.
+fn no_real_assistants(engine: &HearthEngine) {
+    let nowhere = |name: &str| engine.paths.raw.hearth_state_dir.join("nowhere").join(name).display().to_string();
+    let mut cfg = HearthConfig::default();
+    cfg.google.binary_path = nowhere("agy.exe");
+    cfg.anthropic.binary_path = nowhere("claude.exe");
+    cfg.save(&engine.paths.raw).unwrap();
+}
+
+#[test]
+fn doctor_finds_nothing_wrong_with_one_assistant() {
+    let tmp = TempDir::new().unwrap();
+    let mut engine = seed_dual_provider_fixture(&tmp);
+    no_real_assistants(&engine);
+    let stub = tmp.path().join("stub.exe");
+    fs::write(&stub, b"stub").unwrap();
+
+    engine.paths.claude_bin = Some(stub.clone());
+    let human = run_cli(&engine, &["hearth", "doctor"]).unwrap();
+    assert!(human.contains("[INFO] agy binary     : not found"), "{human}");
+    assert!(human.contains("[INFO] claude sign-in : Claude Code does not say"), "{human}");
+    assert!(human.contains("[INFO] google quota   : not checked"), "{human}");
+    assert!(human.contains("Summary: all checks healthy"), "{human}");
+    let v: serde_json::Value = serde_json::from_str(&run_cli(&engine, &["hearth", "doctor", "--json"]).unwrap()).unwrap();
+    assert_eq!((&v["healthy"], &v["google_quota"]["checked"]), (&true.into(), &false.into()));
+    assert!(v["binaries"]["claude"]["signed_in"].is_null() && v["update"].is_null());
+
+    // Antigravity alone: now its quota counts, unless it is turned off in Hearth (while Claude is still available).
+    (engine.paths.agy_bin, engine.paths.claude_bin) = (Some(stub.clone()), None);
+    let human = run_cli(&engine, &["hearth", "doctor"]).unwrap();
+    assert!(human.contains("[INFO] claude binary  : not found") && !human.contains("claude sign-in"), "{human}");
+    assert!(human.contains("[WARN] google quota   : not cached") && human.contains("Summary: 1 warning(s)"), "{human}");
+    engine.paths.claude_bin = Some(stub);
+    let mut cfg = HearthConfig::load(&engine.paths.raw);
+    cfg.google.enabled = false;
+    cfg.save(&engine.paths.raw).unwrap();
+    let human = run_cli(&engine, &["hearth", "doctor"]).unwrap();
+    assert!(human.contains("Summary: all checks healthy"), "{human}");
+}
+
+#[test]
+fn doctor_tells_of_a_newer_hearth_and_stays_healthy() {
+    let tmp = TempDir::new().unwrap();
+    let mut engine = seed_dual_provider_fixture(&tmp);
+    no_real_assistants(&engine);
+    let stub = tmp.path().join("claude.exe");
+    fs::write(&stub, b"stub").unwrap();
+    engine.paths.claude_bin = Some(stub);
+    let file = engine.paths.raw.hearth_state_dir.join("update-check.json");
+    // Days old: doctor reads it and does not look again.
+    let known = r#"{"tried_at": "2026-01-01T00:00:00Z", "latest": "v999.0.1"}"#;
+    fs::write(&file, known).unwrap();
+
+    // Off by default: doctor hides cached update notices too.
+    assert!(!run_cli(&engine, &["hearth", "doctor"]).unwrap().contains("is out"));
+
+    let mut cfg = HearthConfig::load(&engine.paths.raw);
+    cfg.check_updates = true;
+    cfg.save(&engine.paths.raw).unwrap();
+
+    let url = "https://github.com/xKolosus/hearth/releases/tag/v999.0.1";
+    let human = run_cli(&engine, &["hearth", "doctor"]).unwrap();
+    assert!(human.contains(&format!("[INFO] update         : Hearth 999.0.1 is out: {url}")), "{human}");
+    assert!(human.contains("Summary: all checks healthy"), "{human}");
+    let v: serde_json::Value = serde_json::from_str(&run_cli(&engine, &["hearth", "doctor", "--json"]).unwrap()).unwrap();
+    assert_eq!((&v["healthy"], &v["update"]["url"]), (&true.into(), &url.into()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), known);
+
+    fs::write(&file, known.replace("v999.0.1", "v0.0.1")).unwrap();
+    assert!(!run_cli(&engine, &["hearth", "doctor"]).unwrap().contains("is out"));
+}
+
 #[test]
 fn cli_doctor_human_and_json_against_tempdir_fixture() {
     let tmp = TempDir::new().unwrap();
@@ -307,6 +379,7 @@ fn cli_doctor_human_and_json_against_tempdir_fixture() {
     fs::write(&fake_claude, b"stub").unwrap();
     engine.paths.agy_bin = Some(fake_agy);
     engine.paths.claude_bin = Some(fake_claude);
+    no_real_assistants(&engine);
 
     // Seed fresh cached quota, active build lock, and overlapping claims directly in ledger
     engine

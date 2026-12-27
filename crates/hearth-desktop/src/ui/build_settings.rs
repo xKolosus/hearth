@@ -78,6 +78,10 @@ pub struct SetIds {
     pub private: Id,
     /// Who does what kind of work.
     pub roles: super::roles::RoleIds,
+    /// The row that tells of a newer Hearth, there only while one is known; its words, and the button to its page.
+    pub update_row: Id,
+    pub update_words: Id,
+    pub update_page: Id,
     pub open_folder: Id,
     pub file: Id,
     pub reset: Id,
@@ -118,6 +122,8 @@ pub struct SettingsState {
     pub starts_up: bool,
     /// Anvil lets short jobs go first, as its file says.
     pub short_first: bool,
+    /// The newer Hearth that is out, as far as is known.
+    pub update: Option<hearth_core::updates::Version>,
     /// "Reset Every Setting" was pressed once.
     pub reset_asked: bool,
     pub roles: super::roles::RolesState,
@@ -125,7 +131,7 @@ pub struct SettingsState {
 
 impl Default for SettingsState {
     fn default() -> Self {
-        SettingsState { page: Page::General, query: String::new(), open: vec![Provider::Anthropic], models: HashMap::new(), typed: None, starts_up: false, short_first: false, reset_asked: false, roles: Default::default() }
+        SettingsState { page: Page::General, query: String::new(), open: vec![Provider::Anthropic], models: HashMap::new(), typed: None, starts_up: false, short_first: false, update: None, reset_asked: false, roles: Default::default() }
     }
 }
 
@@ -441,6 +447,8 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     b.opt(Key::ArchiveAfter, "Archive a Session After", "This long without use. Nothing is deleted.", Kind::Pick(days));
     b.group(Some("This PC"));
     b.opt(Key::KeepAwake, "Stay Awake While Agents Work", "Uses more power: the PC does not sleep until they are done", Kind::Switch);
+    let ready = ["Off", "1 session", "2 sessions"].map(PickItem::new).into();
+    b.opt(Key::WarmSessions, "Keep Claude Ready", "Answers start sooner. Each one keeps a few hundred MB for 4 minutes.", Kind::Pick(ready));
 
     let hours = || (0..HALF_HOURS).map(|i| PickItem::new(half_hour(i))).collect();
     b.page(Page::Notifications, "Notifications", "What Windows tells you when you are doing something else.");
@@ -554,6 +562,12 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     b.page(Page::About, "About", &format!("Hearth {}", env!("CARGO_PKG_VERSION")));
     b.group(Some("This PC"));
     b.opt(Key::PcName, "Name", "What your phone and other PCs see", Kind::Text(config.machine.effective_name()));
+    b.group(Some("Updates"));
+    b.opt(Key::CheckUpdates, "Check for Updates", "Checks GitHub Releases once a day. Off by default.", Kind::Switch);
+    let update_row = b.cell("newer version release download");
+    let (row, update_words) = b.row_in(update_row, "A Newer Hearth Is Out", "Checking\u{2026}");
+    let update_page = b.button(row, "Open Its Page", "Open the newer Hearth's page");
+    b.ui.set_visible(update_row, false);
     b.group(Some("Advanced"));
     let (row, file) = b.row("Settings File", "~/.hearth/config.json", "folder config json state");
     let open_folder = b.button(row, "Open Folder", "Open Hearth's folder");
@@ -578,6 +592,9 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
         projects,
         private,
         roles,
+        update_row,
+        update_words,
+        update_page,
         open_folder,
         file,
         reset,

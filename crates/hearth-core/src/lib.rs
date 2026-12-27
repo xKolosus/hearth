@@ -72,6 +72,7 @@ pub mod session_prefs;
 pub mod snapshot;
 pub mod stderr_tail;
 pub mod tasks;
+pub mod updates;
 pub mod work;
 
 /// Pure domain entities, value objects, and scheduling/coordination policies.

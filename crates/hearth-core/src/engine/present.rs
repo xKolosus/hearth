@@ -319,24 +319,24 @@ impl HearthEngine {
                     .to_string(),
                 size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(42_000),
                 path: p,
-                repo_name: "parrots".to_string(),
+                repo_name: "harbour".to_string(),
                 session_id: format!("agy-demo-{i:04}"),
             })
             .collect();
 
         let sessions = vec![
             Session {
-                id: "e9d04e41-parrots-claude".into(),
+                id: "e9d04e41-harbour-claude".into(),
                 provider: Provider::Anthropic,
                 model: "Claude Opus 5.5".into(),
-                title: "Wire Chelva fog + swaying cypress foliage pass".into(),
-                repo_name: "parrots".into(),
-                repo_root: Some(PathBuf::from(r"D:\code\parrots")),
-                cwd: Some(PathBuf::from(r"D:\code\parrots")),
+                title: "Add sea fog and swaying reeds to the pier".into(),
+                repo_name: "harbour".into(),
+                repo_root: Some(PathBuf::from(r"D:\code\harbour")),
+                cwd: Some(PathBuf::from(r"D:\code\harbour")),
                 branch: Some("master".into()),
                 status: SessionStatus::Answering,
                 last_role: "assistant".into(),
-                last_message: "Props confirmed cypress wind sway +0.05 ms at 1600x900; updating LOD1 card normals.".into(),
+                last_message: "The reeds cost 0.05 ms at 1600x900; updating the normals of the far ones.".into(),
                 updated_at: now - Duration::seconds(6),
                 last_turn_secs: Some(11.4),
                 active_secs: 420.0,
@@ -345,17 +345,17 @@ impl HearthEngine {
                 artifacts: Vec::new(),
             },
             Session {
-                id: "b5bd2028-parrots-agy".into(),
+                id: "b5bd2028-harbour-agy".into(),
                 provider: Provider::Google,
                 model: "Gemini 4 Neon (High) + Nano Banana".into(),
-                title: "Moncada street corner & panot lookdev batch".into(),
-                repo_name: "parrots".into(),
-                repo_root: Some(PathBuf::from(r"D:\code\parrots")),
-                cwd: Some(PathBuf::from(r"D:\code\parrots")),
+                title: "Textures for the quay and the fish market".into(),
+                repo_name: "harbour".into(),
+                repo_root: Some(PathBuf::from(r"D:\code\harbour")),
+                cwd: Some(PathBuf::from(r"D:\code\harbour")),
                 branch: Some("master".into()),
                 status: SessionStatus::ToolUse("image-generator".into()),
                 last_role: "tool".into(),
-                last_message: "Generated seamless 20 cm panot pavement & weathered lime plaster textures.".into(),
+                last_message: "Generated seamless cobblestone and weathered plaster textures.".into(),
                 updated_at: now - Duration::seconds(18),
                 last_turn_secs: Some(8.2),
                 active_secs: 285.0,
@@ -364,17 +364,17 @@ impl HearthEngine {
                 artifacts: gallery.clone(),
             },
             Session {
-                id: "196702e1-hp3d-claude".into(),
+                id: "196702e1-lantern-claude".into(),
                 provider: Provider::Anthropic,
                 model: "Claude Opus 5.5".into(),
-                title: "hp-3d Sky::Scattering + Toksvig roughness fold".into(),
-                repo_name: "hyperpane-engine".into(),
-                repo_root: Some(PathBuf::from(r"D:\code\hyperpane-engine")),
-                cwd: Some(PathBuf::from(r"D:\code\hyperpane-engine")),
+                title: "Softer light at dusk, without banding".into(),
+                repo_name: "lantern".into(),
+                repo_root: Some(PathBuf::from(r"D:\code\lantern")),
+                cwd: Some(PathBuf::from(r"D:\code\lantern")),
                 branch: Some("main".into()),
                 status: SessionStatus::Idle,
                 last_role: "assistant".into(),
-                last_message: "Preetham analytic daylight + interleaved gradient noise dither landed green.".into(),
+                last_message: "The new sky and its dither are in, and every test passes.".into(),
                 updated_at: now - Duration::minutes(4),
                 last_turn_secs: Some(19.6),
                 active_secs: 840.0,
@@ -383,17 +383,17 @@ impl HearthEngine {
                 artifacts: Vec::new(),
             },
             Session {
-                id: "8c6ef30f-lore-agy".into(),
+                id: "8c6ef30f-meadow-agy".into(),
                 provider: Provider::Google,
                 model: "Gemini 4 Neon (High)".into(),
-                title: "Lore search p95 reranker audit (205ms -> 151ms)".into(),
-                repo_name: "lore".into(),
-                repo_root: Some(PathBuf::from(r"D:\code\lore")),
-                cwd: Some(PathBuf::from(r"D:\code\lore")),
+                title: "Make the plant search faster (205 ms -> 151 ms)".into(),
+                repo_name: "meadow".into(),
+                repo_root: Some(PathBuf::from(r"D:\code\meadow")),
+                cwd: Some(PathBuf::from(r"D:\code\meadow")),
                 branch: Some("main".into()),
                 status: SessionStatus::Idle,
                 last_role: "assistant".into(),
-                last_message: "Guard quality 1.000, trap silence 12/12, context 699 -> 637 tokens.".into(),
+                last_message: "The slowest searches take 151 ms now, and the results are the same.".into(),
                 updated_at: now - Duration::minutes(12),
                 last_turn_secs: Some(14.1),
                 active_secs: 610.0,
@@ -404,26 +404,26 @@ impl HearthEngine {
         ];
 
         let repos = vec![
-            RepoSummary { name: "parrots".into(), anthropic_count: 1, google_count: 1, active_anthropic: 1, active_google: 1, anthropic_tokens: 127_400, google_tokens: 63_300, active_secs: 705.0 },
-            RepoSummary { name: "hyperpane-engine".into(), anthropic_count: 1, google_count: 0, active_anthropic: 0, active_google: 0, anthropic_tokens: 217_600, google_tokens: 0, active_secs: 840.0 },
-            RepoSummary { name: "lore".into(), anthropic_count: 0, google_count: 1, active_anthropic: 0, active_google: 0, anthropic_tokens: 0, google_tokens: 130_900, active_secs: 610.0 },
-            RepoSummary { name: "gatafy".into(), anthropic_count: 0, google_count: 0, active_anthropic: 0, active_google: 0, anthropic_tokens: 0, google_tokens: 0, active_secs: 0.0 },
-            RepoSummary { name: "hyperpane".into(), anthropic_count: 0, google_count: 0, active_anthropic: 0, active_google: 0, anthropic_tokens: 0, google_tokens: 0, active_secs: 0.0 },
+            RepoSummary { name: "harbour".into(), anthropic_count: 1, google_count: 1, active_anthropic: 1, active_google: 1, anthropic_tokens: 127_400, google_tokens: 63_300, active_secs: 705.0 },
+            RepoSummary { name: "lantern".into(), anthropic_count: 1, google_count: 0, active_anthropic: 0, active_google: 0, anthropic_tokens: 217_600, google_tokens: 0, active_secs: 840.0 },
+            RepoSummary { name: "meadow".into(), anthropic_count: 0, google_count: 1, active_anthropic: 0, active_google: 0, anthropic_tokens: 0, google_tokens: 130_900, active_secs: 610.0 },
+            RepoSummary { name: "orchard".into(), anthropic_count: 0, google_count: 0, active_anthropic: 0, active_google: 0, anthropic_tokens: 0, google_tokens: 0, active_secs: 0.0 },
+            RepoSummary { name: "willow".into(), anthropic_count: 0, google_count: 0, active_anthropic: 0, active_google: 0, anthropic_tokens: 0, google_tokens: 0, active_secs: 0.0 },
         ];
 
         let claims = vec![
             ActiveClaim {
-                repo: "parrots".into(),
-                area: "crates/world/foliage".into(),
+                repo: "harbour".into(),
+                area: "crates/world/reeds".into(),
                 provider: Provider::Anthropic,
-                purpose: "Cypress wind sway & LOD1 normals".into(),
+                purpose: "Reeds in the wind".into(),
                 claimed_at: now - Duration::minutes(14),
             },
             ActiveClaim {
-                repo: "parrots".into(),
-                area: "assets/lookdev".into(),
+                repo: "harbour".into(),
+                area: "assets/quay".into(),
                 provider: Provider::Google,
-                purpose: "Nano Banana panot & plaster textures".into(),
+                purpose: "Cobblestone and plaster textures".into(),
                 claimed_at: now - Duration::minutes(8),
             },
         ];
@@ -515,5 +515,20 @@ pub fn fmt_bytes(b: u64) -> String {
         format!("{:.0} KB", b as f64 / 1024.0)
     } else {
         format!("{b} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_demo_shows_invented_projects_only() {
+        let snap = HearthEngine::demo_snapshot(vec![PathBuf::from("quay.png")]);
+        let repos: Vec<&str> = snap.repos.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(repos, ["harbour", "lantern", "meadow", "orchard", "willow"]);
+        assert!(snap.sessions.iter().all(|s| repos.contains(&s.repo_name.as_str())));
+        assert!(snap.gallery.iter().all(|a| repos.contains(&a.repo_name.as_str())));
+        assert!(snap.claims.iter().all(|c| repos.contains(&c.repo.as_str())));
     }
 }

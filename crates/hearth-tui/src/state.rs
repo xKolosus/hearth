@@ -300,32 +300,32 @@ mod tests {
         st.tab = Tab::Claims;
         assert_eq!(st.visible_sessions().len(), 4);
 
-        // Select repo index 1 ("parrots": 1 Anthropic + 1 Google)
+        // Select repo index 1 ("harbour": 1 Anthropic + 1 Google)
         st.repo_idx = 1;
-        assert_eq!(st.selected_repo(), Some("parrots"));
+        assert_eq!(st.selected_repo(), Some("harbour"));
         st.tab = Tab::Board;
         assert_eq!(st.visible_sessions().len(), 2);
 
         st.tab = Tab::Anthropic;
         assert_eq!(st.visible_sessions().len(), 1);
-        assert_eq!(st.visible_sessions()[0].repo_name, "parrots");
+        assert_eq!(st.visible_sessions()[0].repo_name, "harbour");
         assert_eq!(st.visible_sessions()[0].provider, Provider::Anthropic);
 
         st.tab = Tab::Google;
         assert_eq!(st.visible_sessions().len(), 1);
         assert_eq!(st.visible_sessions()[0].provider, Provider::Google);
 
-        // Select repo index 3 ("lore": 0 Anthropic + 1 Google)
+        // Select repo index 3 ("meadow": 0 Anthropic + 1 Google)
         st.repo_idx = 3;
-        assert_eq!(st.selected_repo(), Some("lore"));
+        assert_eq!(st.selected_repo(), Some("meadow"));
         st.tab = Tab::Anthropic;
         assert!(st.visible_sessions().is_empty());
         st.tab = Tab::Google;
         assert_eq!(st.visible_sessions().len(), 1);
 
-        // Select repo index 4 ("gatafy": 0 sessions) and out-of-range repo_idx
+        // Select repo index 4 ("orchard": 0 sessions) and out-of-range repo_idx
         st.repo_idx = 4;
-        assert_eq!(st.selected_repo(), Some("gatafy"));
+        assert_eq!(st.selected_repo(), Some("orchard"));
         st.tab = Tab::Board;
         assert!(st.visible_sessions().is_empty());
 
@@ -342,14 +342,14 @@ mod tests {
         st.session_idx = 1;
         assert_eq!(
             st.selected_session().map(|s| s.id.as_str()),
-            Some("b5bd2028-parrots-agy")
+            Some("b5bd2028-harbour-agy")
         );
 
         // Out-of-bounds index falls back to first visible session
         st.session_idx = 99;
         assert_eq!(
             st.selected_session().map(|s| s.id.as_str()),
-            Some("e9d04e41-parrots-claude")
+            Some("e9d04e41-harbour-claude")
         );
     }
 
@@ -379,16 +379,16 @@ mod tests {
         st.snap.sessions[3].status = SessionStatus::Error("timeout".into());
 
         // Search matches repo, model, title, last_message, and id (case-insensitive)
-        st.search_query = "PARROTS".into();
+        st.search_query = "HARBOUR".into();
         assert_eq!(st.visible_sessions().len(), 2);
 
         st.search_query = "b5bd2028".into(); // id match
         assert_eq!(st.visible_sessions().len(), 1);
-        assert_eq!(st.visible_sessions()[0].id, "b5bd2028-parrots-agy");
+        assert_eq!(st.visible_sessions()[0].id, "b5bd2028-harbour-agy");
 
-        st.search_query = "panot".into(); // last_message match
+        st.search_query = "cobblestone".into(); // last_message match
         assert_eq!(st.visible_sessions().len(), 1);
-        assert_eq!(st.visible_sessions()[0].id, "b5bd2028-parrots-agy");
+        assert_eq!(st.visible_sessions()[0].id, "b5bd2028-harbour-agy");
 
         st.search_query.clear();
         st.active_only = true;
@@ -443,14 +443,14 @@ mod tests {
         let now = chrono::Utc::now();
         st.snap.claims = vec![
             ActiveClaim {
-                repo: "parrots".into(),
+                repo: "harbour".into(),
                 area: "crates/world".into(),
                 provider: Provider::Anthropic,
                 purpose: "wind".into(),
                 claimed_at: now,
             },
             ActiveClaim {
-                repo: "parrots".into(),
+                repo: "harbour".into(),
                 area: "crates/world/trees.rs".into(),
                 provider: Provider::Google,
                 purpose: "trees".into(),

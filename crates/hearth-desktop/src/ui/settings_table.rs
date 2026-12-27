@@ -2,7 +2,7 @@
 //! built from these, a change is saved through them, and "back to the usual" is the same read on a fresh config.
 
 use super::EFFORT_LEVELS;
-use hearth_core::config::ProviderConfig;
+use hearth_core::config::{ProviderConfig, MOST_WARM_SESSIONS};
 use hearth_core::{split_effort, DefaultView, HearthConfig, Provider, TerminalPreference};
 
 /// A section on the left.
@@ -44,6 +44,8 @@ pub enum Key {
     EnterSends,
     ArchiveAfter,
     KeepAwake,
+    /// How many Claude Code programs wait for the next message: the row is their number.
+    WarmSessions,
     TellNeeds,
     TellFailed,
     TellFinished,
@@ -75,6 +77,7 @@ pub enum Key {
     AndroidSdk,
     AndroidEmulators,
     PcName,
+    CheckUpdates,
     LookEvery,
 }
 
@@ -214,6 +217,7 @@ pub fn read(key: Key, cfg: &HearthConfig) -> Val {
         Key::NewWith => Val::Pick(NEW_WITH.iter().position(|p| *p == cfg.new_session_with).unwrap_or(0)),
         Key::EnterSends => Val::Pick(usize::from(cfg.ctrl_enter_sends)),
         Key::KeepAwake => Val::On(cfg.keep_awake),
+        Key::WarmSessions => Val::Pick(cfg.warm_sessions_cap()),
         Key::TellNeeds => Val::On(cfg.notices.needs_you),
         Key::TellFailed => Val::On(cfg.notices.failed),
         Key::TellFinished => Val::On(cfg.notices.finished),
@@ -253,6 +257,7 @@ pub fn read(key: Key, cfg: &HearthConfig) -> Val {
         Key::Terminal => Val::Pick(cfg.terminal.as_index()),
         Key::WezTerm => Val::Text(cfg.wezterm_path.clone()),
         Key::PcName => Val::Text(cfg.machine.name.clone().unwrap_or_default()),
+        Key::CheckUpdates => Val::On(cfg.check_updates),
         Key::LookEvery => Val::Pick(nearest(&POLL_INTERVAL_SECS, u32::try_from(cfg.poll_interval_secs).unwrap_or(u32::MAX))),
     }
 }
@@ -269,6 +274,7 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
         Key::NewWith => cfg.new_session_with = NEW_WITH.get(val.pick()).copied().flatten(),
         Key::EnterSends => cfg.ctrl_enter_sends = val.pick() == 1,
         Key::KeepAwake => cfg.keep_awake = val.on(),
+        Key::WarmSessions => cfg.warm_sessions = u8::try_from(val.pick()).unwrap_or(MOST_WARM_SESSIONS).min(MOST_WARM_SESSIONS),
         Key::TellNeeds => cfg.notices.needs_you = val.on(),
         Key::TellFailed => cfg.notices.failed = val.on(),
         Key::TellFinished => cfg.notices.finished = val.on(),
@@ -331,6 +337,7 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
         Key::Terminal => cfg.terminal = TerminalPreference::from_index(val.pick()),
         Key::WezTerm => cfg.wezterm_path = val.text(),
         Key::PcName => cfg.machine.name = some(val.text()),
+        Key::CheckUpdates => cfg.check_updates = val.on(),
         Key::LookEvery => cfg.poll_interval_secs = POLL_INTERVAL_SECS.get(val.pick()).copied().unwrap_or(5).into(),
     }
 }
@@ -352,6 +359,8 @@ mod tests {
             (NewWith, Val::Pick(1)),
             (EnterSends, Val::Pick(1)),
             (KeepAwake, Val::On(true)),
+            (WarmSessions, Val::Pick(2)),
+            (CheckUpdates, Val::On(true)),
             (TellNeeds, Val::On(false)),
             (TellFailed, Val::On(false)),
             (TellFinished, Val::On(false)),
@@ -388,6 +397,16 @@ mod tests {
         // Quiet from half past seven to half past seven would be all day: not taken.
         write(QuietStarts, &mut cfg, Val::Pick(15));
         assert_eq!(cfg.notices.quiet_hours, "23:00-07:30");
+    }
+
+    #[test]
+    fn no_more_than_two_claudes_are_kept_ready() {
+        let mut cfg = HearthConfig { warm_sessions: 9, ..HearthConfig::default() };
+        assert_eq!(read(Key::WarmSessions, &cfg), Val::Pick(2), "a number set by hand shows as what it does");
+        for (row, kept) in [(0, 0), (1, 1), (2, 2), (9, 2), (999, 2)] {
+            write(Key::WarmSessions, &mut cfg, Val::Pick(row));
+            assert_eq!((cfg.warm_sessions, cfg.warm_sessions_cap()), (kept, usize::from(kept)));
+        }
     }
 
     #[test]

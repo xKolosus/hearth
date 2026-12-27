@@ -217,14 +217,14 @@ fn search_active_only_triage_focus_dossier_and_help_keys() {
     // Live typeahead search (`/`): typing filters live, Enter keeps filter, Esc clears
     handle_key(&mut st, KeyCode::Char('/'), KeyModifiers::NONE, false);
     assert!(st.search_active);
-    for ch in "parrots".chars() {
+    for ch in "harbour".chars() {
         handle_key(&mut st, KeyCode::Char(ch), KeyModifiers::NONE, false);
     }
-    assert_eq!(st.search_query, "parrots");
+    assert_eq!(st.search_query, "harbour");
     assert_eq!(st.visible_sessions().len(), 2);
     handle_key(&mut st, KeyCode::Enter, KeyModifiers::NONE, false);
     assert!(!st.search_active);
-    assert_eq!(st.search_query, "parrots");
+    assert_eq!(st.search_query, "harbour");
     // Esc in normal mode clears search filter
     handle_key(&mut st, KeyCode::Esc, KeyModifiers::NONE, false);
     assert!(st.search_query.is_empty());

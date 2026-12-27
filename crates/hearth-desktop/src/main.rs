@@ -393,6 +393,7 @@ impl HearthApp {
         self.drain_page_engine(ui);
         self.reload_changed_page(ui);
         self.watch_setup(ui);
+        self.watch_updates(ui);
         self.state.tick_clocks(ui, &self.ids);
         self.remember_open();
         self.draft_file.save_soon();

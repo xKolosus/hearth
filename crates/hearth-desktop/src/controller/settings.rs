@@ -4,9 +4,13 @@ use super::{save_config_guarded, HearthApp};
 use crate::ui::{checked_setting, read_setting, set_entries, usual_setting, write_setting, RoleAct, SetKey, SetPart, SetVal};
 use hearth_core::route::{Route, RoleEntry};
 use hearth_core::serve::AnvilSettings;
+use hearth_core::updates::Version;
 use hearth_core::{db::HearthDb, split_effort, with_effort, HearthConfig, Provider};
 use hyperpane::widgets::{Ui, UiEvent};
 use std::collections::HashSet;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 /// Windows' entry that starts Hearth: read, and set.
 #[derive(Clone, Copy)]
@@ -22,6 +26,28 @@ impl StartUp {
         return StartUp { is: hearth_core::os::startup::is_enabled, set: hearth_core::os::startup::set };
         #[cfg(any(not(windows), test))]
         StartUp { is: || false, set: |_| Err("not on this system".into()) }
+    }
+}
+
+/// The look for a newer Hearth: on a thread of its own, and only while the person has it on.
+pub(crate) struct UpdateWatch {
+    /// Knows by itself whether GitHub is asked again or the last answer still counts.
+    look: fn(&HearthConfig, &Path) -> Option<Version>,
+    answer: Option<Receiver<Option<Version>>>,
+    looked: Option<Instant>,
+}
+
+/// GitHub is asked once a day; this is how soon a window that stays open notices that the day is over.
+const LOOK_FOR_UPDATE_EVERY: Duration = Duration::from_secs(60 * 60);
+
+impl Default for UpdateWatch {
+    /// A test's window never uses the network.
+    fn default() -> Self {
+        #[cfg(not(test))]
+        let look = |cfg: &HearthConfig, state_dir: &Path| hearth_core::updates::check_if_due(cfg, state_dir, env!("CARGO_PKG_VERSION"));
+        #[cfg(test)]
+        let look = |_: &HearthConfig, _: &Path| None;
+        UpdateWatch { look, answer: None, looked: None }
     }
 }
 
@@ -109,6 +135,11 @@ impl HearthApp {
             self.open_private_projects(ui);
         } else if id == set.mcp_link {
             self.spawn_mcp_registration(ui, self.config.clone());
+        } else if id == set.update_page {
+            let page = self.state.settings.update.map(hearth_core::updates::release_url);
+            if let Some(Err(e)) = page.map(|url| crate::platform_os::open_in_browser(&url)) {
+                self.say(ui, e);
+            }
         } else if id == set.open_folder {
             if let Err(e) = crate::platform_os::open_folder_in_explorer(&self.paths.hearth_state_dir) {
                 self.say(ui, e);
@@ -325,6 +356,13 @@ impl HearthApp {
         if is(|k| matches!(k, SetKey::LookEvery)) {
             self.fallback_poll_ticks = self.config.poll_interval_secs.clamp(5, 60) as u32;
         }
+        if is(|k| matches!(k, SetKey::CheckUpdates)) {
+            // Turned on, the next tick looks; turned off, nothing is said any more.
+            self.updates.looked = None;
+            if !self.config.check_updates {
+                self.state.show_update(ui, &self.ids, None);
+            }
+        }
         let places = is(|k| matches!(k, SetKey::ProjectFolders | SetKey::KeysFolder));
         if places {
             self.paths = self.config.apply_to_paths(&self.base_paths);
@@ -338,6 +376,32 @@ impl HearthApp {
         }
         // Which plans show, their numbers and their colours go by the settings.
         self.state.refresh_kpis(ui, &self.ids);
+    }
+
+    /// Takes in what the look for a newer Hearth found, and starts the next one when it is time. Called every second.
+    pub(crate) fn watch_updates(&mut self, ui: &mut Ui) {
+        if let Some(answer) = &self.updates.answer {
+            let found = match answer.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(found) => found,
+                Err(TryRecvError::Disconnected) => None,
+            };
+            self.updates.answer = None;
+            // It may have been turned off in the meantime.
+            if self.config.check_updates {
+                self.state.show_update(ui, &self.ids, found);
+            }
+        }
+        if !self.config.check_updates || self.updates.looked.is_some_and(|at| at.elapsed() < LOOK_FOR_UPDATE_EVERY) {
+            return;
+        }
+        self.updates.looked = Some(Instant::now());
+        let (tx, rx) = mpsc::channel();
+        self.updates.answer = Some(rx);
+        let (look, cfg, state_dir) = (self.updates.look, self.config.clone(), self.base_paths.hearth_state_dir.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(look(&cfg, &state_dir));
+        });
     }
 
     /// The two settings that are not in Hearth's file: the tray's menu changes one too, and Anvil has the other.
@@ -475,7 +539,7 @@ mod tests {
     fn the_search_finds_a_setting_in_whichever_section_it_is() {
         let tmp = TempStateDir::new("set-search");
         let (mut ui, mut app) = in_settings(&tmp);
-        assert_eq!(rows(&ui, &app), ["Zoom", "Conversation Text", "Start with Windows", "Open On", "Show the Panel on the Right", "Start New Sessions With", "Send Messages With", "Archive a Session After", "Stay Awake While Agents Work"]);
+        assert_eq!(rows(&ui, &app), ["Zoom", "Conversation Text", "Start with Windows", "Open On", "Show the Panel on the Right", "Start New Sessions With", "Send Messages With", "Archive a Session After", "Stay Awake While Agents Work", "Keep Claude Ready"]);
         let tools = app.ids.set.pages.iter().find(|p| p.page == SetPage::Assistants).unwrap().nav;
         assert!(app.on_settings_event(&mut ui, &UiEvent::Clicked(tools)));
         assert!(rows(&ui, &app).contains(&"Claude: Model".to_string()));
@@ -601,6 +665,64 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
         assert!(ui.toggle_on(switch), "the switch says what is so");
         assert!(ui.nodes[app.ids.set.error_banner].visible);
+    }
+
+    #[test]
+    fn a_newer_hearth_is_looked_for_only_while_that_is_on() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        let tmp = TempStateDir::new("set-updates");
+        let (mut ui, mut app) = in_settings(&tmp);
+        app.updates.look = |cfg, _| {
+            assert!(cfg.check_updates);
+            LOOKS.fetch_add(1, SeqCst);
+            Some((999, 0, 1))
+        };
+        let answered = |ui: &mut Ui, app: &mut HearthApp| {
+            for _ in 0..1000 {
+                app.watch_updates(ui);
+                if app.updates.answer.is_none() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("no answer");
+        };
+        app.watch_updates(&mut ui);
+        assert!(app.updates.answer.is_none() && LOOKS.load(SeqCst) == 0, "off until the person turns it on");
+        let row = app.ids.set.update_row;
+        app.state.open_settings_page(&mut ui, &app.ids, SetPage::About);
+        assert!(!ui.nodes[row].visible);
+
+        app.put_setting(&mut ui, SetKey::CheckUpdates, SetVal::On(true));
+        assert!(on_disk(&tmp).check_updates);
+        answered(&mut ui, &mut app);
+        assert!(ui.nodes[row].visible);
+        assert!(ui.nodes[app.ids.set.update_words].text().starts_with("Hearth 999.0.1."));
+        app.watch_updates(&mut ui);
+        assert!(app.updates.answer.is_none() && LOOKS.load(SeqCst) == 1, "not again within the hour");
+
+        app.put_setting(&mut ui, SetKey::CheckUpdates, SetVal::On(false));
+        assert!(!ui.nodes[row].visible);
+        // Turned off while the answer is on its way: it is not shown.
+        app.put_setting(&mut ui, SetKey::CheckUpdates, SetVal::On(true));
+        app.watch_updates(&mut ui);
+        app.put_setting(&mut ui, SetKey::CheckUpdates, SetVal::On(false));
+        answered(&mut ui, &mut app);
+        assert!(!ui.nodes[row].visible && app.state.settings.update.is_none());
+    }
+
+    #[test]
+    fn how_many_claudes_wait_is_chosen_from_a_list() {
+        let tmp = TempStateDir::new("set-warm");
+        let (mut ui, mut app) = in_settings(&tmp);
+        let (list, back) = (app.ids.set.opt(SetKey::WarmSessions).control, app.ids.set.opt(SetKey::WarmSessions).back);
+        assert_eq!((app.state.pickers.selected(list), ui.nodes[back].visible), (1, false));
+        for pick in [0, 2] {
+            app.state.pickers.set_selected(&mut ui, list, pick);
+            assert!(app.on_setting_picked(&mut ui, list));
+            assert_eq!((usize::from(on_disk(&tmp).warm_sessions), ui.nodes[back].visible), (pick, true));
+        }
     }
 
     #[test]

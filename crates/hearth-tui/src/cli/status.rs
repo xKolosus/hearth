@@ -4,7 +4,7 @@ use crate::state::{active_claim_overlaps, needs_attention, session_urgency};
 use chrono::{DateTime, Utc};
 use hearth_core::{
     detect_overlaps, discover_repos, fmt_bytes, fmt_duration, fmt_relative, fmt_tokens,
-    fmt_turn_secs, probe_diagnostics, HearthConfig, HearthEngine,
+    fmt_turn_secs, probe_diagnostics, updates, CliLogin, HearthConfig, HearthEngine,
 };
 use serde_json::json;
 use std::io::Write;
@@ -207,6 +207,21 @@ pub(super) fn cmd_usage_inner(
     Ok(())
 }
 
+/// The warning when there is nothing to work with. One assistant is enough: another that is missing is no trouble.
+fn nothing_installed(agy: bool, claude: bool, opencode: bool) -> Option<&'static str> {
+    (!agy && !claude && !opencode).then_some("no assistant is installed: Hearth works with Claude Code, Antigravity or OpenCode")
+}
+
+/// How Claude Code's sign-in is doing: the mark of its line, and the words.
+fn claude_sign_in(login: Option<&CliLogin>, now: DateTime<Utc>) -> (&'static str, String) {
+    let Some(login) = login else { return ("[INFO]", "Claude Code does not say".into()) };
+    match (login.problem(now), login.expires) {
+        (Some(problem), _) => ("[WARN]", format!("{problem} (`claude auth login` signs in)")),
+        (None, Some(at)) => ("[OK]  ", format!("signed in until {}", at.with_timezone(&chrono::Local).format("%Y-%m-%d"))),
+        (None, None) => ("[OK]  ", "signed in".into()),
+    }
+}
+
 pub(super) fn cmd_doctor(
     engine: &HearthEngine,
     json_mode: bool,
@@ -264,12 +279,24 @@ pub(super) fn cmd_doctor(
         .map(|t| (now - t).num_seconds().max(0) as u64);
     let quota_fresh = !cached_quota.is_empty() && quota_age_secs.is_some_and(|s| s <= 3600);
 
+    let nothing = nothing_installed(
+        agy_path.is_some() && cfg.google.enabled,
+        claude_path.is_some() && cfg.anthropic.enabled,
+        diag.opencode.binary_found && cfg.opencode.enabled,
+    );
+    // Only of the Claude Code this program found: the check may know another one.
+    let claude_login = diag.anthropic.login.as_ref().filter(|_| claude_path.is_some());
+    // Google's quota is Antigravity's: without it there is none to know.
+    let quota_counts = agy_path.is_some() && cfg.google.enabled;
+    // What the desktop's daily look found, if that is on. Good news, so no warning.
+    let update = cfg.check_updates.then(|| updates::cached_update(state_dir, env!("CARGO_PKG_VERSION"))).flatten();
+
     let mut warnings: Vec<String> = Vec::new();
-    if agy_path.is_none() {
-        warnings.push("agy binary not found on PATH".into());
+    if let Some(nothing) = nothing {
+        warnings.push(nothing.into());
     }
-    if claude_path.is_none() {
-        warnings.push("claude binary not found on PATH".into());
+    if let Some(problem) = claude_login.filter(|_| cfg.anthropic.enabled).and_then(|l| l.problem(now)) {
+        warnings.push(format!("Claude Code: {problem}"));
     }
     if repos.is_empty() {
         warnings.push("no git repositories discovered in code roots".into());
@@ -280,7 +307,7 @@ pub(super) fn cmd_doctor(
     if !overlaps.is_empty() {
         warnings.push(format!("{} territory claim overlap(s) detected", overlaps.len()));
     }
-    if !quota_fresh {
+    if quota_counts && !quota_fresh {
         warnings.push("cached Google quota missing or stale (>1h)".into());
     }
     let healthy = warnings.is_empty();
@@ -297,6 +324,8 @@ pub(super) fn cmd_doctor(
                 "claude": {
                     "available": claude_path.is_some(),
                     "path": claude_path.as_ref().map(|p| p.display().to_string()),
+                    "signed_in": claude_login.map(|l| l.signed_in),
+                    "sign_in_ends": claude_login.and_then(|l| l.expires).map(|t| t.to_rfc3339()),
                 },
                 "opencode": {
                     "available": diag.opencode.binary_found,
@@ -336,7 +365,9 @@ pub(super) fn cmd_doctor(
                 "count": claims.len(),
                 "overlaps": overlaps,
             },
+            "update": update.map(|v| json!({ "version": updates::version_text(v), "url": updates::release_url(v) })),
             "google_quota": {
+                "checked": quota_counts,
                 "cached_buckets": cached_quota.len(),
                 "updated_at": quota_updated_at.map(|t| t.to_rfc3339()),
                 "age_secs": quota_age_secs,
@@ -353,19 +384,24 @@ pub(super) fn cmd_doctor(
     }
 
     writeln!(out, "HEARTH DOCTOR (0 tokens)").map_err(|e| e.to_string())?;
+    let missing = if nothing.is_some() { "MISS" } else { "INFO" };
     match &agy_path {
         Some(p) => writeln!(out, "  [OK]   agy binary     : {}", p.display()),
-        None => writeln!(out, "  [MISS] agy binary     : not found on PATH"),
+        None => writeln!(out, "  [{missing}] agy binary     : not found on PATH"),
     }
     .map_err(|e| e.to_string())?;
     match &claude_path {
         Some(p) => writeln!(out, "  [OK]   claude binary  : {}", p.display()),
-        None => writeln!(out, "  [MISS] claude binary  : not found on PATH"),
+        None => writeln!(out, "  [{missing}] claude binary  : not found on PATH"),
     }
     .map_err(|e| e.to_string())?;
+    if claude_path.is_some() {
+        let (mark, words) = claude_sign_in(claude_login, now);
+        writeln!(out, "  {mark} claude sign-in : {words}").map_err(|e| e.to_string())?;
+    }
     match &diag.opencode.resolved_binary {
         Some(p) => writeln!(out, "  [OK]   opencode bin   : {p}"),
-        None => writeln!(out, "  [INFO] opencode bin   : not found on PATH"),
+        None => writeln!(out, "  [{missing}] opencode bin   : not found on PATH"),
     }
     .map_err(|e| e.to_string())?;
     let keys_dir_label = keys_dir
@@ -470,7 +506,9 @@ pub(super) fn cmd_doctor(
         )
         .map_err(|e| e.to_string())?;
     }
-    if cached_quota.is_empty() {
+    if !quota_counts {
+        writeln!(out, "  [INFO] google quota   : not checked, Antigravity is not in use").map_err(|e| e.to_string())?;
+    } else if cached_quota.is_empty() {
         writeln!(
             out,
             "  [WARN] google quota   : not cached (run `hearth usage` or press [r] in TUI)"
@@ -489,6 +527,10 @@ pub(super) fn cmd_doctor(
             if quota_fresh { "fresh" } else { "stale" }
         )
         .map_err(|e| e.to_string())?;
+    }
+    if let Some(v) = update {
+        writeln!(out, "  [INFO] update         : Hearth {} is out: {}", updates::version_text(v), updates::release_url(v))
+            .map_err(|e| e.to_string())?;
     }
     writeln!(
         out,
@@ -630,4 +672,32 @@ pub(super) fn cmd_triage(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_pc_without_any_assistant_is_warned_about() {
+        assert!(nothing_installed(false, false, false).unwrap().starts_with("no assistant is installed"));
+        for (agy, claude, opencode) in [(true, false, false), (false, true, false), (false, false, true), (true, true, true)] {
+            assert_eq!(nothing_installed(agy, claude, opencode), None, "{agy} {claude} {opencode}");
+        }
+    }
+
+    #[test]
+    fn claudes_sign_in_is_said_in_words() {
+        let now = Utc::now();
+        let said = |signed_in, days: Option<i64>| {
+            let (mark, words) = claude_sign_in(Some(&CliLogin { signed_in, expires: days.map(|d| now + chrono::Duration::days(d)) }), now);
+            format!("{mark} {words}")
+        };
+        assert_eq!(said(true, None), "[OK]   signed in");
+        assert!(said(true, Some(20)).starts_with("[OK]   signed in until 2"));
+        assert!(said(true, Some(2)).starts_with("[WARN] sign-in ends in"));
+        assert!(said(true, Some(-1)).starts_with("[WARN] sign-in has ended"));
+        assert!(said(false, None).starts_with("[WARN] not signed in"));
+        assert_eq!(claude_sign_in(None, now), ("[INFO]", "Claude Code does not say".to_string()));
+    }
 }
