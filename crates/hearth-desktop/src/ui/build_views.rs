@@ -2,21 +2,9 @@
 use super::*;
 
 pub(super) struct ViewsPart {
-    pub view_fleet: Id,
     pub view_claims: Id,
     pub view_gallery: Id,
     pub view_charts: Id,
-    pub col_google: Id,
-    pub col_google_count: Id,
-    pub list_google: Id,
-    pub col_divider: Id,
-    pub col_anthropic: Id,
-    pub col_anthropic_count: Id,
-    pub list_anthropic: Id,
-    pub col_divider_other: Id,
-    pub col_other: Id,
-    pub col_other_count: Id,
-    pub list_other: Id,
     pub claims_overlap_banner: Id,
     pub claims_overlap_text: Id,
     pub claim_repo_field: Id,
@@ -28,7 +16,6 @@ pub(super) struct ViewsPart {
     pub claims_list: Id,
     pub lock_status_badge: Id,
     pub lock_detail_text: Id,
-    pub btn_open_anvil: Id,
     pub lock_repo_field: Id,
     pub lock_cmd_field: Id,
     pub btn_acquire_lock: Id,
@@ -52,141 +39,6 @@ pub(super) fn build_secondary_views(
     chart_data: &Rc<RefCell<ChartData>>,
     pickers: &mut Pickers,
 ) -> ViewsPart {
-    // -------------------------------------------------------------------------
-    // 4B. Fleet View (Orca-style Full-Height Split Google vs Anthropic Board)
-    // -------------------------------------------------------------------------
-    let view_fleet = ui.row(
-        main_stage,
-        Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)),
-    );
-    ui.set_visible(view_fleet, false);
-
-    // Google column (100% vertical height!)
-    let col_google = ui.column(view_fleet, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
-    let col_g_head = ui.row(
-        col_google,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(36.0))
-            .pad(14.0, 0.0, 14.0, 0.0)
-            .cross(Align::Center)
-            .gap(8.0)
-            .fill(p.rail),
-    );
-    let col_g_logo = ui.custom(
-        col_g_head,
-        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-            draw_antigravity_logo(c, r);
-        }),
-        Style::new().size(16.0, 16.0),
-    );
-    ui.set_name(col_g_logo, "Google Antigravity logo");
-    // Neutral lane title: the provider's hue stays in its mark.
-    ui.text(col_g_head, Label::new("Antigravity", f.sans_semi, TEXT_UI, p.ink), Style::new());
-    let col_google_count = ui.text(
-        col_g_head,
-        Label::new("0", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    ui.column(col_google, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
-    let list_google = ui.list(
-        col_google,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Fill(1.0))
-            .pad(0.0, 0.0, 0.0, 0.0)
-            .gap(0.0),
-    );
-    ui.set_name(list_google, "Google Antigravity sessions");
-
-    let col_divider = ui.column(
-        view_fleet,
-        Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line),
-    );
-
-    // Anthropic column (100% vertical height!)
-    let col_anthropic = ui.column(view_fleet, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
-    let col_a_head = ui.row(
-        col_anthropic,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(36.0))
-            .pad(14.0, 0.0, 14.0, 0.0)
-            .cross(Align::Center)
-            .gap(8.0)
-            .fill(p.rail),
-    );
-    let col_a_burst = ui.custom(
-        col_a_head,
-        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-            draw_claude_logo(c, r);
-        }),
-        Style::new().size(16.0, 16.0),
-    );
-    ui.set_name(col_a_burst, "Claude logo");
-    // Neutral lane title: the provider's hue stays in its mark.
-    ui.text(col_a_head, Label::new("Claude", f.sans_semi, TEXT_UI, p.ink), Style::new());
-    let col_anthropic_count = ui.text(
-        col_a_head,
-        Label::new("0", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    ui.column(col_anthropic, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
-    let list_anthropic = ui.list(
-        col_anthropic,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Fill(1.0))
-            .pad(0.0, 0.0, 0.0, 0.0)
-            .gap(0.0),
-    );
-    ui.set_name(list_anthropic, "Anthropic Claude sessions");
-
-    let col_divider_other = ui.column(
-        view_fleet,
-        Style::new().w(Len::Px(1.0)).h(Len::Fill(1.0)).fill(p.line),
-    );
-    ui.set_visible(col_divider_other, false);
-
-    // Third column: OpenCode & API-key providers (shown automatically when sessions exist or API filter active)
-    let col_other = ui.column(view_fleet, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
-    ui.set_visible(col_other, false);
-    let col_o_head = ui.row(
-        col_other,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Px(36.0))
-            .pad(14.0, 0.0, 14.0, 0.0)
-            .cross(Align::Center)
-            .gap(8.0)
-            .fill(p.rail),
-    );
-    let col_o_logo = ui.custom(
-        col_o_head,
-        Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-            draw_provider_logo(c, r, Provider::OpenCode);
-        }),
-        Style::new().size(16.0, 16.0),
-    );
-    ui.set_name(col_o_logo, "OpenCode and API logo");
-    // Neutral lane title: the provider's hue stays in its mark.
-    ui.text(col_o_head, Label::new("OpenCode and API", f.sans_semi, TEXT_UI, p.ink), Style::new());
-    let col_other_count = ui.text(
-        col_o_head,
-        Label::new("0", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
-        Style::new().w(Len::Fill(1.0)),
-    );
-    ui.column(col_other, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
-    let list_other = ui.list(
-        col_other,
-        Style::new()
-            .w(Len::Fill(1.0))
-            .h(Len::Fill(1.0))
-            .pad(0.0, 0.0, 0.0, 0.0)
-            .gap(0.0),
-    );
-    ui.set_name(list_other, "OpenCode and API sessions");
-
     // -------------------------------------------------------------------------
     // 4C. Claims & Global Build Lock View
     // -------------------------------------------------------------------------
@@ -341,11 +193,6 @@ pub(super) fn build_secondary_views(
         Style::new().w(Len::Fill(1.0)),
     );
     let lock_status_badge = pill(ui, lock_hdr, Tone::Green, "Free", &p);
-    let btn_open_anvil = ui.button(
-        lock_hdr,
-        ghost_btn("Open the build queue", f.sans_med, TEXT_UI, p.body, &p),
-        Style::new().h(Len::Px(CONTROL_H_SM)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).border(1.0, p.line),
-    );
     let lock_detail_text = ui.text(
         lock_card,
         Label::new("No build lock held — builds can proceed.", f.sans, TEXT_UI, p.body),
@@ -571,21 +418,9 @@ pub(super) fn build_secondary_views(
     ui.set_visible(other_plans, false);
 
     ViewsPart {
-        view_fleet,
         view_claims,
         view_gallery,
         view_charts,
-        col_google,
-        col_google_count,
-        list_google,
-        col_divider,
-        col_anthropic,
-        col_anthropic_count,
-        list_anthropic,
-        col_divider_other,
-        col_other,
-        col_other_count,
-        list_other,
         claims_overlap_banner,
         claims_overlap_text,
         claim_repo_field,
@@ -597,7 +432,6 @@ pub(super) fn build_secondary_views(
         claims_list,
         lock_status_badge,
         lock_detail_text,
-        btn_open_anvil,
         lock_repo_field,
         lock_cmd_field,
         btn_acquire_lock,

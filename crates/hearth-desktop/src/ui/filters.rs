@@ -1,5 +1,5 @@
 //! What the sessions list shows: one button beside the search opens a panel (what to show, whose, in which order), and
-//! what is on stands under the search, each with its own way out. The Board and the Gallery follow it.
+//! what is on stands under the search, each with its own way out. The Gallery follows it.
 
 use super::ids::SidebarGrouping;
 use super::titlebar::{pop_body, pop_overlay, pop_sep, text_w};
@@ -178,7 +178,6 @@ impl RelayUiState {
         self.refresh_repo_sidebar(ui, ids);
         self.refresh_sidebar_threads(ui, ids);
         match self.view {
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
             _ => {}
         }
@@ -305,7 +304,6 @@ impl RelayUiState {
             ui.set_name(clear, "Clear the filters");
             ids.filters.chip_buttons.push((clear, FilterAct::Clear));
         }
-        self.sync_board_columns(ui, ids);
     }
 
     /// Opens the panel beside the list, or closes it.

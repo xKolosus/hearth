@@ -36,34 +36,6 @@ impl TerminalPreference {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum DefaultView {
-    #[default]
-    Focus,
-    Fleet,
-}
-
-impl DefaultView {
-    pub fn as_index(self) -> usize {
-        match self {
-            DefaultView::Focus => 0,
-            DefaultView::Fleet => 1,
-        }
-    }
-
-    pub fn from_index(idx: usize) -> Self {
-        match idx {
-            1 => DefaultView::Fleet,
-            _ => DefaultView::Focus,
-        }
-    }
-
-    pub fn labels() -> &'static [&'static str] {
-        &["Focus (Thread + Inspector)", "Fleet (Side-by-Side Lanes)"]
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
     pub enabled: bool,
@@ -120,7 +92,6 @@ pub struct HearthConfig {
     /// Folders the person chose to work in: listed as projects even with no Git in them.
     pub kept_projects: Vec<String>,
     pub poll_interval_secs: u64,
-    pub default_view: DefaultView,
     pub terminal: TerminalPreference,
     /// Blank: found by itself (see [`HearthConfig::wezterm`]).
     pub wezterm_path: String,
@@ -273,7 +244,6 @@ impl Default for HearthConfig {
             hidden_projects: Vec::new(),
             kept_projects: Vec::new(),
             poll_interval_secs: 3,
-            default_view: DefaultView::Focus,
             terminal: TerminalPreference::Auto,
             wezterm_path: String::new(),
             auto_refresh_quota_on_startup: true,
@@ -902,7 +872,6 @@ mod tests {
 
         let mut cfg = HearthConfig::default();
         cfg.poll_interval_secs = 5;
-        cfg.default_view = DefaultView::Fleet;
         cfg.google.default_model = "gemini-4-carbon".into();
         cfg.anthropic.skip_permissions_headless = true;
         cfg.code_roots = vec![tmp.path().join("custom").to_string_lossy().to_string()];
@@ -910,7 +879,6 @@ mod tests {
         cfg.save(&paths).expect("save config");
         let loaded = HearthConfig::load(&paths);
         assert_eq!(loaded.poll_interval_secs, 5);
-        assert_eq!(loaded.default_view, DefaultView::Fleet);
         assert_eq!(loaded.google.default_model, "gemini-4-carbon");
         assert!(loaded.anthropic.skip_permissions_headless);
 

@@ -120,9 +120,6 @@ impl HearthApp {
             ContextMenuTarget::InspectorSection { section } => {
                 self.exec_section_action(ui, action_id, section);
             }
-            ContextMenuTarget::BoardCard { session_id } => {
-                self.exec_board_action(ui, action_id, session_id);
-            }
             ContextMenuTarget::GalleryTile {
                 path,
                 session_id,
@@ -665,30 +662,6 @@ impl HearthApp {
             "section_collapse_all" => {
                 set_all_aux_sections(&mut self.state, ui, &mut self.ids, false);
             }
-            _ => {}
-        }
-    }
-
-    fn exec_board_action(&mut self, ui: &mut Ui, action_id: &str, session_id: &str) {
-        if let Some(provider) = handoff_provider_for_action(action_id) {
-            self.handoff_session_to(ui, session_id, provider, None);
-            return;
-        }
-        match action_id {
-            "board_open" => {
-                self.state
-                    .open_session_in_focus(ui, &mut self.ids, session_id.to_string());
-            }
-            "board_diff" => self.open_diff_for_session(ui, session_id),
-            "board_copy_id" => {
-                self.copy_text_with_toast(
-                    ui,
-                    session_id,
-                    format!("Copied session ID: {session_id}"),
-                );
-            }
-            "board_toggle_pin" => self.toggle_pin(ui, session_id),
-            "board_archive" | "board_unarchive" => self.toggle_archive(ui, session_id),
             _ => {}
         }
     }

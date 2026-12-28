@@ -451,7 +451,7 @@ fn the_running_chip_counts_live_sessions_and_opens_them() {
     assert_eq!(ui.nodes[ids.titlebar.running_text].text(), "2 running");
 
     state.set_repo_filter(&mut ui, &mut ids, Some("lore".into()));
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Gallery);
     state.handle_titlebar_event(&mut ui, &mut ids, &UiEvent::Clicked(chip));
     assert_eq!(ids.titlebar.open_kind(), Some(TitlebarPopKind::Running));
     let rows = ids.titlebar.open_actions();

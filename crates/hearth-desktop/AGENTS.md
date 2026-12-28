@@ -8,13 +8,13 @@ is seen. Hyperpane draws. Look and sizes: `docs/design-system.md`; tokens in `th
 | Send, stop, queue, answer a question | `controller/actions.rs` (`handle_send_selected`, `start_background_run`, `on_run_ended`), `runs.rs` |
 | A key or a palette command | `hearth-core/src/keymap.rs`, then `controller/mod.rs` (`run_command`); view keys in `ui/build_lightbox.rs` |
 | The conversation | `ui/history.rs`, `ui/message_render.rs`, `ui/live_answer.rs`; Markdown in `markdown.rs` and `ui/rich_text.rs` |
-| The list of sessions | `ui/sidebar.rs`, `ui/row_state.rs`, `ui/filters.rs` |
+| The list of sessions | `ui/sidebar.rs`; its parts `ui/sections.rs`; the mark of a line `ui/row_state.rs`; `ui/filters.rs` |
 | A setting | a `Key` in `ui/settings_table.rs` (read, write, `checked`), a line `b.opt(…)` in `ui/build_settings.rs`, a field in `HearthConfig` |
 | Who Does What | `ui/roles.rs` |
 | Phones, other PCs | `controller/phone.rs`, `controller/other_pcs.rs`; `ui/phone_card.rs`, `ui/other_pc_card.rs`, `ui/other_pcs.rs` |
 | The Phone tab | `ui/phone_tab.rs`, `phone_view.rs`, `phone_screen.rs`, `emulator_link.rs` |
 | Agents' pages and websites | `web_preview.rs` (no network at all), `site_view.rs` (internet, never this PC or the home network) |
-| Anvil, agent chat, changed files | `ui/anvil_page.rs` and `ui/anvil_timeline.rs`; `ui/chat.rs`; `ui/turn_card.rs` and `controller/turns.rs` |
+| Builds, agent chat, changed files | `ui/builds.rs`, `ui/anvil_page.rs` and `ui/anvil_timeline.rs`; `ui/chat.rs`; `ui/turn_card.rs` and `controller/turns.rs` |
 | Closing with an answer running | `close_guard.rs` |
 
 ## Must never break

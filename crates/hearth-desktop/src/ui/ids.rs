@@ -5,7 +5,6 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
     Focus,
-    Fleet,
     Gallery,
     Anvil,
     Claims,
@@ -153,19 +152,15 @@ pub struct Ids {
     // Unified 36px Top Bar (Brand + Context Breadcrumb + Quiet Telemetry + Caption Controls)
     pub topbar_breadcrumb: Id,
     pub nav_focus: Id,
-    pub nav_fleet: Id,
     pub nav_gallery: Id,
     pub nav_anvil: Id,
-    pub nav_claims: Id,
     pub nav_chat: Id,
     pub nav_ind_chat: Id,
     pub nav_charts: Id,
     pub nav_settings: Id,
     pub nav_ind_focus: Id,
-    pub nav_ind_fleet: Id,
     pub nav_ind_gallery: Id,
     pub nav_ind_anvil: Id,
-    pub nav_ind_claims: Id,
     pub nav_ind_charts: Id,
     pub nav_ind_settings: Id,
     pub btn_toggle_sidebar: Id,
@@ -223,7 +218,6 @@ pub struct Ids {
     pub btn_lightbox_open: Id,
     pub btn_lightbox_close: Id,
     pub view_focus: Id,
-    pub view_fleet: Id,
     pub view_claims: Id,
     pub view_gallery: Id,
     pub view_charts: Id,
@@ -231,6 +225,7 @@ pub struct Ids {
     /// The agent chat view and what its rows do.
     pub chat: super::chat::ChatIds,
     pub anvil: super::anvil_page::AnvilPageIds,
+    pub builds: super::builds::BuildsIds,
 
     // Focus View: Center Conversation Canvas & Composer
     pub btn_back_to_parent: Id,
@@ -354,19 +349,6 @@ pub struct Ids {
     pub btn_clean_worktree: Id,
     pub btn_aux_open_claims: Id,
 
-    // Fleet View: full-height board, a column per provider
-    pub col_google: Id,
-    pub col_google_count: Id,
-    pub list_google: Id,
-    pub col_divider: Id,
-    pub col_anthropic: Id,
-    pub col_anthropic_count: Id,
-    pub list_anthropic: Id,
-    pub col_divider_other: Id,
-    pub col_other: Id,
-    pub col_other_count: Id,
-    pub list_other: Id,
-    pub session_cards: Vec<(Id, String)>,
 
     // Claims & Lock view
     pub claims_overlap_banner: Id,
@@ -381,7 +363,6 @@ pub struct Ids {
     pub claim_release_buttons: Vec<(Id, String)>,
     pub lock_status_badge: Id,
     pub lock_detail_text: Id,
-    pub btn_open_anvil: Id,
     /// "Show more" under a long queue.
     pub btn_more_jobs: Option<Id>,
     pub lock_repo_field: Id,
@@ -461,7 +442,7 @@ pub struct RelayUiState {
     pub phone_tab: super::phone_tab::PhoneTab,
     pub site: super::site::SiteState,
     pub sidebar_hidden_manual: bool,
-    /// Which sessions the list, the Board and the Gallery show, and whose; none is everyone's.
+    /// Which sessions the list and the Gallery show, and whose; none is everyone's.
     pub show: super::filters::SessionShow,
     pub only: Vec<Provider>,
     pub other: super::other_pcs::OtherPcs,
@@ -568,7 +549,16 @@ pub struct RelayUiState {
     /// Sessions whose last answer failed while another one was open: their rows say so until they are opened.
     pub failed_unseen: HashSet<String>,
     /// Sessions whose answer to a message from Hearth came while something else was open.
-    pub finished_unseen: HashSet<String>,
+    /// True when it ends with a question to the person.
+    pub finished_unseen: HashMap<String, bool>,
+    /// The sessions the list shows above the projects, as it was drawn last.
+    pub(super) sections: HashMap<String, super::sections::Section>,
+    /// What waits for the person, what blocks an agent first.
+    pub(super) asking: Vec<String>,
+    /// Those of them that the key opened already.
+    pub(super) asked_round: Vec<String>,
+    /// The sessions with a job in the build queue, and whether it runs.
+    pub(super) jobs_of: HashMap<String, bool>,
     pub message_queue: VecDeque<QueuedMessage>,
     /// What the person sent from Hearth to sessions open in another app (`HearthDb::person_messages`).
     /// The session whose "Continue here" was pressed once and waits for a yes.

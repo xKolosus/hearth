@@ -30,7 +30,7 @@ fn how_long_each_section_takes_to_open() {
     use ViewMode::*;
     for round in 1..=3 {
         println!("round {round}: build + layout + draw, ms");
-        for view in [Fleet, Focus, Gallery, Focus, Anvil, Focus, Claims, Focus, Charts, Focus, Chat, Focus, Settings, Focus] {
+        for view in [Gallery, Focus, Anvil, Focus, Claims, Focus, Charts, Focus, Chat, Focus, Settings, Focus] {
             let t = Instant::now();
             state.switch_view(&mut ui, &mut ids, view);
             let built = t.elapsed();

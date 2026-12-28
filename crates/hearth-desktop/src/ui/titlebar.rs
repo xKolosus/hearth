@@ -132,7 +132,6 @@ pub struct TitlebarIds {
     pub running_dot: Id,
     pub running_text: Id,
     pub anvil_chip: Id,
-    pub anvil_glyph: Id,
     pub anvil_text: Id,
     pub anvil_sep: Id,
     pub lock_text: Id,
@@ -204,8 +203,8 @@ pub(super) fn build_titlebar_chips(ui: &mut Ui, bar: Id, p: Palette) -> Titlebar
     let running_dot = ui.column(row, Style::new().size(6.0, 6.0).radius(3.0).fill(p.green));
     let running_text = ui.text(row, Label::new("0 running", f.tab, TEXT_SECONDARY, p.body), Style::new());
 
-    let (anvil_chip, row) = chip(ui, chips, "Anvil and build lock", &p);
-    let anvil_glyph = glyph_node(ui, row, Glyph::Anvil, Rc::new(Cell::new(p.body)));
+    let (anvil_chip, row) = chip(ui, chips, "Builds and build lock", &p);
+    glyph_node(ui, row, Glyph::Anvil, Rc::new(Cell::new(p.body)));
     let anvil_text = ui.text(row, Label::new("", f.tab, TEXT_SECONDARY, p.body), Style::new());
     let anvil_sep = ui.column(row, Style::new().size(1.0, 12.0).fill(p.hairline_strong));
     let lock_row = ui.row(row, Style::new().gap(4.0).cross(Align::Center));
@@ -262,7 +261,6 @@ pub(super) fn build_titlebar_chips(ui: &mut Ui, bar: Id, p: Palette) -> Titlebar
         running_dot,
         running_text,
         anvil_chip,
-        anvil_glyph,
         anvil_text,
         anvil_sep,
         lock_text,
@@ -811,9 +809,7 @@ impl RelayUiState {
         if let Some((running, queued)) = anvil {
             ui.set_text(t.anvil_text, &format!("{running} run · {queued} queued"));
         }
-        ui.set_visible(t.anvil_glyph, anvil.is_some());
-        ui.set_visible(t.anvil_text, anvil.is_some());
-        ui.set_visible(t.anvil_sep, anvil.is_some());
+        ui.set_visible(t.anvil_text, anvil.is_some_and(|(running, queued)| running + queued > 0));
         let overlaps = self.snapshot.overlaps.len();
         let overlap_text = format!("{overlaps} overlap{}", if overlaps == 1 { "" } else { "s" });
         let (lock_text, lock_ink) = match &self.snapshot.build_lock {
@@ -828,6 +824,10 @@ impl RelayUiState {
             None if overlaps > 0 => (overlap_text, p.red),
             None => ("lock free".to_string(), p.muted),
         };
+        let says = self.snapshot.build_lock.is_some() || overlaps > 0;
+        for part in [t.lock_glyph, t.lock_text, t.anvil_sep] {
+            ui.set_visible(part, says);
+        }
         ui.set_text(t.lock_text, &lock_text);
         ui.set_color(t.lock_text, lock_ink);
         t.lock_ink.set(lock_ink);

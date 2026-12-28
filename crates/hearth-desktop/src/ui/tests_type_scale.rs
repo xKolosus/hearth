@@ -5,9 +5,8 @@ use super::*;
 use crate::theme::{CONTROL_H, CONTROL_H_SM, LINE_PROSE, LINE_UI, ROW_H, TEXT_DISPLAY, TEXT_MIN, TEXT_SCALE};
 use hyperpane::skia::render_offscreen;
 
-const VIEWS: [ViewMode; 7] = [
+const VIEWS: [ViewMode; 6] = [
     ViewMode::Focus,
-    ViewMode::Fleet,
     ViewMode::Gallery,
     ViewMode::Anvil,
     ViewMode::Claims,

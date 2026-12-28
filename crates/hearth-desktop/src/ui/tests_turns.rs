@@ -116,11 +116,11 @@ fn lines_say_what_each_session_does_and_stay_where_they_are() {
     let run = ActiveRun::new(Provider::Anthropic, "tide".into(), Some("c".into()), RunControl::answering());
     let (_tx, rx) = mpsc::channel();
     state.runs.start(run, rx);
-    state.finished_unseen.insert("a".into());
+    state.finished_unseen.insert("a".into(), false);
     state.failed_unseen.insert("b".into());
     state.refresh_sidebar_threads(&mut ui, &mut ids);
     let list = said(&ui, ids.sidebar_threads_list);
-    for word in ["New", "Failed", "0s"] {
+    for word in ["Answer", "Failed", "0s"] {
         assert!(list.split(" | ").any(|t| t == word), "{word} in {list}");
     }
     picture(&mut ui, "list-a.png");

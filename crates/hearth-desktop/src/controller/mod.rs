@@ -40,6 +40,7 @@ use hearth_core::{
 };
 use hyperpane::platform::Ctx;
 use hyperpane::widgets::Ui;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -93,6 +94,8 @@ pub(crate) struct HearthApp {
     pub(crate) opens_at: Option<crate::window_place::Place>,
     /// The conversation noted as the one to open again.
     pub(crate) remembered: Option<String>,
+    /// The answers nobody opened yet, as they stand in the file.
+    pub(crate) unread_kept: HashMap<String, bool>,
     /// What is written and not sent, kept on disk, and as it was last handed to that file.
     pub(crate) draft_file: std::sync::Arc<crate::drafts::DraftFile>,
     pub(crate) drafts_noted: crate::drafts::Unsent,
@@ -275,6 +278,7 @@ impl HearthApp {
             timers_started: false,
             opens_at: None,
             remembered: None,
+            unread_kept: HashMap::new(),
             draft_file,
             drafts_noted,
             thumb_timer_active: false,
@@ -367,7 +371,7 @@ impl HearthApp {
                 if self.state.view == ViewMode::Settings {
                     return ui.focus(Some(self.ids.set.search), true);
                 }
-                if !matches!(self.state.view, ViewMode::Focus | ViewMode::Fleet) {
+                if self.state.view != ViewMode::Focus {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
                 }
                 ui.focus(Some(self.ids.search_input), true);
@@ -966,6 +970,7 @@ impl HearthApp {
                     crate::serve_follow::overlay_anvil_status(&mut self.state.snapshot, st);
                 }
                 self.state.refresh_kpis(ui, &self.ids);
+                self.state.refresh_sidebar_threads(ui, &mut self.ids);
                 if self.state.view == ViewMode::Claims {
                     self.state.refresh_lock_line(ui, &self.ids);
                 } else if self.state.view == ViewMode::Anvil {
@@ -2478,6 +2483,19 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_nobody_opened_is_still_unread_in_the_next_window() {
+        let tmp = TempStateDir::new("unread-kept");
+        let snap = crate::ui::tests_fixtures::multi_repo_snapshot;
+        let (_ui, mut app) = test_app(&tmp, snap(), 1400.0, 900.0);
+        app.state.finished_unseen.extend([("agy-lore-0002".to_string(), true), ("claude-scratch-0004".to_string(), false)]);
+        app.remember_unread();
+        let (_ui, mut next) = test_app(&tmp, snap(), 1400.0, 900.0);
+        next.state.finished_unseen.clear();
+        open_again::load_unread(&next.base_paths, &mut next.state);
+        assert_eq!(next.state.finished_unseen, app.state.finished_unseen);
+    }
+
+    #[test]
     fn a_new_session_starts_from_any_view() {
         let tmp = TempStateDir::new("new-session");
         let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 900.0);
@@ -2486,7 +2504,7 @@ mod tests {
         app.state.toggle_sidebar_drawer(&mut ui, &mut app.ids);
         assert!(ui.nodes[app.ids.btn_header_new].visible, "the drawer is closed");
         app.state.toggle_sidebar_drawer(&mut ui, &mut app.ids);
-        app.state.switch_view(&mut ui, &mut app.ids, ViewMode::Fleet);
+        app.state.switch_view(&mut ui, &mut app.ids, ViewMode::Gallery);
         app.run_command(&mut ui, keymap::Command::NewSession);
         assert_eq!(app.state.view, ViewMode::Focus);
         assert!(app.state.composing_new_session && app.state.selected_session().is_none());
@@ -2820,8 +2838,8 @@ mod tests {
         let tmp = TempStateDir::new("window-title");
         let (mut ui, mut app) = panels_app(&tmp, 2, 1420.0, 860.0);
         assert_eq!(app.state.window_title(), "Make the side panels follow the pointer and keep their width… · hearth - Hearth");
-        app.state.view = crate::ui::ViewMode::Fleet;
-        assert_eq!(app.state.window_title(), "Board - Hearth");
+        app.state.view = crate::ui::ViewMode::Claims;
+        assert_eq!(app.state.window_title(), "Builds - Hearth");
         app.state.view = crate::ui::ViewMode::Focus;
         app.state.selected_session_id = None;
         ui.layout();

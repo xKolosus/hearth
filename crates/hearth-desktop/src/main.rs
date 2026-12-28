@@ -68,7 +68,7 @@ use crate::stop_key::ACTION_STOP_RUN;
 use crate::ui::{
     build_with_config, empty_snapshot, ViewMode,
     ACTION_FOCUS_SEARCH, ACTION_HANDOFF, ACTION_NEW_SESSION, ACTION_NEW_WORKTREE, ACTION_REFRESH, ACTION_TOGGLE_AUX,
-    ACTION_VIEW_ANVIL, ACTION_VIEW_CHARTS, ACTION_VIEW_CHAT, ACTION_VIEW_CLAIMS, ACTION_VIEW_FLEET, ACTION_VIEW_FOCUS,
+    ACTION_VIEW_ANVIL, ACTION_VIEW_CHARTS, ACTION_VIEW_CHAT, ACTION_VIEW_FOCUS, ACTION_NEXT_ASKS,
     ACTION_VIEW_GALLERY, ACTION_VIEW_SETTINGS,
 };
 use hearth_core::desktop_request::{self, DesktopRequest};
@@ -396,6 +396,7 @@ impl HearthApp {
         self.watch_updates(ui);
         self.state.tick_clocks(ui, &self.ids);
         self.remember_open();
+        self.remember_unread();
         self.draft_file.save_soon();
         self.mark_window(ctx);
         close_guard::tick(ctx.hwnd());
@@ -563,14 +564,8 @@ impl HearthApp {
             UiEvent::Action(ACTION_VIEW_FOCUS) => {
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
             }
-            UiEvent::Action(ACTION_VIEW_FLEET) => {
-                self.state.switch_view(ui, &mut self.ids, ViewMode::Fleet);
-            }
             UiEvent::Action(ACTION_VIEW_GALLERY) => {
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Gallery);
-            }
-            UiEvent::Action(ACTION_VIEW_CLAIMS) => {
-                self.state.switch_view(ui, &mut self.ids, ViewMode::Claims);
             }
             UiEvent::Action(ACTION_VIEW_CHARTS) => {
                 self.state.switch_view(ui, &mut self.ids, ViewMode::Charts);
@@ -586,6 +581,7 @@ impl HearthApp {
             UiEvent::Action(ACTION_SHOW_DIFF) => self.run_command(ui, keymap::Command::ShowDiff),
             UiEvent::Action(ACTION_NEW_SESSION) => self.run_command(ui, keymap::Command::NewSession),
             UiEvent::Action(ACTION_NEW_WORKTREE) => self.run_command(ui, keymap::Command::NewWorktree),
+            UiEvent::Action(ACTION_NEXT_ASKS) => self.run_command(ui, keymap::Command::Triage),
             UiEvent::Action(ACTION_PALETTE) => self.run_command(ui, keymap::Command::Palette),
             UiEvent::Changed(id) if id == self.ids.search_input => {
                 let query = ui.field_text(self.ids.search_input).to_string();
@@ -691,17 +687,15 @@ impl HearthApp {
                 }
                 if id == self.ids.nav_focus {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
-                } else if id == self.ids.nav_fleet {
-                    self.state.switch_view(ui, &mut self.ids, ViewMode::Fleet);
                 } else if id == self.ids.nav_gallery || id == self.ids.btn_aux_view_gallery {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Gallery);
-                } else if id == self.ids.nav_anvil || id == self.ids.btn_open_anvil {
+                } else if id == self.ids.nav_anvil || id == self.ids.builds.jobs {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Anvil);
                 } else if id == self.ids.anvil.btn_open_help || id == self.ids.anvil.btn_close_help {
                     self.show_anvil_help(ui, id == self.ids.anvil.btn_open_help);
                 } else if self.ids.anvil.btn_all_ended == Some(id) {
                     self.state.show_all_ended(ui, &mut self.ids);
-                } else if id == self.ids.nav_claims || id == self.ids.btn_aux_open_claims {
+                } else if id == self.ids.builds.claims || id == self.ids.btn_aux_open_claims {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Claims);
                 } else if id == self.ids.nav_charts {
                     self.state.switch_view(ui, &mut self.ids, ViewMode::Charts);
@@ -858,10 +852,6 @@ impl HearthApp {
                     .cloned()
                 {
                     self.state.select_session(ui, &mut self.ids, child_id);
-                } else if let Some((_, sid)) =
-                    self.ids.session_cards.iter().find(|(cid, _)| *cid == id).cloned()
-                {
-                    self.state.open_session_in_focus(ui, &mut self.ids, sid);
                 } else if let Some((_, cid)) = self
                     .ids
                     .claim_release_buttons
@@ -1170,6 +1160,7 @@ fn main() {
     if config_parse_error.is_some() {
         state.set_config_parse_error(&mut ui, &ids, config_parse_error);
     }
+    controller::open_again::load_unread(&base_paths, &mut state);
     if !args.iter().any(|a| a == "--session" || a == "--compose") {
         controller::open_again::open_last(&base_paths, &mut ui, &mut ids, &mut state);
     }

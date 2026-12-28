@@ -4,7 +4,7 @@ use chrono::Duration;
 use hearth_core::MessagePreview;
 
 #[test]
-fn live_search_filters_focus_threads_and_fleet_columns_and_clears_cleanly() {
+fn live_search_filters_the_list_and_clears_cleanly() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
     // Default ByRepo folds scratch-tmp until "Show Scratch / Other" is toggled (3 primary sessions shown)
     assert_eq!(ids.thread_rows.len(), 3);
@@ -15,26 +15,15 @@ fn live_search_filters_focus_threads_and_fleet_columns_and_clears_cleanly() {
     assert!(ui.nodes[ids.btn_search_clear].visible);
     assert_eq!(ids.thread_rows.len(), 2);
 
-    // Switch to Fleet and verify split columns match the same live search
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    assert_eq!(ids.session_cards.len(), 2);
-
-    state.set_search_query(&mut ui, &mut ids, "gemini 3".into());
-    assert_eq!(ids.session_cards.len(), 1);
-    assert_eq!(ids.session_cards[0].1, "agy-lore-0002");
-
-    state.set_search_query(&mut ui, &mut ids, "wind shader".into());
-    assert_eq!(ids.session_cards.len(), 1);
-    assert_eq!(ids.session_cards[0].1, "claude-parrots-0003");
-
-    state.set_search_query(&mut ui, &mut ids, "bm25".into());
-    assert_eq!(ids.session_cards.len(), 1);
-    assert_eq!(ids.session_cards[0].1, "agy-lore-0002");
+    for (words, found) in [("gemini 3", "agy-lore-0002"), ("wind shader", "claude-parrots-0003"), ("bm25", "agy-lore-0002")] {
+        state.set_search_query(&mut ui, &mut ids, words.into());
+        assert_eq!(ids.thread_rows.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(), [found], "{words}");
+    }
 
     // Clear restores all sessions and hides Clear button
     state.set_search_query(&mut ui, &mut ids, String::new());
     assert!(!ui.nodes[ids.btn_search_clear].visible);
-    assert_eq!(ids.session_cards.len(), 4);
+    assert_eq!(ids.thread_rows.len(), 3);
 }
 
 #[test]
@@ -46,26 +35,11 @@ fn active_only_toggle_filters_and_restores_sessions() {
     state.set_show(&mut ui, &mut ids, SessionShow::Working);
     assert_eq!(ids.thread_rows.len(), 2);
 
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    assert_eq!(ids.session_cards.len(), 2);
-    let card_ids: Vec<&str> = ids.session_cards.iter().map(|(_, id)| id.as_str()).collect();
-    assert!(card_ids.contains(&"agy-parrots-0001"));
-    assert!(card_ids.contains(&"claude-parrots-0003"));
+    let rows: Vec<&str> = ids.thread_rows.iter().map(|r| r.2.as_str()).collect();
+    assert!(rows.contains(&"agy-parrots-0001") && rows.contains(&"claude-parrots-0003"));
 
     state.set_show(&mut ui, &mut ids, SessionShow::Recent);
-    assert_eq!(ids.session_cards.len(), 4);
-}
-
-#[test]
-fn the_board_gives_no_room_to_an_assistant_without_sessions() {
-    let mut snap = multi_repo_snapshot();
-    snap.all_sessions.retain(|s| s.provider == Provider::Anthropic);
-    let (mut ui, mut ids, mut state) = build(snap);
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    let shown = |ui: &Ui, ids: &Ids| [ids.col_google, ids.col_divider, ids.col_anthropic].map(|c| ui.nodes[c].visible);
-    assert_eq!(shown(&ui, &ids), [false, false, true]);
-    state.set_only(&mut ui, &mut ids, vec![Provider::Google]);
-    assert_eq!(shown(&ui, &ids), [true, false, false], "asked for: it says that there is nothing");
+    assert_eq!(ids.thread_rows.len(), 3);
 }
 
 #[test]
@@ -76,30 +50,6 @@ fn a_new_session_offers_no_queue() {
     state.selected_session_id = None;
     state.sync_draft_provider_ui(&mut ui, &ids);
     assert!(!ui.nodes[ids.btn_queue].visible && ui.nodes[ids.btn_send].visible);
-}
-
-#[test]
-fn provider_filter_toggles_column_visibility() {
-    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    assert!(ui.nodes[ids.col_google].visible);
-    assert!(ui.nodes[ids.col_anthropic].visible);
-    assert!(ui.nodes[ids.col_divider].visible);
-
-    state.set_only(&mut ui, &mut ids, vec![Provider::Google]);
-    assert!(ui.nodes[ids.col_google].visible);
-    assert!(!ui.nodes[ids.col_anthropic].visible);
-    assert!(!ui.nodes[ids.col_divider].visible);
-
-    state.set_only(&mut ui, &mut ids, vec![Provider::Anthropic]);
-    assert!(!ui.nodes[ids.col_google].visible);
-    assert!(ui.nodes[ids.col_anthropic].visible);
-    assert!(!ui.nodes[ids.col_divider].visible);
-
-    state.set_only(&mut ui, &mut ids, Vec::new());
-    assert!(ui.nodes[ids.col_google].visible);
-    assert!(ui.nodes[ids.col_anthropic].visible);
-    assert!(ui.nodes[ids.col_divider].visible);
 }
 
 #[test]
@@ -142,39 +92,40 @@ fn repo_filter_and_other_repos_grouping_toggle() {
 fn by_repo_keeps_other_repos_visible_collapse_works_and_clicking_session_focuses() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
 
-    // Filtering by "parrots" filters Fleet/Gallery views while keeping "lore" in the sidebar tree.
+    // Filtering by "parrots" filters the Gallery while keeping "lore" in the sidebar tree.
     state.set_repo_filter(&mut ui, &mut ids, Some("parrots".into()));
     assert_eq!(state.filtered_sessions().len(), 2);
     assert!(ids
         .repo_buttons
         .iter()
         .any(|(_, r)| r.as_deref() == Some("lore")));
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    assert_eq!(ids.session_cards.len(), 2);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Gallery);
 
-    // Clicking a session from the sidebar while in Fleet switches cleanly to Focus.
+    // Clicking a session while in the Gallery switches cleanly to Focus.
     state.select_session(&mut ui, &mut ids, "agy-lore-0002".into());
     assert_eq!(state.view, ViewMode::Focus);
     assert_eq!(state.selected_session_id.as_deref(), Some("agy-lore-0002"));
 
-    // Collapsing an active repo ("parrots") hides its threads even while selected/active.
-    assert!(ids.thread_rows.iter().any(|(_, _, id)| id == "agy-parrots-0001"));
+    // Collapsing a project hides its sessions even while one is selected; those at work stay above the projects.
+    let shown = |ids: &Ids, id: &str| ids.thread_rows.iter().any(|r| r.2 == id);
+    assert!(shown(&ids, "agy-lore-0002"));
+    state.toggle_repo_collapsed(&mut ui, &mut ids, "lore");
+    assert!(state.collapsed_repos.contains("lore"));
+    assert!(!shown(&ids, "agy-lore-0002"));
     state.toggle_repo_collapsed(&mut ui, &mut ids, "parrots");
-    assert!(state.collapsed_repos.contains("parrots"));
-    assert!(!ids.thread_rows.iter().any(|(_, _, id)| id == "agy-parrots-0001"));
-    assert!(!ids.thread_rows.iter().any(|(_, _, id)| id == "claude-parrots-0003"));
+    assert!(shown(&ids, "agy-parrots-0001") && shown(&ids, "claude-parrots-0003"));
 
-    // Toggling again re-expands "parrots".
-    state.toggle_repo_collapsed(&mut ui, &mut ids, "parrots");
-    assert!(!state.collapsed_repos.contains("parrots"));
-    assert!(ids.thread_rows.iter().any(|(_, _, id)| id == "agy-parrots-0001"));
+    // Toggling again re-expands it.
+    state.toggle_repo_collapsed(&mut ui, &mut ids, "lore");
+    assert!(!state.collapsed_repos.contains("lore"));
+    assert!(shown(&ids, "agy-lore-0002"));
 
     // Selecting a session in a collapsed repo reopens that repo so its row shows.
-    state.toggle_repo_collapsed(&mut ui, &mut ids, "parrots");
-    assert!(!ids.thread_rows.iter().any(|(_, _, id)| id == "agy-parrots-0001"));
-    state.select_session(&mut ui, &mut ids, "agy-parrots-0001".into());
-    assert!(!state.collapsed_repos.contains("parrots"));
-    assert!(ids.thread_rows.iter().any(|(_, _, id)| id == "agy-parrots-0001"));
+    state.toggle_repo_collapsed(&mut ui, &mut ids, "lore");
+    assert!(!shown(&ids, "agy-lore-0002"));
+    state.select_session(&mut ui, &mut ids, "agy-lore-0002".into());
+    assert!(!state.collapsed_repos.contains("lore"));
+    assert!(shown(&ids, "agy-lore-0002"));
 }
 
 #[test]
@@ -249,11 +200,6 @@ fn subagents_hidden_by_default_and_toggle_restores_them() {
     let (mut ui, mut ids, mut state) = build(snap);
     // 3 primary main sessions visible (scratch-tmp folded); 1 subagent hidden
     assert_eq!(ids.thread_rows.len(), 3);
-
-    // Fleet also hides subagents by default
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    assert_eq!(ids.session_cards.len(), 4);
-    assert!(ui.nodes[ids.col_google_count].text().contains("+1 agent"));
 
     // Reading it lists it, and leaving it takes it out again.
     state.open_session_in_focus(&mut ui, &mut ids, "agy-sub-9999".into());
@@ -783,10 +729,8 @@ fn utility_views_hide_sidebar_and_session_views_restore_it() {
 
     let nav_items = [
         (ViewMode::Focus, ids.nav_focus, ids.nav_ind_focus),
-        (ViewMode::Fleet, ids.nav_fleet, ids.nav_ind_fleet),
         (ViewMode::Gallery, ids.nav_gallery, ids.nav_ind_gallery),
         (ViewMode::Anvil, ids.nav_anvil, ids.nav_ind_anvil),
-        (ViewMode::Claims, ids.nav_claims, ids.nav_ind_claims),
         (ViewMode::Charts, ids.nav_charts, ids.nav_ind_charts),
         (ViewMode::Chat, ids.nav_chat, ids.nav_ind_chat),
         (ViewMode::Settings, ids.nav_settings, ids.nav_ind_settings),
@@ -794,7 +738,8 @@ fn utility_views_hide_sidebar_and_session_views_restore_it() {
     let accent = state.palette.accent;
     let assert_active_rail = |ui: &Ui, expected: ViewMode| {
         for (mode, btn_id, ind_id) in nav_items {
-            let active = mode == expected;
+            // Claims are a page of Builds.
+            let active = mode == if expected == ViewMode::Claims { ViewMode::Anvil } else { expected };
             let expected_ind = if active { accent } else { Color::TRANSPARENT };
             assert_eq!(
                 ui.nodes[ind_id].style.fill,
@@ -821,14 +766,6 @@ fn utility_views_hide_sidebar_and_session_views_restore_it() {
     assert!(ui.nodes[side_id].visible);
     assert!(ui.nodes[side_div_id].visible);
     assert_active_rail(&ui, ViewMode::Focus);
-
-    // Fleet (session view): rail + divider + sidebar + divider stay visible
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    assert!(ui.nodes[rail_id].visible);
-    assert!(ui.nodes[rail_div_id].visible);
-    assert!(ui.nodes[side_id].visible);
-    assert!(ui.nodes[side_div_id].visible);
-    assert_active_rail(&ui, ViewMode::Fleet);
 
     // Utility views: rail + divider stay visible, sidebar + divider are hidden
     for view in [
@@ -903,16 +840,12 @@ fn toggle_sidebar_drawer_and_topbar_breadcrumb_update_cleanly() {
     assert!(selected_bc.contains("lore / "), "got {selected_bc:?}");
 
     // Breadcrumb updates across all views, and toggle button hides on utility views
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    assert!(ui.nodes[ids.btn_toggle_sidebar].visible);
-    assert!(ui.nodes[ids.topbar_breadcrumb].text().starts_with("Board"));
-
     state.switch_view(&mut ui, &mut ids, ViewMode::Charts);
     assert!(!ui.nodes[ids.btn_toggle_sidebar].visible);
     assert_eq!(ui.nodes[ids.topbar_breadcrumb].text(), "Usage & Quotas");
 
     state.switch_view(&mut ui, &mut ids, ViewMode::Claims);
-    assert_eq!(ui.nodes[ids.topbar_breadcrumb].text(), "Claims & Build Lock");
+    assert_eq!(ui.nodes[ids.topbar_breadcrumb].text(), "Builds / Claims and lock");
 
     state.switch_view(&mut ui, &mut ids, ViewMode::Gallery);
     assert_eq!(ui.nodes[ids.topbar_breadcrumb].text(), "Gallery");
@@ -1335,15 +1268,15 @@ fn switch_view_dismisses_open_artifact_preview_and_lightbox() {
 
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
 
-    // Open artifact preview, then switch to Fleet
+    // Open artifact preview, then switch to Builds
     state.open_artifact_preview(&mut ui, &ids, &md_path);
     assert!(state.artifact_preview.open);
     assert!(!ui.nodes[ids.workspace_body].visible);
 
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Anvil);
     assert!(!state.artifact_preview.open);
     assert!(ui.nodes[ids.workspace_body].visible);
-    assert_eq!(state.view, ViewMode::Fleet);
+    assert_eq!(state.view, ViewMode::Anvil);
 
     // Open lightbox, then switch to Claims
     state.open_lightbox(&mut ui, &ids, vec![png_path.clone()], 0);

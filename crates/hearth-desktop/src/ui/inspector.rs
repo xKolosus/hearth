@@ -1,7 +1,7 @@
 #[allow(unused_imports)]
 use super::*;
 
-/// One rule for a session's last turn and active time, shared by the Inspector and the Board.
+/// One rule for a session's last turn and active time, for the Inspector.
 pub(super) use hearth_core::session_times;
 
 impl RelayUiState {

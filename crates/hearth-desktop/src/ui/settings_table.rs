@@ -3,7 +3,7 @@
 
 use super::EFFORT_LEVELS;
 use hearth_core::config::{ProviderConfig, MOST_WARM_SESSIONS};
-use hearth_core::{split_effort, DefaultView, HearthConfig, Provider, TerminalPreference};
+use hearth_core::{split_effort, HearthConfig, Provider, TerminalPreference};
 
 /// A section on the left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -36,7 +36,6 @@ pub enum Part {
 pub enum Key {
     Zoom,
     TextSize,
-    OpenOn,
     SidePanel,
     /// Windows' own entry, not in Hearth's file.
     StartUp,
@@ -209,7 +208,6 @@ pub fn read(key: Key, cfg: &HearthConfig) -> Val {
     match key {
         Key::Zoom => Val::Pick(crate::theme::zoom_index(cfg.ui_zoom)),
         Key::TextSize => Val::Pick(crate::theme::PROSE_SIZES.iter().position(|s| *s >= crate::theme::clamp_prose(cfg.ui_text)).unwrap_or(1)),
-        Key::OpenOn => Val::Pick(cfg.default_view.as_index()),
         Key::SidePanel => Val::On(cfg.show_aux_pane_by_default),
         // Not in this file, see `RelayUiState::setting`.
         Key::StartUp | Key::ShortFirst => Val::On(false),
@@ -267,7 +265,6 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
     match key {
         Key::Zoom => cfg.ui_zoom = crate::theme::ZOOM_LEVELS.get(val.pick()).copied().unwrap_or(1.0),
         Key::TextSize => cfg.ui_text = crate::theme::PROSE_SIZES.get(val.pick()).copied().unwrap_or(crate::theme::TEXT_PROSE),
-        Key::OpenOn => cfg.default_view = DefaultView::from_index(val.pick()),
         Key::SidePanel => cfg.show_aux_pane_by_default = val.on(),
         Key::StartUp | Key::ShortFirst => {}
         Key::ArchiveAfter => cfg.archive_after_days = ARCHIVE_DAYS.get(val.pick()).copied().unwrap_or(7),

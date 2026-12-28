@@ -50,45 +50,14 @@ fn focus_view_builds_and_renders_offscreen() {
 }
 
 #[test]
-fn fleet_view_builds_and_renders_offscreen() {
-    let png = std::env::temp_dir().join("hearth_desktop_test_fleet.png");
-    std::fs::write(&png, TINY_PNG).expect("write test png");
-    let (mut ui, mut ids, mut state) = build(sample_snapshot(png.clone()));
-    ui.size = (1420.0, 860.0);
-
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    assert_eq!(state.view, ViewMode::Fleet);
-    assert!(ui.nodes[ids.view_fleet].visible);
-    assert!(!ui.nodes[ids.view_focus].visible);
-    // Unified sidebar stays visible across Workspace, Board, and Settings
-    assert!(ui.nodes[ids.sidebar_threads_section].visible);
-    assert!(!ui.nodes[ids.btn_toggle_aux].visible);
-    assert_eq!(ids.session_cards.len(), 2);
-
-    let (_ms, pm) = render_offscreen(&mut ui, 1420, 860, 1.0);
-    assert_eq!((pm.width(), pm.height()), (1420, 860));
-
-    // Provider filters cleanly switch split columns in Fleet view
-    state.set_only(&mut ui, &mut ids, vec![Provider::Google]);
-    let (_ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);
-    state.set_only(&mut ui, &mut ids, vec![Provider::Anthropic]);
-    let (_ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);
-    state.set_only(&mut ui, &mut ids, Vec::new());
-    let (_ms, _) = render_offscreen(&mut ui, 1420, 860, 1.0);
-    let _ = std::fs::remove_file(png);
-}
-
-#[test]
-fn open_session_in_focus_jumps_from_fleet_to_focus() {
+fn open_session_in_focus_jumps_from_another_view() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    assert_eq!(state.view, ViewMode::Fleet);
-    assert_eq!(ids.session_cards.len(), 4);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Anvil);
+    assert_eq!(state.view, ViewMode::Anvil);
 
     state.open_session_in_focus(&mut ui, &mut ids, "claude-parrots-0003".into());
     assert_eq!(state.view, ViewMode::Focus);
     assert!(ui.nodes[ids.view_focus].visible);
-    assert!(!ui.nodes[ids.view_fleet].visible);
     assert_eq!(
         state.selected_session_id.as_deref(),
         Some("claude-parrots-0003")
@@ -153,17 +122,14 @@ fn select_next_and_prev_session_cycles_filtered_sessions() {
 
     assert_eq!(
         state.select_next_session(&mut ui, &mut ids).as_deref(),
+        Some("claude-parrots-0003"),
+        "in the order they stand in: what works comes before the projects"
+    );
+    assert_eq!(
+        state.select_next_session(&mut ui, &mut ids).as_deref(),
         Some("agy-lore-0002")
     );
-    assert_eq!(
-        state.select_next_session(&mut ui, &mut ids).as_deref(),
-        Some("claude-parrots-0003")
-    );
-    assert_eq!(
-        state.select_next_session(&mut ui, &mut ids).as_deref(),
-        Some("claude-scratch-0004")
-    );
-    // Wraps around to start
+    // Wraps around to start: a folder that is folded away is no stop
     assert_eq!(
         state.select_next_session(&mut ui, &mut ids).as_deref(),
         Some("agy-parrots-0001")
@@ -171,7 +137,7 @@ fn select_next_and_prev_session_cycles_filtered_sessions() {
     // Prev wraps around to end
     assert_eq!(
         state.select_prev_session(&mut ui, &mut ids).as_deref(),
-        Some("claude-scratch-0004")
+        Some("agy-lore-0002")
     );
 
     // Respects active filters (e.g. search)
@@ -665,7 +631,6 @@ fn hidpi_all_views_and_partial_repaint_equals_full_repaint() {
 
     for mode in [
         ViewMode::Focus,
-        ViewMode::Fleet,
         ViewMode::Gallery,
         ViewMode::Anvil,
         ViewMode::Claims,
@@ -709,7 +674,6 @@ fn settings_view_builds_and_renders_offscreen() {
     cfg.anthropic.skip_permissions_headless = true;
     cfg.code_roots = vec![r"D:\code".into(), r"D:\projects".into()];
     cfg.poll_interval_secs = 5;
-    cfg.default_view = DefaultView::Focus;
     cfg.terminal = hearth_core::TerminalPreference::WezTerm;
 
     let diag = sample_diagnostics();

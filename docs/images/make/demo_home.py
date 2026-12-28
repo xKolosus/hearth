@@ -216,6 +216,9 @@ write(os.path.join(STATE, "demo-queue.json"), json.dumps({
     "slots": JOBS, "unread": [],
 }))
 
+# Answers nobody opened yet, one of them a question.
+write(os.path.join(STATE, "unread.txt"), f"{uid('review')} ?\n{uid('docs')}")
+
 # Its own list of code folders, or Hearth adds this machine's; and the file whose presence means "signed in".
 write(os.path.join(STATE, "config.json"), json.dumps({"code_roots": [CODE]}))
 write(os.path.join(HOME, ".claude", ".credentials.json"), "{}")

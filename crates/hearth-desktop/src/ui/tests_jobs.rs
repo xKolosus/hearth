@@ -182,7 +182,7 @@ fn the_lock_and_the_claims_are_said_plainly() {
     assert!(line.starts_with("Held by hearth-lead, taken 2m") && !line.contains("build.lock"), "{line}");
     assert!(ui.nodes[ids.claims_count].text().ends_with("over a day old"));
     ui.layout();
-    assert!(ui.nodes[ids.btn_open_anvil].visible);
+    assert!(ui.nodes[ids.builds.jobs].visible);
     picture(&mut ui, "claims");
 }
 

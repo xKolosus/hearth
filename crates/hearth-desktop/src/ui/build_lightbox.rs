@@ -34,7 +34,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     ui.text(
         status_footer,
         Label::new(
-            "Ctrl+K Palette · Ctrl+1–8 Views · Ctrl+B Inspector · Ctrl+F Search · d Diff",
+            "Ctrl+K Palette · Ctrl+1–6 Views · Ctrl+B Inspector · Ctrl+F Search · d Diff",
             f.tab,
             TEXT_SECONDARY,
             p.muted.alpha(145),
@@ -153,14 +153,12 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     // Keyboard shortcuts
     ui.add_shortcut("F5", ShortcutTarget::Action(ACTION_REFRESH));
     ui.add_shortcut("Ctrl+1", ShortcutTarget::Action(ACTION_VIEW_FOCUS));
-    ui.add_shortcut("Ctrl+2", ShortcutTarget::Action(ACTION_VIEW_FLEET));
+    ui.add_shortcut("Ctrl+2", ShortcutTarget::Action(ACTION_VIEW_ANVIL));
     ui.add_shortcut("Ctrl+3", ShortcutTarget::Action(ACTION_VIEW_GALLERY));
-    ui.add_shortcut("Ctrl+4", ShortcutTarget::Action(ACTION_VIEW_CLAIMS));
-    ui.add_shortcut("Ctrl+5", ShortcutTarget::Action(ACTION_VIEW_CHARTS));
+    ui.add_shortcut("Ctrl+4", ShortcutTarget::Action(ACTION_VIEW_CHARTS));
+    ui.add_shortcut("Ctrl+5", ShortcutTarget::Action(ACTION_VIEW_CHAT));
     ui.add_shortcut("Ctrl+6", ShortcutTarget::Action(ACTION_VIEW_SETTINGS));
     ui.add_shortcut("Ctrl+,", ShortcutTarget::Action(ACTION_VIEW_SETTINGS));
-    ui.add_shortcut("Ctrl+7", ShortcutTarget::Action(ACTION_VIEW_CHAT));
-    ui.add_shortcut("Ctrl+8", ShortcutTarget::Action(ACTION_VIEW_ANVIL));
     ui.add_shortcut("Ctrl+B", ShortcutTarget::Action(ACTION_TOGGLE_AUX));
     ui.add_shortcut("Ctrl+F", ShortcutTarget::Action(ACTION_FOCUS_SEARCH));
     ui.add_shortcut("Ctrl+H", ShortcutTarget::Action(ACTION_HANDOFF));
@@ -168,7 +166,7 @@ pub(super) fn build_footer_and_lightbox(ui: &mut Ui, root: Id, main_stage: Id, p
     crate::diff_key::bind(ui);
     crate::palette_key::bind(ui);
     use hearth_core::keymap::{key_for, Command, Scope};
-    for (command, action) in [(Command::NewSession, ACTION_NEW_SESSION), (Command::NewWorktree, ACTION_NEW_WORKTREE)] {
+    for (command, action) in [(Command::NewSession, ACTION_NEW_SESSION), (Command::Triage, ACTION_NEXT_ASKS), (Command::NewWorktree, ACTION_NEW_WORKTREE)] {
         if let Some(key) = key_for(command, Scope::Desktop) {
             ui.add_shortcut(key, ShortcutTarget::Action(action));
         }

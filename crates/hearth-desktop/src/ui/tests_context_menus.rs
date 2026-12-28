@@ -123,7 +123,6 @@ fn all_nine_surfaces_build_valid_menus_honoring_all_six_rules() {
             "InspectorSection",
             ContextMenuTarget::InspectorSection { section: "TEAM".into() },
         ),
-        ("BoardCard", ContextMenuTarget::BoardCard { session_id: sid.clone() }),
         (
             "GalleryTile",
             ContextMenuTarget::GalleryTile {
@@ -196,8 +195,8 @@ fn an_archived_session_comes_back_without_a_warning() {
     for repo in &mut state.snapshot.repos {
         repo.google_sessions.iter_mut().filter(|s| s.id == id).for_each(|s| s.archived = true);
     }
-    for target in [ContextMenuTarget::SessionRow { session_id: id.clone() }, ContextMenuTarget::BoardCard { session_id: id.clone() }] {
-        let entries = build_entries(&target, &ui, &state);
+    {
+        let entries = build_entries(&ContextMenuTarget::SessionRow { session_id: id.clone() }, &ui, &state);
         let back = entries.iter().find_map(|e| match e {
             MenuEntry::Item(it) if it.label.starts_with("Unarchive") => Some(it),
             _ => None,
@@ -457,9 +456,6 @@ fn all_dynamic_views_register_context_targets_without_stale_entries() {
     assert!(ids.context_targets.values().any(|t| matches!(t, ContextMenuTarget::RepoHeader { .. })));
     assert!(ids.context_targets.values().any(|t| matches!(t, ContextMenuTarget::InspectorSection { .. })));
     assert!(ids.context_targets.values().any(|t| matches!(t, ContextMenuTarget::UsageCard { .. })));
-
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    assert!(ids.context_targets.values().any(|t| matches!(t, ContextMenuTarget::BoardCard { .. })));
 
     state.switch_view(&mut ui, &mut ids, ViewMode::Gallery);
     assert!(ids.context_targets.values().any(|t| matches!(t, ContextMenuTarget::GalleryTile { .. })));

@@ -25,7 +25,6 @@ impl RelayUiState {
         ui.set_visible(ids.sidebar_threads_divider, false);
         ui.set_visible(ids.sidebar_threads_section, true);
         ui.set_visible(ids.view_focus, is_focus);
-        ui.set_visible(ids.view_fleet, self.view == ViewMode::Fleet);
         ui.set_visible(ids.anvil.view, self.view == ViewMode::Anvil);
         ui.set_visible(ids.view_claims, self.view == ViewMode::Claims);
         ui.set_visible(ids.view_gallery, self.view == ViewMode::Gallery);
@@ -39,7 +38,6 @@ impl RelayUiState {
                 self.refresh_inspector(ui, ids);
                 self.refresh_aux_pane(ui, ids);
             }
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             ViewMode::Anvil => self.refresh_anvil_view(ui, ids),
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
@@ -89,11 +87,9 @@ impl RelayUiState {
                 Some(sel) => format!("{} · {}", truncate_clean(&sel.display_title(), 60), sel.repo),
                 None => return "Hearth".to_string(),
             },
-            ViewMode::Fleet => "Board".to_string(),
             ViewMode::Charts => "Usage".to_string(),
             ViewMode::Settings => "Settings".to_string(),
-            ViewMode::Anvil => "Anvil".to_string(),
-            ViewMode::Claims => "Claims".to_string(),
+            ViewMode::Anvil | ViewMode::Claims => "Builds".to_string(),
             ViewMode::Gallery => "Gallery".to_string(),
             ViewMode::Chat => "Agent chat".to_string(),
         };
@@ -109,30 +105,13 @@ impl RelayUiState {
                 } else if let Some(title) = self.other_title() {
                     (title, p.body)
                 } else {
-                    (if self.composing_new_session { "New session" } else { "Workspace" }.to_string(), p.muted)
-                }
-            }
-            ViewMode::Fleet => {
-                let mut providers = HashSet::new();
-                for s in &self.snapshot.all_sessions {
-                    if self.matches_session_filters(s, false) {
-                        providers.insert(s.provider);
-                    }
-                }
-                let n = providers.len();
-                if n == 0 {
-                    ("Board".to_string(), p.body)
-                } else {
-                    (
-                        format!("Board · {n} provider{}", if n == 1 { "" } else { "s" }),
-                        p.body,
-                    )
+                    (if self.composing_new_session { "New session" } else { "Sessions" }.to_string(), p.muted)
                 }
             }
             ViewMode::Charts => ("Usage & Quotas".to_string(), p.body),
             ViewMode::Settings => ("Settings".to_string(), p.body),
-            ViewMode::Anvil => ("Anvil".to_string(), p.body),
-            ViewMode::Claims => ("Claims & Build Lock".to_string(), p.body),
+            ViewMode::Anvil => ("Builds".to_string(), p.body),
+            ViewMode::Claims => ("Builds / Claims and lock".to_string(), p.body),
             ViewMode::Gallery => ("Gallery".to_string(), p.body),
             ViewMode::Chat => ("Agent chat".to_string(), p.body),
         };
@@ -144,16 +123,15 @@ impl RelayUiState {
         let p = &self.palette;
         let items = [
             (ids.nav_focus, ids.nav_ind_focus, ViewMode::Focus),
-            (ids.nav_fleet, ids.nav_ind_fleet, ViewMode::Fleet),
             (ids.nav_gallery, ids.nav_ind_gallery, ViewMode::Gallery),
             (ids.nav_anvil, ids.nav_ind_anvil, ViewMode::Anvil),
-            (ids.nav_claims, ids.nav_ind_claims, ViewMode::Claims),
             (ids.nav_charts, ids.nav_ind_charts, ViewMode::Charts),
             (ids.nav_chat, ids.nav_ind_chat, ViewMode::Chat),
             (ids.nav_settings, ids.nav_ind_settings, ViewMode::Settings),
         ];
         for (btn_id, ind_id, mode) in items {
-            let active = self.view == mode;
+            // Claims are the second page of Builds.
+            let active = self.view == mode || (mode == ViewMode::Anvil && self.view == ViewMode::Claims);
             ui.set_fill(btn_id, active.then_some(p.surface_alt));
             ui.set_border(btn_id, None);
             ui.set_fill(ind_id, Some(if active { p.accent } else { Color::TRANSPARENT }));
@@ -164,6 +142,8 @@ impl RelayUiState {
                 ui.set_visible(muted_icon, !active);
             }
         }
+
+        self.sync_builds(ui, ids);
 
         let in_settings = self.view == ViewMode::Settings;
         ui.set_border(ids.btn_aside_settings, None);
@@ -177,23 +157,6 @@ impl RelayUiState {
         self.refresh_topbar_breadcrumb(ui, ids);
     }
 
-    /// The Board has a column for each subscription and one for the rest.
-    pub(super) fn sync_board_columns(&self, ui: &mut Ui, ids: &Ids) {
-        // One with nothing in it would only take half the width, unless it was asked for or both are empty.
-        let has = |p: Provider| self.snapshot.all_sessions.iter().any(|s| s.provider == p && self.matches_session_filters(s, true));
-        let (has_g, has_a) = (has(Provider::Google), has(Provider::Anthropic));
-        let shows = |p: Provider, own: bool, other: bool| self.shows_provider(p) && (own || !other || self.only.contains(&p));
-        let show_g = shows(Provider::Google, has_g, has_a);
-        let show_a = shows(Provider::Anthropic, has_a, has_g);
-        let other = |s: &&SessionRecord| !s.provider.is_subscription() && self.matches_session_filters(s, true);
-        let show_o = self.only.iter().any(|p| !p.is_subscription()) || self.snapshot.all_sessions.iter().any(|s| other(&s));
-        ui.set_visible(ids.col_google, show_g);
-        ui.set_visible(ids.col_anthropic, show_a);
-        ui.set_visible(ids.col_divider, show_g && show_a);
-        ui.set_visible(ids.col_other, show_o);
-        ui.set_visible(ids.col_divider_other, show_o && (show_g || show_a));
-    }
-
     /// The titlebar's chips: running, Anvil and lock, mail and plans.
     pub fn refresh_kpis(&self, ui: &mut Ui, ids: &Ids) {
         // The Usage view's gauges draw from the shared chart state: keep its quota in step.
@@ -204,6 +167,7 @@ impl RelayUiState {
         }
         ui.mark_dirty(ids.quota_gauges_canvas);
         self.refresh_titlebar_chips(ui, ids);
+        self.sync_builds(ui, ids);
         self.refresh_running_chip(ui, ids);
     }
 }

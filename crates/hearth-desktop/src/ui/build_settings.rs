@@ -432,8 +432,6 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     b.opt(Key::TextSize, "Conversation Text", "What you read in a session, and what you write", Kind::Pick(sizes));
     b.group(Some("Start"));
     b.opt(Key::StartUp, "Start with Windows", "Hearth waits by the clock and tells you when it needs you", Kind::Switch);
-    let views = vec![PickItem::new("Workspace").detail("One session and what it did"), PickItem::new("Board").detail("Every session side by side")];
-    b.opt(Key::OpenOn, "Open On", "", Kind::Pick(views));
     b.opt(Key::SidePanel, "Show the Panel on the Right", "Plan, changes, pages and builds of the session", Kind::Switch);
 
     b.group(Some("Sessions"));

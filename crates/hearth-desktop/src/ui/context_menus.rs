@@ -64,8 +64,6 @@ pub enum ContextMenuTarget {
     },
     /// 5C. Inspector — collapsible section header.
     InspectorSection { section: String },
-    /// 6. Board (Fleet) card.
-    BoardCard { session_id: String },
     /// 7. Gallery image tile (supports multi-select bulk actions).
     GalleryTile {
         path: PathBuf,
@@ -284,7 +282,6 @@ pub fn build_entries(
             path, command, ..
         } => build_inspector_task(path.is_some(), command.is_some()),
         ContextMenuTarget::InspectorSection { section } => build_inspector_section(section, state),
-        ContextMenuTarget::BoardCard { session_id } => build_board_card(session_id, state),
         ContextMenuTarget::GalleryTile { path, session_id, .. } => build_gallery_tile(path, session_id, state),
         ContextMenuTarget::ClaimRow { .. } => build_claim_row(),
         ContextMenuTarget::UsageCard { .. } => build_usage_card(),
@@ -552,29 +549,6 @@ fn build_inspector_section(section: &str, state: &RelayUiState) -> Vec<MenuEntry
         MenuEntry::Separator,
         MenuEntry::Item(MenuItem::new("section_expand_all", "Expand All Sections")),
         MenuEntry::Item(MenuItem::new("section_collapse_all", "Collapse All Sections")),
-    ]
-}
-
-fn build_board_card(session_id: &str, state: &RelayUiState) -> Vec<MenuEntry> {
-    let session = state.snapshot.find_session(session_id);
-    let is_pinned = session.is_some_and(|s| s.pinned);
-    let is_archived = session.is_some_and(|s| s.archived);
-    vec![
-        MenuEntry::Item(MenuItem::new("board_open", "Open in Workspace")),
-        MenuEntry::Item(MenuItem::new("board_diff", "Jump to Diff").shortcut("d")),
-        MenuEntry::Item(MenuItem::new("board_copy_id", "Copy Session ID")),
-        MenuEntry::Separator,
-        handoff_submenu("board_handoff", "Hand off to"),
-        MenuEntry::Item(MenuItem::new(
-            "board_toggle_pin",
-            if is_pinned { "Unpin" } else { "Pin" },
-        )),
-        MenuEntry::Separator,
-        MenuEntry::Item(if is_archived {
-            MenuItem::new("board_unarchive", "Unarchive")
-        } else {
-            MenuItem::new("board_archive", "Archive…").danger(true)
-        }),
     ]
 }
 

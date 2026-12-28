@@ -184,7 +184,7 @@ mod tests {
                 if !is_typed(key) {
                     let bound = matches!(
                         bnd.command,
-                        Command::Palette | Command::StopRun | Command::ShowDiff | Command::NewWorktree | Command::NewSession
+                        Command::Palette | Command::StopRun | Command::ShowDiff | Command::NewWorktree | Command::NewSession | Command::Triage
                     );
                     assert!(bound, "{key} is not bound");
                 }

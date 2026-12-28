@@ -120,7 +120,7 @@ fn a_search_shows_its_first_page_and_a_line_for_the_rest() {
 }
 
 #[test]
-fn the_sidebar_and_the_board_hold_two_thousand_sessions_of_two_hundred_projects() {
+fn the_sidebar_holds_two_thousand_sessions_of_two_hundred_projects() {
     let snap = crowd(2000, 200);
     let t0 = Instant::now();
     let (mut ui, mut ids, mut state) = build(snap);
@@ -139,14 +139,8 @@ fn the_sidebar_and_the_board_hold_two_thousand_sessions_of_two_hundred_projects(
     collapse_all_repos(&mut state, &mut ui, &mut ids);
     let search = timed("sidebar, a search", &mut ui, |ui| state.set_search_query(ui, &mut ids, "session".into()));
     state.set_search_query(&mut ui, &mut ids, String::new());
-    let board = timed("board", &mut ui, |ui| state.switch_view(ui, &mut ids, ViewMode::Fleet));
-    assert!(ids.session_cards.len() <= 3 * MAX_SESSION_CARDS_PER_COL);
-    let last = *ui.nodes[ids.list_anthropic].children.last().unwrap();
-    assert!(ui.nodes[last].text().starts_with("607 more"), "{}", ui.nodes[last].text());
-    let list = ids.list_anthropic;
-    wheels_to_its_end(&mut ui, list);
     // Generous for a debug build on a busy PC; the printed figures are the ones to read.
-    assert!(shut < 400.0 && all < 2500.0 && same < 100.0 && search < 400.0 && board < 700.0, "{shut} {all} {same} {search} {board}");
+    assert!(shut < 400.0 && all < 2500.0 && same < 100.0 && search < 400.0, "{shut} {all} {same} {search}");
 }
 
 #[test]

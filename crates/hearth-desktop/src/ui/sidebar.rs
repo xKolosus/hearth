@@ -1,5 +1,6 @@
 use super::ids::SidebarGrouping;
 use super::row_state::{is_within, RowState};
+use super::sections::Section;
 #[allow(unused_imports)]
 use super::*;
 
@@ -47,7 +48,7 @@ struct ListRow<'a> {
 }
 
 /// The sessions in `sessions` that another one of them started, under it, the newest first.
-fn agents_by_session<'a>(sessions: &[&'a SessionRecord], started: &'a HashMap<String, String>) -> HashMap<&'a str, Vec<&'a SessionRecord>> {
+pub(super) fn agents_by_session<'a>(sessions: &[&'a SessionRecord], started: &'a HashMap<String, String>) -> HashMap<&'a str, Vec<&'a SessionRecord>> {
     let present: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
     let mut found: HashMap<&'a str, Vec<&'a SessionRecord>> = HashMap::new();
     for s in sessions {
@@ -236,6 +237,7 @@ impl RelayUiState {
             || self
                 .selected_session_id
                 .as_deref()
+                .filter(|id| !self.sections.contains_key(*id))
                 .and_then(|id| self.snapshot.find_session(id))
                 .is_some_and(|s| s.repo == repo_name)
             || self.is_other(repo_name)
@@ -246,7 +248,7 @@ impl RelayUiState {
         let (primary_order, _, groups) = self.collect_repo_groups(&sidebar_sessions, !self.filtering());
         groups
             .get(repo_name)
-            .is_some_and(|ss| ss.iter().any(|s| self.keeps_open(s)))
+            .is_some_and(|ss| ss.iter().any(|s| !self.sections.contains_key(&s.id) && self.keeps_open(s)))
             || primary_order.iter().take(4).any(|n| n == repo_name)
     }
 
@@ -295,12 +297,17 @@ impl RelayUiState {
         if self.other_pc().is_some() {
             return self.refresh_other_list(ui, ids);
         }
+        self.jobs_of = self.jobs_by_session();
         let p = &self.palette;
         let f = fonts();
         let now = Utc::now();
         let query = self.search_query.trim().to_ascii_lowercase();
 
         let sidebar_sessions = self.listed_sessions();
+        // Finished runs of one turn, folded unless the person looks for something or has one open.
+        let folds = query.is_empty() && self.show == SessionShow::Recent;
+        // Who looks for something finds it in its project.
+        let lifted = if folds { self.lift(&sidebar_sessions, &ids.thread_rows, now) } else { Default::default() };
 
         // Include grouping, filter, repo selection, scratch toggle, and sorted expanded/collapsed
         // repos so toggling groups or expanding/collapsing always repaints cleanly.
@@ -350,9 +357,15 @@ impl RelayUiState {
             }
             state.hash(&mut h);
             self.pr_badges.for_session(s).map(|pr| pr.signature()).hash(&mut h);
+            lifted.at.get(s.id.as_str()).hash(&mut h);
         }
+        for tree in Section::ALL.iter().flat_map(|s| lifted.of(*s)) {
+            tree[0].id.hash(&mut h);
+        }
+        let (sections, asking) = (lifted.at.iter().map(|(id, at)| (id.to_string(), *at)).collect(), lifted.asking.clone());
         let sig = h.finish().max(1);
         if sig == self.threads_sig && (!ids.thread_rows.is_empty() || !ids.repo_buttons.is_empty()) {
+            self.asking = asking;
             return;
         }
 
@@ -362,8 +375,6 @@ impl RelayUiState {
             return;
         }
 
-        // Finished runs of one turn, folded unless the person looks for something or has one open.
-        let folds = query.is_empty() && self.show == SessionShow::Recent;
         let one_off = |s: &SessionRecord| {
             folds && self.selected_session_id.as_deref() != Some(s.id.as_str()) && self.runs.for_session(&s.id).is_none() && s.is_one_off(now)
         };
@@ -539,9 +550,36 @@ impl RelayUiState {
         let limit = if one_list && !more_open { MAX_SIDEBAR_THREADS } else { usize::MAX };
         let mut rendered = 0usize;
         let mut left_out = 0usize;
+        for section in Section::ALL {
+            let trees = lifted.of(section);
+            if trees.is_empty() {
+                continue;
+            }
+            let list = ids.sidebar_threads_list;
+            section_line(ui, list, section, trees.len(), p);
+            let (few, key) = section.fold();
+            let open = self.expanded_repos.contains(key);
+            let selected = trees.iter().rposition(|t| t.iter().any(|s| self.selected_session_id.as_deref() == Some(s.id.as_str())));
+            let first = few.max(selected.map_or(0, |i| i + 1));
+            // A line in place of one would save nothing.
+            let first = if open || first + 1 >= trees.len() { trees.len() } else { first };
+            for tree in &trees[..first] {
+                for row in &self.list_rows(tree) {
+                    render_thread_row(ui, list, &mut ids.thread_rows, &mut ids.context_targets, &mut ids.repo_chevron_buttons, row, 2.0, true);
+                    rendered += 1;
+                }
+            }
+            if trees.len() > few + 1 {
+                let label = if open { format!("all {}", trees.len()) } else { format!("{} more", trees.len() - first) };
+                if open || first < trees.len() {
+                    let row = fold_row(ui, list, &label, open, p);
+                    ids.repo_chevron_buttons.push((row, key.to_string()));
+                }
+            }
+        }
         match self.sidebar_grouping {
             SidebarGrouping::ByRepo => {
-                // 1. Every project, and how many sessions they have
+                // 1. The projects. With one chosen, its line leads back to all of them.
                 let all_selected = self.selected_repo.is_none();
                 let all_row = ui.row(
                     ids.sidebar_threads_list,
@@ -552,29 +590,13 @@ impl RelayUiState {
                         .gap(6.0)
                         .cross(Align::Center)
                         .radius(RADII.control)
-                        .fill(if all_selected {
-                            p.selection
-                        } else {
-                            Color::TRANSPARENT
-                        })
                         .clickable(),
                 );
-                ui.text(
-                    all_row,
-                    Label::new(
-                        "All projects",
-                        if all_selected { f.sans_semi } else { f.sans_med },
-                        TEXT_UI,
-                        if all_selected { p.ink } else { p.body },
-                    ),
-                    Style::new().w(Len::Fill(1.0)),
-                );
-                ui.text(
-                    all_row,
-                    Label::new(&sidebar_sessions.iter().filter(|s| !s.is_subagent || self.alone_for(s, self.show, now)).count().to_string(), f.tab, TEXT_SECONDARY, p.muted)
-                        .align(Align::End),
-                    Style::new(),
-                );
+                ui.set_name(all_row, "All projects");
+                ui.text(all_row, Label::new("Projects", f.sans_semi, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
+                if !all_selected {
+                    ui.text(all_row, Label::new("Show all", f.sans_med, TEXT_SECONDARY, p.accent), Style::new());
+                }
                 ids.repo_buttons.push((all_row, None));
 
                 if sidebar_sessions.is_empty() && !self.show_other_repos {
@@ -585,12 +607,13 @@ impl RelayUiState {
                     );
                     set_list_scroll(ui, ids.sidebar_threads_list, prev_scroll);
                     self.threads_sig = sig;
+                    (self.sections, self.asking) = (sections, asking);
                     return;
                 }
 
                 // 2. Group visible sessions by repo (primary vs scratch/other) WITHOUT hiding
                 //    other repos when one repo is selected, so users can jump between workspaces
-                //    in one click from Board, Gallery, Claims, Usage, and Workspace.
+                //    in one click.
                 let searching = !query.is_empty();
                 let (primary_order, other_order, groups) =
                     self.collect_repo_groups(&sidebar_sessions, !searching && !self.filtering());
@@ -598,6 +621,7 @@ impl RelayUiState {
                 let selected_session_repo = self
                     .selected_session_id
                     .as_deref()
+                    .filter(|id| !lifted.at.contains_key(id))
                     .and_then(|id| self.snapshot.find_session(id))
                     .map(|s| s.repo.as_str());
 
@@ -613,7 +637,7 @@ impl RelayUiState {
                     // A run some session here started is one of its agents, not a run on its own.
                     let here: HashSet<&str> = all.iter().map(|s| s.id.as_str()).collect();
                     let started_here = |s: &SessionRecord| list_parent(s, &self.team.started).is_some_and(|by| here.contains(by));
-                    let (runs, sessions): (Vec<&SessionRecord>, Vec<&SessionRecord>) = all.iter().copied().partition(|s| one_off(s) && !started_here(s));
+                    let (runs, sessions): (Vec<&SessionRecord>, Vec<&SessionRecord>) = all.iter().copied().filter(|s| !lifted.at.contains_key(s.id.as_str())).partition(|s| one_off(s) && !started_here(s));
                     let rows = self.list_rows(&sessions);
                     let own = rows.iter().filter(|r| r.depth == 0).count();
                     let selected = self.selected_repo.as_deref() == Some(repo_name);
@@ -802,12 +826,14 @@ impl RelayUiState {
                     );
                     set_list_scroll(ui, ids.sidebar_threads_list, prev_scroll);
                     self.threads_sig = sig;
+                    (self.sections, self.asking) = (sections, asking);
                     return;
                 }
 
                 // Each session with its open agents right after it.
                 let mut trees: Vec<Vec<ListRow>> = Vec::new();
-                for row in self.list_rows(&sidebar_sessions) {
+                let rest: Vec<&SessionRecord> = sidebar_sessions.iter().copied().filter(|s| !lifted.at.contains_key(s.id.as_str())).collect();
+                for row in self.list_rows(&rest) {
                     match trees.last_mut() {
                         Some(tree) if row.depth > 0 => tree.push(row),
                         _ => trees.push(vec![row]),
@@ -829,9 +855,9 @@ impl RelayUiState {
                 recent.sort_by_key(|t| !t[0].s.pinned);
 
                 let sections = [
-                    ("ACTIVE", p.green, active),
-                    ("RECENT", p.muted, recent),
-                    ("EARLIER", p.muted, earlier),
+                    ("Working", p.green, active),
+                    ("Recent", p.muted, recent),
+                    ("Earlier", p.muted, earlier),
                 ];
                 for (label, hdr_color, items) in sections {
                     if items.is_empty() || rendered >= limit {
@@ -840,8 +866,8 @@ impl RelayUiState {
                     }
                     ui.text(
                         ids.sidebar_threads_list,
-                        Label::new(label, f.sans_semi, TEXT_HEADER, hdr_color),
-                        Style::new().pad(8.0, 6.0, 8.0, 2.0),
+                        Label::new(label, f.sans_semi, TEXT_SECONDARY, hdr_color),
+                        Style::new().pad(8.0, 8.0, 8.0, 3.0),
                     );
                     for row in items.iter().flatten() {
                         if rendered >= limit {
@@ -872,11 +898,27 @@ impl RelayUiState {
 
         set_list_scroll(ui, ids.sidebar_threads_list, prev_scroll);
         self.threads_sig = sig;
+        (self.sections, self.asking) = (sections, asking);
+    }
+}
+
+/// The name of a part of the list, how many stand in it, and for what waits the key that opens the next.
+fn section_line(ui: &mut Ui, list: Id, section: Section, n: usize, p: &Palette) {
+    let f = fonts();
+    let row = ui.row(list, Style::new().w(Len::Fill(1.0)).h(Len::Px(28.0)).pad(8.0, 4.0, 10.0, 0.0).gap(6.0).cross(Align::Center));
+    let ink = if section == Section::NeedsYou { p.amber } else { p.green };
+    ui.text(row, Label::new(section.title(), f.sans_semi, TEXT_SECONDARY, ink), Style::new());
+    ui.text(row, Label::new(&n.to_string(), f.tab, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
+    if section == Section::NeedsYou {
+        let key = hearth_core::keymap::key_for(hearth_core::keymap::Command::Triage, hearth_core::keymap::Scope::Desktop);
+        ui.text(row, Label::new(&key.map(crate::stop_key::key_hint).unwrap_or_default(), f.sans, TEXT_SECONDARY, p.muted), Style::new());
     }
 }
 
 /// The fold rows open and close like a project does; no project's name can hold this character.
 const FOLD: char = '\u{1f}';
+pub(super) const FOLD_NEEDS: &str = "\u{1f}needs";
+pub(super) const FOLD_WORKING: &str = "\u{1f}working";
 const QUIET_KEY: &str = "\u{1f}quiet";
 /// The rest of a list that is not grouped by project.
 pub(super) const MORE_KEY: &str = "\u{1f}more";

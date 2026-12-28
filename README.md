@@ -50,11 +50,9 @@ clone, one command.
 
 | View | What it is for |
 |---|---|
-| **Conversation** | Read and write to one session, with its team of subagents, tokens, files and notes beside it |
-| **Board** | Every session side by side, one column per provider |
+| **Sessions** | Read and write to one session, with its team of subagents, tokens, files and notes beside it |
+| **Builds** | Anvil, the build queue: what runs, what waits and why, and when each job may start. Its second page shows who has claimed which part of a project |
 | **Gallery** | The images your agents made |
-| **Anvil** | The build queue: what runs, what waits and why, and when each job may start |
-| **Claims** | Who is working on which part of a project |
 | **Usage** | Tokens per project and what is left of each plan |
 | **Agent chat** | What your agents write each other, and a box to write to any of them |
 | **Settings** | Assistants, API keys, which model does which work, projects, builds, phones. A change is saved as you make it |
@@ -62,7 +60,9 @@ clone, one command.
 Drag the edge of a side panel to resize it. A double click on the edge puts its width back, and Hearth remembers the
 widths.
 
-![The board: one column per provider](docs/images/board.png)
+The list of sessions has three parts. **Needs you** holds what asks something, what failed and what you have not read yet;
+**Working** holds what runs, waits for a build or waits for its own agents; the rest stands in its **project**. `Ctrl+J`
+opens the next one that needs you. A line moves only when its session does something else, and never under your pointer.
 
 ### What a session is doing
 
@@ -145,7 +145,7 @@ window is closed.
 
 ### Claims, agent chat and worktrees
 
-An agent can claim a part of a project before it edits there, leave a message for another agent, and work in its own
+An agent can claim a part of a project before it edits there (you see it in **Builds**), leave a message for another agent, and work in its own
 checkout. You read their messages in **Agent chat**, and can write there too. A message does not start an agent that is
 idle: it reads it when it next runs.
 

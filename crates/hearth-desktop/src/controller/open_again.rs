@@ -26,7 +26,28 @@ pub(crate) fn open_last(paths: &HearthPaths, ui: &mut Ui, ids: &mut Ids, state: 
     }
 }
 
+fn unread_file(paths: &HearthPaths) -> PathBuf {
+    paths.hearth_state_dir.join("unread.txt")
+}
+
+/// The answers nobody had opened when the window closed: a line each, its session and a "?" when it ends with a question.
+pub(crate) fn load_unread(paths: &HearthPaths, state: &mut RelayUiState) {
+    let Ok(text) = std::fs::read_to_string(unread_file(paths)) else { return };
+    let lines = text.lines().take(500).filter_map(|l| l.split_whitespace().next().map(|id| (id.to_string(), l.ends_with('?'))));
+    state.finished_unseen.extend(lines);
+}
+
 impl HearthApp {
+    /// Keeps which answers nobody has opened, for the next window; writes only when that changed.
+    pub(crate) fn remember_unread(&mut self) {
+        if self.unread_kept == self.state.finished_unseen {
+            return;
+        }
+        self.unread_kept.clone_from(&self.state.finished_unseen);
+        let lines: Vec<String> = self.unread_kept.iter().map(|(id, asks)| format!("{id}{}", if *asks { " ?" } else { "" })).collect();
+        let _ = std::fs::write(unread_file(&self.base_paths), lines.join("\n"));
+    }
+
     /// The page of a new session, if that was open last and its first answer still goes on.
     pub(super) fn open_first_answer(&mut self, ui: &mut Ui, (key, provider, folder): FirstAnswer) {
         if std::fs::read_to_string(file(&self.base_paths)).ok().as_deref() != Some(NEW) {

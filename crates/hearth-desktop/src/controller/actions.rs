@@ -313,7 +313,8 @@ impl HearthApp {
         }
         if let (Some(id), None, false) = (&session, &why, waits || (there && self.state.view == ViewMode::Focus)) {
             if matches!(ended.ending, Ending::Finished { outcome: RunOutcome::Completed, .. }) {
-                self.state.finished_unseen.insert(id.clone());
+                let answer = ended.run.parts.last().unwrap_or(&ended.run.stream_text);
+                self.state.finished_unseen.insert(id.clone(), crate::ui::ends_asking(answer));
             }
         }
         let failed = why.is_some();

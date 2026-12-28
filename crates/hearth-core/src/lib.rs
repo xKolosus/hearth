@@ -112,7 +112,7 @@ pub use artifact_scan::{
 };
 pub use claude::{compute_claude_usage_buckets, scan_claude_sessions};
 pub use config::{
-    launch_provider_login, probe_diagnostics, register_hearth_mcp_in_agy, DefaultView,
+    launch_provider_login, probe_diagnostics, register_hearth_mcp_in_agy,
     CliLogin, HearthConfig, NoticeConfig, ProviderConfig, ProviderHealth, SystemDiagnostics, TerminalPreference,
 };
 pub use db::{ArtifactQuery, DelegationSource, HearthDb, IndexedArtifact, ProjectRow, SessionFiles, SessionSyncMeta, SessionUserPrefs, TrackedWorktree, WorktreeStatus};

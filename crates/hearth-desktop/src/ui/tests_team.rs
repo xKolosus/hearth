@@ -428,27 +428,6 @@ fn the_inspector_times_a_turn_by_hearths_run_when_the_transcript_saw_less_of_it(
 }
 
 #[test]
-fn the_board_times_a_turn_by_the_same_rule_as_the_inspector() {
-    let now = chrono::Utc::now();
-    let mut snap = multi_repo_snapshot();
-    let mut s = make_session("board-t", Provider::Google, "hearth", "Claude Opus 5.5", "Timed", "m", SessionStatus::Idle, 0);
-    s.updated_at = Some(now - chrono::Duration::seconds(3));
-    s.last_turn_secs = Some(2.0);
-    snap.all_sessions.insert(0, s);
-    snap.ledger_runs.push(ledger_run("board-t", "Claude Opus 5.5", now, 45.0));
-    let (mut ui, mut ids, mut state) = build(snap);
-    ui.size = (1420.0, 860.0);
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
-    let want = format!("{} · ", hearth_core::format_duration(45.0));
-    let texts: Vec<String> = (0..ui.nodes.len())
-        .filter(|&id| ui.nodes[id].visible)
-        .map(|id| ui.nodes[id].text().to_string())
-        .collect();
-    assert!(texts.iter().any(|t| t.starts_with(&want)), "the Board shows Hearth's 45 s run, as the Inspector does");
-    assert!(!texts.iter().any(|t| t.starts_with(&format!("{} · ", hearth_core::format_duration(2.0)))));
-}
-
-#[test]
 fn every_team_gauge_says_what_is_left_as_the_titlebar_does() {
     let bucket = |provider, window: &str, left: f64| hearth_core::QuotaBucket {
         provider,

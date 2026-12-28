@@ -281,7 +281,6 @@ impl RelayUiState {
                     self.refresh_question_panel(ui, ids);
                 }
             }
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             ViewMode::Anvil => self.refresh_anvil_view(ui, ids),
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
@@ -319,7 +318,6 @@ impl RelayUiState {
         ui.set_visible(ids.sidebar_threads_divider, false);
         ui.set_visible(ids.sidebar_threads_section, true);
         ui.set_visible(ids.view_focus, is_focus);
-        ui.set_visible(ids.view_fleet, view == ViewMode::Fleet);
         ui.set_visible(ids.anvil.view, view == ViewMode::Anvil);
         ui.set_visible(ids.view_claims, view == ViewMode::Claims);
         ui.set_visible(ids.view_gallery, view == ViewMode::Gallery);
@@ -333,7 +331,6 @@ impl RelayUiState {
                 self.refresh_inspector(ui, ids);
                 self.refresh_aux_pane(ui, ids);
             }
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             ViewMode::Anvil => self.refresh_anvil_view(ui, ids),
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
@@ -407,7 +404,7 @@ impl RelayUiState {
     }
 
     pub fn toggle_sidebar_drawer(&mut self, ui: &mut Ui, ids: &mut Ids) {
-        if !matches!(self.view, ViewMode::Focus | ViewMode::Fleet) {
+        if self.view != ViewMode::Focus {
             return;
         }
         self.close_filters(ui, ids);
@@ -418,7 +415,7 @@ impl RelayUiState {
 
     pub fn sync_sidebar_visibility(&self, ui: &mut Ui, ids: &Ids) {
         let p = &self.palette;
-        let in_session_view = matches!(self.view, ViewMode::Focus | ViewMode::Fleet);
+        let in_session_view = self.view == ViewMode::Focus;
         let show_sidebar = in_session_view && !self.sidebar_hidden_manual;
         ui.set_visible(ids.side, show_sidebar);
         ui.set_visible(ids.side_edge, show_sidebar);
@@ -449,7 +446,6 @@ impl RelayUiState {
         self.refresh_repo_sidebar(ui, ids);
         self.refresh_sidebar_threads(ui, ids);
         match self.view {
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
             _ => {}
         }
@@ -507,7 +503,6 @@ impl RelayUiState {
                 self.refresh_inspector(ui, ids);
                 self.refresh_aux_pane(ui, ids);
             }
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             ViewMode::Gallery => self.refresh_gallery_view(ui, ids),
             ViewMode::Anvil => self.refresh_anvil_view(ui, ids),
             ViewMode::Claims => self.refresh_claims_view(ui, ids),
@@ -563,7 +558,7 @@ impl RelayUiState {
         ui.damage_all();
     }
 
-    /// Selects a session (e.g. clicked in Fleet or from the tray), clears excluding filters,
+    /// Selects a session (e.g. from the tray), clears excluding filters,
     /// expands its repo group, reveals it in the sidebar, and switches seamlessly into Focus view.
     pub fn open_session_in_focus(&mut self, ui: &mut Ui, ids: &mut Ids, session_id: String) {
         if let Some(target) = self
@@ -636,16 +631,20 @@ impl RelayUiState {
         }
     }
 
+    /// The sessions as the list shows them, from the top.
+    fn lines_in_order(&self, ids: &Ids) -> Vec<String> {
+        if ids.thread_rows.is_empty() {
+            return self.filtered_sessions().into_iter().map(|s| s.id.clone()).collect();
+        }
+        ids.thread_rows.iter().map(|r| r.2.clone()).collect()
+    }
+
     /// Cycles to the next visible filtered session (`Alt+Down`).
     pub fn select_next_session(&mut self, ui: &mut Ui, ids: &mut Ids) -> Option<String> {
         if self.step_other(ui, ids, false) {
             return None;
         }
-        let visible: Vec<String> = self
-            .filtered_sessions()
-            .into_iter()
-            .map(|s| s.id.clone())
-            .collect();
+        let visible = self.lines_in_order(ids);
         if visible.is_empty() {
             return None;
         }
@@ -667,11 +666,7 @@ impl RelayUiState {
         if self.step_other(ui, ids, true) {
             return None;
         }
-        let visible: Vec<String> = self
-            .filtered_sessions()
-            .into_iter()
-            .map(|s| s.id.clone())
-            .collect();
+        let visible = self.lines_in_order(ids);
         if visible.is_empty() {
             return None;
         }
@@ -697,9 +692,6 @@ impl RelayUiState {
         }
         ui.set_visible(ids.btn_search_clear, !self.search_query.trim().is_empty());
         self.refresh_sidebar_threads(ui, ids);
-        if self.view == ViewMode::Fleet {
-            self.refresh_fleet_view(ui, ids);
-        }
         ui.damage_all();
     }
 
@@ -760,7 +752,6 @@ impl RelayUiState {
             ViewMode::Focus => {
                 self.refresh_aux_pane(ui, ids);
             }
-            ViewMode::Fleet => self.refresh_fleet_view(ui, ids),
             _ => {}
         }
         self.refresh_banner(ui, ids);
@@ -775,10 +766,11 @@ impl RelayUiState {
         ui.damage_all();
     }
 
-    /// Selects the most urgent session (Error > Waiting > ToolUse > Answering, then newest),
+    /// Opens the next session that needs the person, in the list's order. When none does: the most urgent (Error > Waiting > ToolUse > Answering, then newest),
     /// clearing filters if needed and opening Focus view so the user can inspect it immediately.
     /// Falls back to switching to Claims view if only claim overlaps require attention.
     pub fn jump_to_most_urgent(&mut self, ui: &mut Ui, ids: &mut Ids) -> Option<String> {
+        let next = self.next_asking().and_then(|id| self.snapshot.find_session(&id).cloned());
         let urgency = |st: &SessionStatus| -> u8 {
             match st {
                 SessionStatus::Error(_) => 4,
@@ -800,7 +792,7 @@ impl RelayUiState {
                 })
                 .cloned()
         };
-        let best = pick_best(false).or_else(|| pick_best(true));
+        let best = next.or_else(|| pick_best(false)).or_else(|| pick_best(true));
 
         if let Some(target) = best {
             let sid = target.id.clone();

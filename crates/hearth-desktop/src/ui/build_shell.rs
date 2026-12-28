@@ -13,19 +13,15 @@ pub(super) struct ShellPart {
     pub main_stage: Id,
     pub topbar_breadcrumb: Id,
     pub nav_focus: Id,
-    pub nav_fleet: Id,
     pub nav_gallery: Id,
     pub nav_anvil: Id,
-    pub nav_claims: Id,
     pub nav_chat: Id,
     pub nav_ind_chat: Id,
     pub nav_charts: Id,
     pub nav_settings: Id,
     pub nav_ind_focus: Id,
-    pub nav_ind_fleet: Id,
     pub nav_ind_gallery: Id,
     pub nav_ind_anvil: Id,
-    pub nav_ind_claims: Id,
     pub nav_ind_charts: Id,
     pub nav_ind_settings: Id,
     pub btn_toggle_sidebar: Id,
@@ -97,7 +93,7 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
     ui.column(bar_place, Style::new().w(Len::Px(1.0)).h(Len::Px(14.0)).fill(p.line));
     let topbar_breadcrumb = ui.text(
         bar_place,
-        Label::new("Workspace", f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
+        Label::new("Sessions", f.sans, TEXT_SECONDARY, p.body).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)).pad(10.0, 0.0, 10.0, 0.0),
     );
     ui.set_name(topbar_breadcrumb, "Titlebar context breadcrumb");
@@ -202,13 +198,11 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         );
         (btn, ind)
     };
-    let (nav_focus, nav_ind_focus) = make_rail_item(ui, rail, nav_icons::NavIcon::Workspace, "Workspace (Ctrl+1)");
-    let (nav_fleet, nav_ind_fleet) = make_rail_item(ui, rail, nav_icons::NavIcon::Board, "Board (Ctrl+2)");
+    let (nav_focus, nav_ind_focus) = make_rail_item(ui, rail, nav_icons::NavIcon::Workspace, "Sessions (Ctrl+1)");
+    let (nav_anvil, nav_ind_anvil) = make_rail_item(ui, rail, nav_icons::NavIcon::Anvil, "Builds, claims and the build lock (Ctrl+2)");
     let (nav_gallery, nav_ind_gallery) = make_rail_item(ui, rail, nav_icons::NavIcon::Gallery, "Gallery (Ctrl+3)");
-    let (nav_anvil, nav_ind_anvil) = make_rail_item(ui, rail, nav_icons::NavIcon::Anvil, "Anvil, the build queue (Ctrl+8)");
-    let (nav_claims, nav_ind_claims) = make_rail_item(ui, rail, nav_icons::NavIcon::Claims, "Claims (Ctrl+4)");
-    let (nav_charts, nav_ind_charts) = make_rail_item(ui, rail, nav_icons::NavIcon::Usage, "Usage (Ctrl+5)");
-    let (nav_chat, nav_ind_chat) = make_rail_item(ui, rail, nav_icons::NavIcon::Chat, "Agent chat (Ctrl+7)");
+    let (nav_charts, nav_ind_charts) = make_rail_item(ui, rail, nav_icons::NavIcon::Usage, "Usage (Ctrl+4)");
+    let (nav_chat, nav_ind_chat) = make_rail_item(ui, rail, nav_icons::NavIcon::Chat, "Agent chat (Ctrl+5)");
     ui.column(rail, Style::new().h(Len::Fill(1.0)));
     let (btn_toggle_sidebar, _) = make_rail_item(
         ui,
@@ -503,19 +497,15 @@ pub(super) fn build_shell(ui: &mut Ui, root: Id, p: Palette, f: crate::theme::Fo
         main_stage,
         topbar_breadcrumb,
         nav_focus,
-        nav_fleet,
         nav_gallery,
         nav_anvil,
-        nav_claims,
         nav_chat,
         nav_ind_chat,
         nav_charts,
         nav_settings,
         nav_ind_focus,
-        nav_ind_fleet,
         nav_ind_gallery,
         nav_ind_anvil,
-        nav_ind_claims,
         nav_ind_charts,
         nav_ind_settings,
         btn_toggle_sidebar,

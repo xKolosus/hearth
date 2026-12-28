@@ -203,7 +203,7 @@ fn an_agents_answer_to_you_is_unread_until_you_see_it() {
     assert_eq!(state.chat.builds, built, "seen once");
 
     // While another view shows, it waits.
-    state.switch_view(&mut ui, &mut ids, ViewMode::Fleet);
+    state.switch_view(&mut ui, &mut ids, ViewMode::Gallery);
     say(db(&state), Some("s1"), "person", "One more thing.");
     state.refresh_chat(&mut ui, &mut ids);
     assert_eq!(waiting(&state), 1);

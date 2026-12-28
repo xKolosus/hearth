@@ -538,7 +538,7 @@ mod tests {
     fn the_search_finds_a_setting_in_whichever_section_it_is() {
         let tmp = TempStateDir::new("set-search");
         let (mut ui, mut app) = in_settings(&tmp);
-        assert_eq!(rows(&ui, &app), ["Zoom", "Conversation Text", "Start with Windows", "Open On", "Show the Panel on the Right", "Start New Sessions With", "Send Messages With", "Archive a Session After", "Stay Awake While Agents Work", "Keep Claude Ready"]);
+        assert_eq!(rows(&ui, &app), ["Zoom", "Conversation Text", "Start with Windows", "Show the Panel on the Right", "Start New Sessions With", "Send Messages With", "Archive a Session After", "Stay Awake While Agents Work", "Keep Claude Ready"]);
         let tools = app.ids.set.pages.iter().find(|p| p.page == SetPage::Assistants).unwrap().nav;
         assert!(app.on_settings_event(&mut ui, &UiEvent::Clicked(tools)));
         assert!(rows(&ui, &app).contains(&"Claude: Model".to_string()));

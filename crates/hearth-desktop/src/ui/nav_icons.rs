@@ -12,7 +12,6 @@ const CIRCLE_KAPPA: f32 = 0.552_284_75;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavIcon {
     Workspace,
-    Board,
     Gallery,
     Anvil,
     Claims,
@@ -25,9 +24,8 @@ pub enum NavIcon {
 
 impl NavIcon {
     #[cfg(test)]
-    pub const ALL: [NavIcon; 9] = [
+    pub const ALL: [NavIcon; 8] = [
         NavIcon::Workspace,
-        NavIcon::Board,
         NavIcon::Gallery,
         NavIcon::Anvil,
         NavIcon::Claims,
@@ -43,10 +41,8 @@ impl NavIcon {
 pub fn icon_for_view(view: ViewMode) -> NavIcon {
     match view {
         ViewMode::Focus => NavIcon::Workspace,
-        ViewMode::Fleet => NavIcon::Board,
         ViewMode::Gallery => NavIcon::Gallery,
-        ViewMode::Anvil => NavIcon::Anvil,
-        ViewMode::Claims => NavIcon::Claims,
+        ViewMode::Anvil | ViewMode::Claims => NavIcon::Anvil,
         ViewMode::Charts => NavIcon::Usage,
         ViewMode::Chat => NavIcon::Chat,
         ViewMode::Settings => NavIcon::Settings,
@@ -125,14 +121,6 @@ pub fn draw_nav_icon(c: &mut dyn Canvas, r: Rect, icon: NavIcon, ink: Color) {
             );
             p.close();
             c.stroke_path(&p, ink, sw);
-        }
-        NavIcon::Board => {
-            // Two staggered vertical Kanban lanes.
-            let rad = s * 0.11;
-            let left = Rect::new(px(0.04), py(0.06), s * 0.41, s * 0.88);
-            let right = Rect::new(px(0.55), py(0.06), s * 0.41, s * 0.58);
-            c.stroke_round_rect(left, rad, ink, sw);
-            c.stroke_round_rect(right, rad, ink, sw);
         }
         NavIcon::Gallery => {
             // Framed image with filled sun dot and anchored mountain peak.
@@ -300,10 +288,8 @@ mod tests {
     fn icon_for_view_maps_every_view_mode_uniquely() {
         let views = [
             ViewMode::Focus,
-            ViewMode::Fleet,
             ViewMode::Gallery,
             ViewMode::Anvil,
-            ViewMode::Claims,
             ViewMode::Charts,
             ViewMode::Chat,
             ViewMode::Settings,

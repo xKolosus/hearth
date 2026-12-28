@@ -2,7 +2,7 @@
 //! - Registry & State: `ids`
 //! - Builders: `build_shell`, `build_focus`, `build_aux`, `build_views`, `build_settings`, `build_lightbox`
 //! - State & Views: `navigation`, `chrome`, `sidebar`, `focus_feed`, `message_render`,
-//!   `inspector`, `composer`, `fleet`, `claims`, `gallery`, `charts`, `settings`
+//!   `inspector`, `composer`, `claims`, `gallery`, `charts`, `settings`
 //! - Async Workers: `history`, `media`
 
 mod anvil_page;
@@ -15,6 +15,7 @@ mod build_lightbox;
 mod build_settings;
 mod build_shell;
 mod build_views;
+mod builds;
 mod charts;
 mod chat;
 mod chrome;
@@ -25,7 +26,6 @@ mod context_menus;
 mod context_menus_actions;
 mod elsewhere;
 mod filters;
-mod fleet;
 mod focus_feed;
 mod gallery;
 mod history;
@@ -49,6 +49,7 @@ mod settings;
 mod settings_icons;
 mod settings_table;
 mod row_state;
+mod sections;
 mod sidebar;
 mod site;
 mod subagents;
@@ -87,6 +88,8 @@ mod tests_speed;
 pub(crate) mod tests_jobs;
 #[cfg(test)]
 mod tests_type_scale;
+#[cfg(test)]
+mod tests_sections;
 mod live_answer;
 
 pub use site::{focus_address, SiteAct};
@@ -119,6 +122,7 @@ pub use context_menus_actions::{
 #[allow(unused_imports)]
 pub use gallery::{canonical_gallery_stem, deduplicate_gallery};
 pub(crate) use ask_card::answer_button;
+pub(crate) use sections::ends_asking;
 pub use turn_card::{LandState, TurnButton};
 pub use titlebar::{TitlebarOutcome, TitlebarPopKind};
 pub use ids::{
@@ -166,7 +170,7 @@ use crate::theme::{
 use chrono::{DateTime, Utc};
 use hearth_core::{
     fmt_bytes, format_ago, format_duration, format_tokens, format_until, read_history_after,
-    read_history_before, summarize_provider_quota, truncate_clean, DefaultView, GalleryImage,
+    read_history_before, summarize_provider_quota, truncate_clean, GalleryImage,
     HearthConfig, HistoryMessage, HistoryPage, PersistedQueuedMessage, Provider, QuotaBucket,
     SessionLifecycle, SessionRecord, SessionStatus, SystemDiagnostics,
     TokenUsage, WorkspaceSnapshot,
@@ -194,9 +198,7 @@ use crate::runs::{ActiveRun, Runs};
 
 pub const ACTION_REFRESH: u32 = 1;
 pub const ACTION_VIEW_FOCUS: u32 = 2;
-pub const ACTION_VIEW_FLEET: u32 = 3;
 pub const ACTION_VIEW_GALLERY: u32 = 4;
-pub const ACTION_VIEW_CLAIMS: u32 = 5;
 pub const ACTION_VIEW_CHARTS: u32 = 6;
 pub const ACTION_FOCUS_SEARCH: u32 = 7;
 pub const ACTION_TOGGLE_AUX: u32 = 8;
@@ -206,8 +208,8 @@ pub const ACTION_NEW_WORKTREE: u32 = 14;
 pub const ACTION_VIEW_CHAT: u32 = 15;
 pub const ACTION_VIEW_ANVIL: u32 = 16;
 pub const ACTION_NEW_SESSION: u32 = 17;
+pub const ACTION_NEXT_ASKS: u32 = 18;
 
-const MAX_SESSION_CARDS_PER_COL: usize = 60;
 /// Sessions the sidebar's one list (by time, or a search) shows before a line that opens the rest.
 const MAX_SIDEBAR_THREADS: usize = 50;
 /// Sessions a project shows in the sidebar before a line that opens its older ones.
@@ -310,6 +312,7 @@ fn build_with_config_inner(
 
 
     let shell = build_shell::build_shell(&mut ui, root, p, f);
+    let builds = builds::build(&mut ui, shell.main_stage, p, f);
     let focus = build_focus::build_focus(
         &mut ui,
         shell.main_stage,
@@ -343,19 +346,15 @@ fn build_with_config_inner(
         status_banner: lb.status_banner,
         topbar_breadcrumb: shell.topbar_breadcrumb,
         nav_focus: shell.nav_focus,
-        nav_fleet: shell.nav_fleet,
         nav_gallery: shell.nav_gallery,
         nav_anvil: shell.nav_anvil,
-        nav_claims: shell.nav_claims,
         nav_chat: shell.nav_chat,
         nav_ind_chat: shell.nav_ind_chat,
         nav_charts: shell.nav_charts,
         nav_settings: shell.nav_settings,
         nav_ind_focus: shell.nav_ind_focus,
-        nav_ind_fleet: shell.nav_ind_fleet,
         nav_ind_gallery: shell.nav_ind_gallery,
         nav_ind_anvil: shell.nav_ind_anvil,
-        nav_ind_claims: shell.nav_ind_claims,
         anvil,
         nav_ind_charts: shell.nav_ind_charts,
         nav_ind_settings: shell.nav_ind_settings,
@@ -401,8 +400,8 @@ fn build_with_config_inner(
         btn_lightbox_open: lb.btn_lightbox_open,
         btn_lightbox_close: lb.btn_lightbox_close,
         view_focus: focus.view_focus,
-        view_fleet: views.view_fleet,
         view_claims: views.view_claims,
+        builds,
         chat,
         view_gallery: views.view_gallery,
         view_charts: views.view_charts,
@@ -519,18 +518,6 @@ fn build_with_config_inner(
         context_targets: HashMap::new(),
         artifact_preview: artifact_preview_ids,
         phone_tab: aux.phone_tab,
-        col_google: views.col_google,
-        col_google_count: views.col_google_count,
-        list_google: views.list_google,
-        col_divider: views.col_divider,
-        col_anthropic: views.col_anthropic,
-        col_anthropic_count: views.col_anthropic_count,
-        list_anthropic: views.list_anthropic,
-        col_divider_other: views.col_divider_other,
-        col_other: views.col_other,
-        col_other_count: views.col_other_count,
-        list_other: views.list_other,
-        session_cards: Vec::new(),
         claims_overlap_banner: views.claims_overlap_banner,
         claims_overlap_text: views.claims_overlap_text,
         claim_repo_field: views.claim_repo_field,
@@ -543,7 +530,6 @@ fn build_with_config_inner(
         claim_release_buttons: Vec::new(),
         lock_status_badge: views.lock_status_badge,
         lock_detail_text: views.lock_detail_text,
-        btn_open_anvil: views.btn_open_anvil,
         btn_more_jobs: None,
         lock_repo_field: views.lock_repo_field,
         lock_cmd_field: views.lock_cmd_field,
@@ -571,10 +557,7 @@ fn build_with_config_inner(
         other_card: settings.other_card,
     };
 
-    let initial_view = match config.default_view {
-        DefaultView::Focus => ViewMode::Focus,
-        DefaultView::Fleet => ViewMode::Fleet,
-    };
+    let initial_view = ViewMode::Focus;
     let initial_show_aux = config.show_aux_pane_by_default;
     let initial_selected = snapshot
         .all_sessions
@@ -671,6 +654,10 @@ fn build_with_config_inner(
         box_of: None,
         failed_unseen: Default::default(),
         finished_unseen: Default::default(),
+        sections: HashMap::new(),
+        asking: Vec::new(),
+        asked_round: Vec::new(),
+        jobs_of: HashMap::new(),
         message_queue: VecDeque::new(),
         takeover_asked: None,
         sent_mail: Vec::new(),

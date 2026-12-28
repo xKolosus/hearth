@@ -11,8 +11,12 @@ pub(super) enum RowState {
     /// It works, since then if Hearth saw it begin.
     Works(Option<DateTime<Utc>>),
     Stopping,
+    /// Its turn ended, and a job of it is in the build queue.
+    Job { runs: bool },
     /// Its answer has not been read.
     New,
+    /// Nor has this one, and it ends with a question.
+    Asked,
 }
 
 /// Where a session's line stands: by when its last turn began.
@@ -54,7 +58,10 @@ impl RelayUiState {
         if self.failed_unseen.contains(&s.id) || matches!(s.status, SessionStatus::Error(_)) {
             return Some(RowState::Failed);
         }
-        self.finished_unseen.contains(&s.id).then_some(RowState::New)
+        if let Some(&runs) = self.jobs_of.get(&s.id) {
+            return Some(RowState::Job { runs });
+        }
+        self.finished_unseen.get(&s.id).map(|asks| if *asks { RowState::Asked } else { RowState::New })
     }
 
     /// Whether its project stays open in the list. A failure may be old: the project's own line says it.
@@ -80,10 +87,15 @@ impl RelayUiState {
                 let at = part(ui, 0.0);
                 words(ui, at, "Stopping", p.muted);
             }
-            RowState::New => {
+            RowState::New | RowState::Asked => {
+                let (word, ink) = if state == RowState::New { ("Answer", p.google) } else { ("Question", p.amber) };
                 let at = part(ui, 5.0);
-                ui.column(at, Style::new().size(7.0, 7.0).radius(3.5).fill(p.google));
-                words(ui, at, "New", p.google);
+                ui.column(at, Style::new().size(7.0, 7.0).radius(3.5).fill(ink));
+                words(ui, at, word, ink);
+            }
+            RowState::Job { runs } => {
+                let at = part(ui, 0.0);
+                words(ui, at, if runs { "Job runs" } else { "In queue" }, p.green);
             }
             RowState::Works(since) => {
                 let at = part(ui, 5.0);
@@ -105,8 +117,8 @@ impl RelayUiState {
         let kinds: [(fn(&RowState) -> bool, Color, &str); 4] = [
             (|s| matches!(s, RowState::Asks), p.amber, "waiting for you"),
             (|s| matches!(s, RowState::Failed), p.red, "failed"),
-            (|s| matches!(s, RowState::Works(_) | RowState::Stopping), p.green, "working"),
-            (|s| matches!(s, RowState::New), p.google, "with a new answer"),
+            (|s| matches!(s, RowState::Works(_) | RowState::Stopping | RowState::Job { .. }), p.green, "working"),
+            (|s| matches!(s, RowState::New | RowState::Asked), p.google, "with a new answer"),
         ];
         let mut said = Vec::new();
         for (is, ink, what) in kinds {
