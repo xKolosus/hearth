@@ -210,23 +210,63 @@ fn empty_review_comment_uses_default_prompt_with_hunk_context() {
 }
 
 #[test]
-fn copy_path_and_revert_file_queue_expected_actions() {
+fn copy_path_queues_the_whole_path() {
     let (mut ui, mut panel) = panel();
     panel.open(&mut ui, target("D:/code/demo"));
     settle(&mut ui, &mut panel);
-    let (copy_path, revert_file) = {
-        let w = widgets(&panel);
-        (w.copy_path, w.revert_file)
-    };
+    let copy_path = widgets(&panel).copy_path;
 
     assert!(panel.handle(&mut ui, UiEvent::Clicked(copy_path)));
     assert_eq!(panel.take_action(), Some(DiffAction::CopyPath(PathBuf::from("D:/code/demo").join("src/a.rs"))));
+}
 
-    assert!(panel.handle(&mut ui, UiEvent::Clicked(revert_file)));
-    assert_eq!(
-        panel.take_action(),
-        Some(DiffAction::RevertFile { checkout: PathBuf::from("D:/code/demo"), file: PathBuf::from("src/a.rs") })
-    );
+/// One press on "Revert File" threw the changes away.
+#[test]
+fn a_revert_asks_first_and_can_be_undone_even_after_the_panel_was_closed() {
+    let top = std::env::temp_dir().join(format!("hearth-revert-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    std::fs::create_dir_all(&top).unwrap();
+    let g = |args: &[&str]| hearth_core::git::git(&top, args).unwrap();
+    g(&["init", "-q", "-b", "main"]);
+    g(&["config", "core.autocrlf", "false"]);
+    std::fs::write(top.join("a.rs"), "one\n").unwrap();
+    g(&["add", "."]);
+    g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+    std::fs::write(top.join("a.rs"), "one\ntwo\n").unwrap();
+    let on_disk = || std::fs::read_to_string(top.join("a.rs")).unwrap();
+
+    let mut ui = Ui::new(theme_for(&DARK));
+    let mut panel = DiffPanel::with_runner(DARK, run);
+    let open = |ui: &mut Ui, panel: &mut DiffPanel| {
+        panel.open(ui, DiffTarget { session_id: "s".into(), checkout: top.clone(), begun: None });
+        settle(ui, panel);
+    };
+    open(&mut ui, &mut panel);
+    let (revert, act, keep, bar, text) = {
+        let w = widgets(&panel);
+        (w.revert_file, w.revert_act, w.revert_close, w.revert_bar, w.revert_text)
+    };
+    let press = |ui: &mut Ui, panel: &mut DiffPanel, id| {
+        assert!(panel.handle(ui, UiEvent::Clicked(id)));
+        settle(ui, panel);
+    };
+    press(&mut ui, &mut panel, revert);
+    assert_eq!(on_disk(), "one\ntwo\n", "it only asks");
+    assert!(ui.nodes[bar].visible && ui.nodes[text].text().contains("1 added and 0 removed lines"));
+    press(&mut ui, &mut panel, keep);
+    assert!(!ui.nodes[bar].visible);
+
+    press(&mut ui, &mut panel, revert);
+    press(&mut ui, &mut panel, act);
+    assert_eq!(on_disk(), "one\n");
+    assert!(panel.files.borrow().is_empty(), "the list is read again");
+    panel.close(&mut ui);
+    open(&mut ui, &mut panel);
+    assert!(ui.nodes[bar].visible, "the undo is still there");
+    press(&mut ui, &mut panel, act);
+    assert_eq!(on_disk(), "one\ntwo\n");
+    assert_eq!(panel.files.borrow().len(), 1);
+    let _ = std::fs::remove_dir_all(&top);
 }
 
 #[test]

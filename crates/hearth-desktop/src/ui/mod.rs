@@ -466,7 +466,6 @@ fn build_with_config_inner(
         btn_attach: focus.btn_attach,
         btn_folder: focus.btn_folder,
         btn_own_worktree: focus.btn_own_worktree,
-        btn_perm_mode: focus.btn_perm_mode,
         btn_queue: focus.btn_queue,
         btn_send: focus.btn_send,
         composer_quick_row: focus.composer_quick_row,

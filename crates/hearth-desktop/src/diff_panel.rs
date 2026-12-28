@@ -6,13 +6,13 @@
 //! never shows a diff pays nothing for it.
 
 use crate::theme::{TEXT_TITLE, TEXT_UI, TEXT_SECONDARY};
-use crate::diff_jobs::{run, Answer, DiffWorker, Job, Request};
+use crate::diff_jobs::{run, run_revert, Answer, DiffWorker, Job, Request, RevertAnswer, RevertJob};
 use crate::pickers::{PickItem, PickerOutcome, Pickers};
 use crate::diff_view::{CommitFilter, Counts, DiffTarget, DiffView, Files, Patch};
 use crate::patch_lines::{LineKind, PatchLine};
 use crate::syntax::{detect_language, highlight_line, token_color, SyntaxLang};
 use crate::theme::{btn, fonts, ghost_btn, Palette, RADII};
-use hearth_core::git::FileChange;
+use hearth_core::git::{FileChange, Reverted, Unsaved};
 use hyperpane::canvas::{Canvas, Color, Rect};
 use hyperpane::text::{register_font, shape, Font, TextRun};
 use hyperpane::widgets::{
@@ -23,6 +23,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::OnceLock;
 
 /// Room left around the dialog, so it reads as over the window and not as a new view.
@@ -46,7 +47,43 @@ pub enum DiffAction {
     SaveFilesWidth(f32),
     SendReview { prompt: String },
     CopyPath(PathBuf),
-    RevertFile { checkout: PathBuf, file: PathBuf },
+}
+
+/// What the bar under the filter says about taking a file back.
+#[derive(Debug, Clone, PartialEq, Default)]
+enum RevertBar {
+    #[default]
+    Hidden,
+    Ask { file: PathBuf, unsaved: Unsaved },
+    /// Kept while Hearth runs, also when the panel is closed: it holds the only copy of what was thrown away.
+    Done(Reverted),
+    Told(String),
+}
+
+impl RevertBar {
+    fn text(&self) -> String {
+        match self {
+            RevertBar::Hidden => String::new(),
+            RevertBar::Ask { file, unsaved } => {
+                let lost = match (unsaved.added, unsaved.removed) {
+                    (Some(a), Some(r)) => format!("{a} added and {r} removed lines that are not committed"),
+                    _ => "what is not committed".into(),
+                };
+                format!("Take {} back to its last commit? This throws away {lost}. You can undo it until Hearth closes.", file.display())
+            }
+            RevertBar::Done(done) => format!("{} is back at its last commit.", done.file.display()),
+            RevertBar::Told(words) => words.clone(),
+        }
+    }
+
+    /// The words on its two buttons: the one that acts, if any, and the one that only closes it.
+    fn buttons(&self) -> (Option<&'static str>, &'static str) {
+        match self {
+            RevertBar::Ask { .. } => (Some("Revert"), "Keep my changes"),
+            RevertBar::Done(_) => (Some("Undo"), "Close"),
+            RevertBar::Hidden | RevertBar::Told(_) => (None, "Close"),
+        }
+    }
 }
 
 /// Pre-shaped syntax-colored payload for one pooled patch row canvas.
@@ -81,6 +118,10 @@ struct Widgets {
     send_review: Id,
     copy_path: Id,
     revert_file: Id,
+    revert_bar: Id,
+    revert_text: Id,
+    revert_act: Id,
+    revert_close: Id,
 }
 
 pub struct DiffPanel {
@@ -95,6 +136,9 @@ pub struct DiffPanel {
     worker: DiffWorker,
     /// Runs a job with git; tests pass their own.
     runner: fn(Job) -> Answer,
+    reverter: fn(RevertJob) -> RevertAnswer,
+    reverting: Option<Receiver<RevertAnswer>>,
+    revert: RevertBar,
     widgets: Option<Widgets>,
     /// The rows the two lists draw, shared with their row binders.
     files: Rc<RefCell<Vec<FileChange>>>,
@@ -121,6 +165,9 @@ impl DiffPanel {
             view: DiffView::default(),
             worker: DiffWorker::default(),
             runner,
+            reverter: run_revert,
+            reverting: None,
+            revert: RevertBar::Hidden,
             widgets: None,
             files: Rc::new(RefCell::new(Vec::new())),
             lines: Rc::new(RefCell::new(Vec::new())),
@@ -158,7 +205,7 @@ impl DiffPanel {
 
     /// Whether git is running for the panel (the window polls quickly only then).
     pub fn is_waiting(&self) -> bool {
-        self.worker.is_waiting()
+        self.worker.is_waiting() || self.reverting.is_some()
     }
 
     /// Returns the next pending review/file action, if any.
@@ -173,6 +220,7 @@ impl DiffPanel {
         self.set_files_width(ui, self.files_w);
         *self.selected_line.borrow_mut() = None;
         let request = self.view.open(target);
+        self.forget_question();
         self.start(ui, Some(request));
         ui.open(root);
         // The file list takes the keyboard, so Up and Down move between files at once.
@@ -209,10 +257,62 @@ impl DiffPanel {
 
     /// Takes in git's answer if it has come. True when the panel changed.
     pub fn poll(&mut self, ui: &mut Ui) -> bool {
-        let Some((seq, answer)) = self.worker.poll() else { return false };
+        let reverted = self.poll_revert(ui);
+        let Some((seq, answer)) = self.worker.poll() else { return reverted };
         let next = self.view.take(seq, answer);
         self.start(ui, next);
         true
+    }
+
+    fn start_revert(&mut self, job: RevertJob) {
+        if self.reverting.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let work = self.reverter;
+        std::thread::spawn(move || drop(tx.send(work(job))));
+        self.reverting = Some(rx);
+    }
+
+    fn poll_revert(&mut self, ui: &mut Ui) -> bool {
+        let answer = match self.reverting.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => return false,
+            Some(Ok(answer)) => answer,
+            Some(Err(TryRecvError::Disconnected)) => RevertAnswer::Refused("git ended without an answer".into()),
+        };
+        self.reverting = None;
+        let wrote = matches!(answer, RevertAnswer::Went(_) | RevertAnswer::Undone { .. });
+        self.revert = match answer {
+            // Another file was chosen meanwhile, or the panel closed: the question is no longer about what is shown.
+            RevertAnswer::Looked { file, .. } if self.view.chosen_path().as_ref() != Some(&file) => RevertBar::Hidden,
+            RevertAnswer::Looked { file, unsaved } => RevertBar::Ask { file, unsaved },
+            RevertAnswer::Went(done) => RevertBar::Done(done),
+            RevertAnswer::Undone { file } => RevertBar::Told(format!("Your changes in {} are back.", file.display())),
+            RevertAnswer::Refused(why) => RevertBar::Told(why),
+        };
+        let request = if wrote { self.view.reload() } else { None };
+        self.start(ui, request);
+        true
+    }
+
+    /// The bar goes, unless it holds something that can be undone here.
+    fn forget_question(&mut self) {
+        let undoable = matches!(&self.revert, RevertBar::Done(d) if self.view.checkout().is_none_or(|top| top == d.top));
+        if !undoable {
+            self.revert = RevertBar::Hidden;
+        }
+    }
+
+    fn press_revert_bar(&mut self) {
+        match self.revert.clone() {
+            RevertBar::Ask { file, .. } => {
+                if let Some(checkout) = self.view.checkout() {
+                    self.start_revert(RevertJob::Go { checkout, file });
+                }
+            }
+            RevertBar::Done(done) => self.start_revert(RevertJob::Undo(done)),
+            RevertBar::Hidden | RevertBar::Told(_) => {}
+        }
     }
 
     /// Makes the file list `w` wide, as far as its limits and the changes beside it allow.
@@ -263,10 +363,12 @@ impl DiffPanel {
             (w.root, w.close, w.show_all, w.file_list, w.patch_list, w.filter);
         let (review_field, send_review, copy_path, revert_file) =
             (w.review_field, w.send_review, w.copy_path, w.revert_file);
+        let (revert_act, revert_close) = (w.revert_act, w.revert_close);
         match self.pickers.handle(ui, &ev) {
             PickerOutcome::Changed(id) if Some(id) == filter => {
                 let request = self.view.choose_filter(self.pickers.selected(id));
                 if request.is_some() {
+                    self.forget_question();
                     *self.selected_line.borrow_mut() = None;
                 }
                 self.start(ui, request);
@@ -292,13 +394,21 @@ impl DiffPanel {
             }
             UiEvent::Clicked(id) if id == revert_file => {
                 if let (Some(checkout), Some(file)) = (self.view.checkout(), self.view.chosen_path()) {
-                    self.pending_action = Some(DiffAction::RevertFile { checkout, file });
+                    self.start_revert(RevertJob::Look { checkout, file });
+                }
+            }
+            UiEvent::Clicked(id) if id == revert_act => self.press_revert_bar(),
+            UiEvent::Clicked(id) if id == revert_close => {
+                if self.reverting.is_none() {
+                    self.revert = RevertBar::Hidden;
+                    self.render(ui);
                 }
             }
             UiEvent::Changed(id) if id == file_list => {
                 if let Some(index) = ui.virtual_selected(file_list) {
                     let request = self.view.choose_file(index);
                     if request.is_some() {
+                        self.forget_question();
                         *self.selected_line.borrow_mut() = None;
                     }
                     self.start(ui, request);
@@ -344,6 +454,7 @@ impl DiffPanel {
     fn closed(&mut self, ui: &mut Ui) {
         self.pickers.close(ui);
         self.view.close();
+        self.forget_question();
         self.worker.cancel();
         self.files.borrow_mut().clear();
         self.lines.borrow_mut().clear();
@@ -385,6 +496,13 @@ impl DiffPanel {
         if let Some(filter) = w.filter {
             self.pickers.set_selected(ui, filter, self.view.filter());
         }
+
+        let (act, close) = self.revert.buttons();
+        ui.set_text(w.revert_text, &self.revert.text());
+        ui.set_text(w.revert_act, act.unwrap_or(""));
+        ui.set_visible(w.revert_act, act.is_some());
+        ui.set_text(w.revert_close, close);
+        ui.set_visible(w.revert_bar, self.revert != RevertBar::Hidden);
 
         let notice = self.view.notice();
         ui.set_text(w.notice, notice.as_deref().unwrap_or(""));
@@ -538,6 +656,15 @@ fn build(
     let filter_slot = ui.row(filter_row, Style::new().cross(Align::Center));
     divider(ui, root, p);
 
+    let revert_bar = ui.row(
+        root,
+        Style::new().w(Len::Fill(1.0)).pad(16.0, 8.0, 12.0, 8.0).gap(8.0).cross(Align::Center).fill(p.surface_alt),
+    );
+    let revert_text = ui.paragraph(revert_bar, Paragraph::new("", f.sans, TEXT_UI, p.body), Style::new().w(Len::Fill(1.0)));
+    let bar_btn = Style::new().h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).border(1.0, p.line);
+    let revert_act = ui.button(revert_bar, btn("Revert", f.sans_semi, TEXT_UI, p.ink, p.surface_hover), bar_btn.clone());
+    let revert_close = ui.button(revert_bar, ghost_btn("Close", f.sans_med, TEXT_UI, p.body, p), bar_btn);
+
     let notice = ui.paragraph(
         root,
         Paragraph::new("", f.sans, TEXT_UI, p.body),
@@ -625,11 +752,13 @@ fn build(
     ui.set_name(send_review, "Send diff review back to the session");
 
     ui.set_visible(notice, false);
+    ui.set_visible(revert_bar, false);
     ui.set_visible(patch_notice, false);
     ui.set_visible(cut_bar, false);
     Widgets {
         root, subtitle, close, filter_slot, filter: None, filter_labels: Vec::new(), notice, body, file_list, files_edge,
         patch_notice, patch_list, cut_bar, cut_text, show_all, review_hint, review_field, send_review, copy_path, revert_file,
+        revert_bar, revert_text, revert_act, revert_close,
     }
 }
 

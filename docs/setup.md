@@ -136,9 +136,10 @@ at its provider.
 
 - Pick a session and write to it. If it is open in another app, your message waits for its next step there; **Continue here**
   ends it there and runs it from Hearth.
-- **Mode** in the composer decides what a run may do. In *Default* both Claude and Antigravity turns stop and
-  ask you on a card before writing or running commands. *Auto* lets the agent's own safety check decide. *Plan* only looks and proposes.
-  Beside it, **Ask me** or **Never ask** holds for every session of that assistant: with *Never ask* it does anything without asking.
+- The mode in the composer decides what a run may do. With **Ask me** both Claude and Antigravity stop and ask you on a card
+  before writing or running commands. **Auto** lets the agent's own safety check decide. **Plan first** only looks and proposes.
+  You can change it while Claude works: it counts at once, and *Auto* also says yes to what is waiting. Antigravity takes it from
+  your next message. In **Settings**, *Never ask* lets every session of that assistant do anything without asking.
 - Run heavy commands through the queue so two agents never build at once: `hearth run -- cargo test`.
   Add `--name "Tests for the search page"` and the queue shows that instead of the command.
   It exits with the command's own code, and `hearth anvil` shows a job that failed or could not start as FAILED.

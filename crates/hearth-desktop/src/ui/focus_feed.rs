@@ -75,7 +75,8 @@ fn agent_mail_peer(
 }
 
 /// Adds a message just sent, and the answer that came with its run's end, where the transcript has neither yet.
-fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: DateTime<Utc>, answer: &'a [String]) {
+/// `cut`: there are older items than these.
+fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: DateTime<Utc>, answer: &'a [String], cut: bool) {
     // The transcript's times are the agent's own clock reading, a moment to either side.
     let from = sent_at - chrono::Duration::seconds(2);
     let has = |items: &[FeedItem], role: &str| {
@@ -83,7 +84,7 @@ fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: Date
     };
     let item = |role, text| FeedItem { role, text, timestamp: Some(sent_at), tool_name: None, note: None, mail_peer: None };
     if !has(items, "user") {
-        items.push(item("user", prompt));
+        add_in_time(items, item("user", prompt), cut);
     }
     // As many answers as it wrote parts: the transcript says them all, if in other words.
     let said = items.iter().filter(|i| i.role == "assistant" && i.timestamp.is_some_and(|t| t >= from)).count();
@@ -91,15 +92,27 @@ fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: Date
     items.extend(answer[missing..].iter().filter(|a| !a.trim().is_empty()).map(|a| item("assistant", a)));
 }
 
-/// Adds what was sent into the turn while it ran, until the transcript says it.
-fn add_said<'a>(items: &mut Vec<FeedItem<'a>>, said: &'a [crate::runs::Said]) {
+/// Adds a message of the person where it was said. With `cut`, one from before the first item is on an older page: a long
+/// turn pushed it out of this one, and at the end it would look newly said.
+fn add_in_time<'a>(items: &mut Vec<FeedItem<'a>>, item: FeedItem<'a>, cut: bool) {
+    let later = items.iter().position(|i| i.timestamp > item.timestamp);
+    if cut && later.is_some_and(|at| items[..at].iter().all(|i| i.timestamp.is_none())) {
+        return;
+    }
+    items.insert(later.unwrap_or(items.len()), item);
+}
+
+/// Adds what was sent into the turn while it ran, until the transcript says it. `cut`: there are older items than these.
+fn add_said<'a>(items: &mut Vec<FeedItem<'a>>, said: &'a [crate::runs::Said], cut: bool) {
     let bare = |s: &str| s.split_whitespace().collect::<String>();
     for s in said {
         let from = s.at - chrono::Duration::seconds(2);
         let told = items.iter().any(|i| i.role == "user" && i.timestamp.is_some_and(|t| t >= from) && bare(i.text) == bare(&s.text));
         if !told {
             let note = (!s.heard).then_some("goes in at its next step");
-            items.push(FeedItem { role: "user", text: &s.text, timestamp: Some(s.at), tool_name: None, note, mail_peer: None });
+            let item = FeedItem { role: "user", text: &s.text, timestamp: Some(s.at), tool_name: None, note, mail_peer: None };
+            // One that still waits is the newest of all.
+            if s.heard { add_in_time(items, item, cut) } else { items.push(item) }
         }
     }
 }
@@ -536,8 +549,9 @@ impl RelayUiState {
                 (r.prompt.clone(), r.sent_at, if ended { r.parts.clone() } else { Vec::new() }, r.said.iter().filter(|s| s.heard || !ended).cloned().collect::<Vec<_>>())
             });
             if let Some((prompt, sent_at, answer, said)) = &landing {
-                add_landing(&mut items, prompt, *sent_at, answer);
-                add_said(&mut items, said);
+                let cut = page.map_or(sel.recent_messages.len() > 18, |h| h.has_older);
+                add_landing(&mut items, prompt, *sent_at, answer, cut);
+                add_said(&mut items, said, cut);
             }
             drop_repeats(&mut items);
             mark_stopped(&mut items, self.stopped.of(&sel.id));
@@ -719,7 +733,7 @@ impl RelayUiState {
                 let meta = if self.failures.contains_key(&self.selected_session_id) && self.shown_run().is_none() { format!("{who} did not answer") } else { format!("Starting with {who}") };
                 ui.set_text(ids.insp_meta, &meta);
                 let mut items = Vec::new();
-                add_landing(&mut items, &prompt, sent_at, if self.shown_run().is_none() { &answer } else { &[] });
+                add_landing(&mut items, &prompt, sent_at, if self.shown_run().is_none() { &answer } else { &[] }, false);
                 let thumbs = Rc::clone(&self.thumbs_shared);
                 let mut needed = Vec::new();
                 self.feed_items = render_feed_items(ui, ids, &p, &f, prov, provider_display_short(prov), &items, feed_inner_w, &thumbs, &mut needed, &[], &TurnCards::default());
@@ -742,7 +756,6 @@ impl RelayUiState {
         self.refresh_queue_tray(ui, ids);
         self.refresh_permission_bar(ui, ids);
         self.refresh_question_panel(ui, ids);
-        self.sync_perm_mode_button(ui, ids);
         self.sync_draft_provider_ui(ui, ids);
         self.refresh_bg_tasks(ui, ids);
     }
@@ -1219,6 +1232,27 @@ pub(super) fn set_list_scroll(ui: &mut Ui, list_id: Id, to: f32) {
 mod tests {
     use super::*;
     use crate::stopped::StoppedAnswer;
+
+    /// A long turn pushed its own question out of the page, and it showed again under the newest step.
+    #[test]
+    fn a_question_on_an_older_page_is_not_said_again_at_the_end() {
+        let t = |s: i64| DateTime::<Utc>::from_timestamp(1_800_000_000 + s, 0).unwrap();
+        let step = |s| FeedItem { role: "tool", text: "ran a command", timestamp: Some(t(s)), tool_name: None, note: None, mail_peer: None };
+        let told = |items: &[FeedItem]| items.iter().map(|i| i.role.to_string()).collect::<Vec<_>>();
+        let said = [crate::runs::Said { id: "a".into(), text: "and this".into(), at: t(60), heard: true }];
+        let mut long = vec![step(600), step(900)];
+        add_landing(&mut long, "make a tool", t(0), &[], true);
+        add_said(&mut long, &said, true);
+        assert_eq!(told(&long), ["tool", "tool"], "both are further up");
+        // All of the conversation is here and the transcript has not told it yet: it stands where it was said.
+        let mut whole = vec![step(5), step(90)];
+        add_landing(&mut whole, "make a tool", t(0), &[], false);
+        add_said(&mut whole, &said, false);
+        assert_eq!(told(&whole), ["user", "tool", "user", "tool"]);
+        let mut fresh = vec![step(-20)];
+        add_landing(&mut fresh, "go on", t(0), &[], true);
+        assert_eq!(told(&fresh), ["tool", "user"]);
+    }
 
     #[test]
     fn a_stopped_answer_stays_before_the_next_question_and_a_question_asked_again_shows_once() {

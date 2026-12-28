@@ -36,6 +36,11 @@ pub fn top_of(folder: &Path) -> PathBuf {
     top.unwrap_or(folder).to_path_buf()
 }
 
+/// Whether `folder` is in a repository, told without starting git.
+pub fn is_in_repo(folder: &Path) -> bool {
+    folder.ancestors().any(|f| f.join(".git").exists())
+}
+
 /// Files git does not know yet, a new one's lines all added. Past these limits a file is named without its count, and no more
 /// are listed: a build's output that nothing ignores would be read whole.
 const NEW_FILE_MAX: u64 = 4 * 1024 * 1024;
@@ -187,7 +192,7 @@ pub fn commit_patch(worktree: &Path, sha: &str, file: Option<&Path>) -> Result<S
 
 /// `git diff --numstat -z`: `added\tremoved\tpath\0` per file ("-" for binary). Renames give
 /// `added\tremoved\t\0old\0new\0`; the new path is kept.
-fn parse_numstat(text: &str) -> Vec<FileChange> {
+pub(super) fn parse_numstat(text: &str) -> Vec<FileChange> {
     let mut out = Vec::new();
     let mut fields = text.split('\0');
     while let Some(head) = fields.next() {

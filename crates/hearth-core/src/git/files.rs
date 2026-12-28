@@ -4,7 +4,7 @@
 //! (blocking symlink escapes and Windows alias spellings like `.git.` or `ENV~1`), refuse sensitive key/environment
 //! files before opening them, and cap output size.
 
-use super::diff::top_of;
+use super::diff::{is_in_repo, top_of};
 use super::run::{git, git_output};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -13,8 +13,8 @@ use std::path::{Component, Path, PathBuf};
 
 /// Maximum entries returned for one directory listing.
 pub const MAX_DIR_ENTRIES: usize = 300;
-/// Maximum files returned for a flattened repository tree listing.
-pub const MAX_TREE_ENTRIES: usize = 2_000;
+/// Maximum files returned for a flattened repository tree listing. The listing says when there are more.
+pub const MAX_TREE_ENTRIES: usize = 50_000;
 /// Default maximum bytes read for a file preview.
 pub const DEFAULT_PREVIEW_BYTES: usize = 64 * 1024;
 
@@ -314,17 +314,50 @@ pub fn list_repo_dir(repo: &Path, sub: &str) -> Result<Vec<RepoEntry>, String> {
     list_repo_dir_filtered(repo, sub, |_| true).map(|l| l.entries)
 }
 
+/// Every file under `top`, a folder without git, the ones nearest to it first. Links are not followed: one may lead out,
+/// or round in a circle.
+fn files_without_git(top: &Path, cap: usize) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut folders = std::collections::VecDeque::from([String::new()]);
+    while let Some(folder) = folders.pop_front() {
+        for entry in std::fs::read_dir(top.join(&folder)).into_iter().flatten().flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = if folder.is_empty() { name } else { format!("{folder}/{name}") };
+            if kind.is_dir() && !has_git_component(Path::new(&rel)) {
+                folders.push_back(rel);
+            } else if kind.is_file() {
+                files.push(rel);
+                if files.len() > cap {
+                    return files;
+                }
+            }
+        }
+    }
+    files
+}
+
 /// Lists tracked + untracked non-ignored files in `repo` (filtered by optional case-insensitive substring `filter`),
-/// tagged with git status (`M`/`A`/`?`) and capped at `max_entries`. Uses one `git ls-files` call for speed.
-pub fn list_repo_tree(repo: &Path, filter: &str, max_entries: usize) -> Result<Vec<RepoEntry>, String> {
+/// tagged with git status (`M`/`A`/`?`) and capped at `max_entries`. A folder without git lists all its files.
+/// `size` stays empty: reading it for each file is what takes long.
+pub fn list_repo_tree(repo: &Path, filter: &str, max_entries: usize) -> Result<RepoDirListing, String> {
     let top = top_of(repo);
-    let out = git(&top, &["ls-files", "-co", "--exclude-standard", "-z"])?;
-    let statuses = status_map(&top);
+    let (names, statuses) = if is_in_repo(&top) {
+        std::thread::scope(|threads| {
+            let statuses = threads.spawn(|| status_map(&top));
+            let out = git(&top, &["ls-files", "-co", "--exclude-standard", "-z"])?;
+            Ok::<_, String>((out.split('\0').map(str::to_string).collect(), statuses.join().unwrap_or_default()))
+        })?
+    } else if top.is_dir() {
+        (files_without_git(&top, MAX_TREE_ENTRIES), HashMap::new())
+    } else {
+        return Err(format!("{} is not there.", top.display()));
+    };
     let needle = filter.trim().to_ascii_lowercase();
     let cap = max_entries.min(MAX_TREE_ENTRIES);
     let mut seen: HashSet<String> = HashSet::new();
     let mut files: Vec<RepoEntry> = Vec::new();
-    for raw in out.split('\0') {
+    for raw in names {
         if raw.is_empty() {
             continue;
         }
@@ -338,14 +371,12 @@ pub fn list_repo_tree(repo: &Path, filter: &str, max_entries: usize) -> Result<V
         let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
         let status = statuses.get(&rel).copied();
         let sensitive = is_sensitive_file(&rel);
-        let size = std::fs::metadata(top.join(&rel)).ok().map(|m| m.len());
-        files.push(RepoEntry { name, path: rel, is_dir: false, size, status, sensitive });
-        if files.len() >= cap {
-            break;
-        }
+        files.push(RepoEntry { name, path: rel, is_dir: false, size: None, status, sensitive });
     }
-    files.sort_by(|a, b| a.path.to_ascii_lowercase().cmp(&b.path.to_ascii_lowercase()));
-    Ok(files)
+    files.sort_by_cached_key(|f| f.path.to_ascii_lowercase());
+    let truncated = files.len() > cap;
+    files.truncate(cap);
+    Ok(RepoDirListing { entries: files, truncated })
 }
 
 /// Reads a bounded, read-only preview of repo-relative `rel` inside `repo`.
@@ -365,7 +396,8 @@ pub fn read_repo_file(repo: &Path, rel: &str, max_bytes: usize) -> Result<FilePr
     if is_sensitive_file(&clean) || is_sensitive_file(&canon_rel) {
         return Ok(FilePreview { path: canon_rel, text: None, binary: false, sensitive: true, truncated: false, size });
     }
-    let ignored = ignored_set(&top, &[clean.clone(), canon_rel.clone()])?;
+    // Without git nothing is ignored. Inside a repository, a git that cannot tell still refuses.
+    let ignored = if is_in_repo(&top) { ignored_set(&top, &[clean.clone(), canon_rel.clone()])? } else { HashSet::new() };
     if ignored.contains(&clean) || ignored.contains(&canon_rel) {
         return Err("file is gitignored".into());
     }
@@ -450,7 +482,7 @@ mod tests {
         let src_preview = read_repo_file(&repo, "src/main.rs", 1024).unwrap();
         assert!(src_preview.text.as_deref().unwrap().contains("println!"));
 
-        let tree = list_repo_tree(&repo, "main", 100).unwrap();
+        let tree = list_repo_tree(&repo, "main", 100).unwrap().entries;
         assert_eq!(tree.len(), 1);
         assert_eq!(tree[0].path, "src/main.rs");
         assert_eq!(tree[0].status, Some(FileStatus::Modified));
@@ -459,5 +491,33 @@ mod tests {
         for bad in ["../outside", ".git/config", ".git./config", "server.key.", "file ", "C:/Windows/win.ini"] {
             assert!(clean_repo_rel_path(bad, false).is_err(), "{bad:?} must be refused");
         }
+    }
+
+    /// The first 2,000 names were taken before they were sorted, and nobody was told that more were left out.
+    #[test]
+    fn a_long_listing_leaves_nothing_out_unsaid() {
+        let tmp = tempfile::tempdir().unwrap();
+        init_repo(tmp.path());
+        for i in 0..2_100 {
+            std::fs::write(tmp.path().join(format!("f{i:04}")), "").unwrap();
+        }
+        let all = list_repo_tree(tmp.path(), "", MAX_TREE_ENTRIES).unwrap();
+        assert_eq!((all.entries.len(), all.truncated), (2_102, false));
+        assert!(all.entries.iter().any(|e| e.path == "src/main.rs"));
+        let some = list_repo_tree(tmp.path(), "", 10).unwrap();
+        assert_eq!((some.entries.len(), some.truncated), (10, true));
+    }
+
+    #[test]
+    fn a_folder_without_git_lists_and_shows_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("notes/old")).unwrap();
+        std::fs::write(tmp.path().join("notes/old/a.md"), "hello\n").unwrap();
+        std::fs::write(tmp.path().join(".env"), "SECRET=1\n").unwrap();
+        let tree = list_repo_tree(tmp.path(), "", MAX_TREE_ENTRIES).unwrap();
+        assert_eq!(tree.entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), [".env", "notes/old/a.md"]);
+        assert_eq!(read_repo_file(tmp.path(), "notes/old/a.md", 100).unwrap().text.as_deref(), Some("hello\n"));
+        assert!(read_repo_file(tmp.path(), ".env", 100).unwrap().text.is_none());
+        assert!(read_repo_file(tmp.path(), "../x", 100).is_err());
     }
 }

@@ -493,7 +493,9 @@ impl HearthDb {
                 }
                 // A quiet transcript whose process says it is busy is in a long tool call, not idle.
                 let busy = s.live.as_ref().is_some_and(|l| l.status == LiveStatus::Busy);
-                if busy && s.status == SessionStatus::Idle {
+                if s.live.as_ref().is_some_and(|l| l.asks) {
+                    s.status = SessionStatus::Waiting;
+                } else if busy && s.status == SessionStatus::Idle {
                     s.status = SessionStatus::Answering;
                 }
                 if s.status.is_active() && !busy {

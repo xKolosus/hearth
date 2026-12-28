@@ -443,6 +443,10 @@ pub struct LiveState {
     /// The name the agent's own app shows for the session, if it has one.
     #[serde(default)]
     pub name: Option<String>,
+    /// Its turn waits for the person: leave to use a tool, or an answer. Then it is `Busy`, which is all that an older
+    /// Hearth reads of it.
+    #[serde(default)]
+    pub asks: bool,
 }
 
 /// For an assistant that starts in a project's folder: Windows' own shell looks for a program in the folder it is in before

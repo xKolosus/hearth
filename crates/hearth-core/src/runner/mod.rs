@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use stream::StreamAccumulator;
 
-pub(crate) use ask::said;
+pub(crate) use ask::{mode_line, said};
 pub use ask::{sample as sample_ask, Ask, AskKind, AskQuestion, AskReply};
 pub use boxed::{execute_boxed_agy_run, BoxedRunResult};
 
@@ -704,6 +704,9 @@ fn run_cli_with(
         None => start_cli(&req, extras, control, bin, asks, room.is_some())?,
     };
     let mut watch = Watch::new(&wire);
+    if asks && !from_phone(&req) && !req.skip_permissions && extras.require_permission_mode.is_none() {
+        control.begins_in(req.mode);
+    }
 
     let mut acc = StreamAccumulator::new(
         req.session_id.clone().unwrap_or_default(),
@@ -731,6 +734,13 @@ fn run_cli_with(
         }
         acc.ingest_line(&line, events);
         match asks.then(|| ask::event(&line)).flatten() {
+            Some(ask::AskEvent::Asked(ask)) if ask.only_notes || (ask.kind == AskKind::Plan && control.is_auto()) => {
+                // A plan ends in the mode from before it: said once more, so that what it plans is not asked about.
+                if ask.kind == AskKind::Plan {
+                    control.set_mode(RunMode::Auto);
+                }
+                control.write_input(&format!("{}\n", ask.response(&AskReply::Allow)));
+            }
             Some(ask::AskEvent::Asked(ask)) => {
                 control.asked(&ask.id);
                 send(events, RunEvent::Asked(Box::new(ask)));
@@ -756,6 +766,10 @@ fn run_cli_with(
                 if rested.is_none() {
                     control.turn_over();
                 }
+            }
+            Some(ask::AskEvent::ModeIs(word)) => {
+                control.mode_is(&word);
+                watch.told_mode(word);
             }
             Some(ask::AskEvent::TurnBegins) => control.turn_begins(),
             Some(ask::AskEvent::Background(going_on)) => control.in_background(going_on),

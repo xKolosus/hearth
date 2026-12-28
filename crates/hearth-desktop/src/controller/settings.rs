@@ -336,7 +336,6 @@ impl HearthApp {
         if is(|k| matches!(k, SetKey::Of(..))) {
             // Sessions without a choice of their own follow these.
             self.run_picker.forget();
-            self.state.sync_perm_mode_button(ui, &self.ids);
         }
         if is(|k| matches!(k, SetKey::ShowAs | SetKey::ArchiveAfter)) {
             look_as_set(&self.config);

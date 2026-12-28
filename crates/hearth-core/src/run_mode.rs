@@ -39,20 +39,19 @@ impl RunMode {
         }
     }
 
+    /// Claude Code's word for it, in a running turn.
+    pub(crate) fn claude_word(self) -> &'static str {
+        match self {
+            RunMode::Default => "default",
+            RunMode::Auto => "auto",
+            RunMode::Plan => "plan",
+        }
+    }
+
     /// Whether a run in this mode may also skip permission prompts. Plan mode never does: skipping them would let
     /// the run change what it was only meant to plan.
     pub fn allows_skip_permissions(self) -> bool {
         matches!(self, RunMode::Default)
-    }
-
-    /// The mode the composer's switch goes to next. Auto is only offered where the CLI has it.
-    pub fn next_for(self, provider: Provider) -> RunMode {
-        let has_auto = matches!(provider, Provider::Anthropic | Provider::Google);
-        match self {
-            RunMode::Default if has_auto => RunMode::Auto,
-            RunMode::Default | RunMode::Auto => RunMode::Plan,
-            RunMode::Plan => RunMode::Default,
-        }
     }
 
     pub fn label(self) -> &'static str {
@@ -109,8 +108,5 @@ mod tests {
             assert_eq!(RunMode::from_db_text(mode.db_text()), Some(mode));
         }
         assert_eq!(RunMode::from_db_text("bypassPermissions"), None);
-        let cycle = |p| [RunMode::Default, RunMode::Auto, RunMode::Plan].map(|m| m.next_for(p));
-        assert_eq!(cycle(Provider::Anthropic), [RunMode::Auto, RunMode::Plan, RunMode::Default]);
-        assert_eq!(RunMode::Default.next_for(Provider::Groq), RunMode::Plan, "no auto mode to offer");
     }
 }

@@ -294,7 +294,7 @@ fn live_states_are_kept_apart_from_scans_written_only_on_change_and_cleared() {
         gallery: Vec::new(),
     };
     db.sync_snapshot(&snap, &HashMap::new()).unwrap();
-    let state = |status| LiveState { status, since: Some(Utc::now()), name: Some("Named".into()) };
+    let state = |status| LiveState { status, since: Some(Utc::now()), name: Some("Named".into()), asks: false };
     let live = vec![("busy-1".to_string(), state(LiveStatus::Busy)), ("idle-2".to_string(), state(LiveStatus::Idle))];
     assert_eq!(db.set_live_sessions(&live).unwrap(), 2);
     assert_eq!(db.set_live_sessions(&live).unwrap(), 0, "unchanged states write nothing");
@@ -325,6 +325,11 @@ fn live_states_are_kept_apart_from_scans_written_only_on_change_and_cleared() {
     assert_eq!(status(&db, "idle-2"), SessionStatus::Answering);
     db.set_live_sessions(&live[1..]).unwrap();
     assert_eq!(status(&db, "idle-2"), SessionStatus::Idle);
+    // It waits for leave in the middle of its turn. It was told as idle, and nothing said that it needs the person.
+    let asks = LiveState { asks: true, ..state(LiveStatus::Busy) };
+    db.set_live_sessions(&[("idle-2".to_string(), asks)]).unwrap();
+    assert_eq!(status(&db, "idle-2"), SessionStatus::Waiting);
+    db.set_live_sessions(&live[1..]).unwrap();
     // Its last line is a tool call of a moment ago, but its program waits for the next message.
     quiet.updated_at = Some(Utc::now() - chrono::Duration::seconds(5));
     // Antigravity has no such list of programs: a quiet minute is not its end yet.

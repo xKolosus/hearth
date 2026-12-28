@@ -113,7 +113,7 @@ fn speed_of_the_stored_sessions() {
     let shown = db.load_fast_snapshot(&p).unwrap().unwrap().all_sessions.len();
     measure(&format!("the window's list from hearth.db, 3,000 stored, {shown} shown, {size} KB"), 21, || drop(db.load_fast_snapshot(&p)));
     measure("pins, notes and titles of 3,000 stored", 21, || drop(db.load_user_session_prefs()));
-    let live = [("speed-00001".to_string(), LiveState { status: LiveStatus::Busy, since: None, name: None })];
+    let live = [("speed-00001".to_string(), LiveState { status: LiveStatus::Busy, since: None, name: None, asks: false })];
     measure("which sessions have a process, 3,000 stored, nothing new", 21, || drop(db.set_live_sessions(&live)));
 }
 

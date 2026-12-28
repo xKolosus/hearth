@@ -140,11 +140,19 @@ pub(super) struct Watch {
     again: bool,
     begun: bool,
     lasting: bool,
+    /// The mode the person gave it in this turn.
+    told_mode: Option<String>,
 }
 
 impl Watch {
     pub(super) fn new(wire: &Wire) -> Watch {
-        Watch { init: wire.init.clone(), again: wire.init.is_some(), begun: false, lasting: false }
+        Watch { init: wire.init.clone(), again: wire.init.is_some(), begun: false, lasting: false, told_mode: None }
+    }
+
+    /// The person gave it this mode and it took it. It goes on in it, and does not stay.
+    pub(super) fn told_mode(&mut self, mode: String) {
+        self.told_mode = Some(mode);
+        self.lasting = true;
     }
 
     /// Takes in one line; false when the program must be ended: it goes on with another permission mode or conversation
@@ -154,8 +162,10 @@ impl Watch {
             let begins = !std::mem::replace(&mut self.begun, true);
             let first = self.init.get_or_insert_with(|| init.clone());
             let same = *first == init;
-            // Later in the turn the person may have asked for another model. It then does what it was told, and does not stay.
-            let asked_for = !begins && Init { model: first.model.clone(), ..init } == *first;
+            // Later in the turn the person may have asked for another model or mode. It then does what it was told, and does
+            // not stay.
+            let mode_fine = init.mode == first.mode || (self.told_mode.is_some() && init.mode == self.told_mode);
+            let asked_for = !begins && mode_fine && Init { model: first.model.clone(), mode: first.mode.clone(), ..init } == *first;
             self.lasting |= !same;
             return same || asked_for || !self.again;
         }
@@ -399,7 +409,7 @@ mod tests {
     const WORDS: &str = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Use \"Monitor\" or CronCreate"}]}}"#;
 
     fn watch(init: Option<Init>) -> Watch {
-        Watch { again: init.is_some(), init, begun: false, lasting: false }
+        Watch { again: init.is_some(), init, begun: false, lasting: false, told_mode: None }
     }
 
     #[test]
@@ -451,6 +461,12 @@ mod tests {
         assert!(asked.see(&init_with("fig-2")), "the person asked for it: it is not cut off");
         assert!(!asked.may_stay(WELL, "s1"));
         assert!(!asked.see(&init("plan", "s1")), "another mode is never fine");
+
+        let mut told = again();
+        assert!(told.see(&init_with("fig-1")));
+        told.told_mode("auto".into());
+        assert!(told.see(&init_with("fig-1").replace("default", "auto")), "unless the person gave it that mode");
+        assert!(!told.may_stay(WELL, "s1") && !told.see(&init_with("fig-1").replace("default", "plan")));
     }
 
     #[test]

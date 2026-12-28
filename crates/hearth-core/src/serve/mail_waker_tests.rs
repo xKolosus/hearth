@@ -420,7 +420,7 @@ fn a_session_live_in_claude_or_held_by_a_hearth_run_is_not_woken() {
     let mut r = rig(AutoSwitch::On, None, vec![]);
     r.mail(CLAUDE, NeedsAction::None);
     let mut open = session(CLAUDE, Provider::Anthropic, 10);
-    open.live = Some(LiveState { status: LiveStatus::Idle, since: None, name: None });
+    open.live = Some(LiveState { status: LiveStatus::Idle, since: None, name: None, asks: false });
     for _ in 0..3 {
         assert_eq!(r.waker.pass_with(std::slice::from_ref(&open), &[], now()), None);
     }

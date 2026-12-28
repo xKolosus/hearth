@@ -650,12 +650,12 @@ fn session_rows_mark_ended_turns_and_keep_quiet_builds_open() {
 
     // A live registry entry that explicitly reports Idle also marks ended even if last_role is "tool".
     s.last_role = "tool".into();
-    s.live = Some(LiveState { status: LiveStatus::Idle, since: Some(now), name: None });
+    s.live = Some(LiveState { status: LiveStatus::Idle, since: Some(now), name: None, asks: false });
     let live_idle = super::live::session_rows(std::slice::from_ref(&s), &projects, now);
     assert_eq!(live_idle["sessions"][0]["ended"], json!(true));
 
     // While live Busy or Waiting, never marked ended.
-    s.live = Some(LiveState { status: LiveStatus::Busy, since: Some(now), name: None });
+    s.live = Some(LiveState { status: LiveStatus::Busy, since: Some(now), name: None, asks: false });
     assert_eq!(super::live::session_rows(std::slice::from_ref(&s), &projects, now)["sessions"][0]["ended"], json!(false));
 }
 
@@ -871,7 +871,7 @@ fn projects_and_diff_hide_private_projects_and_refuse_traversal() {
 
     // Live session inside a subfolder of the worktree blocks Clean (B3).
     let mut live_sub = make_sess("s-live-sub", "open-shop", done_wt.path.join("sub"));
-    live_sub.live = Some(crate::model::LiveState { status: crate::model::LiveStatus::Idle, since: None, name: None });
+    live_sub.live = Some(crate::model::LiveState { status: crate::model::LiveStatus::Idle, since: None, name: None, asks: false });
     let live_err = super::live::clean_project_worktree(&projects, &[live_sub], &empty_busy, "open-shop", &done_wt.branch, |_| panic!("it stays")).unwrap_err();
     assert_eq!(live_err.0, 409);
 

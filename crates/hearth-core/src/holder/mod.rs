@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub use follow::{held_count, held_runs, held_since, stop_held, HeldRun};
-pub(crate) use follow::{answer, let_go, say, stop};
+pub(crate) use follow::{answer, let_go, say, set_mode, stop};
 pub use launch::{new_held_dir, start_held};
 pub use look::{HeldLook, HeldNow};
 pub use warm::{has_seat, leave_all, leave_session, leave_under};
@@ -87,6 +87,8 @@ pub(crate) enum Order {
     Stop,
     Say { id: String, text: String },
     Answer { ask: String, reply: AskReply },
+    /// Go on in this mode.
+    Mode { mode: crate::run_mode::RunMode },
     /// To a program that waits: this is your next turn, the held run named `run`. What to do stands here and not only in
     /// the run's folder, where an agent could change it.
     Next { run: String, task: Box<HeldTask> },
@@ -261,6 +263,7 @@ fn carry_out(order: Order, log: &Mutex<Log>, control: &RunControl) -> bool {
             log.note(&Noted::Answered(ask));
             sent
         }
+        Order::Mode { mode } => control.set_mode(mode),
         Order::Next { .. } | Order::Leave => false,
     }
 }

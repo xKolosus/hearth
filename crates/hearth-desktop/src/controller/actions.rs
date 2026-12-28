@@ -74,6 +74,7 @@ impl HearthApp {
             control.clone(),
         );
         run.prompt = req.prompt.clone();
+        run.mode = req.mode;
         if let Some(id) = &req.session_id {
             self.state.goes_on(id);
             self.state.bringing.take_if(|(session, _)| session == id);
@@ -141,6 +142,7 @@ impl HearthApp {
             let control = RunControl::answering();
             let mut run = ActiveRun::with_model(req.provider, task.model_shown, req.repo.clone(), req.session_id.clone(), control.clone());
             run.prompt = req.prompt.clone();
+            run.mode = req.mode;
             run.cwd.clone_from(&req.cwd);
             run.sent_at = task.sent_at;
             let gone_by = (chrono::Utc::now() - task.sent_at).to_std().unwrap_or_default();
@@ -543,51 +545,6 @@ impl HearthApp {
         if let Some(item) = self.state.take_queued_by_id(ui, &mut self.ids, qid) {
             self.delete_persisted_queue_id(item.id);
             self.dispatch_queued_item(ui, item);
-        }
-    }
-
-    pub(crate) fn handle_toggle_perm_mode(&mut self, ui: &mut Ui) {
-        let prov = self.state.active_composer_provider();
-        let next = !self.config.provider(prov).skip_permissions_headless;
-        fn set_skip(cfg: &mut hearth_core::HearthConfig, prov: Provider, val: bool) {
-            match prov {
-                Provider::Google => cfg.google.skip_permissions_headless = val,
-                Provider::Anthropic => cfg.anthropic.skip_permissions_headless = val,
-                Provider::OpenCode => cfg.opencode.skip_permissions_headless = val,
-                Provider::OpenRouter => cfg.openrouter.skip_permissions_headless = val,
-                Provider::Mistral => cfg.mistral.skip_permissions_headless = val,
-                Provider::Groq => cfg.groq.skip_permissions_headless = val,
-                Provider::GoogleApi => cfg.google_api.skip_permissions_headless = val,
-                Provider::Vercel => cfg.vercel.skip_permissions_headless = val,
-                Provider::Added(_) => {
-                    if let Some(p) = cfg.platforms.iter_mut().find(|p| p.provider() == Some(prov)) {
-                        p.settings.skip_permissions_headless = val;
-                    }
-                }
-            }
-        }
-        match super::save_config_guarded(&self.base_paths, |cfg| set_skip(cfg, prov, next)) {
-            Ok((saved_cfg, _)) => {
-                self.state.set_config_parse_error(ui, &self.ids, None);
-                self.config = saved_cfg.clone();
-                self.state.config = saved_cfg;
-                self.state.populate_settings_form(ui, &self.ids);
-                self.state.sync_perm_mode_button(ui, &self.ids);
-                let does = match (next, prov) {
-                    (true, _) => "never asks you now",
-                    (false, Provider::Google) => "goes by its own settings again",
-                    (false, _) => "asks you first again",
-                };
-                self.state.toast = Some(format!("{} {does}, in every session", prov.label()));
-                self.state.refresh_banner(ui, &self.ids);
-                ui.damage_all();
-            }
-            Err(err) => {
-                self.state.set_config_parse_error(ui, &self.ids, Some(err));
-                self.state.toast =
-                    Some("Refused to save permission change: config.json has a parse error.".into());
-                self.state.refresh_banner(ui, &self.ids);
-            }
         }
     }
 

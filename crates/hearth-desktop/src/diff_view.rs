@@ -220,6 +220,12 @@ impl DiffView {
         Some(self.request(Job::Changes { checkout, begun }))
     }
 
+    /// Reads the shown changes again: Hearth itself changed a file.
+    pub fn reload(&mut self) -> Option<Request> {
+        let shown = self.target.as_ref()?.session_id.clone();
+        self.run_ended(Some(&shown))
+    }
+
     /// Chooses filter `index` (0 is All); the same file stays chosen if the new filter has it.
     pub fn choose_filter(&mut self, index: usize) -> Option<Request> {
         if index == self.filter || index >= self.filters.len() || !matches!(self.listing, Listing::Ready(_)) {

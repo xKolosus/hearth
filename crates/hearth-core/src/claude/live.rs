@@ -1,5 +1,6 @@
 //! Claude Code's live registry: each running Claude process keeps `~/.claude/sessions/<pid>.json` saying which
-//! session it runs and whether it is in a turn (`busy`) or waiting for a prompt (`idle`). A process that crashed
+//! session it runs and whether it is in a turn (`busy`), in one that waits for the person (`waiting`), or waiting for a
+//! prompt (`idle`). A process that crashed
 //! leaves its file behind, so an entry counts only while its pid runs and, when the entry says when the process
 //! started (`procStart`, a FILETIME), only while that same process does.
 
@@ -18,6 +19,8 @@ pub struct LiveSession {
     pub session_id: String,
     pub pid: u32,
     pub status: LiveStatus,
+    /// [`LiveState::asks`].
+    pub asks: bool,
     pub status_at: Option<DateTime<Utc>>,
     pub name: Option<String>,
     pub cwd: Option<PathBuf>,
@@ -25,7 +28,7 @@ pub struct LiveSession {
 
 impl LiveSession {
     pub fn state(&self) -> LiveState {
-        LiveState { status: self.status, since: self.status_at, name: self.name.clone() }
+        LiveState { status: self.status, since: self.status_at, name: self.name.clone(), asks: self.asks }
     }
 }
 
@@ -44,13 +47,14 @@ fn entry_of(v: &Value) -> Option<(LiveSession, Option<u64>)> {
     }
     let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let status = match text("status") {
-        Some("busy") => LiveStatus::Busy,
+        Some("busy" | "waiting") => LiveStatus::Busy,
         _ => LiveStatus::Idle,
     };
     let session = LiveSession {
         session_id,
         pid,
         status,
+        asks: text("status") == Some("waiting"),
         status_at: v.get("statusUpdatedAt").and_then(Value::as_i64).and_then(DateTime::<Utc>::from_timestamp_millis),
         name: text("name").map(str::to_string),
         cwd: text("cwd").map(PathBuf::from),
@@ -87,6 +91,9 @@ fn end_elsewhere_with(
         Ok(read()?.into_iter().filter(|l| same_session(&l.session_id, session)).collect())
     };
     let open = holders()?;
+    if open.iter().any(|l| l.asks) {
+        return Err("It waits for your answer there. Answer it in that app, then continue here.".into());
+    }
     if open.iter().any(|l| l.status == LiveStatus::Busy) {
         return Err("It is working there now. Wait for its turn to end, then continue here.".into());
     }
@@ -346,6 +353,7 @@ mod tests {
             session_id: id.into(),
             pid,
             status,
+            asks: false,
             status_at: None,
             name: None,
             cwd: None,
@@ -375,13 +383,18 @@ mod tests {
         assert_eq!(s.name.as_deref(), Some("Demo: open-world game"));
         assert_eq!(s.cwd, Some(PathBuf::from(r"D:\code\demo")));
         assert_eq!(started, Some(134421370458845081));
-        assert_eq!(s.state(), LiveState { status: LiveStatus::Idle, since: s.status_at, name: s.name.clone() });
+        assert_eq!(s.state(), LiveState { status: LiveStatus::Idle, since: s.status_at, name: s.name.clone(), asks: false });
     }
 
     #[test]
     fn busy_is_read_and_anything_else_is_idle_and_strangers_are_refused() {
         let busy = r#"{"pid":7,"sessionId":"a","status":"busy","newKey":{"x":1}}"#;
         assert_eq!(parse_entry(busy).unwrap().0.status, LiveStatus::Busy);
+        // One that waits for leave in the middle of a turn was told as idle, and could be ended.
+        let asks = parse_entry(r#"{"pid":7,"sessionId":"a","status":"waiting","waitingFor":"permission prompt"}"#).unwrap().0;
+        assert_eq!((asks.status, asks.asks), (LiveStatus::Busy, true));
+        let end = |_| panic!("it is in a turn");
+        assert!(end_elsewhere_with("a", || Ok(vec![asks.clone()]), end).unwrap_err().contains("waits for your answer"));
         assert_eq!(parse_entry(r#"{"pid":7,"sessionId":"a","status":"thinking"}"#).unwrap().0.status, LiveStatus::Idle);
         let bare = parse_entry(r#"{"pid":7,"sessionId":"a"}"#).unwrap();
         assert_eq!((bare.0.status, bare.0.status_at, bare.1), (LiveStatus::Idle, None, None));

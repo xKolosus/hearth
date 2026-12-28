@@ -17,7 +17,7 @@ fn work(states: &[StepState], doing: Option<&str>) -> Work {
 fn show(status: SessionStatus, live: Option<LiveStatus>, w: Work) -> (Ui, Ids, RelayUiState) {
     let mut snap = sample_snapshot(std::env::temp_dir().join("hearth_desktop_test_plan.png"));
     let mut s = make_session("busy", Provider::Anthropic, "hearth", "Claude Opus", "A busy one", "hello", status, 5);
-    s.live = live.map(|status| LiveState { status, since: None, name: None });
+    s.live = live.map(|status| LiveState { status, since: None, name: None, asks: false });
     s.work = w;
     snap.all_sessions = vec![s];
     let (mut ui, mut ids, mut state) = build(snap);

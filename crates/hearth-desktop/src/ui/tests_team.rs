@@ -527,6 +527,7 @@ fn team_and_inspector_rows_show_short_name_or_first_sentence() {
         status: hearth_core::LiveStatus::Busy,
         since: None,
         name: Some("Live\nhelper".into()),
+        asks: false,
     });
 
     let mut done_sub = make_session(

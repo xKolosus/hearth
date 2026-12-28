@@ -2,7 +2,7 @@
 //! run, and a second send in a session that is already running is queued behind it.
 
 use hearth_core::{
-    format_duration, Ask, AskReply, LedgerRun, Provider, RunControl, RunEvent, RunOutcome, SessionStatus,
+    format_duration, Ask, AskKind, AskReply, LedgerRun, Provider, RunControl, RunEvent, RunMode, RunOutcome, SessionStatus,
 };
 use hearth_core::holder::Noted;
 use std::collections::HashMap;
@@ -77,6 +77,8 @@ pub struct ActiveRun {
     pub new_words: bool,
     /// How many things in the background it waits for, its answer over.
     pub waits_for: usize,
+    /// What it may do without asking.
+    pub mode: RunMode,
     /// Its provider does not answer and it tries again: why.
     pub retrying: Option<String>,
     /// What it waits for its person to answer, oldest first.
@@ -125,6 +127,7 @@ impl ActiveRun {
             last_tool: None,
             new_words: false,
             waits_for: 0,
+            mode: RunMode::Default,
             retrying: None,
             asks: Vec::new(),
             said: Vec::new(),
@@ -389,6 +392,26 @@ impl Runs {
             live.run.said.push(Said { id, text: text.trim().to_string(), at, heard: false });
         }
         sent
+    }
+
+    /// Gives the run shown for `selected` another mode; with Auto, also a yes to what it waits for, but for questions with
+    /// answers to choose from. Its key, and whether the run took the mode; `None` when nothing changed.
+    pub fn set_mode(&mut self, selected: Option<&str>, mode: RunMode) -> Option<(RunKey, bool)> {
+        let key = selected.map_or_else(|| self.page.clone(), |sid| Some(RunKey::Session(sid.to_string())))?;
+        let run = &mut self.live.get_mut(&key)?.run;
+        if run.mode == mode {
+            return None;
+        }
+        run.mode = mode;
+        let took = run.control.set_mode(mode);
+        if took && mode == RunMode::Auto {
+            let (choose, allow): (Vec<Ask>, Vec<Ask>) = run.asks.drain(..).partition(|a| matches!(a.kind, AskKind::Questions(_)));
+            run.asks = choose;
+            for ask in allow {
+                run.control.answer(&ask, &AskReply::Allow);
+            }
+        }
+        Some((key, took))
     }
 
     /// Answers `ask`; false when its run is gone. Either way it is off the card.

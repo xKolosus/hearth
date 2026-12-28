@@ -58,29 +58,6 @@ impl RelayUiState {
         self.config.providers().into_iter().filter(usable).collect()
     }
 
-    pub fn sync_perm_mode_button(&self, ui: &mut Ui, ids: &Ids) {
-        let p = &self.palette;
-        let prov = self.active_composer_provider();
-        let auto = self.config.provider(prov).skip_permissions_headless;
-        if auto {
-            ui.set_text(ids.btn_perm_mode, "Never ask");
-            ui.set_name(ids.btn_perm_mode, "Never ask, in every session of this assistant");
-            ui.set_color(ids.btn_perm_mode, p.amber);
-            ui.set_fill(ids.btn_perm_mode, Some(p.amber_bg));
-            ui.set_border(ids.btn_perm_mode, None);
-        } else {
-            let (text, name) = match prov {
-                Provider::Google => ("Its own rules", "Antigravity cannot ask you in Hearth: its own settings decide, in every session"),
-                _ => ("Ask me", "Ask me first, in every session of this assistant"),
-            };
-            ui.set_text(ids.btn_perm_mode, text);
-            ui.set_name(ids.btn_perm_mode, name);
-            ui.set_color(ids.btn_perm_mode, p.muted);
-            ui.set_fill(ids.btn_perm_mode, None);
-            ui.set_border(ids.btn_perm_mode, None);
-        }
-    }
-
     pub fn refresh_permission_bar(&self, ui: &mut Ui, ids: &Ids) {
         let show = self.selected_session().is_some_and(|s| {
             matches!(s.status, SessionStatus::Waiting) && s.pending_questions.is_empty()

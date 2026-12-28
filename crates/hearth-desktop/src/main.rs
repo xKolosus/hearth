@@ -503,6 +503,7 @@ impl HearthApp {
                     return;
                 }
                 if let Some(choice) = self.run_picker.picked(&self.state.pickers, trigger) {
+                    self.run_picker.paint(ui);
                     self.on_run_choice_edited(ui, choice);
                 }
                 self.sync_thumb_timer(ctx);
@@ -523,11 +524,6 @@ impl HearthApp {
             // A list that closed: what arrived meanwhile is shown now.
             PickerOutcome::Consumed => return self.show_roles(ui),
             PickerOutcome::Ignored => {}
-        }
-        if let Some(choice) = self.run_picker.handle(ui, ev) {
-            self.on_run_choice_edited(ui, choice);
-            self.sync_thumb_timer(ctx);
-            return;
         }
         if self.on_settings_event(ui, &ev) {
             self.sync_thumb_timer(ctx);
@@ -779,8 +775,6 @@ impl HearthApp {
                     self.choose_folder(ui, false);
                 } else if id == self.ids.btn_attach {
                     self.spawn_file_picker(ui);
-                } else if id == self.ids.btn_perm_mode {
-                    self.handle_toggle_perm_mode(ui);
                 } else if id == self.ids.btn_perm_approve {
                     self.handle_permission_reply(ui, true);
                 } else if id == self.ids.btn_perm_deny {

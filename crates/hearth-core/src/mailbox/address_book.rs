@@ -232,7 +232,7 @@ mod tests {
         assert!(!short(&|s| s.started_at = None), "not known");
         let just_now = |s: &mut SessionRecord| (s.started_at, s.updated_at) = (Some(now() - Duration::seconds(90)), Some(now() - Duration::seconds(50)));
         assert!(!short(&just_now), "its second prompt may be on its way");
-        assert!(!short(&|s| s.live = Some(crate::model::LiveState { status: LiveStatus::Idle, since: None, name: None })));
+        assert!(!short(&|s| s.live = Some(crate::model::LiveState { status: LiveStatus::Idle, since: None, name: None, asks: false })));
         assert!(!short(&|s| s.status = SessionStatus::Answering));
     }
 
@@ -258,7 +258,7 @@ mod tests {
         // but must not read as live, and a live one five hours quiet must not sink below it.
         let closed = rec("c-1", "gatafy", "lead", 1);
         let mut running = rec("r-1", "hearth", "lead", 5);
-        running.live = Some(crate::model::LiveState { status: LiveStatus::Idle, since: None, name: None });
+        running.live = Some(crate::model::LiveState { status: LiveStatus::Idle, since: None, name: None, asks: false });
         let book = address_book(&[closed, running], now());
         let order: Vec<(&str, Option<LiveStatus>)> = book.iter().map(|e| (e.id.as_str(), e.live)).collect();
         assert_eq!(order, vec![("r-1", Some(LiveStatus::Idle)), ("c-1", None)]);

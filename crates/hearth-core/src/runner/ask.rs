@@ -5,6 +5,7 @@
 
 use super::shown_in;
 use crate::history::basename_of;
+use crate::run_mode::RunMode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -41,6 +42,9 @@ pub struct Ask {
     pub turn_scope: Option<String>,
     turn_rules: Vec<Value>,
     input: Value,
+    /// It only writes in Hearth's own list of what the agent does: nobody has to allow that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) only_notes: bool,
     /// Set when Antigravity asks: it is answered in another form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agy: Option<AgyRequest>,
@@ -81,12 +85,22 @@ pub(crate) enum AskEvent {
     TurnOver,
     /// A turn begins, the first or one more in the same run.
     TurnBegins,
+    /// It took the mode it was told in the turn ([`mode_line`]), by Claude's word for it.
+    ModeIs(String),
     /// This many commands go on in the background. Claude ends its turn meanwhile and begins another when one ends.
     Background(usize),
 }
 
-const KINDS: [&str; 6] =
-    ["\"control_request\"", "\"control_cancel_request\"", "\"result\"", "\"isReplay\"", "\"background_tasks_changed\"", "\"init\""];
+const MODE_ID: &str = "hearth-mode";
+
+/// The line that changes a running turn's mode (checked with 2.1.354). What it asked before still waits for its answer.
+pub(crate) fn mode_line(mode: RunMode) -> String {
+    let request = json!({ "subtype": "set_permission_mode", "mode": mode.claude_word() });
+    format!("{}\n", json!({ "type": "control_request", "request_id": MODE_ID, "request": request }))
+}
+
+const KINDS: [&str; 7] =
+    ["\"hearth-mode\"", "\"control_request\"", "\"control_cancel_request\"", "\"result\"", "\"isReplay\"", "\"background_tasks_changed\"", "\"init\""];
 
 pub(crate) fn event(line: &str) -> Option<AskEvent> {
     // Most lines are text deltas; only these kinds are worth a second parse.
@@ -102,6 +116,7 @@ pub(crate) fn event(line: &str) -> Option<AskEvent> {
             "type": "control_response",
             "response": { "subtype": "error", "request_id": id(), "error": "Hearth does not support this request." }
         }))),
+        "control_response" if v["response"]["request_id"] == MODE_ID => v["response"]["response"]["mode"].as_str().map(|m| AskEvent::ModeIs(m.to_string())),
         "control_cancel_request" => Some(AskEvent::Withdrawn(id())),
         "result" => Some(AskEvent::TurnOver),
         "system" if v["subtype"] == "init" => Some(AskEvent::TurnBegins),
@@ -146,6 +161,7 @@ impl Ask {
             turn_rules,
             kind,
             input,
+            only_notes: tool == "mcp__hearth__hearth_plan",
             agy: None,
         }
     }
@@ -169,6 +185,7 @@ impl Ask {
             turn_scope: None,
             turn_rules: Vec::new(),
             input: Value::Null,
+            only_notes: tool == "call_mcp_tool" && input["ServerName"] == "hearth" && input["ToolName"] == "hearth_plan",
             agy: Some(AgyRequest { id: id.clone(), allow: choice("allow_once"), deny: choice("reject_once") }),
         }
     }
@@ -404,6 +421,17 @@ mod tests {
             Some(AskEvent::Asked(a)) => a,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn the_answer_to_a_mode_is_read_and_only_hearths_own_list_needs_no_leave() {
+        let told = r#"{"type":"control_response","response":{"subtype":"success","request_id":"hearth-mode","response":{"mode":"auto"}}}"#;
+        assert_eq!(event(told), Some(AskEvent::ModeIs("auto".into())));
+        let refused = r#"{"type":"control_response","response":{"subtype":"error","request_id":"hearth-mode","error":"no"}}"#;
+        assert_eq!(event(refused), None);
+        let notes = |tool: &str| sample(tool, json!({}), Value::Null).only_notes;
+        assert!(notes("mcp__hearth__hearth_plan"));
+        assert!(!notes("mcp__hearth__hearth_send_message") && !notes("mcp__other__hearth_plan") && !notes("Bash"));
     }
 
     #[test]

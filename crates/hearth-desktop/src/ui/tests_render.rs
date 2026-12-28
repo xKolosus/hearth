@@ -1000,7 +1000,7 @@ fn cross_agent_mail_shows_inline_in_conversation_with_clickable_peer() {
 fn a_session_open_elsewhere_offers_continue_here_and_asks_before_it_ends_it_there() {
     let mut snap = multi_repo_snapshot();
     let mut s = make_session("else", Provider::Anthropic, "hearth", "Claude Opus 4.6", "Else", "hi", SessionStatus::Idle, 5);
-    s.live = Some(hearth_core::model::LiveState { status: hearth_core::model::LiveStatus::Idle, since: None, name: None });
+    s.live = Some(hearth_core::model::LiveState { status: hearth_core::model::LiveStatus::Idle, since: None, name: None, asks: false });
     snap.all_sessions.insert(0, s);
     let (mut ui, mut ids, mut state) = build(snap);
     ui.size = (1020.0, 640.0);

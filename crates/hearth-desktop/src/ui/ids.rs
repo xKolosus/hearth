@@ -300,7 +300,6 @@ pub struct Ids {
     /// Chooses a new session's folder; there while no session is selected.
     pub btn_folder: Id,
     pub btn_own_worktree: Id,
-    pub btn_perm_mode: Id,
     pub btn_queue: Id,
     pub btn_send: Id,
     pub composer_quick_row: Id,

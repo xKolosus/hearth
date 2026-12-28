@@ -449,31 +449,6 @@ impl HearthApp {
                 }
                 self.state.refresh_banner(ui, &self.ids);
             }
-            DiffAction::RevertFile { checkout, file } => {
-                match hearth_core::git::git(&checkout, &["checkout", "--", &file.to_string_lossy()]) {
-                    Ok(_) => {
-                        self.state.toast = Some(format!("Reverted {}.", file.display()));
-                        if let Some(sid) = self.state.selected_session_id.clone() {
-                            let begun = self.state.selected_session().and_then(|s| s.started_at);
-                            self.diff_panel.open(
-                                ui,
-                                DiffTarget {
-                                    session_id: sid,
-                                    checkout,
-                                    begun,
-                                },
-                            );
-                        }
-                    }
-                    Err(e) if e.contains("did not match any file") => {
-                        self.state.toast = Some(format!("{} is new, so there is nothing to go back to. Delete it if you do not want it.", file.display()));
-                    }
-                    Err(e) => {
-                        self.state.toast = Some(format!("Revert failed: {e}"));
-                    }
-                }
-                self.state.refresh_banner(ui, &self.ids);
-            }
         }
     }
 }

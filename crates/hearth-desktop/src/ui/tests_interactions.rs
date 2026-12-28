@@ -69,25 +69,13 @@ fn the_board_gives_no_room_to_an_assistant_without_sessions() {
 }
 
 #[test]
-fn a_new_session_offers_no_queue_and_says_who_is_never_asked() {
+fn a_new_session_offers_no_queue() {
     let (mut ui, ids, mut state) = build(multi_repo_snapshot());
     state.sync_draft_provider_ui(&mut ui, &ids);
     assert_eq!(ui.nodes[ids.btn_queue].visible, state.selected_session().is_some());
     state.selected_session_id = None;
     state.sync_draft_provider_ui(&mut ui, &ids);
     assert!(!ui.nodes[ids.btn_queue].visible && ui.nodes[ids.btn_send].visible);
-    // Antigravity cannot ask in Hearth, so it does not say that it will.
-    for (prov, asks) in [(Provider::Anthropic, "Ask me"), (Provider::Google, "Its own rules")] {
-        state.draft_provider = prov;
-        for (never, words) in [(true, "Never ask"), (false, asks)] {
-            match prov {
-                Provider::Google => state.config.google.skip_permissions_headless = never,
-                _ => state.config.anthropic.skip_permissions_headless = never,
-            }
-            state.sync_perm_mode_button(&mut ui, &ids);
-            assert_eq!(ui.nodes[ids.btn_perm_mode].text(), words);
-        }
-    }
 }
 
 #[test]

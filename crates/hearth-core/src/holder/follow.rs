@@ -203,6 +203,10 @@ pub(crate) fn answer(dir: &Path, ask: &str, reply: &crate::runner::AskReply) -> 
     door::tell(dir, Order::Answer { ask: ask.into(), reply: reply.clone() }) == Some(true)
 }
 
+pub(crate) fn set_mode(dir: &Path, mode: crate::run_mode::RunMode) -> bool {
+    door::tell(dir, Order::Mode { mode }) == Some(true)
+}
+
 /// The window has taken in how the run ended: its folder goes, once the holder let go of it.
 pub(crate) fn let_go(dir: &Path) {
     let _ = File::create(dir.join(DONE));

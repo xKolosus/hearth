@@ -180,7 +180,7 @@ fn a_question_in_another_app_is_shown_but_not_answered_here() {
     s.pending_questions = vec![hearth_core::QuestionPrompt { question: "Which?".into(), options: vec!["A".into()], is_multi_select: false }];
     state.refresh_question_panel(&mut ui, &mut ids);
     assert!(ids.btn_question_submit.is_some(), "a stopped session is answered with a message");
-    state.snapshot.all_sessions[0].live = Some(LiveState { status: LiveStatus::Busy, since: None, name: None });
+    state.snapshot.all_sessions[0].live = Some(LiveState { status: LiveStatus::Busy, since: None, name: None, asks: false });
     state.refresh_question_panel(&mut ui, &mut ids);
     assert!(ids.btn_question_submit.is_none() && card(&ui, &ids).contains("Answer it in the app"));
 }

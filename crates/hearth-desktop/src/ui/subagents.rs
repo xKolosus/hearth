@@ -488,6 +488,7 @@ mod tests {
             status: hearth_core::LiveStatus::Busy,
             since: None,
             name: Some("Live name".into()),
+            asks: false,
         });
         assert_eq!(row_title(&s), "Short helper");
 
@@ -496,6 +497,7 @@ mod tests {
             status: hearth_core::LiveStatus::Busy,
             since: None,
             name: Some("  Live\n  worker  ".into()),
+            asks: false,
         });
         assert_eq!(row_title(&s), "Live worker");
 
@@ -503,6 +505,7 @@ mod tests {
             status: hearth_core::LiveStatus::Busy,
             since: None,
             name: Some("   ".into()),
+            asks: false,
         });
         assert_eq!(row_title(&s), "Long prompt.");
     }

@@ -91,7 +91,7 @@ impl SessionView {
         }
         let live = r.live.as_ref().map(|l| l.status);
         let activity = match (&r.status, live) {
-            (SessionStatus::Waiting, _) if is_recent(r.updated_at, now) => {
+            (SessionStatus::Waiting, _) if is_recent(r.updated_at, now) || r.live.as_ref().is_some_and(|l| l.asks) => {
                 Activity::NeedsYou(if r.pending_questions.is_empty() { Ask::Permission } else { Ask::Question })
             }
             // A failed step is told whatever the process does next.
@@ -266,7 +266,7 @@ pub(crate) mod tests {
         let now = Utc::now();
         let act = |status, live: Option<LiveStatus>| {
             let mut r = record("a", status, now);
-            r.live = live.map(|status| LiveState { status, since: Some(now), name: None });
+            r.live = live.map(|status| LiveState { status, since: Some(now), name: None, asks: false });
             SessionView::from_record(&r, now).unwrap().activity
         };
         // Busy in a long tool call though the transcript went quiet; open and idle though it just wrote.
@@ -289,7 +289,7 @@ pub(crate) mod tests {
         assert!(SessionView::from_record(&record("i", SessionStatus::Idle, old), now).is_none());
         assert!(SessionView::from_record(&record("i", SessionStatus::Idle, now), now).is_some());
         let mut open = record("o", SessionStatus::Idle, old);
-        open.live = Some(LiveState { status: LiveStatus::Idle, since: None, name: None });
+        open.live = Some(LiveState { status: LiveStatus::Idle, since: None, name: None, asks: false });
         assert_eq!(SessionView::from_record(&open, now).unwrap().activity, Activity::Open);
     }
 

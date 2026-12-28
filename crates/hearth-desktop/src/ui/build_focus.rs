@@ -38,7 +38,6 @@ pub(super) struct FocusPart {
     pub btn_attach: Id,
     pub btn_folder: Id,
     pub btn_own_worktree: Id,
-    pub btn_perm_mode: Id,
     pub btn_queue: Id,
     pub btn_send: Id,
     pub composer_quick_row: Id,
@@ -442,14 +441,6 @@ pub(super) fn build_focus(
             .pad(8.0, 0.0, 8.0, 0.0)
             .radius(RADII.control),
     );
-    let btn_perm_mode = ui.button(
-        composer_actions,
-        ghost_btn("Ask me", f.tab_med, TEXT_SECONDARY, p.muted, &p),
-        Style::new()
-            .h(Len::Px(28.0))
-            .pad(8.0, 0.0, 8.0, 0.0)
-            .radius(RADII.control),
-    );
     ui.column(composer_actions, Style::new().w(Len::Fill(1.0)));
     let btn_queue = ui.button(
         composer_actions,
@@ -506,7 +497,6 @@ pub(super) fn build_focus(
         btn_attach,
         btn_folder,
         btn_own_worktree,
-        btn_perm_mode,
         btn_queue,
         btn_send,
         composer_quick_row,

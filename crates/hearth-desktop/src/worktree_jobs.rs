@@ -7,7 +7,7 @@ use hearth_core::artifact_scan::normalize_path_key;
 use hearth_core::git::{
     cleanup_branch_report, default_branch, git, is_sensitive_file, land, list_repo_tree, list_worktrees, plan_landing,
     project_worktrees, read_repo_file, session_changes, session_patch, top_of, CleanOutcome, FilePreview, Landing,
-    ProjectWorktrees, RepoEntry, SessionChanges, WorktreeHealth, MAX_TREE_ENTRIES,
+    ProjectWorktrees, RepoDirListing, SessionChanges, WorktreeHealth, MAX_TREE_ENTRIES,
 };
 
 /// Generous local byte cap for Desktop `Files` previews (Gateway/Phone keep a tighter 64 KB cap).
@@ -90,7 +90,7 @@ pub enum WorktreeAnswer {
     Cleaned { branch: String, delete_branch: bool, result: Result<CleanOutcome, String> },
     LandPlanned { branch: String, result: Result<Landing, String> },
     Landed { branch: String, result: Result<Landing, String> },
-    FilesListed { checkout: PathBuf, result: Result<Vec<RepoEntry>, String> },
+    FilesListed { checkout: PathBuf, result: Result<RepoDirListing, String> },
     FileRead { checkout: PathBuf, rel: String, result: Result<FilePreview, String> },
     FileDiffLoaded { checkout: PathBuf, rel: PathBuf, result: Result<String, String> },
     ChangesLoaded { checkout: PathBuf, result: Result<LoadedChanges, String> },

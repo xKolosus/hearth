@@ -3,8 +3,8 @@
 //! drops the wait for the one before.
 
 use hearth_core::git::{
-    commit_files, commit_patch, default_branch, git, head_at, leave_out_older, oldest_note, session_changes, session_patch, turn_files,
-    turn_patch, FileChange, SessionChanges,
+    commit_files, commit_patch, default_branch, git, head_at, leave_out_older, look_at_revert, oldest_note, revert_file, session_changes,
+    session_patch, turn_files, turn_patch, undo_revert, FileChange, Reverted, SessionChanges, Unsaved,
 };
 use crate::turn_log::TurnTrees;
 use chrono::{DateTime, Local, Utc};
@@ -130,6 +130,32 @@ fn load_changes(checkout: &Path, begun: Option<DateTime<Utc>>) -> Result<Loaded,
         leave_out_older(checkout, &mut changes, begun).map_err(Problem::Git)?;
     }
     Ok(Loaded { base, changes })
+}
+
+/// Taking a file back to its last commit. Apart from [`Job`]: another file being chosen must not lose its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevertJob {
+    Look { checkout: PathBuf, file: PathBuf },
+    Go { checkout: PathBuf, file: PathBuf },
+    Undo(Reverted),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevertAnswer {
+    /// It would throw this away.
+    Looked { file: PathBuf, unsaved: Unsaved },
+    Went(Reverted),
+    Undone { file: PathBuf },
+    Refused(String),
+}
+
+pub fn run_revert(job: RevertJob) -> RevertAnswer {
+    let done = match job {
+        RevertJob::Look { checkout, file } => look_at_revert(&checkout, &file).map(|unsaved| RevertAnswer::Looked { file, unsaved }),
+        RevertJob::Go { checkout, file } => revert_file(&checkout, &file).map(RevertAnswer::Went),
+        RevertJob::Undo(done) => undo_revert(&done).map(|()| RevertAnswer::Undone { file: done.file }),
+    };
+    done.unwrap_or_else(RevertAnswer::Refused)
 }
 
 /// The job in flight, if any.

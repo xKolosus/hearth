@@ -3,7 +3,8 @@
 //! MCP servers, not just the top process.
 
 use crate::os::JobMeter;
-use crate::runner::{is_slash_command, Ask, AskReply};
+use crate::run_mode::RunMode;
+use crate::runner::{is_slash_command, mode_line, Ask, AskReply};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -106,6 +107,10 @@ struct TurnInput {
     gave_for_turn: bool,
     /// A command was sent into the turn. It may have changed the program itself: its model, its folders, its mode.
     said_slash: bool,
+    /// The mode it runs in. `None`: it cannot be given another.
+    mode: Option<RunMode>,
+    /// It was given another than it began in.
+    mode_changed: bool,
 }
 
 /// The longest message sent into a turn. It is written at once, so it must fit the pipe.
@@ -308,7 +313,7 @@ impl RunControl {
     pub(crate) fn rest(&self) -> Option<(ProcessTree, ChildStdin)> {
         let mut input = self.input();
         let over = input.unheard.is_empty() && input.follow_ups.is_empty() && input.in_background == 0 && input.open_asks.is_empty();
-        if !over || input.gave_for_turn || input.said_slash || input.pipe.is_none() {
+        if !over || input.gave_for_turn || input.said_slash || input.mode_changed || input.pipe.is_none() {
             return None;
         }
         let mut tree = self.lock();
@@ -391,6 +396,40 @@ impl RunControl {
         }
         input.unheard.push(id.to_string());
         true
+    }
+
+    /// The run began in `mode` and takes another ([`RunControl::set_mode`]).
+    pub(crate) fn begins_in(&self, mode: RunMode) {
+        self.input().mode = Some(mode);
+    }
+
+    /// Gives the running turn another mode, from its next step on. False when it cannot take one: then it is for the next
+    /// message. What the turn asked already still waits for its answer.
+    pub fn set_mode(&self, mode: RunMode) -> bool {
+        if self.is_stop_requested() {
+            return false;
+        }
+        if let Some(dir) = self.shared.held.get() {
+            return crate::holder::set_mode(dir, mode);
+        }
+        let mut input = self.input();
+        if input.mode.is_none() {
+            return false;
+        }
+        input.mode_changed = true;
+        input.pipe.as_mut().is_some_and(|pipe| pipe.write_all(mode_line(mode).as_bytes()).and_then(|()| pipe.flush()).is_ok())
+    }
+
+    /// Claude says that it is in this mode now.
+    pub(crate) fn mode_is(&self, word: &str) {
+        let now = [RunMode::Default, RunMode::Auto, RunMode::Plan].into_iter().find(|m| m.claude_word() == word);
+        if let (Some(now), Some(mode)) = (now, self.input().mode.as_mut()) {
+            *mode = now;
+        }
+    }
+
+    pub(crate) fn is_auto(&self) -> bool {
+        self.input().mode == Some(RunMode::Auto)
     }
 
     /// The CLI took up the message with this id; false when it is none of [`RunControl::say`].
@@ -581,6 +620,19 @@ mod tests {
         control.turn_over();
         assert!(!control.say("d", "late"), "all was taken up: closed");
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_running_turn_takes_another_mode_only_where_it_can_and_its_program_does_not_stay() {
+        let control = turn();
+        assert!(!control.set_mode(RunMode::Auto), "nobody said that this one can");
+        control.begins_in(RunMode::Default);
+        assert!(control.set_mode(RunMode::Auto) && !control.is_auto(), "it is not there before Claude says so");
+        control.mode_is("auto");
+        assert!(control.is_auto());
+        control.mode_is("something new");
+        assert!(control.is_auto());
+        assert!(control.rest().is_none(), "the next message starts one in its own mode");
     }
 
     /// A run of [`reader`] whose turn has begun.

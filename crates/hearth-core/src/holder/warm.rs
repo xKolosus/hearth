@@ -256,7 +256,7 @@ impl Seat {
                         }
                         let _ = reply.send(false);
                     }
-                    Order::Stop | Order::Say { .. } | Order::Answer { .. } => drop(reply.send(false)),
+                    Order::Stop | Order::Say { .. } | Order::Answer { .. } | Order::Mode { .. } => drop(reply.send(false)),
                 }
                 continue;
             }

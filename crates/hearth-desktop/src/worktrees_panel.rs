@@ -17,7 +17,7 @@ use crate::worktree_jobs::{
 };
 use chrono::{DateTime, Utc};
 use hearth_core::git::{
-    CleanOutcome, FileChange, FilePreview, FileStatus, Landing, RepoEntry, WorktreeHealth,
+    is_in_repo, CleanOutcome, FileChange, FilePreview, FileStatus, Landing, RepoEntry, WorktreeHealth,
 };
 use hearth_core::{HearthPaths, TrackedWorktree};
 use hyperpane::canvas::{Canvas, Color, Rect};
@@ -26,7 +26,7 @@ use hyperpane::widgets::{
     Align, Ellipsis, Field, Id, Label, Len, Paragraph, RowBind, RowMake, Split, Style, Ui, UiEvent,
 };
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -222,6 +222,9 @@ pub fn tab_label(tab: ProjectTab, changes_count: Option<usize>, worktrees_count:
 }
 
 /// One visible row in the `Files` virtual list: either a collapsible directory or a file.
+/// What Changes and Worktrees say for a folder without git.
+const NO_GIT: &str = "This folder is not a git repository, so it has no changes or worktrees to show. Its files are under Files.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileTreeRow {
     pub path: String,
@@ -274,75 +277,68 @@ pub fn build_file_tree_rows(
             .collect();
     }
 
-    let mut dir_children: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut file_children: BTreeMap<String, Vec<&RepoEntry>> = BTreeMap::new();
-    let mut dir_status: HashMap<String, Option<FileStatus>> = HashMap::new();
-    let mut seen_dirs: HashSet<String> = HashSet::new();
-
-    let register_dir = |dir_path: &str,
-                        seen: &mut HashSet<String>,
-                        children: &mut BTreeMap<String, Vec<String>>| {
-        let mut cur = dir_path;
-        while !cur.is_empty() {
-            if !seen.insert(cur.to_string()) {
-                break;
-            }
-            let parent = cur.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-            children.entry(parent.to_string()).or_default().push(cur.to_string());
-            cur = parent;
-        }
-    };
+    // Only what can be seen is gathered: a folder that is shut costs one look for each file in it.
+    let mut dir_children: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut file_children: HashMap<&str, Vec<&RepoEntry>> = HashMap::new();
+    let mut dir_status: HashMap<&str, Option<FileStatus>> = HashMap::new();
+    let mut seen_dirs: HashSet<&str> = HashSet::new();
 
     for entry in entries {
         let norm = entry.path.trim_matches('/');
         if norm.is_empty() {
             continue;
         }
-        if entry.is_dir {
-            register_dir(norm, &mut seen_dirs, &mut dir_children);
-            continue;
-        }
-        let parent = norm.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-        if !parent.is_empty() {
-            register_dir(parent, &mut seen_dirs, &mut dir_children);
-            if entry.status.is_some() {
-                let mut cur = parent;
-                while !cur.is_empty() {
-                    let slot = dir_status.entry(cur.to_string()).or_insert(None);
-                    *slot = merge_status(*slot, entry.status);
-                    cur = cur.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-                }
+        if !entry.is_dir && entry.status.is_some() {
+            let mut cur = norm;
+            while let Some((parent, _)) = cur.rsplit_once('/') {
+                let slot = dir_status.entry(parent).or_insert(None);
+                *slot = merge_status(*slot, entry.status);
+                cur = parent;
             }
         }
-        file_children.entry(parent.to_string()).or_default().push(entry);
+        let (mut parent, mut from, mut is_seen) = ("", 0, true);
+        while let Some(at) = norm[from..].find('/').map(|i| from + i).or((entry.is_dir && from < norm.len()).then_some(norm.len())) {
+            let dir = &norm[..at];
+            if seen_dirs.insert(dir) {
+                dir_children.entry(parent).or_default().push(dir);
+            }
+            if !expanded.contains(dir) {
+                is_seen = false;
+                break;
+            }
+            (parent, from) = (dir, (at + 1).min(norm.len()));
+        }
+        if is_seen && !entry.is_dir {
+            file_children.entry(parent).or_default().push(entry);
+        }
     }
 
     fn walk(
         parent: &str,
         depth: usize,
-        dir_children: &BTreeMap<String, Vec<String>>,
-        file_children: &BTreeMap<String, Vec<&RepoEntry>>,
-        dir_status: &HashMap<String, Option<FileStatus>>,
+        dir_children: &HashMap<&str, Vec<&str>>,
+        file_children: &HashMap<&str, Vec<&RepoEntry>>,
+        dir_status: &HashMap<&str, Option<FileStatus>>,
         expanded: &HashSet<String>,
         out: &mut Vec<FileTreeRow>,
     ) {
         if let Some(dirs) = dir_children.get(parent) {
-            let mut sorted: Vec<&String> = dirs.iter().collect();
+            let mut sorted: Vec<&str> = dirs.clone();
             sorted.sort_by(|a, b| {
                 let na = a.rsplit('/').next().unwrap_or(a);
                 let nb = b.rsplit('/').next().unwrap_or(b);
                 na.to_ascii_lowercase().cmp(&nb.to_ascii_lowercase()).then_with(|| na.cmp(nb))
             });
             for dir in sorted {
-                let is_open = expanded.contains(dir.as_str());
+                let is_open = expanded.contains(dir);
                 let name = dir.rsplit('/').next().unwrap_or(dir);
                 out.push(FileTreeRow {
-                    path: dir.clone(),
+                    path: dir.to_string(),
                     label: format!("{name}/"),
                     depth,
                     is_dir: true,
                     expanded: is_open,
-                    status: dir_status.get(dir.as_str()).copied().flatten(),
+                    status: dir_status.get(dir).copied().flatten(),
                     sensitive: false,
                 });
                 if is_open {
@@ -560,6 +556,8 @@ pub struct WorktreesView {
     pub repo_root: Option<PathBuf>,
     pub tab: ProjectTab,
     pub browse: Option<BrowseCheckout>,
+    /// The folder has no git: it has files to show, and neither changes nor worktrees.
+    pub not_git: bool,
     // Worktrees tab state
     pub loading: bool,
     pub worktrees_loaded: bool,
@@ -572,6 +570,8 @@ pub struct WorktreesView {
     pub land_card: Option<LandCard>,
     // Files tab state
     pub files_loading: bool,
+    /// There are more files than are listed.
+    pub files_truncated: bool,
     pub files_loaded: bool,
     pub files_error: Option<String>,
     pub file_entries: Vec<RepoEntry>,
@@ -644,21 +644,27 @@ impl WorktreesView {
         sessions: Vec<SessionRef>,
     ) -> WorktreeRequest {
         let seq = self.seq;
+        let not_git = repo_root.is_dir() && !is_in_repo(&repo_root);
         *self = WorktreesView {
             seq,
             repo_name,
             repo_root: Some(repo_root.clone()),
-            tab: ProjectTab::Worktrees,
+            tab: if not_git { ProjectTab::Files } else { ProjectTab::Worktrees },
             browse: Some(BrowseCheckout::main(repo_root.clone())),
-            loading: true,
+            not_git,
+            loading: !not_git,
             sessions,
             ..WorktreesView::default()
         };
+        if not_git {
+            self.files_loading = true;
+            return self.request_files_job(WorktreeJob::ListFiles { checkout: repo_root });
+        }
         self.request(WorktreeJob::List { repo_root, tracked })
     }
 
     pub fn refresh(&mut self, tracked: Vec<TrackedWorktree>, sessions: Vec<SessionRef>) -> Option<WorktreeRequest> {
-        if self.is_busy() {
+        if self.is_busy() || self.not_git {
             return None;
         }
         let repo_root = self.repo_root.clone()?;
@@ -709,6 +715,9 @@ impl WorktreesView {
 
     /// Requests fresh git changes for the current browse checkout.
     pub fn request_changes(&mut self) -> Option<WorktreeRequest> {
+        if self.not_git {
+            return None;
+        }
         let checkout = self.browse_path()?;
         self.changes_loading = true;
         self.changes_error = None;
@@ -908,6 +917,7 @@ impl WorktreesView {
     fn clear_checkout_caches(&mut self) {
         self.files_loading = false;
         self.files_loaded = false;
+        self.files_truncated = false;
         self.files_error = None;
         self.file_entries.clear();
         self.file_filter.clear();
@@ -1098,10 +1108,11 @@ impl WorktreesView {
                 self.waiting_files = None;
                 self.files_loading = false;
                 match result {
-                    Ok(entries) => {
+                    Ok(listing) => {
                         self.files_loaded = true;
                         self.files_error = None;
-                        self.file_entries = entries;
+                        self.files_truncated = listing.truncated;
+                        self.file_entries = listing.entries;
                         self.filtered_indices = filter_entries(&self.file_entries, &self.file_filter);
                         self.tree_rows =
                             build_file_tree_rows(&self.file_entries, &self.expanded_dirs, &self.file_filter);
@@ -1325,6 +1336,7 @@ struct Widgets {
     browse_back_main: Id,
     // Worktrees tab body
     worktrees_body: Id,
+    main_bar: Id,
     main_label: Id,
     main_pill_slot: Id,
     count_label: Id,
@@ -1533,7 +1545,8 @@ impl WorktreesPanel {
         if let Some(w) = &self.widgets {
             ui.set_field_text(w.files_filter, "");
         }
-        self.start(ui, Some(req));
+        self.start_browse_req(Some(req));
+        self.render(ui);
         ui.open(root);
         if let Some(w) = &self.widgets {
             ui.focus(Some(w.close), false);
@@ -2127,9 +2140,11 @@ impl WorktreesPanel {
             }
         }
 
+        ui.set_visible(w.new_worktree, !self.view.not_git);
         ui.set_visible(w.files_body, self.view.tab == ProjectTab::Files);
         ui.set_visible(w.changes_body, self.view.tab == ProjectTab::Changes);
         ui.set_visible(w.worktrees_body, self.view.tab == ProjectTab::Worktrees);
+        ui.set_visible(w.main_bar, !self.view.not_git);
     }
 
     fn render_worktrees(&mut self, ui: &mut Ui) {
@@ -2137,6 +2152,17 @@ impl WorktreesPanel {
         let p = self.palette;
         let f = fonts();
         w.clicks.clear();
+        if self.view.not_git {
+            for slot in [w.notice_slot, w.land_slot, w.list] {
+                ui.clear(slot);
+            }
+            ui.paragraph(
+                w.list,
+                Paragraph::new(NO_GIT, f.sans, TEXT_UI, p.muted).leading(leading(f.sans, LINE_UI)),
+                Style::new().w(Len::Fill(1.0)).pad(12.0, 16.0, 12.0, 16.0),
+            );
+            return;
+        }
 
         let (main_branch, main_pill) = main_summary(self.view.default_branch.as_deref(), self.view.main_dirty);
         ui.set_text(w.main_label, &main_branch);
@@ -2389,6 +2415,8 @@ impl WorktreesPanel {
             Some("No files found in this checkout.".to_string())
         } else if self.view.files_loaded && shown == 0 {
             Some("No files match this filter.".to_string())
+        } else if self.view.files_truncated {
+            Some(format!("There are more files. The first {total} are listed."))
         } else {
             None
         };
@@ -2515,7 +2543,9 @@ impl WorktreesPanel {
         };
         ui.set_text(w.changes_base_label, &base_text);
 
-        let list_notice = if self.view.changes_loading && count == 0 {
+        let list_notice = if self.view.not_git {
+            Some(NO_GIT.to_string())
+        } else if self.view.changes_loading && count == 0 {
             Some("Loading changed files\u{2026}".to_string())
         } else if let Some(err) = &self.view.changes_error {
             Some(err.clone())
@@ -3425,6 +3455,7 @@ fn build(
         browse_label,
         browse_back_main,
         worktrees_body,
+        main_bar: summary,
         main_label,
         main_pill_slot,
         count_label,
@@ -3474,7 +3505,7 @@ mod tests {
     use super::*;
     use crate::theme::{theme_for, DARK};
     use crate::worktree_jobs::test_paths;
-    use hearth_core::git::{ProjectWorktrees, SessionChanges};
+    use hearth_core::git::{ProjectWorktrees, RepoDirListing, SessionChanges};
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -3509,6 +3540,45 @@ mod tests {
             merged,
             session_id: None,
         }
+    }
+
+    fn listed(entries: Vec<RepoEntry>) -> Result<RepoDirListing, String> {
+        Ok(RepoDirListing { entries, truncated: false })
+    }
+
+    /// It showed git's own errors in red, a page of them for a file's changes.
+    #[test]
+    fn a_folder_without_git_shows_its_files_and_says_the_rest_calmly() {
+        let top = std::env::temp_dir().join(format!("hearth-sheet-no-git-{}", std::process::id()));
+        std::fs::create_dir_all(&top).unwrap();
+        std::fs::write(top.join("a.txt"), "hi\n").unwrap();
+        let mut ui = Ui::new(theme_for(&DARK));
+        ui.size = (1020.0, 640.0);
+        let mut panel = WorktreesPanel::with_runner(DARK, test_paths(), crate::worktree_jobs::run);
+        let settle = |ui: &mut Ui, panel: &mut WorktreesPanel| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while panel.is_waiting() {
+                assert!(Instant::now() < deadline, "worker did not answer");
+                panel.poll(ui);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        panel.open(&mut ui, "notes".into(), top.clone(), Vec::new(), Vec::new());
+        settle(&mut ui, &mut panel);
+        assert_eq!(panel.view.tab, ProjectTab::Files);
+        assert_eq!(panel.view.tree_rows.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+        let req = panel.view.activate_tree_row(0);
+        panel.start_browse_req(req);
+        settle(&mut ui, &mut panel);
+        assert_eq!(panel.view.preview_error, None);
+        for tab in [ProjectTab::Changes, ProjectTab::Worktrees] {
+            panel.switch_tab(&mut ui, tab);
+            panel.refresh(&mut ui, Vec::new(), Vec::new());
+            settle(&mut ui, &mut panel);
+            assert_eq!((&panel.view.error, &panel.view.changes_error, &panel.view.files_error), (&None, &None, &None));
+            assert!(!ui.nodes[panel.widgets.as_ref().unwrap().main_bar].visible);
+        }
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     fn entry(path: &str, status: Option<FileStatus>, sensitive: bool) -> RepoEntry {
@@ -3699,7 +3769,7 @@ mod tests {
             files_req.seq,
             WorktreeAnswer::FilesListed {
                 checkout: PathBuf::from("D:/code/demo"),
-                result: Ok(vec![
+                result: listed(vec![
                     entry("src/main.rs", Some(FileStatus::Modified), false),
                     entry("src/worktrees_panel.rs", Some(FileStatus::Added), false),
                     entry(".env", Some(FileStatus::Untracked), true),
@@ -3753,7 +3823,7 @@ mod tests {
                 })),
                 WorktreeJob::ListFiles { checkout } => WorktreeAnswer::FilesListed {
                     checkout,
-                    result: Ok(vec![entry("src/lib.rs", Some(FileStatus::Modified), false)]),
+                    result: listed(vec![entry("src/lib.rs", Some(FileStatus::Modified), false)]),
                 },
                 WorktreeJob::ReadFile { checkout, rel } => WorktreeAnswer::FileRead {
                     checkout,
@@ -3889,7 +3959,7 @@ mod tests {
             files_req.seq,
             WorktreeAnswer::FilesListed {
                 checkout: PathBuf::from("D:/code/demo"),
-                result: Ok(vec![
+                result: listed(vec![
                     entry("crates/app/main.rs", Some(FileStatus::Modified), false),
                     entry("README.md", None, false),
                 ]),
@@ -3961,7 +4031,7 @@ mod tests {
             fr.seq,
             WorktreeAnswer::FilesListed {
                 checkout: PathBuf::from("D:/code/demo"),
-                result: Ok(vec![entry(".env", Some(FileStatus::Modified), true)]),
+                result: listed(vec![entry(".env", Some(FileStatus::Modified), true)]),
             },
         );
         assert!(sens_view.activate_tree_row(0).is_some());
@@ -4010,7 +4080,7 @@ mod tests {
             list_req.seq,
             WorktreeAnswer::FilesListed {
                 checkout: PathBuf::from("D:/code/demo"),
-                result: Ok(vec![entry("a/first.rs", None, false)]),
+                result: listed(vec![entry("a/first.rs", None, false)]),
             },
         );
         assert_eq!(cap_view.selected_file.as_deref(), Some("z/deep.rs"));
@@ -4025,7 +4095,7 @@ mod tests {
             files_req.seq,
             WorktreeAnswer::FilesListed {
                 checkout: PathBuf::from("D:/code/demo"),
-                result: Ok(vec![
+                result: listed(vec![
                     entry("Cargo.toml", None, false),
                     entry("crates/core/lib.rs", Some(FileStatus::Modified), false),
                     entry("crates/desktop/main.rs", Some(FileStatus::Added), false),
@@ -4109,7 +4179,7 @@ mod tests {
             wt_files_req.seq,
             WorktreeAnswer::FilesListed {
                 checkout: PathBuf::from("D:/wt/feat"),
-                result: Ok(vec![entry("feat.rs", Some(FileStatus::Added), false)]),
+                result: listed(vec![entry("feat.rs", Some(FileStatus::Added), false)]),
             },
         );
         assert_eq!(view.file_entries.len(), 1);

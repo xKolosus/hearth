@@ -20,9 +20,19 @@ pub(super) fn git_with(repo: &Path, args: &[&str], env: &[(&'static str, String)
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
     } else {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err = String::from_utf8_lossy(&out.stderr);
+        let err = said(repo, &err);
         Err(format!("git {}: {}", args.first().copied().unwrap_or(""), if err.is_empty() { out.status.to_string() } else { err }))
     }
+}
+
+/// git's words for a failure, fit to show. In a folder without a repository some commands print their whole manual.
+fn said(repo: &Path, err: &str) -> String {
+    if err.contains("ot a git repository") {
+        return format!("{} is not a git repository.", repo.display());
+    }
+    let manual = err.find("\nusage: ").unwrap_or(err.len());
+    err[..manual].trim().to_string()
 }
 
 /// All that git said, for a command whose exit code is an answer.
@@ -39,4 +49,18 @@ pub(super) fn git_output(repo: &Path, args: &[&str], env: &[(&'static str, Strin
         threads.spawn(move || pipe.take().map(|mut p| p.write_all(input.as_bytes())));
         child.wait_with_output().map_err(|e| format!("run git: {e}"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_without_git_gets_one_plain_sentence() {
+        let tmp = tempfile::tempdir().unwrap();
+        for args in [&["diff", "HEAD"][..], &["status", "--porcelain"], &["worktree", "list"]] {
+            let err = git(tmp.path(), args).unwrap_err();
+            assert_eq!(err, format!("git {}: {} is not a git repository.", args[0], tmp.path().display()));
+        }
+    }
 }

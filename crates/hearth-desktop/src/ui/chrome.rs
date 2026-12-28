@@ -17,7 +17,6 @@ impl RelayUiState {
         self.refresh_live_strip(ui, ids);
         self.refresh_queue_tray(ui, ids);
         self.refresh_attachments_row(ui, ids);
-        self.sync_perm_mode_button(ui, ids);
         self.snapshot_sig = snapshot_signature(&self.snapshot);
         self.selected_sig =
             selected_session_signature(&self.snapshot, self.selected_session_id.as_deref());

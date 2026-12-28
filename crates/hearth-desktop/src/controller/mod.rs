@@ -35,7 +35,7 @@ use hearth_core::keymap;
 use hearth_core::provider_limits::Refreshed;
 use hearth_core::{
     build_snapshot, probe_diagnostics, probe_lore_status, register_hearth_mcp_in_agy,
-    HearthConfig, HearthDb, HearthPaths, Ledger, LoreStatus, Provider, RunChoice,
+    HearthConfig, HearthDb, HearthPaths, Ledger, LoreStatus, Provider, RunChoice, RunMode,
     SystemDiagnostics, WorkspaceSnapshot,
 };
 use hyperpane::platform::Ctx;
@@ -608,6 +608,7 @@ impl HearthApp {
         self.picker_model = ran.to_string();
         let defaults = RunChoices::defaults(&self.config, target.provider());
         let is_new = matches!(target, PickerTarget::NewSession(_));
+        self.run_picker.never_asks = self.config.provider(target.provider()).skip_permissions_headless;
         self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &listed);
         self.follow_chosen_models(ui);
         if is_new {
@@ -660,6 +661,7 @@ impl HearthApp {
         let Some(target) = self.run_picker.target().cloned() else { return };
         let ran = self.state.selected_session().filter(|s| target.is_for_composer(Some(*s), s.provider));
         let ran = ran.and_then(|s| session_model_for(s, self.model_lists.models(s.provider)));
+        self.give_running_mode(ui, choice.mode);
         if let Err(e) = self.run_choices.edited(self.db.as_ref(), &target, choice, ran.as_deref()) {
             self.state.toast = Some(format!("Could not keep this session's model choice: {e}"));
             self.state.refresh_banner(ui, &self.ids);
@@ -669,6 +671,23 @@ impl HearthApp {
         if other_number || self.run_picker.has_other_levels(self.model_lists.models(target.provider())) {
             self.run_picker.forget();
         }
+    }
+
+    /// The answer being written goes on in `mode` too. Auto also says yes to what it waits for: it was asked on screen,
+    /// and picking Auto is the answer to it.
+    fn give_running_mode(&mut self, ui: &mut Ui, mode: RunMode) {
+        let selected = self.state.selected_session_id.clone();
+        let Some((key, took)) = self.state.runs.set_mode(selected.as_deref(), mode) else { return };
+        self.run_choices.mode_of_new_session(&key, mode);
+        self.state.toast = Some(match (mode, took) {
+            (_, false) => "This answer goes on as it began. The new choice counts from your next message.".into(),
+            (RunMode::Default, true) => "It asks you again from its next step on.".into(),
+            (RunMode::Auto, true) => "Auto from now on, for this answer too.".into(),
+            (RunMode::Plan, true) => "It changes nothing more until you agree to a plan.".into(),
+        });
+        self.state.refresh_banner(ui, &self.ids);
+        self.refresh_run_views(ui);
+        self.state.refresh_question_panel(ui, &mut self.ids);
     }
 
     pub(crate) fn spawn_snapshot_refresh(&mut self) {

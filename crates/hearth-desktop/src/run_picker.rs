@@ -1,26 +1,28 @@
-//! The run picker beside the composer: a model picker, an effort picker and a plan-mode switch, for the session
+//! The run picker beside the composer: a model picker, an effort picker and what it may do without asking, for the session
 //! the composer sends to. It draws into a slot ui.rs leaves for it and rebuilds its widgets only when the target
 //! (or what it offers) changes; the lists themselves are Hearth pickers (`pickers.rs`), built when opened.
 
 use crate::pickers::{Owners, PickItem, Pickers};
 use crate::run_choices::PickerTarget;
 use crate::run_menus::{effort_menu, has_effort, model_efforts, model_menu, Menu};
-use crate::theme::{btn, fonts, Palette, CONTROL_H_SM, RADII, TEXT_SECONDARY};
+use crate::theme::{Palette, CONTROL_H_SM};
 use hearth_core::{by_effort, split_effort, with_effort, ModelOption, Provider, RunChoice, RunMode};
 use std::borrow::Cow;
-use hyperpane::widgets::{Id, Len, Style, Ui, UiEvent};
+use hyperpane::widgets::{Id, Len, Ui};
 
 /// The model trigger grows to fit names like "Claude Sonnet 5.5", within these bounds.
 const MODEL_MIN_W: f32 = 112.0;
 const MODEL_MAX_W: f32 = 200.0;
 const EFFORT_MIN_W: f32 = 76.0;
 const EFFORT_MAX_W: f32 = 120.0;
+const MODE_MIN_W: f32 = 70.0;
+const MODE_MAX_W: f32 = 110.0;
 
 struct Widgets {
     model: Id,
     /// None for providers whose CLI takes no effort.
     effort: Option<Id>,
-    plan: Id,
+    mode: Id,
 }
 
 /// What the picker shows now.
@@ -57,6 +59,8 @@ pub struct RunPicker {
     /// The model and effort pickers' widths now and the widths their longest labels want (100% units).
     model_w: (f32, f32),
     effort_w: (f32, f32),
+    /// The provider's sessions never ask, by its setting. Read when it is shown.
+    pub never_asks: bool,
 }
 
 /// What the composer's "Sending to …" label keeps beside the pickers before the model picker gives way.
@@ -88,7 +92,7 @@ fn row_of<'a>(models: &[ModelOption], id: Option<&'a str>) -> Option<&'a str> {
 
 impl RunPicker {
     pub fn new(slot: Id, palette: Palette) -> RunPicker {
-        RunPicker { slot, palette, shown: None, model_w: (0.0, 0.0), effort_w: (0.0, 0.0) }
+        RunPicker { slot, palette, shown: None, model_w: (0.0, 0.0), effort_w: (0.0, 0.0), never_asks: false }
     }
 
     /// Whether the picker already shows the composer's target (no allocation: it runs after every frame).
@@ -142,6 +146,7 @@ impl RunPicker {
             if let Some(e) = old.widgets.effort {
                 pickers.forget(ui, e);
             }
+            pickers.forget(ui, old.widgets.mode);
         }
         ui.clear(self.slot);
         let provider = target.provider();
@@ -163,20 +168,13 @@ impl RunPicker {
             self.effort_w = (w, w);
             pickers.add_sized(ui, self.slot, items, efforts.selected(), Len::Px(w), CONTROL_H_SM, "Reasoning effort for this session")
         });
-        let p = &self.palette;
-        let plan = ui.button(
-            self.slot,
-            btn("Plan", fonts().sans_med, TEXT_SECONDARY, p.muted, p.surface_hover),
-            Style::new()
-                .h(Len::Px(CONTROL_H_SM))
-                .pad(10.0, 0.0, 10.0, 0.0)
-                .radius(RADII.control)
-                .fill(p.surface)
-                .border(1.0, p.line),
-        );
-        ui.set_name(plan, "Plan mode for this session");
-        paint_plan(ui, plan, choice.mode, p);
-        self.shown = Some(Shown { target, choice, models, efforts, levels: levels.map(<[String]>::to_vec), ids, widgets: Widgets { model, effort, plan }, offered: Vec::new(), looked_at: None, stale: false });
+        let modes = modes_of(provider);
+        let items = mode_items(&modes, self.never_asks);
+        let at = modes.iter().position(|m| *m == choice.mode).unwrap_or(0);
+        let w = Pickers::fit_width(&items, MODE_MIN_W, MODE_MAX_W);
+        let mode = pickers.add_sized(ui, self.slot, items, at, Len::Px(w), CONTROL_H_SM, "What this session may do without asking");
+        paint_mode(ui, mode, choice.mode, self.never_asks, &self.palette);
+        self.shown = Some(Shown { target, choice, models, efforts, levels: levels.map(<[String]>::to_vec), ids, widgets: Widgets { model, effort, mode }, offered: Vec::new(), looked_at: None, stale: false });
     }
 
     /// Lists `providers` beside the models, with what each has `left`: a new session is not bound to one yet.
@@ -245,7 +243,7 @@ impl RunPicker {
             .sum();
         let (model, effort) = (shown.widgets.model, shown.widgets.effort);
         let effort_now = effort.map_or(0.0, |e| ui.nodes[e].rect.w);
-        // The plan switch and the slot's own gaps.
+        // The mode picker and the slot's own gaps.
         let slot_rest = ui.nodes[self.slot].rect.w - ui.nodes[model].rect.w - effort_now;
         // What the model and effort pickers may share, in 100% units. The model gives way first, then the effort.
         let budget = ((inner - gaps - fixed - slot_rest) / z - LABEL_KEEP_W).floor();
@@ -271,7 +269,7 @@ impl RunPicker {
     }
 
 
-    /// A picker changed: returns the choice as it now stands if it was the model or effort picker.
+    /// A picker changed: returns the choice as it now stands if it was one of its own.
     pub fn picked(&mut self, pickers: &Pickers, trigger: Id) -> Option<RunChoice> {
         let shown = self.shown.as_mut()?;
         if trigger == shown.widgets.model {
@@ -284,47 +282,52 @@ impl RunPicker {
             if let Some(id) = model.and_then(|m| with_effort(&shown.ids, m, value.as_deref())) {
                 shown.choice.model = Some(id);
             }
+        } else if trigger == shown.widgets.mode {
+            shown.choice.mode = *modes_of(shown.target.provider()).get(pickers.selected(trigger))?;
         } else {
             return None;
         }
         Some(shown.choice.clone())
     }
 
-    /// Takes in an event if it is the plan switch's, and returns the choice as it now stands; `None` for any
-    /// other event.
-    pub fn handle(&mut self, ui: &mut Ui, ev: UiEvent) -> Option<RunChoice> {
-        let shown = self.shown.as_mut()?;
-        match ev {
-            UiEvent::Clicked(id) if id == shown.widgets.plan => {
-                shown.choice.mode = shown.choice.mode.next_for(shown.target.provider());
-                paint_plan(ui, id, shown.choice.mode, &self.palette);
-            }
-            _ => return None,
+    /// After [`RunPicker::picked`]: the mode's trigger stands out while the session does not ask.
+    pub fn paint(&self, ui: &mut Ui) {
+        if let Some(s) = &self.shown {
+            paint_mode(ui, s.widgets.mode, s.choice.mode, self.never_asks, &self.palette);
         }
-        Some(shown.choice.clone())
     }
 
     #[cfg(test)]
     fn triggers(&self) -> (Id, Option<Id>, Id) {
         let w = &self.shown.as_ref().unwrap().widgets;
-        (w.model, w.effort, w.plan)
+        (w.model, w.effort, w.mode)
     }
 }
 
-/// The mode switch, lit while the session does not run in its CLI's default mode.
-fn paint_plan(ui: &mut Ui, plan: Id, mode: RunMode, p: &Palette) {
-    // "Mode" until one is picked: the row has no room for "Mode: Default" in the smallest window.
-    ui.set_text(plan, if mode == RunMode::Default { "Mode" } else { mode.label() });
-    ui.set_name(plan, &format!("Mode: {}", mode.label()));
-    if mode == RunMode::Default {
-        ui.set_color(plan, p.muted);
-        ui.set_fill(plan, Some(p.surface));
-        ui.set_border(plan, Some((1.0, p.line)));
-    } else {
-        ui.set_color(plan, p.ember_bright);
-        ui.set_fill(plan, Some(p.ember_soft));
-        ui.set_border(plan, Some((1.0, p.accent.alpha(140))));
-    }
+/// The modes a session of `provider` may be given. Auto only where the CLI has it.
+fn modes_of(provider: Provider) -> Vec<RunMode> {
+    let has_auto = !RunMode::Auto.cli_args(provider).is_empty();
+    [RunMode::Default, RunMode::Auto, RunMode::Plan].into_iter().filter(|m| has_auto || *m != RunMode::Auto).collect()
+}
+
+fn mode_items(modes: &[RunMode], never_asks: bool) -> Vec<PickItem> {
+    let item = |mode: &RunMode| match mode {
+        RunMode::Default if never_asks => PickItem::new("Never asks").detail("Set in Settings, for all its sessions"),
+        RunMode::Default => PickItem::new("Ask me").detail("Before it changes files or runs commands"),
+        RunMode::Auto => PickItem::new("Auto").detail("Its own safety check decides, from now on"),
+        RunMode::Plan => PickItem::new("Plan first").detail("Changes nothing until you agree to its plan"),
+    };
+    modes.iter().map(item).collect()
+}
+
+fn paint_mode(ui: &mut Ui, trigger: Id, mode: RunMode, never_asks: bool, p: &Palette) {
+    let (fill, line) = match mode {
+        RunMode::Default if never_asks => (p.amber_bg, p.amber.alpha(140)),
+        RunMode::Default => (p.surface, p.line),
+        RunMode::Auto | RunMode::Plan => (p.ember_soft, p.accent.alpha(140)),
+    };
+    ui.set_fill(trigger, Some(fill));
+    ui.set_border(trigger, Some((1.0, line)));
 }
 
 #[cfg(test)]
@@ -332,6 +335,7 @@ mod tests {
     use super::*;
     use crate::pickers::PickerOutcome;
     use crate::theme::{theme_for, DARK};
+    use hyperpane::widgets::{Style, UiEvent};
     use hearth_core::Provider;
 
     fn picker() -> (Ui, Pickers, RunPicker) {
@@ -352,13 +356,13 @@ mod tests {
     }
 
     #[test]
-    fn picking_a_model_effort_or_plan_changes_the_choice() {
+    fn picking_a_model_effort_or_mode_changes_the_choice() {
         let (mut ui, mut pickers, mut picker) = picker();
         let start = RunChoice { model: Some("opus".into()), effort: Some("high".into()), mode: RunMode::Default };
         let listed = [ModelOption::new("opus", "Opus 9"), ModelOption::new("sonnet", "Sonnet 9")];
         picker.show(&mut ui, &mut pickers, claude_session(), start, &RunChoice::default(), &listed);
         ui.layout();
-        let (model, effort, plan) = picker.triggers();
+        let (model, effort, mode) = picker.triggers();
         let effort = effort.expect("Claude takes an effort");
         assert_eq!(pickers.selected_label(model), Some("Claude Opus 9"));
 
@@ -367,12 +371,12 @@ mod tests {
         assert_eq!(pick(&mut ui, &mut pickers, effort, 4), PickerOutcome::Changed(effort));
         assert_eq!(picker.picked(&pickers, effort).unwrap().effort.as_deref(), Some("max"));
         assert_eq!(pickers.selected_label(effort), Some("Max"));
-        assert_eq!(picker.handle(&mut ui, UiEvent::Clicked(plan)).unwrap().mode, RunMode::Auto);
-        assert_eq!(ui.nodes[plan].text(), "Auto");
-        assert_eq!(picker.handle(&mut ui, UiEvent::Clicked(plan)).unwrap().mode, RunMode::Plan);
-        assert_eq!(ui.nodes[plan].text(), "Plan");
+        // Plan is one pick away: on the way there it is never Auto, which would allow what waits.
+        assert_eq!(pickers.selected_label(mode), Some("Ask me"));
+        assert_eq!(pick(&mut ui, &mut pickers, mode, 2), PickerOutcome::Changed(mode));
+        assert_eq!(picker.picked(&pickers, mode).unwrap().mode, RunMode::Plan);
+        assert_eq!(pickers.selected_label(mode), Some("Plan first"));
         assert_eq!(picker.current().unwrap().1.mode, RunMode::Plan);
-        assert!(picker.picked(&pickers, plan).is_none(), "the plan switch is no picker");
     }
 
     #[test]
@@ -396,12 +400,11 @@ mod tests {
     }
 
     #[test]
-    fn other_events_are_not_the_pickers() {
-        let (mut ui, mut pickers, mut picker) = picker();
-        assert!(picker.handle(&mut ui, UiEvent::Clicked(0)).is_none(), "nothing shown yet");
-        picker.show(&mut ui, &mut pickers, claude_session(), RunChoice::default(), &RunChoice::default(), &[]);
-        let root = ui.root;
-        assert!(picker.handle(&mut ui, UiEvent::Clicked(root)).is_none());
+    fn a_session_that_never_asks_says_so_and_auto_is_offered_only_where_it_exists() {
+        let labels = |p, never| mode_items(&modes_of(p), never).into_iter().map(|i| i.label).collect::<Vec<_>>();
+        assert_eq!(labels(Provider::Anthropic, false), ["Ask me", "Auto", "Plan first"]);
+        assert_eq!(labels(Provider::Google, true), ["Never asks", "Auto", "Plan first"]);
+        assert_eq!(labels(Provider::Groq, false), ["Ask me", "Plan first"]);
     }
 
     #[test]
@@ -416,7 +419,7 @@ mod tests {
         let choice = RunChoice { model: Some("gemini-4-neon-high".into()), ..RunChoice::default() };
         picker.show(&mut ui, &mut pickers, agy.clone(), choice, &RunChoice::default(), &models);
         assert!(picker.shows(&agy));
-        assert_eq!(ui.nodes[picker.slot].children.len(), 3, "model, effort and plan, once");
+        assert_eq!(ui.nodes[picker.slot].children.len(), 3, "model, effort and mode, once");
         assert!(!pickers.is_trigger(old_model), "the old triggers were let go");
         picker.forget();
         assert!(!picker.shows(&agy));

@@ -4,7 +4,7 @@
 
 use crate::runs::RunKey;
 use chrono::Utc;
-use hearth_core::{split_effort, HearthConfig, HearthDb, ModelOption, Provider, RunChoice, SessionRecord};
+use hearth_core::{split_effort, HearthConfig, HearthDb, ModelOption, Provider, RunChoice, RunMode, SessionRecord};
 use std::collections::HashMap;
 
 /// What the run picker is choosing for.
@@ -117,6 +117,13 @@ impl RunChoices {
     pub fn hold_for_new_session(&mut self, key: RunKey, choice: RunChoice) {
         if matches!(key, RunKey::Fresh(_)) {
             self.fresh.insert(key, choice);
+        }
+    }
+
+    /// The mode was changed while the new session's first answer was being written.
+    pub fn mode_of_new_session(&mut self, key: &RunKey, mode: RunMode) {
+        if let Some(choice) = self.fresh.get_mut(key) {
+            choice.mode = mode;
         }
     }
 

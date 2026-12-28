@@ -298,9 +298,9 @@ mod tests {
     fn a_session_busy_by_its_live_registry_counts_as_running() {
         let mut s = rec("x", Provider::Anthropic, 0, 1);
         assert!(!is_running(&s));
-        s.live = Some(LiveState { status: LiveStatus::Idle, since: None, name: None });
+        s.live = Some(LiveState { status: LiveStatus::Idle, since: None, name: None, asks: false });
         assert!(!is_running(&s));
-        s.live = Some(LiveState { status: LiveStatus::Busy, since: None, name: None });
+        s.live = Some(LiveState { status: LiveStatus::Busy, since: None, name: None, asks: false });
         assert!(is_running(&s));
     }
 }

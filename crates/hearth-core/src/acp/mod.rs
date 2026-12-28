@@ -509,7 +509,7 @@ impl<'a> Turn<'a> {
             return Heard::Reply(ask.response(&AskReply::Deny(String::new())));
         }
         self.notes(call, true);
-        if self.only_reads(call) && !call_id.is_empty() {
+        if (self.only_reads(call) || ask.only_notes) && !call_id.is_empty() {
             let yes = ask.response(&AskReply::Allow);
             // One that offers no way to say yes is for the person.
             if yes["result"]["outcome"]["outcome"] == "selected" {
