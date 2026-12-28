@@ -12,12 +12,12 @@ use crate::theme::{
     SCROLL_CLEARANCE, TEXT_SECONDARY, TEXT_TITLE, TEXT_UI,
 };
 use crate::worktree_jobs::{
-    match_session, run, LoadedChanges, SessionRef, WorktreeAnswer, WorktreeJob, WorktreeRequest, WorktreeWorker,
+    match_session, run, ChangeChecks, LoadedChanges, SessionRef, WorktreeAnswer, WorktreeJob, WorktreeRequest, WorktreeWorker,
     DESKTOP_PREVIEW_BYTES,
 };
 use chrono::{DateTime, Utc};
 use hearth_core::git::{
-    is_in_repo, CleanOutcome, FileChange, FilePreview, FileStatus, Landing, RepoEntry, WorktreeHealth,
+    is_in_repo, CleanOutcome, FileChange, FilePreview, FileStatus, Landing, ProjectWorktrees, RepoEntry, WorktreeHealth,
 };
 use hearth_core::{HearthPaths, TrackedWorktree};
 use hyperpane::canvas::{Canvas, Color, Rect};
@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+const STILL_CHECKING: &str = "Hearth still looks for uncommitted files here.";
 const MARGIN: f32 = 44.0;
 const MIN_W: f32 = 680.0;
 const MAX_W: f32 = 1480.0;
@@ -165,6 +166,8 @@ pub struct WorktreeRow {
     pub branch: String,
     pub own: bool,
     pub dirty: Option<usize>,
+    /// Its files are being looked at; `dirty` is what was known before.
+    pub checking: bool,
     pub ahead: Option<usize>,
     pub behind: Option<usize>,
     pub merged: bool,
@@ -183,6 +186,7 @@ impl WorktreeRow {
             branch: w.branch.clone(),
             own: w.own,
             dirty: w.dirty,
+            checking: false,
             ahead: w.ahead,
             behind: w.behind,
             merged: w.merged,
@@ -194,7 +198,11 @@ impl WorktreeRow {
     }
 
     pub fn pills(&self) -> Vec<StatusPill> {
-        status_pills(self.dirty, self.ahead, self.behind, self.merged, self.own)
+        let mut pills = status_pills(self.dirty, self.ahead, self.behind, self.merged, self.own);
+        if self.dirty.is_none() && self.checking {
+            pills[0].text = "checking\u{2026}".into();
+        }
+        pills
     }
 
     pub fn can_bring_into(&self, default_branch: Option<&str>) -> bool {
@@ -599,6 +607,9 @@ pub struct WorktreesView {
     pub patch_error: Option<String>,
     pub change_patch_lines: Vec<PatchLine>,
     pub change_patch_truncated: Option<String>,
+    main_checking: bool,
+    /// What each project showed last, so that it shows at once when it is opened again.
+    known: HashMap<PathBuf, ProjectWorktrees>,
     // Bookkeeping
     sessions: Vec<SessionRef>,
     seq: u64,
@@ -647,6 +658,7 @@ impl WorktreesView {
         let not_git = repo_root.is_dir() && !is_in_repo(&repo_root);
         *self = WorktreesView {
             seq,
+            known: std::mem::take(&mut self.known),
             repo_name,
             repo_root: Some(repo_root.clone()),
             tab: if not_git { ProjectTab::Files } else { ProjectTab::Worktrees },
@@ -660,7 +672,46 @@ impl WorktreesView {
             self.files_loading = true;
             return self.request_files_job(WorktreeJob::ListFiles { checkout: repo_root });
         }
+        if let Some(known) = self.known.get(&repo_root).cloned() {
+            self.show_listed(&known);
+        }
         self.request(WorktreeJob::List { repo_root, tracked })
+    }
+
+    fn show_listed(&mut self, data: &ProjectWorktrees) {
+        self.default_branch.clone_from(&data.default_branch);
+        self.main_dirty = data.main_dirty;
+        self.main_checking = data.main_dirty.is_none();
+        let row = |w: &WorktreeHealth| WorktreeRow { checking: w.dirty.is_none(), ..WorktreeRow::from_health(w, &self.sessions) };
+        self.rows = data.worktrees.iter().map(row).collect();
+    }
+
+    /// The checkouts whose changes the list did not tell. Until they are known again, what was known stands.
+    pub fn start_checks(&mut self) -> Vec<PathBuf> {
+        let Some(known) = self.repo_root.as_ref().and_then(|r| self.known.get(r)) else { return Vec::new() };
+        self.main_checking = known.main_dirty.is_none();
+        let mut todo: Vec<PathBuf> = self.repo_root.iter().filter(|_| self.main_checking).cloned().collect();
+        for (row, w) in self.rows.iter_mut().zip(&known.worktrees) {
+            row.checking = w.dirty.is_none();
+            todo.extend(row.checking.then(|| row.path.clone()));
+        }
+        todo
+    }
+
+    pub fn take_check(&mut self, checkout: &Path, dirty: Option<usize>) {
+        let Some(root) = &self.repo_root else { return };
+        let known = self.known.get_mut(root);
+        if root == checkout {
+            (self.main_dirty, self.main_checking) = (dirty, false);
+            if let Some(known) = known {
+                known.main_dirty = dirty;
+            }
+        } else if let Some(i) = self.rows.iter().position(|r| r.path == checkout) {
+            (self.rows[i].dirty, self.rows[i].checking) = (dirty, false);
+            if let Some(w) = known.and_then(|k| k.worktrees.iter_mut().find(|w| w.path == checkout)) {
+                w.dirty = dirty;
+            }
+        }
     }
 
     pub fn refresh(&mut self, tracked: Vec<TrackedWorktree>, sessions: Vec<SessionRef>) -> Option<WorktreeRequest> {
@@ -962,7 +1013,7 @@ impl WorktreesView {
         }
         match row.dirty {
             None => {
-                self.notice = Some("Could not check uncommitted files in this worktree.".into());
+                self.notice = Some(if row.checking { STILL_CHECKING } else { "Could not check uncommitted files in this worktree." }.into());
                 return None;
             }
             Some(0) => {}
@@ -1018,7 +1069,7 @@ impl WorktreesView {
 
     pub fn close(&mut self) {
         let seq = self.seq;
-        *self = WorktreesView { seq, ..WorktreesView::default() };
+        *self = WorktreesView { seq, known: std::mem::take(&mut self.known), ..WorktreesView::default() };
     }
 
     pub fn take(&mut self, seq: u64, answer: WorktreeAnswer) -> Option<WorktreesAction> {
@@ -1034,9 +1085,14 @@ impl WorktreesView {
                     Ok(data) => {
                         self.error = None;
                         self.worktrees_loaded = true;
-                        self.default_branch = data.default_branch;
-                        self.main_dirty = data.main_dirty;
-                        self.rows = data.worktrees.iter().map(|w| WorktreeRow::from_health(w, &self.sessions)).collect();
+                        let before: HashMap<PathBuf, usize> = self.rows.iter().filter_map(|r| Some((r.path.clone(), r.dirty?))).collect();
+                        let main_before = self.main_dirty;
+                        self.show_listed(&data);
+                        self.main_dirty = self.main_dirty.or(main_before);
+                        for row in &mut self.rows {
+                            row.dirty = row.dirty.or(before.get(&row.path).copied());
+                        }
+                        self.known.extend(self.repo_root.clone().map(|root| (root, data)));
                     }
                     Err(e) => {
                         self.error = Some(format!("Could not read worktrees: {e}"));
@@ -1387,6 +1443,10 @@ pub struct WorktreesPanel {
     view: WorktreesView,
     /// Read-only worktree jobs (`List`, `PlanLand`), cancelled when the sheet closes.
     worker: WorktreeWorker,
+    /// What is not committed in each checkout of the list.
+    checks: ChangeChecks,
+    /// Some of it is known and not shown yet.
+    checks_wait: bool,
     /// Mutating jobs (`Clean`, `Land`), kept alive even if the sheet is closed so results are never lost.
     mutating: WorktreeWorker,
     /// Read-only `Files` tree listing worker.
@@ -1427,6 +1487,8 @@ impl WorktreesPanel {
             palette,
             view: WorktreesView::default(),
             worker: WorktreeWorker::default(),
+            checks: ChangeChecks::default(),
+            checks_wait: false,
             mutating: WorktreeWorker::default(),
             tree_worker: WorktreeWorker::default(),
             preview_worker: WorktreeWorker::default(),
@@ -1457,6 +1519,8 @@ impl WorktreesPanel {
 
     pub fn is_waiting(&self) -> bool {
         self.worker.is_waiting()
+            || self.checks.is_waiting()
+            || self.checks_wait
             || self.mutating.is_waiting()
             || self.tree_worker.is_waiting()
             || self.preview_worker.is_waiting()
@@ -1628,9 +1692,26 @@ impl WorktreesPanel {
             changed = true;
         }
         if let Some((seq, answer)) = self.worker.poll() {
+            let listed = matches!(answer, WorktreeAnswer::Listed(Ok(_)));
             if let Some(action) = self.view.take(seq, answer) {
                 self.pending_action = Some(action);
             }
+            if listed && self.view.is_open() {
+                self.checks.start(self.view.start_checks());
+            }
+            if self.view.is_open() {
+                self.render(ui);
+            }
+            changed = true;
+        }
+        let checked = self.checks.poll();
+        for (checkout, dirty) in &checked {
+            self.view.take_check(checkout, *dirty);
+        }
+        self.checks_wait |= !checked.is_empty();
+        // A button pressed now must still be there when it is let go.
+        if self.checks_wait && ui.pressed.is_none() {
+            self.checks_wait = false;
             if self.view.is_open() {
                 self.render(ui);
             }
@@ -2041,6 +2122,8 @@ impl WorktreesPanel {
 
     fn closed(&mut self) {
         self.worker.cancel();
+        self.checks.cancel();
+        self.checks_wait = false;
         self.cancel_browse_workers();
         self.view.close();
         self.visible_tree_rows.borrow_mut().clear();
@@ -2167,7 +2250,9 @@ impl WorktreesPanel {
         let (main_branch, main_pill) = main_summary(self.view.default_branch.as_deref(), self.view.main_dirty);
         ui.set_text(w.main_label, &main_branch);
         ui.clear(w.main_pill_slot);
-        if !self.view.loading && self.view.error.is_none() {
+        if self.view.main_dirty.is_none() && self.view.main_checking {
+            pill(ui, w.main_pill_slot, Tone::Idle, "checking\u{2026}", &p);
+        } else if (!self.view.loading || self.view.main_dirty.is_some()) && self.view.error.is_none() {
             pill(ui, w.main_pill_slot, main_pill.tone, &main_pill.text, &p);
         }
         let count_text = if self.view.loading {
@@ -2337,6 +2422,7 @@ impl WorktreesPanel {
                     Some("A session is running in this worktree.".to_string())
                 } else {
                     match row.dirty {
+                        None if row.checking || self.view.loading => Some(STILL_CHECKING.to_string()),
                         None => Some("Could not check uncommitted files.".to_string()),
                         Some(0) => None,
                         Some(n) => Some(dirty_clean_reason(n)),
@@ -2371,6 +2457,8 @@ impl WorktreesPanel {
             if row.own {
                 let inline_hint = if row.linked_session_active {
                     Some("Stop or wait for the active session before cleaning.")
+                } else if row.dirty.is_none() && (row.checking || self.view.loading) {
+                    None
                 } else if row.dirty.is_none() {
                     Some("Could not check uncommitted files in this worktree.")
                 } else if row.dirty.is_some_and(|n| n > 0) {
@@ -3700,6 +3788,41 @@ mod tests {
         assert!(!view.rows[0].can_bring_into(view.default_branch.as_deref()));
         assert!(view.rows[1].can_bring_into(view.default_branch.as_deref()));
         assert!(!view.rows[1].can_bring_into(None));
+    }
+
+    #[test]
+    fn the_list_shows_before_the_changes_and_again_at_once_when_reopened() {
+        let root = PathBuf::from("D:/code/demo");
+        let quick = || ProjectWorktrees {
+            default_branch: Some("main".into()),
+            main_dirty: None,
+            worktrees: vec![wt("a", true, None, Some(1), Some(0), false), wt("b", true, None, Some(0), Some(2), true)],
+        };
+        let words = |view: &WorktreesView, i: usize| view.rows[i].pills().into_iter().map(|p| p.text).collect::<Vec<_>>();
+        let mut view = WorktreesView::default();
+        let req = view.open("demo".into(), root.clone(), Vec::new(), Vec::new());
+        view.take(req.seq, WorktreeAnswer::Listed(Ok(quick())));
+        assert_eq!(view.start_checks(), [root.clone(), "D:/wt/a".into(), "D:/wt/b".into()]);
+        assert_eq!(words(&view, 0), ["checking\u{2026}", "1 ahead"]);
+        assert!(view.start_clean("hearth/b", &test_paths()).is_none());
+        assert_eq!(view.notice.as_deref(), Some(STILL_CHECKING));
+
+        view.take_check(Path::new("D:/wt/a"), Some(2));
+        view.take_check(&root, Some(0));
+        assert_eq!((words(&view, 0), view.main_dirty), (vec!["dirty (2)".to_string(), "1 ahead".into()], Some(0)));
+        assert_eq!(words(&view, 1)[0], "checking\u{2026}", "the others go on");
+        view.take_check(Path::new("D:/wt/b"), None);
+        assert_eq!(words(&view, 1)[0], "unknown", "it could not be read");
+
+        // Opened again it shows what it knew, also while it looks once more.
+        view.close();
+        let req = view.open("demo".into(), root, Vec::new(), Vec::new());
+        assert_eq!((view.rows.len(), words(&view, 0)[0].as_str()), (2, "dirty (2)"));
+        view.take(req.seq, WorktreeAnswer::Listed(Ok(quick())));
+        assert_eq!(view.start_checks().len(), 3);
+        assert_eq!(words(&view, 0)[0], "dirty (2)");
+        view.take_check(Path::new("D:/wt/a"), Some(0));
+        assert_eq!(words(&view, 0), ["1 ahead"]);
     }
 
     #[test]

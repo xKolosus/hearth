@@ -186,13 +186,14 @@ pub fn create_task_worktree(root: &Path, prefix: &str, repo: &Path, title: &str)
 
 /// Hearth's worktrees of `repo`, whatever their branches are called.
 pub fn list_worktrees(repo: &Path) -> Result<Vec<SessionWorktree>, String> {
-    Ok(parse_porcelain(&git(repo, &["worktree", "list", "--porcelain"])?)
-        .into_iter()
-        .filter(|w| is_own_branch(repo, &w.branch))
-        .collect())
+    let all = parse_porcelain(&git(repo, &["worktree", "list", "--porcelain"])?);
+    let own = own_named(repo);
+    Ok(all.into_iter().filter(|w| w.branch.starts_with(BRANCH_PREFIX) || own.contains(&w.branch)).collect())
 }
 
 const MAX_PROJECT_WORKTREES: usize = 50;
+/// More at once make a cold disk slower, not the answer quicker.
+const CHECKS_AT_ONCE: usize = 3;
 const PROJECT_WORKTREES_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Repo-relative paths of dirty (modified/staged/untracked) entries in `path`, or `None` if unreadable.
@@ -225,67 +226,121 @@ fn dirty_count(path: &Path) -> Option<usize> {
     dirty_paths(path).map(|v| v.len())
 }
 
-/// Read-only health of `repo`'s main checkout and attached branch worktrees beside it (no network calls).
-/// Bounded to 50 worktrees and a 5-second total budget so huge repositories never hang callers.
-pub fn project_worktrees(repo: &Path, tracked: &[crate::db::TrackedWorktree]) -> Result<ProjectWorktrees, String> {
+/// The branches of `repo` that Hearth made under another name than [`BRANCH_PREFIX`].
+fn own_named(repo: &Path) -> std::collections::HashSet<String> {
+    let said = git(repo, &["config", "--get-regexp", r"^branch\..*\.hearth$"]).unwrap_or_default();
+    let name = |l: &str| Some(l.strip_suffix(" true")?.strip_prefix("branch.")?.strip_suffix(".hearth")?.to_string());
+    said.lines().filter_map(name).collect()
+}
+
+/// How far each of `branches` is ahead of and behind `base`, in one call. Older gits cannot: then one call for each.
+fn ahead_behind(repo: &Path, base: &str, branches: &[String]) -> std::collections::HashMap<String, (usize, usize)> {
+    if branches.is_empty() {
+        return Default::default();
+    }
+    let pair = |s: &str| s.split_once(char::is_whitespace).and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)));
+    let format = format!("--format=%(refname) %(ahead-behind:{base})");
+    let refs: Vec<String> = branches.iter().map(|b| format!("refs/heads/{b}")).collect();
+    let args: Vec<&str> = ["for-each-ref", format.as_str()].into_iter().chain(refs.iter().map(String::as_str)).collect();
+    match git(repo, &args) {
+        Ok(said) => said
+            .lines()
+            .filter_map(|l| l.strip_prefix("refs/heads/")?.split_once(' '))
+            .filter_map(|(branch, counts)| Some((branch.to_string(), pair(counts)?)))
+            .collect(),
+        Err(_) => branches
+            .iter()
+            .filter_map(|b| {
+                let said = git(repo, &["rev-list", "--left-right", "--count", &format!("refs/heads/{b}...{base}")]).ok()?;
+                Some((b.clone(), pair(&said)?))
+            })
+            .collect(),
+    }
+}
+
+/// `repo`'s main checkout and the worktrees beside it, without looking at their files: `dirty` is `None` in all of them.
+/// Quick however many there are; [`check_changes`] tells the rest.
+pub fn list_project_worktrees(repo: &Path, tracked: &[crate::db::TrackedWorktree]) -> Result<ProjectWorktrees, String> {
     let main = crate::repo::main_folder(repo).unwrap_or_else(|| repo.to_path_buf());
     let main_key = crate::repo::normalize_path_key(&main);
-    let default_branch = super::base::default_branch(&main);
-    let main_dirty = dirty_count(&main);
-    let base_ref = default_branch.as_deref().map(|b| format!("refs/heads/{b}"));
-    let all = parse_porcelain(&git(&main, &["worktree", "list", "--porcelain"])?);
-    let began = std::time::Instant::now();
-    let mut worktrees = Vec::new();
-    for w in all {
+    let (default_branch, own, listed) = std::thread::scope(|s| {
+        let base = s.spawn(|| super::base::default_branch(&main));
+        let own = s.spawn(|| own_named(&main));
+        let listed = git(&main, &["worktree", "list", "--porcelain"]);
+        (base.join().unwrap_or_default(), own.join().unwrap_or_default(), listed)
+    });
+    let mut all = parse_porcelain(&listed?);
+    all.retain(|w| crate::repo::normalize_path_key(&w.path) != main_key);
+    all.truncate(MAX_PROJECT_WORKTREES);
+    let counts = match &default_branch {
+        Some(base) => {
+            let kind = if base.starts_with("origin/") { "remotes" } else { "heads" };
+            let branches: Vec<String> = all.iter().map(|w| w.branch.clone()).collect();
+            ahead_behind(&main, &format!("refs/{kind}/{base}"), &branches)
+        }
+        None => Default::default(),
+    };
+    let worktrees = all.into_iter().map(|w| {
         let key = crate::repo::normalize_path_key(&w.path);
-        if key == main_key {
-            continue;
-        }
-        if worktrees.len() >= MAX_PROJECT_WORKTREES {
-            break;
-        }
-        let own = is_own_branch(&main, &w.branch);
-        // Once the time budget is spent, skip per-worktree working-tree scans instead of hiding remaining worktrees.
-        let dirty = if began.elapsed() < PROJECT_WORKTREES_BUDGET {
-            dirty_count(&w.path)
-        } else {
-            None
-        };
-        let branch_ref = format!("refs/heads/{}", w.branch);
-        let (behind, ahead, merged) = match base_ref.as_deref() {
-            Some(base_r) => {
-                let (behind, ahead) = git(&main, &["rev-list", "--left-right", "--count", &format!("{base_r}...{branch_ref}")])
-                    .ok()
-                    .and_then(|s| {
-                        let mut parts = s.split_whitespace();
-                        let b = parts.next()?.parse::<usize>().ok()?;
-                        let a = parts.next()?.parse::<usize>().ok()?;
-                        Some((Some(b), Some(a)))
-                    })
-                    .unwrap_or((None, None));
-                // `ahead == 0` means every commit on `branch_ref` is reachable from `base_r` (strictly an ancestor
-                // when `behind > 0`; a brand-new worktree sitting on `base_r` itself has `behind == 0` so not merged).
-                let merged = ahead == Some(0) && behind.is_some_and(|b| b > 0);
-                (behind, ahead, merged)
-            }
-            None => (None, None, false),
-        };
+        let (ahead, behind) = counts.get(&w.branch).copied().unzip();
         let found = tracked.iter().find(|t| crate::repo::normalize_path_key(&t.path) == key);
-        let slug = found
-            .map(|t| t.slug.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                w.branch
-                    .rsplit('/')
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| w.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+        let last = |s: &str| s.rsplit('/').next().filter(|s| !s.is_empty()).map(str::to_string);
+        let slug = found.map(|t| t.slug.clone()).filter(|s| !s.is_empty()).or_else(|| last(&w.branch));
+        WorktreeHealth {
+            slug: slug.unwrap_or_else(|| w.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            own: w.branch.starts_with(BRANCH_PREFIX) || own.contains(&w.branch),
+            dirty: None,
+            ahead,
+            behind,
+            // All its commits are in the default branch, which has gone on since. A new one stands on its tip.
+            merged: ahead == Some(0) && behind.is_some_and(|b| b > 0),
+            session_id: found.and_then(|t| t.session_id.clone()),
+            path: w.path,
+            branch: w.branch,
+        }
+    });
+    Ok(ProjectWorktrees { default_branch, main_dirty: None, worktrees: worktrees.collect() })
+}
+
+/// Counts what is not committed in each of `checkouts`, a few at a time: each reads every file's date, which takes seconds
+/// when the disk has not seen them for a while. `tell` gets each one's place and count as it is known, and ends the rest
+/// by returning `false`.
+pub fn check_changes(checkouts: &[PathBuf], tell: impl Fn(usize, Option<usize>) -> bool + Sync) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let (next, go) = (AtomicUsize::new(0), AtomicBool::new(true));
+    std::thread::scope(|s| {
+        for _ in 0..CHECKS_AT_ONCE.min(checkouts.len()) {
+            s.spawn(|| {
+                while go.load(Ordering::Relaxed) {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = checkouts.get(i) else { return };
+                    if !tell(i, dirty_count(path)) {
+                        go.store(false, Ordering::Relaxed);
+                    }
+                }
             });
-        let session_id = found.and_then(|t| t.session_id.clone());
-        worktrees.push(WorktreeHealth { path: w.path, slug, branch: w.branch, own, dirty, ahead, behind, merged, session_id });
+        }
+    });
+}
+
+/// [`list_project_worktrees`] with the changes of each, for who needs all of it at once. After five seconds no other one is
+/// looked at: its `dirty` stays `None`.
+pub fn project_worktrees(repo: &Path, tracked: &[crate::db::TrackedWorktree]) -> Result<ProjectWorktrees, String> {
+    let began = std::time::Instant::now();
+    let mut found = list_project_worktrees(repo, tracked)?;
+    let main = crate::repo::main_folder(repo).unwrap_or_else(|| repo.to_path_buf());
+    let checkouts: Vec<PathBuf> = std::iter::once(main).chain(found.worktrees.iter().map(|w| w.path.clone())).collect();
+    let counts = std::sync::Mutex::new(vec![None; checkouts.len()]);
+    check_changes(&checkouts, |i, dirty| {
+        counts.lock().unwrap_or_else(|e| e.into_inner())[i] = dirty;
+        began.elapsed() < PROJECT_WORKTREES_BUDGET
+    });
+    let mut counts = counts.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter();
+    found.main_dirty = counts.next().flatten();
+    for (w, dirty) in found.worktrees.iter_mut().zip(counts) {
+        w.dirty = dirty;
     }
-    Ok(ProjectWorktrees { default_branch, main_dirty, worktrees })
+    Ok(found)
 }
 
 /// Returns `true` when the worktree has uncommitted or untracked changes.
@@ -610,5 +665,44 @@ mod tests {
         let bn = summary2.worktrees.iter().find(|w| w.branch == brand_new.branch).unwrap();
         assert_eq!((bn.dirty, bn.ahead, bn.behind, bn.merged), (Some(0), Some(0), Some(0), false));
         let _ = fresh_wt;
+
+        // The quick list says all but the changes, and each of those is told once, unless who asks has heard enough.
+        let quick = list_project_worktrees(&repo, &[]).unwrap();
+        let plain = |p: &ProjectWorktrees| p.worktrees.iter().map(|w| WorktreeHealth { dirty: None, ..w.clone() }).collect::<Vec<_>>();
+        assert_eq!((quick.main_dirty, &quick.worktrees), (None, &plain(&project_worktrees(&repo, &[]).unwrap())));
+        let paths: Vec<PathBuf> = quick.worktrees.iter().map(|w| w.path.clone()).collect();
+        let told = std::sync::Mutex::new(Vec::new());
+        check_changes(&paths, |i, dirty| {
+            told.lock().unwrap().push((i, dirty));
+            true
+        });
+        let mut told = told.into_inner().unwrap();
+        told.sort();
+        let wip = |i: usize| Some(usize::from(quick.worktrees[i].branch == ahead_wt.branch));
+        assert_eq!(told, (0..4).map(|i| (i, wip(i))).collect::<Vec<_>>());
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        check_changes(&vec![repo.clone(); 30], |_, _| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            false
+        });
+        assert!(asked.into_inner() <= CHECKS_AT_ONCE);
+    }
+
+    /// Git keeps what it learned about the files in the index, and locks it for that: an agent's commit at that moment fails.
+    #[test]
+    fn looking_at_a_checkout_never_writes_in_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let g = |args: &[&str]| git(repo, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        g(&["add", "a.txt"]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"]);
+        // The same words with another date: git would note it.
+        let file = std::fs::File::options().write(true).open(repo.join("a.txt")).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+        let before = std::fs::read(repo.join(".git/index")).unwrap();
+        assert_eq!(dirty_count(repo), Some(0));
+        assert!(std::fs::read(repo.join(".git/index")).unwrap() == before, "the index was written");
     }
 }

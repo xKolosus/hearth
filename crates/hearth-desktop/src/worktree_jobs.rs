@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use hearth_core::artifact_scan::normalize_path_key;
 use hearth_core::git::{
     cleanup_branch_report, default_branch, git, is_sensitive_file, land, list_repo_tree, list_worktrees, plan_landing,
-    project_worktrees, read_repo_file, session_changes, session_patch, top_of, CleanOutcome, FilePreview, Landing,
+    list_project_worktrees, read_repo_file, session_changes, session_patch, top_of, CleanOutcome, FilePreview, Landing,
     ProjectWorktrees, RepoDirListing, SessionChanges, WorktreeHealth, MAX_TREE_ENTRIES,
 };
 
@@ -56,7 +56,7 @@ pub struct LoadedChanges {
 
 #[derive(Debug, Clone)]
 pub enum WorktreeJob {
-    /// Read the project's main checkout status and all attached worktrees.
+    /// Read which worktrees the project has; `ChangeChecks` tells what is not committed in each.
     List { repo_root: PathBuf, tracked: Vec<TrackedWorktree> },
     /// Remove an owned worktree, deleting its branch only when `delete_branch` is true. `paths`: the Hearth whose waiting
     /// programs leave it first.
@@ -154,7 +154,7 @@ pub fn free_worktree(paths: &HearthPaths, repo_root: &Path, branch: &str) {
 /// Runs a worktree git job on the calling thread.
 pub fn run(job: WorktreeJob) -> WorktreeAnswer {
     match job {
-        WorktreeJob::List { repo_root, tracked } => WorktreeAnswer::Listed(project_worktrees(&repo_root, &tracked)),
+        WorktreeJob::List { repo_root, tracked } => WorktreeAnswer::Listed(list_project_worktrees(&repo_root, &tracked)),
         WorktreeJob::Clean { paths, repo_root, branch, delete_branch, force } => {
             free_worktree(&paths, &repo_root, &branch);
             let result = cleanup_branch_report(&repo_root, &branch, delete_branch, force);
@@ -301,6 +301,50 @@ impl WorktreeWorker {
 
     pub fn is_waiting(&self) -> bool {
         self.waiting.is_some()
+    }
+}
+
+/// Looks for uncommitted changes in many checkouts, off the window's thread, and hands each answer over as it comes.
+#[derive(Default)]
+pub struct ChangeChecks {
+    rx: Option<Receiver<(PathBuf, Option<usize>)>>,
+}
+
+impl ChangeChecks {
+    /// Starts on `checkouts`; what an earlier start still had to look at is left.
+    pub fn start(&mut self, checkouts: Vec<PathBuf>) {
+        self.rx = None;
+        if checkouts.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        thread::spawn(move || {
+            hearth_core::git::check_changes(&checkouts, |i, dirty| tx.send((checkouts[i].clone(), dirty)).is_ok());
+        });
+    }
+
+    /// Every answer that has come since the last look.
+    pub fn poll(&mut self) -> Vec<(PathBuf, Option<usize>)> {
+        let Some(rx) = &self.rx else { return Vec::new() };
+        let mut found = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(one) => found.push(one),
+                Err(TryRecvError::Empty) => return found,
+                Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        self.rx = None;
+        found
+    }
+
+    pub fn cancel(&mut self) {
+        self.rx = None;
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        self.rx.is_some()
     }
 }
 
