@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const WAIT_TOOL: &str = "hearth_wait";
-const LONGEST_MINUTES: u32 = 10;
+/// A wait holds up the whole chat, the person's messages too, so it is short; a longer one goes to the background.
+const LONGEST_MINUTES: u32 = 2;
 
 pub fn tool_def() -> Value {
     json!({
@@ -26,7 +27,7 @@ pub fn tool_def() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "minutes": { "type": "integer", "minimum": 1, "maximum": LONGEST_MINUTES, "description": "Default 10." },
+                "minutes": { "type": "integer", "minimum": 1, "maximum": LONGEST_MINUTES, "description": "Default 2." },
                 "slot": { "type": "integer" },
                 "until": { "type": "string", "enum": ["started", "ended"] },
                 "session_id": { "type": "string", "description": identity::SESSION_ID }
@@ -74,7 +75,7 @@ pub(crate) fn wait(
     };
     let session = session.as_deref();
 
-    // Fail fast instead of sleeping 10 min when nothing can wake this wait.
+    // Fail fast instead of sleeping when nothing can wake this wait.
     if session.is_none() && slot.is_none() && !minutes_given {
         return Err(
             "Nothing to wait for: pass session_id (for mail), slot (for a job), or minutes (for a timed wait)."
@@ -140,7 +141,8 @@ pub(crate) fn wait(
                     format!(" ({} hand-over(s) still running.)", running.len())
                 }
             };
-            Ok(format!("{minutes} min passed{still}.{deaf}"))
+            let longer = " For a longer wait run `hearth wait 30m` in the background, or end your turn.";
+            Ok(format!("{minutes} min passed{still}.{deaf}{longer}"))
         }
         // Called off just now: the mail stays unread.
         WaitEnd::Mail if stopped() => Err("The wait was called off.".into()),
@@ -220,11 +222,11 @@ mod tests {
     #[test]
     fn a_wait_for_time_alone_needs_no_serve_and_says_no_message_could_end_it() {
         let dir = TempDir::new().unwrap();
-        let text = wait(&paths(&dir), &args(json!({ "minutes": 3 })), Duration::from_millis(5), &|| false).unwrap();
-        assert!(text.starts_with("3 min passed.") && text.contains("does not know your session_id"), "{text}");
+        let text = wait(&paths(&dir), &args(json!({ "minutes": 1 })), Duration::from_millis(5), &|| false).unwrap();
+        assert!(text.starts_with("1 min passed.") && text.contains("does not know your session_id"), "{text}");
         assert!(!dir.path().join("state").exists());
         let text = wait(&paths(&dir), &args(json!({ "minutes": 500 })), Duration::from_millis(1), &|| false).unwrap();
-        assert!(text.starts_with("10 min passed"), "ten at most: {text}");
+        assert!(text.starts_with("2 min passed") && text.contains("in the background"), "two at most: {text}");
         assert!(wait(&paths(&dir), &args(json!({ "until": "soon" })), Duration::ZERO, &|| false).is_err());
     }
 
@@ -244,7 +246,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let ended = wait(&paths(&dir), &args(json!({ "minutes": 1 })), Duration::from_secs(60), &|| off(&one));
         assert_eq!(ended, Err("The wait was called off.".into()));
-        // No session, no slot, and no explicit minutes fails immediately instead of waiting 10 min.
+        // No session, no slot, and no explicit minutes fails immediately instead of waiting.
         let empty = wait(&paths(&dir), &args(json!({})), Duration::from_secs(60), &|| false);
         assert!(empty.unwrap_err().contains("Nothing to wait for"));
     }

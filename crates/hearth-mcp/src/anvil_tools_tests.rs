@@ -170,7 +170,8 @@ fn slots_and_messages_round_trip_through_a_real_serve() {
     let t = wait(json!({"session_id": "claude-1"})).unwrap();
     assert!(t.starts_with("A message came.") && t.contains(NOTICE) && t.contains("Please stop the job"), "{t}");
     assert!(t.contains("To session claude-1, shown once. Its subagent?"), "{t}");
-    assert_eq!(wait(json!({"session_id": "claude-1"})).unwrap(), "10 min passed.", "it was marked read");
+    let quiet = wait(json!({"session_id": "claude-1"})).unwrap();
+    assert!(quiet.starts_with("2 min passed."), "it was marked read: {quiet}");
     // A name nobody has is refused, never kept where no one would read it.
     let (t, err) = text(&call(&p, "hearth_send_message", &args(json!({"to_session_id": "hearth-old-plan", "body": "x"}))).unwrap());
     assert!(err && t.contains("No session is named 'hearth-old-plan'"), "{t}");
