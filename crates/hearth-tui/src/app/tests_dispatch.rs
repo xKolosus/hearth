@@ -142,7 +142,7 @@ fn build_handoff_request_targets_other_provider_and_instructions() {
     let rendered_prompt = build_handoff_prompt(&rec, &h2.instruction);
     assert!(rendered_prompt.contains("Google (Antigravity)"));
     assert!(rendered_prompt.contains("Wire panot texture into shader"));
-    assert!(rendered_prompt.contains("panot pavement"));
+    assert!(rendered_prompt.contains(&h2.source.last_message));
 }
 
 #[test]
