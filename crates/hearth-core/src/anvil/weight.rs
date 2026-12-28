@@ -81,7 +81,7 @@ impl JobKind {
     }
 
     /// The weight assumed for a job of this kind until its command has been measured. Sized for this PC's budget
-    /// (4 cores, 13 GB once the reserve is kept): a build or test takes every job core, a scan or other job one.
+    /// (4 cores, 14 GB once the reserve is kept): a build or test takes every job core, a scan or other job one.
     pub fn default_weight(self) -> Weight {
         match self {
             JobKind::Build => Weight::new(4, 6 * 1024, DiskLoad::Heavy),

@@ -223,7 +223,7 @@ fn anvils_page_says_what_runs_what_waits_and_why() {
     }
     assert!(!said.contains("not known"), "the lengths are known: {said}");
     let page = texts(&ui, ids.anvil.view);
-    for want in ["1 job running, 2 waiting", "Your PC stays quick: 2 cores and 3 GB", "4 of 6 cores | yours", "Memory | 6 of 12 GB", "Disk | busy"] {
+    for want in ["1 job running, 2 waiting", "Your PC stays quick: 2 cores and 2 GB", "4 of 6 cores | yours", "Memory | 6 of 12 GB", "Disk | busy"] {
         assert!(page.contains(want), "{want} is missing: {page}");
     }
     assert!(ui.nodes[ids.anvil.help].visible, "it says how it works beside the queue");

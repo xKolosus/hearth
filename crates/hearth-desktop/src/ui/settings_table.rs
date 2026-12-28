@@ -283,7 +283,7 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
             }
         }
         Key::KeepCores => cfg.anvil_keep_cores = keepable()[0].get(val.pick()).copied().unwrap_or(2),
-        Key::KeepMemory => cfg.anvil_keep_ram_mb = keepable()[1].get(val.pick()).copied().unwrap_or(3) * 1024,
+        Key::KeepMemory => cfg.anvil_keep_ram_mb = keepable()[1].get(val.pick()).copied().unwrap_or(2) * 1024,
         Key::Of(provider, part) => {
             let of = slot(cfg, provider);
             match part {

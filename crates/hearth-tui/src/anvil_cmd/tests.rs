@@ -31,6 +31,13 @@ fn slot(id: u64, state: SlotState, holder: &str, w: Weight) -> Slot {
 }
 
 #[test]
+fn a_job_counted_for_less_still_gets_the_cores_it_asked_for() {
+    assert_eq!(jobs_at_once(Some(3), 1, 4), 3, "the queue counts it for one, as it uses on average");
+    assert_eq!(jobs_at_once(None, 2, 4), 2);
+    assert_eq!(jobs_at_once(Some(64), 4, 4), 4, "never the cores kept for the person");
+}
+
+#[test]
 fn weights_read_as_cores_ram_and_disk_or_alone() {
     assert_eq!(weight_label(&Weight::new(4, 4096, DiskLoad::Heavy)), "4c 4.0G disk");
     assert_eq!(weight_label(&Weight::new(1, 512, DiskLoad::Light)), "1c 0.5G");

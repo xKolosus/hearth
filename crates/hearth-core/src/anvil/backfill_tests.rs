@@ -152,11 +152,11 @@ fn refused_b_when_it_does_not_fit_the_room_free_now() {
     let wide = job(&mut s, "two cores", 2, None, Some(5), min(2));
     assert_eq!(tick(&mut s, min(3)), Vec::<SlotId>::new(), "3 + 2 cores is past the budget");
     assert_eq!(state(&s, wide), SlotState::Queued);
-    // RAM: 3.5 GB free is 0.5 GB above the reserve, short of the 1 GB it asks.
+    // RAM: 2.5 GB free is 0.5 GB above the reserve, short of the 1 GB it asks.
     let one = job(&mut s, "one core", 1, None, Some(5), min(4));
-    assert_eq!(tick_ram(&mut s, min(5), Some(3584)), Vec::<SlotId>::new());
+    assert_eq!(tick_ram(&mut s, min(5), Some(2560)), Vec::<SlotId>::new());
     assert_eq!(state(&s, one), SlotState::Queued);
-    assert_eq!(tick_ram(&mut s, min(6), Some(8 * 1024)), vec![one], "with the RAM free it goes");
+    assert_eq!(tick_ram(&mut s, min(6), Some(7 * 1024)), vec![one], "with the RAM free it goes");
     // Two disk-heavy jobs never run side by side.
     let mut d = on();
     let heavy = job_weighing(&mut d, "heavy", Weight::new(2, 1024, DiskLoad::Heavy), None, Some(60), t0());

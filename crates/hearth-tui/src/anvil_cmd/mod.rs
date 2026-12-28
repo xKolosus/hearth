@@ -585,6 +585,12 @@ pub fn cmd_serve(
     hearth_core::serve::serve(paths)
 }
 
+/// How many things cargo may do at once. The queue may count the job for fewer cores than it asked for, as that is what
+/// it uses on average; it still gets the ones it asked for, or a build would be slower than before.
+fn jobs_at_once(asked: Option<u32>, slot: u32, most: u32) -> u32 {
+    asked.map_or(slot, |asked| asked.min(most).max(slot))
+}
+
 /// Asks for a slot, waits for it, runs the command in it with the slot's cores, measures it, releases it, and
 /// exits with the command's exit code.
 pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Result<i32, String> {
@@ -653,7 +659,9 @@ pub fn cmd_run(paths: &HearthPaths, args: &RunArgs, out: &mut impl Write) -> Res
         hearth_core::hide_console_window(&mut cmd);
     }
     if !w.exclusive && w.cores > 0 && std::env::var_os("CARGO_BUILD_JOBS").is_none() {
-        cmd.env("CARGO_BUILD_JOBS", w.cores.to_string());
+        let keep = hearth_core::HearthConfig::load(paths).anvil_keep_cores;
+        let most = hearth_core::os::machine_totals().cores.saturating_sub(keep).max(1);
+        cmd.env("CARGO_BUILD_JOBS", jobs_at_once(args.cores, w.cores, most).to_string());
     }
     // A job that runs alone keeps normal priority: it is often a measurement.
     if let (false, Some(meter)) = (w.exclusive, &meter) {

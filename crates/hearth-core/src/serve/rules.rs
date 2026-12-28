@@ -83,7 +83,7 @@ mod tests {
             code_roots: vec![],
         };
         let mut file = RulesFile::new(&paths, MachineTotals { cores: 6, ram_mb: 16 * 1024 });
-        assert_eq!(file.now().budget, Budget { cores: 4, ram_mb: 13 * 1024 });
+        assert_eq!(file.now().budget, Budget { cores: 4, ram_mb: 14 * 1024 });
         assert_eq!(file.changed(), None);
         let mut cfg = HearthConfig { anvil_keep_cores: 4, anvil_keep_ram_mb: 8 * 1024, anvil_night_window: "20:00-06:00".into(), ..Default::default() };
         cfg.save(&paths).unwrap();

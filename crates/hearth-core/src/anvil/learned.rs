@@ -13,6 +13,12 @@ pub const MIN_SAMPLES: u32 = 2;
 pub const HEAVY_DISK_MB: f64 = 512.0;
 /// Headroom on learned RAM: peaks vary from run to run.
 pub const RAM_HEADROOM: f64 = 1.15;
+/// Runs measured before a job is held to what it used, though it asked for more.
+pub const MIN_SAMPLES_TO_TRIM: u32 = 3;
+/// Headroom on what a job that asked for more is held to: it may know something the last runs did not show.
+pub const TRIM_HEADROOM: f64 = 1.3;
+/// Programs that run whatever file they are given: with no other word in the key, it stands for many different jobs.
+const RUNNERS: [&str; 9] = ["bash", "sh", "cmd", "powershell", "pwsh", "python", "python3", "py", "node"];
 /// Tokens of the command kept in its key.
 const KEY_TOKENS: usize = 6;
 
@@ -74,6 +80,26 @@ impl LearnedWeight {
         )
     }
 
+    /// `asked`, held to what this command really uses once enough runs were measured. Agents ask for several times the
+    /// cores and the memory their jobs use, and what is asked for and not used keeps other jobs waiting. It never gets
+    /// more than it asked for; a job that runs alone stays so, and so does the disk, which was asked for with a reason.
+    pub fn trim(&self, asked: Weight) -> Weight {
+        if asked.exclusive || self.samples < MIN_SAMPLES_TO_TRIM || self.is_of_many_jobs() {
+            return asked;
+        }
+        let used = |avg: f64, unit: f64| (avg * unit).ceil().max(1.0) as u32;
+        Weight {
+            cores: asked.cores.min(used(self.avg_cores, 1.0)),
+            ram_mb: asked.ram_mb.min(used(self.avg_ram_mb, TRIM_HEADROOM)),
+            ..asked
+        }
+    }
+
+    /// Whether the key names only a program that runs any file, as in `hearth:bash`.
+    fn is_of_many_jobs(&self) -> bool {
+        self.cmd_key.rsplit_once(':').is_some_and(|(_, program)| RUNNERS.contains(&program))
+    }
+
     pub fn expected_secs(&self) -> u32 {
         self.avg_secs.round().max(0.0) as u32
     }
@@ -102,10 +128,11 @@ fn program_name(token: &str) -> String {
     base.strip_suffix(".exe").map(str::to_string).unwrap_or(base)
 }
 
-/// The weight a job runs with: the caller's if given, else the learned one once trusted, else the kind's default.
+/// The weight a job runs with: the caller's if given ([`LearnedWeight::trim`]med to what the command uses), else the learned one once trusted, else the kind's default.
 /// A bench runs alone whatever the source says.
 pub fn resolve_weight(explicit: Option<Weight>, learned: Option<&LearnedWeight>, kind: JobKind) -> Weight {
     let mut w = explicit
+        .map(|asked| learned.map_or(asked, |l| l.trim(asked)))
         .or_else(|| learned.filter(|l| l.is_trusted()).map(LearnedWeight::weight))
         .unwrap_or_else(|| kind.default_weight());
     if kind.forces_exclusive() {
@@ -152,6 +179,25 @@ mod tests {
         assert_eq!(l.weight(), Weight::new(3, 1495, DiskLoad::Light));
         l.observe(usage(3.0, 1300.0, 2000.0, 90.0), t());
         assert_eq!(l.weight().disk, DiskLoad::Heavy);
+    }
+
+    #[test]
+    fn a_job_that_asks_for_far_more_than_it_uses_is_held_to_what_it_uses() {
+        let measured = |key: &str, runs: u32| {
+            let mut l = LearnedWeight::first(key, usage(1.2, 1000.0, 900.0, 60.0), t());
+            (1..runs).for_each(|_| l.observe(usage(1.2, 1000.0, 900.0, 60.0), t()));
+            l
+        };
+        let asked = Weight::new(4, 6000, DiskLoad::Light);
+        let of = |asked, l: &LearnedWeight| resolve_weight(Some(asked), Some(l), JobKind::Test);
+        assert_eq!(of(asked, &measured("p:cargo test", 3)), Weight::new(2, 1300, DiskLoad::Light));
+        assert_eq!(of(asked, &measured("p:cargo test", 2)), asked, "two runs are too few to overrule who asks");
+        let little = Weight::new(1, 500, DiskLoad::Heavy);
+        assert_eq!(of(little, &measured("p:cargo test", 9)), little, "never more than it asked for");
+        assert_eq!(of(Weight::exclusive(), &measured("p:cargo test", 9)), Weight::exclusive());
+        // `bash a.sh` and `bash b.sh` share a key, so its figures say nothing of this job.
+        assert_eq!(of(asked, &measured("p:bash", 9)), asked);
+        assert_eq!(of(asked, &measured("p:bash 30 all.sh", 3)).cores, 2);
     }
 
     #[test]

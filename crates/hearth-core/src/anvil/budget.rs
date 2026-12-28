@@ -5,7 +5,7 @@ use super::weight::Weight;
 /// Cores left, unless the settings say otherwise, for the desktop, the editors and the AI sessions themselves.
 pub const RESERVE_CORES: u32 = 2;
 /// RAM left free, unless the settings say otherwise.
-pub const RESERVE_RAM_MB: u32 = 3 * 1024;
+pub const RESERVE_RAM_MB: u32 = 2 * 1024;
 
 /// The share of the machine jobs may use: its totals less the reserve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -84,10 +84,10 @@ mod tests {
     use super::super::weight::DiskLoad;
     use super::*;
 
-    const PC: Budget = Budget { cores: 4, ram_mb: 13 * 1024 };
+    const PC: Budget = Budget { cores: 4, ram_mb: 14 * 1024 };
 
     #[test]
-    fn this_pc_keeps_two_cores_and_three_gigabytes_spare() {
+    fn this_pc_keeps_two_cores_and_two_gigabytes_spare() {
         assert_eq!(Budget::for_machine(6, 16 * 1024), PC);
         assert_eq!(Budget::for_machine(1, 1024), Budget { cores: 1, ram_mb: 512 });
     }
@@ -97,7 +97,7 @@ mod tests {
         let huge = Weight::new(64, 64 * 1024, DiskLoad::Heavy);
         assert!(Load::default().admits(&huge, &PC));
         assert!(Load::default().admits(&Weight::exclusive(), &PC));
-        assert_eq!(PC.clamp(huge), Weight::new(4, 13 * 1024, DiskLoad::Heavy));
+        assert_eq!(PC.clamp(huge), Weight::new(4, 14 * 1024, DiskLoad::Heavy));
     }
 
     #[test]
@@ -109,9 +109,9 @@ mod tests {
             load.add(&light);
         }
         assert!(!load.admits(&light, &PC), "a fifth core is over budget");
-        let fills = Weight::new(1, 12 * 1024, DiskLoad::Light);
+        let fills = Weight::new(1, 13 * 1024, DiskLoad::Light);
         assert!(Load::of([&light]).admits(&fills, &PC), "exactly the budget fits");
-        let fat = Weight::new(1, 12 * 1024 + 512, DiskLoad::Light);
+        let fat = Weight::new(1, 13 * 1024 + 512, DiskLoad::Light);
         assert!(!Load::of([&light]).admits(&fat, &PC), "RAM over budget");
     }
 

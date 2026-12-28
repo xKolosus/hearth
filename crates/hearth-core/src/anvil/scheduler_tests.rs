@@ -195,17 +195,17 @@ fn low_free_ram_stops_jobs_doubling_up_but_never_a_lone_job() {
     let procs = Procs::default();
     let a = s.request(light("a", 1), t0());
     let b = s.request(light("b", 2), t0());
-    // 3.5 GB free: 0.5 GB above the reserve, so only one 1 GB job may start.
-    assert_eq!(granted(&s.tick(at(1), &procs, Some(3584))), vec![a]);
+    // 2.5 GB free: 0.5 GB above the reserve, so only one 1 GB job may start.
+    assert_eq!(granted(&s.tick(at(1), &procs, Some(2560))), vec![a]);
     assert_eq!(state(&s, b), SlotState::Queued);
     s.release(a, at(2)).unwrap();
     assert_eq!(granted(&s.tick(at(3), &procs, Some(1024))), vec![b], "alone, it starts even when RAM is short");
     let c = s.request(light("c", 3), at(4));
     let d = s.request(light("d", 4), at(4));
-    // 4.5 GB free: 1.5 GB above the reserve, room for one more 1 GB job beside b.
-    assert_eq!(granted(&s.tick(at(5), &procs, Some(4608))), vec![c]);
+    // 3.5 GB free: 1.5 GB above the reserve, room for one more 1 GB job beside b.
+    assert_eq!(granted(&s.tick(at(5), &procs, Some(3584))), vec![c]);
     s.heartbeat(d, at(5)).unwrap();
-    assert_eq!(granted(&s.tick(at(6), &procs, Some(6 * 1024))), vec![d]);
+    assert_eq!(granted(&s.tick(at(6), &procs, Some(5 * 1024))), vec![d]);
 }
 
 #[test]
@@ -278,7 +278,7 @@ fn each_job_in_line_says_what_it_waits_for() {
     let easy = |cores, gb: u32| Weight::new(cores, gb * 1024, DiskLoad::Light);
     // (what runs, what waits, free memory by Windows in GB, the words)
     let cases = [
-        (easy(2, 2), easy(1, 3), Some(4), "waits for PC memory (3.0 GB kept): needs 3.0 GB, 1.0 GB free"),
+        (easy(2, 2), easy(1, 3), Some(3), "waits for PC memory (2.0 GB kept): needs 3.0 GB, 1.0 GB free"),
         (easy(1, 11), easy(1, 3), None, "waits for memory: needs 3.0 GB, 2.0 GB free"),
         (easy(3, 1), easy(2, 1), Some(12), "waits for cores: needs 2, 1 free"),
         (heavy(1, 1), heavy(1, 1), Some(12), "waits for the disk: another job is using it heavily"),
@@ -486,10 +486,10 @@ fn memory_wait_names_pc_memory_when_os_ram_is_tighter_than_budget() {
     let running = s.request(req("lore", JobKind::Test, Weight::new(2, 3400, DiskLoad::Heavy), 1), t0());
     assert_eq!(tick(&mut s, t0()), vec![running]);
     let waiter = s.request(req("bench", JobKind::Test, Weight::new(1, 1536, DiskLoad::Light), 2), at(1));
-    s.tick(at(2), &Procs::default(), Some(3072));
+    s.tick(at(2), &Procs::default(), Some(2048));
     assert_eq!(
         s.waits_for(waiter, at(2)).as_deref(),
-        Some("waits for PC memory (3.0 GB kept): needs 1.5 GB, 0.0 GB free"),
+        Some("waits for PC memory (2.0 GB kept): needs 1.5 GB, 0.0 GB free"),
     );
     // Without an OS reading, only the Anvil budget applies.
     let mut s2 = Scheduler::new(PC, Policy::default());

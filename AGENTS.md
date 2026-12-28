@@ -45,7 +45,8 @@ hearth run -k test --name "Tests for the gateway" --max-minutes 20 -- cargo test
 - While you work, test only what you changed: a package and a module path. The whole set once, before it is merged.
 - The package of the `hearth` program is `hearth-tui`; there is no package `hearth`.
 - A job that passes `--max-minutes` is ended with everything it started, exits 124 and prints no result of its own.
-- `hearth run` sets `CARGO_BUILD_JOBS` to the cores of its slot, unless it is set already.
+- `hearth run` sets `CARGO_BUILD_JOBS` to the cores you asked for, else those of its slot, unless it is set already.
+- After three measured runs the queue counts a job for what it uses, not for what was asked, when that is less.
 - `#[ignore]` tests start real assistants, need an emulator or measure this PC. Run one only when that is the task.
 
 ## What must never break

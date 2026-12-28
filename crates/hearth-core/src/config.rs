@@ -836,7 +836,7 @@ mod tests {
     #[test]
     fn a_file_from_before_an_option_keeps_what_hearth_did_then() {
         let old: HearthConfig = serde_json::from_str(r#"{"poll_interval_secs": 5}"#).unwrap();
-        assert_eq!((old.anvil_keep_cores, old.anvil_keep_ram_mb, old.keep_awake), (2, 3 * 1024, false));
+        assert_eq!((old.anvil_keep_cores, old.anvil_keep_ram_mb, old.keep_awake), (2, 2 * 1024, false));
         assert_eq!((old.new_session_with, old.ctrl_enter_sends), (None, false));
         assert!(!old.check_updates, "the network is asked only once the person says so");
         assert_eq!((old.warm_sessions, old.warm_sessions_cap()), (1, 1));
