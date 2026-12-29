@@ -282,8 +282,8 @@ fn each_job_in_line_says_what_it_waits_for() {
     let easy = |cores, gb: u32| Weight::new(cores, gb * 1024, DiskLoad::Light);
     // (what runs, what waits, free memory by Windows in GB, the words)
     let cases = [
-        (easy(2, 2), easy(1, 3), Some(3), "waits for PC memory (2.0 GB kept): needs 3.0 GB, 1.0 GB free"),
-        (easy(1, 11), easy(1, 3), None, "waits for memory: needs 3.0 GB, 2.0 GB free"),
+        (easy(2, 2), easy(1, 3), Some(3), "waits for memory: needs 3 GB, the PC can give 1 GB (2 GB is kept free)"),
+        (easy(1, 11), easy(1, 3), None, "waits for memory: needs 3 GB, the running jobs leave 2 GB"),
                 (heavy(1, 1), heavy(1, 1), Some(12), "waits for the disk: another job is using it heavily"),
         (easy(1, 1), Weight::exclusive(), Some(12), "waits for the running jobs to end: it runs alone"),
         (Weight::exclusive(), easy(1, 1), Some(12), "waits for a job that has the whole machine"),
@@ -315,7 +315,7 @@ fn a_job_held_behind_one_that_waited_long_says_so_though_it_would_fit() {
     assert_eq!(tick(&mut s, at(1)), vec![runs]);
     let late = s.request(small("three", 3), at(700));
     assert_eq!(tick(&mut s, at(701)), Vec::<u64>::new(), "7 GB are free, and it may not take them");
-    assert_eq!(s.waits_for(big, at(702)).as_deref(), Some("waits for memory: needs 12.0 GB, 7.0 GB free"));
+    assert_eq!(s.waits_for(big, at(702)).as_deref(), Some("waits for memory: needs 12 GB, the running jobs leave 7 GB"));
     assert_eq!(s.waits_for(late, at(702)).as_deref(), Some("waits behind #1 in line, which has waited long and goes next"));
 }
 
@@ -493,7 +493,7 @@ fn memory_wait_names_pc_memory_when_os_ram_is_tighter_than_budget() {
     s.tick(at(2), &Procs::default(), Some(2048));
     assert_eq!(
         s.waits_for(waiter, at(2)).as_deref(),
-        Some("waits for PC memory (2.0 GB kept): needs 1.5 GB, 0.0 GB free"),
+        Some("waits for memory: needs 1.5 GB, the PC can give 0 GB (2 GB is kept free)"),
     );
     // Without an OS reading, only the Anvil budget applies.
     let mut s2 = Scheduler::new(PC, Policy::default());
@@ -503,7 +503,7 @@ fn memory_wait_names_pc_memory_when_os_ram_is_tighter_than_budget() {
     s2.tick(at(2), &Procs::default(), None);
     assert_eq!(
         s2.waits_for(waiter2, at(2)).as_deref(),
-        Some("waits for memory: needs 2.0 GB, 1.0 GB free"),
+        Some("waits for memory: needs 2 GB, the running jobs leave 1 GB"),
     );
 }
 
@@ -529,13 +529,78 @@ fn memory_a_job_has_not_taken_yet_is_not_lent_twice() {
     // Ten seconds on it has taken nothing, so Windows still says 8 GB: 6 to lend, less what the first will take.
     let second = s.request(wide("b", 2, 3, DiskLoad::Light), at(5));
     assert_eq!(granted(&s.tick(at(10), &procs, Some(8 * 1024))), Vec::<SlotId>::new());
-    assert!(s.waits_for(second, at(10)).unwrap().starts_with("waits for PC memory"));
+    let why = "waits for memory: needs 3 GB, the PC can give 2 GB (2 GB is kept free)";
+    assert_eq!(s.waits_for(second, at(10)).as_deref(), Some(why));
     for id in [first, second] {
         s.heartbeat(id, at(80)).unwrap();
         s.heartbeat(id, at(170)).unwrap();
     }
     // Three minutes on, what it uses is out of the free figure already.
     assert_eq!(granted(&s.tick(at(180), &procs, Some(5 * 1024 + 100))), vec![second]);
+}
+
+#[test]
+fn all_a_job_needs_is_kept_for_it_until_three_minutes_have_passed() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let procs = Procs::default();
+    let links_late = s.request(wide("a", 1, 4, DiskLoad::Light), t0());
+    assert_eq!(granted(&s.tick(at(0), &procs, Some(8 * 1024))), vec![links_late]);
+    let second = s.request(wide("b", 2, 3, DiskLoad::Light), at(5));
+    for secs in [80, 160] {
+        for id in [links_late, second] {
+            s.heartbeat(id, at(secs)).unwrap();
+        }
+    }
+    // It has taken 1 GB, and takes the rest when it links: of the 5 GB above the reserve, 4 are still its own.
+    for secs in [90, 179] {
+        assert_eq!(granted(&s.tick(at(secs), &procs, Some(7 * 1024))), Vec::<SlotId>::new(), "after {secs} s");
+        let why = "waits for memory: needs 3 GB, the PC can give 1 GB (2 GB is kept free)";
+        assert_eq!(s.waits_for(second, at(secs)).as_deref(), Some(why));
+    }
+    assert_eq!(granted(&s.tick(at(180), &procs, Some(5 * 1024))), vec![second], "now what Windows calls free is free");
+}
+
+/// A job that ends within `max` minutes, for backfill.
+fn capped(s: &mut Scheduler, req: SlotRequest, max: u32, at: DateTime<Utc>) -> SlotId {
+    let id = s.request(req, at);
+    s.set_max_minutes(id, Some(max));
+    id
+}
+
+#[test]
+fn a_short_job_is_not_backfilled_into_the_memory_kept_for_the_one_that_waits_for_the_disk() {
+    let mut s = Scheduler::new(PC, Policy::default()).with_backfill(BackfillRule::on(10));
+    let runs = capped(&mut s, wide("a", 1, 2, DiskLoad::Heavy), 30, t0());
+    let disk = s.request(wide("b", 2, 6, DiskLoad::Heavy), t0());
+    assert_eq!(tick(&mut s, at(1)), vec![runs]);
+    // 13 GB: 2 run and 6 are kept. All three would end long before the disk is expected to be free.
+    let fat = capped(&mut s, wide("c", 3, 6, DiskLoad::Light), 5, at(1200));
+    let by = capped(&mut s, wide("d", 4, 1, DiskLoad::Light), 5, at(1200));
+    let short = capped(&mut s, wide("e", 5, 1, DiskLoad::Light), 5, at(1200));
+    assert_eq!(tick(&mut s, at(1202)), vec![by, short]);
+    assert!(s.is_backfilled(short) && !s.is_backfilled(by), "the third place may still be used: the disk's job gives its own");
+    // It ends earlier than anybody knew, and nothing stands in the way.
+    s.release(runs, at(1300)).unwrap();
+    assert_eq!(tick(&mut s, at(1301)), vec![disk]);
+    assert_eq!(state(&s, fat), SlotState::Queued);
+}
+
+#[test]
+fn backfill_behind_another_head_keeps_the_memory_of_the_one_that_waits_for_the_disk() {
+    let mut s = Scheduler::new(PC, Policy::default()).with_backfill(BackfillRule::on(10));
+    let runs = capped(&mut s, wide("a", 1, 2, DiskLoad::Heavy), 30, t0());
+    let disk = s.request(wide("b", 2, 6, DiskLoad::Heavy), t0());
+    let locked = s.request(wide("c", 3, 12, DiskLoad::Light), t0());
+    s.set_order(locked, Order { strict: true, ..Order::default() });
+    assert_eq!(tick(&mut s, at(1)), vec![runs]);
+    // The strict job is the head: nothing passes it but backfill, and #1 still keeps its memory.
+    let fat = capped(&mut s, wide("d", 4, 6, DiskLoad::Light), 5, at(1200));
+    let thin = capped(&mut s, wide("e", 5, 1, DiskLoad::Light), 5, at(1200));
+    assert_eq!(tick(&mut s, at(1202)), vec![thin]);
+    assert!(s.is_backfilled(thin));
+    s.release(runs, at(1300)).unwrap();
+    assert_eq!(tick(&mut s, at(1301)), vec![disk]);
+    assert_eq!((state(&s, locked), state(&s, fat)), (SlotState::Queued, SlotState::Queued));
 }
 
 #[test]

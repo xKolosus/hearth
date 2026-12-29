@@ -223,7 +223,7 @@ fn anvils_page_says_what_runs_what_waits_and_why() {
     }
     assert!(!said.contains("not known"), "the lengths are known: {said}");
     let page = texts(&ui, ids.anvil.view);
-    for want in ["1 job running, 2 waiting", "At most 3 jobs at once, and 2 GB", "1 of 3 jobs", "Memory | 6 of 12 GB", "Disk | busy"] {
+    for want in ["1 job running, 2 waiting", "Up to 3 jobs at once, while 2 GB of memory stays free for you.", "1 of 3 jobs", "Job memory | 6 of 12 GB", "Disk | busy"] {
         assert!(page.contains(want), "{want} is missing: {page}");
     }
     assert!(ui.nodes[ids.anvil.help].visible, "it says how it works beside the queue");
@@ -356,6 +356,66 @@ fn a_busy_afternoon_is_drawn_quickly_and_now_moves_on_by_itself() {
     for (id, _, _) in ids.job_cards.iter().filter(|c| c.2 == ids.anvil.body) {
         assert!(ui.nodes[*id].rect.right() <= 760.0 && ui.nodes[*id].rect.w > 300.0);
     }
+}
+
+/// Where the one thing under `id` is that shows and that `is` picks.
+fn place(ui: &Ui, id: Id, is: &dyn Fn(Id) -> bool) -> Rect {
+    fn shown(ui: &Ui, id: Id, all: &mut Vec<Id>) {
+        if ui.nodes[id].visible {
+            all.push(id);
+            ui.nodes[id].children.iter().for_each(|&below| shown(ui, below, all));
+        }
+    }
+    let mut all = Vec::new();
+    shown(ui, id, &mut all);
+    all.retain(|&id| is(id));
+    assert_eq!(all.len(), 1, "one, not more or less");
+    ui.nodes[all[0]].rect
+}
+
+#[test]
+fn the_memory_of_the_jobs_and_the_line_above_it_fit_at_every_width() {
+    let (mut ui, mut ids, mut state) = start();
+    let summary = &mut state.anvil_status.as_mut().unwrap().summary;
+    // Both jobs just started: 3 GB are left of the plan, and the PC has less than that to give.
+    summary.budget = Budget { cores: 4, ram_mb: 13 * 1024 + 512 };
+    summary.in_use = Load { cores: 4, ram_mb: 10 * 1024 + 512, disk_heavy: 1, exclusive: false, running: 2 };
+    summary.free_ram_mb = 1536;
+    state.switch_view(&mut ui, &mut ids, ViewMode::Anvil);
+    let wide = |font, size, words: &str| hyperpane::text::shape(font, size, words).width;
+    let line = "1.5 GB is free for another job now. The rest is in use or set aside.";
+    // The other line stands in the same place, and can be this long.
+    let usual = "Up to 3 jobs at once, while 2.5 GB of memory stays free for you.";
+    let mut pass = crate::zoom::ZoomPass::default();
+    let at_100 = [(1020.0, true), (1020.0, false), (1120.0, false), (1200.0, false), (1420.0, true), (1420.0, false)];
+    // At 150%: the smallest window that gets it (`fit_zoom`), and the smallest window there is.
+    let at_150 = [(1530.0, true), (1530.0, false), (1020.0, false)];
+    let all = at_100.map(|(w, help)| (w, help, 1.0)).into_iter().chain(at_150.map(|(w, help)| (w, help, 1.5)));
+    for (w, help, zoom) in all {
+        crate::theme::set_zoom(zoom);
+        crate::zoom::apply_text_scale(&mut ui, 1.0);
+        ui.size.0 = w;
+        state.config.ui_anvil_help = help;
+        state.refresh_anvil_view(&mut ui, &mut ids);
+        pass.sync(&mut ui);
+        ui.layout();
+        state.sync_anvil_width(&mut ui, &mut ids);
+        pass.sync(&mut ui);
+        render_offscreen(&mut ui, w as u32, 860, 1.0);
+        let at = format!("{w} at {zoom}, help {help}");
+        let label = |words: &str| place(&ui, ids.anvil.view, &|id| ui.nodes[id].text() == words);
+        let said = label(line);
+        for words in [line, usual] {
+            let needs = wide(fonts().sans, TEXT_UI, words);
+            assert!(needs <= said.w + 0.5, "{at}: {words:?} needs {needs} and has {said:?}");
+        }
+        let (name, value) = (label("Job memory"), label("10.5 of 13.5 GB"));
+        assert!(name.x + wide(fonts().sans, TEXT_SECONDARY, "Job memory") <= value.x, "{at}: {name:?} {value:?}");
+        let bar = place(&ui, ids.anvil.view, &|id| ui.name(id) == Some("Jobs have 10.5 of 13.5 GB set aside"));
+        assert!(value.right() <= bar.right() + 0.5 && bar.right() <= w, "{at}: {value:?} {bar:?}");
+    }
+    crate::theme::set_zoom(1.0);
+    hyperpane::text::set_text_scale(1.0);
 }
 
 #[test]

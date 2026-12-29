@@ -7,7 +7,7 @@ use super::jobs::{is_live_job, is_lock_file, job_key, lock_name, short_command};
 use super::team_icons::draw_chevron;
 use super::*;
 use chrono::Local;
-use hearth_core::anvil::{expected_starts, FinishedCount, JobKind, Slot, SlotState};
+use hearth_core::anvil::{expected_starts, Budget, FinishedCount, JobKind, Slot, SlotState};
 use hearth_core::serve::{SlotView, StatusView};
 
 /// How many waiting jobs a long queue shows at first, and how many more each time.
@@ -19,6 +19,11 @@ const HELP_W: f32 = 288.0;
 const BOTH_FIT: f32 = 860.0;
 /// Below this width the machine's figures stand under the page's head, not in it.
 const HEAD_FITS: f32 = 960.0;
+/// What the button that opens the help takes from the head while it shows.
+const OPEN_HELP_W: f32 = 114.0;
+/// The figures' widths: the memory of the jobs with both numbers ("10.5 of 13.5 GB"), and the disk.
+const MEMORY_W: f32 = 168.0;
+const DISK_W: f32 = 76.0;
 /// A line's columns: its mark, its name, then the time line, how it goes, and the arrow that opens it.
 const MARK_W: f32 = 30.0;
 const NAME_W: [f32; 2] = [190.0, 300.0];
@@ -40,9 +45,10 @@ const STEPS: [(&str, &str); 4] = [
     ("An agent asks before heavy work", "Builds, tests and measurements join one queue, whichever assistant they come from."),
     ("Anvil checks the room", "A few jobs run at once, as far as the memory goes, and only one that uses the disk heavily."),
     ("It starts when it fits", "In order. While a big job has no room, smaller ones may go first, for ten minutes at most."),
-    ("Your PC stays yours", "Part of it is always kept free, so you can keep working."),
+    ("Your PC stays yours", "More jobs start only while enough memory stays free for you."),
 ];
-const GOOD_TO_KNOW: [&str; 2] = [
+const GOOD_TO_KNOW: [&str; 3] = [
+    "A job takes its memory bit by bit. For its first three minutes, Anvil keeps all of its memory set aside.",
     "Anvil follows plain rules. It has no AI inside, so it uses no tokens.",
     "It only manages jobs that go through it. An agent that runs a build by itself doesn't wait.",
 ];
@@ -198,17 +204,12 @@ fn short(secs: i64) -> String {
     }
 }
 
-fn gb(mb: u32) -> String {
-    let said = format!("{:.1}", f64::from(mb) / 1024.0);
-    said.strip_suffix(".0").map_or(said.clone(), str::to_string)
-}
-
 fn needs(slot: &Slot) -> String {
     let w = slot.weight;
     if w.exclusive {
         return "Whole PC".to_string();
     }
-    format!("{} core{}, {} GB", w.cores, if w.cores == 1 { "" } else { "s" }, gb(w.ram_mb))
+    format!("{} core{}, {} GB", w.cores, if w.cores == 1 { "" } else { "s" }, Budget::gb_text(w.ram_mb))
 }
 
 /// What a job is for as its agent named it, or what it is, then what it runs.
@@ -262,6 +263,24 @@ fn headline(running: usize, waiting: usize, locked: bool) -> String {
         (r, 0) => format!("{} running", jobs(r)),
         (r, w) => format!("{} running, {w} waiting", jobs(r)),
     }
+}
+
+/// The line under the title: how many jobs may run at once and what another one needs or, when the PC has less memory for it
+/// than the running jobs leave, how much that is. Not who has the rest: a job that just started may not use its own yet.
+/// Short, because at 150% in the smallest window it has 395 px.
+fn room_line(status: &StatusView, keep_ram_mb: u32) -> String {
+    let (budget, used) = (status.summary.budget, status.summary.in_use);
+    let jobs = budget.jobs();
+    if jobs == 1 {
+        return "One job at a time.".to_string();
+    }
+    let left = if used.exclusive { 0 } else { budget.ram_mb.saturating_sub(used.ram_mb) };
+    if status.summary.free_ram_mb + 512 < left {
+        let free = Budget::gb_text(status.summary.free_ram_mb);
+        return format!("{free} GB is free for another job now. The rest is in use or set aside.");
+    }
+    let memory = Budget::gb_text(keep_ram_mb);
+    format!("Up to {jobs} jobs at once, while {memory} GB of memory stays free for you.")
 }
 
 /// Why a job waits, when there is more to say than its number.
@@ -345,14 +364,18 @@ fn machine(ui: &mut Ui, row: Id, status: &StatusView, inks: &[Color], p: &Palett
     let squares = ui.custom(said, Rc::new(draw), Style::new().size(jobs as f32 * 23.0, 19.0));
     ui.set_name(squares, &format!("In use: {busy}"));
     ui.text(said, Label::new(&busy, f.sans, TEXT_SECONDARY, p.muted), Style::new());
-    meter(ui, row, "Memory", &format!("{} of {} GB", gb(ram), gb(budget.ram_mb)), part(ram, budget.ram_mb), p);
+    let memory = format!("{} of {} GB", Budget::gb_text(ram), Budget::gb_text(budget.ram_mb));
+    let gauge = meter(ui, row, MEMORY_W, ("Job memory", memory.as_str()), part(ram, budget.ram_mb), p);
+    ui.set_name(gauge, &format!("Jobs have {memory} set aside"));
     let (word, full) = if used.disk_heavy > 0 || used.exclusive { ("busy", 1.0) } else { ("free", 0.0) };
-    meter(ui, row, "Disk", word, full, p);
+    let gauge = meter(ui, row, DISK_W, ("Disk", word), full, p);
+    ui.set_name(gauge, &format!("Disk: {word}"));
 }
 
-fn meter(ui: &mut Ui, row: Id, name: &str, value: &str, part: f32, p: &Palette) {
+/// A name and its value over a bar, `w` wide. Returns the bar, for its name.
+fn meter(ui: &mut Ui, row: Id, w: f32, (name, value): (&str, &str), part: f32, p: &Palette) -> Id {
     let f = fonts();
-    let said = ui.column(row, Style::new().w(Len::Px(if name == "Disk" { 76.0 } else { 136.0 })).gap(9.0));
+    let said = ui.column(row, Style::new().w(Len::Px(w)).gap(9.0));
     let top = ui.row(said, Style::new().w(Len::Fill(1.0)).gap(8.0).cross(Align::Center));
     ui.text(top, Label::new(name, f.sans, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
     ui.text(top, Label::new(value, f.tab, TEXT_SECONDARY, p.ink), Style::new());
@@ -361,7 +384,7 @@ fn meter(ui: &mut Ui, row: Id, name: &str, value: &str, part: f32, p: &Palette) 
         said,
         Rc::new(move |c: &mut dyn Canvas, r: Rect| super::team_icons::draw_gauge(c, r, part, bar, track)),
         Style::new().w(Len::Fill(1.0)).h(Len::Px(4.0)),
-    );
+    )
 }
 
 fn more_button(ui: &mut Ui, card: Id, words: &str, p: &Palette) -> Id {
@@ -481,16 +504,11 @@ impl RelayUiState {
         };
         let lock = running.iter().filter(|v| is_lock_file(&v.slot)).count();
         ui.set_text(ids.anvil.title, &headline(running.len() - lock, waiting.len(), lock > 0));
-        // Other programs may have taken some of what jobs could use, and then a job waits though there seems to be room.
-        let (budget, used) = (status.summary.budget, status.summary.in_use);
-        let left = if used.exclusive { 0 } else { budget.ram_mb.saturating_sub(used.ram_mb) };
+        let budget = status.summary.budget;
         let line = if running.is_empty() && waiting.is_empty() {
             "When your agents build or test, their jobs line up here.".to_string()
-        } else if status.summary.free_ram_mb + 512 < left {
-            format!("Other programs use some memory: {} GB is free for jobs now.", gb(status.summary.free_ram_mb))
         } else {
-            let (jobs, memory) = (budget.jobs(), gb(self.config.anvil_keep_ram_mb));
-            format!("At most {jobs} job{} at once, and {memory} GB of memory is always kept for you.", if jobs == 1 { "" } else { "s" })
+            room_line(status, self.config.anvil_keep_ram_mb)
         };
         ui.set_text(ids.anvil.line, &line);
 
@@ -540,7 +558,8 @@ impl RelayUiState {
             .iter()
             .flat_map(|v| std::iter::repeat_n(list.ink(&v.slot), if v.slot.weight.exclusive { budget.jobs() as usize } else { 1 }))
             .collect();
-        let place = if row_w >= HEAD_FITS {
+        let button = if ui.nodes[ids.anvil.btn_open_help].visible { OPEN_HELP_W } else { 0.0 };
+        let place = if row_w >= HEAD_FITS + button {
             ids.anvil.strip
         } else {
             ui.row(body, Style::new().w(Len::Fill(1.0)).gap(22.0).cross(Align::Center))
@@ -669,7 +688,7 @@ impl RelayUiState {
                 let cores = format!("{} core{}", w.cores, if w.cores == 1 { "" } else { "s" });
                 ui.text(from, Label::new(&cores, f.tab, TEXT_SECONDARY, p.muted), Style::new());
             }
-            ui.text(from, Label::new(&format!("{} GB", gb(w.ram_mb)), f.tab, TEXT_SECONDARY, p.muted), Style::new());
+            ui.text(from, Label::new(&format!("{} GB", Budget::gb_text(w.ram_mb)), f.tab, TEXT_SECONDARY, p.muted), Style::new());
         }
 
         let bar = Bar { span: look.span, ink: own, note: look.note };
@@ -862,9 +881,8 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
-    fn times_and_sizes_are_short() {
+    fn times_are_short() {
         assert_eq!([-3, 40, 7 * 60 + 59, 3720].map(short), ["0s", "40s", "7m", "1h 02m"]);
-        assert_eq!([13 * 1024, 2253].map(gb), ["13", "2.2"]);
         let now = Local.with_ymd_and_hms(2026, 12, 22, 20, 20, 0).unwrap().with_timezone(&Utc);
         let later = |m: i64| now + chrono::Duration::minutes(m);
         assert_eq!(start_time(Some(later(11)), None, now), "starts 20:31");
@@ -883,6 +901,23 @@ mod tests {
         assert_eq!([left(Some(540), 9), left(Some(540), 12)], ["any minute", "3m over"]);
         assert_eq!([headline(1, 0, false), headline(2, 3, true)], ["1 job running", "2 jobs running, 3 waiting"]);
         assert_eq!([headline(0, 0, true), headline(0, 1, false)], ["The build lock is taken", "1 job waiting"]);
+    }
+
+    #[test]
+    fn the_line_says_what_another_job_needs_and_blames_no_other_program() {
+        let (_ui, _ids, mut state) = super::super::tests_jobs::start();
+        let status = state.anvil_status.as_mut().unwrap();
+        let usual = "Up to 3 jobs at once, while 2 GB of memory stays free for you.";
+        assert_eq!(room_line(status, 2 * 1024), usual);
+        assert_eq!(room_line(status, 2560), usual.replace("2 GB", "2.5 GB"));
+        // Six of twelve are the running job's. It started a moment ago, so the PC has less to give than the other six.
+        status.summary.free_ram_mb = 1536;
+        let low = "1.5 GB is free for another job now. The rest is in use or set aside.";
+        assert_eq!(room_line(status, 2 * 1024), low);
+        status.summary.free_ram_mb = 6144 - 512;
+        assert_eq!(room_line(status, 2 * 1024), usual, "half a gigabyte is no news");
+        status.summary.budget.cores = 1;
+        assert_eq!(room_line(status, 2 * 1024), "One job at a time.");
     }
 
     #[test]

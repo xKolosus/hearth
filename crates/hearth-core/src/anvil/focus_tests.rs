@@ -244,7 +244,7 @@ fn a_focus_set_again_lets_the_job_that_waited_longest_through_first() {
     assert!(s.focus().is_none(), "over");
     focus_on(&mut s, "hearth", 180, true, 62);
     assert_eq!(s.line(), [lore, hearth, gatafy]);
-    assert_eq!(s.waits_for(lore, min(62)).as_deref(), Some("waits for memory: needs 12.0 GB, 1.0 GB free"), "it is not held");
+    assert_eq!(s.waits_for(lore, min(62)).as_deref(), Some("waits for memory: needs 12 GB, the running jobs leave 1 GB"), "it is not held");
     end(&mut s, running, 63);
     assert_eq!(tick(&mut s, 63), [lore]);
     end(&mut s, lore, 70);
@@ -399,16 +399,43 @@ fn each_job_a_focus_holds_says_so_and_the_others_say_what_they_need() {
     tick(&mut s, 0);
     let lore: Vec<SlotId> = (1..3).map(|m| job(&mut s, "lore", 1, Some(20), min(m))).collect();
     focus_on(&mut s, "hearth", 60, false, 3);
-    assert_eq!(s.waits_for(lore[0], min(3)).as_deref(), Some("waits for memory: needs 3.0 GB, 1.0 GB free"));
-    assert_eq!(s.waits_for(lore[1], min(3)).as_deref(), Some("waits for memory: needs 3.0 GB, 1.0 GB free"), "none of the project's waits, so the focus holds nobody");
+    assert_eq!(s.waits_for(lore[0], min(3)).as_deref(), Some("waits for memory: needs 3 GB, the running jobs leave 1 GB"));
+    assert_eq!(s.waits_for(lore[1], min(3)).as_deref(), Some("waits for memory: needs 3 GB, the running jobs leave 1 GB"), "none of the project's waits, so the focus holds nobody");
     let hearth = job(&mut s, "hearth", 2, None, min(4));
     for id in &lore {
         assert_eq!(s.waits_for(*id, min(4)).as_deref(), Some("waits: Hearth goes first until 15:00"));
     }
-    assert_eq!(s.waits_for(hearth, min(4)).as_deref(), Some("waits for memory: needs 6.0 GB, 1.0 GB free"));
+    assert_eq!(s.waits_for(hearth, min(4)).as_deref(), Some("waits for memory: needs 6 GB, the running jobs leave 1 GB"));
     assert_eq!(s.waits_for(running, min(4)), None);
     let behind = "waits behind #1 in line, which has waited long and goes next";
     assert_eq!(s.waits_for(lore[1], min(60)).as_deref(), Some(behind), "its time has come");
+}
+
+#[test]
+fn a_job_that_waits_for_the_disk_is_said_to_let_others_by_when_it_does() {
+    let mut s = sched();
+    let heavy = |gb: u32| Weight::new(1, gb * 1024, DiskLoad::Heavy);
+    let light = Weight::new(1, 1024, DiskLoad::Light);
+    let runs = weighing(&mut s, "lore", heavy(2), None, min(0));
+    assert_eq!(tick(&mut s, 0), [runs]);
+    focus_on(&mut s, "hearth", 120, false, 0);
+    let disk = weighing(&mut s, "lore", heavy(4), Some(10), min(1));
+    assert_eq!(tick(&mut s, 1), NONE);
+    // None of the project's waits: the others go by the usual rules, and after ten minutes its place is kept.
+    let by = weighing(&mut s, "lore", light, Some(5), min(12));
+    let more = weighing(&mut s, "lore", light, Some(5), min(12));
+    assert_eq!(tick(&mut s, 12), [by]);
+    assert_eq!(s.waits_for(disk, min(12)).as_deref(), Some("waits for the disk: another job is using it heavily"));
+    let kept = "waits behind #1 in line, whose place is kept until the disk is free";
+    assert_eq!(s.waits_for(more, min(12)).as_deref(), Some(kept));
+    // One of the project's own that waited as long holds the whole line, though there is room.
+    let own = weighing(&mut s, "hearth", heavy(4), None, min(13));
+    assert_eq!(tick(&mut s, 13), NONE);
+    let later = weighing(&mut s, "hearth", light, None, min(24));
+    assert_eq!(tick(&mut s, 24), NONE);
+    assert_eq!((s.position(own), s.position(later)), (Some(1), Some(2)));
+    let behind = "waits behind #1 in line, which has waited long and goes next";
+    assert_eq!(s.waits_for(later, min(24)).as_deref(), Some(behind));
 }
 
 // While none of the project's jobs waits, another project's may not shut it out for long.

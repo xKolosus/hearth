@@ -606,6 +606,55 @@ fn a_long_sessions_saved_row_gains_its_plan_and_keeps_its_totals() {
 }
 
 #[test]
+fn the_size_of_the_conversation_is_what_its_last_call_read() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("size-1.jsonl");
+    let call = |at: &str, helper: bool, usage: &str| {
+        format!(r#"{{"type":"assistant","isSidechain":{helper},"sessionId":"size-1","timestamp":"2026-12-29T{at}Z","message":{{"role":"assistant","content":"ok","usage":{usage}}}}}"#) + "\n"
+    };
+    let parse = |path: &std::path::Path| {
+        let r = parse_claude_jsonl("size-1", path, None, &[], Utc::now()).unwrap();
+        (r.work.context.map(|c| (c.tokens, c.at.format("%H:%M:%S").to_string())), r.tokens.input)
+    };
+    let read = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        parse(&path)
+    };
+    let mut text = r#"{"type":"user","isSidechain":false,"sessionId":"size-1","timestamp":"2026-12-29T10:00:00Z","message":{"role":"user","content":"go"}}"#.to_string() + "\n";
+    assert_eq!(read(&text), (None, 0));
+    text += &call("10:00:05", false, r#"{"input_tokens":3,"cache_read_input_tokens":140000,"cache_creation_input_tokens":2000,"output_tokens":700}"#);
+    assert_eq!(read(&text), (Some((142_003, "10:00:05".into())), 3));
+    text += &call("10:00:09", false, r#"{"input_tokens":4,"cache_read_input_tokens":142003,"cache_creation_input_tokens":500,"output_tokens":90}"#);
+    // A helper reads its own conversation, and a line without figures is no call.
+    text += &call("10:00:12", true, r#"{"input_tokens":9000,"output_tokens":10}"#);
+    text += &call("10:00:15", false, r#"{"input_tokens":0,"output_tokens":0}"#);
+    assert_eq!(read(&text), (Some((142_507, "10:00:09".into())), 9_007), "in the last one's place, never added to it");
+
+    text += r#"{"type":"system","subtype":"compact_boundary","isSidechain":false,"sessionId":"size-1","timestamp":"2026-12-29T10:01:00Z"}"#;
+    text += "\n";
+    assert_eq!(read(&text), (None, 9_007), "a summary took its place");
+    text += &call("10:02:00", false, r#"{"input_tokens":5,"cache_creation_input_tokens":20000}"#);
+    let last = read(&text);
+    assert_eq!(last, (Some((20_005, "10:02:00".into())), 9_012));
+    // Read at once, it says the same.
+    let whole = tmp.path().join("size-2.jsonl");
+    std::fs::write(&whole, &text).unwrap();
+    assert_eq!(parse(&whole), last);
+}
+
+#[test]
+fn the_size_at_the_start_of_a_long_transcript_is_not_taken_for_its_size_now() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("size-3.jsonl");
+    let first = r#"{"type":"assistant","sessionId":"size-3","timestamp":"2026-12-29T10:00:05Z","message":{"role":"assistant","content":"ok","usage":{"input_tokens":190000}}}"#;
+    let skipped = (r#"{"type":"progress","data":""#.to_string() + &"x".repeat(2000) + "\"}\n").repeat(1200);
+    std::fs::write(&path, format!("{first}\n{skipped}")).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > 2 * 1024 * 1024);
+    let r = parse_claude_jsonl("size-3", &path, None, &[], Utc::now()).unwrap();
+    assert_eq!((r.work.context, r.tokens.input), (None, 190_000));
+}
+
+#[test]
 fn a_stopped_turn_counts_in_the_active_time() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("timed-1.jsonl");

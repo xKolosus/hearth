@@ -387,6 +387,28 @@ fn the_seed_lists_follow_the_brief() {
 }
 
 #[test]
+fn antigravity_thinks_less_for_everyday_work_and_no_less_for_the_rest() {
+    let c = cfg();
+    for list in &c.roles {
+        let everyday = ["implementer-easy", "docs", "chores"].contains(&list.role.as_str());
+        let on_agy: Vec<_> = list.entries.iter().filter(|e| e.route == Route::Agy.name()).collect();
+        assert!(!on_agy.is_empty(), "{}", list.role);
+        for e in on_agy {
+            assert_eq!(e.effort.as_deref(), everyday.then_some("medium"), "{}: {}", list.role, e.model);
+        }
+    }
+    let docs = pick(&c, &healthy(), "docs", None).unwrap().pick.unwrap();
+    assert_eq!((docs.route.as_str(), docs.effort.as_deref()), ("agy", Some("medium")), "it is asked for with the pick");
+}
+
+#[test]
+fn a_saved_list_keeps_the_effort_it_has() {
+    let saved = r#"{"routes": {"roles": [{"role": "docs", "entries": [{"model": "Gemini Helium", "route": "agy", "effort": null}]}]}}"#;
+    let c: crate::config::HearthConfig = serde_json::from_str(saved).unwrap();
+    assert_eq!(c.routes.entries_for("docs", None).unwrap(), [RoleEntry::new("Gemini Helium", Route::Agy, None)]);
+}
+
+#[test]
 fn route_names_map_to_e0_providers() {
     assert_eq!(Route::ALL.len(), 9);
     for r in Route::ALL {

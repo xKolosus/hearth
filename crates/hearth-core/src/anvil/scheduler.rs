@@ -17,8 +17,8 @@ pub trait ProcessProbe {
     fn is_alive(&self, pid: u32) -> bool;
 }
 
-/// How long a job takes, at most, to use the memory it needs. Until then what it has not taken yet is counted as taken:
-/// Windows still calls it free, and the next job must not be started into it.
+/// How long a job takes, at most, to use the memory it needs. Until then all of it is kept for the job, however much it
+/// uses already: Windows still calls the rest free, and a build may take most of it only at its end, when it links.
 const SETTLES_IN_SECS: i64 = 180;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +132,13 @@ impl Room {
 
     fn add(&mut self, w: &Weight) {
         self.load.add(w);
+        self.spare_ram = self.spare_ram.map(|s| s.saturating_sub(w.ram_mb));
+    }
+
+    /// Keeps the memory of a job that waits only for the disk. Not a place among the jobs: it gets the one of the job that
+    /// uses the disk now.
+    fn keep_memory(&mut self, w: &Weight) {
+        self.load.ram_mb += w.ram_mb;
         self.spare_ram = self.spare_ram.map(|s| s.saturating_sub(w.ram_mb));
     }
 }
@@ -433,13 +440,10 @@ impl Scheduler {
         events
     }
 
-    /// The memory that jobs which just started will still take: all they need at first, nothing after [`SETTLES_IN_SECS`].
+    /// The memory kept for jobs that just started: all each of them needs until [`SETTLES_IN_SECS`] have passed, then none.
     fn still_to_take_mb(&self, now: DateTime<Utc>) -> u32 {
-        let left = |s: &Slot| {
-            let ran = s.started_at.map_or(SETTLES_IN_SECS, |at| (now - at).num_seconds()).clamp(0, SETTLES_IN_SECS);
-            (i64::from(s.weight.ram_mb) * (SETTLES_IN_SECS - ran) / SETTLES_IN_SECS) as u32
-        };
-        self.running().map(left).sum()
+        let settles = |s: &&Slot| s.started_at.is_some_and(|at| (now - at).num_seconds() < SETTLES_IN_SECS);
+        self.running().filter(settles).map(|s| s.weight.ram_mb).sum()
     }
 
     /// The queued slots that may start at this hour, oldest first.
@@ -453,6 +457,8 @@ impl Scheduler {
         let mut events = Vec::new();
         // The first job that could not start and that nothing behind may pass, if any.
         let mut head = None;
+        // What the jobs that wait only for the disk will need: their place is kept, and others may go past.
+        let mut kept: Option<(SlotId, Weight)> = None;
         if self.backfill.enabled && room.load.running == 0 {
             if let Some((long, short)) = self.short_before_long_head(line, now) {
                 events.push(self.start_backfilled(short, now, room));
@@ -462,8 +468,6 @@ impl Scheduler {
             }
         }
         if head.is_none() {
-            // What the jobs that wait only for the disk will need: their place is kept, and others may go past.
-            let mut kept: Option<(SlotId, Weight)> = None;
             for &id in line {
                 if self.shuts_out(id) {
                     // Held by the focus once what just started is counted: it holds no place.
@@ -490,7 +494,12 @@ impl Scheduler {
         // ...unless backfill is on and it is short enough to be done before the head could start.
         if let (true, Some(head)) = (self.backfill.enabled, head) {
             let behind: Vec<SlotId> = line.iter().copied().skip_while(|id| *id != head).skip(1).collect();
-            for id in self.backfill_behind(head, &behind, now, *room) {
+            // One further ahead that waits for the disk keeps its memory (`backfill_behind` keeps the head's own).
+            let mut beside = *room;
+            if let Some((_, w)) = kept.filter(|(id, _)| *id != head) {
+                beside.keep_memory(&w);
+            }
+            for id in self.backfill_behind(head, &behind, now, beside) {
                 events.push(self.start_backfilled(id, now, room));
             }
         }
@@ -536,13 +545,16 @@ impl Scheduler {
         let mut kept = None;
         let head = before.find(|(place, s)| {
             let holds = self.holds_line(s.id, now) || self.let_through == Some(s.id);
-            let lets_by = holds && self.focus().is_none() && self.waits_only_for_the_disk(s.id, &room);
+            // As `grant_line` does it, also during a focus. The project's own jobs and the one let through first keep the
+            // whole line (`grant_in_focus`).
+            let in_turn = self.let_through != Some(s.id) && !self.in_focus(s.id);
+            let lets_by = holds && in_turn && self.waits_only_for_the_disk(s.id, &room);
             if lets_by && kept.is_none() {
                 kept = Some((*place, s.weight));
             }
             holds && !lets_by
         });
-        let gb = |mb: u32| f64::from(mb) / 1024.0;
+        let gb = Budget::gb_text;
         if load.running == 0 {
             None
         } else if load.exclusive {
@@ -567,13 +579,13 @@ impl Scheduler {
             let planned = self.budget.ram_mb.saturating_sub(load.ram_mb);
             if self.spare_ram_mb.is_some_and(|spare| spare < planned) {
                 Some(format!(
-                    "waits for PC memory ({:.1} GB kept): needs {:.1} GB, {:.1} GB free",
-                    gb(self.keep_ram_mb),
+                    "waits for memory: needs {} GB, the PC can give {} GB ({} GB is kept free)",
                     gb(w.ram_mb),
                     gb(sum.free_ram_mb),
+                    gb(self.keep_ram_mb),
                 ))
             } else {
-                Some(format!("waits for memory: needs {:.1} GB, {:.1} GB free", gb(w.ram_mb), gb(sum.free_ram_mb)))
+                Some(format!("waits for memory: needs {} GB, the running jobs leave {} GB", gb(w.ram_mb), gb(planned)))
             }
         } else if let Some((place, _)) = kept.filter(|(_, k)| {
             let mut beside = room;
@@ -648,7 +660,8 @@ impl Scheduler {
     }
 
     /// The slots of `behind` that may start now by backfill ahead of `head`, in that order. Each must (a) declare a cap
-    /// of at most the short threshold, (b) fit the room free now, (c) start while no exclusive job runs, (d) not be
+    /// of at most the short threshold, (b) fit the room free now, less the memory kept for a head that waits only for the
+    /// disk (its job may end early, and the head then starts at once), (c) start while no exclusive job runs, (d) not be
     /// exclusive itself, and (e) be sure to end, at its cap, before the earliest projected end of the running jobs,
     /// which is when the head could start at the soonest; if that cannot be projected, nothing is backfilled.
     ///
@@ -672,6 +685,9 @@ impl Scheduler {
         }
         // (e) Unknown when the head could start: no backfill.
         let Some(head_could_start) = self.head_earliest_start(head_slot, &room.load) else { return Vec::new() };
+        if room.takes_but_for_the_disk(&head_slot.weight, &self.budget) {
+            room.keep_memory(&head_slot.weight);
+        }
         let mut picked = Vec::new();
         for slot in behind.iter().filter_map(|id| self.get(*id)).filter(|s| s.state == SlotState::Queued) {
             let max = self.cap(slot.id).max_minutes;
@@ -749,7 +765,8 @@ impl Scheduler {
         let (free_cores, free_ram_mb) = if in_use.exclusive {
             (0, 0)
         } else {
-            // What the plan leaves, or less when other programs have taken the memory.
+            // What the plan leaves, or less when the PC has less to give: other programs use it, or it is kept for jobs that
+            // just started.
             let planned = self.budget.ram_mb.saturating_sub(in_use.ram_mb);
             let free_ram = self.spare_ram_mb.map_or(planned, |spare| spare.min(planned));
             (self.budget.cores.saturating_sub(in_use.cores), free_ram)

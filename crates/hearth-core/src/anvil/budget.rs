@@ -43,6 +43,12 @@ impl Budget {
     pub fn clamp(&self, w: Weight) -> Weight {
         Weight { cores: w.cores.min(self.cores), ram_mb: w.ram_mb.min(self.ram_mb), ..w }
     }
+
+    /// Memory as people read it, in GB: "2", never "2.0", and "2.5". The word "GB" is the caller's.
+    pub fn gb_text(mb: u32) -> String {
+        let said = format!("{:.1}", f64::from(mb) / 1024.0);
+        said.strip_suffix(".0").map_or_else(|| said.clone(), str::to_string)
+    }
 }
 
 /// What the running jobs hold together.
@@ -99,6 +105,11 @@ mod tests {
     fn this_pc_keeps_two_cores_and_two_gigabytes_spare() {
         assert_eq!(Budget::for_machine(6, 16 * 1024), PC);
         assert_eq!(Budget::for_machine(1, 1024), Budget { cores: 1, ram_mb: 512 });
+    }
+
+    #[test]
+    fn whole_gigabytes_are_said_without_a_fraction() {
+        assert_eq!([0, 2 * 1024, 2560, 2253, 13 * 1024 + 512].map(Budget::gb_text), ["0", "2", "2.5", "2.2", "13.5"]);
     }
 
     #[test]

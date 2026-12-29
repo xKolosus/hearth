@@ -320,6 +320,8 @@ pub(super) fn parse_claude_jsonl_with_meta(
     for line in lines_to_parse {
         if line == "__HEARTH_GAP__" {
             (st.turn_start, st.turn_end) = (None, None);
+            // Its size at the start says nothing of the end.
+            st.work.context = None;
             continue;
         }
         let trimmed = line.trim();
@@ -397,6 +399,11 @@ pub(super) fn parse_claude_jsonl_with_meta(
                 }
                 continue;
             }
+            // A summary took the place of what was said: the next call says how long the conversation is now.
+            "system" if v["subtype"] == "compact_boundary" && v["isSidechain"] != true => {
+                st.work.context = None;
+                continue;
+            }
             "user" | "assistant" => {}
             _ => continue,
         }
@@ -470,7 +477,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
                 }
             }
             if let Some(u) = msg.and_then(|m| m.get("usage")) {
-                st.tokens.add(TokenUsage {
+                let used = TokenUsage {
                     input: u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
                     output: u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
                     thinking: 0,
@@ -482,7 +489,12 @@ pub(super) fn parse_claude_jsonl_with_meta(
                         .get("cache_creation_input_tokens")
                         .and_then(|x| x.as_u64())
                         .unwrap_or(0),
-                });
+                };
+                // A helper's call reads its own conversation, not this one.
+                if v["isSidechain"] != true {
+                    st.work.model_read(&used, ts.or(st.updated_at));
+                }
+                st.tokens.add(used);
             }
 
             let stop_reason = msg

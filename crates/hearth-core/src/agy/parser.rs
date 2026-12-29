@@ -276,6 +276,8 @@ pub(super) fn parse_agy_transcript_with_meta(
         if line == "__HEARTH_GAP__" {
             st.turn_start = None;
             st.turn_last = None;
+            // Its size at the start says nothing of the end.
+            st.work.context = None;
             continue;
         }
         let trimmed = line.trim();
@@ -319,13 +321,15 @@ pub(super) fn parse_agy_transcript_with_meta(
             }
         }
 
-        st.tokens.add(TokenUsage {
+        let used = TokenUsage {
             input: v.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
             output: v.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
             thinking: v.get("thinking_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
             cache_read: v.get("cache_read_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
             cache_creation: 0,
-        });
+        };
+        st.work.model_read(&used, ts.or(st.updated_at));
+        st.tokens.add(used);
 
         let content = v.get("content").and_then(|x| x.as_str()).unwrap_or("");
         if !content.is_empty() {

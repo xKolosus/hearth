@@ -232,6 +232,24 @@ fn a_turn_runs_until_its_last_step_not_its_first_reply() {
 }
 
 #[test]
+fn the_size_of_the_conversation_is_what_its_last_call_read() {
+    let rec = parse_turn_fixture(
+        "size",
+        &[
+            r#"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-12T10:00:00Z","content":"<USER_REQUEST>\nLook\n</USER_REQUEST>"}"#,
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-12-12T10:00:02Z","input_tokens":12867,"cache_read_tokens":0,"output_tokens":300,"tool_calls":[{"name":"run_command","args":{"command":"ls"}}]}"#,
+            r#"{"step_index":2,"type":"GENERIC","source":"MODEL","status":"DONE","created_at":"2026-12-12T10:00:05Z","content":"ok"}"#,
+            r#"{"step_index":3,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-12-12T10:00:10Z","input_tokens":2615,"cache_read_tokens":150619,"output_tokens":239,"content":"Done."}"#,
+            r#"{"step_index":4,"type":"SYSTEM_MESSAGE","source":"SYSTEM","status":"DONE","created_at":"2026-12-12T10:30:00Z","content":"A reminder"}"#,
+        ],
+        None,
+    );
+    let context = rec.work.context.expect("it says how much it read");
+    assert_eq!((context.tokens, context.at.format("%H:%M:%S").to_string()), (153_234, "10:00:10".to_string()));
+    assert_eq!(rec.tokens.input, 15_482, "the totals are added up as before");
+}
+
+#[test]
 fn turns_add_up_and_the_last_ends_when_its_reply_was_written() {
     // The reply line is stamped when the step began (10:05:02) but written when it was done (10:05:40).
     let written = chrono::DateTime::parse_from_rfc3339("2026-12-12T10:05:40Z").unwrap();

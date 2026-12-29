@@ -151,7 +151,8 @@ impl RouteConfig {
 /// The lists a fresh config starts with. Defaults only: the person edits them, and the selection reads the config.
 /// They name families, never a version, so a new release needs no change here: the Claude plan's entries are Claude
 /// Code's own aliases, and an Antigravity one is the newest model with those words on agy's list
-/// ([`crate::model_lists::newest_model`]); one agy does not list shows as unverified.
+/// ([`crate::model_lists::newest_model`]); one agy does not list shows as unverified. No effort means high there, so the
+/// everyday kinds of work ask for medium: they come often, and high uses up the plan.
 pub fn seed_roles() -> Vec<RoleList> {
     use Route::{Agy, ClaudePlan};
     let list = |role: &str, entries: Vec<RoleEntry>| RoleList { role: role.into(), entries };
@@ -180,11 +181,11 @@ pub fn seed_roles() -> Vec<RoleList> {
             "implementer-easy",
             vec![
                 RoleEntry::new("sonnet", ClaudePlan, None),
-                RoleEntry::new("Gemini Helium", Agy, None),
-                RoleEntry::new("Claude Sonnet", Agy, None),
+                RoleEntry::new("Gemini Helium", Agy, Some("medium")),
+                RoleEntry::new("Claude Sonnet", Agy, Some("medium")),
             ],
         ),
-        list("docs", vec![RoleEntry::new("Gemini Helium", Agy, None), RoleEntry::new("sonnet", ClaudePlan, None)]),
-        list("chores", vec![RoleEntry::new("haiku", ClaudePlan, None), RoleEntry::new("Gemini Helium", Agy, None)]),
+        list("docs", vec![RoleEntry::new("Gemini Helium", Agy, Some("medium")), RoleEntry::new("sonnet", ClaudePlan, None)]),
+        list("chores", vec![RoleEntry::new("haiku", ClaudePlan, None), RoleEntry::new("Gemini Helium", Agy, Some("medium"))]),
     ]
 }

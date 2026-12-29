@@ -506,7 +506,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     let [cores, memory] = keepable();
     let cores = cores.iter().map(|n| PickItem::new(match n { 0 => "None".into(), 1 => "1 core".into(), n => format!("{n} cores") })).collect();
     let memory = memory.iter().map(|n| PickItem::new(format!("{n} GB"))).collect();
-    b.opt(Key::KeepCores, "Processor", "More kept: the PC stays quicker, and jobs take longer", Kind::Pick(cores));
+    b.opt(Key::KeepCores, "Processor", "More kept: each build uses fewer cores, and a small PC runs fewer jobs at once", Kind::Pick(cores));
     b.opt(Key::KeepMemory, "Memory", "More kept: other programs have room, and fewer jobs run at once", Kind::Pick(memory));
     b.group(Some("Order"));
     b.opt(Key::ShortFirst, "Let Short Jobs Go First", "Only while a long one waits, and if it would not start later for it", Kind::Switch);

@@ -2,7 +2,7 @@
 //! calls in its transcript. Nothing is stored for a plan but the call itself, so any agent that calls a plan tool shows one.
 
 use crate::history::{basename_of, unquote_arg};
-use crate::model::truncate_clean;
+use crate::model::{truncate_clean, TokenUsage};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,6 +40,14 @@ pub struct PlanStep {
     pub state: StepState,
 }
 
+/// How much an assistant reads again with the next message: all that its last call to the model read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Context {
+    pub tokens: u64,
+    /// When that call was made. The provider keeps what it read ready for a while, and then it counts in full again.
+    pub at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Work {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -56,6 +64,9 @@ pub struct Work {
     /// When its last turn began, by the assistant's own notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_began: Option<DateTime<Utc>>,
+    /// The size of the conversation. `None` when its transcript does not say, or was last read by an older Hearth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<Context>,
     /// The id of the call behind `doing`, so that its own result ends it and another's does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     call_id: Option<String>,
@@ -116,6 +127,14 @@ impl Work {
     /// The turn is over, whatever its last call was.
     pub(crate) fn settle(&mut self) {
         self.asked(None);
+    }
+
+    /// A call to the model read this much. It takes the last one's place; a line without figures says nothing.
+    pub(crate) fn model_read(&mut self, used: &TokenUsage, at: Option<DateTime<Utc>>) {
+        let tokens = used.input.saturating_add(used.cache_read).saturating_add(used.cache_creation);
+        if let Some(at) = at.filter(|_| tokens > 0) {
+            self.context = Some(Context { tokens, at });
+        }
     }
 
     /// The agent is between tool calls.
@@ -397,8 +416,22 @@ mod tests {
     }
 
     #[test]
+    fn the_size_of_the_conversation_is_that_of_the_last_call() {
+        let mut w = Work::default();
+        let at = DateTime::from_timestamp(1_000, 0);
+        let used = |input, cache_read, cache_creation| TokenUsage { input, output: 900, thinking: 50, cache_read, cache_creation };
+        w.model_read(&used(5, 160_000, 2_000), at);
+        assert_eq!(w.context, at.map(|at| Context { tokens: 162_005, at }), "what it wrote is not counted");
+        w.model_read(&used(0, 0, 0), DateTime::from_timestamp(2_000, 0));
+        assert_eq!(w.context.unwrap().tokens, 162_005, "a line without figures changes nothing");
+        w.model_read(&used(10, 30_000, 0), DateTime::from_timestamp(3_000, 0));
+        assert_eq!(w.context, DateTime::from_timestamp(3_000, 0).map(|at| Context { tokens: 30_010, at }), "never added up");
+    }
+
+    #[test]
     fn it_survives_the_database_and_old_rows_read_as_empty() {
         let mut w = Work::default();
+        w.model_read(&TokenUsage { input: 7, ..Default::default() }, DateTime::from_timestamp(1_000, 0));
         w.plan_call("TodoWrite", Some(&json!({"todos": [{"content": "One", "status": "in_progress"}]})));
         w.tool_call("Bash", None, Some("t1"), None);
         assert_eq!(serde_json::from_str::<Work>(&serde_json::to_string(&w).unwrap()).unwrap(), w);
